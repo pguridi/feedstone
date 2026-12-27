@@ -99,10 +99,12 @@ All types derive `Serialize`, `Deserialize`, `Clone`, `Debug`, `PartialEq`. `Nod
 | `<p onclick="x">&lt;script&gt;</p>` | text `<script>` |
 | 50,000 nested `<div>` around `<p>t</p>` | `parse_page` gives `TooDeep` and `convert_html` gives text `t`, within 5 seconds in a debug build |
 | The same with `<b>`, `<table><tr><td>`, `<ul><li>`, and wrongly nested `<a><b></a>` | the same time limit, no crash |
+| 50,000 repeats of each: `<div></x>`, `<div/>`, `<div t='</div>'>`, `<div><!--</div>-->` | `TooDeep`: none of these really closes the `<div>` |
+| `<p>`, then 500 different `<b c=N>`, then `<p>x` 8,000 times (36 KB) | `TooDeep`, quickly. Unguarded, HTML re-creates every open `<b>` in each paragraph: 4 million elements and 648 MB |
 | An ordinary page with 5,000 unclosed `<p>` and `<li>`, and many `<br>` and `<img>` | parsed normally, not `TooDeep` |
 
 - [ ] **Step 2:** Run `cargo test -p feedstone-core --test convert`. Expected: FAIL to compile.
-- [ ] **Step 3:** Implement. In `parse_page`, make one linear pass over the tags before parsing and refuse pages nested deeper than 512 levels. Tags that HTML closes by itself, and tags that never have content, do not add depth. In `convert`, walk with an explicit stack instead of recursion; beyond 100 levels, keep only text. Then time `parse_page` in a release build on 5 MB of the worst input you can find, and report it.
+- [ ] **Step 3:** Implement. In `parse_page`, make one linear pass over the tags before parsing and refuse pages nested deeper than 512 levels. Tags that HTML closes by itself, and tags that never have content, do not add depth. The pass must read attributes, comments, `<script>` and `<style>` as HTML does, and ignore closing tags that match nothing open. It also counts formatting tags still open (`a`, `b`, `i`, `font` and the others HTML re-creates), adds that number up at each tag that could re-create them, and refuses the page above a total of 200,000. In `convert`, walk with an explicit stack instead of recursion; beyond 100 levels, keep only text. Then time `parse_page` in a release build on 5 MB of the worst input you can find, and report it, with the peak memory.
 - [ ] **Step 4:** Run again. Expected: PASS.
 - [ ] **Step 5:** Add a test that runs `convert` on 20,000 random strings built from tag fragments with a fixed seed, asserting no panic and only http, https or mailto links. Run it. Expected: PASS in under 30 seconds.
 - [ ] **Step 6:** Commit `feat: convert pages to blocks through an allowlist`.
@@ -140,6 +142,8 @@ drop = ["..."]
   4. Code, images and tables: keep if `dom_smoothie` kept them, or if they lie between two kept blocks.
   5. Between the `h1` and the first kept block: keep paragraphs and lists longer than 40 characters, unless mostly links.
   6. Finally, drop short blocks matching a phrase in the junk files.
+
+  `trafilatura` parses the page itself, so call `parse_page` first and stop if it refuses.
 - [ ] **Step 5:** Run `cargo test -p feedstone-core --test extraction`. Expected: PASS, with a test count above zero. Run `score` in both modes and write the results down.
 - [ ] **Step 6: Decide.** Keep `trafilatura` if `Both` beats `SmoothieOnly` by at least 10 points of good pages on the holdout set without losing code blocks. Otherwise remove it and apply rules 5 and 6 to `dom_smoothie` alone. If the result misses 80% in any language, record it, tell the owner at the end, and continue.
 - [ ] **Step 7:** Commit `feat: choose article text with two extractors`.
@@ -252,7 +256,7 @@ impl Fetcher {
 - [ ] **Step 1:** Write failing tests for `is_public`. False for `127.0.0.1`, `10.0.0.1`, `172.16.0.1`, `192.168.1.1`, `169.254.169.254`, `100.64.0.1`, `0.0.0.0`, `224.0.0.1`, `255.255.255.255`, `::1`, `fe80::1`, `fc00::1`, `::ffff:10.0.0.1`, `64:ff9b::a00:1`. True for `1.1.1.1` and `2606:4700::1111`.
 - [ ] **Step 2:** Write failing `wiremock` tests, allowing only that server's host and port: `http://127.0.0.1:<other port>/`, `http://localhost/` and `http://2130706433/` are `BlockedAddress`; a redirect to `http://169.254.169.254/` is `BlockedAddress`; a redirect to `file:///etc/passwd` is `BadScheme`; a sixth redirect is `TooManyRedirects`; a small gzip file that expands past the limit is `TooLarge`; a Windows-1252 page declared in the header, and one declared only in a `meta` tag, both give `Año`; a 304 returns status 304; `Retry-After: 120` is read; a request sends no cookie or referrer; with `http_proxy` set to a local listener, the listener receives nothing (run this one in a child process that has the variable set).
 - [ ] **Step 3:** Run `cargo test -p feedstone-core --test fetch`. Expected: FAIL to compile.
-- [ ] **Step 4:** Implement. Use `redirect::Policy::none()` and follow redirects ourselves, checking each hop. A custom `dns::Resolve` returns only public addresses, so the checked address is the one connected to. Addresses written directly in a link skip DNS, so check those before every request. Call `.no_proxy()`: without it, `reqwest` still obeys `http_proxy` and similar variables, and the proxy would skip the address checks. Count bytes after decompression while streaming.
+- [ ] **Step 4:** Implement. Use `redirect::Policy::none()` and follow redirects ourselves, checking each hop. A custom `dns::Resolve` returns only public addresses, so the checked address is the one connected to. Addresses written directly in a link skip DNS, so check those before every request. Call `.no_proxy()`: without it, `reqwest` still obeys `http_proxy` and similar variables, and the proxy would skip the address checks. Count bytes after decompression while streaming. Read a `meta` charset from the first 1,024 raw bytes, without parsing the page.
 - [ ] **Step 5:** Run again. Expected: PASS.
 - [ ] **Step 6:** Commit `feat: fetch with size, redirect and address limits`.
 
