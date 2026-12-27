@@ -26,6 +26,11 @@ test("a list goes where most of its letters go, whatever its first item is", () 
   expect(textDirection([block({ List: { ordered: true, items } })], "ltr")).toBe("rtl");
 });
 
+test("the search ends also when there is no text", () => {
+  const images = Array.from({ length: 5000 }, () => block({ Image: { src: "https://i.example/1", alt: "", caption: [] } }));
+  expect(textDirection([...images, p(text("نعم"))], "ltr")).toBe("ltr");
+});
+
 test("code blocks and addresses of images do not count", () => {
   const blocks = [
     block({ Code: { language: "sql", text: "SELECT everything FROM everywhere" } }),

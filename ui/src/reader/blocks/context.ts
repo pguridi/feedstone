@@ -23,7 +23,7 @@ export type ArticleActions = {
   /** Shows where the link under the mouse or with the focus goes, or stops showing it. */
   point(by: Pointer, address: string | null): void;
   /** Makes a change that resizes an element, without moving what is being read below it. */
-  keepPlace(element: Element, change: () => void): void;
+  keepPlace(element: Element, resize: () => void): void;
 };
 
 type ArticleContextValue = ReturnType<typeof describeArticle> & ArticleActions;
@@ -33,6 +33,6 @@ export const ArticleContext = createContext<ArticleContextValue | null>(null);
 export const useArticle = () => useContext(ArticleContext)!;
 
 /** The direction of a text inside the article. */
-export const useDirection = (content: Inline[] | Block[] | { Text: string }) =>
+export const useDirection = (content: Inline[] | Block[][] | { Text: string }) =>
   textDirection(content, useArticle().direction);
 

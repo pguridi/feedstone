@@ -96,13 +96,14 @@ export function Reader({ articleId, actions, onBack }: Props) {
     return {
       openLink: (link) => report(api.openLink(articleId, link)),
       openOriginal: () => report(api.openOriginal(articleId)),
-      point: (by, address) => setPointed((before) => ({ ...before, [by]: address })),
-      keepPlace: (element, change) => {
+      point: (by, goesTo) => setPointed((before) => ({ ...before, [by]: goesTo })),
+      keepPlace: (element, resize) => {
         const scroller = surface.current!;
         const before = element.getBoundingClientRect();
-        flushSync(change);
         const top = scroller.getBoundingClientRect().top + toolbar.current!.offsetHeight;
-        if (before.top < top) scroller.scrollTop += element.getBoundingClientRect().height - before.height;
+        if (before.top >= top) return resize();
+        flushSync(resize);
+        scroller.scrollTop += element.getBoundingClientRect().height - before.height;
       },
     };
   }, [api, articleId]);

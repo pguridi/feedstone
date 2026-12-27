@@ -13,20 +13,13 @@ const SHOWN = 3;
 
 /** Everyone who would get the email, also those in copy. After a few, how many more there are. */
 function recipients(path: string, search: string): string {
-  const fields = search.slice(1).split("&").map((field) => {
-    const [name = "", ...value] = field.split("=");
-    return { name: decode(name).toLowerCase(), value: value.join("=") };
-  });
-  const lists = [path, ...fields.filter(({ name }) => ["to", "cc", "bcc"].includes(name)).map(({ value }) => value)];
-  const all = lists.flatMap((list) => decode(list).split(",")).map((one) => one.trim()).filter(Boolean);
+  // In the address of an email a plus is a plus, not a space.
+  const fields = `to=${path.replaceAll("&", "%26")}&${search.slice(1)}`.replaceAll("+", "%2B");
+  const all = [...new URLSearchParams(fields)]
+    .filter(([name]) => ["to", "cc", "bcc"].includes(name.toLowerCase()))
+    .flatMap(([, value]) => value.split(","))
+    .map((one) => one.trim())
+    .filter(Boolean);
   const shown = all.slice(0, SHOWN).join(", ").replace(/[^ -~]/gu, encodeURIComponent);
   return all.length > SHOWN ? `${shown} +${all.length - SHOWN}` : shown;
-}
-
-function decode(text: string): string {
-  try {
-    return decodeURIComponent(text);
-  } catch {
-    return text;
-  }
 }

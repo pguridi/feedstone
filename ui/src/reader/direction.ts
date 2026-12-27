@@ -4,34 +4,32 @@ const rtlScripts = ["Arab", "Hebr", "Syrc", "Thaa", "Nkoo", "Adlm", "Rohg", "Man
 const letter = /\p{L}/gu;
 const rtlLetter = new RegExp(`(?=\\p{L})[${rtlScripts.map((script) => `\\p{Script=${script}}`).join("")}]`, "gu");
 
-/** Enough to tell, and little work for a huge block. */
+/** Letters and other characters: enough to tell, and little work for a huge block. */
 const EXAMINED = 1000;
+/** Parts of the content: a list of images has no text, and lists inside lists would each search it. */
+const VISITED = 5000;
 
 /**
- * The direction of most letters in some text or blocks, or else that of the article. `dir="auto"`
- * would ask only the first letter, which is often a foreign name: "iPhone 17" in Arabic.
+ * The direction of most letters in some text or blocks, without code, or else that of the article.
+ * `dir="auto"` would ask only the first letter, which is often a foreign name: "iPhone 17" in Arabic.
  */
-export function textDirection(content: unknown, article: Direction): Direction {
-  let left = EXAMINED;
+export function textDirection(content: object, article: Direction): Direction {
+  let characters = EXAMINED;
+  let parts = VISITED;
   let balance = 0;
-  for (const text of texts(content)) {
-    const examined = text.slice(0, left);
-    const rtl = examined.match(rtlLetter)?.length ?? 0;
-    balance += 2 * rtl - (examined.match(letter)?.length ?? 0);
-    left -= examined.length;
-    if (left <= 0) break;
-  }
+  const visit = (value: object) => {
+    for (const [key, inner] of Object.entries(value) as [string, unknown][]) {
+      if (characters <= 0 || parts-- <= 0) return;
+      if (key === "Text") {
+        const text = (inner as string).slice(0, characters);
+        characters -= text.length;
+        balance += 2 * (text.match(rtlLetter)?.length ?? 0) - (text.match(letter)?.length ?? 0);
+      } else if (key !== "Code" && typeof inner === "object" && inner !== null) visit(inner);
+    }
+  };
+  visit(content);
   if (balance === 0) return article;
   return balance > 0 ? "rtl" : "ltr";
-}
-
-/** The written text inside blocks and inline parts, without code. */
-function* texts(value: unknown): Generator<string> {
-  if (typeof value !== "object" || value === null) return;
-  for (const [key, inner] of Object.entries(value)) {
-    if (key === "Text") yield inner as string;
-    else if (key !== "Code") yield* texts(inner);
-  }
 }
 
 /** Undefined for a language that is not known. */

@@ -15,8 +15,8 @@ function slowArticles() {
   const openArticle = (id: string) =>
     new Promise<ArticleView>((resolve, reject) => waiting.set(id, { resolve, reject }));
   /** Waits for React to show the answer, or to ignore it. */
-  const settle = (act_: () => void) => act(async () => {
-    act_();
+  const settle = (respond: () => void) => act(async () => {
+    respond();
     await new Promise((resolve) => setTimeout(resolve, 20));
   });
   return {
@@ -89,9 +89,7 @@ test("each text has its own direction, and the whole body never looks for one", 
   expect(shown.querySelector("ul")).toHaveAttribute("dir", "ltr");
   expect(shown).toHaveAttribute("dir", "rtl");
   // WebKit searches an element with "auto" again for each node added to it, which freezes long articles.
-  for (const element of shown.querySelectorAll('[dir="auto"]')) {
-    expect(element.querySelector("p, figure, ul, blockquote")).toBeNull();
-  }
+  expect(shown.querySelector('[dir="auto"]')).toBeNull();
 });
 
 test("in a list only the words have their own direction, so that they stay beside their number", async () => {
@@ -165,12 +163,7 @@ test.each<[ErrorCode, RegExp]>([
   ["not_found", /no longer here/],
   ["storage", /could not be opened/],
 ])("the failure %s is explained, and trying again works", async (code, message) => {
-  let failed = false;
-  const openArticle = async () => {
-    if (failed) return article();
-    failed = true;
-    throw code;
-  };
+  const openArticle = vi.fn(async () => article()).mockRejectedValueOnce(code);
   showReader({}, { openArticle }, { onBack: () => {} });
   expect(await screen.findByRole("alert")).toHaveTextContent(message);
   expect(screen.getByRole("button", { name: "Back" })).toBeVisible();

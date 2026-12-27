@@ -66,7 +66,7 @@ function List({ ordered, items, depth }: { ordered: boolean; items: Block[][]; d
   const Tag = ordered ? "ol" : "ul";
   return (
     <Tag
-      dir={useDirection(items.flat())}
+      dir={useDirection(items)}
       className={cn("marker:text-muted-foreground", inset(depth, ordered ? "list-decimal ps-[1.5em]" : "list-disc ps-[1.5em]") || "list-none")}
     >
       {items.map((item, i) => (

@@ -196,14 +196,22 @@ test("a link without visible text is not a stop for the keyboard", async () => {
   expect(screen.getAllByRole("link")).toHaveLength(1);
 });
 
-test("before it loads an image has a frame of 3 by 2, and then its own shape", async () => {
+/** One image that has not loaded yet, and what loads it with a size. */
+async function showImage() {
   const src = "https://i.example/1";
-  await show([block({ Image: { src, alt: "A cat", caption: [] } })], { images: [src] });
+  const article = await show([block({ Image: { src, alt: "A cat", caption: [] } })], { images: [src] });
   const image = screen.getByRole("img", { name: "A cat" });
-  const frame = image.parentElement!;
+  const load = (width: number, height: number) => {
+    Object.defineProperties(image, { naturalWidth: { value: width }, naturalHeight: { value: height } });
+    fireEvent.load(image);
+  };
+  return { frame: image.parentElement!, scroller: article.closest("section")!, load };
+}
+
+test("before it loads an image has a frame of 3 by 2, and then its own shape", async () => {
+  const { frame, load } = await showImage();
   expect(frame).toHaveClass("aspect-3/2");
-  Object.defineProperties(image, { naturalWidth: { value: 400 }, naturalHeight: { value: 1000 } });
-  fireEvent.load(image);
+  load(400, 1000);
   expect(frame).not.toHaveClass("aspect-3/2");
   expect(frame.style.aspectRatio.replaceAll(" ", "")).toBe("400/1000");
   // Never wider than the image or the text, nor higher than the window.
@@ -216,16 +224,11 @@ test.each([
   ["cut by the top edge", -100, 1300],
   ["below the top edge", 300, 900],
 ])("an image that loads %s keeps the reader's place", async (_name, top, expected) => {
-  const src = "https://i.example/1";
-  const article = await show([block({ Image: { src, alt: "A cat", caption: [] } })], { images: [src] });
-  const image = screen.getByRole("img", { name: "A cat" });
-  const frame = image.parentElement!;
-  const scroller = article.closest("section")!;
+  const { frame, scroller, load } = await showImage();
   scroller.scrollTop = 900;
   // The frame grows from 400 to 800 pixels.
   frame.getBoundingClientRect = () => new DOMRect(0, top, 600, frame.className.includes("aspect-3/2") ? 400 : 800);
-  Object.defineProperties(image, { naturalWidth: { value: 600 }, naturalHeight: { value: 800 } });
-  fireEvent.load(image);
+  load(600, 800);
   expect(scroller.scrollTop).toBe(expected);
 });
 

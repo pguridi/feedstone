@@ -14,6 +14,8 @@ async function open(changes: Partial<Api> = {}) {
   await userEvent.click(await screen.findByRole("button", { name: "Reading settings" }));
   return shown;
 }
+const slide = (name: string, value: string) =>
+  fireEvent.change(screen.getByRole("slider", { name }), { target: { value } });
 const style = () => screen.getByRole("article").style;
 const surface = () => screen.getByRole("region", { name: "The title" }).style;
 
@@ -23,7 +25,7 @@ test.each([
   ["Line spacing", "1.9", "spacing", 1.9, () => style().lineHeight, "1.9"],
 ] as const)("%s changes the page and is saved", async (label, value, key, saved, read, expected) => {
   const { api } = await open();
-  fireEvent.change(screen.getByRole("slider", { name: label }), { target: { value } });
+  slide(label, value);
   expect(read()).toBe(expected);
   await waitFor(async () => expect((await api.settings()).reader[key]).toBe(saved));
 });
@@ -48,16 +50,8 @@ test("a change after the settings could not be read saves only that change", asy
   const api = createSampleApi();
   const stored = await api.settings();
   await api.saveSettings({ ...stored, reader: { ...stored.reader, font: "mono", background: "night" } });
-  let failed = false;
-  await open({
-    saveSettings: api.saveSettings,
-    settings: async () => {
-      if (failed) return api.settings();
-      failed = true;
-      throw "storage";
-    },
-  });
-  fireEvent.change(screen.getByRole("slider", { name: "Text size" }), { target: { value: "20" } });
+  await open({ saveSettings: api.saveSettings, settings: vi.fn(api.settings).mockRejectedValueOnce("storage") });
+  slide("Text size", "20");
   await waitFor(async () => expect((await api.settings()).reader.size).toBe(20));
   expect((await api.settings()).reader).toMatchObject({ font: "mono", background: "night" });
   // And the page shows what is stored.
@@ -115,8 +109,7 @@ test("the article is shown even when the settings cannot be read", async () => {
 test("saving keeps settings that changed elsewhere, and ends with the last value", async () => {
   const { api } = await open();
   await api.saveSettings({ ...(await api.settings()), theme: "dark", language: "pt" });
-  const slider = screen.getByRole("slider", { name: "Text size" });
-  for (const value of ["19", "20", "21", "25"]) fireEvent.change(slider, { target: { value } });
+  for (const value of ["19", "20", "21", "25"]) slide("Text size", value);
   await waitFor(async () => expect((await api.settings()).reader.size).toBe(25));
   expect(await api.settings()).toMatchObject({ theme: "dark", language: "pt" });
 });
@@ -125,10 +118,9 @@ test("moving a slider does not queue one save per step", async () => {
   const saved: ((settings: Settings) => void)[] = [];
   const saveSettings = vi.fn(() => new Promise<Settings>((resolve) => saved.push(resolve)));
   await open({ saveSettings });
-  const slider = screen.getByRole("slider", { name: "Text size" });
-  fireEvent.change(slider, { target: { value: "19" } });
+  slide("Text size", "19");
   await waitFor(() => expect(saveSettings).toHaveBeenCalledOnce());
-  for (const value of ["20", "21", "22"]) fireEvent.change(slider, { target: { value } });
+  for (const value of ["20", "21", "22"]) slide("Text size", value);
   saved[0]!(await createSampleApi().settings());
   await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(2));
   expect(saveSettings).toHaveBeenLastCalledWith(
@@ -138,7 +130,7 @@ test("moving a slider does not queue one save per step", async () => {
 
 test("a failed save says so, and the page keeps the change", async () => {
   await open({ saveSettings: () => Promise.reject("storage") });
-  fireEvent.change(screen.getByRole("slider", { name: "Text size" }), { target: { value: "20" } });
+  slide("Text size", "20");
   expect(await screen.findByRole("alert")).toHaveTextContent("could not be saved");
   expect(style().fontSize).toBe("20px");
 });
@@ -148,7 +140,7 @@ test("a change that could not be saved is saved with the next one", async () => 
   await open({ settings: api.settings, saveSettings: vi.fn(api.saveSettings).mockRejectedValueOnce("storage") });
   await userEvent.click(screen.getByRole("radio", { name: "Monospace" }));
   await screen.findByRole("alert");
-  fireEvent.change(screen.getByRole("slider", { name: "Text size" }), { target: { value: "20" } });
+  slide("Text size", "20");
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   expect((await api.settings()).reader).toMatchObject({ font: "mono", size: 20 });
   expect(style().fontFamily).toMatch(/^ui-monospace/);
