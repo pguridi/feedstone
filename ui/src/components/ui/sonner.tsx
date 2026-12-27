@@ -14,7 +14,11 @@ const Toaster = ({ toastOptions, ...props }: ToasterProps) => {
   return (
     <Sonner
       containerAriaLabel={t("common.notifications")}
-      toastOptions={{ closeButtonAriaLabel: t("common.close"), ...toastOptions }}
+      toastOptions={{
+        closeButtonAriaLabel: t("common.close"),
+        classNames: { description: "text-muted-foreground!" },
+        ...toastOptions,
+      }}
       className="toaster group"
       icons={{
         success: <CircleCheckIcon className="size-4" />,
