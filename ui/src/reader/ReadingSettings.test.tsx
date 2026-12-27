@@ -143,6 +143,17 @@ test("a failed save says so, and the page keeps the change", async () => {
   expect(style().fontSize).toBe("20px");
 });
 
+test("a change that could not be saved is saved with the next one", async () => {
+  const api = createSampleApi();
+  await open({ settings: api.settings, saveSettings: vi.fn(api.saveSettings).mockRejectedValueOnce("storage") });
+  await userEvent.click(screen.getByRole("radio", { name: "Monospace" }));
+  await screen.findByRole("alert");
+  fireEvent.change(screen.getByRole("slider", { name: "Text size" }), { target: { value: "20" } });
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  expect((await api.settings()).reader).toMatchObject({ font: "mono", size: 20 });
+  expect(style().fontFamily).toMatch(/^ui-monospace/);
+});
+
 test("Escape closes the panel and is marked as used, so that the article stays open", async () => {
   await open();
   const seen: boolean[] = [];

@@ -20,17 +20,19 @@ export function useReading() {
     if (saving.current) return;
     saving.current = true;
     let ok = true;
-    while (unsaved.current) {
+    while (ok && unsaved.current) {
       const changes = unsaved.current;
-      unsaved.current = null;
       try {
         // Read them again, because the others may have changed since.
         const stored = await api.settings();
         const saved = await api.saveSettings({ ...stored, reader: { ...stored.reader, ...changes } });
-        if (!unsaved.current) setReading(saved.reader);
-        ok = true;
+        if (unsaved.current === changes) {
+          unsaved.current = null;
+          setReading(saved.reader);
+        }
       } catch {
-        ok = false;
+        // They stay, to be saved with the next change. If there is one already, try again now.
+        ok = unsaved.current !== changes;
       }
     }
     saving.current = false;
