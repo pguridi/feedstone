@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Home, Settings } from "./api";
 import { useApi } from "./api/context";
@@ -31,10 +31,12 @@ export function App() {
   }, [api]);
 
   useEffect(() => {
-    if (!settings) return;
-    void i18n.changeLanguage(resolveLanguage(settings.language));
-    return applyTheme(settings.theme);
+    if (settings) void i18n.changeLanguage(resolveLanguage(settings.language));
   }, [settings, i18n]);
+
+  // Before the first paint, so that a dark system does not flash white.
+  const theme = settings?.theme ?? "auto";
+  useLayoutEffect(() => applyTheme(theme), [theme]);
 
   const cards = home && [...home.priority, ...home.rest];
   return (
