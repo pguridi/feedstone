@@ -1,8 +1,11 @@
 //! The security settings of the shell, checked as written in its configuration files.
 
+mod common;
+
 use std::{collections::BTreeSet, fs, path::Path};
 
-use serde_json::{Value, json};
+use common::read;
+use serde_json::json;
 
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
     img-src 'self' feedstone-image:; font-src 'self'; connect-src ipc: http://ipc.localhost";
@@ -26,12 +29,6 @@ const COMMANDS: [&str; 16] = [
     "settings",
     "save_settings",
 ];
-
-fn read(file: &str) -> Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
-    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    serde_json::from_str(&text).unwrap()
-}
 
 #[test]
 fn csp_is_the_agreed_one() {

@@ -10,11 +10,6 @@ use tauri::{App, Runtime, Url, WebviewWindowBuilder, webview::NewWindowResponse}
 const NO_NETWORK: &str = "for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', \
     'RTCDataChannel', 'WebTransport']) delete globalThis[name];";
 
-/// A proxy that does not exist, so that connections of the web view fail. Nothing normally listens on
-/// this port.
-#[cfg(target_os = "macos")]
-const NOWHERE: &str = "http://127.0.0.1:1";
-
 /// Opens the window described in `tauri.conf.json`.
 pub fn open<R: Runtime>(app: &App<R>) -> tauri::Result<()> {
     let config = app.config();
@@ -23,11 +18,11 @@ pub fn open<R: Runtime>(app: &App<R>) -> tauri::Result<()> {
     let mut window = WebviewWindowBuilder::from_config(app, &config.app.windows[0])?
         .initialization_script_for_all_frames(NO_NETWORK)
         .on_new_window(|_, _| NewWindowResponse::Deny);
-    // Stops what no CSP covers, such as `<link rel=preconnect>`. The app's own pages and commands
-    // need no network. Vite does, so not during development.
+    // A proxy that does not exist stops what no CSP covers, such as `<link rel=preconnect>`. The
+    // app's own pages and commands need no network. Vite does, so not during development.
     #[cfg(target_os = "macos")]
     if dev_url.is_none() {
-        window = window.proxy_url(NOWHERE.parse().expect("a valid address"));
+        window = window.proxy_url("http://127.0.0.1:1".parse().expect("a valid address"));
     }
     window = window.on_navigation(move |url| is_own_address(url, dev_url.as_ref()));
     window.build()?;

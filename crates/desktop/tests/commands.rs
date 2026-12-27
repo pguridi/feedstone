@@ -1,11 +1,12 @@
 //! Calls commands the way the UI does, through Tauri's own permission checks.
 
+mod common;
+
+use common::{call, call_from};
 use serde_json::{Value, json};
 use tauri::{
     WebviewWindow, WebviewWindowBuilder,
-    ipc::{CallbackFn, InvokeBody},
-    test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder},
-    webview::InvokeRequest,
+    test::{MockRuntime, mock_builder},
 };
 
 fn window(label: &str) -> (tauri::App<MockRuntime>, WebviewWindow<MockRuntime>) {
@@ -14,33 +15,6 @@ fn window(label: &str) -> (tauri::App<MockRuntime>, WebviewWindow<MockRuntime>) 
         .build()
         .unwrap();
     (app, window)
-}
-
-fn call_from(
-    window: &WebviewWindow<MockRuntime>,
-    url: &str,
-    command: &str,
-    args: Value,
-) -> Result<Value, Value> {
-    let request = InvokeRequest {
-        cmd: command.into(),
-        callback: CallbackFn(0),
-        error: CallbackFn(1),
-        url: url.parse().unwrap(),
-        body: InvokeBody::Json(args),
-        headers: Default::default(),
-        invoke_key: INVOKE_KEY.to_string(),
-    };
-    get_ipc_response(window, request).map(|body| body.deserialize().unwrap())
-}
-
-fn call(window: &WebviewWindow<MockRuntime>, command: &str, args: Value) -> Result<Value, Value> {
-    let url = if cfg!(windows) {
-        "http://tauri.localhost"
-    } else {
-        "tauri://localhost"
-    };
-    call_from(window, url, command, args)
 }
 
 fn is_refused(result: Result<Value, Value>) -> bool {

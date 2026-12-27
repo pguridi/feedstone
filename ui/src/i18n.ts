@@ -5,7 +5,8 @@ import en from "./locales/en.json";
 import es from "./locales/es.json";
 import pt from "./locales/pt.json";
 
-// To add a language, add its file here, and its code to `Settings` in Rust and to Info.plist.
+// To add a language, add its file here, and its code to `Settings` and
+// `menu.rs` in Rust and to Info.plist.
 export const languages = { en, es, pt };
 export type Language = keyof typeof languages;
 

@@ -4,6 +4,9 @@
 //
 // It does not see text that takes a detour: a constant, the result of a named function, or a value
 // from another file. Those still need a reviewer.
+//
+// eslint-plugin-i18next is not enough: it skips components named in capitals and the text of submit
+// buttons, and in .ts files it reports either every string or none.
 
 /** Props and object keys that hold codes, not text. All others are checked. */
 const TECHNICAL = new Set([
@@ -28,17 +31,12 @@ const NOT_SHOWN = new Set([
   "t", "cn", "cva", "endsWith", "getAttribute", "has", "includes", "indexOf", "startsWith",
 ]);
 
-/** The parts of `a.b.c`, or none when it is something else. */
+/** The names in `a.b.c`, or those at the end for `list[0].b.c`. */
 function path(node) {
   if (node.type === "Identifier") return [node.name];
   if (node.type !== "MemberExpression" || node.computed) return [];
-  const object = path(node.object);
-  return object.length > 0 ? [...object, node.property.name] : [];
+  return [...path(node.object), node.property.name];
 }
-
-/** What a function is called by: `includes` for `list[0].includes`. */
-const calledName = ({ callee }) =>
-  callee.type === "MemberExpression" && !callee.computed ? callee.property.name : callee.name;
 
 const isPageTitle = (node) => path(node).slice(-2).join(".") === "document.title";
 
@@ -77,11 +75,13 @@ function isShown(node) {
       case "MemberExpression":
         if (child === parent.property) return false;
         break;
-      case "CallExpression":
+      case "CallExpression": {
         if (child === parent.callee) break;
-        if (path(parent.callee)[0] === "toast") return true;
-        if (NOT_SHOWN.has(calledName(parent))) return false;
+        const called = path(parent.callee);
+        if (called[0] === "toast") return true;
+        if (NOT_SHOWN.has(called.at(-1))) return false;
         break;
+      }
       case "ReturnStatement":
         // Continue from the function it returns from.
         while (parent.parent && !/Function/.test(parent.type)) parent = parent.parent;

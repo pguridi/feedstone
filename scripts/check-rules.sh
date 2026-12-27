@@ -33,6 +33,11 @@ code() {
   sed -E "s,(^|$s)//.*,," "$1" | tr '\n' ' ' | sed -E "s,$s/\*([^*]|\*+[^*/])*\*+/, ,g"
 }
 
+# rust_files [CONDITION...]: finds the Rust files that are not tests.
+rust_files() {
+  find crates -name '*.rs' ! -path 'crates/*/tests/*' ! -path '*/target/*' "$@"
+}
+
 # A string literal, and the start of one.
 literal='"([^"\\]|\\.)*"'
 start="\"[(\\\\[:space:]]*"
@@ -44,7 +49,7 @@ statement="$start(select$s[^\"]*${s}from$s+$name$s*(\"|;|,|\(|(where|join|inner|
 upper="(^|[^A-Za-z0-9_<])(SELECT|PRAGMA|INSERT$s+(INTO|OR)|REPLACE$s+INTO|UPDATE$s+[A-Za-z_]+|DELETE$s+FROM|(CREATE|DROP|ALTER)$s+[A-Z]+|ATTACH$s+DATABASE|VACUUM)$s[^\"]*"
 rusqlite="(^|[^A-Za-z0-9_])rusqlite([^A-Za-z0-9_]|\$)"
 report "SQL or rusqlite outside crates/core/src/store:" "$(
-  find crates -name '*.rs' ! -path 'crates/core/src/store/*' ! -path 'crates/*/tests/*' ! -path '*/target/*' |
+  rust_files ! -path 'crates/core/src/store/*' |
     while IFS= read -r file; do
       text="$(code "$file")"
       {
@@ -83,7 +88,7 @@ report "HTML inserted in a page:" "$(
     -type f \( -name '*.[jt]s' -o -name '*.[jt]sx' -o -name '*.[cm][jt]s' -o -name '*.htm' -o -name '*.html' -o -name '*.xhtml' -o -name '*.svg' \) \
     -exec grep -niE "$html" /dev/null {} + |
     sed 's|^\./||'
-  find crates -name '*.rs' ! -path 'crates/*/tests/*' ! -path '*/target/*' |
+  rust_files -exec grep -liE "$html" {} + |
     while IFS= read -r file; do
       code "$file" | grep -oiE "$html" | sed "s|^|$file: |"
     done

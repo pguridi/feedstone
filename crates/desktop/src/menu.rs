@@ -32,43 +32,50 @@ struct Texts {
     close_window: String,
 }
 
-impl Texts {
-    /// With `Auto`, the first system language that the app has, or English. The UI does the same in
-    /// `resolveLanguage`.
-    fn new(language: Language, system: impl IntoIterator<Item = String>) -> Self {
-        match language {
-            Language::En => Self::of("en"),
-            Language::Es => Self::of("es"),
-            Language::Pt => Self::of("pt"),
-            Language::Auto => {
-                let bases = system.into_iter().filter_map(|tag| {
-                    let base = tag.split(['-', '_']).next()?.to_ascii_lowercase();
-                    ["en", "es", "pt"].into_iter().find(|have| *have == base)
-                });
-                Self::of(bases.into_iter().next().unwrap_or("en"))
-            }
-        }
-    }
+/// The languages of the app, with their files.
+const FILES: [(&str, &str); 3] = [
+    ("en", include_str!("../../../ui/src/locales/en.json")),
+    ("es", include_str!("../../../ui/src/locales/es.json")),
+    ("pt", include_str!("../../../ui/src/locales/pt.json")),
+];
 
-    fn of(language: &str) -> Self {
-        #[derive(Deserialize)]
-        struct File {
-            menu: Texts,
-        }
-        let file = match language {
-            "es" => include_str!("../../../ui/src/locales/es.json"),
-            "pt" => include_str!("../../../ui/src/locales/pt.json"),
-            _ => include_str!("../../../ui/src/locales/en.json"),
-        };
-        let file: File = serde_json::from_str(file).expect("tests check the language files");
-        file.menu
+/// The code of a language. `Auto` is the first system language that the app has, or English, as in
+/// `resolveLanguage` in the UI.
+fn code(language: Language, system: impl IntoIterator<Item = String>) -> &'static str {
+    match language {
+        Language::En => "en",
+        Language::Es => "es",
+        Language::Pt => "pt",
+        Language::Auto => system
+            .into_iter()
+            .find_map(|tag| {
+                let base = tag.split(['-', '_']).next()?.to_ascii_lowercase();
+                FILES
+                    .iter()
+                    .map(|(code, _)| *code)
+                    .find(|code| *code == base)
+            })
+            .unwrap_or("en"),
     }
+}
+
+fn texts(code: &str) -> Texts {
+    #[derive(Deserialize)]
+    struct File {
+        menu: Texts,
+    }
+    let (_, file) = FILES
+        .iter()
+        .find(|(have, _)| *have == code)
+        .expect("a language of the app");
+    let file: File = serde_json::from_str(file).expect("tests check the language files");
+    file.menu
 }
 
 /// Adds the menu bar to the app on macOS. The app must be built on the main thread.
 pub fn with_menu<R: Runtime>(builder: Builder<R>) -> Builder<R> {
     if cfg!(target_os = "macos") {
-        builder.menu(|app| menu(app, &Texts::new(Language::Auto, sys_locale::get_locales())))
+        builder.menu(|app| menu(app, code(Language::Auto, sys_locale::get_locales())))
     } else {
         builder
     }
@@ -76,14 +83,17 @@ pub fn with_menu<R: Runtime>(builder: Builder<R>) -> Builder<R> {
 
 /// Shows the menu bar, if there is one, in the language chosen in the settings.
 pub fn translate<R: Runtime>(app: &AppHandle<R>, language: Language) -> tauri::Result<()> {
-    if app.menu().is_some() {
-        app.set_menu(menu(app, &Texts::new(language, sys_locale::get_locales()))?)?;
+    let code = code(language, sys_locale::get_locales());
+    if app.menu().is_some_and(|shown| shown.id() != code) {
+        app.set_menu(menu(app, code)?)?;
     }
     Ok(())
 }
 
-/// Only standard items: the system gives them their shortcuts and does the work.
-fn menu<R: Runtime>(app: &AppHandle<R>, texts: &Texts) -> tauri::Result<Menu<R>> {
+/// Only standard items: the system gives them their shortcuts and does the work. The ID of the menu
+/// is the code of its language.
+fn menu<R: Runtime>(app: &AppHandle<R>, code: &str) -> tauri::Result<Menu<R>> {
+    let texts = texts(code);
     let name = &app.package_info().name;
     let about = AboutMetadata {
         name: Some(name.clone()),
@@ -135,7 +145,7 @@ fn menu<R: Runtime>(app: &AppHandle<R>, texts: &Texts) -> tauri::Result<Menu<R>>
             &Item::close_window(app, Some(&texts.close_window))?,
         ],
     )?;
-    Menu::with_items(app, &[&app_menu, &edit, &window])
+    Menu::with_id_and_items(app, code, &[&app_menu, &edit, &window])
 }
 
 #[cfg(test)]
@@ -158,11 +168,14 @@ mod tests {
             (&[], "en"),
         ];
         for (tags, expected) in cases {
-            let texts = Texts::new(Language::Auto, system(tags));
-            assert_eq!(texts.edit, Texts::of(expected).edit, "{tags:?}");
+            assert_eq!(code(Language::Auto, system(tags)), expected, "{tags:?}");
         }
-        let chosen = Texts::new(Language::Pt, system(&["es"]));
-        assert_eq!(chosen.edit, "Editar");
-        assert_eq!(chosen.window, "Janela");
+        assert_eq!(code(Language::Pt, system(&["es"])), "pt");
+    }
+
+    #[test]
+    fn every_language_has_the_texts() {
+        let edit = ["en", "es", "pt"].map(|code| texts(code).edit);
+        assert_eq!(edit, ["Edit", "Edición", "Editar"]);
     }
 }
