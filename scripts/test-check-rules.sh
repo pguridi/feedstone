@@ -238,6 +238,23 @@ rejects "innerHTML in an .mjs file" ui/src/x.mjs <<'EOT'
 element.innerHTML = x;
 EOT
 
+# HTML inserted by a page or script outside the UI, such as the player page.
+rejects "innerHTML in a page of the desktop crate" crates/desktop/src/player.html <<'EOT'
+<script>document.body.innerHTML = location.hash;</script>
+EOT
+rejects "innerHTML in a script at the root" tools/x.js <<'EOT'
+element.innerHTML = x;
+EOT
+accepts "hostile pages used by tests" crates/core/tests/pages/x.html <<'EOT'
+<script>document.body.innerHTML = 1;</script>
+EOT
+accepts "installed packages and build output" ui/node_modules/x/x.js <<'EOT'
+element.innerHTML = x;
+EOT
+accepts "Rust build output" target/doc/x.js <<'EOT'
+element.innerHTML = x;
+EOT
+
 if [ "$failures" -gt 0 ]; then
   echo "$failures failed"
   exit 1

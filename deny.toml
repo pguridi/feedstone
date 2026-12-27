@@ -25,6 +25,9 @@ allow = [
 ]
 # The approved list is wider than what is used today.
 unused-allowed-license = "allow"
+# target-lexicon: Apache-2.0 plus an extra permission, so still permissive. Tauri uses it only while
+# building on Linux. Allowed by the coordinator on 2026-12-27, owner to confirm.
+exceptions = [{ allow = ["Apache-2.0 WITH LLVM-exception"], crate = "target-lexicon" }]
 
 # Our own crates are AGPL. AGPL stays off the list above, so no dependency can bring it in.
 [licenses.private]

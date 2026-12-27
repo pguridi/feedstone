@@ -1,0 +1,69 @@
+// Generated from crates/desktop/src/api.rs. Do not edit: see its test.
+
+export type Home = { priority: Array<Card>, rest: Array<Card>, 
+/**
+ * Where the next page of `rest` starts.
+ */
+next: string | null, canShowMore: boolean, };
+
+export type Page = { items: Array<Card>, next: string | null, };
+
+export type Card = { id: string, title: string, site: string, author: string | null, date: string, tags: Array<string>, read: boolean, saved: boolean, reason: Reason | null, };
+
+export type Reason = { "code": "important_feed" };
+
+export type ArticleView = { id: string, title: string, authors: Array<string>, site: string, url: string | null, published: string | null, updated: string | null, language: string | null, tags: Array<string>, wordCount: number, saved: boolean, done: boolean, isExcerpt: boolean, blocks: Block[], 
+/**
+ * Each distinct address once. The UI opens a link by its position here.
+ */
+links: Array<string>, 
+/**
+ * Each distinct address once. The UI loads an image by its position here.
+ */
+images: Array<string>, };
+
+export type FeedInfo = { id: string, title: string, site: string | null, important: boolean, unread: number, lastError: ErrorCode | null, };
+
+export type Settings = { language: "auto" | "en" | "es" | "pt", theme: "auto" | "light" | "dark", layout: "one_list" | "three_panes", reader: { font: "serif" | "serif_alt" | "sans" | "mono", 
+/**
+ * In pixels, 14 to 26.
+ */
+size: number, 
+/**
+ * In characters, 48 to 90.
+ */
+width: number, 
+/**
+ * Line height, 1.3 to 2.0.
+ */
+spacing: number, background: "auto" | "white" | "sepia" | "night", }, };
+
+export type ErrorCode = "not_a_feed" | "invalid_link" | "blocked_address" | "not_found" | "network" | "timeout" | "too_large" | "refused" | "server" | "storage";
+
+export type Block = { id: number; kind: BlockKind };
+export type BlockKind =
+  | { Paragraph: { text: Inline[] } }
+  | { Heading: { level: number; text: Inline[] } }
+  | { List: { ordered: boolean; items: Block[][] } }
+  | { Quote: { blocks: Block[] } }
+  | { Code: { language: string | null; text: string } }
+  | { Image: { src: string; alt: string; caption: Inline[] } }
+  | { Table: { rows: Cell[][] } }
+  | "Divider"
+  | { Collapsible: { summary: Inline[]; blocks: Block[] } }
+  | { Video: { src: VideoRef } }
+  | { Audio: { src: string } };
+export type Cell = { header: boolean; text: Inline[] };
+export type VideoRef =
+  | { YouTube: { id: string } }
+  | { File: { src: string } }
+  | { Link: { url: string } };
+export type Inline =
+  | { Text: string }
+  | { Strong: Inline[] }
+  | { Emphasis: Inline[] }
+  | { Code: string }
+  | { Link: { url: string; text: Inline[] } }
+  | "LineBreak"
+  | { Sub: Inline[] }
+  | { Sup: Inline[] };

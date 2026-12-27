@@ -1,0 +1,12 @@
+{
+  "common": {
+    "close": "Cerrar",
+    "notifications": "Notificaciones"
+  },
+  "home": {
+    "title": "Inicio",
+    "loading": "Cargando tus artículos",
+    "empty": "Todavía no hay nada para leer",
+    "error": "No se pudieron cargar tus artículos. Cierra feedstone y vuelve a abrirlo."
+  }
+}

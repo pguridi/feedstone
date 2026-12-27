@@ -75,13 +75,12 @@ report "SQL built from text; pass values as parameters:" "$(
 report "crates/core depends on Tauri:" \
   "$(sed 's/#.*//' crates/core/Cargo.toml | grep -nE '(^|[^A-Za-z0-9_-])tauri' | sed 's|^|crates/core/Cargo.toml:|')"
 
-# 4. No HTML inserted in the UI.
-if [ -d ui ]; then
-  report "HTML inserted in the UI:" "$(
-    grep -rniE --exclude-dir=node_modules --exclude-dir=dist \
-      --include='*.ts' --include='*.tsx' --include='*.js' --include='*.jsx' --include='*.mjs' --include='*.html' \
-      'innerHTML|outerHTML|setHTMLUnsafe|insertAdjacentHTML|createContextualFragment|document\.write|srcdoc' ui
-  )"
-fi
+# 4. No HTML inserted by any page or script. Tests of a crate may hold hostile pages.
+report "HTML inserted in a page:" "$(
+  find . \( -name node_modules -o -name dist -o -name target -o -name testset -o -name '.?*' -o -path './crates/*/tests' \) -prune -o \
+    -type f \( -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.jsx' -o -name '*.mjs' -o -name '*.html' \) \
+    -exec grep -niE 'innerHTML|outerHTML|setHTMLUnsafe|insertAdjacentHTML|createContextualFragment|document\.write|srcdoc' /dev/null {} + |
+    sed 's|^\./||'
+)"
 
 exit "$violations"

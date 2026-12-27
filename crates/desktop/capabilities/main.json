@@ -1,0 +1,27 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "What the main window may call: the commands of the contract, and one event.",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "allow-home",
+    "allow-saved",
+    "allow-more-priority",
+    "allow-open-article",
+    "allow-set-done",
+    "allow-set-saved",
+    "allow-open-original",
+    "allow-open-link",
+    "allow-feeds",
+    "allow-add-feed",
+    "allow-remove-feed",
+    "allow-set-feed-important",
+    "allow-refresh",
+    "allow-settings",
+    "allow-save-settings",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
+}

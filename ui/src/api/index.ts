@@ -1,0 +1,37 @@
+import { isTauri } from "@tauri-apps/api/core";
+import { sampleApi } from "./sample";
+import { tauriApi } from "./tauri";
+import type { ArticleView, FeedInfo, Home, Page, Settings } from "./types";
+
+export type * from "./types";
+
+/** Everything the UI can ask for. A call that fails rejects with an `ErrorCode`. */
+export interface Api {
+  /** The cursor pages `rest`, 100 at a time. */
+  home(cursor: string | null): Promise<Home>;
+  saved(cursor: string | null): Promise<Page>;
+  morePriority(): Promise<Home>;
+  /** Marks it read, and loads the full page when only an excerpt is stored. */
+  openArticle(id: string): Promise<ArticleView>;
+  setDone(id: string, done: boolean): Promise<void>;
+  setSaved(id: string, saved: boolean): Promise<void>;
+  openOriginal(id: string): Promise<void>;
+  /** `link` is a position in `ArticleView.links`. */
+  openLink(articleId: string, link: number): Promise<void>;
+  feeds(): Promise<FeedInfo[]>;
+  addFeed(link: string): Promise<FeedInfo>;
+  /** Saved articles stay. */
+  removeFeed(id: string): Promise<void>;
+  setFeedImportant(id: string, important: boolean): Promise<void>;
+  refresh(): Promise<void>;
+  settings(): Promise<Settings>;
+  /** Returns what was stored, with reader values brought within their limits. */
+  saveSettings(settings: Settings): Promise<Settings>;
+  /** Returns a function that stops listening. */
+  onArticlesChanged(callback: () => void): () => void;
+}
+
+/** The real one inside the app, sample data in a browser. */
+export function getApi(): Api {
+  return isTauri() ? tauriApi : sampleApi;
+}

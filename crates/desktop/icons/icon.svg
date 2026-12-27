@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="lapis" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4a67e6"/>
+      <stop offset="1" stop-color="#2438a0"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#lapis)"/>
+  <!-- Three stacked stones: the largest carries the rest. -->
+  <path d="M250 706c0-62 108-98 262-98s262 36 262 98-108 92-262 92-262-30-262-92z" fill="#fff"/>
+  <path d="M318 524c0-52 84-84 200-84s188 32 188 82-78 78-194 78-194-26-194-76z" fill="#fff" fill-opacity=".82"/>
+  <path d="M400 352c0-44 52-74 118-74s110 30 110 72-48 68-116 68-112-24-112-66z" fill="#ffc857"/>
+</svg>

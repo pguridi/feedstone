@@ -1,0 +1,27 @@
+[package]
+name = "feedstone-desktop"
+description = "The feedstone app: a thin Tauri shell over feedstone-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "feedstone"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2.8.1", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Exact: newer versions on crates.io are 3.0 alphas.
+tauri = { version = "=2.13.1", features = [] }
+
+[dev-dependencies]
+tauri = { version = "=2.13.1", features = ["test"] }
+ts-rs = "12"

@@ -1,0 +1,12 @@
+{
+  "common": {
+    "close": "Close",
+    "notifications": "Notifications"
+  },
+  "home": {
+    "title": "Home",
+    "loading": "Loading your articles",
+    "empty": "Nothing to read yet",
+    "error": "Your articles could not be loaded. Quit feedstone and open it again."
+  }
+}

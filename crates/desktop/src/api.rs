@@ -1,0 +1,283 @@
+//! The types the UI and Rust share. `ui/src/api/types.ts` is generated from them.
+
+// Several values are only built once the commands use the core.
+#![allow(dead_code)]
+
+use serde::{Deserialize, Serialize};
+#[cfg(test)]
+use ts_rs::TS;
+
+#[derive(Debug, Default, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub struct Home {
+    pub priority: Vec<Card>,
+    pub rest: Vec<Card>,
+    /// Where the next page of `rest` starts.
+    pub next: Option<String>,
+    pub can_show_more: bool,
+}
+
+#[derive(Debug, Default, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct Page {
+    pub items: Vec<Card>,
+    pub next: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct Card {
+    pub id: String,
+    pub title: String,
+    pub site: String,
+    pub author: Option<String>,
+    pub date: String,
+    pub tags: Vec<String>,
+    pub read: bool,
+    pub saved: bool,
+    pub reason: Option<Reason>,
+}
+
+/// Why an article is in Priority.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(tag = "code", rename_all = "snake_case")]
+pub enum Reason {
+    ImportantFeed,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ArticleView {
+    pub id: String,
+    pub title: String,
+    pub authors: Vec<String>,
+    pub site: String,
+    pub url: Option<String>,
+    pub published: Option<String>,
+    pub updated: Option<String>,
+    pub language: Option<String>,
+    pub tags: Vec<String>,
+    pub word_count: u32,
+    pub saved: bool,
+    pub done: bool,
+    pub is_excerpt: bool,
+    // `feedstone_core::blocks::Block` once phase 1a is merged.
+    #[cfg_attr(test, ts(type = "Block[]"))]
+    pub blocks: Vec<serde_json::Value>,
+    /// Each distinct address once. The UI opens a link by its position here.
+    pub links: Vec<String>,
+    /// Each distinct address once. The UI loads an image by its position here.
+    pub images: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub struct FeedInfo {
+    pub id: String,
+    pub title: String,
+    pub site: Option<String>,
+    pub important: bool,
+    pub unread: u32,
+    pub last_error: Option<ErrorCode>,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct Settings {
+    #[cfg_attr(test, ts(inline))]
+    pub language: Language,
+    #[cfg_attr(test, ts(inline))]
+    pub theme: Theme,
+    #[cfg_attr(test, ts(inline))]
+    pub layout: Layout,
+    #[cfg_attr(test, ts(inline))]
+    pub reader: ReaderSettings,
+}
+
+impl Settings {
+    pub fn clamped(mut self) -> Self {
+        let reader = &mut self.reader;
+        reader.size = reader.size.clamp(14.0, 26.0);
+        reader.width = reader.width.clamp(48.0, 90.0);
+        reader.spacing = reader.spacing.clamp(1.3, 2.0);
+        self
+    }
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum Language {
+    #[default]
+    Auto,
+    En,
+    Es,
+    Pt,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    #[default]
+    Auto,
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum Layout {
+    #[default]
+    OneList,
+    ThreePanes,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct ReaderSettings {
+    #[cfg_attr(test, ts(inline))]
+    pub font: Font,
+    /// In pixels, 14 to 26.
+    pub size: f64,
+    /// In characters, 48 to 90.
+    pub width: f64,
+    /// Line height, 1.3 to 2.0.
+    pub spacing: f64,
+    #[cfg_attr(test, ts(inline))]
+    pub background: Background,
+}
+
+impl Default for ReaderSettings {
+    fn default() -> Self {
+        Self {
+            font: Font::default(),
+            size: 18.0,
+            width: 66.0,
+            spacing: 1.6,
+            background: Background::default(),
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum Font {
+    #[default]
+    Serif,
+    SerifAlt,
+    Sans,
+    Mono,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum Background {
+    #[default]
+    Auto,
+    White,
+    Sepia,
+    Night,
+}
+
+/// Why a command failed. The UI has a text for each.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    NotAFeed,
+    InvalidLink,
+    BlockedAddress,
+    NotFound,
+    Network,
+    Timeout,
+    TooLarge,
+    Refused,
+    Server,
+    Storage,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{env, fs, path::Path};
+
+    use ts_rs::{Config, TS};
+
+    use super::*;
+
+    /// Written by hand from the plan of phase 1a until core exports its own types.
+    const BLOCKS: &str = "\
+export type Block = { id: number; kind: BlockKind };
+export type BlockKind =
+  | { Paragraph: { text: Inline[] } }
+  | { Heading: { level: number; text: Inline[] } }
+  | { List: { ordered: boolean; items: Block[][] } }
+  | { Quote: { blocks: Block[] } }
+  | { Code: { language: string | null; text: string } }
+  | { Image: { src: string; alt: string; caption: Inline[] } }
+  | { Table: { rows: Cell[][] } }
+  | \"Divider\"
+  | { Collapsible: { summary: Inline[]; blocks: Block[] } }
+  | { Video: { src: VideoRef } }
+  | { Audio: { src: string } };
+export type Cell = { header: boolean; text: Inline[] };
+export type VideoRef =
+  | { YouTube: { id: string } }
+  | { File: { src: string } }
+  | { Link: { url: string } };
+export type Inline =
+  | { Text: string }
+  | { Strong: Inline[] }
+  | { Emphasis: Inline[] }
+  | { Code: string }
+  | { Link: { url: string; text: Inline[] } }
+  | \"LineBreak\"
+  | { Sub: Inline[] }
+  | { Sup: Inline[] };
+";
+
+    fn typescript() -> String {
+        let config = Config::default();
+        let types = [
+            Home::decl(&config),
+            Page::decl(&config),
+            Card::decl(&config),
+            Reason::decl(&config),
+            ArticleView::decl(&config),
+            FeedInfo::decl(&config),
+            Settings::decl(&config),
+            ErrorCode::decl(&config),
+        ];
+        let mut file =
+            "// Generated from crates/desktop/src/api.rs. Do not edit: see its test.\n\n"
+                .to_owned();
+        for declaration in types {
+            file += &format!("export {declaration}\n\n");
+        }
+        file + BLOCKS
+    }
+
+    /// Run with `UPDATE_TYPES=1` to write the file after changing a type.
+    #[test]
+    fn typescript_types_are_up_to_date() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/src/api/types.ts");
+        let expected = typescript();
+        if env::var_os("UPDATE_TYPES").is_some() {
+            fs::write(&path, &expected).unwrap();
+        }
+        let current = fs::read_to_string(&path)
+            .unwrap_or_default()
+            .replace("\r\n", "\n");
+        assert!(
+            current == expected,
+            "ui/src/api/types.ts is out of date: run UPDATE_TYPES=1 cargo test -p feedstone-desktop"
+        );
+    }
+}

@@ -1,0 +1,196 @@
+import type { Block, BlockKind, Cell, FeedInfo, Inline } from "./types";
+
+// Invented articles that try to break the layout. All addresses are reserved for examples.
+
+export type SampleArticle = {
+  id: string;
+  feed: string;
+  title: string;
+  authors: string[];
+  date: string;
+  updated?: string;
+  language: string;
+  tags: string[];
+  isExcerpt?: boolean;
+  blocks: Block[];
+};
+
+export const sampleFeeds: Omit<FeedInfo, "unread">[] = [
+  { id: "query", title: "Query Plan", site: "https://query-plan.example/", important: true, lastError: null },
+  { id: "lowlevel", title: "Lowlevel Notes", site: "https://lowlevel.example/", important: true, lastError: null },
+  { id: "desk", title: "Desk Software", site: "https://desk.example/", important: false, lastError: "timeout" },
+  { id: "cuaderno", title: "Cuaderno de Código", site: "https://cuaderno.example/", important: true, lastError: null },
+  { id: "faro", title: "El Faro Técnico", site: "https://faro.example/", important: false, lastError: null },
+  { id: "cafe", title: "Café com Bytes", site: "https://cafe.example/", important: true, lastError: null },
+  { id: "oficina", title: "Oficina Digital", site: "https://oficina.example/", important: false, lastError: null },
+  { id: "daftar", title: "دفتر البرمجة", site: "https://daftar.example/", important: false, lastError: null },
+];
+
+type Text = string | Inline | (string | Inline)[];
+const inline = (text: Text): Inline[] =>
+  (Array.isArray(text) ? text : [text]).map((part) => (typeof part === "string" ? { Text: part } : part));
+const strong = (text: string): Inline => ({ Strong: inline(text) });
+const em = (text: string): Inline => ({ Emphasis: inline(text) });
+const code = (text: string): Inline => ({ Code: text });
+const link = (url: string, text: Text): Inline => ({ Link: { url, text: inline(text) } });
+
+// `number` gives the real IDs.
+const block = (kind: BlockKind): Block => ({ id: 0, kind });
+const p = (...text: (string | Inline)[]) => block({ Paragraph: { text: inline(text) } });
+const h = (level: number, text: Text) => block({ Heading: { level, text: inline(text) } });
+const list = (ordered: boolean, ...items: (string | Block[])[]) =>
+  block({ List: { ordered, items: items.map((item) => (typeof item === "string" ? [p(item)] : item)) } });
+const quote = (...blocks: Block[]) => block({ Quote: { blocks } });
+const pre = (language: string | null, text: string) => block({ Code: { language, text } });
+const image = (src: string, alt: string, caption: Text = []) =>
+  block({ Image: { src, alt, caption: inline(caption) } });
+const table = (header: string[], ...rows: Text[][]) => {
+  const cells = (row: Text[], isHeader: boolean): Cell[] =>
+    row.map((text) => ({ header: isHeader, text: inline(text) }));
+  return block({ Table: { rows: [cells(header, true), ...rows.map((row) => cells(row, false))] } });
+};
+
+/** Gives each block its position, counting nested blocks in reading order. */
+function number(blocks: Block[]): Block[] {
+  let next = 0;
+  const visit = ({ kind }: Block): Block => {
+    const id = next++;
+    if (typeof kind === "string") return { id, kind };
+    if ("List" in kind) {
+      const items = kind.List.items.map((item) => item.map(visit));
+      return { id, kind: { List: { ...kind.List, items } } };
+    }
+    if ("Quote" in kind) return { id, kind: { Quote: { blocks: kind.Quote.blocks.map(visit) } } };
+    if ("Collapsible" in kind) {
+      const inner = kind.Collapsible.blocks.map(visit);
+      return { id, kind: { Collapsible: { ...kind.Collapsible, blocks: inner } } };
+    }
+    return { id, kind };
+  };
+  return blocks.map(visit);
+}
+
+const START = Date.UTC(2026, 11, 27, 9, 30);
+const hoursAgo = (hours: number) => new Date(START - hours * 3_600_000).toISOString();
+
+type Seed = Pick<SampleArticle, "feed" | "title" | "tags" | "blocks"> &
+  Partial<Pick<SampleArticle, "authors" | "isExcerpt">> & { updatedHoursAgo?: number };
+
+const english: Seed[] = [
+  {
+    feed: "lowlevel", title: "Cancellation safety in async Rust, explained with a broken queue",
+    authors: ["Ines Holt"], tags: ["Rust", "async"], updatedHoursAgo: 0.5,
+    blocks: [
+      p("The bug report was short: about one job in ten thousand never ran. ", strong("No error, no retry"), ", nothing in the logs."),
+      h(2, "Where the job went"),
+      p("When one branch of ", code("select!"), " finishes, the other is dropped. If it had already taken a job, the job goes with it."),
+      pre("rust", "tokio::select! {\n    job = queue.pop() => run(job).await,\n    _ = shutdown.recv() => return,\n}\n\n// One very long line, to see how the reader scrolls sideways instead of making the whole page wider than the window it is in."),
+      p("The ", link("https://docs.example/select", ["documentation of ", code("select!")]), " says so, but only ", em("in passing"), ". It is ", link("https://docs.example/select", "worth reading twice"), ", and so is ", link("https://blog.example/ownership", "this post about ownership"), "."),
+      h(3, "The fix"),
+      list(true, "Decide which step owns the job at every moment.", [p("Make sure that owner cannot be dropped:"), list(false, "spawn the work, or", "keep the job in the queue until it is finished.")]),
+      block("Divider"),
+      block({ Collapsible: { summary: inline("The full test"), blocks: [p("It runs for a minute."), pre("rust", "#[tokio::test]\nasync fn no_job_is_lost() {}")] } }),
+    ],
+  },
+  {
+    feed: "query", title: "What we learned moving 4 TB of Postgres to logical replication",
+    authors: ["Tomas Reed", "Aiko Mori"], tags: ["Databases", "Postgres"],
+    blocks: [
+      p("We moved in one weekend, after three months of preparation."),
+      table(["Step", "Size", "Time", "What went wrong", "What we would change"],
+        ["First copy", "4.1 TB", "19 h", "The disk filled up with write-ahead log", "Watch the slot, not only the disk"],
+        ["Catching up", "310 GB", "6 h", "One table had no primary key", [code("REPLICA IDENTITY FULL"), " for that table only"]],
+        ["Switching over", "none", "42 s", "Nothing", "Nothing"]),
+      image("https://images.example/replication-lag.png", "A line falling from six hours to zero", ["Replication lag during the weekend. Source: ", link("https://query-plan.example/data", "our own numbers")]),
+      image("https://images.example/disk.webp", "Disk use over time"),
+      quote(p("The best migration is the one nobody notices."), p("Someone who noticed")),
+    ],
+  },
+  { feed: "query", title: "A visual guide to B-tree page splits", tags: ["Databases"], authors: ["Aiko Mori"], blocks: [
+    p("A page holds a few hundred keys. When it is full, the database cuts it in two and tells the parent."),
+    image("https://images.example/split-1.png", "A full page", "Before"), image("https://images.example/split-2.png", "Two half-full pages", "After"),
+    p("With n keys and a page of size m, the tree is about log", { Sub: inline("m") }, "(n) levels deep: four levels hold 10", { Sup: inline("9") }, " keys."),
+  ] },
+  { feed: "lowlevel", title: `${"A title that never seems to end, because its author wanted to mention every detail of the experiment, ".repeat(3)}and then some`, tags: ["Writing"], blocks: [p("The text itself is short.")] },
+  { feed: "desk", title: "Donaudampfschifffahrtselektrizitätenhauptbetriebswerkbauunterbeamtengesellschaft and other names for a variable", tags: ["Naming"], blocks: [p("https://long.example/", "a".repeat(300))] },
+  { feed: "desk", title: "Why <img src=x onerror=alert(1)> is a fine title", tags: ["Security", "<b>bold</b>"], authors: ["<script>alert(1)</script>"], blocks: [
+    p("Nothing here should run: <img src=x onerror=alert(1)>"), pre("html", "<script>alert(document.cookie)</script>"),
+    p("A link in the text that is not a link: javascript:alert(1)"),
+  ] },
+  { feed: "desk", title: "Tauri plugins from scratch: a menu bar timer", tags: ["Rust", "macOS"], blocks: [
+    p("A timer is the smallest useful thing that lives in the menu bar."), block({ Video: { src: { YouTube: { id: "aaaaaaaaaaa" } } } }), block({ Video: { src: { File: { src: "https://media.example/timer.mp4" } } } }),
+  ] },
+  { feed: "desk", title: "Episode 112: why local-first is hard to sync", tags: ["Local-first", "Podcast"], blocks: [p("An hour about clocks, conflicts and patience."), block({ Audio: { src: "https://media.example/112.mp3" } })] },
+  { feed: "query", title: "Small models are good enough for classification", tags: ["AI"], isExcerpt: true, blocks: [p("We compared five models on ten thousand titles. The smallest was right almost as often as the largest…")] },
+  { feed: "lowlevel", title: "Reading a flame graph without guessing", tags: ["Performance"], blocks: [p("Width is time, height is depth, and colour means nothing."), p("Start from the widest box that is yours.")] },
+  { feed: "lowlevel", title: "The cache line you share by accident", tags: ["Performance", "CPU"], blocks: [p("Two counters, two threads, one cache line: eight times slower."), pre("c", "struct {\n  _Alignas(64) long a;\n  _Alignas(64) long b;\n};")] },
+  { feed: "query", title: "Your index is not used, and that is fine", tags: ["Databases", "SQL"], blocks: [p("For a table that fits in a few pages, reading all of it is faster.")] },
+  { feed: "desk", title: "Notes on designing for one user", tags: ["Design"], blocks: [p("You can skip the settings page."), p("You cannot skip the undo button.")] },
+  { feed: "desk", title: "OK", tags: [], blocks: [p("A very short title.", "LineBreak", "And a line break.")] },
+];
+
+const spanish: Seed[] = [
+  { feed: "cuaderno", title: "Cómo depurar una consulta lenta sin perder la tarde", authors: ["Lucía Ferreyra"], tags: ["Bases de datos", "SQL"], blocks: [
+    p("Antes de tocar un índice, conviene mirar ", strong("el plan completo"), "."), pre("sql", "EXPLAIN (ANALYZE, BUFFERS)\nTABLE pedidos;"),
+    h(2, "Tres preguntas"), list(true, "¿Cuántas filas se leen?", "¿Cuántas se descartan?", "¿La estimación se parece a la realidad?"),
+    p("El ", link("https://cuaderno.example/planes", "artículo anterior"), " explica cómo leer cada nodo."),
+  ] },
+  { feed: "cuaderno", title: "Qué cambia en WebKit este otoño", tags: ["Web"], updatedHoursAgo: 3, blocks: [p("Menos prefijos, mejores tipografías y un inspector más rápido."), table(["Función", "Estado"], ["Consultas de contenedor", "Disponible"], ["Posición de anclas", "En pruebas"])] },
+  { feed: "cuaderno", title: "Una introducción amable a los tipos algebraicos", authors: ["Bruno Paz"], tags: ["Tipos"], blocks: [p("Un tipo suma dice «esto o aquello»; un tipo producto dice «esto y aquello».")] },
+  { feed: "cuaderno", title: "Dejé de usar microservicios y no pasó nada", tags: ["Arquitectura"], blocks: [quote(p("Si dos servicios se despliegan siempre juntos, son uno solo.")), p("Volvimos a un único proceso en dos semanas.")] },
+  { feed: "cuaderno", title: "Pruebas que fallan por la razón correcta", tags: ["Pruebas"], blocks: [p("Una prueba que nunca falló no demostró nada todavía.")] },
+  { feed: "cuaderno", title: "El orden alfabético no existe", authors: ["Lucía Ferreyra"], tags: ["Unicode"], blocks: [p("La eñe va después de la ene, salvo cuando no: depende del idioma y del año.")] },
+  { feed: "faro", title: "El teclado que armé en un fin de semana largo", tags: ["Hardware"], blocks: [image("https://images.example/teclado.jpg", "Un teclado sin tapa", "Faltan dos teclas, y no aparecen."), p("La parte difícil fue elegir la fuente de las teclas.")] },
+  { feed: "faro", title: "Energía solar en el balcón: seis meses de datos", tags: ["Energía"], blocks: [table(["Mes", "kWh"], ["Mayo", "31,4"], ["Junio", "27,9"], ["Julio", "29,2"])] },
+  { feed: "faro", title: "Guía breve para respaldar tus fotos", tags: ["Copias"], isExcerpt: true, blocks: [p("Tres copias, dos medios distintos, una fuera de casa. El resto del artículo está en el sitio original…")] },
+  { feed: "faro", title: "Los satélites que ya nadie controla", tags: ["Espacio"], blocks: [p("Siguen en órbita, transmiten de vez en cuando y nadie les contesta.")] },
+  { feed: "faro", title: "¿Cuánto pesa realmente una página web?", tags: ["Web", "Rendimiento"], blocks: [p("Medimos cien portadas. La mediana supera los dos megabytes.")] },
+  { feed: "faro", title: "Reparar en lugar de reemplazar", tags: ["Reparación"], blocks: [p("Un destornillador, paciencia y un manual de 1998.")] },
+  { feed: "faro", title: "Un reloj que solo muestra los minutos", tags: ["Diseño"], blocks: [p("La hora, dice su autora, ya la sabes.")] },
+  { feed: "faro", title: "Notas sobre el silencio en las interfaces", tags: ["Diseño"], blocks: [p("Cada aviso le quita fuerza al siguiente.")] },
+];
+
+const portuguese: Seed[] = [
+  { feed: "cafe", title: "Medindo latência do jeito certo", authors: ["Davi Nogueira"], tags: ["Desempenho"], blocks: [
+    p("A média esconde o problema. Olhe o ", code("p99"), " e, depois, o pior caso."), h(2, "O que medir"),
+    list(false, "O tempo até o primeiro byte", "O tempo até a tela ficar útil", [p("O que o usuário percebe, que é "), quote(p("quase sempre outra coisa"))]),
+    pre("python", "def p99(tempos):\n    return sorted(tempos)[int(len(tempos) * 0.99)]"),
+  ] },
+  { feed: "cafe", title: "SQLite em produção: três anos depois", authors: ["Marina Campos"], tags: ["Bancos de dados"], updatedHoursAgo: 2, blocks: [p("Um arquivo, um processo, nenhuma chamada de madrugada."), image("https://images.example/sqlite.png", "Um gráfico quase plano", "Leituras por segundo")] },
+  { feed: "cafe", title: "Por que a sua fila precisa de um limite", tags: ["Arquitetura"], blocks: [p("Uma fila sem limite só adia a queda, e a torna maior.")] },
+  { feed: "cafe", title: "Um compilador em quinhentas linhas", tags: ["Compiladores"], blocks: [pre("rust", "enum Expr {\n    Num(i64),\n    Soma(Box<Expr>, Box<Expr>),\n}"), p("O resto são detalhes, e os detalhes são o trabalho.")] },
+  { feed: "cafe", title: "Não confie no relógio da máquina", tags: ["Sistemas"], blocks: [p("Ele anda para trás mais vezes do que você imagina.")] },
+  { feed: "cafe", title: "Lendo código dos outros sem sofrer", tags: ["Carreira"], isExcerpt: true, blocks: [p("Comece pelos testes, siga pelos nomes e deixe os comentários para o fim…")] },
+  { feed: "oficina", title: "Impressão 3D para quem só quer consertar a gaveta", tags: ["Impressão 3D"], blocks: [p("A peça custou oito centavos e quatro tentativas."), image("https://images.example/gaveta.jpg", "Um trilho de gaveta impresso")] },
+  { feed: "oficina", title: "Como escolher um monitor sem enlouquecer", tags: ["Hardware"], blocks: [table(["Tamanho", "Resolução", "Vale a pena?"], ["24 pol.", "1080p", "Para começar"], ["27 pol.", "4K", "Sim"])] },
+  { feed: "oficina", title: "Rádio amador em 2026: ainda vale?", tags: ["Rádio"], blocks: [p("Vale, principalmente quando a internet cai.")] },
+  { feed: "oficina", title: "A luminária que acorda com o sol", tags: ["Automação"], blocks: [p("Um sensor, um relé e muita fita isolante."), block({ Video: { src: { Link: { url: "https://video.example/luminaria" } } } })] },
+  { feed: "oficina", title: "Cinco atalhos que uso todo dia", tags: ["Produtividade"], blocks: [list(true, "Buscar", "Voltar", "Desfazer", "Refazer", "Fechar tudo")] },
+  { feed: "oficina", title: "O disco velho ainda serve", tags: ["Reaproveitar"], blocks: [p("Serve para cópias de segurança, desde que não seja a única.")] },
+  { feed: "oficina", title: "Ferramentas que eu compraria de novo", tags: ["Ferramentas"], blocks: [p("Só duas, e nenhuma tem bateria.")] },
+  { feed: "oficina", title: "Aprendendo a soldar aos sessenta", tags: ["Eletrônica"], blocks: [p("Minha mãe queimou menos dedos do que eu.")] },
+];
+
+const arabic: Seed[] = [
+  { feed: "daftar", title: "كيف تعمل فهارس قواعد البيانات من الداخل", authors: ["سلمى حداد"], tags: ["قواعد البيانات", "SQL"], blocks: [
+    p("الفهرس نسخة مرتبة من جزء من الجدول، تسمح لقاعدة البيانات بالوصول إلى الصف دون قراءة كل شيء."),
+    h(2, "متى يكون الفهرس مفيدًا؟"), list(false, "عندما تبحث عن صفوف قليلة", "عندما تحتاج إلى النتائج مرتبة"),
+    p("الأمر ", code("EXPLAIN"), " يوضح ما يحدث فعلًا."), pre("sql", "EXPLAIN TABLE users;"),
+  ] },
+  { feed: "daftar", title: "تجربتي مع Rust بعد عام كامل", tags: ["Rust"], blocks: [p("المترجم صارم في البداية، ثم يصبح زميلًا يراجع عملك.")] },
+];
+
+const pools: [string, Seed[]][] = [["en", english], ["es", spanish], ["pt", portuguese], ["ar", arabic]];
+
+/** Mixed by language, a little further apart each time, over about ten days. */
+export const sampleArticles: SampleArticle[] = pools.flatMap(([language, seeds], pool) =>
+  seeds.map(({ updatedHoursAgo, authors = [], blocks, ...seed }, i) => ({
+    ...seed,
+    id: `${language}-${i + 1}`,
+    language,
+    authors,
+    date: hoursAgo(1 + i * i * 1.3 + pool * 0.4),
+    ...(updatedHoursAgo !== undefined && { updated: hoursAgo(updatedHoursAgo) }),
+    blocks: number(blocks),
+  })),
+);
