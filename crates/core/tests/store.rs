@@ -8,8 +8,8 @@ use feedstone_core::extract::convert::convert_html;
 use feedstone_core::extract::metadata::{ArticleDate, Metadata, Origin, Sourced};
 use feedstone_core::extract::tags::{PublisherTag, clean_tags};
 use feedstone_core::store::{
-    Article, ContentSource, Feed, FetchState, NewItem, Saved, Skipped, Store, StoreError,
-    normalize_link,
+    Article, ContentSource, Feed, FeedVersion, FetchState, NewItem, Saved, Skipped, Store,
+    StoreError, normalize_link,
 };
 use jiff::{SignedDuration, Timestamp};
 use url::Url;
@@ -58,12 +58,21 @@ impl TestStore {
 
     /// Saves the page of an article, as when it is opened.
     fn save_page(&self, id: Uuid) {
-        let blocks = page_blocks();
-        let text = plain_text(&blocks);
-        let tags = tags(&["page tag"]);
         let version = self.article(id).feed_version;
+        self.save_page_as(id, version, full_metadata(), &["page tag"], page_blocks());
+    }
+
+    fn save_page_as(
+        &self,
+        id: Uuid,
+        version: FeedVersion,
+        metadata: Metadata,
+        page_tags: &[&str],
+        blocks: Vec<Block>,
+    ) {
+        let text = plain_text(&blocks);
         self.store
-            .save_page(id, version, full_metadata(), tags, blocks, text)
+            .save_page(id, version, metadata, tags(page_tags), blocks, text)
             .unwrap();
     }
 
@@ -115,14 +124,15 @@ fn tags(names: &[&str]) -> Vec<PublisherTag> {
     clean_tags(names.iter().map(|name| name.to_string()))
 }
 
+fn paragraph(text: String) -> Vec<Block> {
+    let text = vec![Inline::Text(text)];
+    let kind = BlockKind::Paragraph { text };
+    vec![Block { id: 0, kind }]
+}
+
 /// An item with a title and a paragraph, whose link is made from its key.
 fn item(feed_id: Uuid, key: &str) -> NewItem {
-    let blocks = vec![Block {
-        id: 0,
-        kind: BlockKind::Paragraph {
-            text: vec![Inline::Text(format!("Text of {key}"))],
-        },
-    }];
+    let blocks = paragraph(format!("Text of {key}"));
     NewItem {
         feed_id,
         item_key: key.into(),
@@ -287,17 +297,13 @@ fn an_edit_is_seen_at_once_and_makes_the_page_outdated() {
     let mut first = published(item(feed, "Tpyo title"), "2024-01-01T00:00:00Z");
     first.tags = tags(&["first"]);
     let id = t.created(first);
-    let blocks = page_blocks();
-    let text = plain_text(&blocks);
     let version = t.article(id).feed_version;
     // The page itself says neither a title nor a date.
     let page = Metadata {
         description: sourced("From the page".into(), Origin::Meta),
         ..Metadata::default()
     };
-    t.store
-        .save_page(id, version, page, tags(&["page tag"]), blocks, text)
-        .unwrap();
+    t.save_page_as(id, version, page, &["page tag"], page_blocks());
 
     let edited = || {
         let mut edited = published(item(feed, "Tpyo title"), "2025-01-01T00:00:00Z");
@@ -338,26 +344,12 @@ fn a_page_loaded_before_an_edit_is_kept_but_outdated() {
     t.store.save_item(edited).unwrap();
     assert_ne!(t.article(id).feed_version, version);
 
-    let blocks = page_blocks();
-    let text = plain_text(&blocks);
-    t.store
-        .save_page(id, version, full_metadata(), vec![], blocks, text)
-        .unwrap();
+    t.save_page_as(id, version, full_metadata(), &[], page_blocks());
     let article = t.article(id);
     assert_eq!(article.blocks, page_blocks());
     assert_eq!(article.tags, tags(&["edited"]));
     assert!(article.page_outdated);
-    let version = article.feed_version;
-    t.store
-        .save_page(
-            id,
-            version,
-            full_metadata(),
-            vec![],
-            page_blocks(),
-            String::new(),
-        )
-        .unwrap();
+    t.save_page(id);
     assert!(!t.article(id).page_outdated);
 }
 
@@ -380,11 +372,7 @@ fn the_more_complete_text_is_shown() {
     // Either side may change which one is more complete.
     let mut full = page_blocks();
     full.extend(long(200).blocks);
-    let text = plain_text(&full);
-    let version = article.feed_version;
-    t.store
-        .save_page(id, version, full_metadata(), vec![], full.clone(), text)
-        .unwrap();
+    t.save_page_as(id, article.feed_version, full_metadata(), &[], full.clone());
     assert_eq!(t.article(id).blocks, full);
     t.store.save_item(long(300)).unwrap();
     assert_eq!(t.article(id).blocks, long(300).blocks);
@@ -411,6 +399,18 @@ fn saving_pages_never_changes_which_tags_are_site_wide() {
     assert_eq!(t.tags(id), ["own", "Page only"]);
     assert_eq!(t.tags(other), ["Page only"]);
     assert_eq!(t.tags(untouched), [""; 0]);
+}
+
+#[test]
+fn a_tag_of_a_page_does_not_count_as_one_of_the_feed() {
+    let t = TestStore::new();
+    // One more item with the tag would hide it.
+    save_tagged(&t, 10, 5);
+    let latest = t.store.latest(100).unwrap();
+    let untagged = latest.iter().find(|one| one.tags.is_empty()).unwrap().id;
+    let version = t.article(untagged).feed_version;
+    t.save_page_as(untagged, version, Metadata::default(), &["Site"], vec![]);
+    assert_eq!(t.tags(untagged), ["Site"]);
 }
 
 #[test]
@@ -576,6 +576,22 @@ fn a_podcast_that_repeats_its_title_keeps_its_episodes() {
     assert_eq!(renamed.unwrap(), Saved::Unchanged(first));
     let renamed = t.store.save_item(published(bulletin("4"), tuesday));
     assert_eq!(renamed.unwrap(), Saved::Unchanged(second));
+}
+
+#[test]
+fn an_edited_item_is_found_by_its_new_date() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let entry = |key: &str, at: &str| NewItem {
+        item_key: key.into(),
+        ..published(item(feed, "a"), at)
+    };
+    let (monday, tuesday) = ("2026-12-21T08:00:00Z", "2026-12-22T08:00:00Z");
+    let id = t.created(entry("1", monday));
+    let edited = t.store.save_item(entry("1", tuesday)).unwrap();
+    assert_eq!(edited, Saved::Updated(id));
+    let renamed = t.store.save_item(entry("2", tuesday)).unwrap();
+    assert_eq!(renamed, Saved::Unchanged(id));
 }
 
 #[test]
@@ -948,12 +964,7 @@ fn a_summary_has_the_site_name() {
 
 /// An item whose text has this many words.
 fn long(feed: Uuid, words: usize) -> NewItem {
-    let blocks = vec![Block {
-        id: 0,
-        kind: BlockKind::Paragraph {
-            text: vec![Inline::Text("word ".repeat(words))],
-        },
-    }];
+    let blocks = paragraph("word ".repeat(words));
     let mut long = item(feed, "a");
     long.metadata.word_count = u32::try_from(words).unwrap();
     long.text = plain_text(&blocks);
@@ -1084,6 +1095,7 @@ fn a_damaged_page_is_loaded_again() {
         assert_eq!(article.content_source, ContentSource::Feed, "{damage}");
         assert_eq!(article.metadata, before.metadata);
         assert_eq!(article.blocks, before.blocks);
+        assert_eq!(article.tags, before.tags);
         assert_eq!(t.titles().len(), 1, "{damage}");
 
         let edited = NewItem {

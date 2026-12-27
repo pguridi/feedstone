@@ -125,43 +125,18 @@ impl Store {
             params![feed, item.item_key, normalized_link, title_key, published],
         )?;
         let own_row = same_key.as_ref().map(|known| known.row);
-        let mut known = same_key;
-        if known.is_none() {
-            known = find_item(
+        let known = match same_key {
+            Some(known) => Some(known),
+            None => find_by_link(
                 &tx,
-                "SELECT id, article_id, fingerprint FROM item
-                 WHERE feed_id = ?1 AND normalized_link = ?2 AND title_key = ?3
-                     AND published IS ?4
-                 ORDER BY id DESC
-                 LIMIT 1",
-                params![feed, normalized_link, title_key, published],
-            )?;
-        }
-        if known.is_none() {
-            // In a query of its own, because with `OR` SQLite would read every episode.
-            let one_has_no_date = match published {
-                Some(_) => {
-                    "SELECT id, article_id, fingerprint FROM item
-                     WHERE feed_id = ?1 AND normalized_link = ?2 AND title_key = ?3
-                         AND published IS NULL
-                     ORDER BY id DESC
-                     LIMIT 1"
-                }
-                None => {
-                    "SELECT id, article_id, fingerprint FROM item
-                     WHERE feed_id = ?1 AND normalized_link = ?2 AND title_key = ?3
-                     ORDER BY id DESC
-                     LIMIT 1"
-                }
-            };
-            known = find_item(
-                &tx,
-                one_has_no_date,
-                params![feed, normalized_link, title_key],
-            )?;
-        }
+                &feed,
+                normalized_link.as_deref(),
+                title_key.as_deref(),
+                &published,
+            )?,
+        };
 
-        let saved = match known {
+        let saved = match &known {
             None => Saved::Created(Uuid::now_v7()),
             Some(known) if known.fingerprint == fingerprint => Saved::Unchanged(known.article),
             Some(known) => Saved::Updated(known.article),
@@ -174,7 +149,10 @@ impl Store {
             )?
             .execute(params![Id(id), Time(Timestamp::now())])?;
         }
-        let stored = readable(version(&tx, id, ContentSource::Feed))?.flatten();
+        let stored = match known {
+            Some(_) => readable(version(&tx, id, ContentSource::Feed))?.flatten(),
+            None => None,
+        };
         let is_unchanged = matches!(saved, Saved::Unchanged(_));
         // An article that is damaged is saved again.
         if !is_unchanged || stored.is_none() || !lists_are_readable(&tx, id)? {
@@ -189,55 +167,37 @@ impl Store {
                 },
             };
             if let Some(stored) = stored {
-                let words = count_words(&stored.content.text);
-                if count_words(&version.content.text).saturating_mul(2) < words {
-                    version.metadata.word_count = words;
-                    version.block_format = stored.block_format;
-                    version.content = stored.content;
-                }
+                version.keep_longer_text(stored);
             }
             save_version(&tx, id, ContentSource::Feed, &version)?;
         }
 
-        match own_row {
-            // The link may differ even in an unchanged entry, in what `normalize_link` removes.
-            Some(row) => tx
-                .prepare_cached(
-                    "UPDATE item SET
-                         link = ?2,
-                         normalized_link = ?3,
-                         title_key = ?4,
-                         published = ?5,
-                         fingerprint = ?6
-                     WHERE id = ?1 AND (fingerprint <> ?6 OR link IS NOT ?2)",
-                )?
-                .execute(params![
-                    row,
-                    link,
-                    normalized_link,
-                    title_key,
-                    published,
-                    fingerprint
-                ])?,
-            None => tx
-                .prepare_cached(
-                    "INSERT INTO item (
-                         feed_id, item_key, article_id, link, normalized_link, title_key,
-                         published, fingerprint
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                )?
-                .execute(params![
-                    feed,
-                    item.item_key,
-                    Id(id),
-                    link,
-                    normalized_link,
-                    title_key,
-                    published,
-                    fingerprint
-                ])
-                .map_err(not_found)?,
-        };
+        // The link may differ even in an unchanged entry, in what `normalize_link` removes.
+        tx.prepare_cached(
+            "INSERT INTO item (
+                 id, feed_id, item_key, article_id, link, normalized_link, title_key, published,
+                 fingerprint
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT (id) DO UPDATE SET
+                 link = excluded.link,
+                 normalized_link = excluded.normalized_link,
+                 title_key = excluded.title_key,
+                 published = excluded.published,
+                 fingerprint = excluded.fingerprint
+             WHERE fingerprint <> excluded.fingerprint OR link IS NOT excluded.link",
+        )?
+        .execute(params![
+            own_row,
+            feed,
+            item.item_key,
+            Id(id),
+            link,
+            normalized_link,
+            title_key,
+            published,
+            fingerprint
+        ])
+        .map_err(not_found)?;
         tx.commit()?;
         Ok(saved)
     }
@@ -276,47 +236,46 @@ impl Store {
             return Ok(None);
         };
         let page = readable(version(&conn, id, ContentSource::Page))?.flatten();
-        let tags = shown_tags(&conn, id, &mut HashMap::new())?;
-        let feed_version = feed.feed_version;
-        let content_source = match page {
-            Some(_) => ContentSource::Page,
-            None => ContentSource::Feed,
-        };
-        let page_outdated = page
-            .as_ref()
-            .is_some_and(|page| page.feed_version != feed_version);
-        let (metadata, content) = match page {
-            None => (feed.metadata, feed.content),
-            Some(page) => {
-                let mut metadata = merge(page.metadata, feed.metadata);
-                let content = more_complete(page.content, feed.content);
-                metadata.word_count = count_words(&content.text);
-                (metadata, content)
-            }
-        };
+        let mut tags = feed.tags;
+        if let Some(page) = &page {
+            tags.extend_from_slice(&page.tags);
+        }
+        let tags = without_site_wide(&conn, id, tags, &mut HashMap::new())?;
         // The newest item has the ID that the feed uses now.
-        let article = conn.query_row(
+        let (Id(feed_id), item_key, link) = conn.query_row(
             "SELECT feed_id, item_key, link FROM item
              WHERE article_id = ?1
              ORDER BY id DESC
              LIMIT 1",
             [Id(id)],
-            |row| {
-                Ok(Article {
-                    id,
-                    feed_id: row.get::<_, Id>(0)?.0,
-                    item_key: row.get(1)?,
-                    link: row.get::<_, Option<Link>>(2)?.map(|link| link.0),
-                    content_source,
-                    page_outdated,
-                    feed_version,
-                    metadata,
-                    tags,
-                    blocks: content.blocks,
-                })
-            },
+            |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, Option<Link>>(2)?)),
         )?;
-        Ok(Some(article))
+        // Comparing two long texts takes a while.
+        drop(conn);
+
+        let feed_version = feed.feed_version;
+        let (content_source, page_outdated, metadata, content) = match page {
+            None => (ContentSource::Feed, false, feed.metadata, feed.content),
+            Some(page) => {
+                let page_outdated = page.feed_version != feed_version;
+                let mut metadata = merge(page.metadata, feed.metadata);
+                let content = more_complete(page.content, feed.content);
+                metadata.word_count = count_words(&content.text);
+                (ContentSource::Page, page_outdated, metadata, content)
+            }
+        };
+        Ok(Some(Article {
+            id,
+            feed_id,
+            item_key,
+            link: link.map(|link| link.0),
+            content_source,
+            page_outdated,
+            feed_version,
+            metadata,
+            tags,
+            blocks: content.blocks,
+        }))
     }
 
     /// The newest articles, by `sort_date`. Damaged ones are left out: see `skipped`.
@@ -342,7 +301,11 @@ impl Store {
         let mut site_wide = HashMap::new();
         let summaries = rows.map(|row| {
             let mut summary = row?;
-            summary.tags = shown_tags(&conn, summary.id, &mut site_wide)?;
+            let mut tags = tags(&conn, summary.id, ContentSource::Feed)?;
+            // Those of a damaged page come back when it is loaded again.
+            let page = readable(self::tags(&conn, summary.id, ContentSource::Page))?;
+            tags.extend(page.unwrap_or_default());
+            summary.tags = without_site_wide(&conn, summary.id, tags, &mut site_wide)?;
             Ok(summary)
         });
         let (latest, skipped) = collect_readable(summaries)?;
@@ -403,7 +366,6 @@ fn to_sql_error(error: serde_json::Error) -> rusqlite::Error {
 }
 
 /// What is stored about an item that was saved before.
-#[derive(Clone, Copy)]
 struct KnownItem {
     row: i64,
     article: Uuid,
@@ -426,6 +388,42 @@ fn find_item(
         .optional()
 }
 
+/// Finds the newest item with this link and title, whose date is the same or is missing on one side.
+fn find_by_link(
+    conn: &Connection,
+    feed: &Id,
+    link: Option<&str>,
+    title_key: Option<&str>,
+    published: &Option<Time>,
+) -> rusqlite::Result<Option<KnownItem>> {
+    let with_date = |date: &Option<Time>| {
+        find_item(
+            conn,
+            "SELECT id, article_id, fingerprint FROM item
+             WHERE feed_id = ?1 AND normalized_link = ?2 AND title_key = ?3 AND published IS ?4
+             ORDER BY id DESC
+             LIMIT 1",
+            params![feed, link, title_key, date],
+        )
+    };
+    let same_date = with_date(published)?;
+    if same_date.is_some() {
+        return Ok(same_date);
+    }
+    // In a query of its own, because with `OR` SQLite would read every episode of a podcast.
+    match published {
+        Some(_) => with_date(&None),
+        None => find_item(
+            conn,
+            "SELECT id, article_id, fingerprint FROM item
+             WHERE feed_id = ?1 AND normalized_link = ?2 AND title_key = ?3
+             ORDER BY id DESC
+             LIMIT 1",
+            params![feed, link, title_key],
+        ),
+    }
+}
+
 /// What a feed or a page says about an article, as it was given.
 struct Version {
     feed_version: FeedVersion,
@@ -433,6 +431,18 @@ struct Version {
     tags: Vec<PublisherTag>,
     block_format: u32,
     content: Extracted,
+}
+
+impl Version {
+    /// Keeps the stored text when less than half of its words are left: the feed probably cut it.
+    fn keep_longer_text(&mut self, stored: Version) {
+        let words = count_words(&stored.content.text);
+        if count_words(&self.content.text).saturating_mul(2) < words {
+            self.metadata.word_count = words;
+            self.block_format = stored.block_format;
+            self.content = stored.content;
+        }
+    }
 }
 
 /// Saves one version of an article over the one of the same source.
@@ -472,10 +482,8 @@ fn save_version(
 
 /// Works out again what the lists show of an article. What is damaged counts as missing.
 fn update_lists(tx: &Transaction, id: Uuid) -> Result<(), StoreError> {
-    let feed = readable(metadata(tx, id, ContentSource::Feed))?.flatten();
-    let page = readable(metadata(tx, id, ContentSource::Page))?.flatten();
-    let feed = feed.unwrap_or_default();
-    let shown = match page {
+    let feed = metadata(tx, id, ContentSource::Feed)?.unwrap_or_default();
+    let shown = match metadata(tx, id, ContentSource::Page)? {
         Some(page) => merge(page, feed),
         None => feed,
     };
@@ -548,6 +556,7 @@ fn version(
     .optional()
 }
 
+/// `None` when it is missing or damaged.
 fn metadata(
     conn: &Connection,
     id: Uuid,
@@ -558,8 +567,8 @@ fn metadata(
             "SELECT metadata FROM article_content WHERE article_id = ?1 AND source = ?2",
         )?
         .query_row(params![Id(id), source], |row| row.get(0))
-        .optional()?;
-    Ok(found.map(|Json(metadata)| metadata))
+        .optional();
+    Ok(readable(found)?.flatten().map(|Json(metadata)| metadata))
 }
 
 fn value<T>(field: &Option<Sourced<T>>) -> Option<&T> {
@@ -581,19 +590,16 @@ fn tags(conn: &Connection, id: Uuid, source: ContentSource) -> rusqlite::Result<
     .collect()
 }
 
-/// The tags of the feed and the page, without those that are site-wide in any of the article's
-/// feeds. `known` keeps the site-wide tags of each feed between calls.
-fn shown_tags(
+/// Leaves out the tags that are site-wide in any of the article's feeds, and repeated ones. `known`
+/// keeps the site-wide tags of each feed between calls.
+fn without_site_wide(
     conn: &Connection,
     id: Uuid,
+    mut tags: Vec<PublisherTag>,
     known: &mut HashMap<Uuid, HashSet<String>>,
 ) -> rusqlite::Result<Vec<PublisherTag>> {
-    let mut both = tags(conn, id, ContentSource::Feed)?;
-    // Those of a damaged page come back when it is loaded again.
-    let page = readable(tags(conn, id, ContentSource::Page))?;
-    both.extend(page.unwrap_or_default());
-    if both.is_empty() {
-        return Ok(both);
+    if tags.is_empty() {
+        return Ok(tags);
     }
     let mut statement =
         conn.prepare_cached("SELECT DISTINCT feed_id FROM item WHERE article_id = ?1")?;
@@ -604,9 +610,9 @@ fn shown_tags(
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => entry.insert(site_wide_tags(conn, feed)?),
         };
-        both.retain(|tag| !site_wide.contains(&tag.key));
+        tags.retain(|tag| !site_wide.contains(&tag.key));
     }
-    Ok(clean_tags(both.into_iter().map(|tag| tag.display)))
+    Ok(clean_tags(tags.into_iter().map(|tag| tag.display)))
 }
 
 /// The keys of the feed's site-wide tags. Only what the feed says counts. Worked out when reading,
@@ -658,16 +664,6 @@ impl ToSql for ContentSource {
             ContentSource::Page => "page",
         };
         name.to_sql(to)
-    }
-}
-
-impl FromSql for ContentSource {
-    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
-        match value.as_str()? {
-            "feed" => Ok(ContentSource::Feed),
-            "page" => Ok(ContentSource::Page),
-            _ => Err(FromSqlError::InvalidType),
-        }
     }
 }
 
