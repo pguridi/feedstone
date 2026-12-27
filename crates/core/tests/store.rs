@@ -1181,6 +1181,21 @@ fn a_page_is_never_shown_under_another_story() {
     }
 }
 
+#[test]
+fn a_corrected_title_is_shown_over_that_of_the_old_page() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let link = "https://n.example/a";
+    let id = with_page(&t, story(feed, "Tpyo", link, MONDAY));
+    assert_eq!(t.titles(), ["Title of the page"]);
+    t.store
+        .save_item(story(feed, "Typo", link, MONDAY))
+        .unwrap();
+    assert_eq!(t.article(id).metadata.title.unwrap().value, "Typo");
+    assert_eq!(t.titles(), ["Typo"]);
+    assert_eq!(t.article(id).blocks, long_page());
+}
+
 /// Then its tags are still there, and the lists must not fail.
 #[test]
 fn a_list_leaves_out_what_is_left_of_a_damaged_page() {
