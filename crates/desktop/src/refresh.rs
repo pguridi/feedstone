@@ -84,15 +84,12 @@ impl Backend {
         for feed in self.store.feeds()? {
             // Another refresh may have fetched it while this one waited.
             let last = fetched.get(&feed.id);
-            let is_new = last.is_none_or(|at| *at < asked);
-            let wants = || {
-                // A state that cannot be read must not keep a feed from being fetched.
-                let state = self.store.fetch_state(feed.id).unwrap_or_default();
-                let was_offline = state.last_error == Some(FeedError::Network)
-                    && last.is_none_or(|at| at.elapsed() >= OFFLINE_RETRY);
-                which == Which::All || is_due(&state, now) || was_offline
-            };
-            if is_new && wants() {
+            if last.is_some_and(|at| *at >= asked) {
+                continue;
+            }
+            // A state that cannot be read must not keep a feed from being fetched.
+            let state = || self.store.fetch_state(feed.id).unwrap_or_default();
+            if which == Which::All || is_due(&state(), now, last.map(Instant::elapsed)) {
                 feeds.push(feed.id);
             }
         }
@@ -115,11 +112,13 @@ impl Backend {
     }
 }
 
-/// A time that is too far away comes from a wrong clock.
-fn is_due(state: &FetchState, now: Timestamp) -> bool {
-    state
-        .next_at
-        .is_none_or(|next| next <= now || next.duration_since(now) > LONGEST_WAIT)
+/// `since` is how long ago the feed was last fetched, if it was since the start of the app. A time
+/// that is too far away comes from a wrong clock.
+fn is_due(state: &FetchState, now: Timestamp, since: Option<Duration>) -> bool {
+    let was_offline = state.last_error == Some(FeedError::Network);
+    let is_time = |next: Timestamp| next <= now || next.duration_since(now) > LONGEST_WAIT;
+    state.next_at.is_none_or(is_time)
+        || was_offline && since.is_none_or(|since| since >= OFFLINE_RETRY)
 }
 
 /// Works on every feed, a few at once. One that panics stops no other.
@@ -177,6 +176,7 @@ mod tests {
                     ..FetchState::default()
                 },
                 now,
+                None,
             )
         };
         assert!(due(None));
@@ -185,5 +185,27 @@ mod tests {
         assert!(!due(Some("2026-12-27T10:00:01Z")));
         assert!(!due(Some("2026-12-28T10:00:00Z")));
         assert!(due(Some("2027-12-27T10:00:00Z")));
+    }
+
+    #[test]
+    fn a_feed_that_could_not_be_reached_does_not_wait_longer_and_longer() {
+        let now: Timestamp = "2026-12-27T10:00:00Z".parse().unwrap();
+        let due = |error, minutes: Option<u64>| {
+            let state = FetchState {
+                next_at: Some(now + SignedDuration::from_hours(8)),
+                last_error: Some(error),
+                ..FetchState::default()
+            };
+            is_due(
+                &state,
+                now,
+                minutes.map(|minutes| Duration::from_secs(minutes * 60)),
+            )
+        };
+        assert!(due(FeedError::Network, None), "at the start of the app");
+        assert!(!due(FeedError::Network, Some(4)));
+        assert!(due(FeedError::Network, Some(5)));
+        assert!(!due(FeedError::Server, None));
+        assert!(!due(FeedError::Server, Some(60)));
     }
 }
