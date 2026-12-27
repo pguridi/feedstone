@@ -6,7 +6,7 @@
 
 **Architecture:** One crate, `crates/core`, with no Tauri. Sources say what to fetch and parse the response; core fetches, extracts, converts to blocks and stores. A small developer command runs the whole path so results can be seen before the app exists.
 
-**Tech Stack:** Rust 2024 edition, `tokio`, `reqwest` 0.13 (rustls), `feed-rs` 3.1, `dom_smoothie` 0.20, `trafilatura` 0.6, `rusqlite` 0.44 (bundled SQLite), `whatlang` 0.18, `jiff` 1.1, `uuid`, `url`, `serde`, `serde_json`, `encoding_rs`, `thiserror`. Tests: `wiremock` 0.6, `toml`. `jiff` replaces `chrono`, which is unmaintained (RUSTSEC-2026-0543). CI: `cargo-deny`.
+**Tech Stack:** Rust 2024 edition, `tokio`, `reqwest` 0.13 (rustls), `feed-rs` 3.1, `dom_smoothie` 0.20, `trafilatura` 0.6, `rusqlite` 0.44 (bundled SQLite), `whatlang` 0.18, `jiff` 1.1, `uuid`, `url`, `serde`, `serde_json`, `encoding_rs`, `unicode-normalization`, `thiserror`. Tests: `wiremock` 0.6, `toml`. `jiff` replaces `chrono`, which is unmaintained (RUSTSEC-2026-0543). CI: `cargo-deny`.
 
 **Spec:** `docs/superpowers/specs/2026-12-27-feedstone-v1-design.md` sections 5 to 9, 15 and 16, and `docs/security.md`. Evidence: `docs/research/`.
 
@@ -18,6 +18,8 @@
 - SQL appears only in `crates/core/src/store/`, always with parameters.
 - No HTML leaves `extract`. Its output is blocks and plain text.
 - Core returns codes and values, never sentences for the user.
+- HTML is parsed only through `extract::parse_page`, which refuses dangerous nesting before the parser runs. Parsing 50,000 nested `<div>` takes 94 seconds in a debug build otherwise.
+- After each task is implemented, run the `simplify` skill on its changes, then rerun the checks, before review.
 - Dependencies: permissive, or MPL-2.0 unmodified. No GPL or AGPL.
 - Never open the source of Chaski or Folo. No code is copied from `spikes/`; it may be read for ideas.
 - Saved web pages are other people's work: keep them in the git-ignored `testset/`. Only links and short expected quotes are committed.
@@ -29,7 +31,7 @@
 
 1. A page in Windows-1252 or without a declared encoding: accents in Spanish and Portuguese stay correct. (Task 6)
 2. A feed that changes an item's ID or edits an old item: the article is updated, not duplicated, and stays read. (Task 5)
-3. A page with 50,000 nested elements: rejected or flattened without a stack overflow. (Task 2)
+3. A page with 50,000 nested elements: refused or reduced to text quickly, without a stack overflow. (Task 2)
 4. A link given as an IP address, such as `http://127.0.0.1/` or `http://[::ffff:10.0.0.1]/`: refused even though no DNS lookup happens. (Task 6)
 5. A feed with no dates, or dates in 2099: items still sort sensibly, and nothing sticks to the top. (Task 4)
 
@@ -72,10 +74,13 @@ pub enum VideoRef { YouTube { id: String }, File { src: Url }, Link { url: Url }
 pub enum Inline { Text(String), Strong(Vec<Inline>), Emphasis(Vec<Inline>), Code(String),
     Link { url: Url, text: Vec<Inline> }, LineBreak, Sub(Vec<Inline>), Sup(Vec<Inline>) }
 pub fn plain_text(blocks: &[Block]) -> String;
-pub fn convert(html: &str, base: &Url, keep: &dyn Fn(NodeId) -> bool) -> Vec<Block>;
+pub enum ExtractError { NoArticle, BotCheck, TooLarge, TooDeep }   // in extract/mod.rs; Task 3 uses it too
+pub fn parse_page(html: &str) -> Result<Document, ExtractError>;    // in extract/mod.rs
+pub fn convert(doc: &Document, base: &Url, keep: &dyn Fn(NodeId) -> bool) -> Vec<Block>;
+pub fn convert_html(html: &str, base: &Url) -> Vec<Block>;          // everything kept; plain text if TooDeep
 ```
 
-All types derive `Serialize`, `Deserialize`, `Clone`, `Debug`, `PartialEq`. `NodeId` is the one from `dom_smoothie::dom_query`.
+All types derive `Serialize`, `Deserialize`, `Clone`, `Debug`, `PartialEq`. `NodeId` and `Document` are the ones from `dom_smoothie::dom_query`. `convert` takes the parsed document, so the IDs that `keep` receives belong to the same tree.
 
 - [ ] **Step 1:** Write failing tests, one per row:
 
@@ -92,23 +97,24 @@ All types derive `Serialize`, `Deserialize`, `Clone`, `Debug`, `PartialEq`. `Nod
 | `<a href="javascript:alert(1)">t</a>`, also `data:`, `file:` and `JaVaScRiPt:` with a leading tab | text `t`, no link |
 | `<img src="file:///etc/passwd">` and an SVG data URL | nothing |
 | `<p onclick="x">&lt;script&gt;</p>` | text `<script>` |
-| 50,000 nested `<div>` around `<p>t</p>` | returns within 5 seconds without a crash |
+| 50,000 nested `<div>` around `<p>t</p>` | `parse_page` gives `TooDeep` and `convert_html` gives text `t`, within 5 seconds in a debug build |
+| The same with `<b>`, `<table><tr><td>`, `<ul><li>`, and wrongly nested `<a><b></a>` | the same time limit, no crash |
+| An ordinary page with 5,000 unclosed `<p>` and `<li>`, and many `<br>` and `<img>` | parsed normally, not `TooDeep` |
 
 - [ ] **Step 2:** Run `cargo test -p feedstone-core --test convert`. Expected: FAIL to compile.
-- [ ] **Step 3:** Implement. Walk with an explicit stack instead of recursion; beyond 100 levels, keep only text.
+- [ ] **Step 3:** Implement. In `parse_page`, make one linear pass over the tags before parsing and refuse pages nested deeper than 512 levels. Tags that HTML closes by itself, and tags that never have content, do not add depth. In `convert`, walk with an explicit stack instead of recursion; beyond 100 levels, keep only text. Then time `parse_page` in a release build on 5 MB of the worst input you can find, and report it.
 - [ ] **Step 4:** Run again. Expected: PASS.
 - [ ] **Step 5:** Add a test that runs `convert` on 20,000 random strings built from tag fragments with a fixed seed, asserting no panic and only http, https or mailto links. Run it. Expected: PASS in under 30 seconds.
 - [ ] **Step 6:** Commit `feat: convert pages to blocks through an allowlist`.
 
 ### Task 3: Choosing the article text
 
-**Files:** Create `crates/core/src/extract/choose.rs`, `crates/core/src/extract/junk/{en,es,pt}.txt`, `crates/core/examples/score.rs`, `crates/core/tests/extraction/{expectations.toml,choose.rs}`, `docs/research/phase-1a-extraction.md`.
+**Files:** Create `crates/core/src/extract/choose.rs`, `crates/core/src/extract/junk/{en,es,pt}.txt`, `crates/core/examples/score.rs`, `crates/core/tests/extraction/{main.rs,expectations.toml}`, `docs/research/phase-1a-extraction.md`.
 
-**Interfaces:** Consumes `convert`, `plain_text`. Produces:
+**Interfaces:** Consumes `parse_page`, `convert`, `plain_text`, `ExtractError`. Produces:
 
 ```rust
 pub struct Extracted { pub blocks: Vec<Block>, pub text: String }
-pub enum ExtractError { NoArticle, BotCheck, TooLarge }
 pub enum Mode { SmoothieOnly, Both }
 pub fn extract(html: &str, url: &Url, mode: Mode) -> Result<Extracted, ExtractError>;
 pub fn more_complete(page: Extracted, feed: Extracted) -> Extracted;
@@ -134,7 +140,7 @@ drop = ["..."]
   4. Code, images and tables: keep if `dom_smoothie` kept them, or if they lie between two kept blocks.
   5. Between the `h1` and the first kept block: keep paragraphs and lists longer than 40 characters, unless mostly links.
   6. Finally, drop short blocks matching a phrase in the junk files.
-- [ ] **Step 5:** Run the tests. Expected: PASS. Run `score` in both modes and write the results down.
+- [ ] **Step 5:** Run `cargo test -p feedstone-core --test extraction`. Expected: PASS, with a test count above zero. Run `score` in both modes and write the results down.
 - [ ] **Step 6: Decide.** Keep `trafilatura` if `Both` beats `SmoothieOnly` by at least 10 points of good pages on the holdout set without losing code blocks. Otherwise remove it and apply rules 5 and 6 to `dom_smoothie` alone. If the result misses 80% in any language, record it, tell the owner at the end, and continue.
 - [ ] **Step 7:** Commit `feat: choose article text with two extractors`.
 
@@ -156,10 +162,10 @@ pub struct Metadata {
     pub canonical: Option<Sourced<Url>>, pub word_count: u32,
 }
 pub struct PublisherTag { pub display: String, pub key: String }   // key: lower case, no accents
-pub fn page_metadata(html: &str, url: &Url, text: &str) -> Metadata;
+pub fn page_metadata(doc: &Document, url: &Url, text: &str) -> Metadata;
 pub fn merge(page: Metadata, feed: Metadata) -> Metadata;          // JsonLd > Meta > Feed > Markup
 pub fn sort_date(m: &Metadata, first_seen: jiff::Timestamp) -> jiff::Timestamp;
-pub fn page_tags(html: &str) -> Vec<PublisherTag>;
+pub fn page_tags(doc: &Document) -> Vec<PublisherTag>;
 pub fn clean_tags(raw: impl IntoIterator<Item = String>) -> Vec<PublisherTag>;
 ```
 
@@ -186,7 +192,7 @@ pub fn clean_tags(raw: impl IntoIterator<Item = String>) -> Vec<PublisherTag>;
 | Broken JSON-LD, or 5 MB of it | no error; other places still used |
 
 - [ ] **Step 2:** Run `cargo test -p feedstone-core --test metadata`. Expected: FAIL to compile.
-- [ ] **Step 3:** Implement. Counters are removed only from `rel="tag"` links, and only when the number has a separator or is at least 3 digits.
+- [ ] **Step 3:** Implement. `Document` is the one from `dom_smoothie::dom_query`; Task 8 gets it from `parse_page`, and tests may build it directly. Remove accents with `unicode-normalization`. Counters are removed only from `rel="tag"` links, and only when the number has a separator or is at least 3 digits.
 - [ ] **Step 4:** Run again. Expected: PASS.
 - [ ] **Step 5:** Commit `feat: collect article metadata and publisher tags`.
 
@@ -244,9 +250,9 @@ impl Fetcher {
 ```
 
 - [ ] **Step 1:** Write failing tests for `is_public`. False for `127.0.0.1`, `10.0.0.1`, `172.16.0.1`, `192.168.1.1`, `169.254.169.254`, `100.64.0.1`, `0.0.0.0`, `224.0.0.1`, `255.255.255.255`, `::1`, `fe80::1`, `fc00::1`, `::ffff:10.0.0.1`, `64:ff9b::a00:1`. True for `1.1.1.1` and `2606:4700::1111`.
-- [ ] **Step 2:** Write failing `wiremock` tests, allowing only that server's host and port: `http://127.0.0.1:<other port>/`, `http://localhost/` and `http://2130706433/` are `BlockedAddress`; a redirect to `http://169.254.169.254/` is `BlockedAddress`; a redirect to `file:///etc/passwd` is `BadScheme`; a sixth redirect is `TooManyRedirects`; a small gzip file that expands past the limit is `TooLarge`; a Windows-1252 page declared in the header, and one declared only in a `meta` tag, both give `Año`; a 304 returns status 304; `Retry-After: 120` is read; a request sends no cookie or referrer.
+- [ ] **Step 2:** Write failing `wiremock` tests, allowing only that server's host and port: `http://127.0.0.1:<other port>/`, `http://localhost/` and `http://2130706433/` are `BlockedAddress`; a redirect to `http://169.254.169.254/` is `BlockedAddress`; a redirect to `file:///etc/passwd` is `BadScheme`; a sixth redirect is `TooManyRedirects`; a small gzip file that expands past the limit is `TooLarge`; a Windows-1252 page declared in the header, and one declared only in a `meta` tag, both give `Año`; a 304 returns status 304; `Retry-After: 120` is read; a request sends no cookie or referrer; with `http_proxy` set to a local listener, the listener receives nothing (run this one in a child process that has the variable set).
 - [ ] **Step 3:** Run `cargo test -p feedstone-core --test fetch`. Expected: FAIL to compile.
-- [ ] **Step 4:** Implement. Use `redirect::Policy::none()` and follow redirects ourselves, checking each hop. A custom `dns::Resolve` returns only public addresses, so the checked address is the one connected to. Addresses written directly in a link skip DNS, so check those before every request. Turn off system proxies. Count bytes after decompression while streaming.
+- [ ] **Step 4:** Implement. Use `redirect::Policy::none()` and follow redirects ourselves, checking each hop. A custom `dns::Resolve` returns only public addresses, so the checked address is the one connected to. Addresses written directly in a link skip DNS, so check those before every request. Call `.no_proxy()`: without it, `reqwest` still obeys `http_proxy` and similar variables, and the proxy would skip the address checks. Count bytes after decompression while streaming.
 - [ ] **Step 5:** Run again. Expected: PASS.
 - [ ] **Step 6:** Commit `feat: fetch with size, redirect and address limits`.
 
@@ -254,7 +260,7 @@ impl Fetcher {
 
 **Files:** Create `crates/core/src/sources/{mod.rs,feed.rs,discover.rs}`; test `crates/core/tests/sources.rs`, samples in `crates/core/tests/feeds/` (handmade, not copied from sites).
 
-**Interfaces:** Consumes `Request`, `Response`, `convert`, `clean_tags`, `Metadata`. Produces:
+**Interfaces:** Consumes `Request`, `Response`, `parse_page`, `convert_html`, `clean_tags`, `Metadata`. Produces:
 
 ```rust
 pub const CONTRACT_VERSION: u32 = 1;
@@ -275,7 +281,7 @@ A source receives no fetcher, store or key. That is what makes it plugin-shaped.
 
 - [ ] **Step 1:** Write failing tests: RSS, Atom and JSON Feed samples each give the title, link, authors, dates, tags and blocks expected; Atom `term` and RSS `category` both become tags; an item with only a short description has `is_excerpt = true`; a script in feed content never appears in blocks; an XML file with an external entity pointing to `file:///etc/passwd` does not include that file, and one with nested entity expansion finishes within 5 seconds; 600 items give 500; an item without ID or link still gets a stable key; `discover` finds relative and absolute feed links in page order; a normal page is `NotAFeed`.
 - [ ] **Step 2:** Run `cargo test -p feedstone-core --test sources`. Expected: FAIL to compile.
-- [ ] **Step 3:** Implement with `feed-rs`, turning off its own HTML sanitizing, because `convert` is the only path to blocks.
+- [ ] **Step 3:** Implement with `feed-rs`, turning off its own HTML sanitizing, because `convert_html` is the only path to blocks.
 - [ ] **Step 4:** Run again. Expected: PASS.
 - [ ] **Step 5:** Commit `feat: add source contract and feed source`.
 
