@@ -337,15 +337,17 @@ pub async fn refresh(feed: Uuid, f: &Fetcher, s: &Store) -> Result<Refresh, Pipe
 pub async fn load_full(article: Uuid, f: &Fetcher, s: &Store) -> Result<(), PipelineError>;
 ```
 
-- [ ] **Step 1:** Write failing `wiremock` tests: subscribing to a page's address finds its feed; a second refresh sends the ETag and changes nothing on 304; `load_full` replaces an excerpt with the page, shows merged metadata and the tags of both; a refresh after it keeps the page; an edited entry makes the next `load_full` fetch the page again; a bot check, a 403 or a shorter page keeps the feed's text; a 500 keeps old items and sets a later `next_at`; `Retry-After` is respected; a page redirecting to another site never replaces the article's text.
-- [ ] **Step 2:** Run `cargo test -p feedstone-core --test pipeline`. Expected: FAIL to compile.
-- [ ] **Step 3:** Implement. Backoff after failures: 30 minutes, doubling up to 24 hours. Also:
+- [x] **Step 1:** Write failing `wiremock` tests: subscribing to a page's address finds its feed; a second refresh sends the ETag and changes nothing on 304; `load_full` replaces an excerpt with the page, shows merged metadata and the tags of both; a refresh after it keeps the page; an edited entry makes the next `load_full` fetch the page again; a bot check, a 403 or a shorter page keeps the feed's text; a 500 keeps old items and sets a later `next_at`; `Retry-After` is respected; a page redirecting to another site never replaces the article's text, but a link that already led to another site may redirect.
+- [x] **Step 2:** Run `cargo test -p feedstone-core --test pipeline`. Expected: FAIL to compile.
+- [x] **Step 3:** Implement. Backoff after failures: 30 minutes, doubling up to 24 hours. Also:
   - `refresh` gets the feed's link from `Store::feed`. `load_full` gets the article's link from `Store::article`, and saves the page's own values with `save_page`, giving back the article's `feed_version`. The store combines them with the feed's. It fetches when `content_source` is `Feed` or `page_outdated` is true.
   - HTTP failures arrive as `Ok(Response)` with an empty body, so check `status` first. Cap `Retry-After` at 24 hours.
   - Store `etag` and `last_modified` only when `final_url` has the same origin as the feed's link. Test it with a feed that redirects to another site.
   - Keep the feed's link as the user gave it. `final_url` no longer has a user name or password.
+  - Refuse a page only when the article's link was on the feed's own site and the final address is on another. A link that already pointed to a third site may pass through a shortener or a feed service, so its final page is accepted.
+  - `subscribe` tries at most 5 of the feeds that `discover` returns, and keeps the first that parses.
   - The `Fetcher` allows no private hosts. Allowing one for a single feed comes in 1c, with its own `Fetcher`, so that no other feed can use the permission.
-- [ ] **Step 4:** Run the full suite and `scripts/check-rules.sh`. Expected: PASS.
-- [ ] **Step 5:** Write `read.rs`: `cargo run --example read -- <link>` subscribes, loads the newest 3 articles, and prints their metadata, tags and text using a temporary database.
-- [ ] **Step 6:** Run it on `https://simonwillison.net/`, `https://www.xataka.com/` and `https://diolinux.com.br/`. Expected: readable text, correct authors and dates, sensible tags. Record what is wrong instead of adjusting expectations.
-- [ ] **Step 7:** Add build and test commands to `AGENTS.md`, tick 1a in the roadmap, and commit `feat: connect fetching, extraction and storage`.
+- [x] **Step 4:** Run the full suite and `scripts/check-rules.sh`. Expected: PASS.
+- [x] **Step 5:** Write `read.rs`: `cargo run --example read -- <link>` subscribes, loads the newest 3 articles, and prints their metadata, tags and text using a temporary database.
+- [x] **Step 6:** Run it on `https://simonwillison.net/`, `https://www.xataka.com/` and `https://diolinux.com.br/`. Expected: readable text, correct authors and dates, sensible tags. Record what is wrong instead of adjusting expectations.
+- [x] **Step 7:** Add build and test commands to `AGENTS.md`, tick 1a in the roadmap, and commit `feat: connect fetching, extraction and storage`.
