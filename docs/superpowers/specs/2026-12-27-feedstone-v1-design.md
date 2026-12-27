@@ -137,13 +137,13 @@ Fetching continues in the menu bar after the window closes, with optional launch
 
 1. Fetch the feed. The item's own content becomes the first version.
 2. If the feed only has an excerpt, fetch the full page when the item is opened or saved. A per-feed option fetches always.
-3. Choose the article text with two libraries, `dom_smoothie` and `trafilatura`. Where they disagree, our own rules decide. They also recover introductions and remove known junk phrases in each language. If the second library does not improve results on the test pages, it is dropped.
-4. Build blocks from the original page, using only the parts chosen in step 3, through an allowlist. This keeps code, images and tables intact. Anything unknown is reduced to its text or dropped.
-5. Compare with the feed's own text and keep the more complete one. A bot check or redirect page counts as a failed extraction. **[call]**
+3. Choose the article text with `dom_smoothie`, and then our own rules. They put back an introduction that the library lost, in its place on the page and never from text the page hides. They also remove paragraphs that are only a known junk phrase in English, Spanish or Portuguese. Losing a real sentence is worse than leaving junk. A second library, `trafilatura`, was measured and dropped: see `docs/research/phase-1a-extraction.md`.
+4. Build blocks from the parts chosen in step 3, through an allowlist. This keeps code, images and tables intact. Anything unknown is reduced to its text or dropped.
+5. Compare with the feed's own text and keep the more complete one. A page with a bot check, a block or a redirect notice and almost no other text counts as a failed extraction. **[call]**
 6. Collect metadata (below) and the publisher's tags (section 9).
 7. Save blocks and plain text, update the search index, queue the embedding.
 
-The target is 80% of test pages rated good in each language. Phase 0 reached 58% overall with `dom_smoothie` alone.
+The target is 80% of test pages rated good in each language. Phase 0 reached 58% overall with `dom_smoothie` alone. Phase 1a, measured more strictly, reaches 70% on pages the rules were not tuned on, so the target is still missed.
 
 Blocks: paragraph, heading, list, quote, code, image with caption, table, divider, collapsible section, video, audio. Formulas are kept as text. Inline: text, strong, emphasis, code, link, line break, subscript, superscript. Each block has a stable ID within its article version, for later translation. Block format has a version number. **[call]**
 
@@ -155,7 +155,8 @@ If extraction fails or a page is paywalled, show the excerpt and a link. "View o
 - Each value records where it came from. When several places give one, the order is: article data in JSON-LD, page `meta` tags, the feed, then visible markup. **[call]**
 - Values are checked. A link is not an author name, an updated date before the published date is dropped, and a published date in the future is not used for sorting. **[call]**
 - A missing value stays empty. We never guess one, except the language, which is detected from the text when the page does not say, or disagrees clearly. **[call]**
-- Dates are stored in UTC. All of it is outside content: plain text with length limits.
+- Dates are stored in UTC, each with a mark that says whether it is exact, meaning that the source gave a time and an offset. An exact date replaces one from a better place that is not exact only when they are less than 24 hours apart, so they can mean the same moment, and a date in visible markup never replaces one from JSON-LD or `meta` tags. A date without a time is stored as midnight UTC and shown as a plain date.
+- All of it is outside content: plain text with length limits.
 
 **Retention:** blocks and text forever. Compressed original pages for 30 days, permanently for saved items, so they can be extracted again. Images for 30 days, permanently for saved items.
 
