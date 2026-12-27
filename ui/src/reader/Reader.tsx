@@ -6,12 +6,12 @@ import { useTranslation } from "react-i18next";
 import type { ArticleView, ErrorCode } from "@/api";
 import { useApi } from "@/api/context";
 import { Button } from "@/components/ui/button";
+import { useSettings } from "@/settings/context";
 import { surfaceStyle } from "./appearance";
 import { Article } from "./Article";
 import type { ArticleActions, Pointer } from "./blocks/context";
 import { Boundary } from "./Boundary";
 import { ReadingSettings } from "./ReadingSettings";
-import { useReading } from "./useReading";
 
 type Props = {
   articleId: string;
@@ -29,7 +29,7 @@ type Result = { id: string; article?: ArticleView; error?: ErrorCode };
 export function Reader({ articleId, actions, onBack }: Props) {
   const { t } = useTranslation();
   const api = useApi();
-  const { reading, change, failed } = useReading();
+  const { reading, readingFailed, change } = useSettings();
   const [latest, setLatest] = useState<Result>();
   const [attempt, setAttempt] = useState(0);
   /** Where the links under the mouse and with the focus go. */
@@ -134,7 +134,7 @@ export function Reader({ articleId, actions, onBack }: Props) {
         )}
         <div className="ms-auto flex items-center gap-1">
           {actions}
-          {reading && <ReadingSettings reading={reading} onChange={change} failed={failed} />}
+          {reading && <ReadingSettings reading={reading} onChange={(reader) => change({ reader })} failed={readingFailed} />}
         </div>
       </div>
       {article && (

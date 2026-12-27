@@ -12,7 +12,7 @@ const languages = ["auto", ...languageIds] as const;
 const themes = ["auto", "light", "dark"] as const;
 const layoutIds = Object.keys(layouts) as Settings["layout"][];
 
-/** The settings of the app. The reader has its own. */
+/** The settings of the app. Those for reading are changed beside the article. */
 export function SettingsScreen() {
   const { t } = useTranslation();
   const { settings, change, reload } = useSettings();

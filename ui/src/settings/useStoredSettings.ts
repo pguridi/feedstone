@@ -1,46 +1,79 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import type { Settings } from "../api";
 import { useApi } from "../api/context";
-import type { SettingsState } from "./context";
+import { defaultReading } from "../reader/appearance";
+import type { SettingsChange, SettingsState } from "./context";
 
-/** Loads the settings, and stores each change. */
+const withChange = (settings: Settings, change: SettingsChange): Settings => ({
+  ...settings,
+  ...change,
+  reader: { ...settings.reader, ...change.reader },
+});
+
+/** Loads the settings, and stores every change to them: those of the app and those of the reader. */
 export function useStoredSettings(): SettingsState & { failed: boolean } {
   const api = useApi();
   const { t } = useTranslation();
-  const [settings, setSettings] = useState<Settings>();
+  const [stored, setStored] = useState<Settings>();
   const [failed, setFailed] = useState(false);
-  const stored = useRef<Settings>(undefined);
-  const saving = useRef({ count: 0, last: Promise.resolve() });
+  const [readingFailed, setReadingFailed] = useState(false);
+  /** Shown over what is stored. */
+  const [unsaved, setUnsaved] = useState<SettingsChange>({});
+  const queue = useRef({ unsaved: {} as SettingsChange, hasNew: false, isSaving: false });
 
-  const reload = useCallback(() => {
-    api.settings().then(
-      (loaded) => {
-        stored.current = loaded;
-        setSettings(loaded);
+  const reload = useCallback(
+    () =>
+      api.settings().then(
+        (loaded) => {
+          setStored(loaded);
+          setFailed(false);
+        },
+        () => setFailed(true),
+      ),
+    [api],
+  );
+  useEffect(() => void reload(), [reload]);
+
+  /** One save at a time. Moving a slider makes many changes, and only the last one matters. */
+  async function save() {
+    const { current } = queue;
+    if (current.isSaving) return;
+    current.isSaving = true;
+    while (current.hasNew) {
+      current.hasNew = false;
+      const change = current.unsaved;
+      try {
+        const next = await api.saveSettings(withChange(await api.settings(), change));
+        if (!current.hasNew) current.unsaved = {};
+        setStored(next);
         setFailed(false);
-      },
-      () => setFailed(true),
-    );
-  }, [api]);
-  useEffect(reload, [reload]);
+        setReadingFailed(false);
+      } catch {
+        // What came meanwhile is saved together with this.
+        if (current.hasNew) continue;
+        // A choice goes back. A reading change stays on the page, for the next save.
+        const { reader, ...choices } = change;
+        current.unsaved = reader ? { reader } : {};
+        setReadingFailed(reader !== undefined);
+        if (Object.keys(choices).length > 0) toast.error(t("home.not_stored"), { id: "settings" });
+      }
+      setUnsaved(current.unsaved);
+    }
+    current.isSaving = false;
+  }
 
   const change: SettingsState["change"] = (values) => {
-    setSettings((now) => now && { ...now, ...values });
-    const queue = saving.current;
-    queue.count++;
-    // One save at a time, in the order of the changes.
-    queue.last = queue.last.then(async () => {
-      try {
-        // The reader stores its own settings, so they may be newer than the ones here.
-        stored.current = await api.saveSettings({ ...(await api.settings()), ...values });
-      } catch {
-        toast.error(t("home.not_stored"), { id: "settings" });
-      }
-      if (--queue.count === 0) setSettings(stored.current);
-    });
+    const { current } = queue;
+    const reader = values.reader && { ...current.unsaved.reader, ...values.reader };
+    current.unsaved = { ...current.unsaved, ...values, ...(reader && { reader }) };
+    current.hasNew = true;
+    setUnsaved(current.unsaved);
+    void save();
   };
 
-  return { settings, failed, change, reload };
+  const settings = useMemo(() => stored && withChange(stored, unsaved), [stored, unsaved]);
+  const reading = settings?.reader ?? (failed ? { ...defaultReading, ...unsaved.reader } : undefined);
+  return { settings, reading, readingFailed, failed, change, reload };
 }

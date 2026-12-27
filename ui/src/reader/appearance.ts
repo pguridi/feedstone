@@ -8,9 +8,6 @@ export const defaultReading: Reading = {
   font: "serif", size: 18, width: 66, spacing: 1.6, background: "auto",
 };
 
-/** There the fonts are known by name: New York, Charter, San Francisco and SF Mono. */
-export const isMac = () => navigator.platform.startsWith("Mac");
-
 export const fonts: Record<Reading["font"], string> = {
   serif: 'ui-serif, "New York", Georgia, serif',
   serif_alt: 'Charter, "Bitstream Charter", Cambria, Georgia, serif',

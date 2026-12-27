@@ -1,8 +1,8 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, test, vi } from "vitest";
 import type { ErrorCode, FeedInfo } from "../api";
 import { createSampleApi } from "../api/sample";
-import { feed, home, rows, setUpBrowser, showMain } from "../home/testing";
+import { feed, goHome, goSaved, home, later, rows, setUpBrowser, showMain } from "../home/testing";
 import i18n from "../i18n";
 import en from "../locales/en.json";
 import es from "../locales/es.json";
@@ -21,16 +21,8 @@ async function showFeeds(...args: Parameters<typeof showMain>) {
 const field = () => screen.getByRole("textbox", { name: en.feeds.address });
 const row = async (title: string) => (await screen.findByText(title)).closest("li")!;
 
-/** A promise that the test settles. */
-function pending<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason: unknown) => void;
-  const promise = new Promise<T>((yes, no) => ([resolve, reject] = [yes, no]));
-  return { promise, resolve, reject };
-}
-
 test("pasting an address shows progress, then adds the feed", async () => {
-  const answer = pending<FeedInfo>();
+  const answer = later<FeedInfo>();
   const added = feed({ id: "new", title: "New feed" });
   let feeds: FeedInfo[] = [feed()];
   const addFeed = vi.fn(() => answer.promise);
@@ -56,7 +48,19 @@ test("a site address without https:// is accepted", async () => {
   expect(addFeed).toHaveBeenCalledExactlyOnceWith("https://new.example");
 });
 
-test.each(["file:///etc/passwd", "javascript:alert(1)", "hello there", ""])(
+test.each([
+  ["feed://a.example/rss", "https://a.example/rss"],
+  ["feed:a.example/rss", "https://a.example/rss"],
+  ["feed:http://a.example/rss", "http://a.example/rss"],
+  ["social.example/@someone", "https://social.example/@someone"],
+])("%s is asked for as %s", async (text, link) => {
+  const addFeed = vi.fn(createSampleApi().addFeed);
+  const { user } = await showFeeds({ addFeed });
+  await user.type(field(), `${text}{Enter}`);
+  expect(addFeed).toHaveBeenCalledExactlyOnceWith(link);
+});
+
+test.each(["file:///etc/passwd", "javascript:alert(1)", "hello there", "", "user@site.example", "mailto:user@site.example"])(
   "%j is not an address, and stays there to be corrected",
   async (text) => {
     const { user } = await showFeeds();
@@ -123,13 +127,50 @@ test.each(["unknown", "constructor", new Error("https://secret.example/token"), 
   },
 );
 
-test("a failure after leaving the screen is still told", async () => {
-  const answer = pending<FeedInfo>();
+test("a failure after leaving the screen says which site, and the address waits to be corrected", async () => {
+  const answer = later<FeedInfo>();
+  const { user } = await showFeeds({ addFeed: () => answer.promise });
+  await user.type(field(), "a.example/feed?token=secret{Enter}");
+  await user.click(goHome());
+  await act(async () => answer.reject("timeout"));
+  expect(await screen.findByText("a.example could not be added.")).toBeVisible();
+  expect(screen.getByText(en.feeds.adding_errors.timeout)).toBeVisible();
+  expect(document.body).not.toHaveTextContent("secret");
+  await user.click(screen.getByRole("button", { name: "Feeds" }));
+  expect(field()).toHaveValue("a.example/feed?token=secret");
+  expect(screen.getByRole("alert")).toHaveTextContent(en.feeds.adding_errors.timeout);
+});
+
+test("coming back while a feed is being added shows the progress, and then the feed", async () => {
+  const answer = later<FeedInfo>();
+  let feeds = [feed()];
+  const { user } = await showFeeds({ addFeed: () => answer.promise, feeds: async () => feeds });
+  await user.type(field(), "a.example{Enter}");
+  await user.click(goHome());
+  await user.click(screen.getByRole("button", { name: "Feeds" }));
+  expect(screen.getByRole("status")).toHaveTextContent(en.feeds.adding);
+  expect(field()).toHaveValue("a.example");
+  const added = feed({ id: "new", title: "New feed" });
+  feeds = [...feeds, added];
+  await act(async () => answer.resolve(added));
+  expect(await row("New feed")).toBeVisible();
+  expect(screen.getByRole("status")).toHaveTextContent("New feed was added.");
+  // It is no news the next time.
+  await user.click(goHome());
+  await user.click(screen.getByRole("button", { name: "Feeds" }));
+  expect(screen.queryByText("New feed was added.")).toBeNull();
+});
+
+test("a feed added after leaving the screen is told, once", async () => {
+  const answer = later<FeedInfo>();
   const { user } = await showFeeds({ addFeed: () => answer.promise });
   await user.type(field(), "a.example{Enter}");
-  await user.click(screen.getByRole("button", { name: "Saved" }));
-  await act(async () => answer.reject("timeout"));
-  expect(await screen.findByText(en.feeds.adding_errors.timeout)).toBeVisible();
+  await user.click(goSaved());
+  await act(async () => answer.resolve(feed({ title: "New feed" })));
+  expect(await screen.findByText("New feed was added.")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Feeds" }));
+  expect(field()).toHaveValue("");
+  expect(screen.getAllByText("New feed was added.")).toHaveLength(1);
 });
 
 test("a failing feed is marked quietly, and the others are not", async () => {
@@ -143,11 +184,12 @@ test("a feed can be marked important, and Home learns about it", async () => {
   const { api, user } = await showFeeds();
   const desk = within(await row("Desk Software"));
   const button = desk.getByRole("button", { name: "Mark Desk Software as important" });
-  expect(button).toHaveAttribute("aria-pressed", "false");
   const changed = vi.fn();
   api.onArticlesChanged(changed);
   await user.click(button);
-  expect(button).toHaveAttribute("aria-pressed", "true");
+  // It says what the next click does.
+  expect(button).toHaveAccessibleName("Unmark Desk Software as important");
+  expect(button).toHaveAttribute("title", "Unmark Desk Software as important");
   expect((await api.feeds()).find(({ id }) => id === "desk")).toMatchObject({ important: true });
   expect(changed).toHaveBeenCalled();
 });
@@ -158,7 +200,7 @@ test("a change that is not stored is taken back, with a message", async () => {
   const button = within(await row("Desk Software")).getByRole("button", { name: /important/ });
   await user.click(button);
   expect(await screen.findByText(en.home.not_stored)).toBeVisible();
-  expect(button).toHaveAttribute("aria-pressed", "false");
+  expect(button).toHaveAccessibleName(/^Mark /);
   await user.click(screen.getByRole("button", { name: "Remove Desk Software" }));
   expect(await row("Desk Software")).toBeVisible();
   // There is nothing to undo.
@@ -174,8 +216,133 @@ test("a feed can be removed, and the message brings it back as it was", async ()
   // The focus stays in the list.
   expect(document.activeElement).toHaveAccessibleName(/^Remove /);
   await user.click(await screen.findByRole("button", { name: "Undo" }));
-  expect(within(await row("Query Plan")).getByRole("button", { name: /important/ })).toHaveAttribute("aria-pressed", "true");
+  expect(within(await row("Query Plan")).getByRole("button", { name: /^Unmark / })).toBeVisible();
   expect(await api.feeds()).toEqual(before);
+});
+
+test("the message names the removed feed", async () => {
+  const { user } = await showFeeds();
+  await user.click(await screen.findByRole("button", { name: "Remove Query Plan" }));
+  expect(await screen.findByText("Query Plan was removed. Your saved articles stay.")).toBeVisible();
+});
+
+test("a key that is still held does not remove the next feed too", async () => {
+  await showFeeds();
+  const button = await screen.findByRole("button", { name: "Remove Query Plan" });
+  // Not prevented means that the browser clicks the button.
+  expect(fireEvent.keyDown(button, { key: "Enter", repeat: true })).toBe(false);
+  expect(fireEvent.keyDown(button, { key: "Enter" })).toBe(true);
+  expect(fireEvent.keyDown(button, { key: "Tab", repeat: true })).toBe(true);
+});
+
+test("after removing the last feed, the focus goes to the field", async () => {
+  let feeds = [feed({ title: "Only one" })];
+  const { user } = await showFeeds({ feeds: async () => feeds, removeFeed: async () => void (feeds = []) });
+  await user.click(await screen.findByRole("button", { name: "Remove Only one" }));
+  expect(await screen.findByText(en.feeds.none)).toBeVisible();
+  expect(field()).toHaveFocus();
+});
+
+test("a failed undo says so, and can be tried again", async () => {
+  const base = createSampleApi();
+  const restoreFeed = vi.fn(base.restoreFeed).mockRejectedValueOnce("storage");
+  const { user } = await showFeeds({ restoreFeed }, "one_list", base);
+  await user.click(await screen.findByRole("button", { name: "Remove Query Plan" }));
+  await user.click(await screen.findByRole("button", { name: "Undo" }));
+  expect(await screen.findByText(en.home.not_stored)).toBeVisible();
+  expect(rows().map((item) => item.textContent).join()).not.toContain("Query Plan");
+  await user.keyboard("z");
+  expect(await row("Query Plan")).toBeVisible();
+});
+
+test("the list is asked for again after an undo, also when nothing announces a change", async () => {
+  const all = [feed({ title: "Only one" })];
+  let feeds = all;
+  const { user } = await showFeeds({
+    feeds: async () => feeds,
+    removeFeed: async () => void (feeds = []),
+    restoreFeed: async () => void (feeds = all),
+    onArticlesChanged: () => () => {},
+  });
+  await user.click(await screen.findByRole("button", { name: "Remove Only one" }));
+  await user.click(await screen.findByRole("button", { name: "Undo" }));
+  expect(await row("Only one")).toBeVisible();
+});
+
+test("an undo waits for the removal to end", async () => {
+  const removal = later<void>();
+  const base = createSampleApi();
+  const restoreFeed = vi.fn(base.restoreFeed);
+  const { user } = await showFeeds({
+    restoreFeed,
+    removeFeed: (id) => removal.promise.then(() => base.removeFeed(id)),
+  }, "one_list", base);
+  await user.click(await screen.findByRole("button", { name: "Remove Query Plan" }));
+  await user.click(await screen.findByRole("button", { name: "Undo" }));
+  expect(restoreFeed).not.toHaveBeenCalled();
+  await act(async () => removal.resolve());
+  expect(await row("Query Plan")).toBeVisible();
+});
+
+test("changes that overlap do not show what was stored in between", async () => {
+  const base = createSampleApi();
+  const answers = [later<void>(), later<void>()];
+  let sent = 0;
+  const { user } = await showFeeds({
+    removeFeed: async (id) => {
+      await answers[sent++]!.promise;
+      await base.removeFeed(id);
+    },
+  }, "one_list", base);
+  await user.click(await screen.findByRole("button", { name: "Remove Query Plan" }));
+  await user.click(screen.getByRole("button", { name: "Remove Desk Software" }));
+  await act(async () => answers[0]!.resolve());
+  expect(screen.queryByText("Query Plan")).toBeNull();
+  expect(screen.queryByText("Desk Software")).toBeNull();
+  await act(async () => answers[1]!.resolve());
+  expect(screen.queryByText("Desk Software")).toBeNull();
+});
+
+test("two changes to one feed are stored in the order they were made", async () => {
+  const first = later<void>();
+  const sent: boolean[] = [];
+  const { user } = await showFeeds({
+    setFeedImportant: (_, important) => {
+      sent.push(important);
+      return sent.length === 1 ? first.promise : Promise.resolve();
+    },
+  });
+  const star = within(await row("Desk Software")).getByRole("button", { name: /important/ });
+  await user.click(star);
+  await user.click(star);
+  expect(sent).toEqual([true]);
+  await act(async () => first.resolve());
+  expect(sent).toEqual([true, false]);
+});
+
+test("a change that fails is taken back without waiting for the list", async () => {
+  const base = createSampleApi();
+  let feeds = base.feeds;
+  const { user } = await showFeeds({ feeds: () => feeds(), removeFeed: () => Promise.reject("storage") }, "one_list", base);
+  const button = await screen.findByRole("button", { name: "Remove Query Plan" });
+  feeds = () => new Promise(() => {});
+  await user.click(button);
+  expect(await row("Query Plan")).toBeVisible();
+});
+
+test("after a change that fails, the list shows what is stored now", async () => {
+  let feeds = [feed({ title: "Gone elsewhere" }), feed({ id: "g", title: "Another" })];
+  const { user } = await showFeeds({
+    feeds: async () => feeds,
+    removeFeed: () => {
+      feeds = feeds.slice(1);
+      return Promise.reject("not_found");
+    },
+  });
+  await user.click(await screen.findByRole("button", { name: "Remove Gone elsewhere" }));
+  await screen.findByText(en.home.not_stored);
+  await waitFor(() => expect(screen.queryByText("Gone elsewhere")).toBeNull());
+  expect(await row("Another")).toBeVisible();
 });
 
 test("Z undoes the last change, whether it was to a feed or an article", async () => {
@@ -194,14 +361,14 @@ test("Z undoes the last change, whether it was to a feed or an article", async (
 test("Z brings back a feed after leaving the screen", async () => {
   const { api, user } = await showFeeds();
   await user.click(await screen.findByRole("button", { name: "Remove Query Plan" }));
-  await user.click(screen.getByRole("button", { name: "Home" }));
+  await user.click(goHome());
   await user.keyboard("z");
   await waitFor(async () => expect((await api.feeds()).map(({ id }) => id)).toContain("query"));
 });
 
 test("a list requested before a removal does not bring the feed back", async () => {
   const base = createSampleApi();
-  const slow = pending<FeedInfo[]>();
+  const slow = later<FeedInfo[]>();
   let feeds = base.feeds;
   const { api, user } = await showFeeds({ feeds: () => feeds() }, "one_list", base);
   await screen.findByText("Query Plan");
@@ -252,6 +419,8 @@ test("hostile names and sites are ordinary text, and only the real domain shows"
     // The site goes to the same side as the name.
     const side = (await screen.findByText(title)).closest("[dir]")!;
     expect(side).toHaveAttribute("dir", "auto");
+    // WebKit keeps the side of the parent without it.
+    expect(side).toHaveClass("text-start");
     expect(side.contains((await row(title)).querySelector("p + p"))).toBe(true);
     expect(screen.getByRole("button", { name: `Remove ${title}` })).toBeInTheDocument();
   }
@@ -259,4 +428,34 @@ test("hostile names and sites are ordinary text, and only the real domain shows"
   expect(within(await row(titles[1]!)).getByText("evil.example")).toBeVisible();
   expect(within(await row(titles[2]!)).getByText("xn--80ak6aa92e.example")).toBeVisible();
   expect(document.querySelector("main img, main a")).toBeNull();
+});
+
+test("a feed without a name goes by its domain, and never by its full address", async () => {
+  const unnamed = [
+    feed({ id: "a", title: " ", site: "https://a.example/feed?token=secret" }),
+    feed({ id: "b", title: "", site: null, important: false }),
+  ];
+  const { user } = await showFeeds({ feeds: async () => unnamed, addFeed: async () => unnamed[0]! });
+  expect(await screen.findByRole("button", { name: "Remove a.example" })).toBeVisible();
+  // Once is enough.
+  expect(screen.getAllByText("a.example")).toHaveLength(1);
+  expect(screen.getByRole("button", { name: "Mark A feed without a name as important" })).toBeVisible();
+  await user.type(field(), "a.example{Enter}");
+  await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("a.example was already in your feeds."));
+  await user.click(screen.getByRole("button", { name: "Remove a.example" }));
+  expect(await screen.findByText(/^a\.example was removed\./)).toBeVisible();
+  expect(document.body).not.toHaveTextContent("secret");
+});
+
+test("a very long name does not fill the message", async () => {
+  const { user } = await showFeeds({ feeds: async () => [feed({ title: "x".repeat(300) })] });
+  await user.click(await screen.findByRole("button", { name: /^Remove / }));
+  expect((await screen.findByText(/x… was removed\./)).textContent!.length).toBeLessThan(120);
+});
+
+test("the place for news is there before the news", async () => {
+  await showFeeds();
+  await screen.findByText("Query Plan");
+  // A screen reader can miss the text of a region that was not displayed.
+  expect(screen.getByRole("status")).not.toHaveClass("empty:hidden");
 });

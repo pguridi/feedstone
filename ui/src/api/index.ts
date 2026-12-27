@@ -23,6 +23,7 @@ export interface Api {
   addFeed(link: string): Promise<FeedInfo>;
   /** Saved articles stay. */
   removeFeed(id: string): Promise<void>;
+  /** Brings back a removed feed as it was. Succeeds for one that is present. */
   restoreFeed(id: string): Promise<void>;
   setFeedImportant(id: string, important: boolean): Promise<void>;
   refresh(): Promise<void>;

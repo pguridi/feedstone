@@ -1,9 +1,11 @@
 import { render } from "@testing-library/react";
-import type { ComponentProps } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import type { Api, ArticleView, Block, BlockKind, Inline } from "@/api";
 import { ApiContext } from "@/api/context";
 import { createSampleApi } from "@/api/sample";
 import "@/i18n";
+import { SettingsContext } from "@/settings/context";
+import { useStoredSettings } from "@/settings/useStoredSettings";
 import { Reader } from "./Reader";
 
 let next = 0;
@@ -18,6 +20,11 @@ export const article = (changes: Partial<ArticleView> = {}): ArticleView => ({
   isExcerpt: false, blocks: [], links: [], images: [], ...changes,
 });
 
+/** Settings as in the app, loaded from the API of the test. */
+const WithSettings = ({ children }: { children: ReactNode }) => (
+  <SettingsContext value={useStoredSettings()}>{children}</SettingsContext>
+);
+
 /** Shows one article, with an API of its own. */
 export function showReader(
   shown: Partial<ArticleView> = {},
@@ -28,7 +35,9 @@ export function showReader(
   const full: Api = { ...createSampleApi(), openArticle: async () => article(shown), ...api };
   const page = (changes: Partial<ComponentProps<typeof Reader>> = {}) => (
     <ApiContext value={full}>
-      <Reader articleId="a1" {...props} {...changes} />
+      <WithSettings>
+        <Reader articleId="a1" {...props} {...changes} />
+      </WithSettings>
     </ApiContext>
   );
   const view = render(page(), { container });

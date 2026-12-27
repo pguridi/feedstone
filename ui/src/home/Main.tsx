@@ -2,6 +2,7 @@ import { createElement, useState } from "react";
 import { Toaster } from "@/components/ui/sonner";
 import { CommandMenu } from "../commands/CommandMenu";
 import { FeedsScreen } from "../feeds/FeedsScreen";
+import { useAddFeed } from "../feeds/useAddFeed";
 import { useShortcuts } from "../keyboard/useShortcuts";
 import { layoutFor } from "../layouts";
 import { Reader } from "../reader/Reader";
@@ -23,6 +24,7 @@ export function Main({ layout }: { layout?: string }) {
   const list = useListData(articles);
   const selection = useSelection(articles);
   const { commands, offerUndo } = useHomeCommands(articles, selection, screen, setScreen);
+  const adding = useAddFeed();
   const openMenu = () => setMenuOpen(true);
   useShortcuts(commands, openMenu);
 
@@ -33,7 +35,7 @@ export function Main({ layout }: { layout?: string }) {
         {view ? (
           createElement(layoutFor(layout), { list, selection, commands, Reader })
         ) : screen === "feeds" ? (
-          <FeedsScreen offerUndo={offerUndo} />
+          <FeedsScreen adding={adding} offerUndo={offerUndo} />
         ) : (
           <SettingsScreen />
         )}

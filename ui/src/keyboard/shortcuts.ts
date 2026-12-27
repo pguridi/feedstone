@@ -1,23 +1,22 @@
-const isApple = /^(Mac|iP)/.test(navigator.platform);
+import { isMac } from "./platform";
 
-/** A key by its name in `KeyboardEvent.key`, in lower case. `mod` is Cmd on Apple systems, else Ctrl. */
+/** A key by its name in `KeyboardEvent.key`, in lower case. `mod` is Cmd on a Mac, else Ctrl. */
 export type Shortcut = string;
 
 /** The way to write a shortcut on this platform. */
-export function shortcutLabel(shortcut: Shortcut, apple = isApple): string {
-  const names: Record<string, string> = apple
+export function shortcutLabel(shortcut: Shortcut, mac = isMac()): string {
+  const names: Record<string, string> = mac
     ? { mod: "⌘", enter: "↵", escape: "Esc" }
     : { mod: "Ctrl", enter: "Enter", escape: "Esc" };
   return shortcut
     .split("+")
     .map((part) => names[part] ?? part.toUpperCase())
-    .join(apple ? "" : "+");
+    .join(mac ? "" : "+");
 }
 
 /** The shortcut that was pressed, or null when it has a modifier that no shortcut uses. */
 export function pressedShortcut(event: Pick<KeyboardEvent, "key" | "altKey" | "ctrlKey" | "metaKey" | "shiftKey">): Shortcut | null {
-  const mod = isApple ? event.metaKey : event.ctrlKey;
-  const other = isApple ? event.ctrlKey : event.metaKey;
+  const [mod, other] = isMac() ? [event.metaKey, event.ctrlKey] : [event.ctrlKey, event.metaKey];
   if (event.altKey || other) return null;
   return (mod ? "mod+" : "") + (event.shiftKey ? "shift+" : "") + event.key.toLowerCase();
 }

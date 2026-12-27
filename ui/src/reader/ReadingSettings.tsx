@@ -3,7 +3,8 @@ import { Popover } from "radix-ui";
 import { type CSSProperties, useId } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
-import { fonts, isMac, palettes, type Reading } from "./appearance";
+import { isMac } from "@/keyboard/platform";
+import { fonts, palettes, type Reading } from "./appearance";
 
 /** The limits are those of the contract. */
 const sliders = [

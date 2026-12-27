@@ -78,7 +78,7 @@ export function useListPlace({ rows, current, selection, scroller, virtual, head
     if (index >= 0 && list.scrollTop > 0) {
       const wanted = virtual.measurementsCache[index]!.start - top;
       if (Math.abs(wanted - list.scrollTop) < 1) return;
-      list.scrollTop = wanted;
+      list.scrollTo({ top: wanted });
       // Without waiting for the browser, or the rows of the old place would show for a moment.
       list.dispatchEvent(new Event("scroll"));
     } else if (current >= 0 && (key === selectedId || !isReading) && !isInView(current)) reveal();

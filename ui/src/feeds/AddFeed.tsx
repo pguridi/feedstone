@@ -1,30 +1,22 @@
 import { Loader2Icon } from "lucide-react";
-import { type FormEvent, useEffect, useId, useRef, useState } from "react";
+import { type RefObject, useEffect, useId, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import type { FeedInfo } from "../api";
-import { useApi } from "../api/context";
-import { toLink } from "./address";
-import { errorText } from "./errors";
-
-type State =
-  | { is: "idle" | "adding" }
-  | { is: "added" | "already_added"; title: string }
-  | { is: "failed"; error: ReturnType<typeof errorText> };
+import { nameOf } from "./name";
+import type { AddingFeed } from "./useAddFeed";
 
 /** Adds a feed by the address of its site or its own. */
-export function AddFeed({ feeds, onAdded }: {
+export function AddFeed({ feeds, adding, field }: {
   feeds: FeedInfo[] | null;
-  onAdded: () => void;
+  adding: AddingFeed;
+  field: RefObject<HTMLInputElement | null>;
 }) {
   const { t } = useTranslation();
-  const api = useApi();
   const id = useId();
-  const [text, setText] = useState("");
-  const [state, setState] = useState<State>({ is: "idle" });
+  const { text, state, type, add, show } = adding;
   const isAdding = state.is === "adding";
-  const field = useRef<HTMLInputElement>(null);
+  useEffect(show, [show]);
 
   // Someone without feeds came here to add one. Others may be about to press a key.
   const hasArrived = useRef(false);
@@ -32,34 +24,21 @@ export function AddFeed({ feeds, onAdded }: {
     if (!feeds || hasArrived.current) return;
     hasArrived.current = true;
     if (feeds.length === 0) field.current?.focus();
-  }, [feeds]);
+  }, [feeds, field]);
 
-  const isShown = useRef(false);
+  // So that another address takes the place of one that failed.
   useEffect(() => {
-    isShown.current = true;
-    return () => void (isShown.current = false);
-  }, []);
-
-  async function add(event: FormEvent) {
-    event.preventDefault();
-    if (isAdding) return;
-    setState({ is: "adding" });
-    try {
-      const feed = await api.addFeed(toLink(text));
-      setState({ is: feeds?.some((known) => known.id === feed.id) ? "already_added" : "added", title: feed.title });
-      setText("");
-      onAdded();
-    } catch (code) {
-      const error = errorText(code);
-      setState({ is: "failed", error });
-      // So that another address takes its place.
-      if (document.activeElement === field.current) field.current?.select();
-      if (!isShown.current) toast.error(t(`feeds.adding_errors.${error}`));
-    }
-  }
+    if (state.is === "failed" && document.activeElement === field.current) field.current?.select();
+  }, [state, field]);
 
   return (
-    <form noValidate onSubmit={(event) => void add(event)}>
+    <form
+      noValidate
+      onSubmit={(event) => {
+        event.preventDefault();
+        void add(feeds);
+      }}
+    >
       <label htmlFor={id} className="font-medium">{t("feeds.address")}</label>
       <div className="mt-2 flex gap-2">
         <input
@@ -78,10 +57,7 @@ export function AddFeed({ feeds, onAdded }: {
           readOnly={isAdding}
           aria-invalid={state.is === "failed"}
           aria-describedby={`${id}-hint ${id}-result`}
-          onChange={(event) => {
-            setText(event.target.value);
-            setState({ is: "idle" });
-          }}
+          onChange={(event) => type(event.target.value)}
           className="h-9 min-w-0 flex-1 rounded-md border bg-background px-3 placeholder:text-muted-foreground read-only:text-muted-foreground aria-invalid:border-destructive"
         />
         {/* It keeps the focus while it is busy, so it is not `disabled`. */}
@@ -89,7 +65,8 @@ export function AddFeed({ feeds, onAdded }: {
       </div>
       <p id={`${id}-hint`} className="mt-2 text-pretty text-muted-foreground">{t("feeds.hint")}</p>
       <div id={`${id}-result`} className="mt-2 wrap-anywhere">
-        <p role="status" className="flex items-center gap-2 empty:hidden">
+        {/* Always displayed, because screen readers can miss the text of a region that just appeared. */}
+        <p role="status" className="flex items-center gap-2">
           {isAdding && (
             <>
               <Loader2Icon aria-hidden className="size-4 shrink-0 animate-spin text-primary" />
@@ -97,7 +74,7 @@ export function AddFeed({ feeds, onAdded }: {
             </>
           )}
           {(state.is === "added" || state.is === "already_added") && (
-            <bdi className="line-clamp-3">{t(`feeds.${state.is}`, { title: state.title })}</bdi>
+            <bdi className="line-clamp-3">{t(`feeds.${state.is}`, { title: nameOf(state.feed, t) })}</bdi>
           )}
         </p>
         {state.is === "failed" && (

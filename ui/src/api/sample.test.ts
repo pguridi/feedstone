@@ -119,6 +119,8 @@ test("a restored feed has its importance, its articles and their states again", 
   await api.restoreFeed(feed.id);
   expect(callback).toHaveBeenCalledOnce();
   expect([await api.feeds(), await api.home(null)]).toEqual(before);
+  // One that is there already is what was asked for.
+  await expect(api.restoreFeed(feed.id)).resolves.toBeUndefined();
   await expect(api.restoreFeed("nothing")).rejects.toBe("not_found");
 });
 

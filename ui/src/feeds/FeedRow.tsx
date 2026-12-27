@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import type { FeedInfo } from "../api";
 import { domainOf } from "./address";
 import { errorText } from "./errors";
+import { nameOf } from "./name";
 
 /** One feed, with what can be done to it. */
 export function FeedRow({ feed, onImportant, onRemove }: {
@@ -14,18 +15,20 @@ export function FeedRow({ feed, onImportant, onRemove }: {
   onRemove: (event: MouseEvent<HTMLButtonElement>) => void;
 }) {
   const { t } = useTranslation();
-  const { title, important, unread, lastError } = feed;
+  const { important, unread, lastError } = feed;
+  const title = nameOf(feed, t);
   const domain = domainOf(feed.site);
-  const mark = t("feeds.mark_important", { title });
+  const mark = t(important ? "feeds.unmark_important" : "feeds.mark_important", { title });
   const remove = t("feeds.remove_named", { title });
   return (
     <li className="flex items-start gap-1 rounded-[7px] py-2 ps-3 pe-1.5 hover:bg-foreground/4">
       <div className="min-w-0 flex-1">
-        {/* The name decides the direction, so that the site stays below it. */}
-        <div dir="auto">
+        {/* The name decides the direction, so that the site stays below it. WebKit needs
+            the alignment too. */}
+        <div dir="auto" className="text-start">
           <p title={title} className="truncate text-[13.5px] font-medium">{title}</p>
           <p className="flex gap-2.5 text-xs text-muted-foreground">
-            {domain && <bdi className="truncate">{domain}</bdi>}
+            {domain && domain !== title && <bdi className="truncate">{domain}</bdi>}
             {unread > 0 && <bdi className="shrink-0">{t("feeds.unread", { count: unread })}</bdi>}
           </p>
         </div>
@@ -37,7 +40,7 @@ export function FeedRow({ feed, onImportant, onRemove }: {
         )}
       </div>
       <Button
-        variant="ghost" size="icon-sm" title={mark} aria-label={mark} aria-pressed={important}
+        variant="ghost" size="icon-sm" title={mark} aria-label={mark}
         className="text-muted-foreground" onClick={onImportant}
       >
         <StarIcon className={cn(important && "fill-primary text-primary")} />
@@ -45,6 +48,10 @@ export function FeedRow({ feed, onImportant, onRemove }: {
       <Button
         variant="ghost" size="icon-sm" title={remove} aria-label={remove} data-remove
         className="text-muted-foreground" onClick={onRemove}
+        // The focus moves to the next one, which a key that is still held would remove too.
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && event.repeat) event.preventDefault();
+        }}
       >
         <XIcon />
       </Button>

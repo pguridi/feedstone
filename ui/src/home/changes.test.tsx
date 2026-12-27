@@ -112,7 +112,8 @@ test("done, undone and done again still offers undo", async () => {
   await user.keyboard("e");
   expect(await screen.findByText("Marked as done")).toBeVisible();
   await user.keyboard("ze");
-  await act(() => new Promise((resolve) => setTimeout(resolve, 400)));
+  // The first message has left.
+  await waitFor(() => expect(screen.getAllByRole("button", { name: "Undo" })).toHaveLength(1));
   const undo = screen.getByRole("button", { name: "Undo" });
   expect(undo.closest("[data-sonner-toast]")).toHaveAttribute("data-removed", "false");
   await user.click(undo);
@@ -183,6 +184,20 @@ test("a failed undo says so, and can be tried again", async () => {
   expect(await screen.findByText("This could not be saved. Try again.")).toBeVisible();
   expect(selectedRow()).toHaveTextContent("Article number 1");
   isDown = false;
+  await user.keyboard("z");
+  await waitFor(() => expect(selectedRow()).toHaveTextContent("Article number 0"));
+});
+
+test("an undo that can never succeed says so, and makes way for the one before", async () => {
+  const base = createSampleApi(manyArticles(5));
+  const { user } = showMain({
+    setDone: (id, done) => (!done && id === "many-1" ? Promise.reject("not_found") : base.setDone(id, done)),
+  }, "one_list", base);
+  await screen.findAllByRole("listitem");
+  await user.keyboard("e");
+  await user.keyboard("e");
+  await user.keyboard("z");
+  expect(await screen.findByText("This can no longer be undone.")).toBeVisible();
   await user.keyboard("z");
   await waitFor(() => expect(selectedRow()).toHaveTextContent("Article number 0"));
 });

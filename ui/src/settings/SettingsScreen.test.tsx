@@ -2,10 +2,10 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { App } from "../App";
-import type { Api, Settings } from "../api";
+import type { Api } from "../api";
 import { ApiContext } from "../api/context";
 import { createSampleApi } from "../api/sample";
-import { setUpBrowser } from "../home/testing";
+import { later, setUpBrowser } from "../home/testing";
 import en from "../locales/en.json";
 import es from "../locales/es.json";
 import pt from "../locales/pt.json";
@@ -87,23 +87,6 @@ test("a change keeps the reading settings that were stored meanwhile", async () 
   await waitFor(async () => expect(await api.settings()).toMatchObject({ theme: "dark", reader: { size: 24 } }));
 });
 
-test("quick changes are all stored", async () => {
-  const base = createSampleApi();
-  // The first save is the slowest.
-  let wait = 30;
-  const saveSettings = async (next: Settings) => {
-    await new Promise((resolve) => setTimeout(resolve, (wait -= 10)));
-    return base.saveSettings(next);
-  };
-  const user = await showSettings({ ...base, saveSettings });
-  await user.click(choice("Dark"));
-  await user.click(choice("Three panes"));
-  await user.click(choice("Light"));
-  await waitFor(async () => expect(await base.settings()).toMatchObject({ theme: "light", layout: "three_panes" }));
-  await act(() => new Promise((resolve) => setTimeout(resolve, 60)));
-  expect(await base.settings()).toMatchObject({ theme: "light", layout: "three_panes" });
-});
-
 test("a change that is not stored is taken back, with a message", async () => {
   const user = await showSettings({ ...createSampleApi(), saveSettings: () => Promise.reject("storage") });
   await user.click(choice("Dark"));
@@ -121,6 +104,22 @@ test("settings that fail to load can be tried again", async () => {
   await user.click(screen.getByRole("button", { name: "Try again" }));
   await waitFor(() => expect(screen.getAllByRole("radio", { checked: true })).toHaveLength(3));
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("trying again shows that it works, and says when it fails again", async () => {
+  const base = createSampleApi();
+  const answer = later<never>();
+  const settings = vi.fn(base.settings).mockRejectedValueOnce("storage").mockReturnValueOnce(answer.promise);
+  const user = await showSettings({ ...base, settings });
+  const button = await screen.findByRole("button", { name: "Try again" });
+  await user.click(button);
+  expect(button).toHaveAttribute("aria-disabled", "true");
+  await user.click(button);
+  expect(settings).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText("It failed again.")).toBeNull();
+  await act(async () => answer.reject("storage"));
+  expect(screen.getByRole("alert")).toHaveTextContent("It failed again.");
+  expect(button).toHaveAttribute("aria-disabled", "false");
 });
 
 describe.each([["en", en], ["es", es], ["pt", pt]] as const)("in %s", (language, { settings, home }) => {

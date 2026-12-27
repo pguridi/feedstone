@@ -72,6 +72,7 @@ test.each([
   ["values that are not shown", '<Box value="serif" options={[{ value: "serif", label: t("a") }]} />'],
   ["identifiers and translation keys", '<Trans i18nKey="reader.updated"><Box articleId="a1" /></Trans>'],
   ["a list of codes", '<Box options={["auto", "three_panes"]} />'],
+  ["technical props of fields, drawings and errors", '<Box autoCapitalize="none" autoCorrect="off" overflow="visible" code="storage" />'],
   ["comparisons and lookups", '<p>{names[0] === "x" && names.includes("y") ? t("a") : null}</p>'],
   ["styles", '<p style={{ color: "red", ["--gap" as string]: "1rem" }} />'],
   ["technical options of a toast", '<Box onClick={() => toast(t("a"), { id: "saved", position: "top-center" })} />'],

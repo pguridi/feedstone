@@ -1,20 +1,20 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
 import { useApi } from "../api/context";
 import { type Commands, makeCommands } from "../commands/commands";
 import { type Screen, viewOf } from "./screens";
 import type { Articles } from "./useArticles";
 import type { Selection } from "./useSelection";
+import { type OfferUndo, useUndo } from "./useUndo";
 
-type Undoable = { key: unknown; undo: () => Promise<unknown>; isWithdrawn?: boolean };
-
-/**
- * Says what was done, and lets the message, the key and the menu undo it. A second offer with the
- * same key takes the place of the first. Call the returned function when the change was not
- * stored: it withdraws the offer and says so.
- */
-export type OfferUndo = (text: string, undo: () => Promise<unknown>, key?: unknown) => () => void;
+/** Gives the value of the newest render, for work that ends long after its own. */
+function useLatest<T>(value: T): () => T {
+  const latest = useRef(value);
+  useEffect(() => {
+    latest.current = value;
+  });
+  return () => latest.current;
+}
 
 /** Every action of the app, for the keys, the menu and the buttons. */
 export function useHomeCommands(
@@ -25,71 +25,26 @@ export function useHomeCommands(
 ): { commands: Commands; offerUndo: OfferUndo } {
   const api = useApi();
   const { t } = useTranslation();
-  const [finished, setFinished] = useState<Undoable[]>([]);
+  const { offerUndo, canUndo, undoLast, fail } = useUndo();
   const [refreshing, setRefreshing] = useState(false);
   /** An undo can run long after it was offered, when another article or list is shown. */
-  const latest = useRef(selection);
-  useEffect(() => {
-    latest.current = selection;
-  });
+  const latest = useLatest(selection);
 
   const hasList = viewOf(screen) !== null;
   const target = hasList ? selection.current : null;
   const isOpen = selection.openId !== null;
 
-  /**
-   * One message at a time: undo is for the newest change. Each is a new one, because a message
-   * that is leaving cannot come back.
-   */
-  const message = useRef<string | number>(undefined);
-  const clear = () => {
-    if (message.current !== undefined) toast.dismiss(message.current);
-  };
-  const fail = (text: string) => {
-    clear();
-    message.current = toast.error(text);
-  };
-  const forget = (key: unknown) => setFinished((all) => all.filter((other) => other.key !== key));
-  const remember = (action: Undoable) =>
-    setFinished((all) => [...all.filter(({ key }) => key !== action.key), action]);
-
-  async function run(action: Undoable) {
-    forget(action.key);
-    clear();
-    try {
-      await action.undo();
-    } catch {
-      if (!action.isWithdrawn) remember(action);
-      fail(t("home.not_stored"));
-    }
-  }
-
-  const offerUndo: OfferUndo = (text, undo, key = undo) => {
-    const action: Undoable = { key, undo };
-    remember(action);
-    clear();
-    message.current = toast(text, {
-      duration: 6000,
-      action: { label: t("commands.names.undo"), onClick: () => void run(action) },
-    });
-    return () => {
-      action.isWithdrawn = true;
-      forget(key);
-      fail(t("home.not_stored"));
-    };
-  };
-
   async function markDone(id: string) {
     const next = selection.leave();
     const undo = () => {
-      latest.current.returnTo(id);
+      latest().returnTo(id);
       return articles.setDone(id, false);
     };
     const withdraw = offerUndo(t("home.marked_done"), undo, id);
     try {
       await articles.setDone(id, true);
     } catch {
-      if (latest.current.current?.id === next) latest.current.returnTo(id);
+      if (latest().current?.id === next) latest().returnTo(id);
       withdraw();
     }
   }
@@ -120,7 +75,7 @@ export function useHomeCommands(
     open: { enabled: target !== null, run: () => target && selection.open(target.id) },
     back: { enabled: isOpen, run: selection.close },
     done: { enabled: target !== null, run: () => target && void markDone(target.id) },
-    undo: { enabled: finished.length > 0, run: () => void run(finished.at(-1)!) },
+    undo: { enabled: canUndo, run: undoLast },
     save: {
       enabled: target !== null,
       pressed: target?.saved ?? false,
