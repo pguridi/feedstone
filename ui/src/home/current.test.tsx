@@ -156,6 +156,16 @@ describe.each(["one_list", "three_panes"])("in %s", (layout) => {
     expect(goHome()).toHaveFocus();
   });
 
+  test("scrolling does not take the focus from a button in the list", async () => {
+    const { user } = showMain({}, layout);
+    const button = await screen.findByRole("button", { name: "Show more" });
+    await user.keyboard("j");
+    act(() => button.focus());
+    await scrollTo(120);
+    expect(selectedRow()).toBeInTheDocument();
+    expect(button).toHaveFocus();
+  });
+
   test.each([
     ["the window gets smaller", { window: 400 }],
     ["the rows get taller", { row: 90 }],
@@ -310,15 +320,11 @@ test("at the top, new articles show, and the current one stays in view", async (
 });
 
 test("a short list starts at the top when its rows are taller than expected", async () => {
-  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(90);
-  try {
-    showMain({ home: async () => home({ rest: manyCards(13) }) });
-    await screen.findAllByRole("listitem");
-    await act(async () => {});
-    expect(scroller().scrollTop).toBe(0);
-  } finally {
-    height.mockRestore();
-  }
+  await resize({ row: 90 });
+  showMain({ home: async () => home({ rest: manyCards(13) }) });
+  await screen.findAllByRole("listitem");
+  await act(async () => {});
+  expect(scroller().scrollTop).toBe(0);
 });
 
 test("two lists in one layout share the current article", async () => {

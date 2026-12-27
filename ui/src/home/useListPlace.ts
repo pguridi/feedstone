@@ -7,7 +7,8 @@ type Row = { kind: string; key: string };
 /**
  * Keeps a list in its place: it scrolls to the current article and gives it the focus when a
  * command asks for it, stays still when articles arrive above, keeps the current article in view
- * when sizes change, and lets it follow the user's own scrolling. Returns what to call when the list scrolls.
+ * when sizes change, and lets it follow the user's own scrolling. Returns what to call when the
+ * list scrolls.
  */
 export function useListPlace({ rows, current, selection, scroller, virtual, heading }: {
   rows: Row[];
@@ -43,10 +44,7 @@ export function useListPlace({ rows, current, selection, scroller, virtual, head
     const isSeen = (row: Row, index: number) => row.kind === "card" && isInView(index);
     const isAbove = virtual.measurementsCache[current]!.start < scroller.current!.scrollTop + heading;
     const next = isAbove ? rows.find(isSeen) : rows.findLast(isSeen);
-    if (!next) return;
-    // The old row may still be drawn, and Enter would open it. A focus elsewhere stays there.
-    if (scroller.current!.contains(document.activeElement)) wantsFocus.current = true;
-    follow(next.key);
+    if (next) follow(next.key);
   };
 
   const reveal = () => {
@@ -61,12 +59,12 @@ export function useListPlace({ rows, current, selection, scroller, virtual, head
         // The user scrolled on the way, or the window changed.
         if (!reached) latest.current.followScroll();
         else if (scroller.current.clientHeight !== request.height) latest.current.reveal();
-        else latest.current.keepInView();
       },
     });
   };
 
-  // A smaller window or taller rows can push the current article out of view.
+  // A smaller window or taller rows can push the current article out of view. The anchor tells
+  // whether it was in view before. In a window too small for a row it never is, so this ends.
   const keepInView = () => {
     if (revealing.current || current < 0 || anchor.current?.key !== selectedId || isInView(current)) return;
     // The user has just scrolled, and `followScroll` is about to hear of it.
@@ -117,9 +115,11 @@ export function useListPlace({ rows, current, selection, scroller, virtual, head
     setAnchor();
 
     if (current < 0) return;
-    // The row that had the focus is gone, or nothing had it yet.
-    if (!isReading && document.activeElement === document.body) wantsFocus.current = true;
     const row = list.querySelector<HTMLElement>("[aria-current=true]");
+    const focused = document.activeElement;
+    const isOnOldRow = focused !== row && list.contains(focused) && focused!.closest("li") !== null;
+    // The row that had the focus is gone or no longer the current one, or nothing had it yet.
+    if (!isReading && (focused === document.body || isOnOldRow)) wantsFocus.current = true;
     if (!wantsFocus.current || !row) return;
     wantsFocus.current = false;
     row.focus({ preventScroll: true });

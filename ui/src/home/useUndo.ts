@@ -5,9 +5,9 @@ import { toast } from "sonner";
 type Undoable = { key: unknown; undo: () => Promise<unknown>; isWithdrawn?: boolean };
 
 /**
- * Says what was done, and to what in `title`, and lets the message, the key and the menu undo it.
- * A second offer with the same key takes the place of the first. Call the returned function when
- * the change was not stored: it withdraws the offer and says so.
+ * Says what was done, and lets the message, the key and the menu undo it. A second offer with the
+ * same key takes the place of the first. `title` names the article. Call the returned function
+ * when the change was not stored: it withdraws the offer and says so.
  */
 export type OfferUndo = (text: string, undo: () => Promise<unknown>, key?: unknown, title?: string) => () => void;
 
