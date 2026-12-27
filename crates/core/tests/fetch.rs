@@ -48,6 +48,13 @@ async fn serving(response: ResponseTemplate) -> MockServer {
     server
 }
 
+async fn route(server: &MockServer, at: &str, response: ResponseTemplate) {
+    Mock::given(path(at))
+        .respond_with(response)
+        .mount(server)
+        .await;
+}
+
 /// Fetches the only response a new server gives.
 async fn fetched(response: ResponseTemplate) -> Response {
     let server = serving(response).await;
@@ -200,15 +207,19 @@ async fn a_link_that_is_not_http_is_refused() {
 async fn five_redirects_are_followed_and_a_sixth_is_not() {
     let server = MockServer::start().await;
     for hop in 0..6 {
-        Mock::given(path(format!("/{hop}")))
-            .respond_with(redirect_to(&format!("/{}", hop + 1)))
-            .mount(&server)
-            .await;
-    }
-    Mock::given(path("/6"))
-        .respond_with(ResponseTemplate::new(200).set_body_string("end"))
-        .mount(&server)
+        route(
+            &server,
+            &format!("/{hop}"),
+            redirect_to(&format!("/{}", hop + 1)),
+        )
         .await;
+    }
+    route(
+        &server,
+        "/6",
+        ResponseTemplate::new(200).set_body_string("end"),
+    )
+    .await;
     let fetcher = allowing_server(&server);
 
     let response = get(&fetcher, request(&format!("{}/1", server.uri()))).await;
@@ -365,14 +376,13 @@ async fn retry_after_can_be_a_date_and_ignores_nonsense() {
 #[tokio::test]
 async fn requests_say_nothing_about_the_user() {
     let server = MockServer::start().await;
-    Mock::given(path("/start"))
-        .respond_with(redirect_to("/end").insert_header("set-cookie", "id=1; Path=/"))
-        .mount(&server)
-        .await;
-    Mock::given(path("/end"))
-        .respond_with(ResponseTemplate::new(200))
-        .mount(&server)
-        .await;
+    route(
+        &server,
+        "/start",
+        redirect_to("/end").insert_header("set-cookie", "id=1; Path=/"),
+    )
+    .await;
+    route(&server, "/end", ResponseTemplate::new(200)).await;
     get(
         &allowing_server(&server),
         request(&format!("{}/start", server.uri())),

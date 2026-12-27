@@ -58,7 +58,7 @@ impl Fetcher {
     }
 
     async fn follow(&self, req: Request) -> Result<Response, FetchError> {
-        let mut url = req.url.clone();
+        let mut url = req.url;
         for _ in 0..=MAX_REDIRECTS {
             let mut request = self.client_for(&url)?.get(url.clone());
             if let Some(etag) = &req.etag {
@@ -92,16 +92,11 @@ impl Fetcher {
         {
             return Ok(&self.unrestricted);
         }
-        let allowed = match url.host() {
-            Some(Host::Ipv4(ip)) => is_public(ip.into()),
-            Some(Host::Ipv6(ip)) => is_public(ip.into()),
-            Some(Host::Domain(_)) => true, // checked by PublicOnly
-            None => false,
-        };
-        if allowed {
-            Ok(&self.public)
-        } else {
-            Err(FetchError::BlockedAddress)
+        match url.host() {
+            Some(Host::Domain(_)) => Ok(&self.public), // checked by PublicOnly
+            Some(Host::Ipv4(ip)) if is_public(ip.into()) => Ok(&self.public),
+            Some(Host::Ipv6(ip)) if is_public(ip.into()) => Ok(&self.public),
+            _ => Err(FetchError::BlockedAddress),
         }
     }
 }
@@ -157,6 +152,13 @@ async fn read(
 ) -> Result<Response, FetchError> {
     let mut body = Vec::new();
     if response.status().is_success() {
+        // Saves a download when the server admits the size. The count below is the real limit.
+        if response
+            .content_length()
+            .is_some_and(|length| length > max_bytes as u64)
+        {
+            return Err(FetchError::TooLarge);
+        }
         // Chunks arrive decompressed, so a small file that expands is stopped too.
         while let Some(chunk) = response.chunk().await.map_err(fetch_error)? {
             if chunk.len() > max_bytes - body.len() {
@@ -222,11 +224,10 @@ fn declared_in_page(body: &[u8]) -> Option<&'static Encoding> {
         .and_then(|rest| rest.split("?>").next());
     xml.and_then(|xml| declared(xml, "encoding"))
         .or_else(|| {
-            let tags = start
+            start
                 .split("<meta")
                 .skip(1)
-                .filter_map(|rest| rest.split('>').next());
-            tags.filter_map(|tag| declared(tag, "charset")).next()
+                .find_map(|rest| declared(rest.split('>').next()?, "charset"))
         })
         // Text we could read as ASCII is not UTF-16, whatever it says.
         .map(Encoding::output_encoding)
