@@ -1,15 +1,8 @@
-# Notes that sites put inside articles. One per line; `*` at the end matches any ending.
-# Only short blocks are compared, by letters and digits.
+# Notes that sites put inside articles, one per line. A note must be the whole paragraph, compared
+# by letters and digits. Only add what many sites write, never the words of a single site.
 advertisement
 article continues below
 story continues below
-sign up for our newsletter*
-subscribe to our newsletter*
+sign up for our newsletter
+subscribe to our newsletter
 subscribe now
-error: this animation requires javascript
-javascript is required to see this*
-here's another article just for you
-if you'd like updates on new blog posts*
-posts from this author will be added to your daily email digest*
-posts from this topic will be added to your daily email digest*
-if you buy something from a link*
