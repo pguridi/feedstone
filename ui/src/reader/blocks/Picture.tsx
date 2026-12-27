@@ -3,6 +3,7 @@ import { type SyntheticEvent, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Inline } from "@/api";
 import { OwnWords } from "../OwnWords";
+import { imageAddress } from "./address";
 import { useArticle, useDirection } from "./context";
 import { Texts } from "./Inlines";
 
@@ -15,9 +16,11 @@ const shapeOf = ({ naturalWidth: width, naturalHeight: height }: HTMLImageElemen
 /** A frame of 3 by 2 until the image is there, or for good when it is missing. */
 export function Picture({ src, alt, caption }: { src: string; alt: string; caption: Inline[] }) {
   const { id, images, keepPlace } = useArticle();
-  const [failed, setFailed] = useState(false);
+  /** The address that failed. After a change of the article, the image can have another one. */
+  const [failed, setFailed] = useState<string>();
   const [shape, setShape] = useState<ReturnType<typeof shapeOf>>();
-  const image = images.get(src);
+  const position = images.get(src);
+  const address = position === undefined ? undefined : imageAddress(id, position, src);
 
   const onLoad = ({ currentTarget }: SyntheticEvent<HTMLImageElement>) => {
     if (currentTarget.naturalHeight === 0) return;
@@ -29,16 +32,16 @@ export function Picture({ src, alt, caption }: { src: string; alt: string; capti
         style={shape}
         className={cn("mx-auto flex items-center justify-center overflow-hidden rounded-lg", !shape && "aspect-3/2 bg-muted")}
       >
-        {image !== undefined && !failed ? (
+        {address !== undefined && failed !== address ? (
           <img
             // Before `src`, or Safari loads it at once.
             loading="lazy"
             decoding="async"
-            src={`feedstone-image://localhost/${encodeURIComponent(id)}/${image}`}
+            src={address}
             alt={alt}
             className="size-full object-scale-down"
             onLoad={onLoad}
-            onError={() => setFailed(true)}
+            onError={() => setFailed(address)}
           />
         ) : (
           <Missing alt={alt} />

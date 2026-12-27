@@ -78,7 +78,7 @@ describe.each(["one_list", "three_panes"])("in %s", (layout) => {
     let rest = ["a", "b", "c", "d"].map((id) => card(id));
     const { api, user } = showMain({
       home: async () => home({ rest }),
-      openArticle: async (id) => ({ ...(await sample.openArticle("en-1")), id, title: `Title ${id}` }),
+      openArticle: async (id) => ({ ...(await sample.openArticle("en-1", true)), id, title: `Title ${id}` }),
     }, layout);
     await screen.findAllByRole("listitem");
     await user.keyboard("j{Enter}");
@@ -143,7 +143,7 @@ describe.each(["one_list", "three_panes"])("in %s", (layout) => {
     expect(selectedRow()).toHaveFocus();
     const title = selectedRow()!.textContent!.match(/Article number \d+/)![0];
     await user.keyboard("{Enter}");
-    expect(openArticle).toHaveBeenCalledExactlyOnceWith(`many-${title.split(" ").at(-1)}`);
+    expect(openArticle).toHaveBeenCalledExactlyOnceWith(`many-${title.split(" ").at(-1)}`, true);
   });
 
   test("the wheel moves the highlight at once, also while the list still scrolls for J", async () => {

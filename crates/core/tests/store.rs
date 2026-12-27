@@ -1217,7 +1217,11 @@ fn a_page_from_an_older_version_of_the_app_is_kept() {
     let link = "https://n.example/a";
     let id = with_page(&t, story(feed, "Story", link, MONDAY));
     t.sql()
-        .execute_batch("ALTER TABLE article_content DROP COLUMN entry; PRAGMA user_version = 4")
+        .execute_batch(
+            "ALTER TABLE article_content DROP COLUMN entry;
+             ALTER TABLE fetch_state DROP COLUMN paused_until;
+             PRAGMA user_version = 4",
+        )
         .unwrap();
     let store = t.reopened();
     let mut edited = story(feed, "Story", link, MONDAY);
@@ -1545,6 +1549,7 @@ fn fetch_state_reads_back_equal() {
         etag: Some("W/\"'x\"".into()),
         last_modified: Some("Sun, 27 Dec 2026 10:00:00 GMT".into()),
         next_at: Some(Timestamp::now() + SignedDuration::from_mins(30)),
+        paused_until: Some(Timestamp::now() + SignedDuration::from_mins(20)),
         failures: 3,
         moved_to: Some(url("https://new.example/")),
         last_error: Some(FeedError::Timeout),

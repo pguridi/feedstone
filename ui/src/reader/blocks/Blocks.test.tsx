@@ -76,7 +76,7 @@ test("an image is loaded by its number, only when near the screen", async () => 
     { id: "a/../1", images: ["https://images.example/a.png", src] },
   );
   const image = screen.getByRole("img", { name: "A cat" });
-  expect(image).toHaveAttribute("src", "feedstone-image://localhost/a%2F..%2F1/1");
+  expect(image).toHaveAttribute("src", "feedstone-image://localhost/a%2F..%2F1/1/3c954e1c");
   // Safari starts loading as soon as it sees the address.
   const names = image.getAttributeNames();
   expect(image).toHaveAttribute("loading", "lazy");

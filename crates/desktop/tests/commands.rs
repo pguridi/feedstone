@@ -44,7 +44,11 @@ fn the_main_window_reaches_every_command() {
     let id = "01941f29-7c00-7000-8000-000000000000";
     let link = json!({ "articleId": id, "link": 0, "url": "https://a.example/" });
     let codes = [
-        ("open_article", json!({ "id": id }), "not_found"),
+        (
+            "open_article",
+            json!({ "id": id, "asked": true }),
+            "not_found",
+        ),
         ("set_done", json!({ "id": id, "done": true }), "not_found"),
         ("set_saved", json!({ "id": id, "saved": true }), "not_found"),
         ("open_original", json!({ "id": id }), "not_found"),

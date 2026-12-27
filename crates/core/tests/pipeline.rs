@@ -9,7 +9,10 @@ use feedstone_core::blocks::{Block, BlockKind, Inline, plain_text};
 use feedstone_core::extract::ExtractError;
 use feedstone_core::extract::metadata::{Metadata, Origin};
 use feedstone_core::fetch::{FetchError, Fetcher};
-use feedstone_core::pipeline::{PipelineError, Refresh, is_due, load_full, refresh, subscribe};
+use feedstone_core::pipeline::{
+    PipelineError, Refresh, forgive_failure, is_due, is_paused, load_full, refresh, subscribe,
+    was_reached,
+};
 use feedstone_core::sources::SourceError;
 use feedstone_core::store::{
     Article, ContentSource, FeedError, FetchState, NewItem, Saved, Store, StoreError,
@@ -577,7 +580,13 @@ async fn retry_after_is_respected_up_to_a_day() {
             .await;
         let _ = site.refresh(feed).await;
         assert_waits(&site.state(feed), wait);
+        assert!(is_paused(&site.state(feed), Timestamp::now()), "{asked}");
     }
+    site.reset().await;
+    site.serve("/feed", ResponseTemplate::new(503)).await;
+    let _ = site.refresh(feed).await;
+    // It waits, but the server did not ask for it.
+    assert!(!is_paused(&site.state(feed), Timestamp::now()));
 }
 
 #[tokio::test]
@@ -1351,6 +1360,39 @@ async fn a_feed_that_cannot_be_reached_waits_longer_each_time() {
 }
 
 #[tokio::test]
+async fn a_failure_while_offline_is_forgiven() {
+    let (site, feed) = Site::subscribed(&rss("")).await;
+    let before = FetchState {
+        failures: 2,
+        etag: Some("\"v1\"".into()),
+        ..site.state(feed)
+    };
+    site.store.set_fetch_state(feed, &before).unwrap();
+    site.reset().await;
+    let broken = ResponseTemplate::new(200).insert_header("content-encoding", "zstd");
+    site.serve("/feed", broken).await;
+    let refreshed = site.refresh(feed).await;
+    assert!(!was_reached(&refreshed));
+    assert_eq!(site.state(feed).failures, 3);
+    forgive_failure(feed, &before, &site.store).unwrap();
+    let state = site.state(feed);
+    assert_eq!((state.failures, state.etag), (2, before.etag));
+    assert_eq!(state.last_error, Some(FeedError::Network));
+    assert_waits(&site.state(feed), 5 * MINUTE);
+}
+
+#[test]
+fn an_answer_that_is_an_error_still_reached_the_feed() {
+    for error in [FetchError::Network, FetchError::Timeout] {
+        assert!(!was_reached(&Err(error.into())), "{error:?}");
+    }
+    for error in [FetchError::Status(503), FetchError::BlockedAddress] {
+        assert!(was_reached(&Err(error.into())), "{error:?}");
+    }
+    assert!(was_reached(&Ok(Default::default())));
+}
+
+#[tokio::test]
 async fn an_unchanged_feed_ends_a_row_of_failures() {
     let (site, feed) = Site::subscribed(&rss("")).await;
     let state = FetchState {
@@ -1416,6 +1458,12 @@ fn a_feed_is_due_when_its_time_came_or_makes_no_sense() {
     for later in [hours(1), hours(24)] {
         assert!(!is_due(&later, now), "{later:?}");
     }
+    let paused = |hours| FetchState {
+        paused_until: Some(now + SignedDuration::from_hours(hours)),
+        ..FetchState::default()
+    };
+    assert!(is_paused(&paused(1), now) && is_paused(&paused(24), now));
+    assert!(!is_paused(&paused(-1), now) && !is_paused(&paused(25), now));
 }
 
 /// Three stories, the second undated, as a feed lists them. `link` gives the page of each.

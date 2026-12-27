@@ -77,6 +77,8 @@ pub struct FetchState {
     pub last_modified: Option<String>,
     /// When to fetch again. `None` means as soon as possible.
     pub next_at: Option<Timestamp>,
+    /// Until when the server asked for a pause, which holds even when the user asks to refresh.
+    pub paused_until: Option<Timestamp>,
     /// Failures since the last success.
     pub failures: u32,
     /// The site that the feed's link redirects to, when that is another one. Without the path,
@@ -251,7 +253,8 @@ impl Store {
 
 fn fetch_state(conn: &Connection, feed: Uuid) -> Result<FetchState, StoreError> {
     let state = conn.query_row(
-        "SELECT etag, last_modified, next_at, coalesce(failures, 0), moved_to, last_error
+        "SELECT etag, last_modified, next_at, coalesce(failures, 0), moved_to, last_error,
+             paused_until
          FROM feed LEFT JOIN fetch_state ON feed_id = id
          WHERE id = ?1",
         [Id(feed)],
@@ -263,6 +266,7 @@ fn fetch_state(conn: &Connection, feed: Uuid) -> Result<FetchState, StoreError> 
                 failures: row.get(3)?,
                 moved_to: row.get::<_, Option<Link>>(4)?.map(|link| link.0),
                 last_error: row.get(5)?,
+                paused_until: row.get::<_, Option<Time>>(6)?.map(|time| time.0),
             })
         },
     );
@@ -272,8 +276,9 @@ fn fetch_state(conn: &Connection, feed: Uuid) -> Result<FetchState, StoreError> 
 fn set_fetch_state(conn: &Connection, feed: Uuid, s: &FetchState) -> Result<(), StoreError> {
     let saved = conn.execute(
         "INSERT OR REPLACE INTO fetch_state (
-             feed_id, etag, last_modified, next_at, failures, moved_to, last_error
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+             feed_id, etag, last_modified, next_at, failures, moved_to, last_error,
+             paused_until
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             Id(feed),
             s.etag,
@@ -281,7 +286,8 @@ fn set_fetch_state(conn: &Connection, feed: Uuid, s: &FetchState) -> Result<(), 
             s.next_at.map(Time),
             s.failures,
             s.moved_to.as_ref().map(Url::as_str),
-            s.last_error
+            s.last_error,
+            s.paused_until.map(Time)
         ],
     );
     saved.map_err(not_found)?;

@@ -65,24 +65,25 @@ export function Reader({ articleId, actions, onBack }: Props) {
       answered.current = result;
       keepReading(surface.current!, edge(), () => flushSync(() => setLatest(result)));
     };
-    const load = async () => {
+    const load = async (asked: boolean) => {
       changed = true;
       if (loading) return;
       loading = true;
       while (changed) {
         changed = false;
-        const result = await api.openArticle(articleId).then(
+        const result = await api.openArticle(articleId, asked).then(
           (article): Result => ({ id: articleId, article }),
           (error: ErrorCode): Result => ({ id: articleId, error }),
         );
         if (!current) return;
         show(result);
+        asked = false;
       }
       loading = false;
     };
-    void load();
+    void load(true);
     // As when the full page arrives after its excerpt.
-    const stop = api.onArticlesChanged(() => void load());
+    const stop = api.onArticlesChanged(() => void load(false));
     return () => {
       current = false;
       stop();

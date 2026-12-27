@@ -1,5 +1,7 @@
-//! Serves the images of articles as `feedstone-image://localhost/<article id>/<number>`, where the
-//! number is a position in `ArticleView::images`.
+//! Serves the images of articles as `feedstone-image://localhost/<article id>/<number>/<hash>`. The
+//! number is a position in `ArticleView::images`, and the hash is that of the address there. The
+//! article may have changed since the UI got it, and WebKit shows the old image again for an
+//! address that it already knows.
 
 use std::sync::Arc;
 
@@ -38,13 +40,15 @@ async fn respond(
     request: &Request<Vec<u8>>,
 ) -> Response<Vec<u8>> {
     let image = match (backend, requested(window, request)) {
-        (Some(backend), Some((article, number))) => backend.image(article, number).await,
+        (Some(backend), Some((article, number, hash))) => {
+            backend.image(article, number, hash).await
+        }
         _ => None,
     };
     let answer = Response::builder()
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(header::CONTENT_SECURITY_POLICY, "default-src 'none'")
-        // An updated article can have another image at the same number.
+        // What the app keeps is in its own folder, where it is cleaned up.
         .header(header::CACHE_CONTROL, "no-store");
     let answer = match image {
         Some(Image { mime, bytes }) => answer
@@ -55,16 +59,26 @@ async fn respond(
     answer.expect("every header is valid")
 }
 
-/// The article and number a request asks for. There is one way to write each address.
-fn requested(window: &str, request: &Request<Vec<u8>>) -> Option<(Uuid, usize)> {
+/// The article, number and hash a request asks for. There is one way to write each address.
+fn requested(window: &str, request: &Request<Vec<u8>>) -> Option<(Uuid, usize, u32)> {
     let uri = request.uri();
     if window != MAIN || request.method() != Method::GET {
         return None;
     }
-    let (article, number) = uri.path().strip_prefix('/')?.split_once('/')?;
-    let (article, number): (Uuid, usize) = (article.parse().ok()?, number.parse().ok()?);
-    let only = format!("feedstone-image://localhost/{article}/{number}");
-    (uri.to_string() == only).then_some((article, number))
+    let mut parts = uri.path().strip_prefix('/')?.split('/');
+    let article: Uuid = parts.next()?.parse().ok()?;
+    let number: usize = parts.next()?.parse().ok()?;
+    let hash = u32::from_str_radix(parts.next()?, 16).ok()?;
+    let only = format!("feedstone-image://localhost/{article}/{number}/{hash:08x}");
+    (uri.to_string() == only).then_some((article, number, hash))
+}
+
+/// FNV-1a, as in `ui/src/reader/blocks/address.ts`. It only tells images of one article apart, so
+/// it need not resist an attack: whoever finds two equal ones shows an image of their own.
+pub fn hash_of(address: &str) -> u32 {
+    address.bytes().fold(0x811c_9dc5, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+    })
 }
 
 #[cfg(test)]
@@ -153,6 +167,12 @@ mod tests {
             }
         }
 
+        /// The address of the image at a position, as the UI builds it.
+        fn image(&self, number: usize, name: &str) -> String {
+            let hash = hash_of(&format!("{}{name}", self.server.uri()));
+            at(&format!("{}/{number}/{hash:08x}", self.article))
+        }
+
         async fn answer(&self, window: &str, method: Method, uri: &str) -> Response<Vec<u8>> {
             let request = Request::builder()
                 .method(method)
@@ -171,6 +191,7 @@ mod tests {
         let header = |name: &str| response.headers()[name].to_str().unwrap();
         assert_eq!(header("x-content-type-options"), "nosniff");
         assert_eq!(header("content-security-policy"), "default-src 'none'");
+        assert_eq!(header("cache-control"), "no-store");
     }
 
     fn assert_empty_404(response: &Response<Vec<u8>>, what: &str) {
@@ -180,10 +201,16 @@ mod tests {
         assert_harmless(response);
     }
 
+    #[test]
+    fn the_hash_is_the_one_of_the_ui() {
+        // The same as in `Blocks.test.tsx`.
+        assert_eq!(hash_of("https://images.example/b.png"), 0x3c95_4e1c);
+    }
+
     #[tokio::test]
     async fn old_images_go_unless_their_article_is_saved() {
         let setup = Setup::new().await;
-        let uri = at(&format!("{}/0", setup.article));
+        let uri = setup.image(0, "/good");
         let later = Timestamp::now() + SignedDuration::from_hours(24 * 31);
         let get = async || {
             let answer = setup.answer("main", Method::GET, &uri).await;
@@ -203,7 +230,7 @@ mod tests {
     #[tokio::test]
     async fn an_image_is_served_by_article_and_number() {
         let setup = Setup::new().await;
-        let uri = at(&format!("{}/0", setup.article));
+        let uri = setup.image(0, "/good");
         let response = setup.answer("main", Method::GET, &uri).await;
         assert_eq!(response.status(), 200);
         assert_eq!(response.headers()["content-type"], "image/png");
@@ -217,24 +244,33 @@ mod tests {
         let id = setup.article;
         let upper = id.to_string().to_uppercase();
         let server = setup.server.uri();
+        let good = setup.image(0, "/good");
+        let hash = good.rsplit('/').next().unwrap();
         for uri in [
-            at(&format!("{id}/2")),
-            at(&format!("{id}/4294967296")),
-            at(&format!("{id}/-1")),
-            at(&format!("{id}/+0")),
-            at(&format!("{id}/00")),
+            // The image is now another one than when the UI got the article.
+            setup.image(0, "/old"),
+            setup.image(1, "/good"),
+            at(&format!("{id}/0")),
+            at(&format!("{id}/0/")),
+            at(&format!("{id}/0/+{hash}")),
+            at(&format!("{id}/0/0{hash}")),
+            at(&format!("{id}/0/{hash}/")),
+            at(&format!("{id}/0/{hash}?x")),
+            at(&format!("{id}/2/{hash}")),
+            at(&format!("{id}/4294967296/{hash}")),
+            at(&format!("{id}/-1/{hash}")),
+            at(&format!("{id}/+0/{hash}")),
+            at(&format!("{id}/00/{hash}")),
             at(&format!("{id}/")),
             at(&format!("{id}")),
-            at(&format!("{id}/0/")),
-            at(&format!("/{id}/0")),
-            at(&format!("{id}/0?x")),
-            at(&format!("{id}/../{id}/0")),
-            at(&format!("{id}/..%2F0")),
-            at(&format!("{upper}/0")),
-            at(&format!("{}/0", id.simple())),
-            at(&format!("{}/0", Uuid::now_v7())),
-            format!("feedstone-image://evil.example/{id}/0"),
-            format!("feedstone-image://localhost:80/{id}/0"),
+            at(&format!("/{id}/0/{hash}")),
+            at(&format!("{id}/../{id}/0/{hash}")),
+            at(&format!("{id}/..%2F0/{hash}")),
+            at(&format!("{upper}/0/{hash}")),
+            at(&format!("{}/0/{hash}", id.simple())),
+            at(&format!("{}/0/{hash}", Uuid::now_v7())),
+            format!("feedstone-image://evil.example/{id}/0/{hash}"),
+            format!("feedstone-image://localhost:80/{id}/0/{hash}"),
             at(&format!("{server}/good")),
             at("../../test.db"),
             at("etc/passwd"),
@@ -245,14 +281,14 @@ mod tests {
         }
         assert_eq!(setup.requests().await, 0);
 
-        let page = at(&format!("{id}/1"));
+        let page = setup.image(1, "/page");
         assert_empty_404(&setup.answer("main", Method::GET, &page).await, "a page");
     }
 
     #[tokio::test]
     async fn only_the_main_window_gets_images_and_only_by_reading() {
         let setup = Setup::new().await;
-        let uri = at(&format!("{}/0", setup.article));
+        let uri = setup.image(0, "/good");
         for (window, method) in [
             ("other", Method::GET),
             ("", Method::GET),
@@ -269,7 +305,7 @@ mod tests {
     #[tokio::test]
     async fn there_are_no_images_before_the_store_is_open() {
         let request = Request::builder()
-            .uri(at(&format!("{}/0", Uuid::now_v7())))
+            .uri(at(&format!("{}/0/00000000", Uuid::now_v7())))
             .body(vec![])
             .unwrap();
         assert_empty_404(&respond(None, "main", &request).await, "no store");

@@ -6,14 +6,13 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::{Duration, Instant},
 };
 
 use feedstone_core::{
     fetch::{Fetcher, is_web},
     images::{Image, Images},
     pipeline::{load_full, subscribe},
-    store::{Article, ContentSource, Store, StoreError},
+    store::{Article, ContentSource, Feed, Store, StoreError},
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use tauri::{
@@ -26,16 +25,13 @@ use uuid::Uuid;
 use crate::{
     api::{ArticleView, ErrorCode, FeedInfo, PageError},
     changes,
+    images::hash_of,
     refresh::Refreshes,
     view::{Addresses, original},
 };
 
 /// Opens an address outside the app.
 pub type Browser = Arc<dyn Fn(&Url) -> io::Result<()> + Send + Sync>;
-
-/// A page is not loaded again before this. The UI opens an article again when it hears that its page
-/// failed, and that must not go in circles.
-const RETRY: Duration = Duration::from_secs(60);
 
 /// What the app is built with.
 pub struct Options {
@@ -108,13 +104,6 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The last try to load the page of an article.
-struct PageLoad {
-    at: Instant,
-    /// `None` while it runs.
-    error: Option<PageError>,
-}
-
 pub struct Backend {
     pub(crate) store: Arc<Store>,
     pub(crate) fetcher: Arc<Fetcher>,
@@ -122,8 +111,9 @@ pub struct Backend {
     images: Images,
     browser: Browser,
     changed: Box<dyn Fn() + Send + Sync>,
-    /// Without the pages that arrived.
-    pages: Mutex<HashMap<Uuid, PageLoad>>,
+    /// Why the page of an article could not be loaded, or `None` while it loads. Without the pages
+    /// that arrived.
+    pages: Mutex<HashMap<Uuid, Option<PageError>>>,
 }
 
 impl Backend {
@@ -161,65 +151,88 @@ impl Backend {
         if !is_web(&link) {
             return Err(ErrorCode::InvalidLink);
         }
+        let stored = |is_it: &dyn Fn(&Feed) -> bool| -> Result<Option<FeedInfo>, ErrorCode> {
+            let mut feeds = self.store.feed_infos()?.into_iter();
+            Ok(feeds.find(|info| is_it(&info.feed)).map(FeedInfo::from))
+        };
+        // A refresh may be fetching a feed that is already there, and it can take long. The link of
+        // a page that leads to such a feed can still fetch it a second time, which does no harm.
+        let mut _turn = None;
+        if let Some(present) = stored(&|feed| feed.url == link)? {
+            _turn = self.refreshes.try_start();
+            if _turn.is_none() {
+                return Ok(present);
+            }
+        }
         let feed = subscribe(&link, &self.fetcher, &self.store).await?;
         self.changed();
-        let mut feeds = self.store.feed_infos()?.into_iter();
-        let added = feeds.find(|info| info.feed.id == feed);
-        added.map(FeedInfo::from).ok_or(ErrorCode::NotFound)
+        stored(&|stored| stored.id == feed)?.ok_or(ErrorCode::NotFound)
     }
 
     /// Answers with what is stored and marks it read. When that is an excerpt, its page is loaded
     /// meanwhile, and the UI hears when that ends. Only an article with nothing to show waits.
-    pub async fn open_article(self: &Arc<Self>, id: &str) -> Result<ArticleView, ErrorCode> {
+    /// `asked` is whether the user opened it. Otherwise the UI only heard of a change, and a page
+    /// that failed is not loaded again, or a site that refuses would be asked again and again.
+    pub async fn open_article(
+        self: &Arc<Self>,
+        id: &str,
+        asked: bool,
+    ) -> Result<ArticleView, ErrorCode> {
         let mut article = self.article(id)?;
         let id = article.id;
         // Reading matters more than remembering it.
         let _ = self.store.mark_read(id);
-        if self.starts_loading(&article) {
+        if self.starts_loading(&article, asked) {
             let this = self.clone();
-            let loading = spawn(async move { this.load_page(id).await });
+            let loading = spawn(this.load_page(id));
             if article.blocks.is_empty() {
                 let _ = loading.await;
                 article = self.stored(id)?;
             }
         }
-        let error = lock(&self.pages).get(&id).and_then(|page| page.error);
+        // The feed may give the full text by now.
+        let error = lock(&self.pages).get(&id).copied().flatten();
+        let error = error.filter(|_| needs_page(&article));
         Ok(ArticleView::new(article, error))
     }
 
     /// Whether to load the page of an article now. If so, the load counts as started.
-    fn starts_loading(&self, article: &Article) -> bool {
+    fn starts_loading(&self, article: &Article, asked: bool) -> bool {
         if !needs_page(article) || article.link.is_none() {
             return false;
         }
         let mut pages = lock(&self.pages);
-        pages.retain(|_, page| page.at.elapsed() < RETRY);
-        if pages.contains_key(&article.id) {
-            return false;
+        let starts = match pages.get(&article.id) {
+            None => true,
+            Some(None) => false,
+            Some(Some(_)) => asked,
+        };
+        if starts {
+            pages.insert(article.id, None);
         }
-        let at = Instant::now();
-        pages.insert(article.id, PageLoad { at, error: None });
-        true
+        starts
     }
 
-    async fn load_page(&self, id: Uuid) {
+    /// Loads the page of an article, and tells the UI how that ended.
+    async fn load_page(self: Arc<Self>, id: Uuid) {
+        let this = self.clone();
+        // On its own, so that a panic does not leave it loading for good.
+        let loaded = spawn(async move { this.fetch_page(id).await }).await;
+        match loaded.unwrap_or(Err(PageError::Error(ErrorCode::Unknown))) {
+            Ok(()) => lock(&self.pages).remove(&id),
+            Err(error) => lock(&self.pages).insert(id, Some(error)),
+        };
+        self.changed();
+    }
+
+    async fn fetch_page(&self, id: Uuid) -> Result<(), PageError> {
         let load = || load_full(id, &self.fetcher, &self.store);
         let mut loaded = load().await;
         // The feed may have changed the article meanwhile.
         if loaded.is_ok() && self.stored(id).is_ok_and(|article| needs_page(&article)) {
             loaded = load().await;
         }
-        let mut pages = lock(&self.pages);
-        match loaded {
-            Ok(()) => pages.remove(&id),
-            Err(error) => {
-                let error = Some(error.into());
-                let at = Instant::now();
-                pages.insert(id, PageLoad { at, error })
-            }
-        };
-        drop(pages);
-        self.changed();
+        Ok(loaded?)
     }
 
     /// Changes a feed and tells the UI, because Home may show other articles now.
@@ -265,14 +278,15 @@ impl Backend {
         (self.browser)(url).map_err(|_| ErrorCode::Unknown)
     }
 
-    /// The image at a position in `ArticleView::images`.
-    pub async fn image(&self, article: Uuid, number: usize) -> Option<Image> {
+    /// The image at a position in `ArticleView::images`, but only if its address still has this hash.
+    pub async fn image(&self, article: Uuid, number: usize, hash: u32) -> Option<Image> {
         let store = self.store.clone();
         // The store blocks.
         let src = spawn_blocking(move || {
             let article = store.article(article).ok()??;
             let images = Addresses::of(&article.blocks).images;
-            images.get(number).map(|src| (*src).clone())
+            let src = images.get(number).copied();
+            src.filter(|src| hash_of(src.as_str()) == hash).cloned()
         });
         let src = src.await.ok()??;
         self.images.get(article, &src).await.ok()

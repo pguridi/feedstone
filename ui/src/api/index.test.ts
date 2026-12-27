@@ -29,7 +29,7 @@ test("inside Tauri each method calls its own command, and no permission is left 
     home: () => api.home(null),
     saved: () => api.saved("c"),
     morePriority: () => api.morePriority(),
-    openArticle: () => api.openArticle("1"),
+    openArticle: () => api.openArticle("1", true),
     setDone: () => api.setDone("1", true),
     setSaved: () => api.setSaved("1", false),
     openOriginal: () => api.openOriginal("1"),
@@ -49,7 +49,7 @@ test("inside Tauri each method calls its own command, and no permission is left 
     ["home", { cursor: null }],
     ["saved", { cursor: "c" }],
     ["more_priority", {}],
-    ["open_article", { id: "1" }],
+    ["open_article", { id: "1", asked: true }],
     ["set_done", { id: "1", done: true }],
     ["set_saved", { id: "1", saved: false }],
     ["open_original", { id: "1" }],
@@ -70,7 +70,7 @@ test("inside Tauri each method calls its own command, and no permission is left 
 
 test("a refused call rejects with the code from Rust", async () => {
   insideTauri(() => Promise.reject("not_found"));
-  await expect(getApi().openArticle("1")).rejects.toBe("not_found");
+  await expect(getApi().openArticle("1", true)).rejects.toBe("not_found");
 });
 
 test.each([

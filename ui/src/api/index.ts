@@ -12,8 +12,11 @@ export interface Api {
   home(cursor: string | null): Promise<Home>;
   saved(cursor: string | null): Promise<Page>;
   morePriority(): Promise<Home>;
-  /** Marks it read, and loads the full page when only an excerpt is stored. */
-  openArticle(id: string): Promise<ArticleView>;
+  /**
+   * Marks it read, and loads the full page when only an excerpt is stored. `asked` is whether the
+   * user opened it. After a change it is false, and then a page that failed is not loaded again.
+   */
+  openArticle(id: string, asked: boolean): Promise<ArticleView>;
   setDone(id: string, done: boolean): Promise<void>;
   setSaved(id: string, saved: boolean): Promise<void>;
   openOriginal(id: string): Promise<void>;
