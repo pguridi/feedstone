@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::blocks::plain_text;
 use crate::extract::choose::{Extracted, Mode, extract};
-use crate::extract::metadata::{Metadata, Sourced, page_metadata, same_page, same_site};
+use crate::extract::metadata::{Metadata, page_metadata, same_site, web_link};
 use crate::extract::tags::{PublisherTag, clean_tags, page_tags};
 use crate::extract::{ExtractError, parse_page};
 use crate::fetch::{FetchError, Fetcher, Request, Response};
@@ -25,7 +25,7 @@ use crate::sources::discover::find_feeds;
 use crate::sources::{FeedSource, ParsedFeed, Source, SourceError};
 use crate::store::{Article, ContentSource, FetchState, NewItem, Saved, Store, StoreError};
 
-use landing::{Expected, Landing, is_home, is_other_page};
+use landing::{check_address, is_other_page};
 
 const MAX_PAGE_BYTES: usize = 5_000_000;
 /// How many of the feeds that a page names are tried.
@@ -34,10 +34,7 @@ const MAX_CANDIDATES: usize = 5;
 const INTERVAL: Duration = Duration::from_secs(30 * 60);
 /// The longest wait, whatever the server asks for.
 const MAX_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
-/// How many characters of a page without a type are searched for signs of a file.
-const FILE_SEARCH: usize = 1_500;
 
-/// Why a call failed. The messages are for developers and never contain a link.
 #[derive(Debug, thiserror::Error)]
 pub enum PipelineError {
     /// Includes answers with a status that is not a success.
@@ -168,33 +165,14 @@ pub async fn load_full(article: Uuid, f: &Fetcher, s: &Store) -> Result<(), Pipe
     let is_own = |link: &Url| {
         same_site(link, &feed.url) || moved_to.as_ref().is_some_and(|site| same_site(link, site))
     };
-    // A site that sends its own readers elsewhere has lost the page. A link to a third site may
-    // pass through a shortener or a feed service, so there the last address is the right one.
-    if is_own(&link) && !is_own(&url) {
-        return Err(PipelineError::OtherSite);
-    }
-    let redirected = (is_own(&link) || same_site(&link, &url)) && !same_page(&link, &url);
-    if redirected && is_home(&url) && !is_home(&link) {
-        return Err(PipelineError::HomePage);
-    }
-    if !is_html(&response) {
+    let redirected = check_address(&link, &url, is_own)?;
+    if !response.is_html() {
         return Err(PipelineError::NotAPage);
     }
     // A parser that panics on a page found no article in it.
     let page = off_thread(move || read_page(&response), ExtractError::NoArticle);
     let (metadata, tags, found) = page.await?;
-    let expected = Expected {
-        link: &link,
-        title: value(&entry.title),
-        feed_title: &feed.title,
-    };
-    let landing = Landing {
-        url: &url,
-        canonical: metadata.canonical.as_ref().map(|link| &link.value),
-        title: value(&metadata.title),
-        site_name: value(&metadata.site_name),
-    };
-    if redirected && is_other_page(&expected, &landing) {
+    if redirected && is_other_page(&link, &entry, &feed.title, &url, &metadata) {
         return Err(PipelineError::OtherPage);
     }
     blocking(|| {
@@ -208,26 +186,6 @@ pub async fn load_full(article: Uuid, f: &Fetcher, s: &Store) -> Result<(), Pipe
         )
     })?;
     Ok(())
-}
-
-fn value(field: &Option<Sourced<String>>) -> Option<&str> {
-    field.as_ref().map(|field| field.value.as_str())
-}
-
-/// Whether the server says that this is a web page or, when it says nothing, whether it could be.
-fn is_html(response: &Response) -> bool {
-    let declared = response.content_type.as_deref().unwrap_or_default();
-    let kind = declared.split([';', ',']).next().unwrap_or_default().trim();
-    if !kind.is_empty() {
-        return ["text/html", "application/xhtml+xml"]
-            .iter()
-            .any(|html| kind.eq_ignore_ascii_case(html));
-    }
-    // Only files have control characters other than spaces, line ends and escapes.
-    let is_binary =
-        |c| matches!(c, '\0'..='\u{8}' | '\u{b}' | '\u{e}'..='\u{1a}' | '\u{1c}'..='\u{1f}');
-    let mut start = response.body.chars().take(FILE_SEARCH);
-    !response.body.starts_with("%PDF-") && !start.any(is_binary)
 }
 
 /// Parses on another thread. `crashed` is the error when the parser panics.
@@ -330,22 +288,14 @@ fn save_feed(
         let state = FetchState {
             etag: own(&response.etag),
             last_modified: own(&response.last_modified),
-            moved_to: (!same_site(link, &response.final_url)).then(|| root(&response.final_url)),
+            // Only the site, because the rest of the address may be private.
+            moved_to: web_link(&response.final_url, "/").filter(|site| !same_site(link, site)),
             ..FetchState::default()
         };
         // Last, so that a failure above does not hide the items behind a 304.
         s.finish_fetch(feed, started, scheduled(state, 0, response.retry_after))?;
         Ok(counts)
     })
-}
-
-/// The address of a link's site, without the rest, which may be private.
-fn root(link: &Url) -> Url {
-    let mut root = link.clone();
-    root.set_path("/");
-    root.set_query(None);
-    root.set_fragment(None);
-    root
 }
 
 /// The state after a fetch: how often it failed in a row, and when to try again.

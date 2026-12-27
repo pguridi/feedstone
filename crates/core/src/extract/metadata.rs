@@ -54,6 +54,10 @@ pub struct Sourced<T> {
     pub origin: Origin,
 }
 
+pub(crate) fn value<T>(field: &Option<Sourced<T>>) -> Option<&T> {
+    field.as_ref().map(|field| &field.value)
+}
+
 /// When something happened to an article.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArticleDate {

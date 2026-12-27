@@ -11,3 +11,4 @@ CREATE TABLE recent_content (
     bytes      INTEGER NOT NULL,
     PRIMARY KEY (feed_id, article_id)
 ) STRICT, WITHOUT ROWID;
+CREATE INDEX recent_content_by_time ON recent_content (feed_id, saved_at, bytes);

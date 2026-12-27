@@ -5,11 +5,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use feedstone_core::blocks::plain_text;
-use feedstone_core::blocks::{Block, BlockKind, Inline};
+use feedstone_core::blocks::{Block, BlockKind, Inline, plain_text};
 use feedstone_core::extract::ExtractError;
-use feedstone_core::extract::metadata::Metadata;
-use feedstone_core::extract::metadata::Origin;
+use feedstone_core::extract::metadata::{Metadata, Origin};
 use feedstone_core::fetch::{FetchError, Fetcher};
 use feedstone_core::pipeline::{PipelineError, Refresh, is_due, load_full, refresh, subscribe};
 use feedstone_core::sources::SourceError;
@@ -808,13 +806,9 @@ async fn a_site_that_moved_keeps_its_pages() {
     serve(&new, "/feed", feed_response(&rss(&second))).await;
     serve(&new, "/", html(page("home"))).await;
     site.refresh(feed).await.unwrap();
-    let find = |latest: Vec<feedstone_core::store::ArticleSummary>| {
-        let found = latest
-            .into_iter()
-            .find(|a| a.title.as_deref() == Some("Tide"));
-        found.unwrap().id
-    };
-    let second = find(site.store.latest(10).unwrap());
+    let latest = site.store.latest(10).unwrap();
+    let mut second = latest.iter().filter(|a| a.title.as_deref() == Some("Tide"));
+    let second = second.next().unwrap().id;
     site.reset().await;
     site.serve("/second", redirect(&format!("{}/post", other.uri())))
         .await;

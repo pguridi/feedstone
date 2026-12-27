@@ -244,8 +244,8 @@ fn header(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
 /// Reads `Retry-After`: seconds, or a date. What is too long to count becomes `FOREVER`.
 fn wait(value: &str) -> Option<Duration> {
     if !value.is_empty() && value.bytes().all(|c| c.is_ascii_digit()) {
-        let seconds = value.parse().map(Duration::from_secs);
-        return Some(seconds.map_or(FOREVER, |seconds| seconds.min(FOREVER)));
+        let seconds = value.parse::<u32>();
+        return Some(seconds.map_or(FOREVER, |seconds| Duration::from_secs(seconds.into())));
     }
     let parser = DateTimeParser::new();
     let Ok(until) = parser.parse_timestamp(value) else {

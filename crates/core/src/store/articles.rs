@@ -15,9 +15,7 @@ use uuid::Uuid;
 use super::{Id, Link, Store, StoreError, Time, collect_readable, not_found, readable};
 use crate::blocks::{BLOCK_FORMAT, Block};
 use crate::extract::choose::{Extracted, more_complete};
-use crate::extract::metadata::{
-    Metadata, Sourced, count_words, merge, sort_date, without_tracking,
-};
+use crate::extract::metadata::{Metadata, count_words, merge, sort_date, value, without_tracking};
 use crate::extract::tags::{PublisherTag, clean_tags};
 use crate::hash::fnv1a;
 
@@ -72,11 +70,8 @@ pub struct FeedVersion {
     link: Option<u64>,
 }
 
-impl FeedVersion {
-    fn new(fingerprint: i64, normalized_link: Option<&str>) -> Self {
-        let link = normalized_link.map(|link| fnv1a(link.as_bytes()));
-        FeedVersion { fingerprint, link }
-    }
+fn link_hash(normalized_link: Option<&str>) -> Option<u64> {
+    normalized_link.map(|link| fnv1a(link.as_bytes()))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -158,13 +153,13 @@ impl Store {
             )?,
         };
 
+        let id = known
+            .as_ref()
+            .map_or_else(Uuid::now_v7, |known| known.article);
         let saved = match &known {
-            None => Saved::Created(Uuid::now_v7()),
-            Some(known) if known.fingerprint == fingerprint => Saved::Unchanged(known.article),
-            Some(known) => Saved::Updated(known.article),
-        };
-        let (Saved::Created(id) | Saved::Updated(id) | Saved::Unchanged(id)) = saved else {
-            return Ok(saved);
+            None => Saved::Created(id),
+            Some(known) if known.fingerprint == fingerprint => Saved::Unchanged(id),
+            Some(_) => Saved::Updated(id),
         };
 
         if let Saved::Created(_) = saved {
@@ -256,7 +251,7 @@ impl Store {
             .query_row([Id(article)], |row| row.get::<_, Option<String>>(0))
             .optional()?
             .ok_or(StoreError::NotFound)?;
-        if FeedVersion::new(0, link.as_deref()).link != loaded_for.link {
+        if link_hash(link.as_deref()) != loaded_for.link {
             return Ok(());
         }
         let version = Version {
@@ -298,7 +293,10 @@ impl Store {
 
         let link = link.map(|link| link.0);
         let normalized_link = link.as_ref().map(normalize_link);
-        let feed_version = FeedVersion::new(feed.fingerprint, normalized_link.as_deref());
+        let feed_version = FeedVersion {
+            fingerprint: feed.fingerprint,
+            link: link_hash(normalized_link.as_deref()),
+        };
         let (content_source, page_outdated, metadata, content) = match page {
             None => (ContentSource::Feed, false, feed.metadata, feed.content),
             Some(page) => {
@@ -535,11 +533,12 @@ fn delete_page(tx: &Transaction, id: Uuid) -> rusqlite::Result<()> {
 /// added within `CONTENT_WINDOW`. An article counts once, however often it changes.
 fn count_new_content(tx: &Transaction, feed: &Id, article: Uuid) -> Result<u64, StoreError> {
     let now = Timestamp::now();
-    // A date in the future comes from a wrong clock, and would count for too long.
-    tx.prepare_cached(
-        "DELETE FROM recent_content WHERE feed_id = ?1 AND NOT saved_at BETWEEN ?2 AND ?3",
-    )?
-    .execute(params![feed, Time(now - CONTENT_WINDOW), Time(now)])?;
+    tx.prepare_cached("DELETE FROM recent_content WHERE feed_id = ?1 AND saved_at < ?2")?
+        .execute(params![feed, Time(now - CONTENT_WINDOW)])?;
+    // A date in the future comes from a wrong clock, and would count for too long. By itself,
+    // because an index finds only one range at a time.
+    tx.prepare_cached("DELETE FROM recent_content WHERE feed_id = ?1 AND saved_at > ?2")?
+        .execute(params![feed, Time(now)])?;
     tx.prepare_cached(
         "INSERT OR REPLACE INTO recent_content (feed_id, article_id, saved_at, bytes)
          SELECT ?1, article_id, ?3, octet_length(blocks) + octet_length(text)
@@ -642,10 +641,6 @@ fn metadata(
         .query_row(params![Id(id), source], |row| row.get(0))
         .optional();
     Ok(readable(found)?.flatten().map(|Json(metadata)| metadata))
-}
-
-fn value<T>(field: &Option<Sourced<T>>) -> Option<&T> {
-    field.as_ref().map(|field| &field.value)
 }
 
 fn tags(conn: &Connection, id: Uuid, source: ContentSource) -> rusqlite::Result<Vec<PublisherTag>> {
