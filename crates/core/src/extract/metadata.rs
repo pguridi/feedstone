@@ -200,6 +200,47 @@ pub fn page_metadata(doc: &Document, url: &Url, text: &str) -> Metadata {
     }
 }
 
+/// What a feed says about one item, before any check.
+#[derive(Default)]
+pub(crate) struct FeedValues<'a> {
+    pub title: Option<String>,
+    pub authors: Vec<String>,
+    pub published: Option<ArticleDate>,
+    pub updated: Option<ArticleDate>,
+    pub description: Option<String>,
+    pub image: Option<&'a str>,
+    pub language: Option<&'a str>,
+    pub site_name: Option<&'a str>,
+}
+
+/// Applies the checks for pages to what a feed says. `url` is the feed's address, and `text` the
+/// item's plain text.
+pub(crate) fn feed_metadata(values: FeedValues, url: &Url, text: &str) -> Metadata {
+    fn sourced<T>(value: Option<T>) -> Option<Sourced<T>> {
+        let origin = Origin::Feed;
+        value.map(|value| Sourced { value, origin })
+    }
+    let date = |date: Option<ArticleDate>| sourced(date.filter(|date| date.at >= EARLIEST));
+    let short = |text: Option<&str>, max| sourced(text.and_then(|text| plain(text, max)));
+
+    let published = date(values.published);
+    Metadata {
+        title: short(values.title.as_deref(), MAX_TITLE),
+        authors: sourced(author_names(values.authors)),
+        updated: best_update(date(values.updated), &published),
+        published,
+        description: short(values.description.as_deref(), MAX_DESCRIPTION),
+        image: sourced(values.image.and_then(|link| web_link(url, link))),
+        language: choose_language(
+            sourced(values.language.and_then(language_tag)),
+            detect_language(text),
+        ),
+        site_name: short(values.site_name, MAX_NAME),
+        word_count: count_words(text),
+        ..Metadata::default()
+    }
+}
+
 /// Combines what a page and its feed say about one article.
 pub fn merge(page: Metadata, feed: Metadata) -> Metadata {
     let published = best_date(page.published.into_iter().chain(feed.published));

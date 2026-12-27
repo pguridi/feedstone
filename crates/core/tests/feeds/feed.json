@@ -1,0 +1,28 @@
+{
+  "version": "https://jsonfeed.org/version/1.1",
+  "title": "Pão & Forno",
+  "home_page_url": "https://pao.example/",
+  "feed_url": "https://pao.example/feed.json",
+  "language": "pt-BR",
+  "authors": [{ "name": "Rita Lopes" }],
+  "items": [
+    {
+      "id": 7,
+      "url": "https://pao.example/fermento",
+      "title": "Fermento natural",
+      "content_html": "<p>Farinha e água.</p>",
+      "summary": "Só dois ingredientes.",
+      "image": "https://pao.example/fermento.jpg",
+      "date_published": "2026-12-20T12:00:00-03:00",
+      "date_modified": "2026-12-21T12:00:00-03:00",
+      "authors": [{ "name": "Caio Melo" }, { "name": "Bia Reis" }],
+      "tags": ["Pão", "receitas"],
+      "attachments": [{ "url": "https://pao.example/a.mp3", "mime_type": "audio/mpeg" }]
+    },
+    {
+      "id": "nota",
+      "url": "https://pao.example/nota",
+      "content_text": "Se a < b, espere.\n\nDepois asse."
+    }
+  ]
+}

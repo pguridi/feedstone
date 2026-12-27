@@ -1,0 +1,757 @@
+//! The source contract and the feed source, with friendly and hostile feeds.
+
+use std::time::{Duration, Instant};
+
+use feedstone_core::blocks::{Block, BlockKind, Inline, plain_text};
+use feedstone_core::extract::metadata::{ArticleDate, Origin, Sourced};
+use feedstone_core::extract::tags::clean_tags;
+use feedstone_core::fetch::Response;
+use feedstone_core::sources::{
+    CONTRACT_VERSION, FeedSource, ParsedFeed, ParsedItem, Source, SourceError, discover,
+};
+use url::Url;
+
+const FEED: &str = "https://site.example/blog/feed";
+
+fn url(link: &str) -> Url {
+    Url::parse(link).unwrap()
+}
+
+fn response(body: &str) -> Response {
+    Response {
+        final_url: url(FEED),
+        status: 200,
+        body: body.to_string(),
+        etag: None,
+        last_modified: None,
+        retry_after: None,
+    }
+}
+
+fn parse(body: &str) -> Result<ParsedFeed, SourceError> {
+    FeedSource.parse(&response(body))
+}
+
+/// An RSS feed with this inside its channel.
+fn rss(inside: &str) -> String {
+    format!(
+        r#"<?xml version="1.0"?><rss version="2.0"
+            xmlns:content="http://purl.org/rss/1.0/modules/content/"
+            xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"
+            xmlns:media="http://search.yahoo.com/mrss/"
+            ><channel><title>T</title>{inside}</channel></rss>"#
+    )
+}
+
+fn atom(inside: &str) -> String {
+    format!(r#"<feed xmlns="http://www.w3.org/2005/Atom"><title>T</title>{inside}</feed>"#)
+}
+
+fn only(body: &str) -> ParsedItem {
+    let mut items = parse(body).unwrap().items;
+    assert_eq!(items.len(), 1);
+    items.remove(0)
+}
+
+fn rss_item(inside: &str) -> ParsedItem {
+    only(&rss(&format!("<item>{inside}</item>")))
+}
+
+fn from_feed<T>(value: T) -> Option<Sourced<T>> {
+    let origin = Origin::Feed;
+    Some(Sourced { value, origin })
+}
+
+fn text(value: &str) -> Option<Sourced<String>> {
+    from_feed(value.to_string())
+}
+
+fn names(list: &[&str]) -> Option<Sourced<Vec<String>>> {
+    from_feed(list.iter().map(|name| name.to_string()).collect())
+}
+
+fn date(at: &str, exact: bool) -> Option<Sourced<ArticleDate>> {
+    let at = at.parse().unwrap();
+    from_feed(ArticleDate { at, exact })
+}
+
+fn paragraph(id: u32, text: &str) -> Block {
+    let text = vec![Inline::Text(text.to_string())];
+    let kind = BlockKind::Paragraph { text };
+    Block { id, kind }
+}
+
+/// Runs work that a hostile feed must not make slow.
+fn quickly<T>(work: impl FnOnce() -> T) -> T {
+    let start = Instant::now();
+    let result = work();
+    let taken = start.elapsed();
+    assert!(taken < Duration::from_secs(5), "{taken:?}");
+    result
+}
+
+// The contract
+
+#[test]
+fn the_feed_source_plans_one_limited_request() {
+    let source: &dyn Source = &FeedSource;
+    assert_eq!(CONTRACT_VERSION, 1);
+    assert_eq!(source.id(), "feed");
+    assert!(source.recognises(&url("http://site.example/")));
+    assert!(source.recognises(&url(FEED)));
+    assert!(!source.recognises(&url("file:///etc/passwd")));
+    assert!(!source.recognises(&url("mailto:a@site.example")));
+
+    let plan = source.plan(&url(FEED));
+    assert_eq!(plan.len(), 1);
+    assert_eq!(plan[0].url, url(FEED));
+    assert_eq!(plan[0].max_bytes, 10_000_000);
+}
+
+// The three formats
+
+#[test]
+fn reads_rss() {
+    let feed = parse(include_str!("feeds/rss.xml")).unwrap();
+    assert_eq!(feed.title, "Faro & Mar");
+    assert_eq!(feed.site, Some(url("https://faro.example/")));
+    assert_eq!(feed.items.len(), 2);
+
+    let item = &feed.items[0];
+    let data = &item.metadata;
+    assert_eq!(item.key, "faro-1");
+    let link = url("https://faro.example/2026/faro?utm_source=rss");
+    assert_eq!(item.link, Some(link));
+    assert_eq!(data.title, text("El faro vuelve a encenderse"));
+    assert_eq!(data.authors, names(&["Lucía Gómez", "Iván Paz"]));
+    assert_eq!(data.published, date("2026-12-27T13:00:00Z", true));
+    // `feed-rs` copies the first date into the second. The feed never said it.
+    assert_eq!(data.updated, None);
+    assert_eq!(data.description, text("Después de diez años."));
+    // `feed-rs` writes it in lower case, which means the same.
+    assert_eq!(data.language, text("es-ar"));
+    assert_eq!(data.site_name, text("Faro & Mar"));
+    assert_eq!(data.image, from_feed(url("https://faro.example/faro.jpg")));
+    assert_eq!(data.canonical, None);
+    assert_eq!(data.word_count, 6);
+    assert_eq!(item.raw_tags, ["Puerto", "Historia"]);
+    assert!(!item.is_excerpt);
+
+    assert_eq!(item.blocks.len(), 2);
+    let heading = BlockKind::Heading {
+        level: 2,
+        text: vec![Inline::Text("La noche".into())],
+    };
+    assert_eq!(item.blocks[0].kind, heading);
+    let BlockKind::Paragraph { text } = &item.blocks[1].kind else {
+        panic!("{:?}", item.blocks[1]);
+    };
+    assert!(text.contains(&Inline::Strong(vec![Inline::Text("brilla".into())])));
+    assert!(text.contains(&Inline::Link {
+        url: url("https://faro.example/mapa"),
+        text: vec![Inline::Text("Mapa".into())],
+    }));
+}
+
+#[test]
+fn a_short_description_alone_is_an_excerpt() {
+    let feed = parse(include_str!("feeds/rss.xml")).unwrap();
+    let item = &feed.items[1];
+    assert!(item.is_excerpt);
+    assert_eq!(item.blocks, [paragraph(0, "Un resumen corto.")]);
+    assert_eq!(item.metadata.description, text("Un resumen corto."));
+}
+
+#[test]
+fn a_long_description_alone_is_the_article() {
+    let long = "palabra ".repeat(300);
+    let item = rss_item(&format!("<description>{long}</description>"));
+    assert!(!item.is_excerpt);
+    assert_eq!(item.metadata.description, None);
+
+    for ending in ["…", "...", "[…]", "[...]"] {
+        let item = rss_item(&format!("<description>{long}{ending}</description>"));
+        assert!(item.is_excerpt, "{ending}");
+    }
+}
+
+#[test]
+fn an_item_without_text_is_an_excerpt() {
+    let item = rss_item("<title>Hi</title>");
+    assert!(item.is_excerpt);
+    assert!(item.blocks.is_empty());
+}
+
+#[test]
+fn reads_atom() {
+    let feed = parse(include_str!("feeds/atom.xml")).unwrap();
+    assert_eq!(feed.title, "Workshop Notes");
+    assert_eq!(feed.site, Some(url("https://workshop.example/")));
+    assert_eq!(feed.items.len(), 2);
+
+    let item = &feed.items[0];
+    let data = &item.metadata;
+    assert_eq!(item.key, "tag:workshop.example,2026:chisels");
+    // Resolved against the feed's address, and not the link to the comments.
+    assert_eq!(item.link, Some(url("https://site.example/chisels")));
+    assert_eq!(data.title, text("Sharpening chisels"));
+    assert_eq!(data.authors, names(&["Mara Lind"]));
+    assert_eq!(data.published, date("2026-12-25T08:30:00Z", true));
+    assert_eq!(data.updated, date("2026-12-26T08:00:00Z", true));
+    assert_eq!(data.description, text("A flat stone is enough."));
+    assert_eq!(data.language, text("en"));
+    assert_eq!(item.raw_tags, ["hand-tools", "steel"]);
+    assert!(!item.is_excerpt);
+    let code = BlockKind::Code {
+        language: None,
+        text: "grit = 1000".into(),
+    };
+    assert_eq!(item.blocks[0], paragraph(0, "Start with the back."));
+    assert_eq!(item.blocks[1].kind, code);
+
+    let guest = &feed.items[1];
+    assert_eq!(guest.metadata.authors, names(&["Theo Brandt"]));
+    assert_eq!(guest.metadata.published, None);
+    assert_eq!(plain_text(&guest.blocks), "Glue slowly.");
+}
+
+#[test]
+fn reads_json_feed() {
+    let feed = parse(include_str!("feeds/feed.json")).unwrap();
+    assert_eq!(feed.title, "Pão & Forno");
+    assert_eq!(feed.site, Some(url("https://pao.example/")));
+    assert_eq!(feed.items.len(), 2);
+
+    let item = &feed.items[0];
+    let data = &item.metadata;
+    assert_eq!(item.key, "7");
+    assert_eq!(item.link, Some(url("https://pao.example/fermento")));
+    assert_eq!(data.title, text("Fermento natural"));
+    assert_eq!(data.authors, names(&["Caio Melo", "Bia Reis"]));
+    assert_eq!(data.published, date("2026-12-20T15:00:00Z", true));
+    assert_eq!(data.updated, date("2026-12-21T15:00:00Z", true));
+    assert_eq!(data.description, text("Só dois ingredientes."));
+    assert_eq!(data.language, text("pt-BR"));
+    let image = url("https://pao.example/fermento.jpg");
+    assert_eq!(data.image, from_feed(image));
+    assert_eq!(item.raw_tags, ["Pão", "receitas"]);
+    assert_eq!(item.blocks, [paragraph(0, "Farinha e água.")]);
+
+    let note = &feed.items[1];
+    assert_eq!(note.metadata.title, None);
+    assert_eq!(note.metadata.authors, names(&["Rita Lopes"]));
+    let blocks = [
+        paragraph(0, "Se a < b, espere."),
+        paragraph(1, "Depois asse."),
+    ];
+    assert_eq!(note.blocks, blocks);
+}
+
+#[test]
+fn json_attachments_are_not_the_items_link() {
+    let item = only(
+        r#"{"version": "https://jsonfeed.org/version/1", "title": "T", "items": [{"id": "1",
+            "attachments": [{"url": "https://a.example/a.mp3", "mime_type": "audio/mpeg"}]}]}"#,
+    );
+    assert_eq!(item.link, None);
+}
+
+#[test]
+fn feed_tags_can_be_cleaned() {
+    let item = rss_item("<category>IA</category><category>ia</category>");
+    assert_eq!(item.raw_tags, ["IA", "ia"]);
+    assert_eq!(clean_tags(item.raw_tags).len(), 1);
+}
+
+#[test]
+fn plain_titles_keep_their_angle_brackets() {
+    let item = rss_item("<title>Why Vec&lt;T&gt; &amp;amp; Box</title>");
+    assert_eq!(item.metadata.title, text("Why Vec<T> & Box"));
+    let item = only(&atom("<entry><title>Why Vec&lt;T&gt;</title></entry>"));
+    assert_eq!(item.metadata.title, text("Why Vec<T>"));
+}
+
+#[test]
+fn relative_links_in_content_use_the_items_address() {
+    let item = rss_item(
+        r#"<link>https://a.example/post/</link>
+        <description>&lt;img src="x.png"&gt;</description>"#,
+    );
+    let BlockKind::Image { src, .. } = &item.blocks[0].kind else {
+        panic!("{:?}", item.blocks);
+    };
+    assert_eq!(*src, url("https://a.example/post/x.png"));
+}
+
+/// Each relative link in the content repeats this address, so 10 MB of them became 1.7 GB.
+#[test]
+fn a_very_long_address_is_not_repeated_in_every_link() {
+    let long = "p".repeat(1_000);
+    let item = rss_item(&format!(
+        r#"<link>https://a.example/{long}/</link>
+        <description>&lt;img src="x.png"&gt;</description>"#
+    ));
+    assert_eq!(item.link.unwrap().path().len(), 1_002);
+    let BlockKind::Image { src, .. } = &item.blocks[0].kind else {
+        panic!("{:?}", item.blocks);
+    };
+    assert_eq!(*src, url("https://a.example/x.png"));
+}
+
+// Dates
+
+#[test]
+fn only_a_time_with_an_offset_is_exact() {
+    let cases = [
+        (
+            "Sun, 27 Dec 2026 10:00:00 GMT",
+            "2026-12-27T10:00:00Z",
+            true,
+        ),
+        (
+            "Sun, 27 Dec 2026 10:00:00 UTC",
+            "2026-12-27T10:00:00Z",
+            true,
+        ),
+        ("2026-12-27T10:00:00-03:00", "2026-12-27T13:00:00Z", true),
+        ("2026-12-27T10:00:00Z", "2026-12-27T10:00:00Z", true),
+        // The wrong day of the week, and one with a long name.
+        (
+            "Mon, 27 Dec 2026 10:00:00 +0000",
+            "2026-12-27T10:00:00Z",
+            true,
+        ),
+        (
+            "Sunday, 27 Dec 2026 10:00:00 +0000",
+            "2026-12-27T10:00:00Z",
+            true,
+        ),
+        ("2026-12-27", "2026-12-27T00:00:00Z", false),
+        ("2026-12-27T10:00:00", "2026-12-27T10:00:00Z", false),
+        ("2026-12-27 10:00:00", "2026-12-27T10:00:00Z", false),
+        ("Sun, 27 Dec 2026 10:00:00", "2026-12-27T10:00:00Z", false),
+    ];
+    for (written, at, exact) in cases {
+        let item = rss_item(&format!("<pubDate>{written}</pubDate>"));
+        assert_eq!(item.metadata.published, date(at, exact), "{written}");
+    }
+}
+
+#[test]
+fn impossible_dates_are_dropped_as_in_a_page() {
+    for written in [
+        "",
+        "yesterday",
+        "1970-01-01T00:00:00Z",
+        "0001-01-01T00:00:00Z",
+        "2026-02-31",
+        "Thu, 01 Jan 1970 00:00:00 GMT",
+    ] {
+        let item = rss_item(&format!("<pubDate>{written}</pubDate>"));
+        assert_eq!(item.metadata.published, None, "{written}");
+    }
+    let item = only(&atom(
+        "<entry><published>2026-12-27T10:00:00Z</published>
+        <updated>2026-12-20T10:00:00Z</updated></entry>",
+    ));
+    assert_eq!(item.metadata.updated, None);
+}
+
+// Hostile text, links and markup
+
+#[test]
+fn hidden_characters_are_removed_as_in_a_page() {
+    let item = rss_item(
+        "<title>Safe\u{202e}\u{200b}\u{e0041} title</title>
+        <author>Ana\u{2066} Souza</author>
+        <category>a</category>",
+    );
+    assert_eq!(item.metadata.title, text("Safe title"));
+    assert_eq!(item.metadata.authors, names(&["Ana Souza"]));
+    let feed = parse(&atom("").replace(">T<", ">T\u{202e}\u{200b}<")).unwrap();
+    assert_eq!(feed.title, "T");
+}
+
+#[test]
+fn a_link_or_an_email_address_is_not_an_author() {
+    for author in ["https://a.example/ana", "www.a.example", "ana@a.example"] {
+        let item = rss_item(&format!("<author>{author}</author>"));
+        assert_eq!(item.metadata.authors, None, "{author}");
+    }
+    let item = rss_item("<author>ana@a.example (Ana Souza)</author>");
+    assert_eq!(item.metadata.authors, names(&["Ana Souza"]));
+}
+
+#[test]
+fn long_values_are_cut_as_in_a_page() {
+    let item = rss_item(&format!("<title>{}</title>", "a".repeat(10_000)));
+    assert_eq!(item.metadata.title.unwrap().value.len(), 500);
+}
+
+#[test]
+fn unsafe_links_are_dropped() {
+    for link in [
+        "javascript:alert(1)",
+        "file:///etc/passwd",
+        "data:text/html,x",
+        "mailto:a@a.example",
+    ] {
+        let body = rss(&format!(
+            r#"<link>{link}</link><item><guid>1</guid><link>{link}</link>
+            <enclosure url="{link}" type="image/png"/><media:thumbnail url="{link}"/>
+            <description>&lt;img src="{link}"&gt;</description></item>"#
+        ));
+        let feed = parse(&body).unwrap();
+        assert_eq!(feed.site, None, "{link}");
+        assert_eq!(feed.items[0].link, None, "{link}");
+        assert_eq!(feed.items[0].metadata.image, None, "{link}");
+        assert!(feed.items[0].blocks.is_empty(), "{link}");
+    }
+}
+
+#[test]
+fn scripts_never_reach_blocks() {
+    let script = "<p>Before</p><script>alert(1)</script><img src=x onerror=alert(2)>";
+    let escaped = script.replace('<', "&lt;");
+    let json = script.replace('"', "\\\"");
+    let bodies = [
+        rss(&format!(
+            "<item><content:encoded><![CDATA[{script}]]></content:encoded></item>"
+        )),
+        rss(&format!(
+            "<item><description>{escaped}</description></item>"
+        )),
+        atom(&format!(
+            r#"<entry><content type="html">{escaped}</content></entry>"#
+        )),
+        atom(
+            r#"<entry><content type="xhtml"><div><p>Before</p><script>alert(1)</script></div></content></entry>"#,
+        ),
+        format!(
+            r#"{{"version": "https://jsonfeed.org/version/1", "title": "T",
+            "items": [{{"id": "1", "content_html": "{json}"}}]}}"#
+        ),
+    ];
+    for body in bodies {
+        let item = only(&body);
+        assert_eq!(plain_text(&item.blocks), "Before", "{body}");
+        assert!(!format!("{:?}", item.blocks).contains("alert"), "{body}");
+    }
+}
+
+#[test]
+fn external_entities_are_not_read() {
+    let body = format!(
+        r#"<?xml version="1.0"?><!DOCTYPE rss [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>{}"#,
+        rss("<item><title>a &xxe; b</title><description>c &xxe; d</description></item>")
+            .replace(r#"<?xml version="1.0"?>"#, "")
+    );
+    let feed = format!("{:?}", parse(&body).unwrap());
+    assert!(!feed.contains("root:") && !feed.contains("/bin/"), "{feed}");
+}
+
+#[test]
+fn nested_entities_are_not_expanded() {
+    let mut entities = String::from(r#"<!ENTITY a0 "lol">"#);
+    for n in 1..30 {
+        let previous = format!("&a{};", n - 1).repeat(10);
+        entities += &format!(r#"<!ENTITY a{n} "{previous}">"#);
+    }
+    let body = format!(
+        "<!DOCTYPE rss [{entities}]><rss version=\"2.0\"><channel><title>T</title>\
+        <item><description>&a29;</description></item></channel></rss>"
+    );
+    let feed = quickly(|| parse(&body)).unwrap();
+    assert!(plain_text(&feed.items[0].blocks).len() < 100);
+}
+
+// Encoding
+
+#[test]
+fn a_declared_encoding_is_not_applied_twice() {
+    for start in ["", "\u{feff}", "\n  ", "<!-- x -->\n"] {
+        for encoding in ["ISO-8859-1", "utf-16", "windows-1252"] {
+            let body = format!(
+                r#"{start}<?xml version="1.0" encoding="{encoding}"?><rss version="2.0"><channel>
+                <title>Año</title><item><title>Mañana</title></item></channel></rss>"#
+            );
+            let feed = parse(&body).unwrap();
+            assert_eq!(feed.title, "Año", "{encoding}");
+            assert_eq!(feed.items[0].metadata.title, text("Mañana"));
+        }
+    }
+}
+
+// Limits
+
+#[test]
+fn only_the_first_500_items_are_read() {
+    let many = |write: fn(usize) -> String| (0..600).map(write).collect::<String>();
+    let json = many(|n| format!(r#"{{"id": "{n}"}},"#));
+    let bodies = [
+        rss(&many(|n| format!("<item><guid>{n}</guid></item>"))),
+        atom(&many(|n| format!("<entry><id>{n}</id></entry>"))),
+        format!(
+            r#"{{"version": "https://jsonfeed.org/version/1", "title": "T", "items": [{}]}}"#,
+            json.trim_end_matches(',')
+        ),
+    ];
+    for body in bodies {
+        let feed = parse(&body).unwrap();
+        assert_eq!(feed.items.len(), 500);
+        assert_eq!(feed.items[499].key, "499");
+    }
+}
+
+#[test]
+fn what_follows_too_many_items_is_still_read() {
+    let items = "<item><guid>1</guid></item><item/>".repeat(300);
+    let feed = parse(&rss(&format!("{items}<link>https://a.example/</link>"))).unwrap();
+    assert_eq!(feed.items.len(), 500);
+    assert_eq!(feed.site, Some(url("https://a.example/")));
+}
+
+#[test]
+fn a_million_empty_items_are_cheap() {
+    let body = rss(&"<item/>".repeat(1_000_000));
+    assert_eq!(quickly(|| parse(&body)).unwrap().items.len(), 500);
+}
+
+/// `feed-rs` reads these with recursion: 5,000 levels end the whole process.
+#[test]
+fn nested_podcast_categories_are_refused() {
+    const ITUNES: &str = "http://www.itunes.com/dtds/podcast-1.0.dtd";
+    let levels = 60_000;
+    let nest = |open: &str, close: &str| rss(&(open.repeat(levels) + &close.repeat(levels)));
+    let named = "<itunes:category text='a'>";
+    let bodies = [
+        nest(named, "</itunes:category>"),
+        // Closing tags that do not count.
+        nest(
+            &format!("{named}<!--</itunes:category>-->"),
+            "</itunes:category>",
+        ),
+        nest(
+            &format!("{named}<![CDATA[</itunes:category>]]>"),
+            "</itunes:category>",
+        ),
+        nest(
+            "<itunes:category text='</itunes:category>'>",
+            "</itunes:category>",
+        ),
+        nest(
+            &format!("{named}<?x </itunes:category>?>"),
+            "</itunes:category>",
+        ),
+        nest(
+            &format!("<category xmlns='{ITUNES}' text='a'>"),
+            "</category>",
+        ),
+        rss(&named.repeat(levels)),
+    ];
+    for body in bodies {
+        assert_eq!(quickly(|| parse(&body)), Err(SourceError::Malformed));
+    }
+    let normal = "<itunes:category text='Arts'><itunes:category text='Books'/></itunes:category>";
+    assert!(parse(&rss(normal)).is_ok());
+}
+
+/// `feed-rs` copies the feed's authors into every item: 37 KB became 531 MB.
+#[test]
+fn many_authors_and_items_stay_cheap() {
+    let authors = |n| {
+        (0..n)
+            .map(|n| format!(r#"{{"name": "Name {n}"}}"#))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let items = vec!["{}"; 20_000].join(",");
+    let json = format!(
+        r#"{{"version": "https://jsonfeed.org/version/1.1", "title": "T",
+        "authors": [{}], "items": [{{"authors": [{}]}}, {items}]}}"#,
+        authors(20_000),
+        authors(20_000),
+    );
+    let feed = quickly(|| parse(&json)).unwrap();
+    assert_eq!(feed.items.len(), 500);
+    for item in [&feed.items[0], &feed.items[499]] {
+        assert_eq!(item.metadata.authors.as_ref().unwrap().value.len(), 20);
+    }
+
+    let author = "<author><name>A</name></author>".repeat(20_000);
+    let body = atom(&(author + &"<entry/>".repeat(20_000)));
+    assert_eq!(quickly(|| parse(&body)).unwrap().items.len(), 500);
+}
+
+#[test]
+fn deep_markup_and_long_dates_stay_cheap() {
+    let deep = "<x>".repeat(50_000) + &"</x>".repeat(50_000);
+    let bodies = [
+        rss(&deep),
+        rss(&format!("<item><description>{deep}</description></item>")),
+        rss(&format!(
+            "<item><pubDate>{}</pubDate></item>",
+            "Jan 1 ".repeat(500_000)
+        )),
+    ];
+    for body in bodies {
+        let _ = quickly(|| parse(&body));
+    }
+}
+
+// Keys
+
+#[test]
+fn items_without_an_id_get_a_stable_key() {
+    let body = rss(
+        "<item><title>One</title><pubDate>2026-12-27</pubDate></item>\
+         <item><title>Two</title></item>\
+         <item><description>Only text</description></item>\
+         <item><link>https://a.example/1?utm_source=x</link></item>\
+         <item><guid> </guid><link>https://a.example/2</link></item>",
+    );
+    let keys = |body: &str| -> Vec<String> {
+        let items = parse(body).unwrap().items;
+        items.into_iter().map(|item| item.key).collect()
+    };
+    let first = keys(&body);
+    assert_eq!(first, keys(&body));
+    assert!(first.iter().all(|key| !key.is_empty()));
+    let mut distinct = first.clone();
+    distinct.sort();
+    distinct.dedup();
+    assert_eq!(distinct.len(), 5, "{first:?}");
+    assert_eq!(first[3], "https://a.example/1");
+}
+
+// What is not a feed
+
+#[test]
+fn a_page_is_not_a_feed() {
+    for body in [
+        "",
+        "hello",
+        "<!DOCTYPE html><html><head><title>x</title></head><body><p>Hi<br></body></html>",
+        "<!doctype html><script>if (a<b && c>d) { x = '<rss>' }</script>",
+        "<html><body><!-- unfinished",
+        "<?xml version=\"1.0\"?><urlset><url/></urlset>",
+        "<",
+        "{}",
+        "{ broken",
+        r#"{"version": "2.0", "title": "an API", "items": []}"#,
+        "[1, 2]",
+    ] {
+        assert_eq!(parse(body), Err(SourceError::NotAFeed), "{body}");
+    }
+}
+
+#[test]
+fn a_broken_feed_is_malformed() {
+    for body in [
+        "<rss version=\"2.0\"><channel><title>T</title><item><title>cut o",
+        "<rss version=\"2.0\"><channel><item></wrong></item></channel></rss>",
+        "<rss><![CDATA[ never closed",
+        "<rss version=\"2.0\"></rss>",
+        r#"{"version": "https://jsonfeed.org/version/1", "title": "T", "items": [{"#,
+    ] {
+        assert_eq!(parse(body), Err(SourceError::Malformed), "{body}");
+    }
+}
+
+/// Pieces of feeds in random order: no panic, and only safe links.
+#[test]
+fn random_feeds_do_not_panic() {
+    const PIECES: [&str; 28] = [
+        "<rss version='2.0'>",
+        "</rss>",
+        "<channel>",
+        "</channel>",
+        "<item>",
+        "</item>",
+        "<item/>",
+        "<feed>",
+        "</feed>",
+        "<entry>",
+        "</entry>",
+        "<title>",
+        "</title>",
+        "<link>",
+        "</link>",
+        "<link href='javascript:x'/>",
+        "<content type='html'>",
+        "</content>",
+        "<![CDATA[",
+        "]]>",
+        "<!--",
+        "-->",
+        "&lt;a href='file:///x'>",
+        "&#0;",
+        "&",
+        "ñ",
+        "<?xml encoding='utf-16'?>",
+        "<category term='a'",
+    ];
+    let mut seed: u64 = 7;
+    let mut next = |max: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % max as u64) as usize
+    };
+    let mut parsed = 0;
+    for _ in 0..5_000 {
+        let pieces: String = (0..next(12)).map(|_| PIECES[next(PIECES.len())]).collect();
+        for body in [pieces.clone(), rss(&pieces), atom(&pieces)] {
+            if let Ok(feed) = parse(&body) {
+                parsed += 1;
+                let shown = format!("{feed:?}");
+                assert!(!shown.contains("scheme: \"file\""), "{body}");
+                assert!(!shown.contains("scheme: \"javascript\""), "{body}");
+            }
+        }
+    }
+    assert!(parsed > 100, "{parsed}");
+}
+
+// Finding feeds in a page
+
+#[test]
+fn discover_finds_feed_links_in_page_order() {
+    let html = r#"<html><head>
+        <link rel="stylesheet" href="/style.css">
+        <link rel="alternate" type="application/rss+xml" href="/feed.xml">
+        <link rel="alternate" hreflang="es" href="/es/">
+        <link rel="ALTERNATE home" type="Application/Atom+XML; charset=utf-8" href="https://b.example/atom">
+        <link rel="alternate" type="application/json" href="/wp-json/1">
+        <link rel="alternate" type="application/feed+json" href="feed.json">
+        <link rel="alternate" type="application/rss+xml" href="/feed.xml">
+        <link rel="alternate" type="application/rss+xml" href="javascript:alert(1)">
+        <link rel="alternate" type="application/rss+xml" href="file:///etc/passwd">
+        <link rel="alternate" type="application/rss+xml">
+        </head><body></body></html>"#;
+    let found = discover(html, &url("https://a.example/blog/"));
+    let expected = [
+        "https://a.example/feed.xml",
+        "https://b.example/atom",
+        "https://a.example/blog/feed.json",
+    ];
+    assert_eq!(found, expected.map(url));
+}
+
+#[test]
+fn discover_uses_the_pages_base() {
+    let html =
+        r#"<base href="/news/"><link rel="alternate" type="application/rss+xml" href="rss">"#;
+    let found = discover(html, &url("https://a.example/x/y"));
+    assert_eq!(found, [url("https://a.example/news/rss")]);
+}
+
+#[test]
+fn discover_is_safe_with_hostile_pages() {
+    let base = url("https://a.example/");
+    assert!(quickly(|| discover(&"<div>".repeat(50_000), &base)).is_empty());
+    let many: String = (0..20_000)
+        .map(|n| format!(r#"<link rel="alternate" type="application/rss+xml" href="/{n}">"#))
+        .collect();
+    assert_eq!(quickly(|| discover(&many, &base)).len(), 20);
+}
