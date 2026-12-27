@@ -800,17 +800,26 @@ async fn errors_do_not_repeat_the_link() {
 
 #[tokio::test]
 async fn a_page_that_lands_on_the_home_page_is_not_the_article() {
-    let (site, _, article) = Site::with_excerpt().await;
-    site.serve("/post", redirect("/?utm_source=gone")).await;
-    // Even when its title would fit.
-    site.serve("/", html(page("home"))).await;
-    assert_error!(
-        site.load(article).await.unwrap_err(),
-        PipelineError::HomePage
-    );
-    site.assert_keeps_excerpt(article);
-    let latest = site.store.latest(1).unwrap();
-    assert_eq!(latest[0].title.as_deref(), Some("Light"));
+    for at in [
+        "/?utm_source=gone",
+        "/en/",
+        "/pt-br",
+        "/index.html",
+        "/es/index.php",
+    ] {
+        let (site, _, article) = Site::with_excerpt().await;
+        site.serve("/post", redirect(at)).await;
+        // Even when its title would fit.
+        let landing = at.split('?').next().unwrap();
+        site.serve(landing, html(page("home"))).await;
+        assert_error!(
+            site.load(article).await.unwrap_err(),
+            PipelineError::HomePage
+        );
+        site.assert_keeps_excerpt(article);
+        let latest = site.store.latest(1).unwrap();
+        assert_eq!(latest[0].title.as_deref(), Some("Light"));
+    }
 }
 
 #[tokio::test]
@@ -830,6 +839,22 @@ async fn a_page_that_lands_on_something_else_is_not_the_article() {
         ("/login?next=/post", "Inicia sesión - Pier", "/login"),
         // The page says itself that it is the home page.
         ("/start", "Light", "/"),
+        ("/start", "Light", "/en/"),
+        // The title says nothing, or even names the entry.
+        ("/login", "Log in", "/login"),
+        ("/login", "Log in - Pier", "/login"),
+        ("/users/sign_in", "Light - Pier", "/users/sign_in"),
+        (
+            "/wp-login.php?redirect_to=5",
+            "Log In \u{2039} Pier",
+            "/wp-login.php",
+        ),
+        ("/app", "Get the app", "/app"),
+        ("/404", "404", "/404"),
+        ("/404.html", "Light - Pier", "/404.html"),
+        // Nothing tells what it is, so the text of the feed is safer.
+        ("/start", "Pier", "/start"),
+        ("/start", "\u{706f}\u{53f0}", "/start"),
     ] {
         let (site, _, article) = Site::with_excerpt().await;
         site.serve("/post", redirect(at)).await;
@@ -855,18 +880,41 @@ async fn a_post_that_moved_within_its_site_is_kept() {
         ("/p/77", "A new keeper arrives", "/post"),
         // The address says what it is about.
         ("/the-light-is-back", "A new keeper arrives", "/p/77"),
-        // Too little to tell.
+        // The title says nothing, but the address has the number of a post.
         ("/p/77", "Pier", "/p/77"),
         ("/p/77", "\u{706f}\u{53f0}", "/p/77"),
+        (
+            "/p/77",
+            "\u{706f}\u{53f0}\u{306e}\u{5149}\u{304c}\u{623b}\u{308b}",
+            "/p/77",
+        ),
+        ("/index.php?id=77", "Pier", "/index.php?id=77"),
+        ("/77-new", "Pier", "/77-new"),
         // Not another page at all.
         ("/post/", "Sign in to your account", "/post/"),
     ] {
         let (site, _, article) = Site::with_excerpt().await;
         site.serve("/post", redirect(at)).await;
-        site.serve(at, html(page_titled(title, canonical))).await;
+        let landing = at.split('?').next().unwrap();
+        site.serve(landing, html(page_titled(title, canonical)))
+            .await;
         let loaded = site.load(article).await;
         assert!(loaded.is_ok(), "{at} {title}: {loaded:?}");
         assert!(site.text(article).contains("spiral"));
+    }
+}
+
+/// Short titles, and those in scripts that do not separate words, are compared as a whole.
+#[tokio::test]
+async fn a_moved_post_with_the_same_title_is_kept() {
+    for title in ["Go 2", "\u{706f}\u{53f0}"] {
+        let (site, _) = Site::subscribed(&rss(&item("one", title, EXCERPT))).await;
+        let article = site.only_article();
+        site.serve("/post", redirect("/start")).await;
+        let landing = page_titled(&format!("{title} | Pier"), "/start");
+        site.serve("/start", html(landing)).await;
+        let loaded = site.load(article).await;
+        assert!(loaded.is_ok(), "{title}: {loaded:?}");
     }
 }
 
@@ -953,6 +1001,7 @@ async fn only_html_is_read_as_a_page() {
         &[b'x'; 2_000],
     ]
     .concat();
+    let pdf_after_space = [b"\r\n ".as_slice(), &pdf].concat();
     let page = page("spiral").into_bytes();
     let zip = [b"PK\x03\x04\x14\x00".as_slice(), &[b'x'; 2_000]].concat();
     for (body, kind) in [
@@ -961,6 +1010,8 @@ async fn only_html_is_read_as_a_page() {
         (&page, Some("application/octet-stream")),
         (&pdf, None),
         (&zip, None),
+        (&pdf, Some("text/html")),
+        (&pdf_after_space, Some("text/html")),
     ] {
         let (site, _, article) = Site::with_excerpt().await;
         site.serve("/post", raw(body, kind)).await;
@@ -994,34 +1045,7 @@ fn raw(body: &[u8], kind: Option<&str>) -> ResponseTemplate {
 // An entry that becomes another
 
 #[tokio::test]
-async fn an_entry_with_a_new_link_does_not_show_the_old_page() {
-    let (site, feed, article) = Site::with_excerpt().await;
-    site.serve("/post", html(page("spiral"))).await;
-    site.load(article).await.unwrap();
-    site.store.mark_read(article).unwrap();
-
-    site.reset().await;
-    let other = item("one", "Tide", "Low tide.").replace("/post", "/tide");
-    site.serve("/feed", feed_response(&rss(&other))).await;
-    assert_eq!(site.refresh(feed).await.unwrap().updated, 1);
-    assert_eq!(site.only_article(), article);
-    assert_error!(
-        site.load(article).await.unwrap_err(),
-        PipelineError::Fetch(FetchError::Status(404))
-    );
-    let shown = site.article(article);
-    assert_eq!(site.text(article), "Low tide.");
-    assert_eq!(shown.content_source, ContentSource::Feed);
-    assert_eq!(shown.metadata.title.unwrap().value, "Tide");
-    let tags: Vec<_> = shown.tags.iter().map(|tag| tag.display.as_str()).collect();
-    assert_eq!(tags, ["Harbour"]);
-    let latest = site.store.latest(1).unwrap();
-    assert_eq!(latest[0].title.as_deref(), Some("Tide"));
-    assert!(latest[0].read);
-}
-
-#[tokio::test]
-async fn a_page_that_arrives_after_its_entry_got_a_new_link_is_not_shown() {
+async fn an_id_that_is_used_for_another_story_keeps_both() {
     let (site, feed, article) = Site::with_excerpt().await;
     site.reset().await;
     let slow = Duration::from_millis(800);
@@ -1030,14 +1054,18 @@ async fn a_page_that_arrives_after_its_entry_got_a_new_link_is_not_shown() {
     site.serve("/tide", html(page("wooden"))).await;
     let other = item("one", "Tide", "Low tide.").replace("/post", "/tide");
     site.serve("/feed", feed_response(&rss(&other))).await;
+    // The feed changes while the page of the first story loads.
     let (loaded, refreshed) = tokio::join!(site.load(article), site.refresh(feed));
     loaded.unwrap();
-    refreshed.unwrap();
-    assert_eq!(site.text(article), "Low tide.");
-    assert_eq!(site.article(article).content_source, ContentSource::Feed);
+    assert_eq!(refreshed.unwrap().created, 1);
+    assert!(site.text(article).contains("spiral"));
 
-    site.load(article).await.unwrap();
-    assert!(site.text(article).contains("wooden"));
+    let latest = site.store.latest(10).unwrap();
+    assert_eq!(latest.len(), 2);
+    let tide = latest.iter().find(|one| one.id != article).unwrap().id;
+    assert_eq!(site.text(tide), "Low tide.");
+    site.load(tide).await.unwrap();
+    assert!(site.text(tide).contains("wooden"));
 }
 
 // Two refreshes at once

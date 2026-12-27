@@ -112,12 +112,38 @@ fn number_from(blocks: &mut [Block], next: &mut u32) {
     }
 }
 
+/// Gives back the memory that lists and code no longer need after growing. Pieces of text have no
+/// spare room, except in captions.
+pub(crate) fn drop_spare_room(blocks: &mut Vec<Block>) {
+    blocks.shrink_to_fit();
+    for block in blocks {
+        match &mut block.kind {
+            BlockKind::List { items, .. } => {
+                items.shrink_to_fit();
+                items.iter_mut().for_each(drop_spare_room);
+            }
+            BlockKind::Quote { blocks } | BlockKind::Collapsible { blocks, .. } => {
+                drop_spare_room(blocks);
+            }
+            BlockKind::Code { text, .. } => text.shrink_to_fit(),
+            BlockKind::Image { caption, .. } => caption.shrink_to_fit(),
+            BlockKind::Table { rows } => {
+                rows.shrink_to_fit();
+                rows.iter_mut().for_each(Vec::shrink_to_fit);
+            }
+            BlockKind::Paragraph { .. }
+            | BlockKind::Heading { .. }
+            | BlockKind::Divider
+            | BlockKind::Video { .. }
+            | BlockKind::Audio { .. } => {}
+        }
+    }
+}
+
 /// Shortens an article to the room that is left, in bytes of memory, and takes from it what the rest
 /// needs. Images and other media leave first, unless they leave `for_text` free. Returns whether
-/// anything left.
+/// anything left. Spare room counts too, and `convert` leaves none.
 pub(crate) fn fit(blocks: &mut Vec<Block>, room: &mut usize, for_text: usize) -> bool {
-    // A copy has no spare room. Lists of one entry have room for four, and many are that short.
-    *blocks = blocks.clone();
     let is_full = blocks_size(blocks) + for_text > *room;
     let mut is_cut = is_full && remove_media(blocks);
     let fitting = blocks.iter().map_while(|block| {

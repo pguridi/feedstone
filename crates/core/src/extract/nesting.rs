@@ -24,9 +24,12 @@ const LIST_STEPS: usize = 4;
 /// Different long names. The parser keeps them in a table that gets slow when it is full.
 const MAX_LONG_NAMES: usize = 20_000;
 
-pub(super) fn check(html: &str) -> Checked {
+/// Returns how many attributes the tree would have.
+pub(super) fn check(html: &str) -> Checked<usize> {
     let lower = html.to_ascii_lowercase();
-    Model::default().read(Scanner::new(html, &lower))
+    let mut model = Model::default();
+    model.read(Scanner::new(html, &lower))?;
+    Ok(model.attributes)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -94,6 +97,8 @@ struct Model<'a> {
     framesets: usize,
     /// Attributes gathered on the `<html>` and `<body>` elements.
     page_attributes: usize,
+    /// Attributes of all elements, with those that the parser adds.
+    attributes: usize,
     recreated: usize,
     steps: usize,
     /// Elements in the finished tree, and the most that were open at once.
@@ -115,6 +120,7 @@ impl<'a> Model<'a> {
                 Token::Text(text) => self.text(text)?,
                 Token::Start(tag) => {
                     self.charge_tag(tag)?;
+                    self.attributes += tag.attribute_count;
                     self.start(tag, &mut scanner)?;
                 }
                 Token::End(tag) => {
@@ -141,6 +147,7 @@ impl<'a> Model<'a> {
     }
 
     fn charge_recreated(&mut self, tag: Tag) -> Checked {
+        self.attributes += tag.attribute_count;
         self.recreated += 1 + tag.attributes.len() / 16;
         limit(self.recreated, MAX_RECREATED)
     }

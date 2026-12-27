@@ -23,7 +23,7 @@
 - Dependencies: permissive, or MPL-2.0 unmodified. No GPL or AGPL.
 - Never open the source of Chaski or Folo. No code is copied from `spikes/`; it may be read for ideas.
 - Saved web pages are other people's work: keep them in the git-ignored `testset/`. Only links and short expected quotes are committed.
-- Limits: feed 10 MB, page 5 MB (both after decompression), 30 seconds, 5 redirects, 500 items per feed, 100 levels of nesting, 50,000 blocks per article.
+- Limits: feed 10 MB, page 5 MB (both after decompression), 30 seconds, 5 redirects, 500 items per feed, 100 levels of nesting, 50,000 blocks and 200,000 parts per article, 150,000 tags and 150,000 attributes per page.
 - Tags: at most 10 per article, 40 characters each. Site-wide: on more than half of a feed's recent items, with at least 10 items.
 - User agent: `feedstone/0.1`. No personal details in any request.
 
@@ -77,7 +77,7 @@ pub fn plain_text(blocks: &[Block]) -> String;
 pub enum ExtractError { NoArticle, BotCheck, TooLarge, TooDeep }   // in extract/mod.rs; Task 3 uses it too
 pub fn parse_page(html: &str) -> Result<Document, ExtractError>;    // in extract/mod.rs
 pub fn convert(doc: &Document, base: &Url, keep: &dyn Fn(NodeId) -> bool) -> Vec<Block>;
-pub fn convert_html(html: &str, base: &Url) -> Vec<Block>;          // everything kept; plain text if TooDeep
+pub fn convert_html(html: &str, base: &Url) -> Vec<Block>;          // everything kept; plain text if TooDeep or TooLarge
 ```
 
 All types derive `Serialize`, `Deserialize`, `Clone`, `Debug`, `PartialEq`. `NodeId` and `Document` are the ones from `dom_smoothie::dom_query`. `convert` takes the parsed document, so the IDs that `keep` receives belong to the same tree.
@@ -120,9 +120,12 @@ All types derive `Serialize`, `Deserialize`, `Clone`, `Debug`, `PartialEq`. `Nod
   | Formatting tags HTML re-creates | 200,000, more for long attributes | `TooDeep` |
   | Parser steps over attributes, open elements and formatting | 100 million | `TooDeep` |
   | Different names of 8 or more bytes | 20,000 | `TooDeep` |
+  | Tags in a page, counted as `<` | 150,000 | `TooLarge`; `convert_html` keeps the text |
+  | Attributes in the tree of a page | 150,000 | the same |
   | Depth in `convert` | 100 | only text |
   | Containers inside each other | 16 | their content, without the container |
   | Blocks per article, counting nested ones | 50,000 | the rest is left out |
+  | Parts per article: blocks, list items, rows, cells and pieces of text | 200,000 | the rest is left out |
   | Work in `convert`: 1 per element searched, 1 per byte of each link made or copied | 16 million | text stays; further links and media are left out |
 - [x] **Step 4:** Run again. Expected: PASS.
 - [x] **Step 5:** Add a test that runs `convert` on 20,000 random strings built from tag fragments with a fixed seed, asserting no panic and only http, https or mailto links. Run it. Expected: PASS in under 30 seconds.
@@ -266,17 +269,17 @@ An item belongs to the article of an earlier item of the same feed. The first ma
 
 1. The same ID, and clearly the same story: the same title, or the same link and the same known date.
 2. The normalized link and the title match, ignoring case and repeated spaces in the title, and the published dates are equal or one is missing. Without a title there is no such match.
-3. The same ID, unless the link, title and date are all known and all differ. Then the feed used the ID again for another story: that is a new article, and the old one stays.
+3. The same ID, unless it is clearly another story: the link leads to another page, and the title differs or, when one has no title, the date. Then the feed used the ID again: that is a new article, and the old one stays as it is.
 
 Items of one document that share an ID get different keys from the feed source: see Task 7.
 
-When an edited entry is clearly the same story (1 or 2) and has less than half the letters that are stored, the stored blocks and text stay, and the rest is updated. Otherwise the new text wins, so a story never shows the text of another. A change in only the fragment or tracking parameters of a link is `Unchanged`, but the new link is stored.
+When an edited entry is clearly the same story (the same title, or the same page and date) and has less than half the letters that are stored, the stored blocks and text stay, and the rest is updated. Otherwise the new text wins, so a story never shows the text of another. A change in only the fragment or tracking parameters of a link is `Unchanged`, but the new link is stored.
 
 `latest` and `feeds` leave out rows that cannot be read. `Store::skipped() -> Skipped { articles, feeds }` tells how many the last call of each left out. An unchanged entry repairs a damaged article, and a damaged page counts as not loaded.
 
 Tables: about articles `feed`, `article`, `article_content`, `article_author`, `article_tag`, `item`; about the user `subscription`, `item_state`; local `fetch_state` and `device`, which holds this device's ID. User tables have a UUIDv7 ID, `updated_at`, `device_id` and `deleted_at`. `item` links a feed's entry to an article, so 1c can merge sources without a new design.
 
-Notes from Task 2: `convert` asks `keep` about every element and text node, and `false` drops it with everything inside. `parse_page` does not check the size and never returns `TooLarge`: the fetch limit covers that.
+Notes from Task 2: `convert` asks `keep` about every element and text node, and `false` drops it with everything inside. `parse_page` returns `TooLarge` for a page with too many tags or attributes; its length in bytes is limited by the fetch.
 
 - [x] **Step 1:** Write failing tests: saved metadata, origins, authors in order, tags and blocks read back equal; the same item twice is `Unchanged`; an edited item is `Updated` and stays read; a new item ID with the same normalized link and title gives no second article, also when a feed changes all its IDs; ten podcast entries that link to one page, and changelog entries that differ only in the fragment, stay apart; `save_page` keeps the read state and the feed's version; after it, an unchanged entry is `Unchanged`, and an edited one shows its new title, date and tags at once, keeps the page and sets `page_outdated`, which the next `save_page` clears; a page loaded before an edit is saved but outdated; the more complete text is shown, also after either side changes; saving pages never changes which tags are site-wide; feeds, and an article's link, feed and item key, read back equal; `normalize_link` removes `utm_*`, `fbclid` and the fragment but keeps `?id=5`; a title of `'); DROP TABLE article;--` reads back unchanged; a tag on 6 of 10 items is hidden and on 5 of 10 is shown, and with 9 items nothing is hidden; opening a version 1 database with a test-only second migration keeps the data and leaves a backup file beside it; if that migration fails, the version 1 data still opens; `latest` orders by `sort_date`; episodes with one link and one title stay apart by date; an ID that comes back for another story gives a new article and keeps the old one; an excerpt never replaces the full text; a damaged article or feed is left out and counted, and an unchanged entry repairs the article; an unusable file or folder in the place of the backup does not stop the app from opening, but a failed backup stops the migration; a migration that breaks a reference changes nothing, but one that was broken before does not stop it; stories that share an ID or a link, one of them undated, are neither lost nor doubled over several refreshes; a story never shows the text of another with its ID; only the owner can read the database and its backups.
 - [x] **Step 2:** Run `cargo test -p feedstone-core --test store`. Expected: FAIL to compile.
@@ -374,13 +377,13 @@ pub fn is_due(state: &FetchState, now: Timestamp) -> bool;
 
 Added after the review of Task 8:
 
-- **Redirects within the feed's own site.** A page that lands on the home page is refused (`HomePage`). Another redirect is refused (`OtherPage`) when the page's canonical link is the home page, or when its title and its address both have no word in common with the entry. Without titles, or with a title in a script that does not separate words, the page is kept.
+- **Redirects within the feed's own site.** A page that lands on the first page of the site or of a language, also as an index file, is refused (`HomePage`). Another redirect is refused (`OtherPage`) when the page's canonical link is such a page, when the address is that of a login, an app or an error, or when nothing shows that it is the article: a shared word in the titles or addresses, the same last part of the address, or, when a title says nothing, the number of a post, as in `/p/77`. The entry then keeps the feed's text and does not count as loaded.
 - **A site that moved.** `FetchState::moved_to` holds the site that the feed's link redirects to, without the path. It counts as the feed's own site.
-- **Only HTML and XHTML are pages** (`NotAPage`). Without a declared type, a PDF or a body with control characters is refused too.
-- **Another story under one ID.** When an entry's normalized link changes, or an edit is not clearly the same story (the same title, or the same link and date), its page and its old text are dropped. With the same link the page is loaded again when it is needed. An unchanged entry always keeps its page. A page that is still loading for an old link is not saved. Read, done and saved stay.
+- **Only HTML and XHTML are pages** (`NotAPage`). A PDF is refused whatever its declared type and, without a type, so is a body with control characters.
+- **Another story under one ID** is always a new article, unread, and never deletes what is stored. An entry with the same title stays one article whatever its link, because links may hold a token that always changes. When the title and the date both change at the same page, nobody can tell an update from another story: the article is updated and its page is outdated, but a saved article is left as it is and the entry becomes a new one, once.
 - **Entries without a title** that share an ID or a link, and a date or none, also get a hash of their text in their key.
 - **Refreshes that overlap.** `Store::finish_fetch` leaves out the ETag and date when another fetch changed the feed's state in the meantime, so the next one reads everything.
-- **Disk.** One feed may add 50 MB of stored blocks and text in 24 hours (`MAX_NEW_CONTENT`). An entry above that is `Saved::LeftOut`, the ETag is not stored, and the entry comes in later. An article counts once, at its latest size.
+- **Disk.** One feed may add 50 MB in 24 hours (`MAX_NEW_CONTENT`): blocks, text, metadata, tags, links and keys. An entry above that is `Saved::LeftOut`, the ETag is not stored, and the entry comes in later. An article counts once, at its latest size.
 - **Subscribing** reports why a feed that the page declares failed.
 - `is_due` says whether to refresh a feed. A `next_at` more than 24 hours ahead comes from a wrong clock and counts as due.
 
