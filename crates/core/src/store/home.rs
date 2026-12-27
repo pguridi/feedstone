@@ -4,13 +4,13 @@ use std::sync::atomic::Ordering;
 
 use jiff::Timestamp;
 use jiff::civil::Date;
-use rusqlite::types::{Assign, ToSql};
-use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use rusqlite::types::{Assign, FromSql, FromSqlResult, ToSql, ValueRef};
+use rusqlite::{Connection, Params, Transaction, TransactionBehavior, params};
 use uuid::Uuid;
 
-use super::articles::cards;
-use super::{ArticleSummary, Id, Store, StoreError, Time, collect_readable};
-use crate::home::{Cursor, Home, PAGE, PICKS, Page, Reason, expired_day};
+use super::articles::{List, cards};
+use super::{Id, Store, StoreError, Time, collect_readable, parse};
+use crate::home::{Cursor, Home, PAGE, PICKS, Page, expired_day};
 
 impl Store {
     /// Home on the user's local day, with the page of `rest` that starts at `cursor`. A call without
@@ -33,9 +33,7 @@ impl Store {
     pub fn more_priority(&self, now: Timestamp, local_day: Date) -> Result<Home, StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let is_started = set_size(&tx, local_day)? > 0;
-        fill(&tx, now, local_day)?;
-        if is_started {
+        if fill(&tx, now, local_day)? {
             pick(&tx, now, local_day, PICKS)?;
         }
         self.load_home(tx, local_day, None)
@@ -68,7 +66,7 @@ impl Store {
 
     /// The saved articles, also those that are done or whose feed was removed.
     pub fn saved(&self, cursor: Option<Cursor>) -> Result<Page, StoreError> {
-        let (saved, skipped) = cards(
+        let (saved, skipped) = page(
             &self.conn(),
             "SELECT * FROM article_card
              WHERE (sort_date, id) < (coalesce(?1, x''), coalesce(?2, x''))
@@ -78,10 +76,9 @@ impl Store {
                  )
              ORDER BY sort_date DESC, id DESC",
             params![start_date(cursor), start_id(cursor)],
-            PAGE + 1,
         )?;
         self.skipped_articles.store(skipped, Ordering::Relaxed);
-        Ok(page(saved))
+        Ok(saved)
     }
 
     fn load_home(
@@ -90,7 +87,7 @@ impl Store {
         today: Date,
         cursor: Option<Cursor>,
     ) -> Result<Home, StoreError> {
-        let (mut priority, skipped) = cards(
+        let (priority, skipped) = cards(
             &tx,
             "SELECT * FROM article_card
              WHERE on_home AND id IN (
@@ -99,15 +96,9 @@ impl Store {
              ORDER BY sort_date DESC, id DESC",
             [Day(today)],
             u32::MAX,
+            List::Priority,
         )?;
-        for card in &mut priority {
-            // The feed may have lost its importance since.
-            let important: bool = tx
-                .prepare_cached("SELECT important FROM article_card WHERE id = ?1")?
-                .query_row([Id(card.id)], |row| row.get(0))?;
-            card.reason = important.then_some(Reason::ImportantFeed);
-        }
-        let (rest, skipped_rest) = cards(
+        let (rest, skipped_rest) = page(
             &tx,
             "SELECT * FROM article_card
              WHERE (sort_date, id) < (coalesce(?1, x''), coalesce(?2, x''))
@@ -116,7 +107,6 @@ impl Store {
                  )
              ORDER BY sort_date DESC, id DESC",
             params![start_date(cursor), start_id(cursor), Day(today)],
-            PAGE + 1,
         )?;
         let can_show_more = !candidates(&tx, today, 1)?.is_empty();
         tx.commit()?;
@@ -124,7 +114,7 @@ impl Store {
             .store(skipped + skipped_rest, Ordering::Relaxed);
         Ok(Home {
             priority,
-            rest: page(rest),
+            rest,
             can_show_more,
         })
     }
@@ -138,41 +128,45 @@ fn set_size(tx: &Transaction, day: Date) -> rusqlite::Result<u32> {
 }
 
 /// Starts the set of `today` with what is unfinished, and fills it up. Does nothing once the day
-/// has started and is closed.
-fn fill(tx: &Transaction, now: Timestamp, today: Date) -> rusqlite::Result<()> {
-    if set_size(tx, today)? == 0 {
-        // Sets of later days come from a wrong clock, and are left for their day.
-        let mut unfinished = tx.prepare_cached(
-            "SELECT article_id, max(first_day)
-             FROM daily_pick JOIN article_card ON article_card.id = article_id
-             WHERE day < ?1 AND first_day > ?2 AND deleted_at IS NULL AND on_home
-             GROUP BY article_id",
-        )?;
-        let days = [Day(today), Day(expired_day(today))];
-        let rows = unfinished.query_map(days, |row| {
-            Ok((row.get::<_, Id>(0)?, row.get::<_, String>(1)?))
-        })?;
-        let (unfinished, _) = collect_readable(rows)?;
-        for (article, first_day) in unfinished {
-            add(tx, now, today, &article, &first_day)?;
+/// has started and is closed. Returns whether it had started before.
+fn fill(tx: &Transaction, now: Timestamp, today: Date) -> rusqlite::Result<bool> {
+    let size = set_size(tx, today)?;
+    let is_started = size > 0;
+    if is_started {
+        let is_closed = tx
+            .prepare_cached("SELECT 1 FROM closed_day WHERE day = ?1 AND deleted_at IS NULL")?
+            .exists([Day(today)])?;
+        if !is_closed {
+            pick(tx, now, today, PICKS.saturating_sub(size))?;
         }
-    } else {
-        let is_closed: bool = tx
-            .prepare_cached(
-                "SELECT EXISTS (SELECT 1 FROM closed_day WHERE day = ?1 AND deleted_at IS NULL)",
-            )?
-            .query_row([Day(today)], |row| row.get(0))?;
-        if is_closed {
-            return Ok(());
-        }
+        return Ok(true);
     }
-    pick(tx, now, today, PICKS.saturating_sub(set_size(tx, today)?))
+    // Sets of later days come from a wrong clock, and are left for their day.
+    let mut unfinished = tx.prepare_cached(
+        "SELECT article_id, max(first_day)
+         FROM daily_pick JOIN article_card ON article_card.id = article_id
+         WHERE day < ?1 AND first_day > ?2 AND deleted_at IS NULL AND on_home
+         GROUP BY article_id",
+    )?;
+    let days = [Day(today), Day(expired_day(today))];
+    let rows = unfinished.query_map(days, |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let (unfinished, _) = collect_readable(rows)?;
+    for (article, first_day) in &unfinished {
+        add(tx, now, today, article, first_day)?;
+    }
+    pick(
+        tx,
+        now,
+        today,
+        PICKS.saturating_sub(unfinished.len() as u32),
+    )?;
+    Ok(false)
 }
 
 /// Adds up to `count` new picks to the set of `today`.
 fn pick(tx: &Transaction, now: Timestamp, today: Date, count: u32) -> rusqlite::Result<()> {
     for article in candidates(tx, today, count)? {
-        add(tx, now, today, &article, &today.to_string())?;
+        add(tx, now, today, &article, &Day(today))?;
     }
     Ok(())
 }
@@ -182,7 +176,7 @@ fn add(
     now: Timestamp,
     today: Date,
     article: &Id,
-    first_day: &str,
+    first_day: &Day,
 ) -> rusqlite::Result<()> {
     tx.prepare_cached(
         "INSERT INTO daily_pick (id, article_id, day, first_day, updated_at, device_id)
@@ -209,11 +203,9 @@ fn candidates(conn: &Connection, today: Date, count: u32) -> rusqlite::Result<Ve
         return Ok(vec![]);
     }
     // Without this check, every article would be read to find none.
-    let any_important: bool = conn
-        .prepare_cached(
-            "SELECT EXISTS (SELECT 1 FROM subscription WHERE important AND deleted_at IS NULL)",
-        )?
-        .query_row([], |row| row.get(0))?;
+    let any_important = conn
+        .prepare_cached("SELECT 1 FROM subscription WHERE important AND deleted_at IS NULL")?
+        .exists([])?;
     if !any_important {
         return Ok(vec![]);
     }
@@ -240,8 +232,10 @@ fn start_id(cursor: Option<Cursor>) -> Option<Id> {
     cursor.map(|cursor| Id(cursor.id))
 }
 
-/// Makes a page of up to `PAGE + 1` articles. The extra one tells that there is a next page.
-fn page(mut items: Vec<ArticleSummary>) -> Page {
+/// Reads one page from a query that starts at a cursor, and counts the damaged articles in it.
+fn page(conn: &Connection, sql: &str, params: impl Params) -> rusqlite::Result<(Page, usize)> {
+    // The extra one tells that there is a next page.
+    let (mut items, skipped) = cards(conn, sql, params, PAGE + 1, List::Other)?;
     let has_next = items.len() > PAGE as usize;
     items.truncate(PAGE as usize);
     let last = items.last().filter(|_| has_next);
@@ -249,7 +243,7 @@ fn page(mut items: Vec<ArticleSummary>) -> Page {
         sort_date: last.sort_date,
         id: last.id,
     });
-    Page { items, next }
+    Ok((Page { items, next }, skipped))
 }
 
 /// A date as text, which sorts by time.
@@ -258,5 +252,11 @@ struct Day(Date);
 impl ToSql for Day {
     fn to_sql(&self, to: Assign) -> rusqlite::Result<()> {
         self.0.to_string().to_sql(to)
+    }
+}
+
+impl FromSql for Day {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        parse(value).map(Day)
     }
 }

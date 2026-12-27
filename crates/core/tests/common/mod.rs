@@ -34,6 +34,11 @@ impl TestStore {
         Connection::open(self.folder.join("test.db")).unwrap()
     }
 
+    /// Changes the file from outside the app, as damage or another version of the app could.
+    pub fn change(&self, sql: &str) {
+        assert!(self.sql().execute(sql, []).unwrap() > 0, "{sql}");
+    }
+
     pub fn feed(&self, name: &str) -> Uuid {
         let link = url(&format!("https://{name}.example/feed"));
         self.store.add_feed(&link, name, None).unwrap()

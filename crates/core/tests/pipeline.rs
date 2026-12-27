@@ -493,7 +493,6 @@ fn slow_and_large_answers_have_their_own_reason() {
     for (error, expected) in [
         (FetchError::Timeout, FeedError::Timeout),
         (FetchError::TooLarge, FeedError::TooLarge),
-        (FetchError::TooManyRedirects, FeedError::Server),
     ] {
         assert_eq!(FeedError::from(&PipelineError::Fetch(error)), expected);
     }

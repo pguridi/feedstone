@@ -5,17 +5,15 @@ use std::collections::hash_map::{Entry, HashMap};
 use std::sync::atomic::Ordering;
 
 use jiff::{SignedDuration, Timestamp};
-use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef};
+use rusqlite::types::{Assign, ToSql};
 use rusqlite::{
     Connection, OptionalExtension, Params, Row, Transaction, TransactionBehavior, params,
 };
-use serde::Serialize;
-use serde::de::DeserializeOwned;
 use url::Url;
 use uuid::Uuid;
 
 use super::{
-    Id, Link, Store, StoreError, Time, collect_readable, not_found, readable, to_sql_error,
+    Id, Json, Link, Store, StoreError, Time, collect_readable, not_found, readable, to_sql_error,
 };
 use crate::blocks::{BLOCK_FORMAT, Block};
 use crate::extract::choose::{Extracted, more_complete};
@@ -379,19 +377,28 @@ impl Store {
             "SELECT * FROM article_card ORDER BY sort_date DESC, id DESC",
             [],
             limit,
+            List::Other,
         )?;
         self.skipped_articles.store(skipped, Ordering::Relaxed);
         Ok(latest)
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum List {
+    Priority,
+    Other,
+}
+
 /// Reads up to `most` articles from a query over `article_card`, and counts the damaged ones it
 /// passes on the way. The query has no limit of its own, or damaged articles would shorten a list.
+/// Only `Priority` gives a reason.
 pub(super) fn cards(
     conn: &Connection,
     sql: &str,
     params: impl Params,
     most: u32,
+    list: List,
 ) -> rusqlite::Result<(Vec<ArticleSummary>, usize)> {
     let mut statement = conn.prepare_cached(sql)?;
     let mut site_wide = HashMap::new();
@@ -401,7 +408,7 @@ pub(super) fn cards(
         let Some(row) = rows.next()? else {
             break;
         };
-        match readable(card(conn, row, &mut site_wide))? {
+        match readable(card(conn, row, list, &mut site_wide))? {
             Some(card) => found.push(card),
             None => skipped += 1,
         }
@@ -412,6 +419,7 @@ pub(super) fn cards(
 fn card(
     conn: &Connection,
     row: &Row,
+    list: List,
     site_wide: &mut HashMap<Uuid, HashSet<String>>,
 ) -> rusqlite::Result<ArticleSummary> {
     let id = row.get::<_, Id>("id")?.0;
@@ -427,7 +435,8 @@ fn card(
         sort_date: row.get::<_, Time>("sort_date")?.0,
         read: row.get("read")?,
         saved: row.get("saved")?,
-        reason: None,
+        // The feed may have lost its importance since it was picked.
+        reason: (list == List::Priority && row.get("important")?).then_some(Reason::ImportantFeed),
         tags: without_site_wide(conn, id, tags, site_wide)?,
     })
 }
@@ -770,24 +779,6 @@ fn site_wide_tags(conn: &Connection, feed: Uuid) -> rusqlite::Result<HashSet<Str
     )?;
     // A damaged key must not hide the feed's other articles.
     Ok(collect_readable(keys)?.0.into_iter().collect())
-}
-
-/// A value stored as JSON.
-struct Json<T>(T);
-
-impl<T: Serialize> ToSql for Json<T> {
-    fn to_sql(&self, to: Assign) -> rusqlite::Result<()> {
-        let json = serde_json::to_string(&self.0).map_err(to_sql_error)?;
-        json.to_sql(to)
-    }
-}
-
-impl<T: DeserializeOwned> FromSql for Json<T> {
-    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
-        serde_json::from_str(value.as_str()?)
-            .map(Json)
-            .map_err(FromSqlError::other)
-    }
 }
 
 impl ToSql for ContentSource {

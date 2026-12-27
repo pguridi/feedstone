@@ -4,6 +4,9 @@ ALTER TABLE feed ADD COLUMN site TEXT;
 ALTER TABLE article_content ADD COLUMN is_excerpt INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE fetch_state ADD COLUMN last_error TEXT;
 
+-- For what is read of all items of a feed: the unread count and the site-wide tags.
+CREATE INDEX item_by_feed ON item (feed_id, article_id);
+
 -- Facts about the user. A row that comes back from a deletion starts empty, except when the user
 -- undoes the deletion itself.
 

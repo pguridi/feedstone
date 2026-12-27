@@ -17,11 +17,6 @@ use jiff::{SignedDuration, Timestamp};
 use uuid::Uuid;
 
 impl TestStore {
-    /// Changes the file from outside the app, as damage or another version of the app could.
-    fn change(&self, sql: &str) {
-        assert!(self.sql().execute(sql, []).unwrap() > 0, "{sql}");
-    }
-
     fn created(&self, item: NewItem) -> Uuid {
         match self.store.save_item(item).unwrap() {
             Saved::Created(id) => id,
