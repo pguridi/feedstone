@@ -7,7 +7,6 @@ import { Inlines } from "./Inlines";
 
 /** The frame has the same size before, during and after loading, so the text never jumps. */
 export function Picture({ src, alt, caption }: { src: string; alt: string; caption: Inline[] }) {
-  const { t } = useTranslation();
   const { id, images } = useArticle();
   const [failed, setFailed] = useState(false);
   const image = images.get(src);
@@ -26,7 +25,7 @@ export function Picture({ src, alt, caption }: { src: string; alt: string; capti
           />
         ) : (
           <div className="line-clamp-6 px-[2em] text-center text-[0.8em] text-muted-foreground">
-            {alt || <OwnWords>{t("reader.imageMissing")}</OwnWords>}
+            {alt || <Missing />}
           </div>
         )}
       </div>
@@ -37,4 +36,9 @@ export function Picture({ src, alt, caption }: { src: string; alt: string; capti
       )}
     </figure>
   );
+}
+
+function Missing() {
+  const { t } = useTranslation();
+  return <OwnWords>{t("reader.imageMissing")}</OwnWords>;
 }

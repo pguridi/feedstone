@@ -1,7 +1,6 @@
-import { cn } from "cn";
 import { ALargeSmallIcon } from "lucide-react";
 import { Popover } from "radix-ui";
-import { type CSSProperties, type ReactNode, useId } from "react";
+import { type CSSProperties, useId } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { fonts, palettes, type Reading } from "./appearance";
@@ -58,25 +57,19 @@ export function ReadingSettings({ reading, onChange, failed }: Props) {
             options={keys(fonts)}
             chosen={reading.font}
             onChoose={(font) => onChange({ font })}
-            className="grid-cols-2"
             styleOf={(font) => ({ fontFamily: fonts[font] })}
-          >
-            {(font) => t(`reader.settings.${font}`)}
-          </Choice>
+          />
           <Choice
             title={t("reader.settings.background")}
             options={["auto", ...keys(palettes)]}
             chosen={reading.background}
             onChoose={(background) => onChange({ background })}
-            className="grid-cols-2"
             styleOf={(background) =>
               background === "auto"
                 ? {}
                 : { background: palettes[background]["--background"], color: palettes[background]["--foreground"] }
             }
-          >
-            {(background) => t(`reader.settings.${background}`)}
-          </Choice>
+          />
           {failed && <p role="alert" className="text-destructive">{t("reader.settings.failed")}</p>}
         </Popover.Content>
       </Popover.Portal>
@@ -84,23 +77,24 @@ export function ReadingSettings({ reading, onChange, failed }: Props) {
   );
 }
 
-type ChoiceProps<T extends string> = {
+type Option = Reading["font"] | Reading["background"];
+
+type ChoiceProps<T extends Option> = {
   title: string;
   options: T[];
   chosen: T;
   onChoose: (option: T) => void;
-  className: string;
   styleOf: (option: T) => CSSProperties;
-  children: (option: T) => ReactNode;
 };
 
 /** Radio buttons that look like what they choose. */
-function Choice<T extends string>({ title, options, chosen, onChoose, className, styleOf, children }: ChoiceProps<T>) {
+function Choice<T extends Option>({ title, options, chosen, onChoose, styleOf }: ChoiceProps<T>) {
+  const { t } = useTranslation();
   const name = useId();
   return (
     <fieldset>
       <legend className="mb-1.5">{title}</legend>
-      <div className={cn("grid gap-1.5", className)}>
+      <div className="grid grid-cols-2 gap-1.5">
         {options.map((option) => (
           <label
             key={option}
@@ -114,7 +108,7 @@ function Choice<T extends string>({ title, options, chosen, onChoose, className,
               onChange={() => onChoose(option)}
               className="sr-only"
             />
-            {children(option)}
+            {t(`reader.settings.${option as Option}`)}
           </label>
         ))}
       </div>

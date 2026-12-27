@@ -2,13 +2,13 @@ import { readFileSync } from "node:fs";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
-import type { Settings } from "@/api";
+import type { Api, Settings } from "@/api";
 import { createSampleApi } from "@/api/sample";
 import { palettes } from "./appearance";
 import { showReader } from "./testing";
 
-async function open() {
-  const shown = showReader();
+async function open(changes: Partial<Api> = {}) {
+  const shown = showReader({}, changes);
   await userEvent.click(await screen.findByRole("button", { name: "Reading settings" }));
   return shown;
 }
@@ -53,7 +53,7 @@ test.each([
 ] as const)("the background %s changes the page and is saved, and Automatic goes back", async (label, background) => {
   const { api } = await open();
   await userEvent.click(screen.getByRole("radio", { name: label }));
-  expect(surface().getPropertyValue("--background")).toBe(palettes[background]!["--background"]);
+  expect(surface().getPropertyValue("--background")).toBe(palettes[background]["--background"]);
   await waitFor(async () => expect((await api.settings()).reader.background).toBe(background));
   await userEvent.click(screen.getByRole("radio", { name: "Automatic" }));
   expect(surface().getPropertyValue("--background")).toBe("");
@@ -65,7 +65,7 @@ test("saved settings are used from the start", async () => {
   showReader({}, { settings: async () => settings });
   await screen.findByRole("article");
   expect(style().fontSize).toBe("24px");
-  expect(surface().getPropertyValue("--background")).toBe(palettes.sepia!["--background"]);
+  expect(surface().getPropertyValue("--background")).toBe(palettes.sepia["--background"]);
 });
 
 test("the article is shown even when the settings cannot be read", async () => {
@@ -85,8 +85,7 @@ test("saving keeps settings that changed elsewhere, and ends with the last value
 test("moving a slider does not queue one save per step", async () => {
   const saved: ((settings: Settings) => void)[] = [];
   const saveSettings = vi.fn(() => new Promise<Settings>((resolve) => saved.push(resolve)));
-  showReader({}, { saveSettings });
-  await userEvent.click(await screen.findByRole("button", { name: "Reading settings" }));
+  await open({ saveSettings });
   const slider = screen.getByRole("slider", { name: "Text size" });
   fireEvent.change(slider, { target: { value: "19" } });
   await waitFor(() => expect(saveSettings).toHaveBeenCalledOnce());
@@ -99,8 +98,7 @@ test("moving a slider does not queue one save per step", async () => {
 });
 
 test("a failed save says so, and the page keeps the change", async () => {
-  showReader({}, { saveSettings: () => Promise.reject("storage") });
-  await userEvent.click(await screen.findByRole("button", { name: "Reading settings" }));
+  await open({ saveSettings: () => Promise.reject("storage") });
   fireEvent.change(screen.getByRole("slider", { name: "Text size" }), { target: { value: "20" } });
   expect(await screen.findByRole("alert")).toHaveTextContent("could not be saved");
   expect(style().fontSize).toBe("20px");
@@ -141,11 +139,13 @@ test.each([
   ["auto, light", theme(":root")],
   ["auto, dark", theme(".dark")],
   ...Object.entries(palettes),
-])("every text on the background %s has a contrast of at least 4.5", (_name, colours) => {
+] as [string, Record<string, string>][])("every text on the background %s has a contrast of at least 4.5", (_name, colours) => {
   for (const text of ["--foreground", "--muted-foreground", "--primary"]) {
     for (const behind of ["--background", "--muted"]) {
       expect(contrast(colours[text]!, colours[behind]!), `${text} on ${behind}`).toBeGreaterThanOrEqual(4.5);
     }
   }
-  expect(contrast(colours["--accent-foreground"]!, colours["--accent"]!)).toBeGreaterThanOrEqual(4.5);
+  for (const name of ["accent", "primary", "secondary"]) {
+    expect(contrast(colours[`--${name}-foreground`]!, colours[`--${name}`]!), name).toBeGreaterThanOrEqual(4.5);
+  }
 });

@@ -1,6 +1,6 @@
 import { cn } from "cn";
 import { AudioLinesIcon, PlayIcon } from "lucide-react";
-import type { ComponentProps } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { Block, Cell } from "@/api";
 import { Button } from "@/components/ui/button";
@@ -9,30 +9,28 @@ import { useArticle } from "./context";
 import { Inlines } from "./Inlines";
 import { Picture } from "./Picture";
 
-/** Deeper levels have no indent or marker, so there is always room for the text. */
-const INDENTED = 6;
+/** The classes that make a block narrower, only for the outer levels: there is always room for the text. */
+const inset = (depth: number, classes: string) => depth < 6 && classes;
 
 export function Blocks({ blocks, depth = 0 }: { blocks: Block[]; depth?: number }) {
   return blocks.map((block) => <BlockView key={block.id} block={block} depth={depth} />);
 }
 
-/** Space between blocks, for the element around them. */
-export const spaced = "[&>*+*]:mt-[1em]";
+/** Space between blocks, for the element around them. A block with a margin of its own wins. */
+export const spaced = "[:where(&>*+*)]:mt-[1em]";
 
 function BlockView({ block, depth }: { block: Block; depth: number }) {
-  const { t } = useTranslation();
   const { kind } = block;
-  const indented = depth < INDENTED;
-  if (kind === "Divider") return <hr className="mx-auto my-[2em]! w-1/4" />;
+  if (kind === "Divider") return <hr className="mx-auto my-[2em] w-1/4" />;
   if ("Paragraph" in kind) return <p><Inlines text={kind.Paragraph.text} /></p>;
   if ("Heading" in kind) return <Heading block={block}><Inlines text={kind.Heading.text} /></Heading>;
   if ("List" in kind) {
     const { ordered, items } = kind.List;
     const Tag = ordered ? "ol" : "ul";
     return (
-      <Tag className={cn(indented ? ["ps-[1.5em]", ordered ? "list-decimal" : "list-disc"] : "list-none", "marker:text-muted-foreground")}>
+      <Tag className={cn("marker:text-muted-foreground", inset(depth, ordered ? "list-decimal ps-[1.5em]" : "list-disc ps-[1.5em]") || "list-none")}>
         {items.map((item, i) => (
-          <li key={i} className="not-first:mt-[0.4em] [&>*+*]:mt-[0.4em]">
+          <li key={i} className="not-first:mt-[0.4em] [:where(&>*+*)]:mt-[0.4em]">
             <Blocks blocks={item} depth={depth + 1} />
           </li>
         ))}
@@ -41,14 +39,14 @@ function BlockView({ block, depth }: { block: Block; depth: number }) {
   }
   if ("Quote" in kind) {
     return (
-      <blockquote className={cn(spaced, "text-muted-foreground", indented && "border-s-2 ps-[1.1em]")}>
+      <blockquote className={cn(spaced, "text-muted-foreground", inset(depth, "border-s-2 ps-[1.1em]"))}>
         <Blocks blocks={kind.Quote.blocks} depth={depth + 1} />
       </blockquote>
     );
   }
   if ("Code" in kind) {
     return (
-      <Scrolling as="pre" label={t("reader.code")} dir="ltr" className="rounded-lg bg-muted p-[1.1em] font-mono text-[0.8em] leading-[1.55]">
+      <Scrolling as="pre" name="code" dir="ltr" className="rounded-lg bg-muted p-[1.1em] font-mono text-[0.8em] leading-[1.55]">
         <code>{kind.Code.text}</code>
       </Scrolling>
     );
@@ -58,35 +56,36 @@ function BlockView({ block, depth }: { block: Block; depth: number }) {
   if ("Collapsible" in kind) {
     const { summary, blocks } = kind.Collapsible;
     return (
-      <details className={cn(spaced, "rounded-lg border px-[1em] py-[0.6em]")}>
+      <details className={cn(spaced, "py-[0.6em]", inset(depth, "rounded-lg border px-[1em]"))}>
         <summary className="cursor-pointer font-medium"><Inlines text={summary} /></summary>
         <Blocks blocks={blocks} depth={depth + 1} />
       </details>
     );
   }
-  if ("Audio" in kind) return <Media title={t("reader.audio")} icon={AudioLinesIcon} />;
-  return <Media title={t("YouTube" in kind.Video.src ? "reader.youtube" : "reader.video")} icon={PlayIcon} />;
+  if ("Audio" in kind) return <Media kind="audio" icon={AudioLinesIcon} />;
+  return <Media kind={"YouTube" in kind.Video.src ? "youtube" : "video"} icon={PlayIcon} />;
 }
 
 const headingSizes: Record<number, string> = { 2: "text-[1.35em]", 3: "text-[1.15em]" };
 
-function Heading({ block, children }: ComponentProps<"h2"> & { block: Block }) {
+function Heading({ block, children }: { block: Block; children: ReactNode }) {
   const level = useArticle().headings.get(block)!;
   const Tag = `h${level}` as "h2";
   return (
-    <Tag className={cn("leading-tight font-semibold text-balance not-first:mt-[1.6em]!", headingSizes[level])}>
+    <Tag className={cn("leading-tight font-semibold text-balance not-first:mt-[1.6em]", headingSizes[level])}>
       {children}
     </Tag>
   );
 }
 
 /** Wide content that scrolls by itself, also with the keyboard. */
-function Scrolling({ as: Tag, label, className, ...props }: ComponentProps<"div"> & { as: "div" | "pre"; label: string }) {
+function Scrolling({ as: Tag, name, className, ...props }: ComponentProps<"div"> & { as: "div" | "pre"; name: "code" | "table" }) {
+  const { t } = useTranslation();
   return (
     <Tag
       {...(props as object)}
       role="group"
-      aria-label={label}
+      aria-label={t(`reader.${name}`)}
       tabIndex={0}
       className={cn("overflow-x-auto overscroll-x-contain", className)}
     />
@@ -94,9 +93,8 @@ function Scrolling({ as: Tag, label, className, ...props }: ComponentProps<"div"
 }
 
 function Table({ rows }: { rows: Cell[][] }) {
-  const { t } = useTranslation();
   return (
-    <Scrolling as="div" label={t("reader.table")}>
+    <Scrolling as="div" name="table">
       <table className="w-max min-w-full text-[0.82em] leading-normal">
         <tbody>
           {rows.map((cells, row) => (
@@ -122,11 +120,12 @@ function TableCell({ cell: { header, text }, scope }: { cell: Cell; scope: "col"
   );
 }
 
-function Media({ title, icon: Icon }: { title: string; icon: typeof PlayIcon }) {
+function Media({ kind, icon: Icon }: { kind: "audio" | "video" | "youtube"; icon: typeof PlayIcon }) {
+  const { t } = useTranslation();
   return (
     <OwnWords className="flex flex-wrap items-center gap-3 rounded-lg border px-4 py-3 font-sans text-sm">
       <Icon aria-hidden className="size-4 text-muted-foreground" />
-      <span className="me-auto font-medium">{title}</span>
+      <span className="me-auto font-medium">{t(`reader.${kind}`)}</span>
       <OpenOriginal />
     </OwnWords>
   );

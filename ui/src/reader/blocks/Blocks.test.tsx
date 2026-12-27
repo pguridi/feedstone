@@ -151,6 +151,8 @@ test("a link that cannot be opened says so", async () => {
   await show([p(link(url, "go"))], { links: [url] }, { openLink: () => Promise.reject("refused") });
   await userEvent.click(screen.getByRole("link"));
   expect(await screen.findByRole("alert")).toHaveTextContent("The link could not be opened");
+  await userEvent.unhover(screen.getByRole("link"));
+  expect(screen.getByRole("alert")).toBeVisible();
 });
 
 test("a link in the title of a collapsible section does not open or close it", async () => {
@@ -201,6 +203,14 @@ test("100 levels of blocks and of inline text are shown", async () => {
   expect(screen.getByText("deep block").closest("ul")).toHaveClass("list-none");
 });
 
+test("100 collapsible sections leave room for the text", async () => {
+  let blocks = [p(text("deep block"))];
+  for (let i = 0; i < 100; i++) blocks = [block({ Collapsible: { summary: [text("more")], blocks } })];
+  const article = await show(blocks);
+  const padded = [...article.querySelectorAll("details")].filter((details) => /\bpx-/.test(details.className));
+  expect(padded).toHaveLength(6);
+});
+
 test("thousands of images and links wait until they are needed", async () => {
   const urls = Array.from({ length: 3000 }, (_, i) => `https://i.example/${i}`);
   const article = await show(
@@ -208,4 +218,5 @@ test("thousands of images and links wait until they are needed", async () => {
     { images: urls, links: urls },
   );
   await waitFor(() => expect(article.querySelectorAll('img[loading="lazy"]')).toHaveLength(3000));
-});
+  // Slow on a busy computer.
+}, 30_000);

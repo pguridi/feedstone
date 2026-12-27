@@ -13,14 +13,14 @@ export const describeArticle = ({ id, url, blocks, links, images }: ArticleView)
   headings: headingLevels(blocks),
 });
 
-type ArticleContextValue = ReturnType<typeof describeArticle> & {
+export type ArticleActions = {
   openLink(link: number): void;
   openOriginal(): void;
   /** Shows where a link goes, or stops showing it. */
   point(address: string | null): void;
 };
 
-export type ArticleActions = Pick<ArticleContextValue, "openLink" | "openOriginal" | "point">;
+type ArticleContextValue = ReturnType<typeof describeArticle> & ArticleActions;
 
 export const ArticleContext = createContext<ArticleContextValue | null>(null);
 

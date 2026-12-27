@@ -42,7 +42,8 @@ const Body = memo(function Body({ article }: { article: ArticleView }) {
   return <div dir="auto" className={spaced}><Blocks blocks={article.blocks} /></div>;
 });
 
-function Header({ article, titleId }: { article: ArticleView; titleId: string }) {
+/** Memoised too: pointing at a link renders the reader. */
+const Header = memo(function Header({ article, titleId }: { article: ArticleView; titleId: string }) {
   const { t, i18n } = useTranslation();
   const { title, authors, site, published, updated, wordCount, isExcerpt, tags } = article;
   const day = new Intl.DateTimeFormat(i18n.language, { dateStyle: "long" });
@@ -57,18 +58,18 @@ function Header({ article, titleId }: { article: ArticleView; titleId: string })
           <bdi>{site}</bdi>
         </Facts>
         <Facts>
-          {publishedDay && <bdi lang={i18n.language}><time dateTime={published}>{publishedDay}</time></bdi>}
+          {publishedDay && <OwnWords as="bdi"><time dateTime={published}>{publishedDay}</time></OwnWords>}
           {updatedDay && updatedDay !== publishedDay && (
-            <bdi lang={i18n.language}>
+            <OwnWords as="bdi">
               <Trans
                 i18nKey="reader.updated"
                 values={{ date: updatedDay }}
                 components={{ date: <time dateTime={updated} /> }}
               />
-            </bdi>
+            </OwnWords>
           )}
           {wordCount > 0 && !isExcerpt && (
-            <bdi lang={i18n.language}>{t("reader.readingTime", { minutes: Math.ceil(wordCount / WORDS_PER_MINUTE) })}</bdi>
+            <OwnWords as="bdi">{t("reader.readingTime", { minutes: Math.ceil(wordCount / WORDS_PER_MINUTE) })}</OwnWords>
           )}
         </Facts>
         {tags.length > 0 && (
@@ -81,7 +82,7 @@ function Header({ article, titleId }: { article: ArticleView; titleId: string })
       </div>
     </header>
   );
-}
+});
 
 /** The dot is outside each fact, which may have another direction. */
 function Facts({ children }: { children: ReactNode }) {
