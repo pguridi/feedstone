@@ -25,8 +25,96 @@
   },
   "home": {
     "title": "Início",
+    "navigation": "Telas",
+    "views": {
+      "saved": "Salvos",
+      "feeds": "Fontes",
+      "settings": "Configurações"
+    },
+    "sections": {
+      "priority": "Prioridade",
+      "everything_else": "Todo o resto",
+      "saved": "Salvos"
+    },
+    "left_one": "falta {{count}}",
+    "left_many": "faltam {{count}}",
+    "left_other": "faltam {{count}}",
+    "newest_first": "mais recentes primeiro",
+    "show_more": "Mostrar mais",
+    "reasons": {
+      "important_feed": "Fonte importante"
+    },
+    "read": "Lido",
+    "saved": "Salvo",
+    "back": "Voltar",
+    "caught_up": "Você já viu o que importa. O resto está aí, se quiser.",
+    "no_important_feeds": "Sua seleção do dia aparece aqui. Marque uma fonte como importante, e os artigos novos dela virão primeiro.",
+    "choose_feeds": "Escolher fontes",
     "loading": "Carregando seus artigos",
-    "empty": "Ainda não há nada para ler",
-    "error": "Não foi possível carregar seus artigos. Feche o feedstone e abra de novo."
+    "loading_more": "Carregando mais artigos",
+    "error": "Não foi possível carregar seus artigos. Tente de novo, ou feche o feedstone e abra outra vez.",
+    "more_failed": "Não foi possível carregar mais artigos",
+    "try_again": "Tentar de novo",
+    "empty": {
+      "no_feeds": {
+        "title": "Você ainda não tem fontes",
+        "text": "Adicione um site que você gosta de ler, e os artigos dele aparecem aqui."
+      },
+      "offline": {
+        "title": "Sem conexão",
+        "text": "Não foi possível acessar suas fontes. Verifique sua conexão com a internet e tente de novo."
+      },
+      "feeds_failing": {
+        "title": "Não foi possível carregar suas fontes",
+        "text": "Nenhuma respondeu como esperado. Veja o que há com cada uma."
+      },
+      "no_articles": {
+        "title": "Ainda não há nada para ler",
+        "text": "Os artigos novos aparecem aqui assim que suas fontes os publicam."
+      },
+      "nothing_saved": {
+        "title": "Nada salvo ainda",
+        "text": "Pressione S em um artigo para guardá-lo aqui."
+      }
+    },
+    "add_feed": "Adicionar uma fonte",
+    "see_feeds": "Ver suas fontes",
+    "marked_done": "Marcado como concluído",
+    "not_stored": "Não foi possível salvar a alteração. Tente de novo.",
+    "refresh_failed": "Não foi possível buscar artigos novos. Verifique sua conexão com a internet e tente de novo.",
+    "original_failed": "Não foi possível abrir a página original.",
+    "not_ready": "Esta tela ainda não está pronta.",
+    "settings_failed": "Não foi possível carregar suas configurações. As padrão estão em uso."
+  },
+  "layouts": {
+    "nothing_open": "Pressione {{key}} para ler aqui o artigo selecionado."
+  },
+  "commands": {
+    "title": "Comandos",
+    "description": "Encontre uma ação pelo nome.",
+    "placeholder": "O que você quer fazer?",
+    "empty": "Nenhuma ação corresponde",
+    "with_key": "{{name}} ({{key}})",
+    "buttons": {
+      "save": "Salvar",
+      "original": "Abrir original",
+      "done": "Concluir"
+    },
+    "names": {
+      "next": "Próximo artigo",
+      "previous": "Artigo anterior",
+      "open": "Abrir artigo",
+      "back": "Voltar para a lista",
+      "done": "Marcar como concluído",
+      "undo": "Desfazer",
+      "save": "Salvar ou remover dos salvos",
+      "original": "Abrir página original",
+      "show_more": "Mostrar mais em Prioridade",
+      "refresh": "Buscar artigos novos",
+      "home": "Ir para Início",
+      "saved": "Ir para Salvos",
+      "feeds": "Ir para Fontes",
+      "settings": "Ir para Configurações"
+    }
   }
 }

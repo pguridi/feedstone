@@ -1,0 +1,99 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { toast } from "sonner";
+import { afterEach, beforeAll, vi } from "vitest";
+import type { Api, Card, FeedInfo } from "../api";
+import { ApiContext } from "../api/context";
+import { createSampleApi } from "../api/sample";
+import { type SampleArticle, sampleArticles } from "../api/sample-articles";
+import i18n from "../i18n";
+import { Main } from "./Main";
+
+/** Adds what jsdom lacks, and puts language and messages back after each test. */
+export function setUpBrowser() {
+  beforeAll(() => {
+    vi.stubGlobal("ResizeObserver", class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    // A window of 800 pixels, with rows of 50.
+    const sizes: Record<string, (this: HTMLElement) => number> = {
+      clientHeight: () => 800,
+      offsetHeight: () => 50,
+      scrollHeight() {
+        return parseInt((this.firstElementChild as HTMLElement | null)?.style.height ?? "") || 800;
+      },
+    };
+    for (const [name, get] of Object.entries(sizes)) {
+      Object.defineProperty(HTMLElement.prototype, name, { configurable: true, get });
+    }
+    Element.prototype.scrollIntoView = () => {};
+    Element.prototype.scrollTo = function (this: Element, options?: ScrollToOptions | number) {
+      if (typeof options !== "object") return;
+      this.scrollTop = options.top ?? 0;
+      this.dispatchEvent(new Event("scroll"));
+    } as Element["scrollTo"];
+  });
+  afterEach(async () => {
+    act(() => void toast.dismiss());
+    await act(() => i18n.changeLanguage("en"));
+  });
+}
+
+export function showMain(changes: Partial<Api> = {}, layout = "one_list", base = createSampleApi()) {
+  const api: Api = { ...base, ...changes };
+  render(
+    <ApiContext value={api}>
+      <Main layout={layout} />
+    </ApiContext>,
+  );
+  return { api, user: userEvent.setup() };
+}
+
+export const selectedRow = () => document.querySelector<HTMLElement>("li [aria-current=true]");
+
+/** Presses a key many times, faster than `user.keyboard`. */
+export function press(key: string, times: number) {
+  for (let i = 0; i < times; i++) fireEvent.keyDown(document.activeElement!, { key });
+}
+
+/** The rows of the list, without messages. */
+export const rows = () => within(screen.getByRole("main")).queryAllByRole("listitem");
+
+/** Waits for the list, and returns the cards in the order in which they are shown. */
+export async function ready(api: Api): Promise<Card[]> {
+  await screen.findAllByRole("listitem");
+  const { priority, rest } = await api.home(null);
+  return [...priority, ...rest];
+}
+
+export function manyArticles(count: number): SampleArticle[] {
+  return Array.from({ length: count }, (_, i) => ({
+    ...sampleArticles[0]!,
+    id: `many-${i}`,
+    title: `Article number ${i}`,
+    date: new Date(Date.UTC(2026, 0, 1) - i * 60_000).toISOString(),
+  }));
+}
+
+export function card(id: string, changes: Partial<Card> = {}): Card {
+  return {
+    id, title: `Title ${id}`, site: "A site", author: null, date: "2026-01-01T00:00:00Z", tags: [],
+    read: false, saved: false, reason: null, ...changes,
+  };
+}
+
+/** An API with `count` articles in everything else, in small pages, so that tests need few key presses. */
+export function pagedHome(count: number, size: number): Api["home"] {
+  const cards = Array.from({ length: count }, (_, i) => card(`${i}`));
+  return async (cursor) => {
+    const start = Number(cursor);
+    const next = start + size < count ? `${start + size}` : null;
+    return { priority: [], rest: cards.slice(start, start + size), next, canShowMore: false };
+  };
+}
+
+export function feed(changes: Partial<FeedInfo> = {}): FeedInfo {
+  return { id: "f", title: "A feed", site: null, important: true, unread: 0, lastError: null, ...changes };
+}

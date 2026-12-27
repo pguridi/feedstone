@@ -4,8 +4,10 @@ import { App } from "./App";
 import type { Api } from "./api";
 import { ApiContext } from "./api/context";
 import { createSampleApi } from "./api/sample";
+import { setUpBrowser } from "./home/testing";
 import i18n from "./i18n";
 
+setUpBrowser();
 afterEach(async () => {
   vi.restoreAllMocks();
   document.documentElement.classList.remove("dark");
@@ -46,4 +48,17 @@ test("an empty Home says so", async () => {
 test("a failure is announced", async () => {
   show({ home: () => Promise.reject("storage") });
   expect(await screen.findByRole("alert")).toHaveTextContent("Your articles could not be loaded");
+});
+
+test("settings that fail to load have their own message, and Home still works", async () => {
+  show({ settings: () => Promise.reject("storage") });
+  expect(await screen.findByText(/Your settings could not be loaded/)).toBeVisible();
+  expect((await screen.findAllByRole("listitem")).length).toBeGreaterThan(5);
+  expect(screen.queryByText(/Your articles could not be loaded/)).toBeNull();
+});
+
+test("when both fail, both say so, whatever the code", async () => {
+  show({ settings: () => Promise.reject("unknown"), home: () => Promise.reject("unknown") });
+  expect(await screen.findByText(/Your settings could not be loaded/)).toBeVisible();
+  expect(await screen.findByText(/Your articles could not be loaded/)).toBeVisible();
 });
