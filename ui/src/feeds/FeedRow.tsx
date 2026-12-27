@@ -4,8 +4,8 @@ import type { MouseEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import type { FeedInfo } from "../api";
+import { toErrorCode } from "../api/errors";
 import { domainOf } from "./address";
-import { errorText } from "./errors";
 import { nameOf } from "./name";
 
 /** One feed, with what can be done to it. */
@@ -35,7 +35,7 @@ export function FeedRow({ feed, onImportant, onRemove }: {
         {lastError && (
           <p className="mt-1 flex gap-1.5 text-xs text-pretty text-muted-foreground">
             <TriangleAlertIcon aria-hidden className="mt-0.5 size-3 shrink-0" />
-            {t(`feeds.failing_errors.${errorText(lastError)}`)}
+            {t(`feeds.failing_errors.${toErrorCode(lastError)}`)}
           </p>
         )}
       </div>

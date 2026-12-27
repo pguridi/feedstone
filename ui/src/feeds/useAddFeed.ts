@@ -3,8 +3,8 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import type { ErrorCode, FeedInfo } from "../api";
 import { useApi } from "../api/context";
+import { toErrorCode } from "../api/errors";
 import { domainOf, toLink } from "./address";
-import { errorText } from "./errors";
 import { shortName } from "./name";
 
 type State =
@@ -49,10 +49,14 @@ export function useAddFeed() {
       const feed = await api.addFeed(link);
       const is = known?.some(({ id }) => id === feed.id) ? "already_added" : "added";
       setText("");
-      setState(isShown.current ? { is, feed } : idle);
-      if (!isShown.current) toast.success(t(`feeds.${is}`, { title: shortName(feed, t) }));
+      if (isShown.current) {
+        setState({ is, feed });
+      } else {
+        setState(idle);
+        toast.success(t(`feeds.${is}`, { title: shortName(feed, t) }));
+      }
     } catch (code) {
-      const error = errorText(code);
+      const error = toErrorCode(code);
       setState({ is: "failed", error });
       if (!isShown.current) {
         // Only the domain: the rest of an address can hold a secret.

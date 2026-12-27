@@ -1,4 +1,5 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 import { App } from "./App";
 import type { Api } from "./api";
@@ -38,6 +39,17 @@ test("the language and theme from settings are used", async () => {
   show({ settings: async () => ({ ...settings, language: "pt", theme: "dark" }) });
   expect(await screen.findByRole("heading", { name: "Início" })).toBeVisible();
   expect(document.documentElement).toHaveClass("dark");
+});
+
+test("a reading change does not set the language again, which would render every text", async () => {
+  const setLanguage = vi.spyOn(i18n, "changeLanguage");
+  show();
+  await userEvent.click((await screen.findAllByRole("listitem"))[0]!.querySelector("button")!);
+  await userEvent.click(await screen.findByRole("button", { name: "Reading settings" }));
+  setLanguage.mockClear();
+  fireEvent.change(await screen.findByRole("slider", { name: "Text size" }), { target: { value: "22" } });
+  await waitFor(() => expect(screen.getByRole("article", { hidden: true }).style.fontSize).toBe("22px"));
+  expect(setLanguage).not.toHaveBeenCalled();
 });
 
 test("an empty Home says so", async () => {

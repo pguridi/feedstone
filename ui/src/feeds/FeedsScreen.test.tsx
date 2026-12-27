@@ -1,8 +1,9 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, test, vi } from "vitest";
-import type { ErrorCode, FeedInfo } from "../api";
+import type { FeedInfo } from "../api";
+import { errorCodes as codes } from "../api/errors";
 import { createSampleApi } from "../api/sample";
-import { feed, goHome, goSaved, home, later, rows, setUpBrowser, showMain } from "../home/testing";
+import { feed, goFeeds, goHome, goSaved, home, later, rows, setUpBrowser, showMain } from "../home/testing";
 import i18n from "../i18n";
 import en from "../locales/en.json";
 import es from "../locales/es.json";
@@ -90,11 +91,6 @@ test("adding a feed again says that it was there", async () => {
   await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Query Plan was already in your feeds."));
 });
 
-const codes = Object.keys({
-  not_a_feed: 1, invalid_link: 1, blocked_address: 1, not_found: 1, network: 1, timeout: 1, too_large: 1,
-  refused: 1, server: 1, storage: 1, unknown: 1,
-} satisfies Record<ErrorCode, 1>) as ErrorCode[];
-
 describe.each(languages)("in %s", (language, texts) => {
   test("each failure has its own message, when adding and in the list", () => {
     for (const messages of [texts.feeds.adding_errors, texts.feeds.failing_errors]) {
@@ -136,7 +132,7 @@ test("a failure after leaving the screen says which site, and the address waits 
   expect(await screen.findByText("a.example could not be added.")).toBeVisible();
   expect(screen.getByText(en.feeds.adding_errors.timeout)).toBeVisible();
   expect(document.body).not.toHaveTextContent("secret");
-  await user.click(screen.getByRole("button", { name: "Feeds" }));
+  await user.click(goFeeds());
   expect(field()).toHaveValue("a.example/feed?token=secret");
   expect(screen.getByRole("alert")).toHaveTextContent(en.feeds.adding_errors.timeout);
 });
@@ -147,7 +143,7 @@ test("coming back while a feed is being added shows the progress, and then the f
   const { user } = await showFeeds({ addFeed: () => answer.promise, feeds: async () => feeds });
   await user.type(field(), "a.example{Enter}");
   await user.click(goHome());
-  await user.click(screen.getByRole("button", { name: "Feeds" }));
+  await user.click(goFeeds());
   expect(screen.getByRole("status")).toHaveTextContent(en.feeds.adding);
   expect(field()).toHaveValue("a.example");
   const added = feed({ id: "new", title: "New feed" });
@@ -157,7 +153,7 @@ test("coming back while a feed is being added shows the progress, and then the f
   expect(screen.getByRole("status")).toHaveTextContent("New feed was added.");
   // It is no news the next time.
   await user.click(goHome());
-  await user.click(screen.getByRole("button", { name: "Feeds" }));
+  await user.click(goFeeds());
   expect(screen.queryByText("New feed was added.")).toBeNull();
 });
 
@@ -168,7 +164,7 @@ test("a feed added after leaving the screen is told, once", async () => {
   await user.click(goSaved());
   await act(async () => answer.resolve(feed({ title: "New feed" })));
   expect(await screen.findByText("New feed was added.")).toBeVisible();
-  await user.click(screen.getByRole("button", { name: "Feeds" }));
+  await user.click(goFeeds());
   expect(field()).toHaveValue("");
   expect(screen.getAllByText("New feed was added.")).toHaveLength(1);
 });
@@ -349,7 +345,7 @@ test("Z undoes the last change, whether it was to a feed or an article", async (
   const { api, user } = showMain();
   await screen.findAllByRole("listitem");
   await user.keyboard("e");
-  await user.click(screen.getByRole("button", { name: "Feeds" }));
+  await user.click(goFeeds());
   await user.click(await screen.findByRole("button", { name: "Remove Query Plan" }));
   await user.keyboard("z");
   expect(await row("Query Plan")).toBeVisible();

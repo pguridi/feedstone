@@ -19,6 +19,8 @@ test.each([
   ["enter", "↵", "Enter"],
   ["escape", "Esc", "Esc"],
 ])("%s is shown for the platform", (shortcut, mac, other) => {
-  expect(shortcutLabel(shortcut, true)).toBe(mac);
-  expect(shortcutLabel(shortcut, false)).toBe(other);
+  const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  expect(shortcutLabel(shortcut)).toBe(mac);
+  platform.mockReturnValue("Win32");
+  expect(shortcutLabel(shortcut)).toBe(other);
 });

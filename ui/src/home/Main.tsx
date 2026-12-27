@@ -1,4 +1,4 @@
-import { createElement, useState } from "react";
+import { createElement, memo, useState } from "react";
 import { Toaster } from "@/components/ui/sonner";
 import { CommandMenu } from "../commands/CommandMenu";
 import { FeedsScreen } from "../feeds/FeedsScreen";
@@ -14,8 +14,11 @@ import { useArticles } from "./useArticles";
 import { useHomeCommands } from "./useHomeCommands";
 import { useSelection } from "./useSelection";
 
-/** The window: the sidebar, and the chosen screen in the chosen layout. */
-export function Main({ layout }: { layout?: string }) {
+/**
+ * The window: the sidebar, and the chosen screen in the chosen layout. The settings change with
+ * each step of a slider, and only those who use them should render then.
+ */
+export const Main = memo(function Main({ layout }: { layout?: string }) {
   const [screen, setScreen] = useState<Screen>("home");
   const [isMenuOpen, setMenuOpen] = useState(false);
   const view = viewOf(screen);
@@ -44,4 +47,4 @@ export function Main({ layout }: { layout?: string }) {
       <Toaster />
     </div>
   );
-}
+});

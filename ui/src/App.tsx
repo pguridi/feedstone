@@ -13,9 +13,12 @@ export function App() {
   const stored = useStoredSettings();
   const { settings, failed } = stored;
 
+  // Only when it changes: setting it renders every text again, and settings change with each step
+  // of a slider.
+  const language = settings?.language;
   useEffect(() => {
-    if (settings) void i18n.changeLanguage(resolveLanguage(settings.language));
-  }, [settings, i18n]);
+    if (language) void i18n.changeLanguage(resolveLanguage(language));
+  }, [language, i18n]);
 
   // Before the first paint, so that a dark system does not flash white.
   const theme = settings?.theme ?? "auto";

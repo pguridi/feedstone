@@ -4,7 +4,8 @@ import { isMac } from "./platform";
 export type Shortcut = string;
 
 /** The way to write a shortcut on this platform. */
-export function shortcutLabel(shortcut: Shortcut, mac = isMac()): string {
+export function shortcutLabel(shortcut: Shortcut): string {
+  const mac = isMac();
   const names: Record<string, string> = mac
     ? { mod: "⌘", enter: "↵", escape: "Esc" }
     : { mod: "Ctrl", enter: "Enter", escape: "Esc" };

@@ -55,6 +55,7 @@ export const selectedRow = () => document.querySelector<HTMLElement>("li [aria-c
 
 /** The buttons of the sidebar. */
 export const goHome = () => screen.getByRole("button", { name: /^Home/ });
+export const goFeeds = () => screen.getByRole("button", { name: "Feeds" });
 export const goSaved = () => screen.getByRole("button", { name: "Saved" });
 
 /** The open article with its toolbar. It scrolls and takes the focus. */
