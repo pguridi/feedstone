@@ -19,7 +19,9 @@ use super::{
 };
 use crate::blocks::{BLOCK_FORMAT, Block};
 use crate::extract::choose::{Extracted, more_complete};
-use crate::extract::metadata::{Metadata, count_words, merge, sort_date, value, without_tracking};
+use crate::extract::metadata::{
+    Metadata, count_words, merge, same_page, sort_date, value, without_tracking,
+};
 use crate::extract::tags::{PublisherTag, clean_tags};
 use crate::hash::fnv1a;
 use crate::home::Reason;
@@ -29,8 +31,8 @@ const RECENT_ITEMS: u32 = 50;
 /// With fewer items than this, no tag is site-wide.
 const MIN_ITEMS: u32 = 10;
 
-/// How much new content one feed may add in `CONTENT_WINDOW`, in bytes of stored blocks and text.
-/// Text is kept forever, so a hostile feed could otherwise fill the disk.
+/// How much new content one feed may add in `CONTENT_WINDOW`, in bytes of all that is stored of its
+/// entries. It is kept forever, so a hostile feed could otherwise fill the disk.
 const MAX_NEW_CONTENT: u64 = 50_000_000;
 const CONTENT_WINDOW: SignedDuration = SignedDuration::from_hours(24);
 
@@ -71,15 +73,7 @@ pub enum ContentSource {
 /// What the feed said about an article at some moment. Two are equal when it said the same.
 /// The default is that of no article.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct FeedVersion {
-    fingerprint: i64,
-    /// The hash of the normalized link.
-    link: Option<u64>,
-}
-
-fn link_hash(normalized_link: Option<&str>) -> Option<u64> {
-    normalized_link.map(|link| fnv1a(link.as_bytes()))
-}
+pub struct FeedVersion(i64);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Article {
@@ -132,17 +126,17 @@ pub fn normalize_link(url: &Url) -> String {
 
 impl Store {
     /// Saves an item. Its article is that of an item of the same feed, the first that has
-    /// 1. the same ID and clearly the same story: the same title, or the same link and date;
+    /// 1. the same ID and clearly the same story: the same title, or the same page and date;
     /// 2. the same link and title, because feeds change IDs. Not when the dates differ, because
     ///    all episodes of a podcast may have one link and one title;
-    /// 3. the same ID, unless the link, title and date all differ: then the feed used the ID again
-    ///    for another story.
+    /// 3. the same ID, unless it is clearly another story: see `KnownItem::kinship`. That is a new
+    ///    article, and the old one stays as it is.
     ///
     /// Other feeds are never matched, so none can replace another's article.
     ///
-    /// Only what the feed says is replaced. When it changed, the article's page becomes outdated.
-    /// Text that shrinks to less than half is kept, because the feed probably cut it. When the link
-    /// changed or it is not clearly the same story, the old text and the page are dropped instead.
+    /// Only what the feed says is replaced. When it changed, the article's page is kept but becomes
+    /// outdated. Text of the same story that shrinks to less than half is kept, because the feed
+    /// probably cut it.
     pub fn save_item(&self, item: NewItem) -> Result<Saved, StoreError> {
         let feed = Id(item.feed_id);
         let link = item.link.as_ref().map(Url::as_str);
@@ -153,22 +147,34 @@ impl Store {
 
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        // Always the newest item, because older ones may hold what the feed said long ago.
+        // Of several stories with this ID, the likeliest. Otherwise the newest item, because older
+        // ones may hold what the feed said long ago.
         let same_key = find_item(
             &tx,
-            "SELECT id, article_id, fingerprint,
-                 ifnull(title_key = ?4, 0) OR ifnull(normalized_link = ?3 AND published = ?5, 0)
-                     AS same_story,
-                 normalized_link
+            "SELECT id, article_id, fingerprint, normalized_link, title_key, published
              FROM item
              WHERE feed_id = ?1 AND item_key = ?2
-                 AND NOT ifnull(normalized_link <> ?3 AND title_key <> ?4 AND published <> ?5, 0)
-             ORDER BY same_story DESC, id DESC
+             ORDER BY
+                 ifnull(title_key = ?4, 0) OR ifnull(normalized_link = ?3 AND published = ?5, 0)
+                     DESC,
+                 ifnull(normalized_link = ?3, 0) DESC,
+                 id DESC
              LIMIT 1",
             params![feed, item.item_key, normalized_link, title_key, published],
         )?;
-        let by_link = match &same_key {
-            Some(known) if known.same_story => None,
+        let mut kinship = match &same_key {
+            Some(known) => known.kinship(&item, title_key.as_deref()),
+            None => Kinship::Other,
+        };
+        if let Some(known) = &same_key
+            && matches!(kinship, Kinship::Unclear { all_new: true })
+            && is_saved(&tx, known.article)?
+        {
+            kinship = Kinship::Other;
+        }
+        let same_key = same_key.filter(|_| kinship != Kinship::Other);
+        let by_link = match kinship {
+            Kinship::Same => None,
             _ => find_by_link(
                 &tx,
                 &feed,
@@ -180,6 +186,7 @@ impl Store {
         // The row of another item with this ID stays as it is.
         let own = same_key.as_ref().filter(|_| by_link.is_none());
         let own_row = own.map(|known| known.row);
+        let is_same_story = by_link.is_some() || kinship == Kinship::Same;
         let known = by_link.or(same_key);
 
         let id = known
@@ -202,11 +209,10 @@ impl Store {
             None => None,
         };
         let is_unchanged = matches!(saved, Saved::Unchanged(_));
-        // An unchanged entry without title and date is not clearly the same story, but it is.
-        let is_other_story = !is_unchanged
-            && known.is_some_and(|known| !known.same_story || known.link != normalized_link);
-        if is_other_story {
-            delete_page(&tx, id)?;
+        if let Some(known) = &known
+            && known.title_key != title_key
+        {
+            forget_page_title(&tx, id)?;
         }
         // An article that is damaged is saved again.
         if !is_unchanged || stored.is_none() || !lists_are_readable(&tx, id)? {
@@ -221,14 +227,10 @@ impl Store {
                 },
                 is_excerpt: item.is_excerpt,
             };
-            if let Some(stored) = stored.filter(|_| !is_other_story) {
+            if let Some(stored) = stored.filter(|_| is_same_story || is_unchanged) {
                 version.keep_longer_text(stored);
             }
             save_version(&tx, id, ContentSource::Feed, &version)?;
-            let new_content = count_new_content(&tx, &feed, id)?;
-            if !is_unchanged && new_content > MAX_NEW_CONTENT {
-                return Ok(Saved::LeftOut); // and the transaction rolls back
-            }
         }
 
         // The link may differ even in an unchanged entry, in what `normalize_link` removes.
@@ -257,14 +259,20 @@ impl Store {
             fingerprint
         ])
         .map_err(not_found)?;
+        // An ID that is new at each refresh adds an item, even when nothing else changes.
+        if !is_unchanged || own_row.is_none() {
+            let new_content = count_new_content(&tx, &feed, id)?;
+            if new_content > MAX_NEW_CONTENT {
+                return Ok(Saved::LeftOut); // and the transaction rolls back
+            }
+        }
         tx.commit()?;
         Ok(saved)
     }
 
     /// Saves what an article's page says, as it is: the feed's version is kept beside it.
     /// `loaded_for` is from the `Article` that the page was loaded for. If the feed changed since,
-    /// the page is outdated from the start. If the feed changed the link, the page belongs to
-    /// something else, and nothing is saved.
+    /// the page is outdated from the start.
     /// The article may move in the lists: see `Cursor`.
     pub fn save_page(
         &self,
@@ -277,18 +285,8 @@ impl Store {
     ) -> Result<(), StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let link = tx
-            .prepare_cached(
-                "SELECT normalized_link FROM item WHERE article_id = ?1 ORDER BY id DESC LIMIT 1",
-            )?
-            .query_row([Id(article)], |row| row.get::<_, Option<String>>(0))
-            .optional()?
-            .ok_or(StoreError::NotFound)?;
-        if link_hash(link.as_deref()) != loaded_for.link {
-            return Ok(());
-        }
         let version = Version {
-            fingerprint: loaded_for.fingerprint,
+            fingerprint: loaded_for.0,
             metadata,
             tags,
             block_format: BLOCK_FORMAT,
@@ -332,12 +330,7 @@ impl Store {
         // Comparing two long texts takes a while.
         drop(conn);
 
-        let link = link.map(|link| link.0);
-        let normalized_link = link.as_ref().map(normalize_link);
-        let feed_version = FeedVersion {
-            fingerprint: feed.fingerprint,
-            link: link_hash(normalized_link.as_deref()),
-        };
+        let feed_version = FeedVersion(feed.fingerprint);
         let feed_is_excerpt = feed.is_excerpt;
         let mut is_excerpt = feed_is_excerpt;
         let (content_source, page_outdated, metadata, content) = match page {
@@ -357,7 +350,7 @@ impl Store {
             id,
             feed_id,
             item_key,
-            link,
+            link: link.map(|link| link.0),
             content_source,
             page_outdated,
             feed_version,
@@ -462,10 +455,48 @@ struct KnownItem {
     row: i64,
     article: Uuid,
     fingerprint: i64,
-    /// Whether it is clearly the same story, and not another one with the same ID.
-    same_story: bool,
     /// Normalized.
     link: Option<String>,
+    title_key: Option<String>,
+    published: Option<Time>,
+}
+
+/// How an entry relates to an item that has its ID.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kinship {
+    /// Clearly the same story.
+    Same,
+    /// Probably an edit. `all_new` when both the title and the date changed at the same page: a post
+    /// that is updated all day, or the newest of many stories at one address.
+    Unclear { all_new: bool },
+    /// Clearly another story, for which the feed used the ID again.
+    Other,
+}
+
+impl KnownItem {
+    /// The same title is the same story, whatever its link, because a link may hold a token that
+    /// always changes. Another title, or without titles another date, is another story only at
+    /// another page.
+    fn kinship(&self, item: &NewItem, title_key: Option<&str>) -> Kinship {
+        let old_title = self.title_key.as_deref();
+        if old_title.is_some() && old_title == title_key {
+            return Kinship::Same;
+        }
+        let new_title = old_title.is_some() && title_key.is_some();
+        let old_date = self.published.as_ref().map(|date| date.0);
+        let date = value(&item.metadata.published).map(|date| date.at);
+        let new_date = old_date.is_some() && date.is_some() && old_date != date;
+
+        let old_link = self.link.as_deref().and_then(|link| Url::parse(link).ok());
+        let pages = old_link.zip(item.link.as_ref());
+        match pages.map(|(old, new)| same_page(&old, new)) {
+            Some(true) if date.is_some() && old_date == date => Kinship::Same,
+            Some(false) if new_title || new_date => Kinship::Other,
+            _ => Kinship::Unclear {
+                all_new: new_title && new_date,
+            },
+        }
+    }
 }
 
 fn find_item(
@@ -479,8 +510,9 @@ fn find_item(
                 row: row.get(0)?,
                 article: row.get::<_, Id>(1)?.0,
                 fingerprint: row.get(2)?,
-                same_story: row.get(3)?,
-                link: row.get(4)?,
+                link: row.get(3)?,
+                title_key: row.get(4)?,
+                published: row.get(5)?,
             })
         })
         .optional()
@@ -497,7 +529,7 @@ fn find_by_link(
     let with_date = |date: &Option<Time>| {
         find_item(
             conn,
-            "SELECT id, article_id, fingerprint, true, normalized_link FROM item
+            "SELECT id, article_id, fingerprint, normalized_link, title_key, published FROM item
              WHERE feed_id = ?1 AND normalized_link = ?2 AND title_key = ?3 AND published IS ?4
              ORDER BY id DESC
              LIMIT 1",
@@ -513,7 +545,7 @@ fn find_by_link(
         Some(_) => with_date(&None),
         None => find_item(
             conn,
-            "SELECT id, article_id, fingerprint, true, normalized_link FROM item
+            "SELECT id, article_id, fingerprint, normalized_link, title_key, published FROM item
              WHERE feed_id = ?1 AND normalized_link = ?2 AND title_key = ?3
              ORDER BY id DESC
              LIMIT 1",
@@ -582,13 +614,24 @@ fn save_version(
     update_lists(tx, id)
 }
 
-/// Forgets what the page of an article says. Save a version next, which updates the lists.
-fn delete_page(tx: &Transaction, id: Uuid) -> rusqlite::Result<()> {
-    let page = params![Id(id), ContentSource::Page];
-    tx.prepare_cached("DELETE FROM article_content WHERE article_id = ?1 AND source = ?2")?
-        .execute(page)?;
-    tx.prepare_cached("DELETE FROM article_tag WHERE article_id = ?1 AND source = ?2")?
-        .execute(page)?;
+fn is_saved(conn: &Connection, id: Uuid) -> rusqlite::Result<bool> {
+    conn.prepare_cached(
+        "SELECT 1 FROM item_state
+         WHERE article_id = ?1 AND saved_at IS NOT NULL AND deleted_at IS NULL",
+    )?
+    .exists([Id(id)])
+}
+
+/// Forgets the title of an article's page, which would hide the new one of the feed until the page
+/// is loaded again. Save a version next, which updates the lists.
+fn forget_page_title(tx: &Transaction, id: Uuid) -> rusqlite::Result<()> {
+    if let Some(mut page) = metadata(tx, id, ContentSource::Page)? {
+        page.title = None;
+        tx.prepare_cached(
+            "UPDATE article_content SET metadata = ?3 WHERE article_id = ?1 AND source = ?2",
+        )?
+        .execute(params![Id(id), ContentSource::Page, Json(&page)])?;
+    }
     Ok(())
 }
 
@@ -604,7 +647,21 @@ fn count_new_content(tx: &Transaction, feed: &Id, article: Uuid) -> Result<u64, 
         .execute(params![feed, Time(now)])?;
     tx.prepare_cached(
         "INSERT OR REPLACE INTO recent_content (feed_id, article_id, saved_at, bytes)
-         SELECT ?1, article_id, ?3, octet_length(blocks) + octet_length(text)
+         SELECT ?1, article_id, ?3,
+             octet_length(metadata) + octet_length(blocks) + octet_length(text)
+             + (SELECT ifnull(sum(octet_length(display) + octet_length(key)), 0)
+                FROM article_tag WHERE article_id = ?2 AND source = ?4)
+             + (SELECT ifnull(sum(octet_length(name)), 0)
+                FROM article_author WHERE article_id = ?2)
+             -- Most of an item is also in an index.
+             + (SELECT sum(
+                    ifnull(octet_length(link), 0)
+                    + 2 * octet_length(item_key)
+                    + 2 * ifnull(octet_length(normalized_link), 0)
+                    + 2 * ifnull(octet_length(title_key), 0)
+                )
+                -- More than a feed adds in a day. An article may have many more.
+                FROM (SELECT * FROM item WHERE article_id = ?2 ORDER BY id DESC LIMIT 100))
          FROM article_content WHERE article_id = ?2 AND source = ?4",
     )?
     .execute(params![feed, Id(article), Time(now), ContentSource::Feed])

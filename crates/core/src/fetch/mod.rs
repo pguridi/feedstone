@@ -50,6 +50,10 @@ const FILE_SEARCH: usize = 1_500;
 impl Response {
     /// Whether the server says that this is a web page or, when it says nothing, whether it could be.
     pub(crate) fn is_html(&self) -> bool {
+        // Some servers send every file as HTML.
+        if self.body.trim_start().starts_with("%PDF-") {
+            return false;
+        }
         let declared = self.content_type.as_deref().unwrap_or_default();
         let kind = declared.split([';', ',']).next().unwrap_or_default().trim();
         if !kind.is_empty() {
@@ -61,7 +65,7 @@ impl Response {
         let is_binary =
             |c| matches!(c, '\0'..='\u{8}' | '\u{b}' | '\u{e}'..='\u{1a}' | '\u{1c}'..='\u{1f}');
         let mut start = self.body.chars().take(FILE_SEARCH);
-        !self.body.starts_with("%PDF-") && !start.any(is_binary)
+        !start.any(is_binary)
     }
 }
 

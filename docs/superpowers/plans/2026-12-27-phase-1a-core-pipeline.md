@@ -266,11 +266,11 @@ An item belongs to the article of an earlier item of the same feed. The first ma
 
 1. The same ID, and clearly the same story: the same title, or the same link and the same known date.
 2. The normalized link and the title match, ignoring case and repeated spaces in the title, and the published dates are equal or one is missing. Without a title there is no such match.
-3. The same ID, unless the link, title and date are all known and all differ. Then the feed used the ID again for another story: that is a new article, and the old one stays.
+3. The same ID, unless it is clearly another story: the link leads to another page, and the title differs or, when one has no title, the date. Then the feed used the ID again: that is a new article, and the old one stays as it is.
 
 Items of one document that share an ID get different keys from the feed source: see Task 7.
 
-When an edited entry is clearly the same story (1 or 2) and has less than half the letters that are stored, the stored blocks and text stay, and the rest is updated. Otherwise the new text wins, so a story never shows the text of another. A change in only the fragment or tracking parameters of a link is `Unchanged`, but the new link is stored.
+When an edited entry is clearly the same story (the same title, or the same page and date) and has less than half the letters that are stored, the stored blocks and text stay, and the rest is updated. Otherwise the new text wins, so a story never shows the text of another. A change in only the fragment or tracking parameters of a link is `Unchanged`, but the new link is stored.
 
 `latest` and `feeds` leave out rows that cannot be read. `Store::skipped() -> Skipped { articles, feeds }` tells how many the last call of each left out. An unchanged entry repairs a damaged article, and a damaged page counts as not loaded.
 
@@ -374,13 +374,13 @@ pub fn is_due(state: &FetchState, now: Timestamp) -> bool;
 
 Added after the review of Task 8:
 
-- **Redirects within the feed's own site.** A page that lands on the home page is refused (`HomePage`). Another redirect is refused (`OtherPage`) when the page's canonical link is the home page, or when its title and its address both have no word in common with the entry. Without titles, or with a title in a script that does not separate words, the page is kept.
+- **Redirects within the feed's own site.** A page that lands on the first page of the site or of a language, also as an index file, is refused (`HomePage`). Another redirect is refused (`OtherPage`) when the page's canonical link is such a page, when the address is that of a login, an app or an error, or when nothing shows that it is the article: a shared word in the titles or addresses, the same last part of the address, or, when a title says nothing, the number of a post, as in `/p/77`. The entry then keeps the feed's text and does not count as loaded.
 - **A site that moved.** `FetchState::moved_to` holds the site that the feed's link redirects to, without the path. It counts as the feed's own site.
-- **Only HTML and XHTML are pages** (`NotAPage`). Without a declared type, a PDF or a body with control characters is refused too.
-- **Another story under one ID.** When an entry's normalized link changes, or an edit is not clearly the same story (the same title, or the same link and date), its page and its old text are dropped. With the same link the page is loaded again when it is needed. An unchanged entry always keeps its page. A page that is still loading for an old link is not saved. Read, done and saved stay.
+- **Only HTML and XHTML are pages** (`NotAPage`). A PDF is refused whatever its declared type and, without a type, so is a body with control characters.
+- **Another story under one ID** is always a new article, unread, and never deletes what is stored. An entry with the same title stays one article whatever its link, because links may hold a token that always changes. When the title and the date both change at the same page, nobody can tell an update from another story: the article is updated and its page is outdated, but a saved article is left as it is and the entry becomes a new one, once.
 - **Entries without a title** that share an ID or a link, and a date or none, also get a hash of their text in their key.
 - **Refreshes that overlap.** `Store::finish_fetch` leaves out the ETag and date when another fetch changed the feed's state in the meantime, so the next one reads everything.
-- **Disk.** One feed may add 50 MB of stored blocks and text in 24 hours (`MAX_NEW_CONTENT`). An entry above that is `Saved::LeftOut`, the ETag is not stored, and the entry comes in later. An article counts once, at its latest size.
+- **Disk.** One feed may add 50 MB in 24 hours (`MAX_NEW_CONTENT`): blocks, text, metadata, tags, links and keys. An entry above that is `Saved::LeftOut`, the ETag is not stored, and the entry comes in later. An article counts once, at its latest size.
 - **Subscribing** reports why a feed that the page declares failed.
 - `is_due` says whether to refresh a feed. A `next_at` more than 24 hours ahead comes from a wrong clock and counts as due.
 
