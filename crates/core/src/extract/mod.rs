@@ -23,7 +23,15 @@ pub enum ExtractError {
 }
 
 /// Parses a page after checking that this is safe. The only way HTML may be parsed.
+///
+/// When the page does not close all its `<del>`, `<s>` and `<strike>`, they become `<span>`. HTML
+/// opens a forgotten one again in every later paragraph, and the tree does not show that.
 pub fn parse_page(html: &str) -> Result<Document, ExtractError> {
     nesting::check(html)?;
-    Ok(Document::from(html))
+    let doc = Document::from(html);
+    let deleted = doc.select("del, s, strike");
+    if deleted.exists() && !scan::closes_all(html, &html.to_ascii_lowercase(), &convert::DELETED) {
+        deleted.rename("span");
+    }
+    Ok(doc)
 }

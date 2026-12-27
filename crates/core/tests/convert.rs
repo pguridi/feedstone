@@ -312,6 +312,50 @@ fn deleted_text_is_left_out() {
 }
 
 #[test]
+fn text_after_an_unclosed_deletion_is_kept() {
+    for tag in ["del", "s", "strike"] {
+        // HTML opens some of these again in every later paragraph.
+        let html = format!("<p>one <{tag}>two<p>three<p>four");
+        assert_eq!(text(&html), "one two\nthree\nfour", "{tag}");
+        // One is missing, so none can be trusted.
+        let html = format!("<p>a <{tag}>b</{tag}> <{tag}>c<p>d");
+        assert_eq!(text(&html), "a b c\nd", "{tag}");
+        let html = format!("</{tag}><p>a <{tag}>b<p>c");
+        assert_eq!(text(&html), "a b\nc", "{tag}");
+    }
+    assert_eq!(text("<p>a <s>b</del> c <del>d</s> e"), "a b c d e");
+    // Only real tags count.
+    assert_eq!(text("<p>a <s>b<!--</s>--> c<p>d"), "a b c\nd");
+    assert_eq!(text("<p>a <s>b</s> c<script>'<s>'</script>"), "a c");
+}
+
+#[test]
+fn deleted_text_is_kept_inside_code() {
+    assert_eq!(
+        text("<pre><del>- old</del>\n<ins>+ new</ins></pre><p>a<s>b</s>"),
+        "- old\n+ new\na"
+    );
+    // Where only text is collected, code is not a block of its own.
+    assert_eq!(
+        text("<details><summary><pre><s>old</s> new</pre></summary>x <s>y</s></details>"),
+        "old new\nx"
+    );
+    assert_eq!(text("<p>a</p><del><pre>b</pre></del>"), "a");
+}
+
+#[test]
+fn custom_tags_keep_their_texts_apart() {
+    assert_eq!(text("<x-p>one.</x-p><x-p>two.</x-p>"), "one. two.");
+    assert_eq!(
+        text("<x-r><x-c>a</x-c></x-r><x-r><x-c>b</x-c></x-r>"),
+        "a b"
+    );
+    // Not next to other text, where a space could split a word.
+    assert_eq!(text("<p>wo<x-b>rd</x-b>s, <x-b>a</x-b>."), "words, a.");
+    assert_eq!(text("<pre><x-a>f</x-a><x-a>()</x-a></pre>"), "f()");
+}
+
+#[test]
 fn quotation_marks_are_added() {
     assert_eq!(
         text("<p>She said <q>hello <b>you</b></q>."),
@@ -564,6 +608,28 @@ fn text_from_a_refused_page_stays_text() {
         "<div>".repeat(MANY)
     );
     assert_eq!(kinds(&html), [paragraph("<b> <u>&lt;"), paragraph("two")]);
+}
+
+#[test]
+fn refused_page_follows_the_same_rules_for_dropped_text() {
+    let deep = "<div>".repeat(5_000);
+    for (html, expected) in [
+        ("<p>Now <s>10</s> <del>9</del> 5</p>", "Now 5"),
+        ("<p>one <s>two<p>three", "one two\nthree"),
+        ("<pre><del>- old</del> + new</pre>", "- old + new"),
+        ("<p>a <del>b<pre>c</del></pre>d", "a\nd"),
+        (
+            "<h3><button>Why?</button></h3>So.<button>Share</button>",
+            "Why?\nSo.",
+        ),
+        ("a <button>b<p>c", "a b\nc"),
+        ("<x-p>one.</x-p><x-p>two.</x-p>", "one. two."),
+        ("wo<x-b>rd</x-b>s", "words"),
+    ] {
+        let html = format!("{deep}{html}");
+        assert_eq!(parse_page(&html).err(), Some(ExtractError::TooDeep));
+        assert_eq!(text(&html), expected, "{}", &html[deep.len()..]);
+    }
 }
 
 #[test]
@@ -920,6 +986,10 @@ const FRAGMENTS: &[&str] = &[
     "<object data=x>",
     "</object>",
     "<q>",
+    "<s>",
+    "</s>",
+    "<x-p>",
+    "</x-p>",
     "</q>",
     "<script type=math/tex>",
     "<button>",
