@@ -10,7 +10,7 @@ Read `docs/roadmap.md` for the current phase and what is next. Product code wait
 
 These hold for every change. If a task seems to need an exception, stop and ask the owner.
 
-**Clean room.** Take ideas for Chaski and Folo from their READMEs and public docs only; leave their source unopened. Check every new dependency's licence: permissive only, no GPL or AGPL.
+**Clean room.** Take ideas for Chaski and Folo from their READMEs and public docs only; leave their source unopened. Check every new dependency's licence: permissive, or MPL-2.0 if used unmodified. No GPL or AGPL.
 
 **Hostile input.** Treat every feed, page, image, import and AI response as an attack.
 - Articles reach the UI as blocks, never as HTML.

@@ -51,7 +51,7 @@ What comes later, and which sources are excluded, is in [the roadmap](../../road
 - v1 ships on macOS only, built to be portable (section 12). Rust, Tauri v2, shadcn. **[call]** macOS 14 or later, Apple Silicon first; React, TypeScript, Vite and Tailwind for the UI.
 - Tauri 2.12.1 or later, for IPC fixes and fullscreen without private APIs.
 - No code from Chaski (GPL-3.0) or Folo (AGPL-3.0). Contributors, including AI agents, must not open their source. Their READMEs and public docs are fine.
-- No GPL or AGPL dependencies until a licence is chosen, before the first public release. This rules out `article_scraper`.
+- No GPL or AGPL dependencies until a licence is chosen, before the first public release. This rules out `article_scraper`. MPL-2.0 is allowed for dependencies we do not modify.
 - Nothing is fetched from daily.dev.
 
 ## 4. Approaches considered
@@ -137,12 +137,15 @@ Fetching continues in the menu bar after the window closes, with optional launch
 
 1. Fetch the feed. The item's own content becomes the first version.
 2. If the feed only has an excerpt, fetch the full page when the item is opened or saved. A per-feed option fetches always.
-3. Extract the article with `dom_smoothie`.
-4. Convert it to blocks through an allowlist. Anything unknown is reduced to its text or dropped.
-5. Detect the language.
-6. Save blocks and plain text, update the search index, queue the embedding.
+3. Choose the article text with two libraries, `dom_smoothie` and `trafilatura`. Where they disagree, our own rules decide. They also recover introductions and remove known junk phrases in each language. If the second library does not improve results on the test pages, it is dropped.
+4. Build blocks from the original page, using only the parts chosen in step 3, through an allowlist. This keeps code, images and tables intact. Anything unknown is reduced to its text or dropped.
+5. Compare with the feed's own text and keep the more complete one. A bot check or redirect page counts as a failed extraction. **[call]**
+6. Collect the publisher's tags (section 9) and detect the language.
+7. Save blocks and plain text, update the search index, queue the embedding.
 
-Blocks: paragraph, heading, list, quote, code, image with caption, table, divider, video, audio. Inline: text, strong, emphasis, code, link, line break, subscript, superscript. Each block has a stable ID within its article version, for later translation. Block format has a version number. **[call]**
+The target is 80% of test pages rated good in each language. Phase 0 reached 58% overall with `dom_smoothie` alone.
+
+Blocks: paragraph, heading, list, quote, code, image with caption, table, divider, collapsible section, video, audio. Formulas are kept as text. Inline: text, strong, emphasis, code, link, line break, subscript, superscript. Each block has a stable ID within its article version, for later translation. Block format has a version number. **[call]**
 
 ammonia is not used: no HTML survives this step, so there is nothing to sanitize. **[call]**
 
@@ -171,18 +174,24 @@ The central rule: **facts about an article and facts about the user live in sepa
 - To sync later: subscriptions, folders, read and saved state, highlights once they exist, settings, AI results. Never API keys. One person per account.
 - Database migrations run in a transaction after an automatic backup. **[call]**
 
-**Search:** full-text in v1 behind an interface. It uses the trigram tokenizer so Japanese and Chinese work, with a slower fallback for terms under three characters. **[call]** Vectors are stored as BLOBs in a normal table and scanned in Rust. Estimated at about 25 ms for 100,000 articles; to be measured.
+**Search:** full-text in v1 behind an interface. It uses the trigram tokenizer so Japanese and Chinese work, with a slower fallback for terms under three characters. **[call]** Vectors are stored as BLOBs in a normal table and scanned straight from SQLite in Rust. Measured at 40 ms for 100,000 articles with 384 dimensions. Storing them as 8-bit integers is faster and smaller, but its scale must first be chosen from real vectors.
 
 ## 9. Labels and ranking
 
 **Labels.** A fixed topic list ships with the app and drives the feed. The AI must choose topics from it. It may also add free-form tags for detail. Topics are language-independent, so a Japanese post about Rust gets "Rust".
 
-**Embeddings.** A local multilingual model, on by default with a switch to turn it off. It costs no tokens and sends no text anywhere. The model is downloaded once and checked against a pinned hash.
+**Publisher tags.** Many feeds and pages already tag their articles. We store those tags as facts about the article, marked as coming from the publisher.
+- They come from feed categories, `article:tag`, article keywords in JSON-LD, and `rel="tag"` links. The page header's `keywords` are skipped, because they often describe the whole site. **[call]**
+- A tag on more than half of a feed's recent items is treated as site-wide: stored, but not shown or used. This needs at least 10 items. **[call]**
+- They are outside content: plain text, at most 10 per article and 40 characters each, compared ignoring case and accents. **[call]**
+- In phase 1 they appear in the reader, can be searched, and match keywords marked important. In phase 2 they are also a hint for the embedding and the AI. They never set a topic by themselves. **[call]**
+
+**Embeddings.** A local multilingual model, on by default with a switch to turn it off. It costs no tokens and sends no text anywhere. The model is downloaded once and checked against a pinned hash. It is multilingual MiniLM (384 dimensions), given only the title and excerpt, cut to 128 tokens, in small batches. It is loaded only while there is work.
 
 **Ranking is computed by our code, never by the AI.** Inputs: chosen topics, interests in the user's own words, thumbs up and down, similarity to liked items, feeds and keywords marked important, freshness, and a small boost from Hacker News points. Topics count for more than points.
 - The user's interest text is embedded locally. With a key, AI may also turn it into topic weights, in a call that contains no article text. **[call]**
 - Each priority item shows a short reason built by our code from the strongest inputs, such as "Matches Rust, async".
-- With no key, topics come from similarity to each topic's description. With embeddings off too, important feeds and keywords decide. **[call]**
+- With no key, topics come from similarity to each topic's description, above a confidence level to be measured in phase 2. With embeddings off too, important feeds and keywords decide. **[call]**
 
 v1 has no "people like you" matching, because that needs other people's data.
 
@@ -277,4 +286,4 @@ See [the roadmap](../../roadmap.md). Phase 1 must be usable every day by itself.
 
 ## 18. Left to the builder
 
-Exact schema, component structure, the embedding model, ranking weights, topic list contents, starter feeds, and visual detail within section 11.
+Exact schema, component structure, ranking weights, topic list contents, starter feeds, and visual detail within section 11.

@@ -2,7 +2,7 @@
 
 Work top to bottom. Each phase gets its own plan in `docs/superpowers/plans/`.
 
-**Now:** the v1 design is approved. Phase 0 is done; see `docs/research/`. Its proposals wait for the owner's decision, then comes the phase 1 plan.
+**Now:** the v1 design is approved. Phase 0 is done; see `docs/research/`. The owner approved its proposals. Next is the phase 1 plan.
 
 ## v1
 
