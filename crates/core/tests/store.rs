@@ -1438,6 +1438,7 @@ fn damage_to_what_matches_entries_blocks_nothing() {
         // As the migration copies a damaged date.
         "UPDATE item SET published = 'zzz';
          ALTER TABLE article_content DROP COLUMN entry;
+         ALTER TABLE fetch_state DROP COLUMN paused_until;
          PRAGMA user_version = 4",
     ] {
         let t = TestStore::new();
