@@ -38,9 +38,10 @@ Smaller:
 - Link posts from Simon Willison repeat the title as a link, and the tags as a last line.
 - Articles from Xataka keep links to related articles and a closing line about where they were published.
 - A Diolinux article shows two equal "YouTube video" boxes. They have no title, and open the original page until 1d.
+- The focus ring of the Undo button is probably faint in the dark theme. Read in the styles, not seen.
 - In three panes at 900 pixels, most titles under "Everything else" are cut.
 
-Known from before, and listed in the plan of 1b: original pages are not kept, a locked database blocks the start for about 5 seconds, two copies of the app can run at once, and the idle app uses about 0.5% of the processor.
+What was known before is under "Later" in Task 5 of [the plan](../superpowers/plans/2026-12-27-phase-1b-app.md).
 
 ## Measurements
 
