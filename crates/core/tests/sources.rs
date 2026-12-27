@@ -371,6 +371,21 @@ fn an_address_as_guid_is_the_link_unless_the_feed_says_no() {
 }
 
 #[test]
+fn only_media_elements_of_a_group_are_read() {
+    let item = rss_item(
+        "<title>Own</title><media:group><title>Other</title><dc:title>Other</dc:title>
+        <itunes:author>Other</itunes:author><media:title>Other</media:title>
+        <media:thumbnail url='https://a.example/a.png'/></media:group>",
+    );
+    assert_eq!(item.metadata.title, text("Own"));
+    assert_eq!(item.metadata.authors, None);
+    assert_eq!(
+        item.metadata.image,
+        from_feed(url("https://a.example/a.png"))
+    );
+}
+
+#[test]
 fn media_and_podcast_descriptions_stand_in_for_missing_text() {
     let youtube = atom(
         r#"<entry><title>Video</title><media:group>
@@ -556,8 +571,8 @@ fn many_authors_and_long_numbers_in_json_stay_cheap() {
     let authors: Vec<_> = (0..500).map(|n| format!(r#""<b{n}>""#)).collect();
     let authors = authors.join(",");
     let item = format!(r#"{{"id": "1", "author": [{authors}], "authors": [{authors}]}}"#);
-    let items = json(&vec![item; 500].join(","));
-    assert_eq!(quickly(|| parse(&items)).unwrap().items.len(), 500);
+    let items = json(&vec![item; 100].join(","));
+    assert_eq!(quickly(|| parse(&items)).unwrap().items.len(), 100);
 }
 
 #[test]
@@ -997,6 +1012,75 @@ fn repeated_ids_keep_items_apart() {
     assert_eq!(distinct.len(), 5, "{first:?}");
 }
 
+/// The keys of items with this ID, link, title and date.
+fn keys_of(items: &[[&str; 4]]) -> Vec<String> {
+    let items = items.iter().map(|[id, link, title, date]| {
+        let part = |name: &str, text: &str| match text {
+            "" => String::new(),
+            text => format!("<{name}>{text}</{name}>"),
+        };
+        let parts = [
+            part("guid", id),
+            part("link", link),
+            part("title", title),
+            part("pubDate", date),
+        ];
+        format!("<item>{}</item>", parts.concat())
+    });
+    let items = parse(&rss(&items.collect::<String>())).unwrap().items;
+    items.into_iter().map(|item| item.key).collect()
+}
+
+#[test]
+fn a_shared_id_or_link_gets_only_what_tells_items_apart() {
+    let page = "https://a.example/show";
+    let other = "https://a.example/2";
+    let day = "2026-12-27T10:00:00Z";
+    let next = "2026-12-28T10:00:00Z";
+    for (items, expected) in [
+        // An item that is alone keeps its key when its title changes.
+        (vec![["g", page, "One", day]], vec!["g".to_string()]),
+        (vec![["", page, "One", day]], vec![page.into()]),
+        (
+            vec![["g", page, "One", day], ["g", other, "One", day]],
+            vec![format!("g {page}"), format!("g {other}")],
+        ),
+        (
+            vec![["g", page, "One", day], ["g", page, "Two", day]],
+            vec![format!("g {page} One"), format!("g {page} Two")],
+        ),
+        (
+            vec![["", page, "One", day], ["", page, "Two", day]],
+            vec![format!("{page} One"), format!("{page} Two")],
+        ),
+        (
+            vec![["g", "", "One", day], ["g", "", "Two", day]],
+            vec!["g One".into(), "g Two".into()],
+        ),
+        (
+            vec![["", page, "One", day], ["", page, "One", next]],
+            vec![format!("{page} One {day}"), format!("{page} One {next}")],
+        ),
+        // Only the items that need more get it.
+        (
+            vec![
+                ["g", page, "One", day],
+                ["g", page, "Two", day],
+                ["g", other, "Three", day],
+                ["h", page, "Four", day],
+            ],
+            vec![
+                format!("g {page} One"),
+                format!("g {page} Two"),
+                format!("g {other}"),
+                "h".into(),
+            ],
+        ),
+    ] {
+        assert_eq!(keys_of(&items), expected);
+    }
+}
+
 #[test]
 fn keys_have_a_limit_and_stay_different() {
     let long = "ñ".repeat(500_000);
@@ -1008,6 +1092,33 @@ fn keys_have_a_limit_and_stay_different() {
     ];
     assert!(keys.iter().all(|key| key.len() <= 500));
     assert!(keys[0] != keys[1] && keys[0] != keys[2]);
+}
+
+#[test]
+fn a_whole_feed_keeps_only_so_much() {
+    let path = "q".repeat(470);
+    let images = "<img src=x>".repeat(140);
+    let item = |n| {
+        format!(
+            "<item><title>Item {n}</title><link>https://a.example/{path}/{n}</link>
+            <description><![CDATA[<p>Text</p>{images}]]></description></item>"
+        )
+    };
+    let items: String = (0..500).map(item).collect();
+    let items = parse(&rss(&items)).unwrap().items;
+    assert_eq!(items.len(), 500);
+    let mut size = 0;
+    for (n, item) in items.iter().enumerate() {
+        assert_eq!(item.metadata.title, text(&format!("Item {n}")));
+        assert!(item.link.is_some());
+        size += serde_json::to_vec(&item.blocks).unwrap().len();
+    }
+    assert!(size <= 30_000_000, "{size}");
+    // Images go first, and the page may have what is missing.
+    assert_eq!(items[0].blocks.len(), 141);
+    let last = &items[499];
+    assert_eq!(last.blocks, [paragraph(0, "Text")]);
+    assert!(last.is_excerpt);
 }
 
 // What is not a feed

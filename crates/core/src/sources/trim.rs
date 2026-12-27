@@ -1,8 +1,8 @@
 //! Makes an XML feed safe for `feed-rs`, and repairs mistakes for which it drops a field or refuses
 //! the feed.
 //!
-//! `feed-rs` has no limits of its own: it reads every item, copies an item's media text and previews
-//! into each media group, keeps a whole address for each link, compares every file in an item with
+//! `feed-rs` has no limits of its own: it reads every item, copies an item's media description and
+//! previews into each media group, keeps a whole address for each link, compares every file in an item with
 //! all others, and reads nested categories with recursion.
 
 use std::borrow::Cow;
@@ -17,6 +17,16 @@ pub(super) const MAX_ITEMS: usize = 500;
 pub(super) const MAX_AUTHORS_READ: usize = 30;
 /// Podcasts use two levels. `feed-rs` overflows the stack somewhere below 5,000.
 const MAX_CATEGORIES: usize = 16;
+/// Bytes that the addresses of a whole feed may take, each with the base it is resolved against.
+const MAX_ADDRESSES: usize = 20_000_000;
+/// What an address takes besides its text, in bytes.
+const ADDRESS_SIZE: usize = 200;
+/// Links kept in each item when there is no room for more addresses.
+const MIN_LINKS: usize = 5;
+/// `feed-rs` ignores a longer `xml:base`, in bytes.
+const MAX_XML_BASE: usize = 1_024;
+/// How many `&` are escaped in a whole feed. Each becomes five times as long.
+const MAX_REPAIRS: usize = 250_000;
 /// Written before a `guid` that is not an address, because `feed-rs` drops the attribute that says
 /// so. Not a character that XML allows.
 pub(super) const NOT_AN_ADDRESS: char = '\u{1}';
@@ -24,12 +34,34 @@ pub(super) const NOT_AN_ADDRESS: char = '\u{1}';
 /// How many elements with one name are read in an item, or in the feed outside its items.
 fn limit(name: &str) -> Option<usize> {
     match name {
-        // These are copied, or cause copies.
-        "group" | "thumbnail" | "text" | "credit" => Some(16),
-        "enclosure" | "content" | "link" | "category" | "author" | "creator" | "contributor"
-        | "managingEditor" | "webMaster" | "owner" | "person" | "transcript" => Some(100),
+        "group" | "thumbnail" => Some(16),
+        "comments" | "commentRss" | "commentRSS" | "enclosure" | "content" | "link"
+        | "category" | "author" | "creator" | "contributor" | "managingEditor" | "webMaster"
+        | "owner" | "person" | "transcript" => Some(100),
         _ => None,
     }
+}
+
+/// Whether `feed-rs` keeps an address for each of these.
+fn has_address(name: &str) -> bool {
+    matches!(
+        name,
+        "comments"
+            | "commentRss"
+            | "commentRSS"
+            | "enclosure"
+            | "content"
+            | "link"
+            | "person"
+            | "transcript"
+    )
+}
+
+/// An open element.
+struct Open<'a> {
+    prefix: Option<&'a str>,
+    name: &'a str,
+    has_tags: bool,
 }
 
 /// What an element does with its tags and content.
@@ -60,10 +92,16 @@ pub(super) struct Trimmed {
 ///
 /// Leaving those out also means that `feed-rs` cannot read them differently from this function, and
 /// that it sees no entities and no declared encoding. The text is UTF-8 whatever it declares.
-pub(super) fn trim_xml(xml: &str) -> Result<Trimmed, SourceError> {
-    let mut out = String::with_capacity(xml.len());
-    // The name of each open element, and whether its tags are kept.
-    let mut open: Vec<(&str, bool)> = Vec::new();
+///
+/// `base` is the length of the feed's address.
+pub(super) fn trim_xml(xml: &str, base: usize) -> Result<Trimmed, SourceError> {
+    let mut out = Writer {
+        xml: String::with_capacity(xml.len()),
+        repairs: 0,
+    };
+    let mut open: Vec<Open> = Vec::new();
+    let mut addresses = 0;
+    let mut longest_base = base;
     let mut categories = 0;
     let mut items = 0;
     // How often each limited name was seen since the last item started.
@@ -81,7 +119,7 @@ pub(super) fn trim_xml(xml: &str) -> Result<Trimmed, SourceError> {
         let (text, markup) = rest.split_at(start);
         let is_copied = is_feed && skipping.is_none();
         if is_copied {
-            push_escaped(&mut out, text, false);
+            out.push_escaped(text, false);
         }
         let error = match is_feed {
             true => SourceError::Malformed,
@@ -97,15 +135,15 @@ pub(super) fn trim_xml(xml: &str) -> Result<Trimmed, SourceError> {
         }
         if is_cdata {
             if is_copied {
-                out.push_str(markup);
+                out.xml.push_str(markup);
             }
             continue;
         }
         if markup.starts_with("</") {
-            let (name, has_tags) = open.pop().ok_or(error)?;
-            categories -= usize::from(name == "category");
-            if is_copied && has_tags {
-                out.push_str(markup);
+            let closed = open.pop().ok_or(error)?;
+            categories -= usize::from(closed.name == "category");
+            if is_copied && closed.has_tags {
+                out.xml.push_str(markup);
             }
             if skipping == Some(open.len()) {
                 skipping = None;
@@ -126,6 +164,11 @@ pub(super) fn trim_xml(xml: &str) -> Result<Trimmed, SourceError> {
             let names = attributes(markup).map(|attribute| attribute.name);
             prefixes.extend(names.filter_map(|name| name.strip_prefix("xmlns:")));
         }
+        if markup.contains("xml:base") {
+            let bases = attributes(markup).filter(|attribute| attribute.name == "xml:base");
+            let lengths = bases.map(|base| base.value.len().min(MAX_XML_BASE));
+            longest_base = lengths.fold(longest_base, usize::max);
+        }
         let is_too_many = if matches!(name, "item" | "entry") && open.len() == item_depth {
             items += 1;
             if items <= MAX_ITEMS {
@@ -135,7 +178,14 @@ pub(super) fn trim_xml(xml: &str) -> Result<Trimmed, SourceError> {
         } else if let Some(limit) = limit(name) {
             let count = seen.entry(name).or_default();
             *count += 1;
-            *count > limit
+            let is_full = has_address(name) && addresses > MAX_ADDRESSES;
+            // Without a prefix it is the text of an entry.
+            let is_needed = match name {
+                "link" => *count <= MIN_LINKS,
+                "content" => prefix.is_none(),
+                _ => false,
+            };
+            *count > limit || (is_full && !is_needed)
         } else {
             false
         };
@@ -143,21 +193,40 @@ pub(super) fn trim_xml(xml: &str) -> Result<Trimmed, SourceError> {
         let is_undeclared = prefix.is_some_and(|prefix| !prefixes.contains(prefix))
             && (1..=item_depth + 1).contains(&open.len());
 
-        let part = match open.last() {
+        let parent = open.last();
+        let group = parent.filter(|parent| parent.name == "group" && parent.prefix.is_some());
+        let part = match name {
             _ if is_too_many || is_undeclared => Part::LeftOut,
-            Some(("author", _)) if is_rss => author_part(name),
+            // `feed-rs` would take these for elements of the item, because the group has no tags.
+            _ if group.is_some_and(|group| group.prefix != prefix) => Part::LeftOut,
+            _ if is_rss && parent.is_some_and(|parent| parent.name == "author") => {
+                author_part(name)
+            }
+            // `feed-rs` copies what the item has into each group.
+            "group" if prefix.is_some() => Part::Unwrapped,
+            // Media RSS has these, and nobody reads them.
+            "text" | "credit" if prefix.is_some() => Part::LeftOut,
             _ => Part::Kept,
         };
         let is_empty = markup.ends_with("/>");
         if skipping.is_none() {
             match part {
-                Part::Kept => push_tag(&mut out, markup, name),
+                Part::Kept => {
+                    if has_address(name) {
+                        addresses += longest_base + ADDRESS_SIZE;
+                    }
+                    out.push_tag(markup, name);
+                }
                 Part::LeftOut if !is_empty => skipping = Some(open.len()),
                 _ => {}
             }
         }
         if !is_empty {
-            open.push((name, part == Part::Kept));
+            open.push(Open {
+                prefix,
+                name,
+                has_tags: part == Part::Kept,
+            });
             categories += usize::from(name == "category");
             if categories > MAX_CATEGORIES {
                 return Err(SourceError::Malformed);
@@ -166,39 +235,87 @@ pub(super) fn trim_xml(xml: &str) -> Result<Trimmed, SourceError> {
     }
     match is_feed {
         true => Ok(Trimmed {
-            xml: out,
+            xml: out.xml,
             has_items: items > 0,
         }),
         false => Err(SourceError::NotAFeed),
     }
 }
 
-/// Copies a start tag, repairing what `feed-rs` does not accept in it.
-fn push_tag(out: &mut String, tag: &str, name: &str) {
-    let has_type = matches!(
-        name,
-        "title" | "subtitle" | "summary" | "rights" | "description" | "content"
-    );
-    let kind = has_type
-        .then(|| attributes(tag).find(|attribute| attribute.name == "type"))
-        .flatten();
-    match kind {
-        Some(kind) => {
-            push_escaped(out, &tag[..kind.start], true);
-            if let Some(value) = text_type(kind.value, name) {
-                out.push_str("type=\"");
-                out.push_str(&value);
-                out.push('"');
+/// The trimmed feed as it is written.
+#[derive(Default)]
+struct Writer {
+    xml: String,
+    /// How many `&` were escaped.
+    repairs: usize,
+}
+
+impl Writer {
+    /// Copies a start tag, repairing what `feed-rs` does not accept in it.
+    fn push_tag(&mut self, tag: &str, name: &str) {
+        let has_type = matches!(
+            name,
+            "title" | "subtitle" | "summary" | "rights" | "description" | "content"
+        );
+        let kind = has_type
+            .then(|| attributes(tag).find(|attribute| attribute.name == "type"))
+            .flatten();
+        match kind {
+            Some(kind) => {
+                self.push_escaped(&tag[..kind.start], true);
+                if let Some(value) = text_type(kind.value, name) {
+                    self.xml.push_str("type=\"");
+                    self.xml.push_str(&value);
+                    self.xml.push('"');
+                }
+                self.push_escaped(&tag[kind.end..], true);
             }
-            push_escaped(out, &tag[kind.end..], true);
+            None => self.push_escaped(tag, true),
         }
-        None => push_escaped(out, tag, true),
+        let is_not_address = |attribute: Attribute| {
+            attribute.name == "isPermaLink" && attribute.value.trim().eq_ignore_ascii_case("false")
+        };
+        if name == "guid" && !tag.ends_with("/>") && attributes(tag).any(is_not_address) {
+            self.xml.push(NOT_AN_ADDRESS);
+        }
     }
-    let is_not_address = |attribute: Attribute| {
-        attribute.name == "isPermaLink" && attribute.value.trim().eq_ignore_ascii_case("false")
-    };
-    if name == "guid" && !tag.ends_with("/>") && attributes(tag).any(is_not_address) {
-        out.push(NOT_AN_ADDRESS);
+
+    /// Copies text, escaping each `&` that starts no reference and repairing references to characters
+    /// that XML does not allow. After `MAX_REPAIRS` an `&` is left out. An attribute may only refer to the five entities that XML defines.
+    fn push_escaped(&mut self, text: &str, is_attribute: bool) {
+        let mut rest = text;
+        while let Some(start) = rest.find('&') {
+            self.xml.push_str(&rest[..start]);
+            rest = &rest[start..];
+            if let Some((c, length)) = surrogate_pair(rest) {
+                self.xml.push(c);
+                rest = &rest[length..];
+            } else if let Some((code, length)) = character(rest) {
+                let is_allowed =
+                    |c| matches!(c, '\t' | '\n' | '\r' | ' '..='\u{fffd}' | '\u{10000}'..);
+                if char::from_u32(code).is_some_and(is_allowed) {
+                    self.xml.push_str(&rest[..length]);
+                }
+                rest = &rest[length..];
+            } else {
+                let after = &rest[1..];
+                let length = after.bytes().take_while(u8::is_ascii_alphanumeric).count();
+                let name = &after[..length];
+                let is_known = match is_attribute {
+                    true => matches!(name, "amp" | "lt" | "gt" | "quot" | "apos"),
+                    false => name.starts_with(|c: char| c.is_ascii_alphabetic()),
+                };
+                let is_reference = is_known && after[length..].starts_with(';');
+                if is_reference {
+                    self.xml.push('&');
+                } else if self.repairs < MAX_REPAIRS {
+                    self.repairs += 1;
+                    self.xml.push_str("&amp;");
+                }
+                rest = after;
+            }
+        }
+        self.xml.push_str(rest);
     }
 }
 
@@ -222,38 +339,6 @@ fn text_type(written: &str, name: &str) -> Option<String> {
         }
         _ => None,
     }
-}
-
-/// Copies text, escaping each `&` that starts no reference and repairing references to characters
-/// that XML does not allow. An attribute may only refer to the five entities that XML defines.
-fn push_escaped(out: &mut String, text: &str, is_attribute: bool) {
-    let mut rest = text;
-    while let Some(start) = rest.find('&') {
-        out.push_str(&rest[..start]);
-        rest = &rest[start..];
-        if let Some((c, length)) = surrogate_pair(rest) {
-            out.push(c);
-            rest = &rest[length..];
-        } else if let Some((code, length)) = character(rest) {
-            let is_allowed = |c| matches!(c, '\t' | '\n' | '\r' | ' '..='\u{fffd}' | '\u{10000}'..);
-            if char::from_u32(code).is_some_and(is_allowed) {
-                out.push_str(&rest[..length]);
-            }
-            rest = &rest[length..];
-        } else {
-            let after = &rest[1..];
-            let length = after.bytes().take_while(u8::is_ascii_alphanumeric).count();
-            let name = &after[..length];
-            let is_known = match is_attribute {
-                true => matches!(name, "amp" | "lt" | "gt" | "quot" | "apos"),
-                false => name.starts_with(|c: char| c.is_ascii_alphabetic()),
-            };
-            let is_reference = is_known && after[length..].starts_with(';');
-            out.push_str(if is_reference { "&" } else { "&amp;" });
-            rest = after;
-        }
-    }
-    out.push_str(rest);
 }
 
 /// Replaces characters written as two references, as in `&#55357;&#56832;`, which is how some old
@@ -410,12 +495,13 @@ mod tests {
     /// 10 MB of thumbnails became 2.2 GB.
     #[test]
     fn repeated_parts_are_limited() {
-        let count = |xml: &str, part: &str| trim_xml(xml).unwrap().xml.matches(part).count();
+        let count = |xml: &str, part: &str| trim_xml(xml, 0).unwrap().xml.matches(part).count();
         for (part, limit) in [
-            ("<m:group/>", 16),
+            // Never read, or cause copies.
+            ("<m:group/>", 0),
+            ("<m:text>a</m:text>", 0),
+            ("<m:credit>a</m:credit>", 0),
             ("<m:thumbnail url='a'/>", 16),
-            ("<m:text>a</m:text>", 16),
-            ("<m:credit>a</m:credit>", 16),
             ("<link>x</link>", 100),
             ("<enclosure url='a'/>", 100),
             ("<category>a</category>", 100),
@@ -431,9 +517,45 @@ mod tests {
             let after = format!("<item/>{many}").repeat(3);
             assert_eq!(count(&rss(&(item + &after)), part), limit, "{part}");
         }
+        // The same in a group.
+        let many = "<m:thumbnail url='a'/>".repeat(10);
+        let groups = format!("<m:group>{many}</m:group>").repeat(5);
+        let xml = format!("<rss xmlns:m='x'><channel><item>{groups}</item></channel></rss>");
+        assert_eq!(count(&xml, "<m:thumbnail url='a'/>"), 16);
         // The tags of an article do not use up the place of its text.
         let entry = "<category term='a'/>".repeat(200) + "<content>x</content>";
         let xml = format!("<feed><entry>{entry}</entry></feed>");
         assert_eq!(count(&xml, "<content>x</content>"), 1);
+    }
+
+    /// `feed-rs` resolves each address against a base of up to 1 KB, and keeps the result.
+    #[test]
+    fn addresses_have_a_limit_for_the_whole_feed() {
+        let parts = "<m:content url='a'/>".repeat(90) + &"<link>x</link>".repeat(90);
+        let items = format!("<item><title>T</title>{parts}</item>").repeat(MAX_ITEMS);
+        let feed = |base: &str| {
+            let xml =
+                format!("<rss xmlns:m='x' xml:base='{base}'><channel>{items}</channel></rss>");
+            trim_xml(&xml, 0).unwrap().xml
+        };
+        let xml = feed(&"b".repeat(1_000));
+        assert_eq!(xml.matches("<title>T</title>").count(), MAX_ITEMS);
+        let last = &xml[xml.rfind("<item>").unwrap()..];
+        assert!(last.contains("<link>x</link>") && !last.contains("m:content"));
+        let addresses = xml.matches("m:content").count() + xml.matches("<link>").count();
+        assert!(addresses < 25_000, "{addresses}");
+        // With short addresses there is room for all.
+        assert_eq!(feed("b").matches("m:content").count(), 90 * MAX_ITEMS);
+    }
+
+    #[test]
+    fn repairs_do_not_multiply_the_text() {
+        for part in ["&", "&#5", "&a"] {
+            let text = part.repeat(3_000_000 / part.len());
+            let xml = format!("<rss><channel><title>{text}</title></channel></rss>");
+            let trimmed = trim_xml(&xml, 0).unwrap().xml;
+            assert!(trimmed.len() < xml.len() + 1_100_000, "{part}");
+            assert!(trimmed.contains("&amp;") && trimmed.ends_with("</rss>"));
+        }
     }
 }

@@ -1,7 +1,8 @@
 //! RSS, Atom and JSON Feed.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::HashMap;
+use std::io;
 
 use feed_rs::model::{Entry, Feed, FeedType, Link, MediaObject, Person, Text};
 use feed_rs::parser::Builder;
@@ -11,7 +12,7 @@ use url::Url;
 use super::json::trim_json;
 use super::trim::{MAX_AUTHORS_READ, NOT_AN_ADDRESS, Trimmed, join_surrogates, trim_xml};
 use super::{ParsedFeed, ParsedItem, Source, SourceError};
-use crate::blocks::{Block, plain_text};
+use crate::blocks::{Block, BlockKind, plain_text};
 use crate::extract::convert::convert_html;
 use crate::extract::date::read_date;
 use crate::extract::metadata::{
@@ -29,6 +30,9 @@ const MIN_WORDS: u32 = 150;
 const MAX_BASE: usize = 500;
 /// Longest key, in bytes. Every item is stored with one.
 const MAX_KEY: usize = 500;
+/// Longest content kept of a whole feed, in bytes as JSON. Repeated addresses and very short
+/// paragraphs make it many times as long as the feed.
+const MAX_CONTENT: usize = 30_000_000;
 
 /// Any address that answers with a feed.
 pub struct FeedSource;
@@ -57,7 +61,7 @@ impl Source for FeedSource {
             let (json, authors) = trim_json(body)?;
             (json, false, authors)
         } else {
-            let Trimmed { xml, has_items } = trim_xml(body)?;
+            let Trimmed { xml, has_items } = trim_xml(body, response.final_url.as_str().len())?;
             (xml, has_items, vec![])
         };
         let url = &response.final_url;
@@ -79,12 +83,6 @@ impl Source for FeedSource {
         if entries.is_empty() && (has_items || feed.title.is_none()) {
             return Err(SourceError::Malformed);
         }
-        let mut ids = HashSet::new();
-        let repeated = entries.iter().map(id);
-        let repeated: HashSet<String> = repeated
-            .filter(|id| !ids.insert(*id))
-            .map(String::from)
-            .collect();
         // Checked here once, because these can be very long and every item gets them.
         let shared = FeedValues {
             title: feed
@@ -105,12 +103,17 @@ impl Source for FeedSource {
             title: shared.title.map_or(String::new(), |title| title.value),
             authors: shared.authors.map_or(vec![], |authors| authors.value),
             language: shared.language.map(|language| language.value),
-            repeated,
             feed: &feed,
         };
-        let items = entries.into_iter().map(|entry| channel.item(entry));
+        let mut room = MAX_CONTENT;
+        let items = entries.into_iter();
+        let items = items.map(|entry| channel.item(entry, &mut room));
+        let (mut items, parts): (Vec<_>, Vec<_>) = items.unzip();
+        for (item, key) in items.iter_mut().zip(keys(parts)) {
+            item.key = key;
+        }
         Ok(ParsedFeed {
-            items: items.collect(),
+            items,
             // Some feeds give their own address as the site's.
             site: main_link(&feed.links, url).filter(|site| site != url),
             title: channel.title,
@@ -125,13 +128,13 @@ struct Channel<'a> {
     title: String,
     authors: Vec<String>,
     language: Option<String>,
-    /// IDs that more than one item has.
-    repeated: HashSet<String>,
     feed: &'a Feed,
 }
 
 impl Channel<'_> {
-    fn item(&self, entry: Entry) -> ParsedItem {
+    /// An item without its key, and the parts of that. `room` is what the content of this and later
+    /// items may take.
+    fn item(&self, entry: Entry, room: &mut usize) -> (ParsedItem, Vec<String>) {
         let own_link = main_link(&entry.links, self.url);
         let link = own_link.clone().or_else(|| self.link_in_id(&entry.id));
         let page = link.as_ref().unwrap_or(self.url);
@@ -188,20 +191,24 @@ impl Channel<'_> {
         );
         let end = text.trim_end_matches(']');
         let is_cut = end.ends_with('…') || end.ends_with("...");
+        let key_parts = self.key_parts(&entry, own_link.as_ref(), text);
+        let mut blocks = if has_content { content } else { summary };
+        let is_cut = fit(&mut blocks, room) || is_cut;
         let is_excerpt = is_cut || (!has_content && metadata.word_count < MIN_WORDS);
         if !has_content && !is_excerpt {
             // It is the article itself.
             metadata.description = None;
         }
 
-        ParsedItem {
-            key: self.key(&entry, own_link.as_ref(), text),
+        let item = ParsedItem {
+            key: String::new(),
             link,
             metadata,
             raw_tags: entry.categories.into_iter().map(|tag| tag.term).collect(),
-            blocks: if has_content { content } else { summary },
+            blocks,
             is_excerpt,
-        }
+        };
+        (item, key_parts)
     }
 
     /// The address in an RSS item's `guid`, unless the feed says that it is none.
@@ -211,31 +218,20 @@ impl Channel<'_> {
         is_address.then(|| web_link(self.url, id))?
     }
 
-    /// The item's ID, or else its link, or else what is least likely to change. An ID that other
-    /// items have too needs the rest as well.
-    fn key(&self, entry: &Entry, link: Option<&Url>, text: &str) -> String {
-        let id = id(entry);
-        let is_repeated = self.repeated.contains(id);
-        let rest = || match link {
-            Some(link) => without_tracking(link).into(),
-            None => {
-                let title = entry.title.as_ref().map(|title| title.content.as_str());
-                let date = entry.published.as_ref().map(ZonedDateTime::timestamp);
-                let date = date.map_or(String::new(), |date| date.to_string());
-                let start: String = title.unwrap_or(text).chars().take(200).collect();
-                format!("{date} {start}")
-            }
-        };
-        let key = match (id, is_repeated) {
-            ("", _) => rest(),
-            (id, true) => format!("{id} {}", rest()),
-            (id, false) => id.to_string(),
-        };
-        if key.len() <= MAX_KEY {
-            return key;
+    /// What tells the item from others, in the order in which it is needed: its ID, its link, its
+    /// title and its date. See `keys`.
+    fn key_parts(&self, entry: &Entry, link: Option<&Url>, text: &str) -> Vec<String> {
+        let title = entry.title.as_ref().map(|title| title.content.as_str());
+        let title: String = title.unwrap_or(text).chars().take(200).collect();
+        let date = entry.published.as_ref().map(ZonedDateTime::timestamp);
+        let date = date.map_or(String::new(), |date| date.to_string());
+        let link = link.map(|link| String::from(without_tracking(link)));
+        let id = Some(id(entry)).filter(|id| !id.is_empty());
+        if id.is_none() && link.is_none() {
+            return vec![format!("{date} {title}")];
         }
-        let hash = format!(" {:016x}", fnv1a(key.as_bytes()));
-        start_of(&key, MAX_KEY - hash.len()).to_string() + &hash
+        let page = id.map(limited).into_iter().chain(link);
+        page.chain([title, date]).collect()
     }
 
     fn is_rss(&self) -> bool {
@@ -253,6 +249,84 @@ impl Channel<'_> {
             _ => None,
         }
     }
+}
+
+/// The first part of each item, with as many more as it takes to tell it from the others. An item
+/// that is alone keeps its key when its title changes.
+fn keys(parts: Vec<Vec<String>>) -> Vec<String> {
+    let mut parts: Vec<_> = parts.into_iter().map(Vec::into_iter).collect();
+    let mut keys: Vec<_> = parts.iter_mut().filter_map(Iterator::next).collect();
+    loop {
+        let mut seen = HashMap::new();
+        for key in &keys {
+            *seen.entry(key.clone()).or_insert(0) += 1;
+        }
+        let mut is_done = true;
+        for (key, parts) in keys.iter_mut().zip(&mut parts) {
+            if seen[key] > 1
+                && let Some(part) = parts.next()
+            {
+                *key = format!("{key} {part}");
+                is_done = false;
+            }
+        }
+        if is_done {
+            return keys.iter().map(|key| limited(key)).collect();
+        }
+    }
+}
+
+/// A key within its limit. A hash stands for the rest.
+fn limited(key: &str) -> String {
+    if key.len() <= MAX_KEY {
+        return key.to_string();
+    }
+    let hash = format!(" {:016x}", fnv1a(key.as_bytes()));
+    start_of(key, MAX_KEY - hash.len()).to_string() + &hash
+}
+
+/// Shortens blocks to the room that is left, images and other media first. Returns whether anything
+/// is missing.
+fn fit(blocks: &mut Vec<Block>, room: &mut usize) -> bool {
+    let size = |blocks: &[Block]| blocks.iter().map(stored_size).sum::<usize>();
+    let is_cut = size(blocks) > *room;
+    if is_cut {
+        blocks.retain(|block| {
+            let kind = &block.kind;
+            !matches!(
+                kind,
+                BlockKind::Image { .. } | BlockKind::Video { .. } | BlockKind::Audio { .. }
+            )
+        });
+        let mut total = 0;
+        let fitting = blocks.iter().take_while(|block| {
+            total += stored_size(block);
+            total <= *room
+        });
+        let fitting = fitting.count();
+        blocks.truncate(fitting);
+        blocks.shrink_to_fit();
+    }
+    *room -= size(blocks);
+    is_cut
+}
+
+/// The length of a block as JSON.
+fn stored_size(block: &Block) -> usize {
+    struct Counter(usize);
+    impl io::Write for Counter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counter = Counter(0);
+    // Fails only when writing does.
+    let _ = serde_json::to_writer(&mut counter, block);
+    counter.0
 }
 
 fn id(entry: &Entry) -> &str {
