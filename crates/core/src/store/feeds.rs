@@ -1,11 +1,40 @@
 //! Queries for feeds, subscriptions and fetch state.
 
+use std::fmt;
+
 use jiff::Timestamp;
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, Row, TransactionBehavior, params};
 use url::Url;
 use uuid::Uuid;
 
-use super::{Id, Store, StoreError, Time, not_found};
+use super::{Id, Link, Store, StoreError, Time, not_found};
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Feed {
+    pub id: Uuid,
+    /// May hold a private token: never log it.
+    pub url: Url,
+    pub title: String,
+}
+
+impl fmt::Debug for Feed {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_struct("Feed")
+            .field("id", &self.id)
+            .field("title", &self.title)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Feed {
+    fn from_row(row: &Row) -> rusqlite::Result<Feed> {
+        Ok(Feed {
+            id: row.get::<_, Id>("id")?.0,
+            url: row.get::<_, Link>("url")?.0,
+            title: row.get("title")?,
+        })
+    }
+}
 
 /// What is needed to fetch a feed politely.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -42,6 +71,24 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(feed.0)
+    }
+
+    pub fn feed(&self, id: Uuid) -> Result<Option<Feed>, StoreError> {
+        let conn = self.conn();
+        let feed = conn.query_row(
+            "SELECT id, url, title FROM feed WHERE id = ?1",
+            [Id(id)],
+            Feed::from_row,
+        );
+        Ok(feed.optional()?)
+    }
+
+    /// Every feed, in the order they were added.
+    pub fn feeds(&self) -> Result<Vec<Feed>, StoreError> {
+        let conn = self.conn();
+        let mut statement = conn.prepare("SELECT id, url, title FROM feed ORDER BY id")?;
+        let feeds = statement.query_map([], Feed::from_row)?;
+        Ok(feeds.collect::<Result<_, _>>()?)
     }
 
     /// The feed's fetch state, which is the default until one is set.

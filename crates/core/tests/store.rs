@@ -7,7 +7,9 @@ use feedstone_core::blocks::{Block, BlockKind, Inline, plain_text};
 use feedstone_core::extract::convert::convert_html;
 use feedstone_core::extract::metadata::{ArticleDate, Metadata, Origin, Sourced};
 use feedstone_core::extract::tags::{PublisherTag, clean_tags};
-use feedstone_core::store::{FetchState, NewItem, Saved, Store, StoreError, normalize_link};
+use feedstone_core::store::{
+    Article, ContentSource, Feed, FetchState, NewItem, Saved, Store, StoreError, normalize_link,
+};
 use jiff::{SignedDuration, Timestamp};
 use url::Url;
 use uuid::Uuid;
@@ -41,6 +43,29 @@ impl TestStore {
             Saved::Created(id) => id,
             other => panic!("expected a new article, got {other:?}"),
         }
+    }
+
+    fn article(&self, id: Uuid) -> Article {
+        self.store.article(id).unwrap().unwrap()
+    }
+
+    /// Saves the page of an article, as when it is opened.
+    fn save_page(&self, id: Uuid) {
+        let blocks = page_blocks();
+        let text = plain_text(&blocks);
+        let tags = tags(&["page tag"]);
+        self.store
+            .save_page(id, full_metadata(), tags, blocks, text)
+            .unwrap();
+    }
+
+    /// Checks that the article holds what `save_page` saved.
+    fn assert_holds_page(&self, id: Uuid) {
+        let article = self.article(id);
+        assert_eq!(article.content_source, ContentSource::Page);
+        assert_eq!(article.metadata, full_metadata());
+        assert_eq!(article.tags, tags(&["page tag"]));
+        assert_eq!(article.blocks, page_blocks());
     }
 
     fn tags(&self, article: Uuid) -> Vec<String> {
@@ -111,6 +136,11 @@ fn published(mut item: NewItem, at: &str) -> NewItem {
     };
     item.metadata.published = sourced(date, Origin::Feed);
     item
+}
+
+fn page_blocks() -> Vec<Block> {
+    let html = "<h2>Full</h2><p>All of the text.</p>";
+    convert_html(html, &url("https://news.example/a"))
 }
 
 fn full_metadata() -> Metadata {
@@ -195,6 +225,89 @@ fn deeply_nested_blocks_read_back_equal() {
 }
 
 #[test]
+fn an_article_says_where_it_came_from() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let link = Some(url("https://news.example/a?utm_source=rss#part"));
+    let id = t.created(NewItem {
+        link: link.clone(),
+        ..item(feed, "a")
+    });
+    let article = t.article(id);
+    assert_eq!((article.feed_id, article.item_key.as_str()), (feed, "a"));
+    assert_eq!(article.link, link);
+    assert_eq!(article.content_source, ContentSource::Feed);
+    assert!(!article.page_outdated);
+
+    // The feed changed the item's ID, and has no item with the old one any more.
+    let renamed = NewItem {
+        item_key: "b".into(),
+        ..item(feed, "a")
+    };
+    assert_eq!(t.store.save_item(renamed).unwrap(), Saved::Unchanged(id));
+    assert_eq!(t.article(id).item_key, "b");
+}
+
+#[test]
+fn a_page_replaces_the_feeds_text_and_the_article_stays_read() {
+    let t = TestStore::new();
+    let id = t.created(item(t.feed("a"), "a"));
+    t.store.mark_read(id).unwrap();
+    t.save_page(id);
+    t.assert_holds_page(id);
+    assert!(!t.article(id).page_outdated);
+    assert!(t.is_read(id));
+}
+
+#[test]
+fn an_unchanged_entry_keeps_the_page() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let id = t.created(item(feed, "a"));
+    t.save_page(id);
+    let again = t.reopened().save_item(item(feed, "a")).unwrap();
+    assert_eq!(again, Saved::Unchanged(id));
+    t.assert_holds_page(id);
+    assert!(!t.article(id).page_outdated);
+}
+
+#[test]
+fn an_edited_entry_keeps_the_page_but_marks_it_outdated() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let id = t.created(item(feed, "a"));
+    t.save_page(id);
+    let edited = || NewItem {
+        tags: tags(&["edited"]),
+        ..item(feed, "a")
+    };
+    assert_eq!(t.store.save_item(edited()).unwrap(), Saved::Updated(id));
+    t.assert_holds_page(id);
+    assert!(t.article(id).page_outdated);
+
+    // The mark stays until the page is loaded again.
+    assert_eq!(t.store.save_item(edited()).unwrap(), Saved::Unchanged(id));
+    assert!(t.article(id).page_outdated);
+    t.save_page(id);
+    t.assert_holds_page(id);
+    assert!(!t.article(id).page_outdated);
+}
+
+#[test]
+fn a_new_item_id_finds_an_article_whose_page_has_another_title() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let id = t.created(item(feed, "a"));
+    t.save_page(id);
+    let renamed = NewItem {
+        item_key: "b".into(),
+        ..item(feed, "a")
+    };
+    assert_eq!(t.store.save_item(renamed).unwrap(), Saved::Unchanged(id));
+    t.assert_holds_page(id);
+}
+
+#[test]
 fn an_unknown_article_is_none() {
     let t = TestStore::new();
     assert_eq!(t.store.article(Uuid::now_v7()).unwrap(), None);
@@ -246,11 +359,10 @@ fn each_kind_of_edit_is_noticed() {
     let t = TestStore::new();
     let feed = t.feed("a");
     let id = t.created(item(feed, "a"));
-    let edits: [fn(&mut NewItem); 5] = [
+    let edits: [fn(&mut NewItem); 4] = [
         |item| item.metadata.word_count += 1,
         |item| item.tags = tags(&["new"]),
         |item| item.blocks.clear(),
-        |item| item.text.push('!'),
         |item| item.link = Some(url("https://news.example/moved")),
     ];
     for (n, edit) in edits.iter().enumerate() {
@@ -267,7 +379,7 @@ fn each_kind_of_edit_is_noticed() {
 }
 
 #[test]
-fn a_new_item_id_with_the_same_link_is_the_same_article() {
+fn a_new_item_id_with_the_same_link_and_title_is_the_same_article() {
     let t = TestStore::new();
     let feed = t.feed("a");
     let id = t.created(item(feed, "a"));
@@ -283,9 +395,9 @@ fn a_new_item_id_with_the_same_link_is_the_same_article() {
         Saved::Unchanged(id)
     );
     let mut edited = renamed("c");
-    edited.metadata.title = sourced("Edited".into(), Origin::Feed);
+    edited.metadata.word_count = 7;
     assert_eq!(t.store.save_item(edited).unwrap(), Saved::Updated(id));
-    assert_eq!(t.titles(), ["Edited"]);
+    assert_eq!(t.titles(), ["a"]);
     assert!(t.is_read(id));
 }
 
@@ -302,6 +414,85 @@ fn an_item_keeps_its_article_when_its_link_becomes_another_items() {
     assert_eq!(t.store.save_item(moved).unwrap(), Saved::Updated(second));
     let again = t.store.save_item(item(feed, "a")).unwrap();
     assert_eq!(again, Saved::Unchanged(first));
+}
+
+/// Saves items twice, as two refreshes do, and checks that the second changes nothing.
+fn save_twice(t: &TestStore, items: impl Fn() -> Vec<NewItem>) -> Vec<Uuid> {
+    let ids: Vec<_> = items().into_iter().map(|item| t.created(item)).collect();
+    for (item, id) in items().into_iter().zip(&ids) {
+        assert_eq!(t.store.save_item(item).unwrap(), Saved::Unchanged(*id));
+    }
+    ids
+}
+
+#[test]
+fn podcast_entries_that_link_to_one_page_stay_apart() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let episodes = || {
+        let episode = |n| NewItem {
+            link: Some(url("https://podcast.example/")),
+            ..item(feed, &format!("Episode {n}"))
+        };
+        (0..10).map(episode).collect()
+    };
+    save_twice(&t, episodes);
+    assert_eq!(t.titles().len(), 10);
+}
+
+#[test]
+fn changelog_entries_that_differ_in_the_fragment_stay_apart() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let versions = || {
+        let version = |n| NewItem {
+            link: Some(url(&format!("https://app.example/changelog#v{n}"))),
+            ..item(feed, &format!("Version {n}"))
+        };
+        (0..3).map(version).collect()
+    };
+    save_twice(&t, versions);
+    assert_eq!(t.titles().len(), 3);
+}
+
+#[test]
+fn a_feed_that_changes_all_its_ids_gives_no_new_articles() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let titles = ["One  Two", "Three", "Four"];
+    let entry = |n: usize, prefix: &str, title: &str| {
+        let mut new = item(feed, &format!("{n}"));
+        new.item_key = format!("{prefix}{n}");
+        new.metadata.title = sourced(title.into(), Origin::Feed);
+        new
+    };
+    let first: Vec<_> = (0..3)
+        .map(|n| t.created(entry(n, "old-", titles[n])))
+        .collect();
+    for prefix in ["new-", "newer-"] {
+        for (n, id) in first.iter().enumerate() {
+            let saved = t.store.save_item(entry(n, prefix, titles[n])).unwrap();
+            assert_eq!(saved, Saved::Unchanged(*id));
+        }
+    }
+    // Only case and spaces differ, so it is an edit of the same article. Later IDs see that edit.
+    let edited = |prefix| t.store.save_item(entry(0, prefix, " one TWO ")).unwrap();
+    assert_eq!(edited("newest-"), Saved::Updated(first[0]));
+    assert_eq!(edited("latest-"), Saved::Unchanged(first[0]));
+    assert_eq!(t.titles().len(), 3);
+}
+
+#[test]
+fn a_new_item_id_without_a_title_is_a_new_article() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    for key in ["a", "b"] {
+        t.created(NewItem {
+            metadata: Metadata::default(),
+            link: Some(url("https://podcast.example/")),
+            ..item(feed, key)
+        });
+    }
 }
 
 #[test]
@@ -505,6 +696,38 @@ fn adding_a_feed_twice_gives_the_same_feed() {
 }
 
 #[test]
+fn feeds_read_back_equal() {
+    let t = TestStore::new();
+    let link = url("https://z.example/feed?token=secret");
+    let first = Feed {
+        id: t.store.add_feed(&link, "Año").unwrap(),
+        url: link,
+        title: "Año".into(),
+    };
+    let second = t.feed("a");
+    assert_eq!(t.store.feed(first.id).unwrap().as_ref(), Some(&first));
+    let feeds = t.store.feeds().unwrap();
+    assert_eq!(feeds.len(), 2);
+    assert_eq!((&feeds[0], feeds[1].id), (&first, second));
+    assert_eq!(t.store.feed(Uuid::now_v7()).unwrap(), None);
+}
+
+#[test]
+fn a_feeds_address_stays_out_of_logs() {
+    let feed = Feed {
+        id: Uuid::now_v7(),
+        url: url("https://a.example/feed?token=secret"),
+        title: "Paid podcast".into(),
+    };
+    let logged = format!("{feed:?}");
+    assert!(logged.contains("Paid podcast"));
+    assert!(
+        !logged.contains("secret") && !logged.contains("a.example"),
+        "{logged}"
+    );
+}
+
+#[test]
 fn fetch_state_reads_back_equal() {
     let t = TestStore::new();
     let (feed, other) = (t.feed("a"), t.feed("b"));
@@ -529,6 +752,8 @@ fn unknown_ids_are_not_found() {
     let state = FetchState::default();
     for result in [
         t.store.mark_read(id),
+        t.store
+            .save_page(id, Metadata::default(), vec![], vec![], String::new()),
         t.store.save_item(item(id, "a")).map(|_| ()),
         t.store.fetch_state(id).map(|_| ()),
         t.store.set_fetch_state(id, &state),

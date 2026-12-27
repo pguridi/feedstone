@@ -228,11 +228,17 @@ pub fn clean_tags(raw: impl IntoIterator<Item = String>) -> Vec<PublisherTag>;
 pub struct Store { /* private */ }
 pub struct NewItem { pub feed_id: Uuid, pub item_key: String, pub link: Option<Url>,
     pub metadata: Metadata, pub tags: Vec<PublisherTag>, pub blocks: Vec<Block>, pub text: String }
+pub struct Feed { pub id: Uuid, pub url: Url, pub title: String }   // Debug leaves out the address
+pub enum ContentSource { Feed, Page }
 pub enum Saved { Created(Uuid), Updated(Uuid), Unchanged(Uuid) }
 impl Store {
     pub fn open(path: &Path) -> Result<Store, StoreError>;
     pub fn add_feed(&self, url: &Url, title: &str) -> Result<Uuid, StoreError>;
+    pub fn feed(&self, id: Uuid) -> Result<Option<Feed>, StoreError>;
+    pub fn feeds(&self) -> Result<Vec<Feed>, StoreError>;
     pub fn save_item(&self, item: NewItem) -> Result<Saved, StoreError>;
+    pub fn save_page(&self, article: Uuid, metadata: Metadata, tags: Vec<PublisherTag>,
+        blocks: Vec<Block>, text: String) -> Result<(), StoreError>;
     pub fn article(&self, id: Uuid) -> Result<Option<Article>, StoreError>;
     pub fn latest(&self, limit: u32) -> Result<Vec<ArticleSummary>, StoreError>;
     pub fn mark_read(&self, id: Uuid) -> Result<(), StoreError>;
@@ -242,17 +248,21 @@ impl Store {
 pub fn normalize_link(url: &Url) -> String;
 ```
 
-`Article` holds the ID, metadata, tags and blocks. `ArticleSummary` holds the ID, title, site name, sort date and read state. Both list only tags that are not site-wide.
+`Article` holds the ID, feed ID, item key, link, metadata, tags, blocks, `content_source: ContentSource` and `page_outdated: bool`. `ArticleSummary` holds the ID, title, site name, sort date, read state and tags. Both list only tags that are not site-wide.
 
-Tables: about articles `feed`, `article`, `article_content`, `article_author`, `article_tag`, `item`; about the user `subscription`, `item_state`; local `fetch_state`. User tables have a UUIDv7 ID, `updated_at`, `device_id` and `deleted_at`. `item` links a feed's entry to an article, so 1c can merge sources without a new design.
+What the feed last said is kept apart from the article's content. `item` stores a fingerprint of the feed's last entry, and `save_item` compares with that, so an unchanged entry is `Unchanged` even when the article holds its full page. `save_page` replaces the content, metadata and tags with those of the page, and keeps the read state. When the entry changes later, the article keeps them, `save_item` returns `Updated`, and `page_outdated` is set until the next `save_page`.
+
+A new item ID is the same article only when the normalized link and the title both match an item of the same feed, ignoring case and repeated spaces in the title. Without a title it is a new article.
+
+Tables: about articles `feed`, `article`, `article_content`, `article_author`, `article_tag`, `item`; about the user `subscription`, `item_state`; local `fetch_state` and `device`, which holds this device's ID. User tables have a UUIDv7 ID, `updated_at`, `device_id` and `deleted_at`. `item` links a feed's entry to an article, so 1c can merge sources without a new design.
 
 Notes from Task 2: `convert` asks `keep` about every element and text node, and `false` drops it with everything inside. `parse_page` does not check the size and never returns `TooLarge`: the fetch limit covers that.
 
-- [ ] **Step 1:** Write failing tests: saved metadata, origins, authors in order, tags and blocks read back equal; the same item twice is `Unchanged`; an edited item is `Updated` and stays read; a new item ID with the same normalized link gives no second article; `normalize_link` removes `utm_*`, `fbclid` and the fragment but keeps `?id=5`; a title of `'); DROP TABLE article;--` reads back unchanged; a tag on 6 of 10 items is hidden and on 5 of 10 is shown, and with 9 items nothing is hidden; opening a version 1 database with a test-only second migration keeps the data and leaves a backup file beside it; if that migration fails, the version 1 data still opens; `latest` orders by `sort_date`.
-- [ ] **Step 2:** Run `cargo test -p feedstone-core --test store`. Expected: FAIL to compile.
-- [ ] **Step 3:** Implement. `normalize_link` builds on `extract::metadata::without_tracking`, which removes the fragment and tracking parameters. On open: WAL, foreign keys on, `SQLITE_DBCONFIG_DEFENSIVE` on, `SQLITE_DBCONFIG_TRUSTED_SCHEMA` off. Never enable extension loading. Site-wide tags are worked out when reading, over the feed's latest 50 items, so the rule can change without touching stored data.
-- [ ] **Step 4:** Run the tests and `scripts/check-rules.sh`. Expected: PASS.
-- [ ] **Step 5:** Commit `feat: store articles, metadata and read state`.
+- [x] **Step 1:** Write failing tests: saved metadata, origins, authors in order, tags and blocks read back equal; the same item twice is `Unchanged`; an edited item is `Updated` and stays read; a new item ID with the same normalized link and title gives no second article, also when a feed changes all its IDs; ten podcast entries that link to one page, and changelog entries that differ only in the fragment, stay apart; `save_page` replaces the content and keeps the read state; after it, an unchanged entry is `Unchanged` and an edited one keeps the page and sets `page_outdated`, which the next `save_page` clears; feeds, and an article's link, feed and item key, read back equal; `normalize_link` removes `utm_*`, `fbclid` and the fragment but keeps `?id=5`; a title of `'); DROP TABLE article;--` reads back unchanged; a tag on 6 of 10 items is hidden and on 5 of 10 is shown, and with 9 items nothing is hidden; opening a version 1 database with a test-only second migration keeps the data and leaves a backup file beside it; if that migration fails, the version 1 data still opens; `latest` orders by `sort_date`.
+- [x] **Step 2:** Run `cargo test -p feedstone-core --test store`. Expected: FAIL to compile.
+- [x] **Step 3:** Implement. `normalize_link` builds on `extract::metadata::without_tracking`, which removes the fragment and tracking parameters. On open: WAL, foreign keys on, `SQLITE_DBCONFIG_DEFENSIVE` on, `SQLITE_DBCONFIG_TRUSTED_SCHEMA` off. Never enable extension loading. Site-wide tags are worked out when reading, over the feed's latest 50 items, so the rule can change without touching stored data.
+- [x] **Step 4:** Run the tests and `scripts/check-rules.sh`. Expected: PASS.
+- [x] **Step 5:** Commit `feat: store articles, metadata and read state`.
 
 ### Task 6: Safe fetching
 
@@ -322,9 +332,10 @@ pub async fn refresh(feed: Uuid, f: &Fetcher, s: &Store) -> Result<Refresh, Pipe
 pub async fn load_full(article: Uuid, f: &Fetcher, s: &Store) -> Result<(), PipelineError>;
 ```
 
-- [ ] **Step 1:** Write failing `wiremock` tests: subscribing to a page's address finds its feed; a second refresh sends the ETag and changes nothing on 304; `load_full` replaces an excerpt with the page, merges metadata, and combines page and feed tags; a bot check, a 403 or a shorter page keeps the feed's text; a 500 keeps old items and sets a later `next_at`; `Retry-After` is respected; a page redirecting to another site never replaces the article's text.
+- [ ] **Step 1:** Write failing `wiremock` tests: subscribing to a page's address finds its feed; a second refresh sends the ETag and changes nothing on 304; `load_full` replaces an excerpt with the page, merges metadata, and combines page and feed tags; a refresh after it keeps the page; an edited entry makes the next `load_full` fetch the page again; a bot check, a 403 or a shorter page keeps the feed's text; a 500 keeps old items and sets a later `next_at`; `Retry-After` is respected; a page redirecting to another site never replaces the article's text.
 - [ ] **Step 2:** Run `cargo test -p feedstone-core --test pipeline`. Expected: FAIL to compile.
 - [ ] **Step 3:** Implement. Backoff after failures: 30 minutes, doubling up to 24 hours. Also:
+  - `refresh` gets the feed's link from `Store::feed`. `load_full` gets the article's link from `Store::article`, and saves the page with `save_page`, never `save_item`. It fetches when `content_source` is `Feed` or `page_outdated` is true.
   - HTTP failures arrive as `Ok(Response)` with an empty body, so check `status` first. Cap `Retry-After` at 24 hours.
   - Store `etag` and `last_modified` only when `final_url` has the same origin as the feed's link. Test it with a feed that redirects to another site.
   - Keep the feed's link as the user gave it. `final_url` no longer has a user name or password.

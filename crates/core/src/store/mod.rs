@@ -15,8 +15,8 @@ use rusqlite::{Connection, ffi};
 use url::Url;
 use uuid::Uuid;
 
-pub use articles::{Article, ArticleSummary, NewItem, Saved, normalize_link};
-pub use feeds::FetchState;
+pub use articles::{Article, ArticleSummary, ContentSource, NewItem, Saved, normalize_link};
+pub use feeds::{Feed, FetchState};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {

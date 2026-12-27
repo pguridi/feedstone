@@ -43,11 +43,15 @@ CREATE TABLE article (
 CREATE INDEX article_by_date ON article (sort_date DESC, id DESC);
 
 CREATE TABLE article_content (
-    article_id   BLOB PRIMARY KEY REFERENCES article (id) ON DELETE CASCADE,
-    block_format INTEGER NOT NULL,
+    article_id    BLOB PRIMARY KEY REFERENCES article (id) ON DELETE CASCADE,
+    -- Where the content, metadata and tags came from: 'feed' or 'page'.
+    source        TEXT NOT NULL,
+    -- The feed's entry changed after the page was saved.
+    page_outdated INTEGER NOT NULL DEFAULT 0,
+    block_format  INTEGER NOT NULL,
     -- JSON.
-    blocks       TEXT NOT NULL,
-    text         TEXT NOT NULL
+    blocks        TEXT NOT NULL,
+    text          TEXT NOT NULL
 ) STRICT;
 
 CREATE TABLE article_author (
@@ -73,9 +77,13 @@ CREATE TABLE item (
     article_id      BLOB NOT NULL REFERENCES article (id) ON DELETE CASCADE,
     link            TEXT,
     normalized_link TEXT,
+    -- The title without case and repeated spaces. Null when there is none.
+    title_key       TEXT,
+    -- Of what the feed last said, because the article may hold its page instead.
+    fingerprint     INTEGER NOT NULL,
     PRIMARY KEY (feed_id, item_key)
 ) STRICT;
-CREATE INDEX item_by_link ON item (feed_id, normalized_link);
+CREATE INDEX item_by_link ON item (feed_id, normalized_link, title_key);
 CREATE INDEX item_by_article ON item (article_id);
 
 -- Facts about the user. `deleted_at` marks a deletion, so that it can be synced.
