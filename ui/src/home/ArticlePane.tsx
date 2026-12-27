@@ -1,13 +1,15 @@
 import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
-import type { Command } from "../commands/commands";
+import type { Commands } from "../commands/commands";
 import { shortcutLabel } from "../keyboard/shortcuts";
 import type { LayoutProps } from "../layouts/types";
+import type en from "../locales/en.json";
 
-function ActionButton({ command: { id, icon: Icon, keys, enabled, pressed, run } }: { command: Command }) {
+function ActionButton({ id, commands }: { id: keyof typeof en.commands.buttons; commands: Commands }) {
+  const { icon: Icon, keys, enabled, pressed, run } = commands[id];
   const { t } = useTranslation();
-  const name = t(`commands.buttons.${id as "done" | "save" | "original"}`);
+  const name = t(`commands.buttons.${id}`);
   return (
     <Button
       variant="ghost"
@@ -46,9 +48,9 @@ export function ArticlePane({ selection, commands, Reader, onBack }: Omit<Layout
           onBack={onBack}
           actions={
             <>
-              <ActionButton command={commands.save} />
-              <ActionButton command={commands.original} />
-              <ActionButton command={commands.done} />
+              <ActionButton id="save" commands={commands} />
+              <ActionButton id="original" commands={commands} />
+              <ActionButton id="done" commands={commands} />
             </>
           }
         />

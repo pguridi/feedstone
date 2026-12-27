@@ -33,5 +33,5 @@ export function App() {
 
   // Without settings the defaults do. Before they arrive, the layout is not known.
   if (!settings && !failed) return null;
-  return <Main layout={settings?.layout ?? "one_list"} />;
+  return <Main layout={settings?.layout} />;
 }

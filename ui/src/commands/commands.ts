@@ -43,7 +43,7 @@ const fixed: Record<CommandId, Fixed> = {
   settings: { icon: SettingsIcon, keys: ["mod+,"] },
 };
 
-export const commandIds = Object.keys(fixed) as CommandId[];
+const commandIds = Object.keys(fixed) as CommandId[];
 
 /** Joins what an action does now with what never changes about it. */
 export function makeCommands(

@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { ArticleList } from "../home/ArticleList";
 import { ArticlePane } from "../home/ArticlePane";
+import { Message } from "../home/Message";
 import { shortcutLabel } from "../keyboard/shortcuts";
 import type { LayoutProps } from "./types";
 
@@ -17,9 +18,7 @@ export function ThreePanes({ list, selection, commands, Reader }: LayoutProps) {
           <ArticlePane selection={selection} commands={commands} Reader={Reader} />
         ) : (
           selection.selectedId !== null && (
-            <p className="grid h-full place-items-center p-8 text-center text-muted-foreground">
-              {t("layouts.nothing_open", { key: shortcutLabel("enter") })}
-            </p>
+            <Message text={t("layouts.nothing_open", { key: shortcutLabel(commands.open.keys[0]!) })} />
           )
         )}
       </div>

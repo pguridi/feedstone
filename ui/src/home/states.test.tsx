@@ -1,27 +1,14 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
-import type { Home } from "../api";
+import type { Api } from "../api";
 import { createSampleApi } from "../api/sample";
 import i18n from "../i18n";
-import { card, feed, manyArticles, pagedHome, press, ready, rows, selectedRow, setUpBrowser, showMain } from "./testing";
+import { card, feed, home, manyArticles, pagedHome, press, ready, rows, selectedRow, setUpBrowser, showMain } from "./testing";
 
 setUpBrowser();
 
-const home = (changes: Partial<Home> = {}): Home => ({
-  priority: [], rest: [], next: null, canShowMore: false, ...changes,
-});
-
-/** Runs the listeners of `onArticlesChanged` on request. */
-function announcer() {
-  const listeners = new Set<() => void>();
-  return {
-    onArticlesChanged: (callback: () => void) => {
-      listeners.add(callback);
-      return () => void listeners.delete(callback);
-    },
-    announce: () => act(async () => listeners.forEach((listener) => listener())),
-  };
-}
+/** Tells the app that its articles changed. */
+const announce = (api: Api) => act(() => api.refresh());
 
 test("Priority shows how many are left and can show more", async () => {
   const { api, user } = showMain();
@@ -128,10 +115,10 @@ test("a change that is not stored is taken back, with a message", async () => {
 });
 
 test("more articles that fail to load can be tried again", async () => {
-  const home = pagedHome(30, 20);
+  const pages = pagedHome(30, 20);
   let fail = true;
   const { user } = showMain({
-    home: (cursor) => (cursor && fail ? Promise.reject("storage") : home(cursor)),
+    home: (cursor) => (cursor && fail ? Promise.reject("storage") : pages(cursor)),
   });
   await screen.findAllByRole("listitem");
   press("j", 19);
@@ -143,37 +130,33 @@ test("more articles that fail to load can be tried again", async () => {
 });
 
 test("new articles appear without moving the selection", async () => {
-  const { announce, onArticlesChanged } = announcer();
   let rest = [card("a"), card("b"), card("c")];
-  const { user } = showMain({ onArticlesChanged, home: async () => home({ rest }) });
+  const { api, user } = showMain({ home: async () => home({ rest }) });
   await screen.findAllByRole("listitem");
   await user.keyboard("j");
   rest = [card("new"), ...rest];
-  await announce();
+  await announce(api);
   expect(screen.getByText("Title new")).toBeVisible();
   expect(selectedRow()).toHaveTextContent("Title b");
 });
 
 test("pages already loaded stay after new articles arrive", async () => {
-  const { announce, onArticlesChanged } = announcer();
-  showMain({ onArticlesChanged, home: pagedHome(90, 40) });
+  const { api } = showMain({ home: pagedHome(90, 40) });
   await screen.findAllByRole("listitem");
   press("j", 30);
   await act(async () => {});
   press("j", 20);
   expect(selectedRow()).toHaveTextContent("Title 50");
-  await announce();
+  await announce(api);
   press("j", 1);
   expect(selectedRow()).toHaveTextContent("Title 51");
 });
 
 test("a list that was requested before an item was done does not bring it back", async () => {
-  const { announce, onArticlesChanged } = announcer();
   const base = createSampleApi(manyArticles(12));
   let release = () => {};
   let slow = false;
-  const { user } = showMain({
-    onArticlesChanged,
+  const { api, user } = showMain({
     home: async (cursor) => {
       const found = await base.home(cursor);
       if (slow) await new Promise<void>((resolve) => (release = resolve));
@@ -182,7 +165,7 @@ test("a list that was requested before an item was done does not bring it back",
   }, "one_list", base);
   await screen.findAllByRole("listitem");
   slow = true;
-  await announce();
+  await announce(api);
   await user.keyboard("e");
   slow = false;
   await act(async () => release());
@@ -191,11 +174,10 @@ test("a list that was requested before an item was done does not bring it back",
 });
 
 test("undo works after the list was loaded again", async () => {
-  const { announce, onArticlesChanged } = announcer();
-  const { api, user } = showMain({ onArticlesChanged });
+  const { api, user } = showMain({});
   const cards = await ready(api);
   await user.keyboard("e");
-  await announce();
+  await announce(api);
   await user.keyboard("z");
   await waitFor(() => expect(selectedRow()).toHaveTextContent(cards[0]!.title));
 });

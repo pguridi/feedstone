@@ -4,9 +4,10 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import type { Card } from "../api";
 import type { Commands } from "../commands/commands";
+import { shortcutLabel } from "../keyboard/shortcuts";
 import type { LayoutProps } from "../layouts/types";
 import { ArticleRow } from "./ArticleRow";
-import type { Empty, ListData, Section } from "./list";
+import type { Empty, Section } from "./list";
 import { Message } from "./Message";
 import { screenNames } from "./screens";
 
@@ -21,7 +22,7 @@ const HEADING = 44;
 const AHEAD = 30;
 
 /** Puts all sections in one sequence of rows, so that one virtual list can draw them. */
-function layOut({ sections, canShowMore, hasNext }: ListData) {
+function layOut(sections: Section[], canShowMore: boolean, hasNext: boolean) {
   const rows: Row[] = [];
   const blocks = sections.map((section): Block => {
     const { id, cards } = section;
@@ -74,7 +75,7 @@ export function ArticleList(props: Pick<LayoutProps, "list" | "selection" | "com
 function EmptyList({ reason, commands }: { reason: Empty; commands: Commands }) {
   const { t } = useTranslation();
   return (
-    <Message title={t(`home.empty.${reason}.title`)} text={t(`home.empty.${reason}.text`)}>
+    <Message title={t(`home.empty.${reason}.title`)} text={t(`home.empty.${reason}.text`, { key: shortcutLabel(commands.save.keys[0]!) })}>
       {reason === "no_feeds" && (
         <Button size="sm" onClick={commands.feeds.run}>{t("home.add_feed")}</Button>
       )}
@@ -94,7 +95,11 @@ function Rows({ list, selection, commands, compact = false }: Parameters<typeof 
   const { t } = useTranslation();
   const now = useNow();
   const scroller = useRef<HTMLDivElement>(null);
-  const { rows, blocks } = useMemo(() => layOut(list), [list]);
+  const { sections, canShowMore, hasNext, more, loadMore } = list;
+  const { rows, blocks } = useMemo(
+    () => layOut(sections, canShowMore, hasNext),
+    [sections, canShowMore, hasNext],
+  );
   const { selectedId, focus } = selection;
 
   // eslint-disable-next-line react-hooks/incompatible-library -- nothing from it is memoised here
@@ -116,16 +121,15 @@ function Rows({ list, selection, commands, compact = false }: Parameters<typeof 
   const items = virtual.getVirtualItems();
   const lastDrawn = items.at(-1)?.index ?? 0;
 
-  const { hasNext, more, loadMore } = list;
   useEffect(() => {
     if (hasNext && more === "idle" && lastDrawn >= rows.length - AHEAD) void loadMore();
   }, [hasNext, more, loadMore, lastDrawn, rows.length]);
 
   // Only when a command moved the selection: scrolling away with the mouse is allowed.
-  const handled = useRef(focus.count);
+  const handled = useRef(focus);
   useEffect(() => {
-    if (handled.current === focus.count) return;
-    handled.current = focus.count;
+    if (handled.current === focus) return;
+    handled.current = focus;
     if (focus.on !== "list") return;
     const index = rows.findIndex(({ key }) => key === selectedId);
     if (index < 0) return;

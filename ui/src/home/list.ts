@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import type { Card, FeedInfo } from "../api";
 import type { Articles } from "./useArticles";
 
@@ -22,19 +23,20 @@ function whyEmpty(feeds: FeedInfo[] | null): Empty {
   return "no_articles";
 }
 
-export function listData(articles: Articles): ListData {
+export function useListData(articles: Articles): ListData {
   const { view, status, priority, rest, feeds, canShowMore, hasNext, more, loadMore, reload } = articles;
   const isEmpty = status === "ready" && priority.length + rest.length === 0 && !hasNext && !canShowMore;
-  const sections: Section[] =
-    view === "saved"
-      ? [{ id: "saved", cards: rest }]
-      : [
-          { id: "priority", cards: priority },
-          ...(rest.length > 0 || hasNext ? [{ id: "everything_else" as const, cards: rest }] : []),
-        ];
+  const isShown = status === "ready" && !isEmpty;
+  // Stays the same while only the selection moves, so that a list does not lay out every row again.
+  const sections = useMemo((): Section[] => {
+    if (!isShown) return [];
+    if (view === "saved") return [{ id: "saved", cards: rest }];
+    const picks: Section = { id: "priority", cards: priority };
+    return rest.length > 0 || hasNext ? [picks, { id: "everything_else", cards: rest }] : [picks];
+  }, [isShown, view, priority, rest, hasNext]);
   return {
     view, status, canShowMore, hasNext, more, loadMore, reload,
-    sections: status === "ready" && !isEmpty ? sections : [],
+    sections,
     empty: !isEmpty ? null : view === "saved" ? "nothing_saved" : whyEmpty(feeds),
     priorityNote: feeds && !feeds.some(({ important }) => important) ? "no_important_feeds" : "caught_up",
   };

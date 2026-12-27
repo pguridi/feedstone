@@ -74,7 +74,7 @@
       },
       "nothing_saved": {
         "title": "Todavía no guardaste nada",
-        "text": "Pulsa S en un artículo para guardarlo aquí."
+        "text": "Pulsa {{key}} en un artículo para guardarlo aquí."
       }
     },
     "add_feed": "Agregar una fuente",

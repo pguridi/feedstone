@@ -73,7 +73,7 @@
       },
       "nothing_saved": {
         "title": "Nothing saved yet",
-        "text": "Press S on an article to keep it here."
+        "text": "Press {{key}} on an article to keep it here."
       }
     },
     "add_feed": "Add a feed",

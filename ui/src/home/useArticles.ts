@@ -41,6 +41,7 @@ export function useArticles(view: View) {
         let lists = start;
         while (lists.next && lists.rest.length < wanted) {
           lists = append(lists, await loadPage(api, view, lists.next));
+          if (request !== newest.current) return;
         }
         if (request !== newest.current) return;
         shown.current = lists.rest.length;
@@ -73,15 +74,17 @@ export function useArticles(view: View) {
     return { priority: show(current?.lists.priority), rest: show(current?.lists.rest) };
   }, [current, changes, view]);
 
-  const change = (id: string, values: Change) =>
-    setChanges((all) => new Map(all).set(id, { ...all.get(id), ...values }));
+  const change = (id: string, key: keyof Change, value: boolean) =>
+    setChanges((all) =>
+      all.get(id)?.[key] === value ? all : new Map(all).set(id, { ...all.get(id), [key]: value }),
+    );
 
-  async function store(id: string, values: Change, before: Change, write: Promise<void>) {
-    change(id, values);
+  async function store(id: string, key: keyof Change, value: boolean, write: Promise<void>) {
+    change(id, key, value);
     try {
       await write;
     } catch (error) {
-      change(id, before);
+      change(id, key, !value);
       throw error;
     }
   }
@@ -120,11 +123,11 @@ export function useArticles(view: View) {
       return load();
     },
     showMore: () => load(() => api.morePriority()),
-    markRead: (id: string) => change(id, { read: true }),
+    markRead: (id: string) => change(id, "read", true),
     /** Rejects when it is not stored, after taking the change back. */
-    setSaved: (id: string, saved: boolean) => store(id, { saved }, { saved: !saved }, api.setSaved(id, saved)),
+    setSaved: (id: string, saved: boolean) => store(id, "saved", saved, api.setSaved(id, saved)),
     setDone: async (id: string, done: boolean) => {
-      await store(id, { done }, { done: !done }, api.setDone(id, done));
+      await store(id, "done", done, api.setDone(id, done));
       // The list may have been loaded again without it.
       if (!done) await load();
     },

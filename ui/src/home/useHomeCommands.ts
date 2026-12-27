@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { useApi } from "../api/context";
 import { type Commands, makeCommands } from "../commands/commands";
-import type { Screen } from "./screens";
+import { type Screen, viewOf } from "./screens";
 import type { Articles } from "./useArticles";
 import type { Selection } from "./useSelection";
 
@@ -22,22 +22,22 @@ export function useHomeCommands(
   const [finished, setFinished] = useState<string[]>([]);
   const [refreshing, setRefreshing] = useState(false);
 
-  const hasList = screen === "home" || screen === "saved";
+  const hasList = viewOf(screen) !== null;
   const target = hasList ? selection.target : null;
   const isOpen = selection.openId !== null;
 
   const fail = (text: string) => void toast.error(text, { id: MESSAGE, action: undefined });
   const forget = (id: string) => setFinished((ids) => ids.filter((other) => other !== id));
+  const remember = (id: string) => setFinished((ids) => [...ids.filter((other) => other !== id), id]);
 
   async function undo(id: string) {
     forget(id);
     toast.dismiss(MESSAGE);
-    const stored = articles.setDone(id, false);
     try {
-      await stored;
+      await articles.setDone(id, false);
       selection.select(id);
     } catch {
-      setFinished((ids) => [...ids, id]);
+      remember(id);
       fail(t("home.not_stored"));
     }
   }
@@ -46,7 +46,7 @@ export function useHomeCommands(
     const next = selection.neighbour(id);
     if (isOpen) selection.close();
     if (next) selection.select(next.id);
-    setFinished((ids) => [...ids.filter((other) => other !== id), id]);
+    remember(id);
     toast(t("home.marked_done"), {
       id: MESSAGE,
       duration: 6000,

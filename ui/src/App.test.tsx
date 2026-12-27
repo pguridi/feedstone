@@ -4,7 +4,7 @@ import { App } from "./App";
 import type { Api } from "./api";
 import { ApiContext } from "./api/context";
 import { createSampleApi } from "./api/sample";
-import { setUpBrowser } from "./home/testing";
+import { home, setUpBrowser } from "./home/testing";
 import i18n from "./i18n";
 
 setUpBrowser();
@@ -41,7 +41,7 @@ test("the language and theme from settings are used", async () => {
 });
 
 test("an empty Home says so", async () => {
-  show({ home: async () => ({ priority: [], rest: [], next: null, canShowMore: false }) });
+  show({ home: async () => home() });
   expect(await screen.findByText("Nothing to read yet")).toBeVisible();
 });
 

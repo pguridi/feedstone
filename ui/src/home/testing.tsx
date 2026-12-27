@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import { afterEach, beforeAll, vi } from "vitest";
-import type { Api, Card, FeedInfo } from "../api";
+import type { Api, Card, FeedInfo, Home } from "../api";
 import { ApiContext } from "../api/context";
 import { createSampleApi } from "../api/sample";
 import { type SampleArticle, sampleArticles } from "../api/sample-articles";
@@ -84,13 +84,17 @@ export function card(id: string, changes: Partial<Card> = {}): Card {
   };
 }
 
+export function home(changes: Partial<Home> = {}): Home {
+  return { priority: [], rest: [], next: null, canShowMore: false, ...changes };
+}
+
 /** An API with `count` articles in everything else, in small pages, so that tests need few key presses. */
 export function pagedHome(count: number, size: number): Api["home"] {
   const cards = Array.from({ length: count }, (_, i) => card(`${i}`));
   return async (cursor) => {
     const start = Number(cursor);
     const next = start + size < count ? `${start + size}` : null;
-    return { priority: [], rest: cards.slice(start, start + size), next, canShowMore: false };
+    return home({ rest: cards.slice(start, start + size), next });
   };
 }
 

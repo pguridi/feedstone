@@ -74,7 +74,7 @@
       },
       "nothing_saved": {
         "title": "Nada salvo ainda",
-        "text": "Pressione S em um artigo para guardá-lo aqui."
+        "text": "Pressione {{key}} em um artigo para guardá-lo aqui."
       }
     },
     "add_feed": "Adicionar uma fonte",
