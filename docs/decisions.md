@@ -1,0 +1,22 @@
+# Decisions
+
+What was decided and why. Add a row when the owner decides something; mark a replaced row as superseded instead of deleting it.
+
+| Date | Decision | Why |
+|---|---|---|
+| 2026-12-27 | Local-first, no account, full use without AI | No subscription just to read; the user brings their own key |
+| 2026-12-27 | No code from Chaski (GPL-3.0) or Folo (AGPL-3.0); no GPL or AGPL dependencies yet | Keeps the licence choice open |
+| 2026-12-27 | Articles become blocks; no HTML in the UI | Sanitizers and Tauri both had bypasses in 2026; this removes the class of bug |
+| 2026-12-27 | Plain SQLite, vectors in a normal table | Mature, and runs on a NAS. Turso Database is pre-1.0; sqlite-vector can be added later without moving data |
+| 2026-12-27 | Article facts and user facts stored separately | Labels may be shared one day; personal data never is by default |
+| 2026-12-27 | Fixed topic list plus free tags | Shared labels need a common vocabulary |
+| 2026-12-27 | Our code ranks; AI only labels | An article cannot talk its way to the top |
+| 2026-12-27 | Local multilingual embeddings, on by default | Good ranking without a key, tokens, or sending text away |
+| 2026-12-27 | Priority is a daily set of up to 10 | A list that refills can never be finished |
+| 2026-12-27 | One list and Three panes, chosen in settings | The owner wants both, and room for more layouts |
+| 2026-12-27 | YouTube inline through its official player | Its terms forbid native playback. Falls back to a separate window if the test fails |
+| 2026-12-27 | Original pages open in the browser | Keeps untrusted pages out of the app |
+| 2026-12-27 | English, Spanish and Portuguese from the start | Retrofitting translation is expensive |
+| 2026-12-27 | Portable from the start, macOS first | Windows and Linux are planned |
+| 2026-12-27 | Architecture supports plugins from the start, sources first | Others should be able to add sources and features |
+| 2026-12-27 | Core separate from Tauri, sync-ready data | A server is planned |

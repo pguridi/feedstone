@@ -1,0 +1,19 @@
+# Glossary
+
+Use these words in code, docs and the interface.
+
+| Term | Meaning |
+|---|---|
+| Source | Where items come from: a feed, channel, podcast or account |
+| Plugin | An add-on written by someone else that uses the same contract as built-in sources |
+| Item | One entry in one source |
+| Article | What the user sees. Several items linking to the same page merge into one article |
+| Block | One typed piece of an article, such as a paragraph or image |
+| Topic | A label from the fixed list that ships with the app |
+| Tag | A free-form label added by AI |
+| Label | A topic or tag on an article |
+| Priority | The daily set of up to 10 picks |
+| Everything else | All other new articles, newest first |
+| Done | Finished with; leaves both lists. Different from read, which only means opened |
+| Digest | The daily briefing at the top of Home |
+| Summary | A short version of one article |

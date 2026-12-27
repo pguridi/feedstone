@@ -1,0 +1,280 @@
+# feedstone v1 design
+
+Status: draft for approval. Date: 2026-12-27. "feedstone" is a codename.
+
+Decisions made by the owner are stated plainly. Choices made by the author of this document are marked **[call]** and can be changed without reopening the scope.
+
+## 1. Intent
+
+feedstone is an open, local-first take on daily.dev, starting on macOS. You pick topics, your own AI labels what comes in, and you get a feed built for you.
+
+Why it exists:
+- daily.dev aggregates and classifies well, but it is closed.
+- Reading should not need a subscription. The owner already pays for AI tokens and wants to use them here.
+- Long term, article labels could become shared, distributed metadata that benefits everyone without a company in the middle.
+
+It is for the owner first, and open-sourced later. The repo is private for now.
+
+**v1 is done when** the owner has used it instead of daily.dev for two weeks and does not want to go back.
+
+## 2. Goals, non-goals, anti-goals
+
+**Goals**
+- One place for every supported source, with a short priority list worth finishing.
+- An excellent reading experience.
+- Fully usable with no API key and no account.
+- Safe by construction against hostile content.
+- A core that a future server can reuse.
+- Multilingual from the first screen: English, Spanish and Portuguese, with more to come.
+- Portable: Windows and Linux desktop versions will follow.
+
+**Not in v1, but prepared for**
+- Server (self-hosted on a NAS, or cloud) for cross-device sync and 24x7 fetching. Logging in later must upload existing local data, including read state, not start empty.
+- Auto-translation.
+- Shared labels and other community features.
+- More layouts.
+- Plugins written by other people, starting with new sources (section 6).
+- Windows and Linux.
+- Highlights.
+- Native OS notifications. None are implemented in v1. The first is likely "update available".
+
+What comes later, and which sources are excluded, is in [the roadmap](../../roadmap.md).
+
+**Anti-goals.** v1 has failed, even if it works, if:
+- it needs our server, or stops being useful without AI;
+- it spends tokens the user did not agree to;
+- a hostile article can run code, read keys, or trigger actions;
+- it contains code from Chaski or Folo.
+
+## 3. Constraints
+
+- v1 ships on macOS only, built to be portable (section 12). Rust, Tauri v2, shadcn. **[call]** macOS 14 or later, Apple Silicon first; React, TypeScript, Vite and Tailwind for the UI.
+- Tauri 2.12.1 or later, for IPC fixes and fullscreen without private APIs.
+- No code from Chaski (GPL-3.0) or Folo (AGPL-3.0). Contributors, including AI agents, must not open their source. Their READMEs and public docs are fine.
+- No GPL or AGPL dependencies until a licence is chosen, before the first public release. This rules out `article_scraper`.
+- Nothing is fetched from daily.dev.
+
+## 4. Approaches considered
+
+**How articles reach the screen**
+
+| Approach | Trade-off |
+|---|---|
+| 1. Sanitize HTML and insert it | Simplest, but one sanitizer bypass runs code inside the app |
+| 2. Sandboxed frame without scripts | Contained, but shortcuts, themes and highlights get harder |
+| **3. Articles as blocks, no HTML in the UI (chosen)** | Removes the class of bug. Unusual layouts are simplified |
+
+Chosen because recent bypasses in both ammonia and Tauri show that neither layer should be the only defence. Blocks also suit typography settings, per-paragraph translation and clean AI input.
+
+**Preparing for the server**
+
+| Approach | Trade-off |
+|---|---|
+| Ignore it | Fastest now, costly rewrite later |
+| **Separate core and sync-ready data (chosen)** | Small cost now, no server code |
+| Build the server now | Delays daily use |
+
+**Plugins**
+
+| Approach | Trade-off |
+|---|---|
+| Add them later | Built-in sources grow private shortcuts, and opening them up means a rewrite |
+| **Plugin-shaped sources now, outside plugins later (recommended)** | The contract is proven by our own sources before others depend on it |
+| Full plugin system in v1 | Delays daily use, and freezes a public contract before we know it is right |
+
+**Database:** plain SQLite was chosen over libSQL (its README points new projects to Turso Database) and Turso Database (pre-1.0, experimental full-text search, vector index still on the roadmap). sqlite-vector can be added later without moving data.
+
+## 5. Structure
+
+```
+internet -> core: fetch -> parse -> blocks -> store (SQLite)
+                                      |-> embed (local model)
+                                      |-> AI worker: text in, checked data out
+UI: draws blocks, calls a short list of commands
+```
+
+| Part | Responsibility | Must not |
+|---|---|---|
+| `crates/core` | Fetching, parsing, storage, ranking, embeddings, AI | Depend on Tauri |
+| `crates/desktop` | Tauri shell: commands, menu bar, credential store, media protocol, player page | Contain business logic |
+| `ui/` | Rendering and input | Reach the network, files, SQL or keys |
+
+Core modules: `sources`, `fetch`, `extract`, `store`, `search`, `embed`, `ai`, `rank`. Only `store` contains SQL. Secrets reach core through a trait. On macOS `desktop` implements it with Keychain; other platforms and the server supply their own.
+
+## 6. Sources
+
+One feed engine, plus resolvers that turn a pasted link into a feed.
+
+**Every built-in source uses the same contract that plugins will use later.** A source never touches the network, the database or keys:
+1. It says which links it recognises and which settings it needs.
+2. It says what to fetch.
+3. Core fetches it, under all the usual limits and address rules.
+4. The source turns the response into items and blocks, which core checks like any other outside content.
+
+Outside plugins are not loaded in v1. **[call]** The plan for them:
+- They run as WebAssembly in a sandbox with memory and time limits, so one plugin file works on every platform and on the server.
+- Each declares the sites it needs, and the user approves the list. Core adds any credentials, only for those sites; the plugin never sees them.
+- They cannot add code to the UI. Settings are declared as data and drawn by the app.
+- The contract has a version number. Other plugin types, such as exporters, come after sources.
+
+| Source | Method |
+|---|---|
+| RSS, Atom, JSON Feed | Direct, with auto-discovery from a page URL |
+| YouTube channels, podcasts, Bluesky, Mastodon, GitHub releases, arXiv, Substack, Medium | Public feed derived from the link |
+| Hacker News | Feed, plus the public API for points |
+
+- Podcast search by name uses Apple's public search. **[call]**
+- Respect ETag, Last-Modified and Retry-After. Default refresh 30 minutes, adaptive between 15 minutes and 24 hours. arXiv: one request per 3 seconds. **[call]**
+- YouTube feeds hold about 15 items and sometimes return 404, so retry before showing an error.
+- Substack's terms ban scraping, so only its feed is used; full-page fetching is off there.
+- OPML import and export. This is v1's only sharing feature.
+- **Private feeds** (such as paid podcasts with a token in the URL) are supported. Their URLs are treated as secrets: redacted from logs, never in shareable data, and left out of OPML exports unless the user includes them. Likely tokens are detected, and the user can mark any feed private. **[call]**
+- **Starter lists:** on first run the user picks topics and is subscribed to a bundled list of good public feeds for each, in the languages they read.
+
+Fetching continues in the menu bar after the window closes, with optional launch at login. It catches up after sleep. Gaps while the Mac is off are accepted.
+
+## 7. From page to blocks
+
+1. Fetch the feed. The item's own content becomes the first version.
+2. If the feed only has an excerpt, fetch the full page when the item is opened or saved. A per-feed option fetches always.
+3. Extract the article with `dom_smoothie`.
+4. Convert it to blocks through an allowlist. Anything unknown is reduced to its text or dropped.
+5. Detect the language.
+6. Save blocks and plain text, update the search index, queue the embedding.
+
+Blocks: paragraph, heading, list, quote, code, image with caption, table, divider, video, audio. Inline: text, strong, emphasis, code, link, line break, subscript, superscript. Each block has a stable ID within its article version, for later translation. Block format has a version number. **[call]**
+
+ammonia is not used: no HTML survives this step, so there is nothing to sanitize. **[call]**
+
+If extraction fails or a page is paywalled, show the excerpt and a link. "View original" always opens the default browser.
+
+**Retention:** blocks and text forever. Compressed original pages for 30 days, permanently for saved items, so they can be extracted again. Images for 30 days, permanently for saved items.
+
+## 8. Data
+
+SQLite through `rusqlite`, with bundled SQLite, WAL mode and FTS5.
+
+The central rule: **facts about an article and facts about the user live in separate tables.** The first could be shared one day; the second never is without a separate opt-in.
+
+| Group | Tables (indicative) |
+|---|---|
+| About articles | `feed`, `article`, `article_content`, `label`, `summary`, `embedding` |
+| About the user | `subscription`, `folder`, `item_state`, `feedback`, `interest`, `setting` |
+| Local only | `raw_page`, `image_cache`, `job`, `ai_usage` |
+
+- `label`, `summary` and `embedding` record the model, prompt version and time. Summaries are keyed by language. Translations will use the same pattern and stay private, because a full translation is a copy of someone's work.
+- **Merging:** items that link to the same page are shown as one article, listing every source. Hacker News items merge into the page they link to.
+  - The match uses the item's link after redirects and removal of tracking parameters. A page's own canonical tag counts only within the same site, so nobody can claim another site's article. **[call]**
+  - Content comes from the page itself, or from a feed on the same site. Another site's feed text never replaces it. **[call]**
+  - Read, done, saved and feedback belong to the merged article. When two merge later, any "saved" or "done" is kept. Unsubscribing keeps saved articles. **[call]**
+- Sync readiness: user tables have UUIDv7 IDs, an update time, a device ID, and deletions kept as markers. Articles are identified across devices by their normalized link, or by a hash of feed and item ID when there is none. No sync code in v1. **[call]**
+- To sync later: subscriptions, folders, read and saved state, highlights once they exist, settings, AI results. Never API keys. One person per account.
+- Database migrations run in a transaction after an automatic backup. **[call]**
+
+**Search:** full-text in v1 behind an interface. It uses the trigram tokenizer so Japanese and Chinese work, with a slower fallback for terms under three characters. **[call]** Vectors are stored as BLOBs in a normal table and scanned in Rust. Estimated at about 25 ms for 100,000 articles; to be measured.
+
+## 9. Labels and ranking
+
+**Labels.** A fixed topic list ships with the app and drives the feed. The AI must choose topics from it. It may also add free-form tags for detail. Topics are language-independent, so a Japanese post about Rust gets "Rust".
+
+**Embeddings.** A local multilingual model, on by default with a switch to turn it off. It costs no tokens and sends no text anywhere. The model is downloaded once and checked against a pinned hash.
+
+**Ranking is computed by our code, never by the AI.** Inputs: chosen topics, interests in the user's own words, thumbs up and down, similarity to liked items, feeds and keywords marked important, freshness, and a small boost from Hacker News points. Topics count for more than points.
+- The user's interest text is embedded locally. With a key, AI may also turn it into topic weights, in a call that contains no article text. **[call]**
+- Each priority item shows a short reason built by our code from the strongest inputs, such as "Matches Rust, async".
+- With no key, topics come from similarity to each topic's description. With embeddings off too, important feeds and keywords decide. **[call]**
+
+v1 has no "people like you" matching, because that needs other people's data.
+
+## 10. AI
+
+**Providers:** Anthropic, OpenAI, OpenRouter, and any OpenAI-compatible URL, which covers Ollama and LM Studio. The user picks a model per job: labelling, summaries, digest.
+
+| Job | When it runs |
+|---|---|
+| Labels | Automatically on new items, from title and excerpt |
+| Summary | On request, or automatically per feed if turned on |
+| Digest | On request, or daily if turned on |
+
+- **Digest:** a briefing at the top of Home covering the last 24 hours, with 5 to 8 points grouped by topic. It draws on new articles in the user's topics. The AI returns article IDs, which our code checks and turns into links. The provider can infer which topics the user follows, but never receives ratings, reading history or written interests.
+- Summaries and digests are written in the app's language by default, with a setting to change it. **[call]**
+- All automatic AI is off until the user enables it.
+- A monthly cap and a visible usage counter. Automatic work stops at the cap; manual requests ask first. Where a model's price is unknown, the cap is in tokens. **[call]**
+- Results are stored and never paid for twice.
+- Chat with articles is not in v1; it belongs with questions across the library. **[call]**
+
+## 11. Interface
+
+Modern and minimal, in the spirit of Linear. Light and dark. Everything reachable by keyboard, plus a command menu.
+
+**Home** has two parts:
+- **Priority** is a daily set of up to 10 picks. When they are done, you are done. "Show more" adds extra picks on request. Items stay for up to 3 days, opened or not, then move to Everything else.
+- **Everything else** is newest first, with no obligation to clear it. Done items leave both lists and stay findable through search.
+
+The daily set is stored, not recalculated on every refresh. It is picked at the first open of each local day. **[call]** In phase 1, before AI ranking, picks come from feeds and keywords marked important.
+
+**Two layouts, chosen in settings:**
+- **One list** (default): opening an article takes over the main area.
+- **Three panes:** the article opens beside the list.
+
+Layouts are separate views over the same data, selection and commands, registered in one place. Adding one must not change the rest of the app.
+
+**Actions:** open (marks read), done, save, thumbs up, thumbs down, summarize. Keys from the mockup: J and K move, Enter opens, Esc goes back, E marks done.
+
+**Reader:** a clean reader mode with text size, line width, spacing, font (serif, alternative serif, sans, mono; on macOS: New York, Charter, San Francisco, SF Mono or Menlo) and background (auto, white, sepia, night). Settings apply to every article.
+
+**Media:** an audio player with speed control and remembered position. YouTube plays inline (section 13). No downloads or transcripts.
+- Audio streams through Rust with seeking, temporary buffering and its own limits, so the UI never contacts the network. Direct video files play the same way. Video from other sites opens in the browser. **[call]**
+
+## 12. Languages and platforms
+
+**Languages.** English, Spanish and Portuguese ship in v1. Adding one means adding a translation file, not changing code.
+- Every visible string comes from a translation file, including menus, errors, ranking reasons and topic names. CI fails on hard-coded text or missing translations.
+- Plurals, dates, numbers and sorting follow the chosen language. Strings are never built by joining fragments.
+- Core returns codes and values, never sentences. The UI turns them into text.
+- The app follows the system language, can be changed in settings, and falls back to English. **[call]**
+- Styles use logical directions (start and end), so right-to-left languages can be added later. **[call]**
+- Portuguese starts as Brazilian. **[call]**
+- The app's language and the languages the user reads are separate settings.
+
+**Platforms.** v1 ships on macOS. Windows and Linux follow.
+- Anything specific to an operating system sits behind an interface in `desktop`: credentials, tray, launch at login, notifications, updates, fonts.
+- Shortcuts are defined by meaning, then shown as Cmd or Ctrl.
+- CI builds and tests `core` on macOS, Windows and Linux from the first commit, and builds `desktop` on macOS. **[call]**
+- Each platform uses a different web engine, so UI features must exist in WebKit, WebView2 and WebKitGTK.
+- Tauri's documentation warns that on Linux it cannot tell a frame's requests from the window's own. The inline YouTube player must therefore use a separate window there, unless a security review clears it.
+
+## 13. YouTube player
+
+YouTube's terms allow only its own embedded player. The block shows a thumbnail and title; nothing from the player loads until the user clicks play.
+
+The frame loads a small page from a loopback server in the app, which embeds YouTube. This avoids Error 153. That server listens on 127.0.0.1 on a random port, runs only while a player is open, serves only that page, checks the Host header, and accepts only valid video IDs. It is macOS-only until each platform is reviewed.
+
+A throwaway test in a packaged build comes first. It must show that video plays, fullscreen can be entered and left, and calls from the frame to the app are rejected. If any fails, use a separate player window with no permissions. Videos that disallow embedding offer "Open in YouTube".
+
+## 14. Security
+
+Security is paramount in this project. The threat model, defences and accepted risks are in [docs/security.md](../../security.md), which is part of this design.
+
+## 15. Errors
+
+- A failing feed keeps its old items, retries with backoff, and shows a quiet marker with the reason. No pop-ups.
+- AI failures never block reading. Jobs retry a limited number of times; an invalid response is discarded, not shown.
+- Work is stored as jobs, so quitting mid-task loses nothing.
+
+## 16. Testing
+
+- Real feed and page samples with expected blocks.
+- A hostile set: script injection, broken XML, decompression bombs, redirect-to-private-address, SQL and FTS strings, prompt injection. It runs in CI.
+- Fuzzing of the block converter.
+- `store` tests against real SQLite, including migrations.
+- AI tests against recorded responses, including malformed ones. No live calls in CI.
+- UI tests for keyboard flow in both layouts, and in all three languages for text that no longer fits.
+
+## 17. Order of work
+
+See [the roadmap](../../roadmap.md). Phase 1 must be usable every day by itself. Each phase gets its own plan.
+
+## 18. Left to the builder
+
+Exact schema, component structure, the embedding model, ranking weights, topic list contents, starter feeds, and visual detail within section 11.

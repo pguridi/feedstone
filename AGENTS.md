@@ -1,0 +1,40 @@
+# feedstone
+
+A local-first desktop feed reader: pick topics, let your own AI label what comes in, and get a feed built for you. Rust, Tauri v2, React, shadcn. "feedstone" is a codename.
+
+## Before you start
+
+Read `docs/roadmap.md` for the current phase and what is next. Product code waits until the owner has approved the design and the phase has a plan.
+
+## Rules
+
+These hold for every change. If a task seems to need an exception, stop and ask the owner.
+
+**Clean room.** Take ideas for Chaski and Folo from their READMEs and public docs only; leave their source unopened. Check every new dependency's licence: permissive only, no GPL or AGPL.
+
+**Hostile input.** Treat every feed, page, image, import and AI response as an attack.
+- Articles reach the UI as blocks, never as HTML.
+- SQL lives in the `store` module, with values passed as parameters.
+- The UI reaches the outside world only through typed commands. Network, files and keys belong to Rust.
+- AI that reads articles gets text in and returns schema-checked data, with no tools or secrets.
+
+**Plugin-shaped sources.** Every source goes through the source contract: it says what to fetch, core fetches, and it parses the result. Built-in sources get no shortcuts.
+
+**Two kinds of facts.** Store facts about an article apart from facts about the user.
+
+**Spending.** Automatic AI runs only after the user enables it, and stops at their monthly cap. The app stays fully usable without AI.
+
+**Languages.** Every visible string comes from the translation files, in English, Spanish and Portuguese. Rust returns codes, and the UI turns them into text.
+
+**Platforms.** Core compiles on macOS, Windows and Linux and knows nothing about Tauri. OS-specific code sits behind an interface in `desktop`.
+
+## Where things are
+
+- `docs/superpowers/specs/2026-12-27-feedstone-v1-design.md`: the v1 design. Read the matching section before planning or building a feature.
+- `docs/security.md`: threat model. Read before touching fetching, parsing, commands, AI, keys, media or dependencies.
+- `docs/decisions.md`: what was decided and why. Read before proposing a different approach.
+- `docs/glossary.md`: the project's words. Read before naming a type, table, command or label.
+
+## Finishing a change
+
+A change is done when its tests pass, anything handling outside content has a hostile test case, and the docs match: tick the roadmap, log new owner decisions, and update the design if behaviour changed.
