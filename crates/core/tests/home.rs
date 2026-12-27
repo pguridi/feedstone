@@ -27,9 +27,10 @@ impl TestStore {
     }
 
     fn save(&self, item: NewItem) -> Uuid {
-        let (Saved::Created(id) | Saved::Updated(id) | Saved::Unchanged(id)) =
-            self.store.save_item(item).unwrap();
-        id
+        match self.store.save_item(item).unwrap() {
+            Saved::Created(id) | Saved::Updated(id) | Saved::Unchanged(id) => id,
+            Saved::LeftOut => panic!("one item is within the limits"),
+        }
     }
 
     fn articles(&self, feed: Uuid, name: &str, numbers: std::ops::Range<usize>) -> Vec<Uuid> {

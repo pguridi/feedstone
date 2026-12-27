@@ -56,6 +56,10 @@ pub struct Sourced<T> {
     pub origin: Origin,
 }
 
+pub(crate) fn value<T>(field: &Option<Sourced<T>>) -> Option<&T> {
+    field.as_ref().map(|field| &field.value)
+}
+
 /// When something happened to an article.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArticleDate {
@@ -544,6 +548,11 @@ pub(crate) fn without_tracking(url: &Url) -> Url {
     url.set_query((!kept.is_empty()).then_some(&kept));
     url.set_fragment(None);
     url
+}
+
+/// Whether two links lead to the same page. See `page_key`.
+pub(crate) fn same_page(a: &Url, b: &Url) -> bool {
+    page_key(a) == page_key(b)
 }
 
 /// Equal for two links to the same page, ignoring the scheme, `www.`, a last slash, the fragment

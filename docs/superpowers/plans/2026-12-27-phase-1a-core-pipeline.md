@@ -354,6 +354,7 @@ pub struct Refresh { pub created: u32, pub updated: u32, pub unchanged: u32 }
 pub async fn subscribe(link: &Url, f: &Fetcher, s: &Store) -> Result<Uuid, PipelineError>;
 pub async fn refresh(feed: Uuid, f: &Fetcher, s: &Store) -> Result<Refresh, PipelineError>;
 pub async fn load_full(article: Uuid, f: &Fetcher, s: &Store) -> Result<(), PipelineError>;
+pub fn is_due(state: &FetchState, now: Timestamp) -> bool;
 ```
 
 - [x] **Step 1:** Write failing `wiremock` tests: subscribing to a page's address finds its feed; a second refresh sends the ETag and changes nothing on 304; `load_full` replaces an excerpt with the page, shows merged metadata and the tags of both; a refresh after it keeps the page; an edited entry makes the next `load_full` fetch the page again; a bot check, a 403 or a shorter page keeps the feed's text; a 500 keeps old items and sets a later `next_at`; `Retry-After` is respected; a page redirecting to another site never replaces the article's text, but a link that already led to another site may redirect.
@@ -370,3 +371,20 @@ pub async fn load_full(article: Uuid, f: &Fetcher, s: &Store) -> Result<(), Pipe
 - [x] **Step 5:** Write `read.rs`: `cargo run --example read -- <link>` subscribes, loads the newest 3 articles, and prints their metadata, tags and text using a temporary database.
 - [x] **Step 6:** Run it on `https://simonwillison.net/`, `https://www.xataka.com/` and `https://diolinux.com.br/`. Expected: readable text, correct authors and dates, sensible tags. Record what is wrong instead of adjusting expectations.
 - [x] **Step 7:** Add build and test commands to `AGENTS.md`, tick 1a in the roadmap, and commit `feat: connect fetching, extraction and storage`.
+
+Added after the review of Task 8:
+
+- **Redirects within the feed's own site.** A page that lands on the home page is refused (`HomePage`). Another redirect is refused (`OtherPage`) when the page's canonical link is the home page, or when its title and its address both have no word in common with the entry. Without titles, or with a title in a script that does not separate words, the page is kept.
+- **A site that moved.** `FetchState::moved_to` holds the site that the feed's link redirects to, without the path. It counts as the feed's own site.
+- **Only HTML and XHTML are pages** (`NotAPage`). Without a declared type, a PDF or a body with control characters is refused too.
+- **Another story under one ID.** When an entry's normalized link changes, or an edit is not clearly the same story (the same title, or the same link and date), its page and its old text are dropped. With the same link the page is loaded again when it is needed. An unchanged entry always keeps its page. A page that is still loading for an old link is not saved. Read, done and saved stay.
+- **Entries without a title** that share an ID or a link, and a date or none, also get a hash of their text in their key.
+- **Refreshes that overlap.** `Store::finish_fetch` leaves out the ETag and date when another fetch changed the feed's state in the meantime, so the next one reads everything.
+- **Disk.** One feed may add 50 MB of stored blocks and text in 24 hours (`MAX_NEW_CONTENT`). An entry above that is `Saved::LeftOut`, the ETag is not stored, and the entry comes in later. An article counts once, at its latest size.
+- **Subscribing** reports why a feed that the page declares failed.
+- `is_due` says whether to refresh a feed. A `next_at` more than 24 hours ahead comes from a wrong clock and counts as due.
+
+Known, and left for later:
+
+- A feed that moved to another address doubles its entries that have no ID and a relative link, because their key is built from the new address (`sources/feed.rs`).
+- Undated stories that use one ID in turn, each in another version of the feed, become one article, and the later one wins. Entries with one ID in the same version stay apart.

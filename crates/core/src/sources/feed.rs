@@ -220,19 +220,24 @@ impl Channel<'_> {
     }
 
     /// What tells the item from others, in the order in which it is needed: its ID, its link, its
-    /// title and its date. See `keys`.
+    /// title or how its text begins, its date and, without a title, its whole text. See `keys`.
     fn key_parts(&self, entry: &Entry, link: Option<&Url>, text: &str) -> Vec<String> {
         let title = entry.title.as_ref().map(|title| title.content.as_str());
+        // Entries without a title may all begin with the same words, so there the whole text counts.
+        let text_hash = title
+            .is_none()
+            .then(|| format!("{:016x}", fnv1a(text.as_bytes())));
         let title: String = title.unwrap_or(text).chars().take(200).collect();
         let date = entry.published.as_ref().map(ZonedDateTime::timestamp);
         let date = date.map_or(String::new(), |date| date.to_string());
         let link = link.map(|link| String::from(without_tracking(link)));
         let id = Some(id(entry)).filter(|id| !id.is_empty());
         if id.is_none() && link.is_none() {
-            return vec![format!("{date} {title}")];
+            let start = [format!("{date} {title}")];
+            return start.into_iter().chain(text_hash).collect();
         }
         let page = id.map(limited).into_iter().chain(link);
-        page.chain([title, date]).collect()
+        page.chain([title, date]).chain(text_hash).collect()
     }
 
     fn is_rss(&self) -> bool {

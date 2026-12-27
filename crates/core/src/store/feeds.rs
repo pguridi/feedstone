@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 
 use jiff::Timestamp;
 use rusqlite::types::{Assign, FromSql, FromSqlResult, ToSql, ValueRef};
-use rusqlite::{OptionalExtension, Params, Row, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Params, Row, TransactionBehavior, params};
 use url::Url;
 use uuid::Uuid;
 
@@ -79,6 +79,9 @@ pub struct FetchState {
     pub next_at: Option<Timestamp>,
     /// Failures since the last success.
     pub failures: u32,
+    /// The site that the feed's link redirects to, when that is another one. Without the path,
+    /// which may be private.
+    pub moved_to: Option<Url>,
     /// Why the last fetch failed. `None` after a success.
     pub last_error: Option<FeedError>,
 }
@@ -218,42 +221,71 @@ impl Store {
 
     /// The feed's fetch state, which is the default until one is set.
     pub fn fetch_state(&self, feed: Uuid) -> Result<FetchState, StoreError> {
-        let conn = self.conn();
-        let state = conn.query_row(
-            "SELECT etag, last_modified, next_at, coalesce(failures, 0), last_error
-             FROM feed LEFT JOIN fetch_state ON feed_id = id
-             WHERE id = ?1",
-            [Id(feed)],
-            |row| {
-                Ok(FetchState {
-                    etag: row.get(0)?,
-                    last_modified: row.get(1)?,
-                    next_at: row.get::<_, Option<Time>>(2)?.map(|time| time.0),
-                    failures: row.get(3)?,
-                    last_error: row.get(4)?,
-                })
-            },
-        );
-        state.optional()?.ok_or(StoreError::NotFound)
+        fetch_state(&self.conn(), feed)
     }
 
     pub fn set_fetch_state(&self, feed: Uuid, s: &FetchState) -> Result<(), StoreError> {
-        let saved = self.conn().execute(
-            "INSERT OR REPLACE INTO fetch_state (
-                 feed_id, etag, last_modified, next_at, failures, last_error
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                Id(feed),
-                s.etag,
-                s.last_modified,
-                s.next_at.map(Time),
-                s.failures,
-                s.last_error
-            ],
-        );
-        saved.map_err(not_found)?;
+        set_fetch_state(&self.conn(), feed, s)
+    }
+
+    /// Saves the state after a fetch that started from the state `started`. When another fetch
+    /// changed it in the meantime, the items may be a mix of both answers, so the next fetch has to
+    /// read everything: the ETag and the date are left out.
+    pub(crate) fn finish_fetch(
+        &self,
+        feed: Uuid,
+        started: &FetchState,
+        mut s: FetchState,
+    ) -> Result<(), StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if fetch_state(&tx, feed)? != *started {
+            s.etag = None;
+            s.last_modified = None;
+        }
+        set_fetch_state(&tx, feed, &s)?;
+        tx.commit()?;
         Ok(())
     }
+}
+
+fn fetch_state(conn: &Connection, feed: Uuid) -> Result<FetchState, StoreError> {
+    let state = conn.query_row(
+        "SELECT etag, last_modified, next_at, coalesce(failures, 0), moved_to, last_error
+         FROM feed LEFT JOIN fetch_state ON feed_id = id
+         WHERE id = ?1",
+        [Id(feed)],
+        |row| {
+            Ok(FetchState {
+                etag: row.get(0)?,
+                last_modified: row.get(1)?,
+                next_at: row.get::<_, Option<Time>>(2)?.map(|time| time.0),
+                failures: row.get(3)?,
+                moved_to: row.get::<_, Option<Link>>(4)?.map(|link| link.0),
+                last_error: row.get(5)?,
+            })
+        },
+    );
+    state.optional()?.ok_or(StoreError::NotFound)
+}
+
+fn set_fetch_state(conn: &Connection, feed: Uuid, s: &FetchState) -> Result<(), StoreError> {
+    let saved = conn.execute(
+        "INSERT OR REPLACE INTO fetch_state (
+             feed_id, etag, last_modified, next_at, failures, moved_to, last_error
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            Id(feed),
+            s.etag,
+            s.last_modified,
+            s.next_at.map(Time),
+            s.failures,
+            s.moved_to.as_ref().map(Url::as_str),
+            s.last_error
+        ],
+    );
+    saved.map_err(not_found)?;
+    Ok(())
 }
 
 impl ToSql for FeedError {

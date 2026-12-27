@@ -57,6 +57,21 @@ impl TestStore {
         assert_eq!(article.blocks, page_blocks());
     }
 
+    /// Saves an entry with the same ID for another story, and checks that nothing of the old story
+    /// and its page is left.
+    fn assert_becomes(&self, id: Uuid, new: NewItem, case: &str) {
+        let (title, blocks) = (new.metadata.title.clone(), new.blocks.clone());
+        assert_eq!(self.store.save_item(new).unwrap(), Saved::Updated(id));
+        let article = self.article(id);
+        assert_eq!(article.metadata.title, title, "{case}");
+        assert_eq!(article.blocks, blocks, "{case}");
+        assert_eq!(article.metadata.word_count, 2, "{case}");
+        assert_eq!(article.content_source, ContentSource::Feed, "{case}");
+        assert!(!article.page_outdated && article.tags.is_empty(), "{case}");
+        assert_eq!(self.titles(), [title.unwrap().value], "{case}");
+        assert!(self.is_read(id), "{case}");
+    }
+
     fn tags(&self, article: Uuid) -> Vec<String> {
         let article = self.article(article);
         article.tags.into_iter().map(|tag| tag.display).collect()
@@ -239,13 +254,15 @@ fn an_edit_is_seen_at_once_and_makes_the_page_outdated() {
     };
     t.save_page_as(id, version, page, &["page tag"], page_blocks());
 
-    let edited = || {
-        let mut edited = published(item(feed, "Tpyo title"), "2025-01-01T00:00:00Z");
+    // Not the title and the date at once, because that could be another story.
+    let edited_at = |date| {
+        let mut edited = published(item(feed, "Tpyo title"), date);
         edited.metadata.title = sourced("Correct title".into(), Origin::Feed);
         edited.metadata.authors = sourced(vec!["Eva".into()], Origin::Feed);
         edited.tags = tags(&["second"]);
         edited
     };
+    let edited = || edited_at("2024-01-01T00:00:00Z");
     assert_eq!(t.store.save_item(edited()).unwrap(), Saved::Updated(id));
     assert_eq!(t.store.save_item(edited()).unwrap(), Saved::Unchanged(id));
 
@@ -258,8 +275,14 @@ fn an_edit_is_seen_at_once_and_makes_the_page_outdated() {
     assert!(article.page_outdated);
     let summary = t.store.latest(1).unwrap().remove(0);
     assert_eq!(summary.title.as_deref(), Some("Correct title"));
-    assert_eq!(summary.sort_date, time("2025-01-01T00:00:00Z"));
     assert_eq!(summary.tags, tags(&["second", "page tag"]));
+
+    let later = edited_at("2025-01-01T00:00:00Z");
+    assert_eq!(t.store.save_item(later).unwrap(), Saved::Updated(id));
+    let summary = t.store.latest(1).unwrap().remove(0);
+    assert_eq!(summary.sort_date, time("2025-01-01T00:00:00Z"));
+    assert_eq!(t.article(id).blocks, page_blocks());
+    assert!(t.article(id).page_outdated);
 
     t.save_page(id);
     assert!(!t.article(id).page_outdated);
@@ -959,14 +982,33 @@ fn a_story_never_shows_the_text_of_another_with_its_id() {
                 None => story,
             }
         };
-        t.created(story("Story A", 100, "a", first));
-        let saved = t.store.save_item(story("Story B", 2, link, second));
-        let (Saved::Created(id) | Saved::Updated(id) | Saved::Unchanged(id)) = saved.unwrap();
-        let article = t.article(id);
-        assert_eq!(article.metadata.title.unwrap().value, "Story B", "{case}");
-        assert_eq!(article.blocks, long(feed, 2).blocks, "{case}");
-        assert_eq!(article.metadata.word_count, 2, "{case}");
+        let id = t.created(story("Story A", 100, "a", first));
+        let old = t.article(id).feed_version;
+        let page = Metadata {
+            title: sourced("Story A".into(), Origin::Meta),
+            ..Metadata::default()
+        };
+        let long_text = paragraph("A page. ".repeat(200));
+        t.save_page_as(id, old, page, &["page tag"], long_text);
+        t.store.mark_read(id).unwrap();
+        t.assert_becomes(id, story("Story B", 2, link, second), case);
     }
+}
+
+/// Without them nothing shows that it is the same story, except that nothing changed.
+#[test]
+fn an_unchanged_entry_without_title_and_date_keeps_its_page() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let entry = || {
+        let mut entry = item(feed, "a");
+        entry.metadata.title = None;
+        entry
+    };
+    let id = t.created(entry());
+    t.save_page(id);
+    assert_eq!(t.store.save_item(entry()).unwrap(), Saved::Unchanged(id));
+    t.assert_holds_page(id);
 }
 
 #[test]
@@ -1200,6 +1242,7 @@ fn fetch_state_reads_back_equal() {
         last_modified: Some("Sun, 27 Dec 2026 10:00:00 GMT".into()),
         next_at: Some(Timestamp::now() + SignedDuration::from_mins(30)),
         failures: 3,
+        moved_to: Some(url("https://new.example/")),
         last_error: Some(FeedError::Timeout),
     };
     for state in [full, FetchState::default()] {
