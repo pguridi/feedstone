@@ -8,7 +8,7 @@ use std::rc::Rc;
 use dom_smoothie::dom_query::{Element, NodeRef};
 use url::Url;
 
-use super::scan::{Scanner, Token, closes_all, is_text_only};
+use super::scan::{Scanner, Token, closes_all};
 use super::{Document, NodeId, parse_page};
 use crate::blocks::{Block, BlockKind, Cell, Inline, VideoRef, number};
 
@@ -72,7 +72,7 @@ fn strip_tags(html: &str) -> String {
     let (mut deleted, mut buttons) = (0_usize, 0_usize);
     let (mut pre, mut heading) = (false, false);
     let mut after_custom = false;
-    while let Some(token) = scanner.next(false) {
+    while let Some(token) = scanner.next_outside_text_only() {
         let (tag, starts) = match token {
             Token::Text(text) => {
                 if deleted == 0 && buttons == 0 {
@@ -80,10 +80,6 @@ fn strip_tags(html: &str) -> String {
                     out.push_str(&text.replace('<', "&lt;"));
                     after_custom = false;
                 }
-                continue;
-            }
-            Token::Start(tag) if is_text_only(tag.name) => {
-                scanner.skip_text_only(tag.name);
                 continue;
             }
             Token::Start(tag) => (tag, true),
@@ -94,13 +90,8 @@ fn strip_tags(html: &str) -> String {
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => heading = starts,
             "button" if !starts => buttons = buttons.saturating_sub(1),
             "button" if drops_buttons && !heading => buttons += 1,
-            name if DELETED.contains(&name) => {
-                if !starts {
-                    deleted = deleted.saturating_sub(1);
-                } else if drops_deleted && !pre {
-                    deleted += 1;
-                }
-            }
+            name if DELETED.contains(&name) && !starts => deleted = deleted.saturating_sub(1),
+            name if DELETED.contains(&name) && drops_deleted && !pre => deleted += 1,
             name if is_custom(name) => {
                 if starts && after_custom {
                     out.push(' ');

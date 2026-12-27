@@ -29,7 +29,7 @@ pub enum ExtractError {
 pub fn parse_page(html: &str) -> Result<Document, ExtractError> {
     nesting::check(html)?;
     let doc = Document::from(html);
-    let deleted = doc.select("del, s, strike");
+    let deleted = doc.select(&convert::DELETED.join(", "));
     if deleted.exists() && !scan::closes_all(html, &html.to_ascii_lowercase(), &convert::DELETED) {
         deleted.rename("span");
     }

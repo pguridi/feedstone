@@ -627,7 +627,7 @@ fn refused_page_follows_the_same_rules_for_dropped_text() {
         ("wo<x-b>rd</x-b>s", "words"),
     ] {
         let html = format!("{deep}{html}");
-        assert_eq!(parse_page(&html).err(), Some(ExtractError::TooDeep));
+        assert_too_deep(&html);
         assert_eq!(text(&html), expected, "{}", &html[deep.len()..]);
     }
 }

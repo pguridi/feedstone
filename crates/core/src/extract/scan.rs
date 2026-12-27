@@ -147,6 +147,19 @@ impl<'a> Scanner<'a> {
         None
     }
 
+    /// Like `next` for HTML read without a tree: tags that only hold text are skipped with their
+    /// content.
+    pub fn next_outside_text_only(&mut self) -> Option<Token<'a>> {
+        loop {
+            match self.next(false)? {
+                Token::Start(tag) if is_text_only(tag.name) => {
+                    self.skip_text_only(tag.name);
+                }
+                token => return Some(token),
+            }
+        }
+    }
+
     pub fn skip_all(&mut self) {
         self.position = self.html.len();
     }
@@ -165,13 +178,9 @@ pub(super) fn is_text_only(name: &str) -> bool {
 pub(super) fn closes_all(html: &str, lower: &str, names: &[&str]) -> bool {
     let mut scanner = Scanner::new(html, lower);
     let mut open = vec![0_usize; names.len()];
-    while let Some(token) = scanner.next(false) {
+    while let Some(token) = scanner.next_outside_text_only() {
         let (tag, starts) = match token {
             Token::Text(_) => continue,
-            Token::Start(tag) if is_text_only(tag.name) => {
-                scanner.skip_text_only(tag.name);
-                continue;
-            }
             Token::Start(tag) => (tag, true),
             Token::End(tag) => (tag, false),
         };
