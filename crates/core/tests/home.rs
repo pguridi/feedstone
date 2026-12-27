@@ -34,7 +34,15 @@ impl TestStore {
     }
 
     fn articles(&self, feed: Uuid, name: &str, numbers: std::ops::Range<usize>) -> Vec<Uuid> {
-        numbers.map(|n| self.save(item(feed, name, n))).collect()
+        let ids = numbers.map(|n| self.save(item(feed, name, n))).collect();
+        // Before the days of these tests, whatever the computer's clock says.
+        self.first_seen("2026-12-01T00:00:00.000000000Z");
+        ids
+    }
+
+    fn first_seen(&self, at: &str) {
+        let sql = "UPDATE article SET first_seen = ?1";
+        self.sql().execute(sql, [at]).unwrap();
     }
 
     fn home(&self, day: Date) -> Home {
@@ -169,14 +177,34 @@ fn a_day_that_closed_before_home_was_opened_still_gets_its_set() {
     let t = TestStore::new();
     let feed = t.important_feed("a");
     t.store.close_day(TODAY).unwrap();
-    // Nobody looked, so nothing was picked, and an empty set does not count.
+    // Nobody looked, so nothing was picked, and an empty day stays open.
     assert!(t.home(TODAY).priority.is_empty());
-    let set = t.articles(feed, "a", 0..4);
-    assert_eq!(ids(&t.home(TODAY).priority), newest_first(&set));
+    t.articles(feed, "a", 0..4);
+    assert_eq!(t.home(TODAY).priority.len(), 4);
     t.articles(feed, "a", 4..6);
-    assert_eq!(ids(&t.home(TODAY).priority), newest_first(&set));
+    let set = t.closed_home(TODAY).priority;
+    assert_eq!(set.len(), 6);
+    t.articles(feed, "a", 6..8);
+    assert_eq!(t.home(TODAY).priority, set);
     // Other days are not closed.
-    assert_eq!(t.home(TOMORROW).priority.len(), 6);
+    assert_eq!(t.home(TOMORROW).priority.len(), 8);
+}
+
+#[test]
+fn a_refresh_that_brings_nothing_leaves_the_day_open() {
+    for loads_midway in [false, true] {
+        let t = TestStore::new();
+        let feed = t.important_feed("a");
+        t.closed_home(TODAY);
+        // A later refresh brings the first articles of the day.
+        let mut articles = t.articles(feed, "a", 0..1);
+        if loads_midway {
+            assert_eq!(ids(&t.home(TODAY).priority), articles);
+        }
+        articles.extend(t.articles(feed, "a", 1..8));
+        t.store.close_day(TODAY).unwrap();
+        assert_eq!(ids(&t.home(TODAY).priority), newest_first(&articles));
+    }
 }
 
 #[test]
@@ -287,6 +315,36 @@ fn a_clock_that_was_ahead_does_not_use_up_picks() {
         ids(&t.home(TOMORROW).priority),
         newest_first(&articles[..10])
     );
+}
+
+#[test]
+fn a_clock_that_was_behind_does_not_use_up_picks() {
+    for wrong in [date(2026, 12, 24), date(2026, 11, 27), date(1970, 1, 1)] {
+        let t = TestStore::new();
+        t.articles(t.important_feed("a"), "a", 0..20);
+        t.first_seen("2026-12-27T08:00:00.000000000Z");
+        // Home is opened before the clock is set.
+        let set = ids(&t.home(wrong).priority);
+        assert_eq!(ids(&t.home(TODAY).priority), set, "{wrong}");
+        // From here on they are picks like any other.
+        assert!(t.more(TODAY).priority.len() == 20 && !t.home(TODAY).can_show_more);
+        assert!(t.home(date(2027, 1, 5)).priority.is_empty());
+    }
+}
+
+#[test]
+fn articles_from_a_clock_that_was_ahead_are_not_picked_again() {
+    for first_seen in ["2031-05-05T08:00:00.000000000Z", "someday"] {
+        let t = TestStore::new();
+        t.articles(t.important_feed("a"), "a", 0..5);
+        t.first_seen(first_seen);
+        assert_eq!(t.home(TODAY).priority.len(), 5);
+        let home = t.home(date(2027, 1, 5));
+        assert!(
+            home.priority.is_empty() && !home.can_show_more,
+            "{first_seen}"
+        );
+    }
 }
 
 #[test]
@@ -1070,6 +1128,7 @@ fn home_loads_fast_with_20_000_articles() {
         t.store.set_feed_important(*feed, true).unwrap();
     }
     measure("all feeds important", &home);
+    t.first_seen("2026-01-01T00:00:00.000000000Z");
     let picked = "INSERT INTO daily_pick (id, article_id, day, first_day, updated_at, device_id)
         SELECT randomblob(16), id, '2026-01-01', '2026-01-01', '', x'' FROM article";
     t.sql().execute(picked, []).unwrap();
