@@ -2,7 +2,7 @@
 
 Work top to bottom. Each phase gets its own plan in `docs/superpowers/plans/`.
 
-**Now:** the v1 design is waiting for the owner's approval. No product code before that.
+**Now:** the v1 design is approved. Next is the phase 0 plan. Product code waits for the phase 1 plan.
 
 ## v1
 

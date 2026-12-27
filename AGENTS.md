@@ -4,7 +4,7 @@ A local-first desktop feed reader: pick topics, let your own AI label what comes
 
 ## Before you start
 
-Read `docs/roadmap.md` for the current phase and what is next. Product code waits until the owner has approved the design and the phase has a plan.
+Read `docs/roadmap.md` for the current phase and what is next. Product code waits until its phase has an approved plan.
 
 ## Rules
 

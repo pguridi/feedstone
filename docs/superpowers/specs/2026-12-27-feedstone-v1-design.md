@@ -1,6 +1,6 @@
 # feedstone v1 design
 
-Status: draft for approval. Date: 2026-12-27. "feedstone" is a codename.
+Status: approved by the owner on 2026-12-27. "feedstone" is a codename.
 
 Decisions made by the owner are stated plainly. Choices made by the author of this document are marked **[call]** and can be changed without reopening the scope.
 
