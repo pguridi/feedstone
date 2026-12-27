@@ -78,6 +78,15 @@ fn tags_of(html: &str) -> Vec<PublisherTag> {
     page_tags(&Document::from(html))
 }
 
+/// Runs work that a hostile page must not make slow. Parsing the page is not part of it.
+fn quickly<T>(work: impl FnOnce() -> T) -> T {
+    let start = Instant::now();
+    let result = work();
+    let taken = start.elapsed();
+    assert!(taken < Duration::from_secs(5), "{taken:?}");
+    result
+}
+
 // Authors
 
 #[test]
@@ -191,15 +200,9 @@ fn a_future_or_missing_date_sorts_by_first_seen() {
     assert_eq!(sort_date(&article, first_seen), first_seen);
     article.published = sourced(exact("2099-01-01T00:00:00Z"), Origin::Feed);
     assert_eq!(sort_date(&article, first_seen), first_seen);
-    let earlier = time("2026-12-20T00:00:00Z");
-    article.published = sourced(
-        ArticleDate {
-            at: earlier,
-            exact: true,
-        },
-        Origin::Feed,
-    );
-    assert_eq!(sort_date(&article, first_seen), earlier);
+    let earlier = exact("2026-12-20T00:00:00Z");
+    article.published = sourced(earlier, Origin::Feed);
+    assert_eq!(sort_date(&article, first_seen), earlier.at);
 }
 
 #[test]
@@ -633,11 +636,9 @@ fn a_page_full_of_metadata_is_read_quickly() {
         .unwrap();
     }
     let doc = Document::from(html);
-    let start = Instant::now();
-    page_metadata(&doc, &url(PAGE), &SPANISH.repeat(10_000));
-    assert_eq!(displays(&page_tags(&doc)), ["same"]);
-    let taken = start.elapsed();
-    assert!(taken < Duration::from_secs(5), "{taken:?}");
+    let text = SPANISH.repeat(10_000);
+    quickly(|| page_metadata(&doc, &url(PAGE), &text));
+    assert_eq!(displays(&quickly(|| page_tags(&doc))), ["same"]);
 }
 
 #[test]
@@ -648,20 +649,17 @@ fn many_canonical_and_json_ld_links_are_matched_quickly() {
     let other = json!({"@type": "Article", "url": "https://b.example/", "keywords": "one"});
     html += &json_ld(&json!(vec![other; 12_000]));
     let doc = Document::from(html);
-    let start = Instant::now();
-    assert_eq!(page_tags(&doc), []);
-    let taken = start.elapsed();
-    assert!(taken < Duration::from_secs(5), "{taken:?}");
+    assert_eq!(quickly(|| page_tags(&doc)), []);
 }
 
 #[test]
 fn nested_dates_that_cannot_be_read_are_skipped_quickly() {
     let block = "<time>".repeat(500) + &"x".repeat(10_000) + &"</time>".repeat(500);
     let doc = Document::from(block.repeat(100));
-    let start = Instant::now();
-    assert_eq!(page_metadata(&doc, &url(PAGE), "").published, None);
-    let taken = start.elapsed();
-    assert!(taken < Duration::from_secs(5), "{taken:?}");
+    assert_eq!(
+        quickly(|| page_metadata(&doc, &url(PAGE), "")).published,
+        None
+    );
 }
 
 #[test]
@@ -681,11 +679,29 @@ fn many_references_to_one_huge_object_are_read_quickly() {
         let html = json_ld(&data);
         assert!(html.len() < 1_000_000, "{}", html.len());
         let doc = Document::from(html);
-        let start = Instant::now();
-        assert_eq!(page_metadata(&doc, &url(PAGE), "").authors, None);
-        page_tags(&doc);
-        let taken = start.elapsed();
-        assert!(taken < Duration::from_secs(5), "{taken:?}");
+        assert_eq!(
+            quickly(|| page_metadata(&doc, &url(PAGE), "")).authors,
+            None
+        );
+        quickly(|| page_tags(&doc));
+    }
+}
+
+#[test]
+fn a_huge_comma_list_of_tags_is_read_quickly() {
+    let list = "a,".repeat(2_500_000);
+    let html = format!(r#"<meta property="article:tag" content="{list}">"#);
+    let doc = Document::from(html);
+    assert_eq!(displays(&quickly(|| page_tags(&doc))), ["a"]);
+}
+
+#[test]
+fn many_names_deep_in_a_page_are_skipped_quickly() {
+    for element in ["<b itemprop=name></b>", "<title></title>"] {
+        let html = "<div>".repeat(500) + &element.repeat(2_500_000 / element.len());
+        let doc = Document::from(html);
+        let found = quickly(|| page_metadata(&doc, &url(PAGE), ""));
+        assert_eq!((found.authors, found.title), (None, None), "{element}");
     }
 }
 

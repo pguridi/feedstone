@@ -8,7 +8,8 @@ use unicode_normalization::UnicodeNormalization;
 use url::Url;
 
 use super::metadata::{
-    LinkedData, Page, decode, is_joiner, json_ld, node_text, page_key, plain, values, web_link,
+    LinkedData, MAX_VALUE, Page, is_joiner, json_ld, node_text, page_key, plain, start_of, values,
+    web_link,
 };
 
 const MAX_TAGS: usize = 10;
@@ -32,19 +33,20 @@ pub fn page_tags(doc: &Document) -> Vec<PublisherTag> {
     let roots = json_ld(doc);
     let data = LinkedData::new(&roots);
     let unknown = Url::parse(UNKNOWN_PAGE).expect("a valid link");
-    let canonical: Vec<_> = page
+    let mut addresses: Vec<_> = page
         .canonical_links()
         .iter()
         .filter_map(|link| web_link(&unknown, link))
         .collect();
-    let address = canonical.first().unwrap_or(&unknown);
-    let about: HashSet<_> = canonical.iter().chain([address]).map(page_key).collect();
-    let article = data.article(&about, address);
+    if addresses.is_empty() {
+        addresses.push(unknown);
+    }
+    let about: HashSet<_> = addresses.iter().map(page_key).collect();
+    let article = data.article(&about, &addresses[0]);
     // One value may hold a list separated by commas. Of several values, each is one tag.
     let is_list = values(article, "keywords").len() == 1;
     let keywords = data
-        .strings(article, "keywords", &["name"])
-        .map(decode)
+        .texts(article, "keywords", &["name"])
         .flat_map(|text| match is_list {
             true => text.split(',').map(String::from).collect(),
             false => vec![text.into_owned()],
@@ -60,7 +62,7 @@ pub fn page_tags(doc: &Document) -> Vec<PublisherTag> {
 
     clean_tags(
         page.meta("article:tag")
-            .flat_map(|list| list.split(','))
+            .flat_map(|list| start_of(list, MAX_VALUE).split(','))
             .map(String::from)
             .chain(keywords)
             .chain(without_counters(links)),
@@ -97,42 +99,33 @@ fn key(display: &str) -> String {
 /// number may belong to the tag, as in `Boeing 737`, so it goes only when all links end in one.
 fn without_counters(links: Vec<String>) -> Vec<String> {
     let distinct: HashSet<_> = links.iter().collect();
-    let endings: Option<Vec<_>> = distinct
-        .iter()
-        .map(|link| split_number(link).map(|(_, number)| number))
-        .collect();
+    let all_end_in = |wanted: fn(&Number) -> bool| {
+        distinct
+            .iter()
+            .all(|link| split_number(link).is_some_and(|(_, number)| wanted(&number)))
+    };
     // Years alone are tags such as `Mundial 2026`.
     let all_counters =
-        distinct.len() >= 2 && endings.is_some_and(|numbers| !numbers.iter().all(Number::is_year));
+        distinct.len() >= 2 && all_end_in(|_| true) && !all_end_in(|number| number.is_year);
     links
         .iter()
         .map(|link| match split_number(link) {
-            Some((tag, number)) if all_counters || number.is_clear_counter() => tag,
+            Some((tag, number)) if all_counters || number.is_clear_counter => tag,
             _ => link,
         })
         .map(String::from)
         .collect()
 }
 
-/// A number at the end of a tag link.
-struct Number<'a> {
-    text: &'a str,
-    in_parentheses: bool,
-}
-
-impl Number<'_> {
-    fn is_clear_counter(&self) -> bool {
-        self.in_parentheses || self.text.contains([',', '.'])
-    }
-
-    fn is_year(&self) -> bool {
-        self.text.len() == 4 && (self.text.starts_with("19") || self.text.starts_with("20"))
-    }
+/// What the number at the end of a tag link looks like.
+struct Number {
+    is_clear_counter: bool,
+    is_year: bool,
 }
 
 /// Splits `ai 2,369` or `ai (12)` into the tag and its number. Points and commas may only separate
 /// thousands, so `web 2.0` has none.
-fn split_number(link: &str) -> Option<(&str, Number<'_>)> {
+fn split_number(link: &str) -> Option<(&str, Number)> {
     let in_parentheses = link.ends_with(')');
     let (tag, text) = match link.strip_suffix(')') {
         Some(link) => link.rsplit_once('(')?,
@@ -145,11 +138,9 @@ fn split_number(link: &str) -> Option<(&str, Number<'_>)> {
     let thousands = groups.len() == 1
         || (groups[0].len() <= 3 && groups[1..].iter().all(|group| group.len() == 3));
     let tag = tag.trim_end();
-    (digits && thousands && !tag.is_empty()).then_some((
-        tag,
-        Number {
-            text,
-            in_parentheses,
-        },
-    ))
+    let number = Number {
+        is_clear_counter: in_parentheses || groups.len() > 1,
+        is_year: text.len() == 4 && (text.starts_with("19") || text.starts_with("20")),
+    };
+    (digits && thousands && !tag.is_empty()).then_some((tag, number))
 }
