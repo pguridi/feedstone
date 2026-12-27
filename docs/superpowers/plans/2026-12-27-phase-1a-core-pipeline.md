@@ -6,7 +6,7 @@
 
 **Architecture:** One crate, `crates/core`, with no Tauri. Sources say what to fetch and parse the response; core fetches, extracts, converts to blocks and stores. A small developer command runs the whole path so results can be seen before the app exists.
 
-**Tech Stack:** Rust 2024 edition, `tokio`, `reqwest` 0.13 (rustls), `feed-rs` 3.1, `dom_smoothie` 0.20, `trafilatura` 0.6, `rusqlite` 0.44 (bundled SQLite), `whatlang` 0.18, `jiff` 1.1, `uuid`, `url`, `serde`, `serde_json`, `encoding_rs`, `unicode-normalization`, `thiserror`. Tests: `wiremock` 0.6, `toml`. `jiff` replaces `chrono`, which is unmaintained (RUSTSEC-2026-0543). CI: `cargo-deny`.
+**Tech Stack:** Rust 2024 edition, `tokio`, `reqwest` 0.13 (rustls), `feed-rs` 3.1, `dom_smoothie` 0.20, `rusqlite` 0.44 (bundled SQLite), `whatlang` 0.18, `jiff` 1.1, `uuid`, `url`, `serde`, `serde_json`, `encoding_rs`, `unicode-normalization`, `thiserror`. Tests: `wiremock` 0.6, `toml`. `jiff` replaces `chrono`, which is unmaintained (RUSTSEC-2026-0543). CI: `cargo-deny`.
 
 **Spec:** `docs/superpowers/specs/2026-12-27-feedstone-v1-design.md` sections 5 to 9, 15 and 16, and `docs/security.md`. Evidence: `docs/research/`.
 
@@ -130,6 +130,8 @@ All types derive `Serialize`, `Deserialize`, `Clone`, `Debug`, `PartialEq`. `Nod
 
 ### Task 3: Choosing the article text
 
+**Result:** step 6 removed `trafilatura`. `Mode::Both` keeps its name but now means `dom_smoothie` and then our own rules. The steps below are the plan as it was. See `docs/research/phase-1a-extraction.md`.
+
 **Files:** Create `crates/core/src/extract/choose.rs`, `crates/core/src/extract/junk/{en,es,pt}.txt`, `crates/core/examples/score.rs`, `crates/core/tests/extraction/{main.rs,expectations.toml}`, `docs/research/phase-1a-extraction.md`.
 
 **Interfaces:** Consumes `parse_page`, `convert`, `plain_text`, `ExtractError`. Produces:
@@ -141,7 +143,7 @@ pub fn extract(html: &str, url: &Url, mode: Mode) -> Result<Extracted, ExtractEr
 pub fn more_complete(page: Extracted, feed: Extracted) -> Extracted;
 ```
 
-- [ ] **Step 1: Build the test set before writing any rule.** Reuse the 50 phase 0 links and add 24 new ones: 12 Spanish and 12 Portuguese. Save pages in `testset/`. For each page, read the original and write 3 to 6 `keep` quotes (first and last paragraph always included) and 2 to 4 `drop` quotes, without running an extractor first. Mark the 24 new pages `holdout = true`: rules are never tuned on them.
+- [x] **Step 1: Build the test set before writing any rule.** Reuse the 50 phase 0 links and add 24 new ones: 12 Spanish and 12 Portuguese. Save pages in `testset/`. For each page, read the original and write 3 to 6 `keep` quotes (first and last paragraph always included) and 2 to 4 `drop` quotes, without running an extractor first. Mark the 24 new pages `holdout = true`: rules are never tuned on them.
 
 ```toml
 [[page]]
@@ -152,9 +154,9 @@ keep = ["..."]
 drop = ["..."]
 ```
 
-- [ ] **Step 2:** Write `score.rs`. A page is good when every `keep` is present and every `drop` absent, comparing letters and digits only. Print good pages by language, for tuning and holdout separately, plus counts of code, image and table blocks. Run with `Mode::SmoothieOnly` and record it as the baseline.
-- [ ] **Step 3:** Write failing tests on small handmade pages: junk after the last agreed paragraph is dropped; a paragraph kept by one library between two agreed ones is kept; code and images between agreed paragraphs are kept; an introduction list between the `h1` and the first agreed paragraph is kept; `Continúa después de la publicidad` and `Continua após a publicidade` are dropped; a page saying `Checking your browser` with no article returns `BotCheck`.
-- [ ] **Step 4:** Implement `Mode::Both` with these starting rules, tuned on the tuning pages only:
+- [x] **Step 2:** Write `score.rs`. A page is good when every `keep` is present and every `drop` absent, comparing letters and digits only. Print good pages by language, for tuning and holdout separately, plus counts of code, image and table blocks. Run with `Mode::SmoothieOnly` and record it as the baseline.
+- [x] **Step 3:** Write failing tests on small handmade pages: junk after the last agreed paragraph is dropped; a paragraph kept by one library between two agreed ones is kept; code and images between agreed paragraphs are kept; an introduction list between the `h1` and the first agreed paragraph is kept; `Continúa después de la publicidad` and `Continua após a publicidade` are dropped; a page saying `Checking your browser` with no article returns `BotCheck`.
+- [x] **Step 4:** Implement `Mode::Both` with these starting rules, tuned on the tuning pages only:
   1. List the page's leaf blocks in order. A library votes for one when its output contains that block's text, comparing letters and digits only.
   2. Two votes: keep. No votes: drop, apart from rules 4 and 5.
   3. One vote: keep if it lies between two kept blocks inside their closest shared container. At the edges, drop.
@@ -163,9 +165,9 @@ drop = ["..."]
   6. Finally, drop short blocks matching a phrase in the junk files.
 
   `trafilatura` parses the page itself, so call `parse_page` first and stop if it refuses.
-- [ ] **Step 5:** Run `cargo test -p feedstone-core --test extraction`. Expected: PASS, with a test count above zero. Run `score` in both modes and write the results down.
-- [ ] **Step 6: Decide.** Keep `trafilatura` if `Both` beats `SmoothieOnly` by at least 10 points of good pages on the holdout set without losing code blocks. Otherwise remove it and apply rules 5 and 6 to `dom_smoothie` alone. If the result misses 80% in any language, record it, tell the owner at the end, and continue.
-- [ ] **Step 7:** Commit `feat: choose article text with two extractors`.
+- [x] **Step 5:** Run `cargo test -p feedstone-core --test extraction`. Expected: PASS, with a test count above zero. Run `score` in both modes and write the results down.
+- [x] **Step 6: Decide.** Keep `trafilatura` if `Both` beats `SmoothieOnly` by at least 10 points of good pages on the holdout set without losing code blocks. Otherwise remove it and apply rules 5 and 6 to `dom_smoothie` alone. If the result misses 80% in any language, record it, tell the owner at the end, and continue.
+- [x] **Step 7:** Commit `feat: choose article text with two extractors`.
 
 ### Task 4: Metadata and publisher tags
 
