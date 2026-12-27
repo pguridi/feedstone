@@ -17,10 +17,10 @@ const MAX_DEPTH: usize = 512;
 /// Elements that are not in the page but that the parser adds, larger ones counting for more.
 const MAX_RECREATED: usize = 200_000;
 /// Steps in the parser's slowest searches: it compares all attributes of a tag with each other, and
-/// looks through the open elements for most tags.
+/// looks through the open elements and the formatting to re-create for most tags.
 const MAX_STEPS: usize = 100_000_000;
-/// A step through the open elements takes longer than comparing two attributes.
-const OPEN_ELEMENT_STEPS: usize = 4;
+/// A step through those lists takes longer than comparing two attributes.
+const LIST_STEPS: usize = 4;
 /// Different long names. The parser keeps them in a table that gets slow when it is full.
 const MAX_LONG_NAMES: usize = 20_000;
 
@@ -130,7 +130,9 @@ impl<'a> Model<'a> {
 
     fn charge_tag(&mut self, tag: Tag) -> Checked {
         let count = tag.attribute_count;
-        self.charge_steps(count * count / 2 + OPEN_ELEMENT_STEPS * self.open.len())
+        self.charge_steps(
+            count * count / 2 + LIST_STEPS * (self.open.len() + self.formatting.len()),
+        )
     }
 
     fn charge_steps(&mut self, count: usize) -> Checked {

@@ -525,6 +525,23 @@ fn slow_searches_are_limited() {
 }
 
 #[test]
+fn leftover_markers_are_limited() {
+    // `</template>` leaves a marker for each `<object>`, and `</b>` searches all of them.
+    let markers = format!("<template>{}</template>", "<object>".repeat(20)).repeat(5_000);
+    assert_too_deep(&format!("{markers}{}", "<b></b>".repeat(MANY)));
+}
+
+#[test]
+fn many_images_in_one_picture_are_quick() {
+    let images = "<img>".repeat(100_000);
+    let html = format!("<picture>{images}<source srcset=/a.webp></picture>");
+    let blocks = quickly(|| convert_html(&html, &base()));
+    assert_eq!(blocks.len(), 100_000);
+    let html = format!("<picture>{images}</picture>");
+    assert_eq!(quickly(|| convert_html(&html, &base())), []);
+}
+
+#[test]
 fn one_link_around_many_paragraphs_stays_small() {
     let html = format!(
         "<a href=/{}><div>{}</div></a>",

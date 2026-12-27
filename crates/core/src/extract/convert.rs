@@ -25,6 +25,7 @@ pub fn convert(doc: &Document, base: &Url, keep: &dyn Fn(NodeId) -> bool) -> Vec
         runs: vec![],
         links: vec![],
         link_bytes: 0,
+        picture: None,
         style: Style::default(),
     };
     converter.walk(doc.root());
@@ -217,6 +218,9 @@ struct Converter<'a> {
     runs: Vec<Run>,
     links: Vec<Url>,
     link_bytes: usize,
+    /// The last `<picture>` whose sources were needed, and the image found there. Kept because
+    /// one can hold many images.
+    picture: Option<(NodeId, Option<Url>)>,
     style: Style,
 }
 
@@ -469,11 +473,7 @@ impl Converter<'_> {
                 }),
             _ => self
                 .first_web(element, &["src"])
-                .or_else(|| {
-                    node.children_it(false)
-                        .filter(|child| child.has_name("source"))
-                        .find_map(|child| self.first_web(&*child.element_ref()?, &["src"]))
-                })
+                .or_else(|| from_sources(node, |source| self.first_web(source, &["src"])))
                 .map(|src| match name {
                     "audio" => BlockKind::Audio { src },
                     _ => BlockKind::Video {
@@ -496,21 +496,10 @@ impl Converter<'_> {
         }
         // Pages that load images late keep the real one in a `data-` attribute.
         let lazy = ["data-src", "data-lazy-src", "data-original", "src"];
-        let src = self.first_web(element, &lazy).or_else(|| {
-            let set = |element: &Element| {
-                let set = ["data-srcset", "srcset"]
-                    .iter()
-                    .find_map(|name| attribute(element, name))?;
-                self.resolve(largest(set)?).filter(is_web)
-            };
-            set(element).or_else(|| {
-                let picture = node.parent().filter(|parent| parent.has_name("picture"))?;
-                picture
-                    .children_it(false)
-                    .filter(|child| child.has_name("source"))
-                    .find_map(|child| set(&*child.element_ref()?))
-            })
-        })?;
+        let src = self
+            .first_web(element, &lazy)
+            .or_else(|| self.largest_web(element))
+            .or_else(|| self.picture_source(node.parent()?))?;
         self.link_bytes += src.as_str().len();
         let alt = attribute(element, "alt").unwrap_or("");
         (self.link_bytes <= MAX_LINK_BYTES).then(|| BlockKind::Image {
@@ -518,6 +507,27 @@ impl Converter<'_> {
             alt: alt.split_whitespace().collect::<Vec<_>>().join(" "),
             caption: vec![],
         })
+    }
+
+    fn largest_web(&self, element: &Element) -> Option<Url> {
+        let set = ["data-srcset", "srcset"]
+            .iter()
+            .find_map(|name| attribute(element, name))?;
+        self.resolve(largest(set)?).filter(is_web)
+    }
+
+    fn picture_source(&mut self, parent: NodeRef) -> Option<Url> {
+        if !parent.has_name("picture") {
+            return None;
+        }
+        if let Some((id, found)) = &self.picture
+            && *id == parent.id
+        {
+            return found.clone();
+        }
+        let found = from_sources(parent, |source| self.largest_web(source));
+        self.picture = Some((parent.id, found.clone()));
+        found
     }
 
     fn resolve(&self, link: &str) -> Option<Url> {
@@ -694,6 +704,14 @@ impl Converter<'_> {
             _ => frame.blocks.push(block),
         }
     }
+}
+
+/// The first link that `pick` finds in the `<source>` tags directly inside.
+fn from_sources(parent: NodeRef, pick: impl Fn(&Element) -> Option<Url>) -> Option<Url> {
+    parent
+        .children_it(false)
+        .filter(|child| child.has_name("source"))
+        .find_map(|child| pick(&*child.element_ref()?))
 }
 
 fn attribute<'a>(element: &'a Element, name: &str) -> Option<&'a str> {
