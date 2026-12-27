@@ -1,1 +1,415 @@
 //! The HTTP client that enforces the fetch limits.
+
+use std::collections::HashSet;
+use std::error::Error;
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use encoding_rs::{Encoding, UTF_8, WINDOWS_1252};
+use jiff::Timestamp;
+use jiff::fmt::rfc2822::DateTimeParser;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use reqwest::header::{
+    CONTENT_ENCODING, CONTENT_TYPE, ETAG, HeaderMap, HeaderName, IF_MODIFIED_SINCE, IF_NONE_MATCH,
+    LAST_MODIFIED, LOCATION, RETRY_AFTER,
+};
+use reqwest::{Client, ClientBuilder, redirect};
+use url::{Host, Url};
+
+use super::{FetchError, Request, Response, is_public};
+
+const USER_AGENT: &str = "feedstone/0.1";
+/// For the whole fetch: every redirect, and reading the body.
+const TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_REDIRECTS: usize = 5;
+/// How much of a page is searched for its encoding.
+const ENCODING_SEARCH_BYTES: usize = 1024;
+/// The compressions a server may use. Other values of `Content-Encoding` are mistakes, such as
+/// `utf-8`, and leave the text readable.
+const COMPRESSIONS: [&str; 6] = ["gzip", "x-gzip", "deflate", "br", "zstd", "compress"];
+
+/// Fetches links, refusing every address that is not public unless it was allowed.
+pub struct Fetcher {
+    allowed_private_hosts: HashSet<(String, u16)>,
+    /// Connects only to public addresses.
+    public: Client,
+    /// Connects anywhere. Only for `allowed_private_hosts`.
+    unrestricted: Client,
+    timeout: Duration,
+}
+
+impl Fetcher {
+    /// `allowed_private_hosts` holds the host, as `Url::host_str` writes it, and the port of each
+    /// private server that the user confirmed. Any request or redirect may then reach it.
+    ///
+    /// # Panics
+    ///
+    /// If the system cannot set up TLS.
+    pub fn new(allowed_private_hosts: HashSet<(String, u16)>) -> Fetcher {
+        let build = |client: ClientBuilder| client.build().expect("TLS is available");
+        Fetcher {
+            allowed_private_hosts,
+            public: build(client().dns_resolver(PublicOnly)),
+            unrestricted: build(client()),
+            timeout: TIMEOUT,
+        }
+    }
+
+    pub async fn get(&self, req: Request) -> Result<Response, FetchError> {
+        tokio::time::timeout(self.timeout, self.follow(req))
+            .await
+            .unwrap_or(Err(FetchError::Timeout))
+    }
+
+    async fn follow(&self, req: Request) -> Result<Response, FetchError> {
+        let mut url = req.url.clone();
+        for _ in 0..=MAX_REDIRECTS {
+            let mut request = self.client_for(&url)?.get(url.clone());
+            // They describe the copy of the site that was asked. Another site must not learn
+            // them, and could wrongly answer that nothing changed.
+            if url.origin() == req.url.origin() {
+                if let Some(etag) = &req.etag {
+                    request = request.header(IF_NONE_MATCH, etag);
+                }
+                if let Some(last_modified) = &req.last_modified {
+                    request = request.header(IF_MODIFIED_SINCE, last_modified);
+                }
+            }
+            let response = request.send().await.map_err(fetch_error)?;
+            let status = response.status().as_u16();
+            if !matches!(status, 301 | 302 | 303 | 307 | 308) {
+                return read(url, response, req.max_bytes).await;
+            }
+            // Accents may arrive unescaped, which `HeaderValue::to_str` would refuse.
+            url = response
+                .headers()
+                .get(LOCATION)
+                .and_then(|location| std::str::from_utf8(location.as_bytes()).ok())
+                .and_then(|location| url.join(location).ok())
+                .ok_or(FetchError::Status(status))?;
+        }
+        Err(FetchError::TooManyRedirects)
+    }
+
+    /// Picks the client for one request, or refuses the address. An IP address written in the link
+    /// never reaches the DNS resolver, so it is checked here.
+    fn client_for(&self, url: &Url) -> Result<&Client, FetchError> {
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(FetchError::BadScheme);
+        }
+        if let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default())
+            && self
+                .allowed_private_hosts
+                .contains(&(host.to_owned(), port))
+        {
+            return Ok(&self.unrestricted);
+        }
+        match url.host() {
+            Some(Host::Domain(_)) => Ok(&self.public), // checked by PublicOnly
+            Some(Host::Ipv4(ip)) if is_public(ip.into()) => Ok(&self.public),
+            Some(Host::Ipv6(ip)) if is_public(ip.into()) => Ok(&self.public),
+            _ => Err(FetchError::BlockedAddress),
+        }
+    }
+}
+
+/// The settings both clients share.
+fn client() -> ClientBuilder {
+    Client::builder()
+        .user_agent(USER_AGENT)
+        // Redirects are followed in `follow`, which checks each one.
+        .redirect(redirect::Policy::none())
+        // A proxy would connect for us and skip the address checks.
+        .no_proxy()
+}
+
+/// Resolves names to public addresses only. The client connects to exactly what this returns, so
+/// a second DNS answer cannot replace the checked one.
+struct PublicOnly;
+
+impl Resolve for PublicOnly {
+    fn resolve(&self, name: Name) -> Resolving {
+        Box::pin(async move {
+            let addresses = tokio::net::lookup_host((name.as_str(), 0)).await?;
+            Ok(Box::new(only_public(addresses)?.into_iter()) as Addrs)
+        })
+    }
+}
+
+/// Drops the addresses that are not public, and refuses an answer that has no others.
+fn only_public(addresses: impl Iterator<Item = SocketAddr>) -> Result<Vec<SocketAddr>, FetchError> {
+    let (public, blocked): (Vec<_>, Vec<_>) =
+        addresses.partition(|address| is_public(address.ip()));
+    if public.is_empty() && !blocked.is_empty() {
+        return Err(FetchError::BlockedAddress);
+    }
+    Ok(public)
+}
+
+/// Turns a client error into ours, finding the refusal of `PublicOnly` inside it.
+fn fetch_error(error: reqwest::Error) -> FetchError {
+    let mut cause: Option<&(dyn Error + 'static)> = Some(&error);
+    while let Some(current) = cause {
+        if let Some(ours) = current.downcast_ref::<FetchError>() {
+            return *ours;
+        }
+        cause = current.source();
+    }
+    if error.is_timeout() {
+        FetchError::Timeout
+    } else {
+        FetchError::Network
+    }
+}
+
+async fn read(
+    mut final_url: Url,
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Response, FetchError> {
+    let mut body = Vec::new();
+    if response.status().is_success() {
+        // The client removes this header when it decompresses, so what is left was not decoded.
+        if is_compressed(response.headers()) {
+            return Err(FetchError::Network);
+        }
+        // Saves a download when the server admits the size. The count below is the real limit.
+        if response
+            .content_length()
+            .is_some_and(|length| length > max_bytes as u64)
+        {
+            return Err(FetchError::TooLarge);
+        }
+        // Chunks arrive decompressed, so a small file that expands is stopped too.
+        while let Some(chunk) = response.chunk().await.map_err(fetch_error)? {
+            if chunk.len() > max_bytes - body.len() {
+                return Err(FetchError::TooLarge);
+            }
+            body.extend_from_slice(&chunk);
+        }
+    }
+    // Neither call can fail for an http or https link.
+    let _ = final_url.set_username("");
+    let _ = final_url.set_password(None);
+    let headers = response.headers();
+    let owned = |name| header(headers, name).map(str::to_owned);
+    Ok(Response {
+        final_url,
+        status: response.status().as_u16(),
+        body: decode(&body, header(headers, CONTENT_TYPE)),
+        etag: owned(ETAG),
+        last_modified: owned(LAST_MODIFIED),
+        retry_after: header(headers, RETRY_AFTER).and_then(wait),
+    })
+}
+
+fn is_compressed(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(CONTENT_ENCODING)
+        .iter()
+        .flat_map(|value| value.as_bytes().split(|byte| *byte == b','))
+        .map(<[u8]>::trim_ascii)
+        .any(|encoding| {
+            COMPRESSIONS
+                .iter()
+                .any(|name| encoding.eq_ignore_ascii_case(name.as_bytes()))
+        })
+}
+
+fn header(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
+    headers.get(name)?.to_str().ok()
+}
+
+/// Reads `Retry-After`: seconds, or a date.
+fn wait(value: &str) -> Option<Duration> {
+    if let Ok(seconds) = value.parse::<u32>() {
+        return Some(Duration::from_secs(seconds.into()));
+    }
+    let until = DateTimeParser::new().parse_timestamp(value).ok()?;
+    // A date in the past is negative, and means no wait.
+    Some(
+        until
+            .duration_since(Timestamp::now())
+            .try_into()
+            .unwrap_or(Duration::ZERO),
+    )
+}
+
+/// Turns bytes into text. A byte order mark wins, then the header, then an XML declaration, then
+/// a `meta` tag unless the content type is XML or JSON. Without any, XML and JSON are UTF-8, and
+/// other text is guessed.
+fn decode(body: &[u8], content_type: Option<&str>) -> String {
+    let content_type = content_type.unwrap_or_default().to_ascii_lowercase();
+    let start = &body[..body.len().min(ENCODING_SEARCH_BYTES)];
+    let start = String::from_utf8_lossy(start).to_ascii_lowercase();
+    let xml = start.trim_start().strip_prefix("<?xml");
+    let is_data = content_type.contains("xml") || content_type.contains("json");
+    // Old XHTML pages also start like XML, so that counts only when nobody says HTML.
+    let is_utf8 = is_data || (xml.is_some() && !content_type.contains("html"));
+
+    let in_xml = || {
+        xml.and_then(|xml| value(&attributes(xml).0, "encoding"))
+            .and_then(|label| Encoding::for_label(label.as_bytes()))
+    };
+    let in_meta = || {
+        if is_data {
+            None
+        } else {
+            declared_in_html(&start)
+        }
+    };
+    let encoding = declared(&content_type)
+        // Text we could read as ASCII is not UTF-16, whatever it says.
+        .or_else(|| in_xml().or_else(in_meta).map(Encoding::output_encoding))
+        .unwrap_or_else(|| if is_utf8 { UTF_8 } else { guess(body) });
+    encoding.decode(body).0.into_owned()
+}
+
+/// Chooses UTF-8 unless more of the special characters are broken than valid. Characters outside
+/// ASCII are counted, not bytes, because an old page in Windows-1252 is mostly valid ASCII.
+fn guess(body: &[u8]) -> &'static Encoding {
+    let (mut valid, mut broken) = (0, 0);
+    for chunk in body.utf8_chunks() {
+        valid += chunk.valid().chars().filter(|c| !c.is_ascii()).count();
+        broken += usize::from(!chunk.invalid().is_empty());
+    }
+    if valid >= broken { UTF_8 } else { WINDOWS_1252 }
+}
+
+/// Finds the encoding a `meta` tag declares in lower-case HTML. It reads tags one by one, as
+/// browsers do before parsing, so comments and the values of other attributes do not count.
+fn declared_in_html(mut html: &str) -> Option<&'static Encoding> {
+    while let Some(at) = html.find('<') {
+        html = &html[at + 1..];
+        if html.starts_with("!--") {
+            // `<!-->` is a whole comment, so its dashes may also be the closing ones.
+            html = html[1..].split_once("-->")?.1;
+            continue;
+        }
+        let (name, rest) = split_before(html, |c| !c.is_ascii_alphanumeric());
+        if name.is_empty() {
+            continue; // a closing tag, a doctype or plain text
+        }
+        let (attributes, rest) = attributes(rest);
+        html = rest;
+        if name == "meta"
+            && let Some(encoding) = declared_in_meta(&attributes)
+        {
+            return Some(encoding);
+        }
+    }
+    None
+}
+
+fn declared_in_meta(attributes: &[(&str, &str)]) -> Option<&'static Encoding> {
+    if let Some(label) = value(attributes, "charset") {
+        return Encoding::for_label(label.as_bytes());
+    }
+    if value(attributes, "http-equiv")? != "content-type" {
+        return None;
+    }
+    declared(value(attributes, "content")?)
+}
+
+/// The value of an attribute. The first one counts when a name repeats.
+fn value<'a>(attributes: &[(&str, &'a str)], name: &str) -> Option<&'a str> {
+    attributes
+        .iter()
+        .find(|(found, _)| *found == name)
+        .map(|(_, value)| *value)
+}
+
+/// Splits the rest of a tag into its attributes and what follows the tag.
+fn attributes(mut tag: &str) -> (Vec<(&str, &str)>, &str) {
+    let mut attributes = Vec::new();
+    loop {
+        tag = tag.trim_start_matches(|c: char| c.is_whitespace() || "/=".contains(c));
+        if let Some(rest) = tag.strip_prefix('>') {
+            return (attributes, rest);
+        }
+        let (name, rest) = split_before(tag, |c| c.is_whitespace() || "/=>".contains(c));
+        if name.is_empty() {
+            return (attributes, rest); // the text ended inside the tag
+        }
+        let (value, rest) = match rest.trim_start().strip_prefix('=').map(str::trim_start) {
+            None => ("", rest),
+            Some(value) => match value.chars().next() {
+                Some(quote @ ('"' | '\'')) => value[1..].split_once(quote).unwrap_or(("", "")),
+                _ => split_before(value, |c| c.is_whitespace() || c == '>'),
+            },
+        };
+        attributes.push((name, value));
+        tag = rest;
+    }
+}
+
+/// Finds `charset=encoding` in a lower-case content type.
+fn declared(content_type: &str) -> Option<&'static Encoding> {
+    content_type.split("charset").skip(1).find_map(|rest| {
+        let value = rest.trim_start().strip_prefix('=')?.trim_start();
+        let label = value.trim_start_matches(['"', '\'']);
+        let (label, _) = split_before(label, |c| c.is_whitespace() || "\"';".contains(c));
+        Encoding::for_label(label.as_bytes())
+    })
+}
+
+/// Splits before the first character that matches, or at the end.
+fn split_before(text: &str, matches: impl Fn(char) -> bool) -> (&str, &str) {
+    text.split_at(text.find(matches).unwrap_or(text.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use wiremock::matchers::path;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::*;
+
+    #[test]
+    fn a_mixed_dns_answer_keeps_only_its_public_addresses() {
+        let answer = |ips: &[&str]| {
+            let addresses: Vec<SocketAddr> = ips
+                .iter()
+                .map(|ip| SocketAddr::new(ip.parse().unwrap(), 0))
+                .collect();
+            only_public(addresses.into_iter())
+        };
+        assert_eq!(
+            answer(&["10.0.0.1", "1.1.1.1", "::1", "2606:4700::1111"]),
+            answer(&["1.1.1.1", "2606:4700::1111"]),
+        );
+        assert_eq!(answer(&["1.1.1.1"]).unwrap().len(), 1);
+        assert_eq!(
+            answer(&["10.0.0.1", "::1"]),
+            Err(FetchError::BlockedAddress)
+        );
+        assert_eq!(answer(&[]), Ok(vec![]));
+    }
+
+    #[tokio::test]
+    async fn the_time_limit_covers_all_redirects_together() {
+        let server = MockServer::start().await;
+        for hop in 0..4 {
+            let next = ResponseTemplate::new(302)
+                .insert_header("location", format!("/{}", hop + 1))
+                .set_delay(Duration::from_millis(200));
+            Mock::given(path(format!("/{hop}")))
+                .respond_with(next)
+                .mount(&server)
+                .await;
+        }
+        let allowed = HashSet::from([("127.0.0.1".to_owned(), server.address().port())]);
+        let fetcher = Fetcher {
+            timeout: Duration::from_millis(500),
+            ..Fetcher::new(allowed)
+        };
+        let url = Url::parse(&format!("{}/0", server.uri())).unwrap();
+        let request = Request {
+            url,
+            max_bytes: 10,
+            etag: None,
+            last_modified: None,
+        };
+        assert_eq!(fetcher.get(request).await.err(), Some(FetchError::Timeout));
+    }
+}

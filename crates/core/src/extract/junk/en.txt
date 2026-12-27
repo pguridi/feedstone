@@ -1,0 +1,15 @@
+# Notes that sites put inside articles. One per line; `*` at the end matches any ending.
+# Only short blocks are compared, by letters and digits.
+advertisement
+article continues below
+story continues below
+sign up for our newsletter*
+subscribe to our newsletter*
+subscribe now
+error: this animation requires javascript
+javascript is required to see this*
+here's another article just for you
+if you'd like updates on new blog posts*
+posts from this author will be added to your daily email digest*
+posts from this topic will be added to your daily email digest*
+if you buy something from a link*

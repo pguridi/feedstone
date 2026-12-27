@@ -3,4 +3,35 @@
 pub mod choose;
 pub mod convert;
 pub mod metadata;
+mod nesting;
+mod scan;
 pub mod tags;
+
+pub use dom_smoothie::dom_query::{Document, NodeId};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+pub enum ExtractError {
+    #[error("the page has no article")]
+    NoArticle,
+    #[error("the page checks for bots")]
+    BotCheck,
+    #[error("the page is too large")]
+    TooLarge,
+    #[error("the page is nested too deeply, or would become so large when parsed")]
+    TooDeep,
+}
+
+/// Parses a page after checking that this is safe. The only way HTML may be parsed.
+///
+/// When the page does not close all its `<del>`, `<s>` and `<strike>`, they become `<span>`. HTML
+/// opens a forgotten one again in every later paragraph, and the tree does not show that.
+pub fn parse_page(html: &str) -> Result<Document, ExtractError> {
+    nesting::check(html)?;
+    let doc = Document::from(html);
+    let deleted = doc.select(&convert::DELETED.join(", "));
+    if deleted.exists() && !scan::closes_all(html, &html.to_ascii_lowercase(), &convert::DELETED) {
+        deleted.rename("span");
+    }
+    Ok(doc)
+}

@@ -23,7 +23,7 @@
 - Dependencies: permissive, or MPL-2.0 unmodified. No GPL or AGPL.
 - Never open the source of Chaski or Folo. No code is copied from `spikes/`; it may be read for ideas.
 - Saved web pages are other people's work: keep them in the git-ignored `testset/`. Only links and short expected quotes are committed.
-- Limits: feed 10 MB, page 5 MB (both after decompression), 30 seconds, 5 redirects, 500 items per feed, 100 levels of nesting.
+- Limits: feed 10 MB, page 5 MB (both after decompression), 30 seconds, 5 redirects, 500 items per feed, 100 levels of nesting, 50,000 blocks per article.
 - Tags: at most 10 per article, 40 characters each. Site-wide: on more than half of a feed's recent items, with at least 10 items.
 - User agent: `feedstone/0.1`. No personal details in any request.
 
@@ -82,7 +82,7 @@ pub fn convert_html(html: &str, base: &Url) -> Vec<Block>;          // everythin
 
 All types derive `Serialize`, `Deserialize`, `Clone`, `Debug`, `PartialEq`. `NodeId` and `Document` are the ones from `dom_smoothie::dom_query`. `convert` takes the parsed document, so the IDs that `keep` receives belong to the same tree.
 
-- [ ] **Step 1:** Write failing tests, one per row:
+- [x] **Step 1:** Write failing tests, one per row:
 
 | Input | Expected |
 |---|---|
@@ -93,7 +93,13 @@ All types derive `Serialize`, `Deserialize`, `Clone`, `Debug`, `PartialEq`. `Nod
 | `<u>word</u>` | plain text `word` |
 | `<math><annotation encoding="application/x-tex">x^2</annotation></math>` | text `x^2` |
 | `<iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ?x=1">` | `Video { YouTube { id: "dQw4w9WgXcQ" } }` |
-| `<iframe src="https://evil.example/">`, `<script>`, `<style>`, `<svg>`, `<form>` | nothing |
+| `<iframe src="https://evil.example/">`, `<script>`, `<style>`, `<svg>`, `<button>`, `<select>`, `<textarea>`, `<input>` | nothing. A `<button>` in a heading keeps its text |
+| A page inside one `<form>` | its content, without the controls |
+| `<object data="x.svg">\forall</object>` | text `\forall`: the object gives nothing, what is inside it is converted |
+| `<img data-src="/a.jpg"><noscript><img src="/a.jpg"></noscript>` | one `Image` |
+| `<del>`, `<s>`, `<strike>` | nothing, because blocks cannot mark text as deleted. Their text stays inside `<pre>`, and everywhere when the page does not close all of them |
+| `<x-p>one.</x-p><x-p>two.</x-p>` | text `one. two.` |
+| `<script type="math/tex">x^2</script>` | `Code("x^2")` |
 | `<a href="javascript:alert(1)">t</a>`, also `data:`, `file:` and `JaVaScRiPt:` with a leading tab | text `t`, no link |
 | `<img src="file:///etc/passwd">` and an SVG data URL | nothing |
 | `<p onclick="x">&lt;script&gt;</p>` | text `<script>` |
@@ -103,11 +109,23 @@ All types derive `Serialize`, `Deserialize`, `Clone`, `Debug`, `PartialEq`. `Nod
 | `<p>`, then 500 different `<b c=N>`, then `<p>x` 8,000 times (36 KB) | `TooDeep`, quickly. Unguarded, HTML re-creates every open `<b>` in each paragraph: 4 million elements and 648 MB |
 | An ordinary page with 5,000 unclosed `<p>` and `<li>`, and many `<br>` and `<img>` | parsed normally, not `TooDeep` |
 
-- [ ] **Step 2:** Run `cargo test -p feedstone-core --test convert`. Expected: FAIL to compile.
-- [ ] **Step 3:** Implement. In `parse_page`, make one linear pass over the tags before parsing and refuse pages nested deeper than 512 levels. Tags that HTML closes by itself, and tags that never have content, do not add depth. The pass must read attributes, comments, `<script>` and `<style>` as HTML does, and ignore closing tags that match nothing open. It also counts formatting tags still open (`a`, `b`, `i`, `font` and the others HTML re-creates), adds that number up at each tag that could re-create them, and refuses the page above a total of 200,000. In `convert`, walk with an explicit stack instead of recursion; beyond 100 levels, keep only text. Then time `parse_page` in a release build on 5 MB of the worst input you can find, and report it, with the peak memory.
-- [ ] **Step 4:** Run again. Expected: PASS.
-- [ ] **Step 5:** Add a test that runs `convert` on 20,000 random strings built from tag fragments with a fixed seed, asserting no panic and only http, https or mailto links. Run it. Expected: PASS in under 30 seconds.
-- [ ] **Step 6:** Commit `feat: convert pages to blocks through an allowlist`.
+- [x] **Step 2:** Run `cargo test -p feedstone-core --test convert`. Expected: FAIL to compile.
+- [x] **Step 3:** Implement. In `parse_page`, make one linear pass over the tags before parsing and refuse pages nested deeper than 512 levels. Tags that HTML closes by itself, and tags that never have content, do not add depth. The pass must read attributes, comments, `<script>` and `<style>` as HTML does, and ignore closing tags that match nothing open. It also counts formatting tags still open (`a`, `b`, `i`, `font` and the others HTML re-creates), adds that number up at each tag that could re-create them, and refuses the page above a total of 200,000. In `convert`, walk with an explicit stack instead of recursion; beyond 100 levels, keep only text. Then time `parse_page` in a release build on 5 MB of the worst input you can find, and report it, with the peak memory.
+  Limits, all in `extract`:
+
+  | Limit | Value | Above it |
+  |---|---|---|
+  | Open elements | 512 | `TooDeep` |
+  | Formatting tags HTML re-creates | 200,000, more for long attributes | `TooDeep` |
+  | Parser steps over attributes, open elements and formatting | 100 million | `TooDeep` |
+  | Different names of 8 or more bytes | 20,000 | `TooDeep` |
+  | Depth in `convert` | 100 | only text |
+  | Containers inside each other | 16 | their content, without the container |
+  | Blocks per article, counting nested ones | 50,000 | the rest is left out |
+  | Work in `convert`: 1 per element searched, 1 per byte of each link made or copied | 16 million | text stays; further links and media are left out |
+- [x] **Step 4:** Run again. Expected: PASS.
+- [x] **Step 5:** Add a test that runs `convert` on 20,000 random strings built from tag fragments with a fixed seed, asserting no panic and only http, https or mailto links. Run it. Expected: PASS in under 30 seconds.
+- [x] **Step 6:** Commit `feat: convert pages to blocks through an allowlist`.
 
 ### Task 3: Choosing the article text
 
@@ -157,9 +175,10 @@ drop = ["..."]
 ```rust
 pub enum Origin { JsonLd, Meta, Feed, Markup, Detected }
 pub struct Sourced<T> { pub value: T, pub origin: Origin }
+pub struct ArticleDate { pub at: jiff::Timestamp, pub exact: bool }   // exact: the source gave a time and an offset
 pub struct Metadata {
     pub title: Option<Sourced<String>>, pub authors: Option<Sourced<Vec<String>>>,
-    pub published: Option<Sourced<jiff::Timestamp>>, pub updated: Option<Sourced<jiff::Timestamp>>,
+    pub published: Option<Sourced<ArticleDate>>, pub updated: Option<Sourced<ArticleDate>>,
     pub description: Option<Sourced<String>>, pub image: Option<Sourced<Url>>,
     pub language: Option<Sourced<String>>, pub site_name: Option<Sourced<String>>,
     pub section: Option<Sourced<String>>, pub kind: Option<Sourced<String>>,
@@ -167,13 +186,13 @@ pub struct Metadata {
 }
 pub struct PublisherTag { pub display: String, pub key: String }   // key: lower case, no accents
 pub fn page_metadata(doc: &Document, url: &Url, text: &str) -> Metadata;
-pub fn merge(page: Metadata, feed: Metadata) -> Metadata;          // JsonLd > Meta > Feed > Markup
+pub fn merge(page: Metadata, feed: Metadata) -> Metadata;          // JsonLd > Meta > Feed > Markup; dates: see step 3
 pub fn sort_date(m: &Metadata, first_seen: jiff::Timestamp) -> jiff::Timestamp;
-pub fn page_tags(doc: &Document) -> Vec<PublisherTag>;
+pub fn page_tags(doc: &Document, url: &Url) -> Vec<PublisherTag>;
 pub fn clean_tags(raw: impl IntoIterator<Item = String>) -> Vec<PublisherTag>;
 ```
 
-- [ ] **Step 1:** Write failing tests:
+- [x] **Step 1:** Write failing tests:
 
 | Input | Expected |
 |---|---|
@@ -195,10 +214,10 @@ pub fn clean_tags(raw: impl IntoIterator<Item = String>) -> Vec<PublisherTag>;
 | Tag `<img src=x onerror=...>` | stored as plain text, never parsed |
 | Broken JSON-LD, or 5 MB of it | no error; other places still used |
 
-- [ ] **Step 2:** Run `cargo test -p feedstone-core --test metadata`. Expected: FAIL to compile.
-- [ ] **Step 3:** Implement. `Document` is the one from `dom_smoothie::dom_query`; Task 8 gets it from `parse_page`, and tests may build it directly. Remove accents with `unicode-normalization`. Counters are removed only from `rel="tag"` links, and only when the number has a separator or is at least 3 digits.
-- [ ] **Step 4:** Run again. Expected: PASS.
-- [ ] **Step 5:** Commit `feat: collect article metadata and publisher tags`.
+- [x] **Step 2:** Run `cargo test -p feedstone-core --test metadata`. Expected: FAIL to compile.
+- [x] **Step 3:** Implement. `Document` is the one from `dom_smoothie::dom_query`; Task 8 gets it from `parse_page`, and tests may build it directly. Remove accents with `unicode-normalization`. Counters are removed only from `rel="tag"` links: when the number has a thousands separator or is in parentheses, or when the page has at least two different `rel="tag"` links, all of them end in a number, and not all of those are years. So `Boeing 737` and `Ley 155` stay. A date without a time is midnight UTC with `exact: false`, so the UI can show it as a plain date. An exact date replaces a more trusted one that is not exact only when they are less than 24 hours apart, within a page and in `merge`; a date in markup never replaces one from JSON-LD or `meta`. Page addresses are compared without fragment and tracking parameters.
+- [x] **Step 4:** Run again. Expected: PASS.
+- [x] **Step 5:** Commit `feat: collect article metadata and publisher tags`.
 
 ### Task 5: Storage
 
@@ -210,11 +229,19 @@ pub fn clean_tags(raw: impl IntoIterator<Item = String>) -> Vec<PublisherTag>;
 pub struct Store { /* private */ }
 pub struct NewItem { pub feed_id: Uuid, pub item_key: String, pub link: Option<Url>,
     pub metadata: Metadata, pub tags: Vec<PublisherTag>, pub blocks: Vec<Block>, pub text: String }
+pub struct Feed { pub id: Uuid, pub url: Url, pub title: String }   // Debug leaves out the address
+pub enum ContentSource { Feed, Page }
+pub struct Skipped { pub articles: usize, pub feeds: usize }
+pub struct FeedVersion(/* private */);                              // Copy, PartialEq
 pub enum Saved { Created(Uuid), Updated(Uuid), Unchanged(Uuid) }
 impl Store {
     pub fn open(path: &Path) -> Result<Store, StoreError>;
     pub fn add_feed(&self, url: &Url, title: &str) -> Result<Uuid, StoreError>;
+    pub fn feed(&self, id: Uuid) -> Result<Option<Feed>, StoreError>;
+    pub fn feeds(&self) -> Result<Vec<Feed>, StoreError>;
     pub fn save_item(&self, item: NewItem) -> Result<Saved, StoreError>;
+    pub fn save_page(&self, article: Uuid, loaded_for: FeedVersion, metadata: Metadata,
+        tags: Vec<PublisherTag>, blocks: Vec<Block>, text: String) -> Result<(), StoreError>;
     pub fn article(&self, id: Uuid) -> Result<Option<Article>, StoreError>;
     pub fn latest(&self, limit: u32) -> Result<Vec<ArticleSummary>, StoreError>;
     pub fn mark_read(&self, id: Uuid) -> Result<(), StoreError>;
@@ -224,15 +251,32 @@ impl Store {
 pub fn normalize_link(url: &Url) -> String;
 ```
 
-`Article` holds the ID, metadata, tags and blocks. `ArticleSummary` holds the ID, title, site name, sort date and read state. Both list only tags that are not site-wide.
+`Article` holds the ID, feed ID, item key, link, metadata, tags, blocks, `content_source: ContentSource`, `page_outdated: bool` and `feed_version: FeedVersion`. `ArticleSummary` holds the ID, title, site name, sort date, read state and tags. Both list only tags that are not site-wide.
 
-Tables: about articles `feed`, `article`, `article_content`, `article_author`, `article_tag`, `item`; about the user `subscription`, `item_state`; local `fetch_state`. User tables have a UUIDv7 ID, `updated_at`, `device_id` and `deleted_at`. `item` links a feed's entry to an article, so 1c can merge sources without a new design.
+An article has two stored versions, what its feed says and what its page says, each with its own metadata, tags, blocks and text. Neither replaces the other. `item` stores a fingerprint of the feed's last entry (normalized link, metadata, tags and blocks), and `save_item` compares with that.
 
-- [ ] **Step 1:** Write failing tests: saved metadata, origins, authors in order, tags and blocks read back equal; the same item twice is `Unchanged`; an edited item is `Updated` and stays read; a new item ID with the same normalized link gives no second article; `normalize_link` removes `utm_*`, `fbclid` and the fragment but keeps `?id=5`; a title of `'); DROP TABLE article;--` reads back unchanged; a tag on 6 of 10 items is hidden and on 5 of 10 is shown, and with 9 items nothing is hidden; opening a version 1 database with a test-only second migration keeps the data and leaves a backup file beside it; if that migration fails, the version 1 data still opens; `latest` orders by `sort_date`.
-- [ ] **Step 2:** Run `cargo test -p feedstone-core --test store`. Expected: FAIL to compile.
-- [ ] **Step 3:** Implement. On open: WAL, foreign keys on, `SQLITE_DBCONFIG_DEFENSIVE` on, `SQLITE_DBCONFIG_TRUSTED_SCHEMA` off. Never enable extension loading. Site-wide tags are worked out when reading, over the feed's latest 50 items, so the rule can change without touching stored data.
-- [ ] **Step 4:** Run the tests and `scripts/check-rules.sh`. Expected: PASS.
-- [ ] **Step 5:** Commit `feat: store articles, metadata and read state`.
+`save_page` receives the raw values of the page, not combined with the feed's. `article()` combines both when reading: metadata through `merge`, the feed's tags and then the page's, and the blocks of the version that `more_complete` prefers, with its word count. The title, site name, sort date and authors that lists use are worked out again on every save. So an edit in the feed shows at once. Only the feed's tags count for the site-wide rule, and a hidden tag stays stored.
+
+`content_source` is `Page` once a page was saved, even when the feed's text is the more complete one, so that it is not loaded again each time. `loaded_for` is the `feed_version` of the `Article` for which the page was loaded. While it differs from the current one, `page_outdated` is true.
+
+An item belongs to the article of an earlier item of the same feed in two cases:
+
+- It has the same ID, and its link, title and date do not all differ. When all three are known and differ, the feed used the ID again for another story: that is a new article, and the old one stays. Repeated IDs inside one document are also handled in Task 7.
+- It has a new ID, but the normalized link and the title match, ignoring case and repeated spaces in the title, and the published dates are equal or one is missing. Without a title it is a new article.
+
+When an edited entry has less than half the words that are stored, the stored blocks and text stay, and the rest is updated. A change in only the fragment or tracking parameters of a link is `Unchanged`, but the new link is stored.
+
+`latest` and `feeds` leave out rows that cannot be read. `Store::skipped() -> Skipped { articles, feeds }` tells how many the last call of each left out. An unchanged entry repairs a damaged article, and a damaged page counts as not loaded.
+
+Tables: about articles `feed`, `article`, `article_content`, `article_author`, `article_tag`, `item`; about the user `subscription`, `item_state`; local `fetch_state` and `device`, which holds this device's ID. User tables have a UUIDv7 ID, `updated_at`, `device_id` and `deleted_at`. `item` links a feed's entry to an article, so 1c can merge sources without a new design.
+
+Notes from Task 2: `convert` asks `keep` about every element and text node, and `false` drops it with everything inside. `parse_page` does not check the size and never returns `TooLarge`: the fetch limit covers that.
+
+- [x] **Step 1:** Write failing tests: saved metadata, origins, authors in order, tags and blocks read back equal; the same item twice is `Unchanged`; an edited item is `Updated` and stays read; a new item ID with the same normalized link and title gives no second article, also when a feed changes all its IDs; ten podcast entries that link to one page, and changelog entries that differ only in the fragment, stay apart; `save_page` keeps the read state and the feed's version; after it, an unchanged entry is `Unchanged`, and an edited one shows its new title, date and tags at once, keeps the page and sets `page_outdated`, which the next `save_page` clears; a page loaded before an edit is saved but outdated; the more complete text is shown, also after either side changes; saving pages never changes which tags are site-wide; feeds, and an article's link, feed and item key, read back equal; `normalize_link` removes `utm_*`, `fbclid` and the fragment but keeps `?id=5`; a title of `'); DROP TABLE article;--` reads back unchanged; a tag on 6 of 10 items is hidden and on 5 of 10 is shown, and with 9 items nothing is hidden; opening a version 1 database with a test-only second migration keeps the data and leaves a backup file beside it; if that migration fails, the version 1 data still opens; `latest` orders by `sort_date`; episodes with one link and one title stay apart by date; an ID that comes back for another story gives a new article and keeps the old one; an excerpt never replaces the full text; a damaged article or feed is left out and counted, and an unchanged entry repairs the article; an unusable file or folder in the place of the backup does not stop the app from opening, but a failed backup stops the migration; a migration that breaks a reference changes nothing; only the owner can read the database and its backups.
+- [x] **Step 2:** Run `cargo test -p feedstone-core --test store`. Expected: FAIL to compile.
+- [x] **Step 3:** Implement. `normalize_link` builds on `extract::metadata::without_tracking`, which removes the fragment and tracking parameters. On open: WAL, foreign keys on, `SQLITE_DBCONFIG_DEFENSIVE` on, `SQLITE_DBCONFIG_TRUSTED_SCHEMA` off. Never enable extension loading. The database and its backups are created for their owner only. A backup is written under another name and then renamed, and `PRAGMA foreign_key_check` runs before a migration commits. Site-wide tags are worked out when reading, over the feed's latest 50 items, so the rule can change without touching stored data.
+- [x] **Step 4:** Run the tests and `scripts/check-rules.sh`. Expected: PASS.
+- [x] **Step 5:** Commit `feat: store articles, metadata and read state`.
 
 ### Task 6: Safe fetching
 
@@ -253,12 +297,12 @@ impl Fetcher {
 }
 ```
 
-- [ ] **Step 1:** Write failing tests for `is_public`. False for `127.0.0.1`, `10.0.0.1`, `172.16.0.1`, `192.168.1.1`, `169.254.169.254`, `100.64.0.1`, `0.0.0.0`, `224.0.0.1`, `255.255.255.255`, `::1`, `fe80::1`, `fc00::1`, `::ffff:10.0.0.1`, `64:ff9b::a00:1`. True for `1.1.1.1` and `2606:4700::1111`.
-- [ ] **Step 2:** Write failing `wiremock` tests, allowing only that server's host and port: `http://127.0.0.1:<other port>/`, `http://localhost/` and `http://2130706433/` are `BlockedAddress`; a redirect to `http://169.254.169.254/` is `BlockedAddress`; a redirect to `file:///etc/passwd` is `BadScheme`; a sixth redirect is `TooManyRedirects`; a small gzip file that expands past the limit is `TooLarge`; a Windows-1252 page declared in the header, and one declared only in a `meta` tag, both give `Año`; a 304 returns status 304; `Retry-After: 120` is read; a request sends no cookie or referrer; with `http_proxy` set to a local listener, the listener receives nothing (run this one in a child process that has the variable set).
-- [ ] **Step 3:** Run `cargo test -p feedstone-core --test fetch`. Expected: FAIL to compile.
-- [ ] **Step 4:** Implement. Use `redirect::Policy::none()` and follow redirects ourselves, checking each hop. A custom `dns::Resolve` returns only public addresses, so the checked address is the one connected to. Addresses written directly in a link skip DNS, so check those before every request. Call `.no_proxy()`: without it, `reqwest` still obeys `http_proxy` and similar variables, and the proxy would skip the address checks. Count bytes after decompression while streaming. Read a `meta` charset from the first 1,024 raw bytes, without parsing the page.
-- [ ] **Step 5:** Run again. Expected: PASS.
-- [ ] **Step 6:** Commit `feat: fetch with size, redirect and address limits`.
+- [x] **Step 1:** Write failing tests for `is_public`. False for `127.0.0.1`, `10.0.0.1`, `172.16.0.1`, `192.168.1.1`, `169.254.169.254`, `100.64.0.1`, `0.0.0.0`, `224.0.0.1`, `255.255.255.255`, `::1`, `fe80::1`, `fc00::1`, `::ffff:10.0.0.1`, `64:ff9b::a00:1`. True for `1.1.1.1` and `2606:4700::1111`.
+- [x] **Step 2:** Write failing `wiremock` tests, allowing only that server's host and port: `http://127.0.0.1:<other port>/`, `http://localhost/` and `http://2130706433/` are `BlockedAddress`; a redirect to `http://169.254.169.254/` is `BlockedAddress`; a redirect to `file:///etc/passwd` is `BadScheme`; a sixth redirect is `TooManyRedirects`; a small gzip file that expands past the limit is `TooLarge`; a Windows-1252 page declared in the header, and one declared only in a `meta` tag, both give `Año`; a 304 returns status 304; `Retry-After: 120` is read; a request sends no cookie or referrer; with `http_proxy` set to a local listener, the listener receives nothing (run this one in a child process that has the variable set).
+- [x] **Step 3:** Run `cargo test -p feedstone-core --test fetch`. Expected: FAIL to compile.
+- [x] **Step 4:** Implement. Use `redirect::Policy::none()` and follow redirects ourselves, checking each hop. A custom `dns::Resolve` returns only public addresses, so the checked address is the one connected to. Addresses written directly in a link skip DNS, so check those before every request. Call `.no_proxy()`: without it, `reqwest` still obeys `http_proxy` and similar variables, and the proxy would skip the address checks. Count bytes after decompression while streaming. Read a `meta` charset from the first 1,024 raw bytes, without parsing the page.
+- [x] **Step 5:** Run again. Expected: PASS.
+- [x] **Step 6:** Commit `feat: fetch with size, redirect and address limits`.
 
 ### Task 7: Source contract and feeds
 
@@ -283,11 +327,13 @@ pub fn discover(html: &str, base: &Url) -> Vec<Url>;
 
 A source receives no fetcher, store or key. That is what makes it plugin-shaped.
 
-- [ ] **Step 1:** Write failing tests: RSS, Atom and JSON Feed samples each give the title, link, authors, dates, tags and blocks expected; Atom `term` and RSS `category` both become tags; an item with only a short description has `is_excerpt = true`; a script in feed content never appears in blocks; an XML file with an external entity pointing to `file:///etc/passwd` does not include that file, and one with nested entity expansion finishes within 5 seconds; 600 items give 500; an item without ID or link still gets a stable key; `discover` finds relative and absolute feed links in page order; a normal page is `NotAFeed`.
-- [ ] **Step 2:** Run `cargo test -p feedstone-core --test sources`. Expected: FAIL to compile.
-- [ ] **Step 3:** Implement with `feed-rs`, turning off its own HTML sanitizing, because `convert_html` is the only path to blocks.
-- [ ] **Step 4:** Run again. Expected: PASS.
-- [ ] **Step 5:** Commit `feat: add source contract and feed source`.
+- [x] **Step 1:** Write failing tests: RSS, Atom and JSON Feed samples each give the title, link, authors, dates, tags and blocks expected; Atom `term` and RSS `category` both become tags; an item with only a short description has `is_excerpt = true`; a script in feed content never appears in blocks; an XML file with an external entity pointing to `file:///etc/passwd` does not include that file, and one with nested entity expansion finishes within 5 seconds; 600 items give 500; an item without ID or link still gets a stable key; `discover` finds relative and absolute feed links in page order; a normal page is `NotAFeed`.
+- [x] **Step 2:** Run `cargo test -p feedstone-core --test sources`. Expected: FAIL to compile.
+- [x] **Step 3:** Implement with `feed-rs`, turning off its own HTML sanitizing, because `convert_html` is the only path to blocks. `Response.body` is always UTF-8, but its XML may still declare another encoding, and `feed-rs` would apply it again: remove the declaration first, and test it with `Año` in an ISO-8859-1 feed.
+- [x] **Step 4:** Run again. Expected: PASS.
+- [x] **Step 5:** Commit `feat: add source contract and feed source`.
+
+`discover` returns addresses to try, the most likely first: the feeds that the page declares, then its links that look like feeds (the words `rss`, `feed` or `atom` in the relation, class, title or address), then `/feed`, `/rss`, `/index.xml`, `/feed.xml` and `/atom.xml` on the same site. Only declared feeds are certain to be meant as feeds, so Task 8 tries at most 5 and stops at the first that parses.
 
 ### Task 8: The whole path
 
@@ -302,10 +348,17 @@ pub async fn refresh(feed: Uuid, f: &Fetcher, s: &Store) -> Result<Refresh, Pipe
 pub async fn load_full(article: Uuid, f: &Fetcher, s: &Store) -> Result<(), PipelineError>;
 ```
 
-- [ ] **Step 1:** Write failing `wiremock` tests: subscribing to a page's address finds its feed; a second refresh sends the ETag and changes nothing on 304; `load_full` replaces an excerpt with the page, merges metadata, and combines page and feed tags; a bot check, a 403 or a shorter page keeps the feed's text; a 500 keeps old items and sets a later `next_at`; `Retry-After` is respected; a page redirecting to another site never replaces the article's text.
-- [ ] **Step 2:** Run `cargo test -p feedstone-core --test pipeline`. Expected: FAIL to compile.
-- [ ] **Step 3:** Implement. Backoff after failures: 30 minutes, doubling up to 24 hours.
-- [ ] **Step 4:** Run the full suite and `scripts/check-rules.sh`. Expected: PASS.
-- [ ] **Step 5:** Write `read.rs`: `cargo run --example read -- <link>` subscribes, loads the newest 3 articles, and prints their metadata, tags and text using a temporary database.
-- [ ] **Step 6:** Run it on `https://simonwillison.net/`, `https://www.xataka.com/` and `https://diolinux.com.br/`. Expected: readable text, correct authors and dates, sensible tags. Record what is wrong instead of adjusting expectations.
-- [ ] **Step 7:** Add build and test commands to `AGENTS.md`, tick 1a in the roadmap, and commit `feat: connect fetching, extraction and storage`.
+- [x] **Step 1:** Write failing `wiremock` tests: subscribing to a page's address finds its feed; a second refresh sends the ETag and changes nothing on 304; `load_full` replaces an excerpt with the page, shows merged metadata and the tags of both; a refresh after it keeps the page; an edited entry makes the next `load_full` fetch the page again; a bot check, a 403 or a shorter page keeps the feed's text; a 500 keeps old items and sets a later `next_at`; `Retry-After` is respected; a page redirecting to another site never replaces the article's text, but a link that already led to another site may redirect.
+- [x] **Step 2:** Run `cargo test -p feedstone-core --test pipeline`. Expected: FAIL to compile.
+- [x] **Step 3:** Implement. Backoff after failures: 30 minutes, doubling up to 24 hours. Also:
+  - `refresh` gets the feed's link from `Store::feed`. `load_full` gets the article's link from `Store::article`, and saves the page's own values with `save_page`, giving back the article's `feed_version`. The store combines them with the feed's. It fetches when `content_source` is `Feed` or `page_outdated` is true.
+  - HTTP failures arrive as `Ok(Response)` with an empty body, so check `status` first. Cap `Retry-After` at 24 hours.
+  - Store `etag` and `last_modified` only when `final_url` has the same origin as the feed's link. Test it with a feed that redirects to another site.
+  - Keep the feed's link as the user gave it. `final_url` no longer has a user name or password.
+  - Refuse a page only when the article's link was on the feed's own site and the final address is on another. A link that already pointed to a third site may pass through a shortener or a feed service, so its final page is accepted.
+  - `subscribe` tries at most 5 of the feeds that `discover` returns, and keeps the first that parses.
+  - The `Fetcher` allows no private hosts. Allowing one for a single feed comes in 1c, with its own `Fetcher`, so that no other feed can use the permission.
+- [x] **Step 4:** Run the full suite and `scripts/check-rules.sh`. Expected: PASS.
+- [x] **Step 5:** Write `read.rs`: `cargo run --example read -- <link>` subscribes, loads the newest 3 articles, and prints their metadata, tags and text using a temporary database.
+- [x] **Step 6:** Run it on `https://simonwillison.net/`, `https://www.xataka.com/` and `https://diolinux.com.br/`. Expected: readable text, correct authors and dates, sensible tags. Record what is wrong instead of adjusting expectations.
+- [x] **Step 7:** Add build and test commands to `AGENTS.md`, tick 1a in the roadmap, and commit `feat: connect fetching, extraction and storage`.
