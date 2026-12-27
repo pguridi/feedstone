@@ -976,9 +976,10 @@ fn long(feed: Uuid, words: usize) -> NewItem {
 fn a_feed_that_switches_to_excerpts_keeps_the_full_text() {
     let t = TestStore::new();
     let feed = t.feed("a");
-    let id = t.created(long(feed, 100));
+    let monday = "2026-12-21T08:00:00Z";
+    let id = t.created(published(long(feed, 100), monday));
     let excerpt = |words| {
-        let mut excerpt = long(feed, words);
+        let mut excerpt = published(long(feed, words), monday);
         excerpt.metadata.title = sourced(format!("Edited to {words}"), Origin::Feed);
         excerpt.tags = tags(&["new"]);
         excerpt
@@ -1002,6 +1003,52 @@ fn a_feed_that_switches_to_excerpts_keeps_the_full_text() {
     // Half of the words is an edit.
     t.store.save_item(excerpt(50)).unwrap();
     assert_eq!(t.article(id).blocks, long(feed, 50).blocks);
+}
+
+#[test]
+fn a_story_never_shows_the_text_of_another_with_its_id() {
+    let (monday, tuesday) = (Some("2026-12-21T08:00:00Z"), Some("2026-12-22T08:00:00Z"));
+    for (case, link, first, second) in [
+        ("both undated", "b", None, None),
+        ("same date", "b", monday, monday),
+        ("shared link", "a", monday, tuesday),
+        ("second undated", "b", monday, None),
+    ] {
+        let t = TestStore::new();
+        let feed = t.feed("a");
+        let story = |title: &str, words, link: &str, date: Option<&str>| {
+            let mut story = long(feed, words);
+            story.metadata.title = sourced(title.into(), Origin::Feed);
+            story.link = item(feed, link).link;
+            match date {
+                Some(date) => published(story, date),
+                None => story,
+            }
+        };
+        t.created(story("Story A", 100, "a", first));
+        let saved = t.store.save_item(story("Story B", 2, link, second));
+        let (Saved::Created(id) | Saved::Updated(id) | Saved::Unchanged(id)) = saved.unwrap();
+        let article = t.article(id);
+        assert_eq!(article.metadata.title.unwrap().value, "Story B", "{case}");
+        assert_eq!(article.blocks, long(feed, 2).blocks, "{case}");
+        assert_eq!(article.metadata.word_count, 2, "{case}");
+    }
+}
+
+#[test]
+fn an_excerpt_is_noticed_in_a_language_without_spaces() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let entry = |text: String| {
+        let mut entry = item(feed, "a");
+        entry.blocks = paragraph(text);
+        entry.text = plain_text(&entry.blocks);
+        entry
+    };
+    let full = "日本語の長い記事。".repeat(300);
+    let id = t.created(entry(full.clone()));
+    t.store.save_item(entry("日本語の抜粋".into())).unwrap();
+    assert_eq!(t.article(id).blocks, paragraph(full));
 }
 
 /// Damage to one article, whose title is "bad".
