@@ -228,7 +228,7 @@ Modern and minimal, in the spirit of Linear. Light and dark. Everything reachabl
 - **Priority** is a daily set of up to 10 picks. When they are done, you are done. "Show more" adds extra picks on request. Items stay for up to 3 days, opened or not, then move to Everything else.
 - **Everything else** is newest first, with no obligation to clear it. Done items leave both lists and stay findable through search.
 
-The daily set is stored, not recalculated on every refresh. It is picked at the first open of each local day. **[call]** In phase 1, before AI ranking, picks come from feeds and keywords marked important.
+The daily set is stored, not recalculated on every refresh. It is picked at the first open of each local day, and fills up to 10 until the first refresh of that day has ended. **[call]** In phase 1, before AI ranking, picks come from feeds and keywords marked important.
 
 **Two layouts, chosen in settings:**
 - **One list** (default): opening an article takes over the main area.

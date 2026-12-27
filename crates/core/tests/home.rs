@@ -41,6 +41,17 @@ impl TestStore {
         self.store.home(now(), day, None).unwrap()
     }
 
+    fn more(&self, day: Date) -> Home {
+        self.store.more_priority(now(), day).unwrap()
+    }
+
+    /// Home, after the first refresh of the day.
+    fn closed_home(&self, day: Date) -> Home {
+        self.home(day);
+        self.store.close_day(day).unwrap();
+        self.home(day)
+    }
+
     fn done(&self, id: Uuid) {
         self.store.set_done(id, true).unwrap();
     }
@@ -97,18 +108,67 @@ fn the_daily_set_is_the_10_newest_of_important_feeds() {
 }
 
 #[test]
-fn a_refresh_does_not_change_the_set_of_the_day() {
+fn the_set_stays_open_until_the_first_refresh_ends() {
+    let t = TestStore::new();
+    let feed = t.important_feed("a");
+    let mut articles = t.articles(feed, "a", 0..1);
+    assert_eq!(ids(&t.home(TODAY).priority), articles);
+    // More arrive while Home loads, and the first ones are already done.
+    articles.extend(t.articles(feed, "a", 1..4));
+    t.done(articles[0]);
+    assert_eq!(ids(&t.home(TODAY).priority), newest_first(&articles[1..]));
+    articles.extend(t.articles(feed, "a", 4..20));
+    let set = ids(&t.home(TODAY).priority);
+    // Nothing left it, and what is done counts.
+    assert_eq!(set.len(), 9);
+    assert!(articles[1..4].iter().all(|id| set.contains(id)));
+    t.articles(feed, "a", 20..25);
+    assert_eq!(ids(&t.home(TODAY).priority), set);
+}
+
+#[test]
+fn a_later_refresh_does_not_change_the_set_of_the_day() {
     let t = TestStore::new();
     let feed = t.important_feed("a");
     let first = t.articles(feed, "a", 0..3);
-    assert_eq!(t.home(TODAY).priority.len(), 3);
+    assert_eq!(t.closed_home(TODAY).priority.len(), 3);
     let new = t.articles(feed, "a", 3..6);
     t.done(first[0]);
     for store in [&t.store, &t.reopened()] {
+        // Each refresh of the day closes it again.
+        store.close_day(TODAY).unwrap();
         let home = store.home(now(), TODAY, None).unwrap();
         assert_eq!(ids(&home.priority), newest_first(&first[1..]));
         assert_eq!(ids(&home.rest.items), newest_first(&new));
+        assert!(home.can_show_more);
     }
+}
+
+#[test]
+fn the_end_of_the_first_refresh_fills_the_set_once_more() {
+    let t = TestStore::new();
+    let feed = t.important_feed("a");
+    let mut articles = t.articles(feed, "a", 0..1);
+    t.home(TODAY);
+    // These arrive after the last load of Home.
+    articles.extend(t.articles(feed, "a", 1..5));
+    t.store.close_day(TODAY).unwrap();
+    assert_eq!(ids(&t.home(TODAY).priority), newest_first(&articles));
+}
+
+#[test]
+fn a_day_that_closed_before_home_was_opened_still_gets_its_set() {
+    let t = TestStore::new();
+    let feed = t.important_feed("a");
+    t.store.close_day(TODAY).unwrap();
+    // Nobody looked, so nothing was picked, and an empty set does not count.
+    assert!(t.home(TODAY).priority.is_empty());
+    let set = t.articles(feed, "a", 0..4);
+    assert_eq!(ids(&t.home(TODAY).priority), newest_first(&set));
+    t.articles(feed, "a", 4..6);
+    assert_eq!(ids(&t.home(TODAY).priority), newest_first(&set));
+    // Other days are not closed.
+    assert_eq!(t.home(TOMORROW).priority.len(), 6);
 }
 
 #[test]
@@ -117,7 +177,7 @@ fn a_day_that_starts_with_old_picks_only_does_not_change_either() {
     let feed = t.important_feed("a");
     let old = t.articles(feed, "a", 0..2);
     t.home(TODAY);
-    t.home(TOMORROW);
+    t.closed_home(TOMORROW);
     t.articles(feed, "a", 2..4);
     assert_eq!(ids(&t.home(TOMORROW).priority), newest_first(&old));
 }
@@ -167,32 +227,71 @@ fn a_pick_that_expired_is_not_picked_again() {
 }
 
 #[test]
-fn a_clock_that_goes_back_one_day_gives_no_second_set() {
-    let t = TestStore::new();
-    let feed = t.important_feed("a");
-    t.articles(feed, "a", 0..15);
-    let set = ids(&t.home(TOMORROW).priority);
-    t.done(set[0]);
-    for day in [TODAY, TOMORROW] {
-        assert_eq!(ids(&t.home(day).priority), set[1..], "{day}");
+fn a_wrong_clock_leaves_the_set_of_the_day_as_it_was() {
+    for wrong in [
+        date(2026, 12, 26),
+        date(2026, 12, 25),
+        date(2026, 12, 24),
+        date(2026, 11, 27),
+        date(1970, 1, 1),
+        date(2026, 12, 28),
+        date(2026, 12, 30),
+        date(2031, 5, 5),
+        Date::MAX,
+        Date::MIN,
+    ] {
+        for more in [false, true] {
+            let t = TestStore::new();
+            let feed = t.important_feed("a");
+            let articles = t.articles(feed, "a", 0..35);
+            // Picks from the day before are part of it.
+            for id in &articles[..5] {
+                t.store.set_done(*id, true).unwrap();
+            }
+            t.home(date(2026, 12, 26));
+            t.done(articles[34]);
+            let before = t.closed_home(TODAY);
+            assert_eq!(before.priority.len(), 10);
+
+            t.home(wrong);
+            t.store.close_day(wrong).unwrap();
+            if more {
+                t.more(wrong);
+            }
+            t.home(wrong);
+            assert_eq!(t.home(TODAY), before, "{wrong}");
+            let read = t.store.home(now(), TODAY, None).unwrap();
+            assert_eq!(ids(&read.priority), ids(&before.priority), "{wrong}");
+        }
     }
 }
 
 #[test]
-fn a_clock_that_was_years_ahead_does_not_stop_the_daily_set() {
+fn a_clock_that_was_ahead_does_not_use_up_picks() {
     let t = TestStore::new();
     let feed = t.important_feed("a");
-    let articles = t.articles(feed, "a", 0..30);
-    let set = ids(&t.home(TODAY).priority);
-    let wrong = ids(&t.home(date(2031, 5, 5)).priority);
-    assert_eq!(wrong, newest_first(&articles[10..20]));
-
-    // The set of today is back as it was, and the picks of the wrong day are free again.
-    let home = t.home(TODAY);
-    assert_eq!(ids(&home.priority), set);
-    assert_eq!(ids(&home.rest.items), newest_first(&articles[..20]));
+    let articles = t.articles(feed, "a", 0..20);
+    // The very first day that the app sees is wrong.
+    let set = ids(&t.home(date(2031, 5, 5)).priority);
+    assert_eq!(ids(&t.home(TODAY).priority), set);
     set.iter().for_each(|id| t.done(*id));
-    assert_eq!(ids(&t.home(TOMORROW).priority), wrong);
+    assert_eq!(
+        ids(&t.home(TOMORROW).priority),
+        newest_first(&articles[..10])
+    );
+}
+
+#[test]
+fn travelling_west_shows_yesterdays_set_again() {
+    let t = TestStore::new();
+    let feed = t.important_feed("a");
+    t.articles(feed, "a", 0..30);
+    let first = t.closed_home(TODAY);
+    first.priority.iter().for_each(|one| t.done(one.id));
+    let second = t.closed_home(TOMORROW);
+    assert_eq!(second.priority.len(), 10);
+    assert!(t.home(TODAY).priority.is_empty());
+    assert_eq!(t.home(TOMORROW), second);
 }
 
 #[test]
@@ -200,18 +299,71 @@ fn show_more_adds_up_to_10() {
     let t = TestStore::new();
     let articles = t.articles(t.important_feed("a"), "a", 0..25);
     t.home(TODAY);
-    let more = t.store.more_priority(now(), TODAY).unwrap();
+    let more = t.more(TODAY);
     assert_eq!(ids(&more.priority), newest_first(&articles[5..]));
     assert_eq!(ids(&more.rest.items), newest_first(&articles[..5]));
     assert!(more.can_show_more);
     assert_eq!(t.home(TODAY), more);
 
-    let all = t.store.more_priority(now(), TODAY).unwrap();
+    let all = t.more(TODAY);
     assert_eq!(ids(&all.priority), newest_first(&articles));
     assert!(!all.can_show_more);
     // Nothing is added while so many are unfinished.
     t.articles(t.feed("a"), "a", 25..30);
     assert_eq!(t.home(TOMORROW).priority.len(), 25);
+}
+
+#[test]
+fn show_more_as_the_first_call_of_a_day_only_starts_it() {
+    let t = TestStore::new();
+    t.articles(t.important_feed("a"), "a", 0..40);
+    t.home(TODAY).priority.iter().for_each(|one| t.done(one.id));
+    // The window was open past midnight.
+    let home = t.more(TOMORROW);
+    assert_eq!(home.priority.len(), 10);
+    assert_eq!(t.home(TOMORROW), home);
+    assert_eq!(t.more(TOMORROW).priority.len(), 20);
+}
+
+#[test]
+fn only_a_call_without_a_cursor_starts_or_fills_a_day() {
+    let t = TestStore::new();
+    let feed = t.important_feed("a");
+    let mut articles = t.articles(feed, "a", 0..120);
+    t.home(TODAY).priority.iter().for_each(|one| t.done(one.id));
+    let first = t.home(TODAY).rest;
+    // Midnight passes before the next page is loaded.
+    let next = t.store.home(now(), TOMORROW, first.next).unwrap();
+    assert!(next.priority.is_empty());
+    articles.truncate(110);
+    let shown = [ids(&first.items), ids(&next.rest.items)].concat();
+    assert_eq!(shown, newest_first(&articles));
+    // The next day is as if that call had not happened.
+    assert_eq!(
+        ids(&t.home(TOMORROW).priority),
+        newest_first(&articles[100..])
+    );
+}
+
+#[test]
+fn the_reason_is_given_only_while_it_is_true() {
+    let t = TestStore::new();
+    let feed = t.important_feed("a");
+    let id = t.articles(feed, "a", 0..1)[0];
+    let reason = || {
+        let priority = t.home(TODAY).priority;
+        assert_eq!(ids(&priority), [id]);
+        priority[0].reason
+    };
+    assert_eq!(reason(), Some(Reason::ImportantFeed));
+    t.store.set_feed_important(feed, false).unwrap();
+    assert_eq!(reason(), None);
+    t.store.set_feed_important(feed, true).unwrap();
+    assert_eq!(reason(), Some(Reason::ImportantFeed));
+    // Added again, it is a feed like any other.
+    t.store.remove_feed(feed).unwrap();
+    t.feed("a");
+    assert_eq!(reason(), None);
 }
 
 // Reading states.
@@ -425,6 +577,8 @@ fn an_article_is_an_excerpt_only_while_it_shows_one() {
     assert!(!is_excerpt(id));
     load_page(id, 200);
     assert!(!is_excerpt(id));
+    // What the feed has stays known, to decide whether a page is worth loading again.
+    assert!(t.store.article(id).unwrap().unwrap().feed_is_excerpt);
     // An edit in the feed keeps the page.
     let mut edited = with(20, true);
     edited.metadata.title = sourced("Edited".into());
@@ -445,6 +599,19 @@ fn a_full_text_that_is_kept_does_not_become_an_excerpt() {
     cut.blocks.clear();
     cut.text = "word ".repeat(5);
     assert_eq!(t.store.save_item(cut).unwrap(), Saved::Updated(id));
+    assert!(!t.store.article(id).unwrap().unwrap().is_excerpt);
+}
+
+#[test]
+fn a_change_of_only_the_excerpt_mark_is_saved() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let mut excerpt = item(feed, "a", 0);
+    excerpt.is_excerpt = true;
+    let id = t.save(excerpt);
+    assert!(t.store.article(id).unwrap().unwrap().is_excerpt);
+    let full = item(feed, "a", 0);
+    assert_eq!(t.store.save_item(full).unwrap(), Saved::Updated(id));
     assert!(!t.store.article(id).unwrap().unwrap().is_excerpt);
 }
 
@@ -480,14 +647,35 @@ fn damaged_articles_are_left_out_of_every_list() {
 
 #[test]
 fn a_damaged_day_counts_as_no_day() {
-    let t = TestStore::new();
-    t.articles(t.important_feed("a"), "a", 0..15);
-    let before = t.home(TODAY);
-    for day in ["'someday'", "CAST(x'ff' AS TEXT)"] {
-        let damage = format!("UPDATE daily_set SET day = {day}");
-        assert_eq!(t.sql().execute(&damage, []).unwrap(), 1);
-        assert_eq!(t.home(TODAY), before);
+    for table in ["closed_day", "daily_pick"] {
+        for day in ["'someday'", "''", "CAST(x'ff' AS TEXT)"] {
+            let t = TestStore::new();
+            let articles = t.articles(t.important_feed("a"), "a", 0..25);
+            t.closed_home(TODAY);
+            // One of the picks, or the only day.
+            let damage =
+                format!("UPDATE {table} SET day = {day} WHERE id = (SELECT max(id) FROM {table})");
+            assert_eq!(t.sql().execute(&damage, []).unwrap(), 1);
+            let kept = if table == "closed_day" { 10 } else { 9 };
+            assert_eq!(t.home(TODAY).priority.len(), kept, "{table} {day}");
+            t.store.close_day(TODAY).unwrap();
+            let home = t.home(TOMORROW);
+            assert_eq!(home.priority.len(), 10, "{table} {day}");
+            assert_eq!(home.rest.items.len(), articles.len() - 10);
+        }
     }
+}
+
+#[test]
+fn a_pick_with_a_damaged_first_day_does_not_stop_the_next_day() {
+    let t = TestStore::new();
+    t.articles(t.important_feed("a"), "a", 0..10);
+    t.home(TODAY);
+    let damage = "UPDATE daily_pick SET first_day = CAST(x'ff' AS TEXT)
+        WHERE id = (SELECT max(id) FROM daily_pick)";
+    assert_eq!(t.sql().execute(damage, []).unwrap(), 1);
+    let home = t.home(TOMORROW);
+    assert_eq!((home.priority.len(), home.rest.items.len()), (9, 1));
 }
 
 #[test]
@@ -872,6 +1060,14 @@ fn home_loads_fast_with_20_000_articles() {
     measure("no important feed", &home);
     t.store.set_feed_important(feeds[0], true).unwrap();
     measure("one important feed", &home);
+    for feed in &feeds {
+        t.store.set_feed_important(*feed, true).unwrap();
+    }
+    measure("all feeds important", &home);
+    let picked = "INSERT INTO daily_pick (id, article_id, day, first_day, updated_at, device_id)
+        SELECT randomblob(16), id, '2026-01-01', '2026-01-01', '', x'' FROM article";
+    t.sql().execute(picked, []).unwrap();
+    measure("all picked before", &home);
     measure("nothing saved", &|| drop(t.store.saved(None).unwrap()));
     measure("feeds", &|| drop(t.store.feed_infos().unwrap()));
     measure("settings", &|| {

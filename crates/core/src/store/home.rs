@@ -4,29 +4,66 @@ use std::sync::atomic::Ordering;
 
 use jiff::Timestamp;
 use jiff::civil::Date;
-use rusqlite::types::{Assign, FromSql, FromSqlResult, ToSql, ValueRef};
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::types::{Assign, ToSql};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use uuid::Uuid;
 
 use super::articles::cards;
-use super::{ArticleSummary, Id, Store, StoreError, Time, parse, readable};
-use crate::home::{Cursor, Home, PAGE, PICKS, Page, Reason, expired_day, is_current};
+use super::{ArticleSummary, Id, Store, StoreError, Time, collect_readable};
+use crate::home::{Cursor, Home, PAGE, PICKS, Page, Reason, expired_day};
 
 impl Store {
-    /// Home on the user's local day, with the page of `rest` that starts at `cursor`. The first
-    /// call of each day picks the daily set.
+    /// Home on the user's local day, with the page of `rest` that starts at `cursor`. A call without
+    /// a cursor starts the day, and fills its set until `close_day`.
     pub fn home(
         &self,
         now: Timestamp,
         local_day: Date,
         cursor: Option<Cursor>,
     ) -> Result<Home, StoreError> {
-        self.open_home(now, local_day, cursor, 0)
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if cursor.is_none() {
+            fill(&tx, now, local_day)?;
+        }
+        self.load_home(tx, local_day, cursor)
     }
 
-    /// Adds up to 10 picks to the daily set.
+    /// Adds up to 10 picks to the daily set. As the first call of a day it only starts the day.
     pub fn more_priority(&self, now: Timestamp, local_day: Date) -> Result<Home, StoreError> {
-        self.open_home(now, local_day, None, PICKS)
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let is_started = set_size(&tx, local_day)? > 0;
+        fill(&tx, now, local_day)?;
+        if is_started {
+            pick(&tx, now, local_day, PICKS)?;
+        }
+        self.load_home(tx, local_day, None)
+    }
+
+    /// Tells that a refresh of all feeds has ended, also when some failed. `local_day` is the day
+    /// on which it began. The set of that day takes what arrived, and later refreshes do not change
+    /// it. A set that is still empty is filled once more, when there is something to pick.
+    pub fn close_day(&self, local_day: Date) -> Result<(), StoreError> {
+        let now = Timestamp::now();
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Without a look at Home nothing is picked, or picks would expire unseen.
+        if set_size(&tx, local_day)? > 0 {
+            fill(&tx, now, local_day)?;
+        }
+        tx.prepare_cached(
+            "INSERT INTO closed_day (id, day, updated_at, device_id)
+             VALUES (?1, ?2, ?3, (SELECT id FROM device))
+             ON CONFLICT (day) DO UPDATE SET
+                 updated_at = excluded.updated_at,
+                 device_id = excluded.device_id,
+                 deleted_at = NULL
+             WHERE deleted_at IS NOT NULL",
+        )?
+        .execute(params![Id(Uuid::now_v7()), Day(local_day), Time(now)])?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// The saved articles, also those that are done or whose feed was removed.
@@ -47,39 +84,41 @@ impl Store {
         Ok(page(saved))
     }
 
-    fn open_home(
+    fn load_home(
         &self,
-        now: Timestamp,
+        tx: Transaction,
         today: Date,
         cursor: Option<Cursor>,
-        more: u32,
     ) -> Result<Home, StoreError> {
-        let mut conn = self.conn();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        start_day(&tx, now, today)?;
-        pick(&tx, now, today, more)?;
-        let expired = Day(expired_day(today));
         let (mut priority, skipped) = cards(
             &tx,
             "SELECT * FROM article_card
-             WHERE picked_on > ?1 AND on_home
+             WHERE on_home AND id IN (
+                 SELECT article_id FROM daily_pick WHERE day = ?1 AND deleted_at IS NULL
+             )
              ORDER BY sort_date DESC, id DESC",
-            [&expired],
+            [Day(today)],
             u32::MAX,
         )?;
         for card in &mut priority {
-            card.reason = Some(Reason::ImportantFeed);
+            // The feed may have lost its importance since.
+            let important: bool = tx
+                .prepare_cached("SELECT important FROM article_card WHERE id = ?1")?
+                .query_row([Id(card.id)], |row| row.get(0))?;
+            card.reason = important.then_some(Reason::ImportantFeed);
         }
         let (rest, skipped_rest) = cards(
             &tx,
             "SELECT * FROM article_card
-             WHERE (sort_date, id) < (coalesce(?1, x''), coalesce(?2, x'')) AND on_home
-                 AND (picked_on IS NULL OR picked_on <= ?3)
+             WHERE (sort_date, id) < (coalesce(?1, x''), coalesce(?2, x''))
+                 AND on_home AND id NOT IN (
+                     SELECT article_id FROM daily_pick WHERE day = ?3 AND deleted_at IS NULL
+                 )
              ORDER BY sort_date DESC, id DESC",
-            params![start_date(cursor), start_id(cursor), expired],
+            params![start_date(cursor), start_id(cursor), Day(today)],
             PAGE + 1,
         )?;
-        let can_show_more = !candidates(&tx, 1)?.is_empty();
+        let can_show_more = !candidates(&tx, today, 1)?.is_empty();
         tx.commit()?;
         self.skipped_articles
             .store(skipped + skipped_rest, Ordering::Relaxed);
@@ -91,65 +130,84 @@ impl Store {
     }
 }
 
-/// Picks the set of `today`, unless that was done. Unfinished picks of the days before count.
-fn start_day(tx: &Transaction, now: Timestamp, today: Date) -> rusqlite::Result<()> {
-    let last = tx
-        .prepare_cached("SELECT day FROM daily_set WHERE deleted_at IS NULL")?
-        .query_row([], |row| row.get(0))
-        .optional();
-    // A damaged day counts as none.
-    let last = readable(last)?.flatten();
-    if last.is_some_and(|Day(day)| is_current(day, today)) {
-        return Ok(());
+/// How many articles the set of a day has, with those that are done. A day without any has not
+/// started.
+fn set_size(tx: &Transaction, day: Date) -> rusqlite::Result<u32> {
+    tx.prepare_cached("SELECT count(*) FROM daily_pick WHERE day = ?1 AND deleted_at IS NULL")?
+        .query_row([Day(day)], |row| row.get(0))
+}
+
+/// Starts the set of `today` with what is unfinished, and fills it up. Does nothing once the day
+/// has started and is closed.
+fn fill(tx: &Transaction, now: Timestamp, today: Date) -> rusqlite::Result<()> {
+    if set_size(tx, today)? == 0 {
+        // Sets of later days come from a wrong clock, and are left for their day.
+        let mut unfinished = tx.prepare_cached(
+            "SELECT article_id, max(first_day)
+             FROM daily_pick JOIN article_card ON article_card.id = article_id
+             WHERE day < ?1 AND first_day > ?2 AND deleted_at IS NULL AND on_home
+             GROUP BY article_id",
+        )?;
+        let days = [Day(today), Day(expired_day(today))];
+        let rows = unfinished.query_map(days, |row| {
+            Ok((row.get::<_, Id>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let (unfinished, _) = collect_readable(rows)?;
+        for (article, first_day) in unfinished {
+            add(tx, now, today, &article, &first_day)?;
+        }
+    } else {
+        let is_closed: bool = tx
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM closed_day WHERE day = ?1 AND deleted_at IS NULL)",
+            )?
+            .query_row([Day(today)], |row| row.get(0))?;
+        if is_closed {
+            return Ok(());
+        }
     }
-    // Picks of later days come from a wrong clock. They are free to be picked again.
-    tx.prepare_cached(
-        "UPDATE daily_pick SET
-             deleted_at = ?1, updated_at = ?1, device_id = (SELECT id FROM device)
-         WHERE day > ?2 AND deleted_at IS NULL",
-    )?
-    .execute(params![Time(now), Day(today)])?;
-    let kept: u32 = tx
-        .prepare_cached("SELECT count(*) FROM article_card WHERE picked_on > ?1 AND on_home")?
-        .query_row([Day(expired_day(today))], |row| row.get(0))?;
-    let added = pick(tx, now, today, PICKS.saturating_sub(kept))?;
-    // An empty set does not count, so the first important feed fills it at once.
-    if kept + added > 0 {
-        tx.prepare_cached(
-            "INSERT INTO daily_set (id, day, updated_at, device_id)
-             VALUES (?1, ?2, ?3, (SELECT id FROM device))
-             ON CONFLICT (only_row) DO UPDATE SET
-                 day = excluded.day,
-                 updated_at = excluded.updated_at,
-                 device_id = excluded.device_id,
-                 deleted_at = NULL",
-        )?
-        .execute(params![Id(Uuid::now_v7()), Day(today), Time(now)])?;
+    pick(tx, now, today, PICKS.saturating_sub(set_size(tx, today)?))
+}
+
+/// Adds up to `count` new picks to the set of `today`.
+fn pick(tx: &Transaction, now: Timestamp, today: Date, count: u32) -> rusqlite::Result<()> {
+    for article in candidates(tx, today, count)? {
+        add(tx, now, today, &article, &today.to_string())?;
     }
     Ok(())
 }
 
-/// Adds up to `count` picks to the set of `today`, and returns how many there were.
-fn pick(tx: &Transaction, now: Timestamp, today: Date, count: u32) -> rusqlite::Result<u32> {
-    let mut add = tx.prepare_cached(
-        "INSERT INTO daily_pick (id, article_id, day, updated_at, device_id)
-         VALUES (?1, ?2, ?3, ?4, (SELECT id FROM device))
-         ON CONFLICT (article_id) DO UPDATE SET
-             day = excluded.day,
+fn add(
+    tx: &Transaction,
+    now: Timestamp,
+    today: Date,
+    article: &Id,
+    first_day: &str,
+) -> rusqlite::Result<()> {
+    tx.prepare_cached(
+        "INSERT INTO daily_pick (id, article_id, day, first_day, updated_at, device_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, (SELECT id FROM device))
+         ON CONFLICT (article_id, day) DO UPDATE SET
+             first_day = excluded.first_day,
              updated_at = excluded.updated_at,
              device_id = excluded.device_id,
              deleted_at = NULL",
-    )?;
-    let mut added = 0;
-    for article in candidates(tx, count)? {
-        add.execute(params![Id(Uuid::now_v7()), article, Day(today), Time(now)])?;
-        added += 1;
-    }
-    Ok(added)
+    )?
+    .execute(params![
+        Id(Uuid::now_v7()),
+        article,
+        Day(today),
+        first_day,
+        Time(now)
+    ])?;
+    Ok(())
 }
 
-/// The newest articles that could be picked.
-fn candidates(conn: &Connection, count: u32) -> rusqlite::Result<Vec<Id>> {
+/// The newest articles that could be picked: none that was picked before.
+fn candidates(conn: &Connection, today: Date, count: u32) -> rusqlite::Result<Vec<Id>> {
+    if count == 0 {
+        return Ok(vec![]);
+    }
     // Without this check, every article would be read to find none.
     let any_important: bool = conn
         .prepare_cached(
@@ -161,15 +219,14 @@ fn candidates(conn: &Connection, count: u32) -> rusqlite::Result<Vec<Id>> {
     }
     conn.prepare_cached(
         "SELECT id FROM article_card
-         WHERE NOT done AND picked_on IS NULL
-             AND EXISTS (
-                 SELECT 1 FROM item JOIN subscription USING (feed_id)
-                 WHERE item.article_id = article_card.id AND important AND deleted_at IS NULL
-             )
+         WHERE NOT done AND important AND NOT EXISTS (
+             SELECT 1 FROM daily_pick
+             WHERE article_id = article_card.id AND day <= ?1 AND deleted_at IS NULL
+         )
          ORDER BY sort_date DESC, id DESC
-         LIMIT ?1",
+         LIMIT ?2",
     )?
-    .query_map([count], |row| row.get(0))?
+    .query_map(params![Day(today), count], |row| row.get(0))?
     .collect()
 }
 
@@ -201,11 +258,5 @@ struct Day(Date);
 impl ToSql for Day {
     fn to_sql(&self, to: Assign) -> rusqlite::Result<()> {
         self.0.to_string().to_sql(to)
-    }
-}
-
-impl FromSql for Day {
-    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
-        parse(value).map(Day)
     }
 }
