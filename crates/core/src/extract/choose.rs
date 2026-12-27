@@ -1,15 +1,15 @@
 //! Chooses which parts of a page are the article.
 
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+use std::slice::from_ref;
 use std::sync::LazyLock;
 
 use dom_smoothie::Readability;
 use url::Url;
 
 use super::convert::{convert, convert_html};
-use super::{Document, ExtractError, NodeId, parse_page};
-use crate::blocks::{Block, BlockKind, number, plain_text};
+use super::{ExtractError, parse_page};
+use crate::blocks::{Block, BlockKind, Inline, number, plain_text};
 
 /// Shorter articles may be a notice from a check for bots.
 const SHORT_ARTICLE: usize = 300;
@@ -49,15 +49,18 @@ pub fn extract(html: &str, url: &Url, mode: Mode) -> Result<Extracted, ExtractEr
     let found = Readability::with_document(page.clone(), None, None)
         .and_then(|mut readability| readability.parse());
     let mut blocks = found.map_or(vec![], |article| convert_html(&article.content, url));
+    let everything = || convert(&page, url, &|_| true);
     if mode == Mode::Both {
-        let mut all = introduction(&page, url, &blocks);
+        let title = page.select("title").first().text();
+        let mut all = introduction(everything(), &title, &plain_text(&blocks));
         all.append(&mut blocks);
-        blocks = without_junk(all);
-        number(&mut blocks);
+        drop_junk(&mut all);
+        number(&mut all);
+        blocks = all;
     }
     let text = plain_text(&blocks);
     let length = letters(&text).len();
-    if length < SHORT_ARTICLE && is_bot_check(&page, url) {
+    if length < SHORT_ARTICLE && is_bot_check(&everything()) {
         return Err(ExtractError::BotCheck);
     }
     if length == 0 {
@@ -75,8 +78,8 @@ pub fn more_complete(page: Extracted, feed: Extracted) -> Extracted {
     }
 }
 
-fn is_bot_check(page: &Document, url: &Url) -> bool {
-    let text = plain_text(&convert(page, url, &|_| true)).to_lowercase();
+fn is_bot_check(page: &[Block]) -> bool {
+    let text = plain_text(page).to_lowercase();
     BOT_CHECKS.iter().any(|check| text.contains(check))
 }
 
@@ -89,189 +92,79 @@ fn letters(text: &str) -> String {
 // The introduction
 
 /// The paragraphs and lists between the title and the start of `article`, which `dom_smoothie`
-/// often loses.
-fn introduction(page: &Document, url: &Url, article: &[Block]) -> Vec<Block> {
-    let text = plain_text(article);
-    let mut known: HashSet<String> = text.lines().map(letters).collect();
-    let first = text.lines().map(letters).find(|line| is_long(line));
-    let pieces = pieces(page, url);
-    let Some(start) = pieces
+/// often loses. `page` is everything on the page, and `title` is its `<title>`.
+fn introduction(page: Vec<Block>, title: &str, article: &str) -> Vec<Block> {
+    let Some(first) = article.lines().map(letters).find(|line| is_long(line)) else {
+        return vec![];
+    };
+    let starts = |block: &Block| text_of(block).lines().any(|line| letters(line) == first);
+    let Some(start) = page.iter().position(starts) else {
+        return vec![];
+    };
+    let title = letters(title);
+    let Some(heading) = page[..start]
         .iter()
-        .position(|piece| Some(&piece.text) == first.as_ref())
+        .rposition(|block| is_title(block, &title))
     else {
         return vec![];
     };
-    let Some(title) = title_before(&pieces[..start], page) else {
-        return vec![];
-    };
 
-    let mut dropped: HashSet<NodeId> = pieces
-        .iter()
-        .flat_map(|piece| &piece.nodes)
-        .copied()
-        .collect();
-    // The items of a list count together.
-    let between = &pieces[title + 1..start];
-    for group in between.chunk_by(|a, b| a.list.is_some() && a.list == b.list) {
-        let text: String = group.iter().map(|piece| piece.text.as_str()).collect();
-        let linked: usize = group.iter().map(|piece| piece.linked).sum();
-        let caption = group.iter().any(|piece| piece.figure);
-        let repeated = group.iter().any(|piece| known.contains(&piece.text));
-        if !caption && !repeated && is_long(&text) && linked * 2 < text.len() {
-            for piece in group {
-                known.insert(piece.text.clone());
-                for node in &piece.nodes {
-                    dropped.remove(node);
-                }
-            }
+    let mut known: HashSet<String> = article.lines().map(letters).collect();
+    let mut between: Vec<Block> = page.into_iter().take(start).skip(heading + 1).collect();
+    between.retain(|block| {
+        if !matches!(
+            block.kind,
+            BlockKind::Paragraph { .. } | BlockKind::List { .. }
+        ) {
+            return false;
         }
-    }
-    convert(page, url, &|node| !dropped.contains(&node))
+        let text = text_of(block);
+        let lines: Vec<String> = text.lines().map(letters).collect();
+        let length = lines.concat();
+        let new = !lines.iter().any(|line| known.contains(line));
+        let keep = new && is_long(&length) && linked(block) * 2 < length.len();
+        if keep {
+            known.extend(lines);
+        }
+        keep
+    });
+    between
+}
+
+fn text_of(block: &Block) -> String {
+    plain_text(from_ref(block))
 }
 
 fn is_long(letters: &str) -> bool {
     letters.chars().count() > MIN_INTRODUCTION
 }
 
-/// The title of the article: the last `h1`, because a site can put its own name in the first one,
-/// or an `h2` that the title of the page repeats.
-fn title_before(pieces: &[Piece], page: &Document) -> Option<usize> {
-    let whole = letters(&page.select("title").first().text());
-    pieces.iter().rposition(|piece| match piece.heading {
-        Some(1) => true,
-        Some(_) => whole.starts_with(&piece.text),
-        None => false,
-    })
-}
-
-/// A paragraph, heading or similar in the page, or something that is not text.
-#[derive(Default)]
-struct Piece {
-    nodes: Vec<NodeId>,
-    /// Letters and digits only. Empty for what is not text.
-    text: String,
-    /// How much of `text` is in links.
-    linked: usize,
-    /// For `h1` and `h2`.
-    heading: Option<u8>,
-    /// The outermost list around it.
-    list: Option<NodeId>,
-    /// Whether it belongs to an image or similar.
-    figure: bool,
-}
-
-/// Where in the page a node is.
-#[derive(Clone, Copy, Default)]
-struct Place {
-    /// The closest element that is not part of a line of text.
-    block: Option<NodeId>,
-    heading: Option<u8>,
-    list: Option<NodeId>,
-    figure: bool,
-    link: bool,
-}
-
-/// Lists the pieces in reading order. The nodes come from `convert`, so both see the same page.
-fn pieces(page: &Document, url: &Url) -> Vec<Piece> {
-    let nodes = RefCell::new(vec![]);
-    convert(page, url, &|node| {
-        nodes.borrow_mut().push(node);
-        true
-    });
-    let mut places: HashMap<NodeId, Place> = HashMap::new();
-    let mut pieces: Vec<Piece> = vec![];
-    // The block whose text can still join the last piece.
-    let mut open = None;
-    for id in nodes.into_inner() {
-        let Some(node) = page.tree.get(&id) else {
-            continue;
-        };
-        let parent = node.parent().and_then(|parent| places.get(&parent.id));
-        let mut place = parent.copied().unwrap_or_default();
-        if node.is_text() {
-            if open != Some(place.block) {
-                open = Some(place.block);
-                pieces.push(Piece {
-                    heading: place.heading,
-                    list: place.list,
-                    figure: place.figure,
-                    ..Piece::default()
-                });
-            }
-            if let Some(piece) = pieces.last_mut() {
-                let text = letters(&node.text());
-                piece.nodes.push(id);
-                piece.text.push_str(&text);
-                piece.linked += if place.link { text.len() } else { 0 };
-            }
-            continue;
-        }
-        let name = node.node_name().unwrap_or_default();
-        match &*name {
-            "a" => place.link = true,
-            "audio" | "hr" | "iframe" | "img" | "video" => {
-                open = None;
-                pieces.push(Piece {
-                    nodes: vec![id],
-                    ..Piece::default()
-                });
-            }
-            name if is_inline(name) => {}
-            name => {
-                open = None;
-                place.block = Some(id);
-                match name {
-                    "figure" => place.figure = true,
-                    "h1" => place.heading = Some(1),
-                    "h2" => place.heading = Some(2),
-                    "ol" | "ul" => place.list = place.list.or(Some(id)),
-                    _ => {}
-                }
-            }
-        }
-        places.insert(id, place);
+/// Any `h1`, or an `h2` that the title of the page repeats. The last one counts, because a site
+/// can put its own name in the first.
+fn is_title(block: &Block, title: &str) -> bool {
+    match &block.kind {
+        BlockKind::Heading { level: 1, .. } => true,
+        BlockKind::Heading { level: 2, .. } => title.starts_with(&letters(&text_of(block))),
+        _ => false,
     }
-    pieces
 }
 
-/// Tags inside a line of text.
-fn is_inline(name: &str) -> bool {
-    matches!(
-        name,
-        "abbr"
-            | "b"
-            | "bdi"
-            | "bdo"
-            | "big"
-            | "br"
-            | "cite"
-            | "code"
-            | "data"
-            | "del"
-            | "dfn"
-            | "em"
-            | "font"
-            | "i"
-            | "ins"
-            | "kbd"
-            | "label"
-            | "mark"
-            | "math"
-            | "q"
-            | "s"
-            | "samp"
-            | "small"
-            | "span"
-            | "strike"
-            | "strong"
-            | "sub"
-            | "sup"
-            | "time"
-            | "tt"
-            | "u"
-            | "var"
-            | "wbr"
-    )
+/// How many letters are in links. Links are always outside other formatting.
+fn linked_letters(text: &[Inline]) -> usize {
+    let links = text
+        .iter()
+        .filter(|inline| matches!(inline, Inline::Link { .. }));
+    let text = links.cloned().collect();
+    let kind = BlockKind::Paragraph { text };
+    letters(&text_of(&Block { id: 0, kind })).len()
+}
+
+fn linked(block: &Block) -> usize {
+    match &block.kind {
+        BlockKind::Paragraph { text } | BlockKind::Heading { text, .. } => linked_letters(text),
+        BlockKind::List { items, .. } => items.iter().flatten().map(linked).sum(),
+        _ => 0,
+    }
 }
 
 // Junk
@@ -301,37 +194,31 @@ static JUNK: LazyLock<Junk> = LazyLock::new(|| {
 });
 
 /// Drops short paragraphs and headings that are notes from the site, at every level.
-fn without_junk(blocks: Vec<Block>) -> Vec<Block> {
-    let clean = |mut block: Block| {
-        match &mut block.kind {
-            BlockKind::Paragraph { .. } | BlockKind::Heading { .. } => {
-                let text = letters(&plain_text(std::slice::from_ref(&block)));
-                return (!is_junk(&text)).then_some(block);
-            }
-            BlockKind::List { items, .. } => {
-                *items = std::mem::take(items)
-                    .into_iter()
-                    .map(without_junk)
-                    .filter(|item| !item.is_empty())
-                    .collect();
-                if items.is_empty() {
-                    return None;
-                }
-            }
-            BlockKind::Quote { blocks } => {
-                *blocks = without_junk(std::mem::take(blocks));
-                if blocks.is_empty() {
-                    return None;
-                }
-            }
-            BlockKind::Collapsible { blocks, .. } => {
-                *blocks = without_junk(std::mem::take(blocks));
-            }
-            _ => {}
+fn drop_junk(blocks: &mut Vec<Block>) {
+    blocks.retain_mut(|block| match &mut block.kind {
+        BlockKind::Paragraph { .. } | BlockKind::Heading { .. } => {
+            !is_junk(&letters(&text_of(block)))
         }
-        Some(block)
-    };
-    blocks.into_iter().filter_map(clean).collect()
+        BlockKind::List { items, .. } => {
+            items.iter_mut().for_each(drop_junk);
+            items.retain(|item| !item.is_empty());
+            !items.is_empty()
+        }
+        BlockKind::Quote { blocks } => {
+            drop_junk(blocks);
+            !blocks.is_empty()
+        }
+        BlockKind::Collapsible { blocks, .. } => {
+            drop_junk(blocks);
+            true
+        }
+        BlockKind::Code { .. }
+        | BlockKind::Image { .. }
+        | BlockKind::Table { .. }
+        | BlockKind::Divider
+        | BlockKind::Video { .. }
+        | BlockKind::Audio { .. } => true,
+    });
 }
 
 /// Text without a letter or digit, such as an arrow back to the top, is junk too.
