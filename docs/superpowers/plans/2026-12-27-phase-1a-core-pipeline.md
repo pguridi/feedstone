@@ -253,12 +253,12 @@ impl Fetcher {
 }
 ```
 
-- [ ] **Step 1:** Write failing tests for `is_public`. False for `127.0.0.1`, `10.0.0.1`, `172.16.0.1`, `192.168.1.1`, `169.254.169.254`, `100.64.0.1`, `0.0.0.0`, `224.0.0.1`, `255.255.255.255`, `::1`, `fe80::1`, `fc00::1`, `::ffff:10.0.0.1`, `64:ff9b::a00:1`. True for `1.1.1.1` and `2606:4700::1111`.
-- [ ] **Step 2:** Write failing `wiremock` tests, allowing only that server's host and port: `http://127.0.0.1:<other port>/`, `http://localhost/` and `http://2130706433/` are `BlockedAddress`; a redirect to `http://169.254.169.254/` is `BlockedAddress`; a redirect to `file:///etc/passwd` is `BadScheme`; a sixth redirect is `TooManyRedirects`; a small gzip file that expands past the limit is `TooLarge`; a Windows-1252 page declared in the header, and one declared only in a `meta` tag, both give `Año`; a 304 returns status 304; `Retry-After: 120` is read; a request sends no cookie or referrer; with `http_proxy` set to a local listener, the listener receives nothing (run this one in a child process that has the variable set).
-- [ ] **Step 3:** Run `cargo test -p feedstone-core --test fetch`. Expected: FAIL to compile.
-- [ ] **Step 4:** Implement. Use `redirect::Policy::none()` and follow redirects ourselves, checking each hop. A custom `dns::Resolve` returns only public addresses, so the checked address is the one connected to. Addresses written directly in a link skip DNS, so check those before every request. Call `.no_proxy()`: without it, `reqwest` still obeys `http_proxy` and similar variables, and the proxy would skip the address checks. Count bytes after decompression while streaming. Read a `meta` charset from the first 1,024 raw bytes, without parsing the page.
-- [ ] **Step 5:** Run again. Expected: PASS.
-- [ ] **Step 6:** Commit `feat: fetch with size, redirect and address limits`.
+- [x] **Step 1:** Write failing tests for `is_public`. False for `127.0.0.1`, `10.0.0.1`, `172.16.0.1`, `192.168.1.1`, `169.254.169.254`, `100.64.0.1`, `0.0.0.0`, `224.0.0.1`, `255.255.255.255`, `::1`, `fe80::1`, `fc00::1`, `::ffff:10.0.0.1`, `64:ff9b::a00:1`. True for `1.1.1.1` and `2606:4700::1111`.
+- [x] **Step 2:** Write failing `wiremock` tests, allowing only that server's host and port: `http://127.0.0.1:<other port>/`, `http://localhost/` and `http://2130706433/` are `BlockedAddress`; a redirect to `http://169.254.169.254/` is `BlockedAddress`; a redirect to `file:///etc/passwd` is `BadScheme`; a sixth redirect is `TooManyRedirects`; a small gzip file that expands past the limit is `TooLarge`; a Windows-1252 page declared in the header, and one declared only in a `meta` tag, both give `Año`; a 304 returns status 304; `Retry-After: 120` is read; a request sends no cookie or referrer; with `http_proxy` set to a local listener, the listener receives nothing (run this one in a child process that has the variable set).
+- [x] **Step 3:** Run `cargo test -p feedstone-core --test fetch`. Expected: FAIL to compile.
+- [x] **Step 4:** Implement. Use `redirect::Policy::none()` and follow redirects ourselves, checking each hop. A custom `dns::Resolve` returns only public addresses, so the checked address is the one connected to. Addresses written directly in a link skip DNS, so check those before every request. Call `.no_proxy()`: without it, `reqwest` still obeys `http_proxy` and similar variables, and the proxy would skip the address checks. Count bytes after decompression while streaming. Read a `meta` charset from the first 1,024 raw bytes, without parsing the page.
+- [x] **Step 5:** Run again. Expected: PASS.
+- [x] **Step 6:** Commit `feat: fetch with size, redirect and address limits`.
 
 ### Task 7: Source contract and feeds
 
@@ -285,7 +285,7 @@ A source receives no fetcher, store or key. That is what makes it plugin-shaped.
 
 - [ ] **Step 1:** Write failing tests: RSS, Atom and JSON Feed samples each give the title, link, authors, dates, tags and blocks expected; Atom `term` and RSS `category` both become tags; an item with only a short description has `is_excerpt = true`; a script in feed content never appears in blocks; an XML file with an external entity pointing to `file:///etc/passwd` does not include that file, and one with nested entity expansion finishes within 5 seconds; 600 items give 500; an item without ID or link still gets a stable key; `discover` finds relative and absolute feed links in page order; a normal page is `NotAFeed`.
 - [ ] **Step 2:** Run `cargo test -p feedstone-core --test sources`. Expected: FAIL to compile.
-- [ ] **Step 3:** Implement with `feed-rs`, turning off its own HTML sanitizing, because `convert_html` is the only path to blocks.
+- [ ] **Step 3:** Implement with `feed-rs`, turning off its own HTML sanitizing, because `convert_html` is the only path to blocks. `Response.body` is always UTF-8, but its XML may still declare another encoding, and `feed-rs` would apply it again: remove the declaration first, and test it with `Año` in an ISO-8859-1 feed.
 - [ ] **Step 4:** Run again. Expected: PASS.
 - [ ] **Step 5:** Commit `feat: add source contract and feed source`.
 
@@ -304,7 +304,11 @@ pub async fn load_full(article: Uuid, f: &Fetcher, s: &Store) -> Result<(), Pipe
 
 - [ ] **Step 1:** Write failing `wiremock` tests: subscribing to a page's address finds its feed; a second refresh sends the ETag and changes nothing on 304; `load_full` replaces an excerpt with the page, merges metadata, and combines page and feed tags; a bot check, a 403 or a shorter page keeps the feed's text; a 500 keeps old items and sets a later `next_at`; `Retry-After` is respected; a page redirecting to another site never replaces the article's text.
 - [ ] **Step 2:** Run `cargo test -p feedstone-core --test pipeline`. Expected: FAIL to compile.
-- [ ] **Step 3:** Implement. Backoff after failures: 30 minutes, doubling up to 24 hours.
+- [ ] **Step 3:** Implement. Backoff after failures: 30 minutes, doubling up to 24 hours. Also:
+  - HTTP failures arrive as `Ok(Response)` with an empty body, so check `status` first. Cap `Retry-After` at 24 hours.
+  - Store `etag` and `last_modified` only when `final_url` has the same origin as the feed's link. Test it with a feed that redirects to another site.
+  - Keep the feed's link as the user gave it. `final_url` no longer has a user name or password.
+  - The `Fetcher` allows no private hosts. Allowing one for a single feed comes in 1c, with its own `Fetcher`, so that no other feed can use the permission.
 - [ ] **Step 4:** Run the full suite and `scripts/check-rules.sh`. Expected: PASS.
 - [ ] **Step 5:** Write `read.rs`: `cargo run --example read -- <link>` subscribes, loads the newest 3 articles, and prints their metadata, tags and text using a temporary database.
 - [ ] **Step 6:** Run it on `https://simonwillison.net/`, `https://www.xataka.com/` and `https://diolinux.com.br/`. Expected: readable text, correct authors and dates, sensible tags. Record what is wrong instead of adjusting expectations.
