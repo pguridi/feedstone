@@ -11,6 +11,7 @@ use crate::fetch::{Request, Response};
 
 pub mod discover;
 pub mod feed;
+mod json;
 mod trim;
 
 pub use discover::discover;
@@ -57,20 +58,4 @@ pub enum SourceError {
     NotAFeed,
     #[error("the feed is broken or not safe to read")]
     Malformed,
-}
-
-/// Longest link kept, in bytes.
-const MAX_LINK: usize = 2_048;
-
-/// An absolute http or https link.
-fn web_link(base: &Url, link: &str) -> Option<Url> {
-    let link = link.trim();
-    if link.is_empty() || link.len() > MAX_LINK {
-        return None;
-    }
-    base.join(link).ok().filter(is_web)
-}
-
-fn is_web(url: &Url) -> bool {
-    matches!(url.scheme(), "http" | "https")
 }

@@ -392,7 +392,7 @@ fn fingerprint(
 
 /// The FNV-1a hash. It is stored, so it may never change, and Rust's own hasher may. It does not
 /// resist forgery: a feed could only hide its own edits.
-fn fnv1a(bytes: &[u8]) -> u64 {
+pub(crate) fn fnv1a(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
         (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
     })

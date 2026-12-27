@@ -326,11 +326,13 @@ pub fn discover(html: &str, base: &Url) -> Vec<Url>;
 
 A source receives no fetcher, store or key. That is what makes it plugin-shaped.
 
-- [ ] **Step 1:** Write failing tests: RSS, Atom and JSON Feed samples each give the title, link, authors, dates, tags and blocks expected; Atom `term` and RSS `category` both become tags; an item with only a short description has `is_excerpt = true`; a script in feed content never appears in blocks; an XML file with an external entity pointing to `file:///etc/passwd` does not include that file, and one with nested entity expansion finishes within 5 seconds; 600 items give 500; an item without ID or link still gets a stable key; `discover` finds relative and absolute feed links in page order; a normal page is `NotAFeed`.
-- [ ] **Step 2:** Run `cargo test -p feedstone-core --test sources`. Expected: FAIL to compile.
-- [ ] **Step 3:** Implement with `feed-rs`, turning off its own HTML sanitizing, because `convert_html` is the only path to blocks. `Response.body` is always UTF-8, but its XML may still declare another encoding, and `feed-rs` would apply it again: remove the declaration first, and test it with `Año` in an ISO-8859-1 feed.
-- [ ] **Step 4:** Run again. Expected: PASS.
-- [ ] **Step 5:** Commit `feat: add source contract and feed source`.
+- [x] **Step 1:** Write failing tests: RSS, Atom and JSON Feed samples each give the title, link, authors, dates, tags and blocks expected; Atom `term` and RSS `category` both become tags; an item with only a short description has `is_excerpt = true`; a script in feed content never appears in blocks; an XML file with an external entity pointing to `file:///etc/passwd` does not include that file, and one with nested entity expansion finishes within 5 seconds; 600 items give 500; an item without ID or link still gets a stable key; `discover` finds relative and absolute feed links in page order; a normal page is `NotAFeed`.
+- [x] **Step 2:** Run `cargo test -p feedstone-core --test sources`. Expected: FAIL to compile.
+- [x] **Step 3:** Implement with `feed-rs`, turning off its own HTML sanitizing, because `convert_html` is the only path to blocks. `Response.body` is always UTF-8, but its XML may still declare another encoding, and `feed-rs` would apply it again: remove the declaration first, and test it with `Año` in an ISO-8859-1 feed.
+- [x] **Step 4:** Run again. Expected: PASS.
+- [x] **Step 5:** Commit `feat: add source contract and feed source`.
+
+`discover` returns addresses to try, the most likely first: the feeds that the page declares, then its links that look like feeds (the words `rss`, `feed` or `atom` in the relation, class, title or address), then `/feed`, `/rss`, `/index.xml`, `/feed.xml` and `/atom.xml` on the same site. Only declared feeds are certain to be meant as feeds, so Task 8 tries at most 5 and stops at the first that parses.
 
 ### Task 8: The whole path
 
