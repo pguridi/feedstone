@@ -6,12 +6,13 @@ use feedstone_core::{
     blocks::{Block, BlockKind, Inline},
     extract::metadata::{ArticleDate, Sourced},
     fetch::is_web,
-    store::{Article, ArticleSummary, Feed},
+    home,
+    store::{self, Article, ArticleSummary},
 };
 use jiff::tz::TimeZone;
 use url::Url;
 
-use crate::api::{ArticleView, Card, ErrorCode, FeedInfo};
+use crate::api::{ArticleView, Card, ErrorCode, FeedInfo, Home, Page, Reason};
 
 /// The addresses in an article, each once and in reading order. The UI names one by its position,
 /// so it never chooses an address itself.
@@ -96,19 +97,9 @@ pub fn original(article: &Article) -> Option<&Url> {
     links.into_iter().flatten().find(|url| is_web(url))
 }
 
-/// What the reader shows besides the article itself.
-pub struct State {
-    pub feed_title: String,
-    pub saved: bool,
-    pub done: bool,
-    pub is_excerpt: bool,
-    /// Why the page of the article could not be loaded.
-    pub page_error: Option<ErrorCode>,
-}
-
 impl ArticleView {
     /// A missing title stays empty: the UI has the words for it.
-    pub fn new(article: Article, state: State) -> Self {
+    pub fn new(article: Article, page_error: Option<ErrorCode>) -> Self {
         let texts = |urls: Vec<&Url>| urls.into_iter().map(Url::to_string).collect();
         let addresses = Addresses::of(&article.blocks);
         let (links, images) = (texts(addresses.links), texts(addresses.images));
@@ -118,17 +109,17 @@ impl ArticleView {
             id: article.id.to_string(),
             title: value(metadata.title).unwrap_or_default(),
             authors: value(metadata.authors).unwrap_or_default(),
-            site: value(metadata.site_name).unwrap_or(state.feed_title),
+            site: article.site,
             url,
             published: value(metadata.published).map(date),
             updated: value(metadata.updated).map(date),
             language: value(metadata.language),
             tags: article.tags.into_iter().map(|tag| tag.display).collect(),
             word_count: metadata.word_count,
-            saved: state.saved,
-            done: state.done,
-            is_excerpt: state.is_excerpt,
-            page_error: state.page_error,
+            saved: article.saved,
+            done: article.done,
+            is_excerpt: article.is_excerpt,
+            page_error,
             blocks: article.blocks,
             links,
             images,
@@ -141,27 +132,50 @@ impl From<ArticleSummary> for Card {
         Card {
             id: article.id.to_string(),
             title: article.title.unwrap_or_default(),
-            site: article.site_name.unwrap_or_default(),
-            author: None,
+            site: article.site,
+            author: article.author,
             date: article.sort_date.to_string(),
             tags: article.tags.into_iter().map(|tag| tag.display).collect(),
             read: article.read,
-            saved: false,
-            reason: None,
+            saved: article.saved,
+            reason: article.reason.map(|reason| match reason {
+                home::Reason::ImportantFeed => Reason::ImportantFeed,
+            }),
         }
     }
 }
 
-impl From<Feed> for FeedInfo {
-    /// Never with its address, which may hold a token.
-    fn from(feed: Feed) -> Self {
+impl From<home::Home> for Home {
+    fn from(home: home::Home) -> Self {
+        let rest = Page::from(home.rest);
+        Home {
+            priority: home.priority.into_iter().map(Card::from).collect(),
+            rest: rest.items,
+            next: rest.next,
+            can_show_more: home.can_show_more,
+        }
+    }
+}
+
+impl From<home::Page> for Page {
+    fn from(page: home::Page) -> Self {
+        Page {
+            items: page.items.into_iter().map(Card::from).collect(),
+            next: page.next.map(|cursor| cursor.to_string()),
+        }
+    }
+}
+
+impl From<store::FeedInfo> for FeedInfo {
+    /// Never with the address of the feed, which may hold a token.
+    fn from(info: store::FeedInfo) -> Self {
         FeedInfo {
-            id: feed.id.to_string(),
-            title: feed.title,
-            site: None,
-            important: false,
-            unread: 0,
-            last_error: None,
+            id: info.feed.id.to_string(),
+            title: info.feed.title,
+            site: info.site.filter(is_web).map(String::from),
+            important: info.important,
+            unread: info.unread,
+            last_error: info.last_error.map(ErrorCode::from),
         }
     }
 }
@@ -184,7 +198,7 @@ mod tests {
     use feedstone_core::blocks::{Cell, VideoRef};
     use feedstone_core::extract::metadata::{Metadata, Origin};
     use feedstone_core::extract::tags::clean_tags;
-    use feedstone_core::store::{NewItem, Saved, Store};
+    use feedstone_core::store::{ContentSource, FeedVersion};
     use uuid::Uuid;
 
     use super::*;
@@ -306,40 +320,25 @@ mod tests {
         Some(Sourced { value, origin })
     }
 
-    /// An article as the store gives it.
     fn article(metadata: Metadata) -> Article {
-        let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
-        std::fs::create_dir(&folder).unwrap();
-        let store = Store::open(&folder.join("test.db")).unwrap();
-        let feed = url("https://a.example/feed");
-        let item = NewItem {
-            feed_id: store.add_feed(&feed, "The feed").unwrap(),
+        Article {
+            id: Uuid::nil(),
+            feed_id: Uuid::nil(),
             item_key: "secret-key".into(),
             link: Some(url("https://a.example/post")),
+            content_source: ContentSource::Page,
+            page_outdated: false,
+            feed_version: FeedVersion::default(),
             metadata,
             tags: clean_tags(["Rust".to_owned()]),
             blocks: vec![image(
                 "https://i.example/1",
                 vec![link("https://a.example/1")],
             )],
-            text: String::new(),
-        };
-        let Saved::Created(id) = store.save_item(item).unwrap() else {
-            panic!("expected a new article");
-        };
-        let mut article = store.article(id).unwrap().unwrap();
-        article.id = Uuid::nil();
-        let _ = std::fs::remove_dir_all(folder);
-        article
-    }
-
-    fn state() -> State {
-        State {
-            feed_title: "The feed".into(),
+            is_excerpt: false,
+            site: "The feed".into(),
             saved: true,
             done: false,
-            is_excerpt: false,
-            page_error: Some(ErrorCode::Timeout),
         }
     }
 
@@ -356,18 +355,17 @@ mod tests {
                 published: date("2026-12-26T00:00:00Z", false),
                 updated: date("2026-12-27T10:30:00Z", true),
                 language: sourced("pt".into()),
-                site_name: sourced("A site".into()),
                 word_count: 12,
                 ..Metadata::default()
             }),
-            state(),
+            Some(ErrorCode::Timeout),
         );
         let shown = serde_json::to_value(view).unwrap();
         let expected = serde_json::json!({
             "id": "00000000-0000-0000-0000-000000000000",
             "title": "A title",
             "authors": ["Ann", "Bo"],
-            "site": "A site",
+            "site": "The feed",
             "url": "https://a.example/post",
             // Only the day is known.
             "published": "2026-12-26",
@@ -392,7 +390,7 @@ mod tests {
 
     #[test]
     fn an_article_without_metadata_still_has_a_view() {
-        let view = ArticleView::new(article(Metadata::default()), state());
+        let view = ArticleView::new(article(Metadata::default()), None);
         assert_eq!((view.title.as_str(), view.site.as_str()), ("", "The feed"));
         assert_eq!((view.published, view.language), (None, None));
     }
@@ -403,7 +401,6 @@ mod tests {
         assert_eq!(original(&article), Some(&url("https://a.example/post")));
 
         article.link = Some(url("mailto:a@a.example"));
-        article.metadata.canonical = None;
         assert_eq!(original(&article), None);
         article.metadata.canonical = sourced(url("https://a.example/canonical"));
         assert_eq!(
@@ -411,6 +408,6 @@ mod tests {
             Some(&url("https://a.example/canonical"))
         );
         article.metadata.canonical = sourced(url("file:///etc/passwd"));
-        assert_eq!(ArticleView::new(article, state()).url, None);
+        assert_eq!(ArticleView::new(article, None).url, None);
     }
 }

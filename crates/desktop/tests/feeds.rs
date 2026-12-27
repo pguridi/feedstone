@@ -33,6 +33,7 @@ fn a_feed_without_a_title_shows_only_its_domain() {
     let added = setup.call("add_feed", json!({ "link": link })).unwrap();
     assert_eq!(added["title"], "127.0.0.1");
     let home = setup.call("home", json!({ "cursor": null })).unwrap();
+    assert_eq!(home["rest"][0]["site"], "127.0.0.1");
     assert!(!format!("{added}{home}").contains("secret"));
 }
 

@@ -76,6 +76,8 @@ mod tests {
     };
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
+    use jiff::{SignedDuration, Timestamp};
+
     use super::*;
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x14\0\0\0\x0a\x08\x06\0\0\0";
@@ -121,7 +123,8 @@ mod tests {
                 },
             };
             let item = NewItem {
-                feed_id: store.add_feed(&feed, "A").unwrap(),
+                is_excerpt: false,
+                feed_id: store.add_feed(&feed, "A", None).unwrap(),
                 item_key: "a".into(),
                 link: None,
                 metadata: Metadata::default(),
@@ -173,6 +176,26 @@ mod tests {
         assert!(response.body().is_empty(), "{what}");
         assert!(!response.headers().contains_key("content-type"), "{what}");
         assert_harmless(response);
+    }
+
+    #[tokio::test]
+    async fn old_images_go_unless_their_article_is_saved() {
+        let setup = Setup::new().await;
+        let uri = at(&format!("{}/0", setup.article));
+        let later = Timestamp::now() + SignedDuration::from_hours(24 * 31);
+        let get = async || {
+            let answer = setup.answer("main", Method::GET, &uri).await;
+            assert_eq!(answer.status(), StatusCode::OK);
+        };
+        get().await;
+        setup.backend.store.set_saved(setup.article, true).unwrap();
+        setup.backend.clean(later).unwrap();
+        get().await;
+        assert_eq!(setup.requests().await, 1);
+        setup.backend.store.set_saved(setup.article, false).unwrap();
+        setup.backend.clean(later).unwrap();
+        get().await;
+        assert_eq!(setup.requests().await, 2);
     }
 
     #[tokio::test]

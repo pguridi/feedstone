@@ -44,7 +44,7 @@ impl Setup {
         let app = common::Setup::open(Folder::new(), start);
         let store = app.store();
         let feed = "https://a.example/feed".parse().unwrap();
-        let feed = store.add_feed(&feed, "A").unwrap();
+        let feed = store.add_feed(&feed, "A", None).unwrap();
         Setup { app, store, feed }
     }
 
@@ -55,6 +55,7 @@ impl Setup {
             text: vec![Inline::Text("x".into())],
         });
         let item = NewItem {
+            is_excerpt: false,
             feed_id: self.feed,
             item_key: "a".into(),
             link: link.map(|link| link.parse().unwrap()),

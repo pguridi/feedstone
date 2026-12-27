@@ -6,9 +6,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use feedstone_core::{pipeline, store::FetchState};
+use feedstone_core::{
+    pipeline,
+    store::{FeedError, FetchState},
+};
 use jiff::{SignedDuration, Timestamp};
-use tauri::{AppHandle, Runtime, async_runtime::spawn};
+use tauri::{
+    AppHandle, Runtime,
+    async_runtime::{spawn, spawn_blocking},
+};
 use tokio::{
     sync::{Mutex, Semaphore},
     task::JoinSet,
@@ -25,6 +31,11 @@ const AT_ONCE: usize = 6;
 /// How often to look for feeds that are due. Each says when, and 30 minutes is usual. Looking often
 /// also means that they are fetched soon after the computer slept, which stops timers.
 const LOOK: Duration = Duration::from_secs(60);
+/// How soon to try again when a feed could not be reached at all. Usually that is this computer
+/// being offline, and then the feed must not wait longer and longer, as after its own failures.
+const OFFLINE_RETRY: Duration = Duration::from_secs(5 * 60);
+/// How often to delete old images.
+const CLEAN: SignedDuration = SignedDuration::from_hours(24);
 /// The pipeline never waits longer than this.
 const LONGEST_WAIT: SignedDuration = SignedDuration::from_hours(24);
 
@@ -44,11 +55,19 @@ pub struct Refreshes(Mutex<HashMap<Uuid, Instant>>);
 pub fn start<R: Runtime>(app: &AppHandle<R>) {
     let app = app.clone();
     spawn(async move {
+        let mut cleaned: Option<Timestamp> = None;
         loop {
             // Without a store there is nothing to refresh, and the commands say so.
             if let Ok(backend) = backend(&app) {
                 // On its own, so that a panic does not end the loop.
-                let _ = spawn(async move { backend.refresh(Which::Due).await }).await;
+                let refreshing = backend.clone();
+                let _ = spawn(async move { refreshing.refresh(Which::Due).await }).await;
+                let now = Timestamp::now();
+                if cleaned.is_none_or(|at| now.duration_since(at) >= CLEAN) {
+                    cleaned = Some(now);
+                    // After a failure, the next day is soon enough.
+                    let _ = spawn_blocking(move || backend.clean(now)).await;
+                }
             }
             sleep(LOOK).await;
         }
@@ -64,11 +83,14 @@ impl Backend {
         let mut feeds = Vec::new();
         for feed in self.store.feeds()? {
             // Another refresh may have fetched it while this one waited.
-            let is_new = fetched.get(&feed.id).is_none_or(|at| *at < asked);
+            let last = fetched.get(&feed.id);
+            let is_new = last.is_none_or(|at| *at < asked);
             let wants = || {
                 // A state that cannot be read must not keep a feed from being fetched.
                 let state = self.store.fetch_state(feed.id).unwrap_or_default();
-                which == Which::All || is_due(&state, now)
+                let was_offline = state.last_error == Some(FeedError::Network)
+                    && last.is_none_or(|at| at.elapsed() >= OFFLINE_RETRY);
+                which == Which::All || is_due(&state, now) || was_offline
             };
             if is_new && wants() {
                 feeds.push(feed.id);

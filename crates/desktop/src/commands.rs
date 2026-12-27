@@ -1,9 +1,11 @@
 //! The commands of the contract. They check what the UI sends, and answer with data or a code.
 
+use feedstone_core::{home::Cursor, settings::Settings, store::Store};
+use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use tauri::{AppHandle, Runtime};
 
 use crate::{
-    api::{ArticleView, ErrorCode, FeedInfo, Home, Page, Settings},
+    api::{ArticleView, ErrorCode, FeedInfo, Home, Page},
     backend::{backend, parse_id},
     menu,
     refresh::Which,
@@ -13,24 +15,33 @@ type Answer<T> = Result<T, ErrorCode>;
 
 #[tauri::command(async)]
 pub fn home<R: Runtime>(app: AppHandle<R>, cursor: Option<String>) -> Answer<Home> {
-    let _ = cursor;
-    let latest = backend(&app)?.store.latest(100)?;
-    Ok(Home {
-        rest: latest.into_iter().map(Into::into).collect(),
-        ..Home::default()
-    })
+    let (now, today) = now();
+    let home = backend(&app)?
+        .store
+        .home(now, today, parse_cursor(cursor)?)?;
+    Ok(home.into())
 }
 
 #[tauri::command(async)]
 pub fn saved<R: Runtime>(app: AppHandle<R>, cursor: Option<String>) -> Answer<Page> {
-    let _ = cursor;
-    backend(&app)?;
-    Ok(Page::default())
+    let saved = backend(&app)?.store.saved(parse_cursor(cursor)?)?;
+    Ok(saved.into())
 }
 
 #[tauri::command(async)]
 pub fn more_priority<R: Runtime>(app: AppHandle<R>) -> Answer<Home> {
-    home(app, None)
+    let (now, today) = now();
+    Ok(backend(&app)?.store.more_priority(now, today)?.into())
+}
+
+/// The time, and the day where the user is.
+fn now() -> (Timestamp, Date) {
+    let now = Timestamp::now();
+    (now, TimeZone::system().to_datetime(now).date())
+}
+
+fn parse_cursor(cursor: Option<String>) -> Answer<Option<Cursor>> {
+    Ok(cursor.map(|cursor| cursor.parse()).transpose()?)
 }
 
 #[tauri::command]
@@ -40,14 +51,12 @@ pub async fn open_article<R: Runtime>(app: AppHandle<R>, id: String) -> Answer<A
 
 #[tauri::command(async)]
 pub fn set_done<R: Runtime>(app: AppHandle<R>, id: String, done: bool) -> Answer<()> {
-    let _ = (backend(&app)?, parse_id(&id)?, done);
-    Err(ErrorCode::NotFound)
+    Ok(backend(&app)?.store.set_done(parse_id(&id)?, done)?)
 }
 
 #[tauri::command(async)]
 pub fn set_saved<R: Runtime>(app: AppHandle<R>, id: String, saved: bool) -> Answer<()> {
-    let _ = (backend(&app)?, parse_id(&id)?, saved);
-    Err(ErrorCode::NotFound)
+    Ok(backend(&app)?.store.set_saved(parse_id(&id)?, saved)?)
 }
 
 #[tauri::command(async)]
@@ -77,14 +86,12 @@ pub async fn add_feed<R: Runtime>(app: AppHandle<R>, link: String) -> Answer<Fee
 
 #[tauri::command(async)]
 pub fn remove_feed<R: Runtime>(app: AppHandle<R>, id: String) -> Answer<()> {
-    let _ = (backend(&app)?, parse_id(&id)?);
-    Err(ErrorCode::NotFound)
+    backend(&app)?.change_feed(&id, Store::remove_feed)
 }
 
 #[tauri::command(async)]
 pub fn restore_feed<R: Runtime>(app: AppHandle<R>, id: String) -> Answer<()> {
-    let _ = (backend(&app)?, parse_id(&id)?);
-    Err(ErrorCode::NotFound)
+    backend(&app)?.change_feed(&id, Store::restore_feed)
 }
 
 #[tauri::command(async)]
@@ -93,8 +100,7 @@ pub fn set_feed_important<R: Runtime>(
     id: String,
     important: bool,
 ) -> Answer<()> {
-    let _ = (backend(&app)?, parse_id(&id)?, important);
-    Err(ErrorCode::NotFound)
+    backend(&app)?.change_feed(&id, |store, id| store.set_feed_important(id, important))
 }
 
 #[tauri::command]
@@ -104,13 +110,15 @@ pub async fn refresh<R: Runtime>(app: AppHandle<R>) -> Answer<()> {
 
 #[tauri::command(async)]
 pub fn settings<R: Runtime>(app: AppHandle<R>) -> Answer<Settings> {
-    backend(&app)?;
-    Ok(Settings::default())
+    Ok(backend(&app)?.store.settings()?)
 }
 
+/// Runs on the main thread, unlike the others, so that settings are saved in the order they were
+/// sent. It is quick, and the menu can only change there.
 #[tauri::command]
 pub fn save_settings<R: Runtime>(app: AppHandle<R>, settings: Settings) -> Answer<Settings> {
-    let settings = settings.clamped();
-    menu::translate(&app, settings.language).map_err(|_| ErrorCode::Unknown)?;
+    let settings = backend(&app)?.store.save_settings(&settings)?;
+    // They are saved, whatever happens to the menu.
+    let _ = menu::translate(&app, settings.language);
     Ok(settings)
 }

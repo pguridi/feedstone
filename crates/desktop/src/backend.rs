@@ -13,8 +13,9 @@ use feedstone_core::{
     fetch::{Fetcher, is_web},
     images::{Image, Images},
     pipeline::{load_full, subscribe},
-    store::{Article, ContentSource, Feed, Store},
+    store::{Article, ContentSource, Store, StoreError},
 };
+use jiff::Timestamp;
 use tauri::{
     AppHandle, Manager, Runtime,
     async_runtime::{spawn, spawn_blocking},
@@ -26,7 +27,7 @@ use crate::{
     api::{ArticleView, ErrorCode, FeedInfo},
     changes,
     refresh::Refreshes,
-    view::{Addresses, State, original},
+    view::{Addresses, original},
 };
 
 /// Opens an address outside the app.
@@ -150,12 +151,8 @@ impl Backend {
     }
 
     pub fn feeds(&self) -> Result<Vec<FeedInfo>, ErrorCode> {
-        Ok(self
-            .store
-            .feeds()?
-            .into_iter()
-            .map(FeedInfo::from)
-            .collect())
+        let feeds = self.store.feed_infos()?;
+        Ok(feeds.into_iter().map(FeedInfo::from).collect())
     }
 
     /// Subscribes to the feed at a link, or to one that the page there names.
@@ -166,8 +163,9 @@ impl Backend {
         }
         let feed = subscribe(&link, &self.fetcher, &self.store).await?;
         self.changed();
-        let feed: Option<Feed> = self.store.feed(feed)?;
-        feed.map(FeedInfo::from).ok_or(ErrorCode::NotFound)
+        let mut feeds = self.store.feed_infos()?.into_iter();
+        let added = feeds.find(|info| info.feed.id == feed);
+        added.map(FeedInfo::from).ok_or(ErrorCode::NotFound)
     }
 
     /// Answers with what is stored and marks it read. A page that is missing or outdated is loaded
@@ -185,15 +183,8 @@ impl Backend {
                 article = self.stored(id)?;
             }
         }
-        let feed = self.store.feed(article.feed_id)?;
-        let state = State {
-            feed_title: feed.map(|feed| feed.title).unwrap_or_default(),
-            saved: false,
-            done: false,
-            is_excerpt: article.content_source == ContentSource::Feed,
-            page_error: lock(&self.pages).get(&id).and_then(|page| page.error),
-        };
-        Ok(ArticleView::new(article, state))
+        let error = lock(&self.pages).get(&id).and_then(|page| page.error);
+        Ok(ArticleView::new(article, error))
     }
 
     /// Whether to load the page of an article now. If so, the load counts as started.
@@ -225,6 +216,33 @@ impl Backend {
         };
         drop(pages);
         self.changed();
+    }
+
+    /// Changes a feed and tells the UI, because Home may show other articles now.
+    pub fn change_feed(
+        &self,
+        id: &str,
+        change: impl FnOnce(&Store, Uuid) -> Result<(), StoreError>,
+    ) -> Result<(), ErrorCode> {
+        change(&self.store, parse_id(id)?)?;
+        self.changed();
+        Ok(())
+    }
+
+    /// Deletes old images, except those of saved articles. It takes a while.
+    pub fn clean(&self, now: Timestamp) -> Result<(), ErrorCode> {
+        let mut saved = Vec::new();
+        let mut cursor = None;
+        loop {
+            let page = self.store.saved(cursor)?;
+            saved.extend(page.items.iter().map(|article| article.id));
+            cursor = page.next;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        let cleaned = self.images.clean(&saved, now);
+        cleaned.map_err(|_| ErrorCode::Storage)
     }
 
     /// Opens the link at a position in `ArticleView::links`, but only if it still is `url`: the

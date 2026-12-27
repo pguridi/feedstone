@@ -41,6 +41,7 @@ tauri = { version = "=2.13.1", features = ["macos-proxy"] }
 
 [dev-dependencies]
 feedstone-core = { path = "../core", features = ["ts"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 tauri = { version = "=2.13.1", features = ["test"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ts-rs = "12"

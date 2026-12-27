@@ -31,6 +31,11 @@ fn main() {
         call(&window, "save_settings", json!({ "settings": settings })).unwrap();
         assert_eq!(shown(&app), expected(language), "{language}");
     }
+    settings["language"] = json!("pt");
+    call(&window, "save_settings", json!({ "settings": settings })).unwrap();
+    let again = start();
+    feedstone_desktop::start(again.handle());
+    assert_eq!(shown(&again), expected("pt"), "at the next start");
     println!("test the_menu_follows_the_language_setting ... ok");
 }
 

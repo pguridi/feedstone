@@ -86,12 +86,7 @@ impl Source for FeedSource {
         if entries.is_empty() && (has_items || feed.title.is_none()) {
             return Err(SourceError::Malformed);
         }
-        let mut ids = HashSet::new();
-        let repeated = entries.iter().map(id);
-        let repeated: HashSet<String> = repeated
-            .filter(|id| !ids.insert(*id))
-            .map(String::from)
-            .collect();
+        let repeated = repeated(entries.iter().map(id));
         // Checked here once, because these can be very long and every item gets them.
         let shared = FeedValues {
             title: feed
@@ -116,8 +111,10 @@ impl Source for FeedSource {
             feed: &feed,
         };
         let items = entries.into_iter().map(|entry| channel.item(entry));
+        let mut items: Vec<_> = items.collect();
+        tell_apart(&mut items);
         Ok(ParsedFeed {
-            items: items.collect(),
+            items,
             // Some feeds give their own address as the site's.
             site: main_link(&feed.links, url).filter(|site| site != url),
             title: channel.title,
@@ -238,11 +235,7 @@ impl Channel<'_> {
             (id, true) => format!("{id} {}", rest()),
             (id, false) => id.to_string(),
         };
-        if key.len() <= MAX_KEY {
-            return key;
-        }
-        let hash = format!(" {:016x}", fnv1a(key.as_bytes()));
-        start_of(&key, MAX_KEY - hash.len()).to_string() + &hash
+        limited(key)
     }
 
     fn is_rss(&self) -> bool {
@@ -260,6 +253,35 @@ impl Channel<'_> {
             _ => None,
         }
     }
+}
+
+/// Adds the date and the title to keys that several items have, such as the episodes of a podcast
+/// that all link to one page.
+fn tell_apart(items: &mut [ParsedItem]) {
+    let repeated = repeated(items.iter().map(|item| item.key.as_str()));
+    for item in items.iter_mut().filter(|item| repeated.contains(&item.key)) {
+        let date = item.metadata.published.as_ref();
+        let date = date.map_or(String::new(), |date| date.value.at.to_string());
+        let title = item.metadata.title.as_ref();
+        let title = title.map_or("", |title| &title.value);
+        item.key = limited(format!("{} {date} {title}", item.key));
+    }
+}
+
+/// Those that occur more than once.
+fn repeated<'a>(keys: impl Iterator<Item = &'a str>) -> HashSet<String> {
+    let mut seen = HashSet::new();
+    keys.filter(|key| !seen.insert(*key))
+        .map(String::from)
+        .collect()
+}
+
+fn limited(key: String) -> String {
+    if key.len() <= MAX_KEY {
+        return key;
+    }
+    let hash = format!(" {:016x}", fnv1a(key.as_bytes()));
+    start_of(&key, MAX_KEY - hash.len()).to_string() + &hash
 }
 
 fn id(entry: &Entry) -> &str {

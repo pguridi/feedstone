@@ -2,8 +2,11 @@
 
 mod articles;
 mod feeds;
+mod home;
 mod images;
 mod migrations;
+mod settings;
+mod states;
 
 use std::path::Path;
 use std::str::FromStr;
@@ -20,7 +23,7 @@ use uuid::Uuid;
 pub use articles::{
     Article, ArticleSummary, ContentSource, FeedVersion, NewItem, Saved, normalize_link,
 };
-pub use feeds::{Feed, FetchState};
+pub use feeds::{Feed, FeedError, FeedInfo, FetchState};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -43,12 +46,16 @@ fn not_found(error: rusqlite::Error) -> StoreError {
     }
 }
 
+fn to_sql_error(error: serde_json::Error) -> rusqlite::Error {
+    rusqlite::Error::ToSqlConversionFailure(error.into())
+}
+
 /// How many rows a list left out because they are damaged.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Skipped {
-    /// By the last call of `latest`.
+    /// By the last call of `latest`, `home`, `more_priority` or `saved`.
     pub articles: usize,
-    /// By the last call of `feeds`.
+    /// By the last call of `feeds` or `feed_infos`.
     pub feeds: usize,
 }
 
@@ -69,7 +76,7 @@ impl Store {
         make_private(path);
         let mut conn = Connection::open(path)?;
         // Room for every statement of this module. The default is 16.
-        conn.set_prepared_statement_cache_capacity(32);
+        conn.set_prepared_statement_cache_capacity(64);
         conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
         conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
