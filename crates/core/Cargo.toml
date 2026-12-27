@@ -9,6 +9,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Lets a test write the types of the blocks for the UI. Not used in the app.
+ts = ["dep:ts-rs"]
+
 [dependencies]
 dom_smoothie = "0.20"
 encoding_rs = "0.8"
@@ -23,13 +27,16 @@ reqwest = { version = "0.13", default-features = false, features = ["charset", "
 rusqlite = { version = "0.44", default-features = false, features = ["backup", "bundled", "cache"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
 thiserror = "2"
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+ts-rs = { version = "12", optional = true, features = ["url-impl"] }
 unicode-normalization = "0.1"
 url = { version = "2", features = ["serde"] }
 uuid = { version = "1", features = ["serde", "v7"] }
 whatlang = "0.18"
 
 [dev-dependencies]
+tokio = { version = "1", features = ["io-util"] }
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 wiremock = "0.6"

@@ -1,9 +1,13 @@
 //! The feedstone app: a window, and the short list of commands it may call.
 
 mod api;
+mod backend;
+mod images;
 mod menu;
+mod view;
 mod window;
 
+pub use backend::Backend;
 pub use menu::with_menu;
 
 use api::{ArticleView, ErrorCode, FeedInfo, Home, Page, Settings};
@@ -12,7 +16,7 @@ use tauri::{App, AppHandle, Builder, Runtime};
 /// Builds the app without starting it, so tests can use a runtime without a screen.
 pub fn build<R: Runtime>(builder: Builder<R>) -> tauri::Result<App<R>> {
     // A new command also goes in `build.rs` and `capabilities/main.json`.
-    builder
+    images::serve(builder)
         .setup(|app| Ok(window::open(app)?))
         .invoke_handler(tauri::generate_handler![
             home,

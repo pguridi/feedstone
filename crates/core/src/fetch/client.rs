@@ -28,6 +28,9 @@ const ENCODING_SEARCH_BYTES: usize = 1024;
 /// `utf-8`, and leave the text readable.
 const COMPRESSIONS: [&str; 6] = ["gzip", "x-gzip", "deflate", "br", "zstd", "compress"];
 
+/// A response, and the content type it declares.
+type Fetched = (Response<Vec<u8>>, Option<String>);
+
 /// Fetches links, refusing every address that is not public unless it was allowed.
 pub struct Fetcher {
     allowed_private_hosts: HashSet<(String, u16)>,
@@ -55,13 +58,31 @@ impl Fetcher {
         }
     }
 
+    /// Fetches text.
     pub async fn get(&self, req: Request) -> Result<Response, FetchError> {
+        let (response, content_type) = self.fetch(req).await?;
+        Ok(Response {
+            body: decode(&response.body, content_type.as_deref()),
+            final_url: response.final_url,
+            status: response.status,
+            etag: response.etag,
+            last_modified: response.last_modified,
+            retry_after: response.retry_after,
+        })
+    }
+
+    /// Fetches anything, under the same rules.
+    pub async fn get_bytes(&self, req: Request) -> Result<Response<Vec<u8>>, FetchError> {
+        Ok(self.fetch(req).await?.0)
+    }
+
+    async fn fetch(&self, req: Request) -> Result<Fetched, FetchError> {
         tokio::time::timeout(self.timeout, self.follow(req))
             .await
             .unwrap_or(Err(FetchError::Timeout))
     }
 
-    async fn follow(&self, req: Request) -> Result<Response, FetchError> {
+    async fn follow(&self, req: Request) -> Result<Fetched, FetchError> {
         let mut url = req.url.clone();
         for _ in 0..=MAX_REDIRECTS {
             let mut request = self.client_for(&url)?.get(url.clone());
@@ -166,7 +187,7 @@ async fn read(
     mut final_url: Url,
     mut response: reqwest::Response,
     max_bytes: usize,
-) -> Result<Response, FetchError> {
+) -> Result<Fetched, FetchError> {
     let mut body = Vec::new();
     if response.status().is_success() {
         // The client removes this header when it decompresses, so what is left was not decoded.
@@ -193,14 +214,16 @@ async fn read(
     let _ = final_url.set_password(None);
     let headers = response.headers();
     let owned = |name| header(headers, name).map(str::to_owned);
-    Ok(Response {
+    let content_type = owned(CONTENT_TYPE);
+    let response = Response {
         final_url,
         status: response.status().as_u16(),
-        body: decode(&body, header(headers, CONTENT_TYPE)),
+        body,
         etag: owned(ETAG),
         last_modified: owned(LAST_MODIFIED),
         retry_after: header(headers, RETRY_AFTER).and_then(wait),
-    })
+    };
+    Ok((response, content_type))
 }
 
 fn is_compressed(headers: &HeaderMap) -> bool {

@@ -25,16 +25,17 @@ pub struct Request {
 /// What a server answered, whatever the status: check `status` before using the rest. It has no
 /// `Debug`, for the same reason as `Request`.
 #[derive(Clone)]
-pub struct Response {
+pub struct Response<Body = String> {
     /// The address after redirects, without the user name and password a link may contain.
     pub final_url: Url,
     pub status: u16,
-    /// Always UTF-8, even when the text still declares another encoding. Empty unless the status
+    /// From `get`, text that is always UTF-8, even when the text still declares another encoding. Empty unless the status
     /// is 2xx, so an error page or bot check is never taken for content.
     ///
     /// It can be up to three times `max_bytes` long, because the limit is applied before
     /// conversion and one byte of an older encoding can take three in UTF-8.
-    pub body: String,
+    /// From `get_bytes`, the bytes as they arrived, also empty unless the status is 2xx.
+    pub body: Body,
     pub etag: Option<String>,
     pub last_modified: Option<String>,
     /// How long the server asks us to wait. The server chooses it, so it can be very long.

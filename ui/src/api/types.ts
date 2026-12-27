@@ -12,7 +12,15 @@ export type Card = { id: string, title: string, site: string, author: string | n
 
 export type Reason = { "code": "important_feed" };
 
-export type ArticleView = { id: string, title: string, authors: Array<string>, site: string, url: string | null, published: string | null, updated: string | null, language: string | null, tags: Array<string>, wordCount: number, saved: boolean, done: boolean, isExcerpt: boolean, blocks: Block[], 
+export type ArticleView = { id: string, title: string, authors: Array<string>, site: string, url: string | null, 
+/**
+ * A time, or only a day such as `2026-12-27` when the source gave no exact time.
+ */
+published: string | null, 
+/**
+ * Like `published`.
+ */
+updated: string | null, language: string | null, tags: Array<string>, wordCount: number, saved: boolean, done: boolean, isExcerpt: boolean, blocks: Array<Block>, 
 /**
  * Each distinct address once. The UI opens a link by its position here.
  */
@@ -40,36 +48,22 @@ spacing: number, background: "auto" | "white" | "sepia" | "night", }, };
 
 export type ErrorCode = "not_a_feed" | "invalid_link" | "blocked_address" | "not_found" | "network" | "timeout" | "too_large" | "refused" | "server" | "storage" | "unknown";
 
+export type Block = { 
+/**
+ * Position within this article version, counting nested blocks in reading order.
+ */
+id: number, kind: BlockKind, };
+
+export type BlockKind = { "Paragraph": { text: Array<Inline>, } } | { "Heading": { level: number, text: Array<Inline>, } } | { "List": { ordered: boolean, items: Array<Array<Block>>, } } | { "Quote": { blocks: Array<Block>, } } | { "Code": { language: string | null, text: string, } } | { "Image": { src: string, alt: string, caption: Array<Inline>, } } | { "Table": { rows: Array<Array<Cell>>, } } | "Divider" | { "Collapsible": { summary: Array<Inline>, blocks: Array<Block>, } } | { "Video": { src: VideoRef, } } | { "Audio": { src: string, } };
+
+export type Cell = { header: boolean, text: Array<Inline>, };
+
+export type VideoRef = { "YouTube": { id: string, } } | { "File": { src: string, } } | { "Link": { url: string, } };
+
+export type Inline = { "Text": string } | { "Strong": Array<Inline> } | { "Emphasis": Array<Inline> } | { "Code": string } | { "Link": { url: string, text: Array<Inline>, } } | "LineBreak" | { "Sub": Array<Inline> } | { "Sup": Array<Inline> };
+
 export const readerLimits = {
   size: [14, 26],
   width: [48, 90],
   spacing: [1.3, 2],
 } as const;
-
-export type Block = { id: number; kind: BlockKind };
-export type BlockKind =
-  | { Paragraph: { text: Inline[] } }
-  | { Heading: { level: number; text: Inline[] } }
-  | { List: { ordered: boolean; items: Block[][] } }
-  | { Quote: { blocks: Block[] } }
-  | { Code: { language: string | null; text: string } }
-  | { Image: { src: string; alt: string; caption: Inline[] } }
-  | { Table: { rows: Cell[][] } }
-  | "Divider"
-  | { Collapsible: { summary: Inline[]; blocks: Block[] } }
-  | { Video: { src: VideoRef } }
-  | { Audio: { src: string } };
-export type Cell = { header: boolean; text: Inline[] };
-export type VideoRef =
-  | { YouTube: { id: string } }
-  | { File: { src: string } }
-  | { Link: { url: string } };
-export type Inline =
-  | { Text: string }
-  | { Strong: Inline[] }
-  | { Emphasis: Inline[] }
-  | { Code: string }
-  | { Link: { url: string; text: Inline[] } }
-  | "LineBreak"
-  | { Sub: Inline[] }
-  | { Sup: Inline[] };

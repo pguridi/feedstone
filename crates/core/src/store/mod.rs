@@ -2,6 +2,7 @@
 
 mod articles;
 mod feeds;
+mod images;
 mod migrations;
 
 use std::path::Path;

@@ -3,6 +3,7 @@
 // Several values are only built once the commands use the core.
 #![allow(dead_code)]
 
+use feedstone_core::{blocks::Block, fetch::FetchError, store::StoreError};
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use ts_rs::TS;
@@ -56,7 +57,9 @@ pub struct ArticleView {
     pub authors: Vec<String>,
     pub site: String,
     pub url: Option<String>,
+    /// A time, or only a day such as `2026-12-27` when the source gave no exact time.
     pub published: Option<String>,
+    /// Like `published`.
     pub updated: Option<String>,
     pub language: Option<String>,
     pub tags: Vec<String>,
@@ -64,9 +67,7 @@ pub struct ArticleView {
     pub saved: bool,
     pub done: bool,
     pub is_excerpt: bool,
-    // `feedstone_core::blocks::Block` once phase 1a is merged.
-    #[cfg_attr(test, ts(type = "Block[]"))]
-    pub blocks: Vec<serde_json::Value>,
+    pub blocks: Vec<Block>,
     /// Each distinct address once. The UI opens a link by its position here.
     pub links: Vec<String>,
     /// Each distinct address once. The UI loads an image by its position here.
@@ -193,7 +194,7 @@ pub enum Background {
 }
 
 /// Why a command failed. The UI has a text for each.
-#[derive(Debug, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
@@ -211,44 +212,38 @@ pub enum ErrorCode {
     Unknown,
 }
 
+impl From<FetchError> for ErrorCode {
+    fn from(error: FetchError) -> Self {
+        match error {
+            FetchError::BlockedAddress => ErrorCode::BlockedAddress,
+            FetchError::BadScheme => ErrorCode::InvalidLink,
+            FetchError::TooLarge => ErrorCode::TooLarge,
+            FetchError::Timeout => ErrorCode::Timeout,
+            FetchError::Status(404 | 410) => ErrorCode::NotFound,
+            FetchError::Status(400..=499) => ErrorCode::Refused,
+            FetchError::Status(_) | FetchError::TooManyRedirects => ErrorCode::Server,
+            FetchError::Network => ErrorCode::Network,
+        }
+    }
+}
+
+impl From<StoreError> for ErrorCode {
+    fn from(error: StoreError) -> Self {
+        match error {
+            StoreError::NotFound => ErrorCode::NotFound,
+            StoreError::Database(_) | StoreError::TooNew => ErrorCode::Storage,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{env, fs, path::Path};
 
+    use feedstone_core::blocks::{BlockKind, Cell, Inline, VideoRef};
     use ts_rs::{Config, TS};
 
     use super::*;
-
-    /// Written by hand from the plan of phase 1a until core exports its own types.
-    const BLOCKS: &str = "\
-export type Block = { id: number; kind: BlockKind };
-export type BlockKind =
-  | { Paragraph: { text: Inline[] } }
-  | { Heading: { level: number; text: Inline[] } }
-  | { List: { ordered: boolean; items: Block[][] } }
-  | { Quote: { blocks: Block[] } }
-  | { Code: { language: string | null; text: string } }
-  | { Image: { src: string; alt: string; caption: Inline[] } }
-  | { Table: { rows: Cell[][] } }
-  | \"Divider\"
-  | { Collapsible: { summary: Inline[]; blocks: Block[] } }
-  | { Video: { src: VideoRef } }
-  | { Audio: { src: string } };
-export type Cell = { header: boolean; text: Inline[] };
-export type VideoRef =
-  | { YouTube: { id: string } }
-  | { File: { src: string } }
-  | { Link: { url: string } };
-export type Inline =
-  | { Text: string }
-  | { Strong: Inline[] }
-  | { Emphasis: Inline[] }
-  | { Code: string }
-  | { Link: { url: string; text: Inline[] } }
-  | \"LineBreak\"
-  | { Sub: Inline[] }
-  | { Sup: Inline[] };
-";
 
     fn typescript() -> String {
         let config = Config::default();
@@ -261,6 +256,11 @@ export type Inline =
             FeedInfo::decl(&config),
             Settings::decl(&config),
             ErrorCode::decl(&config),
+            Block::decl(&config),
+            BlockKind::decl(&config),
+            Cell::decl(&config),
+            VideoRef::decl(&config),
+            Inline::decl(&config),
         ];
         let mut file =
             "// Generated from crates/desktop/src/api.rs. Do not edit: see its test.\n\n"
@@ -271,10 +271,10 @@ export type Inline =
         let limits = [("size", SIZE), ("width", WIDTH), ("spacing", SPACING)]
             .map(|(name, (min, max))| format!("  {name}: [{min}, {max}],\n"));
         file += &format!(
-            "export const readerLimits = {{\n{}}} as const;\n\n",
+            "export const readerLimits = {{\n{}}} as const;\n",
             limits.concat()
         );
-        file + BLOCKS
+        file
     }
 
     /// Run with `UPDATE_TYPES=1` to write the file after changing a type.
@@ -292,5 +292,27 @@ export type Inline =
             current == expected,
             "ui/src/api/types.ts is out of date: run UPDATE_TYPES=1 cargo test -p feedstone-desktop"
         );
+    }
+
+    #[test]
+    fn each_error_of_core_has_its_code() {
+        for (error, code) in [
+            (FetchError::BlockedAddress, ErrorCode::BlockedAddress),
+            (FetchError::BadScheme, ErrorCode::InvalidLink),
+            (FetchError::TooLarge, ErrorCode::TooLarge),
+            (FetchError::TooManyRedirects, ErrorCode::Server),
+            (FetchError::Timeout, ErrorCode::Timeout),
+            (FetchError::Status(404), ErrorCode::NotFound),
+            (FetchError::Status(410), ErrorCode::NotFound),
+            (FetchError::Status(403), ErrorCode::Refused),
+            (FetchError::Status(429), ErrorCode::Refused),
+            (FetchError::Status(503), ErrorCode::Server),
+            (FetchError::Status(302), ErrorCode::Server),
+            (FetchError::Network, ErrorCode::Network),
+        ] {
+            assert_eq!(ErrorCode::from(error), code, "{error:?}");
+        }
+        assert_eq!(ErrorCode::from(StoreError::NotFound), ErrorCode::NotFound);
+        assert_eq!(ErrorCode::from(StoreError::TooNew), ErrorCode::Storage);
     }
 }

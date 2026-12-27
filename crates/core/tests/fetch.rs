@@ -625,3 +625,66 @@ async fn proxy_variables_are_ignored() {
     );
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn bytes_arrive_unchanged() {
+    let body: Vec<u8> = (0..=255).collect();
+    let page = ResponseTemplate::new(200).set_body_raw(body.clone(), "text/html; charset=latin1");
+    let server = serving(page).await;
+    let fetcher = allowing_server(&server);
+    let response = fetcher.get_bytes(request(&server.uri())).await;
+    assert!(response.is_ok_and(|response| response.body == body));
+}
+
+#[tokio::test]
+async fn bytes_have_the_same_limits_as_text() {
+    let server = MockServer::start().await;
+    let big = ResponseTemplate::new(200).set_body_bytes(vec![0; 10_001]);
+    route(&server, "/big", big).await;
+    let bomb = ResponseTemplate::new(200)
+        .insert_header("content-encoding", "gzip")
+        .set_body_bytes(BOMB);
+    route(&server, "/bomb", bomb).await;
+    route(&server, "/private", redirect_to("http://192.168.1.1/")).await;
+    route(&server, "/file", redirect_to("file:///etc/passwd")).await;
+    route(&server, "/loop", redirect_to("/loop")).await;
+
+    let fetcher = allowing_server(&server);
+    for (url, expected) in [
+        (format!("{}/big", server.uri()), FetchError::TooLarge),
+        (format!("{}/bomb", server.uri()), FetchError::TooLarge),
+        (
+            format!("{}/private", server.uri()),
+            FetchError::BlockedAddress,
+        ),
+        (format!("{}/file", server.uri()), FetchError::BadScheme),
+        (
+            format!("{}/loop", server.uri()),
+            FetchError::TooManyRedirects,
+        ),
+        ("http://localhost/".to_owned(), FetchError::BlockedAddress),
+        ("http://[::1]/".to_owned(), FetchError::BlockedAddress),
+    ] {
+        let error = fetcher.get_bytes(request(&url)).await.err();
+        assert_eq!(error, Some(expected), "{url}");
+    }
+}
+
+#[tokio::test]
+async fn cookies_and_the_referring_page_are_never_sent() {
+    let server = MockServer::start().await;
+    let first = redirect_to("/second").insert_header("set-cookie", "id=1; Path=/");
+    route(&server, "/first", first).await;
+    route(&server, "/second", ResponseTemplate::new(200)).await;
+    let fetcher = allowing_server(&server);
+    for _ in 0..2 {
+        let first = request(&format!("{}/first", server.uri()));
+        assert!(fetcher.get_bytes(first).await.is_ok());
+    }
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 4);
+    for request in requests {
+        assert!(!request.headers.contains_key("cookie"));
+        assert!(!request.headers.contains_key("referer"));
+    }
+}

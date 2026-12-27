@@ -10,7 +10,10 @@ use super::{StoreError, make_private};
 
 /// Every migration, oldest first. The database's `user_version` is how many have run. Never edit
 /// one that has been released.
-pub(super) const MIGRATIONS: &[&str] = &[include_str!("sql/001_initial.sql")];
+pub(super) const MIGRATIONS: &[&str] = &[
+    include_str!("sql/001_initial.sql"),
+    include_str!("sql/003_images.sql"),
+];
 
 /// Brings the database at `path` up to date. Either every missing migration runs or none does.
 pub(super) fn migrate(

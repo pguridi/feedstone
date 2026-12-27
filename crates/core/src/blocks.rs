@@ -7,6 +7,7 @@ use url::Url;
 pub const BLOCK_FORMAT: u32 = 1;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Block {
     /// Position within this article version, counting nested blocks in reading order.
     pub id: u32,
@@ -14,6 +15,7 @@ pub struct Block {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum BlockKind {
     Paragraph {
         text: Vec<Inline>,
@@ -55,12 +57,14 @@ pub enum BlockKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Cell {
     pub header: bool,
     pub text: Vec<Inline>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum VideoRef {
     YouTube { id: String },
     File { src: Url },
@@ -68,6 +72,7 @@ pub enum VideoRef {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum Inline {
     Text(String),
     Strong(Vec<Inline>),
