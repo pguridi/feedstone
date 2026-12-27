@@ -16,6 +16,8 @@ const MAX_BLOCKS: usize = 50_000;
 const MAX_PARTS: usize = 200_000;
 /// The most tags one page may have.
 const MAX_TAGS: usize = 150_000;
+/// The most attributes one page may have.
+const MAX_ATTRIBUTES: usize = 150_000;
 
 fn base() -> Url {
     Url::parse("https://example.com/blog/post").unwrap()
@@ -1017,6 +1019,38 @@ fn a_page_with_too_many_tags_is_refused_and_reduced_to_text() {
         assert_eq!(text.contains("aa"), unit.starts_with("</b>"), "{unit}");
     }
     assert!(parse_page(&"<br>a".repeat(MAX_TAGS)).is_ok());
+}
+
+#[test]
+fn a_page_with_too_many_attributes_is_refused_and_reduced_to_text() {
+    let tags = |count: usize| "<br a b c d e f g h i=1 j='>'>x ".repeat(count / 10);
+    for start in [
+        "",
+        // These hide what follows from a scan that does not know where it is.
+        "<script><!--</script>",
+        "<style><b a=\"</style>",
+        "<title><!--</title>",
+        "<svg><style></svg>",
+        "<svg><![CDATA[<!--]]></svg>",
+    ] {
+        let html = format!("{start}{}end", tags(MAX_ATTRIBUTES + 10));
+        assert_eq!(parse_page(&html).err(), Some(ExtractError::TooLarge));
+        if start == "<svg><style></svg>" {
+            // The way to plain text does not know SVG and looks for the end of the style.
+            continue;
+        }
+        let text = quickly(|| text(&html));
+        assert_eq!(text.matches('x').count(), MAX_ATTRIBUTES / 10 + 1);
+        assert!(text.ends_with("end"), "{start}");
+    }
+    // HTML opens the `<b>` again in each paragraph, with its attributes.
+    let html = format!("<p><b a b c d e f g>{}", "<p>x".repeat(MAX_ATTRIBUTES / 7));
+    assert_eq!(parse_page(&html).err(), Some(ExtractError::TooLarge));
+
+    assert!(parse_page(&tags(MAX_ATTRIBUTES)).is_ok());
+    // The parser drops those of closing tags.
+    let html = "</p a b c d e f g h i j>".repeat(MAX_ATTRIBUTES / 10 + 1);
+    assert!(parse_page(&html).is_ok());
 }
 
 #[test]

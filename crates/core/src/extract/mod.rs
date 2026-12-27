@@ -17,7 +17,7 @@ pub enum ExtractError {
     NoArticle,
     #[error("the page checks for bots")]
     BotCheck,
-    #[error("the page has too many tags")]
+    #[error("the page has too many tags or attributes")]
     TooLarge,
     #[error("the page is nested too deeply, or would become so large when parsed")]
     TooDeep,
@@ -27,14 +27,17 @@ pub enum ExtractError {
 /// `nesting` allows the parser to add, and finding the article takes several copies of that. The
 /// largest real page found has 41,000.
 const MAX_TAGS: usize = 150_000;
+/// Attributes in one page. Each takes a few bytes in the page and about a hundred in those copies.
+/// The largest real page found has 42,000.
+const MAX_ATTRIBUTES: usize = 150_000;
 
 /// Parses a page after checking that this is safe. The only way HTML may be parsed.
 ///
 /// When the page does not close all its `<del>`, `<s>` and `<strike>`, they become `<span>`. HTML
 /// opens a forgotten one again in every later paragraph, and the tree does not show that.
 pub fn parse_page(html: &str) -> Result<Document, ExtractError> {
-    nesting::check(html)?;
-    if html.matches('<').nth(MAX_TAGS).is_some() {
+    let attributes = nesting::check(html)?;
+    if attributes > MAX_ATTRIBUTES || html.matches('<').nth(MAX_TAGS).is_some() {
         return Err(ExtractError::TooLarge);
     }
     let doc = Document::from(html);

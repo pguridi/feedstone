@@ -23,7 +23,7 @@
 - Dependencies: permissive, or MPL-2.0 unmodified. No GPL or AGPL.
 - Never open the source of Chaski or Folo. No code is copied from `spikes/`; it may be read for ideas.
 - Saved web pages are other people's work: keep them in the git-ignored `testset/`. Only links and short expected quotes are committed.
-- Limits: feed 10 MB, page 5 MB (both after decompression), 30 seconds, 5 redirects, 500 items per feed, 100 levels of nesting, 50,000 blocks and 200,000 parts per article, 150,000 tags per page.
+- Limits: feed 10 MB, page 5 MB (both after decompression), 30 seconds, 5 redirects, 500 items per feed, 100 levels of nesting, 50,000 blocks and 200,000 parts per article, 150,000 tags and 150,000 attributes per page.
 - Tags: at most 10 per article, 40 characters each. Site-wide: on more than half of a feed's recent items, with at least 10 items.
 - User agent: `feedstone/0.1`. No personal details in any request.
 
@@ -121,6 +121,7 @@ All types derive `Serialize`, `Deserialize`, `Clone`, `Debug`, `PartialEq`. `Nod
   | Parser steps over attributes, open elements and formatting | 100 million | `TooDeep` |
   | Different names of 8 or more bytes | 20,000 | `TooDeep` |
   | Tags in a page, counted as `<` | 150,000 | `TooLarge`; `convert_html` keeps the text |
+  | Attributes in the tree of a page | 150,000 | the same |
   | Depth in `convert` | 100 | only text |
   | Containers inside each other | 16 | their content, without the container |
   | Blocks per article, counting nested ones | 50,000 | the rest is left out |
@@ -278,7 +279,7 @@ When an edited entry is clearly the same story (1 or 2) and has less than half t
 
 Tables: about articles `feed`, `article`, `article_content`, `article_author`, `article_tag`, `item`; about the user `subscription`, `item_state`; local `fetch_state` and `device`, which holds this device's ID. User tables have a UUIDv7 ID, `updated_at`, `device_id` and `deleted_at`. `item` links a feed's entry to an article, so 1c can merge sources without a new design.
 
-Notes from Task 2: `convert` asks `keep` about every element and text node, and `false` drops it with everything inside. `parse_page` returns `TooLarge` for a page with too many tags; its length in bytes is limited by the fetch.
+Notes from Task 2: `convert` asks `keep` about every element and text node, and `false` drops it with everything inside. `parse_page` returns `TooLarge` for a page with too many tags or attributes; its length in bytes is limited by the fetch.
 
 - [x] **Step 1:** Write failing tests: saved metadata, origins, authors in order, tags and blocks read back equal; the same item twice is `Unchanged`; an edited item is `Updated` and stays read; a new item ID with the same normalized link and title gives no second article, also when a feed changes all its IDs; ten podcast entries that link to one page, and changelog entries that differ only in the fragment, stay apart; `save_page` keeps the read state and the feed's version; after it, an unchanged entry is `Unchanged`, and an edited one shows its new title, date and tags at once, keeps the page and sets `page_outdated`, which the next `save_page` clears; a page loaded before an edit is saved but outdated; the more complete text is shown, also after either side changes; saving pages never changes which tags are site-wide; feeds, and an article's link, feed and item key, read back equal; `normalize_link` removes `utm_*`, `fbclid` and the fragment but keeps `?id=5`; a title of `'); DROP TABLE article;--` reads back unchanged; a tag on 6 of 10 items is hidden and on 5 of 10 is shown, and with 9 items nothing is hidden; opening a version 1 database with a test-only second migration keeps the data and leaves a backup file beside it; if that migration fails, the version 1 data still opens; `latest` orders by `sort_date`; episodes with one link and one title stay apart by date; an ID that comes back for another story gives a new article and keeps the old one; an excerpt never replaces the full text; a damaged article or feed is left out and counted, and an unchanged entry repairs the article; an unusable file or folder in the place of the backup does not stop the app from opening, but a failed backup stops the migration; a migration that breaks a reference changes nothing, but one that was broken before does not stop it; stories that share an ID or a link, one of them undated, are neither lost nor doubled over several refreshes; a story never shows the text of another with its ID; only the owner can read the database and its backups.
 - [x] **Step 2:** Run `cargo test -p feedstone-core --test store`. Expected: FAIL to compile.
