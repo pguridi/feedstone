@@ -726,6 +726,12 @@ fn nesting_that_only_looks_closed_is_refused() {
 }
 
 #[test]
+fn old_tags_that_stop_closing_tags_are_counted() {
+    // Each `<dd>` closes the one before, except across an `<isindex>`.
+    assert_too_deep(&"<isindex><dd>".repeat(MANY));
+}
+
+#[test]
 fn nesting_hidden_from_a_simple_scan_is_refused() {
     let deep = "<div>".repeat(5_000);
     for start in [
@@ -749,6 +755,20 @@ fn nesting_hidden_from_a_simple_scan_is_refused() {
     assert_too_deep(&framesets);
     assert_too_deep(&format!("<frameset><xmp>{framesets}"));
     assert_too_deep(&format!("<frameset><svg><![CDATA[>{framesets}"));
+}
+
+#[test]
+fn frames_inside_a_formula_are_refused() {
+    // The parser leaves the formula here, so that `<![CDATA[` hides nothing.
+    for start in [
+        "<math><annotation-xml encoding=text/html>",
+        "<svg><desc>",
+        "<svg><desc><i>",
+    ] {
+        for hidden in ["<frame a b c d>".repeat(60_000), "<frameset>".repeat(3_000)] {
+            assert_too_deep(&format!("{start}<frameset></i><![CDATA[>{hidden}"));
+        }
+    }
 }
 
 #[test]

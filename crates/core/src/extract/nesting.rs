@@ -694,6 +694,10 @@ impl<'a> Model<'a> {
             }
             "head" | "frame" => Ok(()),
             "frameset" => {
+                // It ends the SVG or formula around it, whose `<![CDATA[` then hides nothing.
+                if self.open.iter().any(|element| element.space != Space::Html) {
+                    return Err(ExtractError::TooDeep);
+                }
                 // Whether these nest depends on what came before, so count them all.
                 self.framesets += 1;
                 limit(self.framesets, MAX_DEPTH)
@@ -1195,6 +1199,7 @@ fn is_special(name: &str) -> bool {
                 | "h6"
                 | "header"
                 | "hgroup"
+                | "isindex"
                 | "li"
                 | "listing"
                 | "main"
@@ -1232,6 +1237,8 @@ fn leaves_foreign(tag: Tag) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use dom_smoothie::dom_query::{Document, NodeRef};
 
     use super::*;
@@ -1264,6 +1271,7 @@ mod tests {
         "i",
         "img",
         "input",
+        "isindex",
         "li",
         "math",
         "mglyph",
@@ -1420,5 +1428,82 @@ mod tests {
             assert!(elements <= 2 * modelled_elements, "{page:?}");
             assert!(deepest <= 2 * modelled_deepest + 1, "{page:?}");
         }
+    }
+
+    /// The names that the parser may have a rule for, with those of attributes. From `web_atoms`.
+    const KNOWN_NAMES: &str = include_str!("../../tests/tag_names.txt");
+    const PLACES: [&str; 4] = ["", "<table>", "<svg>", "<math>"];
+
+    /// How deep the real tree gets in each place when `unit` repeats, so that one level too few
+    /// becomes many. Fails when the model counts something else.
+    fn depths(unit: &str) -> [usize; 4] {
+        PLACES.map(|place| {
+            let page = format!("<body>{place}{}", unit.repeat(4));
+            let (_, real) = real(&page);
+            let Some((_, modelled)) = modelled(&page) else {
+                // Some mixes with other tags are refused, whatever their depth.
+                assert!(unit.contains("<frameset>"), "{page}");
+                return real;
+            };
+            // Tags without content add a level. A closed `<form>` can still hold open elements.
+            let most = if unit.contains("form>") { 2 } else { 1 } * modelled + 1;
+            // In a table, some elements that the model counts are only open for a moment.
+            let least = modelled.saturating_sub(if place == "<table>" { 4 } else { 1 });
+            let is_right = (least..=most).contains(&real);
+            assert!(is_right, "{page}: {real} deep, not {modelled}");
+            real
+        })
+    }
+
+    /// Runs `work` for all names on several threads.
+    fn for_all(names: &[&'static str], work: impl Fn(&'static str) + Sync) {
+        let threads = std::thread::available_parallelism().map_or(4, usize::from);
+        std::thread::scope(|scope| {
+            for names in names.chunks(names.len().div_ceil(threads)) {
+                scope.spawn(|| names.iter().for_each(|name| work(name)));
+            }
+        });
+    }
+
+    #[test]
+    fn knows_every_name_that_the_real_parser_knows() {
+        // For another version, take `tag_names.txt` from the `local_names.txt` of its `web_atoms`,
+        // in lower case.
+        let lock = include_str!("../../../../Cargo.lock").replace('\r', "");
+        assert!(lock.contains("name = \"html5ever\"\nversion = \"0.40.1\""));
+
+        let units = |name: &str| {
+            [
+                "<N>",
+                "<N></N>",
+                "<N><b></N>",
+                "<N><x-y></N>",
+                "<p><N>",
+                "<b><N></b>",
+                "<x-y><N></x-y>",
+                "<button><N></button>",
+                "<N><li>",
+                "<N><dd>",
+                "<N><p>",
+                "<ruby><N><rb>",
+            ]
+            .map(|unit| depths(&unit.replace('N', name)))
+        };
+        let without_rule = units("unknown");
+        let with_rule = Mutex::new(vec![]);
+        let names: Vec<_> = KNOWN_NAMES.lines().collect();
+        for_all(&names, |name| {
+            if units(name) != without_rule {
+                with_rule.lock().unwrap().push(name);
+            }
+        });
+        let with_rule = with_rule.into_inner().unwrap();
+        assert!((100..200).contains(&with_rule.len()), "{with_rule:?}");
+        for_all(&with_rule, |a| {
+            for b in &with_rule {
+                depths(&format!("<{a}><{b}>"));
+                depths(&format!("<{a}><{b}></{a}>"));
+            }
+        });
     }
 }
