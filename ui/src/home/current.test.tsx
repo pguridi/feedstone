@@ -4,7 +4,7 @@ import { createSampleApi } from "../api/sample";
 import { type LayoutProps, layouts } from "../layouts";
 import { ArticleList } from "./ArticleList";
 import {
-  announce, card, goHome, goSaved, home, later, manyArticles, manyCards, pagedHome, press, ready, rows, scrollTo, scroller, selectedRow,
+  announce, card, goHome, goSaved, home, later, manyArticles, manyCards, openReader, pagedHome, press, ready, rows, scrollTo, scroller, selectedRow,
   setUpBrowser, showMain,
 } from "./testing";
 
@@ -174,13 +174,17 @@ describe.each(["one_list", "three_panes"])("in %s", (layout) => {
     expect(selectedRow()).toHaveTextContent(cards[1]!.title);
   });
 
-  test("Escape that a panel in the reader has used does not go back", async () => {
+  test("Escape closes the reading settings first, and then the article", async () => {
     const { api, user } = showMain({}, layout);
     await ready(api);
     await user.keyboard("{Enter}");
-    const article = await screen.findByRole("article");
-    article.addEventListener("keydown", (event) => event.preventDefault(), { once: true });
+    await openReader();
+    await user.click(screen.getByRole("button", { name: "Reading settings" }));
+    await user.click(await screen.findByRole("slider", { name: "Text size" }));
+    // Keys belong to the panel.
+    await user.keyboard("je");
     await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("slider")).toBeNull());
     expect(opened()).toBeInTheDocument();
     await user.keyboard("{Escape}");
     expect(opened()).toBeNull();
@@ -190,7 +194,7 @@ describe.each(["one_list", "three_panes"])("in %s", (layout) => {
     const { api, user } = showMain({}, layout);
     await ready(api);
     await user.keyboard("{Enter}");
-    const article = await screen.findByRole("article");
+    const article = await openReader();
     expect(article).toHaveFocus();
     expect(article.parentElement).not.toHaveClass("overflow-auto");
     expect(article.parentElement).toHaveClass("h-full");
@@ -306,7 +310,7 @@ test("a saved article says so on its button", async () => {
   const { api, user } = showMain();
   await ready(api);
   await user.keyboard("{Enter}");
-  const article = await screen.findByRole("article");
+  const article = await openReader();
   await user.click(within(article).getByRole("button", { name: "Save" }));
   const saved = within(article).getByRole("button", { name: "Saved" });
   expect(saved).toHaveAttribute("title", "Remove from saved (S)");
@@ -321,7 +325,7 @@ test("an open article that left the list still shows and stores changes", async 
   await base.setSaved(all[0]!.id, true);
   await user.click(goSaved());
   await user.keyboard("{Enter}");
-  const article = await screen.findByRole("article");
+  const article = await openReader();
   await user.keyboard("s");
   await announce(api);
   expect(within(article).getByRole("button", { name: "Save" })).toBeVisible();

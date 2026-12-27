@@ -2,7 +2,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { createSampleApi } from "../api/sample";
 import { type LayoutProps, layouts } from "../layouts";
-import { manyArticles, press, ready, rows, selectedRow, setUpBrowser, showMain } from "./testing";
+import { manyArticles, openReader, press, ready, rows, selectedRow, setUpBrowser, showMain } from "./testing";
 
 setUpBrowser();
 afterEach(() => {
@@ -115,7 +115,7 @@ describe.each(["one_list", "three_panes"])("in %s", (layout) => {
     const { api, user } = showMain({ openOriginal }, layout, base);
     const cards = await ready(api);
     await user.keyboard("{Enter}");
-    const article = await screen.findByRole("article");
+    const article = await openReader();
     await user.click(within(article).getByRole("button", { name: "Save" }));
     expect((await api.saved(null)).items.map(({ id }) => id)).toEqual([cards[0]!.id]);
     await user.click(within(article).getByRole("button", { name: "Open original" }));

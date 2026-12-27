@@ -57,6 +57,9 @@ export const selectedRow = () => document.querySelector<HTMLElement>("li [aria-c
 export const goHome = () => screen.getByRole("button", { name: /^Home/ });
 export const goSaved = () => screen.getByRole("button", { name: "Saved" });
 
+/** The open article with its toolbar. It scrolls and takes the focus. */
+export const openReader = async () => (await screen.findByRole("article")).closest("section")!;
+
 /** The part of the list that scrolls. */
 export const scroller = () => screen.getAllByRole("region")[0]!.parentElement!.parentElement!;
 

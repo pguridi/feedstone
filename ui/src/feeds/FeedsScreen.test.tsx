@@ -88,14 +88,14 @@ test("adding a feed again says that it was there", async () => {
 
 const codes = Object.keys({
   not_a_feed: 1, invalid_link: 1, blocked_address: 1, not_found: 1, network: 1, timeout: 1, too_large: 1,
-  refused: 1, server: 1, storage: 1,
+  refused: 1, server: 1, storage: 1, unknown: 1,
 } satisfies Record<ErrorCode, 1>) as ErrorCode[];
 
 describe.each(languages)("in %s", (language, texts) => {
   test("each failure has its own message, when adding and in the list", () => {
     for (const messages of [texts.feeds.adding_errors, texts.feeds.failing_errors]) {
-      expect(Object.keys(messages)).toEqual([...codes, "unknown"]);
-      expect(new Set(Object.values(messages)).size).toBe(codes.length + 1);
+      expect(Object.keys(messages)).toEqual(codes);
+      expect(new Set(Object.values(messages)).size).toBe(codes.length);
     }
   });
 
