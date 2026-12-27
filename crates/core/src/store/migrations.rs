@@ -107,7 +107,7 @@ mod tests {
     #[test]
     fn a_new_database_needs_no_backup() {
         let old = Old::new();
-        assert_eq!(old.backups(), [""; 0].map(PathBuf::from));
+        assert!(old.backups().is_empty());
         let store = Store::open(&old.path).unwrap();
         assert_eq!(version(&store.conn()).unwrap(), MIGRATIONS.len());
     }
@@ -131,6 +131,23 @@ mod tests {
         let backup = Store::open_with(&backups[0], &MIGRATIONS[..1]).unwrap();
         assert_eq!(version(&backup.conn()).unwrap(), 1);
         assert_eq!(add_feed(&backup), old.feed);
+    }
+
+    #[test]
+    fn a_migration_can_rebuild_a_table_that_others_refer_to() {
+        let old = Old::new();
+        let store = old
+            .open_with(
+                "CREATE TABLE new_feed (id BLOB PRIMARY KEY, url TEXT UNIQUE, title TEXT) STRICT;
+                 INSERT INTO new_feed SELECT id, url, title FROM feed;
+                 DROP TABLE feed;
+                 ALTER TABLE new_feed RENAME TO feed;",
+            )
+            .unwrap();
+        assert_eq!(add_feed(&store), old.feed);
+        let count = "SELECT count(*) FROM subscription JOIN feed ON feed.id = feed_id";
+        let subscriptions: u32 = store.conn().query_row(count, [], |row| row.get(0)).unwrap();
+        assert_eq!(subscriptions, 1);
     }
 
     #[test]

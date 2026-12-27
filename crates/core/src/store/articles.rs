@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 use url::Url;
 use uuid::Uuid;
 
-use super::{Id, Link, Store, StoreError, Time};
+use super::{Id, Link, Store, StoreError, Time, not_found};
 use crate::blocks::{BLOCK_FORMAT, Block};
 use crate::extract::metadata::{
     ArticleDate, Metadata, Origin, Sourced, sort_date, without_tracking,
@@ -89,9 +89,6 @@ impl Store {
              WHERE feed_id = ?1 AND item_key = ?2",
             params![Id(item.feed_id), item.item_key],
         )?;
-        let item_is_saved = by_key
-            .as_ref()
-            .is_some_and(|known| known.normalized_link == normalized_link);
         let known = match by_key {
             Some(known) => Some(known),
             None => find_item(
@@ -125,22 +122,22 @@ impl Store {
             let first_seen = known.map_or_else(Timestamp::now, |known| known.first_seen);
             save_article(&tx, id, first_seen, &item, &blocks)?;
         }
-        if !item_is_saved {
-            tx.prepare_cached(
-                "INSERT INTO item (feed_id, item_key, article_id, link, normalized_link)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT (feed_id, item_key) DO UPDATE SET
-                     link = excluded.link,
-                     normalized_link = excluded.normalized_link",
-            )?
-            .execute(params![
-                Id(item.feed_id),
-                item.item_key,
-                Id(id),
-                item.link.map(Link),
-                normalized_link
-            ])?;
-        }
+        tx.prepare_cached(
+            "INSERT INTO item (feed_id, item_key, article_id, link, normalized_link)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (feed_id, item_key) DO UPDATE SET
+                 link = excluded.link,
+                 normalized_link = excluded.normalized_link
+             WHERE normalized_link IS NOT excluded.normalized_link",
+        )?
+        .execute(params![
+            Id(item.feed_id),
+            item.item_key,
+            Id(id),
+            item.link.as_ref().map(Url::as_str),
+            normalized_link
+        ])
+        .map_err(not_found)?;
         tx.commit()?;
         Ok(saved)
     }
@@ -193,7 +190,7 @@ impl Store {
     }
 
     pub fn mark_read(&self, id: Uuid) -> Result<(), StoreError> {
-        self.conn().execute(
+        let saved = self.conn().execute(
             "INSERT INTO item_state (id, article_id, read_at, updated_at, device_id)
              VALUES (?1, ?2, ?3, ?3, (SELECT id FROM device))
              ON CONFLICT (article_id) DO UPDATE SET
@@ -202,7 +199,8 @@ impl Store {
                  device_id = excluded.device_id,
                  deleted_at = NULL",
             params![Id(Uuid::now_v7()), Id(id), Time(Timestamp::now())],
-        )?;
+        );
+        saved.map_err(not_found)?;
         Ok(())
     }
 }
@@ -240,49 +238,41 @@ fn save_article(
 ) -> rusqlite::Result<()> {
     let m = &item.metadata;
     tx.prepare_cached(
-        "INSERT INTO article (
-             id, first_seen, sort_date, title, title_origin, authors_origin,
-             published, published_exact, published_origin, updated, updated_exact, updated_origin,
-             description, description_origin, image, image_origin, language, language_origin,
-             site_name, site_name_origin, section, section_origin, kind, kind_origin,
-             canonical, canonical_origin, word_count
-         ) VALUES (
-             :id, :first_seen, :sort_date, :title, :title_origin, :authors_origin,
-             :published, :published_exact, :published_origin,
-             :updated, :updated_exact, :updated_origin,
-             :description, :description_origin, :image, :image_origin, :language, :language_origin,
-             :site_name, :site_name_origin, :section, :section_origin, :kind, :kind_origin,
-             :canonical, :canonical_origin, :word_count
-         ) ON CONFLICT (id) DO UPDATE SET
-             sort_date = excluded.sort_date,
-             title = excluded.title,
-             title_origin = excluded.title_origin,
-             authors_origin = excluded.authors_origin,
-             published = excluded.published,
-             published_exact = excluded.published_exact,
-             published_origin = excluded.published_origin,
-             updated = excluded.updated,
-             updated_exact = excluded.updated_exact,
-             updated_origin = excluded.updated_origin,
-             description = excluded.description,
-             description_origin = excluded.description_origin,
-             image = excluded.image,
-             image_origin = excluded.image_origin,
-             language = excluded.language,
-             language_origin = excluded.language_origin,
-             site_name = excluded.site_name,
-             site_name_origin = excluded.site_name_origin,
-             section = excluded.section,
-             section_origin = excluded.section_origin,
-             kind = excluded.kind,
-             kind_origin = excluded.kind_origin,
-             canonical = excluded.canonical,
-             canonical_origin = excluded.canonical_origin,
-             word_count = excluded.word_count",
+        "INSERT INTO article (id, first_seen, sort_date, word_count) VALUES (?1, ?2, ?2, 0)
+         ON CONFLICT (id) DO NOTHING",
+    )?
+    .execute(params![Id(id), Time(first_seen)])?;
+    tx.prepare_cached(
+        "UPDATE article SET
+             sort_date = :sort_date,
+             title = :title,
+             title_origin = :title_origin,
+             authors_origin = :authors_origin,
+             published = :published,
+             published_exact = :published_exact,
+             published_origin = :published_origin,
+             updated = :updated,
+             updated_exact = :updated_exact,
+             updated_origin = :updated_origin,
+             description = :description,
+             description_origin = :description_origin,
+             image = :image,
+             image_origin = :image_origin,
+             language = :language,
+             language_origin = :language_origin,
+             site_name = :site_name,
+             site_name_origin = :site_name_origin,
+             section = :section,
+             section_origin = :section_origin,
+             kind = :kind,
+             kind_origin = :kind_origin,
+             canonical = :canonical,
+             canonical_origin = :canonical_origin,
+             word_count = :word_count
+         WHERE id = :id",
     )?
     .execute(named_params! {
         ":id": Id(id),
-        ":first_seen": Time(first_seen),
         ":sort_date": Time(sort_date(m, first_seen)),
         ":title": value(&m.title),
         ":title_origin": origin(&m.title),
@@ -348,8 +338,7 @@ fn content_is(conn: &Connection, id: Uuid, blocks: &str, text: &str) -> rusqlite
 }
 
 fn metadata(conn: &Connection, id: Uuid) -> rusqlite::Result<Option<Metadata>> {
-    let found = conn
-        .prepare_cached("SELECT * FROM article WHERE id = ?1")?
+    conn.prepare_cached("SELECT * FROM article WHERE id = ?1")?
         .query_row([Id(id)], |row| {
             let date = |value, exact, origin| {
                 sourced(row, value, origin, |Time(at)| {
@@ -359,9 +348,15 @@ fn metadata(conn: &Connection, id: Uuid) -> rusqlite::Result<Option<Metadata>> {
             };
             let text = |value, origin| sourced(row, value, origin, Ok::<String, _>);
             let link = |value, origin| sourced(row, value, origin, |Link(url)| Ok(url));
-            let metadata = Metadata {
+            let authors = row
+                .get::<_, Option<Origin>>("authors_origin")?
+                .map(|origin| {
+                    let value = authors(conn, id)?;
+                    Ok::<_, rusqlite::Error>(Sourced { value, origin })
+                });
+            Ok(Metadata {
                 title: text("title", "title_origin")?,
-                authors: None,
+                authors: authors.transpose()?,
                 published: date("published", "published_exact", "published_origin")?,
                 updated: date("updated", "updated_exact", "updated_origin")?,
                 description: text("description", "description_origin")?,
@@ -372,23 +367,15 @@ fn metadata(conn: &Connection, id: Uuid) -> rusqlite::Result<Option<Metadata>> {
                 kind: text("kind", "kind_origin")?,
                 canonical: link("canonical", "canonical_origin")?,
                 word_count: row.get("word_count")?,
-            };
-            Ok((metadata, row.get::<_, Option<Origin>>("authors_origin")?))
+            })
         })
-        .optional()?;
-    let Some((mut metadata, authors_origin)) = found else {
-        return Ok(None);
-    };
-    if let Some(origin) = authors_origin {
-        let value = conn
-            .prepare_cached(
-                "SELECT name FROM article_author WHERE article_id = ?1 ORDER BY position",
-            )?
-            .query_map([Id(id)], |row| row.get(0))?
-            .collect::<Result<_, _>>()?;
-        metadata.authors = Some(Sourced { value, origin });
-    }
-    Ok(Some(metadata))
+        .optional()
+}
+
+fn authors(conn: &Connection, id: Uuid) -> rusqlite::Result<Vec<String>> {
+    conn.prepare_cached("SELECT name FROM article_author WHERE article_id = ?1 ORDER BY position")?
+        .query_map([Id(id)], |row| row.get(0))?
+        .collect()
 }
 
 /// Reads one field of the metadata from the columns of its value and its origin.

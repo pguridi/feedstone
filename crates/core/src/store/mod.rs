@@ -21,24 +21,21 @@ pub use feeds::FetchState;
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("the database failed")]
-    Database(#[source] rusqlite::Error),
+    Database(#[from] rusqlite::Error),
     #[error("there is no such feed or article")]
     NotFound,
     #[error("the database was made by a newer version of the app")]
     TooNew,
 }
 
-impl From<rusqlite::Error> for StoreError {
-    fn from(error: rusqlite::Error) -> Self {
-        // Every reference is to a feed or an article.
-        let broken_reference = error
-            .sqlite_error()
-            .is_some_and(|error| error.extended_code.get() == ffi::SQLITE_CONSTRAINT_FOREIGNKEY);
-        if broken_reference || error == rusqlite::Error::QueryReturnedNoRows {
+/// For a write that refers to an ID from the caller: a broken reference means that the feed or
+/// article does not exist.
+fn not_found(error: rusqlite::Error) -> StoreError {
+    match error.sqlite_error() {
+        Some(cause) if cause.extended_code.get() == ffi::SQLITE_CONSTRAINT_FOREIGNKEY => {
             StoreError::NotFound
-        } else {
-            StoreError::Database(error)
         }
+        _ => StoreError::Database(error),
     }
 }
 
@@ -57,9 +54,11 @@ impl Store {
         let mut conn = Connection::open(path)?;
         conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
         conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
-        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_FKEY, true)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
+        // Off while migrating, because rebuilding a table would delete the rows that refer to it.
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_FKEY, false)?;
         migrations::migrate(&mut conn, path, migrations)?;
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_FKEY, true)?;
         conn.execute(
             "INSERT INTO device (only_row, id) VALUES (1, ?1) ON CONFLICT DO NOTHING",
             [Id(Uuid::now_v7())],
@@ -90,14 +89,8 @@ impl FromSql for Id {
     }
 }
 
-/// A link as text.
+/// A link read from text.
 struct Link(Url);
-
-impl ToSql for Link {
-    fn to_sql(&self, to: Assign) -> rusqlite::Result<()> {
-        self.0.as_str().to_sql(to)
-    }
-}
 
 impl FromSql for Link {
     fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {

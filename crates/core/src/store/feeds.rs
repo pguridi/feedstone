@@ -1,11 +1,11 @@
 //! Queries for feeds, subscriptions and fetch state.
 
 use jiff::Timestamp;
-use rusqlite::{TransactionBehavior, params};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use url::Url;
 use uuid::Uuid;
 
-use super::{Id, Store, StoreError, Time};
+use super::{Id, Store, StoreError, Time, not_found};
 
 /// What is needed to fetch a feed politely.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -46,7 +46,8 @@ impl Store {
 
     /// The feed's fetch state, which is the default until one is set.
     pub fn fetch_state(&self, feed: Uuid) -> Result<FetchState, StoreError> {
-        let state = self.conn().query_row(
+        let conn = self.conn();
+        let state = conn.query_row(
             "SELECT etag, last_modified, next_at, coalesce(failures, 0)
              FROM feed LEFT JOIN fetch_state ON feed_id = id
              WHERE id = ?1",
@@ -59,12 +60,12 @@ impl Store {
                     failures: row.get(3)?,
                 })
             },
-        )?;
-        Ok(state)
+        );
+        state.optional()?.ok_or(StoreError::NotFound)
     }
 
     pub fn set_fetch_state(&self, feed: Uuid, s: &FetchState) -> Result<(), StoreError> {
-        self.conn().execute(
+        let saved = self.conn().execute(
             "INSERT OR REPLACE INTO fetch_state (feed_id, etag, last_modified, next_at, failures)
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
@@ -74,7 +75,8 @@ impl Store {
                 s.next_at.map(Time),
                 s.failures
             ],
-        )?;
+        );
+        saved.map_err(not_found)?;
         Ok(())
     }
 }
