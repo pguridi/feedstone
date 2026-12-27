@@ -17,8 +17,8 @@ export interface Api {
   setDone(id: string, done: boolean): Promise<void>;
   setSaved(id: string, saved: boolean): Promise<void>;
   openOriginal(id: string): Promise<void>;
-  /** `link` is a position in `ArticleView.links`. */
-  openLink(articleId: string, link: number): Promise<void>;
+  /** `link` is a position in `ArticleView.links`, and `url` the address there. Both must match. */
+  openLink(articleId: string, link: number, url: string): Promise<void>;
   feeds(): Promise<FeedInfo[]>;
   addFeed(link: string): Promise<FeedInfo>;
   /** Saved articles stay. */

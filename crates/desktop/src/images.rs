@@ -133,7 +133,7 @@ mod tests {
             let fetcher = Arc::new(Fetcher::new(allowed));
             let images = Images::new(folder.join("images"), store.clone(), fetcher);
             Setup {
-                backend: Backend::new(store, images),
+                backend: Backend::new(store, images, |_| Ok(())),
                 folder,
                 server,
                 article,

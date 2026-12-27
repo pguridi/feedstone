@@ -51,7 +51,7 @@ fn the_main_window_reaches_every_command() {
         ("open_original", json!({ "id": "1" }), "not_found"),
         (
             "open_link",
-            json!({ "articleId": "1", "link": 0 }),
+            json!({ "articleId": "1", "link": 0, "url": "https://a.example/" }),
             "not_found",
         ),
         (

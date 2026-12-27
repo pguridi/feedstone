@@ -7,11 +7,11 @@ mod menu;
 mod view;
 mod window;
 
-pub use backend::Backend;
+pub use backend::{Backend, open_in_browser};
 pub use menu::with_menu;
 
 use api::{ArticleView, ErrorCode, FeedInfo, Home, Page, Settings};
-use tauri::{App, AppHandle, Builder, Runtime};
+use tauri::{App, AppHandle, Builder, Manager, Runtime, State};
 
 /// Builds the app without starting it, so tests can use a runtime without a screen.
 pub fn build<R: Runtime>(builder: Builder<R>) -> tauri::Result<App<R>> {
@@ -45,8 +45,28 @@ pub fn run() {
         .run(|_, _| {});
 }
 
-// Placeholders with the final names, arguments and results. They store nothing: phase 1b, task 5
-// replaces them.
+/// Until the store is open, no article exists.
+fn backend<R: Runtime>(app: &AppHandle<R>) -> Result<State<'_, Backend>, ErrorCode> {
+    app.try_state().ok_or(ErrorCode::NotFound)
+}
+
+#[tauri::command(async)]
+fn open_original<R: Runtime>(app: AppHandle<R>, id: String) -> Result<(), ErrorCode> {
+    backend(&app)?.open_original(&id)
+}
+
+#[tauri::command(async)]
+fn open_link<R: Runtime>(
+    app: AppHandle<R>,
+    article_id: String,
+    link: u32,
+    url: String,
+) -> Result<(), ErrorCode> {
+    backend(&app)?.open_link(&article_id, link as usize, &url)
+}
+
+// Placeholders with the final names, arguments and results. They store nothing: the second
+// half of phase 1b, task 5 replaces them.
 
 #[tauri::command]
 fn home(_cursor: Option<String>) -> Result<Home, ErrorCode> {
@@ -76,16 +96,6 @@ fn set_done(_id: String, _done: bool) -> Result<(), ErrorCode> {
 #[tauri::command]
 fn set_saved(_id: String, _saved: bool) -> Result<(), ErrorCode> {
     Ok(())
-}
-
-#[tauri::command]
-fn open_original(_id: String) -> Result<(), ErrorCode> {
-    Err(ErrorCode::NotFound)
-}
-
-#[tauri::command]
-fn open_link(_article_id: String, _link: u32) -> Result<(), ErrorCode> {
-    Err(ErrorCode::NotFound)
 }
 
 #[tauri::command]

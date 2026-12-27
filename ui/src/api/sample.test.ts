@@ -138,7 +138,11 @@ test("links and images are listed once each", async () => {
 test("failures reject with a code", async () => {
   const api = createSampleApi();
   await expect(api.openArticle("nothing")).rejects.toBe("not_found");
-  await expect(api.openLink(sampleArticles[0]!.id, 999)).rejects.toBe("not_found");
+  const views = await Promise.all(sampleArticles.map(({ id }) => api.openArticle(id)));
+  const { id, links } = views.find((view) => view.links.length > 1)!;
+  await expect(api.openLink(id, 0, links[0]!)).resolves.toBeUndefined();
+  await expect(api.openLink(id, 0, links[1]!)).rejects.toBe("not_found");
+  await expect(api.openLink(id, 999, links[0]!)).rejects.toBe("not_found");
   await expect(api.addFeed("not a link")).rejects.toBe("invalid_link");
   await expect(api.addFeed("file:///etc/passwd")).rejects.toBe("invalid_link");
   await expect(api.addFeed("http://localhost/feed")).rejects.toBe("blocked_address");

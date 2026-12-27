@@ -127,9 +127,9 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
     setDone: (id, done) => change(items, id, { done }),
     setSaved: (id, saved) => change(items, id, { saved }),
     openOriginal: (id) => change(items, id, {}),
-    openLink: async (articleId, link) => {
+    openLink: async (articleId, link, url) => {
       const item = items.find((entry) => entry.id === articleId);
-      if (!item || !(link in describe(item.blocks).links)) return fail("not_found");
+      if (!item || describe(item.blocks).links[link] !== url) return fail("not_found");
     },
     feeds: async () => feeds.filter((feed) => !removed.has(feed.id)).map(info),
     addFeed: async (link) => {
