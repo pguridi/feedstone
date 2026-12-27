@@ -13,3 +13,9 @@ test("the labels of a toast are translated", async () => {
   expect(await screen.findByRole("button", { name: "Cerrar" })).toBeInTheDocument();
   expect(screen.getByRole("region", { name: /Notificaciones/ })).toBeInTheDocument();
 });
+
+test("a description takes the colour of the theme, because the library is not told which theme it is", async () => {
+  render(<Toaster />);
+  toast("Marked as done", { description: "The name of the article" });
+  expect(await screen.findByText("The name of the article")).toHaveClass("text-muted-foreground!");
+});
