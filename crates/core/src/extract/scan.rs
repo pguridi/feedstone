@@ -164,12 +164,8 @@ fn find(text: &str, from: usize, what: &str) -> Option<usize> {
     text.get(from..)?.find(what).map(|at| from + at)
 }
 
-fn is_space(byte: u8) -> bool {
-    matches!(byte, b'\t' | b'\n' | b'\x0C' | b'\r' | b' ')
-}
-
 fn ends_name(byte: u8) -> bool {
-    is_space(byte) || matches!(byte, b'/' | b'>')
+    byte.is_ascii_whitespace() || matches!(byte, b'/' | b'>')
 }
 
 /// Reads attributes from `at`, just after a tag's name. Returns where the tag ends and whether it
@@ -187,7 +183,7 @@ fn read_attributes<'a>(
         Some(at)
     };
     loop {
-        at = skip(at, &|byte| !is_space(byte))?;
+        at = skip(at, &|byte| !byte.is_ascii_whitespace())?;
         match bytes[at] {
             b'>' => return Some((at + 1, false)),
             b'/' if *bytes.get(at + 1)? == b'>' => return Some((at + 2, true)),
@@ -198,16 +194,16 @@ fn read_attributes<'a>(
                 at = skip(at + 1, &|byte| ends_name(byte) || byte == b'=')?;
                 let name = &text[name..at];
                 let mut value = "";
-                let equals = skip(at, &|byte| !is_space(byte))?;
+                let equals = skip(at, &|byte| !byte.is_ascii_whitespace())?;
                 if bytes[equals] == b'=' {
-                    at = skip(equals + 1, &|byte| !is_space(byte))?;
+                    at = skip(equals + 1, &|byte| !byte.is_ascii_whitespace())?;
                     let quote = bytes[at];
                     if matches!(quote, b'"' | b'\'') {
                         let end = skip(at + 1, &|byte| byte == quote)?;
                         value = &text[at + 1..end];
                         at = end + 1;
                     } else {
-                        let end = skip(at, &|byte| is_space(byte) || byte == b'>')?;
+                        let end = skip(at, &|byte| byte.is_ascii_whitespace() || byte == b'>')?;
                         value = &text[at..end];
                         at = end;
                     }
@@ -276,27 +272,4 @@ fn script_end(lower: &str, mut from: usize) -> Option<usize> {
             from += 1;
         }
     }
-}
-
-/// The page as text with nothing but paragraph breaks, for pages that are not safe to parse.
-/// Character references stay as they are.
-pub(super) fn strip_tags(html: &str) -> String {
-    let lower = html.to_ascii_lowercase();
-    let mut scanner = Scanner::new(html, &lower);
-    let mut out = String::new();
-    while let Some(token) = scanner.next(false) {
-        match token {
-            // Pieces of text joined together must not become a tag.
-            Token::Text(text) => out.push_str(&text.replace('<', "&lt;")),
-            Token::Start(tag) if is_text_only(tag.name) => {
-                scanner.skip_text_only(tag.name);
-            }
-            Token::Start(tag) | Token::End(tag) => {
-                if super::convert::is_separate(tag.name) && !out.ends_with("<p>") {
-                    out.push_str("<p>");
-                }
-            }
-        }
-    }
-    out
 }

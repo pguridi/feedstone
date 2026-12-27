@@ -203,6 +203,18 @@ impl<'a> Model<'a> {
         self.open.truncate(length.max(1));
     }
 
+    fn close_current(&mut self) {
+        self.truncate(self.open.len() - 1);
+    }
+
+    /// Closes the element at `at`, if any, with everything inside. Returns whether there was one.
+    fn close_at(&mut self, at: Option<usize>) -> bool {
+        if let Some(at) = at {
+            self.truncate(at);
+        }
+        at.is_some()
+    }
+
     fn position(&self, id: u32) -> Option<usize> {
         self.open.iter().rposition(|element| element.id == id)
     }
@@ -243,22 +255,18 @@ impl<'a> Model<'a> {
     /// Closes elements that HTML closes by itself, except `keep`.
     fn close_implied(&mut self, keep: &str) {
         while implies_end(&self.current()) && !self.is_current(keep) {
-            self.truncate(self.open.len() - 1);
+            self.close_current();
         }
     }
 
     /// Closes the innermost `name` in scope, with everything inside.
     fn close(&mut self, name: &str) {
-        if let Some(at) = self.in_scope(name) {
-            self.truncate(at);
-        }
+        self.close_at(self.in_scope(name));
     }
 
     fn close_paragraph(&mut self) {
         let barrier = |element: &Element| element.barrier || element.is("button");
-        if let Some(at) = self.find(barrier, |element| element.is("p")) {
-            self.truncate(at);
-        }
+        self.close_at(self.find(barrier, |element| element.is("p")));
     }
 
     /// Closes elements until one of `names`, a template or the page is current.
@@ -285,8 +293,8 @@ impl<'a> Model<'a> {
     }
 
     fn close_marker(&mut self) {
-        let marker = self.formatting.iter().rposition(Option::is_none);
-        self.formatting.truncate(marker.unwrap_or(0));
+        self.formatting
+            .truncate(self.since_marker().saturating_sub(1));
     }
 
     fn formatting_position(&self, id: u32) -> Option<usize> {
@@ -350,7 +358,7 @@ impl<'a> Model<'a> {
     fn end_formatting(&mut self, name: &'a str) -> Checked {
         let current = self.current();
         if current.is(name) && self.formatting_position(current.id).is_none() {
-            self.truncate(self.open.len() - 1);
+            self.close_current();
             return Ok(());
         }
         for _ in 0..8 {
@@ -435,7 +443,7 @@ impl<'a> Model<'a> {
 
     fn leave_noscript(&mut self) {
         if self.start == Start::Noscript {
-            self.truncate(self.open.len() - 1);
+            self.close_current();
             self.start = Start::Head;
         }
     }
@@ -481,25 +489,25 @@ impl<'a> Model<'a> {
         if current.space != Space::Html && !current.holds_html {
             return Ok(());
         }
+        let spaces = text.bytes().all(|byte| byte.is_ascii_whitespace());
         if self.before_body() {
-            if text.bytes().all(|byte| byte.is_ascii_whitespace()) {
+            if spaces {
                 return Ok(());
             }
             self.start_body();
         }
-        let blank = text
-            .bytes()
-            .all(|byte| byte.is_ascii_whitespace() || byte == 0);
         match self.mode() {
             // Unlike a space, a NUL ends the columns.
-            Mode::Columns if blank && !text.contains('\0') => return Ok(()),
-            Mode::Columns if self.is_current("colgroup") => self.truncate(self.open.len() - 1),
+            Mode::Columns if spaces => return Ok(()),
+            Mode::Columns if self.is_current("colgroup") => self.close_current(),
             Mode::Columns => return Ok(()),
             _ => {}
         }
         let current = self.current();
         let between_cells = matches!(current.name, "table" | "tbody" | "tfoot" | "thead" | "tr");
-        if text.bytes().all(|byte| byte == 0) || (blank && between_cells) {
+        // HTML drops NULs, and spaces between cells open nothing.
+        let ignored = |byte: u8| byte == 0 || (between_cells && byte.is_ascii_whitespace());
+        if text.bytes().all(ignored) {
             return Ok(());
         }
         self.reconstruct()
@@ -563,10 +571,7 @@ impl<'a> Model<'a> {
         if self.before_body() && !self.start_before_body(name)? {
             return Ok(());
         }
-        let table_part = matches!(
-            name,
-            "caption" | "col" | "colgroup" | "tbody" | "td" | "tfoot" | "th" | "thead" | "tr"
-        );
+        let table_part = is_table_part(name);
         // Each round closes something or changes the mode, until the tag has its place.
         loop {
             match self.mode() {
@@ -590,7 +595,7 @@ impl<'a> Model<'a> {
                         return Ok(());
                     }
                     "template" | "html" => break,
-                    _ if self.is_current("colgroup") => self.truncate(self.open.len() - 1),
+                    _ if self.is_current("colgroup") => self.close_current(),
                     _ => return Ok(()),
                 },
                 Mode::Body if table_part => return Ok(()),
@@ -632,10 +637,9 @@ impl<'a> Model<'a> {
                     }
                 }
                 Mode::Table | Mode::Section | Mode::Row if name == "table" => {
-                    let Some(at) = self.in_table_scope("table") else {
+                    if !self.close_at(self.in_table_scope("table")) {
                         return Ok(());
-                    };
-                    self.truncate(at);
+                    }
                 }
                 Mode::Table | Mode::Section | Mode::Row if name == "form" => {
                     if self.form.is_none() && !self.has_open("template") {
@@ -695,17 +699,14 @@ impl<'a> Model<'a> {
                 self.formatting.push(None);
                 self.push_html(name)
             }
-            "address" | "article" | "aside" | "blockquote" | "center" | "details" | "dialog"
-            | "dir" | "div" | "dl" | "fieldset" | "figcaption" | "figure" | "footer" | "header"
-            | "hgroup" | "listing" | "main" | "menu" | "nav" | "ol" | "p" | "pre" | "search"
-            | "section" | "summary" | "ul" => {
+            _ if name == "p" || is_block(name) => {
                 self.close_paragraph();
                 self.push_html(name)
             }
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
                 self.close_paragraph();
                 if is_heading(&self.current()) {
-                    self.truncate(self.open.len() - 1);
+                    self.close_current();
                 }
                 self.push_html(name)
             }
@@ -731,9 +732,7 @@ impl<'a> Model<'a> {
                 let stops = |element: &Element| {
                     element.special && !matches!(element.name, "address" | "div" | "p")
                 };
-                if let Some(at) = self.find(stops, closes) {
-                    self.truncate(at);
-                }
+                self.close_at(self.find(stops, closes));
                 self.close_paragraph();
                 self.push_html(name)
             }
@@ -800,15 +799,12 @@ impl<'a> Model<'a> {
                 self.created();
                 Ok(())
             }
-            "select" if self.in_scope(name).is_some() => {
-                self.close(name);
-                Ok(())
-            }
+            "select" if self.close_at(self.in_scope(name)) => Ok(()),
             "option" | "optgroup" => {
                 if self.in_scope("select").is_some() {
                     self.close_implied(if name == "option" { "optgroup" } else { "" });
                 } else if self.is_current("option") {
-                    self.truncate(self.open.len() - 1);
+                    self.close_current();
                 }
                 self.reconstruct()?;
                 self.push_html(name)
@@ -848,25 +844,19 @@ impl<'a> Model<'a> {
 
     fn close_cell(&mut self) {
         let cell = |element: &Element| element.is("td") || element.is("th");
-        if let Some(at) = self.find(ends_table_scope, cell) {
-            self.truncate(at);
+        if self.close_at(self.find(ends_table_scope, cell)) {
             self.close_marker();
         }
     }
 
     fn close_caption(&mut self) {
-        if let Some(at) = self.in_table_scope("caption") {
-            self.truncate(at);
+        if self.close_at(self.in_table_scope("caption")) {
             self.close_marker();
         }
     }
 
     fn close_row(&mut self) -> bool {
-        let row = self.in_table_scope("tr");
-        if let Some(at) = row {
-            self.truncate(at);
-        }
-        row.is_some()
+        self.close_at(self.in_table_scope("tr"))
     }
 
     fn close_section(&mut self) -> bool {
@@ -875,7 +865,7 @@ impl<'a> Model<'a> {
         let found = self.find(ends_table_scope, inside).is_some();
         if found {
             self.close_down_to(&["tbody", "tfoot", "thead"]);
-            self.truncate(self.open.len() - 1);
+            self.close_current();
         }
         found
     }
@@ -906,24 +896,8 @@ impl<'a> Model<'a> {
         if self.before_body() && !self.end_before_body(name) {
             return Ok(());
         }
-        let table_part = matches!(
-            name,
-            "body"
-                | "caption"
-                | "col"
-                | "colgroup"
-                | "html"
-                | "table"
-                | "tbody"
-                | "td"
-                | "tfoot"
-                | "th"
-                | "thead"
-                | "tr"
-        );
         if name == "template" {
-            if let Some(at) = self.open.iter().rposition(|element| element.is(name)) {
-                self.truncate(at);
+            if self.close_at(self.open.iter().rposition(|element| element.is(name))) {
                 self.close_marker();
             }
             return Ok(());
@@ -933,13 +907,13 @@ impl<'a> Model<'a> {
                 (Mode::Template, _) => return Ok(()),
                 (Mode::Columns, "colgroup") => {
                     if self.is_current(name) {
-                        self.truncate(self.open.len() - 1);
+                        self.close_current();
                     }
                     return Ok(());
                 }
                 (Mode::Columns, "col") => return Ok(()),
                 (Mode::Columns, _) if self.is_current("colgroup") => {
-                    self.truncate(self.open.len() - 1);
+                    self.close_current();
                 }
                 (Mode::Columns, _) => return Ok(()),
                 (Mode::Cell, "td" | "th") => {
@@ -974,7 +948,7 @@ impl<'a> Model<'a> {
                 (Mode::Section, "tbody" | "tfoot" | "thead") => {
                     if self.in_table_scope(name).is_some() {
                         self.close_down_to(&["tbody", "tfoot", "thead"]);
-                        self.truncate(self.open.len() - 1);
+                        self.close_current();
                     }
                     return Ok(());
                 }
@@ -984,14 +958,13 @@ impl<'a> Model<'a> {
                     }
                 }
                 (Mode::Table, "table") => {
-                    if let Some(at) = self.in_table_scope(name) {
-                        self.truncate(at);
-                    }
+                    self.close_at(self.in_table_scope(name));
                     return Ok(());
                 }
                 (Mode::Body, "body" | "html") => return Ok(()),
                 (Mode::Body, _) => break,
-                _ if table_part => return Ok(()),
+                (_, "body" | "html") => return Ok(()),
+                _ if is_table_part(name) => return Ok(()),
                 _ => break,
             }
         }
@@ -1000,13 +973,10 @@ impl<'a> Model<'a> {
 
     fn end_in_body(&mut self, name: &'a str) -> Checked {
         match name {
-            "address" | "article" | "aside" | "blockquote" | "button" | "center" | "details"
-            | "dialog" | "dir" | "div" | "dl" | "fieldset" | "figcaption" | "figure" | "footer"
-            | "header" | "hgroup" | "listing" | "main" | "menu" | "nav" | "ol" | "pre"
-            | "search" | "section" | "select" | "summary" | "ul" | "dd" | "dt" => self.close(name),
+            "button" | "select" | "dd" | "dt" => self.close(name),
+            _ if is_block(name) => self.close(name),
             "applet" | "marquee" | "object" => {
-                if self.in_scope(name).is_some() {
-                    self.close(name);
+                if self.close_at(self.in_scope(name)) {
                     self.close_marker();
                 }
             }
@@ -1030,14 +1000,10 @@ impl<'a> Model<'a> {
             "li" => {
                 let barrier =
                     |element: &Element| element.barrier || element.is("ol") || element.is("ul");
-                if let Some(at) = self.find(barrier, |element| element.is(name)) {
-                    self.truncate(at);
-                }
+                self.close_at(self.find(barrier, |element| element.is(name)));
             }
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
-                if let Some(at) = self.find(|element| element.barrier, is_heading) {
-                    self.truncate(at);
-                }
+                self.close_at(self.find(|element| element.barrier, is_heading));
             }
             "br" => {
                 self.reconstruct()?;
@@ -1052,9 +1018,7 @@ impl<'a> Model<'a> {
 
     fn end_other(&mut self, name: &str) {
         let stops = |element: &Element| element.special;
-        if let Some(at) = self.find(stops, |element| element.is(name)) {
-            self.truncate(at);
-        }
+        self.close_at(self.find(stops, |element| element.is(name)));
     }
 }
 
@@ -1116,6 +1080,46 @@ fn implies_end(element: &Element) -> bool {
             element.name,
             "dd" | "dt" | "li" | "option" | "optgroup" | "p" | "rb" | "rp" | "rt" | "rtc"
         )
+}
+
+fn is_table_part(name: &str) -> bool {
+    matches!(
+        name,
+        "caption" | "col" | "colgroup" | "tbody" | "td" | "tfoot" | "th" | "thead" | "tr"
+    )
+}
+
+/// Tags that close an open paragraph and have no other rule, apart from `<p>`.
+fn is_block(name: &str) -> bool {
+    matches!(
+        name,
+        "address"
+            | "article"
+            | "aside"
+            | "blockquote"
+            | "center"
+            | "details"
+            | "dialog"
+            | "dir"
+            | "div"
+            | "dl"
+            | "fieldset"
+            | "figcaption"
+            | "figure"
+            | "footer"
+            | "header"
+            | "hgroup"
+            | "listing"
+            | "main"
+            | "menu"
+            | "nav"
+            | "ol"
+            | "pre"
+            | "search"
+            | "section"
+            | "summary"
+            | "ul"
+    )
 }
 
 /// Formatting tags apart from `<a>` and `<nobr>`, which have extra rules.

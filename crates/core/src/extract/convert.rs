@@ -5,8 +5,9 @@ use std::mem::take;
 use dom_smoothie::dom_query::{Element, NodeRef};
 use url::Url;
 
-use super::{Document, NodeId, parse_page, scan};
-use crate::blocks::{Block, BlockKind, Cell, Inline, VideoRef};
+use super::scan::{Scanner, Token, is_text_only};
+use super::{Document, NodeId, parse_page};
+use crate::blocks::{Block, BlockKind, Cell, Inline, VideoRef, number};
 
 /// Elements deeper than this only give their text.
 const MAX_DEPTH: usize = 100;
@@ -28,31 +29,45 @@ pub fn convert(doc: &Document, base: &Url, keep: &dyn Fn(NodeId) -> bool) -> Vec
         picture: None,
         style: Style::default(),
     };
-    converter.walk(doc.root());
+    walk(
+        doc.root(),
+        &mut converter,
+        Converter::enter,
+        Converter::leave,
+    );
     converter.flush();
     let mut blocks = converter.frames.pop().map_or(vec![], |frame| frame.blocks);
-    number(&mut blocks, &mut 0);
+    number(&mut blocks);
     blocks
 }
 
 /// Converts HTML that is all content, such as a feed item.
 pub fn convert_html(html: &str, base: &Url) -> Vec<Block> {
-    let doc = parse_page(html).or_else(|_| parse_page(&scan::strip_tags(html)));
+    let doc = parse_page(html).or_else(|_| parse_page(&strip_tags(html)));
     doc.map_or(vec![], |doc| convert(&doc, base, &|_| true))
 }
 
-fn number(blocks: &mut [Block], next: &mut u32) {
-    for block in blocks {
-        block.id = *next;
-        *next += 1;
-        match &mut block.kind {
-            BlockKind::List { items, .. } => items.iter_mut().for_each(|item| number(item, next)),
-            BlockKind::Quote { blocks } | BlockKind::Collapsible { blocks, .. } => {
-                number(blocks, next);
+/// The page as text with nothing but paragraph breaks, for pages that are not safe to parse.
+/// Character references stay as they are.
+fn strip_tags(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let mut scanner = Scanner::new(html, &lower);
+    let mut out = String::new();
+    while let Some(token) = scanner.next(false) {
+        match token {
+            // Pieces of text joined together must not become a tag.
+            Token::Text(text) => out.push_str(&text.replace('<', "&lt;")),
+            Token::Start(tag) if is_text_only(tag.name) => {
+                scanner.skip_text_only(tag.name);
             }
-            _ => {}
+            Token::Start(tag) | Token::End(tag) => {
+                if is_separate(tag.name) && !out.ends_with("<p>") {
+                    out.push_str("<p>");
+                }
+            }
         }
     }
+    out
 }
 
 /// Dropped with everything inside.
@@ -81,7 +96,7 @@ fn is_dropped(name: &str) -> bool {
 }
 
 /// Tags whose text stands apart from the text around them.
-pub(super) fn is_separate(name: &str) -> bool {
+fn is_separate(name: &str) -> bool {
     matches!(
         name,
         "address"
@@ -224,33 +239,34 @@ struct Converter<'a> {
     style: Style,
 }
 
-impl Converter<'_> {
-    /// Visits every node without recursion, because the depth is up to the page.
-    fn walk(&mut self, root: NodeRef) {
-        let mut open: Vec<Leave> = vec![];
-        let mut next = root.first_child();
-        let mut parents = vec![];
-        loop {
-            let Some(node) = next else {
-                let Some(parent) = parents.pop() else {
-                    return;
-                };
-                if let Some(leave) = open.pop() {
-                    self.leave(leave);
-                }
-                next = NodeRef::next_sibling(&parent);
-                continue;
-            };
-            if let Some(leave) = self.enter(node, open.len()) {
-                open.push(leave);
-                parents.push(node);
+/// Visits everything inside `root` without recursion, because the depth is up to the page. `enter`
+/// gets the depth and returns what `leave` needs, or `None` to skip what is inside.
+fn walk<S, L>(
+    root: NodeRef,
+    state: &mut S,
+    enter: impl Fn(&mut S, NodeRef, usize) -> Option<L>,
+    leave: impl Fn(&mut S, L),
+) {
+    let mut open = vec![];
+    let mut next = root.first_child();
+    loop {
+        if let Some(node) = next {
+            if let Some(left) = enter(state, node, open.len()) {
+                open.push((node, left));
                 next = node.first_child();
             } else {
                 next = node.next_sibling();
             }
+        } else if let Some((node, left)) = open.pop() {
+            leave(state, left);
+            next = node.next_sibling();
+        } else {
+            return;
         }
     }
+}
 
+impl Converter<'_> {
     /// Returns what to do afterwards, or `None` to skip what is inside.
     fn enter(&mut self, node: NodeRef, depth: usize) -> Option<Leave> {
         if node.is_text() {
@@ -324,8 +340,7 @@ impl Converter<'_> {
             "sub" => self.style.sub = true,
             "sup" => self.style.sup = true,
             "a" => {
-                let link = attribute(element, "href").and_then(|href| self.resolve(href));
-                if let Some(url) = link.filter(|url| is_web(url) || url.scheme() == "mailto") {
+                if let Some(url) = attribute(element, "href").and_then(|href| self.resolve(href)) {
                     self.links.push(url);
                     self.style.link = Some(self.links.len() - 1);
                 }
@@ -389,13 +404,11 @@ impl Converter<'_> {
         };
         let parent = self.frames.last_mut().map(|frame| &mut frame.kind);
         match (kind, parent) {
-            (FrameKind::Plain, _) => {}
             (FrameKind::Item, Some(FrameKind::List { items, .. })) => {
                 if !blocks.is_empty() {
                     items.push(blocks);
                 }
             }
-            (FrameKind::Item, _) => {}
             (FrameKind::Quote, _) => {
                 if !blocks.is_empty() {
                     self.emit(BlockKind::Quote { blocks });
@@ -451,7 +464,15 @@ impl Converter<'_> {
                     row.push(Cell { header, text });
                 }
             }
-            (FrameKind::Summary | FrameKind::Caption | FrameKind::Cell { .. }, _) => {}
+            // These are only opened inside the frames above.
+            (
+                FrameKind::Plain
+                | FrameKind::Item
+                | FrameKind::Summary
+                | FrameKind::Caption
+                | FrameKind::Cell { .. },
+                _,
+            ) => {}
         }
     }
 
@@ -481,7 +502,18 @@ impl Converter<'_> {
                     },
                 }),
         };
-        if let Some(kind) = kind {
+        let Some(kind) = kind else {
+            return;
+        };
+        let fits = match &kind {
+            BlockKind::Image { src, .. }
+            | BlockKind::Audio { src }
+            | BlockKind::Video {
+                src: VideoRef::File { src },
+            } => self.charge_link(src),
+            _ => true,
+        };
+        if fits {
             if !self.only_text() {
                 self.flush();
             }
@@ -500,9 +532,8 @@ impl Converter<'_> {
             .first_web(element, &lazy)
             .or_else(|| self.largest_web(element))
             .or_else(|| self.picture_source(node.parent()?))?;
-        self.link_bytes += src.as_str().len();
         let alt = attribute(element, "alt").unwrap_or("");
-        (self.link_bytes <= MAX_LINK_BYTES).then(|| BlockKind::Image {
+        Some(BlockKind::Image {
             src,
             alt: alt.split_whitespace().collect::<Vec<_>>().join(" "),
             caption: vec![],
@@ -513,7 +544,7 @@ impl Converter<'_> {
         let set = ["data-srcset", "srcset"]
             .iter()
             .find_map(|name| attribute(element, name))?;
-        self.resolve(largest(set)?).filter(is_web)
+        self.resolve_web(largest(set)?)
     }
 
     fn picture_source(&mut self, parent: NodeRef) -> Option<Url> {
@@ -530,16 +561,31 @@ impl Converter<'_> {
         found
     }
 
+    /// A link that is safe to give out: http, https or mailto.
     fn resolve(&self, link: &str) -> Option<Url> {
         let link = link.trim();
-        (!link.is_empty()).then(|| self.base.join(link).ok())?
+        if link.is_empty() {
+            return None;
+        }
+        let url = self.base.join(link).ok()?;
+        matches!(url.scheme(), "http" | "https" | "mailto").then_some(url)
+    }
+
+    /// The same for something to load, so without mailto.
+    fn resolve_web(&self, link: &str) -> Option<Url> {
+        self.resolve(link).filter(|url| url.scheme() != "mailto")
+    }
+
+    /// Returns whether there is room for another copy of this link.
+    fn charge_link(&mut self, url: &Url) -> bool {
+        self.link_bytes += url.as_str().len();
+        self.link_bytes <= MAX_LINK_BYTES
     }
 
     fn first_web(&self, element: &Element, names: &[&str]) -> Option<Url> {
         names
             .iter()
-            .filter_map(|name| self.resolve(attribute(element, name)?))
-            .find(is_web)
+            .find_map(|name| self.resolve_web(attribute(element, name)?))
     }
 
     // Text
@@ -637,6 +683,14 @@ impl Converter<'_> {
 
     /// Wraps neighbours with the same formatting together, one kind of formatting per level.
     fn inlines(&mut self, runs: &[Run], level: usize) -> Vec<Inline> {
+        if level > 4 {
+            let piece = |run: &Run| match &run.text {
+                None => Inline::LineBreak,
+                Some(text) if run.style.code => Inline::Code(text.clone()),
+                Some(text) => Inline::Text(text.clone()),
+            };
+            return runs.iter().map(piece).collect();
+        }
         let key = |run: &Run| match level {
             0 => run.style.link,
             1 => run.style.strong.then_some(0),
@@ -646,14 +700,6 @@ impl Converter<'_> {
         };
         let mut out = vec![];
         for group in runs.chunk_by(|a, b| key(a) == key(b)) {
-            if level > 4 {
-                out.extend(group.iter().map(|run| match &run.text {
-                    None => Inline::LineBreak,
-                    Some(text) if run.style.code => Inline::Code(text.clone()),
-                    Some(text) => Inline::Text(text.clone()),
-                }));
-                continue;
-            }
             let text = self.inlines(group, level + 1);
             let Some(link) = key(&group[0]) else {
                 out.extend(text);
@@ -661,16 +707,12 @@ impl Converter<'_> {
             };
             out.push(match level {
                 0 => {
-                    let url = &self.links[link];
-                    self.link_bytes += url.as_str().len();
-                    if self.link_bytes > MAX_LINK_BYTES {
+                    let url = self.links[link].clone();
+                    if !self.charge_link(&url) {
                         out.extend(text);
                         continue;
                     }
-                    Inline::Link {
-                        url: url.clone(),
-                        text,
-                    }
+                    Inline::Link { url, text }
                 }
                 1 => Inline::Strong(text),
                 2 => Inline::Emphasis(text),
@@ -719,10 +761,6 @@ fn attribute<'a>(element: &'a Element, name: &str) -> Option<&'a str> {
     attributes
         .find(|attribute| &*attribute.name.local == name)
         .map(|attribute| &*attribute.value)
-}
-
-fn is_web(url: &Url) -> bool {
-    matches!(url.scheme(), "http" | "https")
 }
 
 /// The largest image in a `srcset`. Links in it may contain commas.
@@ -799,45 +837,30 @@ fn is_data_table(table: NodeRef) -> bool {
 
 /// The text of a `<pre>`, with every line on its own.
 fn code(pre: NodeRef, keep: &dyn Fn(NodeId) -> bool) -> String {
-    let mut out = String::new();
-    let mut parents: Vec<(NodeRef, bool)> = vec![];
-    let mut next = pre.first_child();
-    let end_line = |out: &mut String| {
-        if !out.is_empty() && !out.ends_with('\n') {
+    let end_line = |out: &mut String, separate: bool| {
+        if separate && !out.is_empty() && !out.ends_with('\n') {
             out.push('\n');
         }
     };
-    loop {
-        let Some(node) = next else {
-            let Some((parent, separate)) = parents.pop() else {
-                break;
-            };
-            if separate {
-                end_line(&mut out);
-            }
-            next = parent.next_sibling();
-            continue;
-        };
-        next = node.next_sibling();
+    let enter = |out: &mut String, node: NodeRef, _| {
         if !keep(node.id) {
-            continue;
+            return None;
         }
         if node.is_text() {
             out.push_str(&node.text());
-        } else if let Some(element) = node.element_ref() {
-            let name = &*element.name.local;
-            if name == "br" {
-                out.push('\n');
-            } else if !is_dropped(name) {
-                let separate = is_separate(name);
-                if separate {
-                    end_line(&mut out);
-                }
-                parents.push((node, separate));
-                next = node.first_child();
-            }
+            return None;
         }
-    }
+        let element = node.element_ref()?;
+        let name: &str = &element.name.local;
+        if name == "br" {
+            out.push('\n');
+        }
+        let separate = is_separate(name);
+        end_line(out, separate);
+        (!is_dropped(name)).then_some(separate)
+    };
+    let mut out = String::new();
+    walk(pre, &mut out, enter, end_line);
     out.truncate(out.trim_end().len());
     out
 }

@@ -79,6 +79,34 @@ pub enum Inline {
     Sup(Vec<Inline>),
 }
 
+/// Gives every block its ID.
+pub(crate) fn number(blocks: &mut [Block]) {
+    number_from(blocks, &mut 0);
+}
+
+fn number_from(blocks: &mut [Block], next: &mut u32) {
+    for block in blocks {
+        block.id = *next;
+        *next += 1;
+        match &mut block.kind {
+            BlockKind::List { items, .. } => {
+                items.iter_mut().for_each(|item| number_from(item, next));
+            }
+            BlockKind::Quote { blocks } | BlockKind::Collapsible { blocks, .. } => {
+                number_from(blocks, next);
+            }
+            BlockKind::Paragraph { .. }
+            | BlockKind::Heading { .. }
+            | BlockKind::Code { .. }
+            | BlockKind::Image { .. }
+            | BlockKind::Table { .. }
+            | BlockKind::Divider
+            | BlockKind::Video { .. }
+            | BlockKind::Audio { .. } => {}
+        }
+    }
+}
+
 /// The readable text: one line per block, list item, table row or line break, and a tab between
 /// cells. Captions are included; image descriptions and links are not.
 pub fn plain_text(blocks: &[Block]) -> String {

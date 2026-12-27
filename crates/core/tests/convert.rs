@@ -453,13 +453,13 @@ fn nesting_that_only_looks_closed_is_refused() {
         "<template>",
         "<template><tr></tr><tr><td>",
     ] {
-        assert_too_deep(&unit.repeat(MANY));
+        assert_too_deep(&unit.repeat(5_000));
     }
 }
 
 #[test]
 fn nesting_hidden_from_a_simple_scan_is_refused() {
-    let deep = "<div>".repeat(MANY);
+    let deep = "<div>".repeat(5_000);
     for start in [
         // Text-only tags that HTML ignores where they stand.
         "<template><col><xmp><template>",
@@ -477,7 +477,7 @@ fn nesting_hidden_from_a_simple_scan_is_refused() {
     ] {
         assert_too_deep(&format!("{start}{deep}"));
     }
-    let framesets = "<frameset>".repeat(MANY);
+    let framesets = "<frameset>".repeat(5_000);
     assert_too_deep(&framesets);
     assert_too_deep(&format!("<frameset><xmp>{framesets}"));
     assert_too_deep(&format!("<frameset><svg><![CDATA[>{framesets}"));
@@ -562,13 +562,13 @@ fn ordinary_untidy_page_is_parsed() {
         "<li>item <a href=/x>link</a> <span>x".repeat(5_000),
         "<div><p>a<table><tr><td>b<td>c</table><input></div>".repeat(5_000)
     );
-    quickly(|| parse_page(&html).map(|_| ())).unwrap();
+    quickly(|| parse_page(&html)).unwrap();
 }
 
 #[test]
 fn text_beyond_the_block_nesting_limit_is_kept() {
     let html = format!("{}<p>deep <a href=/x>link</a></p>", "<div>".repeat(200));
-    parse_page(&html).map(|_| ()).unwrap();
+    parse_page(&html).unwrap();
     assert_eq!(kinds(&html), [paragraph("deep link")]);
 }
 
