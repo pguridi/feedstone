@@ -87,7 +87,7 @@ impl Source for FeedSource {
         let items = entries.into_iter().map(|entry| channel.item(entry));
         Ok(ParsedFeed {
             items: items.collect(),
-            // A JSON Feed may give only its own address.
+            // Some feeds give their own address as the site's.
             site: main_link(&feed.links, url).filter(|site| site != url),
             title: channel.title,
         })

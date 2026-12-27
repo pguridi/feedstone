@@ -248,6 +248,15 @@ fn reads_json_feed() {
 }
 
 #[test]
+fn the_address_of_a_json_feed_is_not_its_site() {
+    let feed = parse(
+        r#"{"version": "https://jsonfeed.org/version/1", "title": "T", "items": [],
+            "feed_url": "https://other.example/feed.json"}"#,
+    );
+    assert_eq!(feed.unwrap().site, None);
+}
+
+#[test]
 fn json_attachments_are_not_the_items_link() {
     let item = only(
         r#"{"version": "https://jsonfeed.org/version/1", "title": "T", "items": [{"id": "1",
@@ -597,6 +606,53 @@ fn deep_markup_and_long_dates_stay_cheap() {
     for body in bodies {
         let _ = quickly(|| parse(&body));
     }
+}
+
+/// `feed-rs` copies an item's media text into each group: 280 KB can become 1.3 GB.
+#[test]
+fn only_the_first_media_groups_are_read() {
+    let item = |groups: usize| {
+        let empty = "<media:group/>".repeat(groups);
+        let last = r#"<media:group><media:thumbnail url="https://a.example/a.png"/></media:group>"#;
+        rss_item(&format!("{empty}{last}<title>After</title>"))
+    };
+    assert!(item(15).metadata.image.is_some());
+    assert_eq!(item(16).metadata.image, None);
+    assert_eq!(item(16).metadata.title, text("After"));
+
+    // An item inside another does not start a new count.
+    let groups = "<media:group/>".repeat(10);
+    let last = r#"<media:group><media:thumbnail url="https://a.example/a.png"/></media:group>"#;
+    let entry = only(
+        &atom(&format!("<entry>{groups}<item/>{groups}{last}</entry>")).replace(
+            "<feed ",
+            r#"<feed xmlns:media="http://search.yahoo.com/mrss/" "#,
+        ),
+    );
+    assert_eq!(entry.metadata.image, None);
+}
+
+/// `feed-rs` compares each file with all others in the item.
+#[test]
+fn many_files_in_an_item_stay_cheap() {
+    let files: String = (0..60_000)
+        .map(|n| format!(r#"<enclosure url="https://a.example/{n}"/>"#))
+        .collect();
+    let media = r#"<media:content url="https://a.example/a.png" type="image/png"/>"#;
+    let item = quickly(|| rss_item(&format!("{media}{files}")));
+    assert!(item.metadata.image.is_some());
+}
+
+#[test]
+fn json_that_nobody_reads_is_ignored() {
+    let list = format!("[{}0]", r#"{"":0},"#.repeat(100_000));
+    let body = format!(
+        r#"{{"version": "https://jsonfeed.org/version/1", "_x": {list},
+        "items": [{{"id": "1", "_y": {list}, "tags": null}}]}}"#
+    );
+    let feed = quickly(|| parse(&body)).unwrap();
+    assert_eq!(feed.title, "");
+    assert_eq!(feed.items[0].key, "1");
 }
 
 // Keys

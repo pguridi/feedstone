@@ -1,18 +1,24 @@
 //! Makes a feed safe for `feed-rs`, which has no limits of its own: it reads every item, copies the
-//! authors of a JSON Feed into each one, and reads nested categories with recursion.
+//! authors of a JSON Feed into each one and an item's media text into each media group, compares
+//! every file in an item with all others, and reads nested categories with recursion.
 
 use std::fmt;
+use std::marker::PhantomData;
 
-use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
-use serde_json::{Map, Value};
+use serde::de::{Deserializer, IgnoredAny, SeqAccess, Visitor};
+use serde::{Deserialize, Serialize};
 
 use super::SourceError;
 
 const MAX_ITEMS: usize = 500;
+/// Media groups in one item.
+const MAX_GROUPS: usize = 16;
+/// Enclosures and media files in one item.
+const MAX_FILES: usize = 500;
 /// Podcasts use two levels. `feed-rs` overflows the stack somewhere below 5,000.
 const MAX_CATEGORIES: usize = 16;
 
-/// The feed without items after the first 500, comments, document type and processing instructions.
+/// The feed without items, groups and files above their limits, comments, document type and processing instructions.
 ///
 /// Leaving those out also means that `feed-rs` cannot read them differently from this function, and
 /// that it sees no entities and no declared encoding. The text is UTF-8 whatever it declares.
@@ -21,8 +27,11 @@ pub(super) fn trim_xml(xml: &str) -> Result<String, SourceError> {
     // For each open element, whether it is a category.
     let mut open: Vec<bool> = Vec::new();
     let mut categories = 0;
-    let mut items = 0;
-    // How many elements were open when the item being left out started.
+    // `groups` and `files` count within one item.
+    let (mut items, mut groups, mut files) = (0, 0, 0);
+    // How many elements are open where an item starts.
+    let mut item_depth = 1;
+    // How many elements were open when the part being left out started.
     let mut skipping: Option<usize> = None;
     let mut is_feed = false;
 
@@ -59,14 +68,28 @@ pub(super) fn trim_xml(xml: &str) -> Result<String, SourceError> {
                     return Err(SourceError::NotAFeed);
                 }
                 is_feed = true;
+                item_depth = if name == "rss" { 2 } else { 1 };
             }
             let is_empty = markup.ends_with("/>");
-            if keep && open.len() <= 2 && matches!(name, "item" | "entry") {
-                items += 1;
-                if items > MAX_ITEMS {
-                    keep = false;
-                    skipping = (!is_empty).then_some(open.len());
+            let is_too_many = match name {
+                "item" | "entry" if open.len() == item_depth => {
+                    items += 1;
+                    (groups, files) = (0, 0);
+                    items > MAX_ITEMS
                 }
+                "group" => {
+                    groups += 1;
+                    groups > MAX_GROUPS
+                }
+                "enclosure" | "content" => {
+                    files += 1;
+                    files > MAX_FILES
+                }
+                _ => false,
+            };
+            if keep && is_too_many {
+                keep = false;
+                skipping = (!is_empty).then_some(open.len());
             }
             if !is_empty {
                 let is_category = name == "category";
@@ -144,91 +167,126 @@ fn local_name(tag: &str) -> &str {
         .unwrap_or_default()
 }
 
-/// A JSON Feed with at most 500 values in each list, and the names of the feed's authors, which are
-/// taken out of it.
+/// The fields of a JSON Feed that are used. Reading only these, with their types, limits the memory
+/// that a hostile feed can take. `feed_url` is not here because `feed-rs` would give it as a link
+/// like that of the site.
+#[derive(Deserialize, Serialize)]
+struct JsonFeed {
+    version: Option<String>,
+    #[serde(default)]
+    title: String,
+    home_page_url: Option<String>,
+    language: Option<String>,
+    #[serde(skip_serializing)]
+    author: Option<JsonAuthor>,
+    #[serde(skip_serializing)]
+    authors: Option<FirstOf<JsonAuthor>>,
+    items: Option<FirstOf<JsonItem>>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct JsonAuthor {
+    name: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct JsonItem {
+    id: Option<JsonId>,
+    url: Option<String>,
+    external_url: Option<String>,
+    title: Option<String>,
+    content_html: Option<String>,
+    content_text: Option<String>,
+    summary: Option<String>,
+    image: Option<String>,
+    banner_image: Option<String>,
+    date_published: Option<String>,
+    date_modified: Option<String>,
+    author: Option<JsonAuthor>,
+    authors: Option<FirstOf<JsonAuthor>>,
+    tags: Option<FirstOf<String>>,
+}
+
+/// A JSON Feed within the limits, and the names of the feed's authors, which are taken out of it.
 pub(super) fn trim_json(json: &str) -> Result<(String, Vec<String>), SourceError> {
     const VERSION: &str = "https://jsonfeed.org/version/";
-    let Ok(Capped(Value::Object(mut feed))) = serde_json::from_str(json) else {
-        return Err(match json.contains(VERSION) {
-            true => SourceError::Malformed,
-            false => SourceError::NotAFeed,
-        });
-    };
-    let version = feed.get("version").and_then(Value::as_str);
+    let feed: JsonFeed = serde_json::from_str(json).map_err(|_| match json.contains(VERSION) {
+        true => SourceError::Malformed,
+        false => SourceError::NotAFeed,
+    })?;
+    let version = feed.version.as_deref();
     if !version.is_some_and(|version| version.starts_with(VERSION)) {
         return Err(SourceError::NotAFeed);
     }
-    let authors = match (feed.remove("authors"), feed.remove("author")) {
-        (Some(Value::Array(authors)), _) => authors,
-        (_, author) => author.into_iter().collect(),
-    };
-    let names = authors
-        .iter()
-        .filter_map(|author| author.get("name")?.as_str())
-        .map(String::from)
-        .collect();
-    Ok((Value::Object(feed).to_string(), names))
+    let trimmed = serde_json::to_string(&feed).map_err(|_| SourceError::Malformed)?;
+    let authors = feed.authors.map_or(vec![], |authors| authors.0);
+    let names = feed.author.into_iter().chain(authors);
+    Ok((trimmed, names.filter_map(|author| author.name).collect()))
 }
 
-/// JSON whose lists were cut while reading, so the rest never takes memory.
-struct Capped(Value);
+/// The first 500 values of a list. The rest never takes memory.
+#[derive(Serialize)]
+struct FirstOf<T>(Vec<T>);
 
-impl<'de> Deserialize<'de> for Capped {
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for FirstOf<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(CappedVisitor).map(Capped)
+        deserializer.deserialize_seq(FirstOfVisitor(PhantomData))
     }
 }
 
-struct CappedVisitor;
+struct FirstOfVisitor<T>(PhantomData<T>);
 
-impl<'de> Visitor<'de> for CappedVisitor {
-    type Value = Value;
+impl<'de, T: Deserialize<'de>> Visitor<'de> for FirstOfVisitor<T> {
+    type Value = FirstOf<T>;
 
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("JSON")
+        f.write_str("a list")
     }
 
-    fn visit_unit<E>(self) -> Result<Value, E> {
-        Ok(Value::Null)
-    }
-
-    fn visit_bool<E>(self, value: bool) -> Result<Value, E> {
-        Ok(value.into())
-    }
-
-    fn visit_i64<E>(self, value: i64) -> Result<Value, E> {
-        Ok(value.into())
-    }
-
-    fn visit_u64<E>(self, value: u64) -> Result<Value, E> {
-        Ok(value.into())
-    }
-
-    fn visit_f64<E>(self, value: f64) -> Result<Value, E> {
-        Ok(value.into())
-    }
-
-    fn visit_str<E>(self, value: &str) -> Result<Value, E> {
-        Ok(value.into())
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<Value, A::Error> {
+    fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<Self::Value, A::Error> {
         let mut values = Vec::new();
-        while values.len() < MAX_ITEMS {
-            let Some(Capped(value)) = list.next_element()? else {
-                return Ok(Value::Array(values));
-            };
+        while values.len() < MAX_ITEMS
+            && let Some(value) = list.next_element()?
+        {
             values.push(value);
         }
         while list.next_element::<IgnoredAny>()?.is_some() {}
-        Ok(Value::Array(values))
+        Ok(FirstOf(values))
+    }
+}
+
+/// An item's ID, which some feeds write as a number.
+#[derive(Serialize)]
+struct JsonId(String);
+
+impl<'de> Deserialize<'de> for JsonId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(JsonIdVisitor).map(JsonId)
+    }
+}
+
+struct JsonIdVisitor;
+
+impl Visitor<'_> for JsonIdVisitor {
+    type Value = String;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("text or a number")
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<Value, A::Error> {
-        let mut map = Map::new();
-        while let Some((key, Capped(value))) = fields.next_entry()? {
-            map.insert(key, value);
-        }
-        Ok(Value::Object(map))
+    fn visit_str<E>(self, id: &str) -> Result<String, E> {
+        Ok(id.to_string())
+    }
+
+    fn visit_i64<E>(self, id: i64) -> Result<String, E> {
+        Ok(id.to_string())
+    }
+
+    fn visit_u64<E>(self, id: u64) -> Result<String, E> {
+        Ok(id.to_string())
+    }
+
+    fn visit_f64<E>(self, id: f64) -> Result<String, E> {
+        Ok(id.to_string())
     }
 }
