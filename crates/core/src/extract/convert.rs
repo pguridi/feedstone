@@ -60,8 +60,8 @@ pub fn convert_html(html: &str, base: &Url) -> Vec<Block> {
 }
 
 /// The page as text with nothing but paragraph breaks, for pages that are not safe to parse.
-/// Character references stay as they are. Deleted text and buttons are left out as in `convert`,
-/// but only where every one is closed.
+/// Character references stay as they are. Deleted text and buttons are left out, even
+/// around whole blocks, but only where every one is closed.
 fn strip_tags(html: &str) -> String {
     let lower = html.to_ascii_lowercase();
     let drops_deleted = closes_all(html, &lower, &DELETED);
@@ -424,7 +424,7 @@ impl Converter<'_> {
             // KaTeX repeats the formula for display.
             "span" if element.has_class("katex-html") => {}
             "pre" if shallow && !self.only_text() => {
-                let code = code(node, self.keep);
+                let code = code(node, self.keep, &self.budget);
                 if !code.trim().is_empty() {
                     self.add(BlockKind::Code {
                         language: language(node, &self.budget),
@@ -1075,7 +1075,7 @@ fn is_data_table(table: NodeRef, budget: &Budget) -> bool {
 }
 
 /// The text of a `<pre>`, with every line on its own.
-fn code(pre: NodeRef, keep: &dyn Fn(NodeId) -> bool) -> String {
+fn code(pre: NodeRef, keep: &dyn Fn(NodeId) -> bool, budget: &Budget) -> String {
     let end_line = |out: &mut String, separate: bool| {
         if separate && !out.is_empty() && !out.ends_with('\n') {
             out.push('\n');
@@ -1096,7 +1096,8 @@ fn code(pre: NodeRef, keep: &dyn Fn(NodeId) -> bool) -> String {
         }
         let separate = is_separate(name);
         end_line(out, separate);
-        (!is_dropped(name)).then_some(separate)
+        let used = !is_dropped(name) || (name == "button" && holds_block(node, budget));
+        used.then_some(separate)
     };
     let mut out = String::new();
     walk(pre, &mut out, enter, end_line);

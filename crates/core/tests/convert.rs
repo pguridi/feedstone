@@ -338,6 +338,7 @@ fn text_after_a_closing_tag_without_effect_is_kept() {
     );
     assert_eq!(text("<s><table><tr><td>old</s></table><p>new"), "old\nnew");
     assert_eq!(text("<p>a <button>b<p>c</p><p>d"), "a b\nc\nd");
+    assert_eq!(text("<pre>a <button>b<p>c</pre>d"), "a b\nc\nd");
     for block in [
         "p",
         "h1",
