@@ -32,6 +32,8 @@ ignore = true
 
 [bans]
 wildcards = "deny"
+# Our own crates depend on each other by path, without a version.
+allow-wildcard-paths = true
 multiple-versions = "allow"
 
 [sources]

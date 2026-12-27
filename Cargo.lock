@@ -491,6 +491,7 @@ dependencies = [
  "tokio",
  "toml",
  "trafilatura",
+ "unicode-normalization",
  "url",
  "uuid",
  "whatlang",
