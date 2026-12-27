@@ -315,6 +315,22 @@ test("a saved article says so on its button", async () => {
   expect(within(article).getByRole("button", { name: "Save" })).toBeVisible();
 });
 
+test("an open article that left the list still shows and stores changes", async () => {
+  const base = createSampleApi();
+  const { api, user } = showMain({}, "one_list", base);
+  const all = await ready(api);
+  await base.setSaved(all[0]!.id, true);
+  await user.click(screen.getByRole("button", { name: "Saved" }));
+  await user.keyboard("{Enter}");
+  const article = await screen.findByRole("article");
+  await user.keyboard("s");
+  await announce(api);
+  expect(within(article).getByRole("button", { name: "Save" })).toBeVisible();
+  await user.keyboard("s");
+  expect(within(article).getByRole("button", { name: "Saved" })).toBeVisible();
+  expect((await api.saved(null)).items).toHaveLength(1);
+});
+
 test("a heading stays on one line, over its rows", async () => {
   const { api } = showMain();
   await ready(api);

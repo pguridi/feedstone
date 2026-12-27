@@ -30,6 +30,10 @@ function append(lists: Home, page: Home): Home {
   return { ...lists, rest: [...lists.rest, ...page.rest.filter(({ id }) => !known.has(id))], next: page.next };
 }
 
+/** An article as the user left it. */
+const withChange = (card: Card, change?: Change): Card =>
+  change ? { ...card, read: change.read ?? card.read, saved: change.saved ?? card.saved } : card;
+
 /** The articles of one list, with the user's changes shown before they are stored. */
 export function useArticles(view: View) {
   const api = useApi();
@@ -93,7 +97,7 @@ export function useArticles(view: View) {
         const change = changes.get(card.id);
         if (!change) return [card];
         if (change.done && view === "home") return [];
-        return [{ ...card, read: change.read ?? card.read, saved: change.saved ?? card.saved }];
+        return [withChange(card, change)];
       });
     return { priority: show(lists?.priority), rest: show(lists?.rest) };
   }, [lists, changes, view]);
@@ -155,6 +159,8 @@ export function useArticles(view: View) {
     },
     /** Rejects when they could not be loaded. */
     showMore: () => replace("home", api.morePriority()),
+    /** An article that is no longer in the list, with the user's changes. */
+    refreshed: (card: Card) => withChange(card, changes.get(card.id)),
     markRead: (id: string) => change(id, "read", true),
     /** Rejects when it is not stored. */
     setSaved: (id: string, saved: boolean) => store(id, "saved", saved, () => api.setSaved(id, saved)),

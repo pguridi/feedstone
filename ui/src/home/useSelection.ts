@@ -12,7 +12,7 @@ export const LIST = "data-article-list";
  * The one current article: it is highlighted, has the focus, and is what every key acts on. An
  * open article is always the current one. Each list remembers its own.
  */
-export function useSelection({ view, priority, rest, markRead }: Articles) {
+export function useSelection({ view, priority, rest, refreshed, markRead }: Articles) {
   const cards = useMemo(() => [...priority, ...rest], [priority, rest]);
   const [places, setPlaces] = useState<{ [view in View]?: { id: string; index: number } }>({});
   const [reading, setReading] = useState<Card | null>(null);
@@ -30,7 +30,7 @@ export function useSelection({ view, priority, rest, markRead }: Articles) {
   // An open article stays the current one after it left the list. Its place is before `index`.
   const isGone = reading !== null && found < 0;
   const index = found >= 0 ? found : Math.min(place?.index ?? 0, isGone ? cards.length : cards.length - 1);
-  const current = reading ? (cards[found] ?? reading) : (cards[index] ?? null);
+  const current = reading ? (cards[found] ?? refreshed(reading)) : (cards[index] ?? null);
   // Another article took the place of the current one, or it moved.
   if (!isGone && current && (current.id !== place?.id || index !== place.index)) setPlace(index);
 
