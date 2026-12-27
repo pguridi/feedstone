@@ -1,11 +1,12 @@
 //! Database migrations, each run in a transaction after a backup.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use rusqlite::backup::NO_PROGRESS;
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, TransactionBehavior, ffi};
 
-use super::StoreError;
+use super::{StoreError, make_private};
 
 /// Every migration, oldest first. The database's `user_version` is how many have run. Never edit
 /// one that has been released.
@@ -22,7 +23,7 @@ pub(super) fn migrate(
         return Ok(());
     }
     if (1..migrations.len()).contains(&current) {
-        conn.backup("main", backup_path(path, current), NO_PROGRESS)?;
+        back_up(conn, &backup_path(path, current))?;
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     // Read again, because another process may have migrated in the meantime.
@@ -30,8 +31,26 @@ pub(super) fn migrate(
     for migration in missing {
         tx.execute_batch(migration)?;
     }
+    // Foreign keys are off now, so nothing else notices a broken reference.
+    if tx.prepare("PRAGMA foreign_key_check")?.exists([])? {
+        let broken = ffi::Error::new(ffi::SQLITE_CONSTRAINT_FOREIGNKEY);
+        return Err(rusqlite::Error::SqliteFailure(broken, None).into());
+    }
     tx.pragma_update(None, "user_version", migrations.len() as i64)?;
     tx.commit()?;
+    Ok(())
+}
+
+/// Copies the database to `path`, over an older backup. The copy has another name until it is
+/// complete, and keeps it when `path` cannot be replaced, such as a folder.
+fn back_up(conn: &Connection, path: &Path) -> rusqlite::Result<()> {
+    let mut partial = path.as_os_str().to_owned();
+    partial.push(".partial");
+    // What an interrupted backup left. SQLite would refuse to write over damaged data.
+    let _ = fs::remove_file(&partial);
+    make_private(Path::new(&partial));
+    conn.backup("main", &partial, NO_PROGRESS)?;
+    let _ = fs::rename(&partial, path);
     Ok(())
 }
 
@@ -50,8 +69,6 @@ fn backup_path(path: &Path, version: usize) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
     use rusqlite::config::DbConfig;
     use url::Url;
     use uuid::Uuid;
@@ -167,6 +184,56 @@ mod tests {
             version(&old.open_with(ADDS_COLUMN).unwrap().conn()).unwrap(),
             2
         );
+    }
+
+    #[test]
+    fn an_unusable_backup_never_keeps_the_app_from_opening() {
+        let junk = "junk. ".repeat(1000);
+        for name in ["test.db.v1.backup", "test.db.v1.backup.partial"] {
+            let old = Old::new();
+            fs::write(old.folder.join(name), &junk).unwrap();
+            old.open_with(ADDS_COLUMN).unwrap();
+            assert_eq!(old.backups(), [old.folder.join("test.db.v1.backup")]);
+            let backup = Store::open_with(&old.backups()[0], &MIGRATIONS[..1]).unwrap();
+            assert_eq!(add_feed(&backup), old.feed);
+        }
+        // A folder that is in the way is not ours to delete.
+        let old = Old::new();
+        fs::create_dir(old.folder.join("test.db.v1.backup")).unwrap();
+        old.open_with(ADDS_COLUMN).unwrap();
+        let partial = old.folder.join("test.db.v1.backup.partial");
+        let backup = Store::open_with(&partial, &MIGRATIONS[..1]).unwrap();
+        assert_eq!(add_feed(&backup), old.feed);
+    }
+
+    #[test]
+    fn nothing_is_migrated_without_a_backup() {
+        let old = Old::new();
+        fs::create_dir(old.folder.join("test.db.v1.backup.partial")).unwrap();
+        let result = old.open_with(ADDS_COLUMN);
+        assert!(matches!(result, Err(StoreError::Database(_))));
+        let store = Store::open_with(&old.path, &MIGRATIONS[..1]).unwrap();
+        assert_eq!(version(&store.conn()).unwrap(), 1);
+    }
+
+    #[test]
+    fn a_migration_that_breaks_a_reference_changes_nothing() {
+        let old = Old::new();
+        let result = old.open_with("DELETE FROM feed;");
+        assert!(matches!(result, Err(StoreError::Database(_))));
+        let store = Store::open_with(&old.path, &MIGRATIONS[..1]).unwrap();
+        assert_eq!(add_feed(&store), old.feed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_owner_can_read_a_backup() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let old = Old::new();
+        old.open_with(ADDS_COLUMN).unwrap();
+        let backup = fs::metadata(&old.backups()[0]).unwrap();
+        assert_eq!(backup.permissions().mode() & 0o777, 0o600);
     }
 
     #[test]

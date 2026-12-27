@@ -8,7 +8,8 @@ use feedstone_core::extract::convert::convert_html;
 use feedstone_core::extract::metadata::{ArticleDate, Metadata, Origin, Sourced};
 use feedstone_core::extract::tags::{PublisherTag, clean_tags};
 use feedstone_core::store::{
-    Article, ContentSource, Feed, FetchState, NewItem, Saved, Store, StoreError, normalize_link,
+    Article, ContentSource, Feed, FetchState, NewItem, Saved, Skipped, Store, StoreError,
+    normalize_link,
 };
 use jiff::{SignedDuration, Timestamp};
 use url::Url;
@@ -31,6 +32,12 @@ impl TestStore {
     /// Opens the same file again, as after a restart.
     fn reopened(&self) -> Store {
         Store::open(&self.folder.join("test.db")).unwrap()
+    }
+
+    /// Changes the file from outside the app, as damage or another version of the app could.
+    fn change(&self, sql: &str) {
+        let conn = rusqlite::Connection::open(self.folder.join("test.db")).unwrap();
+        assert!(conn.execute(sql, []).unwrap() > 0, "{sql}");
     }
 
     fn feed(&self, name: &str) -> Uuid {
@@ -358,19 +365,7 @@ fn a_page_loaded_before_an_edit_is_kept_but_outdated() {
 fn the_more_complete_text_is_shown() {
     let t = TestStore::new();
     let feed = t.feed("a");
-    let long = |words: usize| {
-        let blocks = vec![Block {
-            id: 0,
-            kind: BlockKind::Paragraph {
-                text: vec![Inline::Text("word ".repeat(words))],
-            },
-        }];
-        let mut new = item(feed, "a");
-        new.metadata.word_count = u32::try_from(words).unwrap();
-        new.text = plain_text(&blocks);
-        new.blocks = blocks;
-        new
-    };
+    let long = |words| long(feed, words);
     let id = t.created(long(100));
     // A page that shows only its start, as behind a paywall.
     t.save_page(id);
@@ -527,6 +522,126 @@ fn a_new_item_id_with_the_same_link_and_title_is_the_same_article() {
 }
 
 #[test]
+fn an_edited_item_is_found_by_its_new_link_and_title() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let id = t.created(item(feed, "a"));
+    // The feed edits the link and the title, and later changes the ID.
+    let edited = |key: &str| NewItem {
+        item_key: key.into(),
+        ..item(feed, "edited")
+    };
+    assert_eq!(t.store.save_item(edited("a")).unwrap(), Saved::Updated(id));
+    assert_eq!(t.article(id).link, edited("a").link);
+    let renamed = t.store.save_item(edited("b")).unwrap();
+    assert_eq!(renamed, Saved::Unchanged(id));
+    // Nothing is left of the old link and title.
+    t.created(NewItem {
+        item_key: "c".into(),
+        ..item(feed, "a")
+    });
+}
+
+#[test]
+fn a_change_in_only_the_fragment_updates_the_link() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let linked = |fragment: &str| {
+        let mut linked = item(feed, "a");
+        linked.link.as_mut().unwrap().set_fragment(Some(fragment));
+        linked
+    };
+    let id = t.created(linked("v1"));
+    let saved = t.store.save_item(linked("release-1")).unwrap();
+    assert_eq!(saved, Saved::Unchanged(id));
+    assert_eq!(t.article(id).link, linked("release-1").link);
+}
+
+#[test]
+fn a_podcast_that_repeats_its_title_keeps_its_episodes() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let bulletin = |key: &str| NewItem {
+        item_key: key.into(),
+        ..item(feed, "News Bulletin")
+    };
+    let (monday, tuesday) = ("2026-12-21T08:00:00Z", "2026-12-22T08:00:00Z");
+    let first = t.created(published(bulletin("1"), monday));
+    t.store.mark_read(first).unwrap();
+    let second = t.created(published(bulletin("2"), tuesday));
+    assert!(t.is_read(first) && !t.is_read(second));
+
+    // The one with the same date is found, also when it is not the newest.
+    let renamed = t.store.save_item(published(bulletin("3"), monday));
+    assert_eq!(renamed.unwrap(), Saved::Unchanged(first));
+    let renamed = t.store.save_item(published(bulletin("4"), tuesday));
+    assert_eq!(renamed.unwrap(), Saved::Unchanged(second));
+}
+
+#[test]
+fn a_missing_date_does_not_make_a_new_article() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let entry = |key: &str| NewItem {
+        item_key: key.into(),
+        ..item(feed, "a")
+    };
+    let id = t.created(published(entry("1"), "2026-12-21T08:00:00Z"));
+    assert_eq!(t.store.save_item(entry("2")).unwrap(), Saved::Updated(id));
+
+    let id = t.created(item(feed, "b"));
+    let mut dated = published(item(feed, "b"), "2026-12-21T08:00:00Z");
+    dated.item_key = "3".into();
+    assert_eq!(t.store.save_item(dated).unwrap(), Saved::Updated(id));
+}
+
+#[test]
+fn an_item_id_that_comes_back_for_another_story_is_a_new_article() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let story = |name: &str, at: &str| NewItem {
+        item_key: "1".into(),
+        ..published(item(feed, name), at)
+    };
+    let (monday, tuesday) = ("2026-12-21T08:00:00Z", "2026-12-22T08:00:00Z");
+    let old = t.created(story("old", monday));
+    t.save_page(old);
+    t.store.mark_read(old).unwrap();
+    let before = t.article(old);
+
+    let new = t.created(story("new", tuesday));
+    assert_eq!(t.article(old), before);
+    assert!(t.is_read(old) && !t.is_read(new));
+    let article = t.article(new);
+    assert_eq!(
+        (article.link, article.item_key),
+        (story("new", tuesday).link, "1".into())
+    );
+    assert_eq!(article.content_source, ContentSource::Feed);
+    let again = t.store.save_item(story("new", tuesday)).unwrap();
+    assert_eq!(again, Saved::Unchanged(new));
+
+    // One thing that stays the same is enough to be an edit, and so is one that is missing.
+    let mut same_title = story("newer", "2026-12-23T08:00:00Z");
+    same_title.metadata.title = story("new", tuesday).metadata.title;
+    let edits = [
+        same_title,
+        NewItem {
+            link: story("newest", tuesday).link,
+            ..story("new", "2026-12-24T08:00:00Z")
+        },
+    ];
+    for (n, edit) in edits.into_iter().enumerate() {
+        assert_eq!(t.store.save_item(edit).unwrap(), Saved::Updated(new), "{n}");
+    }
+    let undated = NewItem {
+        item_key: "1".into(),
+        ..item(feed, "undated")
+    };
+    assert_eq!(t.store.save_item(undated).unwrap(), Saved::Updated(new));
+}
+
+#[test]
 fn an_item_keeps_its_article_when_its_link_becomes_another_items() {
     let t = TestStore::new();
     let feed = t.feed("a");
@@ -548,6 +663,24 @@ fn save_twice(t: &TestStore, items: impl Fn() -> Vec<NewItem>) -> Vec<Uuid> {
         assert_eq!(t.store.save_item(item).unwrap(), Saved::Unchanged(*id));
     }
     ids
+}
+
+#[test]
+fn stories_that_share_an_item_id_stay_apart() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let stories = || {
+        let story = |n| NewItem {
+            item_key: "same".into(),
+            ..published(
+                item(feed, &format!("Story {n}")),
+                &format!("2026-12-2{n}T08:00:00Z"),
+            )
+        };
+        (0..5).map(story).collect()
+    };
+    save_twice(&t, stories);
+    assert_eq!(t.titles().len(), 5);
 }
 
 #[test]
@@ -811,6 +944,220 @@ fn a_summary_has_the_site_name() {
     let latest = t.store.latest(1).unwrap();
     assert_eq!(latest[0].title.as_deref(), Some("Año nuevo 🎉"));
     assert_eq!(latest[0].site_name.as_deref(), Some("News"));
+}
+
+/// An item whose text has this many words.
+fn long(feed: Uuid, words: usize) -> NewItem {
+    let blocks = vec![Block {
+        id: 0,
+        kind: BlockKind::Paragraph {
+            text: vec![Inline::Text("word ".repeat(words))],
+        },
+    }];
+    let mut long = item(feed, "a");
+    long.metadata.word_count = u32::try_from(words).unwrap();
+    long.text = plain_text(&blocks);
+    long.blocks = blocks;
+    long
+}
+
+#[test]
+fn a_feed_that_switches_to_excerpts_keeps_the_full_text() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let id = t.created(long(feed, 100));
+    let excerpt = |words| {
+        let mut excerpt = long(feed, words);
+        excerpt.metadata.title = sourced(format!("Edited to {words}"), Origin::Feed);
+        excerpt.tags = tags(&["new"]);
+        excerpt
+    };
+    // The second is compared with the text that was kept, not with the first.
+    for words in [49, 25, 0] {
+        assert_eq!(
+            t.store.save_item(excerpt(words)).unwrap(),
+            Saved::Updated(id)
+        );
+        assert_eq!(
+            t.store.save_item(excerpt(words)).unwrap(),
+            Saved::Unchanged(id)
+        );
+        let article = t.article(id);
+        assert_eq!(article.blocks, long(feed, 100).blocks);
+        assert_eq!(article.metadata.word_count, 100);
+        assert_eq!(article.metadata.title, excerpt(words).metadata.title);
+        assert_eq!(article.tags, tags(&["new"]));
+    }
+    // Half of the words is an edit.
+    t.store.save_item(excerpt(50)).unwrap();
+    assert_eq!(t.article(id).blocks, long(feed, 50).blocks);
+}
+
+/// Damage to one article, whose title is "bad".
+const DAMAGE: [&str; 6] = [
+    "UPDATE article SET sort_date = 'zzz' WHERE title = 'bad'",
+    "UPDATE article SET first_seen = '', sort_date = '' WHERE title = 'bad'",
+    "UPDATE article SET site_name = CAST(x'ff' AS TEXT) WHERE title = 'bad'",
+    "UPDATE article SET title = CAST(x'ff' AS TEXT) WHERE title = 'bad'",
+    "UPDATE article_author SET name = CAST(x'ff' AS TEXT)
+     WHERE article_id = (SELECT id FROM article WHERE title = 'bad')",
+    "UPDATE article_tag SET display = CAST(x'ff' AS TEXT), key = CAST(x'ff' AS TEXT)
+     WHERE article_id = (SELECT id FROM article WHERE title = 'bad')",
+];
+
+fn tagged(feed: Uuid, key: &str) -> NewItem {
+    let mut tagged = item(feed, key);
+    tagged.metadata.authors = sourced(vec!["Eva".into()], Origin::Feed);
+    tagged.tags = tags(&[key]);
+    tagged
+}
+
+#[test]
+fn a_damaged_article_is_left_out_of_the_list_and_counted() {
+    for damage in DAMAGE {
+        let t = TestStore::new();
+        let feed = t.feed("a");
+        // Enough items for the rule of site-wide tags to look at them.
+        for n in 0..10 {
+            t.created(tagged(feed, &format!("good {n}")));
+        }
+        let bad = t.created(tagged(feed, "bad"));
+        assert_eq!(t.titles().len(), 11);
+        assert_eq!(t.store.skipped(), Skipped::default());
+        t.change(damage);
+        // The lists show no authors yet.
+        let hidden = !damage.contains("article_author");
+        assert_eq!(t.titles().len(), 11 - usize::from(hidden), "{damage}");
+        let skipped = Skipped {
+            articles: hidden.into(),
+            feeds: 0,
+        };
+        assert_eq!(t.store.skipped(), skipped, "{damage}");
+
+        // The feed sends the entry again.
+        let saved = t.store.save_item(tagged(feed, "bad")).unwrap();
+        assert_eq!(saved, Saved::Unchanged(bad));
+        assert_eq!(t.titles().len(), 11, "{damage}");
+        assert_eq!(t.store.skipped(), Skipped::default());
+        assert_eq!(t.tags(bad), ["bad"]);
+        t.reopened().latest(100).unwrap();
+    }
+}
+
+#[test]
+fn an_unchanged_entry_repairs_a_damaged_article() {
+    for damage in [
+        "UPDATE article_content SET blocks = '[{'",
+        "UPDATE article_content SET metadata = CAST(x'ff' AS TEXT)",
+        "UPDATE article_content SET text = CAST(x'ff' AS TEXT)",
+        "DELETE FROM article_content",
+        "UPDATE item SET link = 'nowhere'",
+    ] {
+        let t = TestStore::new();
+        let feed = t.feed("a");
+        let id = t.created(tagged(feed, "a"));
+        let before = t.article(id);
+        t.change(damage);
+        assert_ne!(t.store.article(id).ok().flatten().as_ref(), Some(&before));
+        let saved = t.store.save_item(tagged(feed, "a")).unwrap();
+        assert_eq!(saved, Saved::Unchanged(id));
+        assert_eq!(t.article(id), before, "{damage}");
+    }
+}
+
+#[test]
+fn a_damaged_page_is_loaded_again() {
+    for damage in [
+        "UPDATE article_content SET blocks = '[{' WHERE source = 'page'",
+        "UPDATE article_content SET metadata = '' WHERE source = 'page'",
+        "UPDATE article_tag SET key = CAST(x'ff' AS TEXT) WHERE source = 'page'",
+    ] {
+        let t = TestStore::new();
+        let feed = t.feed("a");
+        let id = t.created(item(feed, "a"));
+        let before = t.article(id);
+        t.save_page(id);
+        let with_page = t.article(id);
+        t.change(damage);
+        // As if it had never been loaded.
+        let article = t.article(id);
+        assert_eq!(article.content_source, ContentSource::Feed, "{damage}");
+        assert_eq!(article.metadata, before.metadata);
+        assert_eq!(article.blocks, before.blocks);
+        assert_eq!(t.titles().len(), 1, "{damage}");
+
+        let edited = NewItem {
+            tags: tags(&["edited"]),
+            ..item(feed, "a")
+        };
+        assert_eq!(t.store.save_item(edited).unwrap(), Saved::Updated(id));
+        t.store.save_item(item(feed, "a")).unwrap();
+        t.save_page(id);
+        assert_eq!(t.article(id), with_page, "{damage}");
+    }
+}
+
+#[test]
+fn a_damaged_feed_is_left_out_and_counted() {
+    let t = TestStore::new();
+    let (first, _, third) = (t.feed("a"), t.feed("b"), t.feed("c"));
+    t.change("UPDATE feed SET url = 'nowhere' WHERE title = 'b'");
+    let feeds = t.store.feeds().unwrap();
+    let ids: Vec<_> = feeds.iter().map(|feed| feed.id).collect();
+    assert_eq!(ids, [first, third]);
+    let skipped = Skipped {
+        articles: 0,
+        feeds: 1,
+    };
+    assert_eq!(t.store.skipped(), skipped);
+}
+
+#[test]
+fn a_broken_database_is_an_error_and_not_an_empty_list() {
+    let t = TestStore::new();
+    t.created(item(t.feed("a"), "a"));
+    let conn = rusqlite::Connection::open(t.folder.join("test.db")).unwrap();
+    conn.execute_batch("DROP TABLE item_state; ALTER TABLE feed RENAME TO gone;")
+        .unwrap();
+    assert!(matches!(t.store.latest(1), Err(StoreError::Database(_))));
+    assert!(matches!(t.store.feeds(), Err(StoreError::Database(_))));
+}
+
+#[test]
+fn a_deleted_row_comes_back() {
+    let t = TestStore::new();
+    let id = t.created(item(t.feed("a"), "a"));
+    t.store.mark_read(id).unwrap();
+    t.change("UPDATE item_state SET deleted_at = updated_at");
+    assert!(!t.is_read(id));
+    t.store.mark_read(id).unwrap();
+    assert!(t.is_read(id));
+
+    t.change("UPDATE subscription SET deleted_at = updated_at");
+    t.feed("a");
+    // Finds the row only when it is no longer deleted.
+    t.change("UPDATE subscription SET updated_at = '' WHERE deleted_at IS NULL");
+}
+
+#[cfg(unix)]
+#[test]
+fn only_the_owner_can_read_the_database() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let t = TestStore::new();
+    t.feed("a");
+    let modes = || {
+        let files = fs::read_dir(&t.folder).unwrap();
+        let mode = |file: fs::DirEntry| file.metadata().unwrap().permissions().mode() & 0o777;
+        files.map(|file| mode(file.unwrap())).collect::<Vec<_>>()
+    };
+    // The database and the two files that SQLite keeps beside it.
+    assert_eq!(modes(), [0o600; 3]);
+
+    let path = t.folder.join("test.db");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    t.reopened();
+    assert_eq!(modes(), [0o600; 3]);
 }
 
 #[test]
