@@ -147,7 +147,7 @@ test.each<[PageError, RegExp]>([
   ["home_page", /its home page instead/],
   ["other_page", /another page instead/],
   ["not_a_page", /a file, such as a PDF/],
-  ["too_large", /^The full article could not be loaded\.$/],
+  ["storage", /^The full article could not be loaded\.$/],
   // From a newer version of Rust.
   ["something_new" as PageError, /^The full article could not be loaded\.$/],
 ])("when the full page fails with %s, a line under the title says why, and the text stays", async (pageError, reason) => {
