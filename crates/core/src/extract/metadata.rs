@@ -523,7 +523,7 @@ fn site(url: &Url) -> (&str, Option<u16>) {
 
 /// Whether two links share a host, ignoring `www.`. Subdomains count as other sites, because on
 /// shared hosts they belong to other people.
-fn same_site(a: &Url, b: &Url) -> bool {
+pub(crate) fn same_site(a: &Url, b: &Url) -> bool {
     site(a) == site(b)
 }
 
