@@ -75,7 +75,7 @@ fn clean(raw: &[&str]) -> Vec<PublisherTag> {
 }
 
 fn tags_of(html: &str) -> Vec<PublisherTag> {
-    page_tags(&Document::from(html))
+    page_tags(&Document::from(html), &url(PAGE))
 }
 
 /// Runs work that a hostile page must not make slow. Parsing the page is not part of it.
@@ -638,7 +638,7 @@ fn a_page_full_of_metadata_is_read_quickly() {
     let doc = Document::from(html);
     let text = SPANISH.repeat(10_000);
     quickly(|| page_metadata(&doc, &url(PAGE), &text));
-    assert_eq!(displays(&quickly(|| page_tags(&doc))), ["same"]);
+    assert_eq!(displays(&quickly(|| page_tags(&doc, &url(PAGE)))), ["same"]);
 }
 
 #[test]
@@ -649,7 +649,7 @@ fn many_canonical_and_json_ld_links_are_matched_quickly() {
     let other = json!({"@type": "Article", "url": "https://b.example/", "keywords": "one"});
     html += &json_ld(&json!(vec![other; 12_000]));
     let doc = Document::from(html);
-    assert_eq!(quickly(|| page_tags(&doc)), []);
+    assert_eq!(quickly(|| page_tags(&doc, &url(PAGE))), []);
 }
 
 #[test]
@@ -683,7 +683,7 @@ fn many_references_to_one_huge_object_are_read_quickly() {
             quickly(|| page_metadata(&doc, &url(PAGE), "")).authors,
             None
         );
-        quickly(|| page_tags(&doc));
+        quickly(|| page_tags(&doc, &url(PAGE)));
     }
 }
 
@@ -692,7 +692,7 @@ fn a_huge_comma_list_of_tags_is_read_quickly() {
     let list = "a,".repeat(2_500_000);
     let html = format!(r#"<meta property="article:tag" content="{list}">"#);
     let doc = Document::from(html);
-    assert_eq!(displays(&quickly(|| page_tags(&doc))), ["a"]);
+    assert_eq!(displays(&quickly(|| page_tags(&doc, &url(PAGE)))), ["a"]);
 }
 
 #[test]
@@ -809,6 +809,30 @@ fn a_single_json_ld_article_about_another_page_is_ignored() {
         );
         assert_eq!(displays(&tags_of(&html)), ["tag"], "{same}");
     }
+}
+
+#[test]
+fn the_page_address_confirms_an_article_without_a_canonical_link() {
+    let tags = |link: &str| {
+        tags_of(&json_ld(
+            &json!({"@type": "Article", "url": link, "keywords": "tag"}),
+        ))
+    };
+    assert_eq!(displays(&tags(PAGE)), ["tag"]);
+    assert_eq!(displays(&tags("/story")), ["tag"]);
+    assert_eq!(tags("https://news.example/other"), []);
+    assert_eq!(tags("/other"), []);
+}
+
+#[test]
+fn a_canonical_link_to_another_site_confirms_nothing() {
+    let html = r#"<link rel="canonical" href="https://other.example/story">"#.to_string()
+        + &json_ld(
+            &json!({"@type": "Article", "url": "https://other.example/story",
+            "headline": "Other", "keywords": "tag"}),
+        );
+    assert_eq!(read(&html).title, None);
+    assert_eq!(tags_of(&html), []);
 }
 
 #[test]

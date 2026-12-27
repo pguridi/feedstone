@@ -8,16 +8,13 @@ use unicode_normalization::UnicodeNormalization;
 use url::Url;
 
 use super::metadata::{
-    LinkedData, MAX_VALUE, Page, is_joiner, json_ld, node_text, page_key, plain, start_of, values,
-    web_link,
+    LinkedData, MAX_VALUE, Page, is_joiner, json_ld, node_text, plain, start_of, values,
 };
 
 const MAX_TAGS: usize = 10;
 const MAX_TAG: usize = 40;
 /// How many tag links are read to tell whether their numbers are counters.
 const MAX_LINKS: usize = 1_000;
-/// Stands for the address of a page that does not give it. `.invalid` is never a real site.
-const UNKNOWN_PAGE: &str = "https://page.invalid/";
 
 /// A tag the site or feed put on its own article. `key` is lower case without accents.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,22 +24,12 @@ pub struct PublisherTag {
 }
 
 /// Tags from `article:tag`, article keywords in JSON-LD and `rel="tag"` links. The header's
-/// `keywords` often describe the whole site, so they are skipped.
-pub fn page_tags(doc: &Document) -> Vec<PublisherTag> {
+/// `keywords` often describe the whole site, so they are skipped. `url` is the page's address.
+pub fn page_tags(doc: &Document, url: &Url) -> Vec<PublisherTag> {
     let page = Page::new(doc);
     let roots = json_ld(doc);
     let data = LinkedData::new(&roots);
-    let unknown = Url::parse(UNKNOWN_PAGE).expect("a valid link");
-    let mut addresses: Vec<_> = page
-        .canonical_links()
-        .iter()
-        .filter_map(|link| web_link(&unknown, link))
-        .collect();
-    if addresses.is_empty() {
-        addresses.push(unknown);
-    }
-    let about: HashSet<_> = addresses.iter().map(page_key).collect();
-    let article = data.article(&about, &addresses[0]);
+    let article = data.article(url, page.canonical(url).as_ref());
     // One value may hold a list separated by commas. Of several values, each is one tag.
     let is_list = values(article, "keywords").len() == 1;
     let keywords = data

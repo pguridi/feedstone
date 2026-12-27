@@ -1,7 +1,7 @@
 //! Collects and checks article metadata.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::slice;
 
 use dom_smoothie::dom_query::{Document, NodeData, NodeRef};
@@ -83,17 +83,11 @@ pub struct Metadata {
 /// Collects what the page says about itself. `text` is the article's plain text.
 pub fn page_metadata(doc: &Document, url: &Url, text: &str) -> Metadata {
     let page = Page::new(doc);
-    let canonical = page
-        .canonical_links()
-        .iter()
-        .filter_map(|link| web_link(url, link))
-        .find(|link| same_site(link, url))
-        .map(without_login);
+    let canonical = page.canonical(url);
 
     let roots = json_ld(doc);
     let data = LinkedData::new(&roots);
-    let about: HashSet<_> = canonical.iter().chain([url]).map(page_key).collect();
-    let article = data.article(&about, url);
+    let article = data.article(url, canonical.as_ref());
     let from_json = |key: &str, inner: &[&str], max| {
         data.texts(article, key, inner)
             .find_map(|text| plain(&text, max))
@@ -449,7 +443,7 @@ fn date(text: &str) -> Option<ArticleDate> {
     (at >= EARLIEST).then_some(ArticleDate { at, exact })
 }
 
-pub(super) fn web_link(base: &Url, link: &str) -> Option<Url> {
+fn web_link(base: &Url, link: &str) -> Option<Url> {
     let link = link.trim();
     if link.is_empty() || link.len() > MAX_LINK {
         return None;
@@ -478,7 +472,7 @@ fn same_site(a: &Url, b: &Url) -> bool {
 }
 
 /// Equal for two links to the same page, ignoring the scheme, `www.`, a last slash and the fragment.
-pub(super) fn page_key(url: &Url) -> String {
+fn page_key(url: &Url) -> String {
     let (host, port) = site(url);
     let path = url.path().trim_end_matches('/');
     format!("{host}:{port:?}{path}?{}", url.query().unwrap_or_default())
@@ -519,14 +513,15 @@ impl<'a> Page<'a> {
         self.meta_value(keys, |text| plain(text, max))
     }
 
-    /// Links that may be the page's canonical one, best first. They are not checked yet.
-    pub(super) fn canonical_links(&self) -> Vec<String> {
+    /// The first canonical link on the same site as the page, without user name and password.
+    pub(super) fn canonical(&self, url: &Url) -> Option<Url> {
         let links = self.doc.select("link[rel~=canonical]");
         links
             .iter()
-            .filter_map(|link| link.attr("href").map(|href| href.to_string()))
-            .chain(self.meta("og:url").map(String::from))
-            .collect()
+            .filter_map(|link| web_link(url, &link.attr("href")?))
+            .chain(self.meta("og:url").filter_map(|link| web_link(url, link)))
+            .find(|link| same_site(link, url))
+            .map(without_login)
     }
 
     fn language(&self) -> Option<String> {
@@ -625,16 +620,17 @@ impl<'a> LinkedData<'a> {
         LinkedData { nodes, by_id }
     }
 
-    /// The article, video or episode that the page is about, or an empty value. `about` holds the
-    /// page's keys. When none matches, a single one is still used if it names no page at all.
-    pub(super) fn article(&self, about: &HashSet<String>, base: &Url) -> &'a Value {
+    /// The article, video or episode that the page is about, or an empty value. It must name the
+    /// page by its address or its checked canonical link. A single one may also name no page at all.
+    pub(super) fn article(&self, url: &Url, canonical: Option<&Url>) -> &'a Value {
+        let about: Vec<_> = canonical.into_iter().chain([url]).map(page_key).collect();
         let pages = |node: &'a Value| {
             ["url", "@id", "mainEntityOfPage"]
                 .into_iter()
                 .flat_map(move |key| self.strings(node, key, &["@id", "url"]))
                 // `_:` starts a label for an object without an address.
                 .filter(|link| !link.starts_with("_:"))
-                .filter_map(|link| web_link(base, link))
+                .filter_map(|link| web_link(url, link))
         };
         let known = self
             .nodes
