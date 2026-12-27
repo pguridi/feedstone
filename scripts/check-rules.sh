@@ -33,6 +33,11 @@ code() {
   sed -E "s,(^|$s)//.*,," "$1" | tr '\n' ' ' | sed -E "s,$s/\*([^*]|\*+[^*/])*\*+/, ,g"
 }
 
+# rust_files [CONDITION...]: finds the Rust files that are not tests.
+rust_files() {
+  find crates -name '*.rs' ! -path 'crates/*/tests/*' ! -path '*/target/*' "$@"
+}
+
 # A string literal, and the start of one.
 literal='"([^"\\]|\\.)*"'
 start="\"[(\\\\[:space:]]*"
@@ -44,7 +49,7 @@ statement="$start(select$s[^\"]*${s}from$s+$name$s*(\"|;|,|\(|(where|join|inner|
 upper="(^|[^A-Za-z0-9_<])(SELECT|PRAGMA|INSERT$s+(INTO|OR)|REPLACE$s+INTO|UPDATE$s+[A-Za-z_]+|DELETE$s+FROM|(CREATE|DROP|ALTER)$s+[A-Z]+|ATTACH$s+DATABASE|VACUUM)$s[^\"]*"
 rusqlite="(^|[^A-Za-z0-9_])rusqlite([^A-Za-z0-9_]|\$)"
 report "SQL or rusqlite outside crates/core/src/store:" "$(
-  find crates -name '*.rs' ! -path 'crates/core/src/store/*' ! -path 'crates/*/tests/*' ! -path '*/target/*' |
+  rust_files ! -path 'crates/core/src/store/*' |
     while IFS= read -r file; do
       text="$(code "$file")"
       {
@@ -75,13 +80,24 @@ report "SQL built from text; pass values as parameters:" "$(
 report "crates/core depends on Tauri:" \
   "$(sed 's/#.*//' crates/core/Cargo.toml | grep -nE '(^|[^A-Za-z0-9_-])tauri' | sed 's|^|crates/core/Cargo.toml:|')"
 
-# 4. No HTML inserted in the UI.
-if [ -d ui ]; then
-  report "HTML inserted in the UI:" "$(
-    grep -rniE --exclude-dir=node_modules --exclude-dir=dist \
-      --include='*.ts' --include='*.tsx' --include='*.js' --include='*.jsx' --include='*.mjs' --include='*.html' \
-      'innerHTML|outerHTML|setHTMLUnsafe|insertAdjacentHTML|createContextualFragment|document\.write|srcdoc' ui
-  )"
+# 4. No HTML inserted by any page or script, or by a script written in Rust. Tests of a crate may
+# hold hostile pages.
+html='innerHTML|outerHTML|setHTMLUnsafe|insertAdjacentHTML|createContextualFragment|parseFromString|document\.write|srcdoc'
+report "HTML inserted in a page:" "$(
+  find . \( -name node_modules -o -name dist -o -name target -o -name testset -o -name '.?*' -o -path './crates/*/tests' \) -prune -o \
+    -type f \( -name '*.[jt]s' -o -name '*.[jt]sx' -o -name '*.[cm][jt]s' -o -name '*.htm' -o -name '*.html' -o -name '*.xhtml' -o -name '*.svg' \) \
+    -exec grep -niE "$html" /dev/null {} + |
+    sed 's|^\./||'
+  rust_files -exec grep -liE "$html" {} + |
+    while IFS= read -r file; do
+      code "$file" | grep -oiE "$html" | sed "s|^|$file: |"
+    done
+)"
+
+# 5. The lint for text outside the locale files stays on. A comment without a rule turns off all.
+if [ -d ui/src ]; then
+  report "The rule no-literal-text turned off:" \
+    "$(grep -rnE "no-literal-text|eslint-disable(-next-line|-line)?$s*(\*/|--|\$)" ui/src)"
 fi
 
 exit "$violations"

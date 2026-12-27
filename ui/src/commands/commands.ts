@@ -1,0 +1,54 @@
+import type { LucideIcon } from "lucide-react";
+import {
+  ArrowDownIcon, ArrowLeftIcon, ArrowUpIcon, BookmarkIcon, CheckIcon, ExternalLinkIcon, HouseIcon,
+  ListPlusIcon, RefreshCwIcon, RssIcon, SettingsIcon, TextIcon, Undo2Icon,
+} from "lucide-react";
+import type { Shortcut } from "../keyboard/shortcuts";
+import type en from "../locales/en.json";
+
+export type CommandId = keyof typeof en.commands.names;
+
+export type Command = {
+  id: CommandId;
+  icon: LucideIcon;
+  /** The first one is shown. */
+  keys: Shortcut[];
+  /** Whether holding the key down runs it again. */
+  repeats?: boolean;
+  enabled: boolean;
+  /** For commands that switch something on and off. */
+  pressed?: boolean;
+  run: () => void;
+};
+
+export type Commands = Record<CommandId, Command>;
+
+type Fixed = Pick<Command, "icon" | "keys" | "repeats">;
+
+/** Every action, in the order of the menu. A new one needs a name in `commands.names`. */
+const fixed: Record<CommandId, Fixed> = {
+  next: { icon: ArrowDownIcon, keys: ["j"], repeats: true },
+  previous: { icon: ArrowUpIcon, keys: ["k"], repeats: true },
+  open: { icon: TextIcon, keys: ["enter"] },
+  back: { icon: ArrowLeftIcon, keys: ["escape"] },
+  done: { icon: CheckIcon, keys: ["e"] },
+  undo: { icon: Undo2Icon, keys: ["z", "mod+z"] },
+  save: { icon: BookmarkIcon, keys: ["s"] },
+  original: { icon: ExternalLinkIcon, keys: ["o"] },
+  show_more: { icon: ListPlusIcon, keys: [] },
+  refresh: { icon: RefreshCwIcon, keys: ["r"] },
+  home: { icon: HouseIcon, keys: [] },
+  saved: { icon: BookmarkIcon, keys: [] },
+  feeds: { icon: RssIcon, keys: [] },
+  settings: { icon: SettingsIcon, keys: ["mod+,"] },
+};
+
+const commandIds = Object.keys(fixed) as CommandId[];
+
+/** Joins what an action does now with what never changes about it. */
+export function makeCommands(
+  actions: Record<CommandId, Pick<Command, "run" | "pressed"> & { enabled?: boolean }>,
+): Commands {
+  const entries = commandIds.map((id) => [id, { id, enabled: true, ...fixed[id], ...actions[id] }]);
+  return Object.fromEntries(entries) as Commands;
+}

@@ -1,0 +1,53 @@
+[package]
+name = "feedstone-desktop"
+description = "The feedstone app: a thin Tauri shell over feedstone-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "feedstone"
+path = "src/main.rs"
+
+# macOS makes menus only on the main thread, and the usual test runner uses others.
+[[test]]
+name = "menu"
+harness = false
+
+# The same for a real window.
+[[test]]
+name = "window"
+harness = false
+
+[build-dependencies]
+tauri-build = { version = "2.8.1", features = [] }
+
+[dependencies]
+feedstone-core = { path = "../core" }
+jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
+# On Windows, asks the system directly instead of starting PowerShell.
+open = { version = "5.4", features = ["shellexecute-on-windows"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sys-locale = "0.3"
+# Exact: newer versions on crates.io are 3.0 alphas.
+tauri = { version = "=2.13.1", features = [] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+url = "2"
+uuid = "1"
+
+# Lets the window have a proxy of its own.
+[target.'cfg(target_os = "macos")'.dependencies]
+tauri = { version = "=2.13.1", features = ["macos-proxy"] }
+
+[dev-dependencies]
+feedstone-core = { path = "../core", features = ["ts"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
+tauri = { version = "=2.13.1", features = ["test"] }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+ts-rs = "12"
+wiremock = "0.6"

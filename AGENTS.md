@@ -35,6 +35,16 @@ These hold for every change. If a task seems to need an exception, stop and ask 
 - `docs/decisions.md`: what was decided and why. Read before proposing a different approach.
 - `docs/glossary.md`: the project's words. Read before naming a type, table, command or label.
 
+## Commands
+
+- `cargo test -p feedstone-core`: every test of core. Add `--test pipeline` for one file.
+- `cargo test -p feedstone-desktop`: every test of the app. Add `UPDATE_TYPES=1` in front after changing a type that the UI uses.
+- In `ui/`: `pnpm install` once, then `pnpm test`, `pnpm lint` and `pnpm typecheck`.
+- `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `scripts/check-rules.sh`: the other checks CI runs.
+- `cargo run -p feedstone-core --example read -- <link>`: subscribes to a real site and prints its newest articles.
+- In `ui/`, `pnpm tauri dev`: runs the app. It uses the same data folder as the installed app, `~/Library/Application Support/dev.feedstone.app`.
+- In `ui/`, `pnpm tauri build -- --locked`: builds the app and its dmg into `target/release/bundle/`.
+
 ## Finishing a change
 
 After implementing each task or milestone, always run the `simplify` skill on its changes, before review. Then rerun the tests and commit what it improved. Keep the rules above, planned interfaces and hostile test cases intact when simplifying.

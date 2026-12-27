@@ -1,0 +1,27 @@
+import { useTranslation } from "react-i18next";
+import { ArticleList } from "../home/ArticleList";
+import { ArticlePane } from "../home/ArticlePane";
+import { Message } from "../home/Message";
+import { shortcutLabel } from "../keyboard/shortcuts";
+import type { LayoutProps } from "./types";
+
+/** An open article sits beside the list. */
+export function ThreePanes({ list, selection, commands, Reader }: LayoutProps) {
+  const { t } = useTranslation();
+  return (
+    <>
+      <div className="w-[340px] shrink-0 border-e max-[1000px]:w-[260px]">
+        <ArticleList list={list} selection={selection} commands={commands} compact />
+      </div>
+      <div className="min-w-0 flex-1">
+        {selection.openId !== null ? (
+          <ArticlePane selection={selection} commands={commands} Reader={Reader} />
+        ) : (
+          selection.selectedId !== null && (
+            <Message text={t("layouts.nothing_open", { key: shortcutLabel(commands.open.keys[0]!) })} />
+          )
+        )}
+      </div>
+    </>
+  );
+}

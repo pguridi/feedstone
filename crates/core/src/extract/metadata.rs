@@ -5,12 +5,14 @@ use std::collections::HashMap;
 use std::slice;
 
 use dom_smoothie::dom_query::{Document, NodeData, NodeRef};
-use jiff::{SignedDuration, Timestamp, civil, fmt::rfc2822, tz::Offset};
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use unicode_normalization::char::is_combining_mark;
 use url::Url;
 use whatlang::Lang;
+
+use super::date::read_date;
 
 /// Longest text kept for each field, in characters.
 const MAX_TITLE: usize = 500;
@@ -52,6 +54,10 @@ pub enum Origin {
 pub struct Sourced<T> {
     pub value: T,
     pub origin: Origin,
+}
+
+pub(crate) fn value<T>(field: &Option<Sourced<T>>) -> Option<&T> {
+    field.as_ref().map(|field| &field.value)
 }
 
 /// When something happened to an article.
@@ -200,6 +206,47 @@ pub fn page_metadata(doc: &Document, url: &Url, text: &str) -> Metadata {
     }
 }
 
+/// What a feed says about one item, before any check.
+#[derive(Default)]
+pub(crate) struct FeedValues<'a> {
+    pub title: Option<String>,
+    pub authors: Vec<String>,
+    pub published: Option<ArticleDate>,
+    pub updated: Option<ArticleDate>,
+    pub description: Option<&'a str>,
+    pub image: Option<&'a str>,
+    pub language: Option<&'a str>,
+    pub site_name: Option<&'a str>,
+}
+
+/// Applies the checks for pages to what a feed says. `url` is the feed's address, and `text` the
+/// item's plain text.
+pub(crate) fn feed_metadata(values: FeedValues, url: &Url, text: &str) -> Metadata {
+    fn sourced<T>(value: Option<T>) -> Option<Sourced<T>> {
+        let origin = Origin::Feed;
+        value.map(|value| Sourced { value, origin })
+    }
+    let date = |date: Option<ArticleDate>| sourced(date.filter(|date| date.at >= EARLIEST));
+    let short = |text: Option<&str>, max| sourced(text.and_then(|text| plain(text, max)));
+
+    let published = date(values.published);
+    Metadata {
+        title: short(values.title.as_deref(), MAX_TITLE),
+        authors: sourced(author_names(values.authors)),
+        updated: best_update(date(values.updated), &published),
+        published,
+        description: short(values.description, MAX_DESCRIPTION),
+        image: sourced(values.image.and_then(|link| web_link(url, link))),
+        language: choose_language(
+            sourced(values.language.and_then(language_tag)),
+            detect_language(text),
+        ),
+        site_name: short(values.site_name, MAX_NAME),
+        word_count: count_words(text),
+        ..Metadata::default()
+    }
+}
+
 /// Combines what a page and its feed say about one article.
 pub fn merge(page: Metadata, feed: Metadata) -> Metadata {
     let published = best_date(page.published.into_iter().chain(feed.published));
@@ -228,11 +275,11 @@ pub fn merge(page: Metadata, feed: Metadata) -> Metadata {
     }
 }
 
-/// The date to order by. A missing or future date must not keep an article at the top.
+/// The date to order by: when it was published or, when only that is known, last changed. A missing
+/// or future date must not keep an article at the top.
 pub fn sort_date(m: &Metadata, first_seen: Timestamp) -> Timestamp {
-    m.published
-        .as_ref()
-        .map_or(first_seen, |published| published.value.at.min(first_seen))
+    let date = m.published.as_ref().or(m.updated.as_ref());
+    date.map_or(first_seen, |date| date.value.at.min(first_seen))
 }
 
 /// The best value a page gives. Markup is searched only when nothing better was found.
@@ -394,11 +441,11 @@ fn is_line(node: &NodeRef) -> bool {
 }
 
 /// At most `max` bytes from the start of a text.
-pub(super) fn start_of(text: &str, max: usize) -> &str {
+pub(crate) fn start_of(text: &str, max: usize) -> &str {
     &text[..text.floor_char_boundary(max)]
 }
 
-fn count_words(text: &str) -> u32 {
+pub(crate) fn count_words(text: &str) -> u32 {
     let words = text
         .split_whitespace()
         .filter(|word| word.contains(char::is_alphanumeric));
@@ -442,23 +489,13 @@ fn is_domain(name: &str) -> bool {
     common || (name.split('.').all(labels) && ending.chars().all(char::is_lowercase))
 }
 
-/// A date from `EARLIEST` on. Without an offset it is read as UTC, and is not exact.
+/// A date from `EARLIEST` on.
 fn date(text: &str) -> Option<ArticleDate> {
-    let text = text.trim();
-    let with_offset = text
-        .parse()
-        .or_else(|_| rfc2822::DateTimeParser::new().parse_timestamp(text));
-    let (at, exact) = match with_offset {
-        Ok(at) => (at, true),
-        Err(_) => {
-            let local = text.parse::<civil::DateTime>().ok()?;
-            (Offset::UTC.to_timestamp(local).ok()?, false)
-        }
-    };
-    (at >= EARLIEST).then_some(ArticleDate { at, exact })
+    read_date(text).filter(|date| date.at >= EARLIEST)
 }
 
-fn web_link(base: &Url, link: &str) -> Option<Url> {
+/// A link made absolute, if it is http or https and not too long.
+pub(crate) fn web_link(base: &Url, link: &str) -> Option<Url> {
     let link = link.trim();
     if link.is_empty() || link.len() > MAX_LINK {
         return None;
@@ -482,7 +519,7 @@ fn site(url: &Url) -> (&str, Option<u16>) {
 
 /// Whether two links share a host, ignoring `www.`. Subdomains count as other sites, because on
 /// shared hosts they belong to other people.
-fn same_site(a: &Url, b: &Url) -> bool {
+pub(crate) fn same_site(a: &Url, b: &Url) -> bool {
     site(a) == site(b)
 }
 
@@ -511,6 +548,11 @@ pub(crate) fn without_tracking(url: &Url) -> Url {
     url.set_query((!kept.is_empty()).then_some(&kept));
     url.set_fragment(None);
     url
+}
+
+/// Whether two links lead to the same page. See `page_key`.
+pub(crate) fn same_page(a: &Url, b: &Url) -> bool {
+    page_key(a) == page_key(b)
 }
 
 /// Equal for two links to the same page, ignoring the scheme, `www.`, a last slash, the fragment

@@ -1,0 +1,85 @@
+//! What the tests of the store share.
+
+use std::fs;
+use std::path::PathBuf;
+
+use feedstone_core::blocks::{Block, BlockKind, Inline, plain_text};
+use feedstone_core::extract::metadata::{Metadata, Origin, Sourced};
+use feedstone_core::store::{NewItem, Store};
+use rusqlite::Connection;
+use url::Url;
+use uuid::Uuid;
+
+/// A store in its own folder, which is removed afterwards.
+pub struct TestStore {
+    pub folder: PathBuf,
+    pub store: Store,
+}
+
+impl TestStore {
+    pub fn new() -> Self {
+        let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
+        fs::create_dir(&folder).unwrap();
+        let store = Store::open(&folder.join("test.db")).unwrap();
+        TestStore { folder, store }
+    }
+
+    /// Opens the same file again, as after a restart.
+    pub fn reopened(&self) -> Store {
+        Store::open(&self.folder.join("test.db")).unwrap()
+    }
+
+    /// The database itself, to make what the app does not, such as damage.
+    pub fn sql(&self) -> Connection {
+        Connection::open(self.folder.join("test.db")).unwrap()
+    }
+
+    /// Changes the file from outside the app, as damage or another version of the app could.
+    pub fn change(&self, sql: &str) {
+        assert!(self.sql().execute(sql, []).unwrap() > 0, "{sql}");
+    }
+
+    pub fn feed(&self, name: &str) -> Uuid {
+        let link = url(&format!("https://{name}.example/feed"));
+        self.store.add_feed(&link, name, None).unwrap()
+    }
+}
+
+impl Drop for TestStore {
+    fn drop(&mut self) {
+        // Windows refuses while the database is open; the system cleans up its temporary folder.
+        let _ = fs::remove_dir_all(&self.folder);
+    }
+}
+
+pub fn url(link: &str) -> Url {
+    Url::parse(link).unwrap()
+}
+
+pub fn sourced<T>(value: T, origin: Origin) -> Option<Sourced<T>> {
+    Some(Sourced { value, origin })
+}
+
+pub fn paragraph(text: String) -> Vec<Block> {
+    let text = vec![Inline::Text(text)];
+    let kind = BlockKind::Paragraph { text };
+    vec![Block { id: 0, kind }]
+}
+
+/// An item with a title and a paragraph, whose link is made from its key.
+pub fn item(feed_id: Uuid, key: &str) -> NewItem {
+    let blocks = paragraph(format!("Text of {key}"));
+    NewItem {
+        feed_id,
+        item_key: key.into(),
+        link: Some(url(&format!("https://news.example/{key}"))),
+        metadata: Metadata {
+            title: sourced(key.into(), Origin::Feed),
+            ..Metadata::default()
+        },
+        tags: vec![],
+        text: plain_text(&blocks),
+        blocks,
+        is_excerpt: false,
+    }
+}

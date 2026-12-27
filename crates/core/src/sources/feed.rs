@@ -1,1 +1,420 @@
-//! The RSS, Atom and JSON Feed source.
+//! RSS, Atom and JSON Feed.
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+
+use feed_rs::model::{Entry, Feed, FeedType, Link, MediaObject, Person, Text};
+use feed_rs::parser::Builder;
+use jiff::{ZonedDateTime, tz::TimeZone};
+use url::Url;
+
+use super::excerpt::{Extent, ItemText, are_excerpts};
+use super::json::trim_json;
+use super::trim::{MAX_AUTHORS_READ, NOT_AN_ADDRESS, Trimmed, join_surrogates, trim_xml};
+use super::{ParsedFeed, ParsedItem, Source, SourceError};
+use crate::blocks::{Block, fit, plain_text};
+use crate::extract::convert::convert_html;
+use crate::extract::date::read_date;
+use crate::extract::metadata::{
+    ArticleDate, FeedValues, feed_metadata, start_of, web_link, without_tracking,
+};
+use crate::fetch::{Request, Response};
+use crate::hash::fnv1a;
+
+const MAX_BYTES: usize = 10_000_000;
+/// Longest address that relative links in content are resolved against, in bytes. Every such link
+/// repeats it.
+const MAX_BASE: usize = 500;
+/// Longest key, in bytes. Every item is stored with one.
+const MAX_KEY: usize = 500;
+/// Memory for the content of a whole feed, in bytes. Repeated addresses and very short paragraphs
+/// make it many times as long as the feed.
+const MAX_CONTENT: usize = 80_000_000;
+/// The part of it that images and other media leave free, so that every item can have its text.
+const FOR_TEXT: usize = MAX_CONTENT / 2;
+
+/// Any address that answers with a feed.
+pub struct FeedSource;
+
+impl Source for FeedSource {
+    fn id(&self) -> &'static str {
+        "feed"
+    }
+
+    fn recognises(&self, link: &Url) -> bool {
+        matches!(link.scheme(), "http" | "https")
+    }
+
+    fn plan(&self, link: &Url) -> Vec<Request> {
+        vec![Request {
+            url: link.clone(),
+            max_bytes: MAX_BYTES,
+            etag: None,
+            last_modified: None,
+        }]
+    }
+
+    fn parse(&self, response: &Response) -> Result<ParsedFeed, SourceError> {
+        let body = response.body.trim_start_matches('\u{feff}').trim_start();
+        let (body, has_items, json_authors) = if body.starts_with('{') {
+            let (json, authors) = trim_json(body)?;
+            (json, false, authors)
+        } else {
+            let Trimmed { xml, has_items } = trim_xml(body, response.final_url.as_str().len())?;
+            (xml, has_items, vec![])
+        };
+        let url = &response.final_url;
+        let mut feed = Builder::new()
+            .base_uri(Some(url))
+            // `convert_html` is the only path from HTML to blocks.
+            .sanitize_content(false)
+            .timestamp_parser(feed_date)
+            // The usual one gives a random ID to an item without a link. See `key`.
+            .id_generator(|_, _, _| String::new())
+            .build()
+            .parse(body.as_bytes())
+            .map_err(|_| SourceError::Malformed)?;
+        // Large, and not needed while the items are converted.
+        drop(body);
+
+        let entries = std::mem::take(&mut feed.entries);
+        // An old format whose elements have other names, such as Atom 0.3.
+        if entries.is_empty() && (has_items || feed.title.is_none()) {
+            return Err(SourceError::Malformed);
+        }
+        // Checked here once, because these can be very long and every item gets them.
+        let shared = FeedValues {
+            title: feed
+                .title
+                .as_ref()
+                .map(|title| title_text(title, &feed, url)),
+            // Items of an Atom feed without an author have the feed's. RSS has no such rule.
+            authors: match feed.feed_type {
+                FeedType::Atom => names(&feed.authors, url),
+                _ => json_authors,
+            },
+            language: feed.language.as_deref(),
+            ..FeedValues::default()
+        };
+        let shared = feed_metadata(shared, url, "");
+        let channel = Channel {
+            url,
+            title: shared.title.map_or(String::new(), |title| title.value),
+            authors: shared.authors.map_or(vec![], |authors| authors.value),
+            language: shared.language.map(|language| language.value),
+            feed: &feed,
+        };
+        let mut room = MAX_CONTENT;
+        let items = entries.into_iter();
+        let items = items.map(|entry| channel.item(entry, &mut room));
+        let (mut items, parts, extents): (Vec<_>, Vec<_>, Vec<_>) = items.collect();
+        let excerpts = are_excerpts(&extents);
+        for (item, key) in items.iter_mut().zip(keys(parts)) {
+            item.key = key;
+        }
+        for ((item, (_, has_content)), is_excerpt) in items.iter_mut().zip(extents).zip(excerpts) {
+            item.is_excerpt = is_excerpt;
+            if !has_content && !is_excerpt {
+                // It is the article itself.
+                item.metadata.description = None;
+            }
+        }
+        Ok(ParsedFeed {
+            items,
+            // Some feeds give their own address as the site's.
+            site: main_link(&feed.links, url).filter(|site| site != url),
+            title: channel.title,
+        })
+    }
+}
+
+/// What the items of one feed share.
+struct Channel<'a> {
+    /// The feed's address.
+    url: &'a Url,
+    title: String,
+    authors: Vec<String>,
+    language: Option<String>,
+    feed: &'a Feed,
+}
+
+impl Channel<'_> {
+    /// An item, with what decides its key and whether it is an excerpt: the parts of the key, how
+    /// much of the text it seems to have, and whether it has content besides a description. `room`
+    /// is what the content of this and later items may take.
+    fn item(&self, entry: Entry, room: &mut usize) -> (ParsedItem, Vec<String>, (Extent, bool)) {
+        let own_link = main_link(&entry.links, self.url);
+        let link = own_link.clone().or_else(|| self.link_in_id(&entry.id));
+        let page = link.as_ref().unwrap_or(self.url);
+        let mut base = entry
+            .base
+            .as_deref()
+            .and_then(|base| web_link(page, base))
+            .unwrap_or_else(|| page.clone());
+        if base.as_str().len() > MAX_BASE
+            && let Ok(root) = base.join("/")
+        {
+            base = root;
+        }
+
+        let to_blocks = |html: Option<Cow<str>>| html.map_or(vec![], |html| blocks(&html, &base));
+        let mut summary = to_blocks(entry.summary.as_ref().map(|text| match self.is_rss() {
+            true => Cow::from(&text.content),
+            false => html(text),
+        }));
+        let content = to_blocks(self.content(&entry));
+        if summary.is_empty() && content.is_empty() {
+            let mut media = entry.media.iter();
+            let description = media.find_map(|media| media.description.as_ref());
+            summary = to_blocks(description.map(media_html));
+        }
+        let summary_text = plain_text(&summary);
+        let has_content = !content.is_empty();
+        let content_text = has_content.then(|| plain_text(&content));
+        let text = content_text.as_deref().unwrap_or(&summary_text);
+
+        let published = entry.published.as_ref().map(article_date);
+        let updated = entry.updated.as_ref().map(article_date);
+        let mut authors = names(&entry.authors, self.url);
+        if authors.is_empty() {
+            authors.clone_from(&self.authors);
+        }
+        let metadata = feed_metadata(
+            FeedValues {
+                title: entry
+                    .title
+                    .as_ref()
+                    .map(|title| title_text(title, self.feed, self.url)),
+                authors,
+                published,
+                // For RSS, `feed-rs` copies the first date into the second.
+                updated: updated.filter(|_| !self.is_rss() || updated != published),
+                description: Some(&summary_text),
+                image: image(&entry.media),
+                language: entry.language.as_deref().or(self.language.as_deref()),
+                site_name: Some(&self.title),
+            },
+            self.url,
+            text,
+        );
+        let key_parts = self.key_parts(&entry, own_link.as_ref(), text);
+        let mut blocks = if has_content { content } else { summary };
+        let item_text = ItemText {
+            blocks: &blocks,
+            text,
+            words: metadata.word_count,
+            has_title: metadata.title.is_some(),
+            description: has_content.then_some(&summary_text),
+        };
+        let mut extent = item_text.extent();
+        if fit(&mut blocks, room, FOR_TEXT) {
+            extent = Extent::Cut;
+        }
+
+        let item = ParsedItem {
+            key: String::new(),
+            link,
+            metadata,
+            raw_tags: entry.categories.into_iter().map(|tag| tag.term).collect(),
+            blocks,
+            is_excerpt: false,
+        };
+        (item, key_parts, (extent, has_content))
+    }
+
+    /// The address in an RSS item's `guid`, unless the feed says that it is none.
+    fn link_in_id(&self, id: &str) -> Option<Url> {
+        // Joined to the feed's address, any text would be a link.
+        let is_address = self.is_rss() && !id.starts_with(NOT_AN_ADDRESS) && Url::parse(id).is_ok();
+        is_address.then(|| web_link(self.url, id))?
+    }
+
+    /// What tells the item from others, in the order in which it is needed: its ID, its link, its
+    /// title or how its text begins, its date and, without a title, its whole text. See `keys`.
+    fn key_parts(&self, entry: &Entry, link: Option<&Url>, text: &str) -> Vec<String> {
+        let title = entry.title.as_ref().map(|title| title.content.as_str());
+        // Entries without a title may all begin with the same words, so there the whole text counts.
+        let text_hash = title
+            .is_none()
+            .then(|| format!("{:016x}", fnv1a(text.as_bytes())));
+        let title: String = title.unwrap_or(text).chars().take(200).collect();
+        let date = entry.published.as_ref().map(ZonedDateTime::timestamp);
+        let date = date.map_or(String::new(), |date| date.to_string());
+        let link = link.map(|link| String::from(without_tracking(link)));
+        let id = Some(id(entry)).filter(|id| !id.is_empty());
+        if id.is_none() && link.is_none() {
+            let start = [format!("{date} {title}")];
+            return start.into_iter().chain(text_hash).collect();
+        }
+        let page = id.map(limited).into_iter().chain(link);
+        page.chain([title, date]).chain(text_hash).collect()
+    }
+
+    fn is_rss(&self) -> bool {
+        is_rss(self.feed)
+    }
+
+    /// The item's full content as HTML. Images and other data in `content` are left out.
+    fn content<'e>(&self, entry: &'e Entry) -> Option<Cow<'e, str>> {
+        let content = entry.content.as_ref()?;
+        let body = content.body.as_deref()?;
+        match content.content_type.as_str() {
+            // `feed-rs` gives plain Atom content as HTML, but not that of a JSON Feed.
+            "text/plain" if self.feed.feed_type == FeedType::JSON => Some(paragraphs(body).into()),
+            kind if kind.starts_with("text/") || kind.contains("html") => Some(body.into()),
+            _ => None,
+        }
+    }
+}
+
+/// The first part of each item, with as many more as it takes to tell it from the others. An item
+/// that is alone keeps its key when its title changes.
+fn keys(parts: Vec<Vec<String>>) -> Vec<String> {
+    let mut parts: Vec<_> = parts.into_iter().map(Vec::into_iter).collect();
+    let mut keys: Vec<_> = parts.iter_mut().filter_map(Iterator::next).collect();
+    loop {
+        let mut seen = HashMap::new();
+        for key in &keys {
+            *seen.entry(key.clone()).or_insert(0) += 1;
+        }
+        let mut is_done = true;
+        for (key, parts) in keys.iter_mut().zip(&mut parts) {
+            if seen[key] > 1
+                && let Some(part) = parts.next()
+            {
+                *key = format!("{key} {part}");
+                is_done = false;
+            }
+        }
+        if is_done {
+            return keys.iter().map(|key| limited(key)).collect();
+        }
+    }
+}
+
+/// A key within its limit. A hash stands for the rest.
+fn limited(key: &str) -> String {
+    if key.len() <= MAX_KEY {
+        return key.to_string();
+    }
+    let hash = format!(" {:016x}", fnv1a(key.as_bytes()));
+    start_of(key, MAX_KEY - hash.len()).to_string() + &hash
+}
+
+fn id(entry: &Entry) -> &str {
+    entry.id.trim_start_matches(NOT_AN_ADDRESS).trim()
+}
+
+fn is_rss(feed: &Feed) -> bool {
+    !matches!(feed.feed_type, FeedType::Atom | FeedType::JSON)
+}
+
+/// A title as text. RSS does not say whether titles are HTML: most are text with entities, so tags
+/// in them stay visible.
+fn title_text(title: &Text, feed: &Feed, url: &Url) -> String {
+    let html = match is_rss(feed) {
+        true => title.content.replace('<', "&lt;").into(),
+        false => html(title),
+    };
+    plain_text(&blocks(&html, url))
+}
+
+fn blocks(html: &str, base: &Url) -> Vec<Block> {
+    convert_html(&join_surrogates(html), base)
+}
+
+/// The description of a video or episode as HTML. Many are HTML without saying so.
+fn media_html(text: &Text) -> Cow<'_, str> {
+    let has_tags = ["</", "<br", "<p>"]
+        .iter()
+        .any(|tag| text.content.contains(tag));
+    match has_tags {
+        true => Cow::from(&text.content),
+        false => html(text),
+    }
+}
+
+/// Text from Atom or a JSON Feed, which say what it is, as HTML.
+fn html(text: &Text) -> Cow<'_, str> {
+    match text.content_type.as_str() {
+        "text/plain" => paragraphs(&text.content).into(),
+        _ => Cow::from(&text.content),
+    }
+}
+
+/// Plain text as HTML, where an empty line separates paragraphs.
+fn paragraphs(text: &str) -> String {
+    let escaped = text.replace('&', "&amp;").replace('<', "&lt;");
+    let mut html = String::from("<p>");
+    for line in escaped.lines() {
+        html.push_str(line);
+        html.push_str(match line.trim().is_empty() {
+            true => "<p>",
+            false => "<br>",
+        });
+    }
+    html
+}
+
+/// The first link to the page itself, and not to comments, files or the feed.
+fn main_link(links: &[Link], base: &Url) -> Option<Url> {
+    links
+        .iter()
+        .filter(|link| {
+            let kind = link.media_type.as_deref();
+            link.target.is_none()
+                && link.rel.as_deref().is_none_or(|rel| rel == "alternate")
+                && kind.is_none_or(|kind| kind.contains("html"))
+        })
+        .find_map(|link| web_link(base, &link.href))
+}
+
+fn names(people: &[Person], base: &Url) -> Vec<String> {
+    let names = people.iter().filter_map(|person| person.name.as_deref());
+    names
+        .take(MAX_AUTHORS_READ)
+        .map(|name| name_text(name, base))
+        .collect()
+}
+
+/// A name as text. Some RSS feeds have HTML around it.
+fn name_text(name: &str, base: &Url) -> String {
+    match name.contains('<') {
+        true => plain_text(&blocks(name, base)),
+        false => name.to_string(),
+    }
+}
+
+/// The first attached image, or else the preview of a video or episode.
+fn image(media: &[MediaObject]) -> Option<&str> {
+    let files = media.iter().flat_map(|media| &media.content);
+    let mut images = files.filter(|file| {
+        // The images of a JSON Feed have no type.
+        let kind = file.content_type.as_ref();
+        kind.is_none_or(|kind| kind.as_str().starts_with("image/"))
+    });
+    let mut previews = media.iter().flat_map(|media| &media.thumbnails);
+    images
+        .find_map(|file| file.url.as_ref().map(Url::as_str))
+        .or_else(|| previews.next().map(|preview| preview.image.uri.as_str()))
+}
+
+/// Passes a date through `feed-rs`, which has no place for `exact`. The unknown time zone marks a
+/// date that is not.
+fn feed_date(text: &str) -> Option<ZonedDateTime> {
+    let date = read_date(text)?;
+    let mark = if date.exact {
+        TimeZone::UTC
+    } else {
+        TimeZone::unknown()
+    };
+    Some(date.at.to_zoned_datetime(mark))
+}
+
+/// Undoes the mark that `feed_date` makes.
+fn article_date(date: &ZonedDateTime) -> ArticleDate {
+    ArticleDate {
+        at: date.timestamp(),
+        exact: !date.time_zone().is_unknown(),
+    }
+}

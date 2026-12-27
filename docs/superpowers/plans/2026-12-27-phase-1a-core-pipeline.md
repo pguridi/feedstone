@@ -23,7 +23,7 @@
 - Dependencies: permissive, or MPL-2.0 unmodified. No GPL or AGPL.
 - Never open the source of Chaski or Folo. No code is copied from `spikes/`; it may be read for ideas.
 - Saved web pages are other people's work: keep them in the git-ignored `testset/`. Only links and short expected quotes are committed.
-- Limits: feed 10 MB, page 5 MB (both after decompression), 30 seconds, 5 redirects, 500 items per feed, 100 levels of nesting, 50,000 blocks per article.
+- Limits: feed 10 MB, page 5 MB (both after decompression), 30 seconds, 5 redirects, 500 items per feed, 100 levels of nesting, 50,000 blocks and 200,000 parts per article, 150,000 tags and 150,000 attributes per page.
 - Tags: at most 10 per article, 40 characters each. Site-wide: on more than half of a feed's recent items, with at least 10 items.
 - User agent: `feedstone/0.1`. No personal details in any request.
 
@@ -77,7 +77,7 @@ pub fn plain_text(blocks: &[Block]) -> String;
 pub enum ExtractError { NoArticle, BotCheck, TooLarge, TooDeep }   // in extract/mod.rs; Task 3 uses it too
 pub fn parse_page(html: &str) -> Result<Document, ExtractError>;    // in extract/mod.rs
 pub fn convert(doc: &Document, base: &Url, keep: &dyn Fn(NodeId) -> bool) -> Vec<Block>;
-pub fn convert_html(html: &str, base: &Url) -> Vec<Block>;          // everything kept; plain text if TooDeep
+pub fn convert_html(html: &str, base: &Url) -> Vec<Block>;          // everything kept; plain text if TooDeep or TooLarge
 ```
 
 All types derive `Serialize`, `Deserialize`, `Clone`, `Debug`, `PartialEq`. `NodeId` and `Document` are the ones from `dom_smoothie::dom_query`. `convert` takes the parsed document, so the IDs that `keep` receives belong to the same tree.
@@ -120,9 +120,12 @@ All types derive `Serialize`, `Deserialize`, `Clone`, `Debug`, `PartialEq`. `Nod
   | Formatting tags HTML re-creates | 200,000, more for long attributes | `TooDeep` |
   | Parser steps over attributes, open elements and formatting | 100 million | `TooDeep` |
   | Different names of 8 or more bytes | 20,000 | `TooDeep` |
+  | Tags in a page, counted as `<` | 150,000 | `TooLarge`; `convert_html` keeps the text |
+  | Attributes in the tree of a page | 150,000 | the same |
   | Depth in `convert` | 100 | only text |
   | Containers inside each other | 16 | their content, without the container |
   | Blocks per article, counting nested ones | 50,000 | the rest is left out |
+  | Parts per article: blocks, list items, rows, cells and pieces of text | 200,000 | the rest is left out |
   | Work in `convert`: 1 per element searched, 1 per byte of each link made or copied | 16 million | text stays; further links and media are left out |
 - [x] **Step 4:** Run again. Expected: PASS.
 - [x] **Step 5:** Add a test that runs `convert` on 20,000 random strings built from tag fragments with a fixed seed, asserting no panic and only http, https or mailto links. Run it. Expected: PASS in under 30 seconds.
@@ -232,11 +235,19 @@ pub fn clean_tags(raw: impl IntoIterator<Item = String>) -> Vec<PublisherTag>;
 pub struct Store { /* private */ }
 pub struct NewItem { pub feed_id: Uuid, pub item_key: String, pub link: Option<Url>,
     pub metadata: Metadata, pub tags: Vec<PublisherTag>, pub blocks: Vec<Block>, pub text: String }
+pub struct Feed { pub id: Uuid, pub url: Url, pub title: String }   // Debug leaves out the address
+pub enum ContentSource { Feed, Page }
+pub struct Skipped { pub articles: usize, pub feeds: usize }
+pub struct FeedVersion(/* private */);                              // Copy, PartialEq
 pub enum Saved { Created(Uuid), Updated(Uuid), Unchanged(Uuid) }
 impl Store {
     pub fn open(path: &Path) -> Result<Store, StoreError>;
     pub fn add_feed(&self, url: &Url, title: &str) -> Result<Uuid, StoreError>;
+    pub fn feed(&self, id: Uuid) -> Result<Option<Feed>, StoreError>;
+    pub fn feeds(&self) -> Result<Vec<Feed>, StoreError>;
     pub fn save_item(&self, item: NewItem) -> Result<Saved, StoreError>;
+    pub fn save_page(&self, article: Uuid, loaded_for: FeedVersion, metadata: Metadata,
+        tags: Vec<PublisherTag>, blocks: Vec<Block>, text: String) -> Result<(), StoreError>;
     pub fn article(&self, id: Uuid) -> Result<Option<Article>, StoreError>;
     pub fn latest(&self, limit: u32) -> Result<Vec<ArticleSummary>, StoreError>;
     pub fn mark_read(&self, id: Uuid) -> Result<(), StoreError>;
@@ -246,17 +257,36 @@ impl Store {
 pub fn normalize_link(url: &Url) -> String;
 ```
 
-`Article` holds the ID, metadata, tags and blocks. `ArticleSummary` holds the ID, title, site name, sort date and read state. Both list only tags that are not site-wide.
+`Article` holds the ID, feed ID, item key, link, metadata, tags, blocks, `content_source: ContentSource`, `page_outdated: bool` and `feed_version: FeedVersion`. `ArticleSummary` holds the ID, title, site name, sort date, read state and tags. Both list only tags that are not site-wide.
 
-Tables: about articles `feed`, `article`, `article_content`, `article_author`, `article_tag`, `item`; about the user `subscription`, `item_state`; local `fetch_state`. User tables have a UUIDv7 ID, `updated_at`, `device_id` and `deleted_at`. `item` links a feed's entry to an article, so 1c can merge sources without a new design.
+An article has two stored versions, what its feed says and what its page says, each with its own metadata, tags, blocks and text. Neither replaces the other. `item` stores a fingerprint of the feed's last entry (normalized link, metadata, tags and blocks), and `save_item` compares with that.
 
-Notes from Task 2: `convert` asks `keep` about every element and text node, and `false` drops it with everything inside. `parse_page` does not check the size and never returns `TooLarge`: the fetch limit covers that.
+`save_page` receives the raw values of the page, not combined with the feed's. `article()` combines both when reading: metadata through `merge`, the feed's tags and then the page's, and the blocks of the version that `more_complete` prefers, with its word count. The title, site name, sort date and authors that lists use are worked out again on every save. So an edit in the feed shows at once. Only the feed's tags count for the site-wide rule, and a hidden tag stays stored.
 
-- [ ] **Step 1:** Write failing tests: saved metadata, origins, authors in order, tags and blocks read back equal; the same item twice is `Unchanged`; an edited item is `Updated` and stays read; a new item ID with the same normalized link gives no second article; `normalize_link` removes `utm_*`, `fbclid` and the fragment but keeps `?id=5`; a title of `'); DROP TABLE article;--` reads back unchanged; a tag on 6 of 10 items is hidden and on 5 of 10 is shown, and with 9 items nothing is hidden; opening a version 1 database with a test-only second migration keeps the data and leaves a backup file beside it; if that migration fails, the version 1 data still opens; `latest` orders by `sort_date`.
-- [ ] **Step 2:** Run `cargo test -p feedstone-core --test store`. Expected: FAIL to compile.
-- [ ] **Step 3:** Implement. `normalize_link` builds on `extract::metadata::without_tracking`, which removes the fragment and tracking parameters. On open: WAL, foreign keys on, `SQLITE_DBCONFIG_DEFENSIVE` on, `SQLITE_DBCONFIG_TRUSTED_SCHEMA` off. Never enable extension loading. Site-wide tags are worked out when reading, over the feed's latest 50 items, so the rule can change without touching stored data.
-- [ ] **Step 4:** Run the tests and `scripts/check-rules.sh`. Expected: PASS.
-- [ ] **Step 5:** Commit `feat: store articles, metadata and read state`.
+`content_source` is `Page` once a page was saved, even when the feed's text is the more complete one, so that it is not loaded again each time. `loaded_for` is the `feed_version` of the `Article` for which the page was loaded. While it differs from the current one, `page_outdated` is true. When the page may then be that of another story, the article is shown as if it had no page: `content_source` is `Feed`, and `page_outdated` stays true. See the notes at the end of Task 8.
+
+An item belongs to the article of an earlier item of the same feed. The first match wins:
+
+1. The same ID, and clearly the same story: the same title, or the same link and the same known date.
+2. The normalized link and the title match, ignoring case and repeated spaces in the title, and the published dates are equal or one is missing. Without a title there is no such match.
+3. The same ID, unless it is clearly another story: the link leads to another page, the title or the date changed, and the date is not the same. That is a new article, and the old one stays as it is. When it may be another story but nobody can tell, the article is updated, unless it is saved.
+4. The same title and exact date, and a link that differs only in its query. Only for an ID that is new, and not when the document has two such entries.
+
+Items of one document that share an ID get different keys from the feed source: see Task 7.
+
+When an edited entry is clearly the same story (the same title, or the same page and date) and has less than half the letters that are stored, the stored blocks and text stay, and the rest is updated. Otherwise the new text wins, so a story never shows the text of another. A change in only the fragment or tracking parameters of a link is `Unchanged`, but the new link is stored.
+
+`latest` and `feeds` leave out rows that cannot be read. `Store::skipped() -> Skipped { articles, feeds }` tells how many the last call of each left out. An unchanged entry repairs a damaged article, and a damaged page counts as not loaded. A damaged link, title or date by which an item is matched, or a damaged `article_content.entry`, only counts as missing, so it never blocks its feed or its article.
+
+Tables: about articles `feed`, `article`, `article_content`, `article_author`, `article_tag`, `item`; about the user `subscription`, `item_state`; local `fetch_state` and `device`, which holds this device's ID. User tables have a UUIDv7 ID, `updated_at`, `device_id` and `deleted_at`. `item` links a feed's entry to an article, so 1c can merge sources without a new design.
+
+Notes from Task 2: `convert` asks `keep` about every element and text node, and `false` drops it with everything inside. `parse_page` returns `TooLarge` for a page with too many tags or attributes; its length in bytes is limited by the fetch.
+
+- [x] **Step 1:** Write failing tests: saved metadata, origins, authors in order, tags and blocks read back equal; the same item twice is `Unchanged`; an edited item is `Updated` and stays read; a new item ID with the same normalized link and title gives no second article, also when a feed changes all its IDs; ten podcast entries that link to one page, and changelog entries that differ only in the fragment, stay apart; `save_page` keeps the read state and the feed's version; after it, an unchanged entry is `Unchanged`, and an edited one shows its new title, date and tags at once, keeps the page and sets `page_outdated`, which the next `save_page` clears; a page loaded before an edit is saved but outdated; the more complete text is shown, also after either side changes; saving pages never changes which tags are site-wide; feeds, and an article's link, feed and item key, read back equal; `normalize_link` removes `utm_*`, `fbclid` and the fragment but keeps `?id=5`; a title of `'); DROP TABLE article;--` reads back unchanged; a tag on 6 of 10 items is hidden and on 5 of 10 is shown, and with 9 items nothing is hidden; opening a version 1 database with a test-only second migration keeps the data and leaves a backup file beside it; if that migration fails, the version 1 data still opens; `latest` orders by `sort_date`; episodes with one link and one title stay apart by date; an ID that comes back for another story gives a new article and keeps the old one; an excerpt never replaces the full text; a damaged article or feed is left out and counted, and an unchanged entry repairs the article; an unusable file or folder in the place of the backup does not stop the app from opening, but a failed backup stops the migration; a migration that breaks a reference changes nothing, but one that was broken before does not stop it; stories that share an ID or a link, one of them undated, are neither lost nor doubled over several refreshes; a story never shows the text of another with its ID; only the owner can read the database and its backups.
+- [x] **Step 2:** Run `cargo test -p feedstone-core --test store`. Expected: FAIL to compile.
+- [x] **Step 3:** Implement. `normalize_link` builds on `extract::metadata::without_tracking`, which removes the fragment and tracking parameters. On open: WAL, foreign keys on, `SQLITE_DBCONFIG_DEFENSIVE` on, `SQLITE_DBCONFIG_TRUSTED_SCHEMA` off. Never enable extension loading. The database and its backups are created for their owner only. A backup is written under another name and then renamed, and `PRAGMA foreign_key_check` runs before and after a migration, which fails only on new breaks. Site-wide tags are worked out when reading, over the feed's latest 50 items, so the rule can change without touching stored data.
+- [x] **Step 4:** Run the tests and `scripts/check-rules.sh`. Expected: PASS.
+- [x] **Step 5:** Commit `feat: store articles, metadata and read state`.
 
 ### Task 6: Safe fetching
 
@@ -307,11 +337,15 @@ pub fn discover(html: &str, base: &Url) -> Vec<Url>;
 
 A source receives no fetcher, store or key. That is what makes it plugin-shaped.
 
-- [ ] **Step 1:** Write failing tests: RSS, Atom and JSON Feed samples each give the title, link, authors, dates, tags and blocks expected; Atom `term` and RSS `category` both become tags; an item with only a short description has `is_excerpt = true`; a script in feed content never appears in blocks; an XML file with an external entity pointing to `file:///etc/passwd` does not include that file, and one with nested entity expansion finishes within 5 seconds; 600 items give 500; an item without ID or link still gets a stable key; `discover` finds relative and absolute feed links in page order; a normal page is `NotAFeed`.
-- [ ] **Step 2:** Run `cargo test -p feedstone-core --test sources`. Expected: FAIL to compile.
-- [ ] **Step 3:** Implement with `feed-rs`, turning off its own HTML sanitizing, because `convert_html` is the only path to blocks. `Response.body` is always UTF-8, but its XML may still declare another encoding, and `feed-rs` would apply it again: remove the declaration first, and test it with `Año` in an ISO-8859-1 feed.
-- [ ] **Step 4:** Run again. Expected: PASS.
-- [ ] **Step 5:** Commit `feat: add source contract and feed source`.
+`ParsedItem::key` differs between the items of one document. Items that share an ID, or a link when they have no ID, get more in their key: first the link, and then the date and title.
+
+- [x] **Step 1:** Write failing tests: RSS, Atom and JSON Feed samples each give the title, link, authors, dates, tags and blocks expected; Atom `term` and RSS `category` both become tags; an item with only a short description has `is_excerpt = true`; a script in feed content never appears in blocks; an XML file with an external entity pointing to `file:///etc/passwd` does not include that file, and one with nested entity expansion finishes within 5 seconds; 600 items give 500; an item without ID or link still gets a stable key; `discover` finds relative and absolute feed links in page order; a normal page is `NotAFeed`.
+- [x] **Step 2:** Run `cargo test -p feedstone-core --test sources`. Expected: FAIL to compile.
+- [x] **Step 3:** Implement with `feed-rs`, turning off its own HTML sanitizing, because `convert_html` is the only path to blocks. `Response.body` is always UTF-8, but its XML may still declare another encoding, and `feed-rs` would apply it again: remove the declaration first, and test it with `Año` in an ISO-8859-1 feed.
+- [x] **Step 4:** Run again. Expected: PASS.
+- [x] **Step 5:** Commit `feat: add source contract and feed source`.
+
+`discover` returns addresses to try, the most likely first: the feeds that the page declares, then at most two of its links that look like feeds (the words `rss`, `feed` or `atom` in the relation, class, title or address), then `/feed`, `/rss`, `/index.xml`, `/feed.xml` and `/atom.xml` on the same site. Only declared feeds are certain to be meant as feeds, so Task 8 tries at most 5 and stops at the first that parses.
 
 ### Task 8: The whole path
 
@@ -324,16 +358,43 @@ pub struct Refresh { pub created: u32, pub updated: u32, pub unchanged: u32 }
 pub async fn subscribe(link: &Url, f: &Fetcher, s: &Store) -> Result<Uuid, PipelineError>;
 pub async fn refresh(feed: Uuid, f: &Fetcher, s: &Store) -> Result<Refresh, PipelineError>;
 pub async fn load_full(article: Uuid, f: &Fetcher, s: &Store) -> Result<(), PipelineError>;
+pub fn is_due(state: &FetchState, now: Timestamp) -> bool;
 ```
 
-- [ ] **Step 1:** Write failing `wiremock` tests: subscribing to a page's address finds its feed; a second refresh sends the ETag and changes nothing on 304; `load_full` replaces an excerpt with the page, merges metadata, and combines page and feed tags; a bot check, a 403 or a shorter page keeps the feed's text; a 500 keeps old items and sets a later `next_at`; `Retry-After` is respected; a page redirecting to another site never replaces the article's text.
-- [ ] **Step 2:** Run `cargo test -p feedstone-core --test pipeline`. Expected: FAIL to compile.
-- [ ] **Step 3:** Implement. Backoff after failures: 30 minutes, doubling up to 24 hours. Also:
+- [x] **Step 1:** Write failing `wiremock` tests: subscribing to a page's address finds its feed; a second refresh sends the ETag and changes nothing on 304; `load_full` replaces an excerpt with the page, shows merged metadata and the tags of both; a refresh after it keeps the page; an edited entry makes the next `load_full` fetch the page again; a bot check, a 403 or a shorter page keeps the feed's text; a 500 keeps old items and sets a later `next_at`; `Retry-After` is respected; a page redirecting to another site never replaces the article's text, but a link that already led to another site may redirect.
+- [x] **Step 2:** Run `cargo test -p feedstone-core --test pipeline`. Expected: FAIL to compile.
+- [x] **Step 3:** Implement. Backoff after failures: 30 minutes, doubling up to 24 hours. Also:
+  - `refresh` gets the feed's link from `Store::feed`. `load_full` gets the article's link from `Store::article`, and saves the page's own values with `save_page`, giving back the article's `feed_version`. The store combines them with the feed's. It fetches when `content_source` is `Feed` or `page_outdated` is true.
   - HTTP failures arrive as `Ok(Response)` with an empty body, so check `status` first. Cap `Retry-After` at 24 hours.
   - Store `etag` and `last_modified` only when `final_url` has the same origin as the feed's link. Test it with a feed that redirects to another site.
   - Keep the feed's link as the user gave it. `final_url` no longer has a user name or password.
+  - Refuse a page only when the article's link was on the feed's own site and the final address is on another. A link that already pointed to a third site may pass through a shortener or a feed service, so its final page is accepted.
+  - `subscribe` tries at most 5 of the feeds that `discover` returns, and keeps the first that parses.
   - The `Fetcher` allows no private hosts. Allowing one for a single feed comes in 1c, with its own `Fetcher`, so that no other feed can use the permission.
-- [ ] **Step 4:** Run the full suite and `scripts/check-rules.sh`. Expected: PASS.
-- [ ] **Step 5:** Write `read.rs`: `cargo run --example read -- <link>` subscribes, loads the newest 3 articles, and prints their metadata, tags and text using a temporary database.
-- [ ] **Step 6:** Run it on `https://simonwillison.net/`, `https://www.xataka.com/` and `https://diolinux.com.br/`. Expected: readable text, correct authors and dates, sensible tags. Record what is wrong instead of adjusting expectations.
-- [ ] **Step 7:** Add build and test commands to `AGENTS.md`, tick 1a in the roadmap, and commit `feat: connect fetching, extraction and storage`.
+- [x] **Step 4:** Run the full suite and `scripts/check-rules.sh`. Expected: PASS.
+- [x] **Step 5:** Write `read.rs`: `cargo run --example read -- <link>` subscribes, loads the newest 3 articles, and prints their metadata, tags and text using a temporary database.
+- [x] **Step 6:** Run it on `https://simonwillison.net/`, `https://www.xataka.com/` and `https://diolinux.com.br/`. Expected: readable text, correct authors and dates, sensible tags. Record what is wrong instead of adjusting expectations.
+- [x] **Step 7:** Add build and test commands to `AGENTS.md`, tick 1a in the roadmap, and commit `feat: connect fetching, extraction and storage`.
+
+Added after the review of Task 8:
+
+- **Redirects within the feed's own site.** A page that lands on the first page of the site or of a language, also as an index file, is refused (`HomePage`). Another redirect is refused (`OtherPage`) when the page's canonical link is such a page, when the address is that of a login, an app or an error, or when nothing shows that it is the article: a shared word in the titles or addresses, the same last part of the address, or, when a title says nothing, the number of a post, as in `/p/77`. The entry then keeps the feed's text and does not count as loaded.
+- **A site that moved.** `FetchState::moved_to` holds the site that the feed's link redirects to, without the path. It counts as the feed's own site.
+- **Only HTML and XHTML are pages** (`NotAPage`). A PDF is refused whatever its declared type and, without a type, so is a body with control characters.
+- **Another story under one ID** is a new article, unread, and never deletes what is stored. An entry with the same title stays one article whatever its link, because links may hold a token that always changes.
+- **Edits never add articles without end.** Links that differ only in their query count as the same page here. The same ID with the same date is no proof of another story, because many sites build the address from the title, so a corrected headline changes both. Such an entry, and one whose title and date both change at the same page, updates its article. A saved article is left as it is, and the entry becomes a new one, once. So two stories of one day that share an ID can replace each other when they are not saved. The coordinator chose this for now, and the owner still has to confirm it.
+- **A page is never shown under another story.** An outdated page stays stored, but the article is shown with only what the feed says while its link leads to another page, or its title and date both changed. When the links differ in their query, a new title or date is enough. With the same title and the same known date the page is shown whatever the link, because a post that moved may have no page that works. `article_content.entry` holds the link, title and date that a page was loaded for.
+- **Entries without a stable ID** whose link holds a token are found by their title and exact date. `Store::save_items` saves all entries of a document, and keeps two apart that differ only in the query, as `?p=1` and `?p=2` do. A date without a time is not enough.
+- **Entries without a title** that share an ID or a link, and a date or none, also get a hash of their text in their key.
+- **Refreshes that overlap.** `Store::finish_fetch` leaves out the ETag and date when another fetch changed the feed's state in the meantime, so the next one reads everything.
+- **Disk.** One feed may add 50 MB in 24 hours (`MAX_NEW_CONTENT`): blocks, text, metadata, tags, links and keys. An entry above that is `Saved::LeftOut`, the ETag is not stored, and the entry comes in later. An article counts once, at its latest size.
+- **Subscribing** reports why a feed that the page declares failed.
+- `is_due` says whether to refresh a feed. A `next_at` more than 24 hours ahead comes from a wrong clock and counts as due.
+
+Known, and left for later:
+
+- A feed that moved to another address doubles its entries that have no ID and a relative link, because their key is built from the new address (`sources/feed.rs`).
+- Edits still add articles when an undated entry changes its title and its page at once, or an entry without a title its date and its page. Nothing then connects it to the old one but the ID.
+- Entries without a stable ID add articles at each refresh when their links hold a token and two of them have the same title and date.
+- A post that differs from an older one only in the query of its link, as `?p=1` and `?p=2`, replaces it when the feed no longer has the older one and the title and exact date are the same. This also applies to entries with a stable ID.
+- Undated stories that use one ID in turn, each in another version of the feed, become one article, and the later one wins. Entries with one ID in the same version stay apart.

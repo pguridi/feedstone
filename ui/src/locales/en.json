@@ -1,0 +1,254 @@
+{
+  "menu": {
+    "about": "About feedstone",
+    "services": "Services",
+    "hide": "Hide feedstone",
+    "hideOthers": "Hide Others",
+    "showAll": "Show All",
+    "quit": "Quit feedstone",
+    "edit": "Edit",
+    "undo": "Undo",
+    "redo": "Redo",
+    "cut": "Cut",
+    "copy": "Copy",
+    "paste": "Paste",
+    "selectAll": "Select All",
+    "window": "Window",
+    "minimize": "Minimize",
+    "zoom": "Zoom",
+    "fullScreen": "Toggle Full Screen",
+    "closeWindow": "Close Window"
+  },
+  "common": {
+    "close": "Close",
+    "notifications": "Notifications"
+  },
+  "home": {
+    "title": "Home",
+    "navigation": "Screens",
+    "views": {
+      "saved": "Saved",
+      "feeds": "Feeds",
+      "settings": "Settings"
+    },
+    "sections": {
+      "priority": "Priority",
+      "everything_else": "Everything else",
+      "saved": "Saved"
+    },
+    "left_one": "{{count}} left",
+    "left_other": "{{count}} left",
+    "newest_first": "newest first",
+    "show_more": "Show more",
+    "reasons": {
+      "important_feed": "Important feed"
+    },
+    "read": "Read",
+    "saved": "Saved",
+    "caught_up": "You’re caught up on what matters. The rest is there if you want it.",
+    "no_important_feeds": "Your picks for the day appear here. Mark a feed as important, and its new articles come first.",
+    "choose_feeds": "Choose feeds",
+    "loading": "Loading your articles",
+    "loading_more": "Loading more articles",
+    "error": "Your articles could not be loaded. Try again, or quit feedstone and open it again.",
+    "more_failed": "More articles could not be loaded",
+    "try_again": "Try again",
+    "failed_again": "It failed again.",
+    "empty": {
+      "no_feeds": {
+        "title": "No feeds yet",
+        "text": "Add a site you like to read, and its articles appear here."
+      },
+      "offline": {
+        "title": "No connection",
+        "text": "Your feeds could not be reached. Check your internet connection, then try again."
+      },
+      "feeds_failing": {
+        "title": "Your feeds could not be loaded",
+        "text": "None of them answered as expected. See what is wrong with each one."
+      },
+      "no_articles": {
+        "title": "Nothing to read yet",
+        "text": "New articles appear here as soon as your feeds have them."
+      },
+      "nothing_saved": {
+        "title": "Nothing saved yet",
+        "text": "Press {{key}} on an article to keep it here."
+      }
+    },
+    "add_feed": "Add a feed",
+    "see_feeds": "See your feeds",
+    "marked_done": "Marked as done",
+    "not_stored": "This could not be saved. Try again.",
+    "undo_lost": "This can no longer be undone.",
+    "refresh_failed": "Could not check for new articles. Try again. If it keeps failing, quit feedstone and open it again.",
+    "original_failed": "The original page could not be opened.",
+    "settings_failed": "Your settings could not be loaded. The defaults are in use."
+  },
+  "layouts": {
+    "nothing_open": "Press {{key}} to read the selected article here."
+  },
+  "commands": {
+    "title": "Commands",
+    "description": "Find an action by its name.",
+    "placeholder": "What do you want to do?",
+    "empty": "No matching actions",
+    "with_key": "{{name}} ({{key}})",
+    "buttons": {
+      "save": "Save",
+      "original": "Open original",
+      "done": "Done"
+    },
+    "names": {
+      "next": "Next article",
+      "previous": "Previous article",
+      "open": "Open article",
+      "back": "Back to the list",
+      "done": "Mark as done",
+      "undo": "Undo",
+      "save": "Save or remove from saved",
+      "original": "Open original page",
+      "show_more": "Show more in Priority",
+      "refresh": "Check for new articles",
+      "home": "Go to Home",
+      "saved": "Go to Saved",
+      "feeds": "Go to Feeds",
+      "settings": "Go to Settings"
+    },
+    "unsave": "Remove from saved"
+  },
+  "reader": {
+    "loading": "Loading the article",
+    "back": "Back",
+    "retry": "Try again",
+    "updated": "Updated <date>{{date}}</date>",
+    "readingTime": "{{minutes}} min read",
+    "excerpt": "This is only an excerpt.",
+    "openOriginal": "Open the original page",
+    "openFailed": "The link could not be opened.",
+    "code": "Code",
+    "table": "Table",
+    "imageMissing": "Image not available",
+    "youtube": "YouTube video",
+    "video": "Video",
+    "audio": "Audio",
+    "error": {
+      "offline": "The article could not be loaded. Check your connection and try again.",
+      "missing": "This article is no longer here.",
+      "other": "The article could not be opened. Try again."
+    },
+    "pageError": {
+      "offline": "The full article is missing: the site could not be reached.",
+      "missing": "The full article is missing: its page no longer exists.",
+      "withheld": "The full article is missing: the site did not provide it.",
+      "too_large": "The full article is missing: its page is too large.",
+      "home_page": "The full article is missing: the site showed its home page instead.",
+      "other_page": "The full article is missing: the site showed another page instead, perhaps one to sign in.",
+      "not_a_page": "The link leads to a file, such as a PDF. Open the original to see it.",
+      "other": "The full article could not be loaded."
+    },
+    "settings": {
+      "title": "Reading settings",
+      "failed": "The change could not be saved.",
+      "size": "Text size",
+      "width": "Line width",
+      "spacing": "Line spacing",
+      "pixels": "{{value}} pixels",
+      "characters": "{{value}} characters",
+      "lines": "{{value}} lines",
+      "font": "Font",
+      "serif": "Serif",
+      "serif_alt": "Alternative serif",
+      "sans": "Sans serif",
+      "mono": "Monospace",
+      "background": "Background",
+      "auto": "Automatic",
+      "white": "White",
+      "sepia": "Sepia",
+      "night": "Night",
+      "mac": {
+        "serif": "New York",
+        "serif_alt": "Charter",
+        "sans": "San Francisco",
+        "mono": "Mono"
+      }
+    }
+  },
+  "feeds": {
+    "address": "Address of a site or feed",
+    "placeholder": "example.com",
+    "hint": "Paste the address of a site or of its feed. feedstone finds the feed for you.",
+    "add": "Add",
+    "adding": "Looking for the feed. This can take several seconds.",
+    "added": "{{title}} was added.",
+    "already_added": "{{title}} was already in your feeds.",
+    "not_added": "{{site}} could not be added.",
+    "no_name": "A feed without a name",
+    "yours": "Your feeds",
+    "important_note": "New articles from important feeds come first, in Priority.",
+    "unread_one": "{{count}} unread",
+    "unread_other": "{{count}} unread",
+    "mark_important": "Mark {{title}} as important",
+    "unmark_important": "Unmark {{title}} as important",
+    "remove_named": "Remove {{title}}",
+    "removed": "{{title}} was removed. Your saved articles stay.",
+    "none": "No feeds yet. Add the first one above.",
+    "loading": "Loading your feeds",
+    "load_failed": "Your feeds could not be loaded. Try again, or quit feedstone and open it again.",
+    "adding_errors": {
+      "not_a_feed": "No feed was found at this address. Try the main page of the site, or look there for a link called RSS or Atom.",
+      "invalid_link": "This is not the address of a site. Copy it from your browser, for example https://example.com.",
+      "blocked_address": "This address is on your own computer or network, and feedstone does not open those. Use a public address.",
+      "not_found": "There is no page at this address. Check it for mistakes, or try the main page of the site.",
+      "network": "The site could not be reached. Check the address and your internet connection, then try again.",
+      "timeout": "The site took too long to answer. Wait a moment, then try again.",
+      "too_large": "This is too large for feedstone. Look on the site for a link to its feed, or to a smaller one if this address already was its feed.",
+      "refused": "The site did not let feedstone in. Look on the site for a link to its feed. If this address already was its feed, try again later.",
+      "server": "The site has a problem of its own. Try again later.",
+      "storage": "The feed could not be saved on this computer. Check that there is free disk space, then try again.",
+      "unknown": "Something unexpected went wrong. Try again, or quit feedstone and open it again."
+    },
+    "failing_errors": {
+      "not_a_feed": "This address no longer has a feed. Remove it, then add the site again.",
+      "invalid_link": "The address of this feed does not work. Remove it, then add the site again.",
+      "blocked_address": "This feed now leads to a private network, so feedstone does not open it. Remove it if you do not expect that.",
+      "not_found": "The feed is no longer at its address. If this goes on, remove it and add the site again.",
+      "network": "The site could not be reached. Check your internet connection. feedstone keeps trying.",
+      "timeout": "The site took too long to answer. feedstone keeps trying, so there is nothing to do.",
+      "too_large": "The feed is too large for feedstone. Look for a smaller one on the site.",
+      "refused": "The site does not let feedstone in. If this goes on, look for another feed on the site.",
+      "server": "The site has a problem of its own. feedstone keeps trying, so there is nothing to do.",
+      "storage": "New articles could not be saved on this computer. Check that there is free disk space.",
+      "unknown": "The last check failed for an unexpected reason. feedstone keeps trying."
+    }
+  },
+  "settings": {
+    "language": {
+      "title": "Language",
+      "text": "The language of the app. Your articles stay as they were written.",
+      "auto": "Same as the system",
+      "en": "English",
+      "es": "Español",
+      "pt": "Português (Brasil)"
+    },
+    "theme": {
+      "title": "Theme",
+      "text": "The colours of the app.",
+      "auto": "Same as the system",
+      "auto_text": "Changes when your system does",
+      "light": "Light",
+      "light_text": "Dark text on a light background",
+      "dark": "Dark",
+      "dark_text": "Light text on a dark background"
+    },
+    "layout": {
+      "title": "Layout",
+      "text": "Where an article opens.",
+      "one_list": "One list",
+      "one_list_text": "The article takes the place of the list. More room to read.",
+      "three_panes": "Three panes",
+      "three_panes_text": "The article opens beside the list. You keep your place in sight."
+    },
+    "load_failed": "Your settings could not be loaded. Try again, or quit feedstone and open it again."
+  }
+}

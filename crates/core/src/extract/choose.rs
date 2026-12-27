@@ -85,6 +85,13 @@ pub struct Extracted {
     pub text: String,
 }
 
+impl Extracted {
+    /// How much it says. For comparing two versions of an article.
+    pub(crate) fn length(&self) -> usize {
+        letters(&self.text).len()
+    }
+}
+
 /// How to choose the text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -123,7 +130,7 @@ pub fn extract(html: &str, url: &Url, mode: Mode) -> Result<Extracted, ExtractEr
 
 /// Compares a page with the feed's own text, and gives back the one that says more.
 pub fn more_complete(page: Extracted, feed: Extracted) -> Extracted {
-    if letters(&feed.text).len() > letters(&page.text).len() {
+    if feed.length() > page.length() {
         feed
     } else {
         page

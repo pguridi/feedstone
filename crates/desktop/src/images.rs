@@ -1,0 +1,313 @@
+//! Serves the images of articles as `feedstone-image://localhost/<article id>/<number>/<hash>`. The
+//! number is a position in `ArticleView::images`, and the hash is that of the address there. The
+//! article may have changed since the UI got it, and WebKit shows the old image again for an
+//! address that it already knows.
+
+use std::sync::Arc;
+
+use feedstone_core::images::Image;
+use tauri::{
+    Builder, Runtime,
+    http::{Method, Request, Response, StatusCode, header},
+};
+use uuid::Uuid;
+
+use crate::{
+    backend::{Backend, backend},
+    window::MAIN,
+};
+
+/// Adds the address scheme to the app.
+pub fn serve<R: Runtime>(builder: Builder<R>) -> Builder<R> {
+    builder.register_asynchronous_uri_scheme_protocol(
+        "feedstone-image",
+        |context, request, responder| {
+            let app = context.app_handle().clone();
+            let window = context.webview_label().to_owned();
+            tauri::async_runtime::spawn(async move {
+                let backend = backend(&app).ok();
+                responder.respond(respond(backend.as_deref(), &window, &request).await);
+            });
+        },
+    )
+}
+
+/// Answers with the image, or with an empty 404 whatever the reason. `backend` is `None` when
+/// the store cannot be opened.
+async fn respond(
+    backend: Option<&Backend>,
+    window: &str,
+    request: &Request<Vec<u8>>,
+) -> Response<Vec<u8>> {
+    let image = match (backend, requested(window, request)) {
+        (Some(backend), Some((article, number, hash))) => {
+            backend.image(article, number, hash).await
+        }
+        _ => None,
+    };
+    let answer = Response::builder()
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CONTENT_SECURITY_POLICY, "default-src 'none'")
+        // What the app keeps is in its own folder, where it is cleaned up.
+        .header(header::CACHE_CONTROL, "no-store");
+    let answer = match image {
+        Some(Image { mime, bytes }) => answer
+            .header(header::CONTENT_TYPE, mime)
+            .body(Arc::unwrap_or_clone(bytes)),
+        None => answer.status(StatusCode::NOT_FOUND).body(Vec::new()),
+    };
+    answer.expect("every header is valid")
+}
+
+/// The article, number and hash a request asks for. There is one way to write each address.
+fn requested(window: &str, request: &Request<Vec<u8>>) -> Option<(Uuid, usize, u32)> {
+    let uri = request.uri();
+    if window != MAIN || request.method() != Method::GET {
+        return None;
+    }
+    let mut parts = uri.path().strip_prefix('/')?.split('/');
+    let article: Uuid = parts.next()?.parse().ok()?;
+    let number: usize = parts.next()?.parse().ok()?;
+    let hash = u32::from_str_radix(parts.next()?, 16).ok()?;
+    let only = format!("feedstone-image://localhost/{article}/{number}/{hash:08x}");
+    (uri.to_string() == only).then_some((article, number, hash))
+}
+
+/// FNV-1a, as in `ui/src/reader/blocks/address.ts`. It only tells images of one article apart, so
+/// it need not resist an attack: whoever finds two equal ones shows an image of their own.
+pub fn hash_of(address: &str) -> u32 {
+    address.bytes().fold(0x811c_9dc5, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::HashSet, fs, path::PathBuf};
+
+    use feedstone_core::{
+        blocks::{Block, BlockKind},
+        extract::metadata::Metadata,
+        fetch::Fetcher,
+        store::{NewItem, Saved, Store},
+    };
+    use jiff::{SignedDuration, Timestamp};
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+
+    use super::*;
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x14\0\0\0\x0a\x08\x06\0\0\0";
+
+    fn at(path: &str) -> String {
+        format!("feedstone-image://localhost/{path}")
+    }
+
+    struct Setup {
+        folder: PathBuf,
+        backend: Backend,
+        server: MockServer,
+        article: Uuid,
+    }
+
+    impl Drop for Setup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.folder);
+        }
+    }
+
+    impl Setup {
+        /// An article whose first image is good, and whose second one is a page.
+        async fn new() -> Self {
+            let server = MockServer::start().await;
+            for (at, body) in [("/good", PNG), ("/page", b"<script>alert(1)</script>")] {
+                let response = ResponseTemplate::new(200).set_body_raw(body, "image/png");
+                Mock::given(path(at))
+                    .respond_with(response)
+                    .mount(&server)
+                    .await;
+            }
+            let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
+            fs::create_dir(&folder).unwrap();
+            let store = Arc::new(Store::open(&folder.join("test.db")).unwrap());
+            let feed = "https://a.example/feed".parse().unwrap();
+            let image = |at: &str| Block {
+                id: 0,
+                kind: BlockKind::Image {
+                    src: format!("{}{at}", server.uri()).parse().unwrap(),
+                    alt: String::new(),
+                    caption: vec![],
+                },
+            };
+            let item = NewItem {
+                is_excerpt: false,
+                feed_id: store.add_feed(&feed, "A", None).unwrap(),
+                item_key: "a".into(),
+                link: None,
+                metadata: Metadata::default(),
+                tags: vec![],
+                blocks: vec![image("/good"), image("/page")],
+                text: String::new(),
+            };
+            let Saved::Created(article) = store.save_item(item).unwrap() else {
+                panic!("expected a new article");
+            };
+            let allowed = HashSet::from([("127.0.0.1".to_owned(), server.address().port())]);
+            let fetcher = Arc::new(Fetcher::new(allowed));
+            Setup {
+                backend: Backend::new(
+                    store,
+                    folder.join("images"),
+                    fetcher,
+                    Arc::new(|_: &url::Url| Ok(())),
+                    Box::new(|| {}),
+                ),
+                folder,
+                server,
+                article,
+            }
+        }
+
+        /// The address of the image at a position, as the UI builds it.
+        fn image(&self, number: usize, name: &str) -> String {
+            let hash = hash_of(&format!("{}{name}", self.server.uri()));
+            at(&format!("{}/{number}/{hash:08x}", self.article))
+        }
+
+        async fn answer(&self, window: &str, method: Method, uri: &str) -> Response<Vec<u8>> {
+            let request = Request::builder()
+                .method(method)
+                .uri(uri)
+                .body(vec![])
+                .unwrap();
+            respond(Some(&self.backend), window, &request).await
+        }
+
+        async fn requests(&self) -> usize {
+            self.server.received_requests().await.unwrap().len()
+        }
+    }
+
+    fn assert_harmless(response: &Response<Vec<u8>>) {
+        let header = |name: &str| response.headers()[name].to_str().unwrap();
+        assert_eq!(header("x-content-type-options"), "nosniff");
+        assert_eq!(header("content-security-policy"), "default-src 'none'");
+        assert_eq!(header("cache-control"), "no-store");
+    }
+
+    fn assert_empty_404(response: &Response<Vec<u8>>, what: &str) {
+        assert_eq!(response.status(), 404, "{what}");
+        assert!(response.body().is_empty(), "{what}");
+        assert!(!response.headers().contains_key("content-type"), "{what}");
+        assert_harmless(response);
+    }
+
+    #[test]
+    fn the_hash_is_the_one_of_the_ui() {
+        // The same as in `Blocks.test.tsx`.
+        assert_eq!(hash_of("https://images.example/b.png"), 0x3c95_4e1c);
+    }
+
+    #[tokio::test]
+    async fn old_images_go_unless_their_article_is_saved() {
+        let setup = Setup::new().await;
+        let uri = setup.image(0, "/good");
+        let later = Timestamp::now() + SignedDuration::from_hours(24 * 31);
+        let get = async || {
+            let answer = setup.answer("main", Method::GET, &uri).await;
+            assert_eq!(answer.status(), StatusCode::OK);
+        };
+        get().await;
+        setup.backend.store.set_saved(setup.article, true).unwrap();
+        setup.backend.clean(later).unwrap();
+        get().await;
+        assert_eq!(setup.requests().await, 1);
+        setup.backend.store.set_saved(setup.article, false).unwrap();
+        setup.backend.clean(later).unwrap();
+        get().await;
+        assert_eq!(setup.requests().await, 2);
+    }
+
+    #[tokio::test]
+    async fn an_image_is_served_by_article_and_number() {
+        let setup = Setup::new().await;
+        let uri = setup.image(0, "/good");
+        let response = setup.answer("main", Method::GET, &uri).await;
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()["content-type"], "image/png");
+        assert_eq!(response.body(), PNG);
+        assert_harmless(&response);
+    }
+
+    #[tokio::test]
+    async fn everything_else_gives_an_empty_404() {
+        let setup = Setup::new().await;
+        let id = setup.article;
+        let upper = id.to_string().to_uppercase();
+        let server = setup.server.uri();
+        let good = setup.image(0, "/good");
+        let hash = good.rsplit('/').next().unwrap();
+        for uri in [
+            // The image is now another one than when the UI got the article.
+            setup.image(0, "/old"),
+            setup.image(1, "/good"),
+            at(&format!("{id}/0")),
+            at(&format!("{id}/0/")),
+            at(&format!("{id}/0/+{hash}")),
+            at(&format!("{id}/0/0{hash}")),
+            at(&format!("{id}/0/{hash}/")),
+            at(&format!("{id}/0/{hash}?x")),
+            at(&format!("{id}/2/{hash}")),
+            at(&format!("{id}/4294967296/{hash}")),
+            at(&format!("{id}/-1/{hash}")),
+            at(&format!("{id}/+0/{hash}")),
+            at(&format!("{id}/00/{hash}")),
+            at(&format!("{id}/")),
+            at(&format!("{id}")),
+            at(&format!("/{id}/0/{hash}")),
+            at(&format!("{id}/../{id}/0/{hash}")),
+            at(&format!("{id}/..%2F0/{hash}")),
+            at(&format!("{upper}/0/{hash}")),
+            at(&format!("{}/0/{hash}", id.simple())),
+            at(&format!("{}/0/{hash}", Uuid::now_v7())),
+            format!("feedstone-image://evil.example/{id}/0/{hash}"),
+            format!("feedstone-image://localhost:80/{id}/0/{hash}"),
+            at(&format!("{server}/good")),
+            at("../../test.db"),
+            at("etc/passwd"),
+            at(""),
+        ] {
+            let response = setup.answer("main", Method::GET, &uri).await;
+            assert_empty_404(&response, &uri);
+        }
+        assert_eq!(setup.requests().await, 0);
+
+        let page = setup.image(1, "/page");
+        assert_empty_404(&setup.answer("main", Method::GET, &page).await, "a page");
+    }
+
+    #[tokio::test]
+    async fn only_the_main_window_gets_images_and_only_by_reading() {
+        let setup = Setup::new().await;
+        let uri = setup.image(0, "/good");
+        for (window, method) in [
+            ("other", Method::GET),
+            ("", Method::GET),
+            ("Main", Method::GET),
+            ("main", Method::POST),
+            ("main", Method::HEAD),
+        ] {
+            let response = setup.answer(window, method, &uri).await;
+            assert_empty_404(&response, window);
+        }
+        assert_eq!(setup.requests().await, 0);
+    }
+
+    #[tokio::test]
+    async fn there_are_no_images_before_the_store_is_open() {
+        let request = Request::builder()
+            .uri(at(&format!("{}/0/00000000", Uuid::now_v7())))
+            .body(vec![])
+            .unwrap();
+        assert_empty_404(&respond(None, "main", &request).await, "no store");
+    }
+}

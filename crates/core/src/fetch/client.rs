@@ -16,12 +16,14 @@ use reqwest::header::{
 use reqwest::{Client, ClientBuilder, redirect};
 use url::{Host, Url};
 
-use super::{FetchError, Request, Response, is_public};
+use super::{FetchError, Request, Response, is_public, is_web};
 
 const USER_AGENT: &str = "feedstone/0.1";
 /// For the whole fetch: every redirect, and reading the body.
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REDIRECTS: usize = 5;
+/// The longest wait that is reported, about 136 years.
+const FOREVER: Duration = Duration::from_secs(u32::MAX as u64);
 /// How much of a page is searched for its encoding.
 const ENCODING_SEARCH_BYTES: usize = 1024;
 /// The compressions a server may use. Other values of `Content-Encoding` are mistakes, such as
@@ -55,13 +57,31 @@ impl Fetcher {
         }
     }
 
+    /// Fetches text. It is always UTF-8, even when it still declares another encoding.
+    ///
+    /// It can be up to three times `max_bytes` long, because the limit is applied before
+    /// conversion and one byte of an older encoding can take three in UTF-8.
     pub async fn get(&self, req: Request) -> Result<Response, FetchError> {
+        let response = self.get_bytes(req).await?;
+        Ok(Response {
+            body: decode(&response.body, response.content_type.as_deref()),
+            final_url: response.final_url,
+            status: response.status,
+            content_type: response.content_type,
+            etag: response.etag,
+            last_modified: response.last_modified,
+            retry_after: response.retry_after,
+        })
+    }
+
+    /// Fetches anything, as the bytes that arrived, under the same rules.
+    pub async fn get_bytes(&self, req: Request) -> Result<Response<Vec<u8>>, FetchError> {
         tokio::time::timeout(self.timeout, self.follow(req))
             .await
             .unwrap_or(Err(FetchError::Timeout))
     }
 
-    async fn follow(&self, req: Request) -> Result<Response, FetchError> {
+    async fn follow(&self, req: Request) -> Result<Response<Vec<u8>>, FetchError> {
         let mut url = req.url.clone();
         for _ in 0..=MAX_REDIRECTS {
             let mut request = self.client_for(&url)?.get(url.clone());
@@ -94,7 +114,7 @@ impl Fetcher {
     /// Picks the client for one request, or refuses the address. An IP address written in the link
     /// never reaches the DNS resolver, so it is checked here.
     fn client_for(&self, url: &Url) -> Result<&Client, FetchError> {
-        if !matches!(url.scheme(), "http" | "https") {
+        if !is_web(url) {
             return Err(FetchError::BadScheme);
         }
         if let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default())
@@ -166,7 +186,7 @@ async fn read(
     mut final_url: Url,
     mut response: reqwest::Response,
     max_bytes: usize,
-) -> Result<Response, FetchError> {
+) -> Result<Response<Vec<u8>>, FetchError> {
     let mut body = Vec::new();
     if response.status().is_success() {
         // The client removes this header when it decompresses, so what is left was not decoded.
@@ -196,7 +216,8 @@ async fn read(
     Ok(Response {
         final_url,
         status: response.status().as_u16(),
-        body: decode(&body, header(headers, CONTENT_TYPE)),
+        body,
+        content_type: owned(CONTENT_TYPE),
         etag: owned(ETAG),
         last_modified: owned(LAST_MODIFIED),
         retry_after: header(headers, RETRY_AFTER).and_then(wait),
@@ -220,12 +241,21 @@ fn header(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
     headers.get(name)?.to_str().ok()
 }
 
-/// Reads `Retry-After`: seconds, or a date.
+/// Reads `Retry-After`: seconds, or a date. What is too long to count becomes `FOREVER`.
 fn wait(value: &str) -> Option<Duration> {
-    if let Ok(seconds) = value.parse::<u32>() {
-        return Some(Duration::from_secs(seconds.into()));
+    if !value.is_empty() && value.bytes().all(|c| c.is_ascii_digit()) {
+        let seconds = value.parse::<u32>();
+        return Some(seconds.map_or(FOREVER, |seconds| Duration::from_secs(seconds.into())));
     }
-    let until = DateTimeParser::new().parse_timestamp(value).ok()?;
+    let parser = DateTimeParser::new();
+    let Ok(until) = parser.parse_timestamp(value) else {
+        // The last hours of the year 9999 are more than a `Timestamp` can hold. The day of the week
+        // is another one in the year before.
+        let date = value.split_once(", ").map_or(value, |(_, date)| date);
+        let year_before = date.replace(" 9999 ", " 9998 ");
+        let is_date = year_before != date && parser.parse_timestamp(&year_before).is_ok();
+        return is_date.then_some(FOREVER);
+    };
     // A date in the past is negative, and means no wait.
     Some(
         until

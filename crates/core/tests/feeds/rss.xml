@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Handmade sample. -->
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/"
+     xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>Faro &amp;amp; Mar</title>
+    <atom:link href="https://faro.example/feed.xml" rel="self" type="application/rss+xml"/>
+    <link>https://faro.example/</link>
+    <description>Notas del puerto</description>
+    <language>es-AR</language>
+    <item>
+      <title>El faro vuelve a encenderse</title>
+      <link>https://faro.example/2026/faro?utm_source=rss</link>
+      <guid isPermaLink="false">faro-1</guid>
+      <dc:creator>Lucía Gómez</dc:creator>
+      <dc:creator>Iván Paz</dc:creator>
+      <pubDate>Sun, 27 Dec 2026 10:00:00 -0300</pubDate>
+      <category>Puerto</category>
+      <category><![CDATA[Historia]]></category>
+      <enclosure url="https://faro.example/faro.jpg" length="10" type="image/jpeg"/>
+      <description>Después de diez años.</description>
+      <content:encoded><![CDATA[<h2>La noche</h2><p>El faro <strong>brilla</strong>. <a href="/mapa">Mapa</a></p>]]></content:encoded>
+    </item>
+    <item>
+      <title>Marea baja</title>
+      <link>https://faro.example/2026/marea</link>
+      <guid isPermaLink="false">faro-2</guid>
+      <description>&lt;p&gt;Un resumen corto.&lt;/p&gt;</description>
+    </item>
+  </channel>
+</rss>

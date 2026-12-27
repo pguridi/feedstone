@@ -1,0 +1,39 @@
+name: Build
+
+# Runs CI and, when it passes, makes the macOS app as a download. On every push to main or on request.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  macos:
+    needs: ci
+    runs-on: macos-latest # Apple Silicon
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - uses: ./.github/actions/setup-ui
+      # `tauri build` also builds the UI, and puts it inside the app.
+      - run: pnpm tauri build -- --locked
+        working-directory: ui
+      - run: bash scripts/check-app.sh target/release/bundle/macos/feedstone.app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: feedstone-macos-apple-silicon
+          path: target/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 30

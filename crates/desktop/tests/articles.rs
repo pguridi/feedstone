@@ -1,0 +1,226 @@
+//! Opening articles, through the commands and a local site.
+
+mod common;
+
+use std::time::{Duration, Instant};
+
+use common::{Setup, html, item, rss, until, xml};
+use serde_json::{Value, json};
+use wiremock::ResponseTemplate;
+
+/// A page with enough text to be an article.
+fn page(word: &str) -> String {
+    let text = format!(
+        "<p>For ten years the keepers climbed the {word} stairs every evening, cleaned the glass, \
+         filled the lamp with oil, and wrote the weather in a book that is still kept there.</p>"
+    );
+    format!(
+        "<html lang=en><head><title>Light</title></head>\
+         <body><article><h1>Light</h1>{}</article></body></html>",
+        text.repeat(5)
+    )
+}
+
+/// An app with one article whose page is at `/post`, and the ID of the article.
+fn setup(text: &str) -> (Setup, String) {
+    let setup = Setup::new();
+    let link = setup.url("/post?token=secret");
+    setup.add("/feed", &rss("Pier", &item("Light", &link, text)));
+    let article = setup.article("Light");
+    (setup, article)
+}
+
+fn view(setup: &Setup, article: &str, asked: bool) -> Value {
+    let args = json!({ "id": article, "asked": asked });
+    setup.call("open_article", args).unwrap()
+}
+
+fn open(setup: &Setup, article: &str) -> Value {
+    view(setup, article, true)
+}
+
+/// What the UI does when it hears that something changed.
+fn look_again(setup: &Setup, article: &str) -> Value {
+    view(setup, article, false)
+}
+
+/// Opens an article, and waits until the UI hears that its page arrived or failed.
+fn open_and_wait(setup: &Setup, article: &str) {
+    let before = setup.changes();
+    open(setup, article);
+    until("the UI hears of it", || setup.changes() > before);
+}
+
+fn has(view: &Value, text: &str) -> bool {
+    view["blocks"].to_string().contains(text)
+}
+
+#[test]
+fn an_article_opens_at_once_and_its_page_follows() {
+    let (setup, article) = setup("The excerpt.");
+    let slow = html(&page("spiral")).set_delay(Duration::from_secs(2));
+    setup.serve("/post", slow);
+    let before = setup.changes();
+    let start = Instant::now();
+    let view = open(&setup, &article);
+    assert!(start.elapsed() < Duration::from_secs(1));
+    assert!(has(&view, "The excerpt.") && !has(&view, "spiral"));
+    assert_eq!(view["pageError"], json!(null));
+    // Opening it again meanwhile does not fetch it again.
+    open(&setup, &article);
+
+    until("the page arrives", || setup.changes() > before);
+    assert_eq!(setup.changes(), before + 1);
+    assert!(has(&open(&setup, &article), "spiral"));
+    assert_eq!(setup.hits("/post"), 1);
+}
+
+#[test]
+fn a_page_that_fails_leaves_the_article_and_says_why_once() {
+    let (setup, article) = setup("The excerpt.");
+    setup.serve("/post", ResponseTemplate::new(503));
+    let before = setup.changes();
+    open_and_wait(&setup, &article);
+    for _ in 0..3 {
+        let view = look_again(&setup, &article);
+        assert!(has(&view, "The excerpt."));
+        assert_eq!(view["pageError"], "server");
+        assert!(!view["pageError"].to_string().contains("secret"));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!((setup.changes(), setup.hits("/post")), (before + 1, 1));
+}
+
+#[test]
+fn a_page_that_failed_is_loaded_again_only_when_the_user_asks() {
+    let (setup, article) = setup("The excerpt.");
+    setup.serve("/post", ResponseTemplate::new(403));
+    open_and_wait(&setup, &article);
+    for _ in 0..3 {
+        setup.call("refresh", json!({})).unwrap();
+        assert_eq!(look_again(&setup, &article)["pageError"], "refused");
+    }
+    assert_eq!(setup.hits("/post"), 1);
+
+    setup.serve("/post", html(&page("spiral")));
+    let view = open(&setup, &article);
+    assert_eq!(view["pageError"], json!(null), "it loads");
+    until("the page arrives", || {
+        has(&look_again(&setup, &article), "spiral")
+    });
+    assert_eq!(look_again(&setup, &article)["pageError"], json!(null));
+    assert_eq!(setup.hits("/post"), 2);
+}
+
+#[test]
+fn an_article_with_nothing_to_show_waits_for_its_page() {
+    let (setup, article) = setup("");
+    let slow = html(&page("spiral")).set_delay(Duration::from_millis(300));
+    setup.serve("/post", slow);
+    assert!(has(&open(&setup, &article), "spiral"));
+}
+
+#[test]
+fn an_article_with_nothing_to_show_and_no_page_still_opens() {
+    let (setup, article) = setup("");
+    setup.serve("/post", ResponseTemplate::new(404));
+    let view = open(&setup, &article);
+    assert_eq!(view["title"], "Light");
+    assert_eq!(view["pageError"], "not_found");
+}
+
+#[test]
+fn an_article_without_a_link_has_no_page_to_miss() {
+    let setup = Setup::new();
+    setup.add("/feed", &rss("Pier", &item("Light", "", "All of it.")));
+    let article = setup.article("Light");
+    let before = setup.changes();
+    let view = open(&setup, &article);
+    assert!(has(&view, "All of it."));
+    assert_eq!(view["pageError"], json!(null));
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(setup.changes(), before);
+}
+
+#[test]
+fn opening_an_article_marks_it_read() {
+    let (setup, article) = setup("The excerpt.");
+    let is_read = || {
+        let home = setup.home();
+        home["rest"][0]["read"].clone()
+    };
+    assert_eq!(is_read(), false);
+    open(&setup, &article);
+    assert_eq!(is_read(), true);
+}
+
+#[test]
+fn an_article_that_the_feed_gives_in_full_needs_no_page() {
+    let text = "The keepers climbed the stairs every evening. ".repeat(100);
+    let (setup, article) = setup(&text);
+    setup.serve("/post", html(&page("spiral")));
+    let before = setup.changes();
+    let view = open(&setup, &article);
+    assert!(has(&view, "every evening"));
+    assert_eq!(view["isExcerpt"], false);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!((setup.changes(), setup.hits("/post")), (before, 0));
+}
+
+#[test]
+fn a_page_is_loaded_again_when_the_feed_changed_the_article() {
+    let (setup, article) = setup("The excerpt.");
+    setup.serve("/post", html(&page("spiral")));
+    open(&setup, &article);
+    until("the page arrives", || {
+        has(&open(&setup, &article), "spiral")
+    });
+    let link = setup.url("/post?token=secret");
+    let changed = rss("Pier", &item("Light", &link, "Another excerpt."));
+    setup.serve("/feed", xml(&changed));
+    setup.serve("/post", html(&page("winding")));
+    setup.call("refresh", json!({})).unwrap();
+    until("the new page arrives", || {
+        has(&open(&setup, &article), "winding")
+    });
+}
+
+#[test]
+fn a_link_to_something_else_says_what_it_is() {
+    let to = |path: &str| ResponseTemplate::new(302).insert_header("Location", path);
+    let pdf = ResponseTemplate::new(200).set_body_raw("%PDF-1.7", "application/pdf");
+    for (answer, code) in [
+        (to("/"), "home_page"),
+        (to("/login"), "other_page"),
+        (pdf, "not_a_page"),
+    ] {
+        let (setup, article) = setup("The excerpt.");
+        let other = page("spiral").replace("Light", "Sign in to read");
+        setup.serve("/", html(&other));
+        setup.serve("/login", html(&other));
+        setup.serve("/post", answer);
+        open_and_wait(&setup, &article);
+        let view = look_again(&setup, &article);
+        assert!(has(&view, "The excerpt."));
+        assert_eq!(view["pageError"], code);
+    }
+}
+
+#[test]
+fn a_page_that_moves_while_it_loads_is_loaded_once_more() {
+    let (setup, article) = setup("The excerpt.");
+    let slow = html(&page("spiral")).set_delay(Duration::from_millis(700));
+    setup.serve("/post", slow);
+    setup.serve("/moved", html(&page("winding")));
+    let feed = rss("Pier", &item("Light", &setup.url("/moved"), "The excerpt."));
+    setup.serve("/feed", xml(&feed));
+    open(&setup, &article);
+    until("the page is asked for", || setup.hits("/post") == 1);
+    setup.call("refresh", json!({})).unwrap();
+    // Without opening it again.
+    until("the new page is asked for", || setup.hits("/moved") == 1);
+    until("the new page arrives", || {
+        has(&open(&setup, &article), "winding")
+    });
+    assert_eq!((setup.hits("/post"), setup.hits("/moved")), (1, 1));
+}

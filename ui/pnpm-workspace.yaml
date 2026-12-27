@@ -1,0 +1,2 @@
+# Dependencies may not run install scripts unless listed here with `true`.
+allowBuilds: {}

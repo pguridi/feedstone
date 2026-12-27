@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xml:lang="en">
+  <title>Workshop Notes</title>
+  <id>tag:workshop.example,2026:feed</id>
+  <link rel="self" href="https://workshop.example/atom.xml"/>
+  <link rel="alternate" type="text/html" href="https://workshop.example/"/>
+  <updated>2026-12-26T08:00:00Z</updated>
+  <author><name>Mara Lind</name></author>
+  <entry>
+    <title type="html">Sharpening &lt;em&gt;chisels&lt;/em&gt;</title>
+    <id>tag:workshop.example,2026:chisels</id>
+    <link rel="replies" href="https://workshop.example/chisels/comments"/>
+    <link rel="alternate" href="/chisels"/>
+    <published>2026-12-25T09:30:00+01:00</published>
+    <updated>2026-12-26T08:00:00Z</updated>
+    <category term="hand-tools" label="Hand tools"/>
+    <category term="steel"/>
+    <summary>A flat stone is enough.</summary>
+    <content type="html">&lt;p&gt;Start with the back.&lt;/p&gt;&lt;pre&gt;&lt;code&gt;grit = 1000&lt;/code&gt;&lt;/pre&gt;</content>
+  </entry>
+  <entry>
+    <title>A guest writes</title>
+    <id>tag:workshop.example,2026:guest</id>
+    <link href="https://workshop.example/guest"/>
+    <updated>2026-12-24T00:00:00Z</updated>
+    <author><name>Theo Brandt</name></author>
+    <content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><p>Glue <em>slowly</em>.</p></div></content>
+  </entry>
+</feed>

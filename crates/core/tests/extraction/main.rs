@@ -501,6 +501,11 @@ fn a_page_with_more_text_is_not_a_check_for_bots() {
 fn refuses_a_page_that_is_not_safe_to_parse() {
     let html = "<div>".repeat(100_000);
     assert_eq!(page(&html), Err(ExtractError::TooDeep));
+    // The app extracts on threads with this much stack, and running out of it ends the app.
+    let thread = std::thread::Builder::new().stack_size(2 << 20);
+    let extract = || page(&"<isindex><dd>".repeat(20_000));
+    let result = thread.spawn(extract).unwrap().join().unwrap();
+    assert_eq!(result, Err(ExtractError::TooDeep));
 }
 
 #[test]

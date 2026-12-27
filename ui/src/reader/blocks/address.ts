@@ -1,0 +1,36 @@
+/**
+ * What people see of an address: its real domain, or the recipients of an email. Null when it is
+ * not one we open. Letters outside ASCII come out encoded, so look-alikes cannot hide.
+ */
+export function visibleAddress(url: string): string | null {
+  if (!URL.canParse(url)) return null;
+  const { protocol, host, pathname, search } = new URL(url);
+  if (protocol === "mailto:") return recipients(pathname, search) || protocol;
+  return protocol === "https:" || protocol === "http:" ? host : null;
+}
+
+/**
+ * Where Rust serves the image at a position of an article. The hash of its own address, FNV-1a as in
+ * `crates/desktop/src/images.rs`, tells it apart from one that was at this position before.
+ */
+export function imageAddress(articleId: string, position: number, url: string): string {
+  let hash = 0x811c9dc5;
+  for (const byte of new TextEncoder().encode(url)) hash = Math.imul(hash ^ byte, 0x01000193);
+  const digits = (hash >>> 0).toString(16).padStart(8, "0");
+  return `feedstone-image://localhost/${encodeURIComponent(articleId)}/${position}/${digits}`;
+}
+
+const SHOWN = 3;
+
+/** Everyone who would get the email, also those in copy. After a few, how many more there are. */
+function recipients(path: string, search: string): string {
+  // In the address of an email a plus is a plus, not a space.
+  const fields = `to=${path.replaceAll("&", "%26")}&${search.slice(1)}`.replaceAll("+", "%2B");
+  const all = [...new URLSearchParams(fields)]
+    .filter(([name]) => ["to", "cc", "bcc"].includes(name.toLowerCase()))
+    .flatMap(([, value]) => value.split(","))
+    .map((one) => one.trim())
+    .filter(Boolean);
+  const shown = all.slice(0, SHOWN).join(", ").replace(/[^ -~]/gu, encodeURIComponent);
+  return all.length > SHOWN ? `${shown} +${all.length - SHOWN}` : shown;
+}

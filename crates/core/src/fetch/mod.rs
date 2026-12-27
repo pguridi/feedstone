@@ -10,6 +10,11 @@ mod client;
 pub use address::is_public;
 pub use client::Fetcher;
 
+/// Whether a link leads to a web page or file, the only kind that is fetched.
+pub fn is_web(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+}
+
 /// What to fetch. It has no `Debug`, because the link of a private feed is a secret.
 #[derive(Clone)]
 pub struct Request {
@@ -25,20 +30,43 @@ pub struct Request {
 /// What a server answered, whatever the status: check `status` before using the rest. It has no
 /// `Debug`, for the same reason as `Request`.
 #[derive(Clone)]
-pub struct Response {
+pub struct Response<Body = String> {
     /// The address after redirects, without the user name and password a link may contain.
     pub final_url: Url,
     pub status: u16,
-    /// Always UTF-8, even when the text still declares another encoding. Empty unless the status
-    /// is 2xx, so an error page or bot check is never taken for content.
-    ///
-    /// It can be up to three times `max_bytes` long, because the limit is applied before
-    /// conversion and one byte of an older encoding can take three in UTF-8.
-    pub body: String,
+    /// Empty unless the status is 2xx, so an error page or bot check is never taken for content.
+    pub body: Body,
+    /// What the server says it is, which may be wrong.
+    pub content_type: Option<String>,
     pub etag: Option<String>,
     pub last_modified: Option<String>,
     /// How long the server asks us to wait. The server chooses it, so it can be very long.
     pub retry_after: Option<Duration>,
+}
+
+/// How many characters of a page without a type are searched for signs of a file.
+const FILE_SEARCH: usize = 1_500;
+
+impl Response {
+    /// Whether the server says that this is a web page or, when it says nothing, whether it could be.
+    pub(crate) fn is_html(&self) -> bool {
+        // Some servers send every file as HTML.
+        if self.body.trim_start().starts_with("%PDF-") {
+            return false;
+        }
+        let declared = self.content_type.as_deref().unwrap_or_default();
+        let kind = declared.split([';', ',']).next().unwrap_or_default().trim();
+        if !kind.is_empty() {
+            return ["text/html", "application/xhtml+xml"]
+                .iter()
+                .any(|html| kind.eq_ignore_ascii_case(html));
+        }
+        // Only files have control characters other than spaces, line ends and escapes.
+        let is_binary =
+            |c| matches!(c, '\0'..='\u{8}' | '\u{b}' | '\u{e}'..='\u{1a}' | '\u{1c}'..='\u{1f}');
+        let mut start = self.body.chars().take(FILE_SEARCH);
+        !start.any(is_binary)
+    }
 }
 
 /// Why there is no response. The messages are for developers and never contain the link.
@@ -54,8 +82,9 @@ pub enum FetchError {
     TooManyRedirects,
     #[error("timed out")]
     Timeout,
-    /// A redirect without a usable destination. Other statuses arrive in `Response`, which also
-    /// carries `retry_after`.
+    /// From `Fetcher`, a redirect without a usable destination. Other statuses arrive in
+    /// `Response`, which also carries `retry_after`, and `pipeline` reports those that are not a
+    /// success with this error.
     #[error("unusable response with status {0}")]
     Status(u16),
     /// The connection failed, or the response could not be decompressed.

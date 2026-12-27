@@ -1,0 +1,98 @@
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { emit } from "@tauri-apps/api/event";
+import { afterEach, expect, test, vi } from "vitest";
+import capability from "../../../crates/desktop/capabilities/main.json";
+import { type Api, getApi } from ".";
+import { sampleApi } from "./sample";
+import type { Settings } from "./types";
+
+function insideTauri(answer: (command: string, args: unknown) => unknown) {
+  vi.stubGlobal("isTauri", true);
+  mockIPC(answer, { shouldMockEvents: true });
+}
+
+afterEach(() => {
+  clearMocks();
+  vi.unstubAllGlobals();
+});
+
+test("a browser gets the sample data", () => {
+  expect(getApi()).toBe(sampleApi);
+});
+
+test("inside Tauri each method calls its own command, and no permission is left over", async () => {
+  const calls: [string, unknown][] = [];
+  insideTauri((command, args) => void calls.push([command, args]));
+  const settings = { language: "auto" } as Settings;
+  const api = getApi();
+  const methods: { [K in Exclude<keyof Api, "onArticlesChanged">]: () => Promise<unknown> } = {
+    home: () => api.home(null),
+    saved: () => api.saved("c"),
+    morePriority: () => api.morePriority(),
+    openArticle: () => api.openArticle("1", true),
+    setDone: () => api.setDone("1", true),
+    setSaved: () => api.setSaved("1", false),
+    openOriginal: () => api.openOriginal("1"),
+    openLink: () => api.openLink("1", 2, "https://a.example/"),
+    feeds: () => api.feeds(),
+    addFeed: () => api.addFeed("https://example.com"),
+    removeFeed: () => api.removeFeed("f"),
+    restoreFeed: () => api.restoreFeed("f"),
+    setFeedImportant: () => api.setFeedImportant("f", true),
+    refresh: () => api.refresh(),
+    settings: () => api.settings(),
+    saveSettings: () => api.saveSettings(settings),
+  };
+  for (const call of Object.values(methods)) await call();
+
+  expect(calls).toEqual([
+    ["home", { cursor: null }],
+    ["saved", { cursor: "c" }],
+    ["more_priority", {}],
+    ["open_article", { id: "1", asked: true }],
+    ["set_done", { id: "1", done: true }],
+    ["set_saved", { id: "1", saved: false }],
+    ["open_original", { id: "1" }],
+    ["open_link", { articleId: "1", link: 2, url: "https://a.example/" }],
+    ["feeds", {}],
+    ["add_feed", { link: "https://example.com" }],
+    ["remove_feed", { id: "f" }],
+    ["restore_feed", { id: "f" }],
+    ["set_feed_important", { id: "f", important: true }],
+    ["refresh", {}],
+    ["settings", {}],
+    ["save_settings", { settings }],
+  ]);
+  const used = calls.map(([command]) => `allow-${command.replaceAll("_", "-")}`);
+  const events = ["core:event:allow-listen", "core:event:allow-unlisten"];
+  expect([...used, ...events].sort()).toEqual([...capability.permissions].sort());
+});
+
+test("a refused call rejects with the code from Rust", async () => {
+  insideTauri(() => Promise.reject("not_found"));
+  await expect(getApi().openArticle("1", true)).rejects.toBe("not_found");
+});
+
+test.each([
+  ["a sentence from Tauri", "add_feed not allowed on window main"],
+  ["an error", new Error("not_found")],
+  ["nothing", undefined],
+  ["the name of a built-in property", "constructor"],
+])("%s becomes an unknown error", async (_name, reason) => {
+  insideTauri(() => Promise.reject(reason));
+  await expect(getApi().feeds()).rejects.toBe("unknown");
+});
+
+test("changes are heard until the listener is removed", async () => {
+  insideTauri(() => null);
+  const callback = vi.fn();
+  const stop = getApi().onArticlesChanged(callback);
+  await emit("articles-changed");
+  expect(callback).toHaveBeenCalledOnce();
+  stop();
+  await vi.waitFor(async () => {
+    callback.mockClear();
+    await emit("articles-changed");
+    expect(callback).not.toHaveBeenCalled();
+  });
+});

@@ -1,1 +1,366 @@
 //! Database migrations, each run in a transaction after a backup.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use rusqlite::backup::NO_PROGRESS;
+use rusqlite::{Connection, TransactionBehavior, ffi};
+
+use super::{StoreError, make_private};
+
+/// Every migration, oldest first. The database's `user_version` is how many have run. Never edit
+/// one that has been released: all of these are, and a test holds their fingerprints.
+pub(super) const MIGRATIONS: &[&str] = &[
+    include_str!("sql/001_initial.sql"),
+    include_str!("sql/002_home.sql"),
+    include_str!("sql/003_images.sql"),
+    include_str!("sql/004_fetch_limits.sql"),
+    include_str!("sql/005_page_entry.sql"),
+    include_str!("sql/006_pauses.sql"),
+];
+
+/// Brings the database at `path` up to date. Either every missing migration runs or none does.
+pub(super) fn migrate(
+    conn: &mut Connection,
+    path: &Path,
+    migrations: &[&str],
+) -> Result<(), StoreError> {
+    let current = version(conn)?;
+    if current == migrations.len() {
+        return Ok(());
+    }
+    if (1..migrations.len()).contains(&current) {
+        back_up(conn, &backup_path(path, current))?;
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // Read again, because another process may have migrated in the meantime.
+    let missing = migrations.get(version(&tx)?..).ok_or(StoreError::TooNew)?;
+    let before = broken_references(&tx)?;
+    for migration in missing {
+        tx.execute_batch(migration)?;
+    }
+    // Foreign keys are off now, so nothing else notices a broken reference. An old one is no
+    // reason to keep the app from opening.
+    let after = broken_references(&tx)?;
+    if after
+        .iter()
+        .any(|(kind, count)| *count > before.get(kind).copied().unwrap_or(0))
+    {
+        let broken = ffi::Error::new(ffi::SQLITE_CONSTRAINT_FOREIGNKEY);
+        return Err(rusqlite::Error::SqliteFailure(broken, None).into());
+    }
+    tx.pragma_update(None, "user_version", migrations.len() as i64)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// How many references are broken, by the table that has them and the table they name. Not by row,
+/// because a migration that rebuilds a table may number its rows again.
+fn broken_references(conn: &Connection) -> rusqlite::Result<HashMap<(String, String), usize>> {
+    let mut statement = conn.prepare("PRAGMA foreign_key_check")?;
+    let broken = statement.query_map([], |row| Ok((row.get(0)?, row.get(2)?)))?;
+    let mut counts = HashMap::new();
+    for kind in broken {
+        *counts.entry(kind?).or_default() += 1;
+    }
+    Ok(counts)
+}
+
+/// Copies the database to `path`, over an older backup. The copy has another name until it is
+/// complete, and keeps it when `path` cannot be replaced, such as a folder.
+fn back_up(conn: &Connection, path: &Path) -> rusqlite::Result<()> {
+    let mut partial = path.as_os_str().to_owned();
+    partial.push(".partial");
+    // What an interrupted backup left. SQLite would refuse to write over damaged data.
+    let _ = fs::remove_file(&partial);
+    make_private(Path::new(&partial));
+    conn.backup("main", &partial, NO_PROGRESS)?;
+    let _ = fs::rename(&partial, path);
+    Ok(())
+}
+
+/// How many migrations have run.
+fn version(conn: &Connection) -> Result<usize, StoreError> {
+    let version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    Ok(version as usize)
+}
+
+/// Beside the database, one for each version.
+fn backup_path(path: &Path, version: usize) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".v{version}.backup"));
+    name.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::config::DbConfig;
+    use uuid::Uuid;
+
+    use super::super::{Id, Store};
+    use super::*;
+
+    const ADDS_COLUMN: &str = "ALTER TABLE feed ADD COLUMN extra TEXT NOT NULL DEFAULT 'new';";
+    const FAILS_LATE: &str = "ALTER TABLE feed ADD COLUMN extra TEXT; DELETE FROM subscription; \
+        DELETE FROM feed; INSERT INTO missing VALUES (1);";
+
+    /// A version 1 database with one feed, in its own folder.
+    struct Old {
+        folder: PathBuf,
+        path: PathBuf,
+        feed: Uuid,
+    }
+
+    impl Old {
+        fn new() -> Self {
+            let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
+            fs::create_dir(&folder).unwrap();
+            let path = folder.join("test.db");
+            let feed = add_feed(&Store::open_with(&path, &MIGRATIONS[..1]).unwrap());
+            Old { folder, path, feed }
+        }
+
+        fn open_with(&self, second: &str) -> Result<Store, StoreError> {
+            Store::open_with(&self.path, &[MIGRATIONS[0], second])
+        }
+
+        fn backups(&self) -> Vec<PathBuf> {
+            let entries = fs::read_dir(&self.folder).unwrap();
+            let paths = entries.map(|entry| entry.unwrap().path());
+            paths
+                .filter(|path| path.to_str().unwrap().ends_with(".backup"))
+                .collect()
+        }
+    }
+
+    impl Drop for Old {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.folder);
+        }
+    }
+
+    /// Adds the one feed of these tests, or finds it. In SQL, because `Store::add_feed` needs the
+    /// newest schema.
+    fn add_feed(store: &Store) -> Uuid {
+        let conn = store.conn();
+        let new = Id(Uuid::now_v7());
+        conn.execute(
+            "INSERT INTO feed (id, url, title) VALUES (?1, 'https://a.example/feed', 'A')
+             ON CONFLICT DO NOTHING",
+            [&new],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO subscription (id, feed_id, updated_at, device_id)
+             SELECT ?1, feed.id, '', device.id FROM feed, device WHERE true
+             ON CONFLICT DO NOTHING",
+            [&new],
+        )
+        .unwrap();
+        let id = conn.query_row("SELECT id FROM feed", [], |row| row.get::<_, Id>(0));
+        id.unwrap().0
+    }
+
+    /// Somebody's data depends on these. Do not correct a value here: undo the change to the
+    /// migration, and write a new one. A new migration adds its own line.
+    #[test]
+    fn a_released_migration_never_changes() {
+        let released: [u64; 6] = [
+            0x68f0_de12_69c5_940e,
+            0x8818_3723_8495_ef9f,
+            0x3013_80b5_d12a_35c8,
+            0x26e5_8284_92d0_d49e,
+            0x220e_5269_17f2_7c5f,
+            0x49a8_7ff2_f1c3_f6c3,
+        ];
+        let hashes: Vec<_> = MIGRATIONS.iter().map(|sql| fingerprint(sql)).collect();
+        assert_eq!(hashes, released);
+    }
+
+    /// FNV-1a, because the standard hasher may change. Windows may check files out with `\r\n`.
+    fn fingerprint(sql: &str) -> u64 {
+        let bytes = sql.bytes().filter(|byte| *byte != b'\r');
+        bytes.fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        })
+    }
+
+    #[test]
+    fn a_new_database_needs_no_backup() {
+        let old = Old::new();
+        assert!(old.backups().is_empty());
+        let store = Store::open(&old.path).unwrap();
+        assert_eq!(version(&store.conn()).unwrap(), MIGRATIONS.len());
+    }
+
+    #[test]
+    fn a_migration_keeps_the_data_and_leaves_a_backup() {
+        let old = Old::new();
+        for _ in 0..2 {
+            // The second time, there is nothing to do.
+            let store = old.open_with(ADDS_COLUMN).unwrap();
+            assert_eq!(version(&store.conn()).unwrap(), 2);
+            assert_eq!(add_feed(&store), old.feed);
+            let extra: String = store
+                .conn()
+                .query_row("SELECT extra FROM feed", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(extra, "new");
+        }
+        let backups = old.backups();
+        assert_eq!(backups, [old.folder.join("test.db.v1.backup")]);
+        let backup = Store::open_with(&backups[0], &MIGRATIONS[..1]).unwrap();
+        assert_eq!(version(&backup.conn()).unwrap(), 1);
+        assert_eq!(add_feed(&backup), old.feed);
+    }
+
+    #[test]
+    fn a_migration_can_rebuild_a_table_that_others_refer_to() {
+        let old = Old::new();
+        let store = old
+            .open_with(
+                "CREATE TABLE new_feed (id BLOB PRIMARY KEY, url TEXT UNIQUE, title TEXT) STRICT;
+                 INSERT INTO new_feed SELECT id, url, title FROM feed;
+                 DROP TABLE feed;
+                 ALTER TABLE new_feed RENAME TO feed;",
+            )
+            .unwrap();
+        assert_eq!(add_feed(&store), old.feed);
+        let count = "SELECT count(*) FROM subscription JOIN feed ON feed.id = feed_id";
+        let subscriptions: u32 = store.conn().query_row(count, [], |row| row.get(0)).unwrap();
+        assert_eq!(subscriptions, 1);
+    }
+
+    #[test]
+    fn a_failed_migration_changes_nothing() {
+        let old = Old::new();
+        for _ in 0..2 {
+            assert!(matches!(
+                old.open_with(FAILS_LATE),
+                Err(StoreError::Database(_))
+            ));
+            let store = Store::open_with(&old.path, &MIGRATIONS[..1]).unwrap();
+            assert_eq!(version(&store.conn()).unwrap(), 1);
+            assert_eq!(add_feed(&store), old.feed);
+        }
+        // It works once the migration does.
+        assert_eq!(
+            version(&old.open_with(ADDS_COLUMN).unwrap().conn()).unwrap(),
+            2
+        );
+    }
+
+    #[test]
+    fn an_unusable_backup_never_keeps_the_app_from_opening() {
+        let junk = "junk. ".repeat(1000);
+        for name in ["test.db.v1.backup", "test.db.v1.backup.partial"] {
+            let old = Old::new();
+            fs::write(old.folder.join(name), &junk).unwrap();
+            old.open_with(ADDS_COLUMN).unwrap();
+            assert_eq!(old.backups(), [old.folder.join("test.db.v1.backup")]);
+            let backup = Store::open_with(&old.backups()[0], &MIGRATIONS[..1]).unwrap();
+            assert_eq!(add_feed(&backup), old.feed);
+        }
+        // A folder that is in the way is not ours to delete.
+        let old = Old::new();
+        fs::create_dir(old.folder.join("test.db.v1.backup")).unwrap();
+        old.open_with(ADDS_COLUMN).unwrap();
+        let partial = old.folder.join("test.db.v1.backup.partial");
+        let backup = Store::open_with(&partial, &MIGRATIONS[..1]).unwrap();
+        assert_eq!(add_feed(&backup), old.feed);
+    }
+
+    #[test]
+    fn nothing_is_migrated_without_a_backup() {
+        let old = Old::new();
+        fs::create_dir(old.folder.join("test.db.v1.backup.partial")).unwrap();
+        let result = old.open_with(ADDS_COLUMN);
+        assert!(matches!(result, Err(StoreError::Database(_))));
+        let store = Store::open_with(&old.path, &MIGRATIONS[..1]).unwrap();
+        assert_eq!(version(&store.conn()).unwrap(), 1);
+    }
+
+    #[test]
+    fn a_migration_that_breaks_a_reference_changes_nothing() {
+        let old = Old::new();
+        let result = old.open_with("DELETE FROM feed;");
+        assert!(matches!(result, Err(StoreError::Database(_))));
+        let store = Store::open_with(&old.path, &MIGRATIONS[..1]).unwrap();
+        assert_eq!(add_feed(&store), old.feed);
+    }
+
+    #[test]
+    fn an_old_broken_reference_does_not_stop_a_migration() {
+        let old = Old::new();
+        let conn = Connection::open(&old.path).unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             INSERT INTO article_tag VALUES (x'01', 'feed', 0, 'Lost', 'lost');
+             INSERT INTO fetch_state (feed_id, failures) VALUES (x'01', 0);",
+        )
+        .unwrap();
+        drop(conn);
+        let one_more = "INSERT INTO fetch_state (feed_id, failures) VALUES (x'02', 0);";
+        let another_kind = "DELETE FROM fetch_state; DELETE FROM feed;";
+        for breaks in [one_more, another_kind] {
+            let result = old.open_with(breaks);
+            assert!(matches!(result, Err(StoreError::Database(_))), "{breaks}");
+        }
+        let store = old.open_with(ADDS_COLUMN).unwrap();
+        assert_eq!(version(&store.conn()).unwrap(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_owner_can_read_a_backup() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let old = Old::new();
+        old.open_with(ADDS_COLUMN).unwrap();
+        let backup = fs::metadata(&old.backups()[0]).unwrap();
+        assert_eq!(backup.permissions().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn a_database_from_a_newer_app_is_refused() {
+        let old = Old::new();
+        drop(old.open_with(ADDS_COLUMN).unwrap());
+        let result = Store::open_with(&old.path, &MIGRATIONS[..1]);
+        assert!(matches!(result, Err(StoreError::TooNew)));
+    }
+
+    #[test]
+    fn connections_are_hardened() {
+        let old = Old::new();
+        let store = Store::open(&old.path).unwrap();
+        let conn = store.conn();
+        let setting = |name| conn.db_config(name).unwrap();
+        assert!(setting(DbConfig::SQLITE_DBCONFIG_DEFENSIVE));
+        assert!(!setting(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA));
+        assert!(setting(DbConfig::SQLITE_DBCONFIG_ENABLE_FKEY));
+        let mode: String = conn
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode, "wal");
+        let extension = conn.query_row("SELECT load_extension('x')", [], |_| Ok(()));
+        assert!(
+            extension
+                .unwrap_err()
+                .to_string()
+                .contains("not authorized")
+        );
+    }
+
+    #[test]
+    fn a_device_keeps_its_id() {
+        let old = Old::new();
+        let id = || {
+            let store = Store::open(&old.path).unwrap();
+            let conn = store.conn();
+            conn.query_row("SELECT id FROM device", [], |row| row.get::<_, [u8; 16]>(0))
+                .unwrap()
+        };
+        assert_eq!(id(), id());
+    }
+}
