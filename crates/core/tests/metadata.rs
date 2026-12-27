@@ -214,6 +214,19 @@ fn dates_are_read_in_the_formats_pages_use() {
             "Sun, 27 Dec 2026 10:00:00 -0300",
             exact("2026-12-27T13:00:00Z"),
         ),
+        (
+            "Sun, 27 Dec 2026 10:00:00 GMT",
+            exact("2026-12-27T10:00:00Z"),
+        ),
+        ("2026-12-27 10:00:00 UTC", exact("2026-12-27T10:00:00Z")),
+        ("27 Dec 2026 10:00:00 Z", exact("2026-12-27T10:00:00Z")),
+        ("27 Dec 2026 10:00:00 gmt", exact("2026-12-27T10:00:00Z")),
+        // Most names of time zones are not certain.
+        (
+            "Sun, 27 Dec 2026 10:00:00 CET",
+            vague("2026-12-27T10:00:00Z"),
+        ),
+        ("27 Dec 2026 10:00:00 BRT", vague("2026-12-27T10:00:00Z")),
         // Without an offset the time is read as UTC, and marked as not exact.
         ("2026-12-27T10:00:00", vague("2026-12-27T10:00:00Z")),
         ("2026-12-27", vague("2026-12-27T00:00:00Z")),

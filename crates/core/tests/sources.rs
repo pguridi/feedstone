@@ -1159,6 +1159,39 @@ fn discover_accepts_the_general_xml_types() {
 }
 
 #[test]
+fn discover_knows_links_that_look_like_feeds() {
+    let base = url("https://a.example/");
+    let found = |link: &str| discover(link, &base).len() > COMMON.len();
+    for link in [
+        r#"<a href="/x" class="icon-rss">x</a>"#,
+        r#"<a href="/x" title="Our RSS">x</a>"#,
+        r#"<a href="/x" rel="feed">x</a>"#,
+        r#"<a href="https://feeds.b.example/c">x</a>"#,
+        r#"<a href="/tag/atom.php">x</a>"#,
+    ] {
+        assert!(found(link), "{link}");
+    }
+    for link in [
+        r#"<a href="/feedback">x</a>"#,
+        r##"<a href="#feed">x</a>"##,
+        r#"<a href="/x">RSS</a>"#,
+    ] {
+        assert!(!found(link), "{link}");
+    }
+}
+
+#[test]
+fn links_in_a_page_leave_tries_for_common_addresses() {
+    let links: String = (0..50)
+        .map(|n| format!(r#"<a class="feed-item" href="/post/{n}">x</a>"#).repeat(2))
+        .collect();
+    let found = discover(&links, &url("https://a.example/"));
+    let expected = ["/post/0", "/post/1", "/feed", "/rss", "/index.xml"];
+    let expected = expected.map(|path| url("https://a.example/").join(path).unwrap());
+    assert_eq!(found[..5], expected);
+}
+
+#[test]
 fn discover_then_looks_at_links_and_common_addresses() {
     let html = r##"<body>
         <a href="/about">About</a> <a href="/feedback">Feedback</a> <a href="#feed">Skip</a>
@@ -1172,9 +1205,6 @@ fn discover_then_looks_at_links_and_common_addresses() {
         "https://a.example/declared",
         "https://a.example/index.xml",
         "https://a.example/a",
-        "https://a.example/b",
-        "https://feeds.b.example/c",
-        "https://a.example/tag/atom.php",
         "https://a.example/feed",
         "https://a.example/rss",
         "https://a.example/feed.xml",

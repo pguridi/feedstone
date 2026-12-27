@@ -5,18 +5,15 @@ use std::collections::HashSet;
 
 use feed_rs::model::{Entry, Feed, FeedType, Link, MediaObject, Person, Text};
 use feed_rs::parser::Builder;
-use jiff::{
-    Timestamp, ZonedDateTime, civil,
-    fmt::{rfc2822, temporal},
-    tz::{Offset, TimeZone},
-};
+use jiff::{ZonedDateTime, tz::TimeZone};
 use url::Url;
 
 use super::json::trim_json;
-use super::trim::{NOT_AN_ADDRESS, Trimmed, join_surrogates, trim_xml};
+use super::trim::{MAX_AUTHORS, NOT_AN_ADDRESS, Trimmed, join_surrogates, trim_xml};
 use super::{ParsedFeed, ParsedItem, Source, SourceError};
 use crate::blocks::{Block, plain_text};
 use crate::extract::convert::convert_html;
+use crate::extract::date::read_date;
 use crate::extract::metadata::{
     ArticleDate, FeedValues, feed_metadata, start_of, web_link, without_tracking,
 };
@@ -30,10 +27,6 @@ const MIN_WORDS: u32 = 150;
 /// Longest address that relative links in content are resolved against, in bytes. Every such link
 /// repeats it.
 const MAX_BASE: usize = 500;
-/// Longest text read as a date, in bytes.
-const MAX_DATE: usize = 100;
-/// Authors read of one item. A name may be HTML, which takes time to read.
-const MAX_AUTHORS: usize = 100;
 /// Longest key, in bytes. Every item is stored with one.
 const MAX_KEY: usize = 500;
 
@@ -360,71 +353,15 @@ fn image(media: &[MediaObject]) -> Option<&str> {
         .or_else(|| previews.next().map(|preview| preview.image.uri.as_str()))
 }
 
-/// Reads a date, forgiving mistakes that are common in feeds. The unknown time zone marks a date
-/// without an offset, because `feed-rs` passes on nothing else.
+/// Passes a date through `feed-rs`, which has no place for `exact`. The unknown time zone marks a
+/// date that is not.
 fn feed_date(text: &str) -> Option<ZonedDateTime> {
-    let text = text.trim();
-    if text.len() > MAX_DATE {
-        return None;
-    }
-    // The day of the week is often wrong or written in full.
-    let text = text.split_once(", ").map_or(text, |(_, date)| date);
-    if let Ok(at) = text.parse::<Timestamp>() {
-        return Some(at.to_zoned_datetime(TimeZone::UTC));
-    }
-    // As in `10:00:00 +0100 (CET)`.
-    let text = text.split_once('(').map_or(text, |(date, _)| date).trim();
-    let (local, zone) = text
-        .rsplit_once(' ')
-        .and_then(|(local, name)| Some((local, zone(name)?)))
-        .unwrap_or((text, None));
-    let local = local_date(local)?;
-    let at = zone.unwrap_or(Offset::UTC).to_timestamp(local).ok()?;
-    let mark = match zone {
-        Some(_) => TimeZone::UTC,
-        None => TimeZone::unknown(),
+    let date = read_date(text)?;
+    let mark = match date.exact {
+        true => TimeZone::UTC,
+        false => TimeZone::unknown(),
     };
-    Some(at.to_zoned_datetime(mark))
-}
-
-/// The last word of a date as a time zone, if it is one. Names that the RSS standard does not have,
-/// such as `CET`, give `Some(None)`.
-fn zone(name: &str) -> Option<Option<Offset>> {
-    if name.starts_with(['+', '-']) {
-        let zone = temporal::DateTimeParser::new().parse_time_zone(name);
-        return Some(zone.and_then(|zone| zone.to_fixed_offset()).ok());
-    }
-    let hours = match name {
-        "Z" | "UT" | "UTC" | "GMT" => 0,
-        "EDT" => -4,
-        "EST" | "CDT" => -5,
-        "CST" | "MDT" => -6,
-        "MST" | "PDT" => -7,
-        "PST" => -8,
-        _ => {
-            let is_name = name.starts_with(|c: char| c.is_ascii_alphabetic());
-            return is_name.then_some(None);
-        }
-    };
-    Some(Some(Offset::constant(hours)))
-}
-
-/// A date without a time zone, as in `2026-12-27 10:00:00`, `27 Dec 2026 10:00` or
-/// `27 December 2026`.
-fn local_date(text: &str) -> Option<civil::DateTime> {
-    if let Ok(date) = text.parse() {
-        return Some(date);
-    }
-    let words = text.split_whitespace().map(|word| {
-        let is_long_name = word.len() > 3 && word.bytes().all(|c| c.is_ascii_alphabetic());
-        if is_long_name { &word[..3] } else { word }
-    });
-    let text = words.collect::<Vec<_>>().join(" ");
-    let parser = rfc2822::DateTimeParser::new();
-    [" +0000", " 00:00:00 +0000"].iter().find_map(|end| {
-        let at = parser.parse_timestamp(format!("{text}{end}")).ok()?;
-        Some(Offset::UTC.to_datetime(at))
-    })
+    Some(date.at.to_zoned_datetime(mark))
 }
 
 /// Undoes the mark that `feed_date` makes.

@@ -12,6 +12,9 @@ use std::iter;
 use super::SourceError;
 
 pub(super) const MAX_ITEMS: usize = 500;
+/// Authors read of one item, of which 20 are kept. `feed-rs` compares each in a JSON Feed with all
+/// others, and a name may be HTML, which takes time to read.
+pub(super) const MAX_AUTHORS: usize = 30;
 /// Podcasts use two levels. `feed-rs` overflows the stack somewhere below 5,000.
 const MAX_CATEGORIES: usize = 16;
 /// Written before a `guid` that is not an address, because `feed-rs` drops the attribute that says

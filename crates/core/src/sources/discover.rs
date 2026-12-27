@@ -6,7 +6,9 @@ use url::Url;
 use crate::extract::metadata::web_link;
 use crate::extract::parse_page;
 
-const MAX_FEEDS: usize = 20;
+const MAX_DECLARED: usize = 20;
+/// Few, because a list of posts may have `feed` in each link and leave no try for common addresses.
+const MAX_LINKS: usize = 2;
 /// `application/json` is not here, because sites use it for other data.
 const FEED_TYPES: [&str; 6] = [
     "application/rss+xml",
@@ -20,9 +22,9 @@ const FEED_TYPES: [&str; 6] = [
 const COMMON: [&str; 5] = ["/feed", "/rss", "/index.xml", "/feed.xml", "/atom.xml"];
 
 /// Addresses that may be a feed of this page, the most likely first and without repeats: those that
-/// the page declares, then its links that look like feeds, then common addresses on the same site.
-/// Only the first are certain to be meant as feeds, so try a few and stop at one that works. `base`
-/// is the page's address.
+/// the page declares, then up to two of its links that look like feeds, then common addresses on
+/// the same site. Only the first are certain to be meant as feeds, so try a few and stop at one that
+/// works. `base` is the page's address.
 pub fn discover(html: &str, base: &Url) -> Vec<Url> {
     let mut feeds = Vec::new();
     if let Ok(doc) = parse_page(html) {
@@ -30,19 +32,27 @@ pub fn discover(html: &str, base: &Url) -> Vec<Url> {
         let link_base = written_base
             .and_then(|link| web_link(base, &link))
             .unwrap_or_else(|| base.clone());
-        let declared = doc.select("link[rel~=alternate][type][href]");
-        let declared = declared.nodes().iter().filter(|link| is_declared(link));
-        let links = doc.select("a[href]");
-        let links = links.nodes().iter().filter(|link| looks_like_feed(link));
-        for link in declared.chain(links) {
-            let feed = web_link(&link_base, &link.attr_or("href", ""));
-            if let Some(feed) = feed.filter(|feed| !feeds.contains(feed)) {
-                feeds.push(feed);
-                if feeds.len() == MAX_FEEDS {
+        let mut add = |selector: &str, is_feed: fn(&NodeRef) -> bool, max: usize| {
+            let limit = feeds.len() + max;
+            for link in doc
+                .select(selector)
+                .nodes()
+                .iter()
+                .filter(|link| is_feed(link))
+            {
+                if feeds.len() == limit {
                     break;
                 }
+                let feed = web_link(&link_base, &link.attr_or("href", ""));
+                feeds.extend(feed.filter(|feed| !feeds.contains(feed)));
             }
-        }
+        };
+        add(
+            "link[rel~=alternate][type][href]",
+            is_declared,
+            MAX_DECLARED,
+        );
+        add("a[href]", looks_like_feed, MAX_LINKS);
     }
     for path in COMMON {
         let feed = web_link(base, path);

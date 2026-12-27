@@ -319,7 +319,7 @@ A source receives no fetcher, store or key. That is what makes it plugin-shaped.
 - [x] **Step 4:** Run again. Expected: PASS.
 - [x] **Step 5:** Commit `feat: add source contract and feed source`.
 
-`discover` returns addresses to try, the most likely first: the feeds that the page declares, then its links that look like feeds (the words `rss`, `feed` or `atom` in the relation, class, title or address), then `/feed`, `/rss`, `/index.xml`, `/feed.xml` and `/atom.xml` on the same site. Only declared feeds are certain to be meant as feeds, so Task 8 tries at most 5 and stops at the first that parses.
+`discover` returns addresses to try, the most likely first: the feeds that the page declares, then at most two of its links that look like feeds (the words `rss`, `feed` or `atom` in the relation, class, title or address), then `/feed`, `/rss`, `/index.xml`, `/feed.xml` and `/atom.xml` on the same site. Only declared feeds are certain to be meant as feeds, so Task 8 tries at most 5 and stops at the first that parses.
 
 ### Task 8: The whole path
 
