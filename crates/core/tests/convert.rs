@@ -8,8 +8,14 @@ use feedstone_core::extract::{ExtractError, parse_page};
 use url::Url;
 
 const MANY: usize = 50_000;
+/// Repeats of something with four tags, which stay within the limit for a page.
+const FEWER: usize = 37_000;
 /// The most blocks one article may have.
 const MAX_BLOCKS: usize = 50_000;
+/// The most parts one article may have, counting blocks, list items, rows, cells and pieces of text.
+const MAX_PARTS: usize = 200_000;
+/// The most tags one page may have.
+const MAX_TAGS: usize = 150_000;
 
 fn base() -> Url {
     Url::parse("https://example.com/blog/post").unwrap()
@@ -812,9 +818,9 @@ fn many_images_in_one_picture_are_quick() {
 
 #[test]
 fn nested_pictures_are_searched_once() {
-    let images = "<img><picture><img></picture>".repeat(MANY);
+    let images = "<img><picture><img></picture>".repeat(FEWER);
     let html = format!("<picture>{images}<source srcset=/a.webp></picture>");
-    assert_eq!(convert_quickly(&html, &base()).len(), MANY);
+    assert_eq!(convert_quickly(&html, &base()).len(), FEWER);
 }
 
 #[test]
@@ -836,7 +842,7 @@ fn nested_dropped_tags_are_searched_within_the_limit() {
     let html = format!("{}{}<p>end", "<del>".repeat(450), "<br>".repeat(45_000));
     let html = format!("{html}{}", "</del>".repeat(450));
     assert_eq!(plain_text(&convert_quickly(&html, &base())), "end");
-    let html = format!("{}<p>end", "<del><button>x</button>x</del>".repeat(MANY));
+    let html = format!("{}<p>end", "<del><button>x</button>x</del>".repeat(FEWER));
     assert_eq!(plain_text(&convert_quickly(&html, &base())), "end");
 }
 
@@ -874,7 +880,7 @@ fn a_long_link_is_not_copied_after_the_limit() {
     let long = "x".repeat(4_000_000);
     let html = format!(
         "<picture><source srcset=/{long}>{}",
-        "<img>".repeat(300_000)
+        "<img>".repeat(MAX_TAGS - 10)
     );
     let blocks = convert_quickly(&html, &base());
     assert!((1..10).contains(&blocks.len()), "{}", blocks.len());
@@ -883,7 +889,7 @@ fn a_long_link_is_not_copied_after_the_limit() {
 #[test]
 fn a_long_link_around_paragraphs_is_not_copied_after_the_limit() {
     let long = "x".repeat(2_000_000);
-    let html = format!("<a href=/{long}><div>{}", "<p>x".repeat(300_000));
+    let html = format!("<a href=/{long}><div>{}", "<p>x".repeat(MAX_TAGS - 10));
     assert_eq!(convert_quickly(&html, &base()).len(), MAX_BLOCKS);
 }
 
@@ -909,6 +915,97 @@ fn an_article_has_a_limited_number_of_blocks() {
     // Containers that hold nothing do not count.
     let html = format!("{}<p>x", "<blockquote></blockquote>".repeat(MAX_BLOCKS + 1));
     assert_eq!(convert_html(&html, &base()).len(), 1);
+}
+
+/// Everything an article is made of: blocks, list items, rows, cells and pieces of text. Fails where
+/// a list of them holds memory for more than it has.
+fn parts(blocks: &Vec<Block>) -> usize {
+    let inside = |block: &Block| match &block.kind {
+        BlockKind::Paragraph { text }
+        | BlockKind::Heading { text, .. }
+        | BlockKind::Image { caption: text, .. } => inline_parts(text),
+        BlockKind::List { items, .. } => count(items) + items.iter().map(parts).sum::<usize>(),
+        BlockKind::Quote { blocks } => parts(blocks),
+        BlockKind::Collapsible { summary, blocks } => inline_parts(summary) + parts(blocks),
+        BlockKind::Table { rows } => {
+            let cells = rows.iter().flatten().map(|cell| inline_parts(&cell.text));
+            count(rows) + rows.iter().map(count).sum::<usize>() + cells.sum::<usize>()
+        }
+        _ => 0,
+    };
+    count(blocks) + blocks.iter().map(inside).sum::<usize>()
+}
+
+fn inline_parts(text: &Vec<Inline>) -> usize {
+    let inside = |inline: &Inline| match inline {
+        Inline::Strong(text)
+        | Inline::Emphasis(text)
+        | Inline::Sub(text)
+        | Inline::Sup(text)
+        | Inline::Link { text, .. } => inline_parts(text),
+        Inline::Text(_) | Inline::Code(_) | Inline::LineBreak => 0,
+    };
+    count(text) + text.iter().map(inside).sum::<usize>()
+}
+
+fn count<T>(list: &Vec<T>) -> usize {
+    assert_eq!(list.capacity(), list.len(), "spare room");
+    list.len()
+}
+
+#[test]
+fn an_article_has_a_limited_number_of_parts() {
+    for (start, unit) in [
+        ("", "<br>a"),
+        ("", "<b>a</b>c"),
+        ("", "<a href=x>a</a>b"),
+        ("<sup><i>", "<b>a</b>c"),
+        ("<h1>", "<br>a"),
+        ("<details><summary>", "<br>a"),
+        ("<figure><img src=x><figcaption>", "<br>a"),
+        ("<table><tr>", "<td>a"),
+        ("<table>", "<tr><td>a"),
+    ] {
+        let tags = unit.matches('<').count();
+        let html = format!("{start}{}", unit.repeat((MAX_TAGS - 5) / tags));
+        let blocks = convert_quickly(&html, &base());
+        let parts = parts(&blocks);
+        // What was read until then is kept, with the blocks around it.
+        let expected = MAX_PARTS / 2..=MAX_PARTS + 5;
+        assert!(expected.contains(&parts), "{start}{unit}: {parts}");
+    }
+}
+
+#[test]
+fn lists_hold_no_spare_room() {
+    let html = "<ul><li>a<li>b<p>c</ul><blockquote><p>d<p>e<p>f</blockquote>\
+        <table><tr><td>g<td>h<td>i<tr><td>j<tr><td>k</table>\
+        <p>l <b>m <i>n</i></b> <a href=/x>o</a><details><summary>p <b>q</b></summary>r</details>";
+    assert!(parts(&convert_html(html, &base())) > 30);
+}
+
+#[test]
+fn a_very_long_article_is_kept_whole() {
+    // Several times the parts of the longest real page found.
+    let html = "<p>text <b>bold</b><br>and <a href=/x>link</a></p>".repeat(20_000) + "<p>end";
+    let blocks = convert_quickly(&html, &base());
+    assert!(parts(&blocks) > 100_000);
+    assert_eq!(blocks.last().unwrap().kind, paragraph("end"));
+}
+
+#[test]
+fn a_page_with_too_many_tags_is_refused_and_reduced_to_text() {
+    for unit in ["<br>a", "<td>a", "<p>a", "<b>a</b> ", "</b>a<!---->"] {
+        let html = unit.repeat(MAX_TAGS + 1);
+        assert_eq!(parse_page(&html).err(), Some(ExtractError::TooLarge));
+        let blocks = quickly(|| convert_html(&html, &base()));
+        assert!(blocks.len() <= MAX_BLOCKS && parts(&blocks) <= MAX_PARTS);
+        // Nothing is lost, and what stood apart still does.
+        let text = plain_text(&blocks);
+        assert_eq!(text.matches('a').count(), MAX_TAGS + 1, "{unit}");
+        assert_eq!(text.contains("aa"), unit.starts_with("</b>"), "{unit}");
+    }
+    assert!(parse_page(&"<br>a".repeat(MAX_TAGS)).is_ok());
 }
 
 #[test]

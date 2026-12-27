@@ -18,6 +18,9 @@ const MAX_DEPTH: usize = 100;
 const MAX_CONTAINERS: usize = 16;
 /// Blocks in one article, counting those inside others.
 const MAX_BLOCKS: usize = 50_000;
+/// Blocks, list items, table rows, cells and pieces of text in one article. Each takes far more
+/// memory than the few bytes it needs in the page. The longest real pages found have 28,000.
+const MAX_PARTS: usize = 200_000;
 /// Work for one article: a step per element looked at in a search, and one per byte of each link
 /// made or copied. The page decides how often both happen.
 const MAX_WORK: usize = 16_000_000;
@@ -25,7 +28,7 @@ const MAX_WORK: usize = 16_000_000;
 /// Converts a parsed page. `keep` is asked about every element and piece of text; when it says
 /// no, that part is left out with everything inside.
 ///
-/// An article has at most 50,000 blocks, and what comes after is left out. A page that needs too
+/// An article has at most 50,000 blocks and 200,000 parts, and what comes after is left out. A page that needs too
 /// much searching, or too many or too long links, keeps its text but loses further links and media.
 pub fn convert(doc: &Document, base: &Url, keep: &dyn Fn(NodeId) -> bool) -> Vec<Block> {
     let mut converter = Converter {
@@ -37,6 +40,7 @@ pub fn convert(doc: &Document, base: &Url, keep: &dyn Fn(NodeId) -> bool) -> Vec
         budget: Budget(cell::Cell::new(MAX_WORK)),
         pictures: HashMap::new(),
         blocks: 0,
+        parts: 0,
         full: false,
         after_custom: false,
         scope: Scope::default(),
@@ -49,6 +53,7 @@ pub fn convert(doc: &Document, base: &Url, keep: &dyn Fn(NodeId) -> bool) -> Vec
     );
     converter.flush();
     let mut blocks = converter.frames.pop().map_or(vec![], |frame| frame.blocks);
+    blocks.shrink_to_fit();
     number(&mut blocks);
     blocks
 }
@@ -59,7 +64,8 @@ pub fn convert_html(html: &str, base: &Url) -> Vec<Block> {
     doc.map_or(vec![], |doc| convert(&doc, base, &|_| true))
 }
 
-/// The page as text with nothing but paragraph breaks, for pages that are not safe to parse.
+/// The page as text with nothing but paragraph breaks, for pages that are not safe to parse. When
+/// there would be too many paragraphs, the last one holds the rest of the text.
 /// Character references stay as they are. Deleted text and buttons are left out, even
 /// around whole blocks, but only where every one is closed.
 fn strip_tags(html: &str) -> String {
@@ -72,6 +78,7 @@ fn strip_tags(html: &str) -> String {
     let (mut deleted, mut buttons) = (0_usize, 0_usize);
     let (mut pre, mut heading) = (false, false);
     let mut after_custom = false;
+    let mut breaks = 0;
     while let Some(token) = scanner.next_outside_text_only() {
         let (tag, starts) = match token {
             Token::Text(text) => {
@@ -87,6 +94,7 @@ fn strip_tags(html: &str) -> String {
         };
         match tag.name {
             "pre" => pre = starts,
+            "br" => out.push(' '),
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => heading = starts,
             "button" if !starts => buttons = buttons.saturating_sub(1),
             "button" if drops_buttons && !heading => buttons += 1,
@@ -101,7 +109,13 @@ fn strip_tags(html: &str) -> String {
             _ => {}
         }
         if is_separate(tag.name) && !out.ends_with("<p>") {
-            out.push_str("<p>");
+            // Text before the first break is a paragraph too.
+            if breaks < MAX_BLOCKS - 1 {
+                breaks += 1;
+                out.push_str("<p>");
+            } else {
+                out.push(' ');
+            }
         }
     }
     out
@@ -201,6 +215,20 @@ struct Style {
     sub: bool,
     sup: bool,
     code: bool,
+}
+
+impl Style {
+    /// The most parts that text in this style takes: itself and one for each formatting around it.
+    fn parts(&self) -> usize {
+        let around = [
+            self.link.is_some(),
+            self.strong,
+            self.emphasis,
+            self.sub,
+            self.sup,
+        ];
+        1 + around.into_iter().filter(|is_on| *is_on).count()
+    }
 }
 
 /// What the elements around the current place decide.
@@ -335,7 +363,9 @@ struct Converter<'a> {
     pictures: HashMap<NodeId, Option<Url>>,
     /// Blocks made so far.
     blocks: usize,
-    /// A block did not fit, so the rest of the page is left out.
+    /// Parts made so far, counting blocks.
+    parts: usize,
+    /// A block or another part did not fit, so the rest of the page is left out.
     full: bool,
     /// A custom tag ended and no text followed, so text in the next one needs a space.
     after_custom: bool,
@@ -509,6 +539,7 @@ impl Converter<'_> {
             ("figcaption", FrameKind::Figure { .. }) => FrameKind::Caption,
             ("tr", FrameKind::Table { rows }) => {
                 rows.push(vec![]);
+                self.count_parts(1);
                 return None;
             }
             ("td" | "th", FrameKind::Table { .. }) => FrameKind::Cell {
@@ -546,11 +577,13 @@ impl Converter<'_> {
         let Some(Frame { kind, mut blocks }) = self.frames.pop() else {
             return;
         };
+        blocks.shrink_to_fit();
         let parent = self.frames.last_mut().map(|frame| &mut frame.kind);
         match (kind, parent) {
             (FrameKind::Item, Some(FrameKind::List { items, .. })) => {
                 if !blocks.is_empty() {
                     items.push(blocks);
+                    self.count_parts(1);
                 }
             }
             (FrameKind::Quote, _) => {
@@ -558,8 +591,9 @@ impl Converter<'_> {
                     self.add(BlockKind::Quote { blocks });
                 }
             }
-            (FrameKind::List { ordered, items }, _) => {
+            (FrameKind::List { ordered, mut items }, _) => {
                 if !items.is_empty() {
+                    items.shrink_to_fit();
                     self.add(BlockKind::List { ordered, items });
                 }
             }
@@ -587,6 +621,8 @@ impl Converter<'_> {
             (FrameKind::Table { mut rows }, _) => {
                 blocks.into_iter().for_each(|block| self.place(block));
                 rows.retain(|row| row.iter().any(|cell| !cell.text.is_empty()));
+                rows.iter_mut().for_each(Vec::shrink_to_fit);
+                rows.shrink_to_fit();
                 if !rows.is_empty() {
                     self.add(BlockKind::Table { rows });
                 }
@@ -606,6 +642,7 @@ impl Converter<'_> {
             (FrameKind::Cell { header }, Some(FrameKind::Table { rows })) => {
                 if let Some(row) = rows.last_mut() {
                     row.push(Cell { header, text });
+                    self.count_parts(1);
                 }
             }
             // These are only opened inside the frames above.
@@ -797,20 +834,26 @@ impl Converter<'_> {
                 style,
                 text: Some(text),
             }) if *style == self.scope.style => text.push_str(&added),
-            _ => self.runs.push(Run {
-                style: self.scope.style,
-                text: Some(added),
-            }),
+            _ => self.push_run(Some(added)),
         }
+    }
+
+    fn push_run(&mut self, text: Option<String>) {
+        let style = self.scope.style;
+        self.count_parts(style.parts());
+        self.runs.push(Run { style, text });
+    }
+
+    /// Counts what is being added. The part that passes the limit is the last one.
+    fn count_parts(&mut self, count: usize) {
+        self.parts += count;
+        self.full |= self.parts >= MAX_PARTS;
     }
 
     fn push_break(&mut self) {
         self.trim_end();
         if !self.runs.is_empty() {
-            self.runs.push(Run {
-                style: self.scope.style,
-                text: None,
-            });
+            self.push_run(None);
         }
     }
 
@@ -842,10 +885,7 @@ impl Converter<'_> {
         if !runs.iter().any(visible) {
             return vec![];
         }
-        let mut text = self.inlines(&runs, 0);
-        // There can be a million paragraphs, most with one piece of text.
-        text.shrink_to_fit();
-        text
+        self.inlines(&runs, 0)
     }
 
     /// Ends the current paragraph, or the line where only text is collected.
@@ -901,6 +941,8 @@ impl Converter<'_> {
                 _ => Inline::Sup(text),
             });
         }
+        // Most have one piece of text, and a list that grew has room for four.
+        out.shrink_to_fit();
         out
     }
 
@@ -916,6 +958,7 @@ impl Converter<'_> {
     fn add(&mut self, kind: BlockKind) {
         if self.has_room() {
             self.blocks += 1;
+            self.count_parts(1);
             self.place(Block { id: 0, kind });
         }
     }

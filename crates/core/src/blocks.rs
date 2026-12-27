@@ -116,8 +116,6 @@ fn number_from(blocks: &mut [Block], next: &mut u32) {
 /// needs. Images and other media leave first, unless they leave `for_text` free. Returns whether
 /// anything left.
 pub(crate) fn fit(blocks: &mut Vec<Block>, room: &mut usize, for_text: usize) -> bool {
-    // A copy has no spare room. Lists of one entry have room for four, and many are that short.
-    *blocks = blocks.clone();
     let is_full = blocks_size(blocks) + for_text > *room;
     let mut is_cut = is_full && remove_media(blocks);
     let fitting = blocks.iter().map_while(|block| {
