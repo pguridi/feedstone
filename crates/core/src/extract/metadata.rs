@@ -1,6 +1,6 @@
 //! Collects and checks article metadata.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::slice;
 
 use dom_smoothie::dom_query::{Document, NodeData, NodeRef};
@@ -8,6 +8,7 @@ use jiff::{Timestamp, civil, fmt::rfc2822, tz::Offset};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
+use whatlang::Lang;
 
 /// Longest text kept for each field, in characters.
 const MAX_TITLE: usize = 500;
@@ -20,8 +21,9 @@ const MAX_AUTHORS: usize = 20;
 const MAX_JSON_LD: usize = 1_000_000;
 /// How much of an element is searched for its text, so nested elements stay cheap.
 const MAX_NODES: usize = 1_000;
+/// In bytes.
 const MAX_NODE_TEXT: usize = 10_000;
-/// Language detection needs this many letters, and reads this many characters.
+/// Language detection needs this many letters, and reads this many bytes.
 const MIN_LETTERS: usize = 100;
 const MAX_DETECT: usize = 10_000;
 
@@ -72,9 +74,9 @@ pub fn page_metadata(doc: &Document, url: &Url, text: &str) -> Metadata {
 
     let roots = json_ld(doc);
     let data = LinkedData::new(&roots);
-    let about: Vec<_> = canonical.iter().chain([url]).map(page_key).collect();
+    let about: HashSet<_> = canonical.iter().chain([url]).map(page_key).collect();
     let article = data.article(&about, Some(url));
-    let from_json = |key, inner: &[&str], max| {
+    let from_json = |key: &str, inner: &[&str], max| {
         data.strings(article, key, inner)
             .find_map(|text| plain(text, max))
     };
@@ -93,8 +95,7 @@ pub fn page_metadata(doc: &Document, url: &Url, text: &str) -> Metadata {
             ],
             date,
         ),
-        page.only("[itemprop=datePublished]", date)
-            .or_else(|| page.only("time:not([itemprop])", date)),
+        || page.first_only(&["[itemprop=datePublished]", "time:not([itemprop])"], date),
     );
     let updated = first(
         json_date("dateModified"),
@@ -102,34 +103,36 @@ pub fn page_metadata(doc: &Document, url: &Url, text: &str) -> Metadata {
             &["article:modified_time", "og:updated_time", "datemodified"],
             date,
         ),
-        page.only("[itemprop=dateModified]", date),
+        || page.first_only(&["[itemprop=dateModified]"], date),
     );
     let declared = first(
         data.strings(article, "inLanguage", &["alternateName", "name"])
             .find_map(language_tag),
         page.language(),
-        None,
+        || None,
     );
 
     Metadata {
         title: first(
-            from_json("headline", &[], MAX_TITLE).or_else(|| from_json("name", &[], MAX_TITLE)),
+            ["headline", "name"]
+                .iter()
+                .find_map(|key| from_json(key, &[], MAX_TITLE)),
             page.meta_text(&["og:title", "twitter:title"], MAX_TITLE),
-            page.only("h1", |text| plain(text, MAX_TITLE))
-                .or_else(|| page.only("head title", |text| plain(text, MAX_TITLE))),
+            || page.first_only(&["h1", "head title"], |text| plain(text, MAX_TITLE)),
         ),
         authors: first(
             author_names(data.strings(article, "author", &["name"])),
             ["author", "article:author", "dc.creator"]
                 .iter()
                 .find_map(|key| author_names(page.meta(key))),
-            [
-                "[itemprop=author] [itemprop=name]",
-                "[itemprop=author]:not([itemscope])",
-                "[rel~=author]",
-            ]
-            .iter()
-            .find_map(|place| page.only(place, |text| author_names([text]))),
+            || {
+                let places = [
+                    "[itemprop=author] [itemprop=name]",
+                    "[itemprop=author]:not([itemscope])",
+                    "[rel~=author]",
+                ];
+                page.first_only(&places, |text| author_names([text]))
+            },
         ),
         updated: not_before(updated, &published),
         published,
@@ -139,7 +142,7 @@ pub fn page_metadata(doc: &Document, url: &Url, text: &str) -> Metadata {
                 &["og:description", "description", "twitter:description"],
                 MAX_DESCRIPTION,
             ),
-            None,
+            || None,
         ),
         image: first(
             data.strings(article, "image", &["url", "contentUrl"])
@@ -147,18 +150,18 @@ pub fn page_metadata(doc: &Document, url: &Url, text: &str) -> Metadata {
             page.meta_value(&["og:image", "og:image:url", "twitter:image"], |link| {
                 web_link(url, link)
             }),
-            None,
+            || None,
         ),
         language: choose_language(declared, detect_language(text)),
         site_name: first(
             from_json("publisher", &["name"], MAX_NAME),
             page.meta_text(&["og:site_name", "application-name"], MAX_NAME),
-            None,
+            || None,
         ),
         section: first(
             from_json("articleSection", &["name"], MAX_NAME),
             page.meta_text(&["article:section"], MAX_NAME),
-            None,
+            || None,
         ),
         kind: first(
             kind(article).map(String::from),
@@ -166,9 +169,9 @@ pub fn page_metadata(doc: &Document, url: &Url, text: &str) -> Metadata {
             page.meta_value(&["og:type"], |kind| {
                 plain(kind.split('.').next()?, MAX_KIND).map(|kind| kind.to_lowercase())
             }),
-            None,
+            || None,
         ),
-        canonical: first(None, canonical, None),
+        canonical: first(None, canonical, || None),
         word_count: count_words(text),
     }
 }
@@ -176,11 +179,9 @@ pub fn page_metadata(doc: &Document, url: &Url, text: &str) -> Metadata {
 /// Combines what a page and its feed say about one article.
 pub fn merge(page: Metadata, feed: Metadata) -> Metadata {
     let published = better(page.published, feed.published);
-    let language = match (page.language, feed.language) {
-        (Some(page), Some(feed)) if page.origin == Origin::Detected => {
-            choose_language(Some(feed), Some(page))
-        }
-        (page, feed) => better(page, feed),
+    let language = match page.language {
+        Some(page) if page.origin == Origin::Detected => choose_language(feed.language, Some(page)),
+        page => better(page, feed.language),
     };
     Metadata {
         title: better(page.title, feed.title),
@@ -210,18 +211,23 @@ pub fn sort_date(m: &Metadata, first_seen: Timestamp) -> Timestamp {
         .map_or(first_seen, |published| published.value.min(first_seen))
 }
 
-fn first<T>(json_ld: Option<T>, meta: Option<T>, markup: Option<T>) -> Option<Sourced<T>> {
+/// The best value a page gives. Markup is searched only when nothing better was found.
+fn first<T>(
+    json_ld: Option<T>,
+    meta: Option<T>,
+    markup: impl FnOnce() -> Option<T>,
+) -> Option<Sourced<T>> {
     let found = |value: Option<T>, origin| value.map(|value| Sourced { value, origin });
     found(json_ld, Origin::JsonLd)
-        .or(found(meta, Origin::Meta))
-        .or(found(markup, Origin::Markup))
+        .or_else(|| found(meta, Origin::Meta))
+        .or_else(|| found(markup(), Origin::Markup))
 }
 
+/// The value from the more trusted place. The page wins a tie.
 fn better<T>(page: Option<Sourced<T>>, feed: Option<Sourced<T>>) -> Option<Sourced<T>> {
-    match (page, feed) {
-        (Some(page), Some(feed)) if feed.origin < page.origin => Some(feed),
-        (page, feed) => page.or(feed),
-    }
+    page.into_iter()
+        .chain(feed)
+        .min_by_key(|found| found.origin)
 }
 
 fn not_before(
@@ -270,11 +276,7 @@ pub(super) fn node_text(node: &NodeRef) -> String {
     for part in node.descendants_it().take(MAX_NODES) {
         part.query(|node| {
             if let NodeData::Text { contents } = &node.data {
-                text.extend(
-                    contents
-                        .chars()
-                        .take(MAX_NODE_TEXT - text.len().min(MAX_NODE_TEXT)),
-                );
+                text.push_str(start_of(contents, MAX_NODE_TEXT - text.len()));
             }
         });
         if text.len() >= MAX_NODE_TEXT {
@@ -282,6 +284,11 @@ pub(super) fn node_text(node: &NodeRef) -> String {
         }
     }
     text
+}
+
+/// At most `max` bytes from the start of a text.
+fn start_of(text: &str, max: usize) -> &str {
+    &text[..text.floor_char_boundary(max)]
 }
 
 fn count_words(text: &str) -> u32 {
@@ -402,24 +409,29 @@ impl<'a> Page<'a> {
             .or_else(|| self.meta_value(&["og:locale"], language_tag))
     }
 
+    /// The value from the first of these places that has a clear one.
+    fn first_only<T: PartialEq>(
+        &self,
+        places: &[&str],
+        read: impl Fn(&str) -> Option<T>,
+    ) -> Option<T> {
+        places.iter().find_map(|place| self.only(place, &read))
+    }
+
     /// The value in visible markup, if all matching elements agree. Pages also show the authors
     /// and dates of other articles, and choosing between them would be a guess.
     fn only<T: PartialEq>(&self, place: &str, read: impl Fn(&str) -> Option<T>) -> Option<T> {
         let mut found = None;
-        for node in self.doc.select(place).iter() {
-            let value = node
-                .attr("content")
-                .or_else(|| node.attr("datetime"))
-                .map_or_else(
-                    || read(&node_text(node.nodes().first()?)),
-                    |value| read(&value),
-                );
-            match (&found, value) {
-                (_, None) => {}
-                (None, value) => found = value,
-                (Some(found), Some(value)) if *found == value => {}
-                _ => return None,
+        for node in self.doc.select(place).nodes() {
+            let value = match node.attr("content").or_else(|| node.attr("datetime")) {
+                Some(value) => read(&value),
+                None => read(&node_text(node)),
+            };
+            let Some(value) = value else { continue };
+            if found.as_ref().is_some_and(|found| *found != value) {
+                return None;
             }
+            found = Some(value);
         }
         found
     }
@@ -482,11 +494,7 @@ impl<'a> LinkedData<'a> {
 
     /// The article, video or episode that the page is about, or an empty value. `about` holds the
     /// page's keys. When none matches, a single article is still used, but never one of several.
-    pub(super) fn article(&self, about: &[String], base: Option<&Url>) -> &'a Value {
-        let of_kind = |article: bool| {
-            let nodes = self.nodes.iter().copied();
-            nodes.filter(move |node| kind(node).is_some_and(|kind| (kind == "article") == article))
-        };
+    pub(super) fn article(&self, about: &HashSet<String>, base: Option<&Url>) -> &'a Value {
         let matching = |node: &&Value| {
             ["url", "@id", "mainEntityOfPage"].iter().any(|key| {
                 self.strings(node, key, &["@id", "url"]).any(|link| {
@@ -497,15 +505,22 @@ impl<'a> LinkedData<'a> {
                 })
             })
         };
-        let single = |article| {
-            let mut nodes = of_kind(article);
-            nodes.next().filter(|_| nodes.next().is_none())
-        };
-        of_kind(true)
+        let known = self
+            .nodes
+            .iter()
+            .copied()
+            .filter(|node| kind(node).is_some());
+        let (articles, media): (Vec<&'a Value>, Vec<&'a Value>) =
+            known.partition(|node| kind(node) == Some("article"));
+        articles
+            .iter()
+            .chain(&media)
+            .copied()
             .find(matching)
-            .or_else(|| of_kind(false).find(matching))
-            .or_else(|| single(true))
-            .or_else(|| single(false).filter(|_| of_kind(true).next().is_none()))
+            .or(match (articles.as_slice(), media.as_slice()) {
+                ([only], _) | ([], [only]) => Some(*only),
+                _ => None,
+            })
             .unwrap_or(&NO_ARTICLE)
     }
 
@@ -518,12 +533,7 @@ impl<'a> LinkedData<'a> {
         inner: &'b [&str],
     ) -> impl Iterator<Item = &'b str> {
         let read = |object: &'b Value| inner.iter().find_map(|key| object.get(key)?.as_str());
-        let values = match node.get(key) {
-            Some(Value::Array(list)) => list,
-            Some(value) => slice::from_ref(value),
-            None => &[],
-        };
-        values.iter().filter_map(move |value| {
+        values(node, key).iter().filter_map(move |value| {
             value.as_str().or_else(|| read(value)).or_else(|| {
                 let id = value.get("@id")?.as_str()?;
                 read(self.by_id.get(id)?)
@@ -532,13 +542,19 @@ impl<'a> LinkedData<'a> {
     }
 }
 
+/// One field as a list, because JSON-LD allows one value where it allows several.
+fn values<'a>(node: &'a Value, key: &str) -> &'a [Value] {
+    match node.get(key) {
+        Some(Value::Array(list)) => list,
+        Some(value) => slice::from_ref(value),
+        None => &[],
+    }
+}
+
 /// The kind of thing a JSON-LD object describes, if it is something to read, watch or hear.
 fn kind(node: &Value) -> Option<&'static str> {
-    let types = match node.get("@type")? {
-        Value::Array(list) => list,
-        value => slice::from_ref(value),
-    };
-    types.iter().filter_map(Value::as_str).find_map(|name| {
+    let mut types = values(node, "@type").iter().filter_map(Value::as_str);
+    types.find_map(|name| {
         // Types may be written in full, as in `https://schema.org/Article`.
         match name.rsplit('/').next()? {
             "VideoObject" => Some("video"),
@@ -550,79 +566,81 @@ fn kind(node: &Value) -> Option<&'static str> {
     })
 }
 
-/// The languages `whatlang` can detect, as its three-letter codes and the usual two-letter ones.
-const LANGUAGES: [(&str, &str); 70] = [
-    ("epo", "eo"),
-    ("eng", "en"),
-    ("rus", "ru"),
-    ("cmn", "zh"),
-    ("spa", "es"),
-    ("por", "pt"),
-    ("ita", "it"),
-    ("ben", "bn"),
-    ("fra", "fr"),
-    ("deu", "de"),
-    ("ukr", "uk"),
-    ("kat", "ka"),
-    ("ara", "ar"),
-    ("hin", "hi"),
-    ("jpn", "ja"),
-    ("heb", "he"),
-    ("yid", "yi"),
-    ("pol", "pl"),
-    ("amh", "am"),
-    ("jav", "jv"),
-    ("kor", "ko"),
-    ("nob", "nb"),
-    ("dan", "da"),
-    ("swe", "sv"),
-    ("fin", "fi"),
-    ("tur", "tr"),
-    ("nld", "nl"),
-    ("hun", "hu"),
-    ("ces", "cs"),
-    ("ell", "el"),
-    ("bul", "bg"),
-    ("bel", "be"),
-    ("mar", "mr"),
-    ("kan", "kn"),
-    ("ron", "ro"),
-    ("slv", "sl"),
-    ("hrv", "hr"),
-    ("srp", "sr"),
-    ("mkd", "mk"),
-    ("lit", "lt"),
-    ("lav", "lv"),
-    ("est", "et"),
-    ("tam", "ta"),
-    ("vie", "vi"),
-    ("urd", "ur"),
-    ("tha", "th"),
-    ("guj", "gu"),
-    ("uzb", "uz"),
-    ("pan", "pa"),
-    ("aze", "az"),
-    ("ind", "id"),
-    ("tel", "te"),
-    ("pes", "fa"),
-    ("mal", "ml"),
-    ("ori", "or"),
-    ("mya", "my"),
-    ("nep", "ne"),
-    ("sin", "si"),
-    ("khm", "km"),
-    ("tuk", "tk"),
-    ("aka", "ak"),
-    ("zul", "zu"),
-    ("sna", "sn"),
-    ("afr", "af"),
-    ("lat", "la"),
-    ("slk", "sk"),
-    ("cat", "ca"),
-    ("tgl", "tl"),
-    ("hye", "hy"),
-    ("cym", "cy"),
-];
+/// The usual two-letter code. `whatlang` only gives three-letter ones.
+fn short_code(lang: Lang) -> &'static str {
+    match lang {
+        Lang::Epo => "eo",
+        Lang::Eng => "en",
+        Lang::Rus => "ru",
+        Lang::Cmn => "zh",
+        Lang::Spa => "es",
+        Lang::Por => "pt",
+        Lang::Ita => "it",
+        Lang::Ben => "bn",
+        Lang::Fra => "fr",
+        Lang::Deu => "de",
+        Lang::Ukr => "uk",
+        Lang::Kat => "ka",
+        Lang::Ara => "ar",
+        Lang::Hin => "hi",
+        Lang::Jpn => "ja",
+        Lang::Heb => "he",
+        Lang::Yid => "yi",
+        Lang::Pol => "pl",
+        Lang::Amh => "am",
+        Lang::Jav => "jv",
+        Lang::Kor => "ko",
+        Lang::Nob => "nb",
+        Lang::Dan => "da",
+        Lang::Swe => "sv",
+        Lang::Fin => "fi",
+        Lang::Tur => "tr",
+        Lang::Nld => "nl",
+        Lang::Hun => "hu",
+        Lang::Ces => "cs",
+        Lang::Ell => "el",
+        Lang::Bul => "bg",
+        Lang::Bel => "be",
+        Lang::Mar => "mr",
+        Lang::Kan => "kn",
+        Lang::Ron => "ro",
+        Lang::Slv => "sl",
+        Lang::Hrv => "hr",
+        Lang::Srp => "sr",
+        Lang::Mkd => "mk",
+        Lang::Lit => "lt",
+        Lang::Lav => "lv",
+        Lang::Est => "et",
+        Lang::Tam => "ta",
+        Lang::Vie => "vi",
+        Lang::Urd => "ur",
+        Lang::Tha => "th",
+        Lang::Guj => "gu",
+        Lang::Uzb => "uz",
+        Lang::Pan => "pa",
+        Lang::Aze => "az",
+        Lang::Ind => "id",
+        Lang::Tel => "te",
+        Lang::Pes => "fa",
+        Lang::Mal => "ml",
+        Lang::Ori => "or",
+        Lang::Mya => "my",
+        Lang::Nep => "ne",
+        Lang::Sin => "si",
+        Lang::Khm => "km",
+        Lang::Tuk => "tk",
+        Lang::Aka => "ak",
+        Lang::Zul => "zu",
+        Lang::Sna => "sn",
+        Lang::Afr => "af",
+        Lang::Lat => "la",
+        Lang::Slk => "sk",
+        Lang::Cat => "ca",
+        Lang::Tgl => "tl",
+        Lang::Hye => "hy",
+        Lang::Cym => "cy",
+    }
+}
 
 /// A declared language such as `pt-BR`, or `None` when it has another form.
 fn language_tag(text: &str) -> Option<String> {
@@ -637,20 +655,13 @@ fn language_tag(text: &str) -> Option<String> {
 }
 
 fn detect_language(text: &str) -> Option<Sourced<String>> {
-    let end = text
-        .char_indices()
-        .nth(MAX_DETECT)
-        .map_or(text.len(), |(end, _)| end);
-    let text = &text[..end];
+    let text = start_of(text, MAX_DETECT);
     if text.chars().filter(|c| c.is_alphabetic()).count() < MIN_LETTERS {
         return None;
     }
     let found = whatlang::detect(text).filter(|found| found.is_reliable())?;
-    let (_, code) = LANGUAGES
-        .iter()
-        .find(|(long, _)| *long == found.lang().code())?;
     Some(Sourced {
-        value: code.to_string(),
+        value: short_code(found.lang()).to_string(),
         origin: Origin::Detected,
     })
 }
@@ -672,16 +683,19 @@ fn choose_language(
 /// similar one, such as Portuguese for Galician.
 fn disagree(declared: &str, detected: &str) -> bool {
     let primary = declared.split('-').next().unwrap_or_default();
-    let primary = match primary.to_ascii_lowercase().as_str() {
-        "no" => "nb".to_string(),
-        "iw" => "he".to_string(),
-        "fil" => "tl".to_string(),
-        primary => primary.to_string(),
+    let primary = primary.to_ascii_lowercase();
+    let primary = match primary.as_str() {
+        "no" => "nb",
+        "iw" => "he",
+        "fil" => "tl",
+        primary => primary,
     };
-    let known = LANGUAGES
+    let known = Lang::all()
         .iter()
-        .find(|(long, short)| *long == primary || *short == primary);
+        .find(|lang| lang.code() == primary || short_code(**lang) == primary);
     // Croatian and Serbian in Latin script are too close to tell apart.
     let close = |code: &str| matches!(code, "hr" | "sr");
-    known.is_some_and(|(_, code)| *code != detected && !(close(code) && close(detected)))
+    known
+        .map(|lang| short_code(*lang))
+        .is_some_and(|code| code != detected && !(close(code) && close(detected)))
 }

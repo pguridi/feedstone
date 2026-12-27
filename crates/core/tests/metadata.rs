@@ -492,3 +492,25 @@ fn a_page_full_of_metadata_is_read_quickly() {
     let taken = start.elapsed();
     assert!(taken < Duration::from_secs(5), "{taken:?}");
 }
+
+#[test]
+fn many_canonical_and_json_ld_links_are_matched_quickly() {
+    let links = r#"<link rel="canonical" href="a:b">"#.repeat(50_000);
+    let html = links
+        + &json_ld(&json!({"@type": "Article", "url": vec!["a:c"; 100_000], "keywords": "one"}));
+    let doc = Document::from(html);
+    let start = Instant::now();
+    assert_eq!(displays(&page_tags(&doc)), ["one"]);
+    let taken = start.elapsed();
+    assert!(taken < Duration::from_secs(5), "{taken:?}");
+}
+
+#[test]
+fn nested_dates_that_cannot_be_read_are_skipped_quickly() {
+    let block = "<time>".repeat(500) + &"x".repeat(10_000) + &"</time>".repeat(500);
+    let doc = Document::from(block.repeat(100));
+    let start = Instant::now();
+    assert_eq!(page_metadata(&doc, &url(PAGE), "").published, None);
+    let taken = start.elapsed();
+    assert!(taken < Duration::from_secs(5), "{taken:?}");
+}

@@ -1,5 +1,7 @@
 //! Collects and cleans the publisher's tags.
 
+use std::collections::HashSet;
+
 use dom_smoothie::dom_query::Document;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -24,7 +26,7 @@ pub fn page_tags(doc: &Document) -> Vec<PublisherTag> {
     let page = Page::new(doc);
     let roots = json_ld(doc);
     let data = LinkedData::new(&roots);
-    let about: Vec<_> = page
+    let about: HashSet<_> = page
         .canonical_links()
         .iter()
         .filter_map(|link| Url::parse(link).ok())
@@ -89,20 +91,16 @@ fn without_counter(text: &str) -> &str {
 /// A number with separators between thousands, or of at least 3 digits. A recent year is more
 /// likely part of the tag, as in `Mundial 2026`.
 fn is_counter(number: &str) -> bool {
-    let mut groups = number.split([',', '.']);
-    let first = groups.next().unwrap_or_default();
-    let rest: Vec<_> = groups.collect();
-    if !number.ends_with(|c: char| c.is_ascii_digit())
-        || !number
-            .chars()
-            .all(|c| c.is_ascii_digit() || matches!(c, ',' | '.'))
-    {
+    let groups: Vec<_> = number.split([',', '.']).collect();
+    if !groups.concat().bytes().all(|c| c.is_ascii_digit()) {
         return false;
     }
-    if rest.is_empty() {
-        let year = first.len() == 4 && (first.starts_with("19") || first.starts_with("20"));
-        first.len() >= 3 && !year
-    } else {
-        (1..=3).contains(&first.len()) && rest.iter().all(|group| group.len() == 3)
+    match groups.as_slice() {
+        [year] if year.len() == 4 && (year.starts_with("19") || year.starts_with("20")) => false,
+        [number] => number.len() >= 3,
+        [first, rest @ ..] => {
+            (1..=3).contains(&first.len()) && rest.iter().all(|group| group.len() == 3)
+        }
+        [] => false,
     }
 }
