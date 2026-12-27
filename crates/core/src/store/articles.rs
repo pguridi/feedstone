@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::{Id, Link, Store, StoreError, Time, collect_readable, not_found, readable};
 use crate::blocks::{BLOCK_FORMAT, Block};
-use crate::extract::choose::{Extracted, letters, more_complete};
+use crate::extract::choose::{Extracted, more_complete};
 use crate::extract::metadata::{
     Metadata, Sourced, count_words, merge, sort_date, without_tracking,
 };
@@ -141,10 +141,8 @@ impl Store {
             )?,
         };
         // The row of another item with this ID stays as it is.
-        let own_row = match by_link {
-            Some(_) => None,
-            None => same_key.as_ref().map(|known| known.row),
-        };
+        let own = same_key.as_ref().filter(|_| by_link.is_none());
+        let own_row = own.map(|known| known.row);
         let known = by_link.or(same_key);
 
         let saved = match &known {
@@ -444,8 +442,7 @@ struct Version {
 impl Version {
     /// Keeps the stored text when less than half of it is left: the feed probably cut it.
     fn keep_longer_text(&mut self, stored: Version) {
-        let length = |version: &Version| letters(&version.content.text).len();
-        if length(self) * 2 < length(&stored) {
+        if self.content.length() * 2 < stored.content.length() {
             self.metadata.word_count = count_words(&stored.content.text);
             self.block_format = stored.block_format;
             self.content = stored.content;

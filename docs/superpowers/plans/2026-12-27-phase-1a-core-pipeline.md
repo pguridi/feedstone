@@ -266,7 +266,7 @@ An item belongs to the article of an earlier item of the same feed. The first ma
 2. The normalized link and the title match, ignoring case and repeated spaces in the title, and the published dates are equal or one is missing. Without a title there is no such match.
 3. The same ID, unless the link, title and date are all known and all differ. Then the feed used the ID again for another story: that is a new article, and the old one stays.
 
-Inside one document, the feed source gives items that share an ID, or a link when they have no ID, different keys: it adds the link, and then the date and title.
+Items of one document that share an ID get different keys from the feed source: see Task 7.
 
 When an edited entry is clearly the same story (1 or 2) and has less than half the letters that are stored, the stored blocks and text stay, and the rest is updated. Otherwise the new text wins, so a story never shows the text of another. A change in only the fragment or tracking parameters of a link is `Unchanged`, but the new link is stored.
 
@@ -330,6 +330,8 @@ pub fn discover(html: &str, base: &Url) -> Vec<Url>;
 ```
 
 A source receives no fetcher, store or key. That is what makes it plugin-shaped.
+
+`ParsedItem::key` differs between the items of one document. Items that share an ID, or a link when they have no ID, get more in their key: first the link, and then the date and title.
 
 - [x] **Step 1:** Write failing tests: RSS, Atom and JSON Feed samples each give the title, link, authors, dates, tags and blocks expected; Atom `term` and RSS `category` both become tags; an item with only a short description has `is_excerpt = true`; a script in feed content never appears in blocks; an XML file with an external entity pointing to `file:///etc/passwd` does not include that file, and one with nested entity expansion finishes within 5 seconds; 600 items give 500; an item without ID or link still gets a stable key; `discover` finds relative and absolute feed links in page order; a normal page is `NotAFeed`.
 - [x] **Step 2:** Run `cargo test -p feedstone-core --test sources`. Expected: FAIL to compile.

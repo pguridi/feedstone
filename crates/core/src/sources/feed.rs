@@ -1,7 +1,7 @@
 //! RSS, Atom and JSON Feed.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use feed_rs::model::{Entry, Feed, FeedType, Link, MediaObject, Person, Text};
 use feed_rs::parser::Builder;
@@ -18,7 +18,7 @@ use super::{ParsedFeed, ParsedItem, Source, SourceError};
 use crate::blocks::{Block, plain_text};
 use crate::extract::convert::convert_html;
 use crate::extract::metadata::{
-    ArticleDate, FeedValues, Metadata, feed_metadata, start_of, web_link, without_tracking,
+    ArticleDate, FeedValues, feed_metadata, start_of, web_link, without_tracking,
 };
 use crate::fetch::{Request, Response};
 use crate::hash::fnv1a;
@@ -86,12 +86,7 @@ impl Source for FeedSource {
         if entries.is_empty() && (has_items || feed.title.is_none()) {
             return Err(SourceError::Malformed);
         }
-        let mut ids = HashSet::new();
-        let repeated = entries.iter().map(id);
-        let repeated: HashSet<String> = repeated
-            .filter(|id| !ids.insert(*id))
-            .map(String::from)
-            .collect();
+        let repeated = repeated(entries.iter().map(id));
         // Checked here once, because these can be very long and every item gets them.
         let shared = FeedValues {
             title: feed
@@ -263,19 +258,22 @@ impl Channel<'_> {
 /// Adds the date and the title to keys that several items have, such as the episodes of a podcast
 /// that all link to one page.
 fn tell_apart(items: &mut [ParsedItem]) {
-    let mut counts = HashMap::new();
-    for item in &*items {
-        *counts.entry(item.key.clone()).or_insert(0) += 1;
-    }
-    for item in items.iter_mut().filter(|item| counts[&item.key] > 1) {
-        let Metadata {
-            title, published, ..
-        } = &item.metadata;
-        let date = published.as_ref().map(|date| date.value.at.to_string());
-        let title = title.as_ref().map(|title| title.value.as_str());
-        let (date, title) = (date.unwrap_or_default(), title.unwrap_or_default());
+    let repeated = repeated(items.iter().map(|item| item.key.as_str()));
+    for item in items.iter_mut().filter(|item| repeated.contains(&item.key)) {
+        let date = item.metadata.published.as_ref();
+        let date = date.map_or(String::new(), |date| date.value.at.to_string());
+        let title = item.metadata.title.as_ref();
+        let title = title.map_or("", |title| &title.value);
         item.key = limited(format!("{} {date} {title}", item.key));
     }
+}
+
+/// Those that occur more than once.
+fn repeated<'a>(keys: impl Iterator<Item = &'a str>) -> HashSet<String> {
+    let mut seen = HashSet::new();
+    keys.filter(|key| !seen.insert(*key))
+        .map(String::from)
+        .collect()
 }
 
 fn limited(key: String) -> String {

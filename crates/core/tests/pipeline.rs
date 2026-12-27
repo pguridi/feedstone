@@ -667,13 +667,10 @@ async fn errors_do_not_repeat_the_link() {
 
 /// Three stories, the second undated, as a feed lists them. `link` gives the page of each.
 fn stories(id: &str, link: fn(&str) -> String) -> [String; 3] {
-    let days = [Some("21"), None, Some("23")];
-    let mut n = 0;
-    ["a", "b", "c"].map(|name| {
-        let date = days[n].map_or(String::new(), |day| {
+    [("a", Some("21")), ("b", None), ("c", Some("23"))].map(|(name, day)| {
+        let date = day.map_or(String::new(), |day| {
             format!("<pubDate>{day} Dec 2026 08:00:00 GMT</pubDate>")
         });
-        n += 1;
         let link = link(name);
         format!(
             "<item>{id}<title>Story {name}</title><link>{link}</link>{date}
@@ -695,16 +692,15 @@ async fn stories_with_one_id_or_link_are_neither_lost_nor_doubled() {
         let [a, b, c] = stories(id, link);
         let all = rss(&[&*a, &b, &c].concat());
         let (site, feed) = Site::subscribed(&all).await;
-        let ids = || {
+        let ids = || -> HashSet<Uuid> {
             let latest = site.store.latest(100).unwrap();
-            let ids: HashSet<Uuid> = latest.iter().map(|one| one.id).collect();
-            ids
+            latest.iter().map(|one| one.id).collect()
         };
         let first = ids();
         assert_eq!(first.len(), 3, "{case}");
 
         // Together, one at a time, in another order, and together again.
-        let alone = [rss(&a), rss(&b), rss(&c), rss(&b), rss(&a)];
+        let alone = [&a, &b, &b, &c, &c, &b, &a].map(|story| rss(story));
         let turned = rss(&[&*c, &b, &a].concat());
         let refreshes = [vec![all.clone(); 3], alone.to_vec(), vec![turned, all]].concat();
         for (n, xml) in refreshes.iter().enumerate() {
@@ -713,11 +709,13 @@ async fn stories_with_one_id_or_link_are_neither_lost_nor_doubled() {
             let refresh = site.refresh(feed).await.unwrap();
             assert_eq!((refresh.created, refresh.updated), (0, 0), "{case}, {n}");
             assert_eq!(ids(), first, "{case}, {n}");
-        }
-        for id in first {
-            let title = site.article(id).metadata.title.unwrap().value;
-            let name = title.strip_prefix("Story ").unwrap();
-            assert_eq!(site.text(id), format!("Text of {name}"), "{case}");
+            for id in &first {
+                let article = site.article(*id);
+                let title = article.metadata.title.unwrap().value;
+                let name = title.strip_prefix("Story ").unwrap();
+                assert_eq!(article.link.unwrap().as_str(), link(name), "{case}, {n}");
+                assert_eq!(site.text(*id), format!("Text of {name}"), "{case}, {n}");
+            }
         }
     }
 }
