@@ -61,6 +61,12 @@ async fn fetched(response: ResponseTemplate) -> Response {
     get(&allowing_server(&server), request(&server.uri())).await
 }
 
+/// The text we read from a page with this body and content type.
+async fn text_of(body: impl Into<Vec<u8>>, mime: &str) -> String {
+    let page = ResponseTemplate::new(200).set_body_raw(body.into(), mime);
+    fetched(page).await.body
+}
+
 async fn get(fetcher: &Fetcher, request: Request) -> Response {
     match fetcher.get(request).await {
         Ok(response) => response,
@@ -313,8 +319,8 @@ async fn accents_survive_every_way_of_declaring_the_encoding() {
         ("text/html", b"\xff\xfeA\x00\xf1\x00o\x00"),
     ];
     for (mime, body) in cases {
-        let response = fetched(ResponseTemplate::new(200).set_body_raw(body, mime)).await;
-        assert!(response.body.ends_with("Año"), "{mime}: {}", response.body);
+        let text = text_of(body, mime).await;
+        assert!(text.ends_with("Año"), "{mime}: {text}");
     }
 }
 
@@ -340,8 +346,8 @@ async fn a_declaration_is_obeyed_only_where_it_belongs() {
         ),
     ] {
         let body = format!("{declaration}ñ");
-        let response = fetched(ResponseTemplate::new(200).set_body_raw(body, mime)).await;
-        assert!(response.body.ends_with("Ã±"), "{declaration}");
+        let text = text_of(body, mime).await;
+        assert!(text.ends_with("Ã±"), "{declaration}");
     }
 
     let late = format!("{}<meta charset=\"windows-1252\">", " ".repeat(1024));
@@ -360,6 +366,10 @@ async fn a_declaration_is_obeyed_only_where_it_belongs() {
             "text/html",
             "<!-- never closed <meta charset=\"windows-1252\">",
         ),
+        (
+            "text/html",
+            "<meta http-equiv=refresh content=\"0; url=/?charset=windows-1252\">",
+        ),
         ("text/html", "<meta data-charset=\"windows-1252\">"),
         ("text/html", "<metadata charset=\"windows-1252\">"),
         ("text/html", "<img alt='<meta charset=\"windows-1252\">'>"),
@@ -370,30 +380,30 @@ async fn a_declaration_is_obeyed_only_where_it_belongs() {
         ),
     ] {
         let body = format!("{text}ñ");
-        let response = fetched(ResponseTemplate::new(200).set_body_raw(body.clone(), mime)).await;
-        assert_eq!(response.body, body);
+        let text = text_of(body.clone(), mime).await;
+        assert_eq!(text, body);
     }
 }
 
 #[tokio::test]
 async fn a_stray_byte_does_not_garble_undeclared_text() {
     let broken = b"A\xc3\xb1o y coraz\xc3\xb3n \xc3";
-    let response = fetched(ResponseTemplate::new(200).set_body_raw(broken, "text/html")).await;
-    assert_eq!(response.body, "Año y corazón \u{fffd}");
+    let text = text_of(broken, "text/html").await;
+    assert_eq!(text, "Año y corazón \u{fffd}");
 
     // XML and JSON are UTF-8 unless they say otherwise, so there is nothing to guess.
     for mime in ["application/atom+xml", "application/feed+json"] {
-        let response = fetched(ResponseTemplate::new(200).set_body_raw(b"A\xf1o", mime)).await;
-        assert_eq!(response.body, "A\u{fffd}o", "{mime}");
+        let text = text_of(b"A\xf1o", mime).await;
+        assert_eq!(text, "A\u{fffd}o", "{mime}");
     }
     let xml = b"<?xml version=\"1.0\"?>A\xf1o";
-    let response = fetched(ResponseTemplate::new(200).set_body_raw(xml, "text/html")).await;
-    assert!(response.body.ends_with("A\u{fffd}o"));
+    let text = text_of(xml, "text/html").await;
+    assert!(text.ends_with("A\u{fffd}o"));
 
     // Mostly plain text with a few accents is still Windows-1252.
     let old = [b"x".repeat(5000).as_slice(), b" a\xf1o coraz\xf3n"].concat();
-    let response = fetched(ResponseTemplate::new(200).set_body_raw(old, "text/html")).await;
-    assert!(response.body.ends_with(" año corazón"));
+    let text = text_of(old, "text/html").await;
+    assert!(text.ends_with(" año corazón"));
 }
 
 #[tokio::test]

@@ -229,20 +229,14 @@ fn decode(body: &[u8], content_type: Option<&str>) -> String {
     let xml = start.trim_start().strip_prefix("<?xml");
     let is_data = xml.is_some() || content_type.contains("xml") || content_type.contains("json");
 
-    let encoding = declared(&content_type, "charset").unwrap_or_else(|| {
-        let in_text = match xml {
-            Some(xml) => xml
-                .split("?>")
-                .next()
-                .and_then(|xml| declared(xml, "encoding")),
-            None if is_data => None,
-            None => declared_in_html(&start),
-        };
-        match in_text {
-            // Text we could read as ASCII is not UTF-16, whatever it says.
-            Some(encoding) => encoding.output_encoding(),
-            None if is_data => UTF_8,
-            None => guess(body),
+    let encoding = declared(&content_type).unwrap_or_else(|| {
+        // Text we could read as ASCII is not UTF-16, whatever it says: hence `output_encoding`.
+        if is_data {
+            xml.and_then(|xml| value(&attributes(xml).0, "encoding"))
+                .and_then(|label| Encoding::for_label(label.as_bytes()))
+                .map_or(UTF_8, Encoding::output_encoding)
+        } else {
+            declared_in_html(&start).map_or_else(|| guess(body), Encoding::output_encoding)
         }
     });
     encoding.decode(body).0.into_owned()
@@ -269,34 +263,37 @@ fn declared_in_html(mut html: &str) -> Option<&'static Encoding> {
             html = html[1..].split_once("-->")?.1;
             continue;
         }
-        let name = html.find(|c: char| !c.is_ascii_alphanumeric())?;
-        if name == 0 {
+        let (name, rest) = split_before(html, |c| !c.is_ascii_alphanumeric());
+        if name.is_empty() {
             continue; // a closing tag, a doctype or plain text
         }
-        let (name, rest) = html.split_at(name);
         let (attributes, rest) = attributes(rest);
         html = rest;
-        if name != "meta" {
-            continue;
-        }
-        let value = |name| {
-            attributes
-                .iter()
-                .find(|(n, _)| *n == name)
-                .map(|(_, value)| *value)
-        };
-        let encoding = match value("charset") {
-            Some(label) => Encoding::for_label(label.as_bytes()),
-            None if value("http-equiv") == Some("content-type") => {
-                value("content").and_then(|content| declared(content, "charset"))
-            }
-            None => None,
-        };
-        if encoding.is_some() {
-            return encoding;
+        if name == "meta"
+            && let Some(encoding) = declared_in_meta(&attributes)
+        {
+            return Some(encoding);
         }
     }
     None
+}
+
+fn declared_in_meta(attributes: &[(&str, &str)]) -> Option<&'static Encoding> {
+    if let Some(label) = value(attributes, "charset") {
+        return Encoding::for_label(label.as_bytes());
+    }
+    if value(attributes, "http-equiv")? != "content-type" {
+        return None;
+    }
+    declared(value(attributes, "content")?)
+}
+
+/// The value of an attribute. The first one counts when a name repeats.
+fn value<'a>(attributes: &[(&str, &'a str)], name: &str) -> Option<&'a str> {
+    attributes
+        .iter()
+        .find(|(found, _)| *found == name)
+        .map(|(_, value)| *value)
 }
 
 /// Splits the rest of a tag into its attributes and what follows the tag.
@@ -311,24 +308,21 @@ fn attributes(mut tag: &str) -> (Vec<(&str, &str)>, &str) {
         if name.is_empty() {
             return (attributes, rest); // the text ended inside the tag
         }
-        let Some(value) = rest.trim_start().strip_prefix('=') else {
-            attributes.push((name, ""));
-            tag = rest;
-            continue;
-        };
-        let value = value.trim_start();
-        let (value, rest) = match value.chars().next() {
-            Some(quote @ ('"' | '\'')) => value[1..].split_once(quote).unwrap_or(("", "")),
-            _ => split_before(value, |c| c.is_whitespace() || c == '>'),
+        let (value, rest) = match rest.trim_start().strip_prefix('=').map(str::trim_start) {
+            None => ("", rest),
+            Some(value) => match value.chars().next() {
+                Some(quote @ ('"' | '\'')) => value[1..].split_once(quote).unwrap_or(("", "")),
+                _ => split_before(value, |c| c.is_whitespace() || c == '>'),
+            },
         };
         attributes.push((name, value));
         tag = rest;
     }
 }
 
-/// Finds `key=encoding` in lower-case text.
-fn declared(text: &str, key: &str) -> Option<&'static Encoding> {
-    text.split(key).skip(1).find_map(|rest| {
+/// Finds `charset=encoding` in a lower-case content type.
+fn declared(content_type: &str) -> Option<&'static Encoding> {
+    content_type.split("charset").skip(1).find_map(|rest| {
         let value = rest.trim_start().strip_prefix('=')?.trim_start();
         let label = value.trim_start_matches(['"', '\'']);
         let (label, _) = split_before(label, |c| c.is_whitespace() || "\"';".contains(c));
