@@ -975,14 +975,17 @@ fn story(feed: Uuid, title: &str, link: &str, date: Option<&str>) -> NewItem {
 /// Saves the entry, and a page with a title of its own and more text.
 fn with_page(t: &TestStore, entry: NewItem) -> Uuid {
     let id = t.created(entry);
+    save_long_page(t, id, t.article(id).feed_version);
+    t.store.mark_read(id).unwrap();
+    id
+}
+
+fn save_long_page(t: &TestStore, id: Uuid, loaded_for: FeedVersion) {
     let page = Metadata {
         title: sourced("Title of the page".into(), Origin::Meta),
         ..Metadata::default()
     };
-    let version = t.article(id).feed_version;
-    t.save_page_as(id, version, page, &["page tag"], long_page());
-    t.store.mark_read(id).unwrap();
-    id
+    t.save_page_as(id, loaded_for, page, &["page tag"], long_page());
 }
 
 fn long_page() -> Vec<Block> {
@@ -1145,13 +1148,7 @@ fn a_page_is_never_shown_under_another_story() {
             };
             let id = t.created(entry(first, "From A."));
             let version = t.article(id).feed_version;
-            let load = || {
-                let page = Metadata {
-                    title: sourced("Title of the page".into(), Origin::Meta),
-                    ..Metadata::default()
-                };
-                t.save_page_as(id, version.clone(), page, &["page tag"], long_page());
-            };
+            let load = || save_long_page(&t, id, version.clone());
             if !is_late {
                 load();
             }
@@ -1182,6 +1179,48 @@ fn a_page_is_never_shown_under_another_story() {
             assert_eq!(t.titles(), ["Title of the page"], "{case}");
         }
     }
+}
+
+/// Then its tags are still there, and the lists must not fail.
+#[test]
+fn a_list_leaves_out_what_is_left_of_a_damaged_page() {
+    for damage in [
+        "DELETE FROM article_content WHERE source = 'page'",
+        "UPDATE article_content SET entry = 'x', feed_version = 1 WHERE source = 'page'",
+    ] {
+        let t = TestStore::new();
+        let feed = t.feed("a");
+        let link = "https://n.example/a";
+        let id = with_page(&t, story(feed, "Story", link, MONDAY));
+        t.sql().execute(damage, []).unwrap();
+        let latest = t.store.latest(10).unwrap();
+        assert_eq!(latest.len(), 1, "{damage}");
+        assert!(latest[0].tags.is_empty(), "{damage}");
+        assert_eq!(t.article(id).content_source, ContentSource::Feed);
+    }
+}
+
+#[test]
+fn a_page_from_an_older_version_of_the_app_is_kept() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let link = "https://n.example/a";
+    let id = with_page(&t, story(feed, "Story", link, MONDAY));
+    t.sql()
+        .execute_batch("ALTER TABLE article_content DROP COLUMN entry; PRAGMA user_version = 4")
+        .unwrap();
+    let store = t.reopened();
+    let mut edited = story(feed, "Story", link, MONDAY);
+    edited.tags = tags(&["edited"]);
+    assert_eq!(store.save_item(edited).unwrap(), Saved::Updated(id));
+    let article = store.article(id).unwrap().unwrap();
+    assert!(article.page_outdated);
+    assert_eq!(article.blocks, long_page());
+
+    let other = story(feed, "Other", link, TUESDAY);
+    assert_eq!(store.save_item(other).unwrap(), Saved::Updated(id));
+    let article = store.article(id).unwrap().unwrap();
+    assert_eq!(article.blocks, item(feed, "Other").blocks);
 }
 
 /// Without a time, two posts of one day look the same but for the number in their link.

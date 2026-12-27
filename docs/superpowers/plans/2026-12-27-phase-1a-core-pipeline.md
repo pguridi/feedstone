@@ -260,7 +260,7 @@ An article has two stored versions, what its feed says and what its page says, e
 
 `save_page` receives the raw values of the page, not combined with the feed's. `article()` combines both when reading: metadata through `merge`, the feed's tags and then the page's, and the blocks of the version that `more_complete` prefers, with its word count. The title, site name, sort date and authors that lists use are worked out again on every save. So an edit in the feed shows at once. Only the feed's tags count for the site-wide rule, and a hidden tag stays stored.
 
-`content_source` is `Page` once a page was saved, even when the feed's text is the more complete one, so that it is not loaded again each time. `loaded_for` is the `feed_version` of the `Article` for which the page was loaded. While it differs from the current one, `page_outdated` is true. When the page may then be that of another story, the article is shown as if it had no page: see the notes at the end of Task 8.
+`content_source` is `Page` once a page was saved, even when the feed's text is the more complete one, so that it is not loaded again each time. `loaded_for` is the `feed_version` of the `Article` for which the page was loaded. While it differs from the current one, `page_outdated` is true. When the page may then be that of another story, the article is shown as if it had no page: `content_source` is `Feed`, and `page_outdated` stays true. See the notes at the end of Task 8.
 
 An item belongs to the article of an earlier item of the same feed. The first match wins:
 

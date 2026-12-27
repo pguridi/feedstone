@@ -75,12 +75,12 @@ pub enum ContentSource {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FeedVersion {
     fingerprint: i64,
-    /// Missing in what an older version of the app stored.
+    /// Missing for a page that was already outdated in an older version of the app.
     story: Option<Story>,
 }
 
 /// What tells one story from another.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 struct Story {
     /// Normalized.
     link: Option<String>,
@@ -169,25 +169,22 @@ impl Store {
     /// Saves the items of one document in turn. Two that differ only in the query of their link are
     /// two articles, because the document has both.
     pub fn save_items(&self, items: Vec<NewItem>) -> Result<Vec<Saved>, StoreError> {
-        let look = |item: &NewItem| {
-            let Story {
-                link,
-                title_key,
-                published,
-            } = Story::of(item);
-            let link = link.map(|link| without_query(&link).to_string());
-            (item.feed_id, link, title_key, published)
-        };
+        let looks: Vec<_> = items
+            .iter()
+            .map(|item| {
+                let mut story = Story::of(item);
+                story.link = story.link.map(|link| without_query(&link).to_string());
+                (item.feed_id, story)
+            })
+            .collect();
         let mut alike = HashMap::new();
-        for item in &items {
-            *alike.entry(look(item)).or_insert(0) += 1;
+        for look in &looks {
+            *alike.entry(look).or_insert(0) += 1;
         }
         items
             .into_iter()
-            .map(|item| {
-                let has_twin = alike[&look(&item)] > 1;
-                self.save_one(item, has_twin)
-            })
+            .zip(&looks)
+            .map(|(item, look)| self.save_one(item, alike[look] > 1))
             .collect()
     }
 
@@ -196,12 +193,6 @@ impl Store {
         let link = item.link.as_ref().map(Url::as_str);
         let story = Story::of(&item);
         let fingerprint = fingerprint(BLOCK_FORMAT, &item, story.link.as_deref())?;
-        let Story {
-            link: normalized_link,
-            title_key,
-            published,
-        } = story.clone();
-        let published = published.map(Time);
 
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -218,30 +209,27 @@ impl Store {
                  ifnull(normalized_link = ?3, 0) DESC,
                  id DESC
              LIMIT 1",
-            params![feed, item.item_key, normalized_link, title_key, published],
+            params![
+                feed,
+                item.item_key,
+                story.link,
+                story.title_key,
+                story.published.map(Time)
+            ],
         )?;
         let kinship = match &same_key {
             Some(known) => known.kinship(&tx, &story)?,
             None => Kinship::Other,
         };
         let same_key = same_key.filter(|_| kinship != Kinship::Other);
-        let by_link = match kinship {
+        let mut by_link = match kinship {
             Kinship::Same => None,
-            _ => find_by_link(
-                &tx,
-                &feed,
-                normalized_link.as_deref(),
-                title_key.as_deref(),
-                &published,
-            )?,
+            _ => find_by_link(&tx, &feed, &story)?,
         };
         let is_exact = value(&item.metadata.published).is_some_and(|date| date.exact);
-        let by_link = match &same_key {
-            None if by_link.is_none() && is_exact && !has_twin => {
-                find_with_other_query(&tx, &feed, &story)?
-            }
-            _ => by_link,
-        };
+        if same_key.is_none() && by_link.is_none() && is_exact && !has_twin {
+            by_link = find_with_other_query(&tx, &feed, &story)?;
+        }
         // The row of another item with this ID stays as it is.
         let own_row = match &by_link {
             Some(_) => None,
@@ -275,7 +263,7 @@ impl Store {
             let mut version = Version {
                 entry: FeedVersion {
                     fingerprint,
-                    story: Some(story),
+                    story: Some(story.clone()),
                 },
                 metadata: item.metadata,
                 tags: item.tags,
@@ -312,9 +300,9 @@ impl Store {
             item.item_key,
             Id(id),
             link,
-            normalized_link,
-            title_key,
-            published,
+            story.link,
+            story.title_key,
+            story.published.map(Time),
             fingerprint
         ])
         .map_err(not_found)?;
@@ -365,10 +353,13 @@ impl Store {
             return Ok(None);
         };
         let page = readable(version(&conn, id, ContentSource::Page))?.flatten();
+        let page_outdated = page
+            .as_ref()
+            .is_some_and(|page| page.entry.fingerprint != feed.entry.fingerprint);
+        // The page of what may be another story counts as not loaded.
+        let page = page.filter(|page| feed.entry.shows_page_of(&page.entry));
         let mut tags = feed.tags;
-        if let Some(page) = &page
-            && feed.entry.shows_page_of(&page.entry)
-        {
+        if let Some(page) = &page {
             tags.extend_from_slice(&page.tags);
         }
         let tags = without_site_wide(&conn, id, tags, &mut HashMap::new())?;
@@ -393,19 +384,15 @@ impl Store {
 
         let feed_is_excerpt = feed.is_excerpt;
         let mut is_excerpt = feed_is_excerpt;
-        let (content_source, page_outdated, metadata, content) = match page {
-            None => (ContentSource::Feed, false, feed.metadata, feed.content),
-            Some(page) if !feed.entry.shows_page_of(&page.entry) => {
-                (ContentSource::Feed, true, feed.metadata, feed.content)
-            }
+        let (content_source, metadata, content) = match page {
+            None => (ContentSource::Feed, feed.metadata, feed.content),
             Some(page) => {
-                let page_outdated = page.entry.fingerprint != feed.entry.fingerprint;
                 let mut metadata = combined(&page.entry, page.metadata, &feed.entry, feed.metadata);
                 let page_text = page.content.text.clone();
                 let content = more_complete(page.content, feed.content);
                 is_excerpt &= content.text != page_text;
                 metadata.word_count = count_words(&content.text);
-                (ContentSource::Page, page_outdated, metadata, content)
+                (ContentSource::Page, metadata, content)
             }
         };
         let site = value(&metadata.site_name).cloned().unwrap_or(feed_title);
@@ -548,7 +535,7 @@ impl KnownItem {
         let same_date = old.published.is_some() && old.published == new.published;
         Ok(if place == Some(Place::SamePage) && same_date {
             Kinship::Same
-        } else if !old.may_differ_from(new) {
+        } else if !old.may_differ_from(new, place) {
             Kinship::Unclear
         } else if (place == Some(Place::OtherPage) && !same_date) || is_saved(conn, self.article)? {
             Kinship::Other
@@ -585,16 +572,19 @@ impl Story {
     /// Whether an entry may be another story than this one, by its title and date. At the same page
     /// both have to change: a post that is updated all day, or the newest of many stories at one
     /// address. Elsewhere one is enough.
-    fn may_differ_from(&self, new: &Story) -> bool {
-        let title =
-            self.title_key.is_some() && new.title_key.is_some() && self.title_key != new.title_key;
-        let date =
-            self.published.is_some() && new.published.is_some() && self.published != new.published;
-        match self.place_of(new) {
+    fn may_differ_from(&self, new: &Story, place: Option<Place>) -> bool {
+        let title = have_changed(&self.title_key, &new.title_key);
+        let date = have_changed(&self.published, &new.published);
+        match place {
             None | Some(Place::SamePage) => title && date,
             Some(Place::OtherQuery | Place::OtherPage) => title || date,
         }
     }
+}
+
+/// Not when one of the two is missing.
+fn have_changed<T: PartialEq>(old: &Option<T>, new: &Option<T>) -> bool {
+    old.is_some() && new.is_some() && old != new
 }
 
 impl FeedVersion {
@@ -606,7 +596,8 @@ impl FeedVersion {
         }
         let stories = loaded_for.story.as_ref().zip(self.story.as_ref());
         stories.is_some_and(|(old, new)| {
-            old.place_of(new) != Some(Place::OtherPage) && !old.may_differ_from(new)
+            let place = old.place_of(new);
+            place != Some(Place::OtherPage) && !old.may_differ_from(new, place)
         })
     }
 }
@@ -655,11 +646,9 @@ fn find_item(
 fn find_by_link(
     conn: &Connection,
     feed: &Id,
-    link: Option<&str>,
-    title_key: Option<&str>,
-    published: &Option<Time>,
+    story: &Story,
 ) -> rusqlite::Result<Option<KnownItem>> {
-    let with_date = |date: &Option<Time>| {
+    let with_date = |date: Option<Timestamp>| {
         find_item(
             conn,
             "SELECT id, article_id, fingerprint, normalized_link, title_key, published
@@ -667,16 +656,16 @@ fn find_by_link(
              WHERE feed_id = ?1 AND normalized_link = ?2 AND title_key = ?3 AND published IS ?4
              ORDER BY id DESC
              LIMIT 1",
-            params![feed, link, title_key, date],
+            params![feed, story.link, story.title_key, date.map(Time)],
         )
     };
-    let same_date = with_date(published)?;
+    let same_date = with_date(story.published)?;
     if same_date.is_some() {
         return Ok(same_date);
     }
     // In a query of its own, because with `OR` SQLite would read every episode of a podcast.
-    match published {
-        Some(_) => with_date(&None),
+    match story.published {
+        Some(_) => with_date(None),
         None => find_item(
             conn,
             "SELECT id, article_id, fingerprint, normalized_link, title_key, published
@@ -684,7 +673,7 @@ fn find_by_link(
              WHERE feed_id = ?1 AND normalized_link = ?2 AND title_key = ?3
              ORDER BY id DESC
              LIMIT 1",
-            params![feed, link, title_key],
+            params![feed, story.link, story.title_key],
         ),
     }
 }
@@ -698,14 +687,15 @@ fn find_with_other_query(
     let Some(link) = story.link.as_deref().map(without_query) else {
         return Ok(None);
     };
-    // Between `?` and the character after it are all links with a query. A range uses the index.
+    // Between `?` and the character after it are all links with a query. The outer range is for the
+    // index: with `OR` alone SQLite would read every item of the feed.
     find_item(
         conn,
         "SELECT id, article_id, fingerprint, normalized_link, title_key, published
          FROM item
          WHERE feed_id = ?1 AND title_key = ?3 AND published = ?4
-             AND (normalized_link = ?2
-                 OR (normalized_link >= ?2 || '?' AND normalized_link < ?2 || '@'))
+             AND normalized_link >= ?2 AND normalized_link < ?2 || '@'
+             AND (normalized_link = ?2 OR normalized_link >= ?2 || '?')
          ORDER BY id DESC
          LIMIT 1",
         params![feed, link, story.title_key, story.published.map(Time)],
@@ -883,7 +873,7 @@ fn version(
     .query_row(params![Id(id), source], |row| {
         let (Json(metadata), Json(blocks)) = (row.get(2)?, row.get(3)?);
         Ok(Version {
-            entry: feed_version(row)?,
+            entry: feed_version(row, 0)?,
             metadata,
             tags,
             block_format: row.get(5)?,
@@ -897,24 +887,33 @@ fn version(
     .optional()
 }
 
-/// From a row that starts with `feed_version` and `entry`.
-fn feed_version(row: &Row) -> rusqlite::Result<FeedVersion> {
-    let story: Option<Json<Story>> = row.get(1)?;
+/// From the columns `feed_version` and `entry`, which start at `first`.
+fn feed_version(row: &Row, first: usize) -> rusqlite::Result<FeedVersion> {
+    let story: Option<Json<Story>> = row.get(first + 1)?;
     Ok(FeedVersion {
-        fingerprint: row.get(0)?,
+        fingerprint: row.get(first)?,
         story: story.map(|Json(story)| story),
     })
 }
 
-/// Whether the article is shown with what its page says.
+/// Whether the article is shown with what its page says. Not when either is missing or damaged.
 fn shows_page(conn: &Connection, id: Uuid) -> rusqlite::Result<bool> {
-    let entry = |source| {
-        conn.prepare_cached(
-            "SELECT feed_version, entry FROM article_content WHERE article_id = ?1 AND source = ?2",
+    // `entry` comes after the whole text in the file, so it is read only when it matters.
+    let versions = conn
+        .prepare_cached(
+            "SELECT feed.feed_version, iif(feed.feed_version <> page.feed_version, feed.entry, NULL),
+                 page.feed_version, iif(feed.feed_version <> page.feed_version, page.entry, NULL)
+             FROM article_content AS feed
+             JOIN article_content AS page USING (article_id)
+             WHERE article_id = ?1 AND feed.source = ?2 AND page.source = ?3",
         )?
-        .query_row(params![Id(id), source], feed_version)
-    };
-    entry(ContentSource::Feed).and_then(|now| Ok(now.shows_page_of(&entry(ContentSource::Page)?)))
+        .query_row(
+            params![Id(id), ContentSource::Feed, ContentSource::Page],
+            |row| Ok((feed_version(row, 0)?, feed_version(row, 2)?)),
+        )
+        .optional();
+    let versions = readable(versions)?.flatten();
+    Ok(versions.is_some_and(|(entry, loaded_for)| entry.shows_page_of(&loaded_for)))
 }
 
 /// With the entry that it belongs to. `None` when it is missing or damaged.
@@ -930,7 +929,7 @@ fn metadata(
         )?
         .query_row(params![Id(id), source], |row| {
             let Json(metadata) = row.get(2)?;
-            Ok((feed_version(row)?, metadata))
+            Ok((feed_version(row, 0)?, metadata))
         })
         .optional();
     Ok(readable(found)?.flatten())

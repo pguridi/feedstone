@@ -1053,10 +1053,7 @@ async fn an_id_that_is_used_for_another_story_keeps_both() {
     site.serve("/post", html(page("spiral")).set_delay(slow))
         .await;
     site.serve("/tide", html(page("wooden"))).await;
-    let other = item("one", "Tide", "Low tide.")
-        .replace("/post", "/tide")
-        .replace("26 Dec", "27 Dec")
-        .replace("Sat", "Sun");
+    let other = entry("one", "Tide", "/tide", 27, "Low tide.");
     site.serve("/feed", feed_response(&rss(&other))).await;
     // The feed changes while the page of the first story loads.
     let (loaded, refreshed) = tokio::join!(site.load(article), site.refresh(feed));
@@ -1097,6 +1094,23 @@ fn entry(id: &str, title: &str, link: &str, day: usize, text: &str) -> String {
 #[tokio::test]
 async fn a_feed_that_always_changes_adds_no_articles_without_end() {
     type Feed = fn(usize) -> String;
+    let token: Feed = |n| entry("id", &format!("Live {n}"), &format!("/p?s={n}"), 1, "Text.");
+    let untitled: Feed = |n| entry("id", "", &format!("/p?s={n}"), 1 + n, "Text.");
+    let slug: Feed = |n| {
+        entry(
+            "id",
+            &format!("Live {n}"),
+            &format!("/live-{n}"),
+            1,
+            "Text.",
+        )
+    };
+    let live: Feed = |n| entry("id", &format!("Live {n}"), "/p", 1 + n, "Text.");
+    let in_turn: Feed = |n| match n % 2 {
+        0 => entry("id", "A", "/a", 1, "Text A."),
+        _ => entry("id", "B", "/a", 2, "Text B."),
+    };
+    // Whether the first articles are saved, and how many there are after four more refreshes.
     let feeds: &[(&str, bool, usize, Feed)] = &[
         ("token", false, 1, |n| {
             entry("id", "Lamp", &format!("/p?s={n}"), 1, "Text.")
@@ -1107,42 +1121,14 @@ async fn a_feed_that_always_changes_adds_no_articles_without_end() {
         ("token, new ID", false, 1, |n| {
             entry(&format!("id{n}"), "Lamp", &format!("/p?s={n}"), 1, "Text.")
         }),
-        ("token, new title", false, 1, |n| {
-            entry("id", &format!("Live {n}"), &format!("/p?s={n}"), 1, "Text.")
-        }),
-        ("token, new title, saved", true, 2, |n| {
-            entry("id", &format!("Live {n}"), &format!("/p?s={n}"), 1, "Text.")
-        }),
-        ("token, no title, new date", false, 1, |n| {
-            entry("id", "", &format!("/p?s={n}"), 1 + n, "Text.")
-        }),
-        ("token, no title, new date, saved", true, 2, |n| {
-            entry("id", "", &format!("/p?s={n}"), 1 + n, "Text.")
-        }),
-        ("address from the title", false, 1, |n| {
-            entry(
-                "id",
-                &format!("Live {n}"),
-                &format!("/live-{n}"),
-                1,
-                "Text.",
-            )
-        }),
-        ("address from the title, saved", true, 2, |n| {
-            entry(
-                "id",
-                &format!("Live {n}"),
-                &format!("/live-{n}"),
-                1,
-                "Text.",
-            )
-        }),
-        ("live", false, 1, |n| {
-            entry("id", &format!("Live {n}"), "/p", 1 + n, "Text.")
-        }),
-        ("live, saved", true, 2, |n| {
-            entry("id", &format!("Live {n}"), "/p", 1 + n, "Text.")
-        }),
+        ("token, new title", false, 1, token),
+        ("token, new title, saved", true, 2, token),
+        ("token, no title, new date", false, 1, untitled),
+        ("token, no title, new date, saved", true, 2, untitled),
+        ("address from the title", false, 1, slug),
+        ("address from the title, saved", true, 2, slug),
+        ("live", false, 1, live),
+        ("live, saved", true, 2, live),
         ("live, undated", true, 1, |n| {
             entry("id", &format!("Live {n}"), "/p", 0, "Text.")
         }),
@@ -1153,31 +1139,15 @@ async fn a_feed_that_always_changes_adds_no_articles_without_end() {
             0 => entry("id", "A", "/a", 1, "Text A."),
             _ => entry("id", "B", "/b", 2, "Text B."),
         }),
-        ("in turn, one link", false, 1, |n| match n % 2 {
-            0 => entry("id", "A", "/a", 1, "Text A."),
-            _ => entry("id", "B", "/a", 2, "Text B."),
-        }),
-        ("in turn, one link, saved", true, 2, |n| match n % 2 {
-            0 => entry("id", "A", "/a", 1, "Text A."),
-            _ => entry("id", "B", "/a", 2, "Text B."),
-        }),
+        ("in turn, one link", false, 1, in_turn),
+        ("in turn, one link, saved", true, 2, in_turn),
         ("podcast, no IDs", true, 7, |n| {
-            (0..3 + n)
-                .map(|k| entry("", "Show", "/show", 1 + k, &format!("About {k}.")))
-                .collect()
+            let episode = |k: usize| entry("", "Show", "/show", 1 + k, &format!("About {k}."));
+            (0..3 + n).map(episode).collect()
         }),
         ("podcast", true, 7, |n| {
-            (n..3 + n)
-                .map(|k| {
-                    entry(
-                        &format!("ep{k}"),
-                        "Show",
-                        "/show",
-                        1 + k,
-                        &format!("About {k}."),
-                    )
-                })
-                .collect()
+            let episode = |k: usize| entry(&format!("ep{k}"), "Show", "/show", 1 + k, "About.");
+            (n..3 + n).map(episode).collect()
         }),
         ("one ID, tokens", false, 2, |n| {
             let story = |k: usize| {
