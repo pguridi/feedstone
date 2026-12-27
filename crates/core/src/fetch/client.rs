@@ -204,11 +204,12 @@ async fn read(
 }
 
 fn is_compressed(headers: &HeaderMap) -> bool {
-    let values = headers.get_all(CONTENT_ENCODING).iter();
-    values
+    headers
+        .get_all(CONTENT_ENCODING)
+        .iter()
         .flat_map(|value| value.as_bytes().split(|byte| *byte == b','))
+        .map(<[u8]>::trim_ascii)
         .any(|encoding| {
-            let encoding = encoding.trim_ascii();
             COMPRESSIONS
                 .iter()
                 .any(|name| encoding.eq_ignore_ascii_case(name.as_bytes()))
@@ -243,26 +244,24 @@ fn decode(body: &[u8], content_type: Option<&str>) -> String {
     let start = String::from_utf8_lossy(start).to_ascii_lowercase();
     let xml = start.trim_start().strip_prefix("<?xml");
     let is_data = content_type.contains("xml") || content_type.contains("json");
+    // Old XHTML pages also start like XML, so that counts only when nobody says HTML.
+    let is_utf8 = is_data || (xml.is_some() && !content_type.contains("html"));
 
-    let encoding = declared(&content_type).unwrap_or_else(|| {
-        let in_text = xml
-            .and_then(|xml| value(&attributes(xml).0, "encoding"))
+    let in_xml = || {
+        xml.and_then(|xml| value(&attributes(xml).0, "encoding"))
             .and_then(|label| Encoding::for_label(label.as_bytes()))
-            .or_else(|| {
-                if is_data {
-                    None
-                } else {
-                    declared_in_html(&start)
-                }
-            });
-        match in_text {
-            // Text we could read as ASCII is not UTF-16, whatever it says.
-            Some(encoding) => encoding.output_encoding(),
-            // Old XHTML pages also start like XML, so that counts only when nobody says HTML.
-            None if is_data || (xml.is_some() && !content_type.contains("html")) => UTF_8,
-            None => guess(body),
+    };
+    let in_meta = || {
+        if is_data {
+            None
+        } else {
+            declared_in_html(&start)
         }
-    });
+    };
+    let encoding = declared(&content_type)
+        // Text we could read as ASCII is not UTF-16, whatever it says.
+        .or_else(|| in_xml().or_else(in_meta).map(Encoding::output_encoding))
+        .unwrap_or_else(|| if is_utf8 { UTF_8 } else { guess(body) });
     encoding.decode(body).0.into_owned()
 }
 

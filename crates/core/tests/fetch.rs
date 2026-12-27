@@ -443,7 +443,14 @@ async fn only_text_that_is_still_compressed_is_refused() {
             .set_body_string("Año")
     };
     for encoding in [
-        "br", "gzip, br", "utf-8,BR", "GZIP", "x-gzip", "Deflate", "zstd", "compress",
+        "br",
+        "gzip, br",
+        "utf-8, BR",
+        "GZIP",
+        "x-gzip",
+        "Deflate",
+        "zstd",
+        "compress",
     ] {
         let server = serving(encoded(encoding)).await;
         let error = error_for(&allowing_server(&server), &server.uri()).await;
