@@ -2,7 +2,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import { createSampleApi } from "../api/sample";
 import i18n from "../i18n";
-import { announce, card, feed, home, manyArticles, pagedHome, press, ready, rows, selectedRow, setUpBrowser, showMain } from "./testing";
+import { announce, card, feed, goHome, goSaved, later, home, manyArticles, pagedHome, press, ready, rows, selectedRow, setUpBrowser, showMain } from "./testing";
 
 setUpBrowser();
 
@@ -150,12 +150,12 @@ test("pages already loaded stay after new articles arrive", async () => {
 
 test("a list that was requested before an item was done does not bring it back", async () => {
   const base = createSampleApi(manyArticles(12));
-  let release = () => {};
+  const answer = later<void>();
   let slow = false;
   const { api, user } = showMain({
     home: async (cursor) => {
       const found = await base.home(cursor);
-      if (slow) await new Promise<void>((resolve) => (release = resolve));
+      if (slow) await answer.promise;
       return found;
     },
   }, "one_list", base);
@@ -164,7 +164,7 @@ test("a list that was requested before an item was done does not bring it back",
   await announce(api);
   await user.keyboard("e");
   slow = false;
-  await act(async () => release());
+  await act(async () => answer.resolve());
   await waitFor(() => expect(selectedRow()).toHaveTextContent("Article number 1"));
   expect(screen.queryByText("Article number 0")).toBeNull();
 });
@@ -182,7 +182,7 @@ test("Saved lists saved articles, and done ones stay there", async () => {
   const { api, user } = showMain();
   const cards = await ready(api);
   await user.keyboard("sjs");
-  await user.click(screen.getByRole("button", { name: "Saved" }));
+  await user.click(goSaved());
   expect(await screen.findByRole("heading", { level: 1, name: "Saved" })).toBeVisible();
   await waitFor(() => expect(rows()).toHaveLength(2));
   const [first, second] = (await api.saved(null)).items;
@@ -191,7 +191,7 @@ test("Saved lists saved articles, and done ones stay there", async () => {
   expect(selectedRow()).toHaveTextContent(second!.title);
   expect(rows()).toHaveLength(2);
   // Undo still works from the other list.
-  await user.click(screen.getByRole("button", { name: /^Home/ }));
+  await user.click(goHome());
   await waitFor(() => expect(selectedRow()).toHaveTextContent(cards.find(({ id }) => id !== first!.id)!.title));
   await user.keyboard("z");
   await waitFor(async () => expect((await api.home(null)).priority).toHaveLength(10));
@@ -202,7 +202,7 @@ test("the Undo button of a message still works from another list", async () => {
   const { api, user } = showMain();
   const cards = await ready(api);
   await user.keyboard("se");
-  await user.click(screen.getByRole("button", { name: "Saved" }));
+  await user.click(goSaved());
   await waitFor(() => expect(rows()).toHaveLength(1));
   await user.click(await screen.findByRole("button", { name: "Undo" }));
   await waitFor(async () => expect((await api.home(null)).priority).toHaveLength(10));
@@ -214,7 +214,7 @@ test("an article marked done twice needs one undo", async () => {
   const { api, user } = showMain();
   await ready(api);
   await user.keyboard("s");
-  await user.click(screen.getByRole("button", { name: "Saved" }));
+  await user.click(goSaved());
   await waitFor(() => expect(rows()).toHaveLength(1));
   await user.keyboard("eez");
   await user.click(screen.getByRole("button", { name: /^Commands/ }));
@@ -223,7 +223,7 @@ test("an article marked done twice needs one undo", async () => {
 
 test("Saved explains itself when empty", async () => {
   const { user } = showMain();
-  await user.click(screen.getByRole("button", { name: "Saved" }));
+  await user.click(goSaved());
   expect(await screen.findByText("Nothing saved yet")).toBeVisible();
 });
 

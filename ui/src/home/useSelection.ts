@@ -14,8 +14,8 @@ export const LIST = "data-article-list";
  */
 export function useSelection({ view, priority, rest, refreshed, markRead }: Articles) {
   const cards = useMemo(() => [...priority, ...rest], [priority, rest]);
-  const [places, setPlaces] = useState<{ [view in View]?: { id: string; index: number } }>({});
-  const [reading, setReading] = useState<Card | null>(null);
+  const [places, setPlaces] = useState<{ [view in View]?: { card: Card; index: number } }>({});
+  /** What the reader shows. While J is held, it stays behind the current article. */
   const [openId, setOpenId] = useState<string | null>(null);
   /** An article that comes back and should then be the current one. */
   const [awaited, setAwaited] = useState<string | null>(null);
@@ -23,37 +23,39 @@ export function useSelection({ view, priority, rest, refreshed, markRead }: Arti
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
 
-  const setPlace = (index: number, id = cards[index]!.id) => setPlaces((all) => ({ ...all, [view]: { id, index } }));
+  const indexOf = (id?: string | null) => cards.findIndex((card) => card.id === id);
+  const setPlace = (index: number) => setPlaces((all) => ({ ...all, [view]: { card: cards[index]!, index } }));
 
   const place = places[view];
-  const found = cards.findIndex(({ id }) => id === place?.id);
+  const found = indexOf(place?.card.id);
+  const isReading = openId !== null;
   // An open article stays the current one after it left the list. Its place is before `index`.
-  const isGone = reading !== null && found < 0;
+  const isGone = isReading && place !== undefined && found < 0;
   const index = found >= 0 ? found : Math.min(place?.index ?? 0, isGone ? cards.length : cards.length - 1);
-  const current = reading ? (cards[found] ?? refreshed(reading)) : (cards[index] ?? null);
+  const current = isGone ? refreshed(place.card) : (cards[index] ?? null);
   // Another article took the place of the current one, or it moved.
-  if (!isGone && current && (current.id !== place?.id || index !== place.index)) setPlace(index);
+  if (!isGone && current && (current.id !== place?.card.id || index !== place.index)) setPlace(index);
 
-  const back = awaited === null ? -1 : cards.findIndex(({ id }) => id === awaited);
+  const back = indexOf(awaited);
   if (back >= 0) {
     setAwaited(null);
     setPlace(back);
     setFocus({ on: "list" });
   }
 
-  const at = (by: 1 | -1) => cards[isGone && by === 1 ? index : index + by];
+  const at = (by: 1 | -1) => (isGone && by === 1 ? index : index + by);
 
-  const goTo = (card: Card) => {
+  const goTo = (index: number) => {
     setAwaited(null);
-    setPlace(cards.indexOf(card));
+    setPlace(index);
   };
   const show = (id: string) => {
     setOpenId(id);
     markRead(id);
   };
+  /** Gives the focus back to the list, also when nothing is open. */
   const close = () => {
     clearTimeout(timer.current);
-    setReading(null);
     setOpenId(null);
     setFocus({ on: "list" });
   };
@@ -65,47 +67,44 @@ export function useSelection({ view, priority, rest, refreshed, markRead }: Arti
     /** Where the focus should go. Each request is a new object. */
     focus,
     current,
-    canMove: (by: 1 | -1) => at(by) !== undefined,
+    canMove: (by: 1 | -1) => cards[at(by)] !== undefined,
     move: (by: 1 | -1) => {
-      const next = at(by);
+      const next = cards[at(by)];
       if (!next) return;
-      goTo(next);
+      goTo(at(by));
       // The arrows go on working in a list beside the reader.
       const isInList = document.activeElement?.closest(`[${LIST}]`);
-      setFocus({ on: reading && !isInList ? "reader" : "list" });
-      if (!reading) return;
-      setReading(next);
+      setFocus({ on: isReading && !isInList ? "reader" : "list" });
+      if (!isReading) return;
       clearTimeout(timer.current);
       timer.current = setTimeout(() => show(next.id), SETTLE);
     },
     /** Makes an article that is on the screen the current one, unless another one is open. */
     follow: (id: string) => {
-      const card = cards.find((entry) => entry.id === id);
-      if (card && !reading) goTo(card);
+      const index = indexOf(id);
+      if (index >= 0 && !isReading) goTo(index);
     },
     /** Goes to the article after the current one, or before it at the end. Returns its ID. */
     leave: () => {
-      const next = at(1) ?? at(-1);
-      if (reading) close();
-      if (next) goTo(next);
-      setFocus({ on: "list" });
-      return next?.id;
+      const next = [at(1), at(-1)].find((index) => cards[index]);
+      close();
+      if (next === undefined) return undefined;
+      goTo(next);
+      return cards[next]!.id;
     },
     /** Goes to an article as soon as it is back in the list, unless another one is open. */
     returnTo: (id: string) => {
-      if (!reading) setAwaited(id);
+      if (!isReading) setAwaited(id);
     },
     open: (id: string) => {
-      const card = cards.find((entry) => entry.id === id);
-      if (!card) return;
+      const index = indexOf(id);
+      if (index < 0) return;
       clearTimeout(timer.current);
-      goTo(card);
-      setReading(card);
+      goTo(index);
       show(id);
       setFocus({ on: "reader" });
     },
     close,
-    focusList: () => setFocus({ on: "list" }),
   };
 }
 

@@ -27,10 +27,10 @@ export function useHomeCommands(
   const { t } = useTranslation();
   const [finished, setFinished] = useState<Undoable[]>([]);
   const [refreshing, setRefreshing] = useState(false);
-  /** An undo can run long after it was offered, when another list is shown. */
-  const latest = useRef({ articles, selection });
+  /** An undo can run long after it was offered, when another article or list is shown. */
+  const latest = useRef(selection);
   useEffect(() => {
-    latest.current = { articles, selection };
+    latest.current = selection;
   });
 
   const hasList = viewOf(screen) !== null;
@@ -82,14 +82,14 @@ export function useHomeCommands(
   async function markDone(id: string) {
     const next = selection.leave();
     const undo = () => {
-      latest.current.selection.returnTo(id);
-      return latest.current.articles.setDone(id, false);
+      latest.current.returnTo(id);
+      return articles.setDone(id, false);
     };
     const withdraw = offerUndo(t("home.marked_done"), undo, id);
     try {
       await articles.setDone(id, true);
     } catch {
-      if (latest.current.selection.current?.id === next) latest.current.selection.returnTo(id);
+      if (latest.current.current?.id === next) latest.current.returnTo(id);
       withdraw();
     }
   }
@@ -98,7 +98,7 @@ export function useHomeCommands(
     setRefreshing(true);
     try {
       await api.refresh();
-      await latest.current.articles.reload();
+      await articles.reload();
     } catch {
       fail(t("home.refresh_failed"));
     } finally {
@@ -108,9 +108,8 @@ export function useHomeCommands(
 
   const go = (to: Screen) => ({
     run: () => {
-      if (isOpen) selection.close();
-      // A list has the focus on its current article, also when the sidebar was used to get there.
-      selection.focusList();
+      // It also gives the focus to the list, when the sidebar was used to get there.
+      selection.close();
       setScreen(to);
     },
   });

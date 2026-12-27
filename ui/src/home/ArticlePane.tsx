@@ -9,10 +9,9 @@ import type en from "../locales/en.json";
 function ActionButton({ id, commands }: { id: keyof typeof en.commands.buttons; commands: Commands }) {
   const { icon: Icon, keys, enabled, pressed, run } = commands[id];
   const { t } = useTranslation();
-  const isSaved = id === "save" && pressed;
   // The name says the state, so there is no `aria-pressed`: both together would be heard as "Saved, pressed".
-  const name = isSaved ? t("commands.saved.button") : t(`commands.buttons.${id}`);
-  const hint = isSaved ? t("commands.saved.hint") : name;
+  const name = pressed ? t("home.saved") : t(`commands.buttons.${id}`);
+  const hint = pressed ? t("commands.unsave") : name;
   return (
     <Button
       variant="ghost"

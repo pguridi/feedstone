@@ -2,15 +2,13 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { createSampleApi } from "../api/sample";
 import {
-  announce, card, home, later, manyArticles, pagedHome, press, ready, rows, selectedRow, setUpBrowser,
+  announce, card, goHome, goSaved, home, later, manyArticles, pagedHome, press, ready, rows, selectedRow, setUpBrowser,
   showMain,
 } from "./testing";
 
 // Loading and storing, when answers are slow, fail or come in another order.
 
 setUpBrowser();
-
-const goSaved = () => screen.getByRole("button", { name: "Saved" });
 
 test("a check for new articles that ends in another list leaves that list alone", async () => {
   const answer = later<void>();
@@ -40,7 +38,7 @@ test("an undo that is stored after changing the list shows in the list of now", 
   await user.click(goSaved());
   await waitFor(() => expect(rows()).toHaveLength(1));
   await user.keyboard("ez");
-  await user.click(screen.getByRole("button", { name: "Home" }));
+  await user.click(goHome());
   await act(async () => answer.resolve());
   await waitFor(() => expect(within(screen.getByRole("main")).getByText(cards[0]!.title)).toBeVisible());
 });

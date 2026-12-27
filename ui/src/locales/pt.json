@@ -116,9 +116,6 @@
       "feeds": "Ir para Fontes",
       "settings": "Ir para Configurações"
     },
-    "saved": {
-      "button": "Salvo",
-      "hint": "Remover dos salvos"
-    }
+    "unsave": "Remover dos salvos"
   }
 }

@@ -142,6 +142,8 @@ export function useArticles(view: View) {
     }
   }
 
+  // Undo and refresh call these long after the render they come from. `reload` and `setDone` load
+  // the list that is on the screen by then.
   return {
     view,
     status: lists ? ("ready" as const) : failed ? ("failed" as const) : ("loading" as const),

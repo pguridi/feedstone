@@ -34,10 +34,6 @@ export function setUpBrowser() {
       this.scrollTop = options.top ?? 0;
       this.dispatchEvent(new Event("scroll"));
     } as Element["scrollTo"];
-    Element.prototype.scrollBy = function (this: Element, options?: ScrollToOptions | number) {
-      if (typeof options !== "object") return;
-      this.scrollTo({ top: Math.max(0, this.scrollTop + (options.top ?? 0)) });
-    } as Element["scrollBy"];
   });
   afterEach(async () => {
     act(() => void toast.dismiss());
@@ -56,6 +52,10 @@ export function showMain(changes: Partial<Api> = {}, layout = "one_list", base =
 }
 
 export const selectedRow = () => document.querySelector<HTMLElement>("li [aria-current=true]");
+
+/** The buttons of the sidebar. */
+export const goHome = () => screen.getByRole("button", { name: /^Home/ });
+export const goSaved = () => screen.getByRole("button", { name: "Saved" });
 
 /** The part of the list that scrolls. */
 export const scroller = () => screen.getAllByRole("region")[0]!.parentElement!.parentElement!;
@@ -112,9 +112,12 @@ export function home(changes: Partial<Home> = {}): Home {
   return { priority: [], rest: [], next: null, canShowMore: false, ...changes };
 }
 
+export const manyCards = (count: number, prefix = "") =>
+  Array.from({ length: count }, (_, i) => card(`${prefix}${i}`));
+
 /** An API with `count` articles in everything else, in small pages, so that tests need few key presses. */
 export function pagedHome(count: number, size: number): Api["home"] {
-  const cards = Array.from({ length: count }, (_, i) => card(`${i}`));
+  const cards = manyCards(count);
   return async (cursor) => {
     const start = Number(cursor);
     const next = start + size < count ? `${start + size}` : null;

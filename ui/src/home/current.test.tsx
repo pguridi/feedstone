@@ -4,7 +4,7 @@ import { createSampleApi } from "../api/sample";
 import { type LayoutProps, layouts } from "../layouts";
 import { ArticleList } from "./ArticleList";
 import {
-  announce, card, home, later, manyArticles, pagedHome, press, ready, rows, scrollTo, scroller, selectedRow,
+  announce, card, goHome, goSaved, home, later, manyArticles, manyCards, pagedHome, press, ready, rows, scrollTo, scroller, selectedRow,
   setUpBrowser, showMain,
 } from "./testing";
 
@@ -16,7 +16,6 @@ afterEach(() => {
 });
 
 const settings = "{Control>},{/Control}";
-const goHome = () => screen.getByRole("button", { name: "Home" });
 const opened = () => screen.queryByRole("article");
 
 describe.each(["one_list", "three_panes"])("in %s", (layout) => {
@@ -40,12 +39,12 @@ describe.each(["one_list", "three_panes"])("in %s", (layout) => {
     await act(async () => {});
     press("j", 15);
     expect(selectedRow()).toHaveTextContent("Title 30");
-    await user.click(screen.getByRole("button", { name: "Saved" }));
+    await user.click(goSaved());
     await waitFor(() => expect(selectedRow()).toHaveTextContent("Title x"));
     await user.keyboard("j");
     await user.click(goHome());
     await waitFor(() => expect(selectedRow()).toHaveTextContent("Title 30"));
-    await user.click(screen.getByRole("button", { name: "Saved" }));
+    await user.click(goSaved());
     await waitFor(() => expect(selectedRow()).toHaveTextContent("Title y"));
   });
 
@@ -219,14 +218,14 @@ const placeOf = (row: HTMLElement) =>
   parseFloat(row.closest("section")!.style.top) + parseFloat(row.closest("li")!.style.top) - scroller().scrollTop;
 
 test("articles that arrive above do not move what is on the screen", async () => {
-  let rest = Array.from({ length: 80 }, (_, i) => card(`${i}`));
+  let rest = manyCards(80);
   const { api } = showMain({ home: async () => home({ rest }) });
   await screen.findAllByRole("listitem");
   await scrollTo(1500);
   press("j", 5);
   const current = selectedRow()!.textContent;
   const before = placeOf(selectedRow()!);
-  rest = [...Array.from({ length: 30 }, (_, i) => card(`new ${i}`)), ...rest];
+  rest = [...manyCards(30, "new "), ...rest];
   await announce(api);
   expect(scroller().scrollTop).toBeGreaterThan(2500);
   expect(selectedRow()!.textContent).toBe(current);
@@ -234,29 +233,29 @@ test("articles that arrive above do not move what is on the screen", async () =>
 });
 
 test("the current article is in view after the list has changed completely", async () => {
-  let rest = Array.from({ length: 80 }, (_, i) => card(`${i}`));
+  let rest = manyCards(80);
   const { api } = showMain({ home: async () => home({ rest }) });
   await screen.findAllByRole("listitem");
   press("j", 30);
-  rest = Array.from({ length: 12 }, (_, i) => card(`new ${i}`));
+  rest = manyCards(12, "new ");
   await announce(api);
   expect(selectedRow()).toHaveTextContent("Title new 11");
   expect(placeOf(selectedRow()!)).toBeLessThan(800);
-  rest = [...Array.from({ length: 60 }, (_, i) => card(`other ${i}`))];
+  rest = manyCards(60, "other ");
   await announce(api);
   expect(selectedRow()).toHaveFocus();
   expect(placeOf(selectedRow()!)).toBeLessThan(800);
 });
 
 test("at the top, new articles show, and the current one stays in view", async () => {
-  let rest = Array.from({ length: 20 }, (_, i) => card(`${i}`));
+  let rest = manyCards(20);
   const { api, user } = showMain({ home: async () => home({ rest }) });
   await screen.findAllByRole("listitem");
   await user.keyboard("j");
   rest = [card("new"), ...rest];
   await announce(api);
   expect(scroller().scrollTop).toBe(0);
-  rest = [...Array.from({ length: 30 }, (_, i) => card(`more ${i}`)), ...rest];
+  rest = [...manyCards(30, "more "), ...rest];
   await announce(api);
   expect(selectedRow()).toHaveTextContent("Title 1");
   expect(placeOf(selectedRow()!)).toBeLessThan(800);
@@ -265,7 +264,7 @@ test("at the top, new articles show, and the current one stays in view", async (
 test("a short list starts at the top when its rows are taller than expected", async () => {
   const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(90);
   try {
-    showMain({ home: async () => home({ rest: Array.from({ length: 13 }, (_, i) => card(`${i}`)) }) });
+    showMain({ home: async () => home({ rest: manyCards(13) }) });
     await screen.findAllByRole("listitem");
     await act(async () => {});
     expect(scroller().scrollTop).toBe(0);
@@ -320,7 +319,7 @@ test("an open article that left the list still shows and stores changes", async 
   const { api, user } = showMain({}, "one_list", base);
   const all = await ready(api);
   await base.setSaved(all[0]!.id, true);
-  await user.click(screen.getByRole("button", { name: "Saved" }));
+  await user.click(goSaved());
   await user.keyboard("{Enter}");
   const article = await screen.findByRole("article");
   await user.keyboard("s");
