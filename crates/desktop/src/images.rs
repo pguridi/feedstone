@@ -5,12 +5,12 @@ use std::sync::Arc;
 
 use feedstone_core::images::Image;
 use tauri::{
-    Builder, Manager, Runtime,
+    Builder, Runtime,
     http::{Method, Request, Response, StatusCode, header},
 };
 use uuid::Uuid;
 
-use crate::backend::Backend;
+use crate::backend::{Backend, backend};
 
 /// Adds the address scheme to the app.
 pub fn serve<R: Runtime>(builder: Builder<R>) -> Builder<R> {
@@ -20,15 +20,15 @@ pub fn serve<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             let app = context.app_handle().clone();
             let window = context.webview_label().to_owned();
             tauri::async_runtime::spawn(async move {
-                let backend = app.try_state::<Backend>();
+                let backend = backend(&app).ok();
                 responder.respond(respond(backend.as_deref(), &window, &request).await);
             });
         },
     )
 }
 
-/// Answers with the image, or with an empty 404 whatever the reason. `backend` is `None` before
-/// the store is open.
+/// Answers with the image, or with an empty 404 whatever the reason. `backend` is `None` when
+/// the store cannot be opened.
 async fn respond(
     backend: Option<&Backend>,
     window: &str,
@@ -72,7 +72,6 @@ mod tests {
         blocks::{Block, BlockKind},
         extract::metadata::Metadata,
         fetch::Fetcher,
-        images::Images,
         store::{NewItem, Saved, Store},
     };
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
@@ -135,9 +134,14 @@ mod tests {
             };
             let allowed = HashSet::from([("127.0.0.1".to_owned(), server.address().port())]);
             let fetcher = Arc::new(Fetcher::new(allowed));
-            let images = Images::new(folder.join("images"), store.clone(), fetcher);
             Setup {
-                backend: Backend::new(store, images, |_| Ok(())),
+                backend: Backend::new(
+                    store,
+                    folder.join("images"),
+                    fetcher,
+                    Arc::new(Box::new(|_| Ok(()))),
+                    Box::new(|| {}),
+                ),
                 folder,
                 server,
                 article,

@@ -1,9 +1,8 @@
 //! The types the UI and Rust share. `ui/src/api/types.ts` is generated from them.
 
-// Several values are only built once the commands use the core.
-#![allow(dead_code)]
-
-use feedstone_core::{blocks::Block, fetch::FetchError, store::StoreError};
+use feedstone_core::{
+    blocks::Block, fetch::FetchError, pipeline::PipelineError, store::StoreError,
+};
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use ts_rs::TS;
@@ -44,6 +43,7 @@ pub struct Card {
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(tag = "code", rename_all = "snake_case")]
+#[allow(dead_code)] // Until Home picks articles.
 pub enum Reason {
     ImportantFeed,
 }
@@ -67,6 +67,8 @@ pub struct ArticleView {
     pub saved: bool,
     pub done: bool,
     pub is_excerpt: bool,
+    /// Why the page of the article could not be loaded. `null` while it loads and after it did.
+    pub page_error: Option<ErrorCode>,
     pub blocks: Vec<Block>,
     /// Each distinct address once. The UI opens a link by its position here.
     pub links: Vec<String>,
@@ -227,6 +229,19 @@ impl From<FetchError> for ErrorCode {
     }
 }
 
+impl From<PipelineError> for ErrorCode {
+    fn from(error: PipelineError) -> Self {
+        match error {
+            PipelineError::Fetch(error) => error.into(),
+            PipelineError::Source(_) => ErrorCode::NotAFeed,
+            PipelineError::Store(error) => error.into(),
+            // The page is not there, or is another one.
+            PipelineError::NoLink | PipelineError::OtherSite => ErrorCode::NotFound,
+            _ => ErrorCode::Unknown,
+        }
+    }
+}
+
 impl From<StoreError> for ErrorCode {
     fn from(error: StoreError) -> Self {
         match error {
@@ -241,6 +256,7 @@ mod tests {
     use std::{env, fs, path::Path};
 
     use feedstone_core::blocks::{BlockKind, Cell, Inline, VideoRef};
+    use feedstone_core::{extract::ExtractError, sources::SourceError};
     use ts_rs::{Config, TS};
 
     use super::*;
@@ -314,5 +330,16 @@ mod tests {
         }
         assert_eq!(ErrorCode::from(StoreError::NotFound), ErrorCode::NotFound);
         assert_eq!(ErrorCode::from(StoreError::TooNew), ErrorCode::Storage);
+        for (error, code) in [
+            (FetchError::Timeout.into(), ErrorCode::Timeout),
+            (SourceError::NotAFeed.into(), ErrorCode::NotAFeed),
+            (SourceError::Malformed.into(), ErrorCode::NotAFeed),
+            (StoreError::TooNew.into(), ErrorCode::Storage),
+            (ExtractError::NoArticle.into(), ErrorCode::Unknown),
+            (PipelineError::NoLink, ErrorCode::NotFound),
+            (PipelineError::OtherSite, ErrorCode::NotFound),
+        ] {
+            assert_eq!(ErrorCode::from(error), code);
+        }
     }
 }

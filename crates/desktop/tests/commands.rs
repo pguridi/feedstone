@@ -2,19 +2,22 @@
 
 mod common;
 
-use common::{call, call_from};
+use common::{Folder, call, call_from, options};
 use serde_json::{Value, json};
 use tauri::{
     WebviewWindow, WebviewWindowBuilder,
     test::{MockRuntime, mock_builder},
 };
 
-fn window(label: &str) -> (tauri::App<MockRuntime>, WebviewWindow<MockRuntime>) {
-    let app = feedstone_desktop::build(mock_builder()).unwrap();
+type Window = WebviewWindow<MockRuntime>;
+
+fn window(label: &str) -> ((tauri::App<MockRuntime>, Folder), Window) {
+    let folder = Folder::new();
+    let app = feedstone_desktop::build(mock_builder(), options(&folder.0)).unwrap();
     let window = WebviewWindowBuilder::new(&app, label, Default::default())
         .build()
         .unwrap();
-    (app, window)
+    ((app, folder), window)
 }
 
 fn is_refused(result: Result<Value, Value>) -> bool {
@@ -29,15 +32,7 @@ fn the_main_window_reaches_every_command() {
         ("home", json!({ "cursor": null })),
         ("saved", json!({ "cursor": null })),
         ("more_priority", json!({})),
-        ("set_done", json!({ "id": "1", "done": true })),
-        ("set_saved", json!({ "id": "1", "saved": true })),
         ("feeds", json!({})),
-        ("remove_feed", json!({ "id": "1" })),
-        ("restore_feed", json!({ "id": "1" })),
-        (
-            "set_feed_important",
-            json!({ "id": "1", "important": true }),
-        ),
         ("refresh", json!({})),
         ("save_settings", json!({ "settings": settings })),
     ];
@@ -46,19 +41,22 @@ fn the_main_window_reaches_every_command() {
         assert!(result.is_ok(), "{command}: {result:?}");
     }
     // Nothing is stored yet, so these answer with a code.
+    let id = "01941f29-7c00-7000-8000-000000000000";
+    let link = json!({ "articleId": id, "link": 0, "url": "https://a.example/" });
     let codes = [
-        ("open_article", json!({ "id": "1" }), "not_found"),
-        ("open_original", json!({ "id": "1" }), "not_found"),
+        ("open_article", json!({ "id": id }), "not_found"),
+        ("set_done", json!({ "id": id, "done": true }), "not_found"),
+        ("set_saved", json!({ "id": id, "saved": true }), "not_found"),
+        ("open_original", json!({ "id": id }), "not_found"),
+        ("open_link", link, "not_found"),
+        ("remove_feed", json!({ "id": id }), "not_found"),
+        ("restore_feed", json!({ "id": id }), "not_found"),
         (
-            "open_link",
-            json!({ "articleId": "1", "link": 0, "url": "https://a.example/" }),
+            "set_feed_important",
+            json!({ "id": id, "important": true }),
             "not_found",
         ),
-        (
-            "add_feed",
-            json!({ "link": "https://example.com/" }),
-            "storage",
-        ),
+        ("add_feed", json!({ "link": "nonsense" }), "invalid_link"),
     ];
     for (command, args, code) in codes {
         assert_eq!(call(&window, command, args), Err(json!(code)), "{command}");

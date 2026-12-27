@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{call, read};
+use common::{Folder, call, options, read};
 use serde_json::json;
 use tauri::{
     App, WebviewWindowBuilder,
@@ -14,7 +14,12 @@ fn main() {
     if !cfg!(target_os = "macos") {
         return;
     }
-    let app = feedstone_desktop::build(feedstone_desktop::with_menu(mock_builder())).unwrap();
+    let folder = Folder::new();
+    let start = || {
+        let builder = feedstone_desktop::with_menu(mock_builder());
+        feedstone_desktop::build(builder, options(&folder.0)).unwrap()
+    };
+    let app = start();
     assert!(app.menu().is_some(), "the app starts with a menu bar");
     let window = WebviewWindowBuilder::new(&app, "main", Default::default())
         .build()

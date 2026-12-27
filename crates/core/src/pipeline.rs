@@ -191,7 +191,12 @@ fn add_feed(
     response: &Response,
     s: &Store,
 ) -> Result<Uuid, PipelineError> {
-    let feed = s.add_feed(link, &parsed.title)?;
+    // Never the whole link, which may hold a token.
+    let title = match parsed.title.as_str() {
+        "" => link.host_str().unwrap_or_default(),
+        title => title,
+    };
+    let feed = s.add_feed(link, title)?;
     save_feed(feed, link, parsed, response, s)?;
     Ok(feed)
 }
