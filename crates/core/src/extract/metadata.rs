@@ -207,7 +207,7 @@ pub(crate) struct FeedValues<'a> {
     pub authors: Vec<String>,
     pub published: Option<ArticleDate>,
     pub updated: Option<ArticleDate>,
-    pub description: Option<String>,
+    pub description: Option<&'a str>,
     pub image: Option<&'a str>,
     pub language: Option<&'a str>,
     pub site_name: Option<&'a str>,
@@ -229,7 +229,7 @@ pub(crate) fn feed_metadata(values: FeedValues, url: &Url, text: &str) -> Metada
         authors: sourced(author_names(values.authors)),
         updated: best_update(date(values.updated), &published),
         published,
-        description: short(values.description.as_deref(), MAX_DESCRIPTION),
+        description: short(values.description, MAX_DESCRIPTION),
         image: sourced(values.image.and_then(|link| web_link(url, link))),
         language: choose_language(
             sourced(values.language.and_then(language_tag)),

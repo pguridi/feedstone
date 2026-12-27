@@ -26,14 +26,10 @@ pub fn discover(html: &str, base: &Url) -> Vec<Url> {
         .unwrap_or_else(|| base.clone());
 
     let mut feeds = Vec::new();
-    for link in doc.select("link[rel][type][href]").nodes() {
+    for link in doc.select("link[rel~=alternate][type][href]").nodes() {
         let kind = link.attr_or("type", "").to_ascii_lowercase();
         let kind = kind.split(';').next().unwrap_or_default().trim();
-        let is_alternate = link
-            .attr_or("rel", "")
-            .split_ascii_whitespace()
-            .any(|rel| rel.eq_ignore_ascii_case("alternate"));
-        if !is_alternate || !FEED_TYPES.contains(&kind) {
+        if !FEED_TYPES.contains(&kind) {
             continue;
         }
         let feed = web_link(&base, &link.attr_or("href", ""));

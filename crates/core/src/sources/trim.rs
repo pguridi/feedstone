@@ -124,30 +124,19 @@ fn markup_length(markup: &str) -> Option<usize> {
         until(2, "?>")
     } else if markup.starts_with("</") {
         until(2, ">")
-    } else if markup.starts_with("<!") {
-        doctype_length(markup)
     } else {
-        let mut quote = None;
-        let end = markup.bytes().position(|c| {
-            match (quote, c) {
-                (None, b'>') => return true,
-                (None, b'"' | b'\'') => quote = Some(c),
-                (Some(open), c) if open == c => quote = None,
-                _ => {}
-            }
-            false
-        });
-        end.map(|end| end + 1)
+        // Only a document type has markup inside it.
+        bracket_length(markup, markup.starts_with("<!"))
     }
 }
 
-/// A document type may hold declarations with brackets and quotes of their own.
-fn doctype_length(markup: &str) -> Option<usize> {
+/// The length up to the `>` that closes the first `<`, leaving out quoted text.
+fn bracket_length(markup: &str, nests: bool) -> Option<usize> {
     let mut depth = 0;
     let mut quote = None;
     let end = markup.bytes().position(|c| {
         match (quote, c) {
-            (None, b'<') => depth += 1,
+            (None, b'<') if nests || depth == 0 => depth += 1,
             (None, b'>') => depth -= 1,
             (None, b'"' | b'\'') => quote = Some(c),
             (Some(open), c) if open == c => quote = None,

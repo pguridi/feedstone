@@ -62,9 +62,11 @@ impl Source for FeedSource {
             .build()
             .parse(body.as_bytes())
             .map_err(|_| SourceError::Malformed)?;
+        // Large, and not needed while the items are converted.
+        drop(body);
 
         let entries = std::mem::take(&mut feed.entries);
-        // Checked here once, because a feed can have very many authors and every item gets them.
+        // Checked here once, because these can be very long and every item gets them.
         let shared = FeedValues {
             title: feed
                 .title
@@ -75,6 +77,7 @@ impl Source for FeedSource {
                 FeedType::Atom => names(&feed.authors),
                 _ => json_authors,
             },
+            language: feed.language.as_deref(),
             ..FeedValues::default()
         };
         let shared = feed_metadata(shared, url, "");
@@ -82,6 +85,7 @@ impl Source for FeedSource {
             url,
             title: shared.title.map_or(String::new(), |title| title.value),
             authors: shared.authors.map_or(vec![], |authors| authors.value),
+            language: shared.language.map(|language| language.value),
             feed: &feed,
         };
         let items = entries.into_iter().map(|entry| channel.item(entry));
@@ -100,6 +104,7 @@ struct Channel<'a> {
     url: &'a Url,
     title: String,
     authors: Vec<String>,
+    language: Option<String>,
     feed: &'a Feed,
 }
 
@@ -107,16 +112,19 @@ impl Channel<'_> {
     fn item(&self, entry: Entry) -> ParsedItem {
         let link = main_link(&entry.links, self.url);
         let page = link.as_ref().unwrap_or(self.url);
-        let base = entry.base.as_deref().and_then(|base| web_link(page, base));
-        let base = base.as_ref().unwrap_or(page);
-        let root = base.join("/").ok();
-        let base = root
-            .as_ref()
-            .filter(|_| base.as_str().len() > MAX_BASE)
-            .unwrap_or(base);
+        let mut base = entry
+            .base
+            .as_deref()
+            .and_then(|base| web_link(page, base))
+            .unwrap_or_else(|| page.clone());
+        if base.as_str().len() > MAX_BASE
+            && let Ok(root) = base.join("/")
+        {
+            base = root;
+        }
 
         let to_blocks =
-            |html: Option<Cow<str>>| html.map_or(vec![], |html| convert_html(&html, base));
+            |html: Option<Cow<str>>| html.map_or(vec![], |html| convert_html(&html, &base));
         let summary = to_blocks(entry.summary.as_ref().map(|text| match self.is_rss() {
             true => Cow::from(&text.content),
             false => html(text),
@@ -124,13 +132,8 @@ impl Channel<'_> {
         let summary_text = plain_text(&summary);
         let content = to_blocks(self.content(&entry));
         let has_content = !content.is_empty();
-        let (blocks, text) = match has_content {
-            true => {
-                let text = plain_text(&content);
-                (content, text)
-            }
-            false => (summary, summary_text.clone()),
-        };
+        let content_text = has_content.then(|| plain_text(&content));
+        let text = content_text.as_deref().unwrap_or(&summary_text);
 
         let published = entry.published.as_ref().map(article_date);
         let updated = entry.updated.as_ref().map(article_date);
@@ -148,16 +151,16 @@ impl Channel<'_> {
                 published,
                 // For RSS, `feed-rs` copies the first date into the second.
                 updated: updated.filter(|_| !self.is_rss() || updated != published),
-                description: Some(summary_text),
+                description: Some(&summary_text),
                 image: image(&entry.media),
-                language: entry.language.as_deref().or(self.feed.language.as_deref()),
+                language: entry.language.as_deref().or(self.language.as_deref()),
                 site_name: Some(&self.title),
             },
             self.url,
-            &text,
+            text,
         );
-        let is_cut = text.trim_end_matches(']').ends_with('…')
-            || text.trim_end_matches(']').ends_with("...");
+        let end = text.trim_end_matches(']');
+        let is_cut = end.ends_with('…') || end.ends_with("...");
         let is_excerpt = is_cut || (!has_content && metadata.word_count < MIN_WORDS);
         if !has_content && !is_excerpt {
             // It is the article itself.
@@ -165,11 +168,11 @@ impl Channel<'_> {
         }
 
         ParsedItem {
-            key: key(&entry, link.as_ref(), &text),
+            key: key(&entry, link.as_ref(), text),
             link,
             metadata,
             raw_tags: entry.categories.into_iter().map(|tag| tag.term).collect(),
-            blocks,
+            blocks: if has_content { content } else { summary },
             is_excerpt,
         }
     }
@@ -291,11 +294,7 @@ fn feed_date(text: &str) -> Option<ZonedDateTime> {
     };
     // The day of the week is often wrong or written in full.
     let date = text.split_once(", ").map_or(text, |(_, date)| date);
-    let date = match date.strip_suffix(" UTC").or(date.strip_suffix(" Z")) {
-        Some(date) => format!("{date} +0000"),
-        None => date.to_string(),
-    };
-    if let Some(at) = exact(&date) {
+    if let Some(at) = exact(date) {
         return Some(at.to_zoned_datetime(TimeZone::UTC));
     }
     let local = date.parse::<civil::DateTime>().ok();
