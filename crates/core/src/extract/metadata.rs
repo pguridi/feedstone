@@ -249,13 +249,20 @@ fn better<T>(page: Option<Sourced<T>>, feed: Option<Sourced<T>>) -> Option<Sourc
         .min_by_key(|found| found.origin)
 }
 
-/// An exact date, or else one from the most trusted place. The first wins a tie.
+/// The date from the most trusted place, or an exact one that can mean the same moment. Exact dates
+/// in markup may belong to a comment or another article, so they never replace the page's own data.
 fn best_date(
     dates: impl IntoIterator<Item = Sourced<ArticleDate>>,
 ) -> Option<Sourced<ArticleDate>> {
-    dates
-        .into_iter()
-        .min_by_key(|date| (!date.value.exact, date.origin))
+    let mut dates: Vec<_> = dates.into_iter().collect();
+    dates.sort_by_key(|date| date.origin);
+    let trusted = dates.first()?;
+    let own_data = matches!(trusted.origin, Origin::JsonLd | Origin::Meta);
+    let better = dates.iter().find(|date| {
+        let apart = date.value.at.duration_since(trusted.value.at).abs();
+        date.value.exact && apart < DAY && !(own_data && date.origin == Origin::Markup)
+    });
+    Some(better.unwrap_or(trusted).clone())
 }
 
 /// The best of the dates that are not before publication.
@@ -471,9 +478,32 @@ fn same_site(a: &Url, b: &Url) -> bool {
     site(a) == site(b)
 }
 
-/// Equal for two links to the same page, ignoring the scheme, `www.`, a last slash and the fragment.
+/// A link without its fragment and the parameters that only tell a site where a reader came from.
+/// Everything else stays as written, such as `?id=5`.
+pub(crate) fn without_tracking(url: &Url) -> Url {
+    const TRACKING: [&str; 15] = [
+        "fbclid", "gclid", "gbraid", "wbraid", "dclid", "msclkid", "yclid", "twclid", "ttclid",
+        "igshid", "mc_cid", "mc_eid", "mkt_tok", "_hsenc", "_hsmi",
+    ];
+    let is_tracking = |parameter: &&str| {
+        let name = parameter.split('=').next().unwrap_or_default();
+        let name = name.to_ascii_lowercase();
+        name.starts_with("utm_") || TRACKING.contains(&name.as_str())
+    };
+    let query = url.query().unwrap_or_default().split('&');
+    let kept: Vec<_> = query.filter(|parameter| !is_tracking(parameter)).collect();
+    let kept = kept.join("&");
+    let mut url = url.clone();
+    url.set_query((!kept.is_empty()).then_some(&kept));
+    url.set_fragment(None);
+    url
+}
+
+/// Equal for two links to the same page, ignoring the scheme, `www.`, a last slash, the fragment
+/// and tracking parameters.
 fn page_key(url: &Url) -> String {
-    let (host, port) = site(url);
+    let url = without_tracking(url);
+    let (host, port) = site(&url);
     let path = url.path().trim_end_matches('/');
     format!("{host}:{port:?}{path}?{}", url.query().unwrap_or_default())
 }

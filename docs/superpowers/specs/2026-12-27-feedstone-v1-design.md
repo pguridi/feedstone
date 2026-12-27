@@ -155,7 +155,7 @@ If extraction fails or a page is paywalled, show the excerpt and a link. "View o
 - Each value records where it came from. When several places give one, the order is: article data in JSON-LD, page `meta` tags, the feed, then visible markup. **[call]**
 - Values are checked. A link is not an author name, an updated date before the published date is dropped, and a published date in the future is not used for sorting. **[call]**
 - A missing value stays empty. We never guess one, except the language, which is detected from the text when the page does not say, or disagrees clearly. **[call]**
-- Dates are stored in UTC, each with a mark that says whether it is exact, meaning that the source gave a time and an offset. An exact date beats one that is not, whatever their places; a date without a time is stored as midnight UTC and shown as a plain date.
+- Dates are stored in UTC, each with a mark that says whether it is exact, meaning that the source gave a time and an offset. An exact date replaces one from a better place that is not exact only when they are less than 24 hours apart, so they can mean the same moment, and a date in visible markup never replaces one from JSON-LD or `meta` tags. A date without a time is stored as midnight UTC and shown as a plain date.
 - All of it is outside content: plain text with length limits.
 
 **Retention:** blocks and text forever. Compressed original pages for 30 days, permanently for saved items, so they can be extracted again. Images for 30 days, permanently for saved items.

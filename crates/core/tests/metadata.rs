@@ -227,24 +227,67 @@ fn dates_are_read_in_the_formats_pages_use() {
     }
 }
 
-#[test]
-fn an_exact_date_beats_a_vague_one_from_a_better_place() {
-    let exact_meta = r#"<meta property="article:published_time" content="2026-12-27T21:30:00Z">"#;
-    let exact_markup = r#"<time datetime="2026-12-27T21:30:00Z">x</time>"#;
-    for vague_date in ["2026-12-27", "2026-12-27T18:30:00"] {
-        let html = json_ld(&json!({"@type": "Article", "datePublished": vague_date}));
-        for (other, origin) in [(exact_meta, Origin::Meta), (exact_markup, Origin::Markup)] {
-            assert_eq!(
-                read(&(html.clone() + other)).published,
-                sourced(exact("2026-12-27T21:30:00Z"), origin)
-            );
-        }
-        let feed = Metadata {
-            published: sourced(exact("2026-12-27T21:30:00Z"), Origin::Feed),
-            ..Metadata::default()
-        };
-        assert_eq!(merge(read(&html), feed.clone()).published, feed.published);
+/// A page whose JSON-LD gives this publication date.
+fn dated(published: &str) -> String {
+    json_ld(&json!({"@type": "Article", "datePublished": published}))
+}
+
+fn published_in_feed(date: ArticleDate) -> Metadata {
+    Metadata {
+        published: sourced(date, Origin::Feed),
+        ..Metadata::default()
     }
+}
+
+#[test]
+fn an_exact_date_replaces_a_vague_one_that_can_be_the_same_moment() {
+    let exact_meta = r#"<meta property="article:published_time" content="2026-12-27T21:30:00Z">"#;
+    let moment = exact("2026-12-27T21:30:00Z");
+    for vague_date in ["2026-12-27", "2026-12-27T18:30:00"] {
+        let html = dated(vague_date);
+        let feed = published_in_feed(moment);
+        assert_eq!(merge(read(&html), feed.clone()).published, feed.published);
+        assert_eq!(
+            read(&(html + exact_meta)).published,
+            sourced(moment, Origin::Meta)
+        );
+    }
+}
+
+#[test]
+fn an_exact_date_a_day_or_more_away_replaces_nothing() {
+    for (page, feed) in [
+        ("2015-05-01", "2026-12-27T08:00:00Z"),
+        ("2026-12-27", "2026-12-28T00:00:00Z"),
+        ("2026-12-27", "2026-12-26T00:00:00Z"),
+    ] {
+        let page = read(&dated(page));
+        let merged = merge(page.clone(), published_in_feed(exact(feed)));
+        assert_eq!(merged.published, page.published, "{feed}");
+    }
+    let meta = r#"<meta property="article:published_time" content="2026-12-27T08:00:00Z">"#;
+    let old = sourced(vague("2015-05-01T00:00:00Z"), Origin::JsonLd);
+    assert_eq!(read(&(dated("2015-05-01") + meta)).published, old);
+}
+
+#[test]
+fn visible_markup_never_replaces_the_date_of_the_article() {
+    for (published, other) in [
+        ("2026-12-27", "2019-03-01T08:00:00Z"),
+        ("2026-12-27T10:00:00", "2026-12-29T08:00:00Z"),
+        ("2026-12-27", "2026-12-27T21:30:00Z"),
+    ] {
+        let markup = format!(r#"<time datetime="{other}">x</time>"#);
+        let meta = format!(r#"<meta property="article:published_time" content="{published}">"#);
+        for html in [dated(published), meta] {
+            let expected = read(&html).published;
+            assert!(expected.is_some());
+            assert_eq!(read(&(html + &markup)).published, expected, "{other}");
+        }
+    }
+    let feed = published_in_feed(vague("2026-12-27T00:00:00Z"));
+    let page = read(r#"<time datetime="2019-03-01T08:00:00Z">x</time>"#);
+    assert_eq!(merge(page, feed.clone()).published, feed.published);
 }
 
 #[test]
@@ -822,6 +865,38 @@ fn the_page_address_confirms_an_article_without_a_canonical_link() {
     assert_eq!(displays(&tags("/story")), ["tag"]);
     assert_eq!(tags("https://news.example/other"), []);
     assert_eq!(tags("/other"), []);
+}
+
+#[test]
+fn tracking_parameters_and_fragments_do_not_make_another_page() {
+    let is_used = |page: &str, link: &str| {
+        let html =
+            json_ld(&json!({"@type": "Article", "url": link, "headline": "T", "keywords": "t"}));
+        let doc = Document::from(html);
+        let title = page_metadata(&doc, &url(page), "").title.is_some();
+        assert_eq!(page_tags(&doc, &url(page)).len(), usize::from(title));
+        title
+    };
+    for tracked in [
+        "?utm_source=rss",
+        "?UTM_Source=rss&utm_medium=feed#top",
+        "?fbclid=1&gclid=2&mc_cid=3&mc_eid=4",
+        "#comments",
+        "?",
+    ] {
+        let tracked = format!("{PAGE}{tracked}");
+        assert!(is_used(&tracked, PAGE), "{tracked}");
+        assert!(is_used(PAGE, &tracked), "{tracked}");
+    }
+    let numbered = format!("{PAGE}?id=5");
+    assert!(is_used(
+        &format!("{PAGE}?utm_source=rss&id=5&fbclid=1"),
+        &numbered
+    ));
+    assert!(!is_used(PAGE, &numbered));
+    assert!(!is_used(&format!("{PAGE}?id=6&utm_source=rss"), &numbered));
+    // Only whole names count.
+    assert!(!is_used(&format!("{PAGE}?my_utm_source=1"), PAGE));
 }
 
 #[test]
