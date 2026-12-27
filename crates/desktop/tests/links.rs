@@ -69,8 +69,10 @@ impl Setup {
             }],
             text: String::new(),
         };
-        let (Saved::Created(id) | Saved::Updated(id) | Saved::Unchanged(id)) =
-            self.store.save_item(item).unwrap();
+        let saved = self.store.save_item(item).unwrap();
+        let (Saved::Created(id) | Saved::Updated(id) | Saved::Unchanged(id)) = saved else {
+            panic!("one item is within the limits");
+        };
         id.to_string()
     }
 

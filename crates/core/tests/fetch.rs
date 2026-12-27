@@ -553,7 +553,18 @@ async fn retry_after_can_be_a_date_and_ignores_nonsense() {
         Some(Duration::ZERO)
     );
     assert!(wait("Fri, 31 Dec 2100 23:59:59 GMT").await > Some(Duration::from_secs(1_000_000)));
-    for nonsense in ["soon", "-5", "99999999999999999999"] {
+    // Too long to count, which is still a wait.
+    for forever in [
+        "99999999999",
+        "99999999999999999999",
+        "Fri, 31 Dec 9999 23:59:59 GMT",
+    ] {
+        assert!(
+            wait(forever).await > Some(Duration::from_secs(1_000_000)),
+            "{forever}"
+        );
+    }
+    for nonsense in ["soon", "-5", "", "31 Dec 9999"] {
         assert_eq!(wait(nonsense).await, None, "{nonsense}");
     }
 }

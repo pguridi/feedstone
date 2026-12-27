@@ -44,6 +44,27 @@ pub struct Response<Body = String> {
     pub retry_after: Option<Duration>,
 }
 
+/// How many characters of a page without a type are searched for signs of a file.
+const FILE_SEARCH: usize = 1_500;
+
+impl Response {
+    /// Whether the server says that this is a web page or, when it says nothing, whether it could be.
+    pub(crate) fn is_html(&self) -> bool {
+        let declared = self.content_type.as_deref().unwrap_or_default();
+        let kind = declared.split([';', ',']).next().unwrap_or_default().trim();
+        if !kind.is_empty() {
+            return ["text/html", "application/xhtml+xml"]
+                .iter()
+                .any(|html| kind.eq_ignore_ascii_case(html));
+        }
+        // Only files have control characters other than spaces, line ends and escapes.
+        let is_binary =
+            |c| matches!(c, '\0'..='\u{8}' | '\u{b}' | '\u{e}'..='\u{1a}' | '\u{1c}'..='\u{1f}');
+        let mut start = self.body.chars().take(FILE_SEARCH);
+        !self.body.starts_with("%PDF-") && !start.any(is_binary)
+    }
+}
+
 /// Why there is no response. The messages are for developers and never contain the link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum FetchError {

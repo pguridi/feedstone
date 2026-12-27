@@ -26,7 +26,13 @@ const COMMON: [&str; 5] = ["/feed", "/rss", "/index.xml", "/feed.xml", "/atom.xm
 /// the same site. Only the first are certain to be meant as feeds, so try a few and stop at one that
 /// works. `base` is the page's address.
 pub fn discover(html: &str, base: &Url) -> Vec<Url> {
+    find_feeds(html, base).0
+}
+
+/// The same as `discover`, with how many of the first ones the page declares.
+pub(crate) fn find_feeds(html: &str, base: &Url) -> (Vec<Url>, usize) {
     let mut feeds = Vec::new();
+    let mut declared = 0;
     if let Ok(doc) = parse_page(html) {
         let written_base = doc.select_single("base[href]").attr("href");
         let link_base = written_base
@@ -42,8 +48,9 @@ pub fn discover(html: &str, base: &Url) -> Vec<Url> {
                     break;
                 }
             }
+            feeds.len()
         };
-        add(
+        declared = add(
             "link[rel~=alternate][type][href]",
             is_declared,
             MAX_DECLARED,
@@ -54,7 +61,7 @@ pub fn discover(html: &str, base: &Url) -> Vec<Url> {
         let feed = web_link(base, path);
         feeds.extend(feed.filter(|feed| !feeds.contains(feed)));
     }
-    feeds
+    (feeds, declared)
 }
 
 fn is_declared(link: &NodeRef) -> bool {

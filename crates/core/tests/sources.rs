@@ -1082,6 +1082,34 @@ fn a_shared_id_or_link_gets_only_what_tells_items_apart() {
 }
 
 #[test]
+fn entries_without_title_are_told_apart_by_their_whole_text() {
+    let start = "The same words begin each of these notes. ".repeat(10);
+    let entry = |date: &str, end: &str| {
+        format!(
+            "<item><link>https://a.example/notes</link>{date}\
+             <description>{start}{end}</description></item>"
+        )
+    };
+    let day = "<pubDate>21 Dec 2026 08:00:00 GMT</pubDate>";
+    for date in ["", day] {
+        let notes = [entry(date, "One"), entry(date, "Two"), entry(date, "Two")].concat();
+        let keys = || {
+            let items = parse(&rss(&notes)).unwrap().items;
+            items.into_iter().map(|item| item.key).collect::<Vec<_>>()
+        };
+        let found = keys();
+        assert_eq!(found, keys());
+        assert_ne!(found[0], found[1]);
+        // Nothing tells these apart, so they are one article.
+        assert_eq!(found[1], found[2]);
+    }
+    // The date is enough.
+    let dated = [entry(day, "One"), entry("", "Two")].concat();
+    let dated = parse(&rss(&dated)).unwrap().items;
+    assert!(dated[0].key.ends_with("2026-12-21T08:00:00Z"));
+}
+
+#[test]
 fn keys_have_a_limit_and_stay_different() {
     let long = "ñ".repeat(500_000);
     let key = |guid: &str| rss_item(&format!("<guid>{guid}</guid>")).key;
