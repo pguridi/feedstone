@@ -83,7 +83,6 @@
     "not_stored": "Não foi possível salvar a alteração. Tente de novo.",
     "refresh_failed": "Não foi possível buscar artigos novos. Verifique sua conexão com a internet e tente de novo.",
     "original_failed": "Não foi possível abrir a página original.",
-    "not_ready": "Esta tela ainda não está pronta.",
     "settings_failed": "Não foi possível carregar suas configurações. As padrão estão em uso."
   },
   "layouts": {
@@ -164,5 +163,81 @@
         "mono": "Mono"
       }
     }
+  },
+  "feeds": {
+    "address": "Endereço de um site ou de uma fonte",
+    "placeholder": "example.com",
+    "hint": "Cole o endereço de um site ou o da fonte dele. O feedstone encontra a fonte para você.",
+    "add": "Adicionar",
+    "adding": "Procurando a fonte. Isso pode levar vários segundos.",
+    "added": "{{title}} foi adicionada.",
+    "already_added": "{{title}} já estava entre suas fontes.",
+    "yours": "Suas fontes",
+    "important_note": "Os artigos novos das fontes importantes vêm primeiro, em Prioridade.",
+    "unread_one": "{{count}} não lido",
+    "unread_many": "{{count}} não lidos",
+    "unread_other": "{{count}} não lidos",
+    "mark_important": "Marcar {{title}} como importante",
+    "remove_named": "Remover {{title}}",
+    "removed": "Fonte removida. Seus artigos salvos ficam.",
+    "none": "Você ainda não tem fontes. Adicione a primeira aqui em cima.",
+    "loading": "Carregando suas fontes",
+    "load_failed": "Não foi possível carregar suas fontes. Tente de novo, ou feche o feedstone e abra outra vez.",
+    "adding_errors": {
+      "not_a_feed": "Nenhuma fonte foi encontrada neste endereço. Tente a página principal do site, ou procure nela um link chamado RSS ou Atom.",
+      "invalid_link": "Este não é o endereço de um site. Copie-o do seu navegador, por exemplo https://example.com.",
+      "blocked_address": "Este endereço fica no seu próprio computador ou rede, e o feedstone não abre esses endereços. Use um endereço público.",
+      "not_found": "Não há nenhuma página neste endereço. Veja se ele está escrito certo, ou tente a página principal do site.",
+      "network": "Não foi possível acessar o site. Verifique o endereço e sua conexão com a internet e tente de novo.",
+      "timeout": "O site demorou demais para responder. Espere um momento e tente de novo.",
+      "too_large": "Esta página é grande demais para o feedstone. Procure no site um link para a fonte dele e adicione esse.",
+      "refused": "O site não deixou o feedstone entrar. Procure no site um link para a fonte dele e adicione esse.",
+      "server": "O site está com um problema próprio. Tente de novo mais tarde.",
+      "storage": "Não foi possível salvar a fonte neste computador. Veja se há espaço livre no disco e tente de novo.",
+      "unknown": "Algo inesperado aconteceu. Tente de novo, ou feche o feedstone e abra outra vez."
+    },
+    "failing_errors": {
+      "not_a_feed": "Não há mais uma fonte neste endereço. Remova-a e adicione o site de novo.",
+      "invalid_link": "O endereço desta fonte não funciona. Remova-a e adicione o site de novo.",
+      "blocked_address": "Esta fonte agora leva a uma rede privada, e o feedstone não a abre. Remova-a se você não esperava isso.",
+      "not_found": "A fonte não está mais no endereço dela. Se continuar assim, remova-a e adicione o site de novo.",
+      "network": "Não foi possível acessar o site. Verifique sua conexão com a internet. O feedstone continua tentando.",
+      "timeout": "O site demorou demais para responder. O feedstone continua tentando, você não precisa fazer nada.",
+      "too_large": "A fonte é grande demais para o feedstone. Procure uma menor no site.",
+      "refused": "O site não deixa o feedstone entrar. Se continuar assim, procure outra fonte no site.",
+      "server": "O site está com um problema próprio. O feedstone continua tentando, você não precisa fazer nada.",
+      "storage": "Não foi possível salvar os artigos novos neste computador. Veja se há espaço livre no disco.",
+      "unknown": "A última verificação falhou por um motivo inesperado. O feedstone continua tentando."
+    }
+  },
+  "settings": {
+    "language": {
+      "title": "Idioma",
+      "text": "O idioma do app. Seus artigos ficam como foram escritos.",
+      "auto": "O mesmo do sistema",
+      "en": "English",
+      "es": "Español",
+      "pt": "Português (Brasil)"
+    },
+    "theme": {
+      "title": "Tema",
+      "text": "As cores do app.",
+      "auto": "O mesmo do sistema",
+      "auto_text": "Muda quando o seu sistema muda",
+      "light": "Claro",
+      "light_text": "Texto escuro sobre fundo claro",
+      "dark": "Escuro",
+      "dark_text": "Texto claro sobre fundo escuro"
+    },
+    "layout": {
+      "title": "Layout",
+      "text": "Onde um artigo abre.",
+      "one_list": "Uma lista",
+      "one_list_text": "O artigo ocupa o lugar da lista. Mais espaço para ler.",
+      "three_panes": "Três painéis",
+      "three_panes_text": "O artigo abre ao lado da lista. Você não perde de vista onde estava."
+    },
+    "load_failed": "Não foi possível carregar suas configurações. Tente de novo, ou feche o feedstone e abra outra vez.",
+    "loading": "Carregando suas configurações"
   }
 }

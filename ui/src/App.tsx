@@ -1,22 +1,17 @@
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import type { Settings } from "./api";
-import { useApi } from "./api/context";
 import { Main } from "./home/Main";
 import { resolveLanguage } from "./i18n";
+import { SettingsContext } from "./settings/context";
+import { useStoredSettings } from "./settings/useStoredSettings";
 import { applyTheme } from "./theme";
 
 /** Applies the settings around the main window. */
 export function App() {
-  const api = useApi();
   const { t, i18n } = useTranslation();
-  const [settings, setSettings] = useState<Settings>();
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    api.settings().then(setSettings, () => setFailed(true));
-  }, [api]);
+  const stored = useStoredSettings();
+  const { settings, failed } = stored;
 
   useEffect(() => {
     if (settings) void i18n.changeLanguage(resolveLanguage(settings.language));
@@ -33,5 +28,9 @@ export function App() {
 
   // Without settings the defaults do. Before they arrive, the layout is not known.
   if (!settings && !failed) return null;
-  return <Main layout={settings?.layout} />;
+  return (
+    <SettingsContext value={stored}>
+      <Main layout={settings?.layout} />
+    </SettingsContext>
+  );
 }
