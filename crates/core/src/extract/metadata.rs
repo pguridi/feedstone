@@ -92,17 +92,21 @@ pub fn page_metadata(doc: &Document, url: &Url, text: &str) -> Metadata {
         data.texts(article, key, inner)
             .find_map(|text| plain(&text, max))
     };
-    let dates = |json_key, meta_keys: &[&str], places: &[&str]| {
+    let dates = |json_key, meta_keys: &[&str]| {
         let json_ld = data.strings(article, json_key, &[]);
         let meta = meta_keys.iter().flat_map(|key| page.meta(key));
-        let markup = page.first_only(places, date);
         json_ld
             .filter_map(date)
             .map(|date| (date, Origin::JsonLd))
             .chain(meta.filter_map(date).map(|date| (date, Origin::Meta)))
-            .chain(markup.map(|date| (date, Origin::Markup)))
             .map(|(value, origin)| Sourced { value, origin })
             .collect::<Vec<_>>()
+    };
+    let markup_date = |places: &[&str]| {
+        page.first_only(places, date).map(|value| Sourced {
+            value,
+            origin: Origin::Markup,
+        })
     };
 
     let published = best_date(dates(
@@ -115,13 +119,14 @@ pub fn page_metadata(doc: &Document, url: &Url, text: &str) -> Metadata {
             "dc.date",
             "dc.date.issued",
         ],
-        &["[itemprop=datePublished]", "time:not([itemprop])"],
-    ));
+    ))
+    .or_else(|| markup_date(&["[itemprop=datePublished]", "time:not([itemprop])"]));
     let updated = dates(
         "dateModified",
         &["article:modified_time", "og:updated_time", "datemodified"],
-        &["[itemprop=dateModified]"],
     );
+    let updated = best_update(updated, &published)
+        .or_else(|| best_update(markup_date(&["[itemprop=dateModified]"]), &published));
     let declared = first(
         data.strings(article, "inLanguage", &["alternateName", "name"])
             .find_map(language_tag),
@@ -151,7 +156,7 @@ pub fn page_metadata(doc: &Document, url: &Url, text: &str) -> Metadata {
                 page.first_only(&places, |text| author_names([text]))
             },
         ),
-        updated: best_update(updated, &published),
+        updated,
         published,
         description: first(
             from_json("description", &[], MAX_DESCRIPTION),
@@ -257,12 +262,15 @@ fn best_date(
     let mut dates: Vec<_> = dates.into_iter().collect();
     dates.sort_by_key(|date| date.origin);
     let trusted = dates.first()?;
-    let own_data = matches!(trusted.origin, Origin::JsonLd | Origin::Meta);
-    let better = dates.iter().find(|date| {
+    let least_trusted = match trusted.origin {
+        Origin::JsonLd | Origin::Meta => Origin::Feed,
+        _ => Origin::Markup,
+    };
+    let exact = dates.iter().find(|date| {
         let apart = date.value.at.duration_since(trusted.value.at).abs();
-        date.value.exact && apart < DAY && !(own_data && date.origin == Origin::Markup)
+        date.value.exact && date.origin <= least_trusted && apart < DAY
     });
-    Some(better.unwrap_or(trusted).clone())
+    Some(exact.unwrap_or(trusted).clone())
 }
 
 /// The best of the dates that are not before publication.
@@ -481,18 +489,24 @@ fn same_site(a: &Url, b: &Url) -> bool {
 /// A link without its fragment and the parameters that only tell a site where a reader came from.
 /// Everything else stays as written, such as `?id=5`.
 pub(crate) fn without_tracking(url: &Url) -> Url {
-    const TRACKING: [&str; 15] = [
+    const TRACKING: &[&str] = &[
         "fbclid", "gclid", "gbraid", "wbraid", "dclid", "msclkid", "yclid", "twclid", "ttclid",
         "igshid", "mc_cid", "mc_eid", "mkt_tok", "_hsenc", "_hsmi",
     ];
-    let is_tracking = |parameter: &&str| {
+    let is_tracking = |parameter: &str| {
         let name = parameter.split('=').next().unwrap_or_default();
-        let name = name.to_ascii_lowercase();
-        name.starts_with("utm_") || TRACKING.contains(&name.as_str())
+        let start = name.get(..4).unwrap_or_default();
+        start.eq_ignore_ascii_case("utm_")
+            || TRACKING
+                .iter()
+                .any(|known| name.eq_ignore_ascii_case(known))
     };
-    let query = url.query().unwrap_or_default().split('&');
-    let kept: Vec<_> = query.filter(|parameter| !is_tracking(parameter)).collect();
-    let kept = kept.join("&");
+    let query = url.query().unwrap_or_default();
+    let kept = query
+        .split('&')
+        .filter(|parameter| !is_tracking(parameter))
+        .collect::<Vec<_>>()
+        .join("&");
     let mut url = url.clone();
     url.set_query((!kept.is_empty()).then_some(&kept));
     url.set_fragment(None);

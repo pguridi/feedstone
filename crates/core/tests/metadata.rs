@@ -218,7 +218,7 @@ fn dates_are_read_in_the_formats_pages_use() {
         ("2026-12-27T10:00:00", vague("2026-12-27T10:00:00Z")),
         ("2026-12-27", vague("2026-12-27T00:00:00Z")),
     ] {
-        let html = format!(r#"<meta property="article:published_time" content="{text}">"#);
+        let html = dated_meta(text);
         assert_eq!(
             read(&html).published,
             sourced(expected, Origin::Meta),
@@ -232,6 +232,11 @@ fn dated(published: &str) -> String {
     json_ld(&json!({"@type": "Article", "datePublished": published}))
 }
 
+/// A `meta` tag that gives this publication date.
+fn dated_meta(published: &str) -> String {
+    format!(r#"<meta property="article:published_time" content="{published}">"#)
+}
+
 fn published_in_feed(date: ArticleDate) -> Metadata {
     Metadata {
         published: sourced(date, Origin::Feed),
@@ -241,14 +246,14 @@ fn published_in_feed(date: ArticleDate) -> Metadata {
 
 #[test]
 fn an_exact_date_replaces_a_vague_one_that_can_be_the_same_moment() {
-    let exact_meta = r#"<meta property="article:published_time" content="2026-12-27T21:30:00Z">"#;
+    let exact_meta = dated_meta("2026-12-27T21:30:00Z");
     let moment = exact("2026-12-27T21:30:00Z");
     for vague_date in ["2026-12-27", "2026-12-27T18:30:00"] {
         let html = dated(vague_date);
         let feed = published_in_feed(moment);
         assert_eq!(merge(read(&html), feed.clone()).published, feed.published);
         assert_eq!(
-            read(&(html + exact_meta)).published,
+            read(&(html + &exact_meta)).published,
             sourced(moment, Origin::Meta)
         );
     }
@@ -265,9 +270,9 @@ fn an_exact_date_a_day_or_more_away_replaces_nothing() {
         let merged = merge(page.clone(), published_in_feed(exact(feed)));
         assert_eq!(merged.published, page.published, "{feed}");
     }
-    let meta = r#"<meta property="article:published_time" content="2026-12-27T08:00:00Z">"#;
+    let meta = dated_meta("2026-12-27T08:00:00Z");
     let old = sourced(vague("2015-05-01T00:00:00Z"), Origin::JsonLd);
-    assert_eq!(read(&(dated("2015-05-01") + meta)).published, old);
+    assert_eq!(read(&(dated("2015-05-01") + &meta)).published, old);
 }
 
 #[test]
@@ -278,8 +283,7 @@ fn visible_markup_never_replaces_the_date_of_the_article() {
         ("2026-12-27", "2026-12-27T21:30:00Z"),
     ] {
         let markup = format!(r#"<time datetime="{other}">x</time>"#);
-        let meta = format!(r#"<meta property="article:published_time" content="{published}">"#);
-        for html in [dated(published), meta] {
+        for html in [dated(published), dated_meta(published)] {
             let expected = read(&html).published;
             assert!(expected.is_some());
             assert_eq!(read(&(html + &markup)).published, expected, "{other}");
@@ -292,34 +296,29 @@ fn visible_markup_never_replaces_the_date_of_the_article() {
 
 #[test]
 fn between_dates_of_one_kind_the_usual_order_applies() {
-    let html = json_ld(&json!({"@type": "Article", "datePublished": "2026-12-27"}))
-        + r#"<meta property="article:published_time" content="2026-12-26">"#;
-    let page = read(&html);
+    let page = read(&(dated("2026-12-27") + &dated_meta("2026-12-26")));
     let expected = sourced(vague("2026-12-27T00:00:00Z"), Origin::JsonLd);
     assert_eq!(page.published, expected);
-    let feed = Metadata {
-        published: sourced(vague("2026-12-25T00:00:00Z"), Origin::Feed),
-        ..Metadata::default()
-    };
+    let feed = published_in_feed(vague("2026-12-25T00:00:00Z"));
     assert_eq!(merge(page, feed).published, expected);
 }
 
 #[test]
 fn a_date_before_1990_leaves_room_for_the_next_place() {
-    let meta = r#"<meta property="article:published_time" content="2026-12-27T10:00:00Z">"#;
+    let meta = dated_meta("2026-12-27T10:00:00Z");
     for unset in [
         "0001-01-01T00:00:00",
         "1970-01-01T00:00:00Z",
         "1989-12-31T23:59:59Z",
     ] {
-        let html = json_ld(&json!({"@type": "Article", "datePublished": unset}));
+        let html = dated(unset);
         assert_eq!(read(&html).published, None, "{unset}");
         assert_eq!(
-            read(&(html + meta)).published,
+            read(&(html + &meta)).published,
             sourced(exact("2026-12-27T10:00:00Z"), Origin::Meta)
         );
     }
-    let first_day = json_ld(&json!({"@type": "Article", "datePublished": "1990-01-01T00:00:00Z"}));
+    let first_day = dated("1990-01-01T00:00:00Z");
     assert!(read(&first_day).published.is_some());
 }
 
@@ -357,8 +356,7 @@ fn an_update_without_a_time_may_be_on_the_day_of_publication() {
 
 #[test]
 fn a_date_that_cannot_be_read_falls_through_to_the_next_place() {
-    let html = json_ld(&json!({"@type": "Article", "datePublished": "yesterday"}))
-        + r#"<time datetime="2026-12-27T10:00:00Z">Sunday</time>"#;
+    let html = dated("yesterday") + r#"<time datetime="2026-12-27T10:00:00Z">Sunday</time>"#;
     assert_eq!(
         read(&html).published,
         sourced(exact("2026-12-27T10:00:00Z"), Origin::Markup)
@@ -888,15 +886,16 @@ fn tracking_parameters_and_fragments_do_not_make_another_page() {
         assert!(is_used(&tracked, PAGE), "{tracked}");
         assert!(is_used(PAGE, &tracked), "{tracked}");
     }
-    let numbered = format!("{PAGE}?id=5");
-    assert!(is_used(
-        &format!("{PAGE}?utm_source=rss&id=5&fbclid=1"),
-        &numbered
-    ));
-    assert!(!is_used(PAGE, &numbered));
-    assert!(!is_used(&format!("{PAGE}?id=6&utm_source=rss"), &numbered));
-    // Only whole names count.
-    assert!(!is_used(&format!("{PAGE}?my_utm_source=1"), PAGE));
+    for (page, link, same) in [
+        ("?utm_source=rss&id=5&fbclid=1", "?id=5", true),
+        ("", "?id=5", false),
+        ("?id=6&utm_source=rss", "?id=5", false),
+        // Only whole names count.
+        ("?my_utm_source=1", "", false),
+    ] {
+        let used = is_used(&format!("{PAGE}{page}"), &format!("{PAGE}{link}"));
+        assert_eq!(used, same, "{page} {link}");
+    }
 }
 
 #[test]
