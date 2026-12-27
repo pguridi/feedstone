@@ -21,6 +21,7 @@ fn response(body: &str) -> Response {
     Response {
         final_url: url(FEED),
         status: 200,
+        content_type: None,
         body: body.to_string(),
         etag: None,
         last_modified: None,
