@@ -2,15 +2,15 @@
 
 Work top to bottom. Each phase gets its own plan in `docs/superpowers/plans/`.
 
-**Now:** the v1 design is approved. Next is the phase 0 plan. Product code waits for the phase 1 plan.
+**Now:** the v1 design is approved. Phase 0 is done; see `docs/research/`. Its proposals wait for the owner's decision, then comes the phase 1 plan.
 
 ## v1
 
 **Phase 0: throwaway tests**
-- [ ] YouTube player in a packaged build: plays, enters and leaves fullscreen, and its calls to the app are rejected
-- [ ] Embedding model: size, speed, and quality in English, Spanish and Portuguese
-- [ ] Vector scan over 100,000 articles
-- [ ] Article extraction on about 50 real pages
+- [x] YouTube player in a packaged build: plays, enters and leaves fullscreen, and its calls to the app are rejected
+- [x] Embedding model: size, speed, and quality in English, Spanish and Portuguese
+- [x] Vector scan over 100,000 articles
+- [x] Article extraction on about 50 real pages
 
 **Phase 1: reading and unification**
 - [ ] Repo foundations: workspace, CI on three platforms, translation files, security checks
@@ -40,7 +40,7 @@ Licence, Apple signing, and automatic updates with an "Apply and restart" button
 5. Server, self-hosted or cloud: cross-device sync and 24x7 fetching. Logging in uploads existing local data
 6. Community: Mastodon sharing and a list directory first, then shared labels, then evaluating BitTorrent
 
-Not yet placed: outside plugins (sources first), auto-translation, Windows and Linux versions, highlights, more languages, X (opt-in, with the user's own key and a spending cap).
+Not yet placed: signed-in YouTube player test, YouTube subscription import, outside plugins (sources first), auto-translation, Windows and Linux versions, highlights, more languages, X (opt-in, with the user's own key and a spending cap).
 
 ## Excluded sources
 

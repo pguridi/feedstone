@@ -15,6 +15,7 @@ What was decided and why. Add a row when the owner decides something; mark a rep
 | 2026-12-27 | Priority is a daily set of up to 10 | A list that refills can never be finished |
 | 2026-12-27 | One list and Three panes, chosen in settings | The owner wants both, and room for more layouts |
 | 2026-12-27 | YouTube inline through its official player | Its terms forbid native playback. Falls back to a separate window if the test fails |
+| 2026-12-27 | YouTube player stays signed out in v1, with "Open in YouTube" on every video | Signing in would put a live Google login inside the app, and may not work. A signed-in player window can be tested later |
 | 2026-12-27 | Original pages open in the browser | Keeps untrusted pages out of the app |
 | 2026-12-27 | English, Spanish and Portuguese from the start | Retrofitting translation is expensive |
 | 2026-12-27 | Portable from the start, macOS first | Windows and Linux are planned |

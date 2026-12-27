@@ -4,7 +4,7 @@ Tested on 2026-12-27 on an Apple M4, 24 GB, macOS 26.5.2. Code: branch `spike/ph
 
 | Test | Result |
 |---|---|
-| YouTube inline | **Pass so far**: plays, and the frame could not call the app. Some fullscreen cases and the sandboxed frame are unconfirmed |
+| YouTube inline | **Pass so far**: plays, and the frame could not call the app. The sandboxed frame works too. Some fullscreen cases are unconfirmed |
 | Vector scan | **Pass**, by a wide margin |
 | Article extraction | **Missed**: 58% good against 80%, and much worse in Spanish and Portuguese. Bad pages within the limit (8% against 10%) |
 | Embedding model | **Missed**: no model met every mark |
@@ -13,7 +13,7 @@ Tested on 2026-12-27 on an Apple M4, 24 GB, macOS 26.5.2. Code: branch `spike/ph
 
 Tauri 2.13.1, packaged app. The frame loads a loopback page that holds YouTube's player.
 
-- The owner checked the packaged app and reported that it works fine. Leaving fullscreen with Esc, starting with the app already fullscreen, and the sandboxed frame were not confirmed individually.
+- The owner checked the packaged app and reported that it works fine. They then confirmed that the sandboxed frame works. Leaving fullscreen with Esc, and starting with the app already fullscreen, were not confirmed individually.
 - The page inside the frame tried to call the app in three ways. Tauri's objects were not present in it, and every hand-made message was rejected for lacking the app's key. The app logged no call from the frame.
 - The server answered only the valid request. Bad IDs, other paths and a wrong Host header all got an empty 404.
 - **Limit of this test:** every message used a wrong key, so Tauri refused it before checking permissions. It shows that a frame without the key is refused, not that permissions alone would stop one that had it.
@@ -94,5 +94,5 @@ The Spanish and Portuguese pages were all news sites and blogs with heavier page
 
 ## Open
 
-- YouTube Premium: the player is signed out, so Premium users may see ads. Under discussion with the owner.
+- YouTube Premium: decided. The player stays signed out in v1, with "Open in YouTube" on every video.
 - None of the proposals above are in the design yet. They need the owner's agreement.

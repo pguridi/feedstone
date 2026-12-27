@@ -250,7 +250,7 @@ YouTube's terms allow only its own embedded player. The block shows a thumbnail 
 
 The frame loads a small page from a loopback server in the app, which embeds YouTube. This avoids Error 153. That server listens on 127.0.0.1 on a random port, runs only while a player is open, serves only that page, checks the Host header, and accepts only valid video IDs. It is macOS-only until each platform is reviewed.
 
-A throwaway test in a packaged build comes first. It must show that video plays, fullscreen can be entered and left, and calls from the frame to the app are rejected. If any fails, use a separate player window with no permissions. Videos that disallow embedding offer "Open in YouTube".
+A throwaway test in a packaged build comes first. It must show that video plays, fullscreen can be entered and left, and calls from the frame to the app are rejected. If any fails, use a separate player window with no permissions. The frame is sandboxed and cannot navigate the main window. Every video has an "Open in YouTube" button, for videos that disallow embedding and for Premium users, because the player stays signed out.
 
 ## 14. Security
 
