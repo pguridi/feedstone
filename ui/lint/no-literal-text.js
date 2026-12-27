@@ -10,10 +10,11 @@
 
 /** Props and object keys that hold codes, not text. All others are checked. */
 const TECHNICAL = new Set([
-  "accept", "align", "alignOffset", "as", "autoComplete", "background", "charSet", "color", "d",
+  "accept", "align", "alignOffset", "as", "autoCapitalize", "autoComplete", "autoCorrect",
+  "background", "charSet", "code", "color", "d",
   "decoding", "dir", "direction", "fetchPriority", "fill", "font", "form", "height", "href",
   "hrefLang", "htmlFor", "id", "inputMode", "is", "key", "kind", "lang", "language", "layout",
-  "loading", "method", "mode", "name", "orientation", "path", "pattern", "position",
+  "loading", "method", "mode", "name", "orientation", "overflow", "path", "pattern", "position",
   "preserveAspectRatio", "referrerPolicy", "rel", "role", "scope", "side", "size", "slot",
   "sizes", "src", "srcSet", "stroke", "strokeLinecap", "strokeLinejoin", "style", "target",
   "theme", "to", "transform", "type", "value", "variant", "viewBox", "width", "xmlns",

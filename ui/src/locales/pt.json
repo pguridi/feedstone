@@ -25,8 +25,222 @@
   },
   "home": {
     "title": "Início",
+    "navigation": "Telas",
+    "views": {
+      "saved": "Salvos",
+      "feeds": "Fontes",
+      "settings": "Configurações"
+    },
+    "sections": {
+      "priority": "Prioridade",
+      "everything_else": "Todo o resto",
+      "saved": "Salvos"
+    },
+    "left_one": "falta {{count}}",
+    "left_many": "faltam {{count}}",
+    "left_other": "faltam {{count}}",
+    "newest_first": "mais recentes primeiro",
+    "show_more": "Mostrar mais",
+    "reasons": {
+      "important_feed": "Fonte importante"
+    },
+    "read": "Lido",
+    "saved": "Salvo",
+    "caught_up": "Você já viu o que importa. O resto está aí, se quiser.",
+    "no_important_feeds": "Sua seleção do dia aparece aqui. Marque uma fonte como importante, e os artigos novos dela virão primeiro.",
+    "choose_feeds": "Escolher fontes",
     "loading": "Carregando seus artigos",
-    "empty": "Ainda não há nada para ler",
-    "error": "Não foi possível carregar seus artigos. Feche o feedstone e abra de novo."
+    "loading_more": "Carregando mais artigos",
+    "error": "Não foi possível carregar seus artigos. Tente de novo, ou feche o feedstone e abra outra vez.",
+    "more_failed": "Não foi possível carregar mais artigos",
+    "try_again": "Tentar de novo",
+    "failed_again": "Falhou de novo.",
+    "empty": {
+      "no_feeds": {
+        "title": "Você ainda não tem fontes",
+        "text": "Adicione um site que você gosta de ler, e os artigos dele aparecem aqui."
+      },
+      "offline": {
+        "title": "Sem conexão",
+        "text": "Não foi possível acessar suas fontes. Verifique sua conexão com a internet e tente de novo."
+      },
+      "feeds_failing": {
+        "title": "Não foi possível carregar suas fontes",
+        "text": "Nenhuma respondeu como esperado. Veja o que há com cada uma."
+      },
+      "no_articles": {
+        "title": "Ainda não há nada para ler",
+        "text": "Os artigos novos aparecem aqui assim que suas fontes os publicam."
+      },
+      "nothing_saved": {
+        "title": "Nada salvo ainda",
+        "text": "Pressione {{key}} em um artigo para guardá-lo aqui."
+      }
+    },
+    "add_feed": "Adicionar uma fonte",
+    "see_feeds": "Ver suas fontes",
+    "marked_done": "Marcado como concluído",
+    "not_stored": "Não foi possível salvar a alteração. Tente de novo.",
+    "undo_lost": "Isto não pode mais ser desfeito.",
+    "refresh_failed": "Não foi possível buscar artigos novos. Verifique sua conexão com a internet e tente de novo.",
+    "original_failed": "Não foi possível abrir a página original.",
+    "settings_failed": "Não foi possível carregar suas configurações. As padrão estão em uso."
+  },
+  "layouts": {
+    "nothing_open": "Pressione {{key}} para ler aqui o artigo selecionado."
+  },
+  "commands": {
+    "title": "Comandos",
+    "description": "Encontre uma ação pelo nome.",
+    "placeholder": "O que você quer fazer?",
+    "empty": "Nenhuma ação corresponde",
+    "with_key": "{{name}} ({{key}})",
+    "buttons": {
+      "save": "Salvar",
+      "original": "Abrir original",
+      "done": "Concluir"
+    },
+    "names": {
+      "next": "Próximo artigo",
+      "previous": "Artigo anterior",
+      "open": "Abrir artigo",
+      "back": "Voltar para a lista",
+      "done": "Marcar como concluído",
+      "undo": "Desfazer",
+      "save": "Salvar ou remover dos salvos",
+      "original": "Abrir página original",
+      "show_more": "Mostrar mais em Prioridade",
+      "refresh": "Buscar artigos novos",
+      "home": "Ir para Início",
+      "saved": "Ir para Salvos",
+      "feeds": "Ir para Fontes",
+      "settings": "Ir para Configurações"
+    },
+    "unsave": "Remover dos salvos"
+  },
+  "reader": {
+    "loading": "Carregando o artigo",
+    "back": "Voltar",
+    "retry": "Tentar de novo",
+    "updated": "Atualizado em <date>{{date}}</date>",
+    "readingTime": "{{minutes}} min de leitura",
+    "excerpt": "Isto é só um trecho.",
+    "openOriginal": "Abrir a página original",
+    "openFailed": "Não foi possível abrir o link.",
+    "code": "Código",
+    "table": "Tabela",
+    "imageMissing": "Imagem indisponível",
+    "youtube": "Vídeo do YouTube",
+    "video": "Vídeo",
+    "audio": "Áudio",
+    "error": {
+      "offline": "Não foi possível carregar o artigo. Verifique sua conexão e tente de novo.",
+      "missing": "Este artigo não está mais aqui.",
+      "other": "Não foi possível abrir o artigo. Tente de novo."
+    },
+    "settings": {
+      "title": "Ajustes de leitura",
+      "failed": "Não foi possível salvar a mudança.",
+      "size": "Tamanho do texto",
+      "width": "Largura da linha",
+      "spacing": "Espaço entre linhas",
+      "pixels": "{{value}} pixels",
+      "characters": "{{value}} caracteres",
+      "lines": "{{value}} linhas",
+      "font": "Tipo de letra",
+      "serif": "Com serifa",
+      "serif_alt": "Serifa alternativa",
+      "sans": "Sem serifa",
+      "mono": "Monoespaçada",
+      "background": "Fundo",
+      "auto": "Automático",
+      "white": "Branco",
+      "sepia": "Sépia",
+      "night": "Noite",
+      "mac": {
+        "serif": "New York",
+        "serif_alt": "Charter",
+        "sans": "San Francisco",
+        "mono": "Mono"
+      }
+    }
+  },
+  "feeds": {
+    "address": "Endereço de um site ou de uma fonte",
+    "placeholder": "example.com",
+    "hint": "Cole o endereço de um site ou o da fonte dele. O feedstone encontra a fonte para você.",
+    "add": "Adicionar",
+    "adding": "Procurando a fonte. Isso pode levar vários segundos.",
+    "added": "{{title}} foi adicionada.",
+    "already_added": "{{title}} já estava entre suas fontes.",
+    "not_added": "Não foi possível adicionar {{site}}.",
+    "no_name": "Uma fonte sem nome",
+    "yours": "Suas fontes",
+    "important_note": "Os artigos novos das fontes importantes vêm primeiro, em Prioridade.",
+    "unread_one": "{{count}} não lido",
+    "unread_many": "{{count}} não lidos",
+    "unread_other": "{{count}} não lidos",
+    "mark_important": "Marcar {{title}} como importante",
+    "unmark_important": "Desmarcar {{title}} como importante",
+    "remove_named": "Remover {{title}}",
+    "removed": "{{title}} foi removida. Seus artigos salvos continuam aqui.",
+    "none": "Você ainda não tem fontes. Adicione a primeira aqui em cima.",
+    "loading": "Carregando suas fontes",
+    "load_failed": "Não foi possível carregar suas fontes. Tente de novo, ou feche o feedstone e abra outra vez.",
+    "adding_errors": {
+      "not_a_feed": "Nenhuma fonte foi encontrada neste endereço. Tente a página principal do site, ou procure nela um link chamado RSS ou Atom.",
+      "invalid_link": "Este não é o endereço de um site. Copie-o do seu navegador, por exemplo https://example.com.",
+      "blocked_address": "Este endereço fica no seu próprio computador ou rede, e o feedstone não abre esses endereços. Use um endereço público.",
+      "not_found": "Não há nenhuma página neste endereço. Veja se ele está escrito certo, ou tente a página principal do site.",
+      "network": "Não foi possível acessar o site. Verifique o endereço e sua conexão com a internet e tente de novo.",
+      "timeout": "O site demorou demais para responder. Espere um momento e tente de novo.",
+      "too_large": "Isto é grande demais para o feedstone. Procure no site um link para a fonte dele, ou para uma menor se este endereço já era o da fonte.",
+      "refused": "O site não deixou o feedstone entrar. Procure no site um link para a fonte dele. Se este endereço já era o da fonte, tente de novo mais tarde.",
+      "server": "O problema é do site, não da sua conexão. Tente de novo mais tarde.",
+      "storage": "Não foi possível salvar a fonte neste computador. Veja se há espaço livre no disco e tente de novo.",
+      "unknown": "Algo inesperado aconteceu. Tente de novo, ou feche o feedstone e abra outra vez."
+    },
+    "failing_errors": {
+      "not_a_feed": "Não há mais uma fonte neste endereço. Remova-a e adicione o site de novo.",
+      "invalid_link": "O endereço desta fonte não funciona. Remova-a e adicione o site de novo.",
+      "blocked_address": "Esta fonte agora leva a uma rede privada, e o feedstone não a abre. Remova-a se você não esperava isso.",
+      "not_found": "A fonte não está mais no endereço dela. Se continuar assim, remova-a e adicione o site de novo.",
+      "network": "Não foi possível acessar o site. Verifique sua conexão com a internet. O feedstone continua tentando.",
+      "timeout": "O site demorou demais para responder. O feedstone continua tentando, você não precisa fazer nada.",
+      "too_large": "A fonte é grande demais para o feedstone. Procure uma menor no site.",
+      "refused": "O site não deixa o feedstone entrar. Se continuar assim, procure outra fonte no site.",
+      "server": "O problema é do site, não da sua conexão. O feedstone continua tentando, você não precisa fazer nada.",
+      "storage": "Não foi possível salvar os artigos novos neste computador. Veja se há espaço livre no disco.",
+      "unknown": "A última verificação falhou por um motivo inesperado. O feedstone continua tentando."
+    }
+  },
+  "settings": {
+    "language": {
+      "title": "Idioma",
+      "text": "O idioma do app. Seus artigos ficam como foram escritos.",
+      "auto": "O mesmo do sistema",
+      "en": "English",
+      "es": "Español",
+      "pt": "Português (Brasil)"
+    },
+    "theme": {
+      "title": "Tema",
+      "text": "As cores do app.",
+      "auto": "O mesmo do sistema",
+      "auto_text": "Muda quando o seu sistema muda",
+      "light": "Claro",
+      "light_text": "Texto escuro sobre fundo claro",
+      "dark": "Escuro",
+      "dark_text": "Texto claro sobre fundo escuro"
+    },
+    "layout": {
+      "title": "Layout",
+      "text": "Onde um artigo abre.",
+      "one_list": "Uma lista",
+      "one_list_text": "O artigo ocupa o lugar da lista. Mais espaço para ler.",
+      "three_panes": "Três painéis",
+      "three_panes_text": "O artigo abre ao lado da lista. Você não perde de vista onde estava."
+    },
+    "load_failed": "Não foi possível carregar suas configurações. Tente de novo, ou feche o feedstone e abra outra vez."
   }
 }

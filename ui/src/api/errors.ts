@@ -14,5 +14,10 @@ const codes: Record<ErrorCode, true> = {
   unknown: true,
 };
 
+export const errorCodes = Object.keys(codes) as ErrorCode[];
+
 export const isErrorCode = (value: unknown): value is ErrorCode =>
   typeof value === "string" && Object.hasOwn(codes, value);
+
+/** The code of a failure, whatever was thrown. */
+export const toErrorCode = (error: unknown): ErrorCode => (isErrorCode(error) ? error : "unknown");

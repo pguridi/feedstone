@@ -1,62 +1,39 @@
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect } from "react";
 import { useTranslation } from "react-i18next";
-import type { Home, Settings } from "./api";
-import { useApi } from "./api/context";
+import { toast } from "sonner";
+import { Main } from "./home/Main";
 import { resolveLanguage } from "./i18n";
+import { SettingsContext } from "./settings/context";
+import { useStoredSettings } from "./settings/useStoredSettings";
 import { applyTheme } from "./theme";
 
-/** Applies the settings and lists the articles. The layouts take over from here. */
+/** Applies the settings around the main window. */
 export function App() {
-  const api = useApi();
   const { t, i18n } = useTranslation();
-  const [settings, setSettings] = useState<Settings>();
-  const [home, setHome] = useState<Home>();
-  const [failed, setFailed] = useState(false);
+  const stored = useStoredSettings();
+  const { settings, failed } = stored;
 
+  // Only when it changes: setting it renders every text again, and settings change with each step
+  // of a slider.
+  const language = settings?.language;
   useEffect(() => {
-    api.settings().then(setSettings, () => setFailed(true));
-  }, [api]);
-
-  useEffect(() => {
-    const load = () =>
-      api.home(null).then(
-        (next) => {
-          setHome(next);
-          setFailed(false);
-        },
-        () => setFailed(true),
-      );
-    void load();
-    return api.onArticlesChanged(load);
-  }, [api]);
-
-  useEffect(() => {
-    if (settings) void i18n.changeLanguage(resolveLanguage(settings.language));
-  }, [settings, i18n]);
+    if (language) void i18n.changeLanguage(resolveLanguage(language));
+  }, [language, i18n]);
 
   // Before the first paint, so that a dark system does not flash white.
   const theme = settings?.theme ?? "auto";
   useLayoutEffect(() => applyTheme(theme), [theme]);
 
-  const cards = home && [...home.priority, ...home.rest];
+  // After the window is there, because it shows the messages.
+  useEffect(() => {
+    if (failed) toast.error(t("home.settings_failed"), { id: "settings" });
+  }, [failed, t]);
+
+  // Without settings the defaults do. Before they arrive, the layout is not known.
+  if (!settings && !failed) return null;
   return (
-    <main className="mx-auto max-w-3xl p-8">
-      <h1 className="mb-4 text-lg font-semibold">{t("home.title")}</h1>
-      {failed && <p role="alert">{t("home.error")}</p>}
-      {!failed && !cards && <p role="status">{t("home.loading")}</p>}
-      {cards?.length === 0 && <p className="text-muted-foreground">{t("home.empty")}</p>}
-      <ul>
-        {cards?.map((card) => (
-          <li key={card.id} className="py-2">
-            <p dir="auto" className="truncate font-medium">
-              {card.title}
-            </p>
-            <p dir="auto" className="truncate text-xs text-muted-foreground">
-              {card.site}
-            </p>
-          </li>
-        ))}
-      </ul>
-    </main>
+    <SettingsContext value={stored}>
+      <Main layout={settings?.layout} />
+    </SettingsContext>
   );
 }

@@ -1,0 +1,112 @@
+import type { Virtualizer } from "@tanstack/react-virtual";
+import { type RefObject, useLayoutEffect, useRef } from "react";
+import type { Selection } from "./useSelection";
+
+type Row = { kind: string; key: string };
+
+/**
+ * Keeps a list in its place: it scrolls to the current article and gives it the focus when a
+ * command asks for it, stays still when articles arrive above, and lets the current article
+ * follow the user's own scrolling. Returns what to call when the list scrolls.
+ */
+export function useListPlace({ rows, current, selection, scroller, virtual, heading }: {
+  rows: Row[];
+  /** The row of the current article, or -1 when this list does not have it. */
+  current: number;
+  selection: Selection;
+  scroller: RefObject<HTMLDivElement | null>;
+  virtual: Virtualizer<HTMLDivElement, HTMLElement>;
+  /** The height at the top that the heading covers. */
+  heading: number;
+}) {
+  const { focus, openId, selectedId, follow } = selection;
+  const isReading = openId !== null;
+  /** A row that should stay where it is on the screen, and the rows it was taken from. */
+  const anchor = useRef<{ rows: Row[]; key: string; top: number } | null>(null);
+  /** The last request for the focus that the list has scrolled for. */
+  const handled = useRef<typeof focus>(undefined);
+  /** The row may only be drawn after the list has scrolled to it. */
+  const wantsFocus = useRef(false);
+  /** Set while the list scrolls to the current article by itself. */
+  const revealing = useRef<object | null>(null);
+
+  const isInView = (index: number) => {
+    const { scrollTop, clientHeight } = scroller.current!;
+    const row = virtual.measurementsCache[index];
+    return row !== undefined && row.start >= scrollTop + heading - 1 && row.end <= scrollTop + clientHeight + 1;
+  };
+
+  // The user scrolled the current article away. The nearest one on the screen takes over, because
+  // no key may act on an article that cannot be seen.
+  const followScroll = () => {
+    if (revealing.current || isReading || current < 0 || isInView(current)) return;
+    const isSeen = (row: Row, index: number) => row.kind === "card" && isInView(index);
+    const isAbove = virtual.measurementsCache[current]!.start < scroller.current!.scrollTop + heading;
+    const next = isAbove ? rows.find(isSeen) : rows.findLast(isSeen);
+    if (next) follow(next.key);
+  };
+  const latestFollow = useRef(followScroll);
+  useLayoutEffect(() => {
+    latestFollow.current = followScroll;
+  });
+
+  const reveal = () => {
+    const request = {};
+    revealing.current = request;
+    // The first article brings its heading back into view.
+    virtual.scrollToIndex(current === 1 ? 0 : current, {
+      onSettled: (reached) => {
+        if (revealing.current !== request) return;
+        revealing.current = null;
+        // The user scrolled at the same time.
+        if (!reached && scroller.current) latestFollow.current();
+      },
+    });
+  };
+
+  const setAnchor = () => {
+    const { scrollTop } = scroller.current!;
+    const first = virtual.getVirtualItemForOffset(scrollTop + heading)?.index ?? 0;
+    const index = current >= 0 && isInView(current) ? current : first;
+    anchor.current = { rows, key: rows[index]!.key, top: virtual.measurementsCache[index]!.start - scrollTop };
+  };
+
+  /** At the top, new articles show, as long as the current one stays in view. */
+  const restoreAnchor = ({ key, top }: { key: string; top: number }) => {
+    const list = scroller.current!;
+    const index = rows.findIndex((row) => row.key === key);
+    if (index >= 0 && list.scrollTop > 0) {
+      const wanted = virtual.measurementsCache[index]!.start - top;
+      if (Math.abs(wanted - list.scrollTop) < 1) return;
+      list.scrollTo({ top: wanted });
+      // Without waiting for the browser, or the rows of the old place would show for a moment.
+      list.dispatchEvent(new Event("scroll"));
+    } else if (current >= 0 && (key === selectedId || !isReading) && !isInView(current)) reveal();
+  };
+
+  useLayoutEffect(() => {
+    const list = scroller.current!;
+    if (anchor.current && anchor.current.rows !== rows) restoreAnchor(anchor.current);
+    if (current >= 0 && handled.current !== focus) {
+      handled.current = focus;
+      wantsFocus.current = focus.on === "list";
+      reveal();
+    }
+    setAnchor();
+
+    if (current < 0) return;
+    // The row that had the focus is gone, or nothing had it yet.
+    if (!isReading && document.activeElement === document.body) wantsFocus.current = true;
+    const row = list.querySelector<HTMLElement>("[aria-current=true]");
+    if (!wantsFocus.current || !row) return;
+    wantsFocus.current = false;
+    row.focus({ preventScroll: true });
+  });
+
+  return () => {
+    // The library scrolled for what was drawn before. The effect puts the list in its place.
+    if (anchor.current?.rows !== rows || handled.current !== focus) return;
+    followScroll();
+    setAnchor();
+  };
+}

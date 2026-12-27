@@ -1,0 +1,182 @@
+import { cn } from "cn";
+import { ArrowLeftIcon } from "lucide-react";
+import { type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+import { useTranslation } from "react-i18next";
+import type { ArticleView, ErrorCode } from "@/api";
+import { useApi } from "@/api/context";
+import { Button } from "@/components/ui/button";
+import { useSettings } from "@/settings/context";
+import { surfaceStyle } from "./appearance";
+import { Article } from "./Article";
+import type { ArticleActions, Pointer } from "./blocks/context";
+import { Boundary } from "./Boundary";
+import { ReadingSettings } from "./ReadingSettings";
+
+type Props = {
+  articleId: string;
+  /** Buttons for the toolbar, between Back and the reading settings. */
+  actions?: ReactNode;
+  /** Shows Back. Left out where the list stays visible. */
+  onBack?: () => void;
+};
+
+const nothing: Record<Pointer, string | null> = { mouse: null, focus: null };
+
+type Result = { id: string; article?: ArticleView; error?: ErrorCode };
+
+/** One article with its toolbar. It fills its parent and scrolls by itself. */
+export function Reader({ articleId, actions, onBack }: Props) {
+  const { t } = useTranslation();
+  const api = useApi();
+  const { reading, readingFailed, change } = useSettings();
+  const [latest, setLatest] = useState<Result>();
+  const [attempt, setAttempt] = useState(0);
+  /** Where the links under the mouse and with the focus go. */
+  const [pointed, setPointed] = useState(nothing);
+  /** The article with a link that could not be opened. */
+  const [failedIn, setFailedIn] = useState<string>();
+  const surface = useRef<HTMLElement>(null);
+  const toolbar = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+
+  useEffect(() => {
+    let current = true;
+    const show = (result: Result) => {
+      if (!current) return;
+      // An article that is already on the screen is better than an error.
+      setLatest((shown) => (result.error && shown?.id === result.id && shown.article ? shown : result));
+    };
+    api.openArticle(articleId).then(
+      (article) => show({ id: articleId, article }),
+      (error: ErrorCode) => show({ id: articleId, error }),
+    );
+    return () => {
+      current = false;
+      setPointed(nothing);
+      setFailedIn(undefined);
+    };
+  }, [api, articleId, attempt]);
+
+  const result = latest?.id === articleId ? latest : undefined;
+  const article = reading && result?.article;
+  const error = result?.error;
+  const openFailed = failedIn === articleId;
+  const address = pointed.mouse ?? pointed.focus;
+  const shownId = article && articleId;
+
+  // Before it is painted, or a scroll made right after could be undone.
+  useLayoutEffect(() => {
+    const scroller = surface.current;
+    if (!shownId || !scroller) return;
+    scroller.scrollTop = 0;
+    // Only the scrolling element itself reacts to Space and the arrows. The focus is on something
+    // around it when a list went away, which leaves it on the page, or when a layout has a pane.
+    if (document.activeElement?.contains(scroller)) scroller.focus({ preventScroll: true });
+  }, [shownId]);
+
+  useEffect(() => {
+    // A pane that only a script can focus passes it on. Others are stops for the Tab key.
+    const passOn = ({ target }: FocusEvent) => {
+      const scroller = surface.current;
+      if (scroller && target instanceof HTMLElement && target !== scroller && target.tabIndex < 0 && target.contains(scroller)) {
+        scroller.focus({ preventScroll: true });
+      }
+    };
+    document.addEventListener("focusin", passOn);
+    return () => document.removeEventListener("focusin", passOn);
+  }, []);
+
+  // The same ones for as long as the article is shown, so that its blocks do not render again.
+  const articleActions = useMemo<ArticleActions>(() => {
+    const report = (opening: Promise<void>) => {
+      setFailedIn(undefined);
+      opening.catch(() => setFailedIn(articleId));
+    };
+    return {
+      openLink: (link) => report(api.openLink(articleId, link)),
+      openOriginal: () => report(api.openOriginal(articleId)),
+      point: (by, goesTo) => setPointed((before) => ({ ...before, [by]: goesTo })),
+      keepPlace: (element, resize) => {
+        const scroller = surface.current!;
+        const before = element.getBoundingClientRect();
+        const top = scroller.getBoundingClientRect().top + toolbar.current!.offsetHeight;
+        if (before.top >= top) return resize();
+        flushSync(resize);
+        scroller.scrollTop += element.getBoundingClientRect().height - before.height;
+      },
+    };
+  }, [api, articleId]);
+
+  const retry = () => {
+    setLatest(undefined);
+    setAttempt((n) => n + 1);
+  };
+
+  return (
+    <section
+      ref={surface}
+      tabIndex={0}
+      aria-labelledby={article && titleId}
+      style={reading && surfaceStyle(reading)}
+      // With `dark`, its shared components use their dark variants too. The scroll padding keeps a
+      // focused link clear of the toolbar and of its address. `keepPlace` replaces overflow-anchor,
+      // which WebKit may lack.
+      className={cn(reading?.background === "night" && "dark", "group/reader relative flex h-full min-w-0 flex-col scroll-pt-14 scroll-pb-12 overflow-y-auto bg-background [overflow-anchor:none] text-foreground outline-none")}
+    >
+      {/* Its line shows that the article has the focus: a frame around everything would be loud. */}
+      <div ref={toolbar} className="sticky top-0 z-10 flex shrink-0 items-center gap-1 border-b border-transparent bg-background px-3 py-2 group-focus-visible/reader:border-ring/60">
+        {onBack && (
+          <Button variant="ghost" size="sm" onClick={onBack}>
+            <ArrowLeftIcon aria-hidden className="rtl:rotate-180" />
+            {t("reader.back")}
+          </Button>
+        )}
+        <div className="ms-auto flex items-center gap-1">
+          {actions}
+          {reading && <ReadingSettings reading={reading} onChange={(reader) => change({ reader })} failed={readingFailed} />}
+        </div>
+      </div>
+      {article && (
+        <Boundary
+          fallback={<Failure code="storage" onRetry={retry} onOpenOriginal={article.url ? articleActions.openOriginal : undefined} />}
+        >
+          <Article article={article} titleId={titleId} reading={reading} actions={articleActions} />
+        </Boundary>
+      )}
+      {error && <Failure code={error} onRetry={retry} />}
+      {!article && !error && (
+        <p role="status" className="m-auto animate-in p-8 text-muted-foreground delay-300 fill-mode-both fade-in-0">
+          {t("reader.loading")}
+        </p>
+      )}
+      {(openFailed || address) && (
+        <div className="pointer-events-none sticky bottom-0 z-10 mt-auto h-0">
+          <div className="absolute start-2 bottom-2 flex max-w-[90%] flex-col items-start gap-1 text-xs *:rounded-md *:border *:bg-background *:px-2 *:py-1 *:shadow-sm">
+            {openFailed && <p role="alert">{t("reader.openFailed")}</p>}
+            {address && <p className="break-all">{address}</p>}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+const reasons: Partial<Record<ErrorCode, "offline" | "missing">> = {
+  network: "offline", timeout: "offline", not_found: "missing",
+};
+
+function Failure({ code, onRetry, onOpenOriginal }: { code: ErrorCode; onRetry: () => void; onOpenOriginal?: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <div className="m-auto grid max-w-sm justify-items-center gap-4 p-8 text-center">
+      <p role="alert">{t(`reader.error.${reasons[code] ?? "other"}`)}</p>
+      <div className="flex flex-wrap justify-center gap-2">
+        <Button variant="outline" size="sm" onClick={onRetry}>{t("reader.retry")}</Button>
+        {onOpenOriginal && (
+          <Button variant="outline" size="sm" onClick={onOpenOriginal}>{t("reader.openOriginal")}</Button>
+        )}
+      </div>
+    </div>
+  );
+}

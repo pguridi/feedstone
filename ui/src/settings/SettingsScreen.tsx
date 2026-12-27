@@ -1,0 +1,55 @@
+import { useTranslation } from "react-i18next";
+import { LoadFailed } from "@/components/LoadFailed";
+import { ScreenBody } from "@/components/ScreenBody";
+import type { Settings } from "../api";
+import { languageIds } from "../i18n";
+import { layouts } from "../layouts";
+import { Choices } from "./Choices";
+import { useSettings } from "./context";
+import { LayoutDrawing } from "./LayoutDrawing";
+
+const languages = ["auto", ...languageIds] as const;
+const themes = ["auto", "light", "dark"] as const;
+const layoutIds = Object.keys(layouts) as Settings["layout"][];
+
+/** The settings of the app. Those for reading are changed beside the article. */
+export function SettingsScreen() {
+  const { t } = useTranslation();
+  const { settings, change, reload } = useSettings();
+  return (
+    <ScreenBody title={t("home.views.settings")}>
+      {settings ? (
+        <>
+          <Choices
+            title={t("settings.language.title")}
+            text={t("settings.language.text")}
+            value={settings.language}
+            choices={languages.map((value) => ({ value, name: t(`settings.language.${value}`) }))}
+            onChange={(language) => change({ language })}
+          />
+          <Choices
+            title={t("settings.theme.title")}
+            text={t("settings.theme.text")}
+            value={settings.theme}
+            choices={themes.map((value) => ({
+              value, name: t(`settings.theme.${value}`), text: t(`settings.theme.${value}_text`),
+            }))}
+            onChange={(theme) => change({ theme })}
+          />
+          <Choices
+            title={t("settings.layout.title")}
+            text={t("settings.layout.text")}
+            value={settings.layout}
+            choices={layoutIds.map((value) => ({
+              value, name: t(`settings.layout.${value}`), text: t(`settings.layout.${value}_text`),
+              drawing: <LayoutDrawing layout={value} />,
+            }))}
+            onChange={(layout) => change({ layout })}
+          />
+        </>
+      ) : (
+        <LoadFailed text={t("settings.load_failed")} onRetry={reload} />
+      )}
+    </ScreenBody>
+  );
+}
