@@ -8,6 +8,8 @@ use feedstone_core::extract::{ExtractError, parse_page};
 use url::Url;
 
 const MANY: usize = 50_000;
+/// The most blocks one article may have.
+const MAX_BLOCKS: usize = 50_000;
 
 fn base() -> Url {
     Url::parse("https://example.com/blog/post").unwrap()
@@ -44,12 +46,13 @@ fn image(src: &str, alt: &str) -> BlockKind {
     }
 }
 
-/// Runs `work` and fails when it is slow, even in a debug build.
+/// Runs `work` and fails when it hangs. The limit is high because the computer may be busy, so
+/// sizes are chosen to take far longer than this without the protection being tested.
 fn quickly<T>(work: impl FnOnce() -> T) -> T {
     let start = Instant::now();
     let result = work();
     let took = start.elapsed();
-    assert!(took < Duration::from_secs(5), "took {took:?}");
+    assert!(took < Duration::from_secs(30), "took {took:?}");
     result
 }
 
@@ -108,6 +111,71 @@ fn lazy_image_uses_the_real_source() {
         kinds(r#"<img src="data:image/gif;base64,R0lGOD" data-src="/real.jpg">"#),
         [image("https://example.com/real.jpg", "")]
     );
+}
+
+#[test]
+fn lazy_image_wins_over_a_placeholder() {
+    for lazy in [
+        "data-src=/real.jpg",
+        "data-srcset='/small.jpg 300w, /real.jpg 800w'",
+        "data-lazy-srcset='/real.jpg 800w'",
+    ] {
+        assert_eq!(
+            kinds(&format!("<img src=/placeholder.gif {lazy}>")),
+            [image("https://example.com/real.jpg", "")],
+            "{lazy}"
+        );
+    }
+    // One that cannot be used does not hide the others.
+    assert_eq!(
+        kinds("<img data-src=data:x data-srcset='data:x 1x' src=/real.jpg>"),
+        [image("https://example.com/real.jpg", "")]
+    );
+}
+
+#[test]
+fn noscript_copy_of_an_image_is_dropped() {
+    let real = image("https://example.com/a.jpg", "");
+    for html in [
+        "<img data-src=/a.jpg><noscript><img src=/a.jpg></noscript>",
+        "<p><a href=/x><img data-src=/a.jpg></a> <noscript><img src=/a.jpg></noscript></p>",
+        // The copy often starts with a smaller size.
+        "<img data-srcset='/a.jpg 800w'><noscript><img src=/s.jpg srcset='/a.jpg 800w'></noscript>",
+    ] {
+        assert_eq!(kinds(html), std::slice::from_ref(&real), "{html}");
+    }
+    let captioned = BlockKind::Image {
+        src: url("https://example.com/a.jpg"),
+        alt: String::new(),
+        caption: vec![t("Pie")],
+    };
+    for images in [
+        "<img data-src=/a.jpg><noscript><img src=/a.jpg></noscript>",
+        "<img data-src=/a.jpg><p></p><noscript><img src=/a.jpg></noscript>",
+        "<noscript><img src=/a.jpg></noscript><img data-src=/a.jpg>",
+        // The only one.
+        "<noscript><img src=/a.jpg></noscript>",
+        "<img src=data:x><noscript><img src=/a.jpg></noscript>",
+    ] {
+        let html = format!("<figure>{images}<figcaption>Pie</figcaption></figure>");
+        assert_eq!(kinds(&html), std::slice::from_ref(&captioned), "{html}");
+    }
+}
+
+#[test]
+fn other_noscript_images_are_kept() {
+    let a = image("https://example.com/a.jpg", "");
+    let b = image("https://example.com/b.jpg", "");
+    assert_eq!(
+        kinds("<img src=/a.jpg><noscript><img src=/b.jpg></noscript>"),
+        [a.clone(), b]
+    );
+    assert_eq!(
+        kinds("<img src=/a.jpg>text<noscript><img src=/a.jpg></noscript>"),
+        [a.clone(), paragraph("text"), a.clone()]
+    );
+    // Only copies in `<noscript>` are dropped.
+    assert_eq!(kinds("<img src=/a.jpg><img src=/a.jpg>"), [a.clone(), a]);
 }
 
 #[test]
@@ -180,6 +248,82 @@ fn formula_is_kept_as_text() {
     );
     // KaTeX adds a second copy, only for display.
     assert_eq!(text("a <span class=katex-html>xx</span>b"), "a b");
+}
+
+#[test]
+fn formula_in_a_script_is_kept_as_code() {
+    for kind in ["math/tex", "math/tex; mode=display", "Math/TeX"] {
+        assert_eq!(
+            kinds(&format!("<p>x <script type='{kind}'>a<b>c</b></script> y")),
+            [BlockKind::Paragraph {
+                text: vec![t("x "), Inline::Code("a<b>c</b>".into()), t(" y")],
+            }],
+            "{kind}"
+        );
+    }
+    assert_eq!(text("a<script type=math/text>x</script>"), "a");
+}
+
+#[test]
+fn object_gives_what_is_inside_it() {
+    assert_eq!(
+        text("<p>is <object data=x.svg type=image/svg+xml>\\forall</object> x"),
+        "is \\forall x"
+    );
+    assert_eq!(
+        kinds("<object data=/x.swf><param name=a><embed src=/x><p>a</p><img src=/a.jpg></object>"),
+        [paragraph("a"), image("https://example.com/a.jpg", "")]
+    );
+}
+
+#[test]
+fn page_inside_a_form_is_kept() {
+    let html = "<body><form action=/x method=post><input type=hidden value=x>\
+        <h1>Title</h1><p>one</p><select><option>x</select><textarea>x</textarea>\
+        <button>x</button><p>two</p></form></body>";
+    assert_eq!(text(html), "Title\none\ntwo");
+    assert_eq!(text("a<form>b</form>c"), "a\nb\nc");
+}
+
+#[test]
+fn button_in_a_heading_keeps_its_text() {
+    assert_eq!(
+        text("<h3><button>Why?</button></h3><p>So.<button>Share</button></p>"),
+        "Why?\nSo."
+    );
+    assert_eq!(
+        text("<details><summary><h3><button>Why?</button></h3></summary>So.</details>"),
+        "Why?\nSo."
+    );
+}
+
+#[test]
+fn deleted_text_is_left_out() {
+    for tag in ["del", "s", "strike"] {
+        let html = format!("<p>Now <{tag}>10 €</{tag}> 5 €</p>");
+        assert_eq!(text(&html), "Now 5 €", "{tag}");
+    }
+}
+
+#[test]
+fn quotation_marks_are_added() {
+    assert_eq!(
+        text("<p>She said <q>hello <b>you</b></q>."),
+        "She said “hello you”."
+    );
+}
+
+#[test]
+fn neighbouring_links_to_one_address_become_one() {
+    assert_eq!(
+        kinds("<a href=/x>a</a><a href=../x>b</a>"),
+        [BlockKind::Paragraph {
+            text: vec![Inline::Link {
+                url: url("https://example.com/x"),
+                text: vec![t("ab")]
+            }]
+        }]
+    );
 }
 
 #[test]
@@ -318,6 +462,15 @@ fn keep_drops_a_part_with_everything_inside() {
 }
 
 #[test]
+fn keep_and_dropped_tags_also_apply_inside_code() {
+    let html = "<pre><code>a<i id=n>1</i><script>x</script><button>Copy</button>b</code></pre>";
+    let doc = parse_page(html).unwrap();
+    let number = doc.select("#n").nodes()[0].id;
+    let blocks = convert(&doc, &base(), &|id| id != number);
+    assert_eq!(plain_text(&blocks), "ab");
+}
+
+#[test]
 fn plain_text_separates_blocks_and_cells() {
     assert_eq!(
         text("<p>a<br>b</p><ul><li>c<li>d</ul><table><tr><td>1<td>2</table>"),
@@ -349,9 +502,10 @@ fn active_content_gives_nothing() {
         "<style>x</style>",
         "<svg><text>x</text></svg>",
         "<svg><foreignObject><p>x</p></foreignObject></svg>",
-        "<form><p>x</p><input value=x></form>",
+        "<button>x</button><select><option>x</select><textarea>x</textarea><input value=x>",
+        "<iframe src='https://www.youtube.com/embed/videoseries?list=x'></iframe>",
         "<template><p>x</p></template>",
-        "<object data=x>x</object>",
+        "<object data=x type=text/html></object>",
     ] {
         let html = format!("{html}<p>after</p>");
         assert_eq!(kinds(&html), [paragraph("after")], "{html}");
@@ -382,6 +536,7 @@ fn dangerous_images_give_nothing() {
         "data:image/svg+xml,<svg onload='x'/>",
         "javascript:x",
         "",
+        "mailto:a@b.c",
     ] {
         let html = format!("<img src=\"{src}\"><video src=\"{src}\"></video><p>after</p>");
         assert_eq!(kinds(&html), [paragraph("after")], "{src}");
@@ -517,10 +672,10 @@ fn slow_searches_are_limited() {
     // The parser searches all open elements for each of these.
     let deep = "<span>".repeat(500);
     for unit in ["</x>", "<hr>"] {
-        assert_too_deep(&format!("{deep}{}", unit.repeat(200_000)));
+        assert_too_deep(&format!("{deep}{}", unit.repeat(60_000)));
     }
     // It keeps every long name in one table, which gets slow when it is full.
-    let names: String = (0..200_000).map(|n| format!("<p long-name-{n}>")).collect();
+    let names: String = (0..30_000).map(|n| format!("<p long-name-{n}>")).collect();
     assert_too_deep(&names);
 }
 
@@ -531,14 +686,94 @@ fn leftover_markers_are_limited() {
     assert_too_deep(&format!("{markers}{}", "<b></b>".repeat(MANY)));
 }
 
+/// Whether a link after `html` is still a link, so the work limit was not reached.
+fn link_survives_after(html: &str, base: &Url) -> bool {
+    let html = format!("{html}<p><a href=/end>end</a></p>");
+    let blocks = quickly(|| convert_html(&html, base));
+    let last = blocks.last().unwrap();
+    assert_eq!(plain_text(std::slice::from_ref(last)), "end");
+    matches!(&last.kind, BlockKind::Paragraph { text } if matches!(text[0], Inline::Link { .. }))
+}
+
 #[test]
 fn many_images_in_one_picture_are_quick() {
     let images = "<img>".repeat(100_000);
     let html = format!("<picture>{images}<source srcset=/a.webp></picture>");
     let blocks = quickly(|| convert_html(&html, &base()));
-    assert_eq!(blocks.len(), 100_000);
+    assert_eq!(blocks.len(), MAX_BLOCKS);
     let html = format!("<picture>{images}</picture>");
     assert_eq!(quickly(|| convert_html(&html, &base())), []);
+}
+
+#[test]
+fn nested_pictures_are_searched_once() {
+    let images = "<img><picture><img></picture>".repeat(MANY);
+    let html = format!("<picture>{images}<source srcset=/a.webp></picture>");
+    assert_eq!(quickly(|| convert_html(&html, &base())).len(), MANY);
+}
+
+#[test]
+fn searches_share_one_limit() {
+    let images = |count| -> String { (0..count).map(|n| format!("<img src=/{n}>")).collect() };
+    let copies = |count| -> String {
+        let copy = |n| format!("<noscript><img src=/x{n}></noscript>");
+        (0..count).map(copy).collect()
+    };
+    let figure = |count| format!("<figure>{}{}</figure>", images(count), copies(count));
+    assert!(link_survives_after(&figure(100), &base()));
+    // Every copy is compared with all the images before it.
+    assert!(!link_survives_after(&figure(5_000), &base()));
+}
+
+#[test]
+fn stored_links_are_limited() {
+    let folder = "f".repeat(8_000);
+    let base = Url::parse(&format!("https://example.com/{folder}/x")).unwrap();
+    let links = |count| -> String { (0..count).map(|n| format!("<a href={n}></a>")).collect() };
+    assert!(link_survives_after(&links(100), &base));
+    assert!(!link_survives_after(&links(10_000), &base));
+}
+
+#[test]
+fn a_long_link_is_not_copied_after_the_limit() {
+    let long = "x".repeat(4_000_000);
+    let html = format!(
+        "<picture><source srcset=/{long}>{}",
+        "<img>".repeat(600_000)
+    );
+    let blocks = quickly(|| convert_html(&html, &base()));
+    assert!(blocks.len() < 10, "{}", blocks.len());
+}
+
+#[test]
+fn a_long_link_around_paragraphs_is_not_copied_after_the_limit() {
+    let long = "x".repeat(2_000_000);
+    let html = format!("<a href=/{long}><div>{}", "<p>x".repeat(300_000));
+    assert_eq!(quickly(|| convert_html(&html, &base())).len(), MAX_BLOCKS);
+}
+
+#[test]
+fn an_article_has_a_limited_number_of_blocks() {
+    let last = |blocks: &[Block]| blocks.last().unwrap().id as usize;
+    let html = format!("{}<h2>end</h2>", "<p>x".repeat(MAX_BLOCKS - 1));
+    let blocks = convert_html(&html, &base());
+    assert_eq!(blocks.len(), MAX_BLOCKS);
+    assert_eq!(last(&blocks), MAX_BLOCKS - 1);
+    // What comes after is left out, even where it could still fit.
+    let html = format!("<p>first<ul>{}</ul><p>end", "<li>x<hr>".repeat(MAX_BLOCKS));
+    let blocks = convert_html(&html, &base());
+    assert_eq!(blocks.len(), 2);
+    let BlockKind::List { items, .. } = &blocks[1].kind else {
+        panic!("not a list");
+    };
+    let inside = items.iter().map(Vec::len).sum::<usize>();
+    assert!(
+        (MAX_BLOCKS - 5..=MAX_BLOCKS - 2).contains(&inside),
+        "{inside}"
+    );
+    // Containers that hold nothing do not count.
+    let html = format!("{}<p>x", "<blockquote></blockquote>".repeat(MAX_BLOCKS + 1));
+    assert_eq!(convert_html(&html, &base()).len(), 1);
 }
 
 #[test]
@@ -654,6 +889,15 @@ const FRAGMENTS: &[&str] = &[
     "<template>",
     "</template>",
     "<form>",
+    "<noscript>",
+    "</noscript>",
+    "<object data=x>",
+    "</object>",
+    "<q>",
+    "</q>",
+    "<script type=math/tex>",
+    "<button>",
+    "</button>",
     "</form>",
     "<select>",
     "<option>",

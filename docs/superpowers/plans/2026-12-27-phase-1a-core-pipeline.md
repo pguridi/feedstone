@@ -23,7 +23,7 @@
 - Dependencies: permissive, or MPL-2.0 unmodified. No GPL or AGPL.
 - Never open the source of Chaski or Folo. No code is copied from `spikes/`; it may be read for ideas.
 - Saved web pages are other people's work: keep them in the git-ignored `testset/`. Only links and short expected quotes are committed.
-- Limits: feed 10 MB, page 5 MB (both after decompression), 30 seconds, 5 redirects, 500 items per feed, 100 levels of nesting.
+- Limits: feed 10 MB, page 5 MB (both after decompression), 30 seconds, 5 redirects, 500 items per feed, 100 levels of nesting, 50,000 blocks per article.
 - Tags: at most 10 per article, 40 characters each. Site-wide: on more than half of a feed's recent items, with at least 10 items.
 - User agent: `feedstone/0.1`. No personal details in any request.
 
@@ -82,7 +82,7 @@ pub fn convert_html(html: &str, base: &Url) -> Vec<Block>;          // everythin
 
 All types derive `Serialize`, `Deserialize`, `Clone`, `Debug`, `PartialEq`. `NodeId` and `Document` are the ones from `dom_smoothie::dom_query`. `convert` takes the parsed document, so the IDs that `keep` receives belong to the same tree.
 
-- [ ] **Step 1:** Write failing tests, one per row:
+- [x] **Step 1:** Write failing tests, one per row:
 
 | Input | Expected |
 |---|---|
@@ -93,7 +93,12 @@ All types derive `Serialize`, `Deserialize`, `Clone`, `Debug`, `PartialEq`. `Nod
 | `<u>word</u>` | plain text `word` |
 | `<math><annotation encoding="application/x-tex">x^2</annotation></math>` | text `x^2` |
 | `<iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ?x=1">` | `Video { YouTube { id: "dQw4w9WgXcQ" } }` |
-| `<iframe src="https://evil.example/">`, `<script>`, `<style>`, `<svg>`, `<form>` | nothing |
+| `<iframe src="https://evil.example/">`, `<script>`, `<style>`, `<svg>`, `<button>`, `<select>`, `<textarea>`, `<input>` | nothing. A `<button>` in a heading keeps its text |
+| A page inside one `<form>` | its content, without the controls |
+| `<object data="x.svg">\forall</object>` | text `\forall`: the object gives nothing, what is inside it is converted |
+| `<img data-src="/a.jpg"><noscript><img src="/a.jpg"></noscript>` | one `Image` |
+| `<del>`, `<s>` | nothing, because blocks cannot mark text as deleted |
+| `<script type="math/tex">x^2</script>` | `Code("x^2")` |
 | `<a href="javascript:alert(1)">t</a>`, also `data:`, `file:` and `JaVaScRiPt:` with a leading tab | text `t`, no link |
 | `<img src="file:///etc/passwd">` and an SVG data URL | nothing |
 | `<p onclick="x">&lt;script&gt;</p>` | text `<script>` |
@@ -103,11 +108,23 @@ All types derive `Serialize`, `Deserialize`, `Clone`, `Debug`, `PartialEq`. `Nod
 | `<p>`, then 500 different `<b c=N>`, then `<p>x` 8,000 times (36 KB) | `TooDeep`, quickly. Unguarded, HTML re-creates every open `<b>` in each paragraph: 4 million elements and 648 MB |
 | An ordinary page with 5,000 unclosed `<p>` and `<li>`, and many `<br>` and `<img>` | parsed normally, not `TooDeep` |
 
-- [ ] **Step 2:** Run `cargo test -p feedstone-core --test convert`. Expected: FAIL to compile.
-- [ ] **Step 3:** Implement. In `parse_page`, make one linear pass over the tags before parsing and refuse pages nested deeper than 512 levels. Tags that HTML closes by itself, and tags that never have content, do not add depth. The pass must read attributes, comments, `<script>` and `<style>` as HTML does, and ignore closing tags that match nothing open. It also counts formatting tags still open (`a`, `b`, `i`, `font` and the others HTML re-creates), adds that number up at each tag that could re-create them, and refuses the page above a total of 200,000. In `convert`, walk with an explicit stack instead of recursion; beyond 100 levels, keep only text. Then time `parse_page` in a release build on 5 MB of the worst input you can find, and report it, with the peak memory.
-- [ ] **Step 4:** Run again. Expected: PASS.
-- [ ] **Step 5:** Add a test that runs `convert` on 20,000 random strings built from tag fragments with a fixed seed, asserting no panic and only http, https or mailto links. Run it. Expected: PASS in under 30 seconds.
-- [ ] **Step 6:** Commit `feat: convert pages to blocks through an allowlist`.
+- [x] **Step 2:** Run `cargo test -p feedstone-core --test convert`. Expected: FAIL to compile.
+- [x] **Step 3:** Implement. In `parse_page`, make one linear pass over the tags before parsing and refuse pages nested deeper than 512 levels. Tags that HTML closes by itself, and tags that never have content, do not add depth. The pass must read attributes, comments, `<script>` and `<style>` as HTML does, and ignore closing tags that match nothing open. It also counts formatting tags still open (`a`, `b`, `i`, `font` and the others HTML re-creates), adds that number up at each tag that could re-create them, and refuses the page above a total of 200,000. In `convert`, walk with an explicit stack instead of recursion; beyond 100 levels, keep only text. Then time `parse_page` in a release build on 5 MB of the worst input you can find, and report it, with the peak memory.
+  Limits, all in `extract`:
+
+  | Limit | Value | Above it |
+  |---|---|---|
+  | Open elements | 512 | `TooDeep` |
+  | Formatting tags HTML re-creates | 200,000, more for long attributes | `TooDeep` |
+  | Parser steps over attributes, open elements and formatting | 100 million | `TooDeep` |
+  | Different names of 8 or more bytes | 20,000 | `TooDeep` |
+  | Depth in `convert` | 100 | only text |
+  | Containers inside each other | 16 | their content, without the container |
+  | Blocks per article, counting nested ones | 50,000 | the rest is left out |
+  | Work in `convert`: 1 per element searched, 1 per byte of each link made or copied | 16 million | text stays; further links and media are left out |
+- [x] **Step 4:** Run again. Expected: PASS.
+- [x] **Step 5:** Add a test that runs `convert` on 20,000 random strings built from tag fragments with a fixed seed, asserting no panic and only http, https or mailto links. Run it. Expected: PASS in under 30 seconds.
+- [x] **Step 6:** Commit `feat: convert pages to blocks through an allowlist`.
 
 ### Task 3: Choosing the article text
 

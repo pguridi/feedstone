@@ -1,6 +1,9 @@
 //! Converts HTML to blocks through an allowlist.
 
+use std::cell;
+use std::collections::HashMap;
 use std::mem::take;
+use std::rc::Rc;
 
 use dom_smoothie::dom_query::{Element, NodeRef};
 use url::Url;
@@ -13,21 +16,29 @@ use crate::blocks::{Block, BlockKind, Cell, Inline, VideoRef, number};
 const MAX_DEPTH: usize = 100;
 /// Lists, quotes and similar inside each other. Keeps stored JSON within what `serde_json` reads.
 const MAX_CONTAINERS: usize = 16;
-/// Total length of all links, because one link can be repeated in many paragraphs.
-const MAX_LINK_BYTES: usize = 16_000_000;
+/// Blocks in one article, counting those inside others.
+const MAX_BLOCKS: usize = 50_000;
+/// Work for one article: a step per element looked at in a search, and one per byte of each link
+/// made or copied. The page decides how often both happen.
+const MAX_WORK: usize = 16_000_000;
 
 /// Converts a parsed page. `keep` is asked about every element and piece of text; when it says
 /// no, that part is left out with everything inside.
+///
+/// An article has at most 50,000 blocks, and what comes after is left out. A page that needs too
+/// much searching, or too many or too long links, keeps its text but loses further links and media.
 pub fn convert(doc: &Document, base: &Url, keep: &dyn Fn(NodeId) -> bool) -> Vec<Block> {
     let mut converter = Converter {
         base,
         keep,
         frames: vec![Frame::new(FrameKind::Plain)],
         runs: vec![],
-        links: vec![],
-        link_bytes: 0,
-        picture: None,
-        style: Style::default(),
+        links: Links::default(),
+        budget: Budget(cell::Cell::new(MAX_WORK)),
+        pictures: HashMap::new(),
+        blocks: 0,
+        full: false,
+        scope: Scope::default(),
     };
     walk(
         doc.root(),
@@ -70,6 +81,9 @@ fn strip_tags(html: &str) -> String {
     out
 }
 
+/// Where pages that load images late keep their sizes.
+const LAZY_SETS: [&str; 2] = ["data-srcset", "data-lazy-srcset"];
+
 /// Dropped with everything inside.
 fn is_dropped(name: &str) -> bool {
     matches!(
@@ -78,15 +92,17 @@ fn is_dropped(name: &str) -> bool {
             | "button"
             | "canvas"
             | "datalist"
+            // Text that no longer holds. Blocks have no way to mark it.
+            | "del"
             | "embed"
-            | "form"
             | "head"
             | "input"
             | "noembed"
             | "noframes"
-            | "object"
+            | "s"
             | "script"
             | "select"
+            | "strike"
             | "style"
             | "svg"
             | "template"
@@ -117,6 +133,7 @@ fn is_separate(name: &str) -> bool {
             | "figcaption"
             | "figure"
             | "footer"
+            | "form"
             | "h1"
             | "h2"
             | "h3"
@@ -148,13 +165,21 @@ fn is_separate(name: &str) -> bool {
 /// Formatting in effect. Repeated tags add nothing, so the output stays shallow.
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Style {
-    /// Index into `Converter::links`.
+    /// Index into `Links::urls`.
     link: Option<usize>,
     strong: bool,
     emphasis: bool,
     sub: bool,
     sup: bool,
     code: bool,
+}
+
+/// What the elements around the current place decide.
+#[derive(Clone, Copy, Default)]
+struct Scope {
+    style: Style,
+    heading: bool,
+    noscript: bool,
 }
 
 struct Run {
@@ -219,9 +244,49 @@ impl Frame {
 
 /// What to undo when leaving an element.
 struct Leave {
-    style: Style,
+    scope: Scope,
+    quoted: bool,
     separate: bool,
     frame: bool,
+}
+
+/// The work left. Every search over other elements, and every link made or copied, takes from it.
+struct Budget(cell::Cell<usize>);
+
+impl Budget {
+    /// Returns whether there was enough. If not, the caller must leave the work out.
+    fn spend(&self, work: usize) -> bool {
+        let left = self.0.get().checked_sub(work);
+        left.inspect(|left| self.0.set(*left)).is_some()
+    }
+
+    /// The same items, ending early when the work runs out.
+    fn limit<T>(&self, items: impl Iterator<Item = T>) -> impl Iterator<Item = T> {
+        items.take_while(|_| self.spend(1))
+    }
+
+    fn copy(&self, url: &Url) -> Option<Url> {
+        self.spend(url.as_str().len()).then(|| url.clone())
+    }
+}
+
+/// The addresses that text links to, each stored once.
+#[derive(Default)]
+struct Links {
+    urls: Vec<Rc<Url>>,
+    places: HashMap<Rc<Url>, usize>,
+}
+
+impl Links {
+    fn place(&mut self, url: Url) -> usize {
+        if let Some(place) = self.places.get(&url) {
+            return *place;
+        }
+        let url = Rc::new(url);
+        self.urls.push(url.clone());
+        self.places.insert(url, self.urls.len() - 1);
+        self.urls.len() - 1
+    }
 }
 
 struct Converter<'a> {
@@ -231,12 +296,16 @@ struct Converter<'a> {
     frames: Vec<Frame>,
     /// Text of the paragraph being read.
     runs: Vec<Run>,
-    links: Vec<Url>,
-    link_bytes: usize,
-    /// The last `<picture>` whose sources were needed, and the image found there. Kept because
-    /// one can hold many images.
-    picture: Option<(NodeId, Option<Url>)>,
-    style: Style,
+    links: Links,
+    budget: Budget,
+    /// The image found in the sources of each `<picture>` that needed them, because one can hold
+    /// many images.
+    pictures: HashMap<NodeId, Option<Url>>,
+    /// Blocks made so far.
+    blocks: usize,
+    /// A block did not fit, so the rest of the page is left out.
+    full: bool,
+    scope: Scope,
 }
 
 /// Visits everything inside `root` without recursion, because the depth is up to the page. `enter`
@@ -269,6 +338,9 @@ fn walk<S, L>(
 impl Converter<'_> {
     /// Returns what to do afterwards, or `None` to skip what is inside.
     fn enter(&mut self, node: NodeRef, depth: usize) -> Option<Leave> {
+        if self.full {
+            return None;
+        }
         if node.is_text() {
             if (self.keep)(node.id) {
                 self.push_text(&node.text());
@@ -277,11 +349,18 @@ impl Converter<'_> {
         }
         let element = node.element_ref()?;
         let name: &str = &element.name.local;
-        if is_dropped(name) || !(self.keep)(node.id) {
+        let used = match name {
+            // Questions that open their answer.
+            "button" => self.scope.heading,
+            "script" => is_formula(&element),
+            _ => !is_dropped(name),
+        };
+        if !used || !(self.keep)(node.id) {
             return None;
         }
         let mut leave = Leave {
-            style: self.style,
+            scope: self.scope,
+            quoted: name == "q",
             separate: is_separate(name),
             frame: false,
         };
@@ -291,7 +370,12 @@ impl Converter<'_> {
         let shallow = depth < MAX_DEPTH;
         match name {
             "br" => self.push_break(),
-            "math" => self.push_text(&formula(node)),
+            "math" => self.push_text(&formula(node, &self.budget)),
+            "script" => {
+                self.scope.style.code = true;
+                self.push_text(node.text().trim());
+                self.scope = leave.scope;
+            }
             "iframe" | "img" | "video" | "audio" | "hr" => {
                 if shallow {
                     self.media(name, node, &element);
@@ -303,16 +387,24 @@ impl Converter<'_> {
             "pre" if shallow && !self.only_text() => {
                 let code = code(node, self.keep);
                 if !code.trim().is_empty() {
-                    self.emit(BlockKind::Code {
-                        language: language(node),
+                    self.add(BlockKind::Code {
+                        language: language(node, &self.budget),
                         text: code,
                     });
                 }
             }
             _ => {
+                match name {
+                    "q" => self.push_text("“"),
+                    "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => self.scope.heading = true,
+                    "noscript" => self.scope.noscript = true,
+                    _ => {}
+                }
                 if shallow {
                     self.format(name, &element);
-                    if let Some(kind) = self.frame_for(name, node) {
+                    if let Some(kind) = self.frame_for(name, node)
+                        && self.has_room()
+                    {
                         self.frames.push(Frame::new(kind));
                         leave.frame = true;
                     }
@@ -324,25 +416,28 @@ impl Converter<'_> {
     }
 
     fn leave(&mut self, leave: Leave) {
+        if leave.quoted {
+            self.push_text("”");
+        }
         if leave.frame {
             self.close_frame();
         } else if leave.separate {
             self.flush();
         }
-        self.style = leave.style;
+        self.scope = leave.scope;
     }
 
     fn format(&mut self, name: &str, element: &Element) {
+        let style = &mut self.scope.style;
         match name {
-            "b" | "strong" => self.style.strong = true,
-            "i" | "em" | "cite" | "dfn" | "var" => self.style.emphasis = true,
-            "code" | "kbd" | "samp" | "tt" | "pre" => self.style.code = true,
-            "sub" => self.style.sub = true,
-            "sup" => self.style.sup = true,
+            "b" | "strong" => style.strong = true,
+            "i" | "em" | "cite" | "dfn" | "var" => style.emphasis = true,
+            "code" | "kbd" | "samp" | "tt" | "pre" => style.code = true,
+            "sub" => style.sub = true,
+            "sup" => style.sup = true,
             "a" => {
                 if let Some(url) = attribute(element, "href").and_then(|href| self.resolve(href)) {
-                    self.links.push(url);
-                    self.style.link = Some(self.links.len() - 1);
+                    self.scope.style.link = Some(self.links.place(url));
                 }
             }
             _ => {}
@@ -379,14 +474,20 @@ impl Converter<'_> {
                     "blockquote" => FrameKind::Quote,
                     "details" => FrameKind::Collapsible { summary: vec![] },
                     "figure" => FrameKind::Figure { caption: vec![] },
-                    "table" if is_data_table(node) => FrameKind::Table { rows: vec![] },
+                    "table" if is_data_table(node, &self.budget) => {
+                        FrameKind::Table { rows: vec![] }
+                    }
                     _ => return None,
                 };
                 let is_item = |frame: &&Frame| matches!(frame.kind, FrameKind::Item);
-                let items = self.frames.iter().filter(is_item).count();
-                let fits = self.frames.len() - items <= MAX_CONTAINERS;
+                let items = self
+                    .budget
+                    .limit(self.frames.iter())
+                    .filter(is_item)
+                    .count();
+                let shallow = self.frames.len() - items <= MAX_CONTAINERS;
                 // A table holds nothing that goes deeper.
-                return (fits || name == "table").then_some(kind);
+                return (shallow || name == "table").then_some(kind);
             }
         };
         Some(inner)
@@ -411,17 +512,17 @@ impl Converter<'_> {
             }
             (FrameKind::Quote, _) => {
                 if !blocks.is_empty() {
-                    self.emit(BlockKind::Quote { blocks });
+                    self.add(BlockKind::Quote { blocks });
                 }
             }
             (FrameKind::List { ordered, items }, _) => {
                 if !items.is_empty() {
-                    self.emit(BlockKind::List { ordered, items });
+                    self.add(BlockKind::List { ordered, items });
                 }
             }
             (FrameKind::Collapsible { summary }, _) => {
                 if !(summary.is_empty() && blocks.is_empty()) {
-                    self.emit(BlockKind::Collapsible { summary, blocks });
+                    self.add(BlockKind::Collapsible { summary, blocks });
                 }
             }
             (FrameKind::Figure { caption }, _) => {
@@ -437,19 +538,19 @@ impl Converter<'_> {
                     }
                     None => caption,
                 };
-                blocks.into_iter().for_each(|block| self.emit(block.kind));
+                blocks.into_iter().for_each(|block| self.place(block));
                 self.emit_paragraph(rest);
             }
             (FrameKind::Table { mut rows }, _) => {
-                blocks.into_iter().for_each(|block| self.emit(block.kind));
+                blocks.into_iter().for_each(|block| self.place(block));
                 rows.retain(|row| row.iter().any(|cell| !cell.text.is_empty()));
                 if !rows.is_empty() {
-                    self.emit(BlockKind::Table { rows });
+                    self.add(BlockKind::Table { rows });
                 }
             }
             (FrameKind::Heading { level }, _) => {
                 if !text.is_empty() {
-                    self.emit(BlockKind::Heading { level, text });
+                    self.add(BlockKind::Heading { level, text });
                 }
             }
             (FrameKind::Summary, Some(FrameKind::Collapsible { summary })) => *summary = text,
@@ -494,7 +595,7 @@ impl Converter<'_> {
                 }),
             _ => self
                 .first_web(element, &["src"])
-                .or_else(|| from_sources(node, |source| self.first_web(source, &["src"])))
+                .or_else(|| self.in_sources(node, |source| self.first_web(source, &["src"])))
                 .map(|src| match name {
                     "audio" => BlockKind::Audio { src },
                     _ => BlockKind::Video {
@@ -505,20 +606,10 @@ impl Converter<'_> {
         let Some(kind) = kind else {
             return;
         };
-        let fits = match &kind {
-            BlockKind::Image { src, .. }
-            | BlockKind::Audio { src }
-            | BlockKind::Video {
-                src: VideoRef::File { src },
-            } => self.charge_link(src),
-            _ => true,
-        };
-        if fits {
-            if !self.only_text() {
-                self.flush();
-            }
-            self.emit(kind);
+        if !self.only_text() {
+            self.flush();
         }
+        self.add(kind);
     }
 
     fn image(&mut self, node: NodeRef, element: &Element) -> Option<BlockKind> {
@@ -527,11 +618,15 @@ impl Converter<'_> {
             return None;
         }
         // Pages that load images late keep the real one in a `data-` attribute.
-        let lazy = ["data-src", "data-lazy-src", "data-original", "src"];
         let src = self
-            .first_web(element, &lazy)
-            .or_else(|| self.largest_web(element))
+            .first_web(element, &["data-src", "data-lazy-src", "data-original"])
+            .or_else(|| self.largest_web(element, &LAZY_SETS))
+            .or_else(|| self.first_web(element, &["src"]))
+            .or_else(|| self.largest_web(element, &["srcset"]))
             .or_else(|| self.picture_source(node.parent()?))?;
+        if self.is_copy(&src, element) {
+            return None;
+        }
         let alt = attribute(element, "alt").unwrap_or("");
         Some(BlockKind::Image {
             src,
@@ -540,31 +635,76 @@ impl Converter<'_> {
         })
     }
 
-    fn largest_web(&self, element: &Element) -> Option<Url> {
-        let set = ["data-srcset", "srcset"]
+    /// Whether an image is already here. Pages that load images late repeat them in `<noscript>`.
+    fn is_copy(&self, src: &Url, element: &Element) -> bool {
+        let figure = self
+            .frames
             .iter()
-            .find_map(|name| attribute(element, name))?;
-        self.resolve_web(largest(set)?)
+            .rfind(|frame| matches!(frame.kind, FrameKind::Figure { .. }));
+        if !(self.scope.noscript || figure.is_some()) {
+            return false;
+        }
+        // The two may start with different sizes.
+        let largest = if self.scope.noscript {
+            self.largest_web(element, &["srcset"])
+        } else {
+            None
+        };
+        let same = |block: &&Block| {
+            matches!(&block.kind, BlockKind::Image { src: other, .. }
+                if other == src || Some(other) == largest.as_ref())
+        };
+        if let Some(figure) = figure {
+            return self
+                .budget
+                .limit(figure.blocks.iter())
+                .any(|block| same(&block));
+        }
+        // Text in a heading or cell does not count, because images move out of those.
+        let last = self.frames.iter().rfind(|frame| !frame.only_text());
+        let last = last.and_then(|frame| frame.blocks.last());
+        (self.only_text() || self.runs.is_empty()) && last.is_some_and(|block| same(&block))
+    }
+
+    /// The largest image in the first of these attributes that has a usable one.
+    fn largest_web(&self, element: &Element, names: &[&str]) -> Option<Url> {
+        names.iter().find_map(|name| {
+            let set = attribute(element, name)?;
+            self.budget.spend(set.len()).then_some(())?;
+            self.resolve_web(largest(set)?)
+        })
     }
 
     fn picture_source(&mut self, parent: NodeRef) -> Option<Url> {
         if !parent.has_name("picture") {
             return None;
         }
-        if let Some((id, found)) = &self.picture
-            && *id == parent.id
-        {
-            return found.clone();
+        if !self.pictures.contains_key(&parent.id) {
+            let found = self.in_sources(parent, |source| {
+                self.largest_web(source, &LAZY_SETS)
+                    .or_else(|| self.largest_web(source, &["srcset"]))
+            });
+            self.pictures.insert(parent.id, found);
         }
-        let found = from_sources(parent, |source| self.largest_web(source));
-        self.picture = Some((parent.id, found.clone()));
-        found
+        self.budget.copy(self.pictures[&parent.id].as_ref()?)
+    }
+
+    /// The first link that `pick` finds in the `<source>` tags directly inside.
+    fn in_sources(&self, parent: NodeRef, pick: impl Fn(&Element) -> Option<Url>) -> Option<Url> {
+        self.budget
+            .limit(parent.children_it(false))
+            .filter(|child| child.has_name("source"))
+            .find_map(|child| pick(&*child.element_ref()?))
     }
 
     /// A link that is safe to give out: http, https or mailto.
     fn resolve(&self, link: &str) -> Option<Url> {
         let link = link.trim();
         if link.is_empty() {
+            return None;
+        }
+        let length = self.base.as_str().len() + link.len();
+        if !self.budget.spend(length) {
             return None;
         }
         let url = self.base.join(link).ok()?;
@@ -574,12 +714,6 @@ impl Converter<'_> {
     /// The same for something to load, so without mailto.
     fn resolve_web(&self, link: &str) -> Option<Url> {
         self.resolve(link).filter(|url| url.scheme() != "mailto")
-    }
-
-    /// Returns whether there is room for another copy of this link.
-    fn charge_link(&mut self, url: &Url) -> bool {
-        self.link_bytes += url.as_str().len();
-        self.link_bytes <= MAX_LINK_BYTES
     }
 
     fn first_web(&self, element: &Element, names: &[&str]) -> Option<Url> {
@@ -596,6 +730,9 @@ impl Converter<'_> {
 
     /// Adds text, turning each run of spaces and line ends into one space.
     fn push_text(&mut self, text: &str) {
+        if self.full {
+            return;
+        }
         let mut after_space = match self.runs.last() {
             Some(Run {
                 text: Some(text), ..
@@ -619,9 +756,9 @@ impl Converter<'_> {
             Some(Run {
                 style,
                 text: Some(text),
-            }) if *style == self.style => text.push_str(&added),
+            }) if *style == self.scope.style => text.push_str(&added),
             _ => self.runs.push(Run {
-                style: self.style,
+                style: self.scope.style,
                 text: Some(added),
             }),
         }
@@ -631,7 +768,7 @@ impl Converter<'_> {
         self.trim_end();
         if !self.runs.is_empty() {
             self.runs.push(Run {
-                style: self.style,
+                style: self.scope.style,
                 text: None,
             });
         }
@@ -682,7 +819,7 @@ impl Converter<'_> {
     }
 
     /// Wraps neighbours with the same formatting together, one kind of formatting per level.
-    fn inlines(&mut self, runs: &[Run], level: usize) -> Vec<Inline> {
+    fn inlines(&self, runs: &[Run], level: usize) -> Vec<Inline> {
         if level > 4 {
             let piece = |run: &Run| match &run.text {
                 None => Inline::LineBreak,
@@ -707,11 +844,10 @@ impl Converter<'_> {
             };
             out.push(match level {
                 0 => {
-                    let url = self.links[link].clone();
-                    if !self.charge_link(&url) {
+                    let Some(url) = self.budget.copy(&self.links.urls[link]) else {
                         out.extend(text);
                         continue;
-                    }
+                    };
                     Inline::Link { url, text }
                 }
                 1 => Inline::Strong(text),
@@ -727,13 +863,27 @@ impl Converter<'_> {
 
     fn emit_paragraph(&mut self, text: Vec<Inline>) {
         if !text.is_empty() {
-            self.emit(BlockKind::Paragraph { text });
+            self.add(BlockKind::Paragraph { text });
         }
     }
 
-    /// Adds a block to the innermost frame that takes blocks.
-    fn emit(&mut self, kind: BlockKind) {
-        let block = Block { id: 0, kind };
+    /// Adds a new block if there is room, keeping a place for each open frame.
+    fn add(&mut self, kind: BlockKind) {
+        if self.has_room() {
+            self.blocks += 1;
+            self.place(Block { id: 0, kind });
+        }
+    }
+
+    fn has_room(&mut self) -> bool {
+        // The page itself is a frame too.
+        let room = self.blocks + self.frames.len() <= MAX_BLOCKS;
+        self.full |= !room;
+        room
+    }
+
+    /// Puts a block in the innermost frame that takes blocks.
+    fn place(&mut self, block: Block) {
         let Some(frame) = self.frames.iter_mut().rfind(|frame| !frame.only_text()) else {
             return;
         };
@@ -746,14 +896,6 @@ impl Converter<'_> {
             _ => frame.blocks.push(block),
         }
     }
-}
-
-/// The first link that `pick` finds in the `<source>` tags directly inside.
-fn from_sources(parent: NodeRef, pick: impl Fn(&Element) -> Option<Url>) -> Option<Url> {
-    parent
-        .children_it(false)
-        .filter(|child| child.has_name("source"))
-        .find_map(|child| pick(&*child.element_ref()?))
 }
 
 fn attribute<'a>(element: &'a Element, name: &str) -> Option<&'a str> {
@@ -803,9 +945,16 @@ fn youtube_id(url: &Url) -> Option<String> {
     valid.then(|| id.to_owned())
 }
 
+/// Whether a `<script>` holds a formula for MathJax instead of code.
+fn is_formula(script: &Element) -> bool {
+    let kind = attribute(script, "type").unwrap_or("");
+    let kind = kind.split(';').next().unwrap_or("").trim();
+    kind.eq_ignore_ascii_case("math/tex")
+}
+
 /// The source of a formula, or else its text.
-fn formula(math: NodeRef) -> String {
-    let source = math.descendants_it().find(|node| {
+fn formula(math: NodeRef, budget: &Budget) -> String {
+    let source = budget.limit(math.descendants_it()).find(|node| {
         let element = node.element_ref();
         element.is_some_and(|element| {
             &*element.name.local == "annotation"
@@ -816,10 +965,10 @@ fn formula(math: NodeRef) -> String {
 }
 
 /// Whether a table holds data. Many pages use tables only to place content.
-fn is_data_table(table: NodeRef) -> bool {
+fn is_data_table(table: NodeRef, budget: &Budget) -> bool {
     let mut widest = 0;
     let mut cells = 0;
-    for node in table.descendants_it() {
+    for node in budget.limit(table.descendants_it()) {
         let Some(element) = node.element_ref() else {
             continue;
         };
@@ -866,8 +1015,10 @@ fn code(pre: NodeRef, keep: &dyn Fn(NodeId) -> bool) -> String {
 }
 
 /// The language in a class such as `language-rust`, on the `<pre>` or the `<code>` inside.
-fn language(pre: NodeRef) -> Option<String> {
-    let code = pre.children_it(false).find(|child| child.has_name("code"));
+fn language(pre: NodeRef, budget: &Budget) -> Option<String> {
+    let code = budget
+        .limit(pre.children_it(false))
+        .find(|child| child.has_name("code"));
     [code, Some(pre)].into_iter().flatten().find_map(|node| {
         let class = node.class()?;
         let name = class.split_ascii_whitespace().find_map(|class| {
