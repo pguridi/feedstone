@@ -42,13 +42,14 @@ statement="$start(select$s[^\"]*${s}from$s+$name$s*(\"|;|,|\(|(where|join|inner|
 
 # 1. SQL and rusqlite only in crates/core/src/store/. Tests may use both.
 upper="(^|[^A-Za-z0-9_<])(SELECT|PRAGMA|INSERT$s+(INTO|OR)|REPLACE$s+INTO|UPDATE$s+[A-Za-z_]+|DELETE$s+FROM|(CREATE|DROP|ALTER)$s+[A-Z]+|ATTACH$s+DATABASE|VACUUM)$s[^\"]*"
+rusqlite="(^|[^A-Za-z0-9_])rusqlite([^A-Za-z0-9_]|\$)"
 report "SQL or rusqlite outside crates/core/src/store:" "$(
   find crates -name '*.rs' ! -path 'crates/core/src/store/*' ! -path 'crates/*/tests/*' ! -path '*/target/*' |
     while IFS= read -r file; do
+      text="$(code "$file")"
       {
-        code "$file" | grep -oE "$upper"
-        code "$file" | grep -oiE "$statement"
-        code "$file" | grep -oE "(^|[^A-Za-z0-9_])rusqlite([^A-Za-z0-9_]|\$)"
+        echo "$text" | grep -oE "$upper|$rusqlite"
+        echo "$text" | grep -oiE "$statement"
       } | sed "s|^|$file: |"
     done
 )"
@@ -57,14 +58,14 @@ report "SQL file outside crates/core/src/store:" \
 
 # 2. No SQL built from text in store: first find built strings, then keep those with SQL.
 built="((format|format_args|write|writeln)!$s*\([^\";]*|(String::from|push_str)\($s*|\[$s*)$literal|$literal$s*(\+|\.(to_string|to_owned|replace)\()"
-built_upper="[^A-Za-z0-9_](SELECT|INSERT|REPLACE|UPDATE|DELETE|CREATE|DROP|ALTER|PRAGMA|ATTACH|VACUUM|WITH|FROM|JOIN|WHERE|AND|OR|SET|VALUES|GROUP|ORDER|LIMIT|UNION|RETURNING)[^A-Za-z0-9_]"
+built_upper="(SELECT|INSERT|REPLACE|UPDATE|DELETE|CREATE|DROP|ALTER|PRAGMA|ATTACH|VACUUM|WITH|FROM|JOIN|WHERE|AND|OR|SET|VALUES|GROUP|ORDER|LIMIT|UNION|RETURNING)"
 fragment="$start(select$s+\{|from$s+\{|where$s|(and|or)$s+$name$s*([<>=]|(like|in|is)$s)|(order|group)$s+by$s|limit$s+$name$s*(\"|offset$s)|values$s*\(|with$s+$name$s+as$s)"
 compared="[[:alnum:]_)]$s*([<>!]?=|[<>]$s|like$s)$s*'?%?\{"
 report "SQL built from text; pass values as parameters:" "$(
   find crates/core/src/store -name '*.rs' 2>/dev/null | while IFS= read -r file; do
     strings="$(code "$file" | grep -oE "$built")"
     {
-      echo "$strings" | grep -E "$built_upper"
+      echo "$strings" | grep -wE "$built_upper"
       echo "$strings" | grep -iE "$statement|$fragment|$compared"
     } | sort -u | sed "s|^|$file: |"
   done
@@ -77,9 +78,9 @@ report "crates/core depends on Tauri:" \
 # 4. No HTML inserted in the UI.
 if [ -d ui ]; then
   report "HTML inserted in the UI:" "$(
-    find ui \( -name node_modules -o -name dist \) -prune -o -type f \
-      \( -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.jsx' -o -name '*.mjs' -o -name '*.html' \) \
-      -exec grep -nE 'dangerouslySetInnerHTML|innerHTML|outerHTML|setHTMLUnsafe|insertAdjacentHTML|createContextualFragment|document\.write|srcDoc|srcdoc' /dev/null {} +
+    grep -rniE --exclude-dir=node_modules --exclude-dir=dist \
+      --include='*.ts' --include='*.tsx' --include='*.js' --include='*.jsx' --include='*.mjs' --include='*.html' \
+      'innerHTML|outerHTML|setHTMLUnsafe|insertAdjacentHTML|createContextualFragment|document\.write|srcdoc' ui
   )"
 fi
 

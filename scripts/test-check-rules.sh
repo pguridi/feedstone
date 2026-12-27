@@ -15,7 +15,8 @@ fi
 
 # Makes a tree that breaks no rule and prints its path.
 clean_tree() {
-  local root="$tmp/$1"
+  local root
+  root="$(mktemp -d "$tmp/tree XXXXXX")"
   mkdir -p "$root/crates/core/src/store" "$root/crates/core/src/fetch" "$root/ui/src"
   cat > "$root/crates/core/Cargo.toml" <<'TOML'
 [package]
@@ -40,15 +41,16 @@ RUST
 
 # expect STATUS NAME ROOT [TEXT]: TEXT must appear in the output.
 expect() {
-  local output status
+  local output status problem=""
   output="$(bash "$check" "$3" 2>&1)"
   status=$?
   if [ "$status" -ne "$1" ]; then
-    echo "FAIL: $2: expected exit $1, got $status"
-    echo "$output" | sed 's/^/    /'
-    failures=$((failures + 1))
-  elif [ -n "${4:-}" ] && [[ "$output" != *"$4"* ]]; then
-    echo "FAIL: $2: output does not mention $4"
+    problem="expected exit $1, got $status"
+  elif [[ "$output" != *"${4:-}"* ]]; then
+    problem="output does not mention $4"
+  fi
+  if [ -n "$problem" ]; then
+    echo "FAIL: $2: $problem"
     echo "$output" | sed 's/^/    /'
     failures=$((failures + 1))
   else
@@ -57,10 +59,8 @@ expect() {
 }
 
 # tree_with FILE: writes standard input to FILE in a clean tree and sets root.
-count=0
 tree_with() {
-  count=$((count + 1))
-  root="$(clean_tree "tree $count")"
+  root="$(clean_tree)"
   mkdir -p "$(dirname "$root/$1")"
   cat > "$root/$1"
 }
@@ -74,7 +74,7 @@ accepts() {
   expect 0 "$1" "$root"
 }
 
-expect 0 "clean tree with a parameterised query" "$(clean_tree clean)"
+expect 0 "clean tree with a parameterised query" "$(clean_tree)"
 expect 2 "folder without crates/core" "$tmp/nowhere"
 
 rejects "SQL outside store" crates/core/src/fetch/x.rs <<'EOT'
