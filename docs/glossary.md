@@ -9,6 +9,7 @@ Use these words in code, docs and the interface.
 | Item | One entry in one source |
 | Article | What the user sees. Several items linking to the same page merge into one article |
 | Block | One typed piece of an article, such as a paragraph or image |
+| Metadata | The structured facts about an article: authors, dates, language, site and so on |
 | Topic | A label from the fixed list that ships with the app |
 | Tag | A free-form label on an article, from AI or from the publisher |
 | Publisher tag | A tag the site or feed put on its own article |

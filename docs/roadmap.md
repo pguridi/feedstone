@@ -2,7 +2,7 @@
 
 Work top to bottom. Each phase gets its own plan in `docs/superpowers/plans/`.
 
-**Now:** the v1 design is approved. Phase 0 is done; see `docs/research/`. The owner approved its proposals. Next is the phase 1 plan.
+**Now:** the v1 design is approved. Phase 0 is done; see `docs/research/`. Phase 1 is split into four parts, each with its own plan. The plan for part 1a waits for the owner's approval: `docs/superpowers/plans/2026-12-27-phase-1a-core-pipeline.md`.
 
 ## v1
 
@@ -13,11 +13,10 @@ Work top to bottom. Each phase gets its own plan in `docs/superpowers/plans/`.
 - [x] Article extraction on about 50 real pages
 
 **Phase 1: reading and unification**
-- [ ] Repo foundations: workspace, CI on three platforms, translation files, security checks
-- [ ] Source contract, built-in sources on top of it, and starter lists
-- [ ] Blocks and storage
-- [ ] Home, both layouts, and the reader
-- [ ] Search, media, menu bar, OPML
+- [ ] 1a, core pipeline: workspace, CI on three platforms, security checks, blocks, extraction, metadata and publisher tags, storage, safe fetching, source contract, feeds
+- [ ] 1b, the app: Tauri shell, translation files, Home, both layouts, the reader
+- [ ] 1c, all sources: the remaining built-in sources, starter lists, merging across sources, OPML, search
+- [ ] 1d, daily use: audio, YouTube player, menu bar, background refresh
 
 **Phase 2: triage**
 - [ ] Embeddings and labels

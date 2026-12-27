@@ -13,3 +13,18 @@ Measured on 2026-12-27, on the 50 saved pages from phase 0 and 14 live feeds.
 20 of the 50 pages had at least one. Many personal blogs had none, so tags add to AI labels and embeddings but cannot replace them.
 
 **Means:** use the first four and skip header `keywords`. A tag on more than half of a feed's recent items describes the site, not the article. That limit is a starting guess, and it catches only one tag in these 14 feeds.
+
+## Other metadata
+
+On the same 50 pages, counting JSON-LD, `meta` tags and visible markup:
+
+| Field | Pages | Field | Pages |
+|---|---|---|---|
+| Title | 50 | Main image | 36 |
+| Language | 44 | Canonical link | 35 |
+| Description | 40 | Site name | 34 |
+| Kind | 39 | Author | 32 |
+| Published | 32 | Updated | 26 |
+| Section | 17 | | |
+
+Problems found: four pages gave a link as the author, two of which had the real name in JSON-LD, and two had an updated date before the published date.

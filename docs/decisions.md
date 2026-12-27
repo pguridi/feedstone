@@ -21,6 +21,7 @@ What was decided and why. Add a row when the owner decides something; mark a rep
 | 2026-12-27 | Multilingual MiniLM for embeddings, on title and excerpt only | Close to the larger models at a fraction of the memory |
 | 2026-12-27 | Vectors scanned straight from SQLite | 40 ms for 100,000 articles, with no extension |
 | 2026-12-27 | Publisher tags stored with articles, site-wide ones ignored | Free, specific, and work without a key |
+| 2026-12-27 | Article metadata stored in a structured record: authors, dates, tags and more, each with its origin | Useful for sorting, search and filtering, and later for shared labels |
 | 2026-12-27 | Original pages open in the browser | Keeps untrusted pages out of the app |
 | 2026-12-27 | English, Spanish and Portuguese from the start | Retrofitting translation is expensive |
 | 2026-12-27 | Portable from the start, macOS first | Windows and Linux are planned |

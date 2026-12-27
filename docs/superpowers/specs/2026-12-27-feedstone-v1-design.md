@@ -140,7 +140,7 @@ Fetching continues in the menu bar after the window closes, with optional launch
 3. Choose the article text with two libraries, `dom_smoothie` and `trafilatura`. Where they disagree, our own rules decide. They also recover introductions and remove known junk phrases in each language. If the second library does not improve results on the test pages, it is dropped.
 4. Build blocks from the original page, using only the parts chosen in step 3, through an allowlist. This keeps code, images and tables intact. Anything unknown is reduced to its text or dropped.
 5. Compare with the feed's own text and keep the more complete one. A bot check or redirect page counts as a failed extraction. **[call]**
-6. Collect the publisher's tags (section 9) and detect the language.
+6. Collect metadata (below) and the publisher's tags (section 9).
 7. Save blocks and plain text, update the search index, queue the embedding.
 
 The target is 80% of test pages rated good in each language. Phase 0 reached 58% overall with `dom_smoothie` alone.
@@ -150,6 +150,12 @@ Blocks: paragraph, heading, list, quote, code, image with caption, table, divide
 ammonia is not used: no HTML survives this step, so there is nothing to sanitize. **[call]**
 
 If extraction fails or a page is paywalled, show the excerpt and a link. "View original" always opens the default browser.
+
+**Metadata.** Every article has one structured record: title, authors, published, updated, description, main image, language, site name, section, kind (such as article or video), canonical link, and word count. Tags are kept beside it.
+- Each value records where it came from. When several places give one, the order is: article data in JSON-LD, page `meta` tags, the feed, then visible markup. **[call]**
+- Values are checked. A link is not an author name, an updated date before the published date is dropped, and a published date in the future is not used for sorting. **[call]**
+- A missing value stays empty. We never guess one, except the language, which is detected from the text when the page does not say, or disagrees clearly. **[call]**
+- Dates are stored in UTC. All of it is outside content: plain text with length limits.
 
 **Retention:** blocks and text forever. Compressed original pages for 30 days, permanently for saved items, so they can be extracted again. Images for 30 days, permanently for saved items.
 
