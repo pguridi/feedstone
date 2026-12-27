@@ -1137,14 +1137,8 @@ fn the_limit_of_a_feed_counts_all_that_is_stored() {
         entry.metadata.title = sourced(long(n, 480), Origin::Feed);
         entry.metadata.description = sourced(long(n, 1_900), Origin::Feed);
         entry.metadata.authors = sourced((0..20).map(|a| long(a, 190)).collect(), Origin::Feed);
-        entry.tags = tags(
-            &(0..15)
-                .map(|a| long(a, 50))
-                .collect::<Vec<_>>()
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>(),
-        );
+        entry.tags = clean_tags((0..10).map(|n| long(n, 38)));
+        assert_eq!(entry.tags.len(), 10);
         entry
     };
     checkpoint();

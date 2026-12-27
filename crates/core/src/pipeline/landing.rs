@@ -1,6 +1,7 @@
 //! Tells whether the page that a link led to is still the article.
 //!
-//! Many sites move posts, so a page is refused only when it is clearly something else.
+//! Many sites move posts, so a redirect within the site is followed when something shows that it leads
+//! to the article. When nothing does, the page is refused and the text of the feed stays.
 
 use std::collections::HashSet;
 
@@ -33,12 +34,8 @@ fn is_home(url: &Url) -> bool {
 
 /// Such as `es` or `pt-br`.
 fn is_language(segment: &str) -> bool {
-    let mut parts = segment.split(['-', '_']);
-    parts
-        .by_ref()
-        .take(2)
-        .all(|part| part.len() == 2 && part.bytes().all(|c| c.is_ascii_alphabetic()))
-        && parts.next().is_none()
+    let is_code = |part: &str| part.len() == 2 && part.bytes().all(|c| c.is_ascii_alphabetic());
+    segment.len() <= 5 && segment.split(['-', '_']).all(is_code)
 }
 
 /// A file name without its extension.
@@ -105,7 +102,7 @@ pub(super) fn is_other_page(
         return false;
     }
     let expected = &expected | &words(&name);
-    let mut addresses = canonical.into_iter().chain([url]).map(last_segment);
+    let mut addresses = canonical.map(last_segment).into_iter().chain([landing]);
     if addresses.any(|found| found == name || !words(&found).is_disjoint(&expected)) {
         return false;
     }
@@ -118,10 +115,11 @@ pub(super) fn is_other_page(
 fn has_title(page: &str, title: &str) -> bool {
     let title = title.trim().to_lowercase();
     let page = page.to_lowercase();
-    let mut parts = page.split([
-        '|', '\u{2039}', '\u{203a}', '\u{b7}', '\u{2013}', '\u{2014}',
-    ]);
-    let mut parts = parts.by_ref().flat_map(|part| part.split(" - "));
+    let mut parts = page
+        .split([
+            '|', '\u{2039}', '\u{203a}', '\u{b7}', '\u{2013}', '\u{2014}',
+        ])
+        .flat_map(|part| part.split(" - "));
     !title.is_empty() && (page.trim() == title || parts.any(|part| part.trim() == title))
 }
 

@@ -148,7 +148,7 @@ impl Store {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // Of several stories with this ID, the likeliest. Otherwise the newest item, because older
-        // ones may hold what the feed said long ago.
+        // ones may hold what the feed said long ago. `kinship` then decides.
         let same_key = find_item(
             &tx,
             "SELECT id, article_id, fingerprint, normalized_link, title_key, published
@@ -162,16 +162,10 @@ impl Store {
              LIMIT 1",
             params![feed, item.item_key, normalized_link, title_key, published],
         )?;
-        let mut kinship = match &same_key {
-            Some(known) => known.kinship(&item, title_key.as_deref()),
+        let kinship = match &same_key {
+            Some(known) => known.kinship(&tx, &item, title_key.as_deref())?,
             None => Kinship::Other,
         };
-        if let Some(known) = &same_key
-            && matches!(kinship, Kinship::Unclear { all_new: true })
-            && is_saved(&tx, known.article)?
-        {
-            kinship = Kinship::Other;
-        }
         let same_key = same_key.filter(|_| kinship != Kinship::Other);
         let by_link = match kinship {
             Kinship::Same => None,
@@ -184,8 +178,10 @@ impl Store {
             )?,
         };
         // The row of another item with this ID stays as it is.
-        let own = same_key.as_ref().filter(|_| by_link.is_none());
-        let own_row = own.map(|known| known.row);
+        let own_row = match &by_link {
+            Some(_) => None,
+            None => same_key.as_ref().map(|known| known.row),
+        };
         let is_same_story = by_link.is_some() || kinship == Kinship::Same;
         let known = by_link.or(same_key);
 
@@ -466,21 +462,25 @@ struct KnownItem {
 enum Kinship {
     /// Clearly the same story.
     Same,
-    /// Probably an edit. `all_new` when both the title and the date changed at the same page: a post
-    /// that is updated all day, or the newest of many stories at one address.
-    Unclear { all_new: bool },
-    /// Clearly another story, for which the feed used the ID again.
+    /// Probably an edit.
+    Unclear,
+    /// Another story, for which the feed used the ID again.
     Other,
 }
 
 impl KnownItem {
     /// The same title is the same story, whatever its link, because a link may hold a token that
     /// always changes. Another title, or without titles another date, is another story only at
-    /// another page.
-    fn kinship(&self, item: &NewItem, title_key: Option<&str>) -> Kinship {
+    /// another page. A saved article is never replaced by what may be another story.
+    fn kinship(
+        &self,
+        conn: &Connection,
+        item: &NewItem,
+        title_key: Option<&str>,
+    ) -> rusqlite::Result<Kinship> {
         let old_title = self.title_key.as_deref();
         if old_title.is_some() && old_title == title_key {
-            return Kinship::Same;
+            return Ok(Kinship::Same);
         }
         let new_title = old_title.is_some() && title_key.is_some();
         let old_date = self.published.as_ref().map(|date| date.0);
@@ -489,13 +489,13 @@ impl KnownItem {
 
         let old_link = self.link.as_deref().and_then(|link| Url::parse(link).ok());
         let pages = old_link.zip(item.link.as_ref());
-        match pages.map(|(old, new)| same_page(&old, new)) {
+        Ok(match pages.map(|(old, new)| same_page(&old, new)) {
             Some(true) if date.is_some() && old_date == date => Kinship::Same,
             Some(false) if new_title || new_date => Kinship::Other,
-            _ => Kinship::Unclear {
-                all_new: new_title && new_date,
-            },
-        }
+            // A post that is updated all day, or the newest of many stories at one address.
+            _ if new_title && new_date && is_saved(conn, self.article)? => Kinship::Other,
+            _ => Kinship::Unclear,
+        })
     }
 }
 
@@ -529,7 +529,8 @@ fn find_by_link(
     let with_date = |date: &Option<Time>| {
         find_item(
             conn,
-            "SELECT id, article_id, fingerprint, normalized_link, title_key, published FROM item
+            "SELECT id, article_id, fingerprint, normalized_link, title_key, published
+             FROM item
              WHERE feed_id = ?1 AND normalized_link = ?2 AND title_key = ?3 AND published IS ?4
              ORDER BY id DESC
              LIMIT 1",
@@ -545,7 +546,8 @@ fn find_by_link(
         Some(_) => with_date(&None),
         None => find_item(
             conn,
-            "SELECT id, article_id, fingerprint, normalized_link, title_key, published FROM item
+            "SELECT id, article_id, fingerprint, normalized_link, title_key, published
+             FROM item
              WHERE feed_id = ?1 AND normalized_link = ?2 AND title_key = ?3
              ORDER BY id DESC
              LIMIT 1",
@@ -615,11 +617,8 @@ fn save_version(
 }
 
 fn is_saved(conn: &Connection, id: Uuid) -> rusqlite::Result<bool> {
-    conn.prepare_cached(
-        "SELECT 1 FROM item_state
-         WHERE article_id = ?1 AND saved_at IS NOT NULL AND deleted_at IS NULL",
-    )?
-    .exists([Id(id)])
+    conn.prepare_cached("SELECT saved FROM article_card WHERE id = ?1")?
+        .query_row([Id(id)], |row| row.get(0))
 }
 
 /// Forgets the title of an article's page, which would hide the new one of the feed until the page
