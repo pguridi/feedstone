@@ -2,17 +2,13 @@
 
 mod common;
 
-use common::{Folder, Setup, item, rss, until, xml};
+use common::{Setup, item, rss, until, xml};
 use serde_json::{Value, json};
 use wiremock::ResponseTemplate;
 
 fn ids(cards: &Value) -> Vec<&str> {
     let cards = cards.as_array().unwrap().iter();
     cards.map(|card| card["id"].as_str().unwrap()).collect()
-}
-
-fn home(setup: &Setup) -> Value {
-    setup.call("home", json!({ "cursor": null })).unwrap()
 }
 
 /// An app with one feed of this many articles, and the ID of the feed.
@@ -33,7 +29,7 @@ fn an_important_feed_fills_priority() {
     assert_eq!(setup.call("set_feed_important", args), Ok(json!(null)));
     assert_eq!(setup.changes(), before + 1);
 
-    let first = home(&setup);
+    let first = setup.home();
     assert_eq!(ids(&first["priority"]).len(), 10);
     assert_eq!(ids(&first["rest"]).len(), 15);
     assert_eq!(
@@ -54,7 +50,7 @@ fn an_important_feed_fills_priority() {
 #[test]
 fn long_lists_come_in_pages() {
     let (setup, _) = with_articles(130);
-    let first = home(&setup);
+    let first = setup.home();
     let next = setup
         .call("home", json!({ "cursor": first["next"] }))
         .unwrap();
@@ -84,7 +80,7 @@ fn done_and_saved_can_be_set_and_undone() {
     set("set_saved", "saved", true);
     assert_eq!(ids(&saved()), [article.as_str()]);
     set("set_done", "done", true);
-    assert!(ids(&home(&setup)["rest"]).is_empty());
+    assert!(ids(&setup.home()["rest"]).is_empty());
     let view = setup
         .call("open_article", json!({ "id": article }))
         .unwrap();
@@ -94,7 +90,7 @@ fn done_and_saved_can_be_set_and_undone() {
     );
     set("set_done", "done", false);
     set("set_saved", "saved", false);
-    assert_eq!(ids(&home(&setup)["rest"]), [article.as_str()]);
+    assert_eq!(ids(&setup.home()["rest"]), [article.as_str()]);
     assert!(ids(&saved()).is_empty());
 }
 
@@ -104,18 +100,18 @@ fn a_removed_feed_comes_back_as_it_was() {
     let id = json!({ "id": feed });
     let important = json!({ "id": feed, "important": true });
     setup.call("set_feed_important", important).unwrap();
-    let (before, feeds) = (home(&setup), setup.call("feeds", json!({})).unwrap());
+    let (before, feeds) = (setup.home(), setup.call("feeds", json!({})).unwrap());
 
     let changes = setup.changes();
     assert_eq!(setup.call("remove_feed", id.clone()), Ok(json!(null)));
     assert_eq!(setup.changes(), changes + 1);
     assert_eq!(setup.call("feeds", json!({})), Ok(json!([])));
-    assert!(ids(&home(&setup)["priority"]).is_empty());
+    assert!(ids(&setup.home()["priority"]).is_empty());
 
     // The second time it is there already, which is as good.
     for _ in 0..2 {
         assert_eq!(setup.call("restore_feed", id.clone()), Ok(json!(null)));
-        assert_eq!(home(&setup), before);
+        assert_eq!(setup.home(), before);
         assert_eq!(setup.call("feeds", json!({})), Ok(feeds.clone()));
     }
     assert!(setup.changes() > changes + 1);
@@ -158,10 +154,7 @@ fn settings_are_kept_and_a_damaged_value_stops_nothing() {
     let args = json!({ "settings": settings });
     assert_eq!(setup.call("save_settings", args), Ok(settings.clone()));
 
-    let mut setup = setup;
-    let folder = std::mem::replace(&mut setup.folder, Folder::new());
-    drop(setup);
-    let again = Setup::open(folder, || Ok(()));
+    let again = setup.restart();
     assert_eq!(again.call("settings", json!({})), Ok(settings.clone()));
 
     let file = rusqlite::Connection::open(again.folder.0.join("feedstone.db")).unwrap();
@@ -186,12 +179,12 @@ fn the_first_refresh_of_a_day_closes_its_set_also_when_feeds_fail() {
         let (setup, feed) = with_articles(2);
         let important = json!({ "id": feed, "important": true });
         setup.call("set_feed_important", important).unwrap();
-        assert_eq!(ids(&home(&setup)["priority"]).len(), 2);
+        assert_eq!(ids(&setup.home()["priority"]).len(), 2);
         setup.serve("/feed", first);
         setup.call("refresh", json!({})).unwrap();
         setup.serve("/feed", feed_of(5));
         setup.call("refresh", json!({})).unwrap();
-        let home = home(&setup);
+        let home = setup.home();
         let lists = (ids(&home["priority"]).len(), ids(&home["rest"]).len());
         assert_eq!(lists, (2, 3));
     }

@@ -128,7 +128,8 @@ pub enum Instead {
     /// Another page, such as one to sign in.
     OtherPage,
     /// A file, such as a PDF.
-    NotAPage,
+    #[serde(rename = "not_a_page")]
+    File,
 }
 
 impl From<PipelineError> for PageError {
@@ -136,7 +137,12 @@ impl From<PipelineError> for PageError {
         match error {
             PipelineError::HomePage => PageError::Instead(Instead::HomePage),
             PipelineError::OtherPage => PageError::Instead(Instead::OtherPage),
-            PipelineError::NotAPage => PageError::Instead(Instead::NotAPage),
+            PipelineError::NotAPage => PageError::Instead(Instead::File),
+            PipelineError::NoLink | PipelineError::OtherSite => {
+                PageError::Error(ErrorCode::NotFound)
+            }
+            // The page has no article in it.
+            PipelineError::Extract(_) => PageError::Error(ErrorCode::Refused),
             error => PageError::Error(error.into()),
         }
     }
@@ -164,10 +170,6 @@ impl From<PipelineError> for ErrorCode {
     fn from(error: PipelineError) -> Self {
         match error {
             PipelineError::Store(error) => error.into(),
-            // The page is not there, or is another one.
-            PipelineError::NoLink | PipelineError::OtherSite => ErrorCode::NotFound,
-            // The page has no article in it.
-            PipelineError::Extract(_) => ErrorCode::Refused,
             error => FeedError::from(&error).into(),
         }
     }
@@ -193,8 +195,8 @@ impl From<StoreError> for ErrorCode {
 mod tests {
     use std::{env, fs, path::Path};
 
-    use feedstone_core::blocks::{BlockKind, Cell, Inline, VideoRef};
     use feedstone_core::{
+        blocks::{BlockKind, Cell, Inline, VideoRef},
         extract::ExtractError,
         fetch::FetchError,
         settings::{SIZE, SPACING, Settings, WIDTH},
@@ -276,18 +278,33 @@ mod tests {
                 "{error:?}"
             );
         }
-        assert_eq!(ErrorCode::from(StoreError::NotFound), ErrorCode::NotFound);
-        assert_eq!(ErrorCode::from(StoreError::TooNew), ErrorCode::Storage);
         for (error, code) in [
-            (FetchError::Timeout.into(), ErrorCode::Timeout),
-            (SourceError::NotAFeed.into(), ErrorCode::NotAFeed),
+            (
+                PipelineError::from(SourceError::NotAFeed),
+                ErrorCode::NotAFeed,
+            ),
             (SourceError::Malformed.into(), ErrorCode::NotAFeed),
+            (StoreError::NotFound.into(), ErrorCode::NotFound),
             (StoreError::TooNew.into(), ErrorCode::Storage),
-            (ExtractError::NoArticle.into(), ErrorCode::Refused),
-            (PipelineError::NoLink, ErrorCode::NotFound),
-            (PipelineError::OtherSite, ErrorCode::NotFound),
         ] {
-            assert_eq!(ErrorCode::from(error), code);
+            let name = format!("{error:?}");
+            assert_eq!(ErrorCode::from(error), code, "{name}");
+        }
+    }
+
+    #[test]
+    fn each_error_of_a_page_has_its_code() {
+        for (error, code) in [
+            (PipelineError::NoLink, "not_found"),
+            (PipelineError::OtherSite, "not_found"),
+            (ExtractError::NoArticle.into(), "refused"),
+            (FetchError::Timeout.into(), "timeout"),
+            (PipelineError::HomePage, "home_page"),
+            (PipelineError::OtherPage, "other_page"),
+            (PipelineError::NotAPage, "not_a_page"),
+        ] {
+            let name = format!("{error:?}");
+            assert_eq!(serde_json::json!(PageError::from(error)), code, "{name}");
         }
     }
 }

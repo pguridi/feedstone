@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::{io, ops::Deref};
+use std::io;
 
 use common::Folder;
 use feedstone_core::{
@@ -25,14 +25,6 @@ struct Setup {
     app: common::Setup,
     store: Store,
     feed: Uuid,
-}
-
-impl Deref for Setup {
-    type Target = common::Setup;
-
-    fn deref(&self) -> &common::Setup {
-        &self.app
-    }
 }
 
 impl Setup {
@@ -78,11 +70,11 @@ impl Setup {
 
     fn open_link(&self, article: &str, link: Value, url: &str) -> Result<Value, Value> {
         let args = json!({ "articleId": article, "link": link, "url": url });
-        self.call("open_link", args)
+        self.app.call("open_link", args)
     }
 
     fn open_original(&self, article: &str) -> Result<Value, Value> {
-        self.call("open_original", json!({ "id": article }))
+        self.app.call("open_original", json!({ "id": article }))
     }
 
     fn opened(&self) -> Vec<String> {

@@ -3,7 +3,7 @@
 
 use std::{
     collections::HashSet,
-    env, fs, io,
+    env, fs, io, mem,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -48,7 +48,7 @@ pub fn options(folder: &Path) -> Options {
     Options {
         folder: Some(folder.to_owned()),
         fetcher: Fetcher::new(HashSet::new()),
-        browser: Box::new(|_| Ok(())),
+        browser: Arc::new(|_: &Url| Ok(())),
     }
 }
 
@@ -65,11 +65,7 @@ pub struct Setup {
 
 impl Setup {
     pub fn new() -> Setup {
-        Self::with_browser(|| Ok(()))
-    }
-
-    pub fn with_browser(start: fn() -> io::Result<()>) -> Setup {
-        Self::open(Folder::new(), start)
+        Self::open(Folder::new(), || Ok(()))
     }
 
     /// Starts the app on a folder that may have data already.
@@ -80,7 +76,7 @@ impl Setup {
         let port = server.address().port();
         let options = Options {
             fetcher: Fetcher::new(HashSet::from([("127.0.0.1".into(), port)])),
-            browser: Box::new(move |url: &Url| {
+            browser: Arc::new(move |url: &Url| {
                 seen.lock().unwrap().push(url.to_string());
                 start()
             }),
@@ -105,6 +101,13 @@ impl Setup {
             server,
             folder,
         }
+    }
+
+    /// Closes the app and starts it again on the same data.
+    pub fn restart(mut self) -> Setup {
+        let folder = mem::replace(&mut self.folder, Folder::new());
+        drop(self);
+        Self::open(folder, || Ok(()))
     }
 
     pub fn call(&self, command: &str, args: Value) -> Result<Value, Value> {
@@ -150,8 +153,13 @@ impl Setup {
         Store::open(&self.folder.0.join("feedstone.db")).unwrap()
     }
 
+    /// The first page of Home.
+    pub fn home(&self) -> Value {
+        self.call("home", json!({ "cursor": null })).unwrap()
+    }
+
     pub fn titles(&self) -> Vec<String> {
-        let home = self.call("home", json!({ "cursor": null })).unwrap();
+        let home = self.home();
         let cards = home["rest"].as_array().unwrap().iter();
         let titles = cards.map(|card| card["title"].as_str().unwrap().to_owned());
         titles.collect()
@@ -159,7 +167,7 @@ impl Setup {
 
     /// The ID of the article with this title.
     pub fn article(&self, title: &str) -> String {
-        let home = self.call("home", json!({ "cursor": null })).unwrap();
+        let home = self.home();
         let cards = home["rest"].as_array().unwrap();
         let card = cards.iter().find(|card| card["title"] == title).unwrap();
         card["id"].as_str().unwrap().to_owned()

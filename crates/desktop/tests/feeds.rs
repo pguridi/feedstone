@@ -4,9 +4,8 @@ mod common;
 
 use std::{fs, thread, time::Duration};
 
-use common::{Folder, Setup, html, item, rss, until, xml};
+use common::{Folder, Setup, call, html, item, rss, until, xml};
 use serde_json::json;
-use tauri::WebviewWindow;
 use wiremock::ResponseTemplate;
 
 #[test]
@@ -32,7 +31,7 @@ fn a_feed_without_a_title_shows_only_its_domain() {
     let link = setup.url("/feed?token=secret");
     let added = setup.call("add_feed", json!({ "link": link })).unwrap();
     assert_eq!(added["title"], "127.0.0.1");
-    let home = setup.call("home", json!({ "cursor": null })).unwrap();
+    let home = setup.home();
     assert_eq!(home["rest"][0]["site"], "127.0.0.1");
     assert!(!format!("{added}{home}").contains("secret"));
 }
@@ -81,10 +80,6 @@ fn a_refresh_on_request_brings_what_is_new_and_tells_once() {
     assert_eq!(setup.changes(), before + 1);
 }
 
-fn refresh(window: &WebviewWindow<tauri::test::MockRuntime>) {
-    common::call(window, "refresh", json!({})).unwrap();
-}
-
 #[test]
 fn refreshes_asked_for_together_fetch_a_feed_once_at_a_time() {
     let setup = Setup::new();
@@ -95,7 +90,7 @@ fn refreshes_asked_for_together_fetch_a_feed_once_at_a_time() {
     let before = setup.hits("/slow");
     thread::scope(|scope| {
         for _ in 0..4 {
-            scope.spawn(|| refresh(&setup.window));
+            scope.spawn(|| call(&setup.window, "refresh", json!({})).unwrap());
         }
     });
     // The first one fetches. The others waited for it, and one of them may have asked too late.
@@ -123,11 +118,9 @@ fn the_app_refreshes_by_itself_when_it_starts() {
 
 #[test]
 fn articles_survive_a_restart() {
-    let mut setup = Setup::new();
+    let setup = Setup::new();
     setup.add("/feed", &rss("Pier", &item("Light", "", "Text")));
-    let folder = std::mem::replace(&mut setup.folder, Folder::new());
-    drop(setup);
-    let again = Setup::open(folder, || Ok(()));
+    let again = setup.restart();
     assert_eq!(again.titles(), ["Light"]);
 }
 

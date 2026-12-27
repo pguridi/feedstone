@@ -15,7 +15,7 @@ use feedstone_core::{
     pipeline::{load_full, subscribe},
     store::{Article, ContentSource, Store, StoreError},
 };
-use jiff::Timestamp;
+use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use tauri::{
     AppHandle, Manager, Runtime,
     async_runtime::{spawn, spawn_blocking},
@@ -31,7 +31,7 @@ use crate::{
 };
 
 /// Opens an address outside the app.
-pub type Browser = Box<dyn Fn(&Url) -> io::Result<()> + Send + Sync>;
+pub type Browser = Arc<dyn Fn(&Url) -> io::Result<()> + Send + Sync>;
 
 /// A page is not loaded again before this. The UI opens an article again when it hears that its page
 /// failed, and that must not go in circles.
@@ -51,7 +51,7 @@ pub struct Options {
 pub struct Connection {
     folder: Option<PathBuf>,
     fetcher: Arc<Fetcher>,
-    browser: Arc<Browser>,
+    browser: Browser,
     backend: Mutex<Option<Arc<Backend>>>,
 }
 
@@ -60,7 +60,7 @@ impl Connection {
         Connection {
             folder: options.folder,
             fetcher: Arc::new(options.fetcher),
-            browser: Arc::new(options.browser),
+            browser: options.browser,
             backend: Mutex::new(None),
         }
     }
@@ -120,7 +120,7 @@ pub struct Backend {
     pub(crate) fetcher: Arc<Fetcher>,
     pub(crate) refreshes: Refreshes,
     images: Images,
-    browser: Arc<Browser>,
+    browser: Browser,
     changed: Box<dyn Fn() + Send + Sync>,
     /// Without the pages that arrived.
     pages: Mutex<HashMap<Uuid, PageLoad>>,
@@ -131,7 +131,7 @@ impl Backend {
         store: Arc<Store>,
         images: PathBuf,
         fetcher: Arc<Fetcher>,
-        browser: Arc<Browser>,
+        browser: Browser,
         changed: Box<dyn Fn() + Send + Sync>,
     ) -> Self {
         Backend {
@@ -168,8 +168,8 @@ impl Backend {
         added.map(FeedInfo::from).ok_or(ErrorCode::NotFound)
     }
 
-    /// Answers with what is stored and marks it read. When the feed gave only an excerpt, a
-    /// page that is missing or outdated is loaded meanwhile, and the UI hears when that ends. Only an article with nothing to show waits.
+    /// Answers with what is stored and marks it read. When that is an excerpt, its page is loaded
+    /// meanwhile, and the UI hears when that ends. Only an article with nothing to show waits.
     pub async fn open_article(self: &Arc<Self>, id: &str) -> Result<ArticleView, ErrorCode> {
         let mut article = self.article(id)?;
         let id = article.id;
@@ -189,9 +189,7 @@ impl Backend {
 
     /// Whether to load the page of an article now. If so, the load counts as started.
     fn starts_loading(&self, article: &Article) -> bool {
-        // The text of a feed is cleaner than that of a page, so a full one is enough.
-        let needs_page = lacks_page(article) || article.feed_is_excerpt && article.page_outdated;
-        if !needs_page || article.link.is_none() {
+        if !needs_page(article) || article.link.is_none() {
             return false;
         }
         let mut pages = lock(&self.pages);
@@ -207,8 +205,8 @@ impl Backend {
     async fn load_page(&self, id: Uuid) {
         let load = || load_full(id, &self.fetcher, &self.store);
         let mut loaded = load().await;
-        // The feed may have given the article another link meanwhile.
-        if loaded.is_ok() && self.stored(id).is_ok_and(|article| lacks_page(&article)) {
+        // The feed may have changed the article meanwhile.
+        if loaded.is_ok() && self.stored(id).is_ok_and(|article| needs_page(&article)) {
             loaded = load().await;
         }
         let mut pages = lock(&self.pages);
@@ -237,18 +235,7 @@ impl Backend {
 
     /// Deletes old images, except those of saved articles. It takes a while.
     pub fn clean(&self, now: Timestamp) -> Result<(), ErrorCode> {
-        let mut saved = Vec::new();
-        let mut cursor = None;
-        loop {
-            let page = self.store.saved(cursor)?;
-            saved.extend(page.items.iter().map(|article| article.id));
-            cursor = page.next;
-            if cursor.is_none() {
-                break;
-            }
-        }
-        let cleaned = self.images.clean(&saved, now);
-        cleaned.map_err(|_| ErrorCode::Storage)
+        self.images.clean(now).map_err(|_| ErrorCode::Storage)
     }
 
     /// Opens the link at a position in `ArticleView::links`, but only if it still is `url`: the
@@ -297,9 +284,16 @@ pub fn parse_id(id: &str) -> Result<Uuid, ErrorCode> {
     id.parse().map_err(|_| ErrorCode::NotFound)
 }
 
-/// Whether there is only an excerpt from the feed.
-fn lacks_page(article: &Article) -> bool {
-    article.feed_is_excerpt && article.content_source == ContentSource::Feed
+/// Whether the feed gave only an excerpt, and the page for it is missing or outdated. The text of a
+/// feed is cleaner than that of a page, so a full one is enough.
+fn needs_page(article: &Article) -> bool {
+    let has_page = article.content_source == ContentSource::Page && !article.page_outdated;
+    article.feed_is_excerpt && !has_page
+}
+
+/// The day where the user is.
+pub fn local_day(now: Timestamp) -> Date {
+    TimeZone::system().to_datetime(now).date()
 }
 
 /// Opens an address in the user's browser or mail app. The address is passed to the system as it

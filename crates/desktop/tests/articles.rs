@@ -36,6 +36,13 @@ fn open(setup: &Setup, article: &str) -> Value {
         .unwrap()
 }
 
+/// Opens an article, and waits until the UI hears that its page arrived or failed.
+fn open_and_wait(setup: &Setup, article: &str) {
+    let before = setup.changes();
+    open(setup, article);
+    until("the UI hears of it", || setup.changes() > before);
+}
+
 fn has(view: &Value, text: &str) -> bool {
     view["blocks"].to_string().contains(text)
 }
@@ -65,8 +72,7 @@ fn a_page_that_fails_leaves_the_article_and_says_why_once() {
     let (setup, article) = setup("The excerpt.");
     setup.serve("/post", ResponseTemplate::new(503));
     let before = setup.changes();
-    open(&setup, &article);
-    until("the failure is told", || setup.changes() > before);
+    open_and_wait(&setup, &article);
     // The UI opens it again when it hears of the change, and that must not go in circles.
     for _ in 0..3 {
         let view = open(&setup, &article);
@@ -112,7 +118,7 @@ fn an_article_without_a_link_has_no_page_to_miss() {
 fn opening_an_article_marks_it_read() {
     let (setup, article) = setup("The excerpt.");
     let is_read = || {
-        let home = setup.call("home", json!({ "cursor": null })).unwrap();
+        let home = setup.home();
         home["rest"][0]["read"].clone()
     };
     assert_eq!(is_read(), false);
@@ -165,9 +171,7 @@ fn a_link_to_something_else_says_what_it_is() {
         setup.serve("/", html(&other));
         setup.serve("/login", html(&other));
         setup.serve("/post", answer);
-        let before = setup.changes();
-        open(&setup, &article);
-        until("the failure is told", || setup.changes() > before);
+        open_and_wait(&setup, &article);
         let view = open(&setup, &article);
         assert!(has(&view, "The excerpt."));
         assert_eq!(view["pageError"], code);

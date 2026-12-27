@@ -435,7 +435,7 @@ async fn at_most_six_images_are_fetched_at_once() {
 }
 
 #[tokio::test]
-async fn images_are_kept_for_30_days_and_for_longer_in_kept_articles() {
+async fn images_are_kept_for_30_days_and_for_longer_in_saved_articles() {
     let cache = Cache::new().await;
     let (kept, other) = (cache.article("kept"), cache.article("other"));
     let only_other = cache.serve("/other.png", &png(20, 10)).await;
@@ -444,13 +444,15 @@ async fn images_are_kept_for_30_days_and_for_longer_in_kept_articles() {
         cache.images.get(article, src).await.unwrap();
     }
 
-    cache.images.clean(&[], in_days(29)).unwrap();
+    cache.images.clean(in_days(29)).unwrap();
     assert_eq!(cache.files().len(), 2);
-    cache.images.clean(&[kept], in_days(31)).unwrap();
+    cache.store.set_saved(kept, true).unwrap();
+    cache.images.clean(in_days(31)).unwrap();
     assert_eq!(cache.files().len(), 1);
     cache.images.get(kept, &shared).await.unwrap();
     assert_eq!(cache.requests().await, 2);
-    cache.images.clean(&[], in_days(31)).unwrap();
+    cache.store.set_saved(kept, false).unwrap();
+    cache.images.clean(in_days(31)).unwrap();
     assert!(cache.files().is_empty());
 }
 
@@ -458,7 +460,7 @@ async fn images_are_kept_for_30_days_and_for_longer_in_kept_articles() {
 async fn cleaning_removes_only_its_own_lost_files() {
     let cache = Cache::new().await;
     // Before the first image there is no folder.
-    cache.images.clean(&[], in_days(0)).unwrap();
+    cache.images.clean(in_days(0)).unwrap();
 
     let article = cache.article("a");
     let src = cache.serve("/a.png", &png(20, 10)).await;
@@ -471,9 +473,9 @@ async fn cleaning_removes_only_its_own_lost_files() {
     }
 
     // They may belong to a fetch that is still running.
-    cache.images.clean(&[], in_days(0)).unwrap();
+    cache.images.clean(in_days(0)).unwrap();
     assert_eq!(cache.files().len(), 4);
-    cache.images.clean(&[], in_days(2)).unwrap();
+    cache.images.clean(in_days(2)).unwrap();
     assert_eq!(cache.files().len(), 2);
     assert!(foreign.exists());
 }

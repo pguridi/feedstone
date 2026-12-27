@@ -1,12 +1,12 @@
 //! The commands of the contract. They check what the UI sends, and answer with data or a code.
 
 use feedstone_core::{home::Cursor, settings::Settings, store::Store};
-use jiff::{Timestamp, civil::Date, tz::TimeZone};
+use jiff::Timestamp;
 use tauri::{AppHandle, Runtime};
 
 use crate::{
     api::{ArticleView, ErrorCode, FeedInfo, Home, Page},
-    backend::{backend, parse_id},
+    backend::{backend, local_day, parse_id},
     menu,
     refresh::Which,
 };
@@ -15,10 +15,10 @@ type Answer<T> = Result<T, ErrorCode>;
 
 #[tauri::command(async)]
 pub fn home<R: Runtime>(app: AppHandle<R>, cursor: Option<String>) -> Answer<Home> {
-    let (now, today) = (Timestamp::now(), today());
+    let now = Timestamp::now();
     let home = backend(&app)?
         .store
-        .home(now, today, parse_cursor(cursor)?)?;
+        .home(now, local_day(now), parse_cursor(cursor)?)?;
     Ok(home.into())
 }
 
@@ -30,14 +30,9 @@ pub fn saved<R: Runtime>(app: AppHandle<R>, cursor: Option<String>) -> Answer<Pa
 
 #[tauri::command(async)]
 pub fn more_priority<R: Runtime>(app: AppHandle<R>) -> Answer<Home> {
-    let store = &backend(&app)?.store;
-    Ok(store.more_priority(Timestamp::now(), today())?.into())
-}
-
-/// The day where the user is.
-pub fn today() -> Date {
-    let zone = TimeZone::system();
-    zone.to_datetime(Timestamp::now()).date()
+    let now = Timestamp::now();
+    let home = backend(&app)?.store.more_priority(now, local_day(now))?;
+    Ok(home.into())
 }
 
 fn parse_cursor(cursor: Option<String>) -> Answer<Option<Cursor>> {

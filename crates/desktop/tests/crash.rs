@@ -19,7 +19,7 @@ fn saves_until_it_is_killed() {
         return;
     };
     let setup = Setup::open(Folder(folder.into()), || Ok(()));
-    for feed in 0.. {
+    for feed in 0..100_000 {
         let items: String = (0..50)
             .map(|n| {
                 item(

@@ -13,7 +13,7 @@ mod window;
 pub use backend::{Browser, Options, open_in_browser};
 pub use menu::with_menu;
 
-use std::{collections::HashSet, panic};
+use std::{collections::HashSet, panic, sync::Arc};
 
 use backend::{Connection, backend};
 use feedstone_core::fetch::Fetcher;
@@ -76,7 +76,7 @@ pub fn run() {
         folder: None,
         // No private address is allowed.
         fetcher: Fetcher::new(HashSet::new()),
-        browser: Box::new(open_in_browser),
+        browser: Arc::new(open_in_browser),
     };
     build(with_menu(Builder::default()), options)
         .expect("the app starts")

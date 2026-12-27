@@ -10,7 +10,10 @@ use tauri::{
 };
 use uuid::Uuid;
 
-use crate::backend::{Backend, backend};
+use crate::{
+    backend::{Backend, backend},
+    window::MAIN,
+};
 
 /// Adds the address scheme to the app.
 pub fn serve<R: Runtime>(builder: Builder<R>) -> Builder<R> {
@@ -55,7 +58,7 @@ async fn respond(
 /// The article and number a request asks for. There is one way to write each address.
 fn requested(window: &str, request: &Request<Vec<u8>>) -> Option<(Uuid, usize)> {
     let uri = request.uri();
-    if window != "main" || request.method() != Method::GET {
+    if window != MAIN || request.method() != Method::GET {
         return None;
     }
     let (article, number) = uri.path().strip_prefix('/')?.split_once('/')?;
@@ -74,9 +77,8 @@ mod tests {
         fetch::Fetcher,
         store::{NewItem, Saved, Store},
     };
-    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
-
     use jiff::{SignedDuration, Timestamp};
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
     use super::*;
 
@@ -142,7 +144,7 @@ mod tests {
                     store,
                     folder.join("images"),
                     fetcher,
-                    Arc::new(Box::new(|_| Ok(()))),
+                    Arc::new(|_: &url::Url| Ok(())),
                     Box::new(|| {}),
                 ),
                 folder,

@@ -4,6 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
+use crate::window::is_shown;
+
 /// Whether something changed while the window was hidden.
 #[derive(Default)]
 pub struct Missed(AtomicBool);
@@ -11,10 +13,7 @@ pub struct Missed(AtomicBool);
 /// The UI loads Home again when it hears this, and Home picks articles for the day. So a hidden
 /// window hears it only when it is shown, or picks would be used up unseen.
 pub fn tell<R: Runtime>(app: &AppHandle<R>) {
-    let is_shown = app.get_webview_window("main").is_none_or(|window| {
-        window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false)
-    });
-    if is_shown {
+    if is_shown(app) {
         send(app);
     } else {
         app.state::<Missed>().0.store(true, Ordering::Relaxed);

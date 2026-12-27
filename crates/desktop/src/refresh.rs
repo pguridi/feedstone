@@ -24,8 +24,7 @@ use uuid::Uuid;
 
 use crate::{
     api::ErrorCode,
-    backend::{Backend, backend},
-    commands::today,
+    backend::{Backend, backend, local_day},
 };
 
 const AT_ONCE: usize = 6;
@@ -74,11 +73,13 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
 }
 
 impl Backend {
-    /// Refreshes feeds, closes the day on which that began, and tells the UI once. One that fails keeps its error for the list of feeds.
+    /// Refreshes feeds, closes the day on which that began, and tells the UI once. A feed that fails
+    /// keeps its error for the list of feeds.
     pub async fn refresh(&self, which: Which) -> Result<(), ErrorCode> {
         let asked = Instant::now();
         let mut fetched = self.refreshes.0.lock().await;
-        let (now, day) = (Timestamp::now(), today());
+        let now = Timestamp::now();
+        let day = local_day(now);
         let mut feeds = Vec::new();
         for feed in self.store.feeds()? {
             // Another refresh may have fetched it while this one waited.
