@@ -697,8 +697,10 @@ impl Converter<'_> {
         if link.is_empty() {
             return None;
         }
-        let length = self.base.as_str().len() + link.len();
-        if !self.budget.spend(length) {
+        // Making a host name ASCII compares its letters with each other.
+        let host = host_length(link);
+        let work = self.base.as_str().len() + link.len() + host * host / 64;
+        if !self.budget.spend(work) {
             return None;
         }
         let url = self.base.join(link).ok()?;
@@ -895,6 +897,19 @@ impl Converter<'_> {
             _ => frame.blocks.push(block),
         }
     }
+}
+
+/// The length of the part where a link has its host, if it has one.
+fn host_length(link: &str) -> usize {
+    const ENDS: [char; 4] = ['/', '\\', '?', '#'];
+    let rest = match link.split_once(':') {
+        Some((scheme, rest)) if !scheme.contains(ENDS) => rest,
+        _ => link,
+    };
+    // Line ends and tabs between the slashes are ignored.
+    let start = |c: char| matches!(c, '/' | '\\') || c.is_ascii_whitespace();
+    let rest = rest.trim_start_matches(start);
+    rest.find(ENDS).unwrap_or(rest.len())
 }
 
 fn attribute<'a>(element: &'a Element, name: &str) -> Option<&'a str> {

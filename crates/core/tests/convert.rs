@@ -741,6 +741,26 @@ fn stored_links_are_limited() {
 }
 
 #[test]
+fn long_international_host_names_are_limited() {
+    let links = |host: &str| {
+        let link = |n| format!("<a href=//{host}/{n}>x</a>");
+        let html: String = (0..300).map(link).collect();
+        let kind = quickly(|| kinds(&html)).remove(0);
+        let BlockKind::Paragraph { text } = kind else {
+            panic!("not a paragraph");
+        };
+        let is_link = |inline: &&Inline| matches!(inline, Inline::Link { .. });
+        text.iter().filter(is_link).count()
+    };
+    assert_eq!(links("münchen.example"), 300);
+    // Turning one into ASCII compares its letters with each other.
+    let letters = ('\u{4e00}'..'\u{9fff}').step_by(7).take(950);
+    let host: String = letters.collect();
+    assert!(links(&host) < 150);
+    assert!(links(&format!("\t/{host}")) < 150);
+}
+
+#[test]
 fn a_long_link_is_not_copied_after_the_limit() {
     let long = "x".repeat(4_000_000);
     let html = format!(
