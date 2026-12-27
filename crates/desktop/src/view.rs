@@ -153,7 +153,7 @@ mod tests {
     use feedstone_core::blocks::{Cell, VideoRef};
     use feedstone_core::extract::metadata::{Metadata, Origin};
     use feedstone_core::extract::tags::clean_tags;
-    use feedstone_core::store::ContentSource;
+    use feedstone_core::store::{ContentSource, FeedVersion};
     use uuid::Uuid;
 
     use super::*;
@@ -283,12 +283,17 @@ mod tests {
             link: Some(url("https://a.example/post")),
             content_source: ContentSource::Page,
             page_outdated: false,
+            feed_version: FeedVersion::default(),
             metadata,
             tags: clean_tags(["Rust".to_owned()]),
             blocks: vec![image(
                 "https://i.example/1",
                 vec![link("https://a.example/1")],
             )],
+            is_excerpt: false,
+            site: "The feed".into(),
+            saved: true,
+            done: false,
         }
     }
 

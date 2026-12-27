@@ -12,6 +12,7 @@ use super::{StoreError, make_private};
 /// one that has been released.
 pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("sql/001_initial.sql"),
+    include_str!("sql/002_home.sql"),
     include_str!("sql/003_images.sql"),
 ];
 
@@ -73,10 +74,9 @@ fn backup_path(path: &Path, version: usize) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use rusqlite::config::DbConfig;
-    use url::Url;
     use uuid::Uuid;
 
-    use super::super::Store;
+    use super::super::{Id, Store};
     use super::*;
 
     const ADDS_COLUMN: &str = "ALTER TABLE feed ADD COLUMN extra TEXT NOT NULL DEFAULT 'new';";
@@ -118,10 +118,26 @@ mod tests {
         }
     }
 
-    /// Adds the one feed of these tests, or finds it.
+    /// Adds the one feed of these tests, or finds it. In SQL, because `Store::add_feed` needs the
+    /// newest schema.
     fn add_feed(store: &Store) -> Uuid {
-        let link = Url::parse("https://a.example/feed").unwrap();
-        store.add_feed(&link, "A").unwrap()
+        let conn = store.conn();
+        let new = Id(Uuid::now_v7());
+        conn.execute(
+            "INSERT INTO feed (id, url, title) VALUES (?1, 'https://a.example/feed', 'A')
+             ON CONFLICT DO NOTHING",
+            [&new],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO subscription (id, feed_id, updated_at, device_id)
+             SELECT ?1, feed.id, '', device.id FROM feed, device WHERE true
+             ON CONFLICT DO NOTHING",
+            [&new],
+        )
+        .unwrap();
+        let id = conn.query_row("SELECT id FROM feed", [], |row| row.get::<_, Id>(0));
+        id.unwrap().0
     }
 
     #[test]
