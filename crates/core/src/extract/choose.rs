@@ -84,7 +84,7 @@ fn is_bot_check(page: &[Block]) -> bool {
 }
 
 /// Letters and digits only, because spaces and marks change on the way.
-fn letters(text: &str) -> String {
+pub(crate) fn letters(text: &str) -> String {
     let letters = text.chars().filter(|c| c.is_alphanumeric());
     letters.flat_map(char::to_lowercase).collect()
 }

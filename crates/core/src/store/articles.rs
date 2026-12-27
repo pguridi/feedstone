@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::{Id, Link, Store, StoreError, Time, collect_readable, not_found, readable};
 use crate::blocks::{BLOCK_FORMAT, Block};
-use crate::extract::choose::{Extracted, more_complete};
+use crate::extract::choose::{Extracted, letters, more_complete};
 use crate::extract::metadata::{
     Metadata, Sourced, count_words, merge, sort_date, without_tracking,
 };
@@ -95,16 +95,18 @@ pub fn normalize_link(url: &Url) -> String {
 }
 
 impl Store {
-    /// Saves an item. Its article is the one of an item of the same feed that has
-    /// - the same ID, unless the link, title and date all differ: then the feed used the ID again
-    ///   for another story;
-    /// - or the same link and title, because feeds change IDs. Not when the dates differ, because
-    ///   all episodes of a podcast may have one link and one title.
+    /// Saves an item. Its article is that of an item of the same feed, the first that has
+    /// 1. the same ID and clearly the same story: the same title, or the same link and date;
+    /// 2. the same link and title, because feeds change IDs. Not when the dates differ, because
+    ///    all episodes of a podcast may have one link and one title;
+    /// 3. the same ID, unless the link, title and date all differ: then the feed used the ID again
+    ///    for another story.
     ///
     /// Other feeds are never matched, so none can replace another's article.
     ///
     /// Only what the feed says is replaced. When it changed, the article's page becomes outdated.
-    /// Text that shrinks to less than half is kept, because the feed probably cut it.
+    /// Text of the same story that shrinks to less than half is kept, because the feed probably cut
+    /// it.
     pub fn save_item(&self, item: NewItem) -> Result<Saved, StoreError> {
         let feed = Id(item.feed_id);
         let link = item.link.as_ref().map(Url::as_str);
@@ -118,17 +120,19 @@ impl Store {
         // Always the newest item, because older ones may hold what the feed said long ago.
         let same_key = find_item(
             &tx,
-            "SELECT id, article_id, fingerprint FROM item
+            "SELECT id, article_id, fingerprint,
+                 ifnull(title_key = ?4, 0) OR ifnull(normalized_link = ?3 AND published = ?5, 0)
+                     AS same_story
+             FROM item
              WHERE feed_id = ?1 AND item_key = ?2
                  AND NOT ifnull(normalized_link <> ?3 AND title_key <> ?4 AND published <> ?5, 0)
-             ORDER BY id DESC
+             ORDER BY same_story DESC, id DESC
              LIMIT 1",
             params![feed, item.item_key, normalized_link, title_key, published],
         )?;
-        let own_row = same_key.as_ref().map(|known| known.row);
-        let known = match same_key {
-            Some(known) => Some(known),
-            None => find_by_link(
+        let by_link = match &same_key {
+            Some(known) if known.same_story => None,
+            _ => find_by_link(
                 &tx,
                 &feed,
                 normalized_link.as_deref(),
@@ -136,6 +140,12 @@ impl Store {
                 &published,
             )?,
         };
+        // The row of another item with this ID stays as it is.
+        let own_row = match by_link {
+            Some(_) => None,
+            None => same_key.as_ref().map(|known| known.row),
+        };
+        let known = by_link.or(same_key);
 
         let saved = match &known {
             None => Saved::Created(Uuid::now_v7()),
@@ -150,7 +160,7 @@ impl Store {
             )?
             .execute(params![Id(id), Time(Timestamp::now())])?;
         }
-        let stored = match known {
+        let stored = match &known {
             Some(_) => readable(version(&tx, id, ContentSource::Feed))?.flatten(),
             None => None,
         };
@@ -167,7 +177,9 @@ impl Store {
                     text: item.text,
                 },
             };
-            if let Some(stored) = stored {
+            if let Some(stored) = stored
+                && known.is_some_and(|known| known.same_story)
+            {
                 version.keep_longer_text(stored);
             }
             save_version(&tx, id, ContentSource::Feed, &version)?;
@@ -363,6 +375,8 @@ struct KnownItem {
     row: i64,
     article: Uuid,
     fingerprint: i64,
+    /// Whether it is clearly the same story, and not another one with the same ID.
+    same_story: bool,
 }
 
 fn find_item(
@@ -376,6 +390,7 @@ fn find_item(
                 row: row.get(0)?,
                 article: row.get::<_, Id>(1)?.0,
                 fingerprint: row.get(2)?,
+                same_story: row.get(3)?,
             })
         })
         .optional()
@@ -392,7 +407,7 @@ fn find_by_link(
     let with_date = |date: &Option<Time>| {
         find_item(
             conn,
-            "SELECT id, article_id, fingerprint FROM item
+            "SELECT id, article_id, fingerprint, true FROM item
              WHERE feed_id = ?1 AND normalized_link = ?2 AND title_key = ?3 AND published IS ?4
              ORDER BY id DESC
              LIMIT 1",
@@ -408,7 +423,7 @@ fn find_by_link(
         Some(_) => with_date(&None),
         None => find_item(
             conn,
-            "SELECT id, article_id, fingerprint FROM item
+            "SELECT id, article_id, fingerprint, true FROM item
              WHERE feed_id = ?1 AND normalized_link = ?2 AND title_key = ?3
              ORDER BY id DESC
              LIMIT 1",
@@ -427,11 +442,11 @@ struct Version {
 }
 
 impl Version {
-    /// Keeps the stored text when less than half of its words are left: the feed probably cut it.
+    /// Keeps the stored text when less than half of it is left: the feed probably cut it.
     fn keep_longer_text(&mut self, stored: Version) {
-        let words = count_words(&stored.content.text);
-        if count_words(&self.content.text).saturating_mul(2) < words {
-            self.metadata.word_count = words;
+        let length = |version: &Version| letters(&version.content.text).len();
+        if length(self) * 2 < length(&stored) {
+            self.metadata.word_count = count_words(&stored.content.text);
             self.block_format = stored.block_format;
             self.content = stored.content;
         }

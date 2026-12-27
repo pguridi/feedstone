@@ -664,3 +664,60 @@ async fn errors_do_not_repeat_the_link() {
     let error = site.subscribe("/feed?token=secret").await.unwrap_err();
     assert!(!format!("{error:?} {error}").contains("secret"));
 }
+
+/// Three stories, the second undated, as a feed lists them. `link` gives the page of each.
+fn stories(id: &str, link: fn(&str) -> String) -> [String; 3] {
+    let days = [Some("21"), None, Some("23")];
+    let mut n = 0;
+    ["a", "b", "c"].map(|name| {
+        let date = days[n].map_or(String::new(), |day| {
+            format!("<pubDate>{day} Dec 2026 08:00:00 GMT</pubDate>")
+        });
+        n += 1;
+        let link = link(name);
+        format!(
+            "<item>{id}<title>Story {name}</title><link>{link}</link>{date}
+             <description>Text of {name}</description></item>"
+        )
+    })
+}
+
+#[tokio::test]
+async fn stories_with_one_id_or_link_are_neither_lost_nor_doubled() {
+    let shared_id = r#"<guid isPermaLink="false">same</guid>"#;
+    let own_page: fn(&str) -> String = |name| format!("https://news.example/{name}");
+    let one_page: fn(&str) -> String = |_| "https://news.example/".into();
+    for (case, id, link) in [
+        ("one ID", shared_id, own_page),
+        ("one ID and one link", shared_id, one_page),
+        ("one link and no ID", "", one_page),
+    ] {
+        let [a, b, c] = stories(id, link);
+        let all = rss(&[&*a, &b, &c].concat());
+        let (site, feed) = Site::subscribed(&all).await;
+        let ids = || {
+            let latest = site.store.latest(100).unwrap();
+            let ids: HashSet<Uuid> = latest.iter().map(|one| one.id).collect();
+            ids
+        };
+        let first = ids();
+        assert_eq!(first.len(), 3, "{case}");
+
+        // Together, one at a time, in another order, and together again.
+        let alone = [rss(&a), rss(&b), rss(&c), rss(&b), rss(&a)];
+        let turned = rss(&[&*c, &b, &a].concat());
+        let refreshes = [vec![all.clone(); 3], alone.to_vec(), vec![turned, all]].concat();
+        for (n, xml) in refreshes.iter().enumerate() {
+            site.reset().await;
+            site.serve("/feed", feed_response(xml)).await;
+            let refresh = site.refresh(feed).await.unwrap();
+            assert_eq!((refresh.created, refresh.updated), (0, 0), "{case}, {n}");
+            assert_eq!(ids(), first, "{case}, {n}");
+        }
+        for id in first {
+            let title = site.article(id).metadata.title.unwrap().value;
+            let name = title.strip_prefix("Story ").unwrap();
+            assert_eq!(site.text(id), format!("Text of {name}"), "{case}");
+        }
+    }
+}

@@ -1,7 +1,7 @@
 //! RSS, Atom and JSON Feed.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use feed_rs::model::{Entry, Feed, FeedType, Link, MediaObject, Person, Text};
 use feed_rs::parser::Builder;
@@ -18,7 +18,7 @@ use super::{ParsedFeed, ParsedItem, Source, SourceError};
 use crate::blocks::{Block, plain_text};
 use crate::extract::convert::convert_html;
 use crate::extract::metadata::{
-    ArticleDate, FeedValues, feed_metadata, start_of, web_link, without_tracking,
+    ArticleDate, FeedValues, Metadata, feed_metadata, start_of, web_link, without_tracking,
 };
 use crate::fetch::{Request, Response};
 use crate::hash::fnv1a;
@@ -116,8 +116,10 @@ impl Source for FeedSource {
             feed: &feed,
         };
         let items = entries.into_iter().map(|entry| channel.item(entry));
+        let mut items: Vec<_> = items.collect();
+        tell_apart(&mut items);
         Ok(ParsedFeed {
-            items: items.collect(),
+            items,
             // Some feeds give their own address as the site's.
             site: main_link(&feed.links, url).filter(|site| site != url),
             title: channel.title,
@@ -238,11 +240,7 @@ impl Channel<'_> {
             (id, true) => format!("{id} {}", rest()),
             (id, false) => id.to_string(),
         };
-        if key.len() <= MAX_KEY {
-            return key;
-        }
-        let hash = format!(" {:016x}", fnv1a(key.as_bytes()));
-        start_of(&key, MAX_KEY - hash.len()).to_string() + &hash
+        limited(key)
     }
 
     fn is_rss(&self) -> bool {
@@ -260,6 +258,32 @@ impl Channel<'_> {
             _ => None,
         }
     }
+}
+
+/// Adds the date and the title to keys that several items have, such as the episodes of a podcast
+/// that all link to one page.
+fn tell_apart(items: &mut [ParsedItem]) {
+    let mut counts = HashMap::new();
+    for item in &*items {
+        *counts.entry(item.key.clone()).or_insert(0) += 1;
+    }
+    for item in items.iter_mut().filter(|item| counts[&item.key] > 1) {
+        let Metadata {
+            title, published, ..
+        } = &item.metadata;
+        let date = published.as_ref().map(|date| date.value.at.to_string());
+        let title = title.as_ref().map(|title| title.value.as_str());
+        let (date, title) = (date.unwrap_or_default(), title.unwrap_or_default());
+        item.key = limited(format!("{} {date} {title}", item.key));
+    }
+}
+
+fn limited(key: String) -> String {
+    if key.len() <= MAX_KEY {
+        return key;
+    }
+    let hash = format!(" {:016x}", fnv1a(key.as_bytes()));
+    start_of(&key, MAX_KEY - hash.len()).to_string() + &hash
 }
 
 fn id(entry: &Entry) -> &str {
