@@ -1,11 +1,18 @@
 import { Component, type ReactNode } from "react";
 
-/** Shows `fallback` when its content cannot be drawn, so that the rest of the window stays. */
-export class Boundary extends Component<{ fallback: ReactNode; children: ReactNode }, { broken: boolean }> {
+type Props = { content: unknown; fallback: ReactNode; children: ReactNode };
+
+/** Shows `fallback` when `content` cannot be drawn, so that the rest of the window stays. */
+export class Boundary extends Component<Props, { broken: boolean }> {
   state = { broken: false };
 
   static getDerivedStateFromError() {
     return { broken: true };
+  }
+
+  /** Other content gets another try. */
+  componentDidUpdate({ content }: Props) {
+    if (this.state.broken && content !== this.props.content) this.setState({ broken: false });
   }
 
   render() {

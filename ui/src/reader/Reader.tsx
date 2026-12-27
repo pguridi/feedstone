@@ -1,6 +1,6 @@
 import { cn } from "cn";
 import { ArrowLeftIcon } from "lucide-react";
-import { type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { ArticleView, ErrorCode } from "@/api";
@@ -25,12 +25,23 @@ type Props = {
 
 type Result = { id: string; article?: ArticleView; error?: ErrorCode };
 
+/** Not when they cannot be compared: an attack can be nested too deep for that. */
+function isSame(a: Result, b: Result) {
+  try {
+    return JSON.stringify(a) === JSON.stringify(b);
+  } catch {
+    return false;
+  }
+}
+
 /** One article with its toolbar. It fills its parent and scrolls by itself. */
 export function Reader({ articleId, actions, onBack }: Props) {
   const { t } = useTranslation();
   const api = useApi();
   const { reading, readingFailed, change } = useSettings();
   const [latest, setLatest] = useState<Result>();
+  /** The same as `latest`, to compare an answer with before anything is touched. */
+  const answered = useRef<Result>(undefined);
   const [attempt, setAttempt] = useState(0);
   /** The link with the focus, and the one that shows its address in the corner. */
   const pointed = useRef<{ focus?: ShowIn | null; shown?: ShowIn | null }>({});
@@ -39,19 +50,21 @@ export function Reader({ articleId, actions, onBack }: Props) {
   const [failedIn, setFailedIn] = useState<string>();
   const surface = useRef<HTMLElement>(null);
   const toolbar = useRef<HTMLDivElement>(null);
+  /** Where the toolbar ends and the text begins. */
+  const edge = useCallback(() => toolbar.current!.getBoundingClientRect().bottom, []);
   const titleId = useId();
 
   useEffect(() => {
     let current = true;
     let loading = false;
     let changed = false;
-    const show = (result: Result) =>
-      setLatest((shown) => {
-        if (shown?.id !== result.id) return result;
-        // An article that is already on the screen is better than an error.
-        const isBetter = shown.article && result.error;
-        return isBetter || JSON.stringify(shown) === JSON.stringify(result) ? shown : result;
-      });
+    const show = (result: Result) => {
+      const shown = answered.current;
+      // An article that is already on the screen is better than an error.
+      if (shown?.id === articleId && ((shown.article && result.error) || isSame(shown, result))) return;
+      answered.current = result;
+      keepReading(surface.current!, edge(), () => flushSync(() => setLatest(result)));
+    };
     const load = async () => {
       changed = true;
       if (loading) return;
@@ -63,7 +76,7 @@ export function Reader({ articleId, actions, onBack }: Props) {
           (error: ErrorCode): Result => ({ id: articleId, error }),
         );
         if (!current) return;
-        keepReading(surface.current!, toolbar.current!.getBoundingClientRect().bottom, () => flushSync(() => show(result)));
+        show(result);
       }
       loading = false;
     };
@@ -76,7 +89,7 @@ export function Reader({ articleId, actions, onBack }: Props) {
       pointed.current = {};
       setFailedIn(undefined);
     };
-  }, [api, articleId, attempt]);
+  }, [api, articleId, attempt, edge]);
 
   const result = latest?.id === articleId ? latest : undefined;
   const article = reading && result?.article;
@@ -128,17 +141,17 @@ export function Reader({ articleId, actions, onBack }: Props) {
       keepPlace: (element, resize) => {
         const scroller = surface.current!;
         const before = element.getBoundingClientRect();
-        const top = scroller.getBoundingClientRect().top + toolbar.current!.offsetHeight;
-        if (before.top >= top) return resize();
+        if (before.top >= edge()) return resize();
         // Read before: when the page gets shorter, the browser itself moves a place near its end.
         const place = scroller.scrollTop;
         flushSync(resize);
         scroller.scrollTop = place + element.getBoundingClientRect().height - before.height;
       },
     };
-  }, [api, articleId]);
+  }, [api, articleId, edge]);
 
   const retry = () => {
+    answered.current = undefined;
     setLatest(undefined);
     setAttempt((n) => n + 1);
   };
@@ -170,6 +183,7 @@ export function Reader({ articleId, actions, onBack }: Props) {
       {article && (
         <>
           <Boundary
+            content={article}
             fallback={<Failure code="storage" onRetry={retry} onOpenOriginal={article.url ? articleActions.openOriginal : undefined} />}
           >
             <Article article={article} titleId={titleId} reading={reading} actions={articleActions} />

@@ -3,6 +3,9 @@ const topOf = (element: Element) => element.getBoundingClientRect().top;
 /** An element on the screen. With a text, it only counts afterwards if it still has that text. */
 type Anchor = { element: Element; top: number; text?: string | null };
 
+/** Blocks to try when the first one is gone: one of them will still be there. */
+const FOLLOWING = 20;
+
 /** What is at the top of the screen, the best to hold on to first. */
 function anchorsBelow(edge: number, article: Element): Anchor[] {
   const path: Element[] = [];
@@ -11,15 +14,16 @@ function anchorsBelow(edge: number, article: Element): Anchor[] {
   // The body or the header, and one of its blocks.
   const [part, block, ...inner] = path;
   if (!part) return [];
-  const following: Element[] = [];
-  for (let one = block?.nextElementSibling; one && following.length < 20; one = one.nextElementSibling) following.push(one);
-  const withText = (element: Element) => ({ element, top: topOf(element), text: element.textContent });
+  const hold = (element: Element, text?: string | null): Anchor => ({ element, top: topOf(element), text });
+  const withText = (element: Element) => hold(element, element.textContent);
+  const blocks = [...part.children];
+  const after = block ? blocks.indexOf(block) + 1 : blocks.length;
   return [
     ...inner.reverse().map(withText),
     // A block that goes on is still the one being read.
-    ...(block ? [{ element: block, top: topOf(block) }] : []),
-    ...following.map(withText),
-    { element: part, top: topOf(part) },
+    ...(block ? [hold(block)] : []),
+    ...blocks.slice(after, after + FOLLOWING).map(withText),
+    hold(part),
   ];
 }
 
@@ -31,8 +35,7 @@ export function keepReading(scroller: HTMLElement, edge: number, change: () => v
   const article = scroller.querySelector("article");
   // At the top people see the beginning, also a new one.
   const anchors = article && scroller.scrollTop > 0 ? anchorsBelow(edge, article) : [];
-  const focused = document.activeElement;
-  const hadFocus = focused !== null && scroller.contains(focused);
+  const focused = scroller.contains(document.activeElement) && document.activeElement;
   const selection = document.getSelection();
   const selected = selection && !selection.isCollapsed && scroller.contains(selection.anchorNode) && {
     text: selection.toString(),
@@ -46,7 +49,7 @@ export function keepReading(scroller: HTMLElement, edge: number, change: () => v
     const moved = topOf(anchor.element) - anchor.top;
     if (moved !== 0) scroller.scrollTop += moved;
   }
-  if (hadFocus && !focused.isConnected) scroller.focus({ preventScroll: true });
+  if (focused && !focused.isConnected) scroller.focus({ preventScroll: true });
   if (selected && selection.toString() !== selected.text) restore(selection, selected);
 }
 

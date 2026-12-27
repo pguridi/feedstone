@@ -1,11 +1,22 @@
-import type { Block } from "@/api";
+import type { Block, BlockKind } from "@/api";
+
+const kindOf = (kind: BlockKind) => (typeof kind === "string" ? kind : Object.keys(kind)[0]);
+
+/** All words of a block, without the names and addresses around them. */
+function wordsOf(kind: BlockKind): string {
+  const words: string[] = [];
+  JSON.stringify(kind, (key, value: unknown) => {
+    if (/^(text|code)$/i.test(key) && typeof value === "string") words.push(value);
+    return value;
+  });
+  return words.join("");
+}
 
 /** Two versions of a block, as when a sentence that was cut goes on: half of the shorter is the same. */
-function isAlike(a: string, b: string) {
-  const half = Math.min(a.length, b.length) / 2;
-  let same = 0;
-  while (same < half && a[same] === b[same]) same++;
-  return same >= half;
+function isAlike(a: BlockKind, b: BlockKind): boolean {
+  const [one, other] = [wordsOf(a), wordsOf(b)];
+  const half = Math.ceil(Math.min(one.length, other.length) / 2);
+  return half > 0 && kindOf(a) === kindOf(b) && one.slice(0, half) === other.slice(0, half);
 }
 
 /**
@@ -13,34 +24,27 @@ function isAlike(a: string, b: string) {
  * their elements, and with them the focus, the selection and loaded images.
  */
 export function keepIds(before: Block[], after: Block[]): Block[] {
-  const old = before.map(({ id, kind }) => ({ id, content: JSON.stringify(kind), used: false }));
   const positions = new Map<string, number[]>();
-  old.forEach(({ content }, i) => {
+  // From the end, so that `pop` gives the first.
+  for (let i = before.length - 1; i >= 0; i--) {
+    const content = JSON.stringify(before[i]!.kind);
     const same = positions.get(content);
     if (same) same.push(i);
     else positions.set(content, [i]);
-  });
-  // Reversed, because the first is then cheap to take.
-  positions.forEach((same) => same.reverse());
-
-  let fresh = old.reduce((most, { id }) => Math.max(most, id), -1) + 1;
-  const contents = after.map(({ kind }) => JSON.stringify(kind));
-  const equal = contents.map((content) => {
-    const i = positions.get(content)?.pop();
-    if (i !== undefined) old[i]!.used = true;
-    return i;
-  });
+  }
+  const equal = after.map(({ kind }) => positions.get(JSON.stringify(kind))?.pop());
+  const taken = new Set(equal);
+  let fresh = before.reduce((most, { id }) => Math.max(most, id), -1) + 1;
   /** Where the old version goes on after the block before. */
   let next = 0;
   return after.map(({ kind }, i) => {
     let at = equal[i];
-    const candidate = old[next];
-    if (at === undefined && candidate && !candidate.used && isAlike(candidate.content, contents[i]!)) {
-      candidate.used = true;
+    if (at === undefined && next < before.length && !taken.has(next) && isAlike(before[next]!.kind, kind)) {
       at = next;
+      taken.add(at);
     }
     if (at === undefined) return { id: fresh++, kind };
     next = at + 1;
-    return { id: old[at]!.id, kind };
+    return { id: before[at]!.id, kind };
   });
 }

@@ -354,6 +354,21 @@ test.each([
   expect(surface().scrollTop).toBe(to);
 });
 
+test("an article that is too deep to draw gives way to a good version when it arrives", async () => {
+  let blocks = [p(text("deep"))];
+  for (let i = 0; i < 30_000; i++) blocks = [block({ Quote: { blocks } })];
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const { changed, answer } = await live({ blocks });
+  expect(screen.getByRole("alert")).toHaveTextContent("could not be opened");
+  await changed();
+  await answer("a1", { blocks });
+  expect(screen.getByRole("alert")).toBeVisible();
+  await changed();
+  await answer("a1", { blocks: [p(text("good"))] });
+  expect(screen.getByText("good")).toBeVisible();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 /** Data that the types rule out, as from another version. */
 const broken = (value: unknown) => value as never;
 

@@ -15,12 +15,10 @@ type Props = { article: ArticleView; titleId: string; reading: Reading; actions:
 
 export function Article({ article: received, titleId, reading, actions }: Props) {
   const { t } = useTranslation();
-  const [shown, setShown] = useState(() => ({ received, article: validArticle(received) }));
-  let { article } = shown;
-  if (shown.received !== received) {
-    article = validArticle(received);
-    article.blocks = keepIds(shown.article.blocks, article.blocks);
-    setShown({ received, article });
+  const [{ from, article }, setShown] = useState(() => ({ from: received, article: validArticle(received) }));
+  if (from !== received) {
+    const next = validArticle(received);
+    setShown({ from: received, article: { ...next, blocks: keepIds(article.blocks, next.blocks) } });
   }
   const context = useMemo(() => ({ ...describeArticle(article), ...actions }), [article, actions]);
   return (

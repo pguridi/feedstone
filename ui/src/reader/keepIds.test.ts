@@ -12,6 +12,7 @@ test.each([
   ["new ones before and between", ["a", "b"], ["x", "a", "y", "b"], [2, 0, 3, 1]],
   ["one gone", ["a", "b", "c"], ["a", "c"], [0, 2]],
   ["the same text twice", ["a", "a"], ["a", "a", "a"], [0, 1, 2]],
+  ["another short text in its place", ["Read more"], ["Yesterday"], [1]],
   ["a last one that goes on", ["a", `${long}…`], ["x", "a", `${long}, and goes on for much longer.`], [2, 0, 1]],
 ])("%s", (_name, before, after, expected) => {
   expect(ids(paragraphs(...before), paragraphs(...after))).toEqual(expected);
