@@ -93,8 +93,8 @@ impl Store {
     ///
     /// An article that holds its page keeps it. If the item changed, the page becomes outdated.
     pub fn save_item(&self, item: NewItem) -> Result<Saved, StoreError> {
-        let fingerprint = fingerprint(&item)?;
         let normalized_link = item.link.as_ref().map(normalize_link);
+        let fingerprint = fingerprint(&item, normalized_link.as_deref())?;
         let title_key = value(&item.metadata.title).and_then(|title| title_key(title));
 
         let mut conn = self.conn();
@@ -102,7 +102,7 @@ impl Store {
         // Two queries, because with `OR` SQLite reads every item of the feed.
         let by_key = find_item(
             &tx,
-            "SELECT article_id, normalized_link, fingerprint FROM item
+            "SELECT article_id, fingerprint FROM item
              WHERE feed_id = ?1 AND item_key = ?2",
             params![Id(item.feed_id), item.item_key],
         )?;
@@ -111,9 +111,9 @@ impl Store {
             // The newest item, because older ones may hold what the feed said long ago.
             None => find_item(
                 &tx,
-                "SELECT article_id, normalized_link, fingerprint FROM item
+                "SELECT article_id, fingerprint FROM item
                  WHERE feed_id = ?1 AND normalized_link = ?2 AND title_key = ?3
-                 ORDER BY rowid DESC
+                 ORDER BY id DESC
                  LIMIT 1",
                 params![Id(item.feed_id), normalized_link, title_key],
             )?,
@@ -121,21 +121,20 @@ impl Store {
 
         let saved = match known {
             None => Saved::Created(Uuid::now_v7()),
-            Some(known)
-                if known.fingerprint == fingerprint && known.normalized_link == normalized_link =>
-            {
-                Saved::Unchanged(known.article)
-            }
+            Some(known) if known.fingerprint == fingerprint => Saved::Unchanged(known.article),
             Some(known) => Saved::Updated(known.article),
         };
         let (Saved::Created(id) | Saved::Updated(id) | Saved::Unchanged(id)) = saved;
 
-        let keeps_content = match saved {
-            Saved::Created(_) => false,
-            Saved::Updated(_) => mark_page_outdated(&tx, id)?,
-            Saved::Unchanged(_) => true,
-        };
-        if !keeps_content {
+        if let Saved::Created(_) = saved {
+            tx.prepare_cached(
+                "INSERT INTO article (id, first_seen, sort_date, word_count)
+                 VALUES (?1, ?2, ?2, 0)",
+            )?
+            .execute(params![Id(id), Time(Timestamp::now())])?;
+        }
+        let changed = !matches!(saved, Saved::Unchanged(_));
+        if changed && !mark_page_outdated(&tx, id)? {
             let content = Content {
                 source: ContentSource::Feed,
                 metadata: &item.metadata,
@@ -154,8 +153,7 @@ impl Store {
                  normalized_link = excluded.normalized_link,
                  title_key = excluded.title_key,
                  fingerprint = excluded.fingerprint
-             WHERE fingerprint <> excluded.fingerprint
-                 OR normalized_link IS NOT excluded.normalized_link",
+             WHERE fingerprint <> excluded.fingerprint",
         )?
         .execute(params![
             Id(item.feed_id),
@@ -183,9 +181,6 @@ impl Store {
     ) -> Result<(), StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if first_seen(&tx, article)?.is_none() {
-            return Err(StoreError::NotFound);
-        }
         let content = Content {
             source: ContentSource::Page,
             metadata: &metadata,
@@ -209,7 +204,7 @@ impl Store {
             "SELECT feed_id, item_key, link, source, page_outdated, blocks
              FROM article_content JOIN item USING (article_id)
              WHERE article_id = ?1
-             ORDER BY item.rowid DESC
+             ORDER BY item.id DESC
              LIMIT 1",
             [Id(id)],
             |row| {
@@ -281,8 +276,14 @@ fn title_key(title: &str) -> Option<String> {
 
 /// Tells whether a feed changed an entry. A new block format counts as a change, so that old
 /// blocks are replaced.
-fn fingerprint(item: &NewItem) -> rusqlite::Result<i64> {
-    let entry = (BLOCK_FORMAT, &item.metadata, &item.tags, &item.blocks);
+fn fingerprint(item: &NewItem, normalized_link: Option<&str>) -> rusqlite::Result<i64> {
+    let entry = (
+        BLOCK_FORMAT,
+        normalized_link,
+        &item.metadata,
+        &item.tags,
+        &item.blocks,
+    );
     let json = serde_json::to_vec(&entry).map_err(to_sql_error)?;
     Ok(fnv1a(&json).cast_signed())
 }
@@ -302,7 +303,6 @@ fn to_sql_error(error: serde_json::Error) -> rusqlite::Error {
 /// What is stored about an item that was saved before.
 struct KnownItem {
     article: Uuid,
-    normalized_link: Option<String>,
     fingerprint: i64,
 }
 
@@ -315,8 +315,7 @@ fn find_item(
         .query_row(params, |row| {
             Ok(KnownItem {
                 article: row.get::<_, Id>(0)?.0,
-                normalized_link: row.get(1)?,
-                fingerprint: row.get(2)?,
+                fingerprint: row.get(1)?,
             })
         })
         .optional()
@@ -332,13 +331,6 @@ fn mark_page_outdated(tx: &Transaction, id: Uuid) -> rusqlite::Result<bool> {
     Ok(changed > 0)
 }
 
-fn first_seen(conn: &Connection, id: Uuid) -> rusqlite::Result<Option<Timestamp>> {
-    conn.prepare_cached("SELECT first_seen FROM article WHERE id = ?1")?
-        .query_row([Id(id)], |row| row.get(0))
-        .optional()
-        .map(|found| found.map(|Time(at)| at))
-}
-
 /// Everything about an article that its feed or its page can say.
 struct Content<'a> {
     source: ContentSource,
@@ -348,16 +340,15 @@ struct Content<'a> {
     text: &'a str,
 }
 
-/// Writes an article over what was there, or a new one.
-fn save_content(tx: &Transaction, id: Uuid, content: &Content) -> rusqlite::Result<()> {
+/// Replaces everything an existing article holds.
+fn save_content(tx: &Transaction, id: Uuid, content: &Content) -> Result<(), StoreError> {
+    let first_seen = tx
+        .prepare_cached("SELECT first_seen FROM article WHERE id = ?1")?
+        .query_row([Id(id)], |row| row.get(0))
+        .optional()?;
+    let Time(first_seen) = first_seen.ok_or(StoreError::NotFound)?;
     let m = content.metadata;
     let blocks = serde_json::to_string(content.blocks).map_err(to_sql_error)?;
-    let first_seen = first_seen(tx, id)?.unwrap_or_else(Timestamp::now);
-    tx.prepare_cached(
-        "INSERT INTO article (id, first_seen, sort_date, word_count) VALUES (?1, ?2, ?2, 0)
-         ON CONFLICT (id) DO NOTHING",
-    )?
-    .execute(params![Id(id), Time(first_seen)])?;
     tx.prepare_cached(
         "UPDATE article SET
              sort_date = :sort_date,
@@ -553,12 +544,12 @@ fn shown_tags(
 fn site_wide_tags(conn: &Connection, feed: Uuid) -> rusqlite::Result<HashSet<String>> {
     conn.prepare_cached(
         "WITH recent AS (
-             SELECT DISTINCT id, sort_date FROM item JOIN article ON id = article_id
+             SELECT DISTINCT article_id, sort_date FROM item JOIN article ON article.id = article_id
              WHERE feed_id = ?1
-             ORDER BY sort_date DESC, id DESC
+             ORDER BY sort_date DESC, article_id DESC
              LIMIT ?2
          )
-         SELECT key FROM article_tag JOIN recent ON id = article_id
+         SELECT key FROM article_tag JOIN recent USING (article_id)
          GROUP BY key
          HAVING (SELECT count(*) FROM recent) >= ?3
              AND count(DISTINCT article_id) * 2 > (SELECT count(*) FROM recent)",

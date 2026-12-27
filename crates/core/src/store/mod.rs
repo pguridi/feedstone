@@ -52,6 +52,8 @@ impl Store {
 
     fn open_with(path: &Path, migrations: &[&str]) -> Result<Store, StoreError> {
         let mut conn = Connection::open(path)?;
+        // Room for every statement of this module. The default is 16.
+        conn.set_prepared_statement_cache_capacity(32);
         conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
         conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;

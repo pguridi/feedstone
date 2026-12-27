@@ -72,6 +72,8 @@ CREATE TABLE article_tag (
 
 -- One entry in one feed. Several items may lead to the same article.
 CREATE TABLE item (
+    -- Grows with each new item, so the highest of an article is the one its feed uses now.
+    id              INTEGER PRIMARY KEY,
     feed_id         BLOB NOT NULL REFERENCES feed (id) ON DELETE CASCADE,
     item_key        TEXT NOT NULL,
     article_id      BLOB NOT NULL REFERENCES article (id) ON DELETE CASCADE,
@@ -79,9 +81,9 @@ CREATE TABLE item (
     normalized_link TEXT,
     -- The title without case and repeated spaces. Null when there is none.
     title_key       TEXT,
-    -- Of what the feed last said, because the article may hold its page instead.
+    -- Of the feed's last entry, link included, because the article may hold its page instead.
     fingerprint     INTEGER NOT NULL,
-    PRIMARY KEY (feed_id, item_key)
+    UNIQUE (feed_id, item_key)
 ) STRICT;
 CREATE INDEX item_by_link ON item (feed_id, normalized_link, title_key);
 CREATE INDEX item_by_article ON item (article_id);

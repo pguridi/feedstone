@@ -250,7 +250,7 @@ pub fn normalize_link(url: &Url) -> String;
 
 `Article` holds the ID, feed ID, item key, link, metadata, tags, blocks, `content_source: ContentSource` and `page_outdated: bool`. `ArticleSummary` holds the ID, title, site name, sort date, read state and tags. Both list only tags that are not site-wide.
 
-What the feed last said is kept apart from the article's content. `item` stores a fingerprint of the feed's last entry, and `save_item` compares with that, so an unchanged entry is `Unchanged` even when the article holds its full page. `save_page` replaces the content, metadata and tags with those of the page, and keeps the read state. When the entry changes later, the article keeps them, `save_item` returns `Updated`, and `page_outdated` is set until the next `save_page`.
+What the feed last said is kept apart from the article's content. `item` stores a fingerprint of the feed's last entry (normalized link, metadata, tags and blocks), and `save_item` compares with that, so an unchanged entry is `Unchanged` even when the article holds its full page. `save_page` replaces the content, metadata and tags with those of the page, and keeps the read state. When the entry changes later, the article keeps them, `save_item` returns `Updated`, and `page_outdated` is set until the next `save_page`.
 
 A new item ID is the same article only when the normalized link and the title both match an item of the same feed, ignoring case and repeated spaces in the title. Without a title it is a new article.
 

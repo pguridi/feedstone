@@ -69,7 +69,7 @@ impl TestStore {
     }
 
     fn tags(&self, article: Uuid) -> Vec<String> {
-        let article = self.store.article(article).unwrap().unwrap();
+        let article = self.article(article);
         article.tags.into_iter().map(|tag| tag.display).collect()
     }
 
@@ -207,7 +207,7 @@ fn missing_values_stay_missing() {
         ..item(t.feed("a"), "a")
     };
     let id = t.created(empty);
-    let article = t.store.article(id).unwrap().unwrap();
+    let article = t.article(id);
     assert_eq!(article.metadata, Metadata::default());
     assert_eq!((article.tags, article.blocks), (vec![], vec![]));
 }
@@ -221,7 +221,7 @@ fn deeply_nested_blocks_read_back_equal() {
         blocks: blocks.clone(),
         ..item(t.feed("a"), "a")
     });
-    assert_eq!(t.store.article(id).unwrap().unwrap().blocks, blocks);
+    assert_eq!(t.article(id).blocks, blocks);
 }
 
 #[test]
@@ -347,7 +347,7 @@ fn an_edited_item_is_updated_and_stays_read() {
     let (metadata, blocks) = (edited.metadata.clone(), edited.blocks.clone());
     assert_eq!(t.store.save_item(edited).unwrap(), Saved::Updated(id));
 
-    let article = t.store.article(id).unwrap().unwrap();
+    let article = t.article(id);
     assert_eq!(article.metadata, metadata);
     assert_eq!(article.blocks, blocks);
     assert_eq!(article.tags, tags(&["three"]));
@@ -516,7 +516,7 @@ fn another_feed_cannot_replace_an_article() {
     claim.metadata.title = sourced("Hijacked".into(), Origin::JsonLd);
     let other = t.created(claim);
     assert_ne!(other, id);
-    let title = t.store.article(id).unwrap().unwrap().metadata.title;
+    let title = t.article(id).metadata.title;
     assert_eq!(title, sourced("a".into(), Origin::Feed));
 }
 
