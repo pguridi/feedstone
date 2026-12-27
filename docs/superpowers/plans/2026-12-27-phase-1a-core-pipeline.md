@@ -276,7 +276,7 @@ Items of one document that share an ID get different keys from the feed source: 
 
 When an edited entry is clearly the same story (the same title, or the same page and date) and has less than half the letters that are stored, the stored blocks and text stay, and the rest is updated. Otherwise the new text wins, so a story never shows the text of another. A change in only the fragment or tracking parameters of a link is `Unchanged`, but the new link is stored.
 
-`latest` and `feeds` leave out rows that cannot be read. `Store::skipped() -> Skipped { articles, feeds }` tells how many the last call of each left out. An unchanged entry repairs a damaged article, and a damaged page counts as not loaded.
+`latest` and `feeds` leave out rows that cannot be read. `Store::skipped() -> Skipped { articles, feeds }` tells how many the last call of each left out. An unchanged entry repairs a damaged article, and a damaged page counts as not loaded. A damaged link, title or date by which an item is matched, or a damaged `article_content.entry`, only counts as missing, so it never blocks its feed or its article.
 
 Tables: about articles `feed`, `article`, `article_content`, `article_author`, `article_tag`, `item`; about the user `subscription`, `item_state`; local `fetch_state` and `device`, which holds this device's ID. User tables have a UUIDv7 ID, `updated_at`, `device_id` and `deleted_at`. `item` links a feed's entry to an article, so 1c can merge sources without a new design.
 

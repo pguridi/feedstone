@@ -5,7 +5,7 @@ use std::collections::hash_map::{Entry, HashMap};
 use std::sync::atomic::Ordering;
 
 use jiff::{SignedDuration, Timestamp};
-use rusqlite::types::{Assign, FromSql, ToSql};
+use rusqlite::types::{Assign, ToSql};
 use rusqlite::{
     Connection, OptionalExtension, Params, Row, Transaction, TransactionBehavior, params,
 };
@@ -14,7 +14,8 @@ use url::Url;
 use uuid::Uuid;
 
 use super::{
-    Id, Json, Link, Store, StoreError, Time, collect_readable, not_found, readable, to_sql_error,
+    Id, Json, Link, Store, StoreError, Time, collect_readable, not_found, or_missing, readable,
+    to_sql_error,
 };
 use crate::blocks::{BLOCK_FORMAT, Block};
 use crate::extract::choose::{Extracted, more_complete};
@@ -613,13 +614,10 @@ impl FeedVersion {
         }
         let stories = loaded_for.story.as_ref().zip(self.story.as_ref());
         stories.is_some_and(|(old, new)| {
-            if is_known_same(&old.title_key, &new.title_key)
-                && is_known_same(&old.published, &new.published)
-            {
-                return true;
-            }
+            let is_same = is_known_same(&old.title_key, &new.title_key)
+                && is_known_same(&old.published, &new.published);
             let place = old.place_of(new);
-            place != Some(Place::OtherPage) && !old.may_differ_from(new, place)
+            is_same || (place != Some(Place::OtherPage) && !old.may_differ_from(new, place))
         })
     }
 }
@@ -655,6 +653,7 @@ fn find_item(
                 row: row.get(0)?,
                 article: row.get::<_, Id>(1)?.0,
                 fingerprint: row.get(2)?,
+                // They only help to match entries, so damage must not block the feed.
                 story: Story {
                     link: or_missing(row, 3)?,
                     title_key: or_missing(row, 4)?,
@@ -916,12 +915,6 @@ fn feed_version(row: &Row, first: usize) -> rusqlite::Result<FeedVersion> {
         fingerprint: row.get(first)?,
         story: or_missing(row, first + 1)?.map(|Json(story)| story),
     })
-}
-
-/// A value that only helps to match entries. When it is damaged it counts as missing, so that one
-/// bad row does not block its article or its feed.
-fn or_missing<T: FromSql>(row: &Row, column: usize) -> rusqlite::Result<Option<T>> {
-    Ok(readable(row.get(column))?.flatten())
 }
 
 /// Whether the article is shown with what its page says. Not when either is missing or damaged.

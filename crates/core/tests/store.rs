@@ -1424,7 +1424,6 @@ fn an_unchanged_entry_repairs_a_damaged_article() {
 /// They only help to match entries, so without them everything else still works.
 #[test]
 fn damage_to_what_matches_entries_blocks_nothing() {
-    let link = "https://n.example/a";
     for damage in [
         "UPDATE item SET published = 'zzz'",
         "UPDATE item SET title_key = CAST(x'ff' AS TEXT)",
@@ -1439,18 +1438,18 @@ fn damage_to_what_matches_entries_blocks_nothing() {
     ] {
         let t = TestStore::new();
         let feed = t.feed("a");
-        let entry = || story(feed, "Story", link, MONDAY);
+        let entry = || story(feed, "Story", "https://n.example/a", MONDAY);
         let id = with_page(&t, entry());
-        let before = t.article(id);
+        let shown = |article: Article| (article.blocks, article.metadata, article.tags);
+        let before = shown(t.article(id));
         t.sql().execute_batch(damage).unwrap();
         let store = t.reopened();
         let article = || store.article(id).unwrap().unwrap();
-        let shown = |article: Article| (article.blocks, article.metadata, article.tags);
-        assert_eq!(shown(article()), shown(before.clone()), "{damage}");
+        assert_eq!(shown(article()), before, "{damage}");
         assert_eq!(store.latest(10).unwrap().len(), 1, "{damage}");
 
         assert_eq!(store.save_item(entry()).unwrap(), Saved::Unchanged(id));
-        assert_eq!(shown(article()), shown(before), "{damage}");
+        assert_eq!(shown(article()), before, "{damage}");
         let mut edited = entry();
         edited.tags = tags(&["edited"]);
         assert_eq!(store.save_item(edited).unwrap(), Saved::Updated(id));

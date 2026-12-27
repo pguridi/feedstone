@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension, Params, Row, TransactionBehavior, 
 use url::Url;
 use uuid::Uuid;
 
-use super::{Id, Link, Store, StoreError, Time, collect_readable, not_found, readable};
+use super::{Id, Link, Store, StoreError, Time, collect_readable, not_found, or_missing};
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Feed {
@@ -183,9 +183,7 @@ impl Store {
             Ok(FeedInfo {
                 feed: Feed::from_row(row)?,
                 // Not needed to show the feed, so a damaged one counts as none.
-                site: readable(row.get::<_, Option<Link>>("site"))?
-                    .flatten()
-                    .map(|link| link.0),
+                site: or_missing(row, "site")?.map(|Link(link)| link),
                 important: row.get("important")?,
                 unread: row.get("unread")?,
                 last_error: row.get("last_error")?,

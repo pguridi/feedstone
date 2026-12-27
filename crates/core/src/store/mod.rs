@@ -16,7 +16,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use jiff::Timestamp;
 use rusqlite::config::DbConfig;
 use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef};
-use rusqlite::{Connection, ffi};
+use rusqlite::{Connection, Row, RowIndex, ffi};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use url::Url;
@@ -143,6 +143,11 @@ fn readable<T>(value: rusqlite::Result<T>) -> rusqlite::Result<Option<T>> {
         ) => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// A value that the rest of its row can do without: a damaged one counts as missing.
+fn or_missing<T: FromSql>(row: &Row, column: impl RowIndex) -> rusqlite::Result<Option<T>> {
+    Ok(readable(row.get(column))?.flatten())
 }
 
 /// Collects the rows that can be read, and counts the others.
