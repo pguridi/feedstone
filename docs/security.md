@@ -11,7 +11,7 @@ The living threat model. A change to a defence here needs the owner's approval. 
 | Threat | Defence |
 |---|---|
 | Script in an article | No HTML reaches the UI. `dangerouslySetInnerHTML` and similar are banned by lint. Strict CSP: no remote scripts, no inline scripts, `frame-src` limited to the player |
-| UI compromised anyway | Commands are few, narrow and typed. An explicit app manifest and capability list. No filesystem, shell or HTTP plugins exposed to the UI. Tauri's isolation pattern if compatible with the player **[call]**. Security-relevant changes need a native dialog outside the webview |
+| UI compromised anyway | Commands are few, narrow and typed. An explicit app manifest and capability list. No filesystem, shell or HTTP plugins exposed to the UI. Tauri's isolation pattern is not used, see `decisions.md` **[call]**. Security-relevant changes need a native dialog outside the webview |
 | Malicious links | Only http, https and mailto. The UI opens a link by article and link ID, not by arbitrary URL. The real domain is visible |
 | SQL injection | Parameters only, SQL only in `store`, checked in CI. Search input is escaped for FTS5 syntax. Extension loading off, SQLite defensive mode on. Neither UI nor AI can send SQL |
 | LLM injection | The AI worker has no tools, keys in context, or side effects. One article per labelling call, so articles cannot influence each other. Output must match a schema: topics from the list, tags and summaries limited in length and shown as plain text. AI output cannot load images or create links |
@@ -27,6 +27,7 @@ The living threat model. A change to a defence here needs the owner's approval. 
 
 ## Accepted risks
 
+- A script that already runs in the UI can change its look with injected CSS, because styles need `'unsafe-inline'`. It could show a false message, but not load anything from outside.
 - A malicious article can still cause a wrong label or misleading summary. The damage is bad text, not actions or stolen data. A digest covers several articles, so one could distort it.
 - Article text goes to whichever AI provider the user configures.
 - YouTube's code runs in a frame in the main window after a click, on macOS only.

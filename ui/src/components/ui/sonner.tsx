@@ -8,12 +8,13 @@ import {
 import { useTranslation } from "react-i18next"
 import { Toaster as Sonner, type ToasterProps } from "sonner"
 
-const Toaster = ({ ...props }: ToasterProps) => {
+const Toaster = ({ toastOptions, ...props }: ToasterProps) => {
   const { t } = useTranslation()
 
   return (
     <Sonner
       containerAriaLabel={t("common.notifications")}
+      toastOptions={{ closeButtonAriaLabel: t("common.close"), ...toastOptions }}
       className="toaster group"
       icons={{
         success: <CircleCheckIcon className="size-4" />,

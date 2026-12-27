@@ -75,12 +75,24 @@ report "SQL built from text; pass values as parameters:" "$(
 report "crates/core depends on Tauri:" \
   "$(sed 's/#.*//' crates/core/Cargo.toml | grep -nE '(^|[^A-Za-z0-9_-])tauri' | sed 's|^|crates/core/Cargo.toml:|')"
 
-# 4. No HTML inserted by any page or script. Tests of a crate may hold hostile pages.
+# 4. No HTML inserted by any page or script, or by a script written in Rust. Tests of a crate may
+# hold hostile pages.
+html='innerHTML|outerHTML|setHTMLUnsafe|insertAdjacentHTML|createContextualFragment|parseFromString|document\.write|srcdoc'
 report "HTML inserted in a page:" "$(
   find . \( -name node_modules -o -name dist -o -name target -o -name testset -o -name '.?*' -o -path './crates/*/tests' \) -prune -o \
-    -type f \( -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.jsx' -o -name '*.mjs' -o -name '*.html' \) \
-    -exec grep -niE 'innerHTML|outerHTML|setHTMLUnsafe|insertAdjacentHTML|createContextualFragment|document\.write|srcdoc' /dev/null {} + |
+    -type f \( -name '*.[jt]s' -o -name '*.[jt]sx' -o -name '*.[cm][jt]s' -o -name '*.htm' -o -name '*.html' -o -name '*.xhtml' -o -name '*.svg' \) \
+    -exec grep -niE "$html" /dev/null {} + |
     sed 's|^\./||'
+  find crates -name '*.rs' ! -path 'crates/*/tests/*' ! -path '*/target/*' |
+    while IFS= read -r file; do
+      code "$file" | grep -oiE "$html" | sed "s|^|$file: |"
+    done
 )"
+
+# 5. The lint for text outside the locale files stays on. A comment without a rule turns off all.
+if [ -d ui/src ]; then
+  report "The rule no-literal-text turned off:" \
+    "$(grep -rnE "no-literal-text|eslint-disable(-next-line|-line)?$s*(\*/|--|\$)" ui/src)"
+fi
 
 exit "$violations"

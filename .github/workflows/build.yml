@@ -1,6 +1,6 @@
 name: Build
 
-# Makes the macOS app as a download, on every push to main or on request.
+# Runs CI and, when it passes, makes the macOS app as a download. On every push to main or on request.
 on:
   push:
     branches: [main]
@@ -14,7 +14,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
   macos:
+    needs: ci
     runs-on: macos-latest # Apple Silicon
     timeout-minutes: 45
     steps:

@@ -1,5 +1,6 @@
 import type { Api, ArticleView, Block, Card, ErrorCode, FeedInfo, Settings } from ".";
 import { type SampleArticle, sampleArticles, sampleFeeds, walk } from "./sample-articles";
+import { isErrorCode } from "./errors";
 import { readerLimits } from "./types";
 
 const PAGE = 100;
@@ -136,7 +137,7 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
       if (!url || !/^https?:$/.test(url.protocol)) return fail("invalid_link");
       if (url.hostname === "localhost") return fail("blocked_address");
       const code = url.hostname.split(".")[0]!.replaceAll("-", "_");
-      if (failures.has(code)) return fail(code as ErrorCode);
+      if (isErrorCode(code)) return fail(code);
       const site = `${url.origin}/`;
       let feed = feeds.find((entry) => entry.site === site);
       if (!feed) {
@@ -173,10 +174,5 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
     },
   };
 }
-
-const failures = new Set<string>([
-  "not_a_feed", "blocked_address", "not_found", "network", "timeout", "too_large", "refused",
-  "server", "storage",
-] satisfies ErrorCode[]);
 
 export const sampleApi = createSampleApi();

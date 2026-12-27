@@ -1,34 +1,17 @@
-import i18next from "eslint-plugin-i18next";
 import reactHooks from "eslint-plugin-react-hooks";
 import { defineConfig, globalIgnores } from "eslint/config";
 import tseslint from "typescript-eslint";
-
-/** Attributes that people see or hear. */
-const visible = [
-  "alt", "aria-description", "aria-label", "aria-placeholder", "aria-roledescription",
-  "aria-valuetext", "description", "heading", "label", "placeholder", "title",
-];
+import noLiteralText from "./lint/no-literal-text.js";
 
 export default defineConfig(
   globalIgnores(["dist"]),
   tseslint.configs.recommended,
   {
-    files: ["src/**/*.tsx"],
-    ignores: ["**/*.test.tsx"],
+    files: ["src/**/*.{ts,tsx}"],
+    ignores: ["**/*.test.{ts,tsx}"],
     extends: [reactHooks.configs.flat.recommended],
-    plugins: { i18next },
-    rules: {
-      // Every visible text comes from src/locales.
-      "i18next/no-literal-string": [
-        "error",
-        {
-          mode: "jsx-only",
-          "jsx-attributes": { include: visible },
-          // Digits and punctuation. The default also lets words in capitals through.
-          words: { exclude: [/^[\s\d\p{P}\p{S}]+$/u] },
-          "should-validate-template": true,
-        },
-      ],
-    },
+    plugins: { feedstone: { rules: { "no-literal-text": noLiteralText } } },
+    // See the rule for what it cannot see. scripts/check-rules.sh refuses comments that turn it off.
+    rules: { "feedstone/no-literal-text": "error" },
   },
 );

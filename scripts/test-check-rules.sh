@@ -245,6 +245,21 @@ EOT
 rejects "innerHTML in a script at the root" tools/x.js <<'EOT'
 element.innerHTML = x;
 EOT
+for name in icon.svg page.htm page.xhtml module.mts module.cts module.cjs; do
+  rejects "innerHTML in $name" "ui/public/$name" <<'EOT'
+element.innerHTML = x;
+EOT
+done
+rejects "parseFromString" ui/src/x.ts <<'EOT'
+new DOMParser().parseFromString(x, "text/html");
+EOT
+rejects "innerHTML in a script written in Rust" crates/desktop/src/player.rs <<'EOT'
+const SCRIPT: &str = "
+    document.body.innerHTML = location.hash";
+EOT
+accepts "innerHTML in a Rust comment" crates/desktop/src/player.rs <<'EOT'
+// Never set innerHTML here.
+EOT
 accepts "hostile pages used by tests" crates/core/tests/pages/x.html <<'EOT'
 <script>document.body.innerHTML = 1;</script>
 EOT
@@ -253,6 +268,27 @@ element.innerHTML = x;
 EOT
 accepts "Rust build output" target/doc/x.js <<'EOT'
 element.innerHTML = x;
+EOT
+
+# The lint for text outside the locale files.
+rejects "no-literal-text turned off" ui/src/x.tsx <<'EOT'
+// eslint-disable-next-line react-hooks/refs, feedstone/no-literal-text -- only this once
+EOT
+rejects "no-literal-text turned off for a file" ui/src/x.tsx <<'EOT'
+/* eslint feedstone/no-literal-text: "off" */
+EOT
+rejects "every lint rule turned off" ui/src/x.tsx <<'EOT'
+/* eslint-disable */
+EOT
+rejects "every lint rule turned off with a reason" ui/src/x.tsx <<'EOT'
+// eslint-disable-next-line -- only this once
+EOT
+rejects "rules turned off in a comment over several lines" ui/src/x.tsx <<'EOT'
+/* eslint-disable
+   feedstone/no-literal-text */
+EOT
+accepts "another lint rule turned off" ui/src/x.tsx <<'EOT'
+// eslint-disable-next-line react-hooks/incompatible-library -- nothing is memoised here
 EOT
 
 if [ "$failures" -gt 0 ]; then

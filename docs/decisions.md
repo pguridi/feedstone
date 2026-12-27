@@ -28,3 +28,7 @@ What was decided and why. Add a row when the owner decides something; mark a rep
 | 2026-12-27 | Portable from the start, macOS first | Windows and Linux are planned |
 | 2026-12-27 | Architecture supports plugins from the start, sources first | Others should be able to add sources and features |
 | 2026-12-27 | Core separate from Tauri, sync-ready data | A server is planned |
+| 2026-12-27 | Tauri leaves `style-src` as we wrote it (`dangerousDisableAssetCspModification: ["style-src"]`). By the coordinator, owner to confirm | Tauri would add a nonce, and browsers then ignore the `'unsafe-inline'` that the UI libraries need for styles. Scripts keep Tauri's protection. Injected CSS stays possible |
+| 2026-12-27 | npm licences: 0BSD, Apache-2.0, BlueOak-1.0.0, BSD-2-Clause, BSD-3-Clause, CC0-1.0, ISC, MIT, MIT-0 and unmodified MPL-2.0; `caniuse-lite` (CC-BY-4.0) by name. By the coordinator, owner to confirm | All permissive. `caniuse-lite` is a data table used only while building. The list is in `ui/scripts/check-licenses.mjs` |
+| 2026-12-27 | Rust licences: the list in `deny.toml`, plus "Apache-2.0 WITH LLVM-exception" for the crate `target-lexicon` only. By the coordinator, owner to confirm | Apache-2.0 with an extra permission. Used only while building on Linux |
+| 2026-12-27 | Tauri's isolation pattern is not used. By the coordinator, owner to confirm | It checks calls in a second script inside a frame, but ours are few, typed, and checked in Rust. It would also need frames, which the CSP forbids, and does not stop a page from using the network |

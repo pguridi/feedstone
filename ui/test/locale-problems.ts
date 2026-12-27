@@ -26,13 +26,19 @@ export function localeProblems(files: Record<string, Texts>): string[] {
 
   const problems: string[] = [];
   for (const { language, texts, forms } of languages) {
+    for (const key of texts.keys()) {
+      const form = key.match(PLURAL)?.[1] as Intl.LDMLPluralRule | undefined;
+      if (form && isPlural(key.replace(PLURAL, "")) && !forms.includes(form)) {
+        problems.push(`${language}: ${key} is not a plural form of ${language}`);
+      }
+    }
     for (const base of keys) {
-      const expected = placeholders(find(first!.texts, base) ?? "");
+      const reference = find(first!.texts, base);
       for (const key of isPlural(base) ? forms.map((form) => `${base}_${form}`) : [base]) {
         const text = texts.get(key);
         if (text === undefined) problems.push(`${language}: ${key} is missing`);
         else if (!text.trim()) problems.push(`${language}: ${key} is empty`);
-        else if (first!.texts.has(key) && placeholders(text) !== expected) {
+        else if (reference !== undefined && placeholders(text) !== placeholders(reference)) {
           problems.push(`${language}: ${key} has other placeholders than ${first!.language}`);
         }
       }

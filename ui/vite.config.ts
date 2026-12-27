@@ -9,5 +9,5 @@ export default defineConfig({
   server: { host: "127.0.0.1", port: 5173, strictPort: true },
   // Safari 17 is the oldest web engine: macOS 14.
   build: { target: "safari17", assetsInlineLimit: 0 },
-  test: { environment: "jsdom", setupFiles: "./test/setup.ts" },
+  test: { environment: "jsdom", setupFiles: "./test/setup.ts", testTimeout: 30_000 },
 });

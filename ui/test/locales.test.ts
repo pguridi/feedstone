@@ -31,3 +31,18 @@ test("each language needs its own plural forms", () => {
   };
   expect(localeProblems(files)).toEqual(["es: n_many is missing"]);
 });
+
+test("a wrong placeholder is reported in a form that English does not have", () => {
+  const files = {
+    en: { n_one: "{{count}} item", n_other: "{{count}} items" },
+    es: { n_one: "{{count}} cosa", n_many: "{{cuont}} de cosas", n_other: "{{count}} cosas" },
+  };
+  expect(localeProblems(files)).toEqual(["es: n_many has other placeholders than en"]);
+});
+
+test("a plural form that the language does not use is reported", () => {
+  const files = {
+    en: { n_one: "{{count}} item", n_few: "{{count}} items", n_other: "{{count}} items" },
+  };
+  expect(localeProblems(files)).toEqual(["en: n_few is not a plural form of en"]);
+});

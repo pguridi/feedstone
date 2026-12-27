@@ -1,9 +1,9 @@
 name: CI
 
+# A push to main runs these through build.yml, so that they run once and decide about the download.
 on:
-  push:
-    branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read

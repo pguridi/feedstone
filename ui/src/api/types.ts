@@ -38,7 +38,7 @@ width: number,
  */
 spacing: number, background: "auto" | "white" | "sepia" | "night", }, };
 
-export type ErrorCode = "not_a_feed" | "invalid_link" | "blocked_address" | "not_found" | "network" | "timeout" | "too_large" | "refused" | "server" | "storage";
+export type ErrorCode = "not_a_feed" | "invalid_link" | "blocked_address" | "not_found" | "network" | "timeout" | "too_large" | "refused" | "server" | "storage" | "unknown";
 
 export const readerLimits = {
   size: [14, 26],

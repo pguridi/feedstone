@@ -71,6 +71,16 @@ test("a refused call rejects with the code from Rust", async () => {
   await expect(getApi().openArticle("1")).rejects.toBe("not_found");
 });
 
+test.each([
+  ["a sentence from Tauri", "add_feed not allowed on window main"],
+  ["an error", new Error("not_found")],
+  ["nothing", undefined],
+  ["the name of a built-in property", "constructor"],
+])("%s becomes an unknown error", async (_name, reason) => {
+  insideTauri(() => Promise.reject(reason));
+  await expect(getApi().feeds()).rejects.toBe("unknown");
+});
+
 test("changes are heard until the listener is removed", async () => {
   insideTauri(() => null);
   const callback = vi.fn();

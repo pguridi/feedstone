@@ -1,24 +1,31 @@
-import { invoke } from "@tauri-apps/api/core";
+import { type InvokeArgs, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Api } from ".";
+import { isErrorCode } from "./errors";
+
+/** Rust answers with a code. Tauri itself answers with a sentence, for example to a refused call. */
+const call = <T>(command: string, args?: InvokeArgs): Promise<T> =>
+  invoke<T>(command, args).catch((error: unknown) => {
+    throw isErrorCode(error) ? error : "unknown";
+  });
 
 /** Calls the commands in `crates/desktop`. */
 export const tauriApi: Api = {
-  home: (cursor) => invoke("home", { cursor }),
-  saved: (cursor) => invoke("saved", { cursor }),
-  morePriority: () => invoke("more_priority"),
-  openArticle: (id) => invoke("open_article", { id }),
-  setDone: (id, done) => invoke("set_done", { id, done }),
-  setSaved: (id, saved) => invoke("set_saved", { id, saved }),
-  openOriginal: (id) => invoke("open_original", { id }),
-  openLink: (articleId, link) => invoke("open_link", { articleId, link }),
-  feeds: () => invoke("feeds"),
-  addFeed: (link) => invoke("add_feed", { link }),
-  removeFeed: (id) => invoke("remove_feed", { id }),
-  setFeedImportant: (id, important) => invoke("set_feed_important", { id, important }),
-  refresh: () => invoke("refresh"),
-  settings: () => invoke("settings"),
-  saveSettings: (settings) => invoke("save_settings", { settings }),
+  home: (cursor) => call("home", { cursor }),
+  saved: (cursor) => call("saved", { cursor }),
+  morePriority: () => call("more_priority"),
+  openArticle: (id) => call("open_article", { id }),
+  setDone: (id, done) => call("set_done", { id, done }),
+  setSaved: (id, saved) => call("set_saved", { id, saved }),
+  openOriginal: (id) => call("open_original", { id }),
+  openLink: (articleId, link) => call("open_link", { articleId, link }),
+  feeds: () => call("feeds"),
+  addFeed: (link) => call("add_feed", { link }),
+  removeFeed: (id) => call("remove_feed", { id }),
+  setFeedImportant: (id, important) => call("set_feed_important", { id, important }),
+  refresh: () => call("refresh"),
+  settings: () => call("settings"),
+  saveSettings: (settings) => call("save_settings", { settings }),
   onArticlesChanged: (callback) => {
     const listening = listen("articles-changed", callback);
     return () => void listening.then((stop) => stop());

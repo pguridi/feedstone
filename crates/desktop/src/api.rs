@@ -207,6 +207,8 @@ pub enum ErrorCode {
     Refused,
     Server,
     Storage,
+    /// Anything else, such as a call that Tauri itself refuses.
+    Unknown,
 }
 
 #[cfg(test)]
