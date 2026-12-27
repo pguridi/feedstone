@@ -12,7 +12,7 @@ use feedstone_core::fetch::{FetchError, Fetcher};
 use feedstone_core::pipeline::{PipelineError, Refresh, is_due, load_full, refresh, subscribe};
 use feedstone_core::sources::SourceError;
 use feedstone_core::store::{
-    Article, ContentSource, FetchState, NewItem, Saved, Store, StoreError,
+    Article, ContentSource, FeedError, FetchState, NewItem, Saved, Store, StoreError,
 };
 use jiff::{SignedDuration, Timestamp};
 use url::Url;
@@ -421,6 +421,103 @@ async fn a_failing_feed_keeps_its_items_and_waits_longer_each_time() {
     site.refresh(feed).await.unwrap();
     assert_eq!(site.state(feed).failures, 0);
     assert_waits(&site.state(feed), 30 * MINUTE);
+}
+
+#[tokio::test]
+async fn every_failure_is_remembered_until_the_feed_works() {
+    let (mut site, feed) = Site::subscribed(&rss("")).await;
+    assert_eq!(site.state(feed).last_error, None);
+    let database = rusqlite::Connection::open(site.folder.join("test.db")).unwrap();
+    let good = || feed_response(&rss(&item("one", "Light", EXCERPT)));
+    let answers = [
+        (ResponseTemplate::new(404), FeedError::NotFound),
+        (ResponseTemplate::new(410), FeedError::NotFound),
+        (ResponseTemplate::new(403), FeedError::Refused),
+        (ResponseTemplate::new(429), FeedError::Refused),
+        (ResponseTemplate::new(503), FeedError::Server),
+        (redirect("/feed"), FeedError::Server),
+        (redirect("file:///etc/passwd"), FeedError::InvalidLink),
+        (html("<p>Back soon"), FeedError::NotAFeed),
+        (feed_response("<rss><channel>"), FeedError::NotAFeed),
+        // Nothing is wrong with the feed, but its items cannot be saved.
+        (good(), FeedError::Storage),
+    ];
+    for (n, (answer, expected)) in answers.into_iter().enumerate() {
+        let is_storage = expected == FeedError::Storage;
+        if is_storage {
+            let hide = "ALTER TABLE article_tag RENAME TO hidden";
+            database.execute_batch(hide).unwrap();
+        }
+        site.reset().await;
+        site.serve("/feed", answer).await;
+        assert!(site.refresh(feed).await.is_err(), "{expected:?}");
+        assert_eq!(site.state(feed).last_error, Some(expected));
+        assert_eq!(site.state(feed).failures, 1);
+        if is_storage {
+            let show = "ALTER TABLE hidden RENAME TO article_tag";
+            database.execute_batch(show).unwrap();
+        }
+
+        // Both kinds of success.
+        site.reset().await;
+        let works = if n % 2 == 0 {
+            ResponseTemplate::new(304)
+        } else {
+            good()
+        };
+        site.serve("/feed", works).await;
+        site.refresh(feed).await.unwrap();
+        assert_eq!(site.state(feed).last_error, None, "after {expected:?}");
+        assert_eq!(site.state(feed).failures, 0);
+    }
+
+    let allowed = std::mem::replace(&mut site.fetcher, allowing(&[]));
+    assert!(site.refresh(feed).await.is_err());
+    assert_eq!(site.state(feed).last_error, Some(FeedError::BlockedAddress));
+    site.fetcher = allowed;
+    // The feed is now at an address where nothing answers.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = closed.local_addr().unwrap().port();
+    drop(closed);
+    site.fetcher = Fetcher::new(HashSet::from([("127.0.0.1".to_owned(), port)]));
+    let address = format!("http://127.0.0.1:{port}/feed");
+    let moved = database.execute("UPDATE feed SET url = ?1", [address]);
+    assert_eq!(moved.unwrap(), 1);
+    assert!(site.refresh(feed).await.is_err());
+    assert_eq!(site.state(feed).last_error, Some(FeedError::Network));
+    assert_eq!(site.state(feed).failures, 2);
+}
+
+#[test]
+fn slow_and_large_answers_have_their_own_reason() {
+    for (error, expected) in [
+        (FetchError::Timeout, FeedError::Timeout),
+        (FetchError::TooLarge, FeedError::TooLarge),
+        (FetchError::TooManyRedirects, FeedError::Server),
+    ] {
+        assert_eq!(FeedError::from(&PipelineError::Fetch(error)), expected);
+    }
+}
+
+#[tokio::test]
+async fn the_site_of_a_feed_and_its_excerpts_are_saved() {
+    let site = Site::new().await;
+    let feed = "<rss version='2.0'><channel><title>Pier</title><link>https://pier.example/</link>"
+        .to_owned()
+        + &item("one", "Light", EXCERPT)
+        + "</channel></rss>";
+    site.serve("/feed", feed_response(&feed)).await;
+    site.subscribe("/feed").await.unwrap();
+    let info = &site.store.feed_infos().unwrap()[0];
+    assert_eq!(
+        info.site.as_ref().map(Url::as_str),
+        Some("https://pier.example/")
+    );
+    let article = site.only_article();
+    assert!(site.article(article).is_excerpt);
+    site.serve("/post", html(page("iron"))).await;
+    site.load(article).await.unwrap();
+    assert!(!site.article(article).is_excerpt);
 }
 
 #[tokio::test]
@@ -1008,6 +1105,7 @@ fn large_item(feed: Uuid, key: &str, size: usize) -> NewItem {
         tags: vec![],
         blocks: vec![Block { id: 0, kind }],
         text,
+        is_excerpt: false,
     }
 }
 
@@ -1156,5 +1254,60 @@ fn a_feed_is_due_when_its_time_came_or_makes_no_sense() {
     }
     for later in [hours(1), hours(24)] {
         assert!(!is_due(&later, now), "{later:?}");
+    }
+}
+
+/// Three stories, the second undated, as a feed lists them. `link` gives the page of each.
+fn stories(id: &str, link: fn(&str) -> String) -> [String; 3] {
+    [("a", Some("21")), ("b", None), ("c", Some("23"))].map(|(name, day)| {
+        let date = day.map_or(String::new(), |day| {
+            format!("<pubDate>{day} Dec 2026 08:00:00 GMT</pubDate>")
+        });
+        let link = link(name);
+        format!(
+            "<item>{id}<title>Story {name}</title><link>{link}</link>{date}
+             <description>Text of {name}</description></item>"
+        )
+    })
+}
+
+#[tokio::test]
+async fn stories_with_one_id_or_link_are_neither_lost_nor_doubled() {
+    let shared_id = r#"<guid isPermaLink="false">same</guid>"#;
+    let own_page: fn(&str) -> String = |name| format!("https://news.example/{name}");
+    let one_page: fn(&str) -> String = |_| "https://news.example/".into();
+    for (case, id, link) in [
+        ("one ID", shared_id, own_page),
+        ("one ID and one link", shared_id, one_page),
+        ("one link and no ID", "", one_page),
+    ] {
+        let [a, b, c] = stories(id, link);
+        let all = rss(&[&*a, &b, &c].concat());
+        let (site, feed) = Site::subscribed(&all).await;
+        let ids = || -> HashSet<Uuid> {
+            let latest = site.store.latest(100).unwrap();
+            latest.iter().map(|one| one.id).collect()
+        };
+        let first = ids();
+        assert_eq!(first.len(), 3, "{case}");
+
+        // Together, one at a time, in another order, and together again.
+        let alone = [&a, &b, &b, &c, &c, &b, &a].map(|story| rss(story));
+        let turned = rss(&[&*c, &b, &a].concat());
+        let refreshes = [vec![all.clone(); 3], alone.to_vec(), vec![turned, all]].concat();
+        for (n, xml) in refreshes.iter().enumerate() {
+            site.reset().await;
+            site.serve("/feed", feed_response(xml)).await;
+            let refresh = site.refresh(feed).await.unwrap();
+            assert_eq!((refresh.created, refresh.updated), (0, 0), "{case}, {n}");
+            assert_eq!(ids(), first, "{case}, {n}");
+            for id in &first {
+                let article = site.article(*id);
+                let title = article.metadata.title.unwrap().value;
+                let name = title.strip_prefix("Story ").unwrap();
+                assert_eq!(article.link.unwrap().as_str(), link(name), "{case}, {n}");
+                assert_eq!(site.text(*id), format!("Text of {name}"), "{case}, {n}");
+            }
+        }
     }
 }

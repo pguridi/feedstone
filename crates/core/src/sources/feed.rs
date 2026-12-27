@@ -1,22 +1,19 @@
 //! RSS, Atom and JSON Feed.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use feed_rs::model::{Entry, Feed, FeedType, Link, MediaObject, Person, Text};
 use feed_rs::parser::Builder;
-use jiff::{
-    Timestamp, ZonedDateTime, civil,
-    fmt::{rfc2822, temporal},
-    tz::{Offset, TimeZone},
-};
+use jiff::{ZonedDateTime, tz::TimeZone};
 use url::Url;
 
 use super::json::trim_json;
-use super::trim::{NOT_AN_ADDRESS, Trimmed, join_surrogates, trim_xml};
+use super::trim::{MAX_AUTHORS_READ, NOT_AN_ADDRESS, Trimmed, join_surrogates, trim_xml};
 use super::{ParsedFeed, ParsedItem, Source, SourceError};
-use crate::blocks::{Block, plain_text};
+use crate::blocks::{Block, fit, plain_text};
 use crate::extract::convert::convert_html;
+use crate::extract::date::read_date;
 use crate::extract::metadata::{
     ArticleDate, FeedValues, feed_metadata, start_of, web_link, without_tracking,
 };
@@ -30,12 +27,13 @@ const MIN_WORDS: u32 = 150;
 /// Longest address that relative links in content are resolved against, in bytes. Every such link
 /// repeats it.
 const MAX_BASE: usize = 500;
-/// Longest text read as a date, in bytes.
-const MAX_DATE: usize = 100;
-/// Authors read of one item. A name may be HTML, which takes time to read.
-const MAX_AUTHORS: usize = 100;
 /// Longest key, in bytes. Every item is stored with one.
 const MAX_KEY: usize = 500;
+/// Memory for the content of a whole feed, in bytes. Repeated addresses and very short paragraphs
+/// make it many times as long as the feed.
+const MAX_CONTENT: usize = 80_000_000;
+/// The part of it that images and other media leave free, so that every item can have its text.
+const FOR_TEXT: usize = MAX_CONTENT / 2;
 
 /// Any address that answers with a feed.
 pub struct FeedSource;
@@ -64,7 +62,7 @@ impl Source for FeedSource {
             let (json, authors) = trim_json(body)?;
             (json, false, authors)
         } else {
-            let Trimmed { xml, has_items } = trim_xml(body)?;
+            let Trimmed { xml, has_items } = trim_xml(body, response.final_url.as_str().len())?;
             (xml, has_items, vec![])
         };
         let url = &response.final_url;
@@ -86,12 +84,6 @@ impl Source for FeedSource {
         if entries.is_empty() && (has_items || feed.title.is_none()) {
             return Err(SourceError::Malformed);
         }
-        let mut ids = HashSet::new();
-        let repeated = entries.iter().map(id);
-        let repeated: HashSet<String> = repeated
-            .filter(|id| !ids.insert(*id))
-            .map(String::from)
-            .collect();
         // Checked here once, because these can be very long and every item gets them.
         let shared = FeedValues {
             title: feed
@@ -112,12 +104,17 @@ impl Source for FeedSource {
             title: shared.title.map_or(String::new(), |title| title.value),
             authors: shared.authors.map_or(vec![], |authors| authors.value),
             language: shared.language.map(|language| language.value),
-            repeated,
             feed: &feed,
         };
-        let items = entries.into_iter().map(|entry| channel.item(entry));
+        let mut room = MAX_CONTENT;
+        let items = entries.into_iter();
+        let items = items.map(|entry| channel.item(entry, &mut room));
+        let (mut items, parts): (Vec<_>, Vec<_>) = items.unzip();
+        for (item, key) in items.iter_mut().zip(keys(parts)) {
+            item.key = key;
+        }
         Ok(ParsedFeed {
-            items: items.collect(),
+            items,
             // Some feeds give their own address as the site's.
             site: main_link(&feed.links, url).filter(|site| site != url),
             title: channel.title,
@@ -132,13 +129,13 @@ struct Channel<'a> {
     title: String,
     authors: Vec<String>,
     language: Option<String>,
-    /// IDs that more than one item has.
-    repeated: HashSet<String>,
     feed: &'a Feed,
 }
 
 impl Channel<'_> {
-    fn item(&self, entry: Entry) -> ParsedItem {
+    /// An item without its key, and the parts of that. `room` is what the content of this and later
+    /// items may take.
+    fn item(&self, entry: Entry, room: &mut usize) -> (ParsedItem, Vec<String>) {
         let own_link = main_link(&entry.links, self.url);
         let link = own_link.clone().or_else(|| self.link_in_id(&entry.id));
         let page = link.as_ref().unwrap_or(self.url);
@@ -195,20 +192,24 @@ impl Channel<'_> {
         );
         let end = text.trim_end_matches(']');
         let is_cut = end.ends_with('…') || end.ends_with("...");
+        let key_parts = self.key_parts(&entry, own_link.as_ref(), text);
+        let mut blocks = if has_content { content } else { summary };
+        let is_cut = fit(&mut blocks, room, FOR_TEXT) || is_cut;
         let is_excerpt = is_cut || (!has_content && metadata.word_count < MIN_WORDS);
         if !has_content && !is_excerpt {
             // It is the article itself.
             metadata.description = None;
         }
 
-        ParsedItem {
-            key: self.key(&entry, own_link.as_ref(), text),
+        let item = ParsedItem {
+            key: String::new(),
             link,
             metadata,
             raw_tags: entry.categories.into_iter().map(|tag| tag.term).collect(),
-            blocks: if has_content { content } else { summary },
+            blocks,
             is_excerpt,
-        }
+        };
+        (item, key_parts)
     }
 
     /// The address in an RSS item's `guid`, unless the feed says that it is none.
@@ -218,31 +219,25 @@ impl Channel<'_> {
         is_address.then(|| web_link(self.url, id))?
     }
 
-    /// The item's ID, or else its link, or else what is least likely to change. An ID that other
-    /// items have too needs the rest as well.
-    fn key(&self, entry: &Entry, link: Option<&Url>, text: &str) -> String {
-        let id = id(entry);
-        let is_repeated = self.repeated.contains(id);
-        let rest = || match link {
-            Some(link) => without_tracking(link).into(),
-            None => {
-                let title = entry.title.as_ref().map(|title| title.content.as_str());
-                let date = entry.published.as_ref().map(ZonedDateTime::timestamp);
-                let date = date.map_or(String::new(), |date| date.to_string());
-                let start: String = title.unwrap_or(text).chars().take(200).collect();
-                format!("{date} {start}")
-            }
-        };
-        let key = match (id, is_repeated) {
-            ("", _) => rest(),
-            (id, true) => format!("{id} {}", rest()),
-            (id, false) => id.to_string(),
-        };
-        if key.len() <= MAX_KEY {
-            return key;
+    /// What tells the item from others, in the order in which it is needed: its ID, its link, its
+    /// title or how its text begins, its date and, without a title, its whole text. See `keys`.
+    fn key_parts(&self, entry: &Entry, link: Option<&Url>, text: &str) -> Vec<String> {
+        let title = entry.title.as_ref().map(|title| title.content.as_str());
+        // Entries without a title may all begin with the same words, so there the whole text counts.
+        let text_hash = title
+            .is_none()
+            .then(|| format!("{:016x}", fnv1a(text.as_bytes())));
+        let title: String = title.unwrap_or(text).chars().take(200).collect();
+        let date = entry.published.as_ref().map(ZonedDateTime::timestamp);
+        let date = date.map_or(String::new(), |date| date.to_string());
+        let link = link.map(|link| String::from(without_tracking(link)));
+        let id = Some(id(entry)).filter(|id| !id.is_empty());
+        if id.is_none() && link.is_none() {
+            let start = [format!("{date} {title}")];
+            return start.into_iter().chain(text_hash).collect();
         }
-        let hash = format!(" {:016x}", fnv1a(key.as_bytes()));
-        start_of(&key, MAX_KEY - hash.len()).to_string() + &hash
+        let page = id.map(limited).into_iter().chain(link);
+        page.chain([title, date]).chain(text_hash).collect()
     }
 
     fn is_rss(&self) -> bool {
@@ -260,6 +255,40 @@ impl Channel<'_> {
             _ => None,
         }
     }
+}
+
+/// The first part of each item, with as many more as it takes to tell it from the others. An item
+/// that is alone keeps its key when its title changes.
+fn keys(parts: Vec<Vec<String>>) -> Vec<String> {
+    let mut parts: Vec<_> = parts.into_iter().map(Vec::into_iter).collect();
+    let mut keys: Vec<_> = parts.iter_mut().filter_map(Iterator::next).collect();
+    loop {
+        let mut seen = HashMap::new();
+        for key in &keys {
+            *seen.entry(key.clone()).or_insert(0) += 1;
+        }
+        let mut is_done = true;
+        for (key, parts) in keys.iter_mut().zip(&mut parts) {
+            if seen[key] > 1
+                && let Some(part) = parts.next()
+            {
+                *key = format!("{key} {part}");
+                is_done = false;
+            }
+        }
+        if is_done {
+            return keys.iter().map(|key| limited(key)).collect();
+        }
+    }
+}
+
+/// A key within its limit. A hash stands for the rest.
+fn limited(key: &str) -> String {
+    if key.len() <= MAX_KEY {
+        return key.to_string();
+    }
+    let hash = format!(" {:016x}", fnv1a(key.as_bytes()));
+    start_of(key, MAX_KEY - hash.len()).to_string() + &hash
 }
 
 fn id(entry: &Entry) -> &str {
@@ -333,7 +362,7 @@ fn main_link(links: &[Link], base: &Url) -> Option<Url> {
 fn names(people: &[Person], base: &Url) -> Vec<String> {
     let names = people.iter().filter_map(|person| person.name.as_deref());
     names
-        .take(MAX_AUTHORS)
+        .take(MAX_AUTHORS_READ)
         .map(|name| name_text(name, base))
         .collect()
 }
@@ -360,71 +389,16 @@ fn image(media: &[MediaObject]) -> Option<&str> {
         .or_else(|| previews.next().map(|preview| preview.image.uri.as_str()))
 }
 
-/// Reads a date, forgiving mistakes that are common in feeds. The unknown time zone marks a date
-/// without an offset, because `feed-rs` passes on nothing else.
+/// Passes a date through `feed-rs`, which has no place for `exact`. The unknown time zone marks a
+/// date that is not.
 fn feed_date(text: &str) -> Option<ZonedDateTime> {
-    let text = text.trim();
-    if text.len() > MAX_DATE {
-        return None;
-    }
-    // The day of the week is often wrong or written in full.
-    let text = text.split_once(", ").map_or(text, |(_, date)| date);
-    if let Ok(at) = text.parse::<Timestamp>() {
-        return Some(at.to_zoned_datetime(TimeZone::UTC));
-    }
-    // As in `10:00:00 +0100 (CET)`.
-    let text = text.split_once('(').map_or(text, |(date, _)| date).trim();
-    let (local, zone) = text
-        .rsplit_once(' ')
-        .and_then(|(local, name)| Some((local, zone(name)?)))
-        .unwrap_or((text, None));
-    let local = local_date(local)?;
-    let at = zone.unwrap_or(Offset::UTC).to_timestamp(local).ok()?;
-    let mark = match zone {
-        Some(_) => TimeZone::UTC,
-        None => TimeZone::unknown(),
+    let date = read_date(text)?;
+    let mark = if date.exact {
+        TimeZone::UTC
+    } else {
+        TimeZone::unknown()
     };
-    Some(at.to_zoned_datetime(mark))
-}
-
-/// The last word of a date as a time zone, if it is one. Names that the RSS standard does not have,
-/// such as `CET`, give `Some(None)`.
-fn zone(name: &str) -> Option<Option<Offset>> {
-    if name.starts_with(['+', '-']) {
-        let zone = temporal::DateTimeParser::new().parse_time_zone(name);
-        return Some(zone.and_then(|zone| zone.to_fixed_offset()).ok());
-    }
-    let hours = match name {
-        "Z" | "UT" | "UTC" | "GMT" => 0,
-        "EDT" => -4,
-        "EST" | "CDT" => -5,
-        "CST" | "MDT" => -6,
-        "MST" | "PDT" => -7,
-        "PST" => -8,
-        _ => {
-            let is_name = name.starts_with(|c: char| c.is_ascii_alphabetic());
-            return is_name.then_some(None);
-        }
-    };
-    Some(Some(Offset::constant(hours)))
-}
-
-/// A date without a time zone, as in `2026-12-27 10:00:00`, `27 Dec 2026 10:00` or
-/// `27 December 2026`.
-fn local_date(text: &str) -> Option<civil::DateTime> {
-    if let Ok(date) = text.parse() {
-        return Some(date);
-    }
-    let words = text.split_whitespace().map(|word| {
-        let is_long_name = word.len() > 3 && word.bytes().all(|c| c.is_ascii_alphabetic());
-        if is_long_name { &word[..3] } else { word }
-    });
-    let text = words.collect::<Vec<_>>().join(" ");
-    let parser = rfc2822::DateTimeParser::new();
-    [" +0000", " 00:00:00 +0000"].iter().find_map(|end| {
-        let at = parser.parse_timestamp(format!("{text}{end}")).ok()?;
-        Some(Offset::UTC.to_datetime(at))
-    })
+    Some(date.at.to_zoned_datetime(mark))
 }
 
 /// Undoes the mark that `feed_date` makes.

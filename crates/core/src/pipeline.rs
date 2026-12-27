@@ -23,7 +23,9 @@ use crate::extract::{ExtractError, parse_page};
 use crate::fetch::{FetchError, Fetcher, Request, Response};
 use crate::sources::discover::find_feeds;
 use crate::sources::{FeedSource, ParsedFeed, Source, SourceError};
-use crate::store::{Article, ContentSource, FetchState, NewItem, Saved, Store, StoreError};
+use crate::store::{
+    Article, ContentSource, FeedError, FetchState, NewItem, Saved, Store, StoreError,
+};
 
 use landing::{check_address, is_other_page};
 
@@ -56,6 +58,32 @@ pub enum PipelineError {
     OtherPage,
     #[error("the link leads to a file, not to a web page")]
     NotAPage,
+}
+
+impl From<&PipelineError> for FeedError {
+    fn from(error: &PipelineError) -> FeedError {
+        match error {
+            PipelineError::Fetch(error) => match error {
+                FetchError::BlockedAddress => FeedError::BlockedAddress,
+                FetchError::BadScheme => FeedError::InvalidLink,
+                FetchError::TooLarge => FeedError::TooLarge,
+                FetchError::Timeout => FeedError::Timeout,
+                FetchError::Network => FeedError::Network,
+                FetchError::Status(404 | 410) => FeedError::NotFound,
+                FetchError::Status(400..=499) => FeedError::Refused,
+                FetchError::Status(_) | FetchError::TooManyRedirects => FeedError::Server,
+            },
+            PipelineError::Source(_) => FeedError::NotAFeed,
+            PipelineError::Store(_) => FeedError::Storage,
+            // Only for the page of an article.
+            PipelineError::Extract(_)
+            | PipelineError::NoLink
+            | PipelineError::OtherSite
+            | PipelineError::HomePage
+            | PipelineError::OtherPage
+            | PipelineError::NotAPage => FeedError::Unknown,
+        }
+    }
 }
 
 /// How many entries of a feed were new, changed or the same. All are zero when the server says
@@ -98,29 +126,37 @@ pub async fn subscribe(link: &Url, f: &Fetcher, s: &Store) -> Result<Uuid, Pipel
 pub async fn refresh(feed: Uuid, f: &Fetcher, s: &Store) -> Result<Refresh, PipelineError> {
     let link = s.feed(feed)?.ok_or(StoreError::NotFound)?.url;
     let state = s.fetch_state(feed)?;
-    let request = Request {
-        etag: state.etag.clone(),
-        last_modified: state.last_modified.clone(),
-        ..feed_request(&link)?
-    };
-    let answer = f.get(request).await;
-    let asked = answer.as_ref().ok().and_then(|answer| answer.retry_after);
-    let fetched = match answer {
-        Ok(response) if response.status == 304 => {
-            s.finish_fetch(feed, &state, scheduled(state.clone(), 0, asked))?;
-            return Ok(Refresh::default());
+    let answer = match feed_request(&link) {
+        Ok(request) => {
+            let request = Request {
+                etag: state.etag.clone(),
+                last_modified: state.last_modified.clone(),
+                ..request
+            };
+            f.get(request).await.map_err(PipelineError::from)
         }
-        Ok(response) => read_feed(response).await,
         Err(error) => Err(error.into()),
     };
-    match fetched {
-        Ok((parsed, response)) => save_feed(feed, &link, &state, parsed, &response, s),
-        Err(error) => {
-            let failures = state.failures.saturating_add(1);
-            s.finish_fetch(feed, &state, scheduled(state.clone(), failures, asked))?;
-            Err(error)
+    let asked = answer.as_ref().ok().and_then(|answer| answer.retry_after);
+    let refreshed = match answer {
+        Ok(response) if response.status == 304 => {
+            s.finish_fetch(feed, &state, scheduled(state.clone(), None, asked))?;
+            return Ok(Refresh::default());
         }
+        Ok(response) => match read_feed(response).await {
+            Ok((parsed, response)) => save_feed(feed, &link, &state, parsed, &response, s),
+            Err(error) => Err(error),
+        },
+        Err(error) => Err(error),
+    };
+    if let Err(error) = &refreshed {
+        s.finish_fetch(
+            feed,
+            &state,
+            scheduled(state.clone(), Some(error.into()), asked),
+        )?;
     }
+    refreshed
 }
 
 /// Whether it is time to fetch a feed again. No wait is longer than a day, so a later time was set
@@ -246,7 +282,7 @@ fn add_feed(
     response: &Response,
     s: &Store,
 ) -> Result<Uuid, PipelineError> {
-    let feed = s.add_feed(link, &parsed.title)?;
+    let feed = s.add_feed(link, &parsed.title, parsed.site.as_ref())?;
     let started = s.fetch_state(feed)?;
     save_feed(feed, link, &started, parsed, response, s)?;
     Ok(feed)
@@ -275,6 +311,7 @@ fn save_feed(
                 tags: clean_tags(item.raw_tags),
                 text: plain_text(&item.blocks),
                 blocks: item.blocks,
+                is_excerpt: item.is_excerpt,
             })?;
             match saved {
                 Saved::Created(_) => counts.created += 1,
@@ -293,14 +330,17 @@ fn save_feed(
             ..FetchState::default()
         };
         // Last, so that a failure above does not hide the items behind a 304.
-        s.finish_fetch(feed, started, scheduled(state, 0, response.retry_after))?;
+        s.finish_fetch(feed, started, scheduled(state, None, response.retry_after))?;
         Ok(counts)
     })
 }
 
-/// The state after a fetch: how often it failed in a row, and when to try again.
-fn scheduled(state: FetchState, failures: u32, asked: Option<Duration>) -> FetchState {
+/// The state after a fetch that worked or failed: how often it failed in a row, why, and when to
+/// try again.
+fn scheduled(state: FetchState, error: Option<FeedError>, asked: Option<Duration>) -> FetchState {
+    let failures = error.map_or(0, |_| state.failures.saturating_add(1));
     FetchState {
+        last_error: error,
         next_at: Some(next_fetch(failures, asked)),
         failures,
         ..state

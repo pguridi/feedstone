@@ -14,6 +14,8 @@ Work top to bottom. Each phase gets its own plan in `docs/superpowers/plans/`.
 
 **Phase 1: reading and unification**
 - [x] 1a, core pipeline: workspace, CI on three platforms, security checks, blocks, extraction, metadata and publisher tags, storage, safe fetching, source contract, feeds
+- [ ] Better extraction, because the target of 80% good pages is still missed: clean leftover junk such as author notes, promotions and related links, and put back introductions written as a heading. Measure on new pages
+- [ ] A signal for paywalled pages, so the reader shows an excerpt and a link instead of a cut article
 - [ ] 1b, the app: Tauri shell, translation files, Home, both layouts, the reader
 - [ ] 1c, all sources: the remaining built-in sources, starter lists, merging across sources, OPML, search
 - [ ] 1d, daily use: audio, YouTube player, menu bar, background refresh

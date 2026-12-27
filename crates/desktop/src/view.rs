@@ -290,6 +290,10 @@ mod tests {
                 "https://i.example/1",
                 vec![link("https://a.example/1")],
             )],
+            is_excerpt: false,
+            site: "The feed".into(),
+            saved: true,
+            done: false,
         }
     }
 

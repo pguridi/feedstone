@@ -5,12 +5,14 @@ use std::collections::HashMap;
 use std::slice;
 
 use dom_smoothie::dom_query::{Document, NodeData, NodeRef};
-use jiff::{SignedDuration, Timestamp, civil, fmt::rfc2822, tz::Offset};
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use unicode_normalization::char::is_combining_mark;
 use url::Url;
 use whatlang::Lang;
+
+use super::date::read_date;
 
 /// Longest text kept for each field, in characters.
 const MAX_TITLE: usize = 500;
@@ -487,22 +489,12 @@ fn is_domain(name: &str) -> bool {
     common || (name.split('.').all(labels) && ending.chars().all(char::is_lowercase))
 }
 
-/// A date from `EARLIEST` on. Without an offset it is read as UTC, and is not exact.
+/// A date from `EARLIEST` on.
 fn date(text: &str) -> Option<ArticleDate> {
-    let text = text.trim();
-    let with_offset = text
-        .parse()
-        .or_else(|_| rfc2822::DateTimeParser::new().parse_timestamp(text));
-    let (at, exact) = match with_offset {
-        Ok(at) => (at, true),
-        Err(_) => {
-            let local = text.parse::<civil::DateTime>().ok()?;
-            (Offset::UTC.to_timestamp(local).ok()?, false)
-        }
-    };
-    (at >= EARLIEST).then_some(ArticleDate { at, exact })
+    read_date(text).filter(|date| date.at >= EARLIEST)
 }
 
+/// A link made absolute, if it is http or https and not too long.
 pub(crate) fn web_link(base: &Url, link: &str) -> Option<Url> {
     let link = link.trim();
     if link.is_empty() || link.len() > MAX_LINK {

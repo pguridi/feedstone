@@ -40,7 +40,7 @@ impl Cache {
         fs::create_dir(&folder).unwrap();
         let store = Arc::new(Store::open(&folder.join("test.db")).unwrap());
         let feed = Url::parse("https://a.example/feed").unwrap();
-        let feed = store.add_feed(&feed, "A").unwrap();
+        let feed = store.add_feed(&feed, "A", None).unwrap();
         let fetcher = Fetcher::new(HashSet::from([("127.0.0.1".to_owned(), port)]));
         let images = Images::new(folder.join("images"), store.clone(), Arc::new(fetcher));
         Cache {
@@ -61,6 +61,7 @@ impl Cache {
             tags: vec![],
             blocks: vec![],
             text: String::new(),
+            is_excerpt: false,
         };
         let Saved::Created(id) = self.store.save_item(item).unwrap() else {
             panic!("expected a new article");

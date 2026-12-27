@@ -1,5 +1,6 @@
 //! Database migrations, each run in a transaction after a backup.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -12,6 +13,7 @@ use super::{StoreError, make_private};
 /// one that has been released.
 pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("sql/001_initial.sql"),
+    include_str!("sql/002_home.sql"),
     include_str!("sql/003_images.sql"),
     include_str!("sql/004_fetch_limits.sql"),
 ];
@@ -32,17 +34,35 @@ pub(super) fn migrate(
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     // Read again, because another process may have migrated in the meantime.
     let missing = migrations.get(version(&tx)?..).ok_or(StoreError::TooNew)?;
+    let before = broken_references(&tx)?;
     for migration in missing {
         tx.execute_batch(migration)?;
     }
-    // Foreign keys are off now, so nothing else notices a broken reference.
-    if tx.prepare("PRAGMA foreign_key_check")?.exists([])? {
+    // Foreign keys are off now, so nothing else notices a broken reference. An old one is no
+    // reason to keep the app from opening.
+    let after = broken_references(&tx)?;
+    if after
+        .iter()
+        .any(|(kind, count)| *count > before.get(kind).copied().unwrap_or(0))
+    {
         let broken = ffi::Error::new(ffi::SQLITE_CONSTRAINT_FOREIGNKEY);
         return Err(rusqlite::Error::SqliteFailure(broken, None).into());
     }
     tx.pragma_update(None, "user_version", migrations.len() as i64)?;
     tx.commit()?;
     Ok(())
+}
+
+/// How many references are broken, by the table that has them and the table they name. Not by row,
+/// because a migration that rebuilds a table may number its rows again.
+fn broken_references(conn: &Connection) -> rusqlite::Result<HashMap<(String, String), usize>> {
+    let mut statement = conn.prepare("PRAGMA foreign_key_check")?;
+    let broken = statement.query_map([], |row| Ok((row.get(0)?, row.get(2)?)))?;
+    let mut counts = HashMap::new();
+    for kind in broken {
+        *counts.entry(kind?).or_default() += 1;
+    }
+    Ok(counts)
 }
 
 /// Copies the database to `path`, over an older backup. The copy has another name until it is
@@ -74,10 +94,9 @@ fn backup_path(path: &Path, version: usize) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use rusqlite::config::DbConfig;
-    use url::Url;
     use uuid::Uuid;
 
-    use super::super::Store;
+    use super::super::{Id, Store};
     use super::*;
 
     const ADDS_COLUMN: &str = "ALTER TABLE feed ADD COLUMN extra TEXT NOT NULL DEFAULT 'new';";
@@ -119,10 +138,26 @@ mod tests {
         }
     }
 
-    /// Adds the one feed of these tests, or finds it.
+    /// Adds the one feed of these tests, or finds it. In SQL, because `Store::add_feed` needs the
+    /// newest schema.
     fn add_feed(store: &Store) -> Uuid {
-        let link = Url::parse("https://a.example/feed").unwrap();
-        store.add_feed(&link, "A").unwrap()
+        let conn = store.conn();
+        let new = Id(Uuid::now_v7());
+        conn.execute(
+            "INSERT INTO feed (id, url, title) VALUES (?1, 'https://a.example/feed', 'A')
+             ON CONFLICT DO NOTHING",
+            [&new],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO subscription (id, feed_id, updated_at, device_id)
+             SELECT ?1, feed.id, '', device.id FROM feed, device WHERE true
+             ON CONFLICT DO NOTHING",
+            [&new],
+        )
+        .unwrap();
+        let id = conn.query_row("SELECT id FROM feed", [], |row| row.get::<_, Id>(0));
+        id.unwrap().0
     }
 
     #[test]
@@ -227,6 +262,27 @@ mod tests {
         assert!(matches!(result, Err(StoreError::Database(_))));
         let store = Store::open_with(&old.path, &MIGRATIONS[..1]).unwrap();
         assert_eq!(add_feed(&store), old.feed);
+    }
+
+    #[test]
+    fn an_old_broken_reference_does_not_stop_a_migration() {
+        let old = Old::new();
+        let conn = Connection::open(&old.path).unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             INSERT INTO article_tag VALUES (x'01', 'feed', 0, 'Lost', 'lost');
+             INSERT INTO fetch_state (feed_id, failures) VALUES (x'01', 0);",
+        )
+        .unwrap();
+        drop(conn);
+        let one_more = "INSERT INTO fetch_state (feed_id, failures) VALUES (x'02', 0);";
+        let another_kind = "DELETE FROM fetch_state; DELETE FROM feed;";
+        for breaks in [one_more, another_kind] {
+            let result = old.open_with(breaks);
+            assert!(matches!(result, Err(StoreError::Database(_))), "{breaks}");
+        }
+        let store = old.open_with(ADDS_COLUMN).unwrap();
+        assert_eq!(version(&store.conn()).unwrap(), 2);
     }
 
     #[cfg(unix)]
