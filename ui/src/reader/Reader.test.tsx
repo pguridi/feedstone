@@ -143,6 +143,9 @@ test.each<[ErrorCode, RegExp]>([
   ["not_found", /its page no longer exists/],
   ["refused", /the site did not provide it/],
   ["not_a_feed", /the site did not provide it/],
+  ["home_page", /its home page instead/],
+  ["other_page", /another page instead/],
+  ["not_a_page", /a file, such as a PDF/],
   ["too_large", /^The full article could not be loaded\.$/],
   // From a newer version of Rust.
   ["something_new" as ErrorCode, /^The full article could not be loaded\.$/],

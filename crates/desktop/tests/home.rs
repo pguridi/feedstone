@@ -175,3 +175,24 @@ fn settings_are_kept_and_a_damaged_value_stops_nothing() {
     feedstone_desktop::start(again.app.handle());
     until("the app works", || again.call("feeds", json!({})).is_ok());
 }
+
+#[test]
+fn the_first_refresh_of_a_day_closes_its_set_also_when_feeds_fail() {
+    let feed_of = |count: usize| {
+        let items = (0..count).map(|n| item(&format!("Article {n}"), "", "Text"));
+        xml(&rss("Pier", &items.collect::<String>()))
+    };
+    for first in [feed_of(2), ResponseTemplate::new(503)] {
+        let (setup, feed) = with_articles(2);
+        let important = json!({ "id": feed, "important": true });
+        setup.call("set_feed_important", important).unwrap();
+        assert_eq!(ids(&home(&setup)["priority"]).len(), 2);
+        setup.serve("/feed", first);
+        setup.call("refresh", json!({})).unwrap();
+        setup.serve("/feed", feed_of(5));
+        setup.call("refresh", json!({})).unwrap();
+        let home = home(&setup);
+        let lists = (ids(&home["priority"]).len(), ids(&home["rest"]).len());
+        assert_eq!(lists, (2, 3));
+    }
+}

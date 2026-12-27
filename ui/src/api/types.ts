@@ -24,7 +24,7 @@ updated: string | null, language: string | null, tags: Array<string>, wordCount:
 /**
  * Why the page of the article could not be loaded. `null` while it loads and after it did.
  */
-pageError: ErrorCode | null, blocks: Array<Block>, 
+pageError: PageError | null, blocks: Array<Block>, 
 /**
  * Each distinct address once. The UI opens a link by its position here.
  */
@@ -51,6 +51,8 @@ width: number,
 spacing: number, background: "auto" | "white" | "sepia" | "night", }, };
 
 export type ErrorCode = "not_a_feed" | "invalid_link" | "blocked_address" | "not_found" | "network" | "timeout" | "too_large" | "refused" | "server" | "storage" | "unknown";
+
+export type PageError = ErrorCode | "home_page" | "other_page" | "not_a_page";
 
 export type Block = { 
 /**

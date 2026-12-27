@@ -70,7 +70,7 @@ pub struct ArticleView {
     pub done: bool,
     pub is_excerpt: bool,
     /// Why the page of the article could not be loaded. `null` while it loads and after it did.
-    pub page_error: Option<ErrorCode>,
+    pub page_error: Option<PageError>,
     pub blocks: Vec<Block>,
     /// Each distinct address once. The UI opens a link by its position here.
     pub links: Vec<String>,
@@ -107,6 +107,39 @@ pub enum ErrorCode {
     Storage,
     /// Anything else, such as a call that Tauri itself refuses.
     Unknown,
+}
+
+/// Why the page of an article could not be loaded: an error like any other, or what is there instead
+/// of the article.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(untagged)]
+pub enum PageError {
+    Error(ErrorCode),
+    Instead(#[cfg_attr(test, ts(inline))] Instead),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum Instead {
+    /// The home page of the site.
+    HomePage,
+    /// Another page, such as one to sign in.
+    OtherPage,
+    /// A file, such as a PDF.
+    NotAPage,
+}
+
+impl From<PipelineError> for PageError {
+    fn from(error: PipelineError) -> Self {
+        match error {
+            PipelineError::HomePage => PageError::Instead(Instead::HomePage),
+            PipelineError::OtherPage => PageError::Instead(Instead::OtherPage),
+            PipelineError::NotAPage => PageError::Instead(Instead::NotAPage),
+            error => PageError::Error(error.into()),
+        }
+    }
 }
 
 impl From<FeedError> for ErrorCode {
@@ -182,6 +215,7 @@ mod tests {
             FeedInfo::decl(&config),
             Settings::decl(&config),
             ErrorCode::decl(&config),
+            PageError::decl(&config),
             Block::decl(&config),
             BlockKind::decl(&config),
             Cell::decl(&config),

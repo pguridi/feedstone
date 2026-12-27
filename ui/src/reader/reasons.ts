@@ -1,4 +1,4 @@
-import type { ErrorCode } from "@/api";
+import type { ErrorCode, PageError } from "@/api";
 
 const reasons: Partial<Record<ErrorCode, "offline" | "missing">> = {
   network: "offline", timeout: "offline", not_found: "missing",
@@ -8,9 +8,10 @@ const reasons: Partial<Record<ErrorCode, "offline" | "missing">> = {
 export const reasonKey = (code: ErrorCode) => `reader.error.${reasons[code] ?? "other"}` as const;
 
 /** A page can also be withheld: the site refuses us, or what it sends is no article. */
-const pageReasons: Partial<Record<ErrorCode, "offline" | "missing" | "withheld">> = {
+const pageReasons: Partial<Record<PageError, "offline" | "missing" | "withheld" | "home_page" | "other_page" | "not_a_page">> = {
   ...reasons, refused: "withheld", not_a_feed: "withheld",
+  home_page: "home_page", other_page: "other_page", not_a_page: "not_a_page",
 };
 
 /** Why only an excerpt is there. It stands above text that can be read, so it asks for nothing. */
-export const pageReasonKey = (code: ErrorCode) => `reader.pageError.${pageReasons[code] ?? "other"}` as const;
+export const pageReasonKey = (code: PageError) => `reader.pageError.${pageReasons[code] ?? "other"}` as const;

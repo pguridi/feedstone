@@ -25,6 +25,7 @@ use uuid::Uuid;
 use crate::{
     api::ErrorCode,
     backend::{Backend, backend},
+    commands::today,
 };
 
 const AT_ONCE: usize = 6;
@@ -36,8 +37,6 @@ const LOOK: Duration = Duration::from_secs(60);
 const OFFLINE_RETRY: Duration = Duration::from_secs(5 * 60);
 /// How often to delete old images.
 const CLEAN: SignedDuration = SignedDuration::from_hours(24);
-/// The pipeline never waits longer than this.
-const LONGEST_WAIT: SignedDuration = SignedDuration::from_hours(24);
 
 /// Which feeds to fetch.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -75,11 +74,11 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
 }
 
 impl Backend {
-    /// Refreshes feeds and tells the UI once. One that fails keeps its error for the list of feeds.
+    /// Refreshes feeds, closes the day on which that began, and tells the UI once. One that fails keeps its error for the list of feeds.
     pub async fn refresh(&self, which: Which) -> Result<(), ErrorCode> {
         let asked = Instant::now();
         let mut fetched = self.refreshes.0.lock().await;
-        let now = Timestamp::now();
+        let (now, day) = (Timestamp::now(), today());
         let mut feeds = Vec::new();
         for feed in self.store.feeds()? {
             // Another refresh may have fetched it while this one waited.
@@ -94,7 +93,8 @@ impl Backend {
             }
         }
         if feeds.is_empty() {
-            return Ok(());
+            // They are all up to date, which counts as refreshed.
+            return Ok(self.store.close_day(day)?);
         }
         let started = Instant::now();
         for_each(&feeds, |feed| {
@@ -107,18 +107,16 @@ impl Backend {
         .await;
         fetched.extend(feeds.into_iter().map(|feed| (feed, started)));
         drop(fetched);
+        let closed = self.store.close_day(day);
         self.changed();
-        Ok(())
+        Ok(closed?)
     }
 }
 
-/// `since` is how long ago the feed was last fetched, if it was since the start of the app. A time
-/// that is too far away comes from a wrong clock.
+/// `since` is how long ago the feed was last fetched, if it was since the start of the app.
 fn is_due(state: &FetchState, now: Timestamp, since: Option<Duration>) -> bool {
     let was_offline = state.last_error == Some(FeedError::Network);
-    let is_time = |next: Timestamp| next <= now || next.duration_since(now) > LONGEST_WAIT;
-    state.next_at.is_none_or(is_time)
-        || was_offline && since.is_none_or(|since| since >= OFFLINE_RETRY)
+    pipeline::is_due(state, now) || was_offline && since.is_none_or(|since| since >= OFFLINE_RETRY)
 }
 
 /// Works on every feed, a few at once. One that panics stops no other.
@@ -163,28 +161,6 @@ mod tests {
         .await;
         assert_eq!(most.load(Ordering::SeqCst), 6);
         assert_eq!(done.load(Ordering::SeqCst), 16);
-    }
-
-    #[test]
-    fn a_feed_is_due_at_its_time_and_after_a_wrong_clock() {
-        let now: Timestamp = "2026-12-27T10:00:00Z".parse().unwrap();
-        let due = |next: Option<&str>| {
-            let next_at = next.map(|next| next.parse().unwrap());
-            is_due(
-                &FetchState {
-                    next_at,
-                    ..FetchState::default()
-                },
-                now,
-                None,
-            )
-        };
-        assert!(due(None));
-        assert!(due(Some("2026-12-27T10:00:00Z")));
-        assert!(due(Some("2026-12-26T10:00:00Z")));
-        assert!(!due(Some("2026-12-27T10:00:01Z")));
-        assert!(!due(Some("2026-12-28T10:00:00Z")));
-        assert!(due(Some("2027-12-27T10:00:00Z")));
     }
 
     #[test]

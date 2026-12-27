@@ -24,7 +24,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::{
-    api::{ArticleView, ErrorCode, FeedInfo},
+    api::{ArticleView, ErrorCode, FeedInfo, PageError},
     changes,
     refresh::Refreshes,
     view::{Addresses, original},
@@ -112,7 +112,7 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 struct PageLoad {
     at: Instant,
     /// `None` while it runs.
-    error: Option<ErrorCode>,
+    error: Option<PageError>,
 }
 
 pub struct Backend {
@@ -190,10 +190,7 @@ impl Backend {
     /// Whether to load the page of an article now. If so, the load counts as started.
     fn starts_loading(&self, article: &Article) -> bool {
         // The text of a feed is cleaner than that of a page, so a full one is enough.
-        let needs_page = match article.content_source {
-            ContentSource::Feed => article.is_excerpt,
-            ContentSource::Page => article.page_outdated,
-        };
+        let needs_page = lacks_page(article) || article.feed_is_excerpt && article.page_outdated;
         if !needs_page || article.link.is_none() {
             return false;
         }
@@ -208,7 +205,12 @@ impl Backend {
     }
 
     async fn load_page(&self, id: Uuid) {
-        let loaded = load_full(id, &self.fetcher, &self.store).await;
+        let load = || load_full(id, &self.fetcher, &self.store);
+        let mut loaded = load().await;
+        // The feed may have given the article another link meanwhile.
+        if loaded.is_ok() && self.stored(id).is_ok_and(|article| lacks_page(&article)) {
+            loaded = load().await;
+        }
         let mut pages = lock(&self.pages);
         match loaded {
             Ok(()) => pages.remove(&id),
@@ -293,6 +295,11 @@ impl Backend {
 /// An ID from the UI. A wrong one names nothing.
 pub fn parse_id(id: &str) -> Result<Uuid, ErrorCode> {
     id.parse().map_err(|_| ErrorCode::NotFound)
+}
+
+/// Whether there is only an excerpt from the feed.
+fn lacks_page(article: &Article) -> bool {
+    article.feed_is_excerpt && article.content_source == ContentSource::Feed
 }
 
 /// Opens an address in the user's browser or mail app. The address is passed to the system as it

@@ -15,7 +15,7 @@ type Answer<T> = Result<T, ErrorCode>;
 
 #[tauri::command(async)]
 pub fn home<R: Runtime>(app: AppHandle<R>, cursor: Option<String>) -> Answer<Home> {
-    let (now, today) = now();
+    let (now, today) = (Timestamp::now(), today());
     let home = backend(&app)?
         .store
         .home(now, today, parse_cursor(cursor)?)?;
@@ -30,14 +30,14 @@ pub fn saved<R: Runtime>(app: AppHandle<R>, cursor: Option<String>) -> Answer<Pa
 
 #[tauri::command(async)]
 pub fn more_priority<R: Runtime>(app: AppHandle<R>) -> Answer<Home> {
-    let (now, today) = now();
-    Ok(backend(&app)?.store.more_priority(now, today)?.into())
+    let store = &backend(&app)?.store;
+    Ok(store.more_priority(Timestamp::now(), today())?.into())
 }
 
-/// The time, and the day where the user is.
-fn now() -> (Timestamp, Date) {
-    let now = Timestamp::now();
-    (now, TimeZone::system().to_datetime(now).date())
+/// The day where the user is.
+pub fn today() -> Date {
+    let zone = TimeZone::system();
+    zone.to_datetime(Timestamp::now()).date()
 }
 
 fn parse_cursor(cursor: Option<String>) -> Answer<Option<Cursor>> {

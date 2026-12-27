@@ -141,6 +141,9 @@
       "offline": "The full article is missing: the site could not be reached.",
       "missing": "The full article is missing: its page no longer exists.",
       "withheld": "The full article is missing: the site did not provide it.",
+      "home_page": "The full article is missing: the site showed its home page instead.",
+      "other_page": "The full article is missing: the site showed another page instead, perhaps one to sign in.",
+      "not_a_page": "The link leads to a file, such as a PDF. Open the original to see it.",
       "other": "The full article could not be loaded."
     },
     "settings": {

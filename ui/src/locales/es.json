@@ -142,6 +142,9 @@
       "offline": "Falta el artículo completo: no se pudo llegar al sitio.",
       "missing": "Falta el artículo completo: su página ya no existe.",
       "withheld": "Falta el artículo completo: el sitio no lo entregó.",
+      "home_page": "Falta el artículo completo: el sitio mostró su página principal en su lugar.",
+      "other_page": "Falta el artículo completo: el sitio mostró otra página, quizás una para iniciar sesión.",
+      "not_a_page": "El enlace lleva a un archivo, por ejemplo un PDF. Abre el original para verlo.",
       "other": "No se pudo cargar el artículo completo."
     },
     "settings": {

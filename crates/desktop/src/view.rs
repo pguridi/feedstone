@@ -12,7 +12,7 @@ use feedstone_core::{
 use jiff::tz::TimeZone;
 use url::Url;
 
-use crate::api::{ArticleView, Card, ErrorCode, FeedInfo, Home, Page, Reason};
+use crate::api::{ArticleView, Card, ErrorCode, FeedInfo, Home, Page, PageError, Reason};
 
 /// The addresses in an article, each once and in reading order. The UI names one by its position,
 /// so it never chooses an address itself.
@@ -99,7 +99,7 @@ pub fn original(article: &Article) -> Option<&Url> {
 
 impl ArticleView {
     /// A missing title stays empty: the UI has the words for it.
-    pub fn new(article: Article, page_error: Option<ErrorCode>) -> Self {
+    pub fn new(article: Article, page_error: Option<PageError>) -> Self {
         let texts = |urls: Vec<&Url>| urls.into_iter().map(Url::to_string).collect();
         let addresses = Addresses::of(&article.blocks);
         let (links, images) = (texts(addresses.links), texts(addresses.images));
@@ -359,7 +359,7 @@ mod tests {
                 word_count: 12,
                 ..Metadata::default()
             }),
-            Some(ErrorCode::Timeout),
+            Some(PageError::Error(ErrorCode::Timeout)),
         );
         let shown = serde_json::to_value(view).unwrap();
         let expected = serde_json::json!({

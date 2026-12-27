@@ -150,3 +150,45 @@ fn a_page_is_loaded_again_when_the_feed_changed_the_article() {
         has(&open(&setup, &article), "winding")
     });
 }
+
+#[test]
+fn a_link_to_something_else_says_what_it_is() {
+    let to = |path: &str| ResponseTemplate::new(302).insert_header("Location", path);
+    let pdf = ResponseTemplate::new(200).set_body_raw("%PDF-1.7", "application/pdf");
+    for (answer, code) in [
+        (to("/"), "home_page"),
+        (to("/login"), "other_page"),
+        (pdf, "not_a_page"),
+    ] {
+        let (setup, article) = setup("The excerpt.");
+        let other = page("spiral").replace("Light", "Sign in to read");
+        setup.serve("/", html(&other));
+        setup.serve("/login", html(&other));
+        setup.serve("/post", answer);
+        let before = setup.changes();
+        open(&setup, &article);
+        until("the failure is told", || setup.changes() > before);
+        let view = open(&setup, &article);
+        assert!(has(&view, "The excerpt."));
+        assert_eq!(view["pageError"], code);
+    }
+}
+
+#[test]
+fn a_page_that_moves_while_it_loads_is_loaded_once_more() {
+    let (setup, article) = setup("The excerpt.");
+    let slow = html(&page("spiral")).set_delay(Duration::from_millis(700));
+    setup.serve("/post", slow);
+    setup.serve("/moved", html(&page("winding")));
+    let feed = rss("Pier", &item("Light", &setup.url("/moved"), "The excerpt."));
+    setup.serve("/feed", xml(&feed));
+    open(&setup, &article);
+    until("the page is asked for", || setup.hits("/post") == 1);
+    setup.call("refresh", json!({})).unwrap();
+    // Without opening it again.
+    until("the new page is asked for", || setup.hits("/moved") == 1);
+    until("the new page arrives", || {
+        has(&open(&setup, &article), "winding")
+    });
+    assert_eq!((setup.hits("/post"), setup.hits("/moved")), (1, 1));
+}
