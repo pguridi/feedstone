@@ -3,6 +3,7 @@ name = "feedstone-core"
 description = "Fetching, extraction and storage for feedstone"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [lints]
