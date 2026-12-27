@@ -17,8 +17,12 @@ const LAST: &str = "The last paragraph closes the story, says what will happen n
     the reader when the harbour opens again, which should be in the spring.";
 
 fn page(html: &str) -> Result<Extracted, ExtractError> {
+    page_in(html, Mode::Both)
+}
+
+fn page_in(html: &str, mode: Mode) -> Result<Extracted, ExtractError> {
     let url = Url::parse("https://example.com/news/harbour").unwrap();
-    extract(html, &url, Mode::Both)
+    extract(html, &url, mode)
 }
 
 /// Extracts a page with a menu, a title, `body` and a footer.
@@ -84,8 +88,7 @@ fn with_introduction(introduction: &str) -> Extracted {
          <div class='header'><h1>The harbour</h1>{introduction}</div>\
          <div class='text'>{text}</div></body></html>"
     );
-    let url = Url::parse("https://example.com/news/harbour").unwrap();
-    let alone = extract(&html, &url, Mode::SmoothieOnly).unwrap();
+    let alone = page_in(&html, Mode::SmoothieOnly).unwrap();
     assert!(alone.text.starts_with(FIRST), "{}", alone.text);
     page(&html).unwrap()
 }
@@ -119,6 +122,19 @@ fn leaves_out_a_caption_without_its_image() {
         "<figure><img src='/boat.jpg'><figcaption>{caption}</figcaption></figure>"
     ));
     assert!(found.text.starts_with(FIRST), "{}", found.text);
+}
+
+#[test]
+fn an_introduction_brings_nothing_from_the_rest_of_the_page() {
+    let point = "The harbour closed for a week after the storm in December";
+    let html = format!(
+        "<body><h1>The harbour</h1><p>{point}</p><div class='text'>{}<p>Its area is \
+         <math><mi>x</mi></math> today.</p></div><footer><math><mi>y</mi></math></footer></body>",
+        paragraphs(&[FIRST, MIDDLE, LAST, FIRST, MIDDLE, LAST])
+    );
+    let found = page(&html).unwrap();
+    let expected = format!("{point}\n{FIRST}\n");
+    assert!(found.text.starts_with(&expected), "{}", found.text);
 }
 
 #[test]
