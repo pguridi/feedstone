@@ -99,3 +99,13 @@ fn the_app_is_described_for_macos() {
     assert_eq!(conf["bundle"]["macOS"]["minimumSystemVersion"], "14.0");
     assert_eq!(conf["bundle"]["macOS"]["signingIdentity"], "-");
 }
+
+/// A window made from this file alone would be free to leave the app: see `src/window.rs`.
+#[test]
+fn the_window_is_made_in_rust() {
+    let conf = read("tauri.conf.json");
+    let windows = conf["app"]["windows"].as_array().unwrap();
+    assert_eq!(windows.len(), 1);
+    assert_eq!(windows[0]["label"], "main");
+    assert_eq!(windows[0]["create"], false);
+}

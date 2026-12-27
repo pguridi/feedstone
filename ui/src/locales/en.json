@@ -1,4 +1,24 @@
 {
+  "menu": {
+    "about": "About feedstone",
+    "services": "Services",
+    "hide": "Hide feedstone",
+    "hideOthers": "Hide Others",
+    "showAll": "Show All",
+    "quit": "Quit feedstone",
+    "edit": "Edit",
+    "undo": "Undo",
+    "redo": "Redo",
+    "cut": "Cut",
+    "copy": "Copy",
+    "paste": "Paste",
+    "selectAll": "Select All",
+    "window": "Window",
+    "minimize": "Minimize",
+    "zoom": "Zoom",
+    "fullScreen": "Toggle Full Screen",
+    "closeWindow": "Close Window"
+  },
   "common": {
     "close": "Close",
     "notifications": "Notifications"

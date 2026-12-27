@@ -12,6 +12,7 @@ The living threat model. A change to a defence here needs the owner's approval. 
 |---|---|
 | Script in an article | No HTML reaches the UI. `dangerouslySetInnerHTML` and similar are banned by lint. Strict CSP: no remote scripts, no inline scripts, `frame-src` limited to the player |
 | UI compromised anyway | Commands are few, narrow and typed. An explicit app manifest and capability list. No filesystem, shell or HTTP plugins exposed to the UI. Tauri's isolation pattern is not used, see `decisions.md` **[call]**. Security-relevant changes need a native dialog outside the webview |
+| A script in the UI tries to send data out | The CSP stops requests and sockets. The window opens only the app's own address: navigation, forms and new windows to any other are refused in Rust. WebRTC and WebTransport are removed before the page's scripts run. On macOS the web view has a proxy that does not exist, so `<link rel="preconnect">` and similar reach nothing outside the computer |
 | Malicious links | Only http, https and mailto. The UI opens a link by article and link ID, not by arbitrary URL. The real domain is visible |
 | SQL injection | Parameters only, SQL only in `store`, checked in CI. Search input is escaped for FTS5 syntax. Extension loading off, SQLite defensive mode on. Neither UI nor AI can send SQL |
 | LLM injection | The AI worker has no tools, keys in context, or side effects. One article per labelling call, so articles cannot influence each other. Output must match a schema: topics from the list, tags and summaries limited in length and shown as plain text. AI output cannot load images or create links |
@@ -28,6 +29,8 @@ The living threat model. A change to a defence here needs the owner's approval. 
 ## Accepted risks
 
 - A script that already runs in the UI can change its look with injected CSS, because styles need `'unsafe-inline'`. It could show a false message, but not load anything from outside.
+- A script that already runs in the UI can still send data out through WebRTC. It can make a frame and take `RTCPeerConnection` from it before our code runs there, and WebRTC ignores the web view's proxy. WebKit offers no public setting that turns it off. The defence is that no foreign script gets to run. By the coordinator, owner to confirm.
+- `<link rel="preconnect">` can still open an empty connection to a program on the same Mac, because WebKit does not use a proxy for the computer's own addresses. During development there is no proxy at all. By the coordinator, owner to confirm.
 - A malicious article can still cause a wrong label or misleading summary. The damage is bad text, not actions or stolen data. A digest covers several articles, so one could distort it.
 - Article text goes to whichever AI provider the user configures.
 - YouTube's code runs in a frame in the main window after a click, on macOS only.

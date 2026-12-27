@@ -1,4 +1,24 @@
 {
+  "menu": {
+    "about": "Acerca de feedstone",
+    "services": "Servicios",
+    "hide": "Ocultar feedstone",
+    "hideOthers": "Ocultar otros",
+    "showAll": "Mostrar todo",
+    "quit": "Salir de feedstone",
+    "edit": "Edición",
+    "undo": "Deshacer",
+    "redo": "Rehacer",
+    "cut": "Cortar",
+    "copy": "Copiar",
+    "paste": "Pegar",
+    "selectAll": "Seleccionar todo",
+    "window": "Ventana",
+    "minimize": "Minimizar",
+    "zoom": "Ampliar o reducir",
+    "fullScreen": "Pantalla completa",
+    "closeWindow": "Cerrar ventana"
+  },
   "common": {
     "close": "Cerrar",
     "notifications": "Notificaciones"

@@ -13,6 +13,11 @@ workspace = true
 name = "feedstone"
 path = "src/main.rs"
 
+# macOS makes menus only on the main thread, and the usual test runner uses others.
+[[test]]
+name = "menu"
+harness = false
+
 [build-dependencies]
 tauri-build = { version = "2.8.1", features = [] }
 
@@ -20,7 +25,12 @@ tauri-build = { version = "2.8.1", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Exact: newer versions on crates.io are 3.0 alphas.
+sys-locale = "0.3"
 tauri = { version = "=2.13.1", features = [] }
+
+# Lets the window have a proxy of its own.
+[target.'cfg(target_os = "macos")'.dependencies]
+tauri = { version = "=2.13.1", features = ["macos-proxy"] }
 
 [dev-dependencies]
 tauri = { version = "=2.13.1", features = ["test"] }

@@ -1,14 +1,19 @@
 //! The feedstone app: a window, and the short list of commands it may call.
 
 mod api;
+mod menu;
+mod window;
+
+pub use menu::with_menu;
 
 use api::{ArticleView, ErrorCode, FeedInfo, Home, Page, Settings};
-use tauri::{App, Builder, Runtime};
+use tauri::{App, AppHandle, Builder, Runtime};
 
 /// Builds the app without starting it, so tests can use a runtime without a screen.
 pub fn build<R: Runtime>(builder: Builder<R>) -> tauri::Result<App<R>> {
     // A new command also goes in `build.rs` and `capabilities/main.json`.
     builder
+        .setup(|app| Ok(window::open(app)?))
         .invoke_handler(tauri::generate_handler![
             home,
             saved,
@@ -30,7 +35,7 @@ pub fn build<R: Runtime>(builder: Builder<R>) -> tauri::Result<App<R>> {
 }
 
 pub fn run() {
-    build(Builder::default())
+    build(with_menu(Builder::default()))
         .expect("the app starts")
         .run(|_, _| {});
 }
@@ -109,6 +114,8 @@ fn settings() -> Result<Settings, ErrorCode> {
 }
 
 #[tauri::command]
-fn save_settings(settings: Settings) -> Result<Settings, ErrorCode> {
-    Ok(settings.clamped())
+fn save_settings<R: Runtime>(app: AppHandle<R>, settings: Settings) -> Result<Settings, ErrorCode> {
+    let settings = settings.clamped();
+    menu::translate(&app, settings.language).map_err(|_| ErrorCode::Unknown)?;
+    Ok(settings)
 }
