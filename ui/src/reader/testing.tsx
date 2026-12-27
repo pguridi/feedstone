@@ -17,7 +17,7 @@ export const link = (url: string, label: string): Inline => ({ Link: { url, text
 export const article = (changes: Partial<ArticleView> = {}): ArticleView => ({
   id: "a1", title: "The title", authors: [], site: "The site", url: "https://site.example/a1",
   published: null, updated: null, language: "en", tags: [], wordCount: 0, saved: false, done: false,
-  isExcerpt: false, blocks: [], links: [], images: [], ...changes,
+  isExcerpt: false, pageError: null, blocks: [], links: [], images: [], ...changes,
 });
 
 /** Settings as in the app, loaded from the API of the test. */

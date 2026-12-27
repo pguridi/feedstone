@@ -1,4 +1,4 @@
-import type { ArticleView, Block, BlockKind, Cell, Inline, VideoRef } from "@/api";
+import type { ArticleView, Block, BlockKind, Cell, ErrorCode, Inline, VideoRef } from "@/api";
 
 // The types promise all of this, but an article can be stored by one version and read by another.
 // One bad value must cost no more than itself.
@@ -83,6 +83,7 @@ export function validArticle(article: ArticleView): ArticleView {
     language: optional(article.language),
     tags: strings(article.tags),
     wordCount: Number.isFinite(article.wordCount) ? article.wordCount : 0,
+    pageError: optional(article.pageError) as ErrorCode | null,
     blocks: blocks(article.blocks),
     // All positions stay: a link or image is opened by its number.
     links: list(article.links).map(string),

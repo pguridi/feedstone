@@ -5,7 +5,10 @@ import type { ArticleView, ErrorCode } from "@/api";
 import i18n from "@/i18n";
 import { article, block, link, p, showReader, text } from "./testing";
 
-afterEach(() => i18n.changeLanguage("en"));
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await i18n.changeLanguage("en");
+});
 
 const surface = () => screen.getByRole("article").closest("section")!;
 
@@ -134,6 +137,23 @@ test("an excerpt says so and offers the original page", async () => {
   expect(openOriginal).toHaveBeenCalledWith("a1");
 });
 
+test.each<[ErrorCode, RegExp]>([
+  ["network", /Check your connection/],
+  ["not_found", /no longer here/],
+  ["too_large", /could not be opened/],
+])("when the full page fails with %s, a line under the title says why, and the text stays", async (pageError, reason) => {
+  const openOriginal = vi.fn(async () => {});
+  showReader({ isExcerpt: true, pageError, blocks: [p(text("the excerpt"))] }, { openOriginal });
+  const line = await screen.findByText(reason);
+  expect(line.closest("header")).toContainElement(screen.getByRole("heading", { name: "The title" }));
+  expect(screen.getByText("the excerpt")).toBeVisible();
+  // It is quiet, and says it once.
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByText(/only an excerpt/)).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Open the original page" }));
+  expect(openOriginal).toHaveBeenCalledWith("a1");
+});
+
 test("without an address the original page is not offered", async () => {
   showReader({ isExcerpt: true, url: null });
   expect(await screen.findByText(/only an excerpt/)).toBeVisible();
@@ -248,6 +268,92 @@ test("after loading again, the address and the image are those of the new versio
   expect(screen.getByText("good.example")).toBeVisible();
 });
 
+/** An article on the screen that Rust announces changes of. */
+async function live(shown: Partial<ArticleView>) {
+  let changed = () => {};
+  const stop = vi.fn();
+  const slow = slowArticles();
+  const openArticle = vi.fn(slow.openArticle);
+  const onArticlesChanged = (callback: () => void) => {
+    changed = callback;
+    return stop;
+  };
+  const view = showReader({}, { openArticle, onArticlesChanged });
+  await slow.answer("a1", shown);
+  return { ...view, ...slow, openArticle, stop, changed: () => act(() => changed()) };
+}
+
+test("changes ask for the article once at a time, and once more after the last", async () => {
+  const { openArticle, changed, answer, unmount, stop } = await live({ blocks: [p(text("old"))] });
+  for (let i = 0; i < 5; i++) await changed();
+  expect(openArticle).toHaveBeenCalledTimes(2);
+  // Nothing says that it loads.
+  expect(screen.getByText("old")).toBeVisible();
+  expect(screen.queryByRole("status")).toBeNull();
+  await answer("a1", { blocks: [p(text("new"))] });
+  expect(screen.getByText("new")).toBeVisible();
+  expect(openArticle).toHaveBeenCalledTimes(3);
+  await answer("a1", { blocks: [p(text("newest"))] });
+  expect(screen.getByText("newest")).toBeVisible();
+  expect(openArticle).toHaveBeenCalledTimes(3);
+  unmount();
+  expect(stop).toHaveBeenCalledOnce();
+});
+
+test("the same answer changes nothing, and a failure keeps the article", async () => {
+  const shown = { blocks: [p(text("text"))] };
+  const { changed, answer, fail } = await live(shown);
+  const seen = new MutationObserver(() => {});
+  seen.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+  await changed();
+  await answer("a1", structuredClone(shown));
+  await changed();
+  await fail("a1");
+  expect(seen.takeRecords()).toEqual([]);
+});
+
+test("the full article keeps the focus and the selection", async () => {
+  const url = "https://one.example/";
+  const { changed, answer } = await live({ links: [url], blocks: [p(link(url, "go")), p(text("The text begins…"))] });
+  const focused = screen.getByRole("link");
+  act(() => focused.focus());
+  const words = screen.getByText("The text begins…").firstChild!;
+  getSelection()!.setBaseAndExtent(words, 4, words, 8);
+  await changed();
+  await answer("a1", {
+    links: ["https://new.example/", url],
+    blocks: [p(link("https://new.example/", "before")), p(link(url, "go")), p(text("The text begins and goes on."))],
+  });
+  expect(screen.getByText("The text begins and goes on.")).toBeVisible();
+  expect(focused).toHaveFocus();
+  expect(focused).toHaveTextContent("go");
+  expect(getSelection()!.toString()).toBe("text");
+  // When what had the focus is gone, the keyboard can still scroll.
+  await changed();
+  await answer("a1", { blocks: [p(text("other"))] });
+  expect(surface()).toHaveFocus();
+});
+
+test.each([
+  ["in the middle, the text stays where it is", 250, 550],
+  ["at the top, it stays at the top", 0, 0],
+])("when text arrives above: %s", async (_name, from, to) => {
+  // Each paragraph is 100 pixels high, and nothing else has a height.
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    const all = [...document.querySelectorAll("article p")];
+    const inside = all.filter((one) => this.contains(one));
+    const top = all.indexOf(inside[0]!) * 100 - document.querySelector("section")!.scrollTop;
+    return inside.length ? new DOMRect(0, top, 600, inside.length * 100) : new DOMRect();
+  });
+  const old = Array.from({ length: 6 }, (_, i) => p(text(`old ${i}`)));
+  const { changed, answer } = await live({ blocks: old });
+  surface().scrollTop = from;
+  await changed();
+  await answer("a1", { blocks: [...["a", "b", "c"].map((name) => p(text(name))), ...old] });
+  expect(screen.getByText("a")).toBeVisible();
+  expect(surface().scrollTop).toBe(to);
+});
+
 /** Data that the types rule out, as from another version. */
 const broken = (value: unknown) => value as never;
 
@@ -256,7 +362,7 @@ test("what is not known or has the wrong type is left out, and the rest is shown
   const openLink = vi.fn(async () => {});
   showReader({
     authors: broken([{ name: "x" }, "Ines Holt"]), tags: broken(null), site: broken(7),
-    published: "not a date", updated: broken({}), wordCount: broken("many"), language: broken(5),
+    pageError: broken({}), published: "not a date", updated: broken({}), wordCount: broken("many"), language: broken(5),
     links: broken([null, url]), images: broken(undefined),
     blocks: broken([
       null, 5, "Hologram", { id: 1 }, { id: 2, kind: null }, { id: 3, kind: { Hologram: {} } },
@@ -275,7 +381,7 @@ test("what is not known or has the wrong type is left out, and the rest is shown
   expect(screen.getByRole("article")).not.toHaveTextContent(/Invalid|object|NaN|Updated|Image not available/);
   // A position that is left out must not move the ones after it: the number is what gets opened.
   await userEvent.click(screen.getByRole("link", { name: "go" }));
-  expect(openLink).toHaveBeenCalledWith("a1", 1);
+  expect(openLink).toHaveBeenCalledWith("a1", 1, url);
 });
 
 test("an article that cannot be drawn says so, with the ways out still working", async () => {

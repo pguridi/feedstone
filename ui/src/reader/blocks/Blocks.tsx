@@ -14,9 +14,8 @@ const inset = (depth: number, classes: string) => depth < 6 && classes;
 
 /** `listed` for the blocks directly in a list item. */
 export function Blocks({ blocks, depth = 0, listed = false }: { blocks: Block[]; depth?: number; listed?: boolean }) {
-  // By position. What keeps state about its content needs a key of its own, as images have: the
-  // article can be loaded again while it is shown.
-  return blocks.map((block, i) => <BlockView key={i} block={block} depth={depth} listed={listed} />);
+  // The article can be loaded again while it is shown: see `keepIds`.
+  return blocks.map((block) => <BlockView key={block.id} block={block} depth={depth} listed={listed} />);
 }
 
 /** Space between blocks, for the element around them. A block with a margin of its own wins. */

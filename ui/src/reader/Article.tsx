@@ -1,10 +1,12 @@
-import { Children, memo, type ReactNode, useMemo } from "react";
+import { Children, memo, type ReactNode, useMemo, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import type { ArticleView } from "@/api";
 import { type Reading, textStyle } from "./appearance";
 import { Blocks, OpenOriginal, spaced } from "./blocks/Blocks";
 import { type ArticleActions, ArticleContext, describeArticle, useDirection } from "./blocks/context";
+import { keepIds } from "./keepIds";
 import { OwnWords } from "./OwnWords";
+import { reasonKey } from "./reasons";
 import { validArticle } from "./valid";
 
 const WORDS_PER_MINUTE = 220;
@@ -13,7 +15,13 @@ type Props = { article: ArticleView; titleId: string; reading: Reading; actions:
 
 export function Article({ article: received, titleId, reading, actions }: Props) {
   const { t } = useTranslation();
-  const article = useMemo(() => validArticle(received), [received]);
+  const [shown, setShown] = useState(() => ({ received, article: validArticle(received) }));
+  let { article } = shown;
+  if (shown.received !== received) {
+    article = validArticle(received);
+    article.blocks = keepIds(shown.article.blocks, article.blocks);
+    setShown({ received, article });
+  }
   const context = useMemo(() => ({ ...describeArticle(article), ...actions }), [article, actions]);
   return (
     <ArticleContext value={context}>
@@ -26,7 +34,7 @@ export function Article({ article: received, titleId, reading, actions }: Props)
         >
           <Header article={article} titleId={titleId} />
           <Body article={article} />
-          {article.isExcerpt && (
+          {article.isExcerpt && !article.pageError && (
             <OwnWords className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t pt-5 font-sans text-sm">
               <p className="text-muted-foreground">{t("reader.excerpt")}</p>
               <OpenOriginal />
@@ -46,7 +54,7 @@ const Body = memo(function Body({ article }: { article: ArticleView }) {
 /** Memoised for the same reason. */
 const Header = memo(function Header({ article, titleId }: { article: ArticleView; titleId: string }) {
   const { t, i18n } = useTranslation();
-  const { title, authors, site, published, updated, wordCount, isExcerpt, tags } = article;
+  const { title, authors, site, published, updated, wordCount, isExcerpt, pageError, tags } = article;
   const day = new Intl.DateTimeFormat(i18n.language, { dateStyle: "long" });
   const publishedDay = published && day.format(new Date(published));
   const updatedDay = updated && day.format(new Date(updated));
@@ -81,6 +89,12 @@ const Header = memo(function Header({ article, titleId }: { article: ArticleView
           </ul>
         )}
       </div>
+      {pageError && (
+        <OwnWords className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 font-sans text-[13px] leading-normal text-muted-foreground">
+          <p>{t(reasonKey(pageError))}</p>
+          <OpenOriginal />
+        </OwnWords>
+      )}
     </header>
   );
 });

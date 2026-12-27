@@ -11,7 +11,9 @@ import { surfaceStyle } from "./appearance";
 import { Article } from "./Article";
 import type { ArticleActions, ShowIn } from "./blocks/context";
 import { Boundary } from "./Boundary";
+import { keepReading } from "./keepReading";
 import { ReadingSettings } from "./ReadingSettings";
+import { reasonKey } from "./reasons";
 
 type Props = {
   articleId: string;
@@ -41,17 +43,36 @@ export function Reader({ articleId, actions, onBack }: Props) {
 
   useEffect(() => {
     let current = true;
-    const show = (result: Result) => {
-      if (!current) return;
-      // An article that is already on the screen is better than an error.
-      setLatest((shown) => (result.error && shown?.id === result.id && shown.article ? shown : result));
+    let loading = false;
+    let changed = false;
+    const show = (result: Result) =>
+      setLatest((shown) => {
+        if (shown?.id !== result.id) return result;
+        // An article that is already on the screen is better than an error.
+        const isBetter = shown.article && result.error;
+        return isBetter || JSON.stringify(shown) === JSON.stringify(result) ? shown : result;
+      });
+    const load = async () => {
+      changed = true;
+      if (loading) return;
+      loading = true;
+      while (changed) {
+        changed = false;
+        const result = await api.openArticle(articleId).then(
+          (article): Result => ({ id: articleId, article }),
+          (error: ErrorCode): Result => ({ id: articleId, error }),
+        );
+        if (!current) return;
+        keepReading(surface.current!, toolbar.current!.getBoundingClientRect().bottom, () => flushSync(() => show(result)));
+      }
+      loading = false;
     };
-    api.openArticle(articleId).then(
-      (article) => show({ id: articleId, article }),
-      (error: ErrorCode) => show({ id: articleId, error }),
-    );
+    void load();
+    // As when the full page arrives after its excerpt.
+    const stop = api.onArticlesChanged(() => void load());
     return () => {
       current = false;
+      stop();
       pointed.current = {};
       setFailedIn(undefined);
     };
@@ -92,8 +113,7 @@ export function Reader({ articleId, actions, onBack }: Props) {
       opening.catch(() => setFailedIn(articleId));
     };
     return {
-      // Its second argument is the address, for when the Api takes it.
-      openLink: (link) => report(api.openLink(articleId, link)),
+      openLink: (link, url) => report(api.openLink(articleId, link, url)),
       openOriginal: () => report(api.openOriginal(articleId)),
       point: (by, show, still) => {
         const { focus, shown } = pointed.current;
@@ -171,15 +191,11 @@ export function Reader({ articleId, actions, onBack }: Props) {
   );
 }
 
-const reasons: Partial<Record<ErrorCode, "offline" | "missing">> = {
-  network: "offline", timeout: "offline", not_found: "missing",
-};
-
 function Failure({ code, onRetry, onOpenOriginal }: { code: ErrorCode; onRetry: () => void; onOpenOriginal?: () => void }) {
   const { t } = useTranslation();
   return (
     <div className="m-auto grid max-w-sm justify-items-center gap-4 p-8 text-center">
-      <p role="alert">{t(`reader.error.${reasons[code] ?? "other"}`)}</p>
+      <p role="alert">{t(reasonKey(code))}</p>
       <div className="flex flex-wrap justify-center gap-2">
         <Button variant="outline" size="sm" onClick={onRetry}>{t("reader.retry")}</Button>
         {onOpenOriginal && (

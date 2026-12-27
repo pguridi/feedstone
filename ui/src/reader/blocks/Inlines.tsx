@@ -64,9 +64,16 @@ function OpenLink({ link, url, address, text }: { link: number; url: string; add
 
   const onMouse = ({ movementX, movementY }: MouseEvent) =>
     point("mouse", showIn, movementX === 0 && movementY === 0);
-  const open = (event: MouseEvent | KeyboardEvent) => {
+  const onClick = (event: MouseEvent) => {
     event.preventDefault();
     openLink(link, url);
+  };
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    // People see where they go before they go. A key that is held down repeats the same press.
+    if (!corner) point("focus", showIn);
+    else if (!event.repeat) openLink(link, url);
   };
   return (
     <a
@@ -74,8 +81,8 @@ function OpenLink({ link, url, address, text }: { link: number; url: string; add
       tabIndex={0}
       aria-description={address}
       className="cursor-pointer rounded-xs text-primary underline decoration-primary/35 underline-offset-[0.2em] hover:decoration-primary"
-      onClick={open}
-      onKeyDown={(event) => event.key === "Enter" && open(event)}
+      onClick={onClick}
+      onKeyDown={onKeyDown}
       onMouseEnter={onMouse}
       onMouseMove={onMouse}
       onMouseLeave={() => point("mouse", null)}

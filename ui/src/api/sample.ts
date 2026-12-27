@@ -121,6 +121,7 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
         published: item.date,
         updated: item.updated ?? null,
         isExcerpt: item.isExcerpt ?? false,
+        pageError: null,
         ...describe(blocks),
       };
     },

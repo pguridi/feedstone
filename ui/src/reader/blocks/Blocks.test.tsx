@@ -113,7 +113,7 @@ test("a link opens by its number and has no address of its own", async () => {
   const element = screen.getByRole("link", { name: "second" });
   expect(element).not.toHaveAttribute("href");
   await userEvent.click(element);
-  expect(openLink).toHaveBeenLastCalledWith("a1", 1);
+  expect(openLink).toHaveBeenLastCalledWith("a1", 1, links[1]);
   element.focus();
   await userEvent.keyboard("{Enter}");
   expect(openLink).toHaveBeenCalledTimes(2);
@@ -206,6 +206,23 @@ test("the latest of mouse and keyboard decides whose domain shows", async () => 
   // The keyboard goes on to something without an address.
   act(() => second.blur());
   expect(screen.queryByText(/\.example$/)).toBeNull();
+});
+
+test("Enter on a link whose address is not the one shown first shows it", async () => {
+  const openLink = vi.fn(async () => {});
+  const links = ["https://one.example/", "https://two.example/"];
+  await show([p(link(links[0]!, "first"), link(links[1]!, "second"))], { links }, { openLink });
+  const [first, second] = screen.getAllByRole("link") as [HTMLElement, HTMLElement];
+  act(() => first.focus());
+  fireEvent.mouseMove(second, { movementX: 1 });
+  expect(screen.getByText("two.example")).toBeVisible();
+  fireEvent.keyDown(first, { key: "Enter" });
+  expect(screen.getByText("one.example")).toBeVisible();
+  // A key that is held down is still the same press.
+  expect(fireEvent.keyDown(first, { key: "Enter", repeat: true })).toBe(false);
+  expect(openLink).not.toHaveBeenCalled();
+  fireEvent.keyDown(first, { key: "Enter" });
+  expect(openLink).toHaveBeenCalledExactlyOnceWith("a1", 0, links[0]);
 });
 
 test("a link without visible text is not a stop for the keyboard", async () => {
