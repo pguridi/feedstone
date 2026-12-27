@@ -1,0 +1,33 @@
+[package]
+name = "feedstone-core"
+description = "Fetching, extraction and storage for feedstone"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+dom_smoothie = "0.20"
+encoding_rs = "0.8"
+# `sanitize` stays off: extract::convert is the only path from HTML to blocks.
+feed-rs = "3.1"
+# Without time zone data: every time is stored in UTC.
+jiff = { version = "1.1", default-features = false, features = ["serde", "std"] }
+# Without `system-proxy`: a proxy would bypass the address checks.
+reqwest = { version = "0.13", default-features = false, features = ["charset", "gzip", "http2", "rustls"] }
+# Without the default WebAssembly build of SQLite. Never add `load_extension`.
+rusqlite = { version = "0.44", default-features = false, features = ["backup", "bundled", "cache"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"] }
+trafilatura = "0.6"
+url = { version = "2", features = ["serde"] }
+uuid = { version = "1", features = ["serde", "v7"] }
+whatlang = "0.18"
+
+[dev-dependencies]
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+wiremock = "0.6"

@@ -6,7 +6,7 @@
 
 **Architecture:** One crate, `crates/core`, with no Tauri. Sources say what to fetch and parse the response; core fetches, extracts, converts to blocks and stores. A small developer command runs the whole path so results can be seen before the app exists.
 
-**Tech Stack:** Rust 2024 edition, `tokio`, `reqwest` 0.13 (rustls), `feed-rs` 3.1, `dom_smoothie` 0.20, `trafilatura` 0.6, `rusqlite` 0.44 (bundled SQLite), `whatlang` 0.18, `chrono`, `uuid`, `url`, `serde`, `thiserror`. Tests: `wiremock` 0.6. CI: `cargo-deny`.
+**Tech Stack:** Rust 2024 edition, `tokio`, `reqwest` 0.13 (rustls), `feed-rs` 3.1, `dom_smoothie` 0.20, `trafilatura` 0.6, `rusqlite` 0.44 (bundled SQLite), `whatlang` 0.18, `jiff` 1.1, `uuid`, `url`, `serde`, `serde_json`, `encoding_rs`, `thiserror`. Tests: `wiremock` 0.6, `toml`. `jiff` replaces `chrono`, which is unmaintained (RUSTSEC-2026-0543). CI: `cargo-deny`.
 
 **Spec:** `docs/superpowers/specs/2026-12-27-feedstone-v1-design.md` sections 5 to 9, 15 and 16, and `docs/security.md`. Evidence: `docs/research/`.
 
@@ -41,13 +41,13 @@
 
 **Interfaces:** Produces crate `feedstone-core` (library name `feedstone_core`) and `scripts/check-rules.sh [ROOT]`, which exits 1 on a violation.
 
-- [ ] **Step 1:** Write `scripts/test-check-rules.sh`. In temporary folders it asserts that `check-rules.sh` fails on: `"SELECT 1"` in `crates/core/src/fetch/x.rs`; `format!("SELECT {x}")` inside `store/`; a `tauri` dependency in `crates/core/Cargo.toml`; `dangerouslySetInnerHTML` in `ui/src/x.tsx`. It asserts success on a clean tree with a parameterised query in `store/`.
-- [ ] **Step 2:** Run `bash scripts/test-check-rules.sh`. Expected: FAIL, script not found.
-- [ ] **Step 3:** Create the workspace (`unsafe_code = "forbid"`), and `check-rules.sh` using `grep`. `.gitignore` gains `target/` and `testset/`.
-- [ ] **Step 4:** Write `deny.toml`: allow MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, CC0-1.0, CDLA-Permissive-2.0 and MPL-2.0; crates.io only, no git sources; deny known vulnerabilities. If a dependency needs another licence, stop and ask the owner.
-- [ ] **Step 5:** Write `ci.yml`: `cargo test -p feedstone-core --locked` on macOS, Windows and Linux; on Linux also `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo deny check` and both scripts. Every action is pinned to a commit hash, with `permissions: contents: read`.
-- [ ] **Step 6:** Run all of these locally. Expected: PASS. CI itself is confirmed only after the owner agrees to push.
-- [ ] **Step 7:** Commit `chore: add workspace, CI and rule checks`.
+- [x] **Step 1:** Write `scripts/test-check-rules.sh`. In temporary folders it asserts that `check-rules.sh` fails on: `"SELECT 1"` in `crates/core/src/fetch/x.rs`; `format!("SELECT {x}")` inside `store/`; a `tauri` dependency in `crates/core/Cargo.toml`; `dangerouslySetInnerHTML` in `ui/src/x.tsx`. It asserts success on a clean tree with a parameterised query in `store/`.
+- [x] **Step 2:** Run `bash scripts/test-check-rules.sh`. Expected: FAIL, script not found.
+- [x] **Step 3:** Create the workspace (`unsafe_code = "forbid"`), and `check-rules.sh` using `grep`. `.gitignore` gains `target/` and `testset/`.
+- [x] **Step 4:** Write `deny.toml`: allow MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, CC0-1.0, CDLA-Permissive-2.0 and MPL-2.0; crates.io only, no git sources; deny known vulnerabilities. If a dependency needs another licence, stop and ask the owner.
+- [x] **Step 5:** Write `ci.yml`: `cargo test -p feedstone-core --locked` on macOS, Windows and Linux; on Linux also `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo deny check` and both scripts. Every action is pinned to a commit hash, with `permissions: contents: read`.
+- [x] **Step 6:** Run all of these locally. Expected: PASS. CI itself is confirmed only after the owner agrees to push.
+- [x] **Step 7:** Commit `chore: add workspace, CI and rule checks`.
 
 ### Task 2: Blocks and the converter
 
@@ -149,7 +149,7 @@ pub enum Origin { JsonLd, Meta, Feed, Markup, Detected }
 pub struct Sourced<T> { pub value: T, pub origin: Origin }
 pub struct Metadata {
     pub title: Option<Sourced<String>>, pub authors: Option<Sourced<Vec<String>>>,
-    pub published: Option<Sourced<DateTime<Utc>>>, pub updated: Option<Sourced<DateTime<Utc>>>,
+    pub published: Option<Sourced<jiff::Timestamp>>, pub updated: Option<Sourced<jiff::Timestamp>>,
     pub description: Option<Sourced<String>>, pub image: Option<Sourced<Url>>,
     pub language: Option<Sourced<String>>, pub site_name: Option<Sourced<String>>,
     pub section: Option<Sourced<String>>, pub kind: Option<Sourced<String>>,
@@ -158,7 +158,7 @@ pub struct Metadata {
 pub struct PublisherTag { pub display: String, pub key: String }   // key: lower case, no accents
 pub fn page_metadata(html: &str, url: &Url, text: &str) -> Metadata;
 pub fn merge(page: Metadata, feed: Metadata) -> Metadata;          // JsonLd > Meta > Feed > Markup
-pub fn sort_date(m: &Metadata, first_seen: DateTime<Utc>) -> DateTime<Utc>;
+pub fn sort_date(m: &Metadata, first_seen: jiff::Timestamp) -> jiff::Timestamp;
 pub fn page_tags(html: &str) -> Vec<PublisherTag>;
 pub fn clean_tags(raw: impl IntoIterator<Item = String>) -> Vec<PublisherTag>;
 ```
