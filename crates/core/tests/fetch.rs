@@ -1,0 +1,432 @@
+//! Safe fetching: every limit and address rule, tried against a local server.
+
+use std::collections::HashSet;
+use std::net::TcpListener;
+use std::process::Command;
+use std::time::Duration;
+
+use feedstone_core::fetch::{FetchError, Fetcher, Request, Response, is_public};
+use url::Url;
+use wiremock::matchers::{any, header, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const PROXY_TEST_TARGET: &str = "FEEDSTONE_PROXY_TEST_TARGET";
+
+/// 100,000 zero bytes, compressed with gzip.
+const BOMB: &[u8] = b"\
+    \x1f\x8b\x08\x00\x00\x00\x00\x00\x02\x13\xed\xc1\x31\x01\x00\x00\x00\xc2\xa0\xf5\x4f\x6d\
+    \x0d\x0f\xa0\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\
+    \x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\
+    \x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\
+    \x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\
+    \x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x80\x57\x03\x7d\x95\x11\xd4\xa0\x86\x01\x00";
+
+fn request(url: &str) -> Request {
+    Request {
+        url: Url::parse(url).unwrap(),
+        max_bytes: 10_000,
+        etag: None,
+        last_modified: None,
+    }
+}
+
+/// A fetcher that may contact only this host and port on the private network.
+fn allowing(host: &str, port: u16) -> Fetcher {
+    Fetcher::new(HashSet::from([(host.to_owned(), port)]))
+}
+
+fn allowing_server(server: &MockServer) -> Fetcher {
+    allowing("127.0.0.1", server.address().port())
+}
+
+async fn serving(response: ResponseTemplate) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(response)
+        .mount(&server)
+        .await;
+    server
+}
+
+/// Fetches the only response a new server gives.
+async fn fetched(response: ResponseTemplate) -> Response {
+    let server = serving(response).await;
+    get(&allowing_server(&server), request(&server.uri())).await
+}
+
+async fn get(fetcher: &Fetcher, request: Request) -> Response {
+    match fetcher.get(request).await {
+        Ok(response) => response,
+        Err(error) => panic!("{error:?}"),
+    }
+}
+
+async fn error_for(fetcher: &Fetcher, url: &str) -> Option<FetchError> {
+    fetcher.get(request(url)).await.err()
+}
+
+fn redirect_to(location: &str) -> ResponseTemplate {
+    ResponseTemplate::new(302).insert_header("location", location)
+}
+
+#[test]
+fn private_and_special_addresses_are_not_public() {
+    for ip in [
+        "127.0.0.1",
+        "10.0.0.1",
+        "172.16.0.1",
+        "172.31.255.255",
+        "192.168.1.1",
+        "169.254.169.254",
+        "100.64.0.1",
+        "100.127.255.255",
+        "0.0.0.0",
+        "0.1.2.3",
+        "192.0.0.1",
+        "192.0.2.1",
+        "198.18.0.1",
+        "198.19.255.255",
+        "198.51.100.1",
+        "203.0.113.1",
+        "224.0.0.1",
+        "240.0.0.1",
+        "255.255.255.255",
+        "::",
+        "::1",
+        "::127.0.0.1",
+        "fe80::1",
+        "fec0::1",
+        "fc00::1",
+        "fd12:3456::1",
+        "ff02::1",
+        "::ffff:10.0.0.1",
+        "64:ff9b::a00:1",
+        "64:ff9b:1::a00:1",
+        "2001::1",
+        "2001:db8::1",
+        "2002:a00:1::",
+        "3fff::1",
+    ] {
+        assert!(!is_public(ip.parse().unwrap()), "{ip} must be blocked");
+    }
+}
+
+#[test]
+fn internet_addresses_are_public() {
+    for ip in [
+        "1.1.1.1",
+        "100.63.255.255",
+        "100.128.0.1",
+        "172.15.0.1",
+        "172.32.0.1",
+        "223.255.255.255",
+        "2606:4700::1111",
+        "2001:200::1",
+        // How a network with only IPv6 reaches 1.1.1.1.
+        "64:ff9b::101:101",
+    ] {
+        assert!(is_public(ip.parse().unwrap()), "{ip} must be allowed");
+    }
+}
+
+#[tokio::test]
+async fn private_addresses_are_blocked_however_they_are_written() {
+    let server = serving(ResponseTemplate::new(200)).await;
+    let fetcher = allowing_server(&server);
+    let port = server.address().port();
+    let other = TcpListener::bind("127.0.0.1:0").unwrap();
+    let other_port = other.local_addr().unwrap().port();
+
+    for url in [
+        format!("http://127.0.0.1:{other_port}/"),
+        "http://localhost/".to_owned(),
+        format!("http://localhost:{port}/"),
+        "http://2130706433/".to_owned(),
+        "http://0x7f.1/".to_owned(),
+        "http://[::1]/".to_owned(),
+        "http://[::ffff:10.0.0.1]/".to_owned(),
+    ] {
+        assert_eq!(
+            error_for(&fetcher, &url).await,
+            Some(FetchError::BlockedAddress),
+            "{url}"
+        );
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_host_name_is_allowed_only_with_its_port() {
+    let server = serving(ResponseTemplate::new(200)).await;
+    let port = server.address().port();
+    let other = serving(ResponseTemplate::new(200)).await;
+    let fetcher = allowing("localhost", port);
+
+    assert_eq!(
+        error_for(&fetcher, &format!("http://localhost:{port}/")).await,
+        None
+    );
+    let url = format!("http://localhost:{}/", other.address().port());
+    assert_eq!(
+        error_for(&fetcher, &url).await,
+        Some(FetchError::BlockedAddress)
+    );
+}
+
+#[tokio::test]
+async fn redirects_are_checked_like_the_first_address() {
+    for (location, expected) in [
+        ("http://169.254.169.254/", FetchError::BlockedAddress),
+        ("http://localhost/", FetchError::BlockedAddress),
+        ("file:///etc/passwd", FetchError::BadScheme),
+        ("ftp://example.com/", FetchError::BadScheme),
+    ] {
+        let server = serving(redirect_to(location)).await;
+        let error = error_for(&allowing_server(&server), &server.uri()).await;
+        assert_eq!(error, Some(expected), "{location}");
+    }
+}
+
+#[tokio::test]
+async fn a_link_that_is_not_http_is_refused() {
+    let fetcher = Fetcher::new(HashSet::new());
+    assert_eq!(
+        error_for(&fetcher, "file:///etc/passwd").await,
+        Some(FetchError::BadScheme)
+    );
+}
+
+#[tokio::test]
+async fn five_redirects_are_followed_and_a_sixth_is_not() {
+    let server = MockServer::start().await;
+    for hop in 0..6 {
+        Mock::given(path(format!("/{hop}")))
+            .respond_with(redirect_to(&format!("/{}", hop + 1)))
+            .mount(&server)
+            .await;
+    }
+    Mock::given(path("/6"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("end"))
+        .mount(&server)
+        .await;
+    let fetcher = allowing_server(&server);
+
+    let response = get(&fetcher, request(&format!("{}/1", server.uri()))).await;
+    assert_eq!(response.body, "end");
+    assert_eq!(response.final_url.path(), "/6");
+
+    let error = error_for(&fetcher, &format!("{}/0", server.uri())).await;
+    assert_eq!(error, Some(FetchError::TooManyRedirects));
+}
+
+#[tokio::test]
+async fn a_redirect_to_nowhere_is_an_error() {
+    let server = serving(ResponseTemplate::new(302)).await;
+    let error = error_for(&allowing_server(&server), &server.uri()).await;
+    assert_eq!(error, Some(FetchError::Status(302)));
+}
+
+#[tokio::test]
+async fn the_size_limit_counts_decompressed_bytes() {
+    let bomb = ResponseTemplate::new(200)
+        .insert_header("content-encoding", "gzip")
+        .set_body_bytes(BOMB);
+    let server = serving(bomb).await;
+    let fetcher = allowing_server(&server);
+
+    assert_eq!(
+        error_for(&fetcher, &server.uri()).await,
+        Some(FetchError::TooLarge)
+    );
+
+    let exact = Request {
+        max_bytes: 100_000,
+        ..request(&server.uri())
+    };
+    assert_eq!(get(&fetcher, exact).await.body.len(), 100_000);
+}
+
+#[tokio::test]
+async fn accents_survive_every_way_of_declaring_the_encoding() {
+    let cases: [(&str, &[u8]); 9] = [
+        ("text/html; charset=windows-1252", b"A\xf1o"),
+        ("text/html; Charset=\"ISO-8859-1\"", b"A\xf1o"),
+        ("text/html", b"<meta charset=\"windows-1252\">A\xf1o"),
+        (
+            "text/html",
+            b"<META http-equiv=Content-Type content='text/html; charset=iso-8859-1'>A\xf1o",
+        ),
+        (
+            "application/rss+xml",
+            b"<?xml version='1.0' encoding='ISO-8859-1'?>A\xf1o",
+        ),
+        // The header wins over the page.
+        (
+            "text/html; charset=utf-8",
+            b"<meta charset=\"windows-1252\">A\xc3\xb1o",
+        ),
+        // Nothing declared.
+        ("text/html", b"A\xf1o"),
+        ("text/html", b"A\xc3\xb1o"),
+        // A byte order mark.
+        ("text/html", b"\xff\xfeA\x00\xf1\x00o\x00"),
+    ];
+    for (mime, body) in cases {
+        let response = fetched(ResponseTemplate::new(200).set_body_raw(body, mime)).await;
+        assert!(response.body.ends_with("Año"), "{mime}: {}", response.body);
+    }
+}
+
+/// Bytes that are valid in both encodings, so only the declaration can tell them apart.
+#[tokio::test]
+async fn a_declaration_is_obeyed_only_where_it_belongs() {
+    let declared = "<meta charset=\"windows-1252\">ñ";
+    let response = fetched(ResponseTemplate::new(200).set_body_raw(declared, "text/html")).await;
+    assert!(response.body.ends_with("Ã±"));
+
+    let late = format!("{}<meta charset=\"windows-1252\">ñ", " ".repeat(1024));
+    for body in [
+        "<meta name=\"description\" content=\"charset\"><p>charset=windows-1252 ñ",
+        &late,
+    ] {
+        let response = fetched(ResponseTemplate::new(200).set_body_raw(body, "text/html")).await;
+        assert_eq!(response.body, body);
+    }
+}
+
+#[tokio::test]
+async fn unchanged_content_returns_304() {
+    let server = MockServer::start().await;
+    // Matched as raw text: wiremock's `header` splits values at commas.
+    Mock::given(header("if-none-match", "\"v1\""))
+        .and(|sent: &wiremock::Request| {
+            sent.headers["if-modified-since"] == "Sun, 27 Dec 2026 10:00:00 GMT"
+        })
+        .respond_with(ResponseTemplate::new(304))
+        .mount(&server)
+        .await;
+    let conditional = Request {
+        etag: Some("\"v1\"".to_owned()),
+        last_modified: Some("Sun, 27 Dec 2026 10:00:00 GMT".to_owned()),
+        ..request(&server.uri())
+    };
+    assert_eq!(
+        get(&allowing_server(&server), conditional).await.status,
+        304
+    );
+}
+
+#[tokio::test]
+async fn validators_are_returned_for_the_next_request() {
+    let response = fetched(
+        ResponseTemplate::new(200)
+            .insert_header("etag", "W/\"v2\"")
+            .insert_header("last-modified", "Sun, 27 Dec 2026 10:00:00 GMT"),
+    )
+    .await;
+    assert_eq!(response.etag.as_deref(), Some("W/\"v2\""));
+    assert_eq!(
+        response.last_modified.as_deref(),
+        Some("Sun, 27 Dec 2026 10:00:00 GMT")
+    );
+    assert_eq!(response.retry_after, None);
+}
+
+#[tokio::test]
+async fn a_failure_keeps_its_status_and_wait_but_not_its_page() {
+    let response = fetched(
+        ResponseTemplate::new(429)
+            .insert_header("retry-after", "120")
+            .set_body_string("Are you a robot?"),
+    )
+    .await;
+    assert_eq!(response.status, 429);
+    assert_eq!(response.retry_after, Some(Duration::from_secs(120)));
+    assert_eq!(response.body, "");
+}
+
+#[tokio::test]
+async fn retry_after_can_be_a_date_and_ignores_nonsense() {
+    let wait = async |value: &str| {
+        fetched(ResponseTemplate::new(503).insert_header("retry-after", value))
+            .await
+            .retry_after
+    };
+    assert_eq!(
+        wait("Sun, 06 Nov 1994 08:49:37 GMT").await,
+        Some(Duration::ZERO)
+    );
+    assert!(wait("Fri, 31 Dec 2100 23:59:59 GMT").await > Some(Duration::from_secs(1_000_000)));
+    for nonsense in ["soon", "-5", "99999999999999999999"] {
+        assert_eq!(wait(nonsense).await, None, "{nonsense}");
+    }
+}
+
+#[tokio::test]
+async fn requests_say_nothing_about_the_user() {
+    let server = MockServer::start().await;
+    Mock::given(path("/start"))
+        .respond_with(redirect_to("/end").insert_header("set-cookie", "id=1; Path=/"))
+        .mount(&server)
+        .await;
+    Mock::given(path("/end"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    get(
+        &allowing_server(&server),
+        request(&format!("{}/start", server.uri())),
+    )
+    .await;
+
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    for sent in requests {
+        assert!(!sent.headers.contains_key("cookie"));
+        assert!(!sent.headers.contains_key("referer"));
+        assert_eq!(sent.headers["user-agent"], "feedstone/0.1");
+    }
+}
+
+/// A proxy would connect for us and skip the address checks. The variables are read from the
+/// environment, so this test runs itself again in a child process that has them set.
+#[tokio::test]
+async fn proxy_variables_are_ignored() {
+    if let Ok(target) = std::env::var(PROXY_TEST_TARGET) {
+        let port = Url::parse(&target).unwrap().port().unwrap();
+        assert_eq!(error_for(&allowing("127.0.0.1", port), &target).await, None);
+        let blocked = error_for(&Fetcher::new(HashSet::new()), "http://localhost/").await;
+        assert_eq!(blocked, Some(FetchError::BlockedAddress));
+        return;
+    }
+
+    let server = serving(ResponseTemplate::new(200)).await;
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    proxy.set_nonblocking(true).unwrap();
+    let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    child
+        .args(["--exact", "proxy_variables_are_ignored"])
+        .env_remove("no_proxy")
+        .env_remove("NO_PROXY")
+        .env(PROXY_TEST_TARGET, server.uri())
+        .env("http_proxy", &proxy_url)
+        .env("all_proxy", &proxy_url);
+    let output = tokio::task::spawn_blocking(move || child.output())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let connection = proxy.accept().map_err(|error| error.kind());
+    assert_eq!(
+        connection.err(),
+        Some(std::io::ErrorKind::WouldBlock),
+        "the proxy was contacted"
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
