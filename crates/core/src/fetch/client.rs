@@ -24,6 +24,9 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REDIRECTS: usize = 5;
 /// How much of a page is searched for its encoding.
 const ENCODING_SEARCH_BYTES: usize = 1024;
+/// The compressions a server may use. Other values of `Content-Encoding` are mistakes, such as
+/// `utf-8`, and leave the text readable.
+const COMPRESSIONS: [&str; 6] = ["gzip", "x-gzip", "deflate", "br", "zstd", "compress"];
 
 /// Fetches links, refusing every address that is not public unless it was allowed.
 pub struct Fetcher {
@@ -167,8 +170,7 @@ async fn read(
     let mut body = Vec::new();
     if response.status().is_success() {
         // The client removes this header when it decompresses, so what is left was not decoded.
-        let encodings = response.headers().get_all(CONTENT_ENCODING);
-        if encodings.iter().any(|encoding| encoding != "identity") {
+        if is_compressed(response.headers()) {
             return Err(FetchError::Network);
         }
         // Saves a download when the server admits the size. The count below is the real limit.
@@ -201,6 +203,18 @@ async fn read(
     })
 }
 
+fn is_compressed(headers: &HeaderMap) -> bool {
+    let values = headers.get_all(CONTENT_ENCODING).iter();
+    values
+        .flat_map(|value| value.as_bytes().split(|byte| *byte == b','))
+        .any(|encoding| {
+            let encoding = encoding.trim_ascii();
+            COMPRESSIONS
+                .iter()
+                .any(|name| encoding.eq_ignore_ascii_case(name.as_bytes()))
+        })
+}
+
 fn header(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
     headers.get(name)?.to_str().ok()
 }
@@ -220,23 +234,33 @@ fn wait(value: &str) -> Option<Duration> {
     )
 }
 
-/// Turns bytes into text. A byte order mark wins, then the header, then the text's own
-/// declaration. Without any, XML and JSON are UTF-8, and other text is guessed.
+/// Turns bytes into text. A byte order mark wins, then the header, then an XML declaration, then
+/// a `meta` tag unless the content type is XML or JSON. Without any, XML and JSON are UTF-8, and
+/// other text is guessed.
 fn decode(body: &[u8], content_type: Option<&str>) -> String {
     let content_type = content_type.unwrap_or_default().to_ascii_lowercase();
     let start = &body[..body.len().min(ENCODING_SEARCH_BYTES)];
     let start = String::from_utf8_lossy(start).to_ascii_lowercase();
     let xml = start.trim_start().strip_prefix("<?xml");
-    let is_data = xml.is_some() || content_type.contains("xml") || content_type.contains("json");
+    let is_data = content_type.contains("xml") || content_type.contains("json");
 
     let encoding = declared(&content_type).unwrap_or_else(|| {
-        // Text we could read as ASCII is not UTF-16, whatever it says: hence `output_encoding`.
-        if is_data {
-            xml.and_then(|xml| value(&attributes(xml).0, "encoding"))
-                .and_then(|label| Encoding::for_label(label.as_bytes()))
-                .map_or(UTF_8, Encoding::output_encoding)
-        } else {
-            declared_in_html(&start).map_or_else(|| guess(body), Encoding::output_encoding)
+        let in_text = xml
+            .and_then(|xml| value(&attributes(xml).0, "encoding"))
+            .and_then(|label| Encoding::for_label(label.as_bytes()))
+            .or_else(|| {
+                if is_data {
+                    None
+                } else {
+                    declared_in_html(&start)
+                }
+            });
+        match in_text {
+            // Text we could read as ASCII is not UTF-16, whatever it says.
+            Some(encoding) => encoding.output_encoding(),
+            // Old XHTML pages also start like XML, so that counts only when nobody says HTML.
+            None if is_data || (xml.is_some() && !content_type.contains("html")) => UTF_8,
+            None => guess(body),
         }
     });
     encoding.decode(body).0.into_owned()

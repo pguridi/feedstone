@@ -392,13 +392,24 @@ async fn a_stray_byte_does_not_garble_undeclared_text() {
     assert_eq!(text, "Año y corazón \u{fffd}");
 
     // XML and JSON are UTF-8 unless they say otherwise, so there is nothing to guess.
-    for mime in ["application/atom+xml", "application/feed+json"] {
+    for mime in [
+        "application/xml",
+        "application/atom+xml",
+        "application/feed+json",
+    ] {
         let text = text_of(b"A\xf1o", mime).await;
         assert_eq!(text, "A\u{fffd}o", "{mime}");
     }
+    // The start of the text decides only when the content type does not.
     let xml = b"<?xml version=\"1.0\"?>A\xf1o";
-    let text = text_of(xml, "text/html").await;
-    assert!(text.ends_with("A\u{fffd}o"));
+    for (mime, expected) in [
+        ("application/xml", "A\u{fffd}o"),
+        ("", "A\u{fffd}o"),
+        ("text/html", "A\u{f1}o"),
+    ] {
+        let text = text_of(xml, mime).await;
+        assert!(text.ends_with(expected), "{mime}: {text}");
+    }
 
     // Mostly plain text with a few accents is still Windows-1252.
     let old = [b"x".repeat(5000).as_slice(), b" a\xf1o coraz\xf3n"].concat();
@@ -406,20 +417,44 @@ async fn a_stray_byte_does_not_garble_undeclared_text() {
     assert!(text.ends_with(" año corazón"));
 }
 
+/// Older XHTML pages start like XML, but name their encoding only in a `meta` tag.
 #[tokio::test]
-async fn text_that_is_still_compressed_is_refused() {
-    for encoding in ["br", "gzip, br", "GZIP"] {
-        let response = ResponseTemplate::new(200)
+async fn an_xhtml_page_keeps_its_accents() {
+    for meta in [
+        "<meta charset=windows-1252>",
+        "<meta http-equiv='Content-Type' content='text/html; charset=windows-1252' />",
+    ] {
+        for mime in ["text/html", ""] {
+            let body = [b"<?xml version=\"1.0\"?>", meta.as_bytes(), b"A\xf1o"].concat();
+            let text = text_of(body, mime).await;
+            assert!(text.ends_with("Año"), "{mime}: {text}");
+        }
+    }
+    // The XML declaration comes first when both name one.
+    let both = "<?xml version='1.0' encoding='windows-1252'?><meta charset=utf-8>ñ";
+    assert!(text_of(both, "text/html").await.ends_with("Ã±"));
+}
+
+#[tokio::test]
+async fn only_text_that_is_still_compressed_is_refused() {
+    let encoded = |encoding: &str| {
+        ResponseTemplate::new(200)
             .insert_header("content-encoding", encoding)
-            .set_body_bytes(b"\x0b\x02\x80Ano\x03");
-        let server = serving(response).await;
+            .set_body_string("Año")
+    };
+    for encoding in [
+        "br", "gzip, br", "utf-8,BR", "GZIP", "x-gzip", "Deflate", "zstd", "compress",
+    ] {
+        let server = serving(encoded(encoding)).await;
         let error = error_for(&allowing_server(&server), &server.uri()).await;
         assert_eq!(error, Some(FetchError::Network), "{encoding}");
     }
-    let plain = ResponseTemplate::new(200)
-        .insert_header("content-encoding", "identity")
-        .set_body_string("Año");
-    assert_eq!(fetched(plain).await.body, "Año");
+    for harmless in ["identity", "Identity", "utf-8", "none", "aws-chunked", ""] {
+        let server = serving(encoded(harmless)).await;
+        let response = allowing_server(&server).get(request(&server.uri())).await;
+        let body = response.map(|response| response.body);
+        assert_eq!(body.as_deref(), Ok("Año"), "{harmless}");
+    }
 }
 
 #[tokio::test]
