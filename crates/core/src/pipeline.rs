@@ -4,6 +4,7 @@
 //! waiting for the network, and slow parsing happens on other threads. Store calls are short but
 //! block, so an app should use a runtime with several threads.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -18,7 +19,7 @@ use crate::extract::tags::{PublisherTag, clean_tags, page_tags};
 use crate::extract::{ExtractError, parse_page};
 use crate::fetch::{FetchError, Fetcher, Request, Response};
 use crate::sources::{FeedSource, ParsedFeed, Source, SourceError, discover};
-use crate::store::{ContentSource, FetchState, NewItem, Saved, Store, StoreError};
+use crate::store::{Article, ContentSource, FetchState, NewItem, Saved, Store, StoreError};
 
 const MAX_PAGE_BYTES: usize = 5_000_000;
 /// How many of the feeds that a page names are tried.
@@ -57,21 +58,19 @@ pub struct Refresh {
 
 /// Subscribes to a feed, or to the first feed that a page names, and saves its items.
 pub async fn subscribe(link: &Url, f: &Fetcher, s: &Store) -> Result<Uuid, PipelineError> {
-    let response = successful(f.get(feed_request(link)?).await?)?;
-    let (parsed, response) = parse_feed(response).await;
-    let error = match parsed {
+    let response = Arc::new(successful(f.get(feed_request(link)?).await?)?);
+    let error = match parse_feed(&response).await {
         Ok(parsed) => return add_feed(link, parsed, &response, s),
         Err(error) => error,
     };
 
-    let page = response.final_url.clone();
-    let candidates = spawn_blocking(move || discover(&response.body, &page)).await;
+    let candidates = spawn_blocking(move || discover(&response.body, &response.final_url)).await;
     for link in candidates.unwrap_or_default().iter().take(MAX_CANDIDATES) {
         // Some candidates are guesses, so a failure only means trying the next one.
         let Ok(response) = f.get(feed_request(link)?).await else {
             continue;
         };
-        if let (Ok(parsed), response) = parse_feed(response).await {
+        if let Ok((parsed, response)) = read_feed(response).await {
             return add_feed(link, parsed, &response, s);
         }
     }
@@ -87,33 +86,21 @@ pub async fn refresh(feed: Uuid, f: &Fetcher, s: &Store) -> Result<Refresh, Pipe
         last_modified: state.last_modified.clone(),
         ..feed_request(&link)?
     };
-    let mut asked = None;
-    let fetched = match f.get(request).await {
-        Ok(response) => {
-            asked = response.retry_after;
-            if response.status == 304 {
-                let state = FetchState {
-                    next_at: Some(next_fetch(0, asked)),
-                    failures: 0,
-                    ..state
-                };
-                s.set_fetch_state(feed, &state)?;
-                return Ok(Refresh::default());
-            }
-            read_feed(response).await
+    let answer = f.get(request).await;
+    let asked = answer.as_ref().ok().and_then(|answer| answer.retry_after);
+    let fetched = match answer {
+        Ok(response) if response.status == 304 => {
+            s.set_fetch_state(feed, &scheduled(state, 0, asked))?;
+            return Ok(Refresh::default());
         }
+        Ok(response) => read_feed(response).await,
         Err(error) => Err(error.into()),
     };
     match fetched {
         Ok((parsed, response)) => save_feed(feed, &link, parsed, &response, s),
         Err(error) => {
             let failures = state.failures.saturating_add(1);
-            let state = FetchState {
-                next_at: Some(next_fetch(failures, asked)),
-                failures,
-                ..state
-            };
-            s.set_fetch_state(feed, &state)?;
+            s.set_fetch_state(feed, &scheduled(state, failures, asked))?;
             Err(error)
         }
     }
@@ -122,12 +109,20 @@ pub async fn refresh(feed: Uuid, f: &Fetcher, s: &Store) -> Result<Refresh, Pipe
 /// Loads the page of an article, unless the article already holds it. After an error the article
 /// is as it was.
 pub async fn load_full(article: Uuid, f: &Fetcher, s: &Store) -> Result<(), PipelineError> {
-    let known = s.article(article)?.ok_or(StoreError::NotFound)?;
-    if known.content_source == ContentSource::Page && !known.page_outdated {
+    // Without the content, which would stay in memory during the download.
+    let Article {
+        feed_id,
+        link,
+        content_source,
+        page_outdated,
+        feed_version,
+        ..
+    } = s.article(article)?.ok_or(StoreError::NotFound)?;
+    if content_source == ContentSource::Page && !page_outdated {
         return Ok(());
     }
-    let link = known.link.ok_or(PipelineError::NoLink)?;
-    let feed = s.feed(known.feed_id)?.ok_or(StoreError::NotFound)?.url;
+    let link = link.ok_or(PipelineError::NoLink)?;
+    let feed = s.feed(feed_id)?.ok_or(StoreError::NotFound)?.url;
     let request = Request {
         url: link.clone(),
         max_bytes: MAX_PAGE_BYTES,
@@ -145,7 +140,7 @@ pub async fn load_full(article: Uuid, f: &Fetcher, s: &Store) -> Result<(), Pipe
     let (metadata, tags, found) = page.unwrap_or(Err(ExtractError::NoArticle))?;
     s.save_page(
         article,
-        known.feed_version,
+        feed_version,
         metadata,
         tags,
         found.blocks,
@@ -166,17 +161,17 @@ fn successful(response: Response) -> Result<Response, FetchError> {
     }
 }
 
-async fn read_feed(response: Response) -> Result<(ParsedFeed, Response), PipelineError> {
-    let (parsed, response) = parse_feed(successful(response)?).await;
-    Ok((parsed?, response))
+async fn read_feed(response: Response) -> Result<(ParsedFeed, Arc<Response>), PipelineError> {
+    let response = Arc::new(successful(response)?);
+    Ok((parse_feed(&response).await?, response))
 }
 
-/// Parses on another thread, and gives the response back.
-async fn parse_feed(response: Response) -> (Result<ParsedFeed, SourceError>, Response) {
-    let copy = response.clone();
-    let parsed = spawn_blocking(move || FeedSource.parse(&copy)).await;
+/// Parses on another thread. The response is shared because it can be large.
+async fn parse_feed(response: &Arc<Response>) -> Result<ParsedFeed, SourceError> {
+    let response = Arc::clone(response);
+    let parsed = spawn_blocking(move || FeedSource.parse(&response)).await;
     // A parser that panics met a broken feed, which must wait like any other.
-    (parsed.unwrap_or(Err(SourceError::Malformed)), response)
+    parsed.unwrap_or(Err(SourceError::Malformed))
 }
 
 fn read_page(page: &Response) -> Result<(Metadata, Vec<PublisherTag>, Extracted), ExtractError> {
@@ -229,17 +224,23 @@ fn save_feed(
     // They describe the copy of the site that answered, and only the feed's own gets them back.
     let is_own = response.final_url.origin() == link.origin();
     let own = |value: &Option<String>| value.clone().filter(|_| is_own);
+    let state = FetchState {
+        etag: own(&response.etag),
+        last_modified: own(&response.last_modified),
+        ..FetchState::default()
+    };
     // Last, so that a failure above does not hide the items behind a 304.
-    s.set_fetch_state(
-        feed,
-        &FetchState {
-            etag: own(&response.etag),
-            last_modified: own(&response.last_modified),
-            next_at: Some(next_fetch(0, response.retry_after)),
-            failures: 0,
-        },
-    )?;
+    s.set_fetch_state(feed, &scheduled(state, 0, response.retry_after))?;
     Ok(counts)
+}
+
+/// The state after a fetch: how often it failed in a row, and when to try again.
+fn scheduled(state: FetchState, failures: u32, asked: Option<Duration>) -> FetchState {
+    FetchState {
+        next_at: Some(next_fetch(failures, asked)),
+        failures,
+        ..state
+    }
 }
 
 /// 30 minutes from now, doubled for each failure after the first. A server can ask for more.

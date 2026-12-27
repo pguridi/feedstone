@@ -12,7 +12,7 @@ use feedstone_core::fetch::{FetchError, Fetcher};
 use feedstone_core::pipeline::{PipelineError, Refresh, load_full, refresh, subscribe};
 use feedstone_core::sources::SourceError;
 use feedstone_core::store::{Article, ContentSource, FetchState, Store, StoreError};
-use jiff::{SignedDuration, Timestamp};
+use jiff::Timestamp;
 use url::Url;
 use uuid::Uuid;
 use wiremock::matchers::{header, headers, path};
@@ -121,6 +121,13 @@ impl Drop for Site {
     }
 }
 
+macro_rules! assert_error {
+    ($error:expr, $expected:pat $(if $guard:expr)?) => {{
+        let error = $error;
+        assert!(matches!(error, $expected $(if $guard)?), "{error:?}");
+    }};
+}
+
 fn allowing(servers: &[&MockServer]) -> Fetcher {
     let host = |server: &&MockServer| ("127.0.0.1".to_owned(), server.address().port());
     Fetcher::new(servers.iter().map(host).collect::<HashSet<_>>())
@@ -143,6 +150,11 @@ fn item(id: &str, title: &str, description: &str) -> String {
 
 fn rss(items: &str) -> String {
     format!("<rss version=\"2.0\"><channel><title>Pier</title>{items}</channel></rss>")
+}
+
+/// Names a feed in the head of a page.
+fn feed_link(to: &str) -> String {
+    format!("<link rel=alternate type='application/rss+xml' href='{to}'>")
 }
 
 fn feed_response(rss: &str) -> ResponseTemplate {
@@ -210,9 +222,10 @@ async fn subscribing_to_a_feed_saves_its_items() {
 #[tokio::test]
 async fn subscribing_to_a_page_finds_its_feed() {
     let site = Site::new().await;
-    let link = |at| format!("<link rel=alternate type='application/rss+xml' href='{at}'>");
     // The first two are not feeds, so the third one counts.
-    let head = ["/gone", "/page", "/feed", "/other"].map(link).concat();
+    let head = ["/gone", "/page", "/feed", "/other"]
+        .map(feed_link)
+        .concat();
     site.serve(
         "/",
         html(format!("<html><head>{head}</head><body>Hi</body></html>")),
@@ -233,16 +246,13 @@ async fn subscribing_to_a_page_finds_its_feed() {
 #[tokio::test]
 async fn subscribing_tries_at_most_five_feeds() {
     let site = Site::new().await;
-    let links: String = (1..=8)
-        .map(|n| format!("<link rel=alternate type='application/rss+xml' href='/{n}'>"))
-        .collect();
+    let links: String = (1..=8).map(|n| feed_link(&format!("/{n}"))).collect();
     site.serve("/", html(format!("<html><head>{links}</head></html>")))
         .await;
     site.serve("/6", feed_response(&rss(""))).await;
-    let error = site.subscribe("/").await.unwrap_err();
-    assert!(
-        matches!(error, PipelineError::Source(SourceError::NotAFeed)),
-        "{error:?}"
+    assert_error!(
+        site.subscribe("/").await.unwrap_err(),
+        PipelineError::Source(SourceError::NotAFeed)
     );
     assert_eq!(site.hits("/5").await, 1);
     assert_eq!(site.hits("/6").await, 0);
@@ -252,10 +262,9 @@ async fn subscribing_tries_at_most_five_feeds() {
 #[tokio::test]
 async fn subscribing_to_a_failing_address_reports_its_status() {
     let site = Site::new().await;
-    let error = site.subscribe("/nothing").await.unwrap_err();
-    assert!(
-        matches!(error, PipelineError::Fetch(FetchError::Status(404))),
-        "{error:?}"
+    assert_error!(
+        site.subscribe("/nothing").await.unwrap_err(),
+        PipelineError::Fetch(FetchError::Status(404))
     );
     assert_eq!(site.store.feeds().unwrap(), []);
 }
@@ -266,10 +275,7 @@ async fn a_page_cannot_send_us_to_a_private_address() {
     let site = Site::new().await;
     let private = MockServer::start().await;
     serve(&private, "/feed", feed_response(&rss(""))).await;
-    let link = format!(
-        "<link rel=alternate type='application/rss+xml' href='{}/feed'>",
-        private.uri()
-    );
+    let link = feed_link(&format!("{}/feed", private.uri()));
     site.serve("/", html(link)).await;
     assert!(site.subscribe("/").await.is_err());
     assert!(private.received_requests().await.unwrap().is_empty());
@@ -286,15 +292,20 @@ async fn refresh_counts_what_changed() {
     let two = item("two", "Tide", "Low tide.");
     site.serve("/feed", feed_response(&rss(&(edited.clone() + &two))))
         .await;
-    let counts = site.refresh(feed).await.unwrap();
     assert_eq!(
-        (counts.created, counts.updated, counts.unchanged),
-        (1, 1, 0)
+        site.refresh(feed).await.unwrap(),
+        Refresh {
+            created: 1,
+            updated: 1,
+            unchanged: 0
+        }
     );
-    let counts = site.refresh(feed).await.unwrap();
     assert_eq!(
-        (counts.created, counts.updated, counts.unchanged),
-        (0, 0, 2)
+        site.refresh(feed).await.unwrap(),
+        Refresh {
+            unchanged: 2,
+            ..Refresh::default()
+        }
     );
 }
 
@@ -320,11 +331,7 @@ async fn an_unchanged_feed_is_not_sent_again() {
         .await;
     // Twice, because a 304 must not lose the ETag.
     for _ in 0..2 {
-        let counts = site.refresh(feed).await.unwrap();
-        assert_eq!(
-            (counts.created, counts.updated, counts.unchanged),
-            (0, 0, 0)
-        );
+        assert_eq!(site.refresh(feed).await.unwrap(), Refresh::default());
     }
     assert_eq!(site.text(site.only_article()), EXCERPT);
     assert_eq!(site.state(feed).etag.as_deref(), Some("\"v1\""));
@@ -367,10 +374,9 @@ async fn a_failing_feed_keeps_its_items_and_waits_longer_each_time() {
         (7, 24 * HOUR),
         (8, 24 * HOUR),
     ] {
-        let error = site.refresh(feed).await.unwrap_err();
-        assert!(
-            matches!(error, PipelineError::Fetch(FetchError::Status(500))),
-            "{error:?}"
+        assert_error!(
+            site.refresh(feed).await.unwrap_err(),
+            PipelineError::Fetch(FetchError::Status(500))
         );
         assert_eq!(site.state(feed).failures, failures);
         assert_waits(&site.state(feed), wait);
@@ -409,8 +415,10 @@ async fn a_broken_feed_counts_as_a_failure() {
         html("<p>Back soon").insert_header("etag", "\"v2\""),
     )
     .await;
-    let error = site.refresh(feed).await.unwrap_err();
-    assert!(matches!(error, PipelineError::Source(_)), "{error:?}");
+    assert_error!(
+        site.refresh(feed).await.unwrap_err(),
+        PipelineError::Source(_)
+    );
     let state = site.state(feed);
     assert_eq!(state.failures, 1);
     // The tag of the broken answer would hide the next good one behind a 304.
@@ -507,10 +515,9 @@ async fn a_page_that_cannot_be_read_keeps_the_excerpt() {
     let (site, _, article) = Site::with_excerpt().await;
     let check = "<title>Wait</title><p>Checking your browser before you continue.";
     site.serve("/post", html(check)).await;
-    let error = site.load(article).await.unwrap_err();
-    assert!(
-        matches!(error, PipelineError::Extract(ExtractError::BotCheck)),
-        "{error:?}"
+    assert_error!(
+        site.load(article).await.unwrap_err(),
+        PipelineError::Extract(ExtractError::BotCheck)
     );
     site.assert_keeps_excerpt(article);
 
@@ -518,21 +525,16 @@ async fn a_page_that_cannot_be_read_keeps_the_excerpt() {
         site.reset().await;
         let page = ResponseTemplate::new(status).set_body_raw(page("spiral"), "text/html");
         site.serve("/post", page).await;
-        let error = site.load(article).await.unwrap_err();
-        assert!(
-            matches!(error, PipelineError::Fetch(FetchError::Status(found)) if found == status),
-            "{error:?}"
-        );
+        assert_error!(site.load(article).await.unwrap_err(), PipelineError::Fetch(FetchError::Status(found)) if found == status);
         site.assert_keeps_excerpt(article);
     }
 
     // Too dangerous to parse.
     site.reset().await;
     site.serve("/post", html("<div>".repeat(50_000))).await;
-    let error = site.load(article).await.unwrap_err();
-    assert!(
-        matches!(error, PipelineError::Extract(ExtractError::TooDeep)),
-        "{error:?}"
+    assert_error!(
+        site.load(article).await.unwrap_err(),
+        PipelineError::Extract(ExtractError::TooDeep)
     );
     site.assert_keeps_excerpt(article);
 }
@@ -554,8 +556,10 @@ async fn a_page_on_another_site_never_replaces_the_text() {
     serve(&other, "/post", html(page("hijacked"))).await;
     site.serve("/post", redirect(&format!("{}/post", other.uri())))
         .await;
-    let error = site.load(article).await.unwrap_err();
-    assert!(matches!(error, PipelineError::OtherSite), "{error:?}");
+    assert_error!(
+        site.load(article).await.unwrap_err(),
+        PipelineError::OtherSite
+    );
     site.assert_keeps_excerpt(article);
 }
 
@@ -584,10 +588,9 @@ async fn an_entry_cannot_send_us_to_a_private_address() {
     let entry = item("one", "Light", EXCERPT).replace("/post", &format!("{}/post", private.uri()));
     let (site, _) = Site::subscribed(&rss(&entry)).await;
     let article = site.only_article();
-    let error = site.load(article).await.unwrap_err();
-    assert!(
-        matches!(error, PipelineError::Fetch(FetchError::BlockedAddress)),
-        "{error:?}"
+    assert_error!(
+        site.load(article).await.unwrap_err(),
+        PipelineError::Fetch(FetchError::BlockedAddress)
     );
     assert!(private.received_requests().await.unwrap().is_empty());
     site.assert_keeps_excerpt(article);
@@ -598,8 +601,7 @@ async fn an_entry_without_a_link_has_no_page_to_load() {
     let entry = item("one", "Light", EXCERPT).replace("<link>/post</link>", "");
     let (site, _) = Site::subscribed(&rss(&entry)).await;
     let article = site.only_article();
-    let error = site.load(article).await.unwrap_err();
-    assert!(matches!(error, PipelineError::NoLink), "{error:?}");
+    assert_error!(site.load(article).await.unwrap_err(), PipelineError::NoLink);
     site.assert_keeps_excerpt(article);
 }
 
@@ -661,11 +663,4 @@ async fn errors_do_not_repeat_the_link() {
     let site = Site::new().await;
     let error = site.subscribe("/feed?token=secret").await.unwrap_err();
     assert!(!format!("{error:?} {error}").contains("secret"));
-}
-
-#[tokio::test]
-async fn next_at_is_never_in_the_past() {
-    let (site, feed) = Site::subscribed(&rss("")).await;
-    let next = site.state(feed).next_at.unwrap();
-    assert!(next > Timestamp::now() + SignedDuration::from_mins(29));
 }

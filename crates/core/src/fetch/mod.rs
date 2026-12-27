@@ -54,8 +54,9 @@ pub enum FetchError {
     TooManyRedirects,
     #[error("timed out")]
     Timeout,
-    /// A redirect without a usable destination. Other statuses arrive in `Response`, which also
-    /// carries `retry_after`.
+    /// From `Fetcher`, a redirect without a usable destination. Other statuses arrive in
+    /// `Response`, which also carries `retry_after`, and `pipeline` reports those that are not a
+    /// success with this error.
     #[error("unusable response with status {0}")]
     Status(u16),
     /// The connection failed, or the response could not be decompressed.
