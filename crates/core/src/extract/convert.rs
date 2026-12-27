@@ -10,7 +10,7 @@ use url::Url;
 
 use super::scan::{Scanner, Token, closes_all};
 use super::{Document, NodeId, parse_page};
-use crate::blocks::{Block, BlockKind, Cell, Inline, VideoRef, number};
+use crate::blocks::{Block, BlockKind, Cell, Inline, VideoRef, drop_spare_room, number};
 
 /// Elements deeper than this only give their text.
 const MAX_DEPTH: usize = 100;
@@ -28,8 +28,9 @@ const MAX_WORK: usize = 16_000_000;
 /// Converts a parsed page. `keep` is asked about every element and piece of text; when it says
 /// no, that part is left out with everything inside.
 ///
-/// An article has at most 50,000 blocks and 200,000 parts, and what comes after is left out. A page that needs too
-/// much searching, or too many or too long links, keeps its text but loses further links and media.
+/// An article has at most 50,000 blocks and 200,000 parts, and what comes after is left out. A page
+/// that needs too much searching, or too many or too long links, keeps its text but loses further
+/// links and media.
 pub fn convert(doc: &Document, base: &Url, keep: &dyn Fn(NodeId) -> bool) -> Vec<Block> {
     let mut converter = Converter {
         base,
@@ -53,7 +54,7 @@ pub fn convert(doc: &Document, base: &Url, keep: &dyn Fn(NodeId) -> bool) -> Vec
     );
     converter.flush();
     let mut blocks = converter.frames.pop().map_or(vec![], |frame| frame.blocks);
-    blocks.shrink_to_fit();
+    drop_spare_room(&mut blocks);
     number(&mut blocks);
     blocks
 }
@@ -218,16 +219,22 @@ struct Style {
 }
 
 impl Style {
+    /// Formatting that wraps text, one kind per level, as `Converter::inlines` nests them. The same
+    /// value for neighbours means that they share it.
+    fn around(&self, level: usize) -> Option<usize> {
+        match level {
+            0 => self.link,
+            1 => self.strong.then_some(0),
+            2 => self.emphasis.then_some(0),
+            3 => self.sub.then_some(0),
+            4 => self.sup.then_some(0),
+            _ => None,
+        }
+    }
+
     /// The most parts that text in this style takes: itself and one for each formatting around it.
     fn parts(&self) -> usize {
-        let around = [
-            self.link.is_some(),
-            self.strong,
-            self.emphasis,
-            self.sub,
-            self.sup,
-        ];
-        1 + around.into_iter().filter(|is_on| *is_on).count()
+        1 + (0..5).filter(|&level| self.around(level).is_some()).count()
     }
 }
 
@@ -577,6 +584,7 @@ impl Converter<'_> {
         let Some(Frame { kind, mut blocks }) = self.frames.pop() else {
             return;
         };
+        // There can be many, most with one block and room for four.
         blocks.shrink_to_fit();
         let parent = self.frames.last_mut().map(|frame| &mut frame.kind);
         match (kind, parent) {
@@ -591,9 +599,8 @@ impl Converter<'_> {
                     self.add(BlockKind::Quote { blocks });
                 }
             }
-            (FrameKind::List { ordered, mut items }, _) => {
+            (FrameKind::List { ordered, items }, _) => {
                 if !items.is_empty() {
-                    items.shrink_to_fit();
                     self.add(BlockKind::List { ordered, items });
                 }
             }
@@ -621,8 +628,6 @@ impl Converter<'_> {
             (FrameKind::Table { mut rows }, _) => {
                 blocks.into_iter().for_each(|block| self.place(block));
                 rows.retain(|row| row.iter().any(|cell| !cell.text.is_empty()));
-                rows.iter_mut().for_each(Vec::shrink_to_fit);
-                rows.shrink_to_fit();
                 if !rows.is_empty() {
                     self.add(BlockKind::Table { rows });
                 }
@@ -636,8 +641,11 @@ impl Converter<'_> {
             (FrameKind::Caption, Some(FrameKind::Figure { caption })) => {
                 if !caption.is_empty() && !text.is_empty() {
                     caption.push(Inline::LineBreak);
+                    caption.extend(text);
+                    self.count_parts(1);
+                } else {
+                    caption.extend(text);
                 }
-                caption.extend(text);
             }
             (FrameKind::Cell { header }, Some(FrameKind::Table { rows })) => {
                 if let Some(row) = rows.last_mut() {
@@ -844,7 +852,8 @@ impl Converter<'_> {
         self.runs.push(Run { style, text });
     }
 
-    /// Counts what is being added. The part that passes the limit is the last one.
+    /// Counts what is being added. At the limit nothing more is read, but what is open still ends
+    /// and is added.
     fn count_parts(&mut self, count: usize) {
         self.parts += count;
         self.full |= self.parts >= MAX_PARTS;
@@ -908,13 +917,7 @@ impl Converter<'_> {
             };
             return runs.iter().map(piece).collect();
         }
-        let key = |run: &Run| match level {
-            0 => run.style.link,
-            1 => run.style.strong.then_some(0),
-            2 => run.style.emphasis.then_some(0),
-            3 => run.style.sub.then_some(0),
-            _ => run.style.sup.then_some(0),
-        };
+        let key = |run: &Run| run.style.around(level);
         let mut out = vec![];
         for group in runs.chunk_by(|a, b| key(a) == key(b)) {
             let text = self.inlines(group, level + 1);

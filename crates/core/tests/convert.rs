@@ -963,6 +963,7 @@ fn an_article_has_a_limited_number_of_parts() {
         ("<h1>", "<br>a"),
         ("<details><summary>", "<br>a"),
         ("<figure><img src=x><figcaption>", "<br>a"),
+        ("<figure><img src=x><b>", "<figcaption>a</figcaption>"),
         ("<table><tr>", "<td>a"),
         ("<table>", "<tr><td>a"),
     ] {
@@ -978,6 +979,16 @@ fn an_article_has_a_limited_number_of_parts() {
 
 #[test]
 fn lists_hold_no_spare_room() {
+    // Growing again after the item ended, joined captions, and code with nothing at its end.
+    let grown = "<ul><li>a</li><p>b</p><p>c</p></ul><ul><p>d<p>e<p>f</ul>\
+        <figure><img src=/x><figcaption>g</figcaption><figcaption>h</figcaption></figure>";
+    assert!(parts(&convert_html(grown, &base())) > 15);
+    let code = kinds(&format!("<pre>x{}</pre>", "\n".repeat(10_000))).remove(0);
+    let BlockKind::Code { text, .. } = code else {
+        panic!("not code");
+    };
+    assert_eq!(text.capacity(), 1);
+
     let html = "<ul><li>a<li>b<p>c</ul><blockquote><p>d<p>e<p>f</blockquote>\
         <table><tr><td>g<td>h<td>i<tr><td>j<tr><td>k</table>\
         <p>l <b>m <i>n</i></b> <a href=/x>o</a><details><summary>p <b>q</b></summary>r</details>";

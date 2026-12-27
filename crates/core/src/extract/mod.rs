@@ -23,8 +23,9 @@ pub enum ExtractError {
     TooDeep,
 }
 
-/// Tags in one page, counted as `<`. Each becomes up to two nodes in the tree, and finding the article
-/// takes several copies of that. The largest real page found has 41,000.
+/// Tags in one page, counted as `<`. Most become up to two nodes in the tree, besides those that
+/// `nesting` allows the parser to add, and finding the article takes several copies of that. The
+/// largest real page found has 41,000.
 const MAX_TAGS: usize = 150_000;
 
 /// Parses a page after checking that this is safe. The only way HTML may be parsed.
@@ -33,7 +34,7 @@ const MAX_TAGS: usize = 150_000;
 /// opens a forgotten one again in every later paragraph, and the tree does not show that.
 pub fn parse_page(html: &str) -> Result<Document, ExtractError> {
     nesting::check(html)?;
-    if html.matches('<').count() > MAX_TAGS {
+    if html.matches('<').nth(MAX_TAGS).is_some() {
         return Err(ExtractError::TooLarge);
     }
     let doc = Document::from(html);
