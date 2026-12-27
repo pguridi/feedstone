@@ -1,7 +1,7 @@
 import { act, fireEvent, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
-import type { ArticleView, ErrorCode } from "@/api";
+import type { ArticleView, ErrorCode, PageError } from "@/api";
 import i18n from "@/i18n";
 import { article, block, link, p, showReader, text } from "./testing";
 
@@ -137,7 +137,7 @@ test("an excerpt says so and offers the original page", async () => {
   expect(openOriginal).toHaveBeenCalledWith("a1");
 });
 
-test.each<[ErrorCode, RegExp]>([
+test.each<[PageError, RegExp]>([
   ["network", /the site could not be reached/],
   ["timeout", /the site could not be reached/],
   ["not_found", /its page no longer exists/],
@@ -148,7 +148,7 @@ test.each<[ErrorCode, RegExp]>([
   ["not_a_page", /a file, such as a PDF/],
   ["too_large", /^The full article could not be loaded\.$/],
   // From a newer version of Rust.
-  ["something_new" as ErrorCode, /^The full article could not be loaded\.$/],
+  ["something_new" as PageError, /^The full article could not be loaded\.$/],
 ])("when the full page fails with %s, a line under the title says why, and the text stays", async (pageError, reason) => {
   const openOriginal = vi.fn(async () => {});
   showReader({ isExcerpt: true, pageError, blocks: [p(text("the excerpt"))] }, { openOriginal });
