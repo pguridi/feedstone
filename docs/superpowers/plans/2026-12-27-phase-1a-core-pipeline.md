@@ -6,11 +6,11 @@
 
 **Architecture:** One crate, `crates/core`, with no Tauri. Sources say what to fetch and parse the response; core fetches, extracts, converts to blocks and stores. A small developer command runs the whole path so results can be seen before the app exists.
 
-**Tech Stack:** Rust 2024 edition, `tokio`, `reqwest` 0.13 (rustls), `feed-rs` 3.1, `dom_smoothie` 0.20, `trafilatura` 0.6, `rusqlite` 0.44 (bundled SQLite), `whatlang` 0.18, `uuid`, `url`, `serde`, `thiserror`. Tests: `wiremock` 0.6. CI: `cargo-deny`.
+**Tech Stack:** Rust 2024 edition, `tokio`, `reqwest` 0.13 (rustls), `feed-rs` 3.1, `dom_smoothie` 0.20, `trafilatura` 0.6, `rusqlite` 0.44 (bundled SQLite), `whatlang` 0.18, `chrono`, `uuid`, `url`, `serde`, `thiserror`. Tests: `wiremock` 0.6. CI: `cargo-deny`.
 
 **Spec:** `docs/superpowers/specs/2026-12-27-feedstone-v1-design.md` sections 5 to 9, 15 and 16, and `docs/security.md`. Evidence: `docs/research/`.
 
-**The rest of phase 1:** 1b the app, 1c all sources, 1d daily use. Each gets its own plan. Merging across sources, search, OPML and adaptive refresh are not in 1a.
+**The rest of phase 1:** 1b the app, 1c all sources, 1d daily use. Each gets its own plan. Merging across sources, search, OPML, adaptive refresh, and keeping compressed original pages and images for 30 days are not in 1a. The last belongs to 1b, with the image cache.
 
 ## Global Constraints
 
@@ -218,7 +218,7 @@ pub fn normalize_link(url: &Url) -> String;
 
 Tables: about articles `feed`, `article`, `article_content`, `article_author`, `article_tag`, `item`; about the user `subscription`, `item_state`; local `fetch_state`. User tables have a UUIDv7 ID, `updated_at`, `device_id` and `deleted_at`. `item` links a feed's entry to an article, so 1c can merge sources without a new design.
 
-- [ ] **Step 1:** Write failing tests: saved metadata, origins, authors in order, tags and blocks read back equal; the same item twice is `Unchanged`; an edited item is `Updated` and stays read; a new item ID with the same normalized link gives no second article; `normalize_link` removes `utm_*`, `fbclid` and the fragment but keeps `?id=5`; a title of `'); DROP TABLE article;--` reads back unchanged; a tag on 6 of 10 items is hidden and on 5 of 10 is shown, and with 9 items nothing is hidden; deleting the database's last migration row and reopening leaves data intact with a backup file beside it; a failing migration leaves the old version working; `latest` orders by `sort_date`.
+- [ ] **Step 1:** Write failing tests: saved metadata, origins, authors in order, tags and blocks read back equal; the same item twice is `Unchanged`; an edited item is `Updated` and stays read; a new item ID with the same normalized link gives no second article; `normalize_link` removes `utm_*`, `fbclid` and the fragment but keeps `?id=5`; a title of `'); DROP TABLE article;--` reads back unchanged; a tag on 6 of 10 items is hidden and on 5 of 10 is shown, and with 9 items nothing is hidden; opening a version 1 database with a test-only second migration keeps the data and leaves a backup file beside it; if that migration fails, the version 1 data still opens; `latest` orders by `sort_date`.
 - [ ] **Step 2:** Run `cargo test -p feedstone-core --test store`. Expected: FAIL to compile.
 - [ ] **Step 3:** Implement. On open: WAL, foreign keys on, `SQLITE_DBCONFIG_DEFENSIVE` on, `SQLITE_DBCONFIG_TRUSTED_SCHEMA` off. Never enable extension loading. Site-wide tags are worked out when reading, over the feed's latest 50 items, so the rule can change without touching stored data.
 - [ ] **Step 4:** Run the tests and `scripts/check-rules.sh`. Expected: PASS.
