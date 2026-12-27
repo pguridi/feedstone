@@ -1,13 +1,13 @@
 import type { Virtualizer } from "@tanstack/react-virtual";
-import { type RefObject, useLayoutEffect, useRef } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import type { Selection } from "./useSelection";
 
 type Row = { kind: string; key: string };
 
 /**
  * Keeps a list in its place: it scrolls to the current article and gives it the focus when a
- * command asks for it, stays still when articles arrive above, and lets the current article
- * follow the user's own scrolling. Returns what to call when the list scrolls.
+ * command asks for it, stays still when articles arrive above, keeps the current article in view
+ * when sizes change, and lets it follow the user's own scrolling. Returns what to call when the list scrolls.
  */
 export function useListPlace({ rows, current, selection, scroller, virtual, heading }: {
   rows: Row[];
@@ -43,26 +43,47 @@ export function useListPlace({ rows, current, selection, scroller, virtual, head
     const isSeen = (row: Row, index: number) => row.kind === "card" && isInView(index);
     const isAbove = virtual.measurementsCache[current]!.start < scroller.current!.scrollTop + heading;
     const next = isAbove ? rows.find(isSeen) : rows.findLast(isSeen);
-    if (next) follow(next.key);
+    if (!next) return;
+    // The old row may still be drawn, and Enter would open it. A focus elsewhere stays there.
+    if (scroller.current!.contains(document.activeElement)) wantsFocus.current = true;
+    follow(next.key);
   };
-  const latestFollow = useRef(followScroll);
-  useLayoutEffect(() => {
-    latestFollow.current = followScroll;
-  });
 
   const reveal = () => {
-    const request = {};
+    const request = { height: scroller.current!.clientHeight };
     revealing.current = request;
     // The first article brings its heading back into view.
     virtual.scrollToIndex(current === 1 ? 0 : current, {
       onSettled: (reached) => {
         if (revealing.current !== request) return;
         revealing.current = null;
-        // The user scrolled at the same time.
-        if (!reached && scroller.current) latestFollow.current();
+        if (!scroller.current) return;
+        // The user scrolled on the way, or the window changed.
+        if (!reached) latest.current.followScroll();
+        else if (scroller.current.clientHeight !== request.height) latest.current.reveal();
+        else latest.current.keepInView();
       },
     });
   };
+
+  // A smaller window or taller rows can push the current article out of view.
+  const keepInView = () => {
+    if (revealing.current || current < 0 || anchor.current?.key !== selectedId || isInView(current)) return;
+    // The user has just scrolled, and `followScroll` is about to hear of it.
+    if (Math.abs(scroller.current!.scrollTop - (virtual.scrollOffset ?? 0)) >= 1) return;
+    reveal();
+  };
+
+  const latest = useRef({ followScroll, keepInView, reveal });
+  useLayoutEffect(() => {
+    latest.current = { followScroll, keepInView, reveal };
+  });
+  useEffect(() => {
+    // Not every new size draws the list again.
+    const observer = new ResizeObserver(() => latest.current.keepInView());
+    observer.observe(scroller.current!);
+    return () => observer.disconnect();
+  }, [scroller]);
 
   const setAnchor = () => {
     const { scrollTop } = scroller.current!;
@@ -92,6 +113,7 @@ export function useListPlace({ rows, current, selection, scroller, virtual, head
       wantsFocus.current = focus.on === "list";
       reveal();
     }
+    keepInView();
     setAnchor();
 
     if (current < 0) return;

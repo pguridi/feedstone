@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import type { Card } from "../api";
 import { useApi } from "../api/context";
 import { type Commands, makeCommands } from "../commands/commands";
 import { type Screen, viewOf } from "./screens";
@@ -34,13 +35,13 @@ export function useHomeCommands(
   const target = hasList ? selection.current : null;
   const isOpen = selection.openId !== null;
 
-  async function markDone(id: string) {
+  async function markDone({ id, title }: Card) {
     const next = selection.leave();
     const undo = () => {
       latest().returnTo(id);
       return articles.setDone(id, false);
     };
-    const withdraw = offerUndo(t("home.marked_done"), undo, id);
+    const withdraw = offerUndo(t("home.marked_done"), undo, id, title);
     try {
       await articles.setDone(id, true);
     } catch {
@@ -74,7 +75,7 @@ export function useHomeCommands(
     previous: { enabled: hasList && selection.canMove(-1), run: () => selection.move(-1) },
     open: { enabled: target !== null, run: () => target && selection.open(target.id) },
     back: { enabled: isOpen, run: selection.close },
-    done: { enabled: target !== null, run: () => target && void markDone(target.id) },
+    done: { enabled: target !== null, run: () => target && void markDone(target) },
     undo: { enabled: canUndo, run: undoLast },
     save: {
       enabled: target !== null,

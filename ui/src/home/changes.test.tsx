@@ -120,6 +120,18 @@ test("done, undone and done again still offers undo", async () => {
   await waitFor(() => expect(selectedRow()).toHaveTextContent(cards[0]!.title));
 });
 
+test("the message names the article that is done, as ordinary text", async () => {
+  const title = "<img src=x onerror=alert(1)>".repeat(20);
+  const { user } = showMain({ home: async () => home({ rest: [card("a", { title }), card("b")] }) });
+  await screen.findAllByRole("listitem");
+  await user.keyboard("e");
+  const message = (await screen.findByText("Marked as done")).closest<HTMLElement>("[data-sonner-toast]")!;
+  const name = within(message).getByText(title);
+  expect(name).toHaveAttribute("dir", "auto");
+  expect(name).toHaveClass("truncate");
+  expect(document.querySelector("img")).toBeNull();
+});
+
 test("changes to one article are sent one after another", async () => {
   const first = later<void>();
   const sent: boolean[] = [];

@@ -4,7 +4,7 @@ import { createSampleApi } from "../api/sample";
 import { type LayoutProps, layouts } from "../layouts";
 import { ArticleList } from "./ArticleList";
 import {
-  announce, card, goHome, goSaved, home, later, manyArticles, manyCards, openReader, pagedHome, press, ready, rows, scrollTo, scroller, selectedRow,
+  announce, card, goHome, goSaved, home, later, manyArticles, manyCards, openReader, pagedHome, press, ready, resize, rows, scrollTo, scroller, selectedRow,
   setUpBrowser, showMain,
 } from "./testing";
 
@@ -128,6 +128,50 @@ describe.each(["one_list", "three_panes"])("in %s", (layout) => {
     expect(setDone).toHaveBeenCalledExactlyOnceWith(`many-${title.split(" ").at(-1)}`, true);
     await scrollTo(0);
     expect(placeOf(selectedRow()!)).toBeLessThan(800);
+  });
+
+  test("after a small scroll, Enter opens the highlighted article", async () => {
+    const base = createSampleApi(manyArticles(80));
+    const openArticle = vi.fn(base.openArticle);
+    const { user } = showMain({ openArticle }, layout, base);
+    await screen.findAllByRole("listitem");
+    await user.keyboard("j");
+    const old = selectedRow()!;
+    await scrollTo(120);
+    expect(old).toBeInTheDocument();
+    expect(selectedRow()).not.toBe(old);
+    expect(selectedRow()).toHaveFocus();
+    const title = selectedRow()!.textContent!.match(/Article number \d+/)![0];
+    await user.keyboard("{Enter}");
+    expect(openArticle).toHaveBeenCalledExactlyOnceWith(`many-${title.split(" ").at(-1)}`);
+  });
+
+  test("scrolling does not take the focus from another place", async () => {
+    const { user } = showMain({}, layout, createSampleApi(manyArticles(80)));
+    await screen.findAllByRole("listitem");
+    await user.keyboard("j");
+    act(() => goHome().focus());
+    await scrollTo(120);
+    expect(selectedRow()).not.toHaveTextContent("Article number 1");
+    expect(goHome()).toHaveFocus();
+  });
+
+  test.each([
+    ["the window gets smaller", { window: 400 }],
+    ["the rows get taller", { row: 90 }],
+  ])("the current article is in view again after %s", async (_, size: { window?: number; row?: number }) => {
+    const { user } = showMain({}, layout, createSampleApi(manyArticles(80)));
+    await screen.findAllByRole("listitem");
+    press("j", 11);
+    await resize(size);
+    await waitFor(() =>
+      expect(placeOf(selectedRow()!) + (size.row ?? 50)).toBeLessThanOrEqual(size.window ?? 800),
+    );
+    expect(placeOf(selectedRow()!)).toBeGreaterThanOrEqual(44);
+    expect(selectedRow()).toHaveTextContent("Article number 11");
+    expect(selectedRow()).toHaveFocus();
+    await user.keyboard("j");
+    expect(selectedRow()).toHaveTextContent("Article number 12");
   });
 
   test("scrolling the list does not change the open article", async () => {

@@ -1,15 +1,15 @@
-import { useRef, useState } from "react";
+import { createElement, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
 type Undoable = { key: unknown; undo: () => Promise<unknown>; isWithdrawn?: boolean };
 
 /**
- * Says what was done, and lets the message, the key and the menu undo it. A second offer with the
- * same key takes the place of the first. Call the returned function when the change was not
- * stored: it withdraws the offer and says so.
+ * Says what was done, and to what in `title`, and lets the message, the key and the menu undo it.
+ * A second offer with the same key takes the place of the first. Call the returned function when
+ * the change was not stored: it withdraws the offer and says so.
  */
-export type OfferUndo = (text: string, undo: () => Promise<unknown>, key?: unknown) => () => void;
+export type OfferUndo = (text: string, undo: () => Promise<unknown>, key?: unknown, title?: string) => () => void;
 
 /** The changes that can be undone, and the one message that is on the screen. */
 export function useUndo() {
@@ -45,11 +45,12 @@ export function useUndo() {
     }
   }
 
-  const offerUndo: OfferUndo = (text, undo, key = undo) => {
+  const offerUndo: OfferUndo = (text, undo, key = undo, title) => {
     const action: Undoable = { key, undo };
     remember(action);
     clear();
     message.current = toast(text, {
+      description: title && createElement("span", { dir: "auto", className: "block truncate" }, title),
       duration: 6000,
       action: { label: t("commands.names.undo"), onClick: () => void run(action) },
     });

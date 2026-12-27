@@ -9,13 +9,36 @@ import { type SampleArticle, sampleArticles } from "../api/sample-articles";
 import i18n from "../i18n";
 import { Main } from "./Main";
 
+const observers = new Map<ResizeObserver, { notify: ResizeObserverCallback; targets: Set<Element> }>();
+
+/** Changes the height of the window or of the rows, and tells everything that watches sizes. */
+export async function resize({ window = 800, row = 50 }: { window?: number; row?: number }) {
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(window);
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(row);
+  await act(async () => {
+    for (const [observer, { notify, targets }] of observers) {
+      notify([...targets].map((target) => ({ target }) as ResizeObserverEntry), observer);
+    }
+  });
+}
+
 /** Adds what jsdom lacks, and puts language and messages back after each test. */
 export function setUpBrowser() {
   beforeAll(() => {
     vi.stubGlobal("ResizeObserver", class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
+      targets = new Set<Element>();
+      constructor(notify: ResizeObserverCallback) {
+        observers.set(this, { notify, targets: this.targets });
+      }
+      observe(target: Element) {
+        this.targets.add(target);
+      }
+      unobserve(target: Element) {
+        this.targets.delete(target);
+      }
+      disconnect() {
+        this.targets.clear();
+      }
     });
     // A window of 800 pixels, with rows of 50.
     const sizes: Record<string, (this: HTMLElement) => number> = {
@@ -36,6 +59,8 @@ export function setUpBrowser() {
     } as Element["scrollTo"];
   });
   afterEach(async () => {
+    vi.restoreAllMocks();
+    observers.clear();
     act(() => void toast.dismiss());
     await act(() => i18n.changeLanguage("en"));
   });

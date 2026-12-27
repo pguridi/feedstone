@@ -166,7 +166,7 @@ test("a list that was requested before an item was done does not bring it back",
   slow = false;
   await act(async () => answer.resolve());
   await waitFor(() => expect(selectedRow()).toHaveTextContent("Article number 1"));
-  expect(screen.queryByText("Article number 0")).toBeNull();
+  expect(within(screen.getByRole("main")).queryByText("Article number 0")).toBeNull();
 });
 
 test("undo works after the list was loaded again", async () => {
