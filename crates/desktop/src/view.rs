@@ -6,12 +6,13 @@ use feedstone_core::{
     blocks::{Block, BlockKind, Inline},
     extract::metadata::{ArticleDate, Sourced},
     fetch::is_web,
-    store::Article,
+    home,
+    store::{self, Article, ArticleSummary},
 };
 use jiff::tz::TimeZone;
 use url::Url;
 
-use crate::api::ArticleView;
+use crate::api::{ArticleView, Card, ErrorCode, FeedInfo, Home, Page, PageError, Reason};
 
 /// The addresses in an article, each once and in reading order. The UI names one by its position,
 /// so it never chooses an address itself.
@@ -96,19 +97,9 @@ pub fn original(article: &Article) -> Option<&Url> {
     links.into_iter().flatten().find(|url| is_web(url))
 }
 
-/// What the reader shows besides the article itself.
-#[allow(dead_code)] // `open_article` will use it.
-pub struct State {
-    pub feed_title: String,
-    pub saved: bool,
-    pub done: bool,
-    pub is_excerpt: bool,
-}
-
 impl ArticleView {
     /// A missing title stays empty: the UI has the words for it.
-    #[allow(dead_code)] // `open_article` will use it.
-    pub fn new(article: Article, state: State) -> Self {
+    pub fn new(article: Article, page_error: Option<PageError>) -> Self {
         let texts = |urls: Vec<&Url>| urls.into_iter().map(Url::to_string).collect();
         let addresses = Addresses::of(&article.blocks);
         let (links, images) = (texts(addresses.links), texts(addresses.images));
@@ -118,19 +109,73 @@ impl ArticleView {
             id: article.id.to_string(),
             title: value(metadata.title).unwrap_or_default(),
             authors: value(metadata.authors).unwrap_or_default(),
-            site: value(metadata.site_name).unwrap_or(state.feed_title),
+            site: article.site,
             url,
             published: value(metadata.published).map(date),
             updated: value(metadata.updated).map(date),
             language: value(metadata.language),
             tags: article.tags.into_iter().map(|tag| tag.display).collect(),
             word_count: metadata.word_count,
-            saved: state.saved,
-            done: state.done,
-            is_excerpt: state.is_excerpt,
+            saved: article.saved,
+            done: article.done,
+            is_excerpt: article.is_excerpt,
+            page_error,
             blocks: article.blocks,
             links,
             images,
+        }
+    }
+}
+
+impl From<ArticleSummary> for Card {
+    fn from(article: ArticleSummary) -> Self {
+        Card {
+            id: article.id.to_string(),
+            title: article.title.unwrap_or_default(),
+            site: article.site,
+            author: article.author,
+            date: article.sort_date.to_string(),
+            tags: article.tags.into_iter().map(|tag| tag.display).collect(),
+            read: article.read,
+            saved: article.saved,
+            reason: article.reason.map(|reason| match reason {
+                home::Reason::ImportantFeed => Reason::ImportantFeed,
+            }),
+        }
+    }
+}
+
+impl From<home::Home> for Home {
+    fn from(home: home::Home) -> Self {
+        let rest = Page::from(home.rest);
+        Home {
+            priority: home.priority.into_iter().map(Card::from).collect(),
+            rest: rest.items,
+            next: rest.next,
+            can_show_more: home.can_show_more,
+        }
+    }
+}
+
+impl From<home::Page> for Page {
+    fn from(page: home::Page) -> Self {
+        Page {
+            items: page.items.into_iter().map(Card::from).collect(),
+            next: page.next.map(|cursor| cursor.to_string()),
+        }
+    }
+}
+
+impl From<store::FeedInfo> for FeedInfo {
+    /// Never with the address of the feed, which may hold a token.
+    fn from(info: store::FeedInfo) -> Self {
+        FeedInfo {
+            id: info.feed.id.to_string(),
+            title: info.feed.title,
+            site: info.site.filter(is_web).map(String::from),
+            important: info.important,
+            unread: info.unread,
+            last_error: info.last_error.map(ErrorCode::from),
         }
     }
 }
@@ -298,15 +343,6 @@ mod tests {
         }
     }
 
-    fn state() -> State {
-        State {
-            feed_title: "The feed".into(),
-            saved: true,
-            done: false,
-            is_excerpt: false,
-        }
-    }
-
     #[test]
     fn an_article_becomes_what_the_reader_shows() {
         let date = |at: &str, exact| {
@@ -320,18 +356,17 @@ mod tests {
                 published: date("2026-12-26T00:00:00Z", false),
                 updated: date("2026-12-27T10:30:00Z", true),
                 language: sourced("pt".into()),
-                site_name: sourced("A site".into()),
                 word_count: 12,
                 ..Metadata::default()
             }),
-            state(),
+            Some(PageError::Error(ErrorCode::Timeout)),
         );
         let shown = serde_json::to_value(view).unwrap();
         let expected = serde_json::json!({
             "id": "00000000-0000-0000-0000-000000000000",
             "title": "A title",
             "authors": ["Ann", "Bo"],
-            "site": "A site",
+            "site": "The feed",
             "url": "https://a.example/post",
             // Only the day is known.
             "published": "2026-12-26",
@@ -342,6 +377,7 @@ mod tests {
             "saved": true,
             "done": false,
             "isExcerpt": false,
+            "pageError": "timeout",
             "blocks": [{ "id": 0, "kind": { "Image": {
                 "src": "https://i.example/1",
                 "alt": "",
@@ -355,7 +391,7 @@ mod tests {
 
     #[test]
     fn an_article_without_metadata_still_has_a_view() {
-        let view = ArticleView::new(article(Metadata::default()), state());
+        let view = ArticleView::new(article(Metadata::default()), None);
         assert_eq!((view.title.as_str(), view.site.as_str()), ("", "The feed"));
         assert_eq!((view.published, view.language), (None, None));
     }
@@ -373,6 +409,6 @@ mod tests {
             Some(&url("https://a.example/canonical"))
         );
         article.metadata.canonical = sourced(url("file:///etc/passwd"));
-        assert_eq!(ArticleView::new(article, state()).url, None);
+        assert_eq!(ArticleView::new(article, None).url, None);
     }
 }

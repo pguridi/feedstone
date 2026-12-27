@@ -5,12 +5,15 @@ use std::sync::Arc;
 
 use feedstone_core::images::Image;
 use tauri::{
-    Builder, Manager, Runtime,
+    Builder, Runtime,
     http::{Method, Request, Response, StatusCode, header},
 };
 use uuid::Uuid;
 
-use crate::backend::Backend;
+use crate::{
+    backend::{Backend, backend},
+    window::MAIN,
+};
 
 /// Adds the address scheme to the app.
 pub fn serve<R: Runtime>(builder: Builder<R>) -> Builder<R> {
@@ -20,15 +23,15 @@ pub fn serve<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             let app = context.app_handle().clone();
             let window = context.webview_label().to_owned();
             tauri::async_runtime::spawn(async move {
-                let backend = app.try_state::<Backend>();
+                let backend = backend(&app).ok();
                 responder.respond(respond(backend.as_deref(), &window, &request).await);
             });
         },
     )
 }
 
-/// Answers with the image, or with an empty 404 whatever the reason. `backend` is `None` before
-/// the store is open.
+/// Answers with the image, or with an empty 404 whatever the reason. `backend` is `None` when
+/// the store cannot be opened.
 async fn respond(
     backend: Option<&Backend>,
     window: &str,
@@ -55,7 +58,7 @@ async fn respond(
 /// The article and number a request asks for. There is one way to write each address.
 fn requested(window: &str, request: &Request<Vec<u8>>) -> Option<(Uuid, usize)> {
     let uri = request.uri();
-    if window != "main" || request.method() != Method::GET {
+    if window != MAIN || request.method() != Method::GET {
         return None;
     }
     let (article, number) = uri.path().strip_prefix('/')?.split_once('/')?;
@@ -72,9 +75,9 @@ mod tests {
         blocks::{Block, BlockKind},
         extract::metadata::Metadata,
         fetch::Fetcher,
-        images::Images,
         store::{NewItem, Saved, Store},
     };
+    use jiff::{SignedDuration, Timestamp};
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
     use super::*;
@@ -136,9 +139,14 @@ mod tests {
             };
             let allowed = HashSet::from([("127.0.0.1".to_owned(), server.address().port())]);
             let fetcher = Arc::new(Fetcher::new(allowed));
-            let images = Images::new(folder.join("images"), store.clone(), fetcher);
             Setup {
-                backend: Backend::new(store, images, |_| Ok(())),
+                backend: Backend::new(
+                    store,
+                    folder.join("images"),
+                    fetcher,
+                    Arc::new(|_: &url::Url| Ok(())),
+                    Box::new(|| {}),
+                ),
                 folder,
                 server,
                 article,
@@ -170,6 +178,26 @@ mod tests {
         assert!(response.body().is_empty(), "{what}");
         assert!(!response.headers().contains_key("content-type"), "{what}");
         assert_harmless(response);
+    }
+
+    #[tokio::test]
+    async fn old_images_go_unless_their_article_is_saved() {
+        let setup = Setup::new().await;
+        let uri = at(&format!("{}/0", setup.article));
+        let later = Timestamp::now() + SignedDuration::from_hours(24 * 31);
+        let get = async || {
+            let answer = setup.answer("main", Method::GET, &uri).await;
+            assert_eq!(answer.status(), StatusCode::OK);
+        };
+        get().await;
+        setup.backend.store.set_saved(setup.article, true).unwrap();
+        setup.backend.clean(later).unwrap();
+        get().await;
+        assert_eq!(setup.requests().await, 1);
+        setup.backend.store.set_saved(setup.article, false).unwrap();
+        setup.backend.clean(later).unwrap();
+        get().await;
+        assert_eq!(setup.requests().await, 2);
     }
 
     #[tokio::test]

@@ -205,6 +205,23 @@ fn a_future_or_missing_date_sorts_by_first_seen() {
     assert_eq!(sort_date(&article, first_seen), earlier.at);
 }
 
+/// Many Atom feeds give only the date of the last change.
+#[test]
+fn an_article_without_a_publishing_date_sorts_by_its_last_change() {
+    let first_seen = time("2026-12-27T12:00:00Z");
+    let mut article = Metadata {
+        updated: sourced(exact("2026-09-27T00:00:00Z"), Origin::Feed),
+        ..Metadata::default()
+    };
+    assert_eq!(
+        sort_date(&article, first_seen),
+        time("2026-09-27T00:00:00Z")
+    );
+    // A change after it was first seen does not move it to the top.
+    article.updated = sourced(exact("2026-12-28T00:00:00Z"), Origin::Feed);
+    assert_eq!(sort_date(&article, first_seen), first_seen);
+}
+
 #[test]
 fn dates_are_read_in_the_formats_pages_use() {
     for (text, expected) in [

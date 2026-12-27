@@ -2,27 +2,15 @@
 
 mod common;
 
-use std::{
-    collections::HashSet,
-    env, fs, io,
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
+use std::io;
 
-use common::call;
+use common::Folder;
 use feedstone_core::{
     blocks::{Block, BlockKind, Inline},
     extract::metadata::Metadata,
-    fetch::Fetcher,
-    images::Images,
     store::{NewItem, Saved, Store},
 };
-use feedstone_desktop::Backend;
 use serde_json::{Value, json};
-use tauri::{
-    App, WebviewWindow, WebviewWindowBuilder,
-    test::{MockRuntime, mock_builder},
-};
 use url::Url;
 use uuid::Uuid;
 
@@ -34,18 +22,9 @@ const LINKS: [&str; 4] = [
 ];
 
 struct Setup {
-    folder: PathBuf,
-    store: Arc<Store>,
+    app: common::Setup,
+    store: Store,
     feed: Uuid,
-    opened: Arc<Mutex<Vec<String>>>,
-    window: WebviewWindow<MockRuntime>,
-    _app: App<MockRuntime>,
-}
-
-impl Drop for Setup {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.folder);
-    }
 }
 
 impl Setup {
@@ -54,31 +33,11 @@ impl Setup {
     }
 
     fn with_browser(start: fn() -> io::Result<()>) -> Self {
-        let folder = env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
-        fs::create_dir(&folder).unwrap();
-        let store = Arc::new(Store::open(&folder.join("test.db")).unwrap());
+        let app = common::Setup::open(Folder::new(), start);
+        let store = app.store();
         let feed = "https://a.example/feed".parse().unwrap();
         let feed = store.add_feed(&feed, "A", None).unwrap();
-        let fetcher = Arc::new(Fetcher::new(HashSet::new()));
-        let images = Images::new(folder.join("images"), store.clone(), fetcher);
-        let opened = Arc::new(Mutex::new(Vec::new()));
-        let seen = opened.clone();
-        let backend = Backend::new(store.clone(), images, move |url: &Url| {
-            seen.lock().unwrap().push(url.to_string());
-            start()
-        });
-        let app = feedstone_desktop::build(mock_builder().manage(backend)).unwrap();
-        let window = WebviewWindowBuilder::new(&app, "main", Default::default())
-            .build()
-            .unwrap();
-        Setup {
-            folder,
-            store,
-            feed,
-            opened,
-            window,
-            _app: app,
-        }
+        Setup { app, store, feed }
     }
 
     /// Saves the one article of these tests, or replaces its content.
@@ -111,15 +70,15 @@ impl Setup {
 
     fn open_link(&self, article: &str, link: Value, url: &str) -> Result<Value, Value> {
         let args = json!({ "articleId": article, "link": link, "url": url });
-        call(&self.window, "open_link", args)
+        self.app.call("open_link", args)
     }
 
     fn open_original(&self, article: &str) -> Result<Value, Value> {
-        call(&self.window, "open_original", json!({ "id": article }))
+        self.app.call("open_original", json!({ "id": article }))
     }
 
     fn opened(&self) -> Vec<String> {
-        self.opened.lock().unwrap().clone()
+        self.app.opened.lock().unwrap().clone()
     }
 }
 

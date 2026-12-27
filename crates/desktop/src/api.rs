@@ -1,10 +1,13 @@
 //! The types the UI and Rust share. `ui/src/api/types.ts` is generated from them.
 
-// Several values are only built once the commands use the core.
-#![allow(dead_code)]
-
-use feedstone_core::{blocks::Block, fetch::FetchError, store::StoreError};
-use serde::{Deserialize, Serialize};
+use feedstone_core::{
+    blocks::Block,
+    extract::ExtractError,
+    home::InvalidCursor,
+    pipeline::PipelineError,
+    store::{FeedError, StoreError},
+};
+use serde::Serialize;
 #[cfg(test)]
 use ts_rs::TS;
 
@@ -67,6 +70,8 @@ pub struct ArticleView {
     pub saved: bool,
     pub done: bool,
     pub is_excerpt: bool,
+    /// Why the page of the article could not be loaded. `null` while it loads and after it did.
+    pub page_error: Option<PageError>,
     pub blocks: Vec<Block>,
     /// Each distinct address once. The UI opens a link by its position here.
     pub links: Vec<String>,
@@ -84,113 +89,6 @@ pub struct FeedInfo {
     pub important: bool,
     pub unread: u32,
     pub last_error: Option<ErrorCode>,
-}
-
-// The limits of the reader settings. The UI gets them as `readerLimits`.
-const SIZE: (f64, f64) = (14.0, 26.0);
-const WIDTH: (f64, f64) = (48.0, 90.0);
-const SPACING: (f64, f64) = (1.3, 2.0);
-
-#[derive(Debug, Default, Deserialize, Serialize)]
-#[cfg_attr(test, derive(TS))]
-pub struct Settings {
-    #[cfg_attr(test, ts(inline))]
-    pub language: Language,
-    #[cfg_attr(test, ts(inline))]
-    pub theme: Theme,
-    #[cfg_attr(test, ts(inline))]
-    pub layout: Layout,
-    #[cfg_attr(test, ts(inline))]
-    pub reader: ReaderSettings,
-}
-
-impl Settings {
-    pub fn clamped(mut self) -> Self {
-        let reader = &mut self.reader;
-        reader.size = reader.size.clamp(SIZE.0, SIZE.1);
-        reader.width = reader.width.clamp(WIDTH.0, WIDTH.1);
-        reader.spacing = reader.spacing.clamp(SPACING.0, SPACING.1);
-        self
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
-#[cfg_attr(test, derive(TS))]
-#[serde(rename_all = "snake_case")]
-pub enum Language {
-    #[default]
-    Auto,
-    En,
-    Es,
-    Pt,
-}
-
-#[derive(Debug, Default, Deserialize, Serialize)]
-#[cfg_attr(test, derive(TS))]
-#[serde(rename_all = "snake_case")]
-pub enum Theme {
-    #[default]
-    Auto,
-    Light,
-    Dark,
-}
-
-#[derive(Debug, Default, Deserialize, Serialize)]
-#[cfg_attr(test, derive(TS))]
-#[serde(rename_all = "snake_case")]
-pub enum Layout {
-    #[default]
-    OneList,
-    ThreePanes,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[cfg_attr(test, derive(TS))]
-pub struct ReaderSettings {
-    #[cfg_attr(test, ts(inline))]
-    pub font: Font,
-    /// In pixels.
-    pub size: f64,
-    /// In characters.
-    pub width: f64,
-    /// Line height.
-    pub spacing: f64,
-    #[cfg_attr(test, ts(inline))]
-    pub background: Background,
-}
-
-impl Default for ReaderSettings {
-    fn default() -> Self {
-        Self {
-            font: Font::default(),
-            size: 18.0,
-            width: 66.0,
-            spacing: 1.6,
-            background: Background::default(),
-        }
-    }
-}
-
-#[derive(Debug, Default, Deserialize, Serialize)]
-#[cfg_attr(test, derive(TS))]
-#[serde(rename_all = "snake_case")]
-pub enum Font {
-    #[default]
-    Serif,
-    SerifAlt,
-    Sans,
-    Mono,
-}
-
-#[derive(Debug, Default, Deserialize, Serialize)]
-#[cfg_attr(test, derive(TS))]
-#[serde(rename_all = "snake_case")]
-pub enum Background {
-    #[default]
-    Auto,
-    White,
-    Sepia,
-    Night,
 }
 
 /// Why a command failed. The UI has a text for each.
@@ -212,18 +110,79 @@ pub enum ErrorCode {
     Unknown,
 }
 
-impl From<FetchError> for ErrorCode {
-    fn from(error: FetchError) -> Self {
+/// Why the page of an article could not be loaded: an error like any other, or what is there instead
+/// of the article.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(untagged)]
+pub enum PageError {
+    Error(ErrorCode),
+    Instead(#[cfg_attr(test, ts(inline))] Instead),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum Instead {
+    /// The home page of the site.
+    HomePage,
+    /// Another page, such as one to sign in.
+    OtherPage,
+    /// A file, such as a PDF.
+    #[serde(rename = "not_a_page")]
+    File,
+}
+
+impl From<PipelineError> for PageError {
+    fn from(error: PipelineError) -> Self {
         match error {
-            FetchError::BlockedAddress => ErrorCode::BlockedAddress,
-            FetchError::BadScheme => ErrorCode::InvalidLink,
-            FetchError::TooLarge => ErrorCode::TooLarge,
-            FetchError::Timeout => ErrorCode::Timeout,
-            FetchError::Status(404 | 410) => ErrorCode::NotFound,
-            FetchError::Status(400..=499) => ErrorCode::Refused,
-            FetchError::Status(_) | FetchError::TooManyRedirects => ErrorCode::Server,
-            FetchError::Network => ErrorCode::Network,
+            PipelineError::HomePage => PageError::Instead(Instead::HomePage),
+            PipelineError::OtherPage => PageError::Instead(Instead::OtherPage),
+            PipelineError::NotAPage => PageError::Instead(Instead::File),
+            PipelineError::NoLink | PipelineError::OtherSite => {
+                PageError::Error(ErrorCode::NotFound)
+            }
+            PipelineError::Extract(ExtractError::TooLarge | ExtractError::TooDeep) => {
+                PageError::Error(ErrorCode::TooLarge)
+            }
+            // The page has no article in it.
+            PipelineError::Extract(_) => PageError::Error(ErrorCode::Refused),
+            error => PageError::Error(error.into()),
         }
+    }
+}
+
+impl From<FeedError> for ErrorCode {
+    fn from(error: FeedError) -> Self {
+        match error {
+            FeedError::NotAFeed => ErrorCode::NotAFeed,
+            FeedError::InvalidLink => ErrorCode::InvalidLink,
+            FeedError::BlockedAddress => ErrorCode::BlockedAddress,
+            FeedError::NotFound => ErrorCode::NotFound,
+            FeedError::Network => ErrorCode::Network,
+            FeedError::Timeout => ErrorCode::Timeout,
+            FeedError::TooLarge => ErrorCode::TooLarge,
+            FeedError::Refused => ErrorCode::Refused,
+            FeedError::Server => ErrorCode::Server,
+            FeedError::Storage => ErrorCode::Storage,
+            FeedError::Unknown => ErrorCode::Unknown,
+        }
+    }
+}
+
+impl From<PipelineError> for ErrorCode {
+    fn from(error: PipelineError) -> Self {
+        match error {
+            PipelineError::Store(error) => error.into(),
+            error => FeedError::from(&error).into(),
+        }
+    }
+}
+
+/// A place in a list that the UI made up names nothing.
+impl From<InvalidCursor> for ErrorCode {
+    fn from(_: InvalidCursor) -> Self {
+        ErrorCode::NotFound
     }
 }
 
@@ -240,7 +199,12 @@ impl From<StoreError> for ErrorCode {
 mod tests {
     use std::{env, fs, path::Path};
 
-    use feedstone_core::blocks::{BlockKind, Cell, Inline, VideoRef};
+    use feedstone_core::{
+        blocks::{BlockKind, Cell, Inline, VideoRef},
+        fetch::FetchError,
+        settings::{SIZE, SPACING, Settings, WIDTH},
+        sources::SourceError,
+    };
     use ts_rs::{Config, TS};
 
     use super::*;
@@ -256,6 +220,7 @@ mod tests {
             FeedInfo::decl(&config),
             Settings::decl(&config),
             ErrorCode::decl(&config),
+            PageError::decl(&config),
             Block::decl(&config),
             BlockKind::decl(&config),
             Cell::decl(&config),
@@ -310,9 +275,40 @@ mod tests {
             (FetchError::Status(302), ErrorCode::Server),
             (FetchError::Network, ErrorCode::Network),
         ] {
-            assert_eq!(ErrorCode::from(error), code, "{error:?}");
+            assert_eq!(
+                ErrorCode::from(PipelineError::from(error)),
+                code,
+                "{error:?}"
+            );
         }
-        assert_eq!(ErrorCode::from(StoreError::NotFound), ErrorCode::NotFound);
-        assert_eq!(ErrorCode::from(StoreError::TooNew), ErrorCode::Storage);
+        for (error, code) in [
+            (
+                PipelineError::from(SourceError::NotAFeed),
+                ErrorCode::NotAFeed,
+            ),
+            (SourceError::Malformed.into(), ErrorCode::NotAFeed),
+            (StoreError::NotFound.into(), ErrorCode::NotFound),
+            (StoreError::TooNew.into(), ErrorCode::Storage),
+        ] {
+            let name = format!("{error:?}");
+            assert_eq!(ErrorCode::from(error), code, "{name}");
+        }
+    }
+
+    #[test]
+    fn each_error_of_a_page_has_its_code() {
+        for (error, code) in [
+            (PipelineError::NoLink, "not_found"),
+            (PipelineError::OtherSite, "not_found"),
+            (ExtractError::NoArticle.into(), "refused"),
+            (ExtractError::TooLarge.into(), "too_large"),
+            (FetchError::Timeout.into(), "timeout"),
+            (PipelineError::HomePage, "home_page"),
+            (PipelineError::OtherPage, "other_page"),
+            (PipelineError::NotAPage, "not_a_page"),
+        ] {
+            let name = format!("{error:?}");
+            assert_eq!(serde_json::json!(PageError::from(error)), code, "{name}");
+        }
     }
 }

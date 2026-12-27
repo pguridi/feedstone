@@ -1,15 +1,216 @@
 //! Helpers for the tests of the shell. Each test uses only some of them.
 #![allow(dead_code)]
 
-use std::{fs, path::Path};
+use std::{
+    collections::HashSet,
+    env, fs, io, mem,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU8, AtomicUsize, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
 
-use serde_json::Value;
+use feedstone_core::{fetch::Fetcher, store::Store};
+use feedstone_desktop::Options;
+use serde_json::{Value, json};
 use tauri::{
-    WebviewWindow,
+    App, Listener, WebviewWindow, WebviewWindowBuilder,
     ipc::{CallbackFn, InvokeBody},
-    test::{INVOKE_KEY, MockRuntime, get_ipc_response},
+    test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder},
     webview::InvokeRequest,
 };
+use url::Url;
+use uuid::Uuid;
+use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+
+/// A new folder that is deleted at the end. No test may use the folder of the real app.
+pub struct Folder(pub PathBuf);
+
+impl Folder {
+    pub fn new() -> Folder {
+        let folder = env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
+        fs::create_dir(&folder).unwrap();
+        Folder(folder)
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// An app that keeps its data in this folder, reaches no private address and opens no browser.
+pub fn options(folder: &Path) -> Options {
+    Options {
+        folder: Some(folder.to_owned()),
+        fetcher: Fetcher::new(HashSet::new()),
+        browser: Arc::new(|_: &Url| Ok(())),
+    }
+}
+
+/// The app with a local site and its own folder. `opened` holds what went to the browser.
+pub struct Setup {
+    pub window: WebviewWindow<MockRuntime>,
+    pub app: App<MockRuntime>,
+    pub opened: Arc<Mutex<Vec<String>>>,
+    changes: Arc<AtomicUsize>,
+    mocks: AtomicU8,
+    pub server: MockServer,
+    pub folder: Folder,
+}
+
+impl Setup {
+    pub fn new() -> Setup {
+        Self::open(Folder::new(), || Ok(()))
+    }
+
+    /// Starts the app on a folder that may have data already.
+    pub fn open(folder: Folder, start: fn() -> io::Result<()>) -> Setup {
+        let server = wait(MockServer::start());
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let seen = opened.clone();
+        let port = server.address().port();
+        let options = Options {
+            fetcher: Fetcher::new(HashSet::from([("127.0.0.1".into(), port)])),
+            browser: Arc::new(move |url: &Url| {
+                seen.lock().unwrap().push(url.to_string());
+                start()
+            }),
+            ..options(&folder.0)
+        };
+        let app = feedstone_desktop::build(mock_builder(), options).unwrap();
+        let changes = Arc::new(AtomicUsize::new(0));
+        let count = changes.clone();
+        app.listen("articles-changed", move |event| {
+            assert_eq!(event.payload(), "null", "the event says nothing");
+            count.fetch_add(1, Ordering::SeqCst);
+        });
+        let window = WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        Setup {
+            window,
+            app,
+            opened,
+            changes,
+            mocks: AtomicU8::new(0),
+            server,
+            folder,
+        }
+    }
+
+    /// Closes the app and starts it again on the same data.
+    pub fn restart(mut self) -> Setup {
+        let folder = mem::replace(&mut self.folder, Folder::new());
+        drop(self);
+        Self::open(folder, || Ok(()))
+    }
+
+    pub fn call(&self, command: &str, args: Value) -> Result<Value, Value> {
+        call(&self.window, command, args)
+    }
+
+    pub fn url(&self, at: &str) -> String {
+        format!("{}{at}", self.server.uri())
+    }
+
+    /// Answers at this path, instead of what was there before.
+    pub fn serve(&self, at: &str, response: ResponseTemplate) {
+        // The lowest number wins.
+        let priority = u8::MAX - self.mocks.fetch_add(1, Ordering::SeqCst);
+        wait(
+            Mock::given(path(at))
+                .respond_with(response)
+                .with_priority(priority)
+                .mount(&self.server),
+        );
+    }
+
+    /// Serves a feed at a path and adds it. Returns its ID.
+    pub fn add(&self, at: &str, feed: &str) -> String {
+        self.serve(at, xml(feed));
+        let added = self.call("add_feed", json!({ "link": self.url(at) }));
+        added.unwrap()["id"].as_str().unwrap().to_owned()
+    }
+
+    /// How often a path was asked for.
+    pub fn hits(&self, at: &str) -> usize {
+        let requests = wait(self.server.received_requests()).unwrap();
+        requests.iter().filter(|r| r.url.path() == at).count()
+    }
+
+    /// How many times the UI was told that articles changed.
+    pub fn changes(&self) -> usize {
+        self.changes.load(Ordering::SeqCst)
+    }
+
+    /// The same database, for what no command does.
+    pub fn store(&self) -> Store {
+        Store::open(&self.folder.0.join("feedstone.db")).unwrap()
+    }
+
+    /// The first page of Home.
+    pub fn home(&self) -> Value {
+        self.call("home", json!({ "cursor": null })).unwrap()
+    }
+
+    pub fn titles(&self) -> Vec<String> {
+        let home = self.home();
+        let cards = home["rest"].as_array().unwrap().iter();
+        let titles = cards.map(|card| card["title"].as_str().unwrap().to_owned());
+        titles.collect()
+    }
+
+    /// The ID of the article with this title.
+    pub fn article(&self, title: &str) -> String {
+        let home = self.home();
+        let cards = home["rest"].as_array().unwrap();
+        let card = cards.iter().find(|card| card["title"] == title).unwrap();
+        card["id"].as_str().unwrap().to_owned()
+    }
+}
+
+pub fn wait<T>(future: impl Future<Output = T>) -> T {
+    tauri::async_runtime::block_on(future)
+}
+
+/// Waits for something that happens in the background.
+pub fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(20), "never: {what}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+pub fn xml(feed: &str) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_raw(feed, "application/rss+xml")
+}
+
+pub fn html(page: &str) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_raw(page, "text/html")
+}
+
+pub fn rss(title: &str, items: &str) -> String {
+    format!("<rss version=\"2.0\"><channel><title>{title}</title>{items}</channel></rss>")
+}
+
+/// An entry of a feed. `link` is empty when it has none.
+pub fn item(title: &str, link: &str, text: &str) -> String {
+    let link = if link.is_empty() {
+        String::new()
+    } else {
+        format!("<link>{link}</link>")
+    };
+    format!(
+        "<item><guid isPermaLink=\"false\">{title}</guid><title>{title}</title>{link}\
+         <description><![CDATA[<p>{text}</p>]]></description></item>"
+    )
+}
 
 /// Reads a JSON file, with its path from the folder of the crate.
 pub fn read(file: &str) -> Value {

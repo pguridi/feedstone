@@ -1,0 +1,13 @@
+import type { TFunction } from "i18next";
+import type { FeedInfo } from "../api";
+import { domainOf } from "./address";
+
+/** What to call a feed. Without a title it is the domain, because a full address can hold a secret. */
+export const nameOf = ({ title, site }: FeedInfo, t: TFunction): string =>
+  title.trim() || domainOf(site) || t("feeds.no_name");
+
+/** A name that leaves room for the rest of a message. */
+export const shortName = (feed: FeedInfo, t: TFunction): string => {
+  const letters = [...nameOf(feed, t)];
+  return letters.length > 60 ? `${letters.slice(0, 60).join("")}…` : letters.join("");
+};

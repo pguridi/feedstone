@@ -1,12 +1,12 @@
 import { type InvokeArgs, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Api } from ".";
-import { isErrorCode } from "./errors";
+import { toErrorCode } from "./errors";
 
 /** Rust answers with a code. Tauri itself answers with a sentence, for example to a refused call. */
 const call = <T>(command: string, args?: InvokeArgs): Promise<T> =>
   invoke<T>(command, args).catch((error: unknown) => {
-    throw isErrorCode(error) ? error : "unknown";
+    throw toErrorCode(error);
   });
 
 /** Calls the commands in `crates/desktop`. */

@@ -5,6 +5,7 @@ import { sampleApi } from "./api/sample";
 test("a chosen theme stays when the system changes after the start", async () => {
   const system = Object.assign(new EventTarget(), { matches: false });
   vi.stubGlobal("matchMedia", () => system);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   await sampleApi.saveSettings({ ...(await sampleApi.settings()), theme: "light", language: "es" });
   const root = document.createElement("div");
   root.id = "root";

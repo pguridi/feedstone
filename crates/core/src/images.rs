@@ -144,12 +144,12 @@ impl Images {
         .await
     }
 
-    /// Deletes the images fetched more than 30 days before `now`, except those that the articles
-    /// in `keep` use. Meant for once a day. It blocks.
-    pub fn clean(&self, keep: &[Uuid], now: Timestamp) -> Result<(), ImageError> {
+    /// Deletes the images fetched more than 30 days before `now`, except those of saved
+    /// articles. Meant for once a day. It blocks.
+    pub fn clean(&self, now: Timestamp) -> Result<(), ImageError> {
         let known: HashSet<String> = self
             .store
-            .expire_images(now - KEPT_FOR, keep)?
+            .expire_images(now - KEPT_FOR)?
             .into_iter()
             .map(file_name)
             .collect();

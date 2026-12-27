@@ -947,6 +947,7 @@ dependencies = [
  "feedstone-core",
  "jiff",
  "open",
+ "rusqlite",
  "serde",
  "serde_json",
  "sys-locale",

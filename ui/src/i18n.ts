@@ -9,6 +9,7 @@ import pt from "./locales/pt.json";
 // `menu.rs` in Rust and to Info.plist.
 export const languages = { en, es, pt };
 export type Language = keyof typeof languages;
+export const languageIds = Object.keys(languages) as Language[];
 
 declare module "i18next" {
   interface CustomTypeOptions {

@@ -1,6 +1,11 @@
 //! The main window, which never leaves the app and has no network of its own.
 
-use tauri::{App, Runtime, Url, WebviewWindowBuilder, webview::NewWindowResponse};
+use tauri::{
+    App, AppHandle, Manager, Runtime, Url, WebviewWindowBuilder, webview::NewWindowResponse,
+};
+
+/// The label of the window, also in `tauri.conf.json` and `capabilities/main.json`.
+pub const MAIN: &str = "main";
 
 /// Runs before the scripts of a page, in the page and its frames. No CSP covers WebRTC. WebSocket
 /// stays, because the CSP stops it and Vite needs it during development.
@@ -27,6 +32,13 @@ pub fn open<R: Runtime>(app: &App<R>) -> tauri::Result<()> {
     window = window.on_navigation(move |url| is_own_address(url, dev_url.as_ref()));
     window.build()?;
     Ok(())
+}
+
+/// Whether the user can see the window. One that is not open yet counts, because it soon is.
+pub fn is_shown<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.get_webview_window(MAIN).is_none_or(|window| {
+        window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false)
+    })
 }
 
 /// Whether the window, or a frame in it, may go to an address. `dev_url` is the address of Vite.

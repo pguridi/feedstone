@@ -1,12 +1,11 @@
 //! The macOS menu bar, in the language of the app.
 
+use feedstone_core::settings::Language;
 use serde::Deserialize;
 use tauri::{
     AppHandle, Builder, Runtime,
     menu::{AboutMetadata, Menu, PredefinedMenuItem as Item, Submenu, WINDOW_SUBMENU_ID},
 };
-
-use crate::api::Language;
 
 /// The part "menu" of the language files.
 #[derive(Deserialize)]

@@ -3,21 +3,27 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-// The limits of the reader settings.
-const SIZE: (f64, f64) = (14.0, 26.0);
-const WIDTH: (f64, f64) = (48.0, 90.0);
-const SPACING: (f64, f64) = (1.3, 2.0);
+// The limits of the reader settings. The UI gets them as `readerLimits`.
+pub const SIZE: (f64, f64) = (14.0, 26.0);
+pub const WIDTH: (f64, f64) = (48.0, 90.0);
+pub const SPACING: (f64, f64) = (1.3, 2.0);
 
 /// Serialized, it has the form that the UI uses.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Settings {
+    #[cfg_attr(feature = "ts", ts(inline))]
     pub language: Language,
+    #[cfg_attr(feature = "ts", ts(inline))]
     pub theme: Theme,
+    #[cfg_attr(feature = "ts", ts(inline))]
     pub layout: Layout,
+    #[cfg_attr(feature = "ts", ts(inline))]
     pub reader: ReaderSettings,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Language {
     /// The language of the system.
@@ -29,6 +35,7 @@ pub enum Language {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Theme {
     #[default]
@@ -38,6 +45,7 @@ pub enum Theme {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Layout {
     #[default]
@@ -46,7 +54,9 @@ pub enum Layout {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ReaderSettings {
+    #[cfg_attr(feature = "ts", ts(inline))]
     pub font: Font,
     /// In pixels.
     pub size: f64,
@@ -54,6 +64,7 @@ pub struct ReaderSettings {
     pub width: f64,
     /// Line height.
     pub spacing: f64,
+    #[cfg_attr(feature = "ts", ts(inline))]
     pub background: Background,
 }
 
@@ -70,6 +81,7 @@ impl Default for ReaderSettings {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Font {
     #[default]
@@ -80,6 +92,7 @@ pub enum Font {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Background {
     #[default]
