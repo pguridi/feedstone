@@ -5,7 +5,7 @@ use std::collections::hash_map::{Entry, HashMap};
 use std::sync::atomic::Ordering;
 
 use jiff::{SignedDuration, Timestamp};
-use rusqlite::types::{Assign, ToSql};
+use rusqlite::types::{Assign, FromSql, ToSql};
 use rusqlite::{
     Connection, OptionalExtension, Params, Row, Transaction, TransactionBehavior, params,
 };
@@ -74,7 +74,8 @@ pub enum ContentSource {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FeedVersion {
     fingerprint: i64,
-    /// Missing for a page that was already outdated in an older version of the app.
+    /// Missing for a page that was already outdated in an older version of the app, and when it is
+    /// damaged.
     story: Option<Story>,
 }
 
@@ -538,11 +539,11 @@ impl KnownItem {
     /// never replaced by what may be another story.
     fn kinship(&self, conn: &Connection, new: &Story) -> rusqlite::Result<Kinship> {
         let old = &self.story;
-        if old.title_key.is_some() && old.title_key == new.title_key {
+        if is_known_same(&old.title_key, &new.title_key) {
             return Ok(Kinship::Same);
         }
         let place = old.place_of(new);
-        let same_date = old.published.is_some() && old.published == new.published;
+        let same_date = is_known_same(&old.published, &new.published);
         Ok(if place == Some(Place::SamePage) && same_date {
             Kinship::Same
         } else if !old.may_differ_from(new, place) {
@@ -592,6 +593,11 @@ impl Story {
     }
 }
 
+/// Not when they are missing.
+fn is_known_same<T: PartialEq>(old: &Option<T>, new: &Option<T>) -> bool {
+    old.is_some() && old == new
+}
+
 /// Not when one of the two is missing.
 fn have_changed<T: PartialEq>(old: &Option<T>, new: &Option<T>) -> bool {
     old.is_some() && new.is_some() && old != new
@@ -599,13 +605,19 @@ fn have_changed<T: PartialEq>(old: &Option<T>, new: &Option<T>) -> bool {
 
 impl FeedVersion {
     /// Whether a page that was loaded for another version may be shown with this one. Never the
-    /// page of what may be another story.
+    /// page of what may be another story. The same title and date are the same story also at another
+    /// address, which may not work.
     fn shows_page_of(&self, loaded_for: &FeedVersion) -> bool {
         if self.fingerprint == loaded_for.fingerprint {
             return true;
         }
         let stories = loaded_for.story.as_ref().zip(self.story.as_ref());
         stories.is_some_and(|(old, new)| {
+            if is_known_same(&old.title_key, &new.title_key)
+                && is_known_same(&old.published, &new.published)
+            {
+                return true;
+            }
             let place = old.place_of(new);
             place != Some(Place::OtherPage) && !old.may_differ_from(new, place)
         })
@@ -621,7 +633,8 @@ fn combined(
     feed: Metadata,
 ) -> Metadata {
     let title = |version: &FeedVersion| version.story.as_ref()?.title_key.clone();
-    if title(loaded_for) != title(entry) {
+    // The same version has the same title, also when one of the two is damaged.
+    if loaded_for.fingerprint != entry.fingerprint && title(loaded_for) != title(entry) {
         page.title = None;
     }
     merge(page, feed)
@@ -643,9 +656,9 @@ fn find_item(
                 article: row.get::<_, Id>(1)?.0,
                 fingerprint: row.get(2)?,
                 story: Story {
-                    link: row.get(3)?,
-                    title_key: row.get(4)?,
-                    published: row.get::<_, Option<Time>>(5)?.map(|time| time.0),
+                    link: or_missing(row, 3)?,
+                    title_key: or_missing(row, 4)?,
+                    published: or_missing(row, 5)?.map(|Time(time)| time),
                 },
             })
         })
@@ -899,11 +912,16 @@ fn version(
 
 /// From the columns `feed_version` and `entry`, which start at `first`.
 fn feed_version(row: &Row, first: usize) -> rusqlite::Result<FeedVersion> {
-    let story: Option<Json<Story>> = row.get(first + 1)?;
     Ok(FeedVersion {
         fingerprint: row.get(first)?,
-        story: story.map(|Json(story)| story),
+        story: or_missing(row, first + 1)?.map(|Json(story)| story),
     })
+}
+
+/// A value that only helps to match entries. When it is damaged it counts as missing, so that one
+/// bad row does not block its article or its feed.
+fn or_missing<T: FromSql>(row: &Row, column: usize) -> rusqlite::Result<Option<T>> {
+    Ok(readable(row.get(column))?.flatten())
 }
 
 /// Whether the article is shown with what its page says. Not when either is missing or damaged.

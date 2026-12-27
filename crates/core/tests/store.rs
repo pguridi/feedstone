@@ -1119,7 +1119,8 @@ fn a_page_is_never_shown_under_another_story() {
         ("untitled and undated", ("", a, None), ("", b, None)),
         ("no title", ("A", a, MONDAY), ("", b, MONDAY)),
         ("same title", ("A", a, MONDAY), ("A", b, TUESDAY)),
-        ("moved", ("A", a, MONDAY), ("A", b, MONDAY)),
+        ("undated", ("A", a, None), ("A", b, None)),
+        ("date lost", ("A", a, MONDAY), ("A", b, None)),
         ("same date", ("A", a, MONDAY), ("B", b, MONDAY)),
         ("same link", ("A", a, MONDAY), ("B", a, TUESDAY)),
         ("other query and title", ("A", one, None), ("B", two, None)),
@@ -1173,6 +1174,25 @@ fn a_page_is_never_shown_under_another_story() {
             assert!(!article.page_outdated, "{case}");
             assert_eq!(t.titles(), ["Title of the page"], "{case}");
         }
+    }
+}
+
+/// The new address may not work, and then the old page is all there is.
+#[test]
+fn a_story_that_moved_keeps_showing_its_page() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let id = with_page(&t, story(feed, "Story", "https://n.example/a", MONDAY));
+    for link in ["https://n.example/b", "https://new.example/story?s=1"] {
+        let saved = t.store.save_item(story(feed, "Story", link, MONDAY));
+        assert_eq!(saved.unwrap(), Saved::Updated(id));
+        let article = t.article(id);
+        assert_eq!(article.blocks, long_page(), "{link}");
+        assert_eq!(article.link, Some(url(link)));
+        assert!(article.page_outdated, "{link}");
+        assert_eq!(t.titles(), ["Title of the page"], "{link}");
+        let summary = t.store.latest(1).unwrap().remove(0);
+        assert_eq!(summary.tags, tags(&["page tag"]), "{link}");
     }
 }
 
@@ -1398,6 +1418,43 @@ fn an_unchanged_entry_repairs_a_damaged_article() {
         let saved = t.store.save_item(tagged(feed, "a")).unwrap();
         assert_eq!(saved, Saved::Unchanged(id));
         assert_eq!(t.article(id), before, "{damage}");
+    }
+}
+
+/// They only help to match entries, so without them everything else still works.
+#[test]
+fn damage_to_what_matches_entries_blocks_nothing() {
+    let link = "https://n.example/a";
+    for damage in [
+        "UPDATE item SET published = 'zzz'",
+        "UPDATE item SET title_key = CAST(x'ff' AS TEXT)",
+        "UPDATE item SET normalized_link = CAST(x'ff' AS TEXT)",
+        "UPDATE article_content SET entry = 'x'",
+        "UPDATE article_content SET entry = CAST(x'ff' AS TEXT) WHERE source = 'page'",
+        "UPDATE article_content SET entry = '{\"published\":\"zzz\"}' WHERE source = 'feed'",
+        // As the migration copies a damaged date.
+        "UPDATE item SET published = 'zzz';
+         ALTER TABLE article_content DROP COLUMN entry;
+         PRAGMA user_version = 4",
+    ] {
+        let t = TestStore::new();
+        let feed = t.feed("a");
+        let entry = || story(feed, "Story", link, MONDAY);
+        let id = with_page(&t, entry());
+        let before = t.article(id);
+        t.sql().execute_batch(damage).unwrap();
+        let store = t.reopened();
+        let article = || store.article(id).unwrap().unwrap();
+        let shown = |article: Article| (article.blocks, article.metadata, article.tags);
+        assert_eq!(shown(article()), shown(before.clone()), "{damage}");
+        assert_eq!(store.latest(10).unwrap().len(), 1, "{damage}");
+
+        assert_eq!(store.save_item(entry()).unwrap(), Saved::Unchanged(id));
+        assert_eq!(shown(article()), shown(before), "{damage}");
+        let mut edited = entry();
+        edited.tags = tags(&["edited"]);
+        assert_eq!(store.save_item(edited).unwrap(), Saved::Updated(id));
+        assert_eq!(article().tags[0], tags(&["edited"])[0], "{damage}");
     }
 }
 
