@@ -188,6 +188,148 @@ fn a_long_description_alone_is_the_article() {
     }
 }
 
+fn content(html: &str) -> String {
+    format!("<content:encoded><![CDATA[{html}]]></content:encoded>")
+}
+
+/// Whether each item is an excerpt. All have a title.
+fn excerpts(items: &[&str]) -> Vec<bool> {
+    let items = items
+        .iter()
+        .map(|item| format!("<item><title>A</title>{item}</item>"));
+    let items = parse(&rss(&items.collect::<String>())).unwrap().items;
+    items.iter().map(|item| item.is_excerpt).collect()
+}
+
+fn description(html: &str) -> String {
+    format!("<description><![CDATA[{html}]]></description>")
+}
+
+#[test]
+fn a_short_post_with_links_in_its_sentences_is_complete() {
+    let post =
+        "<p>Lovely work by Alex, who moved <a href='/a'>their projects</a> to static hosting.</p>";
+    let item = rss_item(&format!("<title>A</title>{}", description(post)));
+    assert!(!item.is_excerpt);
+    // It is the article itself.
+    assert_eq!(item.metadata.description, None);
+}
+
+#[test]
+fn a_short_post_without_a_title_is_complete() {
+    let item = rss_item(&description("<p>Merry Christmas!</p>"));
+    assert!(!item.is_excerpt);
+    assert!(rss_item(&description("<p>Merry Christmas and…</p>")).is_excerpt);
+    assert!(rss_item(&description("<img src='/a.png'>")).is_excerpt);
+}
+
+#[test]
+fn a_teaser_of_whole_sentences_is_an_excerpt() {
+    let teaser = "The minister resigned. It is the third time this year.";
+    assert_eq!(excerpts(&[&description(teaser)]), [true]);
+    // Links alone, or around a sentence, say nothing.
+    for links in [
+        "<a href='/c'>Comments</a>",
+        "<p>The minister resigned.</p><p>The post <a href='/a'>A</a> appeared first on <a href='/'>T</a>.</p>",
+        "<ol><li><a href='/a'>The minister resigned</a> The New York Times</li></ol>",
+    ] {
+        assert_eq!(excerpts(&[&description(links)]), [true], "{links}");
+    }
+}
+
+#[test]
+fn content_that_repeats_a_teaser_is_an_excerpt() {
+    let teaser = "The minister resigned. It is the third time this year.";
+    let repeated = |html: &str| description(teaser) + &content(html);
+    let credit = format!("<img src='/a.png'><p>{teaser}</p><p>(Image credit: Ana Paz)</p>");
+    assert_eq!(excerpts(&[&repeated(teaser)]), [true]);
+    assert_eq!(excerpts(&[&repeated(&credit)]), [true]);
+    assert_eq!(
+        excerpts(&[&repeated("<p>Another short text.</p>")]),
+        [false]
+    );
+    // Teasers have no links.
+    let post = "<p>A puzzle <a href='/a'>by Tom</a></p>";
+    let post = description(post) + &content(post);
+    assert_eq!(excerpts(&[&post]), [false]);
+    // Here the others show that the feed has whole texts.
+    let own = repeated("<p>Another short text.</p>");
+    assert_eq!(excerpts(&[&own, &own, &repeated(teaser)]), [false; 3]);
+}
+
+#[test]
+fn a_link_to_the_rest_makes_an_excerpt() {
+    let long = "palabra ".repeat(300);
+    for link in [
+        "Read more",
+        "Read full article",
+        "Read the full story at The Site.",
+        "Continue reading...",
+        "Seguir leyendo",
+        "Leer",
+        "Leia mais »",
+        "Lire la suite",
+    ] {
+        let html =
+            format!("<p>{long}</p><p><a href='/a'>{link}</a></p><p><a href='/c'>Comments</a></p>");
+        assert_eq!(excerpts(&[&description(&html)]), [true], "{link}");
+    }
+    let images = "<img src='/a.png'>".repeat(4);
+    let html = format!("<p>{long}</p><p><a href='/a'>Seguir leyendo</a></p>{images}");
+    assert_eq!(excerpts(&[&description(&html)]), [true]);
+    // Without a link, and with nothing else in the line.
+    let plain = |end: &str| description(&format!("<p>{long}</p><p>{end}</p>"));
+    assert_eq!(excerpts(&[&plain("Read more »")]), [true]);
+    assert_eq!(excerpts(&[&plain("Read more books")]), [false]);
+    // These lead elsewhere.
+    for link in [
+        "Read more of this story at T",
+        "Leer más: otra noticia",
+        "Leer es vivir",
+    ] {
+        let html = format!("<p>{long}</p><p><a href='/a'>{link}</a></p>");
+        assert_eq!(excerpts(&[&description(&html)]), [false], "{link}");
+    }
+    let early = format!(
+        "<p><a href='/a'>Read more</a></p>{}",
+        format!("<p>{long}</p>").repeat(3)
+    );
+    assert_eq!(excerpts(&[&description(&early)]), [false]);
+}
+
+#[test]
+fn an_ellipsis_counts_before_the_name_of_the_site_but_not_in_an_address() {
+    let long = "palabra ".repeat(300);
+    let footer = "<p>The post <a href='/a'>A</a> appeared first on <a href='/'>T</a>.</p>";
+    assert_eq!(
+        excerpts(&[&description(&format!("<p>{long} […]</p>{footer}"))]),
+        [true]
+    );
+    let address = "<p>Link: <a href='/a'>site.example/news/2026/12/a-long-na…</a></p>";
+    assert_eq!(
+        excerpts(&[&description(&format!("<p>{long}</p>{address}"))]),
+        [false]
+    );
+}
+
+#[test]
+fn plain_text_is_complete_when_that_of_most_others_is() {
+    let long = description(&"palabra ".repeat(300));
+    let short = description("Ein kurzer Text.");
+    assert_eq!(excerpts(&[&long, &long, &short]), [false; 3]);
+    assert_eq!(excerpts(&[&long, &short, &short]), [false, true, true]);
+    let tagged = description("<p>Release: A 1.0</p><p>Tags: <a href='/t'>sqlite</a></p>");
+    assert_eq!(excerpts(&[&long, &long, &tagged]), [false; 3]);
+    // It stops in the middle.
+    assert_eq!(
+        excerpts(&[&long, &long, &description("Ein kurzer")]),
+        [false, false, true]
+    );
+    // The others have their text elsewhere, and this one has none there.
+    let own = "<content:encoded>Another short text.</content:encoded>";
+    assert_eq!(excerpts(&[own, own, &short]), [false, false, true]);
+}
+
 #[test]
 fn an_item_without_text_is_an_excerpt() {
     let item = rss_item("<title>Hi</title>");
@@ -335,7 +477,9 @@ fn other_data_in_content_is_not_text() {
 fn an_excerpt_has_fewer_than_150_words() {
     for (words, is_excerpt) in [(149, true), (150, false)] {
         let text = "palabra ".repeat(words);
-        let item = rss_item(&format!("<description>{text}</description>"));
+        let item = rss_item(&format!(
+            "<title>A</title><description>{text}</description>"
+        ));
         assert_eq!(item.is_excerpt, is_excerpt, "{words}");
     }
 }

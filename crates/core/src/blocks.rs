@@ -290,7 +290,7 @@ fn push_line(text: &[Inline], out: &mut String) {
     }
 }
 
-fn push_inlines(text: &[Inline], out: &mut String) {
+pub(crate) fn push_inlines<'a>(text: impl IntoIterator<Item = &'a Inline>, out: &mut String) {
     for inline in text {
         match inline {
             Inline::Text(text) | Inline::Code(text) => out.push_str(text),

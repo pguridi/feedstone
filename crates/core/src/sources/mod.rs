@@ -10,6 +10,7 @@ use crate::extract::metadata::Metadata;
 use crate::fetch::{Request, Response};
 
 pub mod discover;
+mod excerpt;
 pub mod feed;
 mod json;
 mod trim;

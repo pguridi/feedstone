@@ -137,7 +137,7 @@ Fetching continues in the menu bar after the window closes, with optional launch
 ## 7. From page to blocks
 
 1. Fetch the feed. The item's own content becomes the first version.
-2. If the feed only has an excerpt, fetch the full page when the item is opened or saved. A per-feed option fetches always.
+2. If the feed only has an excerpt, fetch the full page when the item is opened or saved. A short text is complete if it has no title, links inside its sentences, or content of its own, and nothing says that it is cut. When unsure, it is an excerpt. A per-feed option fetches always.
 3. Choose the article text with `dom_smoothie`, and then our own rules. They put back an introduction that the library lost, in its place on the page and never from text the page hides. They also remove paragraphs that are only a known junk phrase in English, Spanish or Portuguese. Losing a real sentence is worse than leaving junk. A second library, `trafilatura`, was measured and dropped: see `docs/research/phase-1a-extraction.md`.
 4. Build blocks from the parts chosen in step 3, through an allowlist. This keeps code, images and tables intact. Anything unknown is reduced to its text or dropped.
 5. Compare with the feed's own text and keep the more complete one. A page with a bot check, a block or a redirect notice and almost no other text counts as a failed extraction, and so does a file that is not a web page, or a redirect that ends on the home page, on a login page, on another site or on a page that nothing connects to the article. Posts that moved within their site are kept. **[call]**

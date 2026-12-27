@@ -8,6 +8,7 @@ use feed_rs::parser::Builder;
 use jiff::{ZonedDateTime, tz::TimeZone};
 use url::Url;
 
+use super::excerpt::{Extent, ItemText, are_excerpts};
 use super::json::trim_json;
 use super::trim::{MAX_AUTHORS_READ, NOT_AN_ADDRESS, Trimmed, join_surrogates, trim_xml};
 use super::{ParsedFeed, ParsedItem, Source, SourceError};
@@ -21,9 +22,6 @@ use crate::fetch::{Request, Response};
 use crate::hash::fnv1a;
 
 const MAX_BYTES: usize = 10_000_000;
-/// A description with fewer words is taken for an excerpt. If it was the whole post after all, the
-/// page has no more to offer and nothing is lost.
-const MIN_WORDS: u32 = 150;
 /// Longest address that relative links in content are resolved against, in bytes. Every such link
 /// repeats it.
 const MAX_BASE: usize = 500;
@@ -109,9 +107,17 @@ impl Source for FeedSource {
         let mut room = MAX_CONTENT;
         let items = entries.into_iter();
         let items = items.map(|entry| channel.item(entry, &mut room));
-        let (mut items, parts): (Vec<_>, Vec<_>) = items.unzip();
+        let (mut items, parts, extents): (Vec<_>, Vec<_>, Vec<_>) = items.collect();
+        let excerpts = are_excerpts(&extents);
         for (item, key) in items.iter_mut().zip(keys(parts)) {
             item.key = key;
+        }
+        for ((item, (_, has_content)), is_excerpt) in items.iter_mut().zip(extents).zip(excerpts) {
+            item.is_excerpt = is_excerpt;
+            if !has_content && !is_excerpt {
+                // It is the article itself.
+                item.metadata.description = None;
+            }
         }
         Ok(ParsedFeed {
             items,
@@ -133,9 +139,10 @@ struct Channel<'a> {
 }
 
 impl Channel<'_> {
-    /// An item without its key, and the parts of that. `room` is what the content of this and later
-    /// items may take.
-    fn item(&self, entry: Entry, room: &mut usize) -> (ParsedItem, Vec<String>) {
+    /// An item, with what decides its key and whether it is an excerpt: the parts of the key, how
+    /// much of the text it seems to have, and whether it has content besides a description. `room`
+    /// is what the content of this and later items may take.
+    fn item(&self, entry: Entry, room: &mut usize) -> (ParsedItem, Vec<String>, (Extent, bool)) {
         let own_link = main_link(&entry.links, self.url);
         let link = own_link.clone().or_else(|| self.link_in_id(&entry.id));
         let page = link.as_ref().unwrap_or(self.url);
@@ -172,7 +179,7 @@ impl Channel<'_> {
         if authors.is_empty() {
             authors.clone_from(&self.authors);
         }
-        let mut metadata = feed_metadata(
+        let metadata = feed_metadata(
             FeedValues {
                 title: entry
                     .title
@@ -190,15 +197,18 @@ impl Channel<'_> {
             self.url,
             text,
         );
-        let end = text.trim_end_matches(']');
-        let is_cut = end.ends_with('…') || end.ends_with("...");
         let key_parts = self.key_parts(&entry, own_link.as_ref(), text);
         let mut blocks = if has_content { content } else { summary };
-        let is_cut = fit(&mut blocks, room, FOR_TEXT) || is_cut;
-        let is_excerpt = is_cut || (!has_content && metadata.word_count < MIN_WORDS);
-        if !has_content && !is_excerpt {
-            // It is the article itself.
-            metadata.description = None;
+        let item_text = ItemText {
+            blocks: &blocks,
+            text,
+            words: metadata.word_count,
+            has_title: metadata.title.is_some(),
+            description: has_content.then_some(&summary_text),
+        };
+        let mut extent = item_text.extent();
+        if fit(&mut blocks, room, FOR_TEXT) {
+            extent = Extent::Cut;
         }
 
         let item = ParsedItem {
@@ -207,9 +217,9 @@ impl Channel<'_> {
             metadata,
             raw_tags: entry.categories.into_iter().map(|tag| tag.term).collect(),
             blocks,
-            is_excerpt,
+            is_excerpt: false,
         };
-        (item, key_parts)
+        (item, key_parts, (extent, has_content))
     }
 
     /// The address in an RSS item's `guid`, unless the feed says that it is none.
