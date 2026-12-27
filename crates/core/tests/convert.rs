@@ -330,6 +330,39 @@ fn text_after_an_unclosed_deletion_is_kept() {
 }
 
 #[test]
+fn text_after_a_closing_tag_without_effect_is_kept() {
+    // HTML ignores this `</del>`, so the rest is inside it too.
+    assert_eq!(
+        text("<div><del><p>old</del><p>new<p>more</div><p>after"),
+        "old\nnew\nmore\nafter"
+    );
+    assert_eq!(text("<s><table><tr><td>old</s></table><p>new"), "old\nnew");
+    assert_eq!(text("<p>a <button>b<p>c</p><p>d"), "a b\nc\nd");
+    for block in [
+        "p",
+        "h1",
+        "h6",
+        "ul",
+        "ol",
+        "dl",
+        "menu",
+        "dir",
+        "blockquote",
+        "table",
+        "pre",
+    ] {
+        for tag in ["del", "s", "strike", "button"] {
+            let html = format!("<{tag}><div>kept<{block}></{block}></div></{tag}><p>x");
+            assert_eq!(text(&html), "kept\nx", "{tag} {block}");
+        }
+    }
+    for tag in ["del", "button"] {
+        let html = format!("<{tag}><div>a <span>b</span></div></{tag}><p>x");
+        assert_eq!(text(&html), "x", "{tag}");
+    }
+}
+
+#[test]
 fn deleted_text_is_kept_inside_code() {
     assert_eq!(
         text("<pre><del>- old</del>\n<ins>+ new</ins></pre><p>a<s>b</s>"),
@@ -340,7 +373,6 @@ fn deleted_text_is_kept_inside_code() {
         text("<details><summary><pre><s>old</s> new</pre></summary>x <s>y</s></details>"),
         "old new\nx"
     );
-    assert_eq!(text("<p>a</p><del><pre>b</pre></del>"), "a");
 }
 
 #[test]
@@ -795,6 +827,16 @@ fn searches_share_one_limit() {
     assert!(link_survives_after(&figure(100), &base()));
     // Every copy is compared with all the images before it.
     assert!(!link_survives_after(&figure(5_000), &base()));
+}
+
+#[test]
+fn nested_dropped_tags_are_searched_within_the_limit() {
+    // Each looks through everything up to the paragraph. When the work runs out, text is kept.
+    let html = format!("{}{}<p>end", "<del>".repeat(450), "<br>".repeat(45_000));
+    let html = format!("{html}{}", "</del>".repeat(450));
+    assert_eq!(plain_text(&convert_quickly(&html, &base())), "end");
+    let html = format!("{}<p>end", "<del><button>x</button>x</del>".repeat(MANY));
+    assert_eq!(plain_text(&convert_quickly(&html, &base())), "end");
 }
 
 #[test]

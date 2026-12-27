@@ -107,7 +107,8 @@ fn strip_tags(html: &str) -> String {
     out
 }
 
-/// Text that no longer holds. Blocks have no way to mark it, so it is left out, except in code.
+/// Text that no longer holds. Blocks have no way to mark it, so it is left out, except in code or
+/// around whole paragraphs and other blocks.
 /// `parse_page` renames these tags when the page does not close them all.
 pub(super) const DELETED: [&str; 3] = ["del", "s", "strike"];
 
@@ -384,9 +385,9 @@ impl Converter<'_> {
         let name: &str = &element.name.local;
         let used = match name {
             // Questions that open their answer.
-            "button" => self.scope.heading,
+            "button" => self.scope.heading || holds_block(node, &self.budget),
             "script" => is_formula(&element),
-            name if DELETED.contains(&name) => self.scope.pre,
+            name if DELETED.contains(&name) => self.scope.pre || holds_block(node, &self.budget),
             _ => !is_dropped(name),
         };
         if !used || !(self.keep)(node.id) {
@@ -1023,6 +1024,34 @@ fn formula(math: NodeRef, budget: &Budget) -> String {
         })
     });
     source.unwrap_or(math).text().trim().to_owned()
+}
+
+/// Whether text that is normally dropped may be more than the page meant. HTML ignores a closing
+/// tag in the wrong place, and then the rest of the article is inside. Also says yes when the work
+/// runs out, because losing text is worse than showing too much.
+fn holds_block(node: NodeRef, budget: &Budget) -> bool {
+    node.descendants_it().any(|inner| {
+        !budget.spend(1)
+            || inner.element_ref().is_some_and(|element| {
+                matches!(
+                    &*element.name.local,
+                    "p" | "h1"
+                        | "h2"
+                        | "h3"
+                        | "h4"
+                        | "h5"
+                        | "h6"
+                        | "ul"
+                        | "ol"
+                        | "dl"
+                        | "menu"
+                        | "dir"
+                        | "blockquote"
+                        | "table"
+                        | "pre"
+                )
+            })
+    })
 }
 
 /// Whether a table holds data. Many pages use tables only to place content.
