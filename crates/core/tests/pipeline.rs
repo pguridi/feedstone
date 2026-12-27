@@ -1052,7 +1052,7 @@ async fn an_id_that_is_used_for_another_story_keeps_both() {
     site.serve("/post", html(page("spiral")).set_delay(slow))
         .await;
     site.serve("/tide", html(page("wooden"))).await;
-    let other = item("one", "Tide", "Low tide.").replace("/post", "/tide");
+    let other = entry("one", "Tide", "/tide", 27, "Low tide.");
     site.serve("/feed", feed_response(&rss(&other))).await;
     // The feed changes while the page of the first story loads.
     let (loaded, refreshed) = tokio::join!(site.load(article), site.refresh(feed));
@@ -1066,6 +1066,140 @@ async fn an_id_that_is_used_for_another_story_keeps_both() {
     assert_eq!(site.text(tide), "Low tide.");
     site.load(tide).await.unwrap();
     assert!(site.text(tide).contains("wooden"));
+}
+
+/// An entry without what is empty. `day` is a day of December.
+fn entry(id: &str, title: &str, link: &str, day: usize, text: &str) -> String {
+    let part = |name: &str, value: &str| match value {
+        "" => String::new(),
+        value => format!("<{name}>{value}</{name}>"),
+    };
+    let date = match day {
+        0 => String::new(),
+        day => format!("{day:02} Dec 2026 08:00:00 GMT"),
+    };
+    format!(
+        "<item>{}{}{}{}{}</item>",
+        part("guid", id),
+        part("title", title),
+        part("link", link),
+        part("pubDate", &date),
+        part("description", text)
+    )
+}
+
+/// A feed that changes at each refresh: an edit, or a token in a link, never adds articles without
+/// end, and stories that differ stay apart.
+#[tokio::test]
+async fn a_feed_that_always_changes_adds_no_articles_without_end() {
+    type Feed = fn(usize) -> String;
+    let token: Feed = |n| entry("id", &format!("Live {n}"), &format!("/p?s={n}"), 1, "Text.");
+    let untitled: Feed = |n| entry("id", "", &format!("/p?s={n}"), 1 + n, "Text.");
+    let slug: Feed = |n| {
+        entry(
+            "id",
+            &format!("Live {n}"),
+            &format!("/live-{n}"),
+            1,
+            "Text.",
+        )
+    };
+    let live: Feed = |n| entry("id", &format!("Live {n}"), "/p", 1 + n, "Text.");
+    let in_turn: Feed = |n| match n % 2 {
+        0 => entry("id", "A", "/a", 1, "Text A."),
+        _ => entry("id", "B", "/a", 2, "Text B."),
+    };
+    // Whether the first articles are saved, and how many there are after four more refreshes.
+    let feeds: &[(&str, bool, usize, Feed)] = &[
+        ("token", false, 1, |n| {
+            entry("id", "Lamp", &format!("/p?s={n}"), 1, "Text.")
+        }),
+        ("token, no ID", false, 1, |n| {
+            entry("", "Lamp", &format!("/p?s={n}"), 1, "Text.")
+        }),
+        ("token, new ID", false, 1, |n| {
+            entry(&format!("id{n}"), "Lamp", &format!("/p?s={n}"), 1, "Text.")
+        }),
+        ("token, new title", false, 1, token),
+        ("token, new title, saved", true, 2, token),
+        ("token, no title, new date", false, 1, untitled),
+        ("token, no title, new date, saved", true, 2, untitled),
+        ("address from the title", false, 1, slug),
+        ("address from the title, saved", true, 2, slug),
+        ("live", false, 1, live),
+        ("live, saved", true, 2, live),
+        ("live, undated", true, 1, |n| {
+            entry("id", &format!("Live {n}"), "/p", 0, "Text.")
+        }),
+        ("briefing", true, 1, |n| {
+            entry("id", "Briefing", &format!("/b{n}"), 1 + n, "Text.")
+        }),
+        ("in turn, two links", true, 2, |n| match n % 2 {
+            0 => entry("id", "A", "/a", 1, "Text A."),
+            _ => entry("id", "B", "/b", 2, "Text B."),
+        }),
+        ("in turn, one link", false, 1, in_turn),
+        ("in turn, one link, saved", true, 2, in_turn),
+        ("podcast, no IDs", true, 7, |n| {
+            let episode = |k: usize| entry("", "Show", "/show", 1 + k, &format!("About {k}."));
+            (0..3 + n).map(episode).collect()
+        }),
+        ("podcast", true, 7, |n| {
+            let episode = |k: usize| entry(&format!("ep{k}"), "Show", "/show", 1 + k, "About.");
+            (n..3 + n).map(episode).collect()
+        }),
+        ("one ID, tokens", false, 2, |n| {
+            let story = |k: usize| {
+                entry(
+                    "id",
+                    &format!("S{k}"),
+                    &format!("/s{k}?t={n}"),
+                    1 + k,
+                    "Text.",
+                )
+            };
+            [story(0), story(1)].concat()
+        }),
+        ("the same", true, 1, |_| {
+            entry("id", "Lamp", "/p", 1, "Text.")
+        }),
+    ];
+    for &(case, is_saved, expected, feed_at) in feeds {
+        let (site, feed) = Site::subscribed(&rss(&feed_at(0))).await;
+        let first = site.store.latest(50).unwrap();
+        for article in first.iter().filter(|_| is_saved) {
+            site.store.set_saved(article.id, true).unwrap();
+        }
+        for n in 1..5 {
+            site.reset().await;
+            site.serve("/feed", feed_response(&rss(&feed_at(n)))).await;
+            site.refresh(feed).await.unwrap();
+        }
+        assert_eq!(site.store.latest(50).unwrap().len(), expected, "{case}");
+    }
+}
+
+/// With the same title and date to the second, and no ID.
+#[tokio::test]
+async fn posts_of_one_refresh_that_differ_in_the_query_stay_apart() {
+    let post = |n: usize| entry("", "Photo", &format!("/?p={n}"), 1, &format!("Photo {n}."));
+    for posts in [vec![1, 2], vec![2, 1], vec![3, 2, 1]] {
+        let (site, feed) = Site::subscribed(&rss(&post(1))).await;
+        let first = site.only_article();
+        site.reset().await;
+        let all: String = posts.iter().map(|n| post(*n)).collect();
+        site.serve("/feed", feed_response(&rss(&all))).await;
+        assert_eq!(
+            site.refresh(feed).await.unwrap().created as usize,
+            posts.len() - 1
+        );
+        assert_eq!(site.text(first), "Photo 1.");
+        assert_eq!(
+            site.refresh(feed).await.unwrap().unchanged as usize,
+            posts.len()
+        );
+        assert_eq!(site.store.latest(10).unwrap().len(), posts.len());
+    }
 }
 
 // Two refreshes at once

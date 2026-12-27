@@ -170,8 +170,8 @@ pub fn is_due(state: &FetchState, now: Timestamp) -> bool {
 /// Loads the page of an article, unless the article already holds it. After an error the article
 /// is as it was.
 ///
-/// The feed can change the entry in the meantime. Then the article still has `page_outdated` or,
-/// with a new link, only what the feed says, and the page has to be loaded again.
+/// The feed can change the entry in the meantime. Then the article has
+/// `page_outdated`, and the page has to be loaded again.
 pub async fn load_full(article: Uuid, f: &Fetcher, s: &Store) -> Result<(), PipelineError> {
     // Without the content, which would stay in memory during the download.
     let Article {
@@ -302,17 +302,17 @@ fn save_feed(
     let mut can_skip = response.final_url.origin() == link.origin();
     let mut counts = Refresh::default();
     blocking(|| {
-        for item in parsed.items {
-            let saved = s.save_item(NewItem {
-                feed_id: feed,
-                item_key: item.key,
-                link: item.link,
-                metadata: item.metadata,
-                tags: clean_tags(item.raw_tags),
-                text: plain_text(&item.blocks),
-                blocks: item.blocks,
-                is_excerpt: item.is_excerpt,
-            })?;
+        let items = parsed.items.into_iter().map(|item| NewItem {
+            feed_id: feed,
+            item_key: item.key,
+            link: item.link,
+            metadata: item.metadata,
+            tags: clean_tags(item.raw_tags),
+            text: plain_text(&item.blocks),
+            blocks: item.blocks,
+            is_excerpt: item.is_excerpt,
+        });
+        for saved in s.save_items(items.collect())? {
             match saved {
                 Saved::Created(_) => counts.created += 1,
                 Saved::Updated(_) => counts.updated += 1,
