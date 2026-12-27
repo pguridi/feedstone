@@ -3,6 +3,7 @@
 pub mod blocks;
 pub mod extract;
 pub mod fetch;
+mod hash;
 pub mod images;
 pub mod pipeline;
 pub mod sources;

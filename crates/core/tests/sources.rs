@@ -62,6 +62,14 @@ fn rss_item(inside: &str) -> ParsedItem {
     only(&rss(&format!("<item>{inside}</item>")))
 }
 
+/// The address of the image that an item starts with.
+fn first_image(item: &ParsedItem) -> &Url {
+    let BlockKind::Image { src, .. } = &item.blocks[0].kind else {
+        panic!("{:?}", item.blocks);
+    };
+    src
+}
+
 fn from_feed<T>(value: T) -> Option<Sourced<T>> {
     let origin = Origin::Feed;
     Some(Sourced { value, origin })
@@ -291,10 +299,7 @@ fn relative_links_in_content_use_the_items_address() {
         r#"<link>https://a.example/post/</link>
         <description>&lt;img src="x.png"&gt;</description>"#,
     );
-    let BlockKind::Image { src, .. } = &item.blocks[0].kind else {
-        panic!("{:?}", item.blocks);
-    };
-    assert_eq!(*src, url("https://a.example/post/x.png"));
+    assert_eq!(*first_image(&item), url("https://a.example/post/x.png"));
 }
 
 /// Each relative link in the content repeats this address, so 10 MB of them became 1.7 GB.
@@ -305,11 +310,8 @@ fn a_very_long_address_is_not_repeated_in_every_link() {
         r#"<link>https://a.example/{long}/</link>
         <description>&lt;img src="x.png"&gt;</description>"#
     ));
-    assert_eq!(item.link.unwrap().path().len(), 1_002);
-    let BlockKind::Image { src, .. } = &item.blocks[0].kind else {
-        panic!("{:?}", item.blocks);
-    };
-    assert_eq!(*src, url("https://a.example/x.png"));
+    assert_eq!(item.link.as_ref().unwrap().path().len(), 1_002);
+    assert_eq!(*first_image(&item), url("https://a.example/x.png"));
 }
 
 #[test]
@@ -318,10 +320,7 @@ fn relative_links_in_content_use_its_own_base() {
         r#"<entry><link href="https://a.example/post"/><content type="html"
         xml:base="https://b.example/files/">&lt;img src="x.png"&gt;</content></entry>"#,
     ));
-    let BlockKind::Image { src, .. } = &item.blocks[0].kind else {
-        panic!("{:?}", item.blocks);
-    };
-    assert_eq!(*src, url("https://b.example/files/x.png"));
+    assert_eq!(*first_image(&item), url("https://b.example/files/x.png"));
 }
 
 #[test]
@@ -513,6 +512,14 @@ fn an_author_written_as_elements_is_a_name() {
         <title>Editor</title><company/></author>"#,
     );
     assert_eq!(item.metadata.authors, names(&["Ana Souza"]));
+    let item = rss_item(
+        "<author><name id='1'>Ana Souza</name><email>ana@a.example</email>\
+        <uri>https://a.example/</uri></author>",
+    );
+    assert_eq!(item.metadata.authors, names(&["Ana Souza"]));
+    let item = rss_item("<author><b>Ana</b> Souza</author><title>One</title>");
+    assert_eq!(item.metadata.authors, names(&["Ana Souza"]));
+    assert_eq!(item.metadata.title, text("One"));
     let item = rss_item("<author>&lt;b&gt;Ana&lt;/b&gt; Souza</author>");
     assert_eq!(item.metadata.authors, names(&["Ana Souza"]));
 }
@@ -543,16 +550,29 @@ fn old_formats_that_cannot_be_read_are_errors() {
 }
 
 #[test]
+fn many_authors_and_long_numbers_in_json_stay_cheap() {
+    let item = only(&json(r#"{"id": 1e308, "tags": [1e-308]}"#));
+    assert!(item.key.len() < 30 && item.raw_tags[0].len() < 30);
+
+    let authors: Vec<_> = (0..500).map(|n| format!(r#""<b{n}>""#)).collect();
+    let authors = authors.join(",");
+    let item = format!(r#"{{"id": "1", "author": [{authors}], "authors": [{authors}]}}"#);
+    let items = json(&vec![item; 500].join(","));
+    assert_eq!(quickly(|| parse(&items)).unwrap().items.len(), 500);
+}
+
+#[test]
 fn json_feeds_may_have_values_of_the_wrong_type() {
     let feed = parse(
         r#"{"version": "https://jsonfeed.org/version/1", "title": 5, "language": {}, "items": [
         {"id": "1", "title": 2026, "tags": "a, b", "author": "Ana", "url": ["x"]},
         {"id": 2, "tags": ["a", null, 3], "authors": ["Bo", null, {"name": "Cy"}, {"name": 1}]},
-        {"id": "3", "tags": {"x": 1}, "authors": {"name": "Di"}, "summary": true}]}"#,
+        {"id": "3", "tags": {"x": 1}, "authors": {"name": "Di"}, "summary": true},
+        {"id": "4", "tags": 5, "authors": [true, 7, ["x"], "Ed"], "author": false}]}"#,
     )
     .unwrap();
     assert_eq!(feed.title, "5");
-    let [one, two, three] = &feed.items[..] else {
+    let [one, two, three, four] = &feed.items[..] else {
         panic!("{feed:?}");
     };
     assert_eq!(one.metadata.title, text("2026"));
@@ -564,6 +584,8 @@ fn json_feeds_may_have_values_of_the_wrong_type() {
     assert_eq!(two.metadata.authors, names(&["Bo", "Cy", "1"]));
     assert_eq!(three.metadata.authors, names(&["Di"]));
     assert!(three.raw_tags.is_empty());
+    assert_eq!(four.raw_tags, ["5"]);
+    assert_eq!(four.metadata.authors, names(&["7", "Ed"]));
 }
 
 // Dates

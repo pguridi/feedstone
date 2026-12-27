@@ -7,7 +7,7 @@ use feed_rs::model::{Entry, Feed, FeedType, Link, MediaObject, Person, Text};
 use feed_rs::parser::Builder;
 use jiff::{
     Timestamp, ZonedDateTime, civil,
-    fmt::rfc2822,
+    fmt::{rfc2822, temporal},
     tz::{Offset, TimeZone},
 };
 use url::Url;
@@ -21,7 +21,7 @@ use crate::extract::metadata::{
     ArticleDate, FeedValues, feed_metadata, start_of, web_link, without_tracking,
 };
 use crate::fetch::{Request, Response};
-use crate::store::fnv1a;
+use crate::hash::fnv1a;
 
 const MAX_BYTES: usize = 10_000_000;
 /// A description with fewer words is taken for an excerpt. If it was the whole post after all, the
@@ -32,6 +32,8 @@ const MIN_WORDS: u32 = 150;
 const MAX_BASE: usize = 500;
 /// Longest text read as a date, in bytes.
 const MAX_DATE: usize = 100;
+/// Authors read of one item. A name may be HTML, which takes time to read.
+const MAX_AUTHORS: usize = 100;
 /// Longest key, in bytes. Every item is stored with one.
 const MAX_KEY: usize = 500;
 
@@ -330,19 +332,18 @@ fn main_link(links: &[Link], base: &Url) -> Option<Url> {
 
 fn names(people: &[Person], base: &Url) -> Vec<String> {
     let names = people.iter().filter_map(|person| person.name.as_deref());
-    names.map(|name| name_text(name, base)).collect()
+    names
+        .take(MAX_AUTHORS)
+        .map(|name| name_text(name, base))
+        .collect()
 }
 
-/// Some RSS feeds write an author as Atom does, with a `name` element, or with HTML around it.
+/// A name as text. Some RSS feeds have HTML around it.
 fn name_text(name: &str, base: &Url) -> String {
-    if !name.contains('<') {
-        return name.to_string();
+    match name.contains('<') {
+        true => plain_text(&blocks(name, base)),
+        false => name.to_string(),
     }
-    let inside = name
-        .split_once("<name>")
-        .and_then(|(_, rest)| rest.split_once("</name>"))
-        .map_or(name, |(inside, _)| inside);
-    plain_text(&blocks(inside, base))
 }
 
 /// The first attached image, or else the preview of a video or episode.
@@ -373,13 +374,10 @@ fn feed_date(text: &str) -> Option<ZonedDateTime> {
     }
     // As in `10:00:00 +0100 (CET)`.
     let text = text.split_once('(').map_or(text, |(date, _)| date).trim();
-    let (local, zone) = match text.rsplit_once(' ') {
-        Some((local, name)) => match zone(name) {
-            Some(zone) => (local, zone),
-            None => (text, None),
-        },
-        None => (text, None),
-    };
+    let (local, zone) = text
+        .rsplit_once(' ')
+        .and_then(|(local, name)| Some((local, zone(name)?)))
+        .unwrap_or((text, None));
     let local = local_date(local)?;
     let at = zone.unwrap_or(Offset::UTC).to_timestamp(local).ok()?;
     let mark = match zone {
@@ -392,6 +390,10 @@ fn feed_date(text: &str) -> Option<ZonedDateTime> {
 /// The last word of a date as a time zone, if it is one. Names that the RSS standard does not have,
 /// such as `CET`, give `Some(None)`.
 fn zone(name: &str) -> Option<Option<Offset>> {
+    if name.starts_with(['+', '-']) {
+        let zone = temporal::DateTimeParser::new().parse_time_zone(name);
+        return Some(zone.and_then(|zone| zone.to_fixed_offset()).ok());
+    }
     let hours = match name {
         "Z" | "UT" | "UTC" | "GMT" => 0,
         "EDT" => -4,
@@ -399,20 +401,6 @@ fn zone(name: &str) -> Option<Option<Offset>> {
         "CST" | "MDT" => -6,
         "MST" | "PDT" => -7,
         "PST" => -8,
-        _ if name.starts_with(['+', '-']) => {
-            let digits = name[1..].replace(':', "");
-            if digits.len() != 4 || !digits.bytes().all(|c| c.is_ascii_digit()) {
-                return None;
-            }
-            let number: i32 = digits.parse().ok()?;
-            let seconds = (number / 100 * 60 + number % 100) * 60;
-            let seconds = if name.starts_with('-') {
-                -seconds
-            } else {
-                seconds
-            };
-            return Some(Offset::from_seconds(seconds).ok());
-        }
         _ => {
             let is_name = name.starts_with(|c: char| c.is_ascii_alphabetic());
             return is_name.then_some(None);
