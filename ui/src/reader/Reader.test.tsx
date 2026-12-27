@@ -138,9 +138,14 @@ test("an excerpt says so and offers the original page", async () => {
 });
 
 test.each<[ErrorCode, RegExp]>([
-  ["network", /Check your connection/],
-  ["not_found", /no longer here/],
-  ["too_large", /could not be opened/],
+  ["network", /the site could not be reached/],
+  ["timeout", /the site could not be reached/],
+  ["not_found", /its page no longer exists/],
+  ["refused", /the site did not provide it/],
+  ["not_a_feed", /the site did not provide it/],
+  ["too_large", /^The full article could not be loaded\.$/],
+  // From a newer version of Rust.
+  ["something_new" as ErrorCode, /^The full article could not be loaded\.$/],
 ])("when the full page fails with %s, a line under the title says why, and the text stays", async (pageError, reason) => {
   const openOriginal = vi.fn(async () => {});
   showReader({ isExcerpt: true, pageError, blocks: [p(text("the excerpt"))] }, { openOriginal });
@@ -152,6 +157,15 @@ test.each<[ErrorCode, RegExp]>([
   expect(screen.queryByText(/only an excerpt/)).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: "Open the original page" }));
   expect(openOriginal).toHaveBeenCalledWith("a1");
+});
+
+test.each([
+  ["es", "Falta el artículo completo: su página ya no existe."],
+  ["pt", "Falta o artigo completo: a página dele não existe mais."],
+])("the reason is in the language of the app: %s", async (language, reason) => {
+  await i18n.changeLanguage(language);
+  showReader({ isExcerpt: true, pageError: "not_found" });
+  expect(await screen.findByText(reason)).toBeVisible();
 });
 
 test("without an address the original page is not offered", async () => {

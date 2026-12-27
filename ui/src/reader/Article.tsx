@@ -6,7 +6,7 @@ import { Blocks, OpenOriginal, spaced } from "./blocks/Blocks";
 import { type ArticleActions, ArticleContext, describeArticle, useDirection } from "./blocks/context";
 import { keepIds } from "./keepIds";
 import { OwnWords } from "./OwnWords";
-import { reasonKey } from "./reasons";
+import { pageReasonKey } from "./reasons";
 import { validArticle } from "./valid";
 
 const WORDS_PER_MINUTE = 220;
@@ -89,7 +89,7 @@ const Header = memo(function Header({ article, titleId }: { article: ArticleView
       </div>
       {pageError && (
         <OwnWords className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 font-sans text-[13px] leading-normal text-muted-foreground">
-          <p>{t(reasonKey(pageError))}</p>
+          <p>{t(pageReasonKey(pageError))}</p>
           <OpenOriginal />
         </OwnWords>
       )}

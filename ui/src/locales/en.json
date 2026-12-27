@@ -137,6 +137,12 @@
       "missing": "This article is no longer here.",
       "other": "The article could not be opened. Try again."
     },
+    "pageError": {
+      "offline": "The full article is missing: the site could not be reached.",
+      "missing": "The full article is missing: its page no longer exists.",
+      "withheld": "The full article is missing: the site did not provide it.",
+      "other": "The full article could not be loaded."
+    },
     "settings": {
       "title": "Reading settings",
       "failed": "The change could not be saved.",

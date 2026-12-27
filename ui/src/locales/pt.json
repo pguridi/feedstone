@@ -138,6 +138,12 @@
       "missing": "Este artigo não está mais aqui.",
       "other": "Não foi possível abrir o artigo. Tente de novo."
     },
+    "pageError": {
+      "offline": "Falta o artigo completo: não foi possível acessar o site.",
+      "missing": "Falta o artigo completo: a página dele não existe mais.",
+      "withheld": "Falta o artigo completo: o site não o forneceu.",
+      "other": "Não foi possível carregar o artigo completo."
+    },
     "settings": {
       "title": "Ajustes de leitura",
       "failed": "Não foi possível salvar a mudança.",
