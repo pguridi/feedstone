@@ -260,13 +260,14 @@ An article has two stored versions, what its feed says and what its page says, e
 
 `save_page` receives the raw values of the page, not combined with the feed's. `article()` combines both when reading: metadata through `merge`, the feed's tags and then the page's, and the blocks of the version that `more_complete` prefers, with its word count. The title, site name, sort date and authors that lists use are worked out again on every save. So an edit in the feed shows at once. Only the feed's tags count for the site-wide rule, and a hidden tag stays stored.
 
-`content_source` is `Page` once a page was saved, even when the feed's text is the more complete one, so that it is not loaded again each time. `loaded_for` is the `feed_version` of the `Article` for which the page was loaded. While it differs from the current one, `page_outdated` is true.
+`content_source` is `Page` once a page was saved, even when the feed's text is the more complete one, so that it is not loaded again each time. `loaded_for` is the `feed_version` of the `Article` for which the page was loaded. While it differs from the current one, `page_outdated` is true. When the page may then be that of another story, the article is shown as if it had no page: see the notes at the end of Task 8.
 
 An item belongs to the article of an earlier item of the same feed. The first match wins:
 
 1. The same ID, and clearly the same story: the same title, or the same link and the same known date.
 2. The normalized link and the title match, ignoring case and repeated spaces in the title, and the published dates are equal or one is missing. Without a title there is no such match.
-3. The same ID, unless it is clearly another story: the link leads to another page, and the title differs or, when one has no title, the date. Then the feed used the ID again: that is a new article, and the old one stays as it is.
+3. The same ID, unless it is clearly another story: the link leads to another page, the title or the date changed, and the date is not the same. That is a new article, and the old one stays as it is. When it may be another story but nobody can tell, the article is updated, unless it is saved.
+4. The same title and exact date, and a link that differs only in its query. Only for an ID that is new, and not when the document has two such entries.
 
 Items of one document that share an ID get different keys from the feed source: see Task 7.
 
@@ -377,7 +378,10 @@ Added after the review of Task 8:
 - **Redirects within the feed's own site.** A page that lands on the first page of the site or of a language, also as an index file, is refused (`HomePage`). Another redirect is refused (`OtherPage`) when the page's canonical link is such a page, when the address is that of a login, an app or an error, or when nothing shows that it is the article: a shared word in the titles or addresses, the same last part of the address, or, when a title says nothing, the number of a post, as in `/p/77`. The entry then keeps the feed's text and does not count as loaded.
 - **A site that moved.** `FetchState::moved_to` holds the site that the feed's link redirects to, without the path. It counts as the feed's own site.
 - **Only HTML and XHTML are pages** (`NotAPage`). A PDF is refused whatever its declared type and, without a type, so is a body with control characters.
-- **Another story under one ID** is always a new article, unread, and never deletes what is stored. An entry with the same title stays one article whatever its link, because links may hold a token that always changes. When the title and the date both change at the same page, nobody can tell an update from another story: the article is updated and its page is outdated, but a saved article is left as it is and the entry becomes a new one, once.
+- **Another story under one ID** is a new article, unread, and never deletes what is stored. An entry with the same title stays one article whatever its link, because links may hold a token that always changes.
+- **Edits never add articles without end.** Links that differ only in their query count as the same page here. The same ID with the same date is no proof of another story, because many sites build the address from the title, so a corrected headline changes both. Such an entry, and one whose title and date both change at the same page, updates its article. A saved article is left as it is, and the entry becomes a new one, once. So two stories of one day that share an ID can replace each other when they are not saved. The coordinator chose this for now, and the owner still has to confirm it.
+- **A page is never shown under another story.** An outdated page stays stored, but the article is shown with only what the feed says while its link leads to another page, or its title and date both changed. When the links differ in their query, a new title or date is enough. `article_content.entry` holds the link, title and date that a page was loaded for.
+- **Entries without a stable ID** whose link holds a token are found by their title and exact date. `Store::save_items` saves all entries of a document, and keeps two apart that differ only in the query, as `?p=1` and `?p=2` do. A date without a time is not enough.
 - **Entries without a title** that share an ID or a link, and a date or none, also get a hash of their text in their key.
 - **Refreshes that overlap.** `Store::finish_fetch` leaves out the ETag and date when another fetch changed the feed's state in the meantime, so the next one reads everything.
 - **Disk.** One feed may add 50 MB in 24 hours (`MAX_NEW_CONTENT`): blocks, text, metadata, tags, links and keys. An entry above that is `Saved::LeftOut`, the ETag is not stored, and the entry comes in later. An article counts once, at its latest size.
@@ -387,4 +391,7 @@ Added after the review of Task 8:
 Known, and left for later:
 
 - A feed that moved to another address doubles its entries that have no ID and a relative link, because their key is built from the new address (`sources/feed.rs`).
+- Edits still add articles when an undated entry changes its title and its page at once, or an entry without a title its date and its page. Nothing then connects it to the old one but the ID.
+- Entries without a stable ID add articles at each refresh when their links hold a token and two of them have the same title and date.
+- Without a stable ID, a post that differs from an older one only in the query of its link replaces it, when the feed no longer has the older one and the title and exact date are the same.
 - Undated stories that use one ID in turn, each in another version of the feed, become one article, and the later one wins. Entries with one ID in the same version stay apart.

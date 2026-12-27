@@ -16,6 +16,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("sql/002_home.sql"),
     include_str!("sql/003_images.sql"),
     include_str!("sql/004_fetch_limits.sql"),
+    include_str!("sql/005_page_entry.sql"),
 ];
 
 /// Brings the database at `path` up to date. Either every missing migration runs or none does.

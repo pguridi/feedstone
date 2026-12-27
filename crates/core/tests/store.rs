@@ -271,7 +271,8 @@ fn an_edit_is_seen_at_once_and_makes_the_page_outdated() {
     assert_eq!(t.store.save_item(later).unwrap(), Saved::Updated(id));
     let summary = t.store.latest(1).unwrap().remove(0);
     assert_eq!(summary.sort_date, time("2025-01-01T00:00:00Z"));
-    assert_eq!(t.article(id).blocks, page_blocks());
+    // Now nothing but the link is as it was when the page was loaded.
+    assert_eq!(t.article(id).blocks, item(feed, "Tpyo title").blocks);
     assert!(t.article(id).page_outdated);
 
     t.save_page(id);
@@ -1047,7 +1048,6 @@ fn a_new_spelling_of_a_link_keeps_the_page() {
             "https://n.example/post",
             "http://www.n.example/post/",
             "http://n.example/post?s=81",
-            "http://n.example/new/post",
         ] {
             let t = TestStore::new();
             let feed = t.feed("a");
@@ -1094,9 +1094,8 @@ fn a_new_title_and_date_at_the_same_page_never_replace_a_saved_article() {
     };
     assert_eq!(update(2), Saved::Updated(id));
     let article = t.article(id);
-    assert_eq!(article.blocks, long_page());
+    assert_eq!(article.blocks, item(feed, "Live: 2").blocks);
     assert!(article.page_outdated);
-    // The title of the old page would hide the new one.
     assert_eq!(article.metadata.title.unwrap().value, "Live: 2");
     assert_eq!(t.titles(), ["Live: 2"]);
 
@@ -1111,6 +1110,92 @@ fn a_new_title_and_date_at_the_same_page_never_replace_a_saved_article() {
     }
     assert_eq!(t.article(id), before);
     assert_eq!(t.titles().len(), 2);
+}
+
+/// The old page stays, but is not shown until it is loaded again.
+#[test]
+fn a_page_is_never_shown_under_another_story() {
+    let (a, b) = ("https://n.example/a", "https://n.example/b");
+    let (one, two) = ("https://n.example/?p=1", "https://n.example/?p=2");
+    for (case, first, second) in [
+        ("untitled and undated", ("", a, None), ("", b, None)),
+        ("no title", ("A", a, MONDAY), ("", b, MONDAY)),
+        ("same title", ("A", a, MONDAY), ("A", b, TUESDAY)),
+        ("moved", ("A", a, MONDAY), ("A", b, MONDAY)),
+        ("same date", ("A", a, MONDAY), ("B", b, MONDAY)),
+        ("same link", ("A", a, MONDAY), ("B", a, TUESDAY)),
+        ("other query and title", ("A", one, None), ("B", two, None)),
+        (
+            "other query and date",
+            ("A", one, MONDAY),
+            ("A", two, TUESDAY),
+        ),
+    ] {
+        for is_late in [false, true] {
+            let t = TestStore::new();
+            let feed = t.feed("a");
+            let entry = |(title, link, date): (&str, &str, Option<&str>), text: &str| {
+                let mut entry = story(feed, title, link, date);
+                if title.is_empty() {
+                    entry.metadata.title = None;
+                }
+                entry.blocks = paragraph(text.into());
+                entry.text = plain_text(&entry.blocks);
+                entry
+            };
+            let id = t.created(entry(first, "From A."));
+            let version = t.article(id).feed_version;
+            let load = || {
+                let page = Metadata {
+                    title: sourced("Title of the page".into(), Origin::Meta),
+                    ..Metadata::default()
+                };
+                t.save_page_as(id, version.clone(), page, &["page tag"], long_page());
+            };
+            if !is_late {
+                load();
+            }
+            let saved = t.store.save_item(entry(second, "From B."));
+            assert_eq!(saved.unwrap(), Saved::Updated(id), "{case}");
+            if is_late {
+                load();
+            }
+
+            let article = t.article(id);
+            assert_eq!(article.blocks, paragraph("From B.".into()), "{case}");
+            assert_eq!(article.metadata, {
+                let mut metadata = entry(second, "").metadata;
+                metadata.word_count = article.metadata.word_count;
+                metadata
+            });
+            assert!(article.page_outdated && article.tags.is_empty(), "{case}");
+            let summary = t.store.latest(1).unwrap().remove(0);
+            let title = Some(second.0).filter(|title| !title.is_empty());
+            assert_eq!(summary.title.as_deref(), title, "{case}");
+            assert!(summary.tags.is_empty(), "{case}");
+
+            // It is the page of the first story, and comes back with it.
+            t.store.save_item(entry(first, "From A.")).unwrap();
+            let article = t.article(id);
+            assert_eq!(article.blocks, long_page(), "{case}");
+            assert!(!article.page_outdated, "{case}");
+            assert_eq!(t.titles(), ["Title of the page"], "{case}");
+        }
+    }
+}
+
+/// Without a time, two posts of one day look the same but for the number in their link.
+#[test]
+fn posts_of_one_day_whose_links_differ_in_the_query_stay_apart() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    for n in 1..4 {
+        let link = format!("https://n.example/?p={n}");
+        let mut post = story(feed, "Photo", &link, MONDAY);
+        post.item_key = link;
+        post.metadata.published.as_mut().unwrap().value.exact = false;
+        t.created(post);
+    }
 }
 
 /// Everything that a feed can make long, and hardly any text.
