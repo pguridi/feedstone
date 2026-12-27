@@ -40,6 +40,14 @@ impl TestStore {
         self.store.home(now(), day, None).unwrap()
     }
 
+    fn next_rest(&self, cursor: Cursor) -> Page {
+        self.store.home(now(), TODAY, Some(cursor)).unwrap().rest
+    }
+
+    fn next_saved(&self, cursor: Cursor) -> Page {
+        self.store.saved(Some(cursor)).unwrap()
+    }
+
     fn more(&self, day: Date) -> Home {
         self.store.more_priority(now(), day).unwrap()
     }
@@ -245,7 +253,7 @@ fn a_wrong_clock_leaves_the_set_of_the_day_as_it_was() {
             let articles = t.articles(feed, "a", 0..35);
             // Picks from the day before are part of it.
             for id in &articles[..5] {
-                t.store.set_done(*id, true).unwrap();
+                t.done(*id);
             }
             t.home(date(2026, 12, 26));
             t.done(articles[34]);
@@ -259,8 +267,6 @@ fn a_wrong_clock_leaves_the_set_of_the_day_as_it_was() {
             }
             t.home(wrong);
             assert_eq!(t.home(TODAY), before, "{wrong}");
-            let read = t.store.home(now(), TODAY, None).unwrap();
-            assert_eq!(ids(&read.priority), ids(&before.priority), "{wrong}");
         }
     }
 }
@@ -271,7 +277,9 @@ fn a_clock_that_was_ahead_does_not_use_up_picks() {
     let feed = t.important_feed("a");
     let articles = t.articles(feed, "a", 0..20);
     // The very first day that the app sees is wrong.
-    let set = ids(&t.home(date(2031, 5, 5)).priority);
+    let wrong = date(2031, 5, 5);
+    let set = ids(&t.home(wrong).priority);
+    assert_eq!(t.more(wrong).priority.len(), 20);
     assert_eq!(ids(&t.home(TODAY).priority), set);
     set.iter().for_each(|id| t.done(*id));
     assert_eq!(
@@ -471,9 +479,7 @@ fn pages_stay_stable_while_articles_arrive_and_leave() {
     let last_shown = first.items.last().unwrap().id;
     t.articles(feed, "new", 5000..5005);
     t.done(last_shown);
-    let pages = all_pages(first, |cursor| {
-        t.store.home(now(), TODAY, Some(cursor)).unwrap().rest
-    });
+    let pages = all_pages(first, |cursor| t.next_rest(cursor));
     let sizes: Vec<_> = pages.iter().map(Vec::len).collect();
     assert_eq!(sizes, [100, 100, 60]);
     let mut shown = pages.concat();
@@ -493,9 +499,7 @@ fn a_full_last_page_has_no_next_one() {
     assert_eq!(t.store.saved(None).unwrap().next, None);
     let one_more = t.articles(t.feed("a"), "a", 200..201)[0];
     t.store.set_saved(one_more, true).unwrap();
-    let pages = all_pages(t.store.saved(None).unwrap(), |cursor| {
-        t.store.saved(Some(cursor)).unwrap()
-    });
+    let pages = all_pages(t.store.saved(None).unwrap(), |cursor| t.next_saved(cursor));
     assert_eq!(pages[1], [articles[0]]);
 }
 
@@ -634,13 +638,9 @@ fn damaged_articles_are_left_out_of_every_list() {
     let home = t.home(TODAY);
     assert_eq!(home.priority.len(), 9);
     assert_eq!(t.store.skipped().articles, 3);
-    let rest = all_pages(home.rest, |cursor| {
-        t.store.home(now(), TODAY, Some(cursor)).unwrap().rest
-    });
+    let rest = all_pages(home.rest, |cursor| t.next_rest(cursor));
     assert_eq!(rest.concat().len(), 118);
-    let saved = all_pages(t.store.saved(None).unwrap(), |cursor| {
-        t.store.saved(Some(cursor)).unwrap()
-    });
+    let saved = all_pages(t.store.saved(None).unwrap(), |cursor| t.next_saved(cursor));
     assert_eq!(saved.concat().len(), 127);
 }
 
@@ -654,7 +654,7 @@ fn a_damaged_day_counts_as_no_day() {
             // One of the picks, or the only day.
             let damage =
                 format!("UPDATE {table} SET day = {day} WHERE id = (SELECT max(id) FROM {table})");
-            assert_eq!(t.sql().execute(&damage, []).unwrap(), 1);
+            t.change(&damage);
             let kept = if table == "closed_day" { 10 } else { 9 };
             assert_eq!(t.home(TODAY).priority.len(), kept, "{table} {day}");
             t.store.close_day(TODAY).unwrap();
@@ -672,7 +672,7 @@ fn a_pick_with_a_damaged_first_day_does_not_stop_the_next_day() {
     t.home(TODAY);
     let damage = "UPDATE daily_pick SET first_day = CAST(x'ff' AS TEXT)
         WHERE id = (SELECT max(id) FROM daily_pick)";
-    assert_eq!(t.sql().execute(damage, []).unwrap(), 1);
+    t.change(damage);
     let home = t.home(TOMORROW);
     assert_eq!((home.priority.len(), home.rest.items.len()), (9, 1));
 }
@@ -687,7 +687,7 @@ fn a_change_repairs_a_damaged_state() {
                 change(&t.store, id);
             }
             let damage = format!("UPDATE item_state SET {column} = CAST(x'ff' AS TEXT)");
-            assert_eq!(t.sql().execute(&damage, []).unwrap(), 1);
+            t.change(&damage);
             change(&t.store, id);
             // The user did all three, and none is lost.
             let article = t.store.article(id).unwrap().unwrap();
@@ -722,24 +722,15 @@ fn a_page_of_damaged_articles_does_not_end_a_list() {
         // Also "a-11" and others are between those names.
         assert!(changed.unwrap() >= count);
     }
-    let readable = |id: &Uuid| {
-        let latest = t.store.latest(1000).unwrap();
-        latest.iter().any(|one| one.id == *id)
-    };
-    let expected: Vec<_> = newest_first(&articles)
-        .into_iter()
-        .filter(readable)
-        .collect();
+    let readable = ids(&t.store.latest(1000).unwrap());
+    let mut expected = newest_first(&articles);
+    expected.retain(|id| readable.contains(id));
     assert!(!expected.is_empty());
     let home = t.home(TODAY);
     assert_eq!(t.store.skipped().articles, articles.len() - expected.len());
-    let rest = all_pages(home.rest, |cursor| {
-        t.store.home(now(), TODAY, Some(cursor)).unwrap().rest
-    });
+    let rest = all_pages(home.rest, |cursor| t.next_rest(cursor));
     assert_eq!(rest.concat(), expected);
-    let saved = all_pages(t.store.saved(None).unwrap(), |cursor| {
-        t.store.saved(Some(cursor)).unwrap()
-    });
+    let saved = all_pages(t.store.saved(None).unwrap(), |cursor| t.next_saved(cursor));
     assert_eq!(saved.concat(), expected);
 }
 
@@ -748,12 +739,12 @@ fn a_damaged_feed_does_not_hide_the_others() {
     let t = TestStore::new();
     let (bad, good) = (t.feed("bad"), t.feed("good"));
     let site = "UPDATE feed SET site = 'nowhere' WHERE title = 'bad'";
-    t.sql().execute(site, []).unwrap();
+    t.change(site);
     // The site is not needed to show the feed.
     assert_eq!(t.info(bad).site, None);
     assert_eq!(t.store.skipped().feeds, 0);
     let address = "UPDATE feed SET url = 'nowhere' WHERE title = 'bad'";
-    t.sql().execute(address, []).unwrap();
+    t.change(address);
     let infos = t.store.feed_infos().unwrap();
     let left: Vec<_> = infos.iter().map(|one| one.feed.id).collect();
     assert_eq!(left, [good]);
@@ -1034,15 +1025,30 @@ fn moving_a_slider_writes_little() {
     assert_eq!(writes(), after);
 }
 
+#[test]
+fn settings_that_are_not_text_are_the_defaults() {
+    let t = TestStore::new();
+    t.store.save_settings(&changed_settings()).unwrap();
+    let damage = "UPDATE setting SET value = CAST(x'ff' AS TEXT)";
+    t.change(damage);
+    assert_eq!(t.store.settings().unwrap(), Settings::default());
+    let saved = t.store.save_settings(&changed_settings()).unwrap();
+    assert_eq!(t.store.settings().unwrap(), saved);
+}
+
 // Speed.
 
 #[test]
 #[cfg_attr(debug_assertions, ignore = "measures a release build")]
 fn home_loads_fast_with_20_000_articles() {
     let t = TestStore::new();
-    let feeds: Vec<_> = (0..20).map(|n| t.feed(&format!("feed-{n}"))).collect();
+    let feeds: Vec<_> = (0..200).map(|n| t.feed(&format!("feed-{n}"))).collect();
     let articles: Vec<_> = (0..20_000)
-        .map(|n| t.save(item(feeds[n % 20], "a", n)))
+        .map(|n| {
+            let mut new = item(feeds[n % 200], "a", n);
+            new.tags = clean_tags((0..5).map(|tag| format!("Tag {}", (n + tag * 7) % 500)));
+            t.save(new)
+        })
         .collect();
     let measure = |what: &str, load: &dyn Fn()| {
         // The best of three, because the computer may be busy.

@@ -17,6 +17,8 @@ use jiff::Timestamp;
 use rusqlite::config::DbConfig;
 use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef};
 use rusqlite::{Connection, ffi};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use url::Url;
 use uuid::Uuid;
 
@@ -194,6 +196,24 @@ impl ToSql for Time {
 impl FromSql for Time {
     fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
         parse(value).map(Time)
+    }
+}
+
+/// A value stored as JSON.
+struct Json<T>(T);
+
+impl<T: Serialize> ToSql for Json<T> {
+    fn to_sql(&self, to: Assign) -> rusqlite::Result<()> {
+        let json = serde_json::to_string(&self.0).map_err(to_sql_error)?;
+        json.to_sql(to)
+    }
+}
+
+impl<T: DeserializeOwned> FromSql for Json<T> {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        serde_json::from_str(value.as_str()?)
+            .map(Json)
+            .map_err(FromSqlError::other)
     }
 }
 
