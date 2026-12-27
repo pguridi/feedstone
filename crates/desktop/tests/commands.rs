@@ -59,6 +59,7 @@ fn the_main_window_reaches_every_command() {
         ("set_saved", json!({ "id": "1", "saved": true })),
         ("feeds", json!({})),
         ("remove_feed", json!({ "id": "1" })),
+        ("restore_feed", json!({ "id": "1" })),
         (
             "set_feed_important",
             json!({ "id": "1", "important": true }),

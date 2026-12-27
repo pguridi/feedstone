@@ -108,6 +108,20 @@ test("saved articles stay when their feed is removed", async () => {
   expect([...home.priority, ...home.rest].some((c) => c.site === feed.title && !c.saved)).toBe(false);
 });
 
+test("a restored feed has its importance, its articles and their states again", async () => {
+  const api = createSampleApi();
+  const before = [await api.feeds(), await api.home(null)];
+  const feed = (await api.feeds()).find(({ important }) => important)!;
+  await api.removeFeed(feed.id);
+  expect(await api.feeds()).not.toContainEqual(feed);
+  const callback = vi.fn();
+  api.onArticlesChanged(callback);
+  await api.restoreFeed(feed.id);
+  expect(callback).toHaveBeenCalledOnce();
+  expect([await api.feeds(), await api.home(null)]).toEqual(before);
+  await expect(api.restoreFeed("nothing")).rejects.toBe("not_found");
+});
+
 test("links and images are listed once each", async () => {
   const api = createSampleApi();
   for (const { id } of sampleArticles) {

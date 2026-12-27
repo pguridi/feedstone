@@ -17,6 +17,7 @@
     "allow-feeds",
     "allow-add-feed",
     "allow-remove-feed",
+    "allow-restore-feed",
     "allow-set-feed-important",
     "allow-refresh",
     "allow-settings",

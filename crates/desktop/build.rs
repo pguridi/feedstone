@@ -11,6 +11,7 @@ const COMMANDS: &[&str] = &[
     "feeds",
     "add_feed",
     "remove_feed",
+    "restore_feed",
     "set_feed_important",
     "refresh",
     "settings",

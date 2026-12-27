@@ -26,6 +26,7 @@ pub fn build<R: Runtime>(builder: Builder<R>) -> tauri::Result<App<R>> {
             feeds,
             add_feed,
             remove_feed,
+            restore_feed,
             set_feed_important,
             refresh,
             settings,
@@ -95,6 +96,11 @@ fn add_feed(_link: String) -> Result<FeedInfo, ErrorCode> {
 
 #[tauri::command]
 fn remove_feed(_id: String) -> Result<(), ErrorCode> {
+    Ok(())
+}
+
+#[tauri::command]
+fn restore_feed(_id: String) -> Result<(), ErrorCode> {
     Ok(())
 }
 

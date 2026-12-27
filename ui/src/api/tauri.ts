@@ -22,6 +22,7 @@ export const tauriApi: Api = {
   feeds: () => call("feeds"),
   addFeed: (link) => call("add_feed", { link }),
   removeFeed: (id) => call("remove_feed", { id }),
+  restoreFeed: (id) => call("restore_feed", { id }),
   setFeedImportant: (id, important) => call("set_feed_important", { id, important }),
   refresh: () => call("refresh"),
   settings: () => call("settings"),

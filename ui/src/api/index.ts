@@ -23,6 +23,7 @@ export interface Api {
   addFeed(link: string): Promise<FeedInfo>;
   /** Saved articles stay. */
   removeFeed(id: string): Promise<void>;
+  restoreFeed(id: string): Promise<void>;
   setFeedImportant(id: string, important: boolean): Promise<void>;
   refresh(): Promise<void>;
   settings(): Promise<Settings>;

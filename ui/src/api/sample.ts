@@ -152,6 +152,10 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
       removed.add(id);
       announce();
     },
+    restoreFeed: async (id) => {
+      if (!removed.delete(id)) return fail("not_found");
+      announce();
+    },
     setFeedImportant: (id, important) => change(feeds, id, { important }),
     refresh: async () => announce(),
     settings: async () => structuredClone(settings),
