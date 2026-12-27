@@ -122,7 +122,8 @@ mod tests {
                 },
             };
             let item = NewItem {
-                feed_id: store.add_feed(&feed, "A").unwrap(),
+                is_excerpt: false,
+                feed_id: store.add_feed(&feed, "A", None).unwrap(),
                 item_key: "a".into(),
                 link: None,
                 metadata: Metadata::default(),

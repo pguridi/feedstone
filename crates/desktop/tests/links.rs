@@ -58,7 +58,7 @@ impl Setup {
         fs::create_dir(&folder).unwrap();
         let store = Arc::new(Store::open(&folder.join("test.db")).unwrap());
         let feed = "https://a.example/feed".parse().unwrap();
-        let feed = store.add_feed(&feed, "A").unwrap();
+        let feed = store.add_feed(&feed, "A", None).unwrap();
         let fetcher = Arc::new(Fetcher::new(HashSet::new()));
         let images = Images::new(folder.join("images"), store.clone(), fetcher);
         let opened = Arc::new(Mutex::new(Vec::new()));
@@ -88,6 +88,7 @@ impl Setup {
             text: vec![Inline::Text("x".into())],
         });
         let item = NewItem {
+            is_excerpt: false,
             feed_id: self.feed,
             item_key: "a".into(),
             link: link.map(|link| link.parse().unwrap()),

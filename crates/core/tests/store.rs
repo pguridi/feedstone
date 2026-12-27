@@ -1,48 +1,25 @@
 //! Storage, tested through real SQLite files.
 
-use std::fs;
-use std::path::PathBuf;
+mod common;
 
-use feedstone_core::blocks::{Block, BlockKind, Inline, plain_text};
+use std::fs;
+
+use common::{TestStore, item, paragraph, sourced, url};
+use feedstone_core::blocks::{Block, plain_text};
 use feedstone_core::extract::convert::convert_html;
-use feedstone_core::extract::metadata::{ArticleDate, Metadata, Origin, Sourced};
+use feedstone_core::extract::metadata::{ArticleDate, Metadata, Origin};
 use feedstone_core::extract::tags::{PublisherTag, clean_tags};
 use feedstone_core::store::{
-    Article, ContentSource, Feed, FeedVersion, FetchState, NewItem, Saved, Skipped, Store,
-    StoreError, normalize_link,
+    Article, ContentSource, Feed, FeedError, FeedVersion, FetchState, NewItem, Saved, Skipped,
+    Store, StoreError, normalize_link,
 };
 use jiff::{SignedDuration, Timestamp};
-use url::Url;
 use uuid::Uuid;
 
-/// A store in its own folder, which is removed afterwards.
-struct TestStore {
-    folder: PathBuf,
-    store: Store,
-}
-
 impl TestStore {
-    fn new() -> Self {
-        let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
-        fs::create_dir(&folder).unwrap();
-        let store = Store::open(&folder.join("test.db")).unwrap();
-        TestStore { folder, store }
-    }
-
-    /// Opens the same file again, as after a restart.
-    fn reopened(&self) -> Store {
-        Store::open(&self.folder.join("test.db")).unwrap()
-    }
-
     /// Changes the file from outside the app, as damage or another version of the app could.
     fn change(&self, sql: &str) {
-        let conn = rusqlite::Connection::open(self.folder.join("test.db")).unwrap();
-        assert!(conn.execute(sql, []).unwrap() > 0, "{sql}");
-    }
-
-    fn feed(&self, name: &str) -> Uuid {
-        let link = url(&format!("https://{name}.example/feed"));
-        self.store.add_feed(&link, name).unwrap()
+        assert!(self.sql().execute(sql, []).unwrap() > 0, "{sql}");
     }
 
     fn created(&self, item: NewItem) -> Uuid {
@@ -101,50 +78,12 @@ impl TestStore {
     }
 }
 
-impl Drop for TestStore {
-    fn drop(&mut self) {
-        // Windows refuses while the database is open; the system cleans up its temporary folder.
-        let _ = fs::remove_dir_all(&self.folder);
-    }
-}
-
-fn url(link: &str) -> Url {
-    Url::parse(link).unwrap()
-}
-
 fn time(text: &str) -> Timestamp {
     text.parse().unwrap()
 }
 
-fn sourced<T>(value: T, origin: Origin) -> Option<Sourced<T>> {
-    Some(Sourced { value, origin })
-}
-
 fn tags(names: &[&str]) -> Vec<PublisherTag> {
     clean_tags(names.iter().map(|name| name.to_string()))
-}
-
-fn paragraph(text: String) -> Vec<Block> {
-    let text = vec![Inline::Text(text)];
-    let kind = BlockKind::Paragraph { text };
-    vec![Block { id: 0, kind }]
-}
-
-/// An item with a title and a paragraph, whose link is made from its key.
-fn item(feed_id: Uuid, key: &str) -> NewItem {
-    let blocks = paragraph(format!("Text of {key}"));
-    NewItem {
-        feed_id,
-        item_key: key.into(),
-        link: Some(url(&format!("https://news.example/{key}"))),
-        metadata: Metadata {
-            title: sourced(key.into(), Origin::Feed),
-            ..Metadata::default()
-        },
-        tags: vec![],
-        text: plain_text(&blocks),
-        blocks,
-    }
 }
 
 fn published(mut item: NewItem, at: &str) -> NewItem {
@@ -820,7 +759,7 @@ fn sql_in_values_is_only_text() {
     let hostile = "'); DROP TABLE article;--";
     let feed = t
         .store
-        .add_feed(&url("https://a.example/'--"), hostile)
+        .add_feed(&url("https://a.example/'--"), hostile, None)
         .unwrap();
     let mut new = item(feed, hostile);
     new.metadata.title = sourced(hostile.into(), Origin::Feed);
@@ -959,7 +898,7 @@ fn a_summary_has_the_site_name() {
     });
     let latest = t.store.latest(1).unwrap();
     assert_eq!(latest[0].title.as_deref(), Some("Año nuevo 🎉"));
-    assert_eq!(latest[0].site_name.as_deref(), Some("News"));
+    assert_eq!(latest[0].site, "News");
 }
 
 /// An item whose text has this many words.
@@ -1083,11 +1022,9 @@ fn a_damaged_article_is_left_out_of_the_list_and_counted() {
         assert_eq!(t.titles().len(), 11);
         assert_eq!(t.store.skipped(), Skipped::default());
         t.change(damage);
-        // The lists show no authors yet.
-        let hidden = !damage.contains("article_author");
-        assert_eq!(t.titles().len(), 11 - usize::from(hidden), "{damage}");
+        assert_eq!(t.titles().len(), 10, "{damage}");
         let skipped = Skipped {
-            articles: hidden.into(),
+            articles: 1,
             feeds: 0,
         };
         assert_eq!(t.store.skipped(), skipped, "{damage}");
@@ -1175,8 +1112,8 @@ fn a_damaged_feed_is_left_out_and_counted() {
 fn a_broken_database_is_an_error_and_not_an_empty_list() {
     let t = TestStore::new();
     t.created(item(t.feed("a"), "a"));
-    let conn = rusqlite::Connection::open(t.folder.join("test.db")).unwrap();
-    conn.execute_batch("DROP TABLE item_state; ALTER TABLE feed RENAME TO gone;")
+    t.sql()
+        .execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE item_state; DROP TABLE feed;")
         .unwrap();
     assert!(matches!(t.store.latest(1), Err(StoreError::Database(_))));
     assert!(matches!(t.store.feeds(), Err(StoreError::Database(_))));
@@ -1231,7 +1168,7 @@ fn feeds_read_back_equal() {
     let t = TestStore::new();
     let link = url("https://z.example/feed?token=secret");
     let first = Feed {
-        id: t.store.add_feed(&link, "Año").unwrap(),
+        id: t.store.add_feed(&link, "Año", None).unwrap(),
         url: link,
         title: "Año".into(),
     };
@@ -1268,6 +1205,7 @@ fn fetch_state_reads_back_equal() {
         last_modified: Some("Sun, 27 Dec 2026 10:00:00 GMT".into()),
         next_at: Some(Timestamp::now() + SignedDuration::from_mins(30)),
         failures: 3,
+        last_error: Some(FeedError::Timeout),
     };
     for state in [full, FetchState::default()] {
         t.store.set_fetch_state(feed, &state).unwrap();
