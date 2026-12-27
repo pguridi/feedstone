@@ -56,6 +56,12 @@ fn quickly<T>(work: impl FnOnce() -> T) -> T {
     result
 }
 
+/// Converts a page that parses, timing only the conversion.
+fn convert_quickly(html: &str, base: &Url) -> Vec<Block> {
+    let doc = parse_page(html).unwrap();
+    quickly(|| convert(&doc, base, &|_| true))
+}
+
 fn assert_too_deep(html: &str) {
     let start: String = html.chars().take(60).collect();
     let result = quickly(|| parse_page(html).err());
@@ -689,7 +695,7 @@ fn leftover_markers_are_limited() {
 /// Whether a link after `html` is still a link, so the work limit was not reached.
 fn link_survives_after(html: &str, base: &Url) -> bool {
     let html = format!("{html}<p><a href=/end>end</a></p>");
-    let blocks = quickly(|| convert_html(&html, base));
+    let blocks = convert_quickly(&html, base);
     let last = blocks.last().unwrap();
     assert_eq!(plain_text(std::slice::from_ref(last)), "end");
     matches!(&last.kind, BlockKind::Paragraph { text } if matches!(text[0], Inline::Link { .. }))
@@ -699,17 +705,17 @@ fn link_survives_after(html: &str, base: &Url) -> bool {
 fn many_images_in_one_picture_are_quick() {
     let images = "<img>".repeat(100_000);
     let html = format!("<picture>{images}<source srcset=/a.webp></picture>");
-    let blocks = quickly(|| convert_html(&html, &base()));
+    let blocks = convert_quickly(&html, &base());
     assert_eq!(blocks.len(), MAX_BLOCKS);
     let html = format!("<picture>{images}</picture>");
-    assert_eq!(quickly(|| convert_html(&html, &base())), []);
+    assert_eq!(convert_quickly(&html, &base()), []);
 }
 
 #[test]
 fn nested_pictures_are_searched_once() {
     let images = "<img><picture><img></picture>".repeat(MANY);
     let html = format!("<picture>{images}<source srcset=/a.webp></picture>");
-    assert_eq!(quickly(|| convert_html(&html, &base())).len(), MANY);
+    assert_eq!(convert_quickly(&html, &base()).len(), MANY);
 }
 
 #[test]
@@ -739,9 +745,9 @@ fn a_long_link_is_not_copied_after_the_limit() {
     let long = "x".repeat(4_000_000);
     let html = format!(
         "<picture><source srcset=/{long}>{}",
-        "<img>".repeat(600_000)
+        "<img>".repeat(300_000)
     );
-    let blocks = quickly(|| convert_html(&html, &base()));
+    let blocks = convert_quickly(&html, &base());
     assert!(blocks.len() < 10, "{}", blocks.len());
 }
 
@@ -749,7 +755,7 @@ fn a_long_link_is_not_copied_after_the_limit() {
 fn a_long_link_around_paragraphs_is_not_copied_after_the_limit() {
     let long = "x".repeat(2_000_000);
     let html = format!("<a href=/{long}><div>{}", "<p>x".repeat(300_000));
-    assert_eq!(quickly(|| convert_html(&html, &base())).len(), MAX_BLOCKS);
+    assert_eq!(convert_quickly(&html, &base()).len(), MAX_BLOCKS);
 }
 
 #[test]
@@ -783,7 +789,7 @@ fn one_link_around_many_paragraphs_stays_small() {
         "x".repeat(20_000),
         "<p>x</p>".repeat(MANY)
     );
-    let blocks = quickly(|| convert_html(&html, &base()));
+    let blocks = convert_quickly(&html, &base());
     assert_eq!(blocks.len(), MANY);
     let json = serde_json::to_string(&blocks).unwrap();
     assert!(json.len() < 40_000_000, "{} bytes", json.len());

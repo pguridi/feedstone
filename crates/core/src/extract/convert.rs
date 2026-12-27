@@ -81,9 +81,6 @@ fn strip_tags(html: &str) -> String {
     out
 }
 
-/// Where pages that load images late keep their sizes.
-const LAZY_SETS: [&str; 2] = ["data-srcset", "data-lazy-srcset"];
-
 /// Dropped with everything inside.
 fn is_dropped(name: &str) -> bool {
     matches!(
@@ -180,6 +177,10 @@ struct Scope {
     style: Style,
     heading: bool,
     noscript: bool,
+    /// Open frames that nest in the output.
+    containers: usize,
+    /// Index of the innermost figure in `Converter::frames`.
+    figure: Option<usize>,
 }
 
 struct Run {
@@ -279,13 +280,10 @@ struct Links {
 
 impl Links {
     fn place(&mut self, url: Url) -> usize {
-        if let Some(place) = self.places.get(&url) {
-            return *place;
-        }
-        let url = Rc::new(url);
-        self.urls.push(url.clone());
-        self.places.insert(url, self.urls.len() - 1);
-        self.urls.len() - 1
+        *self.places.entry(Rc::new(url)).or_insert_with_key(|url| {
+            self.urls.push(url.clone());
+            self.urls.len() - 1
+        })
     }
 }
 
@@ -405,6 +403,14 @@ impl Converter<'_> {
                     if let Some(kind) = self.frame_for(name, node)
                         && self.has_room()
                     {
+                        match kind {
+                            FrameKind::Item => {}
+                            FrameKind::Figure { .. } => {
+                                self.scope.containers += 1;
+                                self.scope.figure = Some(self.frames.len());
+                            }
+                            _ => self.scope.containers += 1,
+                        }
                         self.frames.push(Frame::new(kind));
                         leave.frame = true;
                     }
@@ -479,13 +485,7 @@ impl Converter<'_> {
                     }
                     _ => return None,
                 };
-                let is_item = |frame: &&Frame| matches!(frame.kind, FrameKind::Item);
-                let items = self
-                    .budget
-                    .limit(self.frames.iter())
-                    .filter(is_item)
-                    .count();
-                let shallow = self.frames.len() - items <= MAX_CONTAINERS;
+                let shallow = self.scope.containers < MAX_CONTAINERS;
                 // A table holds nothing that goes deeper.
                 return (shallow || name == "table").then_some(kind);
             }
@@ -620,7 +620,7 @@ impl Converter<'_> {
         // Pages that load images late keep the real one in a `data-` attribute.
         let src = self
             .first_web(element, &["data-src", "data-lazy-src", "data-original"])
-            .or_else(|| self.largest_web(element, &LAZY_SETS))
+            .or_else(|| self.largest_web(element, &["data-srcset", "data-lazy-srcset"]))
             .or_else(|| self.first_web(element, &["src"]))
             .or_else(|| self.largest_web(element, &["srcset"]))
             .or_else(|| self.picture_source(node.parent()?))?;
@@ -637,40 +637,36 @@ impl Converter<'_> {
 
     /// Whether an image is already here. Pages that load images late repeat them in `<noscript>`.
     fn is_copy(&self, src: &Url, element: &Element) -> bool {
-        let figure = self
-            .frames
-            .iter()
-            .rfind(|frame| matches!(frame.kind, FrameKind::Figure { .. }));
+        let figure = self.scope.figure.map(|place| &self.frames[place]);
         if !(self.scope.noscript || figure.is_some()) {
             return false;
         }
         // The two may start with different sizes.
-        let largest = if self.scope.noscript {
-            self.largest_web(element, &["srcset"])
-        } else {
-            None
-        };
-        let same = |block: &&Block| {
+        let largest = self
+            .scope
+            .noscript
+            .then(|| self.largest_web(element, &["srcset"]))
+            .flatten();
+        let same = |block: &Block| {
             matches!(&block.kind, BlockKind::Image { src: other, .. }
                 if other == src || Some(other) == largest.as_ref())
         };
         if let Some(figure) = figure {
-            return self
-                .budget
-                .limit(figure.blocks.iter())
-                .any(|block| same(&block));
+            // Long addresses take longer to compare.
+            let work = 1 + src.as_str().len() / 64;
+            let mut blocks = figure.blocks.iter().take_while(|_| self.budget.spend(work));
+            return blocks.any(same);
         }
         // Text in a heading or cell does not count, because images move out of those.
         let last = self.frames.iter().rfind(|frame| !frame.only_text());
         let last = last.and_then(|frame| frame.blocks.last());
-        (self.only_text() || self.runs.is_empty()) && last.is_some_and(|block| same(&block))
+        (self.only_text() || self.runs.is_empty()) && last.is_some_and(same)
     }
 
     /// The largest image in the first of these attributes that has a usable one.
     fn largest_web(&self, element: &Element, names: &[&str]) -> Option<Url> {
         names.iter().find_map(|name| {
-            let set = attribute(element, name)?;
-            self.budget.spend(set.len()).then_some(())?;
+            let set = attribute(element, name).filter(|set| self.budget.spend(set.len()))?;
             self.resolve_web(largest(set)?)
         })
     }
@@ -680,10 +676,8 @@ impl Converter<'_> {
             return None;
         }
         if !self.pictures.contains_key(&parent.id) {
-            let found = self.in_sources(parent, |source| {
-                self.largest_web(source, &LAZY_SETS)
-                    .or_else(|| self.largest_web(source, &["srcset"]))
-            });
+            let sets = ["data-srcset", "data-lazy-srcset", "srcset"];
+            let found = self.in_sources(parent, |source| self.largest_web(source, &sets));
             self.pictures.insert(parent.id, found);
         }
         self.budget.copy(self.pictures[&parent.id].as_ref()?)
@@ -839,7 +833,12 @@ impl Converter<'_> {
         for group in runs.chunk_by(|a, b| key(a) == key(b)) {
             let text = self.inlines(group, level + 1);
             let Some(link) = key(&group[0]) else {
-                out.extend(text);
+                // Most paragraphs are a single group.
+                if out.is_empty() {
+                    out = text;
+                } else {
+                    out.extend(text);
+                }
                 continue;
             };
             out.push(match level {
