@@ -18,7 +18,9 @@ What was decided and why. Add a row when the owner decides something; mark a rep
 | 2026-12-27 | YouTube inline through its official player | Its terms forbid native playback. Falls back to a separate window if the test fails |
 | 2026-12-27 | YouTube player stays signed out in v1, with "Open in YouTube" on every video | Signing in would put a live Google login inside the app, and may not work. A signed-in player window can be tested later |
 | 2026-12-27 | MPL-2.0 allowed for dependencies we do not modify | The extraction libraries and Tauri need it, and it does not extend to our code |
-| 2026-12-27 | Two libraries choose the article text; blocks come from the original page | One removes junk better, the other keeps code and images. See `docs/research/` |
+| 2026-12-27 | Superseded by the next row: two libraries choose the article text; blocks come from the original page | One removes junk better, the other keeps code and images. See `docs/research/` |
+| 2026-12-27 | `dom_smoothie` and our own rules choose the article text; `trafilatura` is out | The second library made only 4 points more new pages good, and the plan asked for 10. See `docs/research/phase-1a-extraction.md` |
+| 2026-12-27 | Extraction leaves junk rather than lose a real sentence, so a junk phrase must be the whole paragraph and one that many sites write | A lost sentence leaves no trace; a reader can skip junk |
 | 2026-12-27 | Multilingual MiniLM for embeddings, on title and excerpt only | Close to the larger models at a fraction of the memory |
 | 2026-12-27 | Vectors scanned straight from SQLite | 40 ms for 100,000 articles, with no extension |
 | 2026-12-27 | Publisher tags stored with articles, site-wide ones ignored | Free, specific, and work without a key |

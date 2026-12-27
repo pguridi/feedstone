@@ -6,7 +6,7 @@
 
 **Architecture:** One crate, `crates/core`, with no Tauri. Sources say what to fetch and parse the response; core fetches, extracts, converts to blocks and stores. A small developer command runs the whole path so results can be seen before the app exists.
 
-**Tech Stack:** Rust 2024 edition, `tokio`, `reqwest` 0.13 (rustls), `feed-rs` 3.1, `dom_smoothie` 0.20, `trafilatura` 0.6, `rusqlite` 0.44 (bundled SQLite), `whatlang` 0.18, `chrono`, `uuid`, `url`, `serde`, `thiserror`. Tests: `wiremock` 0.6. CI: `cargo-deny`.
+**Tech Stack:** Rust 2024 edition, `tokio`, `reqwest` 0.13 (rustls), `feed-rs` 3.1, `dom_smoothie` 0.20, `rusqlite` 0.44 (bundled SQLite), `whatlang` 0.18, `jiff` 1.1, `uuid`, `url`, `serde`, `serde_json`, `encoding_rs`, `unicode-normalization`, `thiserror`. Tests: `wiremock` 0.6, `toml`. `jiff` replaces `chrono`, which is unmaintained (RUSTSEC-2026-0543). CI: `cargo-deny`.
 
 **Spec:** `docs/superpowers/specs/2026-12-27-feedstone-v1-design.md` sections 5 to 9, 15 and 16, and `docs/security.md`. Evidence: `docs/research/`.
 
@@ -18,10 +18,12 @@
 - SQL appears only in `crates/core/src/store/`, always with parameters.
 - No HTML leaves `extract`. Its output is blocks and plain text.
 - Core returns codes and values, never sentences for the user.
+- HTML is parsed only through `extract::parse_page`, which refuses dangerous nesting before the parser runs. Parsing 50,000 nested `<div>` takes 94 seconds in a debug build otherwise.
+- After each task is implemented, run the `simplify` skill on its changes, then rerun the checks, before review.
 - Dependencies: permissive, or MPL-2.0 unmodified. No GPL or AGPL.
 - Never open the source of Chaski or Folo. No code is copied from `spikes/`; it may be read for ideas.
 - Saved web pages are other people's work: keep them in the git-ignored `testset/`. Only links and short expected quotes are committed.
-- Limits: feed 10 MB, page 5 MB (both after decompression), 30 seconds, 5 redirects, 500 items per feed, 100 levels of nesting.
+- Limits: feed 10 MB, page 5 MB (both after decompression), 30 seconds, 5 redirects, 500 items per feed, 100 levels of nesting, 50,000 blocks per article.
 - Tags: at most 10 per article, 40 characters each. Site-wide: on more than half of a feed's recent items, with at least 10 items.
 - User agent: `feedstone/0.1`. No personal details in any request.
 
@@ -29,7 +31,7 @@
 
 1. A page in Windows-1252 or without a declared encoding: accents in Spanish and Portuguese stay correct. (Task 6)
 2. A feed that changes an item's ID or edits an old item: the article is updated, not duplicated, and stays read. (Task 5)
-3. A page with 50,000 nested elements: rejected or flattened without a stack overflow. (Task 2)
+3. A page with 50,000 nested elements: refused or reduced to text quickly, without a stack overflow. (Task 2)
 4. A link given as an IP address, such as `http://127.0.0.1/` or `http://[::ffff:10.0.0.1]/`: refused even though no DNS lookup happens. (Task 6)
 5. A feed with no dates, or dates in 2099: items still sort sensibly, and nothing sticks to the top. (Task 4)
 
@@ -41,13 +43,13 @@
 
 **Interfaces:** Produces crate `feedstone-core` (library name `feedstone_core`) and `scripts/check-rules.sh [ROOT]`, which exits 1 on a violation.
 
-- [ ] **Step 1:** Write `scripts/test-check-rules.sh`. In temporary folders it asserts that `check-rules.sh` fails on: `"SELECT 1"` in `crates/core/src/fetch/x.rs`; `format!("SELECT {x}")` inside `store/`; a `tauri` dependency in `crates/core/Cargo.toml`; `dangerouslySetInnerHTML` in `ui/src/x.tsx`. It asserts success on a clean tree with a parameterised query in `store/`.
-- [ ] **Step 2:** Run `bash scripts/test-check-rules.sh`. Expected: FAIL, script not found.
-- [ ] **Step 3:** Create the workspace (`unsafe_code = "forbid"`), and `check-rules.sh` using `grep`. `.gitignore` gains `target/` and `testset/`.
-- [ ] **Step 4:** Write `deny.toml`: allow MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, CC0-1.0, CDLA-Permissive-2.0 and MPL-2.0; crates.io only, no git sources; deny known vulnerabilities. If a dependency needs another licence, stop and ask the owner.
-- [ ] **Step 5:** Write `ci.yml`: `cargo test -p feedstone-core --locked` on macOS, Windows and Linux; on Linux also `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo deny check` and both scripts. Every action is pinned to a commit hash, with `permissions: contents: read`.
-- [ ] **Step 6:** Run all of these locally. Expected: PASS. CI itself is confirmed only after the owner agrees to push.
-- [ ] **Step 7:** Commit `chore: add workspace, CI and rule checks`.
+- [x] **Step 1:** Write `scripts/test-check-rules.sh`. In temporary folders it asserts that `check-rules.sh` fails on: `"SELECT 1"` in `crates/core/src/fetch/x.rs`; `format!("SELECT {x}")` inside `store/`; a `tauri` dependency in `crates/core/Cargo.toml`; `dangerouslySetInnerHTML` in `ui/src/x.tsx`. It asserts success on a clean tree with a parameterised query in `store/`.
+- [x] **Step 2:** Run `bash scripts/test-check-rules.sh`. Expected: FAIL, script not found.
+- [x] **Step 3:** Create the workspace (`unsafe_code = "forbid"`), and `check-rules.sh` using `grep`. `.gitignore` gains `target/` and `testset/`.
+- [x] **Step 4:** Write `deny.toml`: allow MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, CC0-1.0, CDLA-Permissive-2.0 and MPL-2.0; crates.io only, no git sources; deny known vulnerabilities. If a dependency needs another licence, stop and ask the owner.
+- [x] **Step 5:** Write `ci.yml`: `cargo test -p feedstone-core --locked` on macOS, Windows and Linux; on Linux also `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo deny check` and both scripts. Every action is pinned to a commit hash, with `permissions: contents: read`.
+- [x] **Step 6:** Run all of these locally. Expected: PASS. CI itself is confirmed only after the owner agrees to push.
+- [x] **Step 7:** Commit `chore: add workspace, CI and rule checks`.
 
 ### Task 2: Blocks and the converter
 
@@ -72,12 +74,15 @@ pub enum VideoRef { YouTube { id: String }, File { src: Url }, Link { url: Url }
 pub enum Inline { Text(String), Strong(Vec<Inline>), Emphasis(Vec<Inline>), Code(String),
     Link { url: Url, text: Vec<Inline> }, LineBreak, Sub(Vec<Inline>), Sup(Vec<Inline>) }
 pub fn plain_text(blocks: &[Block]) -> String;
-pub fn convert(html: &str, base: &Url, keep: &dyn Fn(NodeId) -> bool) -> Vec<Block>;
+pub enum ExtractError { NoArticle, BotCheck, TooLarge, TooDeep }   // in extract/mod.rs; Task 3 uses it too
+pub fn parse_page(html: &str) -> Result<Document, ExtractError>;    // in extract/mod.rs
+pub fn convert(doc: &Document, base: &Url, keep: &dyn Fn(NodeId) -> bool) -> Vec<Block>;
+pub fn convert_html(html: &str, base: &Url) -> Vec<Block>;          // everything kept; plain text if TooDeep
 ```
 
-All types derive `Serialize`, `Deserialize`, `Clone`, `Debug`, `PartialEq`. `NodeId` is the one from `dom_smoothie::dom_query`.
+All types derive `Serialize`, `Deserialize`, `Clone`, `Debug`, `PartialEq`. `NodeId` and `Document` are the ones from `dom_smoothie::dom_query`. `convert` takes the parsed document, so the IDs that `keep` receives belong to the same tree.
 
-- [ ] **Step 1:** Write failing tests, one per row:
+- [x] **Step 1:** Write failing tests, one per row:
 
 | Input | Expected |
 |---|---|
@@ -88,33 +93,57 @@ All types derive `Serialize`, `Deserialize`, `Clone`, `Debug`, `PartialEq`. `Nod
 | `<u>word</u>` | plain text `word` |
 | `<math><annotation encoding="application/x-tex">x^2</annotation></math>` | text `x^2` |
 | `<iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ?x=1">` | `Video { YouTube { id: "dQw4w9WgXcQ" } }` |
-| `<iframe src="https://evil.example/">`, `<script>`, `<style>`, `<svg>`, `<form>` | nothing |
+| `<iframe src="https://evil.example/">`, `<script>`, `<style>`, `<svg>`, `<button>`, `<select>`, `<textarea>`, `<input>` | nothing. A `<button>` in a heading keeps its text |
+| A page inside one `<form>` | its content, without the controls |
+| `<object data="x.svg">\forall</object>` | text `\forall`: the object gives nothing, what is inside it is converted |
+| `<img data-src="/a.jpg"><noscript><img src="/a.jpg"></noscript>` | one `Image` |
+| `<del>`, `<s>`, `<strike>` | nothing, because blocks cannot mark text as deleted. Their text stays inside `<pre>`, and everywhere when the page does not close all of them |
+| `<div><del><p>old</del><p>new</div>`, also with `<s>`, `<strike>` and `<button>` | text `old`, `new`. One that holds a paragraph, heading, list, quote, table or `<pre>` is kept, because HTML may have ignored its closing tag |
+| `<x-p>one.</x-p><x-p>two.</x-p>` | text `one. two.` |
+| `<script type="math/tex">x^2</script>` | `Code("x^2")` |
 | `<a href="javascript:alert(1)">t</a>`, also `data:`, `file:` and `JaVaScRiPt:` with a leading tab | text `t`, no link |
 | `<img src="file:///etc/passwd">` and an SVG data URL | nothing |
 | `<p onclick="x">&lt;script&gt;</p>` | text `<script>` |
-| 50,000 nested `<div>` around `<p>t</p>` | returns within 5 seconds without a crash |
+| 50,000 nested `<div>` around `<p>t</p>` | `parse_page` gives `TooDeep` and `convert_html` gives text `t`, within 5 seconds in a debug build |
+| The same with `<b>`, `<table><tr><td>`, `<ul><li>`, and wrongly nested `<a><b></a>` | the same time limit, no crash |
+| 50,000 repeats of each: `<div></x>`, `<div/>`, `<div t='</div>'>`, `<div><!--</div>-->` | `TooDeep`: none of these really closes the `<div>` |
+| `<p>`, then 500 different `<b c=N>`, then `<p>x` 8,000 times (36 KB) | `TooDeep`, quickly. Unguarded, HTML re-creates every open `<b>` in each paragraph: 4 million elements and 648 MB |
+| An ordinary page with 5,000 unclosed `<p>` and `<li>`, and many `<br>` and `<img>` | parsed normally, not `TooDeep` |
 
-- [ ] **Step 2:** Run `cargo test -p feedstone-core --test convert`. Expected: FAIL to compile.
-- [ ] **Step 3:** Implement. Walk with an explicit stack instead of recursion; beyond 100 levels, keep only text.
-- [ ] **Step 4:** Run again. Expected: PASS.
-- [ ] **Step 5:** Add a test that runs `convert` on 20,000 random strings built from tag fragments with a fixed seed, asserting no panic and only http, https or mailto links. Run it. Expected: PASS in under 30 seconds.
-- [ ] **Step 6:** Commit `feat: convert pages to blocks through an allowlist`.
+- [x] **Step 2:** Run `cargo test -p feedstone-core --test convert`. Expected: FAIL to compile.
+- [x] **Step 3:** Implement. In `parse_page`, make one linear pass over the tags before parsing and refuse pages nested deeper than 512 levels. Tags that HTML closes by itself, and tags that never have content, do not add depth. The pass must read attributes, comments, `<script>` and `<style>` as HTML does, and ignore closing tags that match nothing open. It also counts formatting tags still open (`a`, `b`, `i`, `font` and the others HTML re-creates), adds that number up at each tag that could re-create them, and refuses the page above a total of 200,000. In `convert`, walk with an explicit stack instead of recursion; beyond 100 levels, keep only text. Then time `parse_page` in a release build on 5 MB of the worst input you can find, and report it, with the peak memory.
+  Limits, all in `extract`:
+
+  | Limit | Value | Above it |
+  |---|---|---|
+  | Open elements | 512 | `TooDeep` |
+  | Formatting tags HTML re-creates | 200,000, more for long attributes | `TooDeep` |
+  | Parser steps over attributes, open elements and formatting | 100 million | `TooDeep` |
+  | Different names of 8 or more bytes | 20,000 | `TooDeep` |
+  | Depth in `convert` | 100 | only text |
+  | Containers inside each other | 16 | their content, without the container |
+  | Blocks per article, counting nested ones | 50,000 | the rest is left out |
+  | Work in `convert`: 1 per element searched, 1 per byte of each link made or copied | 16 million | text stays; further links and media are left out |
+- [x] **Step 4:** Run again. Expected: PASS.
+- [x] **Step 5:** Add a test that runs `convert` on 20,000 random strings built from tag fragments with a fixed seed, asserting no panic and only http, https or mailto links. Run it. Expected: PASS in under 30 seconds.
+- [x] **Step 6:** Commit `feat: convert pages to blocks through an allowlist`.
 
 ### Task 3: Choosing the article text
 
-**Files:** Create `crates/core/src/extract/choose.rs`, `crates/core/src/extract/junk/{en,es,pt}.txt`, `crates/core/examples/score.rs`, `crates/core/tests/extraction/{expectations.toml,choose.rs}`, `docs/research/phase-1a-extraction.md`.
+**Result:** step 6 removed `trafilatura`. `Mode::Both` keeps its name but now means `dom_smoothie` and then our own rules. The steps below are the plan as it was. See `docs/research/phase-1a-extraction.md`.
 
-**Interfaces:** Consumes `convert`, `plain_text`. Produces:
+**Files:** Create `crates/core/src/extract/choose.rs`, `crates/core/src/extract/junk/{en,es,pt}.txt`, `crates/core/examples/score.rs`, `crates/core/tests/extraction/{main.rs,expectations.toml}`, `docs/research/phase-1a-extraction.md`.
+
+**Interfaces:** Consumes `parse_page`, `convert`, `plain_text`, `ExtractError`. Produces:
 
 ```rust
 pub struct Extracted { pub blocks: Vec<Block>, pub text: String }
-pub enum ExtractError { NoArticle, BotCheck, TooLarge }
 pub enum Mode { SmoothieOnly, Both }
 pub fn extract(html: &str, url: &Url, mode: Mode) -> Result<Extracted, ExtractError>;
 pub fn more_complete(page: Extracted, feed: Extracted) -> Extracted;
 ```
 
-- [ ] **Step 1: Build the test set before writing any rule.** Reuse the 50 phase 0 links and add 24 new ones: 12 Spanish and 12 Portuguese. Save pages in `testset/`. For each page, read the original and write 3 to 6 `keep` quotes (first and last paragraph always included) and 2 to 4 `drop` quotes, without running an extractor first. Mark the 24 new pages `holdout = true`: rules are never tuned on them.
+- [x] **Step 1: Build the test set before writing any rule.** Reuse the 50 phase 0 links and add 24 new ones: 12 Spanish and 12 Portuguese. Save pages in `testset/`. For each page, read the original and write 3 to 6 `keep` quotes (first and last paragraph always included) and 2 to 4 `drop` quotes, without running an extractor first. Mark the 24 new pages `holdout = true`: rules are never tuned on them.
 
 ```toml
 [[page]]
@@ -125,18 +154,20 @@ keep = ["..."]
 drop = ["..."]
 ```
 
-- [ ] **Step 2:** Write `score.rs`. A page is good when every `keep` is present and every `drop` absent, comparing letters and digits only. Print good pages by language, for tuning and holdout separately, plus counts of code, image and table blocks. Run with `Mode::SmoothieOnly` and record it as the baseline.
-- [ ] **Step 3:** Write failing tests on small handmade pages: junk after the last agreed paragraph is dropped; a paragraph kept by one library between two agreed ones is kept; code and images between agreed paragraphs are kept; an introduction list between the `h1` and the first agreed paragraph is kept; `Continúa después de la publicidad` and `Continua após a publicidade` are dropped; a page saying `Checking your browser` with no article returns `BotCheck`.
-- [ ] **Step 4:** Implement `Mode::Both` with these starting rules, tuned on the tuning pages only:
+- [x] **Step 2:** Write `score.rs`. A page is good when every `keep` is present and every `drop` absent, comparing letters and digits only. Print good pages by language, for tuning and holdout separately, plus counts of code, image and table blocks. Run with `Mode::SmoothieOnly` and record it as the baseline.
+- [x] **Step 3:** Write failing tests on small handmade pages: junk after the last agreed paragraph is dropped; a paragraph kept by one library between two agreed ones is kept; code and images between agreed paragraphs are kept; an introduction list between the `h1` and the first agreed paragraph is kept; `Continúa después de la publicidad` and `Continua após a publicidade` are dropped; a page saying `Checking your browser` with no article returns `BotCheck`.
+- [x] **Step 4:** Implement `Mode::Both` with these starting rules, tuned on the tuning pages only:
   1. List the page's leaf blocks in order. A library votes for one when its output contains that block's text, comparing letters and digits only.
   2. Two votes: keep. No votes: drop, apart from rules 4 and 5.
   3. One vote: keep if it lies between two kept blocks inside their closest shared container. At the edges, drop.
   4. Code, images and tables: keep if `dom_smoothie` kept them, or if they lie between two kept blocks.
   5. Between the `h1` and the first kept block: keep paragraphs and lists longer than 40 characters, unless mostly links.
   6. Finally, drop short blocks matching a phrase in the junk files.
-- [ ] **Step 5:** Run the tests. Expected: PASS. Run `score` in both modes and write the results down.
-- [ ] **Step 6: Decide.** Keep `trafilatura` if `Both` beats `SmoothieOnly` by at least 10 points of good pages on the holdout set without losing code blocks. Otherwise remove it and apply rules 5 and 6 to `dom_smoothie` alone. If the result misses 80% in any language, record it, tell the owner at the end, and continue.
-- [ ] **Step 7:** Commit `feat: choose article text with two extractors`.
+
+  `trafilatura` parses the page itself, so call `parse_page` first and stop if it refuses.
+- [x] **Step 5:** Run `cargo test -p feedstone-core --test extraction`. Expected: PASS, with a test count above zero. Run `score` in both modes and write the results down.
+- [x] **Step 6: Decide.** Keep `trafilatura` if `Both` beats `SmoothieOnly` by at least 10 points of good pages on the holdout set without losing code blocks. Otherwise remove it and apply rules 5 and 6 to `dom_smoothie` alone. If the result misses 80% in any language, record it, tell the owner at the end, and continue.
+- [x] **Step 7:** Commit `feat: choose article text with two extractors`.
 
 ### Task 4: Metadata and publisher tags
 
@@ -147,23 +178,24 @@ drop = ["..."]
 ```rust
 pub enum Origin { JsonLd, Meta, Feed, Markup, Detected }
 pub struct Sourced<T> { pub value: T, pub origin: Origin }
+pub struct ArticleDate { pub at: jiff::Timestamp, pub exact: bool }   // exact: the source gave a time and an offset
 pub struct Metadata {
     pub title: Option<Sourced<String>>, pub authors: Option<Sourced<Vec<String>>>,
-    pub published: Option<Sourced<DateTime<Utc>>>, pub updated: Option<Sourced<DateTime<Utc>>>,
+    pub published: Option<Sourced<ArticleDate>>, pub updated: Option<Sourced<ArticleDate>>,
     pub description: Option<Sourced<String>>, pub image: Option<Sourced<Url>>,
     pub language: Option<Sourced<String>>, pub site_name: Option<Sourced<String>>,
     pub section: Option<Sourced<String>>, pub kind: Option<Sourced<String>>,
     pub canonical: Option<Sourced<Url>>, pub word_count: u32,
 }
 pub struct PublisherTag { pub display: String, pub key: String }   // key: lower case, no accents
-pub fn page_metadata(html: &str, url: &Url, text: &str) -> Metadata;
-pub fn merge(page: Metadata, feed: Metadata) -> Metadata;          // JsonLd > Meta > Feed > Markup
-pub fn sort_date(m: &Metadata, first_seen: DateTime<Utc>) -> DateTime<Utc>;
-pub fn page_tags(html: &str) -> Vec<PublisherTag>;
+pub fn page_metadata(doc: &Document, url: &Url, text: &str) -> Metadata;
+pub fn merge(page: Metadata, feed: Metadata) -> Metadata;          // JsonLd > Meta > Feed > Markup; dates: see step 3
+pub fn sort_date(m: &Metadata, first_seen: jiff::Timestamp) -> jiff::Timestamp;
+pub fn page_tags(doc: &Document, url: &Url) -> Vec<PublisherTag>;
 pub fn clean_tags(raw: impl IntoIterator<Item = String>) -> Vec<PublisherTag>;
 ```
 
-- [ ] **Step 1:** Write failing tests:
+- [x] **Step 1:** Write failing tests:
 
 | Input | Expected |
 |---|---|
@@ -185,10 +217,10 @@ pub fn clean_tags(raw: impl IntoIterator<Item = String>) -> Vec<PublisherTag>;
 | Tag `<img src=x onerror=...>` | stored as plain text, never parsed |
 | Broken JSON-LD, or 5 MB of it | no error; other places still used |
 
-- [ ] **Step 2:** Run `cargo test -p feedstone-core --test metadata`. Expected: FAIL to compile.
-- [ ] **Step 3:** Implement. Counters are removed only from `rel="tag"` links, and only when the number has a separator or is at least 3 digits.
-- [ ] **Step 4:** Run again. Expected: PASS.
-- [ ] **Step 5:** Commit `feat: collect article metadata and publisher tags`.
+- [x] **Step 2:** Run `cargo test -p feedstone-core --test metadata`. Expected: FAIL to compile.
+- [x] **Step 3:** Implement. `Document` is the one from `dom_smoothie::dom_query`; Task 8 gets it from `parse_page`, and tests may build it directly. Remove accents with `unicode-normalization`. Counters are removed only from `rel="tag"` links: when the number has a thousands separator or is in parentheses, or when the page has at least two different `rel="tag"` links, all of them end in a number, and not all of those are years. So `Boeing 737` and `Ley 155` stay. A date without a time is midnight UTC with `exact: false`, so the UI can show it as a plain date. An exact date replaces a more trusted one that is not exact only when they are less than 24 hours apart, within a page and in `merge`; a date in markup never replaces one from JSON-LD or `meta`. Page addresses are compared without fragment and tracking parameters.
+- [x] **Step 4:** Run again. Expected: PASS.
+- [x] **Step 5:** Commit `feat: collect article metadata and publisher tags`.
 
 ### Task 5: Storage
 
@@ -218,9 +250,11 @@ pub fn normalize_link(url: &Url) -> String;
 
 Tables: about articles `feed`, `article`, `article_content`, `article_author`, `article_tag`, `item`; about the user `subscription`, `item_state`; local `fetch_state`. User tables have a UUIDv7 ID, `updated_at`, `device_id` and `deleted_at`. `item` links a feed's entry to an article, so 1c can merge sources without a new design.
 
+Notes from Task 2: `convert` asks `keep` about every element and text node, and `false` drops it with everything inside. `parse_page` does not check the size and never returns `TooLarge`: the fetch limit covers that.
+
 - [ ] **Step 1:** Write failing tests: saved metadata, origins, authors in order, tags and blocks read back equal; the same item twice is `Unchanged`; an edited item is `Updated` and stays read; a new item ID with the same normalized link gives no second article; `normalize_link` removes `utm_*`, `fbclid` and the fragment but keeps `?id=5`; a title of `'); DROP TABLE article;--` reads back unchanged; a tag on 6 of 10 items is hidden and on 5 of 10 is shown, and with 9 items nothing is hidden; opening a version 1 database with a test-only second migration keeps the data and leaves a backup file beside it; if that migration fails, the version 1 data still opens; `latest` orders by `sort_date`.
 - [ ] **Step 2:** Run `cargo test -p feedstone-core --test store`. Expected: FAIL to compile.
-- [ ] **Step 3:** Implement. On open: WAL, foreign keys on, `SQLITE_DBCONFIG_DEFENSIVE` on, `SQLITE_DBCONFIG_TRUSTED_SCHEMA` off. Never enable extension loading. Site-wide tags are worked out when reading, over the feed's latest 50 items, so the rule can change without touching stored data.
+- [ ] **Step 3:** Implement. `normalize_link` builds on `extract::metadata::without_tracking`, which removes the fragment and tracking parameters. On open: WAL, foreign keys on, `SQLITE_DBCONFIG_DEFENSIVE` on, `SQLITE_DBCONFIG_TRUSTED_SCHEMA` off. Never enable extension loading. Site-wide tags are worked out when reading, over the feed's latest 50 items, so the rule can change without touching stored data.
 - [ ] **Step 4:** Run the tests and `scripts/check-rules.sh`. Expected: PASS.
 - [ ] **Step 5:** Commit `feat: store articles, metadata and read state`.
 
@@ -243,18 +277,18 @@ impl Fetcher {
 }
 ```
 
-- [ ] **Step 1:** Write failing tests for `is_public`. False for `127.0.0.1`, `10.0.0.1`, `172.16.0.1`, `192.168.1.1`, `169.254.169.254`, `100.64.0.1`, `0.0.0.0`, `224.0.0.1`, `255.255.255.255`, `::1`, `fe80::1`, `fc00::1`, `::ffff:10.0.0.1`, `64:ff9b::a00:1`. True for `1.1.1.1` and `2606:4700::1111`.
-- [ ] **Step 2:** Write failing `wiremock` tests, allowing only that server's host and port: `http://127.0.0.1:<other port>/`, `http://localhost/` and `http://2130706433/` are `BlockedAddress`; a redirect to `http://169.254.169.254/` is `BlockedAddress`; a redirect to `file:///etc/passwd` is `BadScheme`; a sixth redirect is `TooManyRedirects`; a small gzip file that expands past the limit is `TooLarge`; a Windows-1252 page declared in the header, and one declared only in a `meta` tag, both give `Año`; a 304 returns status 304; `Retry-After: 120` is read; a request sends no cookie or referrer.
-- [ ] **Step 3:** Run `cargo test -p feedstone-core --test fetch`. Expected: FAIL to compile.
-- [ ] **Step 4:** Implement. Use `redirect::Policy::none()` and follow redirects ourselves, checking each hop. A custom `dns::Resolve` returns only public addresses, so the checked address is the one connected to. Addresses written directly in a link skip DNS, so check those before every request. Turn off system proxies. Count bytes after decompression while streaming.
-- [ ] **Step 5:** Run again. Expected: PASS.
-- [ ] **Step 6:** Commit `feat: fetch with size, redirect and address limits`.
+- [x] **Step 1:** Write failing tests for `is_public`. False for `127.0.0.1`, `10.0.0.1`, `172.16.0.1`, `192.168.1.1`, `169.254.169.254`, `100.64.0.1`, `0.0.0.0`, `224.0.0.1`, `255.255.255.255`, `::1`, `fe80::1`, `fc00::1`, `::ffff:10.0.0.1`, `64:ff9b::a00:1`. True for `1.1.1.1` and `2606:4700::1111`.
+- [x] **Step 2:** Write failing `wiremock` tests, allowing only that server's host and port: `http://127.0.0.1:<other port>/`, `http://localhost/` and `http://2130706433/` are `BlockedAddress`; a redirect to `http://169.254.169.254/` is `BlockedAddress`; a redirect to `file:///etc/passwd` is `BadScheme`; a sixth redirect is `TooManyRedirects`; a small gzip file that expands past the limit is `TooLarge`; a Windows-1252 page declared in the header, and one declared only in a `meta` tag, both give `Año`; a 304 returns status 304; `Retry-After: 120` is read; a request sends no cookie or referrer; with `http_proxy` set to a local listener, the listener receives nothing (run this one in a child process that has the variable set).
+- [x] **Step 3:** Run `cargo test -p feedstone-core --test fetch`. Expected: FAIL to compile.
+- [x] **Step 4:** Implement. Use `redirect::Policy::none()` and follow redirects ourselves, checking each hop. A custom `dns::Resolve` returns only public addresses, so the checked address is the one connected to. Addresses written directly in a link skip DNS, so check those before every request. Call `.no_proxy()`: without it, `reqwest` still obeys `http_proxy` and similar variables, and the proxy would skip the address checks. Count bytes after decompression while streaming. Read a `meta` charset from the first 1,024 raw bytes, without parsing the page.
+- [x] **Step 5:** Run again. Expected: PASS.
+- [x] **Step 6:** Commit `feat: fetch with size, redirect and address limits`.
 
 ### Task 7: Source contract and feeds
 
 **Files:** Create `crates/core/src/sources/{mod.rs,feed.rs,discover.rs}`; test `crates/core/tests/sources.rs`, samples in `crates/core/tests/feeds/` (handmade, not copied from sites).
 
-**Interfaces:** Consumes `Request`, `Response`, `convert`, `clean_tags`, `Metadata`. Produces:
+**Interfaces:** Consumes `Request`, `Response`, `parse_page`, `convert_html`, `clean_tags`, `Metadata`. Produces:
 
 ```rust
 pub const CONTRACT_VERSION: u32 = 1;
@@ -275,7 +309,7 @@ A source receives no fetcher, store or key. That is what makes it plugin-shaped.
 
 - [ ] **Step 1:** Write failing tests: RSS, Atom and JSON Feed samples each give the title, link, authors, dates, tags and blocks expected; Atom `term` and RSS `category` both become tags; an item with only a short description has `is_excerpt = true`; a script in feed content never appears in blocks; an XML file with an external entity pointing to `file:///etc/passwd` does not include that file, and one with nested entity expansion finishes within 5 seconds; 600 items give 500; an item without ID or link still gets a stable key; `discover` finds relative and absolute feed links in page order; a normal page is `NotAFeed`.
 - [ ] **Step 2:** Run `cargo test -p feedstone-core --test sources`. Expected: FAIL to compile.
-- [ ] **Step 3:** Implement with `feed-rs`, turning off its own HTML sanitizing, because `convert` is the only path to blocks.
+- [ ] **Step 3:** Implement with `feed-rs`, turning off its own HTML sanitizing, because `convert_html` is the only path to blocks. `Response.body` is always UTF-8, but its XML may still declare another encoding, and `feed-rs` would apply it again: remove the declaration first, and test it with `Año` in an ISO-8859-1 feed.
 - [ ] **Step 4:** Run again. Expected: PASS.
 - [ ] **Step 5:** Commit `feat: add source contract and feed source`.
 
@@ -294,7 +328,11 @@ pub async fn load_full(article: Uuid, f: &Fetcher, s: &Store) -> Result<(), Pipe
 
 - [ ] **Step 1:** Write failing `wiremock` tests: subscribing to a page's address finds its feed; a second refresh sends the ETag and changes nothing on 304; `load_full` replaces an excerpt with the page, merges metadata, and combines page and feed tags; a bot check, a 403 or a shorter page keeps the feed's text; a 500 keeps old items and sets a later `next_at`; `Retry-After` is respected; a page redirecting to another site never replaces the article's text.
 - [ ] **Step 2:** Run `cargo test -p feedstone-core --test pipeline`. Expected: FAIL to compile.
-- [ ] **Step 3:** Implement. Backoff after failures: 30 minutes, doubling up to 24 hours.
+- [ ] **Step 3:** Implement. Backoff after failures: 30 minutes, doubling up to 24 hours. Also:
+  - HTTP failures arrive as `Ok(Response)` with an empty body, so check `status` first. Cap `Retry-After` at 24 hours.
+  - Store `etag` and `last_modified` only when `final_url` has the same origin as the feed's link. Test it with a feed that redirects to another site.
+  - Keep the feed's link as the user gave it. `final_url` no longer has a user name or password.
+  - The `Fetcher` allows no private hosts. Allowing one for a single feed comes in 1c, with its own `Fetcher`, so that no other feed can use the permission.
 - [ ] **Step 4:** Run the full suite and `scripts/check-rules.sh`. Expected: PASS.
 - [ ] **Step 5:** Write `read.rs`: `cargo run --example read -- <link>` subscribes, loads the newest 3 articles, and prints their metadata, tags and text using a temporary database.
 - [ ] **Step 6:** Run it on `https://simonwillison.net/`, `https://www.xataka.com/` and `https://diolinux.com.br/`. Expected: readable text, correct authors and dates, sensible tags. Record what is wrong instead of adjusting expectations.

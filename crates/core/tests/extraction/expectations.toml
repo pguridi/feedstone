@@ -1,0 +1,1171 @@
+# What a good extraction of each test page contains (`keep`) and leaves out (`drop`).
+# Written by reading the pages, before any extractor ran on them.
+# Pages with `holdout = true` only measure the rules: never tune a rule on them.
+# The pages themselves are other people's work and stay in the git-ignored `testset/`.
+
+[[page]]
+url = "https://www.bbc.com/mundo/articles/cw1llnn0jyqzo"
+lang = "es"
+holdout = true
+keep = [
+    "Si hay algo que he aprendido durante los 60 años que llevo cubriendo asuntos",
+    "El anuncio se transmitió en directo por la televisión de Alemania Oriental, y la noticia",
+    "Las autocracias pueden ser increíblemente frágiles.",
+    "Me he dado cuenta de que nadie ni ningún sistema, por muy fuertes que parezcan, permanece",
+]
+drop = [
+    "Final de Más leídas",
+    "Todas las noticias que necesitas están en BBC World Service",
+    "Para ver este contenido, favor activar JavaScript, o intentar con otro navegador",
+    "La nueva represa para salvar el Canal de Panamá que desplazará a cientos de familias",
+]
+
+[[page]]
+url = "https://civio.es/novedades/2026/12/23/el-supremo-confirma-que-el-precio-real-de-los-medicamentos-seguira-siendo-secreto/"
+lang = "es"
+holdout = true
+keep = [
+    "El Tribunal Supremo ha desestimado nuestro recurso y el del Consejo de Transparencia",
+    "La discusión de fondo era qué protege el artículo 97.3 de la ley del medicamento, que",
+    "Los datos que conocemos apuntan en sentido contrario. Nuestras propias investigaciones",
+    "Si crees que merece la pena que alguien haga este trabajo y quieres que podamos seguir",
+]
+drop = [
+    "Recibe nuestras informaciones directamente en tu bandeja de entrada",
+    "A ti, que te preocupas por lo público, se te debe una explicación",
+    "¿Quieres re-publicar esta historia en tu medio? Es muy fácil. Solo tienes que copiar y",
+    "No puedes realizar cambios en la información, excepto para adaptar localizaciones, giros",
+]
+
+[[page]]
+url = "https://theconversation.com/protonterapia-publica-todo-lo-que-la-fisica-aun-puede-aportar-a-la-medicina-298031"
+lang = "es"
+holdout = true
+keep = [
+    "La protonterapia aterrizará por fin en la sanidad pública española a partir del primer",
+    "Un centro de protonterapia se basa en la aceleración de protones, que son núcleos de",
+    "Por otro lado, la precisión quirúrgica de los protones no se puede aprovechar al máximo",
+    "Además, si se genera un enmarañamiento burocrático y administrativo debido a los",
+]
+drop = [
+    "Academic rigour, journalistic flair",
+    "Fernando Hueso González recibe financiación de la Generalitat Valenciana (Conselleria de",
+    "Consejo Superior de Investigaciones Científicas provides funding as a founding partner of",
+]
+
+[[page]]
+url = "https://danielmarin.naukas.com/2026/12/24/la-sonda-europea-bepicolombo-no-logra-desprenderse-del-parasol-de-mio-en-orbita-de-mercurio/"
+lang = "es"
+holdout = true
+keep = [
+    "El pasado 9 de diciembre de 2026 la sonda japonesa Mio se separó del orbitador europeo,",
+    "El 16 de diciembre a las 18:29 UTC el ESOC dio luz verde a la expulsión del MOSIF. A las",
+    "Otra duda son los instrumentos científicos. Para fotografiar Mercurio se usarán las",
+    "El MPO está a salvo y ahora le toca pasar por una temporada de eclipses prolongados y una",
+]
+drop = [
+    "Impresionante, vaya ODISEA llevamos con esta sonda, esperemos que se logre separar este",
+    "Todo son problemas en casa del pobre.",
+    "Daniel Marín es astrofísico de formación y divulgador científico de pasión. Ha recibido",
+    "El módulo lunar chino Lanyue 1 volará a la Luna en 2027 sin tripulación",
+]
+
+[[page]]
+url = "https://www.20minutos.es/internacional/puede-trump-ordenar-un-ataque-cuba-sin-autorizacion-congreso_7078072_0.html"
+lang = "es"
+holdout = true
+keep = [
+    "Decenas de legisladores estadounidenses expresaron este fin de semana su rechazo a un",
+    "Durante décadas, los presidentes, tanto republicanos como demócratas, han sostenido que",
+    "La Carta de las Naciones Unidas solo permite el uso de la fuerza con la autorización",
+    "Además de aprobar nuevas resoluciones de Poderes de Guerra, el nuevo Congreso podría",
+]
+drop = [
+    "Basado en hechos observados y verificados directamente por nuestros periodistas o por",
+    "Elígenos como tu fuente preferida en Google.",
+    "Un hombre mata a puñaladas a su esposa y tres de sus hijos en Florida",
+    "Queda prohibida toda reproducción sin permiso escrito de la empresa a los efectos del",
+]
+
+[[page]]
+url = "https://www.eldiario.es/madrid/constitucional-desmonta-seis-sentencias-blindaje-parlamentario-ayuso_1_13752970.html"
+lang = "es"
+holdout = true
+keep = [
+    "El Tribunal Constitucional ha sancionado seis veces en un año a la Asamblea de Madrid por",
+    "En marzo de 2024, elDiario.es publicó que la entonces pareja de la presidenta autonómica,",
+    "La Mesa de la Asamblea de Madrid se ha convertido en una habitual de las reuniones del",
+    "Todas las resoluciones que dan la razón a PSOE y Más Madrid pero también a Vox, que ha",
+]
+drop = [
+    "Por favor, actualiza tus datos de pago para que podamos renovar tu suscripción y sigas",
+    "Este contenido está realizado por un anunciante y no interfiere en la información de",
+    "Necesitamos tu apoyo económico para hacer un periodismo riguroso y con valores sociales",
+    "Del 'caso Begoña Gómez' al 'caso Peinado', un abuso judicial sin castigo",
+]
+
+[[page]]
+url = "https://elpais.com/internacional/2026-12-27/2026-el-ano-en-el-que-rusia-estiro-las-lineas-rojas-de-europa.html"
+lang = "es"
+holdout = true
+keep = [
+    "El tono del comunicado conjunto con el que las principales instituciones de la Unión",
+    "El deterioro de la situación de seguridad tiene en alerta a los gobiernos europeos, que",
+    "“Nuestros expertos de inteligencia siguen considerando que Rusia, casi con toda",
+    "El mito ha caído en 2026, pero no la sensación de peligro, porque la firmeza con la que",
+]
+drop = [
+    "El audio de esta noticia utiliza una voz sintética generada por Inteligencia Artificial y",
+    "Please enable JavaScript to view the <a href=\"https://disqus.com/?ref_noscript\"",
+    "La UE ve amenazada su soberanía económica con la ley estadounidense que restringe las",
+    "Si está interesado en licenciar este contenido, pinche aquí",
+]
+
+[[page]]
+url = "https://hipertextual.com/cine-television/jumanji-mundo-abierto-critica/"
+lang = "es"
+holdout = true
+keep = [
+    "El clásico de los años 90 Jumanji regresó a nuestras vidas hace relativamente poco con un",
+    "A pesar de que la premisa de Jumanji: Mundo abierto apuntaba a un giro de 180 grados en",
+    "El humor absurdo y tontorrón de sus protagonistas vuelve a funcionar en buena medida",
+    "Jumanji: Mundo abierto se estrena en cines el 25 de diciembre.",
+]
+drop = [
+    "Disfruta de las mejores historias, en cualquier momento y en cualquier lugar. Series,",
+    "Consejo ofrecido por Disney+",
+    "© 2026 Hipertextual SL. Todos los derechos reservados Impulsado por Newspack Política de",
+]
+
+[[page]]
+url = "https://www.infobae.com/tecno/2026/12/27/que-pasa-si-conectas-el-celular-al-puerto-usb-del-auto-durante-un-viaje-largo/"
+lang = "es"
+holdout = true
+keep = [
+    "Conectar el celular al puerto USB del auto durante un viaje largo puede afectar la vida",
+    "Cuando el motor está encendido o hay otros aparatos conectados al mismo sistema, la",
+    "Scosche profundiza en este punto al advertir que exponer el teléfono a “la luz solar",
+    "La ventilación del espacio donde se coloca el cargador incide de forma directa en el",
+]
+drop = [
+    "Cómo cuidar a perros y gatos frente al calor intenso durante el verano",
+    "Una encuesta realizada en Gran Bretaña reveló que seis de cada diez personas se sienten",
+    "Hackean a ZeroTier, la VPN para conectar dispositivos a distancia: urgen a usuarios a",
+]
+
+[[page]]
+url = "https://www.lanacion.com.ar/sociedad/puede-volver-a-pasar-el-dia-que-el-agua-de-tino-de-color-rosado-en-mar-del-plata-por-una-invasion-de-nid27122026/"
+lang = "es"
+holdout = true
+keep = [
+    "MAR DEL PLATA.- Las pinceladas rosadas que dominan el encuentro del agua del mar con la",
+    "Llamativo para todos, los niños aparecieron como los más curiosos ante la particular",
+    "“Si hay concentraciones en la zona y se repiten condiciones de viento fuerte puede volver",
+    "Las algas también tuvieron que ver esa vez, pero a partir de algunas de sus sustancias",
+]
+drop = [
+    "Accidente fatal en General Paz: murió un joven tras chocar en la bajada de Libertador",
+    "Estos músculos son los héroes anónimos de la longevidad: la explicación de los expertos",
+    "Alarma en Nochebuena: cierran una calle de Recoleta por el derrumbe de la pared lateral",
+    "© Copyright 2026 SA LA NACION | Todos los derechos reservados. Dirección Nacional del",
+]
+
+[[page]]
+url = "https://www.muycomputer.com/2026/12/27/adios-al-hackintosh-la-raspberry-pi-5-dice-que-no/"
+lang = "es"
+holdout = true
+keep = [
+    "De todas las cosas que esperaba encontrarme al abrir el apartado «Acerca de este Mac» de",
+    "El caso es que, gracias a dos proyectos de código abierto, Project Malum y Pectin, ya es",
+    "Ahora bien, si ya estás haciendo cuentas para ver por cuánto te saldría este particular",
+]
+drop = [
+    "Si me dieran una cana por cada contenido que he escrito relacionado con la tecnología...",
+    "SpudCell se alimenta, crece y se divide. ¿Podemos hablar de vida artificial?",
+    "Para ofrecer la mejor experiencia posible, utilizamos tecnologías como las cookies para",
+]
+
+[[page]]
+url = "https://victorhckinthefreeworld.com/2026/12/27/prueba-este-script-para-probar-tokamak-sin-sustituir-tu-escritorio-kde-plasma/"
+lang = "es"
+holdout = true
+keep = [
+    "Desde hace un par de días he publicado un par de artículos sobre las nuevas propuestas",
+    "Mediante este script podrás instalar la sesión experimental de Tokamak KDE Plasma junto a",
+    "En la pantalla de inicio de sesión, selecciona la sesión Tokamak en vez de la de Plasma",
+    "Siempre todo es propenso a producirse algún fallo, si lo pruebas, hazlo bajo tu",
+]
+drop = [
+    "Esta malana lo he probado (he estado más de 30 minutos intentando) y no funciona en",
+    "podía hacer un hilo en el foro… / También Karlggest lo ha estado probando…",
+    "Únete a otros 1.021 suscriptores",
+]
+
+[[page]]
+url = "https://agenciabrasil.ebc.com.br/economia/noticia/2026-12/prazo-para-autonomos-de-alta-renda-emitirem-cnpj-tecnico-vai-ate-marco"
+lang = "pt"
+holdout = true
+keep = [
+    "O adiamento em dois meses da Reforma Tributária postergou, para 1º de março de 2027, a",
+    "Autônomos e prestadores de serviços com faturamento superior a R$ 55 mil por ano,",
+    "Quem está enquadrado como MEI continuará com o CNPJ normalmente, sem necessidade de nova",
+    "A Receita Federal orienta que os contribuintes realizem o cadastro antecipadamente.",
+]
+drop = [
+    "Dino pede destaque, e STF levará reforma tributária ao plenário físico",
+    "Atleta brasileira que estava presa na Rússia retorna ao Brasil",
+]
+
+[[page]]
+url = "https://apublica.org/2026/12/pocas-de-garimpo-contaminadas-por-cianeto-ameacam-indigenas-na-amazonia/"
+lang = "pt"
+holdout = true
+keep = [
+    "Altamente letal para seres humanos e animais, o cianeto utilizado na mineração ilegal de",
+    "O mercúrio, por sua vez,atua a longo prazo, pois não se degrada na natureza e sofre",
+    "Atualmente, parte do território é alvo de investimentos de empresários não indígenas,",
+    "“É preciso um plano permanente para acabar com o garimpo. A maioria das comunidades não",
+]
+drop = [
+    "Nos adicione como fonte preferencial no Google.",
+    "Não é todo mundo que chega até aqui não! Você faz parte do grupo mais fiel da Pública,",
+    "Universidades públicas brasileiras pagam milhões por serviço do Google que era gratuito",
+    "Na Pública, somos livres para investigar e denunciar o que outros não ousam, porque não",
+]
+
+[[page]]
+url = "https://www.bbc.com/portuguese/articles/cwyvrmn343mo"
+lang = "pt"
+holdout = true
+keep = [
+    "O Brasil enfrenta uma nova onda de calor, com temperaturas 5ºC ou mais acima da média",
+    "No entanto, em temperaturas muito altas, especialmente quando também está úmido, o",
+    "Reduza a carga de calor interna fechando janelas expostas ao sol, desligando dispositivos",
+    "Não dê medicamentos sem orientação médica.",
+]
+drop = [
+    "Fim do Mais lidas",
+    "Veja notícias do Brasil e do mundo no BBC World Service",
+    "Incêndio em lar de idosos em Santa Catarina: o que se sabe sobre a tragédia que deixou 14",
+]
+
+[[page]]
+url = "https://www.brasildefato.com.br/2026/12/27/o-que-e-estresse-termico-causado-por-temperaturas-extremas/"
+lang = "pt"
+holdout = true
+keep = [
+    "A onda de calor que atinge diversos estados do Brasil acende o alerta para os riscos do",
+    "Em resposta ao calor intenso, a frequência cardíaca pode aumentar, enquanto alterações na",
+    "No Brasil, estima-se que ao menos 38 milhões de pessoas estejam expostas ao estresse",
+    "Os pesquisadores constataram que, a cada ano, os períodos de estresse térmico aumentam,",
+]
+drop = [
+    "Todos os conteúdos de produção exclusiva e de autoria editorial do Brasil de Fato podem",
+    "Tocando agora: Nenhuma faixa selecionada",
+]
+
+[[page]]
+url = "https://theconversation.com/sapos-que-sobrevivem-ao-congelamento-animais-de-um-mundo-em-transformacao-298332"
+lang = "pt"
+holdout = true
+keep = [
+    "No fim do século XVIII, o explorador inglês Samuel Hearne partiu da baía de Hudson em",
+    "O que há de extraordinário na rã-da-floresta, espécie muito pesquisada da América do",
+    "No laboratório, a glicose também aumentou quando expusemos ao frio experimental três",
+    "Até o momento, o que se sabe é que congelamento contínuo, por meses, é algo que sapos e",
+]
+drop = [
+    "Academic rigour, journalistic flair",
+    "Carlos A. Navas recebe financiamento da FAPESP, projeto 'Impacto das mudanças",
+    "Juan Manuel Carvajalino Fernandez recebe financiamento da \"Universidad Nacional de",
+]
+
+[[page]]
+url = "https://www.dw.com/pt-br/antes-de-ser-um-pa%C3%ADs-s%C3%B3-alemanha-j%C3%A1-teve-mais-de-40-fronteiras/a-80301723"
+lang = "pt"
+holdout = true
+keep = [
+    "Antes de 1871, quem quisesse viajar por terras alemãs precisava, acima de tudo, de uma",
+    "Estima-se que, em 1790, existissem cerca de 1.800 barreiras alfandegárias nas terras",
+    "\"Suponhamos que, há séculos, tivéssemos na Alemanha apenas as duas cidades que são sedes",
+    "Goethe certamente teria gostado disso. E também não precisaria mais abrir sua mala a cada",
+]
+drop = [
+    "You need to enable JavaScript to run this app.",
+    "Ucraniano de 102 anos lembra fome sob Stalin que matou milhões",
+    "Novo ataque à ponte da Crimeia",
+]
+
+[[page]]
+url = "https://g1.globo.com/mundo/noticia/2026/12/25/o-cerco-internacional-aos-oculos-inteligentes-da-meta.ghtml"
+lang = "pt"
+holdout = true
+keep = [
+    "Um tribunal determinou nesta semana que a gigante americana de tecnologia Meta suspenda",
+    "O governo britânico informou, em novembro, que estava considerando restringir o uso de",
+    "O PL 19/2026, de autoria do deputado federal Carlos Zarattini (PT-SP), propõe",
+    "Ele ressaltou que a legislação estadual já proíbe a gravação de pessoas sem seu",
+]
+drop = [
+    "Para se inscrever, entre ou crie uma conta Globo gratuita.",
+    "VÍDEO mostra homem ateando fogo à loja onde morreram 2 bombeiros no Rio",
+    "Incêndio em casa de repouso em SP mata idoso e deixa 4 feridos",
+    "Deseja receber as notícias mais importantes em tempo real? Ative as notificações do G1!",
+]
+
+[[page]]
+url = "https://cienciahoje.org.br/estrategia-antiviral-polivalente/"
+lang = "pt"
+holdout = true
+keep = [
+    "Apesar do elevado número de fármacos antivirais disponíveis atualmente, o tratamento",
+    "O estudo, publicado este ano e financiado em parte pelo projeto internacional Inpact,",
+    "Além da capacidade de agir contra vários vírus, as moléculas estudadas pelos",
+    "Cruz-Oliveira ressalta ainda que essa característica pode ter várias aplicações. “A",
+]
+drop = [
+    "Os artigos publicados na revista refletem exclusivamente a opinião de seus autores.",
+    "Para acessar este ou outros conteúdos exclusivos por favor faça Login ou Assine a Ciência",
+    "Utilizamos cookies para oferecer a melhor experiência, melhorar o desempenho de nossos",
+    "Functional cookies help to perform certain functionalities like sharing the content of",
+]
+
+[[page]]
+url = "https://meiobit.com/468516/eua-lei-autorizacao-nasa-possivel-fim-compromisso-sls-base-lunar-prioridade/"
+lang = "pt"
+holdout = true
+keep = [
+    "As coisas definitivamente estão mudando em relação à exploração espacial. Nesta",
+    "O SLS é o foguete mais poderoso do mundo em operação; embora a Starship seja",
+    "O documento cita a importância do SLS (sim, é bem ambíguo) e da Orion para levar",
+    "A Lei de Autorização da NASA para 2027 seguiu para a Casa Branca e aguarda a sanção ou",
+]
+drop = [
+    "NASA: equipe de transição considera cancelar o SLS",
+    "Sobre exoplanetas e aprendendo (mais uma vez) com Carl Sagan",
+    "Meio Bit © 2026 – Todos os direitos reservados.",
+]
+
+[[page]]
+url = "https://pplware.sapo.pt/high-tech/robos-fabricados-na-china-vao-ter-um-cartao-de-cidadao/"
+lang = "pt"
+holdout = true
+keep = [
+    "A China aprovou um código de identificação para os robôs, uma espécie de cartão de",
+    "A lógica é simples, com um código exclusivo para cada unidade. Como o formato é igual",
+    "Descrição do produto: 7 caracteres",
+    "O crescimento do setor ajuda a perceber a pressa em criar regras. A consultora IDC estima",
+]
+drop = [
+    "E se a sua placa de indução soubesse quando a água vai ferver? A Samsung tem novidades!",
+    "Recebe as últimas notícias de tecnologia, análises e novidades diretamente no teu email.",
+    "CORDURA: Neste jogo de terror, até os teus amigos podem ser os teus piores inimigos",
+    "Todo e qualquer texto publicado na internet através deste sistema não reflete,",
+]
+
+[[page]]
+url = "https://super.abril.com.br/ciencia/cultivar-alimentos-na-lua-ou-em-marte-pode-ser-bem-mais-dificil-do-que-se-pensa/"
+lang = "pt"
+holdout = true
+keep = [
+    "À medida que o programa Artemis da Nasa estabelece as bases para uma presença humana",
+    "Mas produzir algumas cabeças de alface é muito diferente de garantir um suprimento",
+    "O dióxido de carbono exalado pelos astronautas poderia se tornar um insumo para o",
+    "A questão já não é se podemos cultivar plantas fora da Terra. Podemos. O desafio é",
+]
+drop = [
+    "Continua após a publicidade",
+    "Toda sexta, uma seleção das reportagens que mais bombaram no site da Super ao longo da",
+    "Enquanto você lê isso, o mundo muda — e quem tem Superinteressante Digital sai na frente.",
+    "Superinteressante todo mês na sua casa, além de todos os benefícios do plano Digital",
+]
+
+[[page]]
+url = "https://observador.pt/especiais/chave-de-reparticao-concorrencia-novas-plataformas-e-a-internacionalizacao-as-quatro-ideias-chave-para-abrir-portas-na-centralizacao/"
+lang = "pt"
+holdout = true
+keep = [
+    "Em condições normais, era algo inevitável e que dera o passo final no início de dezembro,",
+    "“Não mudou nada, mudaram as opiniões… Essa estimativa acima dos 300 milhões foi a olhar",
+    "Esse é apenas um dos pontos de contacto entre a realidade espanhola e a inglesa. Do",
+    "Nos últimos anos, adensou-se uma realidade que se aproxima de um modelo de centralização,",
+]
+drop = [
+    "Proponha uma correção, sugira uma pista: broseiro@observador.pt",
+    "\"Suárez? Não quis, de maneira nenhuma, correr mais riscos\"",
+    "Da conta da luz ao carrinho de compras, 2027 traz aumentos",
+    "Ofereça este artigo a um amigo",
+]
+
+[[page]]
+url = "https://www.genbeta.com/protagonista/maria-zambrano-escritora-espanola-paz-interior-real-no-pasa-victoria-batalla-sino-aceptar-propio-destino-encontrar-nuestro-lugar-mundo"
+lang = "es"
+holdout = false
+keep = [
+    "Nos pasa muchas veces pensar mucho en cómo sería nuestra vida ideal y pasar por alto la",
+    "En su trayectoria personal tuvo un hecho muy importante que influenciará fuertemente su",
+    "En el año 1964 publicó un texto llamado “La ciudad”, en el que habla de la importancia",
+    "Tras volver a España, María Zambrano retoma este tema. En uno de sus textos de 1989,",
+]
+drop = [
+    "Marco Aurelio, emperador romano y filósofo estoico: \"Recibe sin orgullo, despréndete sin",
+    "Si alguna vez has pensado en \"dejarlo todo e irte al monte\", estos pensadores tienen",
+]
+
+[[page]]
+url = "https://www.xataka.com/ingenieria-y-megaconstrucciones/rusia-cree-haber-encontrado-buen-sitio-para-sus-centros-datos-minas-carbon-artico"
+lang = "es"
+holdout = false
+keep = [
+    "Putin apoya un proyecto piloto en Vorkutá e invita a las tecnológicas de EEUU a participar",
+    "Rusia quiere aprovechar sus minas de carbón para alojar centros de datos subterráneos,",
+    "Por qué Vorkutá. La ciudad busca alternativas al carbón. Reuters advierte de que sus",
+    "El obstáculo de los chips. Rusia no fabrica los suyos y los controles de exportación",
+]
+drop = [
+    "Dos investigadores han buscado grietas en los agentes de IA de Anthropic. Han encontrado",
+    "En Xataka | Mistral no puede gastar como los gigantes de la IA, así que su baza es",
+    "Error: tu correo electrónico o tu contraseña no son correctos",
+]
+
+[[page]]
+url = "http://www.microsiervos.com/archivo/gadgets/cruce-cables-121-epidemia-agujeros-seguridad.html"
+lang = "es"
+holdout = false
+keep = [
+    "Esta semana era casi inevitable hablar en Cruce de cables de RNE de la epidemia de",
+    "EL problema, por un lado, al menos en mi opinión, es que la seguridad no es algo",
+    "Aunque por otro lado esas mismas inteligencias artificiales podrían ser puestas al",
+    "Pero mientras empresas e instituciones no acaban de ponerse las pilas no puedo menos que",
+]
+drop = [
+    "Contacta ahora y en 24h estará listo",
+    "¡El mateapocalipsis va a llegar!",
+]
+
+[[page]]
+url = "https://ubunlog.com/como-cifrar-una-segunda-unidad-en-linux-mint-guia-completa/"
+lang = "es"
+holdout = false
+keep = [
+    "El cifrado de la carpeta personal solo protege el directorio del usuario, mientras que",
+    "Cuando nos metemos en el mundo de Linux Mint y queremos proteger nuestra información, nos",
+    "Gestión de claves: LUKS permite tener hasta 8 ranuras para contraseñas, ideal para dar",
+    "Gestionar el cifrado en Linux Mint implica elegir entre la sencillez de la carpeta",
+    "El sistema LUKS admite hasta 8 slots o ranuras para claves diferentes, lo que permite",
+]
+drop = [
+    "Configurar MangoHud",
+    "Contenido del artículo",
+]
+
+[[page]]
+url = "https://www.linuxadictos.com/kali-linux-2026-4-ya-esta-disponible-linux-7-2-en-pc-linux-6-12-lts-en-raspberry-pi-y-cinco-herramientas-nuevas.html"
+lang = "es"
+holdout = false
+keep = [
+    "Kali Linux 2026.4 usa Linux 7.2 en PC y Linux 6.12 LTS en Raspberry Pi, con actualización",
+    "Kali Linux 2026.4 ya está disponible para descargar. La distribución basada en Debian",
+    "koi: gestiona varias sesiones de shell inversa.",
+    "De cara al futuro, Linux 6.18 se valora para Raspberry Pi en 2027, aunque la",
+]
+drop = [
+    "Kali Linux 2026.3 llega como versión con mejoras para compilar y escritorio",
+    "Kali Linux 2026.2 da el salto a GNOME 50 e introduce mejoras profundas en NetHunter",
+]
+
+[[page]]
+url = "https://tecnoblog.net/noticias/estudo-encontra-outros-estudos-com-dados-gerados-aleatoriamente/"
+lang = "pt"
+holdout = false
+keep = [
+    "Dois investigadores encontraram centenas de artigos científicos com dados aparentemente",
+    "Centenas de artigos científicos contêm dados aparentemente gerados por computador, em vez",
+    "Em outubro de 2026, relembra o site, um usuário do PubPeet, plataforma de discussão sobre",
+    "O uso de ferramentas de IA generativa em trabalhos científicos já não é novidade no meio",
+]
+drop = [
+    "O melhor da tecnologia está no nosso perfil no Google",
+    "Pergunte ao Tecnochat, a IA do Tecnoblog",
+    "Felipe Faustino é bacharel em jornalismo pela Universidade de Ribeirão Preto (Unaerp).",
+    "Salário de R$ 17 mil: ANPD abre primeiro concurso",
+]
+
+[[page]]
+url = "https://olhardigital.com.br/2026/12/27/inteligencia-artificial/a-apple-adiou-dois-recursos-de-ia-do-apple-watch-por-privacidade/"
+lang = "pt"
+holdout = false
+keep = [
+    "Na segunda-feira (14 de dezembro), a Apple liberou para todos os usuários a versão 27.3",
+    "A proteção, entretanto, não resolve todas as questões. Como apontou o The Guardian, o",
+    "Microsoft: anunciou uma prévia que permite a organizações elegíveis atribuir identidades",
+    "A Apple poderia aproveitar a estrutura do Apple Business para desenvolver uma plataforma",
+]
+drop = [
+    "Continua após a publicidade",
+    "Valdir Antonelli é jornalista com especialização em marketing digital e consumo.",
+    "Gostou? Compartilhe! Ajude mais pessoas a ficarem informadas.",
+    "Cobertura editorial independente. Jornalismo de tecnologia com profundidade, analise e",
+]
+
+[[page]]
+url = "https://diolinux.com.br/noticias/x-org-server-26-1.html"
+lang = "pt"
+holdout = false
+keep = [
+    "O X.Org Server 26.1 foi lançado em 16 de dezembro e encerra uma espera de mais de cinco",
+    "Quem compila o Xorg a partir do código-fonte deve usar a libpciaccess 0.19 ou superior,",
+    "No campo da segurança do código, os desenvolvedores acrescentaram funções que verificam",
+    "Ainda assim, há quem queira continuar no X11. O Peppermint OS, por exemplo, começou a",
+]
+drop = [
+    "Este APT não tem poderes de super vaca",
+    "Os comentários deste artigo acontecem no nosso fórum. Leia o que a comunidade está",
+    "Retrospectiva diferente no Diocast: seis temas de 2026, uma bancada e uma decisão. Em",
+    "Entre para o Discord secreto do Diolinux",
+]
+
+[[page]]
+url = "https://manualdousuario.net/pais-mais-inteligente/"
+lang = "pt"
+holdout = false
+keep = [
+    "Jogo rápido de perguntas e respostas em que você desafia gente de outros países.",
+    "Há um ranking individual e por país. (Dica: respostas rápidas agregam mais pontos e",
+    "Vi na comunidade dos assinantes do Manual.",
+]
+drop = [
+    "Mesas de trabalho dos leitores",
+    "O que carregamos por aí",
+    "Não sei o que pedir a um agente de IA",
+]
+
+[[page]]
+url = "https://canaltech.com.br/smartwatch/smartwatch-x-smartband-qual-vale-a-pena-comprar-em-2027/"
+lang = "pt"
+holdout = false
+keep = [
+    "Os wearables se tornaram aliados de quem deseja acompanhar a saúde, monitorar atividades",
+    "O Galaxy Watch Ultra é o modelo indicado para quem deseja aproveitar o máximo da",
+    "Sua bateria de 208 mAh garante cerca de 10 dias de autonomia, embora o resultado dependa",
+    "Portanto, a decisão é simples: Galaxy Fit3 para economizar e acompanhar a saúde no dia a",
+]
+drop = [
+    "Continua após a publicidade",
+    "Receba as melhores ofertas de tecnologiaCupons e alertas de preço selecionados pela",
+]
+
+[[page]]
+url = "https://www.akitaonrails.com/2026/12/20/minha-retrospectiva-2026-ia-como-se-nao-houvesse-amanha/"
+lang = "pt"
+holdout = false
+keep = [
+    "Se eu precisasse resumir o meu 2026 em uma imagem só, seria o gráfico de contribuições do",
+    "De fevereiro a maio rodei mais de 500 horas seguidas construindo software real no",
+    "Entre as dezenas de repositórios que criei em 2026 (incluindo toda a família experimental",
+    "Obrigado a todo mundo que leu, testou código, abriu issue, mandou pull request e debateu",
+]
+drop = [
+    "Please enable JavaScript to view the comments powered by Disqus.",
+    "© 2006–2026 Fabio Akita.",
+]
+
+[[page]]
+url = "https://blog.elhacker.net/2026/12/la-empresa-que-pretendia-fabricar-la.html"
+lang = "es"
+holdout = false
+keep = [
+    "Hybrid Air Vehicles, fabricante de la aeronave híbrida Airlander 10, ha entrado en",
+    "Hacía tiempo que no teníamos noticias de ella pero ahora la notica es que Hybrid Air",
+    "Con 92 metros de longitud, 43,5 de envergadura, una altura de 26 y un volumen de 38.000",
+    "Hybrid Air Vehicles, que optó por seguir con su desarrollo allá por 2015 después de que",
+]
+drop = [
+    "El grupo de ciberdelincuentes Takeover afirma haber robado 120 GB de datos de la",
+    "China implementará un código de identificación único de 20 caracteres para sus robots",
+    "Copyleft © 2010-2026. Blog de elhacker.NET. Algunos derechos reservados. / Usamos Cookies",
+]
+
+[[page]]
+url = "https://simonwillison.net/2026/Dec/21/claude-5-6/"
+lang = "en"
+holdout = false
+keep = [
+    "Anthropic released two new models today, presumably their last releases before Christmas.",
+    "It took “make sure the physics of the animation are credible” very seriously, adding a",
+    "I ran “Generate an SVG of a pelican riding a bicycle” against both Sonnet 5.6 and Opus",
+    "Will we get any Chinese model drops before the end of the year? DeepSeek have a track",
+]
+drop = [
+    "Sponsored by: Langfuse — Langfuse is the open source platform for agent tracing and evals",
+    "This is Claude 5.6 Sonnet and Opus, provided Anthropic will let them work for you by",
+    "Sponsor me for $10/month and get a curated email digest of the month's most important LLM",
+]
+
+[[page]]
+url = "https://jvns.ca/blog/2026/09/27/replacing-the-old-battery-on-rechargeable-bike-lights/"
+lang = "en"
+holdout = false
+keep = [
+    "Hello! Recently I needed bike lights for my bike. And I remembered that I already had",
+    "I took out the circuit board. Here’s what it looked like:",
+    "I went to AliExpress and ordered:",
+    "I thought it was really cool that I was able to do this with extremely minimal",
+]
+drop = [
+    "© Julia Evans. If you like this, you may like Ulia Ea or, more seriously, this list of",
+    "You might also like the Recurse Center, my very favorite programming community (my posts",
+]
+
+[[page]]
+url = "https://matklad.github.io/2026/10/29/pub-calls-pub.html"
+lang = "en"
+holdout = false
+keep = [
+    "A small-scale rule of thumb. This article will land much better with a concrete example,",
+    "Rationale: the goal of a public API is to provide an interface that works best at the",
+    "A notable exception to this rule of thumb are “shortcut” APIs, where a public function is",
+    "The accepted answer says that this recommendation makes no sense if it is not backed by",
+]
+drop = [
+    "matkladAboutLinksBlogroll",
+    "Fix typoSubscribeAll postsGet in touchmatklad",
+]
+
+[[page]]
+url = "https://fasterthanli.me/articles/2025-recap"
+lang = "en"
+holdout = false
+keep = [
+    "I’ve been working on so many projects in 2025, I thought it was important for me to make",
+    "facet is a project that I started working on in March of this year — that’s right, it’s",
+    "And of course, having dependency tracking that’s rigorous to the point where you get",
+    "Take care, and I’ll see you next y-I’ll see you very soon.",
+]
+drop = [
+    "(JavaScript is required to see this. Or maybe my stuff broke)",
+    "Here’s another article just for you:",
+    "Did you know I also make videos? Check them out on YouTube!",
+    "Articles and videos by Amos Wenger.",
+]
+
+[[page]]
+url = "https://without.boats/blog/generators-with-unpin-cell/"
+lang = "en"
+holdout = false
+keep = [
+    "In July, I described a way to make pinning more ergonomic by integrating it more fully",
+    "By wrapping the iterator in an UnpinCell, users can call its next method, which expects",
+    "But if a generator implements Unpin, it actually would be fine for it to implement",
+    "In my view, the negative user impact - transitioning users from the unpinned interface to",
+]
+drop = [
+    "Posts Tags Light Mode Dark Mode",
+    "without.boats on Bluesky | saoirse@without.boats | RSS",
+]
+
+[[page]]
+url = "https://smallcultfollowing.com/babysteps/blog/2026/12/24/runtime-safety/"
+lang = "en"
+holdout = false
+keep = [
+    "“Memory safety is SO 2026”",
+    "I wrote in my earlier post on Rust in 2027 that Rust’s goal should be to make proven",
+    "One key point about Verus (and most of the other tools) is that it does modular checking.",
+    "The most obvious approach is to pick a tool and declare it the winner. We could bundle",
+    "Another thing is that we want better ways for tooling to query and inspect compiler",
+]
+drop = [
+    "This blog is where I post up various half-baked ideas that I have.",
+    "RSS/Atom feeds",
+]
+
+[[page]]
+url = "https://eli.thegreenplace.net/2026/a-lean-introduction-to-dependent-types/"
+lang = "en"
+holdout = false
+keep = [
+    "This post is a brief introduction to dependent types, using Lean 4. This topic is very",
+    "The Vect type is parameterized by α - the type of its element, and a Nat representing its",
+    "Here, h is a proof for the proposition that i < n, meaning that the access is in-bounds.",
+    "The Curry-Howard correspondence is a deep subject - many articles and several books have",
+]
+drop = [
+    "For comments, please send me an email.",
+    "© 2003-2026 Eli Bendersky",
+]
+
+[[page]]
+url = "https://nullprogram.com/blog/2026/12/20/"
+lang = "en"
+holdout = false
+keep = [
+    "Prospero gained many features since its announcement — sandboxing, chart and LaTeX",
+    "It describes which tool calls the plugin intercepts, event subscriptions, the tools,",
+    "Go toolchains can build WASI reactors, too. It can’t use the header, so first some Wasm",
+    "Update: Prospero now has a built-in source-level debugger for plugins that understands",
+]
+drop = [
+    "Have a comment on this article? Start a discussion in my public inbox by sending an email",
+    "All information on this blog, unless otherwise noted, is hereby released into the public",
+]
+
+[[page]]
+url = "https://lucumr.pocoo.org/2026/12/27/endings-and-beginnings/"
+lang = "en"
+holdout = false
+keep = [
+    "Looking back at this year, I was very wrong. In January I was convinced that models had",
+    "In a way I like thinking about the scene in Margin Call in which Jeremy Irons says “So,",
+    "The people training these models believe they are going to be so powerful that you and I",
+    "In a way I am an optimist. I just know that the next generation will find their way,",
+]
+drop = [
+    "Content licensed under the Creative Commons Attribution-NonCommercial 4.0 International",
+    "You can sponsor me on github.",
+    "More info: imprint & AI transparency. Subscribe via atom / RSS.",
+]
+
+[[page]]
+url = "https://tratt.net/laurie/blog/2026/adapting_cpython_for_yk.html"
+lang = "en"
+holdout = false
+keep = [
+    "Earlier this year I wrote a post on yk, which can automatically add JIT compilers to C",
+    "The point of this post is not to pretend that ykcpython is in any way ready for people to",
+    "I also haven’t made any performance optimisations (yet!) to yk for ykcpython specifically",
+    "Acknowledgments: Edd Barrett and Lukas Diekmann did much of the original work on yk.",
+]
+drop = [
+    "Local Reasoning for Global Properties",
+    "If you’d like updates on new blog posts: follow me on Mastodon or Twitter; or subscribe",
+]
+
+[[page]]
+url = "https://overreacted.io/how-i-vibed-a-proof-of-conways-conjecture/"
+lang = "en"
+holdout = false
+keep = [
+    "A few months ago, AI math results started making headlines. “Do a breakthrough” became a",
+    "I needed some way to ground the work in mathematical reality. I needed to see how good",
+    "I’ve pulled off the proof without much mathematical understanding, so clearly the answer",
+    "And maybe, just maybe, there’ll be more space for the “amateur mathematician”.",
+]
+drop = [
+    "Pay what you like",
+    "Fork on Tangled",
+]
+
+[[page]]
+url = "https://www.joshwcomeau.com/css/bevel-corners/"
+lang = "en"
+holdout = false
+keep = [
+    "Earlier this week, I released a new NPM package focused on button UI sound effects(opens",
+    "When we set corner-shape: bevel, it changes how the border-radius property works. Instead",
+    "As you can see, it’s the same behaviour as traditional rounded corners, with the color",
+    "I share all of my secrets in my latest course, Whimsical Animations(opens in new tab).",
+]
+drop = [
+    "CSS for JS Developers(opens in new tab)",
+    "© 2018-present Joshua Comeau. All Rights Reserved.",
+]
+
+[[page]]
+url = "https://ciechanow.ski/moon/"
+lang = "en"
+holdout = false
+keep = [
+    "In the vastness of empty space surrounding Earth, the Moon is our closest celestial",
+    "All the orbital observations we’ve made will help to explain some of the effects we’ve",
+    "For a short and approachable read, Moon Owners' Workshop Manual discusses many of the",
+    "Perhaps the next time you catch a glimpse of the Moon’s shiny surface beaming in the",
+]
+drop = [
+    "If you enjoy these articles, consider supporting on Patreon.",
+    "Copyright © 2026 Bartosz Ciechanowski",
+]
+
+[[page]]
+url = "https://mitchellh.com/writing/libghostty-1-0"
+lang = "en"
+holdout = false
+keep = [
+    "libghostty-vt 1.0 is here. libghostty is a portable, high-performance C library for",
+    "A year ago, I used a bug in JediTerm, the terminal emulator in JetBrains IDEs, as an",
+    "libghostty-vt is MIT licensed. At runtime it needs nothing beyond libc, and it can be",
+    "Thank you to everyone who contributed to the library, wrote bindings, filed bugs, and",
+]
+drop = [
+    "© 2026 Mitchell Hashimoto.",
+    "mailtwittermastodongithublinkedin",
+]
+
+[[page]]
+url = "https://www.scattered-thoughts.net/writing/a-better-description-of-lsm-trees/"
+lang = "en"
+holdout = false
+keep = [
+    "There are many ways to describe a lsm tree. All the descriptions in this post are",
+    "It's bad luck that the very common usage pattern in the animation above also happens to",
+    "Now that we time merges in terms of the n_total clock, I think the concept of a 'level'",
+    "I think we can also extend this to general tiering and partial compaction too, although I",
+]
+drop = [
+    "Error: this animation requires javascript.",
+    "Send comments to jamie@scattered-thoughts.net",
+]
+
+[[page]]
+url = "https://burntsushi.net/jiff/"
+lang = "en"
+holdout = false
+keep = [
+    "Jiff is a datetime library for Rust that encourages you to jump into the pit of success.",
+    "Jiff is already used in production in many projects: uv, Cargo, Starship, fd, Nushell,",
+    "Generally speaking, whenever there is an operation involving a Span, there is an",
+    "It’s easy to say that without Temporal, Jiff wouldn’t exist in its current form today.",
+]
+drop = [
+    "About Projects GitHub Sponsor Me",
+    "All content is dual licensed under the UNLICENSE and MIT licenses. / Powered by Hugo &",
+]
+
+[[page]]
+url = "https://daniel.haxx.se/blog/2026/12/21/curl-2026-unwrapped-with-graphs/"
+lang = "en"
+holdout = false
+keep = [
+    "The curl project is about doing network transfers, How hard can that be and how much more",
+    "Phones, tablets, TVs, cars, printers, game consoles, computer games and almost any other",
+    "What better way to reflect over the year and look back than to do it with the help of the",
+    "I have no idea what’s coming. I doubt it will be boring.",
+]
+drop = [
+    "Brilliant post and full of data always appreciate your sober post and the non ai hype",
+    "This site uses Akismet to reduce spam. Learn how your comment data is processed.",
+    "Sponsor me: on GitHub / Follow me: @bagder / Keep up: RSS-feed / Email: weekly reports",
+]
+
+[[page]]
+url = "https://lemire.me/blog/2026/12/26/a-c-compiler-that-is-40-times-faster-than-gcc/"
+lang = "en"
+holdout = false
+keep = [
+    "A few hours ago, a compiler called FTLC appeared. It promises to compile C and C++ much",
+    "How fast are my libraries? I ran the benchmarks three times with each compiler,",
+    "Is FTLC correct? Mostly. FTLC says that it is compatible with GCC 16, but my libraries",
+    "I would not ship software compiled with FTLC today. But a compiler that is 40 times",
+]
+drop = [
+    "Daniel Lemire is a software performance expert. He ranks among the top 2% of scientists",
+    "Join over 12,500 email subscribers:",
+    "This doesn’t surprise me much. People earn their degrees contributing weird rare",
+]
+
+[[page]]
+url = "https://danluu.com/input-lag/"
+lang = "en"
+holdout = false
+keep = [
+    "I've had this nagging feeling that the computers I use today feel slower than the",
+    "Compared to a modern computer that’s not the latest ipad pro, the apple 2 has significant",
+    "It’s a bit absurd that a modern gaming machine running at 4,000x the speed of an apple 2,",
+    "Thanks to RC, David Albert, Bert Muthalaly, Christian Ternus, Kate Murphy, Ikhwan Lee,",
+]
+drop = [
+    "← Fsyncgate: errors on fsync are unrecovarable How good are decisions? Evaluating",
+    "Archive Patreon Mastodon",
+]
+
+[[page]]
+url = "https://danluu.com/keyboard-latency/"
+lang = "en"
+holdout = false
+keep = [
+    "If you look at “gaming\" keyboards, a lot of them sell for $100 or more on the promise",
+    "A year ago, if you’d asked me if I was going to build a custom setup to measure keyboard",
+    "This is fundamentally the same fallacy as above. If you have a delay that’s half the",
+    "Thanks for Leah Hanson, Mark Feeney, Greg Kennedy, and Zach Allaun for",
+]
+drop = [
+    "Archive Patreon Mastodon",
+    "Bluesky Twitter RSS",
+]
+
+[[page]]
+url = "https://blog.cloudflare.com/tepd-disaggregation/"
+lang = "en"
+holdout = false
+keep = [
+    "Cloudflare Workers AI hosts serverless endpoints for frontier open-weight large language",
+    "When you send an API request containing text and images, the model can’t process those",
+    "After we shifted DeepSeek-V4.1-Flash-1214’s production traffic to TEPD, p50 time to first",
+    "You can try it out on vLLM with TEPD disaggregation on Workers AI today. If you’re",
+]
+drop = [
+    "Subscribe to receive notifications of new posts",
+    "Search is temporarily unavailable.",
+]
+
+[[page]]
+url = "https://blog.github.com/ai-and-ml/github-copilot/qubot-season-two-how-githubs-in-house-analytics-agent-learned-to-dream/"
+lang = "en"
+holdout = false
+keep = [
+    "Earlier this year, we built a Copilot-powered analytics agent to retrieve data and make",
+    "Observe a broad set of work: Pull raw query history from both query engines over a",
+    "Recall how Qubot works: when someone posts a question via the Qubot chat interface, a",
+    "Our mission remains making access to data and insights at GitHub truly self-serve. Giving",
+]
+drop = [
+    "Everything you need to master GitHub, all in one place.",
+    "Build what's next on GitHub, the place for anyone from anywhere to build anything.",
+    "Discover tips, technical guides, and best practices in our biweekly newsletter just for",
+]
+
+[[page]]
+url = "https://engineering.fb.com/2026/12/21/security/accelerating-metas-migration-to-post-quantum-cryptography/"
+lang = "en"
+holdout = false
+keep = [
+    "We are accelerating our transition from classical-only public-key cryptography to vetted",
+    "Public-key cryptography performs two important jobs. It helps establish the secrets used",
+    "Post-quantum defaults for new keys: When teams create a new asymmetric key for public-key",
+    "We’ll continue working with standards bodies and industry partners to unblock adoption",
+]
+drop = [
+    "Meta believes in building community through open source technology. Explore our latest",
+    "Engineering at Meta is a technical news resource for engineers interested in how we solve",
+    "We (Meta Platforms Ireland Limited) use cookies on this site. Some of these are essential",
+]
+
+[[page]]
+url = "https://dropbox.tech/machine-learning/enabling-direct-saves-from-claude-to-dropbox-with-mcp"
+lang = "en"
+holdout = false
+keep = [
+    "When you create a report in an AI app, you still need to get it into Dropbox for your",
+    "When you ask Claude to save your report, the app starts by telling us where you want it",
+    "Say the connection drops just after Claude sends the last piece, before we can reply.",
+    "Acknowledgments: Thanks to Mike Coopersmith for his design review and work on the",
+]
+drop = [
+    "If developing innovative products, experiences, and infrastructure excites you, come",
+    "Link copied",
+]
+
+[[page]]
+url = "https://slack.engineering/speck-we-moved-the-agent-not-the-work/"
+lang = "en"
+holdout = false
+keep = [
+    "Take a typical bug fix with a terminal coding agent. A customer reported the bug, the",
+    "Speck began as an extension on our remote development environments for engineers. We",
+    "People were stretching the use cases for Speck beyond writing code. One team with no",
+    "If your team already works in Slack, you can build an agent on Slack Code in the channels",
+    "Speck stands on the work of a lot of people. Thank you to Dave Harrington and Sean",
+]
+drop = [
+    "Want to build agents that work where your teammates already do? Come build with us.",
+    "Over the past few years, we’ve been on a journey to modernise how we run…",
+]
+
+[[page]]
+url = "https://fly.io/blog/a-penny-for-your-bots/"
+lang = "en"
+holdout = false
+keep = [
+    "If you’re reading this, chances are great that you’re building something that we think",
+    "Before we get into the nitty gritty: everyone below is using the same standard Sprite.",
+    "Satya will also have the unusual experience of actually being excited about scaling,",
+    "What we’ve tried to do with Sprites is give you computers that are cheap enough to spin",
+]
+drop = [
+    "Need a Logo? View Our Brand Assets",
+    "Raising Agents With Nous Research",
+    "GitHub Twitter Community",
+]
+
+[[page]]
+url = "https://blog.rust-lang.org/2026/12/24/Rust-1.101.0/"
+lang = "en"
+holdout = false
+keep = [
+    "The Rust team is happy to announce a new version of Rust, 1.101.0. Rust is a programming",
+    "Rust 1.101 stabilizes the trim-paths Cargo profile setting from RFC 3127. For example, to",
+    "Here, no runtime cost is required to ensure that the messages are received from only one",
+    "Many people came together to create Rust 1.101.0. We couldn't have done it without all of",
+]
+drop = [
+    "Logo Policy and Media Guide",
+    "Maintained by the Rust Team. See a typo? Send a fix here!",
+]
+
+[[page]]
+url = "https://www.postgresql.org/about/news/pgpool-ii-480-released-3503/"
+lang = "en"
+holdout = false
+keep = [
+    "Pgpool Global Development Group is pleased to announce the availability of Pgpool-II",
+    "Pgpool-II is a tool to add useful features to PostgreSQL, including:",
+    "Track recent table writes across sessions to control load balancing.",
+    "Please take a look at release notes.",
+]
+drop = [
+    "November 19, 2026: PostgreSQL 19 Released!",
+    "Copyright © 1996-2026 The PostgreSQL Global Development Group",
+]
+
+[[page]]
+url = "https://webkit.org/blog/18691/introducing-img-controls-for-spatial-photos-and-panoramas/"
+lang = "en"
+holdout = false
+keep = [
+    "Displaying spatial photos and immersive panoramas on the web is a lot easier in visionOS",
+    "Panoramas in the immersive presentation are displayed quite large, so you’ll want a",
+    "Should you want additional customization of your fullscreen buttons/labels/controls, you",
+    "We can’t wait to see what you build!",
+]
+drop = [
+    "PreviouslyRelease Notes for Safari Technology Preview 259Learn more",
+    "Licensing WebKit",
+]
+
+[[page]]
+url = "https://duckdb.org/2024/06/26/benchmarks-over-time.html"
+lang = "en"
+holdout = false
+keep = [
+    "TL;DR: In the last 3 years, DuckDB has become 3-25× faster and can analyze ~10× larger",
+    "A big part of DuckDB's focus is on the developer experience of working with data.",
+    "Window function benchmarks are much less common than more traditional joins and",
+    "The various window functions that replace the placeholder are below and are labelled to",
+]
+drop = [
+    "From SQL Bridge to Agent Infrastructure: DuckDB at Hex",
+    "The dux Local User Interface for DuckDB (Preview)",
+]
+
+[[page]]
+url = "https://www.engadget.com/2354105/how-to-use-playstation-5-controller-pc-with-haptics/"
+lang = "en"
+holdout = false
+keep = [
+    "You may not be able to play GTA VI on PC just yet, but you can still put your PlayStation",
+    "According to Sony, the DualSense works over Bluetooth and USB on Windows 10 (64-bit) and",
+    "The short answer is... sometimes. Typically, your controller needs to be connected via",
+    "If you don't want to be restricted by a cable, you can also download third-party apps",
+]
+drop = [
+    "© 2026 Static Media. All Rights Reserved",
+    "Keep up with Engadget:",
+]
+
+[[page]]
+url = "https://www.theverge.com/tech/1059074/yoto-mini-4th-gen-kids-music-player-hands-on"
+lang = "en"
+holdout = false
+keep = [
+    "The Yoto Mini is one of those devices I wanted to have an excuse to try before I had a",
+    "I introduced our son to the Mini while he was still honing his ability to push buttons",
+    "Battery life is slightly improved over the 2024 model, though not by much. Yoto",
+    "The Yoto Mini is a fun device to get for a kid who likes music or storytime. It’s a",
+]
+drop = [
+    "Posts from this topic will be added to your daily email digest and your homepage feed.",
+    "Follow topics and authors from this story to see more like this in your personalized",
+    "The Verge is a part of PMX Global, LLC, a subsidiary of Penske Media Corporation.",
+]
+
+[[page]]
+url = "https://techcrunch.com/2026/12/27/vodafone-says-cyberattack-affected-limited-information-about-some-customers/"
+lang = "en"
+holdout = false
+keep = [
+    "Mobile carrier Vodafone announced that a cyberattack on December 22 compromised “limited",
+    "Fewer than 25,000 customers were affected, said Vodafone, which operates the largest",
+    "The company also said that it notified law enforcement and regulators, and that it has",
+    "The U.K. has faced a growing wave of AI-driven cyberattacks in recent months, while the",
+]
+drop = [
+    "Get an Early Peek at the Next TechCrunch Disrupt /  / Disrupt, Startup Battlefield, and",
+    "Subscribe for the industry’s biggest tech news",
+    "Asia-Pacific ends 2026 on high cyber alert",
+]
+
+[[page]]
+url = "https://lwn.net/Articles/1116502/"
+lang = "en"
+holdout = false
+keep = [
+    "As is customary, the Ruby project has made its annual Christmas release.",
+    "Notable changes in this release include reduced memory usage, post-quantum cryptography",
+    "See the NEWS file for full details.",
+]
+drop = [
+    "Log in / Subscribe / Register",
+    "Copyright © 2026, Eklektix, Inc. / Comments and public postings are copyrighted by their",
+]
+
+[[page]]
+url = "https://www.bleepingcomputer.com/news/security/vodafone-data-breach-exposes-banking-details-of-some-uk-customers/"
+lang = "en"
+holdout = false
+keep = [
+    "Vodafone has confirmed a data breach affecting fewer than 25,000 UK customers,",
+    "According to a data breach notification shared on Reddit, the following types of customer",
+    "Partial payment card details",
+    "BleepingComputer also reported today that Canadian telecommunications giant Rogers",
+]
+drop = [
+    "On December 15th, join Eoin Hinchy, our co-founder and CEO; Martin Moroney, our Head of",
+    "Lawrence Abrams is the owner and Editor in Chief of BleepingComputer.com. Lawrence's area",
+    "Not a member yet? Register Now",
+]
+
+[[page]]
+url = "https://www.bbc.co.uk/news/articles/c3rrr5gdreveo"
+lang = "en"
+holdout = false
+keep = [
+    "At the beginning of this year, hundreds of German dubbing actors stopped working for",
+    "The Association of German Voice actors (VDS) believes the contract does not go far enough",
+    "Among those who have now signed the contract is Claudia Urbschat-Mingues, one of",
+    "\"We will have AI language content but also human content, and this is the one we have to",
+]
+drop = [
+    "Matt Lucas and Hugh Bonneville among actors calling for law on AI voice cloning",
+    "Watch our pick of standout clips from across the BBC",
+]
+
+[[page]]
+url = "https://hackaday.com/2026/12/27/how-computers-align-3d-scans-with-iterative-closest-point/"
+lang = "en"
+holdout = false
+keep = [
+    "When you have multiple scans that you wish to stitch together into a single 2D or 3D scan",
+    "For 3D scans this matching process involves figuring out what rotations and translations",
+    "The need to associate cloud points is a big part of why even hobbyist-level 3D scanning",
+]
+drop = [
+    "Please be kind and respectful to help make the comments section excellent. (Comment",
+    "This site uses Akismet to reduce spam. Learn how your comment data is processed.",
+    "2026 Supercon Talks: Thin Films For Science",
+]
+
+[[page]]
+url = "https://www.404media.co/scientists-discover-giant-ring-in-space-that-defies-the-laws-of-the-universe/"
+lang = "en"
+holdout = false
+keep = [
+    "Scientists have spotted a “Giant Ring” of matter in space that stretches across hundreds",
+    "“This study provides direct chronological evidence for the act of sealing by radiocarbon",
+    "In addition to flooding papers with fraudulent sources, the uptick in hallucinated",
+    "Stay tuned for a special holiday installment of the Abstract next week. Until then, have",
+]
+drop = [
+    "Scientists observed the behavior of more than 1,000 retrievers, and then sequenced their",
+    "For centuries, scholars have tried to link the famous Christmas star to comets, planetary",
+    "404 Media is an independent media company founded by technology journalists Jason",
+]

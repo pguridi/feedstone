@@ -1,0 +1,43 @@
+# Dependency rules, checked by `cargo deny check`. A new licence needs the owner's approval.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+# Known vulnerabilities always fail; ignoring one needs a written reason here.
+ignore = []
+yanked = "deny"
+
+[licenses]
+version = 2
+allow = [
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Zlib",
+]
+# The approved list is wider than what is used today.
+unused-allowed-license = "allow"
+
+# Our own crates are AGPL. AGPL stays off the list above, so no dependency can bring it in.
+[licenses.private]
+ignore = true
+
+[bans]
+wildcards = "deny"
+# Our own crates depend on each other by path, without a version.
+allow-wildcard-paths = true
+multiple-versions = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
