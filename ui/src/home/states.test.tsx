@@ -1,14 +1,10 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
-import type { Api } from "../api";
 import { createSampleApi } from "../api/sample";
 import i18n from "../i18n";
-import { card, feed, home, manyArticles, pagedHome, press, ready, rows, selectedRow, setUpBrowser, showMain } from "./testing";
+import { announce, card, feed, home, manyArticles, pagedHome, press, ready, rows, selectedRow, setUpBrowser, showMain } from "./testing";
 
 setUpBrowser();
-
-/** Tells the app that its articles changed. */
-const announce = (api: Api) => act(() => api.refresh());
 
 test("Priority shows how many are left and can show more", async () => {
   const { api, user } = showMain();

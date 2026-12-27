@@ -18,9 +18,9 @@ export function useShortcuts(commands: Commands, openMenu: () => void) {
       return;
     }
     const command = Object.values(commands).find(({ keys }) => keys.includes(shortcut));
-    if (!command) return;
+    if (!command?.enabled) return;
     event.preventDefault();
-    if (command.enabled && (command.repeats || !event.repeat)) command.run();
+    if (command.repeats || !event.repeat) command.run();
   });
 
   useEffect(() => {

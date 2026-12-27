@@ -9,15 +9,17 @@ import type en from "../locales/en.json";
 function ActionButton({ id, commands }: { id: keyof typeof en.commands.buttons; commands: Commands }) {
   const { icon: Icon, keys, enabled, pressed, run } = commands[id];
   const { t } = useTranslation();
-  const name = t(`commands.buttons.${id}`);
+  const isSaved = id === "save" && pressed;
+  // The name says the state, so there is no `aria-pressed`: both together would be heard as "Saved, pressed".
+  const name = isSaved ? t("commands.saved.button") : t(`commands.buttons.${id}`);
+  const hint = isSaved ? t("commands.saved.hint") : name;
   return (
     <Button
       variant="ghost"
       size="sm"
       className="font-normal"
       disabled={!enabled}
-      aria-pressed={pressed}
-      title={t("commands.with_key", { name, key: shortcutLabel(keys[0]!) })}
+      title={t("commands.with_key", { name: hint, key: shortcutLabel(keys[0]!) })}
       onClick={run}
     >
       <Icon className={pressed ? "fill-primary text-primary" : "text-muted-foreground"} />
@@ -26,7 +28,10 @@ function ActionButton({ id, commands }: { id: keyof typeof en.commands.buttons; 
   );
 }
 
-/** The open article, scrolling on its own. It takes the focus, so that Space and the arrows scroll it. */
+/**
+ * The open article. The reader fills this and scrolls by itself. The element that scrolls is its
+ * first one and takes the focus, so that Space and the arrows scroll it.
+ */
 export function ArticlePane({ selection, commands, Reader, onBack }: Omit<LayoutProps, "list"> & {
   onBack?: () => void;
 }) {
@@ -34,14 +39,12 @@ export function ArticlePane({ selection, commands, Reader, onBack }: Omit<Layout
   const { openId, focus } = selection;
 
   useEffect(() => {
-    if (focus.on === "reader") pane.current?.focus({ preventScroll: true });
+    if (focus.on !== "reader") return;
+    (pane.current?.firstElementChild as HTMLElement | null)?.focus({ preventScroll: true });
   }, [focus]);
-  useEffect(() => {
-    if (pane.current) pane.current.scrollTop = 0;
-  }, [openId]);
 
   return (
-    <div ref={pane} tabIndex={-1} className="h-full overflow-auto outline-none">
+    <div ref={pane} className="h-full">
       {openId && (
         <Reader
           articleId={openId}

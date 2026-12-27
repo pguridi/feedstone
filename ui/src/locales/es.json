@@ -115,6 +115,10 @@
       "saved": "Ir a Guardados",
       "feeds": "Ir a Fuentes",
       "settings": "Ir a Ajustes"
+    },
+    "saved": {
+      "button": "Guardado",
+      "hint": "Quitar de guardados"
     }
   }
 }

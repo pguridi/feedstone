@@ -116,10 +116,8 @@ describe.each(["one_list", "three_panes"])("in %s", (layout) => {
     const cards = await ready(api);
     await user.keyboard("{Enter}");
     const article = await screen.findByRole("article");
-    const save = within(article).getByRole("button", { name: "Save" });
-    expect(save).toHaveAttribute("aria-pressed", "false");
-    await user.click(save);
-    expect(save).toHaveAttribute("aria-pressed", "true");
+    await user.click(within(article).getByRole("button", { name: "Save" }));
+    expect((await api.saved(null)).items.map(({ id }) => id)).toEqual([cards[0]!.id]);
     await user.click(within(article).getByRole("button", { name: "Open original" }));
     expect(openOriginal).toHaveBeenCalledExactlyOnceWith(cards[0]!.id);
     await user.click(within(article).getByRole("button", { name: "Done" }));
@@ -186,7 +184,7 @@ test("three panes have no Back button", async () => {
   expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
 });
 
-test("a new layout only has to be registered", async () => {
+test("a layout whose ID the settings know only has to be registered", async () => {
   layouts.test = ({ list, selection, commands, Reader }: LayoutProps) => (
     <div>
       <p>{`${list.sections.length} sections, ${selection.selectedId}`}</p>

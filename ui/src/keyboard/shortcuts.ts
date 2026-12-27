@@ -15,19 +15,20 @@ export function shortcutLabel(shortcut: Shortcut, apple = isApple): string {
 }
 
 /** The shortcut that was pressed, or null when it has a modifier that no shortcut uses. */
-export function pressedShortcut(event: KeyboardEvent): Shortcut | null {
+export function pressedShortcut(event: Pick<KeyboardEvent, "key" | "altKey" | "ctrlKey" | "metaKey" | "shiftKey">): Shortcut | null {
   const mod = isApple ? event.metaKey : event.ctrlKey;
   const other = isApple ? event.ctrlKey : event.metaKey;
   if (event.altKey || other) return null;
-  return (mod ? "mod+" : "") + event.key.toLowerCase();
+  return (mod ? "mod+" : "") + (event.shiftKey ? "shift+" : "") + event.key.toLowerCase();
 }
 
 /** Whether a key pressed here belongs to what has the focus, such as a field, a menu or a button. */
 export function belongsToFocus(target: EventTarget | null, shortcut: Shortcut): boolean {
   if (!(target instanceof Element)) return false;
   if (target.closest("[role=dialog], [role=menu], [role=listbox]")) return true;
-  // Cmd and Ctrl do not type anything.
-  if (shortcut.startsWith("mod+")) return false;
-  if (target.closest("input, textarea, select, [contenteditable]:not([contenteditable=false])")) return true;
+  if (target.closest("input, textarea, select, [contenteditable]:not([contenteditable=false])")) {
+    // Cmd and Ctrl type nothing, but with some keys they edit: undo, cut, copy, paste, select all.
+    return !shortcut.startsWith("mod+") || /^mod\+(shift\+)?[acvxyz]$/.test(shortcut);
+  }
   return shortcut === "enter" && target.closest("button, a, summary, [role=button]") !== null;
 }

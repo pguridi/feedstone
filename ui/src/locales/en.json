@@ -114,6 +114,10 @@
       "saved": "Go to Saved",
       "feeds": "Go to Feeds",
       "settings": "Go to Settings"
+    },
+    "saved": {
+      "button": "Saved",
+      "hint": "Remove from saved"
     }
   }
 }

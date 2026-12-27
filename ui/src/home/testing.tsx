@@ -34,6 +34,10 @@ export function setUpBrowser() {
       this.scrollTop = options.top ?? 0;
       this.dispatchEvent(new Event("scroll"));
     } as Element["scrollTo"];
+    Element.prototype.scrollBy = function (this: Element, options?: ScrollToOptions | number) {
+      if (typeof options !== "object") return;
+      this.scrollTo({ top: Math.max(0, this.scrollTop + (options.top ?? 0)) });
+    } as Element["scrollBy"];
   });
   afterEach(async () => {
     act(() => void toast.dismiss());
@@ -52,6 +56,26 @@ export function showMain(changes: Partial<Api> = {}, layout = "one_list", base =
 }
 
 export const selectedRow = () => document.querySelector<HTMLElement>("li [aria-current=true]");
+
+/** The part of the list that scrolls. */
+export const scroller = () => screen.getAllByRole("region")[0]!.parentElement!.parentElement!;
+
+/** Scrolls like the mouse does. */
+export const scrollTo = (top: number) => act(async () => scroller().scrollTo({ top }));
+
+/** Tells the app that its articles changed. */
+export const announce = (api: Api) => act(() => api.refresh());
+
+/** An answer that comes when the test says so. */
+export function later<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((onDone, onFail) => {
+    resolve = onDone;
+    reject = onFail;
+  });
+  return { promise, resolve, reject };
+}
 
 /** Presses a key many times, faster than `user.keyboard`. */
 export function press(key: string, times: number) {

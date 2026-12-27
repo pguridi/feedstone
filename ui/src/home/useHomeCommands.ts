@@ -7,10 +7,7 @@ import { type Screen, viewOf } from "./screens";
 import type { Articles } from "./useArticles";
 import type { Selection } from "./useSelection";
 
-/** One message at a time: undo is for the newest change. */
-const MESSAGE = "message";
-
-type Undoable = { key: unknown; undo: () => Promise<unknown> };
+type Undoable = { key: unknown; undo: () => Promise<unknown>; isWithdrawn?: boolean };
 
 /**
  * Says what was done, and lets the message, the key and the menu undo it. A second offer with the
@@ -37,52 +34,62 @@ export function useHomeCommands(
   });
 
   const hasList = viewOf(screen) !== null;
-  const target = hasList ? selection.target : null;
+  const target = hasList ? selection.current : null;
   const isOpen = selection.openId !== null;
 
-  const fail = (text: string) => void toast.error(text, { id: MESSAGE, action: undefined });
+  /**
+   * One message at a time: undo is for the newest change. Each is a new one, because a message
+   * that is leaving cannot come back.
+   */
+  const message = useRef<string | number>(undefined);
+  const clear = () => {
+    if (message.current !== undefined) toast.dismiss(message.current);
+  };
+  const fail = (text: string) => {
+    clear();
+    message.current = toast.error(text);
+  };
   const forget = (key: unknown) => setFinished((all) => all.filter((other) => other.key !== key));
   const remember = (action: Undoable) =>
     setFinished((all) => [...all.filter(({ key }) => key !== action.key), action]);
 
   async function run(action: Undoable) {
     forget(action.key);
-    toast.dismiss(MESSAGE);
+    clear();
     try {
       await action.undo();
     } catch {
-      remember(action);
+      if (!action.isWithdrawn) remember(action);
       fail(t("home.not_stored"));
     }
   }
 
   const offerUndo: OfferUndo = (text, undo, key = undo) => {
-    const action = { key, undo };
+    const action: Undoable = { key, undo };
     remember(action);
-    toast(text, {
-      id: MESSAGE,
+    clear();
+    message.current = toast(text, {
       duration: 6000,
       action: { label: t("commands.names.undo"), onClick: () => void run(action) },
     });
     return () => {
+      action.isWithdrawn = true;
       forget(key);
       fail(t("home.not_stored"));
     };
   };
 
   async function markDone(id: string) {
-    const next = selection.neighbour(id);
-    if (isOpen) selection.close();
-    if (next) selection.select(next.id);
-    const undo = async () => {
-      await latest.current.articles.setDone(id, false);
-      latest.current.selection.select(id);
+    const next = selection.leave();
+    const undo = () => {
+      latest.current.selection.returnTo(id);
+      return latest.current.articles.setDone(id, false);
     };
     const withdraw = offerUndo(t("home.marked_done"), undo, id);
     try {
       await articles.setDone(id, true);
     } catch {
-      selection.select(id);
+      if (latest.current.selection.current?.id === next) latest.current.selection.returnTo(id);
       withdraw();
     }
   }
@@ -91,7 +98,7 @@ export function useHomeCommands(
     setRefreshing(true);
     try {
       await api.refresh();
-      await articles.reload();
+      await latest.current.articles.reload();
     } catch {
       fail(t("home.refresh_failed"));
     } finally {
@@ -102,6 +109,8 @@ export function useHomeCommands(
   const go = (to: Screen) => ({
     run: () => {
       if (isOpen) selection.close();
+      // A list has the focus on its current article, also when the sidebar was used to get there.
+      selection.focusList();
       setScreen(to);
     },
   });
@@ -122,7 +131,10 @@ export function useHomeCommands(
       enabled: target !== null,
       run: () => target && api.openOriginal(target.id).catch(() => fail(t("home.original_failed"))),
     },
-    show_more: { enabled: screen === "home" && articles.canShowMore, run: () => void articles.showMore() },
+    show_more: {
+      enabled: screen === "home" && articles.canShowMore,
+      run: () => articles.showMore().catch(() => fail(t("home.more_failed"))),
+    },
     refresh: { enabled: !refreshing, run: () => void refresh() },
     home: go("home"),
     saved: go("saved"),

@@ -25,7 +25,7 @@ export const ArticleRow = memo(function ArticleRow({ card, isPick, isCompact, is
       className={cn(
         "grid w-full cursor-default grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3.5 gap-y-px rounded-[7px] px-3 text-start",
         // The colour of the selection already shows most of the focus.
-        "focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-primary/60",
+        "focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-primary",
         isPick ? "py-[11px]" : "py-2",
         isSelected ? "bg-accent" : "hover:bg-foreground/4",
       )}

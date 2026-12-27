@@ -20,7 +20,11 @@ export const ReaderPlaceholder: ReaderSlot = ({ articleId, actions, onBack }) =>
   }, [api, articleId]);
 
   return (
-    <article>
+    <article
+      tabIndex={0}
+      aria-label={article?.title}
+      className="h-full overflow-y-auto outline-none"
+    >
       <div className="sticky top-0 flex items-center gap-1 bg-background px-3.5 py-2">
         {onBack && <Button variant="ghost" size="sm" onClick={onBack}>{t("home.back")}</Button>}
         <span className="flex-1" />
