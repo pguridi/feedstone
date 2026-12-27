@@ -16,7 +16,7 @@ use reqwest::header::{
 use reqwest::{Client, ClientBuilder, redirect};
 use url::{Host, Url};
 
-use super::{FetchError, Request, Response, is_public};
+use super::{FetchError, Request, Response, is_public, is_web};
 
 const USER_AGENT: &str = "feedstone/0.1";
 /// For the whole fetch: every redirect, and reading the body.
@@ -27,9 +27,6 @@ const ENCODING_SEARCH_BYTES: usize = 1024;
 /// The compressions a server may use. Other values of `Content-Encoding` are mistakes, such as
 /// `utf-8`, and leave the text readable.
 const COMPRESSIONS: [&str; 6] = ["gzip", "x-gzip", "deflate", "br", "zstd", "compress"];
-
-/// A response, and the content type it declares.
-type Fetched = (Response<Vec<u8>>, Option<String>);
 
 /// Fetches links, refusing every address that is not public unless it was allowed.
 pub struct Fetcher {
@@ -58,31 +55,31 @@ impl Fetcher {
         }
     }
 
-    /// Fetches text.
+    /// Fetches text. It is always UTF-8, even when it still declares another encoding.
+    ///
+    /// It can be up to three times `max_bytes` long, because the limit is applied before
+    /// conversion and one byte of an older encoding can take three in UTF-8.
     pub async fn get(&self, req: Request) -> Result<Response, FetchError> {
-        let (response, content_type) = self.fetch(req).await?;
+        let response = self.get_bytes(req).await?;
         Ok(Response {
-            body: decode(&response.body, content_type.as_deref()),
+            body: decode(&response.body, response.content_type.as_deref()),
             final_url: response.final_url,
             status: response.status,
+            content_type: response.content_type,
             etag: response.etag,
             last_modified: response.last_modified,
             retry_after: response.retry_after,
         })
     }
 
-    /// Fetches anything, under the same rules.
+    /// Fetches anything, as the bytes that arrived, under the same rules.
     pub async fn get_bytes(&self, req: Request) -> Result<Response<Vec<u8>>, FetchError> {
-        Ok(self.fetch(req).await?.0)
-    }
-
-    async fn fetch(&self, req: Request) -> Result<Fetched, FetchError> {
         tokio::time::timeout(self.timeout, self.follow(req))
             .await
             .unwrap_or(Err(FetchError::Timeout))
     }
 
-    async fn follow(&self, req: Request) -> Result<Fetched, FetchError> {
+    async fn follow(&self, req: Request) -> Result<Response<Vec<u8>>, FetchError> {
         let mut url = req.url.clone();
         for _ in 0..=MAX_REDIRECTS {
             let mut request = self.client_for(&url)?.get(url.clone());
@@ -115,7 +112,7 @@ impl Fetcher {
     /// Picks the client for one request, or refuses the address. An IP address written in the link
     /// never reaches the DNS resolver, so it is checked here.
     fn client_for(&self, url: &Url) -> Result<&Client, FetchError> {
-        if !matches!(url.scheme(), "http" | "https") {
+        if !is_web(url) {
             return Err(FetchError::BadScheme);
         }
         if let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default())
@@ -187,7 +184,7 @@ async fn read(
     mut final_url: Url,
     mut response: reqwest::Response,
     max_bytes: usize,
-) -> Result<Fetched, FetchError> {
+) -> Result<Response<Vec<u8>>, FetchError> {
     let mut body = Vec::new();
     if response.status().is_success() {
         // The client removes this header when it decompresses, so what is left was not decoded.
@@ -214,16 +211,15 @@ async fn read(
     let _ = final_url.set_password(None);
     let headers = response.headers();
     let owned = |name| header(headers, name).map(str::to_owned);
-    let content_type = owned(CONTENT_TYPE);
-    let response = Response {
+    Ok(Response {
         final_url,
         status: response.status().as_u16(),
         body,
+        content_type: owned(CONTENT_TYPE),
         etag: owned(ETAG),
         last_modified: owned(LAST_MODIFIED),
         retry_after: header(headers, RETRY_AFTER).and_then(wait),
-    };
-    Ok((response, content_type))
+    })
 }
 
 fn is_compressed(headers: &HeaderMap) -> bool {

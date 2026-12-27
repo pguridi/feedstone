@@ -59,10 +59,10 @@ fn open_original<R: Runtime>(app: AppHandle<R>, id: String) -> Result<(), ErrorC
 fn open_link<R: Runtime>(
     app: AppHandle<R>,
     article_id: String,
-    link: u32,
+    link: usize,
     url: String,
 ) -> Result<(), ErrorCode> {
-    backend(&app)?.open_link(&article_id, link as usize, &url)
+    backend(&app)?.open_link(&article_id, link, &url)
 }
 
 // Placeholders with the final names, arguments and results. They store nothing: the second

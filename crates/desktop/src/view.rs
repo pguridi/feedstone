@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use feedstone_core::{
     blocks::{Block, BlockKind, Inline},
     extract::metadata::{ArticleDate, Sourced},
+    fetch::is_web,
     store::Article,
 };
 use jiff::tz::TimeZone;
@@ -18,14 +19,16 @@ use crate::api::ArticleView;
 pub struct Addresses<'a> {
     pub links: Vec<&'a Url>,
     pub images: Vec<&'a Url>,
-    seen_links: HashSet<&'a Url>,
-    seen_images: HashSet<&'a Url>,
 }
 
 impl<'a> Addresses<'a> {
     pub fn of(blocks: &'a [Block]) -> Self {
         let mut addresses = Self::default();
         addresses.add_blocks(blocks);
+        for list in [&mut addresses.links, &mut addresses.images] {
+            let mut seen = HashSet::new();
+            list.retain(|url| seen.insert(*url));
+        }
         addresses
     }
 
@@ -36,7 +39,7 @@ impl<'a> Addresses<'a> {
                     self.add_text(text);
                 }
                 BlockKind::Image { src, caption, .. } => {
-                    if is_web(src) && self.seen_images.insert(src) {
+                    if is_web(src) {
                         self.images.push(src);
                     }
                     self.add_text(caption);
@@ -66,7 +69,7 @@ impl<'a> Addresses<'a> {
         for inline in text {
             match inline {
                 Inline::Link { url, text } => {
-                    if (is_web(url) || url.scheme() == "mailto") && self.seen_links.insert(url) {
+                    if is_web(url) || url.scheme() == "mailto" {
                         self.links.push(url);
                     }
                     self.add_text(text);
@@ -81,10 +84,6 @@ impl<'a> Addresses<'a> {
     }
 }
 
-fn is_web(url: &Url) -> bool {
-    matches!(url.scheme(), "http" | "https")
-}
-
 /// The page of an article. The feed's own link comes first, because a page could name any other as
 /// its canonical one.
 pub fn original(article: &Article) -> Option<&Url> {
@@ -93,8 +92,8 @@ pub fn original(article: &Article) -> Option<&Url> {
         .canonical
         .as_ref()
         .map(|found| &found.value);
-    let links = article.link.as_ref().into_iter().chain(canonical);
-    links.into_iter().find(|url| is_web(url))
+    let links = [article.link.as_ref(), canonical];
+    links.into_iter().flatten().find(|url| is_web(url))
 }
 
 /// What the reader shows besides the article itself.
@@ -151,11 +150,10 @@ fn date(date: ArticleDate) -> String {
 
 #[cfg(test)]
 mod tests {
-    use feedstone_core::blocks::{Block, BlockKind, Cell, Inline, VideoRef};
-    use feedstone_core::extract::metadata::{ArticleDate, Metadata, Origin, Sourced};
+    use feedstone_core::blocks::{Cell, VideoRef};
+    use feedstone_core::extract::metadata::{Metadata, Origin};
     use feedstone_core::extract::tags::clean_tags;
     use feedstone_core::store::ContentSource;
-    use url::Url;
     use uuid::Uuid;
 
     use super::*;

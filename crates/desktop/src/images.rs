@@ -1,6 +1,8 @@
 //! Serves the images of articles as `feedstone-image://localhost/<article id>/<number>`, where the
 //! number is a position in `ArticleView::images`.
 
+use std::sync::Arc;
+
 use feedstone_core::images::Image;
 use tauri::{
     Builder, Manager, Runtime,
@@ -44,7 +46,7 @@ async fn respond(
     let answer = match image {
         Some(Image { mime, bytes }) => answer
             .header(header::CONTENT_TYPE, mime)
-            .body(bytes.to_vec()),
+            .body(Arc::unwrap_or_clone(bytes)),
         None => answer.status(StatusCode::NOT_FOUND).body(Vec::new()),
     };
     answer.expect("every header is valid")
@@ -64,7 +66,7 @@ fn requested(window: &str, request: &Request<Vec<u8>>) -> Option<(Uuid, usize)> 
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashSet, fs, path::PathBuf, sync::Arc};
+    use std::{collections::HashSet, fs, path::PathBuf};
 
     use feedstone_core::{
         blocks::{Block, BlockKind},
@@ -73,13 +75,15 @@ mod tests {
         images::Images,
         store::{NewItem, Saved, Store},
     };
-    use tauri::http::{Method, Request};
-    use uuid::Uuid;
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
     use super::*;
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x14\0\0\0\x0a\x08\x06\0\0\0";
+
+    fn at(path: &str) -> String {
+        format!("feedstone-image://localhost/{path}")
+    }
 
     struct Setup {
         folder: PathBuf,
@@ -170,7 +174,7 @@ mod tests {
     #[tokio::test]
     async fn an_image_is_served_by_article_and_number() {
         let setup = Setup::new().await;
-        let uri = format!("feedstone-image://localhost/{}/0", setup.article);
+        let uri = at(&format!("{}/0", setup.article));
         let response = setup.answer("main", Method::GET, &uri).await;
         assert_eq!(response.status(), 200);
         assert_eq!(response.headers()["content-type"], "image/png");
@@ -185,41 +189,41 @@ mod tests {
         let upper = id.to_string().to_uppercase();
         let server = setup.server.uri();
         for uri in [
-            format!("feedstone-image://localhost/{id}/2"),
-            format!("feedstone-image://localhost/{id}/4294967296"),
-            format!("feedstone-image://localhost/{id}/-1"),
-            format!("feedstone-image://localhost/{id}/+0"),
-            format!("feedstone-image://localhost/{id}/00"),
-            format!("feedstone-image://localhost/{id}/"),
-            format!("feedstone-image://localhost/{id}"),
-            format!("feedstone-image://localhost/{id}/0/"),
-            format!("feedstone-image://localhost//{id}/0"),
-            format!("feedstone-image://localhost/{id}/0?x"),
-            format!("feedstone-image://localhost/{id}/../{id}/0"),
-            format!("feedstone-image://localhost/{id}/..%2F0"),
-            format!("feedstone-image://localhost/{upper}/0"),
-            format!("feedstone-image://localhost/{}/0", id.simple()),
-            format!("feedstone-image://localhost/{}/0", Uuid::now_v7()),
+            at(&format!("{id}/2")),
+            at(&format!("{id}/4294967296")),
+            at(&format!("{id}/-1")),
+            at(&format!("{id}/+0")),
+            at(&format!("{id}/00")),
+            at(&format!("{id}/")),
+            at(&format!("{id}")),
+            at(&format!("{id}/0/")),
+            at(&format!("/{id}/0")),
+            at(&format!("{id}/0?x")),
+            at(&format!("{id}/../{id}/0")),
+            at(&format!("{id}/..%2F0")),
+            at(&format!("{upper}/0")),
+            at(&format!("{}/0", id.simple())),
+            at(&format!("{}/0", Uuid::now_v7())),
             format!("feedstone-image://evil.example/{id}/0"),
             format!("feedstone-image://localhost:80/{id}/0"),
-            format!("feedstone-image://localhost/{server}/good"),
-            "feedstone-image://localhost/../../test.db".into(),
-            "feedstone-image://localhost/etc/passwd".into(),
-            "feedstone-image://localhost/".into(),
+            at(&format!("{server}/good")),
+            at("../../test.db"),
+            at("etc/passwd"),
+            at(""),
         ] {
             let response = setup.answer("main", Method::GET, &uri).await;
             assert_empty_404(&response, &uri);
         }
         assert_eq!(setup.requests().await, 0);
 
-        let page = format!("feedstone-image://localhost/{id}/1");
+        let page = at(&format!("{id}/1"));
         assert_empty_404(&setup.answer("main", Method::GET, &page).await, "a page");
     }
 
     #[tokio::test]
     async fn only_the_main_window_gets_images_and_only_by_reading() {
         let setup = Setup::new().await;
-        let uri = format!("feedstone-image://localhost/{}/0", setup.article);
+        let uri = at(&format!("{}/0", setup.article));
         for (window, method) in [
             ("other", Method::GET),
             ("", Method::GET),
@@ -236,7 +240,7 @@ mod tests {
     #[tokio::test]
     async fn there_are_no_images_before_the_store_is_open() {
         let request = Request::builder()
-            .uri(format!("feedstone-image://localhost/{}/0", Uuid::now_v7()))
+            .uri(at(&format!("{}/0", Uuid::now_v7())))
             .body(vec![])
             .unwrap();
         assert_empty_404(&respond(None, "main", &request).await, "no store");

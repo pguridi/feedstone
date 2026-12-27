@@ -10,6 +10,11 @@ mod client;
 pub use address::is_public;
 pub use client::Fetcher;
 
+/// Whether a link leads to a web page or file, the only kind that is fetched.
+pub fn is_web(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+}
+
 /// What to fetch. It has no `Debug`, because the link of a private feed is a secret.
 #[derive(Clone)]
 pub struct Request {
@@ -29,13 +34,10 @@ pub struct Response<Body = String> {
     /// The address after redirects, without the user name and password a link may contain.
     pub final_url: Url,
     pub status: u16,
-    /// From `get`, text that is always UTF-8, even when the text still declares another encoding. Empty unless the status
-    /// is 2xx, so an error page or bot check is never taken for content.
-    ///
-    /// It can be up to three times `max_bytes` long, because the limit is applied before
-    /// conversion and one byte of an older encoding can take three in UTF-8.
-    /// From `get_bytes`, the bytes as they arrived, also empty unless the status is 2xx.
+    /// Empty unless the status is 2xx, so an error page or bot check is never taken for content.
     pub body: Body,
+    /// What the server says it is, which may be wrong.
+    pub content_type: Option<String>,
     pub etag: Option<String>,
     pub last_modified: Option<String>,
     /// How long the server asks us to wait. The server chooses it, so it can be very long.

@@ -41,15 +41,15 @@ impl Store {
         before: Timestamp,
         keep: &[Uuid],
     ) -> Result<Vec<ImageKey>, StoreError> {
-        // As text, because JSON has no bytes and a list cannot be a parameter.
-        let keep: Vec<_> = keep.iter().map(|id| format!("{:X}", id.simple())).collect();
+        // As text, because a list can only be passed as JSON, which has no bytes.
+        let keep: Vec<_> = keep.iter().map(|id| id.simple().to_string()).collect();
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "DELETE FROM image_cache
              WHERE fetched_at < ?1 AND key NOT IN (
                  SELECT key FROM image_use
-                 WHERE hex(article_id) IN (SELECT value FROM json_each(?2))
+                 WHERE article_id IN (SELECT unhex(value) FROM json_each(?2))
              )",
             params![Time(before), serde_json::json!(keep).to_string()],
         )?;
