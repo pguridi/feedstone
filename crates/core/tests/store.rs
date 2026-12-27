@@ -1221,6 +1221,7 @@ fn fetch_state_reads_back_equal() {
         last_modified: Some("Sun, 27 Dec 2026 10:00:00 GMT".into()),
         next_at: Some(Timestamp::now() + SignedDuration::from_mins(30)),
         failures: 3,
+        moved_to: Some(url("https://new.example/")),
     };
     for state in [full, FetchState::default()] {
         t.store.set_fetch_state(feed, &state).unwrap();

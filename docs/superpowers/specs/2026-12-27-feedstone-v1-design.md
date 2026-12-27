@@ -124,6 +124,7 @@ Outside plugins are not loaded in v1. **[call]** The plan for them:
 | Hacker News | Feed, plus the public API for points |
 
 - Podcast search by name uses Apple's public search. **[call]**
+- One feed may add at most 50 MB of text in 24 hours. What is above that comes in later, and nothing is deleted. **[call]**
 - Respect ETag, Last-Modified and Retry-After. Default refresh 30 minutes, adaptive between 15 minutes and 24 hours. arXiv: one request per 3 seconds. **[call]**
 - YouTube feeds hold about 15 items and sometimes return 404, so retry before showing an error.
 - Substack's terms ban scraping, so only its feed is used; full-page fetching is off there.
@@ -139,7 +140,7 @@ Fetching continues in the menu bar after the window closes, with optional launch
 2. If the feed only has an excerpt, fetch the full page when the item is opened or saved. A per-feed option fetches always.
 3. Choose the article text with two libraries, `dom_smoothie` and `trafilatura`. Where they disagree, our own rules decide. They also recover introductions and remove known junk phrases in each language. If the second library does not improve results on the test pages, it is dropped.
 4. Build blocks from the original page, using only the parts chosen in step 3, through an allowlist. This keeps code, images and tables intact. Anything unknown is reduced to its text or dropped.
-5. Compare with the feed's own text and keep the more complete one. A bot check or redirect page counts as a failed extraction. **[call]**
+5. Compare with the feed's own text and keep the more complete one. A bot check counts as a failed extraction, and so does a file that is not a web page, or a redirect that ends on the home page, on a login page or on another site. Posts that moved within their site are kept. **[call]**
 6. Collect metadata (below) and the publisher's tags (section 9).
 7. Save blocks and plain text, update the search index, queue the embedding.
 

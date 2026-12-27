@@ -22,6 +22,8 @@ const USER_AGENT: &str = "feedstone/0.1";
 /// For the whole fetch: every redirect, and reading the body.
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REDIRECTS: usize = 5;
+/// The longest wait that is reported, about 136 years.
+const FOREVER: Duration = Duration::from_secs(u32::MAX as u64);
 /// How much of a page is searched for its encoding.
 const ENCODING_SEARCH_BYTES: usize = 1024;
 /// The compressions a server may use. Other values of `Content-Encoding` are mistakes, such as
@@ -239,12 +241,21 @@ fn header(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
     headers.get(name)?.to_str().ok()
 }
 
-/// Reads `Retry-After`: seconds, or a date.
+/// Reads `Retry-After`: seconds, or a date. What is too long to count becomes `FOREVER`.
 fn wait(value: &str) -> Option<Duration> {
-    if let Ok(seconds) = value.parse::<u32>() {
-        return Some(Duration::from_secs(seconds.into()));
+    if !value.is_empty() && value.bytes().all(|c| c.is_ascii_digit()) {
+        let seconds = value.parse().map(Duration::from_secs);
+        return Some(seconds.map_or(FOREVER, |seconds| seconds.min(FOREVER)));
     }
-    let until = DateTimeParser::new().parse_timestamp(value).ok()?;
+    let parser = DateTimeParser::new();
+    let Ok(until) = parser.parse_timestamp(value) else {
+        // The last hours of the year 9999 are more than a `Timestamp` can hold. The day of the week
+        // is another one in the year before.
+        let date = value.split_once(", ").map_or(value, |(_, date)| date);
+        let year_before = date.replace(" 9999 ", " 9998 ");
+        let is_date = year_before != date && parser.parse_timestamp(&year_before).is_ok();
+        return is_date.then_some(FOREVER);
+    };
     // A date in the past is negative, and means no wait.
     Some(
         until

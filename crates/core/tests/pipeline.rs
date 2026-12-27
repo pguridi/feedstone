@@ -6,13 +6,17 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use feedstone_core::blocks::plain_text;
+use feedstone_core::blocks::{Block, BlockKind, Inline};
 use feedstone_core::extract::ExtractError;
+use feedstone_core::extract::metadata::Metadata;
 use feedstone_core::extract::metadata::Origin;
 use feedstone_core::fetch::{FetchError, Fetcher};
-use feedstone_core::pipeline::{PipelineError, Refresh, load_full, refresh, subscribe};
+use feedstone_core::pipeline::{PipelineError, Refresh, is_due, load_full, refresh, subscribe};
 use feedstone_core::sources::SourceError;
-use feedstone_core::store::{Article, ContentSource, FetchState, Store, StoreError};
-use jiff::Timestamp;
+use feedstone_core::store::{
+    Article, ContentSource, FetchState, NewItem, Saved, Store, StoreError,
+};
+use jiff::{SignedDuration, Timestamp};
 use url::Url;
 use uuid::Uuid;
 use wiremock::matchers::{header, headers, path};
@@ -100,6 +104,25 @@ impl Site {
 
     fn state(&self, feed: Uuid) -> FetchState {
         self.store.fetch_state(feed).unwrap()
+    }
+
+    /// A second connection to the same database, to put it in a state that is hard to reach.
+    fn database(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.folder.join("test.db")).unwrap()
+    }
+
+    /// Makes it look as if the feed brought this much today.
+    fn fill(&self, feed: Uuid, bytes: u32) {
+        let filler = large_item(feed, "filler", 100);
+        let Ok(Saved::Created(id)) = self.store.save_item(filler) else {
+            panic!("the filler is new");
+        };
+        self.database()
+            .execute(
+                "UPDATE recent_content SET bytes = ?1 WHERE article_id = ?2",
+                rusqlite::params![bytes, id.as_bytes()],
+            )
+            .unwrap();
     }
 
     /// How often this path was asked for since the last reset.
@@ -190,6 +213,18 @@ fn page(word: &str) -> String {
     )
 }
 
+/// Like `page`, with another title everywhere and a canonical link.
+fn page_titled(title: &str, canonical: &str) -> String {
+    page("spiral")
+        .replace("The harbour light returns", title)
+        .replace("<title>Light", &format!("<title>{title}"))
+        .replace("<h1>Light", &format!("<h1>{title}"))
+        .replace(
+            "</head>",
+            &format!("<link rel=canonical href='{canonical}'></head>"),
+        )
+}
+
 /// Seconds from now until the feed may be fetched again.
 fn wait(state: &FetchState) -> i64 {
     let next = state.next_at.expect("the next fetch is planned");
@@ -252,7 +287,7 @@ async fn subscribing_tries_at_most_five_feeds() {
     site.serve("/6", feed_response(&rss(""))).await;
     assert_error!(
         site.subscribe("/").await.unwrap_err(),
-        PipelineError::Source(SourceError::NotAFeed)
+        PipelineError::Fetch(FetchError::Status(404))
     );
     assert_eq!(site.hits("/5").await, 1);
     assert_eq!(site.hits("/6").await, 0);
@@ -434,6 +469,8 @@ async fn retry_after_is_respected_up_to_a_day() {
         // Never sooner than without it. This is the second failure.
         (429, "60", HOUR),
         (429, "4000000000", 24 * HOUR),
+        (429, "99999999999", 24 * HOUR),
+        (429, "Fri, 31 Dec 9999 23:59:59 GMT", 24 * HOUR),
         (200, "7200", 2 * HOUR),
         (304, "7200", 2 * HOUR),
     ] {
@@ -663,4 +700,467 @@ async fn errors_do_not_repeat_the_link() {
     let site = Site::new().await;
     let error = site.subscribe("/feed?token=secret").await.unwrap_err();
     assert!(!format!("{error:?} {error}").contains("secret"));
+}
+
+// Where a page lands
+
+#[tokio::test]
+async fn a_page_that_lands_on_the_home_page_is_not_the_article() {
+    let (site, _, article) = Site::with_excerpt().await;
+    site.serve("/post", redirect("/?utm_source=gone")).await;
+    // Even when its title would fit.
+    site.serve("/", html(page("home"))).await;
+    assert_error!(
+        site.load(article).await.unwrap_err(),
+        PipelineError::HomePage
+    );
+    site.assert_keeps_excerpt(article);
+    let latest = site.store.latest(1).unwrap();
+    assert_eq!(latest[0].title.as_deref(), Some("Light"));
+}
+
+#[tokio::test]
+async fn an_entry_about_the_home_page_can_be_loaded() {
+    let entry = item("one", "Light", EXCERPT).replace("/post", "/");
+    let (site, _) = Site::subscribed(&rss(&entry)).await;
+    let article = site.only_article();
+    site.serve("/", html(page("spiral"))).await;
+    site.load(article).await.unwrap();
+    assert!(site.text(article).contains("spiral"));
+}
+
+#[tokio::test]
+async fn a_page_that_lands_on_something_else_is_not_the_article() {
+    for (at, title, canonical) in [
+        ("/login?next=/post", "Sign in to your account", "/login"),
+        ("/login?next=/post", "Inicia sesión - Pier", "/login"),
+        // The page says itself that it is the home page.
+        ("/start", "Light", "/"),
+    ] {
+        let (site, _, article) = Site::with_excerpt().await;
+        site.serve("/post", redirect(at)).await;
+        let landing = at.split('?').next().unwrap();
+        site.serve(landing, html(page_titled(title, canonical)))
+            .await;
+        assert_error!(
+            site.load(article).await.unwrap_err(),
+            PipelineError::OtherPage
+        );
+        site.assert_keeps_excerpt(article);
+    }
+}
+
+#[tokio::test]
+async fn a_post_that_moved_within_its_site_is_kept() {
+    for (at, title, canonical) in [
+        ("/2026/12/returns", "The light returns", "/2026/12/returns"),
+        // Another title, at the same name.
+        ("/en/post", "A new keeper arrives", "/en/post"),
+        ("/news/post.html", "A new keeper arrives", "/news/post.html"),
+        // Another title and name, but the page says that it is the entry.
+        ("/p/77", "A new keeper arrives", "/post"),
+        // The address says what it is about.
+        ("/the-light-is-back", "A new keeper arrives", "/p/77"),
+        // Too little to tell.
+        ("/p/77", "Pier", "/p/77"),
+        ("/p/77", "\u{706f}\u{53f0}", "/p/77"),
+        // Not another page at all.
+        ("/post/", "Sign in to your account", "/post/"),
+    ] {
+        let (site, _, article) = Site::with_excerpt().await;
+        site.serve("/post", redirect(at)).await;
+        site.serve(at, html(page_titled(title, canonical))).await;
+        let loaded = site.load(article).await;
+        assert!(loaded.is_ok(), "{at} {title}: {loaded:?}");
+        assert!(site.text(article).contains("spiral"));
+    }
+}
+
+/// The feed and its posts redirect from the old address to the new one.
+#[tokio::test]
+async fn a_site_that_moved_keeps_its_pages() {
+    let (mut site, feed, article) = Site::with_excerpt().await;
+    let new = MockServer::start().await;
+    let other = MockServer::start().await;
+    site.fetcher = allowing(&[&site.server, &new, &other]);
+    site.reset().await;
+    let moved = |at: &str| redirect(&format!("{}{at}", new.uri()));
+    site.serve("/feed", moved("/feed")).await;
+    let old = item("one", "Light", EXCERPT).replace("/post", site.url("/post").as_str());
+    serve(&new, "/feed", feed_response(&rss(&old))).await;
+    serve(&new, "/post", html(page("spiral"))).await;
+    serve(&new, "/", html(page("home"))).await;
+    serve(&other, "/post", html(page("hijacked"))).await;
+
+    site.serve("/post", moved("/post")).await;
+    assert_error!(
+        site.load(article).await.unwrap_err(),
+        PipelineError::OtherSite
+    );
+    site.refresh(feed).await.unwrap();
+    site.load(article).await.unwrap();
+    assert!(site.text(article).contains("spiral"));
+
+    // A third site is still refused, and so is the new home page.
+    let link = site.url("/second").to_string();
+    let second = item("two", "Tide", EXCERPT).replace("/post", &link);
+    new.reset().await;
+    serve(&new, "/feed", feed_response(&rss(&second))).await;
+    serve(&new, "/", html(page("home"))).await;
+    site.refresh(feed).await.unwrap();
+    let find = |latest: Vec<feedstone_core::store::ArticleSummary>| {
+        let found = latest
+            .into_iter()
+            .find(|a| a.title.as_deref() == Some("Tide"));
+        found.unwrap().id
+    };
+    let second = find(site.store.latest(10).unwrap());
+    site.reset().await;
+    site.serve("/second", redirect(&format!("{}/post", other.uri())))
+        .await;
+    assert_error!(
+        site.load(second).await.unwrap_err(),
+        PipelineError::OtherSite
+    );
+    site.reset().await;
+    site.serve("/second", redirect(&new.uri())).await;
+    assert_error!(
+        site.load(second).await.unwrap_err(),
+        PipelineError::HomePage
+    );
+    site.assert_keeps_excerpt(second);
+}
+
+/// Only the address of the site is kept, because a feed's link may hold a token.
+#[tokio::test]
+async fn where_a_feed_moved_is_stored_without_its_path() {
+    let mut site = Site::new().await;
+    let new = MockServer::start().await;
+    site.fetcher = allowing(&[&site.server, &new]);
+    site.serve(
+        "/feed",
+        redirect(&format!("{}/private?token=secret", new.uri())),
+    )
+    .await;
+    serve(&new, "/private", feed_response(&rss(""))).await;
+    let feed = site.subscribe("/feed").await.unwrap();
+    let moved_to = site.state(feed).moved_to.unwrap();
+    assert_eq!(moved_to, Url::parse(&new.uri()).unwrap());
+
+    site.reset().await;
+    site.serve("/feed", feed_response(&rss(""))).await;
+    site.refresh(feed).await.unwrap();
+    assert_eq!(site.state(feed).moved_to, None);
+}
+
+// What is a page
+
+#[tokio::test]
+async fn only_html_is_read_as_a_page() {
+    let pdf = [
+        b"%PDF-1.7\n%".as_slice(),
+        &[0xe2, 0xe3, 0xcf, 0xd3],
+        &[b'x'; 2_000],
+    ]
+    .concat();
+    let page = page("spiral").into_bytes();
+    let zip = [b"PK\x03\x04\x14\x00".as_slice(), &[b'x'; 2_000]].concat();
+    for (body, kind) in [
+        (&pdf, Some("application/pdf")),
+        (&page, Some("text/plain; charset=utf-8")),
+        (&page, Some("application/octet-stream")),
+        (&pdf, None),
+        (&zip, None),
+    ] {
+        let (site, _, article) = Site::with_excerpt().await;
+        site.serve("/post", raw(body, kind)).await;
+        assert_error!(
+            site.load(article).await.unwrap_err(),
+            PipelineError::NotAPage
+        );
+        site.assert_keeps_excerpt(article);
+    }
+    for kind in [
+        None,
+        Some(""),
+        Some("TEXT/HTML"),
+        Some("application/xhtml+xml; charset=utf-8"),
+    ] {
+        let (site, _, article) = Site::with_excerpt().await;
+        site.serve("/post", raw(&page, kind)).await;
+        site.load(article).await.unwrap();
+        assert!(site.text(article).contains("spiral"), "{kind:?}");
+    }
+}
+
+fn raw(body: &[u8], kind: Option<&str>) -> ResponseTemplate {
+    let response = ResponseTemplate::new(200);
+    match kind {
+        Some(kind) => response.set_body_raw(body, kind),
+        None => response.set_body_bytes(body),
+    }
+}
+
+// An entry that becomes another
+
+#[tokio::test]
+async fn an_entry_with_a_new_link_does_not_show_the_old_page() {
+    let (site, feed, article) = Site::with_excerpt().await;
+    site.serve("/post", html(page("spiral"))).await;
+    site.load(article).await.unwrap();
+    site.store.mark_read(article).unwrap();
+
+    site.reset().await;
+    let other = item("one", "Tide", "Low tide.").replace("/post", "/tide");
+    site.serve("/feed", feed_response(&rss(&other))).await;
+    assert_eq!(site.refresh(feed).await.unwrap().updated, 1);
+    assert_eq!(site.only_article(), article);
+    assert_error!(
+        site.load(article).await.unwrap_err(),
+        PipelineError::Fetch(FetchError::Status(404))
+    );
+    let shown = site.article(article);
+    assert_eq!(site.text(article), "Low tide.");
+    assert_eq!(shown.content_source, ContentSource::Feed);
+    assert_eq!(shown.metadata.title.unwrap().value, "Tide");
+    let tags: Vec<_> = shown.tags.iter().map(|tag| tag.display.as_str()).collect();
+    assert_eq!(tags, ["Harbour"]);
+    let latest = site.store.latest(1).unwrap();
+    assert_eq!(latest[0].title.as_deref(), Some("Tide"));
+    assert!(latest[0].read);
+}
+
+#[tokio::test]
+async fn a_page_that_arrives_after_its_entry_got_a_new_link_is_not_shown() {
+    let (site, feed, article) = Site::with_excerpt().await;
+    site.reset().await;
+    let slow = Duration::from_millis(800);
+    site.serve("/post", html(page("spiral")).set_delay(slow))
+        .await;
+    site.serve("/tide", html(page("wooden"))).await;
+    let other = item("one", "Tide", "Low tide.").replace("/post", "/tide");
+    site.serve("/feed", feed_response(&rss(&other))).await;
+    let (loaded, refreshed) = tokio::join!(site.load(article), site.refresh(feed));
+    loaded.unwrap();
+    refreshed.unwrap();
+    assert_eq!(site.text(article), "Low tide.");
+    assert_eq!(site.article(article).content_source, ContentSource::Feed);
+
+    site.load(article).await.unwrap();
+    assert!(site.text(article).contains("wooden"));
+}
+
+// Two refreshes at once
+
+/// The slow one started first and brings the older feed, so its entries win.
+#[tokio::test]
+async fn an_older_refresh_that_ends_last_does_not_hide_the_newer_feed() {
+    let (site, feed, article) = Site::with_excerpt().await;
+    let answer = |text: &str, tag: &str| {
+        feed_response(&rss(&item("one", "Light", text)))
+            .insert_header("etag", tag)
+            .insert_header("last-modified", "Sat, 26 Dec 2026 10:00:00 GMT")
+    };
+    site.reset().await;
+    let slow = Duration::from_millis(800);
+    Mock::given(path("/feed"))
+        .respond_with(answer("The light is old.", "\"old\"").set_delay(slow))
+        .up_to_n_times(1)
+        .mount(&site.server)
+        .await;
+    site.serve("/feed", answer("The light is new.", "\"new\""))
+        .await;
+    let second = async {
+        // The first has to reach the server first.
+        tokio::time::sleep(slow / 4).await;
+        site.refresh(feed).await
+    };
+    let (first, second) = tokio::join!(site.refresh(feed), second);
+    first.unwrap();
+    second.unwrap();
+    assert_eq!(site.text(article), "The light is old.");
+    let state = site.state(feed);
+    assert_eq!((state.etag, state.last_modified), (None, None));
+
+    // So the next one reads everything.
+    site.refresh(feed).await.unwrap();
+    assert_eq!(site.text(article), "The light is new.");
+    assert_eq!(site.state(feed).etag.as_deref(), Some("\"new\""));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn everything_works_on_several_threads() {
+    let (site, feed, article) = Site::with_excerpt().await;
+    site.serve("/post", html(page("spiral"))).await;
+    let (loaded, refreshed) = tokio::join!(site.load(article), site.refresh(feed));
+    loaded.unwrap();
+    refreshed.unwrap();
+    assert!(site.text(article).contains("spiral"));
+}
+
+// How much a feed may bring
+
+/// An entry that takes about `size` bytes in the database.
+fn large_item(feed: Uuid, key: &str, size: usize) -> NewItem {
+    let text = "a".repeat(size / 2);
+    let kind = BlockKind::Paragraph {
+        text: vec![Inline::Text(text.clone())],
+    };
+    NewItem {
+        feed_id: feed,
+        item_key: key.into(),
+        link: None,
+        metadata: Metadata::default(),
+        tags: vec![],
+        blocks: vec![Block { id: 0, kind }],
+        text,
+    }
+}
+
+#[tokio::test]
+async fn a_feed_that_brings_too_much_waits_until_the_next_day() {
+    let (site, feed, article) = Site::with_excerpt().await;
+    site.fill(feed, 49_900_000);
+    let long = "word ".repeat(20_000);
+    let edited = item("one", "Light", "The light is out.");
+    let feed_text = rss(&(edited + &item("two", "Tide", &long)));
+    site.reset().await;
+    site.serve(
+        "/feed",
+        feed_response(&feed_text).insert_header("etag", "\"v2\""),
+    )
+    .await;
+
+    // The small edit fits, the long entry does not.
+    let counts = site.refresh(feed).await.unwrap();
+    assert_eq!((counts.created, counts.updated), (0, 1));
+    assert_eq!(site.text(article), "The light is out.");
+    assert_eq!(site.store.latest(100).unwrap().len(), 2);
+    // An ETag would hide the entry behind a 304.
+    assert_eq!(site.state(feed).etag, None);
+    // Other feeds are not affected.
+    site.serve("/other", feed_response(&feed_text)).await;
+    site.subscribe("/other").await.unwrap();
+    assert_eq!(site.store.latest(100).unwrap().len(), 4);
+
+    let day_ago = Timestamp::now() - SignedDuration::from_hours(25);
+    site.database()
+        .execute(
+            "UPDATE recent_content SET saved_at = ?1",
+            [format!("{day_ago:.9}")],
+        )
+        .unwrap();
+    assert_eq!(site.refresh(feed).await.unwrap().created, 1);
+    assert_eq!(site.store.latest(100).unwrap().len(), 5);
+    assert_eq!(site.state(feed).etag.as_deref(), Some("\"v2\""));
+}
+
+/// Small entries that grow later would otherwise get around the limit.
+#[tokio::test]
+async fn an_edit_counts_once_and_only_until_it_is_too_much() {
+    let (site, feed, _) = Site::with_excerpt().await;
+    let save = |key: &str, size| site.store.save_item(large_item(feed, key, size)).unwrap();
+    site.fill(feed, 48_000_000);
+    for key in ["a", "f"] {
+        save(key, 100);
+    }
+    for size in [1_000_000, 1_500_000] {
+        assert!(matches!(save("a", size), Saved::Updated(_)));
+    }
+    assert_eq!(save("f", 1_000_000), Saved::LeftOut);
+    // What is unchanged stays so.
+    assert!(matches!(save("f", 100), Saved::Unchanged(_)));
+}
+
+// What the review found untested
+
+#[tokio::test]
+async fn a_feed_that_cannot_be_reached_waits_longer_each_time() {
+    let (site, feed) = Site::subscribed(&rss("")).await;
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = gone.local_addr().unwrap();
+    drop(gone);
+    let fetcher = Fetcher::new(HashSet::from([("127.0.0.1".to_owned(), address.port())]));
+    site.database()
+        .execute(
+            "UPDATE feed SET url = ?1",
+            [format!("http://{address}/feed")],
+        )
+        .unwrap();
+    for (failures, wait) in [(1, 30 * MINUTE), (2, HOUR)] {
+        assert_error!(
+            refresh(feed, &fetcher, &site.store).await.unwrap_err(),
+            PipelineError::Fetch(FetchError::Network)
+        );
+        assert_eq!(site.state(feed).failures, failures);
+        assert_waits(&site.state(feed), wait);
+    }
+}
+
+#[tokio::test]
+async fn an_unchanged_feed_ends_a_row_of_failures() {
+    let (site, feed) = Site::subscribed(&rss("")).await;
+    let state = FetchState {
+        failures: 5,
+        ..FetchState::default()
+    };
+    site.store.set_fetch_state(feed, &state).unwrap();
+    site.reset().await;
+    site.serve("/feed", ResponseTemplate::new(304)).await;
+    site.refresh(feed).await.unwrap();
+    assert_eq!(site.state(feed).failures, 0);
+    assert_waits(&site.state(feed), 30 * MINUTE);
+}
+
+#[tokio::test]
+async fn an_etag_is_stored_only_after_the_items() {
+    let (site, feed) = Site::subscribed(&rss("")).await;
+    site.database()
+        .execute_batch(
+            "CREATE TRIGGER full BEFORE INSERT ON item BEGIN SELECT RAISE(ABORT, 'full'); END",
+        )
+        .unwrap();
+    site.reset().await;
+    let answer = feed_response(&rss(&item("one", "Light", EXCERPT)));
+    site.serve("/feed", answer.insert_header("etag", "\"v1\""))
+        .await;
+    assert_error!(
+        site.refresh(feed).await.unwrap_err(),
+        PipelineError::Store(StoreError::Database(_))
+    );
+    assert_eq!(site.state(feed).etag, None);
+}
+
+#[tokio::test]
+async fn a_declared_feed_that_fails_says_why() {
+    let site = Site::new().await;
+    site.serve("/", html(feed_link("/paid"))).await;
+    site.serve("/paid", ResponseTemplate::new(503)).await;
+    assert_error!(
+        site.subscribe("/").await.unwrap_err(),
+        PipelineError::Fetch(FetchError::Status(503))
+    );
+    // A guess that fails says nothing.
+    site.reset().await;
+    site.serve("/", html("<p>Hi")).await;
+    assert_error!(
+        site.subscribe("/").await.unwrap_err(),
+        PipelineError::Source(SourceError::NotAFeed)
+    );
+}
+
+#[test]
+fn a_feed_is_due_when_its_time_came_or_makes_no_sense() {
+    let now = Timestamp::now();
+    let at = |next_at| FetchState {
+        next_at,
+        ..FetchState::default()
+    };
+    let hours = |hours| at(Some(now + SignedDuration::from_hours(hours)));
+    for due in [at(None), hours(0), hours(-1), hours(25), hours(600_000)] {
+        assert!(is_due(&due, now), "{due:?}");
+    }
+    for later in [hours(1), hours(24)] {
+        assert!(!is_due(&later, now), "{later:?}");
+    }
 }

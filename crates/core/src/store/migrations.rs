@@ -13,6 +13,7 @@ use super::{StoreError, make_private};
 pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("sql/001_initial.sql"),
     include_str!("sql/003_images.sql"),
+    include_str!("sql/004_fetch_limits.sql"),
 ];
 
 /// Brings the database at `path` up to date. Either every missing migration runs or none does.

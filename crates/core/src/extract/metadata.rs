@@ -554,6 +554,11 @@ pub(crate) fn without_tracking(url: &Url) -> Url {
     url
 }
 
+/// Whether two links lead to the same page. See `page_key`.
+pub(crate) fn same_page(a: &Url, b: &Url) -> bool {
+    page_key(a) == page_key(b)
+}
+
 /// Equal for two links to the same page, ignoring the scheme, `www.`, a last slash, the fragment
 /// and tracking parameters.
 fn page_key(url: &Url) -> String {
