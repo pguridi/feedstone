@@ -22,7 +22,7 @@ export function Main({ layout }: { layout?: string }) {
   const articles = useArticles(view ?? "home");
   const list = useListData(articles);
   const selection = useSelection(articles);
-  const commands = useHomeCommands(articles, selection, screen, setScreen);
+  const { commands } = useHomeCommands(articles, selection, screen, setScreen);
   const openMenu = () => setMenuOpen(true);
   useShortcuts(commands, openMenu);
 

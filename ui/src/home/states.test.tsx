@@ -202,6 +202,29 @@ test("Saved lists saved articles, and done ones stay there", async () => {
   await waitFor(() => expect(selectedRow()).toHaveTextContent(first!.title));
 });
 
+test("the Undo button of a message still works from another list", async () => {
+  const { api, user } = showMain();
+  const cards = await ready(api);
+  await user.keyboard("se");
+  await user.click(screen.getByRole("button", { name: "Saved" }));
+  await waitFor(() => expect(rows()).toHaveLength(1));
+  await user.click(await screen.findByRole("button", { name: "Undo" }));
+  await waitFor(async () => expect((await api.home(null)).priority).toHaveLength(10));
+  await waitFor(() => expect(rows()).toHaveLength(1));
+  expect(selectedRow()).toHaveTextContent(cards[0]!.title);
+});
+
+test("an article marked done twice needs one undo", async () => {
+  const { api, user } = showMain();
+  await ready(api);
+  await user.keyboard("s");
+  await user.click(screen.getByRole("button", { name: "Saved" }));
+  await waitFor(() => expect(rows()).toHaveLength(1));
+  await user.keyboard("eez");
+  await user.click(screen.getByRole("button", { name: /^Commands/ }));
+  expect(await screen.findByRole("option", { name: /^Undo/ })).toHaveAttribute("aria-disabled", "true");
+});
+
 test("Saved explains itself when empty", async () => {
   const { user } = showMain();
   await user.click(screen.getByRole("button", { name: "Saved" }));
