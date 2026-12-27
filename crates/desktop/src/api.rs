@@ -85,6 +85,11 @@ pub struct FeedInfo {
     pub last_error: Option<ErrorCode>,
 }
 
+// The limits of the reader settings. The UI gets them as `readerLimits`.
+const SIZE: (f64, f64) = (14.0, 26.0);
+const WIDTH: (f64, f64) = (48.0, 90.0);
+const SPACING: (f64, f64) = (1.3, 2.0);
+
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[cfg_attr(test, derive(TS))]
 pub struct Settings {
@@ -101,9 +106,9 @@ pub struct Settings {
 impl Settings {
     pub fn clamped(mut self) -> Self {
         let reader = &mut self.reader;
-        reader.size = reader.size.clamp(14.0, 26.0);
-        reader.width = reader.width.clamp(48.0, 90.0);
-        reader.spacing = reader.spacing.clamp(1.3, 2.0);
+        reader.size = reader.size.clamp(SIZE.0, SIZE.1);
+        reader.width = reader.width.clamp(WIDTH.0, WIDTH.1);
+        reader.spacing = reader.spacing.clamp(SPACING.0, SPACING.1);
         self
     }
 }
@@ -143,11 +148,11 @@ pub enum Layout {
 pub struct ReaderSettings {
     #[cfg_attr(test, ts(inline))]
     pub font: Font,
-    /// In pixels, 14 to 26.
+    /// In pixels.
     pub size: f64,
-    /// In characters, 48 to 90.
+    /// In characters.
     pub width: f64,
-    /// Line height, 1.3 to 2.0.
+    /// Line height.
     pub spacing: f64,
     #[cfg_attr(test, ts(inline))]
     pub background: Background,
@@ -261,6 +266,12 @@ export type Inline =
         for declaration in types {
             file += &format!("export {declaration}\n\n");
         }
+        let limits = [("size", SIZE), ("width", WIDTH), ("spacing", SPACING)]
+            .map(|(name, (min, max))| format!("  {name}: [{min}, {max}],\n"));
+        file += &format!(
+            "export const readerLimits = {{\n{}}} as const;\n\n",
+            limits.concat()
+        );
         file + BLOCKS
     }
 

@@ -1,11 +1,9 @@
 import { expect, test } from "vitest";
-import en from "../src/locales/en.json";
-import es from "../src/locales/es.json";
-import pt from "../src/locales/pt.json";
+import { languages } from "../src/i18n";
 import { localeProblems } from "./locale-problems";
 
-test("the three languages have the same keys and placeholders", () => {
-  expect(localeProblems({ en, es, pt })).toEqual([]);
+test("all languages have the same keys and placeholders", () => {
+  expect(localeProblems(languages)).toEqual([]);
 });
 
 test("a missing key is reported in the language that lacks it", () => {

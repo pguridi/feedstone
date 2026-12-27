@@ -34,7 +34,7 @@ const em = (text: string): Inline => ({ Emphasis: inline(text) });
 const code = (text: string): Inline => ({ Code: text });
 const link = (url: string, text: Text): Inline => ({ Link: { url, text: inline(text) } });
 
-// `number` gives the real IDs.
+// `number` gives the real ID.
 const block = (kind: BlockKind): Block => ({ id: 0, kind });
 const p = (...text: (string | Inline)[]) => block({ Paragraph: { text: inline(text) } });
 const h = (level: number, text: Text) => block({ Heading: { level, text: inline(text) } });
@@ -50,24 +50,20 @@ const table = (header: string[], ...rows: Text[][]) => {
   return block({ Table: { rows: [cells(header, true), ...rows.map((row) => cells(row, false))] } });
 };
 
+/** Calls `visit` on every object inside a value, in reading order. */
+export function walk(value: unknown, visit: (object: Record<string, unknown>) => void) {
+  if (typeof value !== "object" || value === null) return;
+  if (!Array.isArray(value)) visit(value as Record<string, unknown>);
+  for (const inner of Object.values(value)) walk(inner, visit);
+}
+
 /** Gives each block its position, counting nested blocks in reading order. */
 function number(blocks: Block[]): Block[] {
   let next = 0;
-  const visit = ({ kind }: Block): Block => {
-    const id = next++;
-    if (typeof kind === "string") return { id, kind };
-    if ("List" in kind) {
-      const items = kind.List.items.map((item) => item.map(visit));
-      return { id, kind: { List: { ...kind.List, items } } };
-    }
-    if ("Quote" in kind) return { id, kind: { Quote: { blocks: kind.Quote.blocks.map(visit) } } };
-    if ("Collapsible" in kind) {
-      const inner = kind.Collapsible.blocks.map(visit);
-      return { id, kind: { Collapsible: { ...kind.Collapsible, blocks: inner } } };
-    }
-    return { id, kind };
-  };
-  return blocks.map(visit);
+  walk(blocks, (object) => {
+    if ("kind" in object) object.id = next++;
+  });
+  return blocks;
 }
 
 const START = Date.UTC(2026, 11, 27, 9, 30);

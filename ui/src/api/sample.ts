@@ -1,18 +1,12 @@
 import type { Api, ArticleView, Block, Card, ErrorCode, FeedInfo, Settings } from ".";
-import { type SampleArticle, sampleArticles, sampleFeeds } from "./sample-articles";
+import { type SampleArticle, sampleArticles, sampleFeeds, walk } from "./sample-articles";
+import { readerLimits } from "./types";
 
 const PAGE = 100;
 const PICKS = 10;
 
 const fail = (code: ErrorCode) => Promise.reject(code);
-const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
-
-/** Calls `visit` on every object inside a value, in reading order. */
-function walk(value: unknown, visit: (object: Record<string, unknown>) => void) {
-  if (typeof value !== "object" || value === null) return;
-  if (!Array.isArray(value)) visit(value as Record<string, unknown>);
-  for (const inner of Object.values(value)) walk(inner, visit);
-}
+const clamp = (value: number, [min, max]: readonly [number, number]) => Math.min(max, Math.max(min, value));
 
 /** The addresses and number of words in an article, which Rust works out in the real app. */
 function describe(blocks: Block[]) {
@@ -40,7 +34,7 @@ function describe(blocks: Block[]) {
  * To see a failure, add a feed whose address starts with its code: `https://too-large.example/`.
  */
 export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api {
-  const feeds: FeedInfo[] = sampleFeeds.map((feed) => ({ ...feed, unread: 0 }));
+  const feeds = sampleFeeds.map((feed) => ({ ...feed }));
   const removed = new Set<string>();
   const items = articles
     .map((article) => ({ ...article, read: false, saved: false, done: false }))
@@ -95,7 +89,7 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
     };
   }
 
-  const info = (feed: FeedInfo): FeedInfo => ({
+  const info = (feed: (typeof feeds)[number]): FeedInfo => ({
     ...feed,
     unread: items.filter((item) => item.feed === feed.id && isListed(item) && !item.read).length,
   });
@@ -146,7 +140,7 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
       const site = `${url.origin}/`;
       let feed = feeds.find((entry) => entry.site === site);
       if (!feed) {
-        feed = { id: site, title: url.hostname, site, important: false, unread: 0, lastError: null };
+        feed = { id: site, title: url.hostname, site, important: false, lastError: null };
         feeds.push(feed);
       }
       removed.delete(feed.id);
@@ -166,9 +160,9 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
         ...next,
         reader: {
           ...reader,
-          size: clamp(reader.size, 14, 26),
-          width: clamp(reader.width, 48, 90),
-          spacing: clamp(reader.spacing, 1.3, 2),
+          size: clamp(reader.size, readerLimits.size),
+          width: clamp(reader.width, readerLimits.width),
+          spacing: clamp(reader.spacing, readerLimits.spacing),
         },
       });
       return structuredClone(settings);

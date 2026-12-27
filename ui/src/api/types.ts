@@ -26,19 +26,25 @@ export type FeedInfo = { id: string, title: string, site: string | null, importa
 
 export type Settings = { language: "auto" | "en" | "es" | "pt", theme: "auto" | "light" | "dark", layout: "one_list" | "three_panes", reader: { font: "serif" | "serif_alt" | "sans" | "mono", 
 /**
- * In pixels, 14 to 26.
+ * In pixels.
  */
 size: number, 
 /**
- * In characters, 48 to 90.
+ * In characters.
  */
 width: number, 
 /**
- * Line height, 1.3 to 2.0.
+ * Line height.
  */
 spacing: number, background: "auto" | "white" | "sepia" | "night", }, };
 
 export type ErrorCode = "not_a_feed" | "invalid_link" | "blocked_address" | "not_found" | "network" | "timeout" | "too_large" | "refused" | "server" | "storage";
+
+export const readerLimits = {
+  size: [14, 26],
+  width: [48, 90],
+  spacing: [1.3, 2],
+} as const;
 
 export type Block = { id: number; kind: BlockKind };
 export type BlockKind =

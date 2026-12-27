@@ -4,6 +4,7 @@ import { tauriApi } from "./tauri";
 import type { ArticleView, FeedInfo, Home, Page, Settings } from "./types";
 
 export type * from "./types";
+export { readerLimits } from "./types";
 
 /** Everything the UI can ask for. A call that fails rejects with an `ErrorCode`. */
 export interface Api {

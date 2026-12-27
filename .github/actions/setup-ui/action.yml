@@ -1,0 +1,16 @@
+name: Set up the UI
+description: Installs pnpm, Node and the packages of ui/. Used by CI and by the build, so both have the same tools.
+
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      with:
+        package_json_file: ui/package.json
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 24
+        package-manager-cache: false
+    - run: pnpm install --frozen-lockfile
+      shell: bash
+      working-directory: ui
