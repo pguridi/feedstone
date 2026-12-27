@@ -8,7 +8,7 @@ use std::rc::Rc;
 use dom_smoothie::dom_query::{Element, NodeRef};
 use url::Url;
 
-use super::scan::{Scanner, Token, is_text_only};
+use super::scan::{Scanner, Token, closes_all};
 use super::{Document, NodeId, parse_page};
 use crate::blocks::{Block, BlockKind, Cell, Inline, VideoRef, number};
 
@@ -38,6 +38,7 @@ pub fn convert(doc: &Document, base: &Url, keep: &dyn Fn(NodeId) -> bool) -> Vec
         pictures: HashMap::new(),
         blocks: 0,
         full: false,
+        after_custom: false,
         scope: Scope::default(),
     };
     walk(
@@ -59,26 +60,60 @@ pub fn convert_html(html: &str, base: &Url) -> Vec<Block> {
 }
 
 /// The page as text with nothing but paragraph breaks, for pages that are not safe to parse.
-/// Character references stay as they are.
+/// Character references stay as they are. Deleted text and buttons are left out as in `convert`,
+/// but only where every one is closed.
 fn strip_tags(html: &str) -> String {
     let lower = html.to_ascii_lowercase();
+    let drops_deleted = closes_all(html, &lower, &DELETED);
+    let drops_buttons = closes_all(html, &lower, &["button"]);
     let mut scanner = Scanner::new(html, &lower);
     let mut out = String::new();
-    while let Some(token) = scanner.next(false) {
-        match token {
-            // Pieces of text joined together must not become a tag.
-            Token::Text(text) => out.push_str(&text.replace('<', "&lt;")),
-            Token::Start(tag) if is_text_only(tag.name) => {
-                scanner.skip_text_only(tag.name);
-            }
-            Token::Start(tag) | Token::End(tag) => {
-                if is_separate(tag.name) && !out.ends_with("<p>") {
-                    out.push_str("<p>");
+    // How many of these are open, and whether these are.
+    let (mut deleted, mut buttons) = (0_usize, 0_usize);
+    let (mut pre, mut heading) = (false, false);
+    let mut after_custom = false;
+    while let Some(token) = scanner.next_outside_text_only() {
+        let (tag, starts) = match token {
+            Token::Text(text) => {
+                if deleted == 0 && buttons == 0 {
+                    // Pieces of text joined together must not become a tag.
+                    out.push_str(&text.replace('<', "&lt;"));
+                    after_custom = false;
                 }
+                continue;
             }
+            Token::Start(tag) => (tag, true),
+            Token::End(tag) => (tag, false),
+        };
+        match tag.name {
+            "pre" => pre = starts,
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => heading = starts,
+            "button" if !starts => buttons = buttons.saturating_sub(1),
+            "button" if drops_buttons && !heading => buttons += 1,
+            name if DELETED.contains(&name) && !starts => deleted = deleted.saturating_sub(1),
+            name if DELETED.contains(&name) && drops_deleted && !pre => deleted += 1,
+            name if is_custom(name) => {
+                if starts && after_custom {
+                    out.push(' ');
+                }
+                after_custom = !starts;
+            }
+            _ => {}
+        }
+        if is_separate(tag.name) && !out.ends_with("<p>") {
+            out.push_str("<p>");
         }
     }
     out
+}
+
+/// Text that no longer holds. Blocks have no way to mark it, so it is left out, except in code.
+/// `parse_page` renames these tags when the page does not close them all.
+pub(super) const DELETED: [&str; 3] = ["del", "s", "strike"];
+
+/// Tags made up by the page. What they look like is unknown.
+fn is_custom(name: &str) -> bool {
+    name.contains('-')
 }
 
 /// Dropped with everything inside.
@@ -89,17 +124,13 @@ fn is_dropped(name: &str) -> bool {
             | "button"
             | "canvas"
             | "datalist"
-            // Text that no longer holds. Blocks have no way to mark it.
-            | "del"
             | "embed"
             | "head"
             | "input"
             | "noembed"
             | "noframes"
-            | "s"
             | "script"
             | "select"
-            | "strike"
             | "style"
             | "svg"
             | "template"
@@ -177,6 +208,7 @@ struct Scope {
     style: Style,
     heading: bool,
     noscript: bool,
+    pre: bool,
     /// Open frames that nest in the output.
     containers: usize,
     /// Index of the innermost figure in `Converter::frames`.
@@ -248,6 +280,7 @@ struct Leave {
     scope: Scope,
     quoted: bool,
     separate: bool,
+    custom: bool,
     frame: bool,
 }
 
@@ -303,6 +336,8 @@ struct Converter<'a> {
     blocks: usize,
     /// A block did not fit, so the rest of the page is left out.
     full: bool,
+    /// A custom tag ended and no text followed, so text in the next one needs a space.
+    after_custom: bool,
     scope: Scope,
 }
 
@@ -351,6 +386,7 @@ impl Converter<'_> {
             // Questions that open their answer.
             "button" => self.scope.heading,
             "script" => is_formula(&element),
+            name if DELETED.contains(&name) => self.scope.pre,
             _ => !is_dropped(name),
         };
         if !used || !(self.keep)(node.id) {
@@ -360,10 +396,14 @@ impl Converter<'_> {
             scope: self.scope,
             quoted: name == "q",
             separate: is_separate(name),
+            custom: is_custom(name),
             frame: false,
         };
         if leave.separate {
             self.flush();
+        }
+        if leave.custom && self.after_custom {
+            self.push_text(" ");
         }
         let shallow = depth < MAX_DEPTH;
         match name {
@@ -396,6 +436,7 @@ impl Converter<'_> {
                     "q" => self.push_text("“"),
                     "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => self.scope.heading = true,
                     "noscript" => self.scope.noscript = true,
+                    "pre" => self.scope.pre = true,
                     _ => {}
                 }
                 if shallow {
@@ -431,6 +472,7 @@ impl Converter<'_> {
             self.flush();
         }
         self.scope = leave.scope;
+        self.after_custom |= leave.custom;
     }
 
     fn format(&mut self, name: &str, element: &Element) {
@@ -748,6 +790,7 @@ impl Converter<'_> {
         if added.is_empty() {
             return;
         }
+        self.after_custom = false;
         match self.runs.last_mut() {
             Some(Run {
                 style,
@@ -902,14 +945,18 @@ impl Converter<'_> {
 /// The length of the part where a link has its host, if it has one.
 fn host_length(link: &str) -> usize {
     const ENDS: [char; 4] = ['/', '\\', '?', '#'];
-    let rest = match link.split_once(':') {
-        Some((scheme, rest)) if !scheme.contains(ENDS) => rest,
-        _ => link,
+    let (scheme, rest) = match link.split_once(':') {
+        Some((scheme, rest)) if !scheme.contains(ENDS) => (true, rest),
+        _ => (false, link),
     };
     // Line ends and tabs between the slashes are ignored.
-    let start = |c: char| matches!(c, '/' | '\\') || c.is_ascii_whitespace();
-    let rest = rest.trim_start_matches(start);
-    rest.find(ENDS).unwrap_or(rest.len())
+    let slash = |c: char| matches!(c, '/' | '\\');
+    let host = rest.trim_start_matches(|c: char| slash(c) || c.is_ascii_whitespace());
+    let slashes = rest[..rest.len() - host.len()].matches(slash).count();
+    if !scheme && slashes < 2 {
+        return 0;
+    }
+    host.find(ENDS).unwrap_or(host.len())
 }
 
 fn attribute<'a>(element: &'a Element, name: &str) -> Option<&'a str> {

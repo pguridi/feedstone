@@ -147,6 +147,19 @@ impl<'a> Scanner<'a> {
         None
     }
 
+    /// Like `next` for HTML read without a tree: tags that only hold text are skipped with their
+    /// content.
+    pub fn next_outside_text_only(&mut self) -> Option<Token<'a>> {
+        loop {
+            match self.next(false)? {
+                Token::Start(tag) if is_text_only(tag.name) => {
+                    self.skip_text_only(tag.name);
+                }
+                token => return Some(token),
+            }
+        }
+    }
+
     pub fn skip_all(&mut self) {
         self.position = self.html.len();
     }
@@ -158,6 +171,31 @@ pub(super) fn is_text_only(name: &str) -> bool {
         name,
         "script" | "style" | "title" | "textarea" | "xmp" | "iframe" | "noembed" | "noframes"
     )
+}
+
+/// Whether every one of these tags is closed later, each by its own name. A closing tag too many
+/// also counts as no.
+pub(super) fn closes_all(html: &str, lower: &str, names: &[&str]) -> bool {
+    let mut scanner = Scanner::new(html, lower);
+    let mut open = vec![0_usize; names.len()];
+    while let Some(token) = scanner.next_outside_text_only() {
+        let (tag, starts) = match token {
+            Token::Text(_) => continue,
+            Token::Start(tag) => (tag, true),
+            Token::End(tag) => (tag, false),
+        };
+        let Some(place) = names.iter().position(|name| *name == tag.name) else {
+            continue;
+        };
+        if starts {
+            open[place] += 1;
+        } else if open[place] == 0 {
+            return false;
+        } else {
+            open[place] -= 1;
+        }
+    }
+    open.iter().all(|&count| count == 0)
 }
 
 fn find(text: &str, from: usize, what: &str) -> Option<usize> {
