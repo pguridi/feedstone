@@ -143,6 +143,7 @@ test.each<[PageError, RegExp]>([
   ["not_found", /its page no longer exists/],
   ["refused", /the site did not provide it/],
   ["not_a_feed", /the site did not provide it/],
+  ["too_large", /its page is too large/],
   ["home_page", /its home page instead/],
   ["other_page", /another page instead/],
   ["not_a_page", /a file, such as a PDF/],

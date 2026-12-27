@@ -2,6 +2,7 @@
 
 use feedstone_core::{
     blocks::Block,
+    extract::ExtractError,
     home::InvalidCursor,
     pipeline::PipelineError,
     store::{FeedError, StoreError},
@@ -141,6 +142,9 @@ impl From<PipelineError> for PageError {
             PipelineError::NoLink | PipelineError::OtherSite => {
                 PageError::Error(ErrorCode::NotFound)
             }
+            PipelineError::Extract(ExtractError::TooLarge | ExtractError::TooDeep) => {
+                PageError::Error(ErrorCode::TooLarge)
+            }
             // The page has no article in it.
             PipelineError::Extract(_) => PageError::Error(ErrorCode::Refused),
             error => PageError::Error(error.into()),
@@ -197,7 +201,6 @@ mod tests {
 
     use feedstone_core::{
         blocks::{BlockKind, Cell, Inline, VideoRef},
-        extract::ExtractError,
         fetch::FetchError,
         settings::{SIZE, SPACING, Settings, WIDTH},
         sources::SourceError,
@@ -298,6 +301,7 @@ mod tests {
             (PipelineError::NoLink, "not_found"),
             (PipelineError::OtherSite, "not_found"),
             (ExtractError::NoArticle.into(), "refused"),
+            (ExtractError::TooLarge.into(), "too_large"),
             (FetchError::Timeout.into(), "timeout"),
             (PipelineError::HomePage, "home_page"),
             (PipelineError::OtherPage, "other_page"),

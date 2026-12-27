@@ -142,6 +142,7 @@
       "offline": "Falta o artigo completo: não foi possível acessar o site.",
       "missing": "Falta o artigo completo: a página dele não existe mais.",
       "withheld": "Falta o artigo completo: o site não o forneceu.",
+      "too_large": "Falta o artigo completo: a página dele é grande demais.",
       "home_page": "Falta o artigo completo: o site mostrou a página inicial no lugar dele.",
       "other_page": "Falta o artigo completo: o site mostrou outra página, talvez uma para entrar na conta.",
       "not_a_page": "O link leva a um arquivo, como um PDF. Abra o original para vê-lo.",
