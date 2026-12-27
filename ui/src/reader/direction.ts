@@ -35,9 +35,9 @@ export function textDirection(content: object, article: Direction): Direction {
 /** Undefined for a language that is not known. */
 function languageDirection(language: string): Direction | undefined {
   try {
-    const locale = new Intl.Locale(language);
-    const { script } = locale.maximize();
-    if (locale.language === "und" || !script) return undefined;
+    const { script } = new Intl.Locale(language).maximize();
+    // Checked in the text itself: not every version of Intl names the language "und".
+    if (/^und(-|$)/i.test(language) || !script) return undefined;
     return rtlScripts.includes(script) ? "rtl" : "ltr";
   } catch {
     return undefined;
