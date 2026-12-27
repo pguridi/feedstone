@@ -42,6 +42,11 @@ fn paragraphs(texts: &[&str]) -> String {
     texts.iter().map(|text| format!("<p>{text}</p>")).collect()
 }
 
+/// Enough text for `dom_smoothie` to choose it without what stands before it.
+fn long_text() -> String {
+    paragraphs(&[FIRST, MIDDLE, LAST]).repeat(2)
+}
+
 fn has(blocks: &[Block], wanted: fn(&BlockKind) -> bool) -> bool {
     blocks.iter().any(|block| wanted(&block.kind))
 }
@@ -84,7 +89,7 @@ fn keeps_code_and_images_between_paragraphs() {
 /// A page whose title and `introduction` stand apart from the text, so `dom_smoothie` alone
 /// loses them.
 fn with_introduction(introduction: &str) -> Extracted {
-    let text = paragraphs(&[FIRST, MIDDLE, LAST, FIRST, MIDDLE, LAST]);
+    let text = long_text();
     let html = format!(
         "<html><head><title>The harbour</title></head><body><h1>Example news</h1>\
          <div class='header'><h1>The harbour</h1>{introduction}</div>\
@@ -129,7 +134,7 @@ fn an_introduction_brings_nothing_from_the_rest_of_the_page() {
     let html = format!(
         "<body><h1>The harbour</h1><p>{POINT}</p><div class='text'>{}<p>Its area is \
          <math><mi>x</mi></math> today.</p></div><footer><math><mi>y</mi></math></footer></body>",
-        paragraphs(&[FIRST, MIDDLE, LAST, FIRST, MIDDLE, LAST])
+        long_text()
     );
     let found = page(&html).unwrap();
     let expected = format!("{POINT}\n{FIRST}\n");
@@ -272,7 +277,7 @@ fn an_introduction_keeps_its_place_in_the_page() {
     let html = format!(
         "<body><h1>The harbour</h1><div class='text'><img src='/boat.jpg' alt='A boat'>\
          <p>Short start.</p><div class='sidebar share'><p>{POINT}</p></div>{}</div></body>",
-        paragraphs(&[FIRST, MIDDLE, LAST, FIRST, MIDDLE, LAST])
+        long_text()
     );
     let alone = page_in(&html, Mode::SmoothieOnly).unwrap();
     assert!(!alone.text.contains(POINT), "{}", alone.text);
@@ -289,7 +294,7 @@ fn an_introduction_keeps_its_place_when_a_line_is_repeated() {
         "<body><h1>The harbour</h1><div class='text'><p>One.</p>\
          <div class='sidebar share'><p>{POINT}</p></div><p>Two.</p>\
          <div class='sidebar share'><p>One.</p></div>{}</div></body>",
-        paragraphs(&[FIRST, MIDDLE, LAST, FIRST, MIDDLE, LAST])
+        long_text()
     );
     let found = page(&html).unwrap();
     let expected = format!("One.\n{POINT}\nTwo.\n{FIRST}");
@@ -302,7 +307,7 @@ fn a_short_first_line_does_not_hide_the_introduction() {
     let html = format!(
         "<body><p>In short</p><h1>The harbour</h1><p>{POINT}</p>\
          <div class='text'><p>In short</p>{}</div></body>",
-        paragraphs(&[FIRST, MIDDLE, LAST, FIRST, MIDDLE, LAST])
+        long_text()
     );
     let found = page(&html).unwrap();
     let expected = format!("{POINT}\nIn short\n{FIRST}");
@@ -318,7 +323,7 @@ fn with_headings(title: &str, headings: &[(&str, &str)]) -> String {
     let html = format!(
         "<head><title>{title}</title></head><body><div class='header'>{headings}</div>\
          <div class='text'>{}</div></body>",
-        paragraphs(&[FIRST, MIDDLE, LAST, FIRST, MIDDLE, LAST])
+        long_text()
     );
     page(&html).unwrap().text
 }
@@ -342,23 +347,21 @@ fn an_h2_that_repeats_the_page_title_is_the_title() {
 
 #[test]
 fn an_h2_that_only_starts_the_page_title_is_not_the_title() {
-    for heading in ["<h2>The</h2>", "<h2>\u{2693}</h2>"] {
-        let more = "Another part of the introduction, which is long enough to be kept";
-        let headings = [("<h1>The harbour story</h1>", POINT), (heading, more)];
-        let text = with_headings("The harbour story", &headings);
-        assert!(text.starts_with(POINT), "{heading}: {text}");
-    }
     let more = "Another part of the introduction, which is long enough to be kept";
-    let headings = [
-        ("<h1>The harbour story</h1>", POINT),
-        ("<h2>\u{2693}</h2>", more),
-    ];
-    let text = with_headings("", &headings);
-    assert!(text.starts_with(POINT), "{text}");
+    for (title, heading) in [
+        ("The harbour story", "<h2>The</h2>"),
+        ("The harbour story", "<h2>\u{2693}</h2>"),
+        ("", "<h2>\u{2693}</h2>"),
+    ] {
+        let headings = [("<h1>The harbour story</h1>", POINT), (heading, more)];
+        let text = with_headings(title, &headings);
+        assert!(text.starts_with(POINT), "{title} {heading}: {text}");
+    }
 }
 
 #[test]
 fn a_photo_credit_after_its_image_is_not_an_introduction() {
+    let image = "<img src='/boat.jpg' alt='A boat'>";
     for credit in [
         "Heat in Rio de Janeiro on Friday. Foto: A. Person/Example Agency",
         "Peppers of many colours, some of them pink. example/Shutterstock",
@@ -368,19 +371,18 @@ fn a_photo_credit_after_its_image_is_not_an_introduction() {
         "The harbour after the storm, from the bridge. Photograph: A. Person",
         "The harbour after the storm, from the old bridge. A. Person/Getty Images",
     ] {
-        let image = "<img src='/boat.jpg' alt='A boat'>";
         let found = with_introduction(&format!("{image}<p>{credit}</p><p>{POINT}</p>"));
         assert!(!found.text.contains(credit), "{}", found.text);
         assert!(found.text.contains(POINT), "{}", found.text);
-        // Without the image, or without a credit, nobody can tell.
+        // Without the image, nobody can tell.
         let found = with_introduction(&format!("<p>{credit}</p>"));
         assert!(found.text.contains(credit), "{}", found.text);
-        let found = with_introduction(&format!("{image}<p>{POINT}</p>"));
-        assert!(found.text.contains(POINT), "{}", found.text);
     }
     let sentence = "Everybody in the town shared the same photo: a boat on top of a house";
-    let found = with_introduction(&format!("<img src='/boat.jpg'><p>{sentence}</p>"));
-    assert!(found.text.contains(sentence), "{}", found.text);
+    for text in [POINT, sentence] {
+        let found = with_introduction(&format!("{image}<p>{text}</p>"));
+        assert!(found.text.contains(text), "{}", found.text);
+    }
 }
 
 #[test]
@@ -533,6 +535,11 @@ fn hostile_pages_do_not_take_long() {
         ("lines", many("text<br><br>", 5_000)),
         ("one word", many("a", 200_000)),
         ("nested", many("<div>text, ", 400)),
+        ("no letters", many(". ", 400_000)),
+        (
+            "nested formulas",
+            format!("<pre>{}{}", many("<math>", 400), many("<!---->", 400_000)),
+        ),
     ];
     thread::scope(|scope| {
         for (name, html) in &pages {

@@ -102,7 +102,10 @@ pub fn extract(html: &str, url: &Url, mode: Mode) -> Result<Extracted, ExtractEr
     let mut blocks = found.map_or(vec![], |article| convert_html(&article.content, url));
     if mode == Mode::Both {
         let title = page.select("title").first().text();
-        let shown = convert(&page, url, &|id| !is_hidden(&page, id));
+        let formulas = formulas_with_hidden_parts(&page);
+        let shown = convert(&page, url, &|id| {
+            !formulas.contains(&id) && !page.tree.get(&id).is_some_and(|node| hides(&node))
+        });
         add_introduction(&mut blocks, shown, &title);
         drop_junk(&mut blocks);
         number(&mut blocks);
@@ -133,20 +136,22 @@ fn is_bot_check(page: &[Block], url: &Url) -> bool {
     if letters(&text).len() >= SHORT_ARTICLE {
         return false;
     }
+    // Each piece is reduced to letters once: a page can have millions of pieces without any.
     let is = |text: &str, notices: &[&str]| notices.iter().any(|notice| matches(text, notice));
     let host = letters(url.host_str().unwrap_or_default());
-    let mut rest = text.lines().filter(|line| letters(line) != host).peekable();
-    let only_short = rest.peek().is_some() && rest.all(|line| is(line, &SHORT_NOTICES));
-    only_short
-        || text
-            .lines()
-            .flat_map(|line| line.split(". "))
-            .any(|sentence| is(sentence, &NOTICES))
+    let rest: Vec<String> = text
+        .lines()
+        .map(letters)
+        .filter(|line| *line != host)
+        .collect();
+    let only_short = !rest.is_empty() && rest.iter().all(|line| is(line, &SHORT_NOTICES));
+    let sentences = text.lines().flat_map(|line| line.split(". "));
+    let mut sentences = sentences.map(letters).filter(|text| !text.is_empty());
+    only_short || sentences.any(|sentence| is(&sentence, &NOTICES))
 }
 
-/// Compares by letters and digits. One `*` in `pattern` stands for anything.
+/// Compares `text`, which is only letters and digits. One `*` in `pattern` stands for anything.
 fn matches(text: &str, pattern: &str) -> bool {
-    let text = letters(text);
     let Some((start, end)) = pattern.split_once('*') else {
         return text == letters(pattern);
     };
@@ -178,7 +183,8 @@ fn add_introduction(article: &mut Vec<Block>, page: Vec<Block>, title: &str) {
         return;
     };
 
-    let before = article.iter().take_while(|block| !starts(block, &first));
+    let start = article.iter().position(|block| starts(block, &first));
+    let before = &article[..start.unwrap_or_default()];
     let mut places = places(before, &page[..end]).into_iter().peekable();
     let mut known: HashSet<String> = text.lines().map(letters).collect();
     let mut after_image = false;
@@ -200,11 +206,11 @@ fn add_introduction(article: &mut Vec<Block>, page: Vec<Block>, title: &str) {
 }
 
 /// Where each of `blocks` is in `page`. One that is not there gets the place of the next.
-fn places<'a>(blocks: impl Iterator<Item = &'a Block>, page: &[Block]) -> Vec<usize> {
+fn places(blocks: &[Block], page: &[Block]) -> Vec<usize> {
     let key = |block: &Block| {
         let text = match &block.kind {
             BlockKind::Image { src, .. } => src.to_string(),
-            _ => letters(&text_of(block)),
+            _ => letters_of(block),
         };
         (discriminant(&block.kind), text)
     };
@@ -214,22 +220,14 @@ fn places<'a>(blocks: impl Iterator<Item = &'a Block>, page: &[Block]) -> Vec<us
     }
     // From the end, because the same text may also stand above the title.
     let mut next = page.len();
-    let mut places: Vec<usize> = blocks
-        .map(key)
-        .collect::<Vec<_>>()
-        .iter()
-        .rev()
-        .map(|key| {
-            let same = found.get_mut(key);
-            let last = same.and_then(|same| {
-                while same.pop_if(|place| *place >= next).is_some() {}
-                same.pop()
-            });
-            next = last.unwrap_or(next);
-            next
-        })
-        .collect();
-    places.reverse();
+    let mut places = vec![next; blocks.len()];
+    for (place, block) in places.iter_mut().zip(blocks).rev() {
+        if let Some(same) = found.get(&key(block)) {
+            let before = same.partition_point(|place| *place < next);
+            next = same[..before].last().copied().unwrap_or(next);
+        }
+        *place = next;
+    }
     places
 }
 
@@ -257,25 +255,38 @@ fn is_credit(block: &Block) -> bool {
     text.len() < MAX_CREDIT && CREDITS.iter().any(|credit| text.contains(credit))
 }
 
-/// Whether the page hides an element with everything inside. Style sheets are not read.
-fn is_hidden(page: &Document, id: NodeId) -> bool {
-    let Some(node) = page.tree.get(&id) else {
-        return false;
-    };
-    // A formula is read at once, so `convert` does not ask about its parts.
-    hides(&node) || node.has_name("math") && node.descendants_it().any(|part| hides(&part))
+/// The outermost formulas with a hidden part. `convert` reads a formula at once, without asking
+/// about its parts, so the whole formula is left out.
+fn formulas_with_hidden_parts(page: &Document) -> HashSet<NodeId> {
+    let mut hidden = HashSet::new();
+    let mut inner = HashSet::new();
+    for formula in page.select("math").nodes() {
+        // Its parts were looked at already.
+        if inner.contains(&formula.id) {
+            continue;
+        }
+        for part in formula.descendants_it() {
+            if part.has_name("math") {
+                inner.insert(part.id);
+            }
+            if hides(&part) {
+                hidden.insert(formula.id);
+            }
+        }
+    }
+    hidden
 }
 
+/// Whether an element is hidden with everything inside. Style sheets are not read.
 fn hides(node: &NodeRef) -> bool {
     let is = |name: &str, wanted: &str| {
         node.attr(name)
             .is_some_and(|value| value.trim().eq_ignore_ascii_case(wanted))
     };
-    node.is_element()
-        && (node.has_attr("hidden")
-            || is("aria-hidden", "true")
-            || node.has_name("dialog") && !node.has_attr("open")
-            || node.attr("style").is_some_and(|style| style_hides(&style)))
+    node.has_attr("hidden")
+        || is("aria-hidden", "true")
+        || node.has_name("dialog") && !node.has_attr("open")
+        || node.attr("style").is_some_and(|style| style_hides(&style))
 }
 
 fn style_hides(style: &str) -> bool {
@@ -287,19 +298,22 @@ fn style_hides(style: &str) -> bool {
     }
     plain.push_str(rest);
     plain.to_ascii_lowercase().split(';').any(|rule| {
-        let Some((name, value)) = rule.split_once(':') else {
-            return false;
-        };
-        let value = value.split('!').next().unwrap_or_default().trim();
-        matches!(
-            (name.trim(), value),
-            ("display", "none") | ("visibility", "hidden" | "collapse")
-        )
+        rule.split_once(':').is_some_and(|(name, value)| {
+            let value = value.split_once('!').map_or(value, |(value, _)| value);
+            matches!(
+                (name.trim(), value.trim()),
+                ("display", "none") | ("visibility", "hidden" | "collapse")
+            )
+        })
     })
 }
 
 fn text_of(block: &Block) -> String {
     plain_text(from_ref(block))
+}
+
+fn letters_of(block: &Block) -> String {
+    letters(&text_of(block))
 }
 
 fn is_long(letters: &str) -> bool {
@@ -334,7 +348,7 @@ impl Title {
         match &block.kind {
             BlockKind::Heading { level: 1, .. } => true,
             BlockKind::Heading { level: 2, .. } => {
-                let text = letters(&text_of(block));
+                let text = letters_of(block);
                 let (all, cuts) = (&self.letters, &self.cuts);
                 !text.is_empty()
                     && (text == *all
@@ -381,7 +395,7 @@ static JUNK: LazyLock<HashSet<String>> = LazyLock::new(|| {
 fn drop_junk(blocks: &mut Vec<Block>) {
     blocks.retain_mut(|block| match &mut block.kind {
         BlockKind::Paragraph { .. } | BlockKind::Heading { .. } => {
-            !JUNK.contains(&letters(&text_of(block)))
+            !JUNK.contains(&letters_of(block))
         }
         BlockKind::List { items, .. } => {
             items.iter_mut().for_each(drop_junk);
