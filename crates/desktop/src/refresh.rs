@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use feedstone_core::{pipeline, store::FetchState};
+use feedstone_core::pipeline;
 use jiff::{SignedDuration, Timestamp};
 use tauri::{
     AppHandle, Runtime,
@@ -47,7 +47,8 @@ pub enum Which {
     All,
 }
 
-/// When each feed was last fetched. Whoever holds it refreshes, so one refresh runs at a time.
+/// When each feed was last fetched. A refresh holds it, so one runs at a time. Adding a feed that is
+/// already there holds it too.
 #[derive(Default)]
 pub struct Refreshes(Mutex<HashMap<Uuid, Instant>>);
 
@@ -61,8 +62,6 @@ impl Refreshes {
 /// What came of fetching a feed.
 struct Fetched {
     feed: Uuid,
-    /// The state before.
-    before: FetchState,
     reached: bool,
 }
 
@@ -107,9 +106,9 @@ impl Backend {
                 continue;
             }
             if which == Which::All || pipeline::is_due(&state, now) {
-                due.push((feed.id, state));
-            } else if state.last_error.is_none() {
-                others.push((feed.id, state));
+                due.push(feed.id);
+            } else if state.last_error.is_none() && others.len() < PROBES {
+                others.push(feed.id);
             }
         }
         if due.is_empty() {
@@ -120,13 +119,12 @@ impl Backend {
         let is_offline = |fetched: &[Fetched]| !fetched.iter().any(|feed| feed.reached);
         let mut fetched = self.fetch(due).await;
         if is_offline(&fetched) {
-            others.truncate(PROBES);
             fetched.extend(self.fetch(others).await);
-        }
-        if is_offline(&fetched) {
-            for Fetched { feed, before, .. } in &fetched {
-                // A feed that was removed meanwhile has no state to mend.
-                let _ = pipeline::forgive_failure(*feed, before, &self.store);
+            if is_offline(&fetched) {
+                for Fetched { feed, .. } in &fetched {
+                    // A feed that was removed meanwhile has no state to mend.
+                    let _ = pipeline::forgive_failure(*feed, &self.store);
+                }
             }
         }
         last.extend(fetched.iter().map(|fetched| (fetched.feed, started)));
@@ -137,9 +135,9 @@ impl Backend {
     }
 
     /// Fetches feeds, and tells the UI of new articles meanwhile, because one feed can take long.
-    async fn fetch(&self, feeds: Vec<(Uuid, FetchState)>) -> Vec<Fetched> {
+    async fn fetch(&self, feeds: Vec<Uuid>) -> Vec<Fetched> {
         let news = Arc::new(AtomicBool::new(false));
-        let fetching = for_each(feeds, |(feed, before)| {
+        let fetching = for_each(feeds, |feed| {
             let (fetcher, store, news) = (self.fetcher.clone(), self.store.clone(), news.clone());
             async move {
                 // The store keeps the error.
@@ -151,11 +149,7 @@ impl Backend {
                     news.store(true, Ordering::Relaxed);
                 }
                 let reached = pipeline::was_reached(&refreshed);
-                Fetched {
-                    feed,
-                    before,
-                    reached,
-                }
+                Fetched { feed, reached }
             }
         });
         let telling = async {

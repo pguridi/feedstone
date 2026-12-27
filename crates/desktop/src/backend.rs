@@ -11,8 +11,8 @@ use std::{
 use feedstone_core::{
     fetch::{Fetcher, is_web},
     images::{Image, Images},
-    pipeline::{load_full, subscribe},
-    store::{Article, ContentSource, Feed, Store, StoreError},
+    pipeline::{is_paused, load_full, subscribe},
+    store::{Article, ContentSource, Store, StoreError},
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use tauri::{
@@ -151,22 +151,31 @@ impl Backend {
         if !is_web(&link) {
             return Err(ErrorCode::InvalidLink);
         }
-        let stored = |is_it: &dyn Fn(&Feed) -> bool| -> Result<Option<FeedInfo>, ErrorCode> {
-            let mut feeds = self.store.feed_infos()?.into_iter();
-            Ok(feeds.find(|info| is_it(&info.feed)).map(FeedInfo::from))
-        };
         // A refresh may be fetching a feed that is already there, and it can take long. The link of
         // a page that leads to such a feed can still fetch it a second time, which does no harm.
-        let mut _turn = None;
-        if let Some(present) = stored(&|feed| feed.url == link)? {
-            _turn = self.refreshes.try_start();
-            if _turn.is_none() {
-                return Ok(present);
+        let mut turn = None;
+        let present = self
+            .store
+            .feeds()?
+            .into_iter()
+            .find(|feed| feed.url == link);
+        if let Some(present) = present {
+            turn = self.refreshes.try_start();
+            let state = self.store.fetch_state(present.id)?;
+            if turn.is_none() || is_paused(&state, Timestamp::now()) {
+                return self.feed(present.id);
             }
         }
         let feed = subscribe(&link, &self.fetcher, &self.store).await?;
+        drop(turn);
         self.changed();
-        stored(&|stored| stored.id == feed)?.ok_or(ErrorCode::NotFound)
+        self.feed(feed)
+    }
+
+    fn feed(&self, id: Uuid) -> Result<FeedInfo, ErrorCode> {
+        let mut feeds = self.store.feed_infos()?.into_iter();
+        let feed = feeds.find(|info| info.feed.id == id);
+        feed.map(FeedInfo::from).ok_or(ErrorCode::NotFound)
     }
 
     /// Answers with what is stored and marks it read. When that is an excerpt, its page is loaded
@@ -180,8 +189,10 @@ impl Backend {
     ) -> Result<ArticleView, ErrorCode> {
         let mut article = self.article(id)?;
         let id = article.id;
-        // Reading matters more than remembering it.
-        let _ = self.store.mark_read(id);
+        if asked {
+            // Reading matters more than remembering it.
+            let _ = self.store.mark_read(id);
+        }
         if self.starts_loading(&article, asked) {
             let this = self.clone();
             let loading = spawn(this.load_page(id));
@@ -202,11 +213,8 @@ impl Backend {
             return false;
         }
         let mut pages = lock(&self.pages);
-        let starts = match pages.get(&article.id) {
-            None => true,
-            Some(None) => false,
-            Some(Some(_)) => asked,
-        };
+        let last = pages.get(&article.id);
+        let starts = last.is_none_or(|error| asked && error.is_some());
         if starts {
             pages.insert(article.id, None);
         }

@@ -183,14 +183,14 @@ pub fn was_reached(refreshed: &Result<Refresh, PipelineError>) -> bool {
     !matches!(refreshed, Err(PipelineError::Fetch(error)) if unreached.contains(error))
 }
 
-/// Takes back the failure of a feed that was not reached, because no other feed was either: this
-/// computer is offline. `before` is the state before the refresh. The error stays, and the feed is
-/// due again soon.
-pub fn forgive_failure(feed: Uuid, before: &FetchState, s: &Store) -> Result<(), StoreError> {
+/// Takes back the failure that `refresh` has just stored for a feed that was not reached, because no
+/// other feed was either: this computer is offline. The error stays, and the feed is due again soon.
+pub fn forgive_failure(feed: Uuid, s: &Store) -> Result<(), StoreError> {
+    let state = s.fetch_state(feed)?;
     let state = FetchState {
-        failures: before.failures,
-        next_at: Some(Timestamp::now() + OFFLINE_WAIT),
-        ..s.fetch_state(feed)?
+        failures: state.failures.saturating_sub(1),
+        next_at: Some(after(OFFLINE_WAIT)),
+        ..state
     };
     s.set_fetch_state(feed, &state)
 }
@@ -375,7 +375,7 @@ fn scheduled(state: FetchState, error: Option<FeedError>, asked: Option<Duration
     FetchState {
         last_error: error,
         next_at: Some(next_fetch(failures, asked)),
-        paused_until: asked.map(|asked| Timestamp::now() + asked.min(MAX_WAIT)),
+        paused_until: asked.map(after),
         failures,
         ..state
     }
@@ -384,7 +384,10 @@ fn scheduled(state: FetchState, error: Option<FeedError>, asked: Option<Duration
 /// 30 minutes from now, doubled for each failure after the first. A server can ask for more.
 fn next_fetch(failures: u32, asked: Option<Duration>) -> Timestamp {
     let doublings = failures.saturating_sub(1).min(10);
-    let wait = (INTERVAL * 2_u32.pow(doublings)).max(asked.unwrap_or_default());
+    after((INTERVAL * 2_u32.pow(doublings)).max(asked.unwrap_or_default()))
+}
+
+fn after(wait: Duration) -> Timestamp {
     Timestamp::now() + wait.min(MAX_WAIT)
 }
 

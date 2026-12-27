@@ -30,15 +30,18 @@ fn setup(text: &str) -> (Setup, String) {
     (setup, article)
 }
 
-fn open(setup: &Setup, article: &str) -> Value {
-    let args = json!({ "id": article, "asked": true });
+fn view(setup: &Setup, article: &str, asked: bool) -> Value {
+    let args = json!({ "id": article, "asked": asked });
     setup.call("open_article", args).unwrap()
+}
+
+fn open(setup: &Setup, article: &str) -> Value {
+    view(setup, article, true)
 }
 
 /// What the UI does when it hears that something changed.
 fn look_again(setup: &Setup, article: &str) -> Value {
-    let args = json!({ "id": article, "asked": false });
-    setup.call("open_article", args).unwrap()
+    view(setup, article, false)
 }
 
 /// Opens an article, and waits until the UI hears that its page arrived or failed.

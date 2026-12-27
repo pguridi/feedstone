@@ -4,7 +4,7 @@ mod common;
 
 use std::{collections::BTreeSet, fs, path::Path};
 
-use common::read;
+use common::{read, read_text};
 use serde_json::json;
 
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
@@ -102,8 +102,7 @@ fn the_app_is_described_for_macos() {
 #[test]
 fn the_finished_app_uses_its_protections() {
     let source = |file: &str| {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(file);
-        let text = fs::read_to_string(path).unwrap();
+        let text = read_text(&format!("src/{file}"));
         let code = text.lines().filter(|line| !line.trim().starts_with("//"));
         code.collect::<Vec<_>>().join("\n")
     };

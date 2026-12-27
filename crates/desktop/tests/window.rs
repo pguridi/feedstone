@@ -10,13 +10,13 @@ fn main() {}
 fn main() {
     use std::{process, thread};
 
+    use wiremock::MockServer;
+
     let folder = common::Folder::new();
     // Tests are development builds, whose window opens the address of Vite. When Vite itself runs,
     // its page is as good.
     let vite = std::net::TcpListener::bind("127.0.0.1:5173").ok();
-    if let Some(vite) = vite {
-        thread::spawn(move || macos::serve(&vite));
-    }
+    let _vite = vite.map(|vite| macos::serve(MockServer::builder().listener(vite)));
     let mut app =
         feedstone_desktop::build(tauri::Builder::default(), common::options(&folder.0)).unwrap();
     // No icon in the Dock, and the keyboard stays with whoever uses this computer.
@@ -33,32 +33,22 @@ fn main() {
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use std::{
-        io::{Read, Write},
-        net::TcpListener,
-        sync::mpsc,
-        thread,
-        time::Duration,
-    };
+    use std::{sync::mpsc, thread, time::Duration};
 
     use serde_json::{Value, json};
     use tauri::{AppHandle, Manager, WebviewWindow};
+    use wiremock::{Mock, MockServer, MockServerBuilder, matchers::any};
 
-    use super::common::until;
+    use super::common::{html, until, wait};
 
-    /// Answers every request with an empty page.
-    pub fn serve(listener: &TcpListener) {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            let _ = stream.read(&mut [0; 4096]);
-            let page = "<!doctype html><title>test</title>";
-            let length = page.len();
-            let _ = write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {length}\r\n\
-                 Connection: close\r\n\r\n{page}"
-            );
-        }
+    /// A site where every address is an empty page.
+    pub fn serve(site: MockServerBuilder) -> MockServer {
+        wait(async {
+            let site = site.start().await;
+            let page = Mock::given(any()).respond_with(html("<!doctype html>"));
+            page.mount(&site).await;
+            site
+        })
     }
 
     /// What a script in the page gives. Null when the page does not answer.
@@ -95,12 +85,8 @@ mod macos {
         assert_eq!(app.webview_windows().len(), 1);
 
         // An address of this computer, where a page would open at once if it were allowed.
-        let other = TcpListener::bind("127.0.0.1:0").unwrap();
-        let leave = format!(
-            "location.href = 'http://{}/'; 0",
-            other.local_addr().unwrap()
-        );
-        thread::spawn(move || serve(&other));
+        let other = serve(MockServer::builder());
+        let leave = format!("location.href = '{}/'; 0", other.uri());
         ask(&window, &leave);
         thread::sleep(Duration::from_secs(1));
         assert_eq!(ask(&window, place), home, "the page left the app");

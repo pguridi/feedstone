@@ -216,13 +216,8 @@ fn a_dead_feed_waits_longer_each_time_also_when_only_it_is_due() {
     let (setup, states) = feeds(&["/dead", "/alive"]);
     setup.serve("/dead", unreachable());
     setup.call("refresh", json!({})).unwrap();
-    let id = setup.call("feeds", json!({})).unwrap();
-    let dead = id
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|f| f["title"] == "/dead");
-    let dead = dead.unwrap()["id"].as_str().unwrap().parse().unwrap();
+    // Feeds are in the order in which they were added.
+    let dead = setup.store().feeds().unwrap()[0].id;
     assert_eq!(states(&setup)[0].failures, 1);
     assert_eq!(minutes_left(&states(&setup)[0]), 30);
 
@@ -251,6 +246,8 @@ fn a_feed_that_asked_for_a_pause_gets_it_also_on_request() {
     for _ in 0..3 {
         assert_eq!(setup.call("refresh", json!({})), Ok(json!(null)));
     }
+    let added = setup.call("add_feed", json!({ "link": setup.url("/busy") }));
+    assert_eq!(added.unwrap()["title"], "/busy");
     assert_eq!(setup.hits("/busy"), before.0 + 1);
     assert_eq!(setup.hits("/other"), before.1 + 3);
     assert_eq!(minutes_left(&states(&setup)[0]), 60);

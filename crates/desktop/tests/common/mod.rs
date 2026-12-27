@@ -212,11 +212,15 @@ pub fn item(title: &str, link: &str, text: &str) -> String {
     )
 }
 
+/// Reads a file, with its path from the folder of the crate.
+pub fn read_text(file: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
+    fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
 /// Reads a JSON file, with its path from the folder of the crate.
 pub fn read(file: &str) -> Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
-    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    serde_json::from_str(&text).unwrap()
+    serde_json::from_str(&read_text(file)).unwrap()
 }
 
 /// Calls a command the way the page at `url` does.

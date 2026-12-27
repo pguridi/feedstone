@@ -1374,7 +1374,7 @@ async fn a_failure_while_offline_is_forgiven() {
     let refreshed = site.refresh(feed).await;
     assert!(!was_reached(&refreshed));
     assert_eq!(site.state(feed).failures, 3);
-    forgive_failure(feed, &before, &site.store).unwrap();
+    forgive_failure(feed, &site.store).unwrap();
     let state = site.state(feed);
     assert_eq!((state.failures, state.etag), (2, before.etag));
     assert_eq!(state.last_error, Some(FeedError::Network));

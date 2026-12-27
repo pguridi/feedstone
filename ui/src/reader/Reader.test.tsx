@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 import type { Api, ArticleView, ErrorCode, PageError } from "@/api";
 import i18n from "@/i18n";
-import { article, block, link, p, showReader, text } from "./testing";
+import { article, block, image, link, p, showReader, text } from "./testing";
 
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -329,7 +329,7 @@ test("only the user asks for a page again, not a change", async () => {
 });
 
 test("the full page brings its own picture, not that of the excerpt", async () => {
-  const picture = (src: string) => ({ images: [src], blocks: [block({ Image: { src, alt: "A pier", caption: [] } })] });
+  const picture = (src: string) => ({ images: [src], blocks: [image(src, "A pier")] });
   const { changed, answer } = await live(picture("https://a.example/thumb.png"));
   const thumb = screen.getByRole("img").getAttribute("src");
   await changed();
@@ -339,7 +339,7 @@ test("the full page brings its own picture, not that of the excerpt", async () =
 
 test("a picture that came too late for the old article is tried again in the new one", async () => {
   const src = "https://a.example/pier.png";
-  const blocks = [block({ Image: { src, alt: "A pier", caption: [] } })];
+  const blocks = [image(src, "A pier")];
   const { changed, answer } = await live({ blocks, images: [src] });
   fireEvent.error(screen.getByRole("img"));
   expect(screen.queryByRole("img")).toBeNull();
