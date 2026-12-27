@@ -6,6 +6,7 @@ mod migrations;
 
 use std::path::Path;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use jiff::Timestamp;
@@ -41,9 +42,20 @@ fn not_found(error: rusqlite::Error) -> StoreError {
     }
 }
 
+/// How many rows a list left out because they are damaged.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Skipped {
+    /// By the last call of `latest`.
+    pub articles: usize,
+    /// By the last call of `feeds`.
+    pub feeds: usize,
+}
+
 /// The database. Its methods block, and run one at a time.
 pub struct Store {
     conn: Mutex<Connection>,
+    skipped_articles: AtomicUsize,
+    skipped_feeds: AtomicUsize,
 }
 
 impl Store {
@@ -53,6 +65,7 @@ impl Store {
     }
 
     fn open_with(path: &Path, migrations: &[&str]) -> Result<Store, StoreError> {
+        make_private(path);
         let mut conn = Connection::open(path)?;
         // Room for every statement of this module. The default is 16.
         conn.set_prepared_statement_cache_capacity(32);
@@ -69,13 +82,72 @@ impl Store {
         )?;
         Ok(Store {
             conn: Mutex::new(conn),
+            skipped_articles: AtomicUsize::new(0),
+            skipped_feeds: AtomicUsize::new(0),
         })
+    }
+
+    /// What the lists left out. It says nothing about the content, so it can be logged.
+    pub fn skipped(&self) -> Skipped {
+        Skipped {
+            articles: self.skipped_articles.load(Ordering::Relaxed),
+            feeds: self.skipped_feeds.load(Ordering::Relaxed),
+        }
     }
 
     fn conn(&self) -> MutexGuard<'_, Connection> {
         // A panic elsewhere left no half-made change: an open transaction rolls back.
         self.conn.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// Lets only the file's owner read it, and creates it when it is missing. SQLite gives the files it
+/// keeps beside a database the same permissions. A failure is left to SQLite, which opens the file
+/// next. On Windows, the user's own folders are private already.
+fn make_private(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::fs::{OpenOptions, Permissions, set_permissions};
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+        let mut options = OpenOptions::new();
+        let _ = options.write(true).create_new(true).mode(0o600).open(path);
+        let _ = set_permissions(path, Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+/// `None` for a value that is damaged. Any other error stays one.
+fn readable<T>(value: rusqlite::Result<T>) -> rusqlite::Result<Option<T>> {
+    use rusqlite::Error::{
+        FromSqlConversionFailure, IntegralValueOutOfRange, InvalidColumnType, Utf8Error,
+    };
+    match value {
+        Ok(value) => Ok(Some(value)),
+        Err(
+            FromSqlConversionFailure(..)
+            | IntegralValueOutOfRange(..)
+            | InvalidColumnType(..)
+            | Utf8Error(..),
+        ) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Collects the rows that can be read, and counts the others.
+fn collect_readable<T>(
+    rows: impl Iterator<Item = rusqlite::Result<T>>,
+) -> rusqlite::Result<(Vec<T>, usize)> {
+    let mut skipped = 0;
+    let mut found = Vec::new();
+    for row in rows {
+        match readable(row)? {
+            Some(row) => found.push(row),
+            None => skipped += 1,
+        }
+    }
+    Ok((found, skipped))
 }
 
 /// An ID as its 16 bytes.

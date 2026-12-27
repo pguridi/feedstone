@@ -54,7 +54,8 @@ CREATE TABLE article_tag (
     PRIMARY KEY (article_id, source, position)
 ) STRICT, WITHOUT ROWID;
 
--- One entry in one feed. Several items may lead to the same article.
+-- One entry in one feed. Several items may lead to the same article. An ID that its feed used again
+-- for another story has an item for each.
 CREATE TABLE item (
     -- Grows with each new item, so the highest of an article is the one its feed uses now.
     id              INTEGER PRIMARY KEY,
@@ -65,11 +66,13 @@ CREATE TABLE item (
     normalized_link TEXT,
     -- The title without case and repeated spaces. Null when there is none.
     title_key       TEXT,
+    -- When the feed says that it was published.
+    published       TEXT,
     -- Of the feed's last entry, link included.
-    fingerprint     INTEGER NOT NULL,
-    UNIQUE (feed_id, item_key)
+    fingerprint     INTEGER NOT NULL
 ) STRICT;
-CREATE INDEX item_by_link ON item (feed_id, normalized_link, title_key);
+CREATE INDEX item_by_key ON item (feed_id, item_key);
+CREATE INDEX item_by_link ON item (feed_id, normalized_link, title_key, published);
 CREATE INDEX item_by_article ON item (article_id);
 
 -- Facts about the user. `deleted_at` marks a deletion, so that it can be synced.

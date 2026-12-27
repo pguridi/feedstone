@@ -1,13 +1,14 @@
 //! Queries for feeds, subscriptions and fetch state.
 
 use std::fmt;
+use std::sync::atomic::Ordering;
 
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension, Row, TransactionBehavior, params};
 use url::Url;
 use uuid::Uuid;
 
-use super::{Id, Link, Store, StoreError, Time, not_found};
+use super::{Id, Link, Store, StoreError, Time, collect_readable, not_found};
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Feed {
@@ -87,8 +88,9 @@ impl Store {
     pub fn feeds(&self) -> Result<Vec<Feed>, StoreError> {
         let conn = self.conn();
         let mut statement = conn.prepare("SELECT id, url, title FROM feed ORDER BY id")?;
-        let feeds = statement.query_map([], Feed::from_row)?;
-        Ok(feeds.collect::<Result<_, _>>()?)
+        let (feeds, skipped) = collect_readable(statement.query_map([], Feed::from_row)?)?;
+        self.skipped_feeds.store(skipped, Ordering::Relaxed);
+        Ok(feeds)
     }
 
     /// The feed's fetch state, which is the default until one is set.
