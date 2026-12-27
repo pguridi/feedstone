@@ -98,6 +98,7 @@ All types derive `Serialize`, `Deserialize`, `Clone`, `Debug`, `PartialEq`. `Nod
 | `<object data="x.svg">\forall</object>` | text `\forall`: the object gives nothing, what is inside it is converted |
 | `<img data-src="/a.jpg"><noscript><img src="/a.jpg"></noscript>` | one `Image` |
 | `<del>`, `<s>`, `<strike>` | nothing, because blocks cannot mark text as deleted. Their text stays inside `<pre>`, and everywhere when the page does not close all of them |
+| `<div><del><p>old</del><p>new</div>`, also with `<s>`, `<strike>` and `<button>` | text `old`, `new`. One that holds a paragraph, heading, list, quote, table or `<pre>` is kept, because HTML may have ignored its closing tag |
 | `<x-p>one.</x-p><x-p>two.</x-p>` | text `one. two.` |
 | `<script type="math/tex">x^2</script>` | `Code("x^2")` |
 | `<a href="javascript:alert(1)">t</a>`, also `data:`, `file:` and `JaVaScRiPt:` with a leading tab | text `t`, no link |

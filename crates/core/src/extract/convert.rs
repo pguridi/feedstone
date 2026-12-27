@@ -60,8 +60,8 @@ pub fn convert_html(html: &str, base: &Url) -> Vec<Block> {
 }
 
 /// The page as text with nothing but paragraph breaks, for pages that are not safe to parse.
-/// Character references stay as they are. Deleted text and buttons are left out as in `convert`,
-/// but only where every one is closed.
+/// Character references stay as they are. Deleted text and buttons are left out, even
+/// around whole blocks, but only where every one is closed.
 fn strip_tags(html: &str) -> String {
     let lower = html.to_ascii_lowercase();
     let drops_deleted = closes_all(html, &lower, &DELETED);
@@ -107,7 +107,8 @@ fn strip_tags(html: &str) -> String {
     out
 }
 
-/// Text that no longer holds. Blocks have no way to mark it, so it is left out, except in code.
+/// Text that no longer holds. Blocks have no way to mark it, so it is left out, except in code or
+/// around whole paragraphs and other blocks.
 /// `parse_page` renames these tags when the page does not close them all.
 pub(super) const DELETED: [&str; 3] = ["del", "s", "strike"];
 
@@ -384,9 +385,9 @@ impl Converter<'_> {
         let name: &str = &element.name.local;
         let used = match name {
             // Questions that open their answer.
-            "button" => self.scope.heading,
+            "button" => self.scope.heading || holds_block(node, &self.budget),
             "script" => is_formula(&element),
-            name if DELETED.contains(&name) => self.scope.pre,
+            name if DELETED.contains(&name) => self.scope.pre || holds_block(node, &self.budget),
             _ => !is_dropped(name),
         };
         if !used || !(self.keep)(node.id) {
@@ -423,7 +424,7 @@ impl Converter<'_> {
             // KaTeX repeats the formula for display.
             "span" if element.has_class("katex-html") => {}
             "pre" if shallow && !self.only_text() => {
-                let code = code(node, self.keep);
+                let code = code(node, self.keep, &self.budget);
                 if !code.trim().is_empty() {
                     self.add(BlockKind::Code {
                         language: language(node, &self.budget),
@@ -1025,6 +1026,34 @@ fn formula(math: NodeRef, budget: &Budget) -> String {
     source.unwrap_or(math).text().trim().to_owned()
 }
 
+/// Whether text that is normally dropped may be more than the page meant. HTML ignores a closing
+/// tag in the wrong place, and then the rest of the article is inside. Also says yes when the work
+/// runs out, because losing text is worse than showing too much.
+fn holds_block(node: NodeRef, budget: &Budget) -> bool {
+    node.descendants_it().any(|inner| {
+        !budget.spend(1)
+            || inner.element_ref().is_some_and(|element| {
+                matches!(
+                    &*element.name.local,
+                    "p" | "h1"
+                        | "h2"
+                        | "h3"
+                        | "h4"
+                        | "h5"
+                        | "h6"
+                        | "ul"
+                        | "ol"
+                        | "dl"
+                        | "menu"
+                        | "dir"
+                        | "blockquote"
+                        | "table"
+                        | "pre"
+                )
+            })
+    })
+}
+
 /// Whether a table holds data. Many pages use tables only to place content.
 fn is_data_table(table: NodeRef, budget: &Budget) -> bool {
     let mut widest = 0;
@@ -1046,7 +1075,7 @@ fn is_data_table(table: NodeRef, budget: &Budget) -> bool {
 }
 
 /// The text of a `<pre>`, with every line on its own.
-fn code(pre: NodeRef, keep: &dyn Fn(NodeId) -> bool) -> String {
+fn code(pre: NodeRef, keep: &dyn Fn(NodeId) -> bool, budget: &Budget) -> String {
     let end_line = |out: &mut String, separate: bool| {
         if separate && !out.is_empty() && !out.ends_with('\n') {
             out.push('\n');
@@ -1067,7 +1096,8 @@ fn code(pre: NodeRef, keep: &dyn Fn(NodeId) -> bool) -> String {
         }
         let separate = is_separate(name);
         end_line(out, separate);
-        (!is_dropped(name)).then_some(separate)
+        let used = !is_dropped(name) || (name == "button" && holds_block(node, budget));
+        used.then_some(separate)
     };
     let mut out = String::new();
     walk(pre, &mut out, enter, end_line);
