@@ -107,7 +107,7 @@ impl Source for FeedSource {
         let mut room = MAX_CONTENT;
         let items = entries.into_iter();
         let items = items.map(|entry| channel.item(entry, &mut room));
-        let (mut items, (parts, extents)): (Vec<_>, (Vec<_>, Vec<_>)) = items.unzip();
+        let (mut items, parts, extents): (Vec<_>, Vec<_>, Vec<_>) = items.collect();
         let excerpts = are_excerpts(&extents);
         for (item, key) in items.iter_mut().zip(keys(parts)) {
             item.key = key;
@@ -142,7 +142,7 @@ impl Channel<'_> {
     /// An item, with what decides its key and whether it is an excerpt: the parts of the key, how
     /// much of the text it seems to have, and whether it has content besides a description. `room`
     /// is what the content of this and later items may take.
-    fn item(&self, entry: Entry, room: &mut usize) -> (ParsedItem, (Vec<String>, (Extent, bool))) {
+    fn item(&self, entry: Entry, room: &mut usize) -> (ParsedItem, Vec<String>, (Extent, bool)) {
         let own_link = main_link(&entry.links, self.url);
         let link = own_link.clone().or_else(|| self.link_in_id(&entry.id));
         let page = link.as_ref().unwrap_or(self.url);
@@ -219,7 +219,7 @@ impl Channel<'_> {
             blocks,
             is_excerpt: false,
         };
-        (item, (key_parts, (extent, has_content)))
+        (item, key_parts, (extent, has_content))
     }
 
     /// The address in an RSS item's `guid`, unless the feed says that it is none.

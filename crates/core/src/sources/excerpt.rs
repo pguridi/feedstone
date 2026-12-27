@@ -17,7 +17,7 @@ const MAX_ADDED: u32 = 15;
 /// comments, or the name of the site.
 const END: usize = 3;
 
-/// Links to the rest of a text, when they say nothing else.
+/// Links or lines that lead to the rest of a text, when they say nothing else.
 const MORE: [&str; 12] = [
     "read more",
     "more",
@@ -32,7 +32,7 @@ const MORE: [&str; 12] = [
     "weiterlesen",
     "leggi tutto",
 ];
-/// The same, also when the name of the site or of the article follows.
+/// The same, and in links also when the name of the site or of the article follows.
 const MORE_OF: [&str; 9] = [
     "continue reading",
     "read full",
@@ -49,11 +49,10 @@ const MORE_OF: [&str; 9] = [
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Extent {
     Whole,
+    /// It says so, stops in the middle of a sentence, or is empty.
     Cut,
     /// It may be a short post or the start of a long one. The other items may tell.
     Unknown,
-    /// Like `Unknown`, but it stops in the middle of a sentence.
-    Unfinished,
 }
 
 /// The text of an item. `description` is what the feed gives beside its content, if it has both.
@@ -67,20 +66,22 @@ pub(super) struct ItemText<'a> {
 
 impl ItemText<'_> {
     pub(super) fn extent(&self) -> Extent {
-        if ends_open(self.text) || links_to_more(self.blocks) {
+        if ends_open(self.text) || leads_to_more(self.text, self.blocks) {
             return Extent::Cut;
+        }
+        if self.words >= MIN_WORDS {
+            return Extent::Whole;
         }
         let beside_links = words_beside_links(self.blocks);
         let has_links = beside_links.is_some();
-        let is_whole = self.words >= MIN_WORDS
-            || self.has_own_content(has_links)
+        let is_whole = self.has_own_content(has_links)
             || (self.words > 0 && !self.has_title)
             || beside_links >= Some(MIN_SENTENCE);
         let stops = self.text.trim_end().ends_with(char::is_alphanumeric);
         if is_whole {
             Extent::Whole
         } else if self.words == 0 || (stops && !has_links) {
-            Extent::Unfinished
+            Extent::Cut
         } else {
             Extent::Unknown
         }
@@ -108,7 +109,7 @@ pub(super) fn are_excerpts(items: &[(Extent, bool)]) -> Vec<bool> {
     });
     let is_excerpt = |&(extent, has_content): &(Extent, bool)| match extent {
         Extent::Whole => false,
-        Extent::Cut | Extent::Unfinished => true,
+        Extent::Cut => true,
         Extent::Unknown => !most_are_whole[usize::from(has_content)],
     };
     items.iter().map(is_excerpt).collect()
@@ -128,23 +129,30 @@ fn ends_open(text: &str) -> bool {
         || lines.any(|line| line.strip_suffix(']').is_some_and(is_open))
 }
 
-fn links_to_more(blocks: &[Block]) -> bool {
+/// Whether one of the last lines or links is "read more" or the like.
+fn leads_to_more(text: &str, blocks: &[Block]) -> bool {
+    let mut lines = text.trim_end().rsplit('\n').take(END).map(phrase);
     let paragraphs = blocks.iter().rev().filter_map(|block| match &block.kind {
         BlockKind::Paragraph { text } => Some(text),
         _ => None,
     });
-    let mut links = paragraphs.take(END).filter_map(|text| last_link(text));
-    links.any(|link| {
-        let link = link.trim().to_lowercase();
-        let link = link.trim_matches(|c: char| !c.is_alphanumeric());
-        MORE.contains(&link) || MORE_OF.iter().any(|more| link.starts_with(more))
-    })
+    let links = paragraphs.take(END).filter_map(|text| last_link(text));
+    let mut links = links.map(|link| phrase(&inline_text(link)));
+    let is_more = |text: &str| MORE.contains(&text) || MORE_OF.contains(&text);
+    lines.any(|line| is_more(&line))
+        || links.any(|link| is_more(&link) || MORE_OF.iter().any(|more| link.starts_with(more)))
 }
 
-fn last_link(text: &[Inline]) -> Option<String> {
+/// The start of a text in lower case, without the signs around it. It is longer than any phrase.
+fn phrase(text: &str) -> String {
+    let text = text.trim_matches(|c: char| !c.is_alphanumeric());
+    text.chars().take(40).collect::<String>().to_lowercase()
+}
+
+/// Links are always outside other formatting.
+fn last_link(text: &[Inline]) -> Option<&[Inline]> {
     text.iter().rev().find_map(|inline| match inline {
-        Inline::Link { text, .. } => Some(inline_text(text)),
-        Inline::Strong(text) | Inline::Emphasis(text) => last_link(text),
+        Inline::Link { text, .. } => Some(text.as_slice()),
         _ => None,
     })
 }

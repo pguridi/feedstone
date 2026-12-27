@@ -188,6 +188,10 @@ fn a_long_description_alone_is_the_article() {
     }
 }
 
+fn content(html: &str) -> String {
+    format!("<content:encoded><![CDATA[{html}]]></content:encoded>")
+}
+
 /// Whether each item is an excerpt. All have a title.
 fn excerpts(items: &[&str]) -> Vec<bool> {
     let items = items
@@ -236,22 +240,21 @@ fn a_teaser_of_whole_sentences_is_an_excerpt() {
 #[test]
 fn content_that_repeats_a_teaser_is_an_excerpt() {
     let teaser = "The minister resigned. It is the third time this year.";
-    let content = |html: &str| {
-        let html = format!("<content:encoded><![CDATA[{html}]]></content:encoded>");
-        description(teaser) + &html
-    };
+    let repeated = |html: &str| description(teaser) + &content(html);
     let credit = format!("<img src='/a.png'><p>{teaser}</p><p>(Image credit: Ana Paz)</p>");
-    assert_eq!(excerpts(&[&content(teaser)]), [true]);
-    assert_eq!(excerpts(&[&content(&credit)]), [true]);
-    assert_eq!(excerpts(&[&content("<p>Another short text.</p>")]), [false]);
+    assert_eq!(excerpts(&[&repeated(teaser)]), [true]);
+    assert_eq!(excerpts(&[&repeated(&credit)]), [true]);
+    assert_eq!(
+        excerpts(&[&repeated("<p>Another short text.</p>")]),
+        [false]
+    );
     // Teasers have no links.
     let post = "<p>A puzzle <a href='/a'>by Tom</a></p>";
-    let post =
-        description(post) + &format!("<content:encoded><![CDATA[{post}]]></content:encoded>");
+    let post = description(post) + &content(post);
     assert_eq!(excerpts(&[&post]), [false]);
     // Here the others show that the feed has whole texts.
-    let own = content("<p>Another short text.</p>");
-    assert_eq!(excerpts(&[&own, &own, &content(teaser)]), [false; 3]);
+    let own = repeated("<p>Another short text.</p>");
+    assert_eq!(excerpts(&[&own, &own, &repeated(teaser)]), [false; 3]);
 }
 
 #[test]
@@ -274,6 +277,10 @@ fn a_link_to_the_rest_makes_an_excerpt() {
     let images = "<img src='/a.png'>".repeat(4);
     let html = format!("<p>{long}</p><p><a href='/a'>Seguir leyendo</a></p>{images}");
     assert_eq!(excerpts(&[&description(&html)]), [true]);
+    // Without a link, and with nothing else in the line.
+    let plain = |end: &str| description(&format!("<p>{long}</p><p>{end}</p>"));
+    assert_eq!(excerpts(&[&plain("Read more »")]), [true]);
+    assert_eq!(excerpts(&[&plain("Read more books")]), [false]);
     // These lead elsewhere.
     for link in [
         "Read more of this story at T",
