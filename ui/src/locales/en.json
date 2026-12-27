@@ -235,7 +235,6 @@
       "three_panes": "Three panes",
       "three_panes_text": "The article opens beside the list. You keep your place in sight."
     },
-    "load_failed": "Your settings could not be loaded. Try again, or quit feedstone and open it again.",
-    "loading": "Loading your settings"
+    "load_failed": "Your settings could not be loaded. Try again, or quit feedstone and open it again."
   }
 }

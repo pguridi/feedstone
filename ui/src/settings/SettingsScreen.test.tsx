@@ -142,6 +142,6 @@ describe.each([["en", en], ["es", es], ["pt", pt]] as const)("in %s", (language,
     }
     const drawings = screen.getByRole("group", { name: layout.title }).querySelectorAll("svg[aria-hidden]");
     expect(drawings).toHaveLength(2);
-    expect(drawings[0]!.innerHTML).not.toBe(drawings[1]!.innerHTML);
+    expect(drawings[0]!.isEqualNode(drawings[1]!)).toBe(false);
   });
 });

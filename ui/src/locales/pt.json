@@ -237,7 +237,6 @@
       "three_panes": "Três painéis",
       "three_panes_text": "O artigo abre ao lado da lista. Você não perde de vista onde estava."
     },
-    "load_failed": "Não foi possível carregar suas configurações. Tente de novo, ou feche o feedstone e abra outra vez.",
-    "loading": "Carregando suas configurações"
+    "load_failed": "Não foi possível carregar suas configurações. Tente de novo, ou feche o feedstone e abra outra vez."
   }
 }

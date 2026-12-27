@@ -6,7 +6,7 @@ import { useApi } from "../api/context";
 import type { SettingsState } from "./context";
 
 /** Loads the settings, and stores each change. */
-export function useStoredSettings(): SettingsState {
+export function useStoredSettings(): SettingsState & { failed: boolean } {
   const api = useApi();
   const { t } = useTranslation();
   const [settings, setSettings] = useState<Settings>();

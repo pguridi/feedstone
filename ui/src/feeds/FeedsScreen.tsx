@@ -1,8 +1,8 @@
 import { StarIcon } from "lucide-react";
-import { type MouseEvent, useEffect, useMemo, useRef } from "react";
+import { type MouseEvent, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { Button } from "@/components/ui/button";
+import { LoadFailed } from "@/components/LoadFailed";
 import { ScreenBody } from "@/components/ScreenBody";
 import type { FeedInfo } from "../api";
 import { useApi } from "../api/context";
@@ -16,20 +16,11 @@ export function FeedsScreen({ offerUndo }: { offerUndo: OfferUndo }) {
   const { t, i18n } = useTranslation();
   const api = useApi();
   const { feeds, failed, load, setImportant, remove } = useFeeds();
-  const field = useRef<HTMLInputElement>(null);
 
   const sorted = useMemo(() => {
     const { compare } = new Intl.Collator(i18n.language);
     return feeds?.toSorted((a, b) => compare(a.title, b.title));
   }, [feeds, i18n.language]);
-
-  // Someone without feeds came here to add one. Others may be about to press a key.
-  const hasArrived = useRef(false);
-  useEffect(() => {
-    if (!feeds || hasArrived.current) return;
-    hasArrived.current = true;
-    if (feeds.length === 0) field.current?.focus();
-  }, [feeds]);
 
   async function onRemove(event: MouseEvent<HTMLButtonElement>, { id }: FeedInfo) {
     // The button goes away. The next one takes the focus.
@@ -42,13 +33,8 @@ export function FeedsScreen({ offerUndo }: { offerUndo: OfferUndo }) {
 
   return (
     <ScreenBody title={t("home.views.feeds")}>
-      <AddFeed feeds={feeds} field={field} onAdded={() => void load()} />
-      {failed && (
-        <div role="alert" className="flex flex-col items-start gap-3">
-          <p className="text-pretty">{t("feeds.load_failed")}</p>
-          <Button size="sm" onClick={() => void load()}>{t("home.try_again")}</Button>
-        </div>
-      )}
+      <AddFeed feeds={feeds} onAdded={() => void load()} />
+      {failed && <LoadFailed text={t("feeds.load_failed")} onRetry={() => void load()} />}
       {!failed && !sorted && <p role="status" className="text-muted-foreground">{t("feeds.loading")}</p>}
       {sorted && (
         <section aria-labelledby="your-feeds">

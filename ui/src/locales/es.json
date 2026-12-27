@@ -237,7 +237,6 @@
       "three_panes": "Tres paneles",
       "three_panes_text": "El artículo se abre junto a la lista. No pierdes de vista dónde estabas."
     },
-    "load_failed": "No se pudieron cargar tus ajustes. Reintenta, o cierra feedstone y vuelve a abrirlo.",
-    "loading": "Cargando tus ajustes"
+    "load_failed": "No se pudieron cargar tus ajustes. Reintenta, o cierra feedstone y vuelve a abrirlo."
   }
 }

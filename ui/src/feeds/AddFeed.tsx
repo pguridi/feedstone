@@ -1,5 +1,5 @@
 import { Loader2Icon } from "lucide-react";
-import { type FormEvent, type RefObject, useEffect, useId, useRef, useState } from "react";
+import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -14,9 +14,8 @@ type State =
   | { is: "failed"; error: ReturnType<typeof errorText> };
 
 /** Adds a feed by the address of its site or its own. */
-export function AddFeed({ feeds, field, onAdded }: {
+export function AddFeed({ feeds, onAdded }: {
   feeds: FeedInfo[] | null;
-  field: RefObject<HTMLInputElement | null>;
   onAdded: () => void;
 }) {
   const { t } = useTranslation();
@@ -25,6 +24,16 @@ export function AddFeed({ feeds, field, onAdded }: {
   const [text, setText] = useState("");
   const [state, setState] = useState<State>({ is: "idle" });
   const isAdding = state.is === "adding";
+  const field = useRef<HTMLInputElement>(null);
+
+  // Someone without feeds came here to add one. Others may be about to press a key.
+  const hasArrived = useRef(false);
+  useEffect(() => {
+    if (!feeds || hasArrived.current) return;
+    hasArrived.current = true;
+    if (feeds.length === 0) field.current?.focus();
+  }, [feeds]);
+
   const isShown = useRef(false);
   useEffect(() => {
     isShown.current = true;

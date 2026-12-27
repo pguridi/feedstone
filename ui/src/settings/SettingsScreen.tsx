@@ -1,18 +1,21 @@
 import { useTranslation } from "react-i18next";
-import { Button } from "@/components/ui/button";
+import { LoadFailed } from "@/components/LoadFailed";
 import { ScreenBody } from "@/components/ScreenBody";
+import type { Settings } from "../api";
+import { languageIds } from "../i18n";
+import { layouts } from "../layouts";
 import { Choices } from "./Choices";
 import { useSettings } from "./context";
 import { LayoutDrawing } from "./LayoutDrawing";
 
-const languages = ["auto", "en", "es", "pt"] as const;
+const languages = ["auto", ...languageIds] as const;
 const themes = ["auto", "light", "dark"] as const;
-const layouts = ["one_list", "three_panes"] as const;
+const layoutIds = Object.keys(layouts) as Settings["layout"][];
 
 /** The settings of the app. The reader has its own. */
 export function SettingsScreen() {
   const { t } = useTranslation();
-  const { settings, failed, change, reload } = useSettings();
+  const { settings, change, reload } = useSettings();
   return (
     <ScreenBody title={t("home.views.settings")}>
       {settings ? (
@@ -37,20 +40,15 @@ export function SettingsScreen() {
             title={t("settings.layout.title")}
             text={t("settings.layout.text")}
             value={settings.layout}
-            choices={layouts.map((value) => ({
+            choices={layoutIds.map((value) => ({
               value, name: t(`settings.layout.${value}`), text: t(`settings.layout.${value}_text`),
               drawing: <LayoutDrawing layout={value} />,
             }))}
             onChange={(layout) => change({ layout })}
           />
         </>
-      ) : failed ? (
-        <div role="alert" className="flex flex-col items-start gap-3">
-          <p className="text-pretty">{t("settings.load_failed")}</p>
-          <Button size="sm" onClick={reload}>{t("home.try_again")}</Button>
-        </div>
       ) : (
-        <p role="status" className="text-muted-foreground">{t("settings.loading")}</p>
+        <LoadFailed text={t("settings.load_failed")} onRetry={reload} />
       )}
     </ScreenBody>
   );

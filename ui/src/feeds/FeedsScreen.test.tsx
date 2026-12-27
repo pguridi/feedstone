@@ -2,7 +2,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, test, vi } from "vitest";
 import type { ErrorCode, FeedInfo } from "../api";
 import { createSampleApi } from "../api/sample";
-import { feed, setUpBrowser, showMain } from "../home/testing";
+import { feed, home, rows, setUpBrowser, showMain } from "../home/testing";
 import i18n from "../i18n";
 import en from "../locales/en.json";
 import es from "../locales/es.json";
@@ -215,7 +215,7 @@ test("a list requested before a removal does not bring the feed back", async () 
 });
 
 test("without feeds, the button in Home leads to the field, ready for an address", async () => {
-  const { user } = showMain({ home: async () => ({ priority: [], rest: [], next: null, canShowMore: false }), feeds: async () => [] });
+  const { user } = showMain({ home: async () => home(), feeds: async () => [] });
   await user.click(await screen.findByRole("button", { name: "Add a feed" }));
   expect(await screen.findByText(en.feeds.none)).toBeVisible();
   expect(field()).toHaveFocus();
@@ -240,7 +240,7 @@ test("feeds that fail to load can be tried again", async () => {
 test("feeds are sorted by name, without regard to case and accents", async () => {
   await showFeeds({ feeds: async () => ["Zeta", "ábaco", "beta"].map((title) => feed({ id: title, title })) });
   await screen.findByText("Zeta");
-  const titles = within(screen.getByRole("main")).getAllByRole("listitem").map((item) => item.textContent);
+  const titles = rows().map((item) => item.textContent);
   expect(titles.map((text) => text!.slice(0, 4))).toEqual(["ábac", "beta", "Zeta"]);
 });
 
