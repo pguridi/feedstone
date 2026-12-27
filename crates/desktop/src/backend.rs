@@ -168,8 +168,8 @@ impl Backend {
         added.map(FeedInfo::from).ok_or(ErrorCode::NotFound)
     }
 
-    /// Answers with what is stored and marks it read. A page that is missing or outdated is loaded
-    /// meanwhile, and the UI hears when that ends. Only an article with nothing to show waits.
+    /// Answers with what is stored and marks it read. When the feed gave only an excerpt, a
+    /// page that is missing or outdated is loaded meanwhile, and the UI hears when that ends. Only an article with nothing to show waits.
     pub async fn open_article(self: &Arc<Self>, id: &str) -> Result<ArticleView, ErrorCode> {
         let mut article = self.article(id)?;
         let id = article.id;
@@ -189,8 +189,12 @@ impl Backend {
 
     /// Whether to load the page of an article now. If so, the load counts as started.
     fn starts_loading(&self, article: &Article) -> bool {
-        let has_page = article.content_source == ContentSource::Page && !article.page_outdated;
-        if has_page || article.link.is_none() {
+        // The text of a feed is cleaner than that of a page, so a full one is enough.
+        let needs_page = match article.content_source {
+            ContentSource::Feed => article.is_excerpt,
+            ContentSource::Page => article.page_outdated,
+        };
+        if !needs_page || article.link.is_none() {
             return false;
         }
         let mut pages = lock(&self.pages);

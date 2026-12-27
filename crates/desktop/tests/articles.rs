@@ -4,7 +4,7 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::{Setup, html, item, rss, until};
+use common::{Setup, html, item, rss, until, xml};
 use serde_json::{Value, json};
 use wiremock::ResponseTemplate;
 
@@ -118,4 +118,35 @@ fn opening_an_article_marks_it_read() {
     assert_eq!(is_read(), false);
     open(&setup, &article);
     assert_eq!(is_read(), true);
+}
+
+#[test]
+fn an_article_that_the_feed_gives_in_full_needs_no_page() {
+    let text = "The keepers climbed the stairs every evening. ".repeat(100);
+    let (setup, article) = setup(&text);
+    setup.serve("/post", html(&page("spiral")));
+    let before = setup.changes();
+    let view = open(&setup, &article);
+    assert!(has(&view, "every evening"));
+    assert_eq!(view["isExcerpt"], false);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!((setup.changes(), setup.hits("/post")), (before, 0));
+}
+
+#[test]
+fn a_page_is_loaded_again_when_the_feed_changed_the_article() {
+    let (setup, article) = setup("The excerpt.");
+    setup.serve("/post", html(&page("spiral")));
+    open(&setup, &article);
+    until("the page arrives", || {
+        has(&open(&setup, &article), "spiral")
+    });
+    let link = setup.url("/post?token=secret");
+    let changed = rss("Pier", &item("Light", &link, "Another excerpt."));
+    setup.serve("/feed", xml(&changed));
+    setup.serve("/post", html(&page("winding")));
+    setup.call("refresh", json!({})).unwrap();
+    until("the new page arrives", || {
+        has(&open(&setup, &article), "winding")
+    });
 }
