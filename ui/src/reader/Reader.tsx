@@ -148,26 +148,24 @@ export function Reader({ articleId, actions, onBack }: Props) {
         </div>
       </div>
       {article && (
-        <div className="flex shrink-0 grow flex-col">
+        <>
           <Boundary
             fallback={<Failure code="storage" onRetry={retry} onOpenOriginal={article.url ? articleActions.openOriginal : undefined} />}
           >
             <Article article={article} titleId={titleId} reading={reading} actions={articleActions} />
           </Boundary>
-        </div>
+          <div className="pointer-events-none sticky bottom-0 z-10 h-0">
+            <div ref={corner} className="absolute start-2 bottom-2 flex max-w-[90%] flex-col items-start gap-1 text-xs *:rounded-md *:border *:bg-background *:px-2 *:py-1 *:shadow-sm">
+              {openFailed && <p role="alert" className="order-first">{t("reader.openFailed")}</p>}
+            </div>
+          </div>
+        </>
       )}
       {error && <Failure code={error} onRetry={retry} />}
       {!article && !error && (
         <p role="status" className="m-auto animate-in p-8 text-muted-foreground delay-300 fill-mode-both fade-in-0">
           {t("reader.loading")}
         </p>
-      )}
-      {article && (
-        <div className="pointer-events-none sticky bottom-0 z-10 h-0">
-          <div ref={corner} className="absolute start-2 bottom-2 flex max-w-[90%] flex-col items-start gap-1 text-xs *:rounded-md *:border *:bg-background *:px-2 *:py-1 *:shadow-sm">
-            {openFailed && <p role="alert" className="order-first">{t("reader.openFailed")}</p>}
-          </div>
-        </div>
       )}
     </section>
   );

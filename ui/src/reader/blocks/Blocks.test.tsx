@@ -160,13 +160,6 @@ test("a link that cannot be opened says so", async () => {
   expect(screen.getByRole("alert")).toBeVisible();
 });
 
-/** The mouse moves over an element. By 0 when the page scrolls under it, as browsers report that. */
-function moveMouse(over: HTMLElement, by = 1) {
-  const event = new MouseEvent("mousemove", { bubbles: true });
-  Object.defineProperties(event, { movementX: { value: by }, movementY: { value: 0 } });
-  fireEvent(over, event);
-}
-
 test("while a failure is shown, the real domain of the next link shows too", async () => {
   const links = ["https://one.example/", "https://evil.example/"];
   const openLink = async (_id: string, number: number) => {
@@ -176,7 +169,7 @@ test("while a failure is shown, the real domain of the next link shows too", asy
   await userEvent.click(screen.getByRole("link", { name: "first" }));
   expect(await screen.findByRole("alert")).toBeVisible();
   const second = screen.getByRole("link", { name: "https://good.example" });
-  moveMouse(second);
+  fireEvent.mouseMove(second, { movementX: 1 });
   expect(screen.getByText("evil.example")).toBeVisible();
   expect(screen.getByRole("alert")).toBeVisible();
   // A link that opens takes the message away.
@@ -189,7 +182,7 @@ test("the domain of the focused link comes back when the mouse leaves another on
   const links = ["https://one.example/", "https://two.example/"];
   await show([p(link(links[0]!, "first"), link(links[1]!, "second"))], { links });
   act(() => screen.getByRole("link", { name: "first" }).focus());
-  moveMouse(screen.getByRole("link", { name: "second" }));
+  fireEvent.mouseMove(screen.getByRole("link", { name: "second" }), { movementX: 1 });
   expect(screen.getByText("two.example")).toBeVisible();
   fireEvent.mouseLeave(screen.getByRole("link", { name: "second" }));
   expect(screen.getByText("one.example")).toBeVisible();
@@ -204,10 +197,10 @@ test("the latest of mouse and keyboard decides whose domain shows", async () => 
   expect(screen.getByText("evil.example")).toBeVisible();
   expect(screen.queryByText("good.example")).toBeNull();
   // Scrolling to the focused link moves another one under the resting mouse.
-  moveMouse(first, 0);
+  fireEvent.mouseMove(first, { movementX: 0 });
   expect(screen.getByText("evil.example")).toBeVisible();
   // The mouse moves again, over the same link.
-  moveMouse(first);
+  fireEvent.mouseMove(first, { movementX: 1 });
   expect(screen.getByText("good.example")).toBeVisible();
   expect(screen.queryByText("evil.example")).toBeNull();
   // The keyboard goes on to something without an address.
@@ -265,8 +258,10 @@ test("at the end of an article the text stays when an image above it becomes sma
   frame.getBoundingClientRect = () => new DOMRect(0, -700, 600, height());
   // As in a browser: never beyond the end, which moves up with the text.
   let top = 0;
-  const limited = (value: number) => Math.min(value, 1500 + height());
-  Object.defineProperty(scroller, "scrollTop", { get: () => (top = limited(top)), set: (value: number) => { top = limited(value); } });
+  Object.defineProperty(scroller, "scrollTop", {
+    get: () => Math.min(top, 1500 + height()),
+    set: (value: number) => { top = value; },
+  });
   scroller.scrollTop = 2000;
   load(60, 40);
   expect(scroller.scrollTop).toBe(1600);

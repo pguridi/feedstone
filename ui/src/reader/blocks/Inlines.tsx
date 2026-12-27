@@ -12,7 +12,7 @@ export function Texts({ as: Tag, text, className, ...props }: HTMLAttributes<HTM
 
 /** `plain` leaves links out, because a link cannot be inside another. */
 function Inlines({ text, plain = false }: { text: Inline[]; plain?: boolean }) {
-  // The position is a good key: an article does not change while it is shown.
+  // By position: a link takes its address from its content, also when the article is loaded again.
   return text.map((inline, i) => <InlineView key={i} inline={inline} plain={plain} />);
 }
 
@@ -62,7 +62,7 @@ function OpenLink({ link, url, address, text }: { link: number; url: string; add
   const { openLink, point } = useArticle();
   const [corner, showIn] = useState<HTMLElement | null>(null);
 
-  const onMouse = ({ nativeEvent: { movementX, movementY } }: MouseEvent) =>
+  const onMouse = ({ movementX, movementY }: MouseEvent) =>
     point("mouse", showIn, movementX === 0 && movementY === 0);
   const open = (event: MouseEvent | KeyboardEvent) => {
     event.preventDefault();

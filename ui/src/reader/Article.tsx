@@ -17,7 +17,7 @@ export function Article({ article: received, titleId, reading, actions }: Props)
   const context = useMemo(() => ({ ...describeArticle(article), ...actions }), [article, actions]);
   return (
     <ArticleContext value={context}>
-      <div className="px-7 pt-6 pb-24">
+      <div className="grow px-7 pt-6 pb-24">
         <article
           lang={article.language ?? undefined}
           dir={context.direction}
@@ -43,7 +43,7 @@ const Body = memo(function Body({ article }: { article: ArticleView }) {
   return <div className={spaced}><Blocks blocks={article.blocks} /></div>;
 });
 
-/** Memoised too: pointing at a link renders the reader. */
+/** Memoised for the same reason. */
 const Header = memo(function Header({ article, titleId }: { article: ArticleView; titleId: string }) {
   const { t, i18n } = useTranslation();
   const { title, authors, site, published, updated, wordCount, isExcerpt, tags } = article;
