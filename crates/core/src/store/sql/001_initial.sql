@@ -9,50 +9,15 @@ CREATE TABLE feed (
     title TEXT NOT NULL
 ) STRICT;
 
--- Each `*_origin` says where the value came from. It is null when there is no value.
+-- What the lists need, worked out from both versions in `article_content` on every save.
 CREATE TABLE article (
-    id                 BLOB PRIMARY KEY,
-    first_seen         TEXT NOT NULL,
-    sort_date          TEXT NOT NULL,
-    title              TEXT,
-    title_origin       TEXT,
-    -- The authors are in `article_author`.
-    authors_origin     TEXT,
-    published          TEXT,
-    published_exact    INTEGER,
-    published_origin   TEXT,
-    updated            TEXT,
-    updated_exact      INTEGER,
-    updated_origin     TEXT,
-    description        TEXT,
-    description_origin TEXT,
-    image              TEXT,
-    image_origin       TEXT,
-    language           TEXT,
-    language_origin    TEXT,
-    site_name          TEXT,
-    site_name_origin   TEXT,
-    section            TEXT,
-    section_origin     TEXT,
-    kind               TEXT,
-    kind_origin        TEXT,
-    canonical          TEXT,
-    canonical_origin   TEXT,
-    word_count         INTEGER NOT NULL
+    id         BLOB PRIMARY KEY,
+    first_seen TEXT NOT NULL,
+    sort_date  TEXT NOT NULL,
+    title      TEXT,
+    site_name  TEXT
 ) STRICT;
 CREATE INDEX article_by_date ON article (sort_date DESC, id DESC);
-
-CREATE TABLE article_content (
-    article_id    BLOB PRIMARY KEY REFERENCES article (id) ON DELETE CASCADE,
-    -- Where the content, metadata and tags came from: 'feed' or 'page'.
-    source        TEXT NOT NULL,
-    -- The feed's entry changed after the page was saved.
-    page_outdated INTEGER NOT NULL DEFAULT 0,
-    block_format  INTEGER NOT NULL,
-    -- JSON.
-    blocks        TEXT NOT NULL,
-    text          TEXT NOT NULL
-) STRICT;
 
 CREATE TABLE article_author (
     article_id BLOB NOT NULL REFERENCES article (id) ON DELETE CASCADE,
@@ -61,13 +26,32 @@ CREATE TABLE article_author (
     PRIMARY KEY (article_id, position)
 ) STRICT, WITHOUT ROWID;
 
--- Every publisher tag, also those that are site-wide.
+-- What the feed says about an article and, once it was loaded, what its page says. Neither ever
+-- replaces the other.
+CREATE TABLE article_content (
+    article_id   BLOB NOT NULL REFERENCES article (id) ON DELETE CASCADE,
+    -- 'feed' or 'page'.
+    source       TEXT NOT NULL,
+    -- The fingerprint of the feed's entry. For a page, of the entry it was loaded for: when the two
+    -- differ, the page is outdated.
+    feed_version INTEGER NOT NULL,
+    -- JSON.
+    metadata     TEXT NOT NULL,
+    block_format INTEGER NOT NULL,
+    -- JSON.
+    blocks       TEXT NOT NULL,
+    text         TEXT NOT NULL,
+    PRIMARY KEY (article_id, source)
+) STRICT;
+
+-- Every publisher tag of both versions, also those that are site-wide.
 CREATE TABLE article_tag (
     article_id BLOB NOT NULL REFERENCES article (id) ON DELETE CASCADE,
+    source     TEXT NOT NULL,
     position   INTEGER NOT NULL,
     display    TEXT NOT NULL,
     key        TEXT NOT NULL,
-    PRIMARY KEY (article_id, position)
+    PRIMARY KEY (article_id, source, position)
 ) STRICT, WITHOUT ROWID;
 
 -- One entry in one feed. Several items may lead to the same article.
@@ -81,7 +65,7 @@ CREATE TABLE item (
     normalized_link TEXT,
     -- The title without case and repeated spaces. Null when there is none.
     title_key       TEXT,
-    -- Of the feed's last entry, link included, because the article may hold its page instead.
+    -- Of the feed's last entry, link included.
     fingerprint     INTEGER NOT NULL,
     UNIQUE (feed_id, item_key)
 ) STRICT;

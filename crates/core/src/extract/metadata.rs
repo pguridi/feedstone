@@ -439,7 +439,7 @@ pub(super) fn start_of(text: &str, max: usize) -> &str {
     &text[..text.floor_char_boundary(max)]
 }
 
-fn count_words(text: &str) -> u32 {
+pub(crate) fn count_words(text: &str) -> u32 {
     let words = text
         .split_whitespace()
         .filter(|word| word.contains(char::is_alphanumeric));

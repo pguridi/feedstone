@@ -54,8 +54,9 @@ impl TestStore {
         let blocks = page_blocks();
         let text = plain_text(&blocks);
         let tags = tags(&["page tag"]);
+        let version = self.article(id).feed_version;
         self.store
-            .save_page(id, full_metadata(), tags, blocks, text)
+            .save_page(id, version, full_metadata(), tags, blocks, text)
             .unwrap();
     }
 
@@ -168,7 +169,8 @@ fn full_metadata() -> Metadata {
         section: sourced("World".into(), Origin::JsonLd),
         kind: sourced("article".into(), Origin::Meta),
         canonical: sourced(url("https://news.example/a"), Origin::Meta),
-        word_count: 321,
+        // As many as the text of `page_blocks` has.
+        word_count: 5,
     }
 }
 
@@ -272,25 +274,148 @@ fn an_unchanged_entry_keeps_the_page() {
 }
 
 #[test]
-fn an_edited_entry_keeps_the_page_but_marks_it_outdated() {
+fn an_edit_is_seen_at_once_and_makes_the_page_outdated() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let mut first = published(item(feed, "Tpyo title"), "2024-01-01T00:00:00Z");
+    first.tags = tags(&["first"]);
+    let id = t.created(first);
+    let blocks = page_blocks();
+    let text = plain_text(&blocks);
+    let version = t.article(id).feed_version;
+    // The page itself says neither a title nor a date.
+    let page = Metadata {
+        description: sourced("From the page".into(), Origin::Meta),
+        ..Metadata::default()
+    };
+    t.store
+        .save_page(id, version, page, tags(&["page tag"]), blocks, text)
+        .unwrap();
+
+    let edited = || {
+        let mut edited = published(item(feed, "Tpyo title"), "2025-01-01T00:00:00Z");
+        edited.metadata.title = sourced("Correct title".into(), Origin::Feed);
+        edited.metadata.authors = sourced(vec!["Eva".into()], Origin::Feed);
+        edited.tags = tags(&["second"]);
+        edited
+    };
+    assert_eq!(t.store.save_item(edited()).unwrap(), Saved::Updated(id));
+    assert_eq!(t.store.save_item(edited()).unwrap(), Saved::Unchanged(id));
+
+    let article = t.article(id);
+    assert_eq!(article.metadata.title, edited().metadata.title);
+    assert_eq!(article.metadata.authors, edited().metadata.authors);
+    assert_eq!(article.metadata.description.unwrap().value, "From the page");
+    assert_eq!(article.tags, tags(&["second", "page tag"]));
+    assert_eq!(article.blocks, page_blocks());
+    assert!(article.page_outdated);
+    let summary = t.store.latest(1).unwrap().remove(0);
+    assert_eq!(summary.title.as_deref(), Some("Correct title"));
+    assert_eq!(summary.sort_date, time("2025-01-01T00:00:00Z"));
+    assert_eq!(summary.tags, tags(&["second", "page tag"]));
+
+    t.save_page(id);
+    assert!(!t.article(id).page_outdated);
+}
+
+#[test]
+fn a_page_loaded_before_an_edit_is_kept_but_outdated() {
     let t = TestStore::new();
     let feed = t.feed("a");
     let id = t.created(item(feed, "a"));
-    t.save_page(id);
-    let edited = || NewItem {
+    let version = t.article(id).feed_version;
+    let edited = NewItem {
         tags: tags(&["edited"]),
         ..item(feed, "a")
     };
-    assert_eq!(t.store.save_item(edited()).unwrap(), Saved::Updated(id));
-    t.assert_holds_page(id);
-    assert!(t.article(id).page_outdated);
+    t.store.save_item(edited).unwrap();
+    assert_ne!(t.article(id).feed_version, version);
 
-    // The mark stays until the page is loaded again.
-    assert_eq!(t.store.save_item(edited()).unwrap(), Saved::Unchanged(id));
-    assert!(t.article(id).page_outdated);
-    t.save_page(id);
-    t.assert_holds_page(id);
+    let blocks = page_blocks();
+    let text = plain_text(&blocks);
+    t.store
+        .save_page(id, version, full_metadata(), vec![], blocks, text)
+        .unwrap();
+    let article = t.article(id);
+    assert_eq!(article.blocks, page_blocks());
+    assert_eq!(article.tags, tags(&["edited"]));
+    assert!(article.page_outdated);
+    let version = article.feed_version;
+    t.store
+        .save_page(
+            id,
+            version,
+            full_metadata(),
+            vec![],
+            page_blocks(),
+            String::new(),
+        )
+        .unwrap();
     assert!(!t.article(id).page_outdated);
+}
+
+#[test]
+fn the_more_complete_text_is_shown() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let long = |words: usize| {
+        let blocks = vec![Block {
+            id: 0,
+            kind: BlockKind::Paragraph {
+                text: vec![Inline::Text("word ".repeat(words))],
+            },
+        }];
+        let mut new = item(feed, "a");
+        new.metadata.word_count = u32::try_from(words).unwrap();
+        new.text = plain_text(&blocks);
+        new.blocks = blocks;
+        new
+    };
+    let id = t.created(long(100));
+    // A page that shows only its start, as behind a paywall.
+    t.save_page(id);
+    let article = t.article(id);
+    assert_eq!(article.blocks, long(100).blocks);
+    assert_eq!(article.metadata.word_count, 100);
+    assert_eq!(article.metadata.title, full_metadata().title);
+    // It was loaded, so there is no reason to load it again.
+    assert_eq!(article.content_source, ContentSource::Page);
+    assert!(!article.page_outdated);
+
+    // Either side may change which one is more complete.
+    let mut full = page_blocks();
+    full.extend(long(200).blocks);
+    let text = plain_text(&full);
+    let version = article.feed_version;
+    t.store
+        .save_page(id, version, full_metadata(), vec![], full.clone(), text)
+        .unwrap();
+    assert_eq!(t.article(id).blocks, full);
+    t.store.save_item(long(300)).unwrap();
+    assert_eq!(t.article(id).blocks, long(300).blocks);
+}
+
+#[test]
+fn saving_pages_never_changes_which_tags_are_site_wide() {
+    let t = TestStore::new();
+    let id = save_tagged(&t, 10, 6);
+    let latest = t.store.latest(100).unwrap();
+    let (other, untouched) = (latest[5].id, latest[6].id);
+    // The second page has the hidden tag itself.
+    for (id, page_tags) in [
+        (id, ["Page only"].as_slice()),
+        (other, &["Page only", "Site"]),
+    ] {
+        let shown = t.article(id);
+        let page_tags = [shown.tags, tags(page_tags)].concat();
+        let (version, metadata) = (shown.feed_version, Metadata::default());
+        t.store
+            .save_page(id, version, metadata, page_tags, vec![], String::new())
+            .unwrap();
+    }
+    assert_eq!(t.tags(id), ["own", "Page only"]);
+    assert_eq!(t.tags(other), ["Page only"]);
+    assert_eq!(t.tags(untouched), [""; 0]);
 }
 
 #[test]
@@ -748,12 +873,20 @@ fn fetch_state_reads_back_equal() {
 #[test]
 fn unknown_ids_are_not_found() {
     let t = TestStore::new();
+    let known = t.created(item(t.feed("a"), "known"));
+    let version = t.article(known).feed_version;
     let id = Uuid::now_v7();
     let state = FetchState::default();
     for result in [
         t.store.mark_read(id),
-        t.store
-            .save_page(id, Metadata::default(), vec![], vec![], String::new()),
+        t.store.save_page(
+            id,
+            version,
+            Metadata::default(),
+            vec![],
+            vec![],
+            String::new(),
+        ),
         t.store.save_item(item(id, "a")).map(|_| ()),
         t.store.fetch_state(id).map(|_| ()),
         t.store.set_fetch_state(id, &state),
@@ -761,7 +894,7 @@ fn unknown_ids_are_not_found() {
         assert!(matches!(result, Err(StoreError::NotFound)), "{result:?}");
     }
     // The failed save left nothing behind.
-    assert_eq!(t.titles(), [""; 0]);
+    assert_eq!(t.titles(), ["known"]);
 }
 
 #[test]

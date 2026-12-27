@@ -5,20 +5,19 @@ use std::collections::hash_map::{Entry, HashMap};
 
 use jiff::Timestamp;
 use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef};
-use rusqlite::{
-    Connection, OptionalExtension, Params, Row, Transaction, TransactionBehavior, named_params,
-    params,
-};
+use rusqlite::{Connection, OptionalExtension, Params, Transaction, TransactionBehavior, params};
+use serde::Serialize;
 use serde::de::DeserializeOwned;
 use url::Url;
 use uuid::Uuid;
 
 use super::{Id, Link, Store, StoreError, Time, not_found};
 use crate::blocks::{BLOCK_FORMAT, Block};
+use crate::extract::choose::{Extracted, more_complete};
 use crate::extract::metadata::{
-    ArticleDate, Metadata, Origin, Sourced, sort_date, without_tracking,
+    Metadata, Sourced, count_words, merge, sort_date, without_tracking,
 };
-use crate::extract::tags::PublisherTag;
+use crate::extract::tags::{PublisherTag, clean_tags};
 
 /// A tag is site-wide when more than half of a feed's latest items have it.
 const RECENT_ITEMS: u32 = 50;
@@ -45,13 +44,18 @@ pub enum Saved {
     Unchanged(Uuid),
 }
 
-/// Where an article's content and metadata came from.
+/// What is known about an article.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContentSource {
+    /// Only what the feed says.
     Feed,
-    /// The article's own page, which holds the full text.
+    /// Also what the article's own page says. The text is that of the more complete one.
     Page,
 }
+
+/// What the feed said about an article at some moment. Two are equal when it said the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FeedVersion(i64);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Article {
@@ -61,8 +65,10 @@ pub struct Article {
     pub item_key: String,
     pub link: Option<Url>,
     pub content_source: ContentSource,
-    /// The feed's entry changed after the page was saved, so the page should be loaded again.
+    /// The feed's entry is not the one the page was loaded for, so load the page again.
     pub page_outdated: bool,
+    /// Give it back to `save_page` with the page that was loaded for it.
+    pub feed_version: FeedVersion,
     pub metadata: Metadata,
     /// Without site-wide tags.
     pub tags: Vec<PublisherTag>,
@@ -91,7 +97,7 @@ impl Store {
     /// link and title together, because all entries of a podcast may link to one page. Other feeds
     /// are never matched, so none can replace another's article.
     ///
-    /// An article that holds its page keeps it. If the item changed, the page becomes outdated.
+    /// Only what the feed says is replaced. When it changed, the article's page becomes outdated.
     pub fn save_item(&self, item: NewItem) -> Result<Saved, StoreError> {
         let normalized_link = item.link.as_ref().map(normalize_link);
         let fingerprint = fingerprint(&item, normalized_link.as_deref())?;
@@ -128,21 +134,21 @@ impl Store {
 
         if let Saved::Created(_) = saved {
             tx.prepare_cached(
-                "INSERT INTO article (id, first_seen, sort_date, word_count)
-                 VALUES (?1, ?2, ?2, 0)",
+                "INSERT INTO article (id, first_seen, sort_date) VALUES (?1, ?2, ?2)",
             )?
             .execute(params![Id(id), Time(Timestamp::now())])?;
         }
-        let changed = !matches!(saved, Saved::Unchanged(_));
-        if changed && !mark_page_outdated(&tx, id)? {
-            let content = Content {
-                source: ContentSource::Feed,
-                metadata: &item.metadata,
-                tags: &item.tags,
-                blocks: &item.blocks,
-                text: &item.text,
+        if !matches!(saved, Saved::Unchanged(_)) {
+            let version = Version {
+                feed_version: FeedVersion(fingerprint),
+                metadata: item.metadata,
+                tags: item.tags,
+                content: Extracted {
+                    blocks: item.blocks,
+                    text: item.text,
+                },
             };
-            save_content(&tx, id, &content)?;
+            save_version(&tx, id, ContentSource::Feed, &version)?;
         }
         tx.prepare_cached(
             "INSERT INTO item (
@@ -169,11 +175,13 @@ impl Store {
         Ok(saved)
     }
 
-    /// Replaces an article's content, metadata and tags with those of its page. Later changes in
-    /// the feed keep them.
+    /// Saves what an article's page says, as it is: the feed's version is kept beside it.
+    /// `loaded_for` is from the `Article` that the page was loaded for. If the feed changed since,
+    /// the page is outdated from the start.
     pub fn save_page(
         &self,
         article: Uuid,
+        loaded_for: FeedVersion,
         metadata: Metadata,
         tags: Vec<PublisherTag>,
         blocks: Vec<Block>,
@@ -181,30 +189,47 @@ impl Store {
     ) -> Result<(), StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let content = Content {
-            source: ContentSource::Page,
-            metadata: &metadata,
-            tags: &tags,
-            blocks: &blocks,
-            text: &text,
+        let version = Version {
+            feed_version: loaded_for,
+            metadata,
+            tags,
+            content: Extracted { blocks, text },
         };
-        save_content(&tx, article, &content)?;
+        save_version(&tx, article, ContentSource::Page, &version)?;
         tx.commit()?;
         Ok(())
     }
 
+    /// An article, combined from what its feed and its page say.
     pub fn article(&self, id: Uuid) -> Result<Option<Article>, StoreError> {
         let conn = self.conn();
-        let Some(metadata) = metadata(&conn, id)? else {
+        let Some(feed) = version(&conn, id, ContentSource::Feed)? else {
             return Ok(None);
         };
+        let page = version(&conn, id, ContentSource::Page)?;
         let tags = shown_tags(&conn, id, &mut HashMap::new())?;
+        let feed_version = feed.feed_version;
+        let content_source = match page {
+            Some(_) => ContentSource::Page,
+            None => ContentSource::Feed,
+        };
+        let page_outdated = page
+            .as_ref()
+            .is_some_and(|page| page.feed_version != feed_version);
+        let (metadata, content) = match page {
+            None => (feed.metadata, feed.content),
+            Some(page) => {
+                let mut metadata = merge(page.metadata, feed.metadata);
+                let content = more_complete(page.content, feed.content);
+                metadata.word_count = count_words(&content.text);
+                (metadata, content)
+            }
+        };
         // The newest item has the ID that the feed uses now.
         let article = conn.query_row(
-            "SELECT feed_id, item_key, link, source, page_outdated, blocks
-             FROM article_content JOIN item USING (article_id)
+            "SELECT feed_id, item_key, link FROM item
              WHERE article_id = ?1
-             ORDER BY item.id DESC
+             ORDER BY id DESC
              LIMIT 1",
             [Id(id)],
             |row| {
@@ -213,11 +238,12 @@ impl Store {
                     feed_id: row.get::<_, Id>(0)?.0,
                     item_key: row.get(1)?,
                     link: row.get::<_, Option<Link>>(2)?.map(|link| link.0),
-                    content_source: row.get(3)?,
-                    page_outdated: row.get(4)?,
+                    content_source,
+                    page_outdated,
+                    feed_version,
                     metadata,
                     tags,
-                    blocks: row.get::<_, Json<_>>(5)?.0,
+                    blocks: content.blocks,
                 })
             },
         )?;
@@ -321,102 +347,67 @@ fn find_item(
         .optional()
 }
 
-/// Marks the article's page as outdated. Returns false when the article does not hold its page.
-fn mark_page_outdated(tx: &Transaction, id: Uuid) -> rusqlite::Result<bool> {
-    let changed = tx
-        .prepare_cached(
-            "UPDATE article_content SET page_outdated = 1 WHERE article_id = ?1 AND source = ?2",
-        )?
-        .execute(params![Id(id), ContentSource::Page])?;
-    Ok(changed > 0)
+/// What a feed or a page says about an article, as it was given.
+struct Version {
+    feed_version: FeedVersion,
+    metadata: Metadata,
+    tags: Vec<PublisherTag>,
+    content: Extracted,
 }
 
-/// Everything about an article that its feed or its page can say.
-struct Content<'a> {
+/// Saves one version of an article over the one of the same source.
+fn save_version(
+    tx: &Transaction,
+    id: Uuid,
     source: ContentSource,
-    metadata: &'a Metadata,
-    tags: &'a [PublisherTag],
-    blocks: &'a [Block],
-    text: &'a str,
-}
-
-/// Replaces everything an existing article holds.
-fn save_content(tx: &Transaction, id: Uuid, content: &Content) -> Result<(), StoreError> {
-    let first_seen = tx
-        .prepare_cached("SELECT first_seen FROM article WHERE id = ?1")?
-        .query_row([Id(id)], |row| row.get(0))
-        .optional()?;
-    let Time(first_seen) = first_seen.ok_or(StoreError::NotFound)?;
-    let m = content.metadata;
-    let blocks = serde_json::to_string(content.blocks).map_err(to_sql_error)?;
+    version: &Version,
+) -> Result<(), StoreError> {
     tx.prepare_cached(
-        "UPDATE article SET
-             sort_date = :sort_date,
-             title = :title,
-             title_origin = :title_origin,
-             authors_origin = :authors_origin,
-             published = :published,
-             published_exact = :published_exact,
-             published_origin = :published_origin,
-             updated = :updated,
-             updated_exact = :updated_exact,
-             updated_origin = :updated_origin,
-             description = :description,
-             description_origin = :description_origin,
-             image = :image,
-             image_origin = :image_origin,
-             language = :language,
-             language_origin = :language_origin,
-             site_name = :site_name,
-             site_name_origin = :site_name_origin,
-             section = :section,
-             section_origin = :section_origin,
-             kind = :kind,
-             kind_origin = :kind_origin,
-             canonical = :canonical,
-             canonical_origin = :canonical_origin,
-             word_count = :word_count
-         WHERE id = :id",
-    )?
-    .execute(named_params! {
-        ":id": Id(id),
-        ":sort_date": Time(sort_date(m, first_seen)),
-        ":title": value(&m.title),
-        ":title_origin": origin(&m.title),
-        ":authors_origin": origin(&m.authors),
-        ":published": value(&m.published).map(|date| Time(date.at)),
-        ":published_exact": value(&m.published).map(|date| date.exact),
-        ":published_origin": origin(&m.published),
-        ":updated": value(&m.updated).map(|date| Time(date.at)),
-        ":updated_exact": value(&m.updated).map(|date| date.exact),
-        ":updated_origin": origin(&m.updated),
-        ":description": value(&m.description),
-        ":description_origin": origin(&m.description),
-        ":image": value(&m.image).map(Url::as_str),
-        ":image_origin": origin(&m.image),
-        ":language": value(&m.language),
-        ":language_origin": origin(&m.language),
-        ":site_name": value(&m.site_name),
-        ":site_name_origin": origin(&m.site_name),
-        ":section": value(&m.section),
-        ":section_origin": origin(&m.section),
-        ":kind": value(&m.kind),
-        ":kind_origin": origin(&m.kind),
-        ":canonical": value(&m.canonical).map(Url::as_str),
-        ":canonical_origin": origin(&m.canonical),
-        ":word_count": m.word_count,
-    })?;
-
-    tx.prepare_cached(
-        "INSERT OR REPLACE INTO article_content (article_id, source, block_format, blocks, text)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT OR REPLACE INTO article_content (
+             article_id, source, feed_version, metadata, block_format, blocks, text
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
     )?
     .execute(params![
         Id(id),
-        content.source,
+        source,
+        version.feed_version.0,
+        Json(&version.metadata),
         BLOCK_FORMAT,
-        blocks,
-        content.text
+        Json(&version.content.blocks),
+        version.content.text
+    ])
+    .map_err(not_found)?;
+
+    tx.prepare_cached("DELETE FROM article_tag WHERE article_id = ?1 AND source = ?2")?
+        .execute(params![Id(id), source])?;
+    let mut add_tag = tx.prepare_cached(
+        "INSERT INTO article_tag (article_id, source, position, display, key)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+    )?;
+    for (n, tag) in (0_u32..).zip(&version.tags) {
+        add_tag.execute(params![Id(id), source, n, tag.display, tag.key])?;
+    }
+    update_lists(tx, id)
+}
+
+/// Works out again what the lists show of an article.
+fn update_lists(tx: &Transaction, id: Uuid) -> Result<(), StoreError> {
+    let feed = metadata(tx, id, ContentSource::Feed)?.unwrap_or_default();
+    let shown = match metadata(tx, id, ContentSource::Page)? {
+        Some(page) => merge(page, feed),
+        None => feed,
+    };
+    let Time(first_seen) = tx
+        .prepare_cached("SELECT first_seen FROM article WHERE id = ?1")?
+        .query_row([Id(id)], |row| row.get(0))?;
+    tx.prepare_cached(
+        "UPDATE article SET sort_date = ?2, title = ?3, site_name = ?4 WHERE id = ?1",
+    )?
+    .execute(params![
+        Id(id),
+        Time(sort_date(&shown, first_seen)),
+        value(&shown.title),
+        value(&shown.site_name)
     ])?;
 
     tx.prepare_cached("DELETE FROM article_author WHERE article_id = ?1")?
@@ -424,89 +415,62 @@ fn save_content(tx: &Transaction, id: Uuid, content: &Content) -> Result<(), Sto
     let mut add_author = tx.prepare_cached(
         "INSERT INTO article_author (article_id, position, name) VALUES (?1, ?2, ?3)",
     )?;
-    for (n, name) in (0_u32..).zip(value(&m.authors).into_iter().flatten()) {
+    for (n, name) in (0_u32..).zip(value(&shown.authors).into_iter().flatten()) {
         add_author.execute(params![Id(id), n, name])?;
-    }
-
-    tx.prepare_cached("DELETE FROM article_tag WHERE article_id = ?1")?
-        .execute([Id(id)])?;
-    let mut add_tag = tx.prepare_cached(
-        "INSERT INTO article_tag (article_id, position, display, key) VALUES (?1, ?2, ?3, ?4)",
-    )?;
-    for (n, tag) in (0_u32..).zip(content.tags) {
-        add_tag.execute(params![Id(id), n, tag.display, tag.key])?;
     }
     Ok(())
 }
 
-fn metadata(conn: &Connection, id: Uuid) -> rusqlite::Result<Option<Metadata>> {
-    conn.prepare_cached("SELECT * FROM article WHERE id = ?1")?
-        .query_row([Id(id)], |row| {
-            let date = |value, exact, origin| {
-                sourced(row, value, origin, |Time(at)| {
-                    let exact = row.get(exact)?;
-                    Ok(ArticleDate { at, exact })
-                })
-            };
-            let text = |value, origin| sourced(row, value, origin, Ok::<String, _>);
-            let link = |value, origin| sourced(row, value, origin, |Link(url)| Ok(url));
-            let authors = row
-                .get::<_, Option<Origin>>("authors_origin")?
-                .map(|origin| {
-                    let value = authors(conn, id)?;
-                    Ok::<_, rusqlite::Error>(Sourced { value, origin })
-                });
-            Ok(Metadata {
-                title: text("title", "title_origin")?,
-                authors: authors.transpose()?,
-                published: date("published", "published_exact", "published_origin")?,
-                updated: date("updated", "updated_exact", "updated_origin")?,
-                description: text("description", "description_origin")?,
-                image: link("image", "image_origin")?,
-                language: text("language", "language_origin")?,
-                site_name: text("site_name", "site_name_origin")?,
-                section: text("section", "section_origin")?,
-                kind: text("kind", "kind_origin")?,
-                canonical: link("canonical", "canonical_origin")?,
-                word_count: row.get("word_count")?,
-            })
+fn version(
+    conn: &Connection,
+    id: Uuid,
+    source: ContentSource,
+) -> rusqlite::Result<Option<Version>> {
+    let tags = tags(conn, id, source)?;
+    conn.prepare_cached(
+        "SELECT feed_version, metadata, blocks, text FROM article_content
+         WHERE article_id = ?1 AND source = ?2",
+    )?
+    .query_row(params![Id(id), source], |row| {
+        let (Json(metadata), Json(blocks)) = (row.get(1)?, row.get(2)?);
+        Ok(Version {
+            feed_version: FeedVersion(row.get(0)?),
+            metadata,
+            tags,
+            content: Extracted {
+                blocks,
+                text: row.get(3)?,
+            },
         })
-        .optional()
+    })
+    .optional()
 }
 
-fn authors(conn: &Connection, id: Uuid) -> rusqlite::Result<Vec<String>> {
-    conn.prepare_cached("SELECT name FROM article_author WHERE article_id = ?1 ORDER BY position")?
-        .query_map([Id(id)], |row| row.get(0))?
-        .collect()
-}
-
-/// Reads one field of the metadata from the columns of its value and its origin.
-fn sourced<S: FromSql, T>(
-    row: &Row,
-    value: &str,
-    origin: &str,
-    convert: impl Fn(S) -> rusqlite::Result<T>,
-) -> rusqlite::Result<Option<Sourced<T>>> {
-    let Some(origin) = row.get(origin)? else {
-        return Ok(None);
-    };
-    let value = convert(row.get(value)?)?;
-    Ok(Some(Sourced { value, origin }))
+fn metadata(
+    conn: &Connection,
+    id: Uuid,
+    source: ContentSource,
+) -> rusqlite::Result<Option<Metadata>> {
+    let found = conn
+        .prepare_cached(
+            "SELECT metadata FROM article_content WHERE article_id = ?1 AND source = ?2",
+        )?
+        .query_row(params![Id(id), source], |row| row.get(0))
+        .optional()?;
+    Ok(found.map(|Json(metadata)| metadata))
 }
 
 fn value<T>(field: &Option<Sourced<T>>) -> Option<&T> {
     field.as_ref().map(|field| &field.value)
 }
 
-fn origin<T>(field: &Option<Sourced<T>>) -> Option<Origin> {
-    field.as_ref().map(|field| field.origin)
-}
-
-fn all_tags(conn: &Connection, id: Uuid) -> rusqlite::Result<Vec<PublisherTag>> {
+fn tags(conn: &Connection, id: Uuid, source: ContentSource) -> rusqlite::Result<Vec<PublisherTag>> {
     conn.prepare_cached(
-        "SELECT display, key FROM article_tag WHERE article_id = ?1 ORDER BY position",
+        "SELECT display, key FROM article_tag
+         WHERE article_id = ?1 AND source = ?2
+         ORDER BY position",
     )?
-    .query_map([Id(id)], |row| {
+    .query_map(params![Id(id), source], |row| {
         Ok(PublisherTag {
             display: row.get(0)?,
             key: row.get(1)?,
@@ -515,16 +479,17 @@ fn all_tags(conn: &Connection, id: Uuid) -> rusqlite::Result<Vec<PublisherTag>> 
     .collect()
 }
 
-/// The article's tags that are not site-wide in any of its feeds. `known` keeps the site-wide tags
-/// of each feed between calls.
+/// The tags of the feed and the page, without those that are site-wide in any of the article's
+/// feeds. `known` keeps the site-wide tags of each feed between calls.
 fn shown_tags(
     conn: &Connection,
     id: Uuid,
     known: &mut HashMap<Uuid, HashSet<String>>,
 ) -> rusqlite::Result<Vec<PublisherTag>> {
-    let mut tags = all_tags(conn, id)?;
-    if tags.is_empty() {
-        return Ok(tags);
+    let mut both = tags(conn, id, ContentSource::Feed)?;
+    both.extend(tags(conn, id, ContentSource::Page)?);
+    if both.is_empty() {
+        return Ok(both);
     }
     let mut statement =
         conn.prepare_cached("SELECT DISTINCT feed_id FROM item WHERE article_id = ?1")?;
@@ -535,12 +500,12 @@ fn shown_tags(
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => entry.insert(site_wide_tags(conn, feed)?),
         };
-        tags.retain(|tag| !site_wide.contains(&tag.key));
+        both.retain(|tag| !site_wide.contains(&tag.key));
     }
-    Ok(tags)
+    Ok(clean_tags(both.into_iter().map(|tag| tag.display)))
 }
 
-/// The keys of the feed's site-wide tags. Worked out when reading, so the rule can change.
+/// The keys of the feed's site-wide tags. Only what the feed says counts. Worked out when reading, so the rule can change.
 fn site_wide_tags(conn: &Connection, feed: Uuid) -> rusqlite::Result<HashSet<String>> {
     conn.prepare_cached(
         "WITH recent AS (
@@ -550,48 +515,33 @@ fn site_wide_tags(conn: &Connection, feed: Uuid) -> rusqlite::Result<HashSet<Str
              LIMIT ?2
          )
          SELECT key FROM article_tag JOIN recent USING (article_id)
+         WHERE source = ?4
          GROUP BY key
          HAVING (SELECT count(*) FROM recent) >= ?3
              AND count(DISTINCT article_id) * 2 > (SELECT count(*) FROM recent)",
     )?
-    .query_map(params![Id(feed), RECENT_ITEMS, MIN_ITEMS], |row| row.get(0))?
+    .query_map(
+        params![Id(feed), RECENT_ITEMS, MIN_ITEMS, ContentSource::Feed],
+        |row| row.get(0),
+    )?
     .collect()
 }
 
 /// A value stored as JSON.
 struct Json<T>(T);
 
+impl<T: Serialize> ToSql for Json<T> {
+    fn to_sql(&self, to: Assign) -> rusqlite::Result<()> {
+        let json = serde_json::to_string(&self.0).map_err(to_sql_error)?;
+        json.to_sql(to)
+    }
+}
+
 impl<T: DeserializeOwned> FromSql for Json<T> {
     fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
         serde_json::from_str(value.as_str()?)
             .map(Json)
             .map_err(FromSqlError::other)
-    }
-}
-
-impl ToSql for Origin {
-    fn to_sql(&self, to: Assign) -> rusqlite::Result<()> {
-        let name = match self {
-            Origin::JsonLd => "json_ld",
-            Origin::Meta => "meta",
-            Origin::Feed => "feed",
-            Origin::Markup => "markup",
-            Origin::Detected => "detected",
-        };
-        name.to_sql(to)
-    }
-}
-
-impl FromSql for Origin {
-    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
-        Ok(match value.as_str()? {
-            "json_ld" => Origin::JsonLd,
-            "meta" => Origin::Meta,
-            "feed" => Origin::Feed,
-            "markup" => Origin::Markup,
-            "detected" => Origin::Detected,
-            _ => return Err(FromSqlError::InvalidType),
-        })
     }
 }
 

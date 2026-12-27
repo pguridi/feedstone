@@ -15,7 +15,9 @@ use rusqlite::{Connection, ffi};
 use url::Url;
 use uuid::Uuid;
 
-pub use articles::{Article, ArticleSummary, ContentSource, NewItem, Saved, normalize_link};
+pub use articles::{
+    Article, ArticleSummary, ContentSource, FeedVersion, NewItem, Saved, normalize_link,
+};
 pub use feeds::{Feed, FetchState};
 
 #[derive(Debug, thiserror::Error)]
