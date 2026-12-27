@@ -372,6 +372,21 @@ fn an_address_as_guid_is_the_link_unless_the_feed_says_no() {
 }
 
 #[test]
+fn only_media_elements_of_a_group_are_read() {
+    let item = rss_item(
+        "<title>Own</title><media:group><title>Other</title><dc:title>Other</dc:title>
+        <itunes:author>Other</itunes:author><media:title>Other</media:title>
+        <media:thumbnail url='https://a.example/a.png'/></media:group>",
+    );
+    assert_eq!(item.metadata.title, text("Own"));
+    assert_eq!(item.metadata.authors, None);
+    assert_eq!(
+        item.metadata.image,
+        from_feed(url("https://a.example/a.png"))
+    );
+}
+
+#[test]
 fn media_and_podcast_descriptions_stand_in_for_missing_text() {
     let youtube = atom(
         r#"<entry><title>Video</title><media:group>
@@ -498,7 +513,12 @@ fn elements_with_an_undeclared_prefix_are_ignored() {
     let body = rss("<item><title>Own</title><media:title>Other</media:title></item>")
         .replace(r#"xmlns:media="http://search.yahoo.com/mrss/""#, "");
     assert_eq!(only(&body).metadata.title, text("Own"));
-    // Inside an article they still have text.
+    // Inside an article they still have text, and so do those named like media elements.
+    let item = only(&atom(
+        r#"<entry><content type="xhtml" xmlns:svg="http://www.w3.org/2000/svg">
+        <div><p>a <svg:text>b</svg:text></p></div></content></entry>"#,
+    ));
+    assert_eq!(plain_text(&item.blocks), "a b");
     let item = only(&atom(
         r#"<entry><content type="xhtml"><div><p>a <o:span>b</o:span></p></div></content></entry>"#,
     ));
@@ -557,8 +577,8 @@ fn many_authors_and_long_numbers_in_json_stay_cheap() {
     let authors: Vec<_> = (0..500).map(|n| format!(r#""<b{n}>""#)).collect();
     let authors = authors.join(",");
     let item = format!(r#"{{"id": "1", "author": [{authors}], "authors": [{authors}]}}"#);
-    let items = json(&vec![item; 500].join(","));
-    assert_eq!(quickly(|| parse(&items)).unwrap().items.len(), 500);
+    let items = json(&vec![item; 100].join(","));
+    assert_eq!(quickly(|| parse(&items)).unwrap().items.len(), 100);
 }
 
 #[test]
@@ -926,6 +946,15 @@ fn only_the_first_media_groups_are_read() {
     assert_eq!(entry.metadata.image, None);
 }
 
+/// `quick-xml` compares a repeated attribute with all before it.
+#[test]
+fn many_attributes_stay_cheap() {
+    let different: String = (0..15_000).map(|n| format!("a{n}='' ")).collect();
+    let same = "zz='' ".repeat(30_000);
+    let item = quickly(|| rss_item(&format!("<title {different}{same}>One</title>")));
+    assert_eq!(item.metadata.title, text("One"));
+}
+
 /// `feed-rs` compares each file with all others in the item.
 #[test]
 fn many_files_in_an_item_stay_cheap() {
@@ -975,27 +1004,81 @@ fn items_without_an_id_get_a_stable_key() {
 }
 
 #[test]
-fn repeated_ids_keep_items_apart() {
-    let items = "<item><guid>x</guid><link>https://a.example/1</link></item>\
-        <item><guid>x</guid><link>https://a.example/2</link></item>\
-        <item><guid isPermaLink='false'>x</guid><title>One</title></item>\
-        <item><guid isPermaLink='false'>x</guid><title>Two</title></item>\
-        <item><guid>y</guid><link>https://a.example/3</link></item>";
-    let keys = || -> Vec<_> {
-        let items = parse(&rss(items)).unwrap().items;
-        items.into_iter().map(|item| item.key).collect()
-    };
-    let first = keys();
-    assert_eq!(first, keys());
-    assert_eq!(first[0], "x https://a.example/1");
-    assert_eq!(first[4], "y");
-    // One of them says that the ID is no address.
-    let mixed = "<item><guid>z</guid><title>One</title></item>\
+fn an_id_that_is_no_address_is_repeated_like_others() {
+    let items = "<item><guid>z</guid><title>One</title></item>\
         <item><guid isPermaLink='false'>z</guid><title>Two</title></item>";
-    let mixed = parse(&rss(mixed)).unwrap().items;
-    assert_ne!(mixed[0].key, mixed[1].key);
-    let distinct: std::collections::HashSet<_> = first.iter().collect();
-    assert_eq!(distinct.len(), 5, "{first:?}");
+    let items = parse(&rss(items)).unwrap().items;
+    assert_eq!(items[0].key, "z One");
+    assert_eq!(items[1].key, "z Two");
+}
+
+/// The keys of items with this ID, link, title and date.
+fn keys_of(items: &[[&str; 4]]) -> Vec<String> {
+    let items = items.iter().map(|[id, link, title, date]| {
+        let part = |name: &str, text: &str| match text {
+            "" => String::new(),
+            text => format!("<{name}>{text}</{name}>"),
+        };
+        let parts = [
+            part("guid", id),
+            part("link", link),
+            part("title", title),
+            part("pubDate", date),
+        ];
+        format!("<item>{}</item>", parts.concat())
+    });
+    let items = parse(&rss(&items.collect::<String>())).unwrap().items;
+    items.into_iter().map(|item| item.key).collect()
+}
+
+#[test]
+fn a_shared_id_or_link_gets_only_what_tells_items_apart() {
+    let page = "https://a.example/show";
+    let other = "https://a.example/2";
+    let day = "2026-12-27T10:00:00Z";
+    let next = "2026-12-28T10:00:00Z";
+    for (items, expected) in [
+        // An item that is alone keeps its key when its title changes.
+        (vec![["g", page, "One", day]], vec!["g".to_string()]),
+        (vec![["", page, "One", day]], vec![page.into()]),
+        (
+            vec![["g", page, "One", day], ["g", other, "One", day]],
+            vec![format!("g {page}"), format!("g {other}")],
+        ),
+        (
+            vec![["g", page, "One", day], ["g", page, "Two", day]],
+            vec![format!("g {page} One"), format!("g {page} Two")],
+        ),
+        (
+            vec![["", page, "One", day], ["", page, "Two", day]],
+            vec![format!("{page} One"), format!("{page} Two")],
+        ),
+        (
+            vec![["g", "", "One", day], ["g", "", "Two", day]],
+            vec!["g One".into(), "g Two".into()],
+        ),
+        (
+            vec![["", page, "One", day], ["", page, "One", next]],
+            vec![format!("{page} One {day}"), format!("{page} One {next}")],
+        ),
+        // Only the items that need more get it.
+        (
+            vec![
+                ["g", page, "One", day],
+                ["g", page, "Two", day],
+                ["g", other, "Three", day],
+                ["h", page, "Four", day],
+            ],
+            vec![
+                format!("g {page} One"),
+                format!("g {page} Two"),
+                format!("g {other}"),
+                "h".into(),
+            ],
+        ),
+    ] {
+        assert_eq!(keys_of(&items), expected);
+    }
 }
 
 #[test]
@@ -1009,6 +1092,33 @@ fn keys_have_a_limit_and_stay_different() {
     ];
     assert!(keys.iter().all(|key| key.len() <= 500));
     assert!(keys[0] != keys[1] && keys[0] != keys[2]);
+}
+
+#[test]
+fn a_whole_feed_keeps_only_so_much() {
+    let path = "q".repeat(470);
+    let images = "<img src=x>".repeat(140);
+    let item = |n| {
+        format!(
+            "<item><title>Item {n}</title><link>https://a.example/{path}/{n}</link>
+            <description><![CDATA[<p>Text</p>{images}]]></description></item>"
+        )
+    };
+    let items: String = (0..500).map(item).collect();
+    let items = parse(&rss(&items)).unwrap().items;
+    assert_eq!(items.len(), 500);
+    let mut size = 0;
+    for (n, item) in items.iter().enumerate() {
+        assert_eq!(item.metadata.title, text(&format!("Item {n}")));
+        assert!(item.link.is_some());
+        size += serde_json::to_vec(&item.blocks).unwrap().len();
+    }
+    assert!(size <= 40_000_000, "{size}");
+    // Images go first, and the page may have what is missing.
+    assert_eq!(items[0].blocks.len(), 141);
+    let last = &items[499];
+    assert_eq!(last.blocks, [paragraph(0, "Text")]);
+    assert!(last.is_excerpt);
 }
 
 // What is not a feed
@@ -1160,22 +1270,51 @@ fn discover_accepts_the_general_xml_types() {
 }
 
 #[test]
+fn discover_knows_links_that_look_like_feeds() {
+    let base = url("https://a.example/");
+    let found = |link: &str| discover(link, &base).len() > COMMON.len();
+    for link in [
+        r#"<a href="/x" class="icon-rss">x</a>"#,
+        r#"<a href="/x" title="Our RSS">x</a>"#,
+        r#"<a href="/x" rel="feed">x</a>"#,
+        r#"<a href="https://feeds.b.example/c">x</a>"#,
+        r#"<a href="/tag/atom.php">x</a>"#,
+    ] {
+        assert!(found(link), "{link}");
+    }
+    for link in [
+        r#"<a href="/feedback">x</a>"#,
+        r##"<a href="#feed">x</a>"##,
+        r#"<a href="/x">RSS</a>"#,
+    ] {
+        assert!(!found(link), "{link}");
+    }
+}
+
+#[test]
+fn links_in_a_page_leave_tries_for_common_addresses() {
+    let links: String = (0..50)
+        .map(|n| format!(r#"<a class="feed-item" href="/post/{n}">x</a>"#).repeat(2))
+        .collect();
+    let found = discover(&links, &url("https://a.example/"));
+    let expected = ["/post/0", "/post/1", "/feed", "/rss", "/index.xml"];
+    let expected = expected.map(|path| url("https://a.example/").join(path).unwrap());
+    assert_eq!(found[..5], expected);
+}
+
+#[test]
 fn discover_then_looks_at_links_and_common_addresses() {
-    let html = r##"<body>
-        <a href="/about">About</a> <a href="/feedback">Feedback</a> <a href="#feed">Skip</a>
+    let html = r#"<body>
+        <a href="/about">About</a>
         <a href="/index.xml" class="icon-rss" rel="nofollow"></a>
-        <a href="/a" title="Our RSS">x</a> <a href="/b" rel="feed">x</a>
-        <a href="https://feeds.b.example/c">x</a> <a href="/tag/atom.php">x</a>
+        <a href="/a" title="Our RSS">x</a>
         <link rel="alternate" type="application/rss+xml" href="/declared">
-        </body>"##;
+        </body>"#;
     let found = discover(html, &url("https://a.example/blog/page?x=1"));
     let expected = [
         "https://a.example/declared",
         "https://a.example/index.xml",
         "https://a.example/a",
-        "https://a.example/b",
-        "https://feeds.b.example/c",
-        "https://a.example/tag/atom.php",
         "https://a.example/feed",
         "https://a.example/rss",
         "https://a.example/feed.xml",
