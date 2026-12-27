@@ -28,7 +28,7 @@ Work top to bottom. Each phase gets its own plan in `docs/superpowers/plans/`.
 
 ## First public release
 
-Licence, Apple signing, and automatic updates with an "Apply and restart" button. The matching "update available" alert is likely the first native notification.
+Apple signing, and automatic updates with an "Apply and restart" button. The matching "update available" alert is likely the first native notification.
 
 ## Later, in rough order
 

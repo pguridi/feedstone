@@ -39,4 +39,6 @@ These hold for every change. If a task seems to need an exception, stop and ask 
 
 After implementing each task or milestone, always run the `simplify` skill on its changes, before review. Then rerun the tests and commit what it improved. Keep the rules above, planned interfaces and hostile test cases intact when simplifying.
 
+**Pull requests.** Open them ready for review, not as drafts, and assign them to `pguridi`. Then watch CI until it is green, and fix what fails. Merging is the owner's decision.
+
 A change is done when its tests pass, anything handling outside content has a hostile test case, and the docs match: tick the roadmap, log new owner decisions, and update the design if behaviour changed.

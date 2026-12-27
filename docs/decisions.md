@@ -6,6 +6,7 @@ What was decided and why. Add a row when the owner decides something; mark a rep
 |---|---|---|
 | 2026-12-27 | Local-first, no account, full use without AI | No subscription just to read; the user brings their own key |
 | 2026-12-27 | No code from Chaski (GPL-3.0) or Folo (AGPL-3.0); no GPL or AGPL dependencies yet | Keeps the licence choice open |
+| 2026-12-27 | Licensed under AGPL-3.0-or-later, and developed in public | Nobody can run a closed version, not even as an online service. The rules on copied code and GPL dependencies stay until the owner changes them |
 | 2026-12-27 | Articles become blocks; no HTML in the UI | Sanitizers and Tauri both had bypasses in 2026; this removes the class of bug |
 | 2026-12-27 | Plain SQLite, vectors in a normal table | Mature, and runs on a NAS. Turso Database is pre-1.0; sqlite-vector can be added later without moving data |
 | 2026-12-27 | Article facts and user facts stored separately | Labels may be shared one day; personal data never is by default |

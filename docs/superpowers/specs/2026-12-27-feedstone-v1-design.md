@@ -13,7 +13,7 @@ Why it exists:
 - Reading should not need a subscription. The owner already pays for AI tokens and wants to use them here.
 - Long term, article labels could become shared, distributed metadata that benefits everyone without a company in the middle.
 
-It is for the owner first, and open-sourced later. The repo is private for now.
+It is for the owner first, and developed in public under AGPL-3.0-or-later.
 
 **v1 is done when** the owner has used it instead of daily.dev for two weeks and does not want to go back.
 
@@ -51,7 +51,7 @@ What comes later, and which sources are excluded, is in [the roadmap](../../road
 - v1 ships on macOS only, built to be portable (section 12). Rust, Tauri v2, shadcn. **[call]** macOS 14 or later, Apple Silicon first; React, TypeScript, Vite and Tailwind for the UI.
 - Tauri 2.12.1 or later, for IPC fixes and fullscreen without private APIs.
 - No code from Chaski (GPL-3.0) or Folo (AGPL-3.0). Contributors, including AI agents, must not open their source. Their READMEs and public docs are fine.
-- No GPL or AGPL dependencies until a licence is chosen, before the first public release. This rules out `article_scraper`. MPL-2.0 is allowed for dependencies we do not modify.
+- No GPL or AGPL dependencies, unless the owner decides otherwise. This rules out `article_scraper`. MPL-2.0 is allowed for dependencies we do not modify.
 - Nothing is fetched from daily.dev.
 
 ## 4. Approaches considered
