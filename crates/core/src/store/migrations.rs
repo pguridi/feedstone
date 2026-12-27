@@ -10,7 +10,7 @@ use rusqlite::{Connection, TransactionBehavior, ffi};
 use super::{StoreError, make_private};
 
 /// Every migration, oldest first. The database's `user_version` is how many have run. Never edit
-/// one that has been released.
+/// one that has been released: all of these are, and a test holds their fingerprints.
 pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("sql/001_initial.sql"),
     include_str!("sql/002_home.sql"),
@@ -160,6 +160,30 @@ mod tests {
         .unwrap();
         let id = conn.query_row("SELECT id FROM feed", [], |row| row.get::<_, Id>(0));
         id.unwrap().0
+    }
+
+    /// Somebody's data depends on these. Do not correct a value here: undo the change to the
+    /// migration, and write a new one. A new migration adds its own line.
+    #[test]
+    fn a_released_migration_never_changes() {
+        let released: [u64; 6] = [
+            0x68f0_de12_69c5_940e,
+            0x8818_3723_8495_ef9f,
+            0x3013_80b5_d12a_35c8,
+            0x26e5_8284_92d0_d49e,
+            0x220e_5269_17f2_7c5f,
+            0x49a8_7ff2_f1c3_f6c3,
+        ];
+        let hashes: Vec<_> = MIGRATIONS.iter().map(|sql| fingerprint(sql)).collect();
+        assert_eq!(hashes, released);
+    }
+
+    /// FNV-1a, because the standard hasher may change. Windows may check files out with `\r\n`.
+    fn fingerprint(sql: &str) -> u64 {
+        let bytes = sql.bytes().filter(|byte| *byte != b'\r');
+        bytes.fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        })
     }
 
     #[test]
