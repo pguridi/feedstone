@@ -1,4 +1,4 @@
-import { createElement, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
@@ -50,7 +50,7 @@ export function useUndo() {
     remember(action);
     clear();
     message.current = toast(text, {
-      description: title && createElement("span", { dir: "auto", className: "block truncate" }, title),
+      description: title && <span dir="auto" className="block truncate">{title}</span>,
       duration: 6000,
       action: { label: t("commands.names.undo"), onClick: () => void run(action) },
     });

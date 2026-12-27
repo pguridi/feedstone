@@ -237,7 +237,8 @@ impl From<PipelineError> for ErrorCode {
             PipelineError::Store(error) => error.into(),
             // The page is not there, or is another one.
             PipelineError::NoLink | PipelineError::OtherSite => ErrorCode::NotFound,
-            _ => ErrorCode::Unknown,
+            // The page has no article in it.
+            PipelineError::Extract(_) => ErrorCode::Refused,
         }
     }
 }
@@ -335,7 +336,7 @@ mod tests {
             (SourceError::NotAFeed.into(), ErrorCode::NotAFeed),
             (SourceError::Malformed.into(), ErrorCode::NotAFeed),
             (StoreError::TooNew.into(), ErrorCode::Storage),
-            (ExtractError::NoArticle.into(), ErrorCode::Unknown),
+            (ExtractError::NoArticle.into(), ErrorCode::Refused),
             (PipelineError::NoLink, ErrorCode::NotFound),
             (PipelineError::OtherSite, ErrorCode::NotFound),
         ] {

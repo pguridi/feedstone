@@ -269,11 +269,11 @@ pub fn merge(page: Metadata, feed: Metadata) -> Metadata {
     }
 }
 
-/// The date to order by. A missing or future date must not keep an article at the top.
+/// The date to order by: when it was published or, when only that is known, last changed. A missing
+/// or future date must not keep an article at the top.
 pub fn sort_date(m: &Metadata, first_seen: Timestamp) -> Timestamp {
-    m.published
-        .as_ref()
-        .map_or(first_seen, |published| published.value.at.min(first_seen))
+    let date = m.published.as_ref().or(m.updated.as_ref());
+    date.map_or(first_seen, |date| date.value.at.min(first_seen))
 }
 
 /// The best value a page gives. Markup is searched only when nothing better was found.
