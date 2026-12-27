@@ -82,7 +82,7 @@ fn done_and_saved_can_be_set_and_undone() {
     set("set_done", "done", true);
     assert!(ids(&setup.home()["rest"]).is_empty());
     let view = setup
-        .call("open_article", json!({ "id": article }))
+        .call("open_article", json!({ "id": article, "asked": true }))
         .unwrap();
     assert_eq!(
         (&view["saved"], &view["done"]),

@@ -82,7 +82,7 @@
     "marked_done": "Marcado como concluído",
     "not_stored": "Não foi possível salvar a alteração. Tente de novo.",
     "undo_lost": "Isto não pode mais ser desfeito.",
-    "refresh_failed": "Não foi possível buscar artigos novos. Verifique sua conexão com a internet e tente de novo.",
+    "refresh_failed": "Não foi possível buscar artigos novos. Tente de novo. Se continuar falhando, feche o feedstone e abra de novo.",
     "original_failed": "Não foi possível abrir a página original.",
     "settings_failed": "Não foi possível carregar suas configurações. As padrão estão em uso."
   },

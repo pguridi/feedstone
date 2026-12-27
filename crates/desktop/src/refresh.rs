@@ -2,14 +2,14 @@
 
 use std::{
     collections::HashMap,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
-use feedstone_core::{
-    pipeline,
-    store::{FeedError, FetchState},
-};
+use feedstone_core::pipeline;
 use jiff::{SignedDuration, Timestamp};
 use tauri::{
     AppHandle, Runtime,
@@ -31,9 +31,11 @@ const AT_ONCE: usize = 6;
 /// How often to look for feeds that are due. Each says when, and 30 minutes is usual. Looking often
 /// also means that they are fetched soon after the computer slept, which stops timers.
 const LOOK: Duration = Duration::from_secs(60);
-/// How soon to try again when a feed could not be reached at all. Usually that is this computer
-/// being offline, and then the feed must not wait longer and longer, as after its own failures.
-const OFFLINE_RETRY: Duration = Duration::from_secs(5 * 60);
+/// How many feeds that are not due are asked when no other could be reached, to find out whether this
+/// computer is offline.
+const PROBES: usize = 3;
+/// How often the UI hears of new articles during a refresh.
+const TELL: Duration = Duration::from_secs(3);
 /// How often to delete old images.
 const CLEAN: SignedDuration = SignedDuration::from_hours(24);
 
@@ -45,9 +47,23 @@ pub enum Which {
     All,
 }
 
-/// When each feed was last fetched. Whoever holds it refreshes, so one refresh runs at a time.
+/// When each feed was last fetched. A refresh holds it, so one runs at a time. Adding a feed that is
+/// already there holds it too.
 #[derive(Default)]
 pub struct Refreshes(Mutex<HashMap<Uuid, Instant>>);
+
+impl Refreshes {
+    /// Keeps refreshes from starting, unless one runs.
+    pub fn try_start(&self) -> Option<impl Drop + '_> {
+        self.0.try_lock().ok()
+    }
+}
+
+/// What came of fetching a feed.
+struct Fetched {
+    feed: Uuid,
+    reached: bool,
+}
 
 /// Refreshes now, and then for as long as the app runs.
 pub fn start<R: Runtime>(app: &AppHandle<R>) {
@@ -73,73 +89,108 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
 }
 
 impl Backend {
-    /// Refreshes feeds, closes the day on which that began, and tells the UI once. A feed that fails
-    /// keeps its error for the list of feeds.
+    /// Refreshes feeds, closes the day on which that began, and tells the UI. A feed that fails keeps
+    /// its error for the list of feeds.
     pub async fn refresh(&self, which: Which) -> Result<(), ErrorCode> {
         let asked = Instant::now();
-        let mut fetched = self.refreshes.0.lock().await;
+        let mut last = self.refreshes.0.lock().await;
         let now = Timestamp::now();
         let day = local_day(now);
-        let mut feeds = Vec::new();
+        let (mut due, mut others) = (Vec::new(), Vec::new());
         for feed in self.store.feeds()? {
+            // A state that cannot be read must not keep a feed from being fetched.
+            let state = self.store.fetch_state(feed.id).unwrap_or_default();
             // Another refresh may have fetched it while this one waited.
-            let last = fetched.get(&feed.id);
-            if last.is_some_and(|at| *at >= asked) {
+            let is_fresh = last.get(&feed.id).is_some_and(|at| *at >= asked);
+            if is_fresh || pipeline::is_paused(&state, now) {
                 continue;
             }
-            // A state that cannot be read must not keep a feed from being fetched.
-            let state = || self.store.fetch_state(feed.id).unwrap_or_default();
-            if which == Which::All || is_due(&state(), now, last.map(Instant::elapsed)) {
-                feeds.push(feed.id);
+            if which == Which::All || pipeline::is_due(&state, now) {
+                due.push(feed.id);
+            } else if state.last_error.is_none() && others.len() < PROBES {
+                others.push(feed.id);
             }
         }
-        if feeds.is_empty() {
+        if due.is_empty() {
             // They are all up to date, which counts as refreshed.
             return Ok(self.store.close_day(day)?);
         }
         let started = Instant::now();
-        for_each(&feeds, |feed| {
-            let (fetcher, store) = (self.fetcher.clone(), self.store.clone());
-            async move {
-                // The store keeps the error.
-                let _ = pipeline::refresh(feed, &fetcher, &store).await;
+        let is_offline = |fetched: &[Fetched]| !fetched.iter().any(|feed| feed.reached);
+        let mut fetched = self.fetch(due).await;
+        if is_offline(&fetched) {
+            fetched.extend(self.fetch(others).await);
+            if is_offline(&fetched) {
+                for Fetched { feed, .. } in &fetched {
+                    // A feed that was removed meanwhile has no state to mend.
+                    let _ = pipeline::forgive_failure(*feed, &self.store);
+                }
             }
-        })
-        .await;
-        fetched.extend(feeds.into_iter().map(|feed| (feed, started)));
-        drop(fetched);
+        }
+        last.extend(fetched.iter().map(|fetched| (fetched.feed, started)));
+        drop(last);
         let closed = self.store.close_day(day);
         self.changed();
         Ok(closed?)
     }
+
+    /// Fetches feeds, and tells the UI of new articles meanwhile, because one feed can take long.
+    async fn fetch(&self, feeds: Vec<Uuid>) -> Vec<Fetched> {
+        let news = Arc::new(AtomicBool::new(false));
+        let fetching = for_each(feeds, |feed| {
+            let (fetcher, store, news) = (self.fetcher.clone(), self.store.clone(), news.clone());
+            async move {
+                // The store keeps the error.
+                let refreshed = pipeline::refresh(feed, &fetcher, &store).await;
+                if refreshed
+                    .as_ref()
+                    .is_ok_and(|new| new.created + new.updated > 0)
+                {
+                    news.store(true, Ordering::Relaxed);
+                }
+                let reached = pipeline::was_reached(&refreshed);
+                Fetched { feed, reached }
+            }
+        });
+        let telling = async {
+            loop {
+                sleep(TELL).await;
+                if news.swap(false, Ordering::Relaxed) {
+                    self.changed();
+                }
+            }
+        };
+        tokio::select! {
+            fetched = fetching => fetched,
+            () = telling => unreachable!("it never ends"),
+        }
+    }
 }
 
-/// `since` is how long ago the feed was last fetched, if it was since the start of the app.
-fn is_due(state: &FetchState, now: Timestamp, since: Option<Duration>) -> bool {
-    let was_offline = state.last_error == Some(FeedError::Network);
-    pipeline::is_due(state, now) || was_offline && since.is_none_or(|since| since >= OFFLINE_RETRY)
-}
-
-/// Works on every feed, a few at once. One that panics stops no other.
-async fn for_each<F>(feeds: &[Uuid], work: impl Fn(Uuid) -> F)
+/// Works on every item, a few at once, and gives the results. One that panics stops no other.
+async fn for_each<I, F>(items: Vec<I>, work: impl Fn(I) -> F) -> Vec<F::Output>
 where
-    F: Future<Output = ()> + Send + 'static,
+    F: Future<Output: Send> + Send + 'static,
 {
     let places = Arc::new(Semaphore::new(AT_ONCE));
     let mut tasks = JoinSet::new();
-    for feed in feeds {
-        let (places, work) = (places.clone(), work(*feed));
+    for item in items {
+        let (places, work) = (places.clone(), work(item));
         tasks.spawn(async move {
             let _place = places.acquire().await;
-            work.await;
+            work.await
         });
     }
-    while tasks.join_next().await.is_some() {}
+    let mut results = Vec::new();
+    while let Some(result) = tasks.join_next().await {
+        results.extend(result);
+    }
+    results
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     use super::*;
 
@@ -148,41 +199,19 @@ mod tests {
         let feeds: Vec<_> = (0..20).map(Uuid::from_u128).collect();
         let (running, most, done) =
             <(Arc<AtomicUsize>, Arc<AtomicUsize>, Arc<AtomicUsize>)>::default();
-        for_each(&feeds, |feed| {
+        for_each(feeds, |feed: Uuid| {
             let (running, most, done) = (running.clone(), most.clone(), done.clone());
             async move {
                 let now = running.fetch_add(1, Ordering::SeqCst) + 1;
                 most.fetch_max(now, Ordering::SeqCst);
                 sleep(Duration::from_millis(20)).await;
                 running.fetch_sub(1, Ordering::SeqCst);
-                assert!(feed.as_u128() % 5 != 0, "a panic on purpose");
+                assert!(!feed.as_u128().is_multiple_of(5), "a panic on purpose");
                 done.fetch_add(1, Ordering::SeqCst);
             }
         })
         .await;
         assert_eq!(most.load(Ordering::SeqCst), 6);
         assert_eq!(done.load(Ordering::SeqCst), 16);
-    }
-
-    #[test]
-    fn a_feed_that_could_not_be_reached_does_not_wait_longer_and_longer() {
-        let now: Timestamp = "2026-12-27T10:00:00Z".parse().unwrap();
-        let due = |error, minutes: Option<u64>| {
-            let state = FetchState {
-                next_at: Some(now + SignedDuration::from_hours(8)),
-                last_error: Some(error),
-                ..FetchState::default()
-            };
-            is_due(
-                &state,
-                now,
-                minutes.map(|minutes| Duration::from_secs(minutes * 60)),
-            )
-        };
-        assert!(due(FeedError::Network, None), "at the start of the app");
-        assert!(!due(FeedError::Network, Some(4)));
-        assert!(due(FeedError::Network, Some(5)));
-        assert!(!due(FeedError::Server, None));
-        assert!(!due(FeedError::Server, Some(60)));
     }
 }

@@ -14,6 +14,8 @@ export const p = (...text: Inline[]) => block({ Paragraph: { text } });
 export const text = (value: string): Inline => ({ Text: value });
 export const link = (url: string, label: string): Inline => ({ Link: { url, text: [text(label)] } });
 
+export const image = (src: string, alt = "") => block({ Image: { src, alt, caption: [] } });
+
 export const article = (changes: Partial<ArticleView> = {}): ArticleView => ({
   id: "a1", title: "The title", authors: [], site: "The site", url: "https://site.example/a1",
   published: null, updated: null, language: "en", tags: [], wordCount: 0, saved: false, done: false,

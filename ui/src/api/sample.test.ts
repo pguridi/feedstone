@@ -91,7 +91,7 @@ test("done leaves both lists and can be undone; opening marks as read", async ()
   expect((await api.home(null)).priority.map((card) => card.id)).not.toContain(id);
   await api.setDone(id, false);
   expect((await api.home(null)).priority[0]).toMatchObject({ id, read: false });
-  await api.openArticle(id);
+  await api.openArticle(id, true);
   expect((await api.home(null)).priority[0]!.read).toBe(true);
 });
 
@@ -127,11 +127,11 @@ test("a restored feed has its importance, its articles and their states again", 
 test("links and images are listed once each", async () => {
   const api = createSampleApi();
   for (const { id } of sampleArticles) {
-    const { links, images } = await api.openArticle(id);
+    const { links, images } = await api.openArticle(id, true);
     expect(new Set(links).size).toBe(links.length);
     expect(new Set(images).size).toBe(images.length);
   }
-  const all = await Promise.all(sampleArticles.map(({ id }) => api.openArticle(id)));
+  const all = await Promise.all(sampleArticles.map(({ id }) => api.openArticle(id, true)));
   expect(all.some((article) => article.links.length > 1)).toBe(true);
   expect(all.some((article) => article.images.length > 1)).toBe(true);
   expect(all.some((article) => article.isExcerpt)).toBe(true);
@@ -139,8 +139,8 @@ test("links and images are listed once each", async () => {
 
 test("failures reject with a code", async () => {
   const api = createSampleApi();
-  await expect(api.openArticle("nothing")).rejects.toBe("not_found");
-  const views = await Promise.all(sampleArticles.map(({ id }) => api.openArticle(id)));
+  await expect(api.openArticle("nothing", true)).rejects.toBe("not_found");
+  const views = await Promise.all(sampleArticles.map(({ id }) => api.openArticle(id, true)));
   const { id, links } = views.find((view) => view.links.length > 1)!;
   await expect(api.openLink(id, 0, links[0]!)).resolves.toBeUndefined();
   await expect(api.openLink(id, 0, links[1]!)).rejects.toBe("not_found");

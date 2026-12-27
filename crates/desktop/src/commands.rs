@@ -40,8 +40,12 @@ fn parse_cursor(cursor: Option<String>) -> Answer<Option<Cursor>> {
 }
 
 #[tauri::command]
-pub async fn open_article<R: Runtime>(app: AppHandle<R>, id: String) -> Answer<ArticleView> {
-    backend(&app)?.open_article(&id).await
+pub async fn open_article<R: Runtime>(
+    app: AppHandle<R>,
+    id: String,
+    asked: bool,
+) -> Answer<ArticleView> {
+    backend(&app)?.open_article(&id, asked).await
 }
 
 #[tauri::command(async)]

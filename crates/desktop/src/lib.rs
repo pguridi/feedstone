@@ -67,18 +67,68 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
 }
 
 pub fn run() {
-    // The usual message could repeat part of an article or a link.
+    hide_panic_messages();
+    build(with_menu(Builder::default()), real_options())
+        .expect("the app starts")
+        .run(|_, _| {});
+}
+
+/// Prints only where a task panicked. The usual message could repeat part of an article or a link.
+fn hide_panic_messages() {
     panic::set_hook(Box::new(|info| {
         let place = info.location().map(ToString::to_string);
         eprintln!("feedstone: a task failed at {}", place.unwrap_or_default());
     }));
-    let options = Options {
+}
+
+fn real_options() -> Options {
+    Options {
         folder: None,
         // No private address is allowed.
         fetcher: Fetcher::new(HashSet::new()),
         browser: Arc::new(open_in_browser),
-    };
-    build(with_menu(Builder::default()), options)
-        .expect("the app starts")
-        .run(|_, _| {});
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{env, net::TcpListener, process::Command};
+
+    use feedstone_core::fetch::{FetchError, Request};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn the_real_app_reaches_no_private_address() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let request = Request {
+            url: url.parse().unwrap(),
+            etag: None,
+            last_modified: None,
+            max_bytes: 1000,
+        };
+        let answer = real_options().fetcher.get(request).await;
+        assert_eq!(answer.map(|_| ()), Err(FetchError::BlockedAddress));
+    }
+
+    #[test]
+    fn a_panic_prints_its_place_but_not_its_message() {
+        const INSIDE: &str = "FEEDSTONE_TEST_PANIC";
+        if env::var_os(INSIDE).is_some() {
+            hide_panic_messages();
+            panic!("https://a.example/?token=secret");
+        }
+        // The hook belongs to a whole process, so this test runs again in its own.
+        let name = "tests::a_panic_prints_its_place_but_not_its_message";
+        let output = Command::new(env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(INSIDE, "1")
+            .output()
+            .unwrap();
+        let printed =
+            String::from_utf8_lossy(&output.stderr) + String::from_utf8_lossy(&output.stdout);
+        assert!(printed.contains("feedstone: a task failed at"), "{printed}");
+        assert!(!printed.contains("secret"), "{printed}");
+    }
 }

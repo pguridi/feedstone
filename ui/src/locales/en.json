@@ -81,7 +81,7 @@
     "marked_done": "Marked as done",
     "not_stored": "This could not be saved. Try again.",
     "undo_lost": "This can no longer be undone.",
-    "refresh_failed": "Could not check for new articles. Check your internet connection, then try again.",
+    "refresh_failed": "Could not check for new articles. Try again. If it keeps failing, quit feedstone and open it again.",
     "original_failed": "The original page could not be opened.",
     "settings_failed": "Your settings could not be loaded. The defaults are in use."
   },

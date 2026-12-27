@@ -2,9 +2,14 @@
 
 mod common;
 
-use std::{fs, thread, time::Duration};
+use std::{
+    fs, thread,
+    time::{Duration, Instant},
+};
 
 use common::{Folder, Setup, call, html, item, rss, until, xml};
+use feedstone_core::store::{FeedError, FetchState};
+use jiff::{SignedDuration, Timestamp};
 use serde_json::json;
 use wiremock::ResponseTemplate;
 
@@ -150,7 +155,7 @@ fn a_database_that_cannot_be_opened_is_reported_and_kept() {
         ("settings", json!({})),
         ("refresh", json!({})),
         ("add_feed", json!({ "link": "https://a.example/" })),
-        ("open_article", json!({ "id": "1" })),
+        ("open_article", json!({ "id": "1", "asked": true })),
     ] {
         assert_eq!(
             setup.call(command, args),
@@ -163,4 +168,127 @@ fn a_database_that_cannot_be_opened_is_reported_and_kept() {
     // Whatever was wrong can be put right while the app runs.
     fs::rename(&file, setup.folder.0.join("moved")).unwrap();
     assert_eq!(setup.call("feeds", json!({})), Ok(json!([])));
+}
+
+/// What a feed gives that cannot be reached: an answer that breaks off counts the same.
+fn unreachable() -> ResponseTemplate {
+    ResponseTemplate::new(200).insert_header("content-encoding", "zstd")
+}
+
+/// An app with a feed at each path, and the states of these feeds in the same order.
+fn feeds(paths: &[&str]) -> (Setup, impl Fn(&Setup) -> Vec<FetchState>) {
+    let setup = Setup::new();
+    let ids: Vec<_> = paths
+        .iter()
+        .map(|at| setup.add(at, &rss(at, &item(at, "", "Text"))))
+        .map(|id| id.parse().unwrap())
+        .collect();
+    let states = move |setup: &Setup| {
+        let store = setup.store();
+        let states = ids.iter().map(|id| store.fetch_state(*id).unwrap());
+        states.collect()
+    };
+    (setup, states)
+}
+
+fn minutes_left(state: &FetchState) -> i64 {
+    let left = state.next_at.unwrap().duration_since(Timestamp::now());
+    (left + SignedDuration::from_secs(30)).as_mins()
+}
+
+#[test]
+fn being_offline_is_no_failure_of_a_feed() {
+    let (setup, states) = feeds(&["/a", "/b"]);
+    for at in ["/a", "/b"] {
+        setup.serve(at, unreachable());
+    }
+    for _ in 0..3 {
+        setup.call("refresh", json!({})).unwrap();
+        for state in states(&setup) {
+            assert_eq!(state.last_error, Some(FeedError::Network));
+            assert_eq!((state.failures, minutes_left(&state)), (0, 5));
+        }
+    }
+}
+
+#[test]
+fn a_dead_feed_waits_longer_each_time_also_when_only_it_is_due() {
+    let (setup, states) = feeds(&["/dead", "/alive"]);
+    setup.serve("/dead", unreachable());
+    setup.call("refresh", json!({})).unwrap();
+    // Feeds are in the order in which they were added.
+    let dead = setup.store().feeds().unwrap()[0].id;
+    assert_eq!(states(&setup)[0].failures, 1);
+    assert_eq!(minutes_left(&states(&setup)[0]), 30);
+
+    let state = FetchState {
+        next_at: None,
+        ..states(&setup)[0].clone()
+    };
+    setup.store().set_fetch_state(dead, &state).unwrap();
+    let before = setup.hits("/alive");
+    feedstone_desktop::start(setup.app.handle());
+    until("it fails again", || states(&setup)[0].failures == 2);
+    until("the refresh ends", || {
+        minutes_left(&states(&setup)[0]) == 60
+    });
+    // The other one was asked only to find out whether this computer is offline.
+    assert_eq!(setup.hits("/alive"), before + 1);
+    assert_eq!(states(&setup)[1].failures, 0);
+}
+
+#[test]
+fn a_feed_that_asked_for_a_pause_gets_it_also_on_request() {
+    let (setup, states) = feeds(&["/busy", "/other"]);
+    let busy = ResponseTemplate::new(429).insert_header("retry-after", "3600");
+    setup.serve("/busy", busy);
+    let before = (setup.hits("/busy"), setup.hits("/other"));
+    for _ in 0..3 {
+        assert_eq!(setup.call("refresh", json!({})), Ok(json!(null)));
+    }
+    let added = setup.call("add_feed", json!({ "link": setup.url("/busy") }));
+    assert_eq!(added.unwrap()["title"], "/busy");
+    assert_eq!(setup.hits("/busy"), before.0 + 1);
+    assert_eq!(setup.hits("/other"), before.1 + 3);
+    assert_eq!(minutes_left(&states(&setup)[0]), 60);
+}
+
+#[test]
+fn new_articles_are_told_before_a_slow_feed_ends() {
+    let (setup, _) = feeds(&["/quick", "/slow"]);
+    let two = item("/quick", "", "Text") + &item("New", "", "Text");
+    setup.serve("/quick", xml(&rss("/quick", &two)));
+    let slow = rss("/slow", &item("/slow", "", "Text"));
+    setup.serve("/slow", xml(&slow).set_delay(Duration::from_secs(7)));
+    let before = setup.changes();
+    let start = Instant::now();
+    thread::scope(|scope| {
+        let refresh = scope.spawn(|| call(&setup.window, "refresh", json!({})).unwrap());
+        until("the UI hears of it", || setup.changes() > before);
+        assert!(start.elapsed() < Duration::from_secs(6));
+        assert!(!refresh.is_finished());
+        assert!(setup.titles().contains(&"New".to_owned()));
+    });
+    // Once for the new article and once at the end, not for every look.
+    assert_eq!(setup.changes(), before + 2);
+}
+
+#[test]
+fn adding_a_feed_never_waits_for_a_refresh() {
+    let (setup, _) = feeds(&["/slow"]);
+    let feed = rss("/slow", &item("/slow", "", "Text"));
+    setup.serve("/slow", xml(&feed).set_delay(Duration::from_secs(3)));
+    setup.serve("/new", xml(&rss("New", "")));
+    let before = setup.hits("/slow");
+    thread::scope(|scope| {
+        let refresh = scope.spawn(|| call(&setup.window, "refresh", json!({})).unwrap());
+        until("the refresh runs", || setup.hits("/slow") > before);
+        for (at, title) in [("/slow", "/slow"), ("/new", "New")] {
+            let added = setup.call("add_feed", json!({ "link": setup.url(at) }));
+            assert_eq!(added.unwrap()["title"], title);
+        }
+        assert!(!refresh.is_finished());
+    });
+    // The feed that is being fetched was not fetched a second time.
+    assert_eq!(setup.hits("/slow"), before + 1);
 }

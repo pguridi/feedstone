@@ -30,10 +30,18 @@ fn setup(text: &str) -> (Setup, String) {
     (setup, article)
 }
 
+fn view(setup: &Setup, article: &str, asked: bool) -> Value {
+    let args = json!({ "id": article, "asked": asked });
+    setup.call("open_article", args).unwrap()
+}
+
 fn open(setup: &Setup, article: &str) -> Value {
-    setup
-        .call("open_article", json!({ "id": article }))
-        .unwrap()
+    view(setup, article, true)
+}
+
+/// What the UI does when it hears that something changed.
+fn look_again(setup: &Setup, article: &str) -> Value {
+    view(setup, article, false)
 }
 
 /// Opens an article, and waits until the UI hears that its page arrived or failed.
@@ -73,15 +81,35 @@ fn a_page_that_fails_leaves_the_article_and_says_why_once() {
     setup.serve("/post", ResponseTemplate::new(503));
     let before = setup.changes();
     open_and_wait(&setup, &article);
-    // The UI opens it again when it hears of the change, and that must not go in circles.
     for _ in 0..3 {
-        let view = open(&setup, &article);
+        let view = look_again(&setup, &article);
         assert!(has(&view, "The excerpt."));
         assert_eq!(view["pageError"], "server");
         assert!(!view["pageError"].to_string().contains("secret"));
     }
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!((setup.changes(), setup.hits("/post")), (before + 1, 1));
+}
+
+#[test]
+fn a_page_that_failed_is_loaded_again_only_when_the_user_asks() {
+    let (setup, article) = setup("The excerpt.");
+    setup.serve("/post", ResponseTemplate::new(403));
+    open_and_wait(&setup, &article);
+    for _ in 0..3 {
+        setup.call("refresh", json!({})).unwrap();
+        assert_eq!(look_again(&setup, &article)["pageError"], "refused");
+    }
+    assert_eq!(setup.hits("/post"), 1);
+
+    setup.serve("/post", html(&page("spiral")));
+    let view = open(&setup, &article);
+    assert_eq!(view["pageError"], json!(null), "it loads");
+    until("the page arrives", || {
+        has(&look_again(&setup, &article), "spiral")
+    });
+    assert_eq!(look_again(&setup, &article)["pageError"], json!(null));
+    assert_eq!(setup.hits("/post"), 2);
 }
 
 #[test]
@@ -172,7 +200,7 @@ fn a_link_to_something_else_says_what_it_is() {
         setup.serve("/login", html(&other));
         setup.serve("/post", answer);
         open_and_wait(&setup, &article);
-        let view = open(&setup, &article);
+        let view = look_again(&setup, &article);
         assert!(has(&view, "The excerpt."));
         assert_eq!(view["pageError"], code);
     }

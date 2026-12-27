@@ -1,9 +1,9 @@
 import { act, fireEvent, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
-import type { ArticleView, ErrorCode, PageError } from "@/api";
+import type { Api, ArticleView, ErrorCode, PageError } from "@/api";
 import i18n from "@/i18n";
-import { article, block, link, p, showReader, text } from "./testing";
+import { article, block, image, link, p, showReader, text } from "./testing";
 
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -15,7 +15,7 @@ const surface = () => screen.getByRole("article").closest("section")!;
 /** An API whose answers arrive when the test says so. */
 function slowArticles() {
   const waiting = new Map<string, { resolve: (view: ArticleView) => void; reject: (code: ErrorCode) => void }>();
-  const openArticle = (id: string) =>
+  const openArticle: Api["openArticle"] = (id) =>
     new Promise<ArticleView>((resolve, reject) => waiting.set(id, { resolve, reject }));
   /** Waits for React to show the answer, or to ignore it. */
   const settle = (respond: () => void) => act(async () => {
@@ -316,6 +316,36 @@ test("changes ask for the article once at a time, and once more after the last",
   expect(openArticle).toHaveBeenCalledTimes(3);
   unmount();
   expect(stop).toHaveBeenCalledOnce();
+});
+
+test("only the user asks for a page again, not a change", async () => {
+  const failed = { blocks: [p(text("text"))], pageError: "refused" as const };
+  const { openArticle, changed, answer, update } = await live(failed);
+  await changed();
+  await answer("a1", failed);
+  update({ articleId: "a2" });
+  await answer("a2", failed);
+  expect(openArticle.mock.calls).toEqual([["a1", true], ["a1", false], ["a2", true]]);
+});
+
+test("the full page brings its own picture, not that of the excerpt", async () => {
+  const picture = (src: string) => ({ images: [src], blocks: [image(src, "A pier")] });
+  const { changed, answer } = await live(picture("https://a.example/thumb.png"));
+  const thumb = screen.getByRole("img").getAttribute("src");
+  await changed();
+  await answer("a1", picture("https://a.example/hero.png"));
+  expect(screen.getByRole("img").getAttribute("src")).not.toBe(thumb);
+});
+
+test("a picture that came too late for the old article is tried again in the new one", async () => {
+  const src = "https://a.example/pier.png";
+  const blocks = [image(src, "A pier")];
+  const { changed, answer } = await live({ blocks, images: [src] });
+  fireEvent.error(screen.getByRole("img"));
+  expect(screen.queryByRole("img")).toBeNull();
+  await changed();
+  await answer("a1", { blocks, images: ["https://a.example/new.png", src] });
+  expect(screen.getByRole("img").getAttribute("src")).toContain("/a1/1/");
 });
 
 test("the same answer changes nothing, and a failure keeps the article", async () => {

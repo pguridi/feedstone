@@ -34,6 +34,8 @@ const MAX_PAGE_BYTES: usize = 5_000_000;
 const MAX_CANDIDATES: usize = 5;
 /// Between two fetches of a feed that works, and after its first failure.
 const INTERVAL: Duration = Duration::from_secs(30 * 60);
+/// Before trying again when no feed could be reached.
+const OFFLINE_WAIT: Duration = Duration::from_secs(5 * 60);
 /// The longest wait, whatever the server asks for.
 const MAX_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -159,12 +161,38 @@ pub async fn refresh(feed: Uuid, f: &Fetcher, s: &Store) -> Result<Refresh, Pipe
     refreshed
 }
 
-/// Whether it is time to fetch a feed again. No wait is longer than a day, so a later time was set
-/// while the clock was wrong.
+/// Whether it is time to fetch a feed again.
 pub fn is_due(state: &FetchState, now: Timestamp) -> bool {
-    state
-        .next_at
-        .is_none_or(|next| next <= now || next > now + MAX_WAIT)
+    has_come(state.next_at, now)
+}
+
+/// Whether the server of a feed asked for a pause that has not ended. Then nobody may fetch it.
+pub fn is_paused(state: &FetchState, now: Timestamp) -> bool {
+    !has_come(state.paused_until, now)
+}
+
+/// No wait is longer than a day, so a later time was set while the clock was wrong.
+fn has_come(time: Option<Timestamp>, now: Timestamp) -> bool {
+    time.is_none_or(|time| time <= now || time > now + MAX_WAIT)
+}
+
+/// Whether a refresh got any answer from the feed's server. Without one, either the server or this
+/// computer is offline.
+pub fn was_reached(refreshed: &Result<Refresh, PipelineError>) -> bool {
+    let unreached = [FetchError::Network, FetchError::Timeout];
+    !matches!(refreshed, Err(PipelineError::Fetch(error)) if unreached.contains(error))
+}
+
+/// Takes back the failure that `refresh` has just stored for a feed that was not reached, because no
+/// other feed was either: this computer is offline. The error stays, and the feed is due again soon.
+pub fn forgive_failure(feed: Uuid, s: &Store) -> Result<(), StoreError> {
+    let state = s.fetch_state(feed)?;
+    let state = FetchState {
+        failures: state.failures.saturating_sub(1),
+        next_at: Some(after(OFFLINE_WAIT)),
+        ..state
+    };
+    s.set_fetch_state(feed, &state)
 }
 
 /// Loads the page of an article, unless the article already holds it. After an error the article
@@ -347,6 +375,7 @@ fn scheduled(state: FetchState, error: Option<FeedError>, asked: Option<Duration
     FetchState {
         last_error: error,
         next_at: Some(next_fetch(failures, asked)),
+        paused_until: asked.map(after),
         failures,
         ..state
     }
@@ -355,7 +384,10 @@ fn scheduled(state: FetchState, error: Option<FeedError>, asked: Option<Duration
 /// 30 minutes from now, doubled for each failure after the first. A server can ask for more.
 fn next_fetch(failures: u32, asked: Option<Duration>) -> Timestamp {
     let doublings = failures.saturating_sub(1).min(10);
-    let wait = (INTERVAL * 2_u32.pow(doublings)).max(asked.unwrap_or_default());
+    after((INTERVAL * 2_u32.pow(doublings)).max(asked.unwrap_or_default()))
+}
+
+fn after(wait: Duration) -> Timestamp {
     Timestamp::now() + wait.min(MAX_WAIT)
 }
 
