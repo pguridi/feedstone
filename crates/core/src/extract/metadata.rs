@@ -1,12 +1,14 @@
 //! Collects and checks article metadata.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::slice;
 
 use dom_smoothie::dom_query::{Document, NodeData, NodeRef};
-use jiff::{Timestamp, civil, fmt::rfc2822, tz::Offset};
+use jiff::{SignedDuration, Timestamp, civil, fmt::rfc2822, tz::Offset};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use unicode_normalization::char::is_combining_mark;
 use url::Url;
 use whatlang::Lang;
 
@@ -19,13 +21,21 @@ const MAX_LINK: usize = 2_048;
 const MAX_AUTHORS: usize = 20;
 /// All JSON-LD read from one page, in bytes. Parsed JSON takes many times its size in memory.
 const MAX_JSON_LD: usize = 1_000_000;
-/// How much of an element is searched for its text, so nested elements stay cheap.
+/// How many values of one JSON-LD field are read, and how many bytes of each. A short reference can
+/// repeat a long value many times, so the size of the page does not limit the work.
+const MAX_VALUES: usize = 100;
+const MAX_VALUE: usize = 10_000;
+/// How many elements are compared for one value, and how much of each is searched for its text, so
+/// nested elements stay cheap.
 const MAX_NODES: usize = 1_000;
 /// In bytes.
 const MAX_NODE_TEXT: usize = 10_000;
 /// Language detection needs this many letters, and reads this many bytes.
 const MIN_LETTERS: usize = 100;
 const MAX_DETECT: usize = 10_000;
+/// 1990-01-01. Earlier dates mean that a system had none, such as 0001-01-01 and 1970-01-01.
+const EARLIEST: Timestamp = Timestamp::constant(631_152_000, 0);
+const DAY: SignedDuration = SignedDuration::from_hours(24);
 
 /// Where a value was found. Earlier variants are trusted more.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -46,13 +56,22 @@ pub struct Sourced<T> {
     pub origin: Origin,
 }
 
+/// When something happened to an article.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArticleDate {
+    /// Midnight UTC when the source gave only a day.
+    pub at: Timestamp,
+    /// Whether the source gave both a time and an offset. Otherwise `at` may be hours off.
+    pub exact: bool,
+}
+
 /// The structured facts about one article. All of it is outside content: plain, limited text.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Metadata {
     pub title: Option<Sourced<String>>,
     pub authors: Option<Sourced<Vec<String>>>,
-    pub published: Option<Sourced<Timestamp>>,
-    pub updated: Option<Sourced<Timestamp>>,
+    pub published: Option<Sourced<ArticleDate>>,
+    pub updated: Option<Sourced<ArticleDate>>,
     pub description: Option<Sourced<String>>,
     pub image: Option<Sourced<Url>>,
     pub language: Option<Sourced<String>>,
@@ -70,40 +89,45 @@ pub fn page_metadata(doc: &Document, url: &Url, text: &str) -> Metadata {
         .canonical_links()
         .iter()
         .filter_map(|link| web_link(url, link))
-        .find(|link| same_site(link, url));
+        .find(|link| same_site(link, url))
+        .map(without_login);
 
     let roots = json_ld(doc);
     let data = LinkedData::new(&roots);
     let about: HashSet<_> = canonical.iter().chain([url]).map(page_key).collect();
-    let article = data.article(&about, Some(url));
+    let article = data.article(&about, url);
     let from_json = |key: &str, inner: &[&str], max| {
         data.strings(article, key, inner)
-            .find_map(|text| plain(text, max))
+            .find_map(|text| plain(&decode(text), max))
     };
-    let json_date = |key| data.strings(article, key, &[]).find_map(date);
+    let dates = |json_key, meta_keys: &[&str], places: &[&str]| {
+        let json_ld = data.strings(article, json_key, &[]).filter_map(date);
+        let meta = meta_keys.iter().flat_map(|key| page.meta(key));
+        let markup = page.first_only(places, date);
+        let from = |origin| move |value| Sourced { value, origin };
+        json_ld
+            .map(from(Origin::JsonLd))
+            .chain(meta.filter_map(date).map(from(Origin::Meta)))
+            .chain(markup.map(from(Origin::Markup)))
+            .collect::<Vec<_>>()
+    };
 
-    let published = first(
-        json_date("datePublished"),
-        page.meta_value(
-            &[
-                "article:published_time",
-                "og:article:published_time",
-                "datepublished",
-                "date",
-                "dc.date",
-                "dc.date.issued",
-            ],
-            date,
-        ),
-        || page.first_only(&["[itemprop=datePublished]", "time:not([itemprop])"], date),
-    );
-    let updated = first(
-        json_date("dateModified"),
-        page.meta_value(
-            &["article:modified_time", "og:updated_time", "datemodified"],
-            date,
-        ),
-        || page.first_only(&["[itemprop=dateModified]"], date),
+    let published = best_date(dates(
+        "datePublished",
+        &[
+            "article:published_time",
+            "og:article:published_time",
+            "datepublished",
+            "date",
+            "dc.date",
+            "dc.date.issued",
+        ],
+        &["[itemprop=datePublished]", "time:not([itemprop])"],
+    ));
+    let updated = dates(
+        "dateModified",
+        &["article:modified_time", "og:updated_time", "datemodified"],
+        &["[itemprop=dateModified]"],
     );
     let declared = first(
         data.strings(article, "inLanguage", &["alternateName", "name"])
@@ -121,20 +145,20 @@ pub fn page_metadata(doc: &Document, url: &Url, text: &str) -> Metadata {
             || page.first_only(&["h1", "head title"], |text| plain(text, MAX_TITLE)),
         ),
         authors: first(
-            author_names(data.strings(article, "author", &["name"])),
+            author_names(data.strings(article, "author", &["name"]).map(decode)),
             ["author", "article:author", "dc.creator"]
                 .iter()
-                .find_map(|key| author_names(page.meta(key))),
+                .find_map(|key| author_names(page.meta(key).map(Cow::from))),
             || {
                 let places = [
                     "[itemprop=author] [itemprop=name]",
                     "[itemprop=author]:not([itemscope])",
                     "[rel~=author]",
                 ];
-                page.first_only(&places, |text| author_names([text]))
+                page.first_only(&places, |text| author_names([text.into()]))
             },
         ),
-        updated: not_before(updated, &published),
+        updated: best_update(updated, &published),
         published,
         description: first(
             from_json("description", &[], MAX_DESCRIPTION),
@@ -167,7 +191,9 @@ pub fn page_metadata(doc: &Document, url: &Url, text: &str) -> Metadata {
             kind(article).map(String::from),
             // Such as `article` or `video.other`.
             page.meta_value(&["og:type"], |kind| {
-                plain(kind.split('.').next()?, MAX_KIND).map(|kind| kind.to_lowercase())
+                let kind = plain(kind.split('.').next()?, MAX_KIND)?.to_lowercase();
+                // The default of many sites. It says nothing about the article.
+                (kind != "website").then_some(kind)
             }),
             || None,
         ),
@@ -178,7 +204,7 @@ pub fn page_metadata(doc: &Document, url: &Url, text: &str) -> Metadata {
 
 /// Combines what a page and its feed say about one article.
 pub fn merge(page: Metadata, feed: Metadata) -> Metadata {
-    let published = better(page.published, feed.published);
+    let published = best_date(page.published.into_iter().chain(feed.published));
     let language = match page.language {
         Some(page) if page.origin == Origin::Detected => choose_language(feed.language, Some(page)),
         page => better(page, feed.language),
@@ -186,7 +212,7 @@ pub fn merge(page: Metadata, feed: Metadata) -> Metadata {
     Metadata {
         title: better(page.title, feed.title),
         authors: better(page.authors, feed.authors),
-        updated: not_before(better(page.updated, feed.updated), &published),
+        updated: best_update(page.updated.into_iter().chain(feed.updated), &published),
         published,
         description: better(page.description, feed.description),
         image: better(page.image, feed.image),
@@ -208,7 +234,7 @@ pub fn merge(page: Metadata, feed: Metadata) -> Metadata {
 pub fn sort_date(m: &Metadata, first_seen: Timestamp) -> Timestamp {
     m.published
         .as_ref()
-        .map_or(first_seen, |published| published.value.min(first_seen))
+        .map_or(first_seen, |published| published.value.at.min(first_seen))
 }
 
 /// The best value a page gives. Markup is searched only when nothing better was found.
@@ -230,30 +256,42 @@ fn better<T>(page: Option<Sourced<T>>, feed: Option<Sourced<T>>) -> Option<Sourc
         .min_by_key(|found| found.origin)
 }
 
-fn not_before(
-    updated: Option<Sourced<Timestamp>>,
-    published: &Option<Sourced<Timestamp>>,
-) -> Option<Sourced<Timestamp>> {
-    updated.filter(|updated| {
-        published
-            .as_ref()
-            .is_none_or(|published| updated.value >= published.value)
-    })
+/// An exact date, or else one from the most trusted place. The first wins a tie.
+fn best_date(
+    dates: impl IntoIterator<Item = Sourced<ArticleDate>>,
+) -> Option<Sourced<ArticleDate>> {
+    dates
+        .into_iter()
+        .min_by_key(|date| (!date.value.exact, date.origin))
 }
 
-/// Outside text as one line of at most `max` characters, or `None` when nothing is left.
+/// The best of the dates that are not before publication.
+fn best_update(
+    dates: impl IntoIterator<Item = Sourced<ArticleDate>>,
+    published: &Option<Sourced<ArticleDate>>,
+) -> Option<Sourced<ArticleDate>> {
+    best_date(dates.into_iter().filter(|updated| {
+        published.as_ref().is_none_or(|published| {
+            let early = published.value.at.duration_since(updated.value.at);
+            // A day alone is stored as its first moment, which may be before an exact time that day.
+            let comparable = published.value.exact == updated.value.exact;
+            early <= SignedDuration::ZERO || (!comparable && early < DAY)
+        })
+    }))
+}
+
+/// Outside text as one line of at most `max` characters, or `None` when nothing visible is left.
 /// Drops control characters and those that hide or reorder text.
 pub(super) fn plain(text: &str, max: usize) -> Option<String> {
     let mut line = String::new();
     let mut length = 0;
     let mut space = false;
-    for c in text.chars() {
+    for c in start_of(text, MAX_VALUE).chars() {
         if c.is_whitespace() {
             space = length > 0;
             continue;
         }
-        let hidden = matches!(c, '\u{200b}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}');
-        if c.is_control() || hidden {
+        if c.is_control() || is_hidden(c) || (length == 0 && is_joiner(c)) {
             continue;
         }
         if length + usize::from(space) >= max {
@@ -267,16 +305,65 @@ pub(super) fn plain(text: &str, max: usize) -> Option<String> {
         line.push(c);
         length += 1;
     }
-    (length > 0).then_some(line)
+    line.truncate(line.trim_end_matches(|c| c == ' ' || is_joiner(c)).len());
+    // Marks need a letter to sit on. U+2800 is a blank braille cell.
+    let visible = |c| !(is_joiner(c) || is_combining_mark(c) || matches!(c, ' ' | '\u{2800}'));
+    line.contains(visible).then_some(line)
 }
 
-/// The start of an element's text. Reads a limited part of it.
+/// Joins or separates letters. Persian and some emoji need these inside a word.
+pub(super) fn is_joiner(c: char) -> bool {
+    matches!(c, '\u{200c}' | '\u{200d}')
+}
+
+/// Characters that show nothing, or change the direction of the text around them. Some can carry a
+/// message that only a machine reads.
+fn is_hidden(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}'
+            | '\u{34f}'
+            | '\u{61c}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}'
+            | '\u{180e}'
+            | '\u{200b}'
+            | '\u{200e}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{3164}'
+            | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{fff0}'..='\u{fffb}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}'
+    )
+}
+
+/// Replaces HTML entities once, because many sites escape text before putting it in JSON-LD. The
+/// result is plain text: without `<` the parser cannot find a tag in it.
+pub(super) fn decode(text: &str) -> Cow<'_, str> {
+    if !text.contains('&') {
+        return text.into();
+    }
+    let decoded = Document::fragment(text.replace('<', "&lt;")).text();
+    decoded.to_string().into()
+}
+
+/// The start of an element's text, with a space between lines and without code. Reads a limited
+/// part of it.
 pub(super) fn node_text(node: &NodeRef) -> String {
     let mut text = String::new();
     for part in node.descendants_it().take(MAX_NODES) {
-        part.query(|node| {
-            if let NodeData::Text { contents } = &node.data {
-                text.push_str(start_of(contents, MAX_NODE_TEXT - text.len()));
+        if is_line(&part) || part.prev_sibling().is_some_and(|before| is_line(&before)) {
+            text.push(' ');
+        }
+        let is_code = |node: NodeRef| node.has_name("script") || node.has_name("style");
+        part.query(|data| {
+            if let NodeData::Text { contents } = &data.data
+                && !part.parent().is_some_and(is_code)
+            {
+                text.push_str(start_of(contents, MAX_NODE_TEXT.saturating_sub(text.len())));
             }
         });
         if text.len() >= MAX_NODE_TEXT {
@@ -284,6 +371,15 @@ pub(super) fn node_text(node: &NodeRef) -> String {
         }
     }
     text
+}
+
+/// Whether browsers show an element on lines of its own, or it ends a line.
+fn is_line(node: &NodeRef) -> bool {
+    const LINES: [&str; 18] = [
+        "br", "div", "p", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6", "section",
+        "header", "footer", "tr", "td", "hr",
+    ];
+    node.node_name().is_some_and(|name| LINES.contains(&&*name))
 }
 
 /// At most `max` bytes from the start of a text.
@@ -299,9 +395,9 @@ fn count_words(text: &str) -> u32 {
 }
 
 /// Names in order, without repeats and links. `None` when no name is left.
-fn author_names<'a>(raw: impl IntoIterator<Item = &'a str>) -> Option<Vec<String>> {
+fn author_names<'a>(raw: impl IntoIterator<Item = Cow<'a, str>>) -> Option<Vec<String>> {
     let mut names = Vec::new();
-    for name in raw.into_iter().filter_map(|name| plain(name, MAX_NAME)) {
+    for name in raw.into_iter().filter_map(|name| plain(&name, MAX_NAME)) {
         if !looks_like_link(&name) && !names.contains(&name) {
             names.push(name);
             if names.len() == MAX_AUTHORS {
@@ -313,22 +409,44 @@ fn author_names<'a>(raw: impl IntoIterator<Item = &'a str>) -> Option<Vec<String
 }
 
 fn looks_like_link(name: &str) -> bool {
-    name.contains("://")
-        || name.starts_with("//")
-        || name.starts_with("www.")
-        || (name.contains('/') && name.contains('.') && !name.contains(' '))
+    let lower = name.to_lowercase();
+    lower.contains("://")
+        || lower.starts_with("www.")
+        || lower.starts_with("mailto:")
+        || (!name.contains(' ') && name.contains('.') && (name.contains('/') || is_domain(name)))
 }
 
-/// A date with its offset. Without one it is read as UTC.
-fn date(text: &str) -> Option<Timestamp> {
+/// Tells `elpais.com` from names such as `J.K.Rowling` and `will.i.am`.
+fn is_domain(name: &str) -> bool {
+    let Some((_, ending)) = name.rsplit_once('.') else {
+        return false;
+    };
+    let common = ["com", "net", "org"].contains(&ending.to_lowercase().as_str());
+    let labels = |label: &str| {
+        label.len() > 1 && !label.contains(|c: char| !c.is_alphanumeric() && c != '-')
+    };
+    common || (name.split('.').all(labels) && ending.chars().all(char::is_lowercase))
+}
+
+/// A date from `EARLIEST` on. Without an offset it is read as UTC, and is not exact.
+fn date(text: &str) -> Option<ArticleDate> {
     let text = text.trim();
-    text.parse()
-        .or_else(|_| rfc2822::DateTimeParser::new().parse_timestamp(text))
-        .or_else(|_| Offset::UTC.to_timestamp(text.parse::<civil::DateTime>()?))
-        .ok()
+    let exact = text
+        .parse()
+        .or_else(|_| rfc2822::DateTimeParser::new().parse_timestamp(text));
+    let date = match exact {
+        Ok(at) => ArticleDate { at, exact: true },
+        Err(_) => ArticleDate {
+            at: Offset::UTC
+                .to_timestamp(text.parse::<civil::DateTime>().ok()?)
+                .ok()?,
+            exact: false,
+        },
+    };
+    (date.at >= EARLIEST).then_some(date)
 }
 
-fn web_link(base: &Url, link: &str) -> Option<Url> {
+pub(super) fn web_link(base: &Url, link: &str) -> Option<Url> {
     let link = link.trim();
     if link.is_empty() || link.len() > MAX_LINK {
         return None;
@@ -336,6 +454,13 @@ fn web_link(base: &Url, link: &str) -> Option<Url> {
     base.join(link)
         .ok()
         .filter(|url| matches!(url.scheme(), "http" | "https"))
+}
+
+fn without_login(mut url: Url) -> Url {
+    // These fail only for links without a host, which `web_link` never returns.
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url
 }
 
 fn site(url: &Url) -> (&str, Option<u16>) {
@@ -421,8 +546,12 @@ impl<'a> Page<'a> {
     /// The value in visible markup, if all matching elements agree. Pages also show the authors
     /// and dates of other articles, and choosing between them would be a guess.
     fn only<T: PartialEq>(&self, place: &str, read: impl Fn(&str) -> Option<T>) -> Option<T> {
+        let nodes = self.doc.select(place);
+        if nodes.length() > MAX_NODES {
+            return None;
+        }
         let mut found = None;
-        for node in self.doc.select(place).nodes() {
+        for node in nodes.nodes() {
             let value = match node.attr("content").or_else(|| node.attr("datetime")) {
                 Some(value) => read(&value),
                 None => read(&node_text(node)),
@@ -493,17 +622,15 @@ impl<'a> LinkedData<'a> {
     }
 
     /// The article, video or episode that the page is about, or an empty value. `about` holds the
-    /// page's keys. When none matches, a single article is still used, but never one of several.
-    pub(super) fn article(&self, about: &HashSet<String>, base: Option<&Url>) -> &'a Value {
-        let matching = |node: &&Value| {
-            ["url", "@id", "mainEntityOfPage"].iter().any(|key| {
-                self.strings(node, key, &["@id", "url"]).any(|link| {
-                    Url::options()
-                        .base_url(base)
-                        .parse(link)
-                        .is_ok_and(|link| about.contains(&page_key(&link)))
-                })
-            })
+    /// page's keys. When none matches, a single one is still used if it names no page at all.
+    pub(super) fn article(&self, about: &HashSet<String>, base: &Url) -> &'a Value {
+        let pages = |node: &'a Value| {
+            ["url", "@id", "mainEntityOfPage"]
+                .into_iter()
+                .flat_map(move |key| self.strings(node, key, &["@id", "url"]))
+                // `_:` starts a label for an object without an address.
+                .filter(|link| !link.starts_with("_:"))
+                .filter_map(|link| web_link(base, link))
         };
         let known = self
             .nodes
@@ -516,11 +643,12 @@ impl<'a> LinkedData<'a> {
             .iter()
             .chain(&media)
             .copied()
-            .find(matching)
+            .find(|node| pages(node).any(|link| about.contains(&page_key(&link))))
             .or(match (articles.as_slice(), media.as_slice()) {
                 ([only], _) | ([], [only]) => Some(*only),
                 _ => None,
-            })
+            }
+            .filter(|only| pages(only).next().is_none()))
             .unwrap_or(&NO_ARTICLE)
     }
 
@@ -534,18 +662,19 @@ impl<'a> LinkedData<'a> {
     ) -> impl Iterator<Item = &'b str> {
         let read = |object: &'b Value| inner.iter().find_map(|key| object.get(key)?.as_str());
         values(node, key).iter().filter_map(move |value| {
-            value.as_str().or_else(|| read(value)).or_else(|| {
+            let text = value.as_str().or_else(|| read(value)).or_else(|| {
                 let id = value.get("@id")?.as_str()?;
                 read(self.by_id.get(id)?)
-            })
+            })?;
+            Some(start_of(text, MAX_VALUE))
         })
     }
 }
 
-/// One field as a list, because JSON-LD allows one value where it allows several.
-fn values<'a>(node: &'a Value, key: &str) -> &'a [Value] {
+/// The start of one field as a list, because JSON-LD allows one value where it allows several.
+pub(super) fn values<'a>(node: &'a Value, key: &str) -> &'a [Value] {
     match node.get(key) {
-        Some(Value::Array(list)) => list,
+        Some(Value::Array(list)) => &list[..list.len().min(MAX_VALUES)],
         Some(value) => slice::from_ref(value),
         None => &[],
     }

@@ -157,9 +157,10 @@ drop = ["..."]
 ```rust
 pub enum Origin { JsonLd, Meta, Feed, Markup, Detected }
 pub struct Sourced<T> { pub value: T, pub origin: Origin }
+pub struct ArticleDate { pub at: jiff::Timestamp, pub exact: bool }   // exact: the source gave a time and an offset
 pub struct Metadata {
     pub title: Option<Sourced<String>>, pub authors: Option<Sourced<Vec<String>>>,
-    pub published: Option<Sourced<jiff::Timestamp>>, pub updated: Option<Sourced<jiff::Timestamp>>,
+    pub published: Option<Sourced<ArticleDate>>, pub updated: Option<Sourced<ArticleDate>>,
     pub description: Option<Sourced<String>>, pub image: Option<Sourced<Url>>,
     pub language: Option<Sourced<String>>, pub site_name: Option<Sourced<String>>,
     pub section: Option<Sourced<String>>, pub kind: Option<Sourced<String>>,
@@ -167,7 +168,7 @@ pub struct Metadata {
 }
 pub struct PublisherTag { pub display: String, pub key: String }   // key: lower case, no accents
 pub fn page_metadata(doc: &Document, url: &Url, text: &str) -> Metadata;
-pub fn merge(page: Metadata, feed: Metadata) -> Metadata;          // JsonLd > Meta > Feed > Markup
+pub fn merge(page: Metadata, feed: Metadata) -> Metadata;          // JsonLd > Meta > Feed > Markup; an exact date beats one that is not
 pub fn sort_date(m: &Metadata, first_seen: jiff::Timestamp) -> jiff::Timestamp;
 pub fn page_tags(doc: &Document) -> Vec<PublisherTag>;
 pub fn clean_tags(raw: impl IntoIterator<Item = String>) -> Vec<PublisherTag>;
@@ -196,7 +197,7 @@ pub fn clean_tags(raw: impl IntoIterator<Item = String>) -> Vec<PublisherTag>;
 | Broken JSON-LD, or 5 MB of it | no error; other places still used |
 
 - [ ] **Step 2:** Run `cargo test -p feedstone-core --test metadata`. Expected: FAIL to compile.
-- [ ] **Step 3:** Implement. `Document` is the one from `dom_smoothie::dom_query`; Task 8 gets it from `parse_page`, and tests may build it directly. Remove accents with `unicode-normalization`. Counters are removed only from `rel="tag"` links, and only when the number has a separator or is at least 3 digits.
+- [ ] **Step 3:** Implement. `Document` is the one from `dom_smoothie::dom_query`; Task 8 gets it from `parse_page`, and tests may build it directly. Remove accents with `unicode-normalization`. Counters are removed only from `rel="tag"` links: when the number has a thousands separator or is in parentheses, or when the page has at least two different `rel="tag"` links, all of them end in a number, and not all of those are years. So `Boeing 737` and `Ley 155` stay. A date without a time is midnight UTC with `exact: false`, so the UI can show it as a plain date.
 - [ ] **Step 4:** Run again. Expected: PASS.
 - [ ] **Step 5:** Commit `feat: collect article metadata and publisher tags`.
 

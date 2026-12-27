@@ -4,14 +4,19 @@ use std::collections::HashSet;
 
 use dom_smoothie::dom_query::Document;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
 use url::Url;
 
-use super::metadata::{LinkedData, Page, json_ld, node_text, page_key, plain};
+use super::metadata::{
+    LinkedData, Page, decode, is_joiner, json_ld, node_text, page_key, plain, values, web_link,
+};
 
 const MAX_TAGS: usize = 10;
 const MAX_TAG: usize = 40;
+/// How many tag links are read to tell whether their numbers are counters.
+const MAX_LINKS: usize = 1_000;
+/// Stands for the address of a page that does not give it. `.invalid` is never a real site.
+const UNKNOWN_PAGE: &str = "https://page.invalid/";
 
 /// A tag the site or feed put on its own article. `key` is lower case without accents.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,31 +31,39 @@ pub fn page_tags(doc: &Document) -> Vec<PublisherTag> {
     let page = Page::new(doc);
     let roots = json_ld(doc);
     let data = LinkedData::new(&roots);
-    let about: HashSet<_> = page
+    let unknown = Url::parse(UNKNOWN_PAGE).expect("a valid link");
+    let canonical: Vec<_> = page
         .canonical_links()
         .iter()
-        .filter_map(|link| Url::parse(link).ok())
-        .map(|link| page_key(&link))
+        .filter_map(|link| web_link(&unknown, link))
         .collect();
-    let article = data.article(&about, None);
-    // One string holds a list separated by commas; in an array each string is one tag.
-    let separator = |c| c == ',' && matches!(article.get("keywords"), Some(Value::String(_)));
+    let address = canonical.first().unwrap_or(&unknown);
+    let about: HashSet<_> = canonical.iter().chain([address]).map(page_key).collect();
+    let article = data.article(&about, address);
+    // One value may hold a list separated by commas. Of several values, each is one tag.
+    let is_list = values(article, "keywords").len() == 1;
     let keywords = data
         .strings(article, "keywords", &["name"])
-        .flat_map(|text| text.split(separator));
+        .map(decode)
+        .flat_map(|text| match is_list {
+            true => text.split(',').map(String::from).collect(),
+            false => vec![text.into_owned()],
+        });
 
-    let links = doc.select("a[rel~=tag]");
-    let links = links
+    let links: Vec<_> = doc
+        .select("a[rel~=tag]")
         .nodes()
         .iter()
+        .take(MAX_LINKS)
         .filter_map(|link| plain(&node_text(link), 2 * MAX_TAG))
-        .map(|text| without_counter(&text).to_string());
+        .collect();
 
     clean_tags(
         page.meta("article:tag")
-            .chain(keywords)
+            .flat_map(|list| list.split(','))
             .map(String::from)
-            .chain(links),
+            .chain(keywords)
+            .chain(without_counters(links)),
     )
 }
 
@@ -75,32 +88,68 @@ fn key(display: &str) -> String {
     display
         .to_lowercase()
         .nfd()
-        .filter(|c| !matches!(c, '\u{300}'..='\u{36f}'))
+        .filter(|c| !matches!(c, '\u{300}'..='\u{36f}') && !is_joiner(*c))
         .nfc()
         .collect()
 }
 
-/// Removes the number of articles that some sites show in a tag link, as in `ai 2,369`.
-fn without_counter(text: &str) -> &str {
-    match text.rsplit_once(' ') {
-        Some((tag, number)) if is_counter(number) => tag,
-        _ => text,
+/// Removes the numbers of articles that some sites show in tag links, as in `ai 2,369`. A plain
+/// number may belong to the tag, as in `Boeing 737`, so it goes only when all links end in one.
+fn without_counters(links: Vec<String>) -> Vec<String> {
+    let distinct: HashSet<_> = links.iter().collect();
+    let endings: Option<Vec<_>> = distinct
+        .iter()
+        .map(|link| split_number(link).map(|(_, number)| number))
+        .collect();
+    // Years alone are tags such as `Mundial 2026`.
+    let all_counters =
+        distinct.len() >= 2 && endings.is_some_and(|numbers| !numbers.iter().all(Number::is_year));
+    links
+        .iter()
+        .map(|link| match split_number(link) {
+            Some((tag, number)) if all_counters || number.is_clear_counter() => tag,
+            _ => link,
+        })
+        .map(String::from)
+        .collect()
+}
+
+/// A number at the end of a tag link.
+struct Number<'a> {
+    text: &'a str,
+    in_parentheses: bool,
+}
+
+impl Number<'_> {
+    fn is_clear_counter(&self) -> bool {
+        self.in_parentheses || self.text.contains([',', '.'])
+    }
+
+    fn is_year(&self) -> bool {
+        self.text.len() == 4 && (self.text.starts_with("19") || self.text.starts_with("20"))
     }
 }
 
-/// A number with separators between thousands, or of at least 3 digits. A recent year is more
-/// likely part of the tag, as in `Mundial 2026`.
-fn is_counter(number: &str) -> bool {
-    let groups: Vec<_> = number.split([',', '.']).collect();
-    if !groups.concat().bytes().all(|c| c.is_ascii_digit()) {
-        return false;
-    }
-    match groups.as_slice() {
-        [year] if year.len() == 4 && (year.starts_with("19") || year.starts_with("20")) => false,
-        [number] => number.len() >= 3,
-        [first, rest @ ..] => {
-            (1..=3).contains(&first.len()) && rest.iter().all(|group| group.len() == 3)
-        }
-        [] => false,
-    }
+/// Splits `ai 2,369` or `ai (12)` into the tag and its number. Points and commas may only separate
+/// thousands, so `web 2.0` has none.
+fn split_number(link: &str) -> Option<(&str, Number<'_>)> {
+    let in_parentheses = link.ends_with(')');
+    let (tag, text) = match link.strip_suffix(')') {
+        Some(link) => link.rsplit_once('(')?,
+        None => link.rsplit_once(' ')?,
+    };
+    let groups: Vec<_> = text.split([',', '.']).collect();
+    let digits = groups
+        .iter()
+        .all(|group| !group.is_empty() && group.bytes().all(|c| c.is_ascii_digit()));
+    let thousands = groups.len() == 1
+        || (groups[0].len() <= 3 && groups[1..].iter().all(|group| group.len() == 3));
+    let tag = tag.trim_end();
+    (digits && thousands && !tag.is_empty()).then_some((
+        tag,
+        Number {
+            text,
+            in_parentheses,
+        },
+    ))
 }
