@@ -41,15 +41,17 @@ impl Store {
 
     /// Tells that a refresh of all feeds has ended, also when some failed. `local_day` is the day
     /// on which it began. The set of that day takes what arrived, and later refreshes do not change
-    /// it. A set that is still empty is filled once more, when there is something to pick.
+    /// it. A day whose set is still empty stays open, or it would get only the first article that
+    /// comes.
     pub fn close_day(&self, local_day: Date) -> Result<(), StoreError> {
         let now = Timestamp::now();
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        // Without a look at Home nothing is picked, or picks would expire unseen.
-        if set_size(&tx, local_day)? > 0 {
-            fill(&tx, now, local_day)?;
+        // Also when nobody has opened Home yet: picks would expire unseen.
+        if set_size(&tx, local_day)? == 0 {
+            return Ok(());
         }
+        fill(&tx, now, local_day)?;
         tx.prepare_cached(
             "INSERT INTO closed_day (id, day, updated_at, device_id)
              VALUES (?1, ?2, ?3, (SELECT id FROM device))
@@ -197,7 +199,9 @@ fn add(
     Ok(())
 }
 
-/// The newest articles that could be picked: none that was picked before.
+/// The newest articles that could be picked: none that was picked before. A pick from more than a
+/// day before its article was first seen comes from a clock that was behind, and does not count. When
+/// it was first seen is not known if that is in the future.
 fn candidates(conn: &Connection, today: Date, count: u32) -> rusqlite::Result<Vec<Id>> {
     if count == 0 {
         return Ok(vec![]);
@@ -214,6 +218,7 @@ fn candidates(conn: &Connection, today: Date, count: u32) -> rusqlite::Result<Ve
          WHERE NOT done AND important AND NOT EXISTS (
              SELECT 1 FROM daily_pick
              WHERE article_id = article_card.id AND day <= ?1 AND deleted_at IS NULL
+                 AND NOT ifnull(date(first_seen, '-1 day') BETWEEN date(day, '+1 day') AND ?1, 0)
          )
          ORDER BY sort_date DESC, id DESC
          LIMIT ?2",

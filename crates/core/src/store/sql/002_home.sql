@@ -69,6 +69,7 @@ SELECT
      ORDER BY position
      LIMIT 1) AS author,
     sort_date,
+    first_seen,
     read_at IS NOT NULL AS read,
     done_at IS NOT NULL AS done,
     saved_at IS NOT NULL AS saved,
