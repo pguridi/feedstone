@@ -2,6 +2,7 @@
 
 pub mod choose;
 pub mod convert;
+pub(crate) mod date;
 pub mod metadata;
 mod nesting;
 mod scan;
