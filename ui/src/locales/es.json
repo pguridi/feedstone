@@ -156,7 +156,13 @@
       "auto": "Automático",
       "white": "Blanco",
       "sepia": "Sepia",
-      "night": "Noche"
+      "night": "Noche",
+      "mac": {
+        "serif": "New York",
+        "serif_alt": "Charter",
+        "sans": "San Francisco",
+        "mono": "Mono"
+      }
     }
   }
 }

@@ -7,7 +7,8 @@ export function useReading() {
   const api = useApi();
   const [reading, setReading] = useState<Reading>();
   const [failed, setFailed] = useState(false);
-  const unsaved = useRef<Reading>(null);
+  /** Only what changed: the rest is not ours to overwrite, and may not be known. */
+  const unsaved = useRef<Partial<Reading>>(null);
   const saving = useRef(false);
 
   useEffect(() => {
@@ -20,11 +21,13 @@ export function useReading() {
     saving.current = true;
     let ok = true;
     while (unsaved.current) {
-      const reader = unsaved.current;
+      const changes = unsaved.current;
       unsaved.current = null;
       try {
         // Read them again, because the others may have changed since.
-        await api.saveSettings({ ...(await api.settings()), reader });
+        const stored = await api.settings();
+        const saved = await api.saveSettings({ ...stored, reader: { ...stored.reader, ...changes } });
+        if (!unsaved.current) setReading(saved.reader);
         ok = true;
       } catch {
         ok = false;
@@ -35,9 +38,8 @@ export function useReading() {
   }
 
   function change(values: Partial<Reading>) {
-    const next = { ...(reading ?? defaultReading), ...values };
-    setReading(next);
-    unsaved.current = next;
+    setReading((before) => ({ ...(before ?? defaultReading), ...values }));
+    unsaved.current = { ...unsaved.current, ...values };
     void save();
   }
 

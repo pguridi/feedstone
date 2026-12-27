@@ -3,7 +3,7 @@ import { Popover } from "radix-ui";
 import { type CSSProperties, useId } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
-import { fonts, palettes, type Reading } from "./appearance";
+import { fonts, isMac, palettes, type Reading } from "./appearance";
 
 /** The limits are those of the contract. */
 const sliders = [
@@ -57,6 +57,7 @@ export function ReadingSettings({ reading, onChange, failed }: Props) {
             options={keys(fonts)}
             chosen={reading.font}
             onChoose={(font) => onChange({ font })}
+            nameOf={(font) => t(isMac() ? `reader.settings.mac.${font}` : `reader.settings.${font}`)}
             styleOf={(font) => ({ fontFamily: fonts[font] })}
           />
           <Choice
@@ -64,6 +65,7 @@ export function ReadingSettings({ reading, onChange, failed }: Props) {
             options={["auto", ...keys(palettes)]}
             chosen={reading.background}
             onChoose={(background) => onChange({ background })}
+            nameOf={(background) => t(`reader.settings.${background}`)}
             styleOf={(background) =>
               background === "auto"
                 ? {}
@@ -77,19 +79,17 @@ export function ReadingSettings({ reading, onChange, failed }: Props) {
   );
 }
 
-type Option = Reading["font"] | Reading["background"];
-
-type ChoiceProps<T extends Option> = {
+type ChoiceProps<T extends string> = {
   title: string;
   options: T[];
   chosen: T;
   onChoose: (option: T) => void;
+  nameOf: (option: T) => string;
   styleOf: (option: T) => CSSProperties;
 };
 
 /** Radio buttons that look like what they choose. */
-function Choice<T extends Option>({ title, options, chosen, onChoose, styleOf }: ChoiceProps<T>) {
-  const { t } = useTranslation();
+function Choice<T extends string>({ title, options, chosen, onChoose, nameOf, styleOf }: ChoiceProps<T>) {
   const name = useId();
   return (
     <fieldset>
@@ -108,7 +108,7 @@ function Choice<T extends Option>({ title, options, chosen, onChoose, styleOf }:
               onChange={() => onChoose(option)}
               className="sr-only"
             />
-            {t(`reader.settings.${option as Option}`)}
+            {nameOf(option)}
           </label>
         ))}
       </div>

@@ -23,6 +23,7 @@ export function showReader(
   shown: Partial<ArticleView> = {},
   api: Partial<Api> = {},
   props: Partial<ComponentProps<typeof Reader>> = {},
+  container?: HTMLElement,
 ) {
   const full: Api = { ...createSampleApi(), openArticle: async () => article(shown), ...api };
   const page = (changes: Partial<ComponentProps<typeof Reader>> = {}) => (
@@ -30,6 +31,6 @@ export function showReader(
       <Reader articleId="a1" {...props} {...changes} />
     </ApiContext>
   );
-  const view = render(page());
+  const view = render(page(), { container });
   return { ...view, api: full, update: (changes: typeof props) => view.rerender(page(changes)) };
 }

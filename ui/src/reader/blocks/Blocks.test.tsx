@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
 import type { Block, Inline } from "@/api";
@@ -65,6 +65,8 @@ test("tables have headers and scroll by themselves", async () => {
   expect(within(group).getByRole("columnheader", { name: "Time" })).toBeVisible();
   expect(within(group).getByRole("rowheader", { name: "Copy" })).toBeVisible();
   expect(within(group).getByRole("cell", { name: "19 h" })).toBeVisible();
+  // Browsers centre headers, and "left" would be wrong in Arabic.
+  for (const cell of group.querySelectorAll("th, td")) expect(cell).toHaveClass("text-start");
 });
 
 test("an image is loaded by its number, only when near the screen", async () => {
@@ -115,6 +117,9 @@ test("a link opens by its number and has no address of its own", async () => {
   element.focus();
   await userEvent.keyboard("{Enter}");
   expect(openLink).toHaveBeenCalledTimes(2);
+  // Marked as used, so that the keys of the app leave it alone.
+  expect(fireEvent.keyDown(element, { key: "Enter" })).toBe(false);
+  expect(fireEvent.keyDown(element, { key: "j" })).toBe(true);
 });
 
 test("a link that is not listed, or with another scheme, is plain text", async () => {
@@ -153,6 +158,75 @@ test("a link that cannot be opened says so", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent("The link could not be opened");
   await userEvent.unhover(screen.getByRole("link"));
   expect(screen.getByRole("alert")).toBeVisible();
+});
+
+test("while a failure is shown, the real domain of the next link shows too", async () => {
+  const links = ["https://one.example/", "https://evil.example/"];
+  const openLink = async (_id: string, number: number) => {
+    if (number === 0) throw "refused";
+  };
+  await show([p(link(links[0]!, "first"), link(links[1]!, "https://good.example"))], { links }, { openLink });
+  await userEvent.click(screen.getByRole("link", { name: "first" }));
+  expect(await screen.findByRole("alert")).toBeVisible();
+  const second = screen.getByRole("link", { name: "https://good.example" });
+  await userEvent.hover(second);
+  expect(screen.getByText("evil.example")).toBeVisible();
+  expect(screen.getByRole("alert")).toBeVisible();
+  // A link that opens takes the message away.
+  await userEvent.click(second);
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  expect(screen.getByText("evil.example")).toBeVisible();
+});
+
+test("the domain of the focused link comes back when the mouse leaves another one", async () => {
+  const links = ["https://one.example/", "https://two.example/"];
+  await show([p(link(links[0]!, "first"), link(links[1]!, "second"))], { links });
+  act(() => screen.getByRole("link", { name: "first" }).focus());
+  await userEvent.hover(screen.getByRole("link", { name: "second" }));
+  expect(screen.getByText("two.example")).toBeVisible();
+  await userEvent.unhover(screen.getByRole("link", { name: "second" }));
+  expect(screen.getByText("one.example")).toBeVisible();
+});
+
+test("a link without visible text is not a stop for the keyboard", async () => {
+  const url = "https://one.example/";
+  await show([
+    p(link(url, ""), link(url, " \u200b\u2060"), { Link: { url, text: [{ Strong: [] }, "LineBreak"] } }, link(url, "seen")),
+  ], { links: [url] });
+  expect(screen.getAllByRole("link")).toHaveLength(1);
+});
+
+test("before it loads an image has a frame of 3 by 2, and then its own shape", async () => {
+  const src = "https://i.example/1";
+  await show([block({ Image: { src, alt: "A cat", caption: [] } })], { images: [src] });
+  const image = screen.getByRole("img", { name: "A cat" });
+  const frame = image.parentElement!;
+  expect(frame).toHaveClass("aspect-3/2");
+  Object.defineProperties(image, { naturalWidth: { value: 400 }, naturalHeight: { value: 1000 } });
+  fireEvent.load(image);
+  expect(frame).not.toHaveClass("aspect-3/2");
+  expect(frame.style.aspectRatio.replaceAll(" ", "")).toBe("400/1000");
+  // Never wider than the image or the text, nor higher than the window.
+  expect(frame.style.width).toMatch(/^min\(/);
+  for (const limit of ["100%", "400px", "40vh"]) expect(frame.style.width).toContain(limit);
+});
+
+test.each([
+  ["above the text being read", -500, 1300],
+  ["cut by the top edge", -100, 1300],
+  ["below the top edge", 300, 900],
+])("an image that loads %s keeps the reader's place", async (_name, top, expected) => {
+  const src = "https://i.example/1";
+  const article = await show([block({ Image: { src, alt: "A cat", caption: [] } })], { images: [src] });
+  const image = screen.getByRole("img", { name: "A cat" });
+  const frame = image.parentElement!;
+  const scroller = article.closest("section")!;
+  scroller.scrollTop = 900;
+  // The frame grows from 400 to 800 pixels.
+  frame.getBoundingClientRect = () => new DOMRect(0, top, 600, frame.className.includes("aspect-3/2") ? 400 : 800);
+  Object.defineProperties(image, { naturalWidth: { value: 600 }, naturalHeight: { value: 800 } });
+  fireEvent.load(image);
+  expect(scroller.scrollTop).toBe(expected);
 });
 
 test("a link in the title of a collapsible section does not open or close it", async () => {

@@ -1,42 +1,37 @@
 import { cn } from "cn";
 import { AudioLinesIcon, PlayIcon } from "lucide-react";
-import type { ComponentProps, ReactNode } from "react";
+import type { ComponentProps } from "react";
 import { useTranslation } from "react-i18next";
-import type { Block, Cell } from "@/api";
+import type { Block, Cell, Inline } from "@/api";
 import { Button } from "@/components/ui/button";
 import { OwnWords } from "../OwnWords";
-import { useArticle } from "./context";
-import { Inlines } from "./Inlines";
+import { useArticle, useDirection } from "./context";
+import { Texts } from "./Inlines";
 import { Picture } from "./Picture";
 
 /** The classes that make a block narrower, only for the outer levels: there is always room for the text. */
 const inset = (depth: number, classes: string) => depth < 6 && classes;
 
-export function Blocks({ blocks, depth = 0 }: { blocks: Block[]; depth?: number }) {
-  return blocks.map((block) => <BlockView key={block.id} block={block} depth={depth} />);
+/** `listed` for the blocks directly in a list item. */
+export function Blocks({ blocks, depth = 0, listed = false }: { blocks: Block[]; depth?: number; listed?: boolean }) {
+  // The position is a good key: an article does not change while it is shown.
+  return blocks.map((block, i) => <BlockView key={i} block={block} depth={depth} listed={listed} />);
 }
 
 /** Space between blocks, for the element around them. A block with a margin of its own wins. */
 export const spaced = "[:where(&>*+*)]:mt-[1em]";
 
-function BlockView({ block, depth }: { block: Block; depth: number }) {
+function BlockView({ block, depth, listed }: { block: Block; depth: number; listed: boolean }) {
   const { kind } = block;
   if (kind === "Divider") return <hr className="mx-auto my-[2em] w-1/4" />;
-  if ("Paragraph" in kind) return <p><Inlines text={kind.Paragraph.text} /></p>;
-  if ("Heading" in kind) return <Heading block={block}><Inlines text={kind.Heading.text} /></Heading>;
-  if ("List" in kind) {
-    const { ordered, items } = kind.List;
-    const Tag = ordered ? "ol" : "ul";
-    return (
-      <Tag className={cn("marker:text-muted-foreground", inset(depth, ordered ? "list-decimal ps-[1.5em]" : "list-disc ps-[1.5em]") || "list-none")}>
-        {items.map((item, i) => (
-          <li key={i} className="not-first:mt-[0.4em] [:where(&>*+*)]:mt-[0.4em]">
-            <Blocks blocks={item} depth={depth + 1} />
-          </li>
-        ))}
-      </Tag>
-    );
+  if ("Paragraph" in kind) {
+    const { text } = kind.Paragraph;
+    // WebKit puts the number of an item on the side where its paragraph starts, away from the text.
+    // With the direction inside, both stay on the side of the list.
+    return listed ? <p><Texts as="bdi" text={text} /></p> : <Texts as="p" text={text} />;
   }
+  if ("Heading" in kind) return <Heading block={block} text={kind.Heading.text} />;
+  if ("List" in kind) return <List {...kind.List} depth={depth} />;
   if ("Quote" in kind) {
     return (
       <blockquote className={cn(spaced, "text-muted-foreground", inset(depth, "border-s-2 ps-[1.1em]"))}>
@@ -57,7 +52,7 @@ function BlockView({ block, depth }: { block: Block; depth: number }) {
     const { summary, blocks } = kind.Collapsible;
     return (
       <details className={cn(spaced, "py-[0.6em]", inset(depth, "rounded-lg border px-[1em]"))}>
-        <summary className="cursor-pointer font-medium"><Inlines text={summary} /></summary>
+        <Texts as="summary" text={summary} className="cursor-pointer font-medium" />
         <Blocks blocks={blocks} depth={depth + 1} />
       </details>
     );
@@ -66,15 +61,33 @@ function BlockView({ block, depth }: { block: Block; depth: number }) {
   return <Media kind={"YouTube" in kind.Video.src ? "youtube" : "video"} icon={PlayIcon} />;
 }
 
+/** Its numbers and bullets are on the side where most of its text starts. */
+function List({ ordered, items, depth }: { ordered: boolean; items: Block[][]; depth: number }) {
+  const Tag = ordered ? "ol" : "ul";
+  return (
+    <Tag
+      dir={useDirection(items.flat())}
+      className={cn("marker:text-muted-foreground", inset(depth, ordered ? "list-decimal ps-[1.5em]" : "list-disc ps-[1.5em]") || "list-none")}
+    >
+      {items.map((item, i) => (
+        <li key={i} className="not-first:mt-[0.4em] [:where(&>*+*)]:mt-[0.4em]">
+          <Blocks blocks={item} depth={depth + 1} listed />
+        </li>
+      ))}
+    </Tag>
+  );
+}
+
 const headingSizes: Record<number, string> = { 2: "text-[1.35em]", 3: "text-[1.15em]" };
 
-function Heading({ block, children }: { block: Block; children: ReactNode }) {
+function Heading({ block, text }: { block: Block; text: Inline[] }) {
   const level = useArticle().headings.get(block)!;
-  const Tag = `h${level}` as "h2";
   return (
-    <Tag className={cn("leading-tight font-semibold text-balance not-first:mt-[1.6em]", headingSizes[level])}>
-      {children}
-    </Tag>
+    <Texts
+      as={`h${level}` as "h2"}
+      text={text}
+      className={cn("leading-tight font-semibold text-balance not-first:mt-[1.6em]", headingSizes[level])}
+    />
   );
 }
 
@@ -109,14 +122,13 @@ function Table({ rows }: { rows: Cell[][] }) {
 }
 
 function TableCell({ cell: { header, text }, scope }: { cell: Cell; scope: "col" | "row" }) {
-  const Tag = header ? "th" : "td";
   return (
-    <Tag
-      scope={header ? scope : undefined}
-      className={cn("max-w-[36ch] py-[0.6em] pe-[1.6em] text-start align-top", header && "font-semibold")}
-    >
-      <Inlines text={text} />
-    </Tag>
+    <Texts
+      as={header ? "th" : "td"}
+      text={text}
+      {...(header && { scope })}
+      className={cn("max-w-[36ch] py-[0.6em] pe-[1.6em] align-top", header && "font-semibold")}
+    />
   );
 }
 

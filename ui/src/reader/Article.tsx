@@ -3,22 +3,24 @@ import { Trans, useTranslation } from "react-i18next";
 import type { ArticleView } from "@/api";
 import { type Reading, textStyle } from "./appearance";
 import { Blocks, OpenOriginal, spaced } from "./blocks/Blocks";
-import { type ArticleActions, ArticleContext, describeArticle } from "./blocks/context";
+import { type ArticleActions, ArticleContext, describeArticle, useDirection } from "./blocks/context";
 import { OwnWords } from "./OwnWords";
+import { validArticle } from "./valid";
 
 const WORDS_PER_MINUTE = 220;
 
 type Props = { article: ArticleView; titleId: string; reading: Reading; actions: ArticleActions };
 
-export function Article({ article, titleId, reading, actions }: Props) {
+export function Article({ article: received, titleId, reading, actions }: Props) {
   const { t } = useTranslation();
+  const article = useMemo(() => validArticle(received), [received]);
   const context = useMemo(() => ({ ...describeArticle(article), ...actions }), [article, actions]);
   return (
     <ArticleContext value={context}>
       <div className="px-7 pt-6 pb-24">
         <article
           lang={article.language ?? undefined}
-          dir="auto"
+          dir={context.direction}
           style={textStyle(reading)}
           className="mx-auto wrap-anywhere"
         >
@@ -38,8 +40,7 @@ export function Article({ article, titleId, reading, actions }: Props) {
 
 /** Apart, so that a new text size does not go through every block again. */
 const Body = memo(function Body({ article }: { article: ArticleView }) {
-  // Its direction comes from its own text: a title can be in another script.
-  return <div dir="auto" className={spaced}><Blocks blocks={article.blocks} /></div>;
+  return <div className={spaced}><Blocks blocks={article.blocks} /></div>;
 });
 
 /** Memoised too: pointing at a link renders the reader. */
@@ -51,8 +52,8 @@ const Header = memo(function Header({ article, titleId }: { article: ArticleView
   const updatedDay = updated && day.format(new Date(updated));
   return (
     <header className="mb-[2em]">
-      <h1 id={titleId} className="text-[1.75em] leading-[1.18] font-semibold text-balance">{title}</h1>
-      <div className="mt-4 grid gap-1 font-sans text-[13px] leading-normal text-muted-foreground">
+      <h1 id={titleId} dir={useDirection({ Text: title })} className="text-[1.75em] leading-[1.18] font-semibold text-balance">{title}</h1>
+      <div className="mt-4 space-y-1 font-sans text-[13px] leading-normal text-muted-foreground">
         <Facts>
           {authors.length > 0 && <span className="text-foreground"><Names names={authors} /></span>}
           <bdi>{site}</bdi>

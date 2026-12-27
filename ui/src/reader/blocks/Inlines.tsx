@@ -1,13 +1,22 @@
-import type { KeyboardEvent, MouseEvent } from "react";
+import { cn } from "cn";
+import type { ElementType, HTMLAttributes, KeyboardEvent, MouseEvent } from "react";
 import type { Inline } from "@/api";
 import { visibleAddress } from "./address";
-import { useArticle } from "./context";
+import { useArticle, useDirection } from "./context";
+
+/** An element for a whole text, in the direction of that text. Lists would pin it to their own side. */
+export function Texts({ as: Tag, text, className, ...props }: HTMLAttributes<HTMLElement> & { as: ElementType; text: Inline[] }) {
+  return <Tag dir={useDirection(text)} className={cn("text-start", className)} {...props}><Inlines text={text} /></Tag>;
+}
 
 /** `plain` leaves links out, because a link cannot be inside another. */
-export function Inlines({ text, plain = false }: { text: Inline[]; plain?: boolean }) {
+function Inlines({ text, plain = false }: { text: Inline[]; plain?: boolean }) {
   // The position is a good key: an article does not change while it is shown.
   return text.map((inline, i) => <InlineView key={i} inline={inline} plain={plain} />);
 }
+
+/** Inner ones do not shrink, and from the third on do not move, or deep nesting would cover other text. */
+const nested = "[&_:is(sub,sup)]:text-[1em] [&_:is(sub,sup)_:is(sub,sup)]:static";
 
 function InlineView({ inline, plain }: { inline: Inline; plain: boolean }) {
   if (inline === "LineBreak") return <br />;
@@ -23,25 +32,31 @@ function InlineView({ inline, plain }: { inline: Inline; plain: boolean }) {
       </code>
     );
   }
-  // Nested ones do not shrink further, or deep nesting would become invisible.
-  if ("Sub" in inline) return <sub className="[&_:is(sub,sup)]:text-[1em]"><Inlines text={inline.Sub} plain={plain} /></sub>;
-  if ("Sup" in inline) return <sup className="[&_:is(sub,sup)]:text-[1em]"><Inlines text={inline.Sup} plain={plain} /></sup>;
+  if ("Sub" in inline) return <sub className={nested}><Inlines text={inline.Sub} plain={plain} /></sub>;
+  if ("Sup" in inline) return <sup className={nested}><Inlines text={inline.Sup} plain={plain} /></sup>;
   return plain ? <Inlines text={inline.Link.text} plain /> : <Link {...inline.Link} />;
 }
+
+/** Whether there is anything to see, and not only spaces and characters without a shape. */
+const isVisible = (text: Inline[]): boolean =>
+  text.some((inline) => {
+    if (inline === "LineBreak") return false;
+    const [value] = Object.values(inline) as [string | Inline[] | { text: Inline[] }];
+    if (typeof value === "string") return /[^\s\p{C}\p{Default_Ignorable_Code_Point}]/u.test(value);
+    return isVisible(Array.isArray(value) ? value : value.text);
+  });
 
 /** It has no `href`: the address stays in Rust, which opens the link by its number. */
 function Link({ url, text }: { url: string; text: Inline[] }) {
   const { links, openLink, point } = useArticle();
   const link = links.get(url);
   const address = visibleAddress(url);
-  if (link === undefined || address === null) return <Inlines text={text} plain />;
+  if (link === undefined || address === null || !isVisible(text)) return <Inlines text={text} plain />;
 
   const open = (event: MouseEvent | KeyboardEvent) => {
     event.preventDefault();
     openLink(link);
   };
-  const show = () => point(address);
-  const hide = () => point(null);
   return (
     <a
       role="link"
@@ -50,10 +65,10 @@ function Link({ url, text }: { url: string; text: Inline[] }) {
       className="cursor-pointer rounded-xs text-primary underline decoration-primary/35 underline-offset-[0.2em] hover:decoration-primary"
       onClick={open}
       onKeyDown={(event) => event.key === "Enter" && open(event)}
-      onMouseEnter={show}
-      onMouseLeave={hide}
-      onFocus={show}
-      onBlur={hide}
+      onMouseEnter={() => point("mouse", address)}
+      onMouseLeave={() => point("mouse", null)}
+      onFocus={() => point("focus", address)}
+      onBlur={() => point("focus", null)}
     >
       <Inlines text={text} plain />
     </a>

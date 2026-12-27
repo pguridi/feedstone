@@ -1,11 +1,13 @@
 import { readFileSync } from "node:fs";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import type { Api, Settings } from "@/api";
 import { createSampleApi } from "@/api/sample";
-import { palettes } from "./appearance";
+import { fonts, palettes } from "./appearance";
 import { showReader } from "./testing";
+
+afterEach(() => vi.restoreAllMocks());
 
 async function open(changes: Partial<Api> = {}) {
   const shown = showReader({}, changes);
@@ -24,6 +26,43 @@ test.each([
   fireEvent.change(screen.getByRole("slider", { name: label }), { target: { value } });
   expect(read()).toBe(expected);
   await waitFor(async () => expect((await api.settings()).reader[key]).toBe(saved));
+});
+
+test("the sliders say their values with units", async () => {
+  await open();
+  const said = screen.getAllByRole("slider").map((slider) => slider.getAttribute("aria-valuetext"));
+  expect(said).toEqual(["18 pixels", "66 characters", "1.6 lines"]);
+});
+
+test("on a Mac the fonts have their names, each written in its own font", async () => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  await open();
+  const names = ["New York", "Charter", "San Francisco", "Mono"];
+  for (const [i, name] of names.entries()) {
+    const label = screen.getByRole("radio", { name }).closest("label")!;
+    expect(label.style.fontFamily.replaceAll('"', "")).toBe(Object.values(fonts)[i]!.replaceAll('"', ""));
+  }
+});
+
+test("a change after the settings could not be read saves only that change", async () => {
+  const api = createSampleApi();
+  const stored = await api.settings();
+  await api.saveSettings({ ...stored, reader: { ...stored.reader, font: "mono", background: "night" } });
+  let failed = false;
+  await open({
+    saveSettings: api.saveSettings,
+    settings: async () => {
+      if (failed) return api.settings();
+      failed = true;
+      throw "storage";
+    },
+  });
+  fireEvent.change(screen.getByRole("slider", { name: "Text size" }), { target: { value: "20" } });
+  await waitFor(async () => expect((await api.settings()).reader.size).toBe(20));
+  expect((await api.settings()).reader).toMatchObject({ font: "mono", background: "night" });
+  // And the page shows what is stored.
+  await waitFor(() => expect(style().fontFamily).toMatch(/^ui-monospace/));
+  expect(style().fontSize).toBe("20px");
 });
 
 test("the sliders have the limits of the contract", async () => {

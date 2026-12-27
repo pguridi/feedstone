@@ -1,11 +1,30 @@
-import { screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 import type { ArticleView, ErrorCode } from "@/api";
 import i18n from "@/i18n";
-import { article, p, showReader, text } from "./testing";
+import { article, block, link, p, showReader, text } from "./testing";
 
 afterEach(() => i18n.changeLanguage("en"));
+
+const surface = () => screen.getByRole("article").closest("section")!;
+
+/** An API whose answers arrive when the test says so. */
+function slowArticles() {
+  const waiting = new Map<string, { resolve: (view: ArticleView) => void; reject: (code: ErrorCode) => void }>();
+  const openArticle = (id: string) =>
+    new Promise<ArticleView>((resolve, reject) => waiting.set(id, { resolve, reject }));
+  /** Waits for React to show the answer, or to ignore it. */
+  const settle = (act_: () => void) => act(async () => {
+    act_();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+  return {
+    openArticle,
+    answer: (id: string, view: Partial<ArticleView> = {}) => settle(() => waiting.get(id)!.resolve(article({ id, ...view }))),
+    fail: (id: string) => settle(() => waiting.get(id)!.reject("network")),
+  };
+}
 
 test("the header has title, authors, site, dates, reading time and tags", async () => {
   showReader({
@@ -44,9 +63,52 @@ test("the article has its own language and direction", async () => {
   showReader({ language: "ar", title: "تجربتي", blocks: [p(text("المترجم"))] });
   const shown = await screen.findByRole("article");
   expect(shown).toHaveAttribute("lang", "ar");
-  expect(shown).toHaveAttribute("dir", "auto");
-  // The app's own words are not in the article's language, and do not decide its direction.
-  expect(screen.getByText("المترجم").closest("[dir]")).not.toBe(shown);
+  expect(shown).toHaveAttribute("dir", "rtl");
+});
+
+test("each text has its own direction, and the whole body never looks for one", async () => {
+  const said = (value: string) => [text(value)];
+  showReader({
+    language: "ar",
+    title: "iPhone",
+    images: ["https://i.example/1"],
+    blocks: [
+      p(text("paragraph")), block({ Heading: { level: 2, text: said("heading") } }),
+      block({ List: { ordered: false, items: [[p(text("item"))]] } }),
+      block({ Quote: { blocks: [p(text("quote"))] } }),
+      block({ Collapsible: { summary: said("summary"), blocks: [] } }),
+      block({ Table: { rows: [[{ header: true, text: said("head") }, { header: false, text: said("cell") }]] } }),
+      block({ Image: { src: "https://i.example/1", alt: "", caption: said("caption") } }),
+      block({ Image: { src: "https://i.example/2", alt: "description", caption: [] } }),
+    ],
+  });
+  const shown = await screen.findByRole("article");
+  for (const own of ["iPhone", "paragraph", "heading", "item", "quote", "summary", "head", "cell", "caption", "description"]) {
+    expect(screen.getByText(own), own).toHaveAttribute("dir", "ltr");
+  }
+  expect(shown.querySelector("ul")).toHaveAttribute("dir", "ltr");
+  expect(shown).toHaveAttribute("dir", "rtl");
+  // WebKit searches an element with "auto" again for each node added to it, which freezes long articles.
+  for (const element of shown.querySelectorAll('[dir="auto"]')) {
+    expect(element.querySelector("p, figure, ul, blockquote")).toBeNull();
+  }
+});
+
+test("in a list only the words have their own direction, so that they stay beside their number", async () => {
+  showReader({
+    language: "ar",
+    blocks: [block({ List: { ordered: true, items: [[p(text("الشاشة أوضح والبطارية أفضل"))], [p(text("Faster"))]] } })],
+  });
+  const words = await screen.findByText("Faster");
+  expect(words).toHaveAttribute("dir", "ltr");
+  // WebKit puts the number on the side where this one starts.
+  expect(words.closest("p")).not.toHaveAttribute("dir");
+  expect(words.closest("ol")).toHaveAttribute("dir", "rtl");
+});
+
+test("the site name cannot reorder the words around it", async () => {
+  showReader({ site: "دفتر" });
+  expect((await screen.findByText("دفتر")).tagName).toBe("BDI");
 });
 
 test("dates and reading time keep their order in a right-to-left article", async () => {
@@ -116,18 +178,124 @@ test.each<[ErrorCode, RegExp]>([
   expect(await screen.findByRole("article")).toBeVisible();
 });
 
-test("a slow answer for the article before is ignored", async () => {
-  const answers = new Map<string, (view: ArticleView) => void>();
-  const openArticle = (id: string) => new Promise<ArticleView>((resolve) => answers.set(id, resolve));
+test("a late answer for the article before is ignored", async () => {
+  const { openArticle, answer } = slowArticles();
   const { update } = showReader({}, { openArticle });
   expect(await screen.findByRole("status")).toHaveTextContent("Loading");
   update({ articleId: "a2" });
-  await waitFor(() => expect(answers.has("a2")).toBe(true));
-  answers.get("a2")!(article({ id: "a2", title: "Second" }));
-  expect(await screen.findByRole("heading", { name: "Second" })).toBeVisible();
-  answers.get("a1")!(article({ title: "First" }));
-  await Promise.resolve();
+  await answer("a2", { title: "Second" });
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Second");
+  await answer("a1", { title: "First" });
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Second");
+});
+
+test("the article before is not shown while the next one loads", async () => {
+  const { openArticle, answer } = slowArticles();
+  const { update } = showReader({}, { openArticle });
+  await answer("a1");
+  update({ articleId: "a2" });
+  expect(screen.queryByRole("article")).toBeNull();
+  expect(screen.getByRole("status")).toHaveTextContent("Loading");
+});
+
+test("another article starts at the top", async () => {
+  const { openArticle, answer } = slowArticles();
+  const { update } = showReader({}, { openArticle });
+  await answer("a1");
+  const scroller = surface();
+  scroller.scrollTop = 900;
+  update({ articleId: "a2" });
+  await answer("a2");
+  expect(scroller.scrollTop).toBe(0);
+});
+
+test("loading the shown article again keeps the place, the address and, if it fails, the article", async () => {
+  const url = "https://one.example/";
+  const view = { links: [url], blocks: [p(link(url, "go"))] };
+  const { openArticle, answer, fail } = slowArticles();
+  const { update } = showReader({}, { openArticle });
+  await answer("a1", view);
+  for (const reload of [() => answer("a1", view), () => fail("a1")]) {
+    update({ articleId: "a2" });
+    update({ articleId: "a1" });
+    surface().scrollTop = 900;
+    fireEvent.mouseEnter(screen.getByRole("link"));
+    await reload();
+    expect(screen.getByRole("article")).toBeVisible();
+    expect(surface().scrollTop).toBe(900);
+    expect(screen.getByText("one.example")).toBeVisible();
+  }
+});
+
+/** Data that the types rule out, as from another version. */
+const broken = (value: unknown) => value as never;
+
+test("what is not known or has the wrong type is left out, and the rest is shown", async () => {
+  const url = "https://one.example/";
+  const openLink = vi.fn(async () => {});
+  showReader({
+    authors: broken([{ name: "x" }, "Ines Holt"]), tags: broken(null), site: broken(7),
+    published: "not a date", updated: broken({}), wordCount: broken("many"), language: broken(5),
+    links: broken([null, url]), images: broken(undefined),
+    blocks: broken([
+      null, 5, "Hologram", { id: 1 }, { id: 2, kind: null }, { id: 3, kind: { Hologram: {} } },
+      { id: 4, kind: { Paragraph: null } }, { id: 5, kind: { Paragraph: { text: null } } },
+      { id: 6, kind: { List: { items: [null, [p(text("in a list"))]] } } },
+      { id: 7, kind: { Table: { rows: [null, [null, { header: 1, text: [text("in a table")] }]] } } },
+      { id: 8, kind: { Heading: { level: "x", text: [text("a heading")] } } },
+      { id: 9, kind: { Image: { src: {}, alt: {}, caption: {} } } },
+      { id: 10, kind: { Video: { src: null } } }, { id: 11, kind: { Code: { text: {} } } },
+      p(broken({ Text: { deep: 1 } }), broken({ Blink: [text("no")] }), broken(null), text("the end"), link(url, "go")),
+    ]),
+  }, { openLink });
+  expect(await screen.findByText("Ines Holt")).toBeVisible();
+  for (const kept of ["in a list", "in a table", "a heading"]) expect(screen.getByText(kept)).toBeVisible();
+  expect(screen.getByRole("article")).toHaveTextContent("the end");
+  expect(screen.getByRole("article")).not.toHaveTextContent(/Invalid|object|NaN|Updated|Image not available/);
+  // A position that is left out must not move the ones after it: the number is what gets opened.
+  await userEvent.click(screen.getByRole("link", { name: "go" }));
+  expect(openLink).toHaveBeenCalledWith("a1", 1);
+});
+
+test("an article that cannot be drawn says so, with the ways out still working", async () => {
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  const openOriginal = vi.fn(async () => {});
+  const onBack = vi.fn();
+  let damaged = true;
+  const openArticle = async () => {
+    const view = article();
+    if (damaged) Object.defineProperty(view, "title", { get: () => { throw new Error("damaged"); } });
+    return view;
+  };
+  const { update } = showReader({}, { openArticle, openOriginal }, { onBack });
+  expect(await screen.findByRole("alert")).toHaveTextContent("could not be opened");
+  await userEvent.click(screen.getByRole("button", { name: "Open the original page" }));
+  expect(openOriginal).toHaveBeenCalledWith("a1");
+  await userEvent.click(screen.getByRole("button", { name: "Back" }));
+  expect(onBack).toHaveBeenCalledOnce();
+  damaged = false;
+  await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByRole("article")).toBeVisible();
+  damaged = true;
+  update({ articleId: "a2" });
+  expect(await screen.findByRole("alert")).toBeVisible();
+  damaged = false;
+  update({ articleId: "a3" });
+  expect(await screen.findByRole("article")).toBeVisible();
+  log.mockRestore();
+});
+
+test("the article takes the focus from a pane around it, when it opens and later", async () => {
+  const pane = document.body.appendChild(document.createElement("div"));
+  pane.tabIndex = -1;
+  pane.focus();
+  showReader({}, {}, {}, pane);
+  await screen.findByRole("article");
+  expect(surface()).toHaveFocus();
+  screen.getByRole("button", { name: "Reading settings" }).focus();
+  pane.focus();
+  expect(surface()).toHaveFocus();
+  pane.remove();
 });
 
 test("the article takes the focus for scrolling, unless something else has it", async () => {
