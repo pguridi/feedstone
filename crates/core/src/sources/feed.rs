@@ -2,7 +2,6 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::io;
 
 use feed_rs::model::{Entry, Feed, FeedType, Link, MediaObject, Person, Text};
 use feed_rs::parser::Builder;
@@ -12,7 +11,7 @@ use url::Url;
 use super::json::trim_json;
 use super::trim::{MAX_AUTHORS_READ, NOT_AN_ADDRESS, Trimmed, join_surrogates, trim_xml};
 use super::{ParsedFeed, ParsedItem, Source, SourceError};
-use crate::blocks::{Block, BlockKind, plain_text};
+use crate::blocks::{Block, fit, plain_text};
 use crate::extract::convert::convert_html;
 use crate::extract::date::read_date;
 use crate::extract::metadata::{
@@ -30,9 +29,11 @@ const MIN_WORDS: u32 = 150;
 const MAX_BASE: usize = 500;
 /// Longest key, in bytes. Every item is stored with one.
 const MAX_KEY: usize = 500;
-/// Longest content kept of a whole feed, in bytes as JSON. Repeated addresses and very short
-/// paragraphs make it many times as long as the feed.
-const MAX_CONTENT: usize = 30_000_000;
+/// Memory for the content of a whole feed, in bytes. Repeated addresses and very short paragraphs
+/// make it many times as long as the feed.
+const MAX_CONTENT: usize = 80_000_000;
+/// The part of it that images and other media leave free, so that every item can have its text.
+const FOR_TEXT: usize = MAX_CONTENT / 2;
 
 /// Any address that answers with a feed.
 pub struct FeedSource;
@@ -193,7 +194,7 @@ impl Channel<'_> {
         let is_cut = end.ends_with('…') || end.ends_with("...");
         let key_parts = self.key_parts(&entry, own_link.as_ref(), text);
         let mut blocks = if has_content { content } else { summary };
-        let is_cut = fit(&mut blocks, room) || is_cut;
+        let is_cut = fit(&mut blocks, room, FOR_TEXT) || is_cut;
         let is_excerpt = is_cut || (!has_content && metadata.word_count < MIN_WORDS);
         if !has_content && !is_excerpt {
             // It is the article itself.
@@ -283,50 +284,6 @@ fn limited(key: &str) -> String {
     }
     let hash = format!(" {:016x}", fnv1a(key.as_bytes()));
     start_of(key, MAX_KEY - hash.len()).to_string() + &hash
-}
-
-/// Shortens blocks to the room that is left, images and other media first. Returns whether anything
-/// is missing.
-fn fit(blocks: &mut Vec<Block>, room: &mut usize) -> bool {
-    let size = |blocks: &[Block]| blocks.iter().map(stored_size).sum::<usize>();
-    let is_cut = size(blocks) > *room;
-    if is_cut {
-        blocks.retain(|block| {
-            let kind = &block.kind;
-            !matches!(
-                kind,
-                BlockKind::Image { .. } | BlockKind::Video { .. } | BlockKind::Audio { .. }
-            )
-        });
-        let mut total = 0;
-        let fitting = blocks.iter().take_while(|block| {
-            total += stored_size(block);
-            total <= *room
-        });
-        let fitting = fitting.count();
-        blocks.truncate(fitting);
-        blocks.shrink_to_fit();
-    }
-    *room -= size(blocks);
-    is_cut
-}
-
-/// The length of a block as JSON.
-fn stored_size(block: &Block) -> usize {
-    struct Counter(usize);
-    impl io::Write for Counter {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0 += bytes.len();
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut counter = Counter(0);
-    // Fails only when writing does.
-    let _ = serde_json::to_writer(&mut counter, block);
-    counter.0
 }
 
 fn id(entry: &Entry) -> &str {

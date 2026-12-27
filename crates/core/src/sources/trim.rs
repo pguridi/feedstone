@@ -2,8 +2,8 @@
 //! the feed.
 //!
 //! `feed-rs` has no limits of its own: it reads every item, copies an item's media description and
-//! previews into each media group, keeps a whole address for each link, compares every file in an item with
-//! all others, and reads nested categories with recursion.
+//! previews into each media group, keeps a whole address for each link, compares every file in an
+//! item with all others, and reads nested categories with recursion.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -12,8 +12,8 @@ use std::iter;
 use super::SourceError;
 
 pub(super) const MAX_ITEMS: usize = 500;
-/// Authors read of one item, more than `metadata` keeps. `feed-rs` compares each in a JSON Feed with all
-/// others, and a name may be HTML, which takes time to read.
+/// Authors read of one item, more than `metadata` keeps. `feed-rs` compares each in a JSON Feed with
+/// all others, and a name may be HTML, which takes time to read.
 pub(super) const MAX_AUTHORS_READ: usize = 30;
 /// Podcasts use two levels. `feed-rs` overflows the stack somewhere below 5,000.
 const MAX_CATEGORIES: usize = 16;
@@ -21,8 +21,12 @@ const MAX_CATEGORIES: usize = 16;
 const MAX_ADDRESSES: usize = 20_000_000;
 /// What an address takes besides its text, in bytes.
 const ADDRESS_SIZE: usize = 200;
-/// Links kept in each item when there is no room for more addresses.
-const MIN_LINKS: usize = 5;
+/// Links and texts kept in each item when there is no room for more addresses.
+const MIN_NEEDED: usize = 5;
+/// Attributes read in a long tag. `quick-xml` compares a repeated one with all before it.
+const MAX_ATTRIBUTES: usize = 100;
+/// A tag up to this length, in bytes, cannot have enough attributes to matter.
+const SHORT_TAG: usize = 2_000;
 /// `feed-rs` ignores a longer `xml:base`, in bytes.
 const MAX_XML_BASE: usize = 1_024;
 /// How many `&` are escaped in a whole feed. Each becomes five times as long.
@@ -34,10 +38,10 @@ pub(super) const NOT_AN_ADDRESS: char = '\u{1}';
 /// How many elements with one name are read in an item, or in the feed outside its items.
 fn limit(name: &str) -> Option<usize> {
     match name {
-        "group" | "thumbnail" => Some(16),
-        "comments" | "commentRss" | "commentRSS" | "enclosure" | "content" | "link"
-        | "category" | "author" | "creator" | "contributor" | "managingEditor" | "webMaster"
-        | "owner" | "person" | "transcript" => Some(100),
+        "group" | "thumbnail" | "text" | "credit" => Some(16),
+        "category" | "author" | "creator" | "contributor" | "managingEditor" | "webMaster"
+        | "owner" => Some(100),
+        _ if has_address(name) => Some(100),
         _ => None,
     }
 }
@@ -129,14 +133,13 @@ pub(super) fn trim_xml(xml: &str, base: usize) -> Result<Trimmed, SourceError> {
         let (markup, after) = markup.split_at(length);
         rest = after;
 
-        let is_cdata = markup.starts_with("<![");
-        if markup.starts_with("<?") || (markup.starts_with("<!") && !is_cdata) {
-            continue;
-        }
-        if is_cdata {
+        if markup.starts_with("<![") {
             if is_copied {
                 out.xml.push_str(markup);
             }
+            continue;
+        }
+        if markup.starts_with("<?") || markup.starts_with("<!") {
             continue;
         }
         if markup.starts_with("</") {
@@ -160,14 +163,14 @@ pub(super) fn trim_xml(xml: &str, base: usize) -> Result<Trimmed, SourceError> {
             is_rss = name != "feed";
             item_depth = if name == "rss" { 2 } else { 1 };
         }
-        if markup.contains("xmlns:") {
-            let names = attributes(markup).map(|attribute| attribute.name);
-            prefixes.extend(names.filter_map(|name| name.strip_prefix("xmlns:")));
-        }
-        if markup.contains("xml:base") {
-            let bases = attributes(markup).filter(|attribute| attribute.name == "xml:base");
-            let lengths = bases.map(|base| base.value.len().min(MAX_XML_BASE));
-            longest_base = lengths.fold(longest_base, usize::max);
+        if markup.contains("xml") {
+            for attribute in attributes(markup) {
+                if let Some(prefix) = attribute.name.strip_prefix("xmlns:") {
+                    prefixes.insert(prefix);
+                } else if attribute.name == "xml:base" {
+                    longest_base = longest_base.max(attribute.value.len().min(MAX_XML_BASE));
+                }
+            }
         }
         let is_too_many = if matches!(name, "item" | "entry") && open.len() == item_depth {
             items += 1;
@@ -179,12 +182,9 @@ pub(super) fn trim_xml(xml: &str, base: usize) -> Result<Trimmed, SourceError> {
             let count = seen.entry(name).or_default();
             *count += 1;
             let is_full = has_address(name) && addresses > MAX_ADDRESSES;
-            // Without a prefix it is the text of an entry.
-            let is_needed = match name {
-                "link" => *count <= MIN_LINKS,
-                "content" => prefix.is_none(),
-                _ => false,
-            };
+            // Without a prefix, `content` is the text of an entry.
+            let is_needed = name == "link" || (name == "content" && prefix.is_none());
+            let is_needed = is_needed && *count <= MIN_NEEDED;
             *count > limit || (is_full && !is_needed)
         } else {
             false
@@ -195,6 +195,9 @@ pub(super) fn trim_xml(xml: &str, base: usize) -> Result<Trimmed, SourceError> {
 
         let parent = open.last();
         let group = parent.filter(|parent| parent.name == "group" && parent.prefix.is_some());
+        // Not inside an article, where `svg:text` is text.
+        let field = open.get(item_depth + 1);
+        let is_media = prefix.is_some() && field.is_none_or(|field| field.prefix == prefix);
         let part = match name {
             _ if is_too_many || is_undeclared => Part::LeftOut,
             // `feed-rs` would take these for elements of the item, because the group has no tags.
@@ -203,9 +206,10 @@ pub(super) fn trim_xml(xml: &str, base: usize) -> Result<Trimmed, SourceError> {
                 author_part(name)
             }
             // `feed-rs` copies what the item has into each group.
-            "group" if prefix.is_some() => Part::Unwrapped,
-            // Media RSS has these, and nobody reads them.
-            "text" | "credit" if prefix.is_some() => Part::LeftOut,
+            "group" if is_media => Part::Unwrapped,
+            "group" => Part::LeftOut,
+            // Nobody reads these.
+            "text" | "credit" if is_media => Part::LeftOut,
             _ => Part::Kept,
         };
         let is_empty = markup.ends_with("/>");
@@ -243,7 +247,6 @@ pub(super) fn trim_xml(xml: &str, base: usize) -> Result<Trimmed, SourceError> {
 }
 
 /// The trimmed feed as it is written.
-#[derive(Default)]
 struct Writer {
     xml: String,
     /// How many `&` were escaped.
@@ -253,6 +256,7 @@ struct Writer {
 impl Writer {
     /// Copies a start tag, repairing what `feed-rs` does not accept in it.
     fn push_tag(&mut self, tag: &str, name: &str) {
+        let tag = &*without_excess(tag);
         let has_type = matches!(
             name,
             "title" | "subtitle" | "summary" | "rights" | "description" | "content"
@@ -280,8 +284,9 @@ impl Writer {
         }
     }
 
-    /// Copies text, escaping each `&` that starts no reference and repairing references to characters
-    /// that XML does not allow. After `MAX_REPAIRS` an `&` is left out. An attribute may only refer to the five entities that XML defines.
+    /// Copies text, escaping each `&` that starts no reference and repairing references to
+    /// characters that XML does not allow. An attribute may only refer to the five entities that XML
+    /// defines. After `MAX_REPAIRS`, an `&` is left out instead.
     fn push_escaped(&mut self, text: &str, is_attribute: bool) {
         let mut rest = text;
         while let Some(start) = rest.find('&') {
@@ -458,6 +463,18 @@ fn tag_name(tag: &str) -> (Option<&str>, &str) {
     }
 }
 
+/// A long tag with only its first attributes.
+fn without_excess(tag: &str) -> Cow<'_, str> {
+    if tag.len() <= SHORT_TAG {
+        return tag.into();
+    }
+    let name_end = tag.find(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '>'));
+    let last = attributes(tag).take(MAX_ATTRIBUTES).last();
+    let end = last.map_or(name_end.unwrap_or(1), |attribute| attribute.end);
+    let close = if tag.ends_with("/>") { "/>" } else { ">" };
+    format!("{}{close}", &tag[..end]).into()
+}
+
 struct Attribute<'a> {
     name: &'a str,
     value: &'a str,
@@ -517,6 +534,15 @@ mod tests {
             let after = format!("<item/>{many}").repeat(3);
             assert_eq!(count(&rss(&(item + &after)), part), limit, "{part}");
         }
+        // Media elements may have no prefix. A group of them would cause copies.
+        let xml = "<rss><channel><item><group xmlns='m'><text>a</text></group>\
+            <content xmlns='m'><group/>x</content></item></channel></rss>";
+        assert_eq!(count(xml, "<group"), 0);
+        let many = "<text>a</text>".repeat(200);
+        let xml = format!(
+            "<rss><channel><item><content xmlns='m'>{many}</content></item></channel></rss>"
+        );
+        assert_eq!(count(&xml, "<text>"), 16);
         // The same in a group.
         let many = "<m:thumbnail url='a'/>".repeat(10);
         let groups = format!("<m:group>{many}</m:group>").repeat(5);
@@ -544,6 +570,12 @@ mod tests {
         assert!(last.contains("<link>x</link>") && !last.contains("m:content"));
         let addresses = xml.matches("m:content").count() + xml.matches("<link>").count();
         assert!(addresses < 25_000, "{addresses}");
+        let own = "<content xmlns='m' url='a'/>".repeat(90);
+        let items = format!("<item>{own}</item>").repeat(MAX_ITEMS);
+        let long = "b".repeat(1_000);
+        let xml = format!("<rss xml:base='{long}'><channel>{items}</channel></rss>");
+        let xml = trim_xml(&xml, 0).unwrap().xml;
+        assert!(xml.matches("<content").count() < 20_000);
         // With short addresses there is room for all.
         assert_eq!(feed("b").matches("m:content").count(), 90 * MAX_ITEMS);
     }
