@@ -4,8 +4,8 @@
 use std::fmt;
 use std::marker::PhantomData;
 
-use serde::de::value::{MapAccessDeserializer, StrDeserializer};
-use serde::de::{Deserializer, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{Deserializer, Error, IgnoredAny, IntoDeserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
 use super::SourceError;
@@ -85,11 +85,30 @@ struct JsonText(Option<String>);
 
 impl<'de> Deserialize<'de> for JsonText {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(TextVisitor).map(JsonText)
+        let visitor = TextVisitor { field: None };
+        deserializer.deserialize_any(visitor).map(JsonText)
     }
 }
 
-struct TextVisitor;
+/// An object with a name, or only the name.
+#[derive(Default, Serialize)]
+struct JsonAuthor {
+    name: JsonText,
+}
+
+impl<'de> Deserialize<'de> for JsonAuthor {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let field = Some("name");
+        let name = deserializer.deserialize_any(TextVisitor { field })?;
+        let name = JsonText(name);
+        Ok(JsonAuthor { name })
+    }
+}
+
+struct TextVisitor {
+    /// The field to read from an object.
+    field: Option<&'static str>,
+}
 
 impl<'de> Visitor<'de> for TextVisitor {
     type Value = Option<String>;
@@ -111,7 +130,8 @@ impl<'de> Visitor<'de> for TextVisitor {
     }
 
     fn visit_f64<E>(self, number: f64) -> Result<Self::Value, E> {
-        Ok(Some(number.to_string()))
+        // Unlike `to_string`, this does not write 1e308 with all its zeros.
+        Ok(Some(format!("{number:?}")))
     }
 
     fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
@@ -122,57 +142,26 @@ impl<'de> Visitor<'de> for TextVisitor {
         Ok(None)
     }
 
-    fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<Self::Value, A::Error> {
-        while list.next_element::<IgnoredAny>()?.is_some() {}
+    fn visit_seq<A: SeqAccess<'de>>(self, list: A) -> Result<Self::Value, A::Error> {
+        IgnoredAny.visit_seq(list)?;
         Ok(None)
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<Self::Value, A::Error> {
-        while fields.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-        Ok(None)
-    }
-}
-
-#[derive(Default, Serialize)]
-struct JsonAuthor {
-    name: JsonText,
-}
-
-impl<'de> Deserialize<'de> for JsonAuthor {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(AuthorVisitor)
-    }
-}
-
-/// Reads an object with a name, or only the name.
-struct AuthorVisitor;
-
-impl<'de> Visitor<'de> for AuthorVisitor {
-    type Value = JsonAuthor;
-
-    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("an author")
-    }
-
-    fn visit_str<E>(self, name: &str) -> Result<JsonAuthor, E> {
-        let name = JsonText(Some(name.to_string()));
-        Ok(JsonAuthor { name })
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<JsonAuthor, A::Error> {
-        let mut author = JsonAuthor::default();
-        while let Some(field) = fields.next_key::<String>()? {
-            match field.as_str() {
-                "name" => author.name = fields.next_value()?,
-                _ => drop(fields.next_value::<IgnoredAny>()?),
+        let mut text = None;
+        while let Some(name) = fields.next_key::<String>()? {
+            if self.field == Some(name.as_str()) {
+                text = fields.next_value::<JsonText>()?.0;
+            } else {
+                fields.next_value::<IgnoredAny>()?;
             }
         }
-        Ok(author)
+        Ok(text)
     }
 }
 
 /// The first 500 values of a list, or one value without a list. The rest never takes memory.
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 #[serde(transparent)]
 struct FirstOf<T> {
     values: Vec<T>,
@@ -181,16 +170,17 @@ struct FirstOf<T> {
     is_text: bool,
 }
 
-impl<T> Default for FirstOf<T> {
-    fn default() -> Self {
-        FirstOf {
-            values: vec![],
-            is_text: false,
-        }
+impl<T> FirstOf<T> {
+    fn one<'de, D: Deserializer<'de>>(value: D, is_text: bool) -> Result<Self, D::Error>
+    where
+        T: Deserialize<'de>,
+    {
+        let values = vec![T::deserialize(value)?];
+        Ok(FirstOf { values, is_text })
     }
 }
 
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for FirstOf<T> {
+impl<'de, T: Deserialize<'de> + Default> Deserialize<'de> for FirstOf<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserializer.deserialize_any(FirstOfVisitor(PhantomData))
     }
@@ -198,7 +188,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for FirstOf<T> {
 
 struct FirstOfVisitor<T>(PhantomData<T>);
 
-impl<'de, T: Deserialize<'de>> Visitor<'de> for FirstOfVisitor<T> {
+impl<'de, T: Deserialize<'de> + Default> Visitor<'de> for FirstOfVisitor<T> {
     type Value = FirstOf<T>;
 
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -212,27 +202,33 @@ impl<'de, T: Deserialize<'de>> Visitor<'de> for FirstOfVisitor<T> {
         {
             values.extend(value);
         }
-        while list.next_element::<IgnoredAny>()?.is_some() {}
-        Ok(FirstOf {
-            values,
-            is_text: false,
-        })
+        IgnoredAny.visit_seq(list)?;
+        let is_text = false;
+        Ok(FirstOf { values, is_text })
     }
 
     fn visit_map<A: MapAccess<'de>>(self, fields: A) -> Result<Self::Value, A::Error> {
-        let value = T::deserialize(MapAccessDeserializer::new(fields))?;
-        Ok(FirstOf {
-            values: vec![value],
-            is_text: false,
-        })
+        FirstOf::one(MapAccessDeserializer::new(fields), false)
     }
 
     fn visit_str<E: Error>(self, text: &str) -> Result<Self::Value, E> {
-        let value = T::deserialize(StrDeserializer::new(text))?;
-        Ok(FirstOf {
-            values: vec![value],
-            is_text: true,
-        })
+        FirstOf::one(text.into_deserializer(), true)
+    }
+
+    fn visit_i64<E: Error>(self, number: i64) -> Result<Self::Value, E> {
+        FirstOf::one(number.into_deserializer(), false)
+    }
+
+    fn visit_u64<E: Error>(self, number: u64) -> Result<Self::Value, E> {
+        FirstOf::one(number.into_deserializer(), false)
+    }
+
+    fn visit_f64<E: Error>(self, number: f64) -> Result<Self::Value, E> {
+        FirstOf::one(number.into_deserializer(), false)
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+        Ok(FirstOf::default())
     }
 
     fn visit_unit<E>(self) -> Result<Self::Value, E> {

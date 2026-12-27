@@ -19,6 +19,7 @@ use crate::extract::metadata::{
     ArticleDate, Metadata, Origin, Sourced, sort_date, without_tracking,
 };
 use crate::extract::tags::PublisherTag;
+use crate::hash::fnv1a;
 
 /// A tag is site-wide when more than half of a feed's latest items have it.
 const RECENT_ITEMS: u32 = 50;
@@ -286,14 +287,6 @@ fn fingerprint(item: &NewItem, normalized_link: Option<&str>) -> rusqlite::Resul
     );
     let json = serde_json::to_vec(&entry).map_err(to_sql_error)?;
     Ok(fnv1a(&json).cast_signed())
-}
-
-/// The FNV-1a hash. It is stored, so it may never change, and Rust's own hasher may. It does not
-/// resist forgery: a feed could only hide its own edits.
-pub(crate) fn fnv1a(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-    })
 }
 
 fn to_sql_error(error: serde_json::Error) -> rusqlite::Error {
@@ -612,17 +605,5 @@ impl FromSql for ContentSource {
             "page" => Ok(ContentSource::Page),
             _ => Err(FromSqlError::InvalidType),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::fnv1a;
-
-    #[test]
-    fn stored_fingerprints_stay_valid() {
-        // Published test values for 64-bit FNV-1a.
-        assert_eq!(fnv1a(b""), 0xcbf2_9ce4_8422_2325);
-        assert_eq!(fnv1a(b"foobar"), 0x8594_4171_f739_67e8);
     }
 }

@@ -19,13 +19,31 @@ const MAX_CATEGORIES: usize = 16;
 pub(super) const NOT_AN_ADDRESS: char = '\u{1}';
 
 /// How many elements with one name are read in an item, or in the feed outside its items.
-fn limit(name: &str) -> usize {
+fn limit(name: &str) -> Option<usize> {
     match name {
         // These are copied, or cause copies.
-        "group" | "thumbnail" | "text" | "credit" => 16,
+        "group" | "thumbnail" | "text" | "credit" => Some(16),
         "enclosure" | "content" | "link" | "category" | "author" | "creator" | "contributor"
-        | "managingEditor" | "webMaster" | "owner" | "person" | "transcript" => 100,
-        _ => usize::MAX,
+        | "managingEditor" | "webMaster" | "owner" | "person" | "transcript" => Some(100),
+        _ => None,
+    }
+}
+
+/// What an element does with its tags and content.
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    Kept,
+    /// Only its content is kept.
+    Unwrapped,
+    LeftOut,
+}
+
+/// What some RSS feeds write inside an author, as Atom does. `feed-rs` would take all of it, tags
+/// included, for the name.
+fn author_part(name: &str) -> Part {
+    match name {
+        "email" | "uri" | "url" | "title" | "department" | "company" => Part::LeftOut,
+        _ => Part::Unwrapped,
     }
 }
 
@@ -41,8 +59,8 @@ pub(super) struct Trimmed {
 /// that it sees no entities and no declared encoding. The text is UTF-8 whatever it declares.
 pub(super) fn trim_xml(xml: &str) -> Result<Trimmed, SourceError> {
     let mut out = String::with_capacity(xml.len());
-    // For each open element, whether it is a category.
-    let mut open: Vec<bool> = Vec::new();
+    // The name of each open element, and whether its tags are kept.
+    let mut open: Vec<(&str, bool)> = Vec::new();
     let mut categories = 0;
     let mut items = 0;
     // How often each limited name was seen since the last item started.
@@ -53,11 +71,13 @@ pub(super) fn trim_xml(xml: &str) -> Result<Trimmed, SourceError> {
     // How many elements were open when the part being left out started.
     let mut skipping: Option<usize> = None;
     let mut is_feed = false;
+    let mut is_rss = false;
 
     let mut rest = xml;
     while let Some(start) = rest.find('<') {
         let (text, markup) = rest.split_at(start);
-        if is_feed && skipping.is_none() {
+        let is_copied = is_feed && skipping.is_none();
+        if is_copied {
             push_escaped(&mut out, text, false);
         }
         let error = match is_feed {
@@ -72,17 +92,20 @@ pub(super) fn trim_xml(xml: &str) -> Result<Trimmed, SourceError> {
         if markup.starts_with("<?") || (markup.starts_with("<!") && !is_cdata) {
             continue;
         }
-        if is_cdata || markup.starts_with("</") {
-            if is_feed && skipping.is_none() {
+        if is_cdata {
+            if is_copied {
                 out.push_str(markup);
             }
-            if !is_cdata {
-                if open.pop().ok_or(error)? {
-                    categories -= 1;
-                }
-                if skipping == Some(open.len()) {
-                    skipping = None;
-                }
+            continue;
+        }
+        if markup.starts_with("</") {
+            let (name, has_tags) = open.pop().ok_or(error)?;
+            categories -= usize::from(name == "category");
+            if is_copied && has_tags {
+                out.push_str(markup);
+            }
+            if skipping == Some(open.len()) {
+                skipping = None;
             }
             continue;
         }
@@ -93,6 +116,7 @@ pub(super) fn trim_xml(xml: &str) -> Result<Trimmed, SourceError> {
                 return Err(SourceError::NotAFeed);
             }
             is_feed = true;
+            is_rss = name != "feed";
             item_depth = if name == "rss" { 2 } else { 1 };
         }
         if markup.contains("xmlns:") {
@@ -105,10 +129,10 @@ pub(super) fn trim_xml(xml: &str) -> Result<Trimmed, SourceError> {
                 seen.clear();
             }
             items > MAX_ITEMS
-        } else if limit(name) < usize::MAX {
+        } else if let Some(limit) = limit(name) {
             let count = seen.entry(name).or_default();
             *count += 1;
-            *count > limit(name)
+            *count > limit
         } else {
             false
         };
@@ -116,18 +140,22 @@ pub(super) fn trim_xml(xml: &str) -> Result<Trimmed, SourceError> {
         let is_undeclared = prefix.is_some_and(|prefix| !prefixes.contains(prefix))
             && (1..=item_depth + 1).contains(&open.len());
 
+        let part = match open.last() {
+            _ if is_too_many || is_undeclared => Part::LeftOut,
+            Some(("author", _)) if is_rss => author_part(name),
+            _ => Part::Kept,
+        };
         let is_empty = markup.ends_with("/>");
         if skipping.is_none() {
-            if !is_too_many && !is_undeclared {
-                push_tag(&mut out, markup, name);
-            } else if !is_empty {
-                skipping = Some(open.len());
+            match part {
+                Part::Kept => push_tag(&mut out, markup, name),
+                Part::LeftOut if !is_empty => skipping = Some(open.len()),
+                _ => {}
             }
         }
         if !is_empty {
-            let is_category = name == "category";
-            open.push(is_category);
-            categories += usize::from(is_category);
+            open.push((name, part == Part::Kept));
+            categories += usize::from(name == "category");
             if categories > MAX_CATEGORIES {
                 return Err(SourceError::Malformed);
             }
@@ -148,7 +176,9 @@ fn push_tag(out: &mut String, tag: &str, name: &str) {
         name,
         "title" | "subtitle" | "summary" | "rights" | "description" | "content"
     );
-    let kind = attributes(tag).find(|attribute| has_type && attribute.name == "type");
+    let kind = has_type
+        .then(|| attributes(tag).find(|attribute| attribute.name == "type"))
+        .flatten();
     match kind {
         Some(kind) => {
             push_escaped(out, &tag[..kind.start], true);
