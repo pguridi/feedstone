@@ -57,21 +57,6 @@ impl TestStore {
         assert_eq!(article.blocks, page_blocks());
     }
 
-    /// Saves an entry with the same ID for another story, and checks that nothing of the old story
-    /// and its page is left.
-    fn assert_becomes(&self, id: Uuid, new: NewItem, case: &str) {
-        let (title, blocks) = (new.metadata.title.clone(), new.blocks.clone());
-        assert_eq!(self.store.save_item(new).unwrap(), Saved::Updated(id));
-        let article = self.article(id);
-        assert_eq!(article.metadata.title, title, "{case}");
-        assert_eq!(article.blocks, blocks, "{case}");
-        assert_eq!(article.metadata.word_count, 2, "{case}");
-        assert_eq!(article.content_source, ContentSource::Feed, "{case}");
-        assert!(!article.page_outdated && article.tags.is_empty(), "{case}");
-        assert_eq!(self.titles(), [title.unwrap().value], "{case}");
-        assert!(self.is_read(id), "{case}");
-    }
-
     fn tags(&self, article: Uuid) -> Vec<String> {
         let article = self.article(article);
         article.tags.into_iter().map(|tag| tag.display).collect()
@@ -483,7 +468,12 @@ fn an_edited_item_is_found_by_its_new_link_and_title() {
     let t = TestStore::new();
     let feed = t.feed("a");
     let id = t.created(item(feed, "a"));
-    // The feed edits the link and the title, and later changes the ID.
+    // The feed edits the link, then the title, and later changes the ID.
+    let moved = NewItem {
+        link: item(feed, "edited").link,
+        ..item(feed, "a")
+    };
+    assert_eq!(t.store.save_item(moved).unwrap(), Saved::Updated(id));
     let edited = |key: &str| NewItem {
         item_key: key.into(),
         ..item(feed, "edited")
@@ -607,11 +597,11 @@ fn an_item_id_that_comes_back_for_another_story_is_a_new_article() {
     for (n, edit) in edits.into_iter().enumerate() {
         assert_eq!(t.store.save_item(edit).unwrap(), Saved::Updated(new), "{n}");
     }
-    let undated = NewItem {
+    // Another title at another page is another story, also when the date is missing.
+    t.created(NewItem {
         item_key: "1".into(),
         ..item(feed, "undated")
-    };
-    assert_eq!(t.store.save_item(undated).unwrap(), Saved::Updated(new));
+    });
 }
 
 #[test]
@@ -962,37 +952,212 @@ fn a_feed_that_switches_to_excerpts_keeps_the_full_text() {
     assert_eq!(t.article(id).blocks, long(feed, 50).blocks);
 }
 
+const MONDAY: Option<&str> = Some("2026-12-21T08:00:00Z");
+const TUESDAY: Option<&str> = Some("2026-12-22T08:00:00Z");
+
+/// An entry with the same ID as every other one of these.
+fn story(feed: Uuid, title: &str, link: &str, date: Option<&str>) -> NewItem {
+    let mut story = item(feed, title);
+    story.item_key = "same".into();
+    story.link = Some(url(link));
+    match date {
+        Some(date) => published(story, date),
+        None => story,
+    }
+}
+
+/// Saves the entry, and a page with a title of its own and more text.
+fn with_page(t: &TestStore, entry: NewItem) -> Uuid {
+    let id = t.created(entry);
+    let page = Metadata {
+        title: sourced("Title of the page".into(), Origin::Meta),
+        ..Metadata::default()
+    };
+    let version = t.article(id).feed_version;
+    t.save_page_as(id, version, page, &["page tag"], long_page());
+    t.store.mark_read(id).unwrap();
+    id
+}
+
+fn long_page() -> Vec<Block> {
+    paragraph("From the page. ".repeat(200))
+}
+
 #[test]
-fn a_story_never_shows_the_text_of_another_with_its_id() {
-    let (monday, tuesday) = (Some("2026-12-21T08:00:00Z"), Some("2026-12-22T08:00:00Z"));
-    for (case, link, first, second) in [
-        ("both undated", "b", None, None),
-        ("same date", "b", monday, monday),
-        ("shared link", "a", monday, tuesday),
-        ("second undated", "b", monday, None),
+fn another_story_with_the_same_id_is_a_new_article() {
+    let (a, b) = ("https://n.example/a", "https://n.example/b");
+    for (case, first, second) in [
+        ("both undated", None, None),
+        ("same date", MONDAY, MONDAY),
+        ("second undated", MONDAY, None),
+        ("other date", MONDAY, TUESDAY),
     ] {
         let t = TestStore::new();
         let feed = t.feed("a");
-        let story = |title: &str, words, link: &str, date: Option<&str>| {
-            let mut story = long(feed, words);
-            story.metadata.title = sourced(title.into(), Origin::Feed);
-            story.link = item(feed, link).link;
-            match date {
-                Some(date) => published(story, date),
-                None => story,
+        let old = with_page(&t, story(feed, "Story A", a, first));
+        t.store.set_saved(old, true).unwrap();
+        let before = t.article(old);
+
+        let new = t.created(story(feed, "Story B", b, second));
+        assert_eq!(t.article(old), before, "{case}");
+        assert!(t.is_read(old) && !t.is_read(new), "{case}");
+        assert!(t.titles().contains(&"Story B".into()), "{case}");
+        assert_eq!(t.article(new).blocks, item(feed, "Story B").blocks);
+
+        // The feed may give both in turn: each is known again.
+        for _ in 0..5 {
+            for (id, title, link, date) in [(old, "Story A", a, first), (new, "Story B", b, second)]
+            {
+                let saved = t.store.save_item(story(feed, title, link, date));
+                assert_eq!(saved.unwrap(), Saved::Unchanged(id), "{case}");
             }
-        };
-        let id = t.created(story("Story A", 100, "a", first));
-        let old = t.article(id).feed_version;
-        let page = Metadata {
-            title: sourced("Story A".into(), Origin::Meta),
-            ..Metadata::default()
-        };
-        let long_text = paragraph("A page. ".repeat(200));
-        t.save_page_as(id, old, page, &["page tag"], long_text);
-        t.store.mark_read(id).unwrap();
-        t.assert_becomes(id, story("Story B", 2, link, second), case);
+        }
+        assert_eq!(t.store.latest(100).unwrap().len(), 2, "{case}");
+
+        // An edit reaches the story at its page, and not the newest one.
+        let edited = story(feed, "Story A, edited", a, first);
+        assert_eq!(t.store.save_item(edited).unwrap(), Saved::Updated(old));
     }
+}
+
+#[test]
+fn an_untitled_entry_is_another_story_when_its_page_and_date_differ() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let note = |link, date| {
+        let mut note = story(feed, "", link, date);
+        note.metadata.title = None;
+        note
+    };
+    let old = with_page(&t, note("https://n.example/a", MONDAY));
+    t.created(note("https://n.example/b", TUESDAY));
+    assert_eq!(t.article(old).blocks, long_page());
+}
+
+#[test]
+fn a_new_spelling_of_a_link_keeps_the_page() {
+    let first = "http://n.example/post";
+    for date in [MONDAY, None] {
+        for link in [
+            "https://n.example/post",
+            "http://www.n.example/post/",
+            "http://n.example/post?s=81",
+            "http://n.example/new/post",
+        ] {
+            let t = TestStore::new();
+            let feed = t.feed("a");
+            let id = with_page(&t, story(feed, "Story", first, date));
+            t.store.set_saved(id, true).unwrap();
+            let saved = t.store.save_item(story(feed, "Story", link, date));
+            assert_eq!(saved.unwrap(), Saved::Updated(id), "{link}");
+            let article = t.article(id);
+            assert_eq!(article.blocks, long_page(), "{link}");
+            assert_eq!(article.link, Some(url(link)));
+            assert!(article.page_outdated && article.saved, "{link}");
+            assert_eq!(article.tags, tags(&["page tag"]));
+        }
+    }
+}
+
+/// Such as a token. Neither a page is lost nor an article added at each refresh.
+#[test]
+fn a_link_that_always_changes_keeps_one_article() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let at = |n| format!("https://n.example/post?token={n}");
+    let id = with_page(&t, story(feed, "Story", &at(0), None));
+    for n in 1..20 {
+        let saved = t.store.save_item(story(feed, "Story", &at(n), None));
+        assert_eq!(saved.unwrap(), Saved::Updated(id));
+    }
+    assert_eq!(t.article(id).blocks, long_page());
+}
+
+/// A post that is updated all day, or the newest of many stories at one address: nobody can tell.
+#[test]
+fn a_new_title_and_date_at_the_same_page_never_replace_a_saved_article() {
+    let link = "http://n.example/live";
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let id = with_page(&t, story(feed, "Live: 1", link, MONDAY));
+    let update = |n: u32| {
+        let date = format!("2026-12-22T{n:02}:00:00Z");
+        let link = "https://n.example/live";
+        t.store
+            .save_item(story(feed, &format!("Live: {n}"), link, Some(&date)))
+            .unwrap()
+    };
+    assert_eq!(update(2), Saved::Updated(id));
+    let article = t.article(id);
+    assert_eq!(article.blocks, long_page());
+    assert!(article.page_outdated);
+    // The title of the old page would hide the new one.
+    assert_eq!(article.metadata.title.unwrap().value, "Live: 2");
+    assert_eq!(t.titles(), ["Live: 2"]);
+
+    t.store.set_saved(id, true).unwrap();
+    let before = t.article(id);
+    let Saved::Created(new) = update(3) else {
+        panic!("the saved article was replaced");
+    };
+    // One more, not one more each time.
+    for n in 4..20 {
+        assert_eq!(update(n), Saved::Updated(new));
+    }
+    assert_eq!(t.article(id), before);
+    assert_eq!(t.titles().len(), 2);
+}
+
+/// Everything that a feed can make long, and hardly any text.
+#[test]
+fn the_limit_of_a_feed_counts_all_that_is_stored() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let size = || fs::metadata(t.folder.join("test.db")).unwrap().len();
+    let checkpoint = || {
+        let sql = "PRAGMA wal_checkpoint(TRUNCATE)";
+        t.sql().query_row(sql, [], |_| Ok(())).unwrap();
+    };
+    let counted = || {
+        let sql = "SELECT coalesce(sum(bytes), 0) FROM recent_content";
+        t.sql()
+            .query_row(sql, [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let long = |n: usize, length: usize| format!("{n} {}", "x".repeat(length));
+    let entry = |n: usize| {
+        let mut entry = item(feed, "a");
+        entry.item_key = long(n, 480);
+        entry.link = Some(url(&format!("https://n.example/{n}/{}", "x".repeat(1_900))));
+        entry.metadata.title = sourced(long(n, 480), Origin::Feed);
+        entry.metadata.description = sourced(long(n, 1_900), Origin::Feed);
+        entry.metadata.authors = sourced((0..20).map(|a| long(a, 190)).collect(), Origin::Feed);
+        entry.tags = clean_tags((0..10).map(|n| long(n, 38)));
+        assert_eq!(entry.tags.len(), 10);
+        entry
+    };
+    checkpoint();
+    let before = size();
+    for n in 0..200 {
+        t.created(entry(n));
+    }
+    checkpoint();
+    let grown = size() - before;
+    let first = counted();
+    assert!(first as u64 > grown * 2 / 3, "{first} of {grown}");
+
+    // An ID that changes at each refresh stores one more key and link each time.
+    for n in 0..5 {
+        let renamed = NewItem {
+            item_key: long(1_000 + n, 480),
+            ..entry(0)
+        };
+        assert!(matches!(
+            t.store.save_item(renamed),
+            Ok(Saved::Unchanged(_))
+        ));
+    }
+    assert!(counted() > first + 5 * 2_000);
 }
 
 /// Without them nothing shows that it is the same story, except that nothing changed.

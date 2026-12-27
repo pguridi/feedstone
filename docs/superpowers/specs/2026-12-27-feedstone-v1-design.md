@@ -124,7 +124,7 @@ Outside plugins are not loaded in v1. **[call]** The plan for them:
 | Hacker News | Feed, plus the public API for points |
 
 - Podcast search by name uses Apple's public search. **[call]**
-- One feed may add at most 50 MB of text in 24 hours. What is above that comes in later, and nothing is deleted. **[call]**
+- One feed may add at most 50 MB in 24 hours, counting all that is stored of its entries. What is above that comes in later, and nothing is deleted. **[call]**
 - Respect ETag, Last-Modified and Retry-After. Default refresh 30 minutes, adaptive between 15 minutes and 24 hours. arXiv: one request per 3 seconds. **[call]**
 - YouTube feeds hold about 15 items and sometimes return 404, so retry before showing an error.
 - Substack's terms ban scraping, so only its feed is used; full-page fetching is off there.
@@ -140,7 +140,7 @@ Fetching continues in the menu bar after the window closes, with optional launch
 2. If the feed only has an excerpt, fetch the full page when the item is opened or saved. A per-feed option fetches always.
 3. Choose the article text with `dom_smoothie`, and then our own rules. They put back an introduction that the library lost, in its place on the page and never from text the page hides. They also remove paragraphs that are only a known junk phrase in English, Spanish or Portuguese. Losing a real sentence is worse than leaving junk. A second library, `trafilatura`, was measured and dropped: see `docs/research/phase-1a-extraction.md`.
 4. Build blocks from the parts chosen in step 3, through an allowlist. This keeps code, images and tables intact. Anything unknown is reduced to its text or dropped.
-5. Compare with the feed's own text and keep the more complete one. A page with a bot check, a block or a redirect notice and almost no other text counts as a failed extraction, and so does a file that is not a web page, or a redirect that ends on the home page, on a login page or on another site. Posts that moved within their site are kept. **[call]**
+5. Compare with the feed's own text and keep the more complete one. A page with a bot check, a block or a redirect notice and almost no other text counts as a failed extraction, and so does a file that is not a web page, or a redirect that ends on the home page, on a login page, on another site or on a page that nothing connects to the article. Posts that moved within their site are kept. **[call]**
 6. Collect metadata (below) and the publisher's tags (section 9).
 7. Save blocks and plain text, update the search index, queue the embedding.
 
