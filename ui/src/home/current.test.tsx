@@ -146,6 +146,28 @@ describe.each(["one_list", "three_panes"])("in %s", (layout) => {
     expect(openArticle).toHaveBeenCalledExactlyOnceWith(`many-${title.split(" ").at(-1)}`);
   });
 
+  test("the wheel moves the highlight at once, also while the list still scrolls for J", async () => {
+    showMain({}, layout, createSampleApi(manyArticles(80)));
+    await screen.findAllByRole("listitem");
+    press("j", 1);
+    // The library reports the end of its scroll late.
+    vi.spyOn(globalThis, "queueMicrotask").mockImplementation(() => {});
+    fireEvent.wheel(selectedRow()!, { deltaY: 120 });
+    await scrollTo(120);
+    expect(placeOf(selectedRow()!)).toBeGreaterThanOrEqual(44);
+    expect(selectedRow()).toHaveFocus();
+  });
+
+  test("a scroll that the list does not hear of, right after J, still moves the highlight", async () => {
+    const { user } = showMain({}, layout, createSampleApi(manyArticles(80)));
+    await screen.findAllByRole("listitem");
+    await user.keyboard("j");
+    scroller().scrollTop = 120;
+    await waitFor(() => expect(placeOf(selectedRow()!)).toBeGreaterThanOrEqual(44));
+    expect(scroller().scrollTop).toBe(120);
+    expect(selectedRow()).toHaveFocus();
+  });
+
   test("scrolling does not take the focus from another place", async () => {
     const { user } = showMain({}, layout, createSampleApi(manyArticles(80)));
     await screen.findAllByRole("listitem");

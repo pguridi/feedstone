@@ -1,5 +1,5 @@
 import type { Virtualizer } from "@tanstack/react-virtual";
-import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
+import { type PointerEvent, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import type { Selection } from "./useSelection";
 
 type Row = { kind: string; key: string };
@@ -7,8 +7,8 @@ type Row = { kind: string; key: string };
 /**
  * Keeps a list in its place: it scrolls to the current article and gives it the focus when a
  * command asks for it, stays still when articles arrive above, keeps the current article in view
- * when sizes change, and lets it follow the user's own scrolling. Returns what to call when the
- * list scrolls.
+ * when sizes change, and lets it follow the user's own scrolling. Returns the handlers for the
+ * element that scrolls.
  */
 export function useListPlace({ rows, current, selection, scroller, virtual, heading }: {
   rows: Row[];
@@ -56,9 +56,9 @@ export function useListPlace({ rows, current, selection, scroller, virtual, head
         if (revealing.current !== request) return;
         revealing.current = null;
         if (!scroller.current) return;
-        // The user scrolled on the way, or the window changed.
-        if (!reached) latest.current.followScroll();
-        else if (scroller.current.clientHeight !== request.height) latest.current.reveal();
+        // The window changed on the way, or the user scrolled, which can also end as reached.
+        if (reached && scroller.current.clientHeight !== request.height) latest.current.reveal();
+        else latest.current.followScroll();
       },
     });
   };
@@ -125,10 +125,23 @@ export function useListPlace({ rows, current, selection, scroller, virtual, head
     row.focus({ preventScroll: true });
   });
 
-  return () => {
+  /** The user takes over. The library may only notice later, and a key can come before that. */
+  const yieldToUser = () => {
+    revealing.current = null;
+    virtual.cancelScroll();
+  };
+  const onScroll = () => {
     // The library scrolled for what was drawn before. The effect puts the list in its place.
     if (anchor.current?.rows !== rows || handled.current !== focus) return;
     followScroll();
     setAnchor();
+  };
+  return {
+    onScroll,
+    onWheel: yieldToUser,
+    onPointerDown: (event: PointerEvent) => {
+      // The scrollbar, not a row.
+      if (event.target === event.currentTarget) yieldToUser();
+    },
   };
 }

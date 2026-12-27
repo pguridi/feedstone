@@ -128,7 +128,7 @@ function Rows({ list, selection, commands, compact = false }: Parameters<typeof 
     if (more === "idle" && lastDrawn >= rows.length - AHEAD) void loadMore();
   }, [hasNext, more, loadMore, lastDrawn, rows]);
 
-  const onScroll = useListPlace({ rows, current, selection, scroller, virtual, heading: HEADING });
+  const place = useListPlace({ rows, current, selection, scroller, virtual, heading: HEADING });
 
   const { open } = selection;
   const latestOpen = useRef(open);
@@ -154,11 +154,11 @@ function Rows({ list, selection, commands, compact = false }: Parameters<typeof 
   };
 
   return (
-    <div ref={scroller} {...{ [LIST]: "" }} onKeyDown={onKeyDown} onScroll={onScroll} className="h-full overflow-auto px-2 [overflow-anchor:none]">
+    <div ref={scroller} {...{ [LIST]: "" }} onKeyDown={onKeyDown} {...place} className="h-full overflow-auto px-2 [overflow-anchor:none]">
       <div className="relative" style={{ height: virtual.getTotalSize() }}>
         {blocks.map(({ id, cards, first, last }) => {
           const top = virtual.measurementsCache[first]!.start;
-          const place = (index: number, start: number) => ({
+          const position = (index: number, start: number) => ({
             ref: virtual.measureElement,
             "data-index": index,
             style: { top: start - top },
@@ -187,7 +187,7 @@ function Rows({ list, selection, commands, compact = false }: Parameters<typeof 
                 {drawn.map(({ index, start }) => {
                   const row = rows[index]!;
                   return row.kind === "card" && (
-                    <li key={row.key} aria-setsize={cards.length} aria-posinset={row.position + 1} className="absolute inset-x-0" {...place(index, start)}>
+                    <li key={row.key} aria-setsize={cards.length} aria-posinset={row.position + 1} className="absolute inset-x-0" {...position(index, start)}>
                       <ArticleRow
                         card={row.card}
                         isPick={id === "priority"}
@@ -203,7 +203,7 @@ function Rows({ list, selection, commands, compact = false }: Parameters<typeof 
               {drawn.map(({ index, start }) => {
                 const { kind, key } = rows[index]!;
                 return kind !== "card" && (
-                  <div key={key} className="absolute inset-x-0" {...place(index, start)}>
+                  <div key={key} className="absolute inset-x-0" {...position(index, start)}>
                     {kind === "note" && (
                       <div className="flex flex-col items-start gap-2 px-3 py-2 text-muted-foreground">
                         <p className="max-w-[60ch] text-pretty">{t(`home.${list.priorityNote}`)}</p>
