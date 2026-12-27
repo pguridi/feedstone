@@ -1059,6 +1059,14 @@ fn home_loads_fast_with_20_000_articles() {
     measure("no important feed", &home);
     t.store.set_feed_important(feeds[0], true).unwrap();
     measure("one important feed", &home);
+    for feed in &feeds {
+        t.store.set_feed_important(*feed, true).unwrap();
+    }
+    measure("all feeds important", &home);
+    let picked = "INSERT INTO daily_pick (id, article_id, day, first_day, updated_at, device_id)
+        SELECT randomblob(16), id, '2026-01-01', '2026-01-01', '', x'' FROM article";
+    t.sql().execute(picked, []).unwrap();
+    measure("all picked before", &home);
     measure("nothing saved", &|| drop(t.store.saved(None).unwrap()));
     measure("feeds", &|| drop(t.store.feed_infos().unwrap()));
     measure("settings", &|| {
