@@ -84,6 +84,8 @@ pub struct Article {
     pub blocks: Vec<Block>,
     /// Whether `blocks` are probably only part of the article.
     pub is_excerpt: bool,
+    /// Whether the feed probably has only part of the article, also when the page has all of it.
+    pub feed_is_excerpt: bool,
     /// The name of its site or, without one, of its feed.
     pub site: String,
     pub saved: bool,
@@ -235,7 +237,7 @@ impl Store {
 
     /// Saves what an article's page says, as it is: the feed's version is kept beside it.
     /// `loaded_for` is from the `Article` that the page was loaded for. If the feed changed since,
-    /// the page is outdated from the start.
+    /// the page is outdated from the start. The article may move in the lists: see `Cursor`.
     pub fn save_page(
         &self,
         article: Uuid,
@@ -293,7 +295,8 @@ impl Store {
         drop(conn);
 
         let feed_version = feed.feed_version;
-        let mut is_excerpt = feed.is_excerpt;
+        let feed_is_excerpt = feed.is_excerpt;
+        let mut is_excerpt = feed_is_excerpt;
         let (content_source, page_outdated, metadata, content) = match page {
             None => (ContentSource::Feed, false, feed.metadata, feed.content),
             Some(page) => {
@@ -319,6 +322,7 @@ impl Store {
             tags,
             blocks: content.blocks,
             is_excerpt,
+            feed_is_excerpt,
             site,
             saved,
             done,
@@ -404,6 +408,7 @@ fn fingerprint(
         &item.metadata,
         &item.tags,
         &item.blocks,
+        item.is_excerpt,
     );
     let json = serde_json::to_vec(&entry).map_err(to_sql_error)?;
     Ok(fnv1a(&json).cast_signed())

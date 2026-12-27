@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::store::ArticleSummary;
 
-/// How many picks a day starts with, and how many "show more" adds.
+/// How many picks the set of a day is filled up to, and how many "show more" adds.
 pub const PICKS: u32 = 10;
 /// How many days a pick stays in Priority, counting the day it was picked.
 const PICK_DAYS: i32 = 3;
@@ -34,7 +34,7 @@ pub struct Page {
     pub next: Option<Cursor>,
 }
 
-/// Why an article is in Priority.
+/// Why an article is in Priority. A pick stays when its reason is gone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
     ImportantFeed,
@@ -42,6 +42,9 @@ pub enum Reason {
 
 /// The last article of a page. The next page starts after it, even when that article has left the
 /// list or new ones have arrived. As text it can go to the UI and back.
+///
+/// `Store::save_page` can change the date of an article and so its place. A list that was loaded
+/// before may then show it twice or not at all, until it is loaded again from the start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cursor {
     pub(crate) sort_date: Timestamp,
@@ -70,13 +73,7 @@ impl FromStr for Cursor {
     }
 }
 
-/// Whether the daily set of `day` still counts on `today`. Travelling west can turn the date back by
-/// one day, and that must not give a second set. A set of a later day comes from a wrong clock.
-pub(crate) fn is_current(day: Date, today: Date) -> bool {
-    (today..=today.saturating_add(1.day())).contains(&day)
-}
-
-/// Picks of this day and earlier have left Priority.
+/// What was first picked on this day or earlier has left Priority.
 pub(crate) fn expired_day(today: Date) -> Date {
     today.saturating_sub(PICK_DAYS.days())
 }

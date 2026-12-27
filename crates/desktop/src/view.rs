@@ -291,6 +291,7 @@ mod tests {
                 vec![link("https://a.example/1")],
             )],
             is_excerpt: false,
+            feed_is_excerpt: false,
             site: "The feed".into(),
             saved: true,
             done: false,

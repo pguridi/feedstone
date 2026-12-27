@@ -12,27 +12,31 @@ ALTER TABLE item_state ADD COLUMN done_at TEXT;
 ALTER TABLE item_state ADD COLUMN saved_at TEXT;
 CREATE INDEX saved_article ON item_state (article_id) WHERE saved_at IS NOT NULL;
 
--- The day of the current daily set, as the user's local date. A single row.
-CREATE TABLE daily_set (
-    id         BLOB PRIMARY KEY,
-    only_row   INTEGER NOT NULL UNIQUE DEFAULT 1 CHECK (only_row = 1),
-    day        TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    device_id  BLOB NOT NULL,
-    deleted_at TEXT
-) STRICT;
-
--- Every article that was ever picked, so that none is picked twice. The latest days are the
--- daily set.
+-- The daily set of each day, as the user's local date. A set is complete in itself: what is
+-- unfinished is copied from the day before. So a wrong clock cannot change the set of another day.
+-- No row is ever cleaned up: old ones tell that an article was picked before, and after a wrong
+-- clock no date is surely old.
 CREATE TABLE daily_pick (
     id         BLOB PRIMARY KEY,
-    article_id BLOB NOT NULL UNIQUE REFERENCES article (id),
+    article_id BLOB NOT NULL REFERENCES article (id),
     day        TEXT NOT NULL,
+    -- The day of the set that had it first.
+    first_day  TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    device_id  BLOB NOT NULL,
+    deleted_at TEXT,
+    UNIQUE (article_id, day)
+) STRICT;
+CREATE INDEX daily_pick_by_day ON daily_pick (day);
+
+-- The days whose first refresh has ended. After that only the user adds to the set.
+CREATE TABLE closed_day (
+    id         BLOB PRIMARY KEY,
+    day        TEXT NOT NULL UNIQUE,
     updated_at TEXT NOT NULL,
     device_id  BLOB NOT NULL,
     deleted_at TEXT
 ) STRICT;
-CREATE INDEX daily_pick_by_day ON daily_pick (day);
 
 -- All settings as one JSON value. A single row.
 CREATE TABLE setting (
@@ -65,12 +69,13 @@ SELECT
     read_at IS NOT NULL AS read,
     done_at IS NOT NULL AS done,
     saved_at IS NOT NULL AS saved,
-    -- The day it was picked for Priority, if it was.
-    daily_pick.day AS picked_on,
     done_at IS NULL AND EXISTS (
         SELECT 1 FROM item JOIN subscription USING (feed_id)
         WHERE item.article_id = article.id AND subscription.deleted_at IS NULL
-    ) AS on_home
+    ) AS on_home,
+    EXISTS (
+        SELECT 1 FROM item JOIN subscription USING (feed_id)
+        WHERE item.article_id = article.id AND subscription.deleted_at IS NULL AND important
+    ) AS important
 FROM article
-LEFT JOIN item_state ON item_state.article_id = article.id AND item_state.deleted_at IS NULL
-LEFT JOIN daily_pick ON daily_pick.article_id = article.id AND daily_pick.deleted_at IS NULL;
+LEFT JOIN item_state ON item_state.article_id = article.id AND item_state.deleted_at IS NULL;
