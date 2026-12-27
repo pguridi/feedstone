@@ -15,6 +15,7 @@ use rusqlite::{Connection, ffi};
 use url::Url;
 use uuid::Uuid;
 
+pub(crate) use articles::fnv1a;
 pub use articles::{Article, ArticleSummary, ContentSource, NewItem, Saved, normalize_link};
 pub use feeds::{Feed, FetchState};
 

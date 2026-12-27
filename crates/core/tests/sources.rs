@@ -311,6 +311,260 @@ fn a_very_long_address_is_not_repeated_in_every_link() {
     assert_eq!(*src, url("https://a.example/x.png"));
 }
 
+#[test]
+fn relative_links_in_content_use_its_own_base() {
+    let item = only(&atom(
+        r#"<entry><link href="https://a.example/post"/><content type="html"
+        xml:base="https://b.example/files/">&lt;img src="x.png"&gt;</content></entry>"#,
+    ));
+    let BlockKind::Image { src, .. } = &item.blocks[0].kind else {
+        panic!("{:?}", item.blocks);
+    };
+    assert_eq!(*src, url("https://b.example/files/x.png"));
+}
+
+#[test]
+fn other_data_in_content_is_not_text() {
+    let item = only(&atom(
+        r#"<entry><content type="image/png">aGVsbG8=</content></entry>"#,
+    ));
+    assert!(item.blocks.is_empty());
+}
+
+#[test]
+fn an_excerpt_has_fewer_than_150_words() {
+    for (words, is_excerpt) in [(149, true), (150, false)] {
+        let text = "palabra ".repeat(words);
+        let item = rss_item(&format!("<description>{text}</description>"));
+        assert_eq!(item.is_excerpt, is_excerpt, "{words}");
+    }
+}
+
+#[test]
+fn a_link_to_comments_is_not_the_items_link() {
+    let item = rss_item("<guid>1</guid><comments>https://a.example/1/comments</comments>");
+    assert_eq!(item.link, None);
+}
+
+#[test]
+fn an_address_as_guid_is_the_link_unless_the_feed_says_no() {
+    let link = |inside: &str| rss_item(inside).link;
+    let page = Some(url("https://a.example/1"));
+    assert_eq!(link("<guid>https://a.example/1</guid>"), page);
+    assert_eq!(
+        link(r#"<guid isPermaLink="true">https://a.example/1</guid>"#),
+        page
+    );
+    assert_eq!(
+        link("<link>https://a.example/1</link><guid>https://a.example/x</guid>"),
+        page
+    );
+    for guid in [
+        r#"<guid isPermaLink="false">https://a.example/1</guid>"#,
+        r#"<guid isPermaLink = 'False'>https://a.example/1</guid>"#,
+        "<guid>1234</guid>",
+        "<guid>javascript:alert(1)</guid>",
+    ] {
+        assert_eq!(link(guid), None, "{guid}");
+    }
+    let item = rss_item(r#"<guid isPermaLink="false">https://a.example/1</guid>"#);
+    assert_eq!(item.key, "https://a.example/1");
+}
+
+#[test]
+fn media_and_podcast_descriptions_stand_in_for_missing_text() {
+    let youtube = atom(
+        r#"<entry><title>Video</title><media:group>
+        <media:content url="https://v.example/1" type="application/x-shockwave-flash"/>
+        <media:description>First &lt;line&gt;
+
+Second</media:description></media:group></entry>"#,
+    )
+    .replace(
+        "<feed ",
+        r#"<feed xmlns:media="http://search.yahoo.com/mrss/" "#,
+    );
+    let item = only(&youtube);
+    assert_eq!(
+        item.blocks,
+        [paragraph(0, "First <line>"), paragraph(1, "Second")]
+    );
+    assert!(item.is_excerpt);
+
+    let item = rss_item("<itunes:summary><![CDATA[<p>An <b>episode</b></p>]]></itunes:summary>");
+    assert_eq!(plain_text(&item.blocks), "An episode");
+
+    let item = rss_item(
+        "<description>Own text</description><media:description>Other</media:description>
+        <media:thumbnail url='https://a.example/a.png'/>",
+    );
+    assert_eq!(plain_text(&item.blocks), "Own text");
+}
+
+// Mistakes that are common in feeds
+
+#[test]
+fn a_bare_ampersand_loses_nothing() {
+    let inside = r#"<item><title>Tom & Ana &amp; Bo &#38; &lt;3 R&D;</title>
+        <link>https://s.example/p?a=1&b=2&amp;c=3</link>
+        <enclosure url="https://s.example/i?a=1&b=2&amp;c=3" type="image/png"/>
+        <description>one & two&nbsp;<![CDATA[a & b]]></description></item>
+        <link>https://s.example/?x=1&y=2</link>"#;
+    let feed = parse(&rss(inside)).unwrap();
+    let item = &feed.items[0];
+    assert_eq!(item.metadata.title, text("Tom & Ana & Bo & <3 R&D;"));
+    assert_eq!(item.link, Some(url("https://s.example/p?a=1&b=2&c=3")));
+    let image = url("https://s.example/i?a=1&b=2&c=3");
+    assert_eq!(item.metadata.image, from_feed(image));
+    assert_eq!(plain_text(&item.blocks), "one & two\u{a0}a & b");
+    assert_eq!(feed.site, Some(url("https://s.example/?x=1&y=2")));
+
+    let item = only(&atom(
+        r#"<entry><title>Tom & Ana</title><link href="https://s.example/p?a=1&b=2"/>
+        <category term="R&D"/><content type="html">one & two</content></entry>"#,
+    ));
+    assert_eq!(item.metadata.title, text("Tom & Ana"));
+    assert_eq!(item.link, Some(url("https://s.example/p?a=1&b=2")));
+    assert_eq!(item.raw_tags, ["R&D"]);
+    assert_eq!(plain_text(&item.blocks), "one & two");
+}
+
+#[test]
+fn character_references_that_xml_forbids_are_repaired() {
+    let cases = [
+        ("a &#55357;&#56832; b", "a \u{1f600} b"),
+        ("a &#xD83D;&#xde00; b", "a \u{1f600} b"),
+        ("a &#55357; b", "a b"),
+        ("a &#56832;&#55357; b", "a b"),
+        ("a &#0; b", "a b"),
+        ("a &#99999999999; b", "a b"),
+        ("a &#x1F600; b", "a \u{1f600} b"),
+        ("a &#; b", "a &#; b"),
+    ];
+    for (written, shown) in cases {
+        let item = rss_item(&format!(
+            "<title>{written}</title><category>x</category><description>{written}</description>"
+        ));
+        assert_eq!(item.metadata.title, text(shown), "{written}");
+        assert!(!item.blocks.is_empty(), "{written}");
+    }
+    // Inside HTML, where the XML does not show them.
+    let html = "<p>&#55357;&#56832;</p>";
+    for body in [
+        format!("<![CDATA[{html}]]>"),
+        html.replace('&', "&amp;").replace('<', "&lt;"),
+    ] {
+        let item = rss_item(&format!("<description>{body}</description>"));
+        assert_eq!(plain_text(&item.blocks), "\u{1f600}");
+    }
+}
+
+#[test]
+fn unusual_types_do_not_refuse_the_feed() {
+    for kind in [
+        "text",
+        "TEXT",
+        "text/plain",
+        "",
+        "html",
+        "HTML",
+        "text/html",
+        "nonsense",
+        "a/b/c",
+    ] {
+        let item = only(&atom(&format!(
+            r#"<entry><title type="{kind}">Title</title><summary type='{kind}'>Sum</summary>
+            <content type = "{kind}">Text</content></entry>"#
+        )));
+        assert_eq!(item.metadata.title, text("Title"), "{kind}");
+        assert_eq!(item.metadata.description, text("Sum"), "{kind}");
+        assert_eq!(plain_text(&item.blocks), "Text", "{kind}");
+        let item = rss_item(&format!(
+            r#"<title>Title</title><media:title type="{kind}">Media</media:title>
+            <media:thumbnail url="https://a.example/a.png"/>
+            <media:description type="{kind}">Text</media:description>"#
+        ));
+        assert_eq!(item.metadata.title, text("Title"), "{kind}");
+        assert_eq!(plain_text(&item.blocks), "Text", "{kind}");
+    }
+    let item = only(&atom(
+        r#"<entry><content type="HTML">&lt;b&gt;x&lt;/b&gt;</content></entry>"#,
+    ));
+    assert_eq!(plain_text(&item.blocks), "x");
+}
+
+#[test]
+fn elements_with_an_undeclared_prefix_are_ignored() {
+    let body = rss("<item><title>Own</title><media:title>Other</media:title></item>")
+        .replace(r#"xmlns:media="http://search.yahoo.com/mrss/""#, "");
+    assert_eq!(only(&body).metadata.title, text("Own"));
+    // Inside an article they still have text.
+    let item = only(&atom(
+        r#"<entry><content type="xhtml"><div><p>a <o:span>b</o:span></p></div></content></entry>"#,
+    ));
+    assert_eq!(plain_text(&item.blocks), "a b");
+}
+
+#[test]
+fn an_author_written_as_elements_is_a_name() {
+    let item = rss_item(
+        r#"<author xmlns:author="http://www.w3.org/2005/Atom"><name>Ana Souza</name>
+        <title>Editor</title><company/></author>"#,
+    );
+    assert_eq!(item.metadata.authors, names(&["Ana Souza"]));
+    let item = rss_item("<author>&lt;b&gt;Ana&lt;/b&gt; Souza</author>");
+    assert_eq!(item.metadata.authors, names(&["Ana Souza"]));
+}
+
+#[test]
+fn a_document_type_may_have_comments() {
+    for inside in ["<!-- don't > -->", "<?x it's > ?>"] {
+        let body = rss("<item><title>One</title></item>")
+            .replace("<rss ", &format!("<!DOCTYPE rss [{inside}]><rss "));
+        assert_eq!(only(&body).metadata.title, text("One"));
+    }
+}
+
+#[test]
+fn old_formats_that_cannot_be_read_are_errors() {
+    for items in ["", "<entry><title>x</title></entry>"] {
+        let body = format!(
+            r#"<feed version="0.3" xmlns="http://purl.org/atom/ns#"><title>T</title>{items}</feed>"#
+        );
+        assert_eq!(parse(&body), Err(SourceError::Malformed));
+    }
+    let body = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+        xmlns="http://my.netscape.com/rdf/simple/0.9/"><channel><title>T</title></channel>
+        <item><title>x</title><link>https://a.example/</link></item></rdf:RDF>"#;
+    assert_eq!(parse(body), Err(SourceError::Malformed));
+    // A feed may be empty for a day.
+    assert_eq!(parse(&rss("")).unwrap().items, []);
+}
+
+#[test]
+fn json_feeds_may_have_values_of_the_wrong_type() {
+    let feed = parse(
+        r#"{"version": "https://jsonfeed.org/version/1", "title": 5, "language": {}, "items": [
+        {"id": "1", "title": 2026, "tags": "a, b", "author": "Ana", "url": ["x"]},
+        {"id": 2, "tags": ["a", null, 3], "authors": ["Bo", null, {"name": "Cy"}, {"name": 1}]},
+        {"id": "3", "tags": {"x": 1}, "authors": {"name": "Di"}, "summary": true}]}"#,
+    )
+    .unwrap();
+    assert_eq!(feed.title, "5");
+    let [one, two, three] = &feed.items[..] else {
+        panic!("{feed:?}");
+    };
+    assert_eq!(one.metadata.title, text("2026"));
+    assert_eq!(one.raw_tags, ["a", "b"]);
+    assert_eq!(one.metadata.authors, names(&["Ana"]));
+    assert_eq!(one.link, None);
+    assert_eq!(two.key, "2");
+    assert_eq!(two.raw_tags, ["a", "3"]);
+    assert_eq!(two.metadata.authors, names(&["Bo", "Cy", "1"]));
+    assert_eq!(three.metadata.authors, names(&["Di"]));
+    assert!(three.raw_tags.is_empty());
+}
+
 // Dates
 
 #[test]
@@ -344,6 +598,36 @@ fn only_a_time_with_an_offset_is_exact() {
         ("2026-12-27T10:00:00", "2026-12-27T10:00:00Z", false),
         ("2026-12-27 10:00:00", "2026-12-27T10:00:00Z", false),
         ("Sun, 27 Dec 2026 10:00:00", "2026-12-27T10:00:00Z", false),
+        (
+            "Sun, 27 Dec 2026 10:00:00 +00:00",
+            "2026-12-27T10:00:00Z",
+            true,
+        ),
+        ("2026-12-27 10:00:00 -0300", "2026-12-27T13:00:00Z", true),
+        ("2026-12-27 10:00:00 UTC", "2026-12-27T10:00:00Z", true),
+        (
+            "Sun, 27 December 2026 10:00:00 GMT",
+            "2026-12-27T10:00:00Z",
+            true,
+        ),
+        (
+            "Sun, 27 Dec 2026 10:00:00 EST",
+            "2026-12-27T15:00:00Z",
+            true,
+        ),
+        // Only some names of time zones are certain.
+        (
+            "Sun, 27 Dec 2026 10:00:00 CET",
+            "2026-12-27T10:00:00Z",
+            false,
+        ),
+        (
+            "Sun, 27 Dec 2026 10:00:00 BRT",
+            "2026-12-27T10:00:00Z",
+            false,
+        ),
+        ("27 Dec 2026", "2026-12-27T00:00:00Z", false),
+        ("27 December 2026", "2026-12-27T00:00:00Z", false),
     ];
     for (written, at, exact) in cases {
         let item = rss_item(&format!("<pubDate>{written}</pubDate>"));
@@ -667,6 +951,43 @@ fn items_without_an_id_get_a_stable_key() {
     assert_eq!(first[3], "https://a.example/1");
 }
 
+#[test]
+fn repeated_ids_keep_items_apart() {
+    let items = "<item><guid>x</guid><link>https://a.example/1</link></item>\
+        <item><guid>x</guid><link>https://a.example/2</link></item>\
+        <item><guid isPermaLink='false'>x</guid><title>One</title></item>\
+        <item><guid isPermaLink='false'>x</guid><title>Two</title></item>\
+        <item><guid>y</guid><link>https://a.example/3</link></item>";
+    let keys = || -> Vec<_> {
+        let items = parse(&rss(items)).unwrap().items;
+        items.into_iter().map(|item| item.key).collect()
+    };
+    let first = keys();
+    assert_eq!(first, keys());
+    assert_eq!(first[0], "x https://a.example/1");
+    assert_eq!(first[4], "y");
+    // One of them says that the ID is no address.
+    let mixed = "<item><guid>z</guid><title>One</title></item>\
+        <item><guid isPermaLink='false'>z</guid><title>Two</title></item>";
+    let mixed = parse(&rss(mixed)).unwrap().items;
+    assert_ne!(mixed[0].key, mixed[1].key);
+    let distinct: std::collections::HashSet<_> = first.iter().collect();
+    assert_eq!(distinct.len(), 5, "{first:?}");
+}
+
+#[test]
+fn keys_have_a_limit_and_stay_different() {
+    let long = "ñ".repeat(500_000);
+    let key = |guid: &str| rss_item(&format!("<guid>{guid}</guid>")).key;
+    let keys = [
+        key(&format!("{long}1")),
+        key(&format!("{long}2")),
+        key(&format!("{long}ñ1")),
+    ];
+    assert!(keys.iter().all(|key| key.len() <= 500));
+    assert!(keys[0] != keys[1] && keys[0] != keys[2]);
+}
+
 // What is not a feed
 
 #[test]
@@ -778,7 +1099,7 @@ fn discover_finds_feed_links_in_page_order() {
         "https://b.example/atom",
         "https://a.example/blog/feed.json",
     ];
-    assert_eq!(found, expected.map(url));
+    assert_eq!(found[..3], expected.map(url));
 }
 
 #[test]
@@ -786,15 +1107,56 @@ fn discover_uses_the_pages_base() {
     let html =
         r#"<base href="/news/"><link rel="alternate" type="application/rss+xml" href="rss">"#;
     let found = discover(html, &url("https://a.example/x/y"));
-    assert_eq!(found, [url("https://a.example/news/rss")]);
+    assert_eq!(found[0], url("https://a.example/news/rss"));
 }
 
 #[test]
 fn discover_is_safe_with_hostile_pages() {
     let base = url("https://a.example/");
-    assert!(quickly(|| discover(&"<div>".repeat(50_000), &base)).is_empty());
+    let common = COMMON.map(|path| base.join(path).unwrap());
+    assert_eq!(quickly(|| discover(&"<div>".repeat(50_000), &base)), common);
     let many: String = (0..20_000)
         .map(|n| format!(r#"<link rel="alternate" type="application/rss+xml" href="/{n}">"#))
         .collect();
-    assert_eq!(quickly(|| discover(&many, &base)).len(), 20);
+    assert_eq!(quickly(|| discover(&many, &base)).len(), 20 + COMMON.len());
+    let links =
+        r#"<a class="rss" href="javascript:x">x</a><a href="/feedback">x</a>"#.repeat(10_000);
+    assert_eq!(quickly(|| discover(&links, &base)), common);
+}
+
+/// Tried when a page names no feed.
+const COMMON: [&str; 5] = ["/feed", "/rss", "/index.xml", "/feed.xml", "/atom.xml"];
+
+#[test]
+fn discover_accepts_the_general_xml_types() {
+    for kind in ["text/xml", "application/xml"] {
+        let html = format!(r#"<link rel="alternate" type="{kind}" href="/f">"#);
+        let found = discover(&html, &url("https://a.example/"));
+        assert_eq!(found[0], url("https://a.example/f"), "{kind}");
+    }
+}
+
+#[test]
+fn discover_then_looks_at_links_and_common_addresses() {
+    let html = r##"<body>
+        <a href="/about">About</a> <a href="/feedback">Feedback</a> <a href="#feed">Skip</a>
+        <a href="/index.xml" class="icon-rss" rel="nofollow"></a>
+        <a href="/a" title="Our RSS">x</a> <a href="/b" rel="feed">x</a>
+        <a href="https://feeds.b.example/c">x</a> <a href="/tag/atom.php">x</a>
+        <link rel="alternate" type="application/rss+xml" href="/declared">
+        </body>"##;
+    let found = discover(html, &url("https://a.example/blog/page?x=1"));
+    let expected = [
+        "https://a.example/declared",
+        "https://a.example/index.xml",
+        "https://a.example/a",
+        "https://a.example/b",
+        "https://feeds.b.example/c",
+        "https://a.example/tag/atom.php",
+        "https://a.example/feed",
+        "https://a.example/rss",
+        "https://a.example/feed.xml",
+        "https://a.example/atom.xml",
+    ];
+    assert_eq!(found, expected.map(url));
 }

@@ -435,7 +435,7 @@ fn is_line(node: &NodeRef) -> bool {
 }
 
 /// At most `max` bytes from the start of a text.
-pub(super) fn start_of(text: &str, max: usize) -> &str {
+pub(crate) fn start_of(text: &str, max: usize) -> &str {
     &text[..text.floor_char_boundary(max)]
 }
 
@@ -499,7 +499,7 @@ fn date(text: &str) -> Option<ArticleDate> {
     (at >= EARLIEST).then_some(ArticleDate { at, exact })
 }
 
-fn web_link(base: &Url, link: &str) -> Option<Url> {
+pub(crate) fn web_link(base: &Url, link: &str) -> Option<Url> {
     let link = link.trim();
     if link.is_empty() || link.len() > MAX_LINK {
         return None;
