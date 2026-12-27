@@ -160,6 +160,13 @@ test("a link that cannot be opened says so", async () => {
   expect(screen.getByRole("alert")).toBeVisible();
 });
 
+/** The mouse moves over an element. By 0 when the page scrolls under it, as browsers report that. */
+function moveMouse(over: HTMLElement, by = 1) {
+  const event = new MouseEvent("mousemove", { bubbles: true });
+  Object.defineProperties(event, { movementX: { value: by }, movementY: { value: 0 } });
+  fireEvent(over, event);
+}
+
 test("while a failure is shown, the real domain of the next link shows too", async () => {
   const links = ["https://one.example/", "https://evil.example/"];
   const openLink = async (_id: string, number: number) => {
@@ -169,7 +176,7 @@ test("while a failure is shown, the real domain of the next link shows too", asy
   await userEvent.click(screen.getByRole("link", { name: "first" }));
   expect(await screen.findByRole("alert")).toBeVisible();
   const second = screen.getByRole("link", { name: "https://good.example" });
-  await userEvent.hover(second);
+  moveMouse(second);
   expect(screen.getByText("evil.example")).toBeVisible();
   expect(screen.getByRole("alert")).toBeVisible();
   // A link that opens takes the message away.
@@ -182,10 +189,30 @@ test("the domain of the focused link comes back when the mouse leaves another on
   const links = ["https://one.example/", "https://two.example/"];
   await show([p(link(links[0]!, "first"), link(links[1]!, "second"))], { links });
   act(() => screen.getByRole("link", { name: "first" }).focus());
-  await userEvent.hover(screen.getByRole("link", { name: "second" }));
+  moveMouse(screen.getByRole("link", { name: "second" }));
   expect(screen.getByText("two.example")).toBeVisible();
-  await userEvent.unhover(screen.getByRole("link", { name: "second" }));
+  fireEvent.mouseLeave(screen.getByRole("link", { name: "second" }));
   expect(screen.getByText("one.example")).toBeVisible();
+});
+
+test("the latest of mouse and keyboard decides whose domain shows", async () => {
+  const links = ["https://good.example/", "https://evil.example/"];
+  await show([p(link(links[0]!, "first"), link(links[1]!, "second"))], { links });
+  const [first, second] = screen.getAllByRole("link") as [HTMLElement, HTMLElement];
+  await userEvent.hover(first);
+  act(() => second.focus());
+  expect(screen.getByText("evil.example")).toBeVisible();
+  expect(screen.queryByText("good.example")).toBeNull();
+  // Scrolling to the focused link moves another one under the resting mouse.
+  moveMouse(first, 0);
+  expect(screen.getByText("evil.example")).toBeVisible();
+  // The mouse moves again, over the same link.
+  moveMouse(first);
+  expect(screen.getByText("good.example")).toBeVisible();
+  expect(screen.queryByText("evil.example")).toBeNull();
+  // The keyboard goes on to something without an address.
+  act(() => second.blur());
+  expect(screen.queryByText(/\.example$/)).toBeNull();
 });
 
 test("a link without visible text is not a stop for the keyboard", async () => {
@@ -230,6 +257,19 @@ test.each([
   frame.getBoundingClientRect = () => new DOMRect(0, top, 600, frame.className.includes("aspect-3/2") ? 400 : 800);
   load(600, 800);
   expect(scroller.scrollTop).toBe(expected);
+});
+
+test("at the end of an article the text stays when an image above it becomes smaller", async () => {
+  const { frame, scroller, load } = await showImage();
+  const height = () => (frame.className.includes("aspect-3/2") ? 500 : 100);
+  frame.getBoundingClientRect = () => new DOMRect(0, -700, 600, height());
+  // As in a browser: never beyond the end, which moves up with the text.
+  let top = 0;
+  const limited = (value: number) => Math.min(value, 1500 + height());
+  Object.defineProperty(scroller, "scrollTop", { get: () => (top = limited(top)), set: (value: number) => { top = limited(value); } });
+  scroller.scrollTop = 2000;
+  load(60, 40);
+  expect(scroller.scrollTop).toBe(1600);
 });
 
 test("a link in the title of a collapsible section does not open or close it", async () => {

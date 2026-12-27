@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { useSettings } from "@/settings/context";
 import { surfaceStyle } from "./appearance";
 import { Article } from "./Article";
-import type { ArticleActions, Pointer } from "./blocks/context";
+import type { ArticleActions, ShowIn } from "./blocks/context";
 import { Boundary } from "./Boundary";
 import { ReadingSettings } from "./ReadingSettings";
 
@@ -21,8 +21,6 @@ type Props = {
   onBack?: () => void;
 };
 
-const nothing: Record<Pointer, string | null> = { mouse: null, focus: null };
-
 type Result = { id: string; article?: ArticleView; error?: ErrorCode };
 
 /** One article with its toolbar. It fills its parent and scrolls by itself. */
@@ -32,8 +30,9 @@ export function Reader({ articleId, actions, onBack }: Props) {
   const { reading, readingFailed, change } = useSettings();
   const [latest, setLatest] = useState<Result>();
   const [attempt, setAttempt] = useState(0);
-  /** Where the links under the mouse and with the focus go. */
-  const [pointed, setPointed] = useState(nothing);
+  /** The link with the focus, and the one that shows its address in the corner. */
+  const pointed = useRef<{ focus?: ShowIn | null; shown?: ShowIn | null }>({});
+  const corner = useRef<HTMLDivElement>(null);
   /** The article with a link that could not be opened. */
   const [failedIn, setFailedIn] = useState<string>();
   const surface = useRef<HTMLElement>(null);
@@ -53,7 +52,7 @@ export function Reader({ articleId, actions, onBack }: Props) {
     );
     return () => {
       current = false;
-      setPointed(nothing);
+      pointed.current = {};
       setFailedIn(undefined);
     };
   }, [api, articleId, attempt]);
@@ -62,7 +61,6 @@ export function Reader({ articleId, actions, onBack }: Props) {
   const article = reading && result?.article;
   const error = result?.error;
   const openFailed = failedIn === articleId;
-  const address = pointed.mouse ?? pointed.focus;
   const shownId = article && articleId;
 
   // Before it is painted, or a scroll made right after could be undone.
@@ -94,16 +92,28 @@ export function Reader({ articleId, actions, onBack }: Props) {
       opening.catch(() => setFailedIn(articleId));
     };
     return {
+      // Its second argument is the address, for when the Api takes it.
       openLink: (link) => report(api.openLink(articleId, link)),
       openOriginal: () => report(api.openOriginal(articleId)),
-      point: (by, goesTo) => setPointed((before) => ({ ...before, [by]: goesTo })),
+      point: (by, show, still) => {
+        const { focus, shown } = pointed.current;
+        if (still && focus && shown === focus) return;
+        // When the mouse leaves, the focused link is next. Moving with the keyboard hides the mouse's.
+        const next = by === "mouse" ? (show ?? focus) : show;
+        pointed.current = { focus: by === "focus" ? show : focus, shown: next };
+        if (next === shown) return;
+        shown?.(null);
+        next?.(corner.current);
+      },
       keepPlace: (element, resize) => {
         const scroller = surface.current!;
         const before = element.getBoundingClientRect();
         const top = scroller.getBoundingClientRect().top + toolbar.current!.offsetHeight;
         if (before.top >= top) return resize();
+        // Read before: when the page gets shorter, the browser itself moves a place near its end.
+        const place = scroller.scrollTop;
         flushSync(resize);
-        scroller.scrollTop += element.getBoundingClientRect().height - before.height;
+        scroller.scrollTop = place + element.getBoundingClientRect().height - before.height;
       },
     };
   }, [api, articleId]);
@@ -138,11 +148,13 @@ export function Reader({ articleId, actions, onBack }: Props) {
         </div>
       </div>
       {article && (
-        <Boundary
-          fallback={<Failure code="storage" onRetry={retry} onOpenOriginal={article.url ? articleActions.openOriginal : undefined} />}
-        >
-          <Article article={article} titleId={titleId} reading={reading} actions={articleActions} />
-        </Boundary>
+        <div className="flex shrink-0 grow flex-col">
+          <Boundary
+            fallback={<Failure code="storage" onRetry={retry} onOpenOriginal={article.url ? articleActions.openOriginal : undefined} />}
+          >
+            <Article article={article} titleId={titleId} reading={reading} actions={articleActions} />
+          </Boundary>
+        </div>
       )}
       {error && <Failure code={error} onRetry={retry} />}
       {!article && !error && (
@@ -150,11 +162,10 @@ export function Reader({ articleId, actions, onBack }: Props) {
           {t("reader.loading")}
         </p>
       )}
-      {(openFailed || address) && (
-        <div className="pointer-events-none sticky bottom-0 z-10 mt-auto h-0">
-          <div className="absolute start-2 bottom-2 flex max-w-[90%] flex-col items-start gap-1 text-xs *:rounded-md *:border *:bg-background *:px-2 *:py-1 *:shadow-sm">
-            {openFailed && <p role="alert">{t("reader.openFailed")}</p>}
-            {address && <p className="break-all">{address}</p>}
+      {article && (
+        <div className="pointer-events-none sticky bottom-0 z-10 h-0">
+          <div ref={corner} className="absolute start-2 bottom-2 flex max-w-[90%] flex-col items-start gap-1 text-xs *:rounded-md *:border *:bg-background *:px-2 *:py-1 *:shadow-sm">
+            {openFailed && <p role="alert" className="order-first">{t("reader.openFailed")}</p>}
           </div>
         </div>
       )}

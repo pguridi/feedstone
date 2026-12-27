@@ -46,7 +46,7 @@ function BlockView({ block, depth, listed }: { block: Block; depth: number; list
       </Scrolling>
     );
   }
-  if ("Image" in kind) return <Picture {...kind.Image} />;
+  if ("Image" in kind) return <Picture key={kind.Image.src} {...kind.Image} />;
   if ("Table" in kind) return <Table rows={kind.Table.rows} />;
   if ("Collapsible" in kind) {
     const { summary, blocks } = kind.Collapsible;

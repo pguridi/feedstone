@@ -1,5 +1,6 @@
 import { cn } from "cn";
-import type { ElementType, HTMLAttributes, KeyboardEvent, MouseEvent } from "react";
+import { type ElementType, type HTMLAttributes, type KeyboardEvent, type MouseEvent, useState } from "react";
+import { createPortal } from "react-dom";
 import type { Inline } from "@/api";
 import { visibleAddress } from "./address";
 import { useArticle, useDirection } from "./context";
@@ -46,16 +47,26 @@ const isVisible = (text: Inline[]): boolean =>
     return isVisible(Array.isArray(value) ? value : value.text);
   });
 
-/** It has no `href`: the address stays in Rust, which opens the link by its number. */
 function Link({ url, text }: { url: string; text: Inline[] }) {
-  const { links, openLink, point } = useArticle();
-  const link = links.get(url);
+  const link = useArticle().links.get(url);
   const address = visibleAddress(url);
   if (link === undefined || address === null || !isVisible(text)) return <Inlines text={text} plain />;
+  return <OpenLink link={link} url={url} address={address} text={text} />;
+}
 
+/**
+ * It has no `href`: Rust opens the link by its number. It shows its own address, so that this is
+ * always the one that opens, also when the article changes under the mouse.
+ */
+function OpenLink({ link, url, address, text }: { link: number; url: string; address: string; text: Inline[] }) {
+  const { openLink, point } = useArticle();
+  const [corner, showIn] = useState<HTMLElement | null>(null);
+
+  const onMouse = ({ nativeEvent: { movementX, movementY } }: MouseEvent) =>
+    point("mouse", showIn, movementX === 0 && movementY === 0);
   const open = (event: MouseEvent | KeyboardEvent) => {
     event.preventDefault();
-    openLink(link);
+    openLink(link, url);
   };
   return (
     <a
@@ -65,12 +76,14 @@ function Link({ url, text }: { url: string; text: Inline[] }) {
       className="cursor-pointer rounded-xs text-primary underline decoration-primary/35 underline-offset-[0.2em] hover:decoration-primary"
       onClick={open}
       onKeyDown={(event) => event.key === "Enter" && open(event)}
-      onMouseEnter={() => point("mouse", address)}
+      onMouseEnter={onMouse}
+      onMouseMove={onMouse}
       onMouseLeave={() => point("mouse", null)}
-      onFocus={() => point("focus", address)}
+      onFocus={() => point("focus", showIn)}
       onBlur={() => point("focus", null)}
     >
       <Inlines text={text} plain />
+      {corner && createPortal(<p className="break-all">{address}</p>, corner)}
     </a>
   );
 }

@@ -220,6 +220,34 @@ test("loading the shown article again keeps the place, the address and, if it fa
   }
 });
 
+test("after loading again, the address and the image are those of the new version", async () => {
+  const [good, evil, src] = ["https://good.example/", "https://evil.example/", "https://i.example/1"];
+  const picture = (address: string) => block({ Image: { src: address, alt: "A cat", caption: [] } });
+  const { openArticle, answer } = slowArticles();
+  const { update } = showReader({}, { openArticle });
+  const again = () => {
+    update({ articleId: "a2" });
+    update({ articleId: "a1" });
+  };
+  await answer("a1", { links: [good], images: [src], blocks: [p(link(good, "go")), picture(src)] });
+  again();
+  fireEvent.mouseEnter(screen.getByRole("link"));
+  fireEvent.error(screen.getByRole("img"));
+  expect(screen.queryByRole("img")).toBeNull();
+  // The same place now has another link and another image.
+  await answer("a1", { links: [evil, good], images: [`${src}/new`], blocks: [p(link(evil, "go"), link(good, "two")), picture(`${src}/new`)] });
+  expect(screen.getByText("evil.example")).toBeVisible();
+  expect(screen.queryByText("good.example")).toBeNull();
+  expect(screen.getByRole("img")).toBeVisible();
+  again();
+  fireEvent.mouseEnter(screen.getByRole("link", { name: "go" }));
+  // Now there is no link, and the text is still under the mouse.
+  await answer("a1", { links: [good], blocks: [p(text("go"), link(good, "two"))] });
+  expect(screen.queryByText("evil.example")).toBeNull();
+  act(() => screen.getByRole("link", { name: "two" }).focus());
+  expect(screen.getByText("good.example")).toBeVisible();
+});
+
 /** Data that the types rule out, as from another version. */
 const broken = (value: unknown) => value as never;
 

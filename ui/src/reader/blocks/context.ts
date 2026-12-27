@@ -17,11 +17,18 @@ export const describeArticle = ({ id, url, title, language, blocks, links, image
 
 export type Pointer = "mouse" | "focus";
 
+/** Makes a link show its address in an element, or nowhere. */
+export type ShowIn = (corner: HTMLElement | null) => void;
+
 export type ArticleActions = {
-  openLink(link: number): void;
+  /** `url` is the address that the link shows. */
+  openLink(link: number, url: string): void;
   openOriginal(): void;
-  /** Shows where the link under the mouse or with the focus goes, or stops showing it. */
-  point(by: Pointer, address: string | null): void;
+  /**
+   * Tells that the mouse or the focus is on a link, or has left it. The latest link shows its address.
+   * `still` when the mouse did not move, but the page moved under it.
+   */
+  point(by: Pointer, show: ShowIn | null, still?: boolean): void;
   /** Makes a change that resizes an element, without moving what is being read below it. */
   keepPlace(element: Element, resize: () => void): void;
 };
