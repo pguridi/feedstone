@@ -230,6 +230,8 @@ fn dates_are_read_in_the_formats_pages_use() {
         // Without an offset the time is read as UTC, and marked as not exact.
         ("2026-12-27T10:00:00", vague("2026-12-27T10:00:00Z")),
         ("2026-12-27", vague("2026-12-27T00:00:00Z")),
+        // A day is not a moment, whatever its time zone.
+        ("27 Dec 2026 UTC", vague("2026-12-27T00:00:00Z")),
     ] {
         let html = dated_meta(text);
         assert_eq!(

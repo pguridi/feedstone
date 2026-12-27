@@ -34,17 +34,13 @@ pub fn discover(html: &str, base: &Url) -> Vec<Url> {
             .unwrap_or_else(|| base.clone());
         let mut add = |selector: &str, is_feed: fn(&NodeRef) -> bool, max: usize| {
             let limit = feeds.len() + max;
-            for link in doc
-                .select(selector)
-                .nodes()
-                .iter()
-                .filter(|link| is_feed(link))
-            {
+            let links = doc.select(selector);
+            for link in links.nodes().iter().filter(|link| is_feed(link)) {
+                let feed = web_link(&link_base, &link.attr_or("href", ""));
+                feeds.extend(feed.filter(|feed| !feeds.contains(feed)));
                 if feeds.len() == limit {
                     break;
                 }
-                let feed = web_link(&link_base, &link.attr_or("href", ""));
-                feeds.extend(feed.filter(|feed| !feeds.contains(feed)));
             }
         };
         add(

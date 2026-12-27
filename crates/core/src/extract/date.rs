@@ -8,8 +8,8 @@ use super::metadata::ArticleDate;
 /// Longest text read as a date, in bytes.
 const MAX_DATE: usize = 100;
 
-/// Reads a date, forgiving common mistakes. Without a time zone that is certain it is read as UTC,
-/// and is not exact.
+/// Reads a date, forgiving common mistakes. Without a time zone that is certain it is read as UTC.
+/// Then, or without a time, it is not exact.
 pub(crate) fn read_date(text: &str) -> Option<ArticleDate> {
     let text = text.trim();
     if text.len() > MAX_DATE {
@@ -26,9 +26,9 @@ pub(crate) fn read_date(text: &str) -> Option<ArticleDate> {
         .rsplit_once(' ')
         .and_then(|(local, name)| Some((local, zone(name)?)))
         .unwrap_or((text, None));
+    let exact = zone.is_some() && local.contains(':');
     let local = local_date(local)?;
     let at = zone.unwrap_or(Offset::UTC).to_timestamp(local).ok()?;
-    let exact = zone.is_some();
     Some(ArticleDate { at, exact })
 }
 

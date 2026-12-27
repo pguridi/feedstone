@@ -9,7 +9,7 @@ use jiff::{ZonedDateTime, tz::TimeZone};
 use url::Url;
 
 use super::json::trim_json;
-use super::trim::{MAX_AUTHORS, NOT_AN_ADDRESS, Trimmed, join_surrogates, trim_xml};
+use super::trim::{MAX_AUTHORS_READ, NOT_AN_ADDRESS, Trimmed, join_surrogates, trim_xml};
 use super::{ParsedFeed, ParsedItem, Source, SourceError};
 use crate::blocks::{Block, plain_text};
 use crate::extract::convert::convert_html;
@@ -326,7 +326,7 @@ fn main_link(links: &[Link], base: &Url) -> Option<Url> {
 fn names(people: &[Person], base: &Url) -> Vec<String> {
     let names = people.iter().filter_map(|person| person.name.as_deref());
     names
-        .take(MAX_AUTHORS)
+        .take(MAX_AUTHORS_READ)
         .map(|name| name_text(name, base))
         .collect()
 }
@@ -357,9 +357,10 @@ fn image(media: &[MediaObject]) -> Option<&str> {
 /// date that is not.
 fn feed_date(text: &str) -> Option<ZonedDateTime> {
     let date = read_date(text)?;
-    let mark = match date.exact {
-        true => TimeZone::UTC,
-        false => TimeZone::unknown(),
+    let mark = if date.exact {
+        TimeZone::UTC
+    } else {
+        TimeZone::unknown()
     };
     Some(date.at.to_zoned_datetime(mark))
 }

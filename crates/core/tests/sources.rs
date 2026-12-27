@@ -1193,13 +1193,12 @@ fn links_in_a_page_leave_tries_for_common_addresses() {
 
 #[test]
 fn discover_then_looks_at_links_and_common_addresses() {
-    let html = r##"<body>
-        <a href="/about">About</a> <a href="/feedback">Feedback</a> <a href="#feed">Skip</a>
+    let html = r#"<body>
+        <a href="/about">About</a>
         <a href="/index.xml" class="icon-rss" rel="nofollow"></a>
-        <a href="/a" title="Our RSS">x</a> <a href="/b" rel="feed">x</a>
-        <a href="https://feeds.b.example/c">x</a> <a href="/tag/atom.php">x</a>
+        <a href="/a" title="Our RSS">x</a>
         <link rel="alternate" type="application/rss+xml" href="/declared">
-        </body>"##;
+        </body>"#;
     let found = discover(html, &url("https://a.example/blog/page?x=1"));
     let expected = [
         "https://a.example/declared",

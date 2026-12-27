@@ -9,7 +9,7 @@ use serde::de::{Deserializer, Error, IgnoredAny, IntoDeserializer, MapAccess, Se
 use serde::{Deserialize, Serialize};
 
 use super::SourceError;
-use super::trim::{MAX_AUTHORS, MAX_ITEMS};
+use super::trim::{MAX_AUTHORS_READ, MAX_ITEMS};
 
 /// The fields of a JSON Feed that are used. Reading only these, with their types, limits the memory
 /// that a hostile feed can take. `feed_url` is not here because `feed-rs` would give it as a link
@@ -64,7 +64,7 @@ pub(super) fn trim_json(json: &str) -> Result<(String, Vec<String>), SourceError
     feed.title.0.get_or_insert_default();
     for item in &mut feed.items.values {
         item.authors.values.append(&mut item.author.values);
-        item.authors.values.truncate(MAX_AUTHORS);
+        item.authors.values.truncate(MAX_AUTHORS_READ);
         let tags = &mut item.tags;
         // Text may hold a list separated by commas, as on pages.
         if tags.is_text

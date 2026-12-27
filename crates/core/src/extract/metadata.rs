@@ -490,7 +490,7 @@ fn date(text: &str) -> Option<ArticleDate> {
     read_date(text).filter(|date| date.at >= EARLIEST)
 }
 
-/// An absolute http or https link.
+/// A link made absolute, if it is http or https and not too long.
 pub(crate) fn web_link(base: &Url, link: &str) -> Option<Url> {
     let link = link.trim();
     if link.is_empty() || link.len() > MAX_LINK {
