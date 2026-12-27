@@ -26,11 +26,14 @@ pub struct Request {
 /// `Debug`, for the same reason as `Request`.
 #[derive(Clone)]
 pub struct Response {
-    /// The address after redirects.
+    /// The address after redirects, without the user name and password a link may contain.
     pub final_url: Url,
     pub status: u16,
     /// Always UTF-8, even when the text still declares another encoding. Empty unless the status
     /// is 2xx, so an error page or bot check is never taken for content.
+    ///
+    /// It can be up to three times `max_bytes` long, because the limit is applied before
+    /// conversion and one byte of an older encoding can take three in UTF-8.
     pub body: String,
     pub etag: Option<String>,
     pub last_modified: Option<String>,
@@ -55,6 +58,7 @@ pub enum FetchError {
     /// carries `retry_after`.
     #[error("unusable response with status {0}")]
     Status(u16),
+    /// The connection failed, or the response could not be decompressed.
     #[error("network failure")]
     Network,
 }

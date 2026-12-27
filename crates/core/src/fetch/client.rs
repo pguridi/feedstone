@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 use std::error::Error;
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use encoding_rs::{Encoding, UTF_8, WINDOWS_1252};
@@ -9,8 +10,8 @@ use jiff::Timestamp;
 use jiff::fmt::rfc2822::DateTimeParser;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::header::{
-    CONTENT_TYPE, ETAG, HeaderMap, HeaderName, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED,
-    LOCATION, RETRY_AFTER,
+    CONTENT_ENCODING, CONTENT_TYPE, ETAG, HeaderMap, HeaderName, IF_MODIFIED_SINCE, IF_NONE_MATCH,
+    LAST_MODIFIED, LOCATION, RETRY_AFTER,
 };
 use reqwest::{Client, ClientBuilder, redirect};
 use url::{Host, Url};
@@ -58,21 +59,29 @@ impl Fetcher {
     }
 
     async fn follow(&self, req: Request) -> Result<Response, FetchError> {
-        let mut url = req.url;
+        let mut url = req.url.clone();
         for _ in 0..=MAX_REDIRECTS {
             let mut request = self.client_for(&url)?.get(url.clone());
-            if let Some(etag) = &req.etag {
-                request = request.header(IF_NONE_MATCH, etag);
-            }
-            if let Some(last_modified) = &req.last_modified {
-                request = request.header(IF_MODIFIED_SINCE, last_modified);
+            // They describe the copy of the site that was asked. Another site must not learn
+            // them, and could wrongly answer that nothing changed.
+            if url.origin() == req.url.origin() {
+                if let Some(etag) = &req.etag {
+                    request = request.header(IF_NONE_MATCH, etag);
+                }
+                if let Some(last_modified) = &req.last_modified {
+                    request = request.header(IF_MODIFIED_SINCE, last_modified);
+                }
             }
             let response = request.send().await.map_err(fetch_error)?;
             let status = response.status().as_u16();
             if !matches!(status, 301 | 302 | 303 | 307 | 308) {
                 return read(url, response, req.max_bytes).await;
             }
-            url = header(response.headers(), LOCATION)
+            // Accents may arrive unescaped, which `HeaderValue::to_str` would refuse.
+            url = response
+                .headers()
+                .get(LOCATION)
+                .and_then(|location| std::str::from_utf8(location.as_bytes()).ok())
                 .and_then(|location| url.join(location).ok())
                 .ok_or(FetchError::Status(status))?;
         }
@@ -118,15 +127,20 @@ struct PublicOnly;
 impl Resolve for PublicOnly {
     fn resolve(&self, name: Name) -> Resolving {
         Box::pin(async move {
-            let (public, blocked): (Vec<_>, Vec<_>) = tokio::net::lookup_host((name.as_str(), 0))
-                .await?
-                .partition(|address| is_public(address.ip()));
-            if public.is_empty() && !blocked.is_empty() {
-                return Err(FetchError::BlockedAddress.into());
-            }
-            Ok(Box::new(public.into_iter()) as Addrs)
+            let addresses = tokio::net::lookup_host((name.as_str(), 0)).await?;
+            Ok(Box::new(only_public(addresses)?.into_iter()) as Addrs)
         })
     }
+}
+
+/// Drops the addresses that are not public, and refuses an answer that has no others.
+fn only_public(addresses: impl Iterator<Item = SocketAddr>) -> Result<Vec<SocketAddr>, FetchError> {
+    let (public, blocked): (Vec<_>, Vec<_>) =
+        addresses.partition(|address| is_public(address.ip()));
+    if public.is_empty() && !blocked.is_empty() {
+        return Err(FetchError::BlockedAddress);
+    }
+    Ok(public)
 }
 
 /// Turns a client error into ours, finding the refusal of `PublicOnly` inside it.
@@ -146,12 +160,17 @@ fn fetch_error(error: reqwest::Error) -> FetchError {
 }
 
 async fn read(
-    final_url: Url,
+    mut final_url: Url,
     mut response: reqwest::Response,
     max_bytes: usize,
 ) -> Result<Response, FetchError> {
     let mut body = Vec::new();
     if response.status().is_success() {
+        // The client removes this header when it decompresses, so what is left was not decoded.
+        let encodings = response.headers().get_all(CONTENT_ENCODING);
+        if encodings.iter().any(|encoding| encoding != "identity") {
+            return Err(FetchError::Network);
+        }
         // Saves a download when the server admits the size. The count below is the real limit.
         if response
             .content_length()
@@ -167,6 +186,9 @@ async fn read(
             body.extend_from_slice(&chunk);
         }
     }
+    // Neither call can fail for an http or https link.
+    let _ = final_url.set_username("");
+    let _ = final_url.set_password(None);
     let headers = response.headers();
     let owned = |name| header(headers, name).map(str::to_owned);
     Ok(Response {
@@ -198,39 +220,110 @@ fn wait(value: &str) -> Option<Duration> {
     )
 }
 
-/// Turns bytes into text. A byte order mark wins, then the header, then the page's own
-/// declaration. Without any, bytes that are not UTF-8 are taken as Windows-1252.
+/// Turns bytes into text. A byte order mark wins, then the header, then the text's own
+/// declaration. Without any, XML and JSON are UTF-8, and other text is guessed.
 fn decode(body: &[u8], content_type: Option<&str>) -> String {
-    let encoding = content_type
-        .and_then(|value| declared(&value.to_ascii_lowercase(), "charset"))
-        .or_else(|| declared_in_page(body))
-        .unwrap_or_else(|| {
-            if std::str::from_utf8(body).is_ok() {
-                UTF_8
-            } else {
-                WINDOWS_1252
-            }
-        });
+    let content_type = content_type.unwrap_or_default().to_ascii_lowercase();
+    let start = &body[..body.len().min(ENCODING_SEARCH_BYTES)];
+    let start = String::from_utf8_lossy(start).to_ascii_lowercase();
+    let xml = start.trim_start().strip_prefix("<?xml");
+    let is_data = xml.is_some() || content_type.contains("xml") || content_type.contains("json");
+
+    let encoding = declared(&content_type, "charset").unwrap_or_else(|| {
+        let in_text = match xml {
+            Some(xml) => xml
+                .split("?>")
+                .next()
+                .and_then(|xml| declared(xml, "encoding")),
+            None if is_data => None,
+            None => declared_in_html(&start),
+        };
+        match in_text {
+            // Text we could read as ASCII is not UTF-16, whatever it says.
+            Some(encoding) => encoding.output_encoding(),
+            None if is_data => UTF_8,
+            None => guess(body),
+        }
+    });
     encoding.decode(body).0.into_owned()
 }
 
-/// Looks for an XML declaration or a `meta` tag at the start of the raw bytes, without parsing.
-fn declared_in_page(body: &[u8]) -> Option<&'static Encoding> {
-    let start = &body[..body.len().min(ENCODING_SEARCH_BYTES)];
-    let start = String::from_utf8_lossy(start).to_ascii_lowercase();
-    let xml = start
-        .trim_start()
-        .strip_prefix("<?xml")
-        .and_then(|rest| rest.split("?>").next());
-    xml.and_then(|xml| declared(xml, "encoding"))
-        .or_else(|| {
-            start
-                .split("<meta")
-                .skip(1)
-                .find_map(|rest| declared(rest.split('>').next()?, "charset"))
-        })
-        // Text we could read as ASCII is not UTF-16, whatever it says.
-        .map(Encoding::output_encoding)
+/// Chooses UTF-8 unless more of the special characters are broken than valid. Characters outside
+/// ASCII are counted, not bytes, because an old page in Windows-1252 is mostly valid ASCII.
+fn guess(body: &[u8]) -> &'static Encoding {
+    let (mut valid, mut broken) = (0, 0);
+    for chunk in body.utf8_chunks() {
+        valid += chunk.valid().chars().filter(|c| !c.is_ascii()).count();
+        broken += usize::from(!chunk.invalid().is_empty());
+    }
+    if valid >= broken { UTF_8 } else { WINDOWS_1252 }
+}
+
+/// Finds the encoding a `meta` tag declares in lower-case HTML. It reads tags one by one, as
+/// browsers do before parsing, so comments and the values of other attributes do not count.
+fn declared_in_html(mut html: &str) -> Option<&'static Encoding> {
+    while let Some(at) = html.find('<') {
+        html = &html[at + 1..];
+        if html.starts_with("!--") {
+            // `<!-->` is a whole comment, so its dashes may also be the closing ones.
+            html = html[1..].split_once("-->")?.1;
+            continue;
+        }
+        let name = html.find(|c: char| !c.is_ascii_alphanumeric())?;
+        if name == 0 {
+            continue; // a closing tag, a doctype or plain text
+        }
+        let (name, rest) = html.split_at(name);
+        let (attributes, rest) = attributes(rest);
+        html = rest;
+        if name != "meta" {
+            continue;
+        }
+        let value = |name| {
+            attributes
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, value)| *value)
+        };
+        let encoding = match value("charset") {
+            Some(label) => Encoding::for_label(label.as_bytes()),
+            None if value("http-equiv") == Some("content-type") => {
+                value("content").and_then(|content| declared(content, "charset"))
+            }
+            None => None,
+        };
+        if encoding.is_some() {
+            return encoding;
+        }
+    }
+    None
+}
+
+/// Splits the rest of a tag into its attributes and what follows the tag.
+fn attributes(mut tag: &str) -> (Vec<(&str, &str)>, &str) {
+    let mut attributes = Vec::new();
+    loop {
+        tag = tag.trim_start_matches(|c: char| c.is_whitespace() || "/=".contains(c));
+        if let Some(rest) = tag.strip_prefix('>') {
+            return (attributes, rest);
+        }
+        let (name, rest) = split_before(tag, |c| c.is_whitespace() || "/=>".contains(c));
+        if name.is_empty() {
+            return (attributes, rest); // the text ended inside the tag
+        }
+        let Some(value) = rest.trim_start().strip_prefix('=') else {
+            attributes.push((name, ""));
+            tag = rest;
+            continue;
+        };
+        let value = value.trim_start();
+        let (value, rest) = match value.chars().next() {
+            Some(quote @ ('"' | '\'')) => value[1..].split_once(quote).unwrap_or(("", "")),
+            _ => split_before(value, |c| c.is_whitespace() || c == '>'),
+        };
+        attributes.push((name, value));
+        tag = rest;
+    }
 }
 
 /// Finds `key=encoding` in lower-case text.
@@ -238,10 +331,14 @@ fn declared(text: &str, key: &str) -> Option<&'static Encoding> {
     text.split(key).skip(1).find_map(|rest| {
         let value = rest.trim_start().strip_prefix('=')?.trim_start();
         let label = value.trim_start_matches(['"', '\'']);
-        let end = label.find(|c: char| c.is_whitespace() || "\"';/".contains(c));
-        let label = &label[..end.unwrap_or(label.len())];
+        let (label, _) = split_before(label, |c| c.is_whitespace() || "\"';".contains(c));
         Encoding::for_label(label.as_bytes())
     })
+}
+
+/// Splits before the first character that matches, or at the end.
+fn split_before(text: &str, matches: impl Fn(char) -> bool) -> (&str, &str) {
+    text.split_at(text.find(matches).unwrap_or(text.len()))
 }
 
 #[cfg(test)]
@@ -250,6 +347,27 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
+
+    #[test]
+    fn a_mixed_dns_answer_keeps_only_its_public_addresses() {
+        let answer = |ips: &[&str]| {
+            let addresses: Vec<SocketAddr> = ips
+                .iter()
+                .map(|ip| SocketAddr::new(ip.parse().unwrap(), 0))
+                .collect();
+            only_public(addresses.into_iter())
+        };
+        assert_eq!(
+            answer(&["10.0.0.1", "1.1.1.1", "::1", "2606:4700::1111"]),
+            answer(&["1.1.1.1", "2606:4700::1111"]),
+        );
+        assert_eq!(answer(&["1.1.1.1"]).unwrap().len(), 1);
+        assert_eq!(
+            answer(&["10.0.0.1", "::1"]),
+            Err(FetchError::BlockedAddress)
+        );
+        assert_eq!(answer(&[]), Ok(vec![]));
+    }
 
     #[tokio::test]
     async fn the_time_limit_covers_all_redirects_together() {

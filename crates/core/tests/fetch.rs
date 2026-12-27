@@ -238,6 +238,36 @@ async fn a_redirect_to_nowhere_is_an_error() {
 }
 
 #[tokio::test]
+async fn a_redirect_may_have_accents_but_not_broken_text() {
+    let server = MockServer::start().await;
+    for (at, location) in [("/ok", "/año-nuevo".as_bytes()), ("/broken", b"/a\xf1o")] {
+        let redirect = ResponseTemplate::new(301).insert_header("location", location);
+        route(&server, at, redirect).await;
+    }
+    route(&server, "/a%C3%B1o-nuevo", ResponseTemplate::new(200)).await;
+    let fetcher = allowing_server(&server);
+
+    let response = get(&fetcher, request(&format!("{}/ok", server.uri()))).await;
+    assert_eq!(response.final_url.path(), "/a%C3%B1o-nuevo");
+    let error = error_for(&fetcher, &format!("{}/broken", server.uri())).await;
+    assert_eq!(error, Some(FetchError::Status(301)));
+}
+
+#[tokio::test]
+async fn the_final_address_has_no_password() {
+    let server = MockServer::start().await;
+    route(&server, "/start", redirect_to("/end")).await;
+    route(&server, "/end", ResponseTemplate::new(200)).await;
+    let link = format!("http://bob:hunter2@{}/start", server.address());
+    let response = get(&allowing_server(&server), request(&link)).await;
+    assert_eq!(response.final_url.as_str(), format!("{}/end", server.uri()));
+    // The site itself still needs them.
+    for sent in server.received_requests().await.unwrap() {
+        assert!(sent.headers.contains_key("authorization"));
+    }
+}
+
+#[tokio::test]
 async fn the_size_limit_counts_decompressed_bytes() {
     let bomb = ResponseTemplate::new(200)
         .insert_header("content-encoding", "gzip")
@@ -291,18 +321,95 @@ async fn accents_survive_every_way_of_declaring_the_encoding() {
 /// Bytes that are valid in both encodings, so only the declaration can tell them apart.
 #[tokio::test]
 async fn a_declaration_is_obeyed_only_where_it_belongs() {
-    let declared = "<meta charset=\"windows-1252\">ñ";
-    let response = fetched(ResponseTemplate::new(200).set_body_raw(declared, "text/html")).await;
-    assert!(response.body.ends_with("Ã±"));
-
-    let late = format!("{}<meta charset=\"windows-1252\">ñ", " ".repeat(1024));
-    for body in [
-        "<meta name=\"description\" content=\"charset\"><p>charset=windows-1252 ñ",
-        &late,
+    for (mime, declaration) in [
+        ("text/html", "<meta charset=\"windows-1252\">"),
+        ("text/html", "<meta\nname=x charset = windows-1252 />"),
+        ("text/html", "<!-- a > b --><meta charset=windows-1252>"),
+        ("text/html", "<!--><meta charset=windows-1252>"),
+        (
+            "text/html",
+            "<meta content=\"text/html; charset=windows-1252\" http-equiv=\"Content-Type\">",
+        ),
+        (
+            "text/xml",
+            "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>",
+        ),
+        (
+            "text/html",
+            "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>",
+        ),
     ] {
-        let response = fetched(ResponseTemplate::new(200).set_body_raw(body, "text/html")).await;
+        let body = format!("{declaration}ñ");
+        let response = fetched(ResponseTemplate::new(200).set_body_raw(body, mime)).await;
+        assert!(response.body.ends_with("Ã±"), "{declaration}");
+    }
+
+    let late = format!("{}<meta charset=\"windows-1252\">", " ".repeat(1024));
+    for (mime, text) in [
+        ("text/html", late.as_str()),
+        (
+            "text/html",
+            "<meta name=\"description\" content=\"charset\"><p>charset=windows-1252 ",
+        ),
+        (
+            "text/html",
+            "<meta name=\"description\" content=\"Use charset=windows-1252\">",
+        ),
+        ("text/html", "<!-- <meta charset=\"windows-1252\"> -->"),
+        (
+            "text/html",
+            "<!-- never closed <meta charset=\"windows-1252\">",
+        ),
+        ("text/html", "<meta data-charset=\"windows-1252\">"),
+        ("text/html", "<metadata charset=\"windows-1252\">"),
+        ("text/html", "<img alt='<meta charset=\"windows-1252\">'>"),
+        ("text/html", "<meta charset=\"utf-16\">"),
+        (
+            "application/rss+xml",
+            "<rss><![CDATA[<meta charset=\"windows-1252\">]]></rss>",
+        ),
+    ] {
+        let body = format!("{text}ñ");
+        let response = fetched(ResponseTemplate::new(200).set_body_raw(body.clone(), mime)).await;
         assert_eq!(response.body, body);
     }
+}
+
+#[tokio::test]
+async fn a_stray_byte_does_not_garble_undeclared_text() {
+    let broken = b"A\xc3\xb1o y coraz\xc3\xb3n \xc3";
+    let response = fetched(ResponseTemplate::new(200).set_body_raw(broken, "text/html")).await;
+    assert_eq!(response.body, "Año y corazón \u{fffd}");
+
+    // XML and JSON are UTF-8 unless they say otherwise, so there is nothing to guess.
+    for mime in ["application/atom+xml", "application/feed+json"] {
+        let response = fetched(ResponseTemplate::new(200).set_body_raw(b"A\xf1o", mime)).await;
+        assert_eq!(response.body, "A\u{fffd}o", "{mime}");
+    }
+    let xml = b"<?xml version=\"1.0\"?>A\xf1o";
+    let response = fetched(ResponseTemplate::new(200).set_body_raw(xml, "text/html")).await;
+    assert!(response.body.ends_with("A\u{fffd}o"));
+
+    // Mostly plain text with a few accents is still Windows-1252.
+    let old = [b"x".repeat(5000).as_slice(), b" a\xf1o coraz\xf3n"].concat();
+    let response = fetched(ResponseTemplate::new(200).set_body_raw(old, "text/html")).await;
+    assert!(response.body.ends_with(" año corazón"));
+}
+
+#[tokio::test]
+async fn text_that_is_still_compressed_is_refused() {
+    for encoding in ["br", "gzip, br", "GZIP"] {
+        let response = ResponseTemplate::new(200)
+            .insert_header("content-encoding", encoding)
+            .set_body_bytes(b"\x0b\x02\x80Ano\x03");
+        let server = serving(response).await;
+        let error = error_for(&allowing_server(&server), &server.uri()).await;
+        assert_eq!(error, Some(FetchError::Network), "{encoding}");
+    }
+    let plain = ResponseTemplate::new(200)
+        .insert_header("content-encoding", "identity")
+        .set_body_string("Año");
+    assert_eq!(fetched(plain).await.body, "Año");
 }
 
 #[tokio::test]
@@ -325,6 +432,32 @@ async fn unchanged_content_returns_304() {
         get(&allowing_server(&server), conditional).await.status,
         304
     );
+}
+
+/// Another site must not learn them, and could answer "unchanged" about a page we never saw.
+#[tokio::test]
+async fn validators_go_only_to_the_site_that_was_asked() {
+    let new_site = serving(ResponseTemplate::new(200).set_body_string("new")).await;
+    let old_site = MockServer::start().await;
+    route(&old_site, "/feed", redirect_to("/moved")).await;
+    route(&old_site, "/moved", redirect_to(&new_site.uri())).await;
+    let ports = [&old_site, &new_site].map(|site| ("127.0.0.1".to_owned(), site.address().port()));
+    let conditional = Request {
+        etag: Some("\"v1\"".to_owned()),
+        last_modified: Some("Sun, 27 Dec 2026 10:00:00 GMT".to_owned()),
+        ..request(&format!("{}/feed", old_site.uri()))
+    };
+    let response = get(&Fetcher::new(HashSet::from(ports)), conditional).await;
+    assert_eq!(response.body, "new");
+
+    for (site, count, expected) in [(&old_site, 2, true), (&new_site, 1, false)] {
+        let requests = site.received_requests().await.unwrap();
+        assert_eq!(requests.len(), count);
+        for sent in requests {
+            assert_eq!(sent.headers.contains_key("if-none-match"), expected);
+            assert_eq!(sent.headers.contains_key("if-modified-since"), expected);
+        }
+    }
 }
 
 #[tokio::test]
