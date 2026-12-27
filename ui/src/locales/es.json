@@ -117,5 +117,46 @@
       "settings": "Ir a Ajustes"
     },
     "unsave": "Quitar de guardados"
+  },
+  "reader": {
+    "loading": "Cargando el artículo",
+    "back": "Volver",
+    "retry": "Reintentar",
+    "updated": "Actualizado el <date>{{date}}</date>",
+    "readingTime": "{{minutes}} min de lectura",
+    "excerpt": "Esto es solo un extracto.",
+    "openOriginal": "Abrir la página original",
+    "openFailed": "No se pudo abrir el enlace.",
+    "code": "Código",
+    "table": "Tabla",
+    "imageMissing": "Imagen no disponible",
+    "youtube": "Video de YouTube",
+    "video": "Video",
+    "audio": "Audio",
+    "error": {
+      "offline": "No se pudo cargar el artículo. Revisa tu conexión y vuelve a intentarlo.",
+      "missing": "Este artículo ya no está aquí.",
+      "other": "No se pudo abrir el artículo. Vuelve a intentarlo."
+    },
+    "settings": {
+      "title": "Ajustes de lectura",
+      "failed": "No se pudo guardar el cambio.",
+      "size": "Tamaño del texto",
+      "width": "Ancho de línea",
+      "spacing": "Interlineado",
+      "pixels": "{{value}} píxeles",
+      "characters": "{{value}} caracteres",
+      "lines": "{{value}} líneas",
+      "font": "Fuente",
+      "serif": "Con serifa",
+      "serif_alt": "Serifa alternativa",
+      "sans": "Sin serifa",
+      "mono": "Monoespaciada",
+      "background": "Fondo",
+      "auto": "Automático",
+      "white": "Blanco",
+      "sepia": "Sepia",
+      "night": "Noche"
+    }
   }
 }

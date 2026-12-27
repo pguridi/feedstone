@@ -116,5 +116,46 @@
       "settings": "Go to Settings"
     },
     "unsave": "Remove from saved"
+  },
+  "reader": {
+    "loading": "Loading the article",
+    "back": "Back",
+    "retry": "Try again",
+    "updated": "Updated <date>{{date}}</date>",
+    "readingTime": "{{minutes}} min read",
+    "excerpt": "This is only an excerpt.",
+    "openOriginal": "Open the original page",
+    "openFailed": "The link could not be opened.",
+    "code": "Code",
+    "table": "Table",
+    "imageMissing": "Image not available",
+    "youtube": "YouTube video",
+    "video": "Video",
+    "audio": "Audio",
+    "error": {
+      "offline": "The article could not be loaded. Check your connection and try again.",
+      "missing": "This article is no longer here.",
+      "other": "The article could not be opened. Try again."
+    },
+    "settings": {
+      "title": "Reading settings",
+      "failed": "The change could not be saved.",
+      "size": "Text size",
+      "width": "Line width",
+      "spacing": "Line spacing",
+      "pixels": "{{value}} pixels",
+      "characters": "{{value}} characters",
+      "lines": "{{value}} lines",
+      "font": "Font",
+      "serif": "Serif",
+      "serif_alt": "Alternative serif",
+      "sans": "Sans serif",
+      "mono": "Monospace",
+      "background": "Background",
+      "auto": "Automatic",
+      "white": "White",
+      "sepia": "Sepia",
+      "night": "Night"
+    }
   }
 }
