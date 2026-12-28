@@ -125,11 +125,13 @@ Outside plugins are not loaded in v1. **[call]** The plan for them:
 | YouTube channels | Paused by the owner, see "Later" in the roadmap. A YouTube feed that somebody pastes works as an ordinary feed |
 
 - Podcast search by name uses Apple's public search. **[call]**
+- All feeds together may add 2 GB in 24 hours, and then 250 KB each. At most 2 requests for feeds and pages at a time go to one host; images are not counted. **[call]**
 - One feed may add at most 50 MB in 24 hours, counting all that is stored of its entries. What is above that comes in later, and nothing is deleted. **[call]**
-- Respect ETag, Last-Modified and Retry-After. Default refresh 30 minutes, adaptive between 15 minutes and 24 hours. arXiv: one request per 3 seconds. **[call]**
+- Respect ETag, Last-Modified and Retry-After. arXiv: one request per 3 seconds. **[call]**
+- How often feeds are checked is a setting: "Automatic" by default, or a fixed interval, and each feed can have its own. Automatic adapts to how often a feed posts, between 15 minutes and 24 hours. A pause that a server asks for and the backoff after failures always win. The feed shows the interval in use.
 - YouTube feeds hold about 15 items and sometimes return 404, so retry before showing an error. This waits for YouTube as a source, which is paused.
 - Substack's terms ban scraping, so only its feed is used; full-page fetching is off there.
-- OPML import and export. This is v1's only sharing feature.
+- OPML import and export, with folders as deep as the file has them, up to 32 levels. This is v1's only sharing feature.
 - **Private feeds** (such as paid podcasts with a token in the URL) are supported. Their URLs are treated as secrets: redacted from logs, never in shareable data, and left out of OPML exports unless the user includes them. Likely tokens are detected, and the user can mark any feed private. **[call]**
 - **Starter lists:** on first run the user picks topics and is subscribed to a bundled list of good public feeds for each, in the languages they read.
 
@@ -148,6 +150,8 @@ Fetching continues in the menu bar after the window closes, with optional launch
 The target is 80% of test pages rated good in each language. Phase 0 reached 58% overall with `dom_smoothie` alone. Phase 1a, measured more strictly, reaches 70% on pages the rules were not tuned on, so the target is still missed.
 
 Blocks: paragraph, heading, list, quote, code, image with caption, table, divider, collapsible section, video, audio. Formulas are kept as text. Inline: text, strong, emphasis, code, link, line break, subscript, superscript. Each block has a stable ID within its article version, for later translation. Block format has a version number. **[call]**
+
+When a feed is set to always load the full page and gives a whole text, the page is shown only if no line of the feed is missing on it; the last line of the feed may be cut off, as such feeds often end in the middle of a sentence. An older full page that stays while a new one fails is called an older version, not a missing article.
 
 ammonia is not used: no HTML survives this step, so there is nothing to sanitize. **[call]**
 
@@ -171,7 +175,7 @@ The central rule: **facts about an article and facts about the user live in sepa
 | Group | Tables (indicative) |
 |---|---|
 | About articles | `feed`, `article`, `article_content`, `label`, `summary`, `embedding` |
-| About the user | `subscription`, `folder`, `item_state`, `feedback`, `interest`, `setting` |
+| About the user | `subscription`, `folder`, `folder_feed`, `item_state`, `feedback`, `interest`, `setting` |
 | Local only | `raw_page`, `image_cache`, `job`, `ai_usage` |
 
 - `label`, `summary` and `embedding` record the model, prompt version and time. Summaries are keyed by language. Translations will use the same pattern and stay private, because a full translation is a copy of someone's work.
@@ -230,6 +234,10 @@ Modern and minimal, in the spirit of Linear. Light and dark. Everything reachabl
 - **Everything else** is newest first, with no obligation to clear it. Done items leave both lists and stay findable through search.
 
 The daily set is stored, not recalculated on every refresh. It is picked at the first open of each local day, and fills up to 10 until the first refresh of that day has ended. **[call]** In phase 1, before AI ranking, picks come from feeds and keywords marked important.
+
+**Folders** hold feeds and other folders. A feed is subscribed once and may stand in several. The tree of folders and feeds stands in the sidebar, under Home, Saved and Search, with its own scrolling, so that Settings is always visible. A window with only icons there has it on the Feeds screen. Choosing a folder or a feed opens its list, newest first and without what is done, in the chosen layout. Esc goes from an article to its list, and from there to Home. "Mark all as done" works on such a list, with Undo.
+
+**Old articles.** What was published more than 7 days before the user added its feed is no news: it does not count as unread and is not in Home, but stays in the list of its feed.
 
 **Two layouts, chosen in settings:**
 - **One list** (default): opening an article takes over the main area.
