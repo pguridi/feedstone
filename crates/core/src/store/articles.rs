@@ -297,7 +297,8 @@ impl Store {
         let stored: Vec<_> = saved.iter().filter_map(Saved::article).collect();
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        search::index_all(&tx, &merge::place(&tx, feed, &stored)?)?;
+        // Later, because hundreds can come together at once, and everything waits for the store.
+        search::mark(&tx, &merge::place(&tx, feed, &stored)?)?;
         tx.commit()?;
         Ok(saved)
     }
@@ -383,6 +384,22 @@ impl Store {
             None => None,
         };
         let is_unchanged = matches!(saved, Saved::Unchanged(_));
+        // Whether only an update of the app made a difference, by counting words in another way.
+        let recounted = match (&saved, &known, &stored) {
+            (Saved::Updated(_), Some(known), Some(stored))
+                if stored.metadata.word_count != item.metadata.word_count =>
+            {
+                let metadata = Metadata {
+                    word_count: stored.metadata.word_count,
+                    ..item.metadata.clone()
+                };
+                let link = story.link.as_deref();
+                let before =
+                    fingerprint_with(BLOCK_FORMAT, &item, &metadata, stored.is_excerpt, link)?;
+                (before == known.fingerprint).then_some(before)
+            }
+            _ => None,
+        };
         // Older versions of the app stored them.
         let had_own = is_unchanged
             && stored
@@ -421,6 +438,14 @@ impl Store {
             }
             version.remove_links(&is_own);
             save_version(&tx, id, ContentSource::Feed, &version)?;
+        }
+        if let Some(before) = recounted {
+            // The feed changed nothing, so the page is as good as it was.
+            tx.prepare_cached(
+                "UPDATE article_content SET feed_version = ?3
+                 WHERE article_id = ?1 AND source = ?2 AND feed_version = ?4",
+            )?
+            .execute(params![Id(id), ContentSource::Page, fingerprint, before])?;
         }
 
         // The link may differ even in an unchanged entry, in what `normalize_link` removes. The
@@ -555,6 +580,12 @@ pub(super) fn read(conn: &Connection, id: Uuid) -> Result<Option<Article>, Store
     Ok(stored(conn, id)?.map(Stored::combine))
 }
 
+/// An article as it would be shown without the others of its group.
+pub(super) fn read_alone(conn: &Connection, id: Uuid) -> Result<Option<Article>, StoreError> {
+    let lead = merge::lead(conn, id)?;
+    Ok(stored_as(conn, lead, &[id], Shown::alone(id))?.map(Stored::combine))
+}
+
 /// What all items of one document share while they are saved.
 struct Document<'a> {
     /// The addresses of the feed itself.
@@ -584,6 +615,15 @@ fn stored(conn: &Connection, id: Uuid) -> Result<Option<Stored>, StoreError> {
     let lead = merge::lead(conn, id)?;
     let members = merge::members(conn, lead)?;
     let shown = merge::stored_choice(conn, lead, &members)?;
+    stored_as(conn, lead, &members, shown)
+}
+
+fn stored_as(
+    conn: &Connection,
+    lead: Uuid,
+    members: &[Uuid],
+    shown: Shown,
+) -> Result<Option<Stored>, StoreError> {
     let id = shown.article;
     let Some(mut feed) = version(conn, id, ContentSource::Feed)? else {
         return Ok(None);
@@ -611,7 +651,7 @@ fn stored(conn: &Connection, id: Uuid) -> Result<Option<Stored>, StoreError> {
     let items = items.collect::<rusqlite::Result<Vec<_>>>()?;
     let mut no_pages = false;
     for (member, item) in members.iter().zip(&items) {
-        no_pages |= item.no_pages && merge::may_forbid_pages(conn, *member, &members)?;
+        no_pages |= item.no_pages && merge::may_forbid_pages(conn, *member, members)?;
     }
     let place = members.iter().position(|member| *member == id);
     let newest = items[place.unwrap_or_default()].clone();
@@ -714,7 +754,10 @@ impl Stored {
                 let (content, is_wanted) = match (feed_is_excerpt, feed_lacks_pictures) {
                     // The feed may have corrected what the page still says.
                     (false, _) if page_outdated => (feed.content, false),
-                    (false, _) if full_page => (with_cut_end(page.content, feed.content), true),
+                    (false, _) if full_page => (
+                        with_cut_end(page.content, feed.content, link.as_ref()),
+                        true,
+                    ),
                     (false, true) => (with_pictures(page.content, feed.content), true),
                     _ => (more_complete(page.content, feed.content), false),
                 };
@@ -852,13 +895,25 @@ fn fingerprint(
     item: &NewItem,
     normalized_link: Option<&str>,
 ) -> rusqlite::Result<i64> {
+    let (metadata, is_excerpt) = (&item.metadata, item.is_excerpt);
+    fingerprint_with(block_format, item, metadata, is_excerpt, normalized_link)
+}
+
+/// The fingerprint that an item has with these instead of its own.
+fn fingerprint_with(
+    block_format: u32,
+    item: &NewItem,
+    metadata: &Metadata,
+    is_excerpt: bool,
+    normalized_link: Option<&str>,
+) -> rusqlite::Result<i64> {
     let entry = (
         block_format,
         normalized_link,
-        &item.metadata,
+        metadata,
         &item.tags,
         &item.blocks,
-        item.is_excerpt,
+        is_excerpt,
     );
     let mut json = serde_json::to_vec(&entry).map_err(to_sql_error)?;
     if item.lacks_pictures {

@@ -145,12 +145,49 @@ fn is_name(part: &str) -> bool {
 /// Whether a link may be a feed already, by the ending of the last of these parts of its path or by
 /// what its query asks for. A source leaves such a link as it is.
 fn may_be_feed(link: &Url, parts: &[&str]) -> bool {
-    let ending = parts.last().and_then(|part| part.rsplit_once('.'));
-    let ending = ending.map(|(_, ending)| ending.to_ascii_lowercase());
-    matches!(ending.as_deref(), Some("atom" | "json" | "rss" | "xml"))
+    ends_like_feed(parts)
         || link
             .query_pairs()
             .any(|(name, _)| matches!(&*name, "feed" | "format"))
+}
+
+fn ends_like_feed(parts: &[&str]) -> bool {
+    let ending = parts.last().and_then(|part| part.rsplit_once('.'));
+    let ending = ending.map(|(_, ending)| ending.to_ascii_lowercase());
+    matches!(ending.as_deref(), Some("atom" | "json" | "rss" | "xml"))
+}
+
+/// Whether an address is on this site or on a name below it.
+fn is_under(url: &Url, site: &str) -> bool {
+    // The same host can be written with a dot at the end.
+    let host = url.host_str().unwrap_or_default();
+    let host = host.strip_suffix('.').unwrap_or(host);
+    let name = host.strip_suffix(site);
+    name.is_some_and(|name| name.is_empty() || name.ends_with('.'))
+}
+
+/// Whether an address is on Substack or Medium, which allow reading their feeds but not their pages.
+/// Publications there that have a domain of their own are not known by it.
+pub(crate) fn allows_only_feeds(url: &Url) -> bool {
+    Substack.reads(url) || Medium.reads(url)
+}
+
+/// Whether a link leads to a page there, and not to a feed. Only its path tells: a query can stand
+/// behind any page.
+pub(crate) fn is_closed_page(link: &Url) -> bool {
+    let parts = parts(link);
+    // `/feed/@name` and `/@name/feed` are both feeds of Medium.
+    allows_only_feeds(link)
+        && ![parts.first(), parts.last()].contains(&Some(&"feed"))
+        && !ends_like_feed(&parts)
+}
+
+/// Whether what answered from this site was written by a service for others, and may speak for the page
+/// with this `page_key`. Whoever publishes on Substack or Medium chooses neither where the links of the
+/// feed lead nor what it says about its pages. On arXiv they can upload any file, so it speaks only
+/// for its own.
+pub(crate) fn is_service(origin: &Url, page_key: &str) -> bool {
+    allows_only_feeds(origin) || (Arxiv.reads(origin) && arxiv::has_page(page_key))
 }
 
 /// A word that ends in one of these names a secret, such as `apikey`.

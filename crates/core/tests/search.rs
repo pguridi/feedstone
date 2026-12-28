@@ -651,9 +651,42 @@ fn a_story_is_found_by_the_page_of_any_of_its_feeds() {
         let lead = t.created(new(first));
         t.load(lead, STORY, "the page has an elephant", "Page");
         t.created(new(second));
-        for text in ["elephant", "giraffe", "zebra"] {
+        let (hidden, other) = if is_talk_first {
+            ("zebra", "giraffe")
+        } else {
+            ("giraffe", "zebra")
+        };
+        for text in ["elephant", other] {
             assert_eq!(found_both_ways(&t, text), [lead], "{text} {is_talk_first}");
         }
+        // Its page is there in place of it, also when it stands alone.
+        assert!(found_both_ways(&t, hidden).is_empty(), "{is_talk_first}");
+    }
+}
+
+/// The newspaper gives an excerpt, so the page that the other loaded is shown. By itself that one
+/// would show its own long text.
+#[test]
+fn a_story_is_found_by_a_page_that_only_the_story_shows() {
+    let t = TestStore::new();
+    let long = "a zebra talks. ".repeat(50);
+    let talk = entry(t.feed("talk"), "talk.example", STORY, "Seen", &long);
+    let lead = t.created(talk);
+    t.load(lead, STORY, "the page has an elephant", "Page");
+    assert!(found_both_ways(&t, "elephant").is_empty());
+    let mut news = entry(
+        t.feed("news"),
+        "news.example",
+        STORY,
+        "Morning",
+        "a giraffe",
+    );
+    news.is_excerpt = true;
+    t.created(news);
+    let shown = t.store.article(lead).unwrap().unwrap();
+    assert!(format!("{:?}", shown.blocks).contains("elephant"));
+    for text in ["elephant", "zebra", "giraffe"] {
+        assert_eq!(found_both_ways(&t, text), [lead], "{text}");
     }
 }
 
@@ -861,6 +894,213 @@ fn a_story_that_is_put_together_after_a_crash_is_found_once() {
     assert_eq!(found_both_ways(&t, "giraffe zebra"), [genuine]);
 }
 
+/// The app waits for the store meanwhile, and a second feed of a site can bring hundreds of them.
+#[test]
+fn saving_leaves_the_stories_that_come_together_to_small_steps() {
+    let t = TestStore::new();
+    let (news, talk) = (t.feed("news"), t.feed("talk"));
+    let all = |feed, site: &str, word: &str| {
+        let new = |n| {
+            let link = format!("https://news.example/{n}");
+            entry(feed, site, &link, &format!("{word} {n}"), word)
+        };
+        (0..30).map(new).collect::<Vec<_>>()
+    };
+    t.store
+        .save_items(all(news, "news.example", "giraffe"), None)
+        .unwrap();
+    t.store
+        .save_items(all(talk, "talk.example", "zebra"), None)
+        .unwrap();
+    assert_eq!(t.outdated(), 30);
+    assert_eq!(found_both_ways(&t, "giraffe zebra").len(), 30);
+    while catches_up(&t, &t.store) {}
+    assert_eq!(t.outdated(), 0);
+    assert_eq!(found_both_ways(&t, "giraffe zebra").len(), 30);
+}
+
+/// Its article would not show that page by itself either.
+#[test]
+fn a_story_is_not_found_by_a_page_that_an_edit_replaced() {
+    for is_talk_first in [false, true] {
+        for in_group in [false, true] {
+            for title in ["Morning", "Another story"] {
+                let t = TestStore::new();
+                let (news, talk) = (t.feed("news"), t.feed("talk"));
+                let linking = || entry(talk, "talk.example", STORY, "Seen", "a zebra");
+                if in_group && is_talk_first {
+                    t.created(linking());
+                }
+                let new = |title, text| entry(news, "news.example", STORY, title, text);
+                let id = t.created(new("Morning", "a giraffe"));
+                t.load(id, STORY, "the page has an elephant", "Page");
+                if in_group && !is_talk_first {
+                    t.created(linking());
+                }
+                assert_eq!(found_both_ways(&t, "elephant").len(), 1);
+                let mut edited = new(title, "a badger");
+                edited.item_key = "Morning".into();
+                t.store.save_item(edited).unwrap();
+                let case = format!("{is_talk_first} {in_group} {title}");
+                assert_eq!(found_both_ways(&t, "badger").len(), 1, "{case}");
+                assert!(found_both_ways(&t, "elephant").is_empty(), "{case}");
+            }
+        }
+    }
+}
+
+/// The newspaper's article shows its longer page alone. Another feed of the story wants full pages, for
+/// which the full text of a feed counts more, so the story shows that.
+#[test]
+fn a_story_for_a_feed_that_wants_full_pages_is_found_by_both_texts() {
+    let t = TestStore::new();
+    let news = entry(
+        t.feed("news"),
+        "news.example",
+        STORY,
+        "Morning",
+        "a giraffe",
+    );
+    let lead = t.created(news);
+    t.load(
+        lead,
+        STORY,
+        "the page is longer and has an elephant",
+        "Page",
+    );
+    let talk = t.feed("talk");
+    t.created(entry(talk, "talk.example", STORY, "Seen", "a zebra"));
+    assert!(found_both_ways(&t, "giraffe").is_empty());
+    t.store.set_feed_full_page(talk, true).unwrap();
+    let shown = t.store.article(lead).unwrap().unwrap();
+    assert!(format!("{:?}", shown.blocks).contains("giraffe"));
+    // By that, and still by what the article would show alone.
+    for text in ["giraffe", "elephant"] {
+        assert_eq!(found_both_ways(&t, text), [lead], "{text}");
+    }
+}
+
+/// No page may come for what Medium wrote, so the story shows that, and not who saw it first.
+#[test]
+fn a_story_is_found_by_what_a_service_wrote_for_it() {
+    let t = TestStore::new();
+    let (talk, blog) = (t.feed("talk"), t.feed("blog"));
+    t.store.set_no_pages(blog, true).unwrap();
+    let tagged = |feed, site, title, text, tag: &str| {
+        let mut new = entry(feed, site, "https://blog.example/one", title, text);
+        new.tags = clean_tags([tag.to_owned()]);
+        new
+    };
+    let lead = t.created(tagged(talk, "talk.example", "Seen", "a zebra", "Gossip"));
+    t.created(tagged(
+        blog,
+        "medium.com",
+        "Morning",
+        "a giraffe",
+        "Savanna",
+    ));
+    let shown = t.store.article(lead).unwrap().unwrap();
+    assert_eq!(plain_text(&shown.blocks), "a giraffe");
+    for text in ["giraffe", "morning", "savanna", "zebra", "seen"] {
+        assert_eq!(found_both_ways(&t, text), [lead], "{text}");
+    }
+    assert!(found_both_ways(&t, "gossip").is_empty());
+}
+
+/// The count of words of an entry in Japanese changed with an update of the app, which then takes the
+/// entry for whole. Its page stays, and so does what finds it.
+#[test]
+fn a_new_count_of_words_changes_nothing_that_is_found() {
+    for in_group in [false, true] {
+        let t = TestStore::new();
+        let news = t.feed("news");
+        let new = |words, is_excerpt| {
+            let mut new = entry(news, "news.example", STORY, "朝刊", "灯台の光");
+            new.metadata.word_count = words;
+            new.is_excerpt = is_excerpt;
+            new
+        };
+        let id = t.created(new(1, true));
+        t.load(id, STORY, "灯台の光が港に戻る", "漁師");
+        if in_group {
+            let talk = t.feed("talk");
+            t.created(entry(talk, "talk.example", STORY, "Seen", "a zebra"));
+        }
+        for is_changed in [false, true] {
+            if is_changed {
+                t.store.save_item(new(2, false)).unwrap();
+            }
+            for text in ["灯台", "港に戻る", "漁師", "朝刊"] {
+                let case = format!("{text} {in_group} {is_changed}");
+                assert_eq!(found_both_ways(&t, text), [id], "{case}");
+            }
+        }
+    }
+}
+
+/// Damage to the row of one feed or article, or to what names it.
+#[test]
+fn a_damaged_id_stops_neither_the_search_nor_the_index_nor_a_rename() {
+    for damage in [
+        "UPDATE feed SET id = x'00' WHERE id = ?1",
+        "UPDATE item SET feed_id = x'00' WHERE feed_id = ?1",
+        "UPDATE item SET article_id = zeroblob(16) WHERE feed_id = ?1",
+        "UPDATE item SET article_id = x'00' WHERE feed_id = ?1",
+        "UPDATE article SET shown_id = x'00' WHERE lead_id IS NULL AND title <> 'Whole' AND ?1 <> ''",
+        "UPDATE article SET lead_id = x'00' WHERE lead_id IS NOT NULL AND ?1 <> ''",
+        "UPDATE article SET lead_id = zeroblob(16) WHERE lead_id IS NOT NULL AND ?1 <> ''",
+        "UPDATE article SET lead_id = x'00' WHERE lead_id IS NULL AND title <> 'Whole' AND ?1 <> ''",
+        "UPDATE article SET lead_id = zeroblob(16) WHERE lead_id IS NULL AND title <> 'Whole' AND ?1 <> ''",
+    ] {
+        let Group { t, news, talk, .. } = group(false);
+        let whole = t.created(entry(
+            news,
+            "news.example",
+            "https://news.example/2",
+            "Whole",
+            "a giraffe",
+        ));
+        while catches_up(&t, &t.store) {}
+        let sql = t.sql();
+        sql.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+        assert!(
+            sql.execute(damage, [talk.as_bytes()]).unwrap() > 0,
+            "{damage}"
+        );
+        let is_whole = || {
+            let page = t.store.search(&Query::parse("giraffe").unwrap(), None);
+            let page = page.unwrap_or_else(|error| panic!("{damage}: {error:?}"));
+            assert!(page.items.iter().any(|item| item.id == whole), "{damage}");
+        };
+        is_whole();
+        for feed in [talk, news] {
+            let renamed = t.store.set_feed_name(feed, Some("Renamed"));
+            let is_gone = damage.starts_with("UPDATE feed") && feed == talk;
+            assert_eq!(renamed.is_ok(), !is_gone, "{damage}: {renamed:?}");
+        }
+        t.sql().execute_batch(NOT_INDEXED).unwrap();
+        is_whole();
+        for calls in 0.. {
+            assert!(calls < 20, "{damage}: it ends");
+            let is_left = t.store.catch_up(10);
+            if !is_left.unwrap_or_else(|error| panic!("{damage}: {error:?}")) {
+                break;
+            }
+        }
+        assert_eq!(t.outdated(), 0, "{damage}");
+        is_whole();
+        let edited = entry(
+            news,
+            "news.example",
+            "https://news.example/2",
+            "Whole",
+            "a badger",
+        );
+        t.store.save_item(edited).unwrap();
+        assert_eq!(t.found("badger"), [whole], "{damage}");
+    }
+}
+
 /// From before groups and from before search.
 #[test]
 fn the_stories_of_an_old_library_are_found_all_the_time() {
@@ -891,23 +1131,27 @@ fn the_stories_of_an_old_library_are_found_all_the_time() {
 #[test]
 fn the_index_follows_whatever_changes_with_groups() {
     const WORDS: [&str; 8] = ["ape", "bee", "cat", "dog", "elk", "fox", "gnu", "hen"];
-    let sites = ["news", "talk", "blog", "wire"];
+    let sites = ["news", "talk", "blog", "wire", "medium"];
     for seed in 1..=3 {
         let mut numbers = Random(seed * 7919);
         let mut random = |count: u64| (numbers.next() % count) as usize;
         let t = TestStore::new();
         let feeds = sites.map(|name| t.feed(name));
         for step in 0..60 {
-            let of = random(4);
+            let of = random(5);
             let feed = feeds[of];
-            let site = format!("{}.example", sites[of]);
+            let site = match sites[of] {
+                "medium" => "medium.com".to_owned(),
+                name => format!("{name}.example"),
+            };
             let link = format!("https://{}.example/{}", sites[random(2)], random(3));
             let word = WORDS[random(8)];
-            match random(10) {
+            match random(12) {
                 0..=5 => {
                     let title = format!("Entry {}", random(4));
                     let mut new = entry(feed, &site, &link, &title, &format!("one {word}"));
                     new.is_excerpt = random(2) == 0;
+                    new.metadata.word_count = random(2) as u32 + 2;
                     new.tags = clean_tags([format!("tag {}", WORDS[random(8)])]);
                     t.store.save_item(new).unwrap();
                 }
@@ -917,6 +1161,8 @@ fn the_index_follows_whatever_changes_with_groups() {
                 }
                 7 if random(2) == 0 => drop(t.store.remove_feed(feed)),
                 7 => drop(t.store.restore_feed(feed)),
+                8 => drop(t.store.set_feed_full_page(feed, random(2) == 0)),
+                9 => t.store.set_no_pages(feed, random(2) == 0).unwrap(),
                 _ => {
                     let cards = t.store.latest(100).unwrap();
                     if cards.is_empty() {
@@ -929,8 +1175,20 @@ fn the_index_follows_whatever_changes_with_groups() {
             if step % 4 == 3 {
                 t.store.catch_up(3).unwrap();
             }
+            let followed = t.store.feeds().unwrap();
+            let is_followed = |id: &Uuid| followed.iter().any(|feed| feed.id == *id);
+            let cards = t.store.latest(100).unwrap();
             for word in WORDS {
-                found_both_ways(&t, word);
+                let found = found_both_ways(&t, word);
+                // Whatever a story shows finds it.
+                for card in &cards {
+                    let shown = t.store.article(card.id).unwrap().unwrap();
+                    if plain_text(&shown.blocks).contains(word)
+                        && card.feeds.iter().any(is_followed)
+                    {
+                        assert!(found.contains(&card.id), "{word} {seed} {step}");
+                    }
+                }
             }
         }
     }

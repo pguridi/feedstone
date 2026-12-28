@@ -2,7 +2,9 @@
 
 use url::Url;
 
-use super::{FeedSource, ParsedFeed, Resolution, Source, SourceError, may_be_feed, parts};
+use super::{
+    FeedSource, ParsedFeed, Resolution, Source, SourceError, ends_like_feed, is_under, parts,
+};
 use crate::fetch::Response;
 
 /// Names under `substack.com` that are no publications.
@@ -29,7 +31,7 @@ impl Source for Substack {
         // It becomes part of a host, so it must be one plain label.
         let is_allowed = |c: char| c.is_ascii_alphanumeric() || c == '-';
         let is_label = !name.is_empty() && name.chars().all(is_allowed);
-        if !is_label || PAGES.contains(&name.as_str()) || may_be_feed(link, &parts) {
+        if !is_label || PAGES.contains(&name.as_str()) || ends_like_feed(&parts) {
             return None;
         }
         let feed = format!("https://{name}.substack.com/feed");
@@ -38,8 +40,7 @@ impl Source for Substack {
 
     /// All feeds there, also those of podcasts, because the terms hold for them too.
     fn reads(&self, feed: &Url) -> bool {
-        let host = feed.host_str().unwrap_or_default();
-        host == "substack.com" || host.ends_with(".substack.com")
+        is_under(feed, "substack.com")
     }
 
     fn parse(&self, response: &Response) -> Result<ParsedFeed, SourceError> {

@@ -9,7 +9,9 @@ use tokio::sync::Notify;
 use tokio::time::{Instant, sleep_until};
 use url::Url;
 
-use super::{after, has_come};
+use super::{after, has_come, wanted_pause};
+use crate::extract::metadata::same_site;
+use crate::fetch::{FetchError, Fetcher, Request, Response};
 use crate::sources::Source;
 
 /// How many requests run at a time for each host.
@@ -133,9 +135,24 @@ pub struct Turn<'a> {
 }
 
 impl Turn<'_> {
+    /// Asks, and lets others ask the host and the source once it is known whether it wants a pause.
+    pub(super) async fn ask(
+        &mut self,
+        f: &Fetcher,
+        request: Request,
+    ) -> Result<Response, FetchError> {
+        let (asked, start) = (request.url.clone(), std::time::Instant::now());
+        let answer = f.get(request).await;
+        if let Ok(answer) = &answer {
+            self.pace.heard(&asked, answer, start);
+        }
+        self.answered();
+        answer
+    }
+
     /// Lets others ask the host and the source, because the answer has arrived. A place in the round
     /// is held until this is dropped, so that few answers are read at a time.
-    pub(super) fn answered(&mut self) {
+    fn answered(&mut self) {
         let Some((host, source)) = self.asks.take() else {
             return;
         };
@@ -182,8 +199,22 @@ impl Drop for InQueue<'_> {
 }
 
 impl Pace {
+    /// Notes whether a host wants a pause, from its answer to a request that began at `start`.
+    fn heard(&self, asked: &Url, answer: &Response, start: std::time::Instant) {
+        let answered = &answer.final_url;
+        // A site may send each request from one of its names to another.
+        let asked = Some(asked).filter(|asked| same_site(asked, answered));
+        for url in asked.into_iter().chain([answered]) {
+            if let Some(pause) = wanted_pause(answer) {
+                self.pause(url, pause);
+            } else if !matches!(answer.status, 429 | 503) {
+                self.resume(url, start);
+            }
+        }
+    }
+
     /// Keeps automatic requests from a host for this long, but no longer than a day.
-    pub(super) fn pause(&self, url: &Url, wait: Duration) {
+    fn pause(&self, url: &Url, wait: Duration) {
         let pause = Pause {
             asked: std::time::Instant::now(),
             end: after(wait),
@@ -195,7 +226,7 @@ impl Pace {
     }
 
     /// Ends the pause of a host that asked for none in its answer to a later request, from `start`.
-    pub(super) fn resume(&self, url: &Url, start: std::time::Instant) {
+    fn resume(&self, url: &Url, start: std::time::Instant) {
         let host = Host::of(url);
         let mut state = self.state();
         state
@@ -283,5 +314,36 @@ impl Pace {
     fn state(&self) -> MutexGuard<'_, State> {
         // Each change is whole before anything can panic.
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A link without `www.` leads to one with it. The next request goes to the first again.
+    #[test]
+    fn a_pause_holds_for_the_host_that_was_asked_when_it_is_the_same_site() {
+        let url = |host: &str| -> Url { format!("https://{host}/a").parse().unwrap() };
+        let answer = |status, host: &str| Response {
+            final_url: url(host),
+            status,
+            content_type: None,
+            body: String::new(),
+            etag: None,
+            last_modified: None,
+            retry_after: (status == 429).then_some(Duration::from_secs(3600)),
+        };
+        let (asked, www, other) = (url("a.example"), url("www.a.example"), url("b.example"));
+        let pace = Pace::new();
+        let start = std::time::Instant::now();
+        pace.heard(&asked, &answer(429, "www.a.example"), start);
+        assert!(pace.is_paused(&asked, None) && pace.is_paused(&www, None));
+        let later = std::time::Instant::now() + Duration::from_secs(1);
+        pace.heard(&asked, &answer(200, "www.a.example"), later);
+        assert!(!pace.is_paused(&asked, None) && !pace.is_paused(&www, None));
+        // One busy site is no reason to leave a whole shortener alone.
+        pace.heard(&asked, &answer(429, "b.example"), start);
+        assert!(!pace.is_paused(&asked, None) && pace.is_paused(&other, None));
     }
 }

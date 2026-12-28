@@ -2,7 +2,7 @@
 
 use url::{Host, Url};
 
-use super::{Resolution, Source, is_name, may_be_feed, parts};
+use super::{Resolution, Source, is_name, is_under, may_be_feed, parts};
 
 /// Sites whose profiles have the same form, and that have no such feed. On others, a wrong guess
 /// costs one request: then the link is tried as an ordinary one.
@@ -74,11 +74,5 @@ fn profile_on(server: &str, name: &str) -> Option<Url> {
 }
 
 fn may_be_mastodon(link: &Url) -> bool {
-    let host = link.host_str().unwrap_or_default();
-    // The same host can be written with a dot at the end.
-    let host = host.strip_suffix('.').unwrap_or(host);
-    !OTHERS.iter().any(|other| {
-        let rest = host.strip_suffix(other);
-        rest.is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
-    })
+    !OTHERS.iter().any(|other| is_under(link, other))
 }

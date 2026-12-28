@@ -14,9 +14,10 @@ use rusqlite::{
 };
 use uuid::Uuid;
 
-use super::articles::{Article, List, cards, feed_of, is_saved, own_metadata, read, shown_tags};
+use super::articles::{List, cards, feed_of, is_saved, own_metadata, read, read_alone, shown_tags};
 use super::feeds::{shown_title, title_of};
 use super::home::{start_date, start_id};
+use super::merge::Use;
 use super::{
     Id, Json, Store, StoreError, Time, collect_readable, lock, merge, or_missing, readable,
 };
@@ -28,7 +29,8 @@ use crate::search::{Query, fold_fields, index_text};
 /// How long one search may compare articles.
 const MAX_TIME: Duration = Duration::from_secs(2);
 /// How long one step of the backlog may index, as nothing else can use the main connection meanwhile.
-const MAX_STEP: Duration = Duration::from_millis(50);
+/// FTS5 may then take longer than this to join what it wrote.
+const MAX_STEP: Duration = Duration::from_millis(20);
 
 /// The connection for searches, which run one at a time. A new one ends the one before.
 pub(super) struct Searches {
@@ -110,10 +112,11 @@ impl Store {
     }
 
     /// Does a part of the work that waits: merges up to `limit` articles that an older version of the
-    /// app left, or indexes them, and those of renamed feeds, when all are merged. True while work is
-    /// left. To be called at the start, after a feed was added or renamed, and now and then, because a
-    /// search or a save that finds the index damaged leaves all of it to this. A step also ends when
-    /// it has indexed for about 50 ms, with at least one article done.
+    /// app left, or indexes some that are new in a group, or whose feed got another name, when all are
+    /// merged. True while work is left. To be called at the start, after each refresh, after a feed was
+    /// added, renamed or moved to another address, and now and then, because a search or a save that
+    /// finds the index damaged leaves all of it to this. A step also ends after `MAX_STEP`, with at
+    /// least one article indexed. A `limit` of 50 keeps Home quick.
     pub fn catch_up(&self, limit: u32) -> Result<bool, StoreError> {
         self.catch_up_for(MAX_STEP, limit)
     }
@@ -195,7 +198,7 @@ fn scan(
         let Some(place) = readable(place)? else {
             continue;
         };
-        if matcher.is_match(place.id)? {
+        if if_whole(matcher.is_match(place.id))? == Some(true) {
             found.push(place.id.simple().to_string());
         }
         checked = Some(place);
@@ -221,21 +224,21 @@ struct Feed {
     is_subscribed: bool,
 }
 
-/// All feeds, also those that were removed.
+/// All feeds, also those that were removed. Without damaged ones.
 fn feeds(conn: &Connection) -> rusqlite::Result<HashMap<Uuid, Feed>> {
-    conn.prepare_cached(
+    let mut statement = conn.prepare_cached(
         "SELECT feed.id, url, title, name,
              subscription.id IS NOT NULL AND deleted_at IS NULL AS is_subscribed
          FROM feed LEFT JOIN subscription ON feed_id = feed.id",
-    )?
-    .query_map([], |row| {
+    )?;
+    let feeds = statement.query_map([], |row| {
         let feed = Feed {
             name: shown_title(row)?,
             is_subscribed: row.get("is_subscribed")?,
         };
         Ok((row.get::<_, Id>("id")?.0, feed))
-    })?
-    .collect()
+    })?;
+    Ok(collect_readable(feeds)?.0.into_iter().collect())
 }
 
 /// The words that a story may be found by.
@@ -243,7 +246,8 @@ struct Fields {
     /// Titles, the authors and the names of its feeds.
     names: Vec<String>,
     tags: Vec<String>,
-    texts: Vec<String>,
+    /// Those of each article.
+    texts: Vec<Vec<String>>,
 }
 
 impl Fields {
@@ -273,7 +277,7 @@ impl Fields {
                 "SELECT display FROM article_tag WHERE article_id = ?1",
                 member,
             )?);
-            texts.extend(strings(
+            texts.push(strings(
                 conn,
                 "SELECT text FROM article_content WHERE article_id = ?1",
                 member,
@@ -283,7 +287,8 @@ impl Fields {
     }
 
     fn folded(&self) -> String {
-        let all = self.names.iter().chain(&self.tags).chain(&self.texts);
+        let all = self.names.iter().chain(&self.tags);
+        let all = all.chain(self.texts.iter().flatten());
         fold_fields(all.map(String::as_str))
     }
 }
@@ -304,8 +309,8 @@ struct Matcher<'a> {
 }
 
 impl Matcher<'_> {
-    /// Whether a lead may be shown, and matches: an article alone as it is shown, and a group with the
-    /// titles and texts of all its articles, whichever is shown.
+    /// Whether a lead may be shown, and matches: as it is shown, and in a group also with the title and
+    /// the text of each other article, as that would be shown alone.
     fn is_match(&mut self, lead: Uuid) -> Result<bool, StoreError> {
         let members = merge::members(self.conn, lead)?;
         let feeds = feeds_of(self.conn, &members)?;
@@ -318,22 +323,30 @@ impl Matcher<'_> {
         if !feeds.iter().any(|feed| feed.is_subscribed) && !is_saved(self.conn, lead)? {
             return Ok(false);
         }
-        if members.len() == 1 && fields.texts.len() > 1 {
+        let shown = merge::stored_choice(self.conn, lead, &members)?;
+        if fields.texts.iter().any(|texts| texts.len() > 1) {
             // Which of the two is shown takes longer to find out.
-            let Some(article) = whole(self.conn, lead)? else {
+            let Some(article) = read(self.conn, lead)? else {
                 return Ok(false);
             };
-            fields.texts = vec![plain_text(&article.blocks)];
+            // Not when a group shows a page that its article alone would not, or not all of it.
+            let is_as_alone = shown.how == Use::Own && (members.len() == 1 || !article.full_page);
+            for (member, texts) in members.iter().zip(&mut fields.texts) {
+                if texts.len() < 2 {
+                    continue;
+                }
+                texts.clear();
+                if !(is_as_alone && *member == shown.article) {
+                    let alone = if_whole(read_alone(self.conn, *member))?.flatten();
+                    texts.extend(alone.map(|alone| plain_text(&alone.blocks)));
+                }
+            }
+            fields.texts.push(vec![plain_text(&article.blocks)]);
             fields.tags = displays(article.tags);
         } else {
             let all = fields.tags.len();
-            let shown = merge::stored_choice(self.conn, lead, &members)?;
-            let tags = shown_tags(self.conn, &shown, &mut self.site_wide);
-            // No list can show an article with damaged tags.
-            let Some(tags) = readable(tags)? else {
-                return Ok(false);
-            };
-            fields.tags = displays(tags);
+            // No list can show an article with damaged tags, and neither does a search.
+            fields.tags = displays(shown_tags(self.conn, &shown, &mut self.site_wide)?);
             if fields.tags.len() == all {
                 return Ok(true);
             }
@@ -354,11 +367,12 @@ fn displays(tags: Vec<PublisherTag>) -> Vec<String> {
     tags.into_iter().map(|tag| tag.display).collect()
 }
 
-/// `articles::read`, with `None` also for an article that is damaged.
-fn whole(conn: &Connection, id: Uuid) -> Result<Option<Article>, StoreError> {
-    match read(conn, id) {
+/// `readable` for what gives a `StoreError`: `None` when an article is damaged, so that it stops no
+/// other.
+fn if_whole<T>(result: Result<T, StoreError>) -> Result<Option<T>, StoreError> {
+    match result {
         Err(StoreError::Database(error)) => Ok(readable(Err(error))?),
-        article => article,
+        result => result.map(Some),
     }
 }
 
@@ -388,10 +402,13 @@ fn step(tx: &Transaction, time: Duration, limit: u32) -> Result<bool, StoreError
         if done > 0 && start.elapsed() >= time {
             break;
         }
-        match article {
-            Some(Id(article)) => write(tx, [*article])?,
-            // A damaged ID leads to no article, and would wait for ever.
-            None => mark_done(tx, *row)?,
+        let written = match article {
+            Some(Id(article)) => if_whole(write(tx, [*article]))?,
+            None => None,
+        };
+        // A damaged one would wait for ever.
+        if written.is_none() {
+            mark_done(tx, *row)?;
         }
         done += 1;
     }
@@ -443,7 +460,9 @@ pub(super) fn renamed(tx: &Transaction, feed: Uuid) -> Result<(), StoreError> {
         tx.prepare_cached("SELECT DISTINCT article_id FROM item WHERE feed_id = ?1")?;
     let articles = articles.query_map([Id(feed)], |row| row.get(0))?;
     for Id(article) in collect_readable(articles)?.0 {
-        mark_lead(tx, merge::lead(tx, article)?)?;
+        if let Some(lead) = readable(merge::lead(tx, article))? {
+            mark_lead(tx, lead)?;
+        }
     }
     Ok(())
 }
@@ -461,9 +480,10 @@ pub(super) fn mark(tx: &Transaction, articles: &BTreeSet<Uuid>) -> Result<(), St
     })
 }
 
+/// Does nothing for a lead that does not exist, which only damage can name.
 fn mark_lead(tx: &Transaction, lead: Uuid) -> rusqlite::Result<()> {
     tx.prepare_cached(
-        "INSERT INTO search_row (article_id, outdated) VALUES (?1, 1)
+        "INSERT INTO search_row (article_id, outdated) SELECT id, 1 FROM article WHERE id = ?1
          ON CONFLICT (article_id) DO UPDATE SET outdated = 1 WHERE NOT outdated",
     )?
     .execute([Id(lead)])?;
@@ -518,7 +538,7 @@ fn write_lead(tx: &Transaction, lead: Uuid) -> Result<(), StoreError> {
     let members = merge::members(tx, lead)?;
     let names = feeds_of(tx, &members)?
         .into_iter()
-        .map(|feed| title_of(tx, feed))
+        .filter_map(|feed| title_of(tx, feed).optional().transpose())
         .collect::<rusqlite::Result<_>>()?;
     let row = match row_of(tx, lead)? {
         Some(row) => {
@@ -526,6 +546,8 @@ fn write_lead(tx: &Transaction, lead: Uuid) -> Result<(), StoreError> {
             mark_done(tx, row)?;
             row
         }
+        // Only damage can name a lead that does not exist.
+        None if !members.contains(&lead) => return Ok(()),
         None => tx
             .prepare_cached("INSERT INTO search_row (article_id) VALUES (?1) RETURNING id")?
             .query_row([Id(lead)], |row| row.get(0))?,

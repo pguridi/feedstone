@@ -9,6 +9,7 @@ use url::Url;
 use super::trim::{MAX_AUTHORS_READ, MAX_ITEMS};
 use super::{FeedSource, ParsedFeed, ParsedItem, Resolution, Source, SourceError};
 use crate::blocks::{BlockKind, Inline, plain_text};
+use crate::extract::metadata::is_on_site;
 use crate::extract::words::count_words;
 use crate::fetch::Response;
 
@@ -87,11 +88,23 @@ impl Source for Arxiv {
 
 /// The hosts with papers. Others, such as the blog, are ordinary sites. A feed on a host that is
 /// missing here has no gap.
+const HOSTS: [&str; 4] = [
+    "arxiv.org",
+    "www.arxiv.org",
+    "rss.arxiv.org",
+    "export.arxiv.org",
+];
+
 fn is_arxiv(url: &Url) -> bool {
-    matches!(
-        url.host_str(),
-        Some("arxiv.org" | "www.arxiv.org" | "rss.arxiv.org" | "export.arxiv.org")
-    )
+    url.host_str().is_some_and(|host| HOSTS.contains(&host))
+}
+
+/// Whether the page with this `page_key` is on one of them.
+pub(super) fn has_page(page_key: &str) -> bool {
+    HOSTS.iter().any(|host| {
+        let site = Url::parse(&format!("https://{host}"));
+        site.is_ok_and(|site| is_on_site(page_key, &site))
+    })
 }
 
 /// Abstracts are plain text, but the description of an RSS item is read as HTML: `$a<b$` would lose
