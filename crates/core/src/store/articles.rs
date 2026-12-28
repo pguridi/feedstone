@@ -606,11 +606,7 @@ impl Store {
         }
         let article = page.loaded_for.article.unwrap_or(article);
         // The user may have saved it meanwhile.
-        let is_of_feed = merge::is_from_site(&tx, article, &page_key(&page.final_url))?;
-        if !is_of_feed && merge::keeps_sound(&tx, article)? {
-            return Ok(());
-        }
-        let replacement = match is_of_feed {
+        let replacement = match merge::is_from_site(&tx, article, &page_key(&page.final_url))? {
             true => &page.text,
             false => "",
         };
