@@ -127,7 +127,7 @@ Outside plugins are not loaded in v1. **[call]** The plan for them:
 - Podcast search by name uses Apple's public search. **[call]**
 - All feeds together may add 2 GB in 24 hours, and then 250 KB each. At most 2 requests for feeds and pages at a time go to one host; images are not counted. **[call]**
 - One feed may add at most 50 MB in 24 hours, counting all that is stored of its entries. What is above that comes in later, and nothing is deleted. **[call]**
-- After an import, feeds are checked in rounds of at most 12 that never answered before, and a round ends with its slowest feed. A file with many dead sites takes minutes, while the app stays usable. **[call]**
+- Feeds that are new, or that failed the last time, are checked in rounds of at most 12, 6 at once, and a round ends with its slowest feed. A file with many dead sites takes minutes, while the app stays usable. **[call]**
 - Respect ETag, Last-Modified and Retry-After. arXiv: one request per 3 seconds. **[call]**
 - How often feeds are checked is a setting: "Automatic" by default, or a fixed interval, and each feed can have its own. Automatic adapts to how often a feed posts, between 15 minutes and 24 hours. A pause that a server asks for and the backoff after failures always win. The row of a feed shows only an interval that was chosen for it. Its menu says what is in use, such as "As in the app (automatic, now every 30 minutes)".
 - YouTube feeds hold about 15 items and sometimes return 404, so retry before showing an error. This waits for YouTube as a source, which is paused.
@@ -161,7 +161,8 @@ If extraction fails or a page is paywalled, show the excerpt and a link. A page 
 **Metadata.** Every article has one structured record: title, authors, published, updated, description, main image, language, site name, section, kind (such as article or video), canonical link, and word count. Tags are kept beside it.
 - Each value records where it came from. When several places give one, the order is: article data in JSON-LD, page `meta` tags, the feed, then visible markup. **[call]**
 - Values are checked. A link is not an author name, an updated date before the published date is dropped, and a published date in the future is not used for sorting. **[call]**
-- An article without a title, such as a post on Mastodon or Bluesky, is listed by the first words of what is shown of it. The title itself stays empty. **[call]**
+- An article without a title, such as a post on Mastodon or Bluesky, is named by the first words of what is shown of it, or else by what its first picture shows. The title itself stays empty. **[call]**
+- The name of an article and the site beside it come from the same source. When the loaded page is on another site than the one that answered with the feed, the page's title, or else its first words, stand beside the page's site. If the page has neither, the feed's title stays, with the feed's name. So a link list shows a story by the page's own name once that was loaded, and a later edit in the feed does not rename it. **[call]**
 - A missing value stays empty. We never guess one, except the language, which is detected from the text when the page does not say, or disagrees clearly. **[call]**
 - Dates are stored in UTC, each with a mark that says whether it is exact, meaning that the source gave a time and an offset. An exact date replaces one from a better place that is not exact only when they are less than 24 hours apart, so they can mean the same moment, and a date in visible markup never replaces one from JSON-LD or `meta` tags. A date without a time is stored as midnight UTC and shown as a plain date.
 - All of it is outside content: plain text with length limits.

@@ -57,17 +57,16 @@ Smaller:
 
 - Sites whose home page names no feed get "no feed found", also well-known ones such as BBC Mundo.
 - A quoted post on Bluesky ends in "[contains quote post or other embedded content]". That text is in Bluesky's feed.
-- With a screen reader, a post without a title is called "Untitled" in the reader, while its row has the first words.
 
 ## Measurements
 
 | | 1b, five feeds | 1c |
 |---|---|---|
-| Start until the first content | 233 to 237 ms, whole app | 316 ms with 60 feeds, with the start of the headless browser |
+| Start until the first content | 233 to 237 ms, a test program with a window | 316 ms with 60 feeds, with the start of the headless browser |
 | Opening the library | not measured | 5 to 12 ms |
 | Memory of the process | 101 MB, with a window | 20 MB, and 34 MB after a refresh of 12 feeds, without a window |
 | Footprint of the process | 25 MB, with a window | 5 MB, and 12 MB after that refresh |
 | Database | not measured | 14.4 MB for 2,284 articles of 60 feeds |
 | Program | app of 24 MB | program alone 29.5 MB |
 
-**The first four rows cannot be compared directly.** 1b measured an app with a window and WebKit. Here there was no window, so the memory of WebKit and the start of the real app are still to be measured. The program was built here without packaging, so its size says little about the app.
+**The first four rows cannot be compared directly.** 1b measured a test program with a window and WebKit, not the packaged app. Here there was no window, so the memory of WebKit and the start of the real app are still to be measured. The program was built here without packaging, so its size says little about the app.
