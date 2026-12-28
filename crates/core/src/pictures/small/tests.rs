@@ -338,7 +338,7 @@ fn each_limit_of_a_thumbnail_holds_on_both_sides() {
     }
     // After its end a PNG may have anything.
     let mut bytes = png(&red(100, 100));
-    bytes.resize(4_000_000, 0);
+    bytes.resize(1_000_000, 0);
     assert!(thumbnail(&bytes).is_some());
     bytes.push(0);
     assert!(thumbnail(&bytes).is_none());
@@ -352,10 +352,10 @@ fn each_limit_of_an_icon_holds_on_both_sides() {
 }
 
 #[test]
-fn at_most_24_million_pixels_are_unpacked() {
+fn at_most_12_million_pixels_are_unpacked() {
     let fits = |width, height| is_small_enough((width, height));
-    assert!(fits(6_000, 4_000) && fits(4_000, 6_000));
-    assert!(!fits(6_001, 4_000) && !fits(4_899, 4_900));
+    assert!(fits(4_000, 3_000) && fits(3_000, 4_000));
+    assert!(!fits(4_001, 3_000) && !fits(3_465, 3_464));
     assert!(!fits(u32::MAX, u32::MAX) && !fits(10_001, 1) && !fits(0, 100));
 }
 

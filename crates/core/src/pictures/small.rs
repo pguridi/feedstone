@@ -24,11 +24,11 @@ const MIN_THUMBNAIL_SIDE: u32 = 96;
 const MIN_ICON_SIDE: u32 = 16;
 const JPEG_QUALITY: u8 = 80;
 
-const MAX_BYTES: usize = 4_000_000;
-const MAX_PIXELS: u64 = 24_000_000;
+const MAX_BYTES: usize = 1_000_000;
+const MAX_PIXELS: u64 = 12_000_000;
 const MAX_SIDE: u32 = 10_000;
 /// For the pixels, and what the decoders count. Some of what JPEG and WebP need is not counted: the
-/// worst files that we could make took 430 MB as JPEG and 730 MB as WebP, for half a second.
+/// worst files that we could make took about 270 MB in all.
 const MAX_MEMORY: u64 = 128_000_000;
 
 /// Whether a picture of this width and height is wanted.
