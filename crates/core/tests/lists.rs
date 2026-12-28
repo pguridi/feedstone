@@ -339,6 +339,65 @@ fn marking_all_as_done_marks_the_article_that_stands_for_a_story() {
     assert_eq!(done(), None);
 }
 
+/// The site of the first feed moves its entry to the story of the second, which the user finished by
+/// hand before or after all was marked. Whichever of the two is older stands for the story then.
+#[test]
+fn undo_leaves_what_was_finished_by_hand_when_two_stories_join() {
+    for (is_older, is_before) in [(true, true), (true, false), (false, true), (false, false)] {
+        let case = format!("older: {is_older}, before: {is_before}");
+        let t = TestStore::new();
+        let (a, b) = (t.feed("a"), t.feed("b"));
+        let save = |link: &str| {
+            let mut entry = dated(a, "moves", 1);
+            entry.link = Some(url(link));
+            t.store.save_items(vec![entry], None).unwrap();
+        };
+        let mut by_hand = dated(b, "by hand", 2);
+        by_hand.link = Some(url("https://a.example/new"));
+        if is_older {
+            save("https://a.example/old");
+        }
+        let by_hand = t.created(by_hand);
+        if !is_older {
+            save("https://a.example/old");
+        }
+        let finish = || t.store.set_done(by_hand, true).unwrap();
+        if is_before {
+            finish();
+        }
+        let (at, count) = t.store.done_all(ListId::Feed(a)).unwrap();
+        assert_eq!(count, 1, "{case}");
+        if !is_before {
+            finish();
+        }
+        save("https://a.example/new");
+        let stories = "SELECT count(*) FROM article WHERE lead_id IS NULL";
+        let stories: u32 = t.sql().query_row(stories, [], |row| row.get(0)).unwrap();
+        assert_eq!(stories, 1, "{case}");
+        t.store.undo_done_all(at).unwrap();
+        assert_eq!([a, b].map(|feed| t.unread_in(feed)), [0, 0], "{case}");
+    }
+}
+
+/// Without anything by hand, Undo brings a story back whose articles were apart.
+#[test]
+fn undo_brings_back_a_story_that_joined_an_open_one() {
+    let t = TestStore::new();
+    let (a, b) = (t.feed("a"), t.feed("b"));
+    let entry = |feed, link: &str| {
+        let mut entry = dated(feed, "one", 1);
+        entry.link = Some(url(link));
+        t.store.save_items(vec![entry], None).unwrap();
+    };
+    entry(a, "https://a.example/old");
+    let (at, _) = t.store.done_all(ListId::Feed(a)).unwrap();
+    entry(b, "https://a.example/new");
+    entry(a, "https://a.example/new");
+    assert_eq!([a, b].map(|feed| t.unread_in(feed)), [0, 0]);
+    t.store.undo_done_all(at).unwrap();
+    assert_eq!([a, b].map(|feed| t.unread_in(feed)), [1, 1]);
+}
+
 /// A hostile feed waits until all is marked, and then moves its entry to a story of somebody else.
 #[test]
 fn marking_all_as_done_closes_no_story_that_the_list_did_not_show() {

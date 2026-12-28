@@ -48,7 +48,7 @@ impl Store {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // Those of a story belong to the article that stands for it.
         let id = merge::lead(&tx, id)?;
-        let now = Timestamp::now();
+        let now = by_hand(Timestamp::now());
         let mut is_damaged = false;
         let before = tx
             .prepare_cached(
@@ -101,6 +101,12 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+}
+
+/// The moment of something that the user does with one article: whole microseconds, which those of
+/// `done_all` never are. So `hand_over` can tell the two apart.
+fn by_hand(now: Timestamp) -> Timestamp {
+    now - SignedDuration::from_nanos((now.subsec_nanosecond() % 1_000).into())
 }
 
 /// Tells for each article of a document whether it is no news. Only the first one with articles after
@@ -178,14 +184,18 @@ pub(super) fn keep_news(tx: &Transaction, from: Uuid, to: Uuid) -> rusqlite::Res
 }
 
 /// Moves what the user did with an article to the one that stands for it now. The older time of two is
-/// kept. That one is old when all that it stands for are by themselves, so the group has to be changed
+/// kept, but one of `done_all` only when neither was finished by hand, or its Undo would take that back
+/// too. That one is old when all that it stands for are by themselves, so the group has to be changed
 /// before. What is left of the first one is only whether it is old.
 pub(super) fn hand_over(tx: &Transaction, from: Uuid, to: Uuid) -> rusqlite::Result<()> {
     tx.prepare_cached(
         "INSERT INTO item_state (
              id, article_id, read_at, done_at, saved_at, is_old, updated_at, device_id
          )
-         SELECT ?1, ?3, min(read_at), min(done_at), min(saved_at),
+         SELECT ?1, ?3, min(read_at),
+             -- Times have nine digits: see `by_hand`.
+             ifnull(min(iif(done_at LIKE '%000Z', done_at, NULL)), min(done_at)),
+             min(saved_at),
              NOT EXISTS (
                  SELECT 1 FROM article
                  LEFT JOIN item_state AS own
