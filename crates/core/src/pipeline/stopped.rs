@@ -43,18 +43,25 @@ pub fn sign_of(error: &PipelineError) -> Option<Sign> {
     }
 }
 
-/// Whether a failure may be only of this moment, or of the network of the user, so that it says little about
-/// the feed: a server with trouble, a login page, or an ad blocker.
-fn says_little(error: &PipelineError) -> bool {
+/// Whether a failure may be only of this moment.
+pub(super) fn may_work_later(error: &PipelineError) -> bool {
     matches!(
         error,
         PipelineError::Fetch(
-            FetchError::Status(429 | 500..=599)
-                | FetchError::Network
-                | FetchError::Timeout
-                | FetchError::BlockedAddress
-        ) | PipelineError::Source(SourceError::NotAFeed)
+            FetchError::Status(429 | 500..=599) | FetchError::Network | FetchError::Timeout
+        )
     )
+}
+
+/// The same for one that may be only of the network of the user, so that it says little about the feed: a
+/// login page, or an ad blocker.
+fn says_little(error: &PipelineError) -> bool {
+    may_work_later(error)
+        || matches!(
+            error,
+            PipelineError::Fetch(FetchError::BlockedAddress)
+                | PipelineError::Source(SourceError::NotAFeed)
+        )
 }
 
 /// When a stopped feed is asked again after a failure: in a month, or the next day when the answer says

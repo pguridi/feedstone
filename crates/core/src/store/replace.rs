@@ -6,7 +6,10 @@ use url::Url;
 use uuid::Uuid;
 
 use super::address::is_followed;
-use super::feeds::{add_feed, fetch_state, is_private, restore_feed, start_subscription, title_of};
+use super::feeds::{
+    add_feed, fetch_state, is_private, restore_feed, set_private, start_subscription, title_of,
+    unfollow,
+};
 use super::{Id, Link, Store, StoreError, Time, or_missing, search};
 
 /// A feed that took the place of a stopped one, for `undo_replacement`.
@@ -122,30 +125,6 @@ fn privacy(tx: &Transaction, feed: Uuid) -> rusqlite::Result<(Option<bool>, bool
         let Link(url) = row.get("url")?;
         Ok((or_missing(row, "private")?, is_private(row, &url)?))
     })
-}
-
-fn set_private(
-    tx: &Transaction,
-    feed: Uuid,
-    private: Option<bool>,
-    now: &Time,
-) -> rusqlite::Result<usize> {
-    tx.execute(
-        "UPDATE subscription SET
-             private = ?3, updated_at = ?2, device_id = (SELECT id FROM device)
-         WHERE feed_id = ?1",
-        params![Id(feed), now, private],
-    )
-}
-
-/// Does nothing for a feed that is not followed.
-fn unfollow(tx: &Transaction, feed: Uuid, now: &Time) -> rusqlite::Result<usize> {
-    tx.execute(
-        "UPDATE subscription SET
-             deleted_at = ?2, updated_at = ?2, device_id = (SELECT id FROM device)
-         WHERE feed_id = ?1 AND deleted_at IS NULL",
-        params![Id(feed), now],
-    )
 }
 
 /// Gives a feed that was just added the choices and the places of another. They stay with that one too.

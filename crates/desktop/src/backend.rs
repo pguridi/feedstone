@@ -26,7 +26,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::{
-    api::{self, ArticleView, ErrorCode, FeedInfo, LookEntry, PageError, Replacement},
+    api::{self, ArticleView, ErrorCode, FeedInfo, LookEntry, PageError},
     catch_up::CatchUp,
     changes,
     dialogs::{Dialogs, Native, Patient, Question},
@@ -256,11 +256,7 @@ impl Backend {
         };
         let feeds = feeds.into_iter().map(|feed| {
             let other = others.remove(&feed.feed.id);
-            let mut feed = FeedInfo::from(feed);
-            if let Some(stopped) = &mut feed.stopped {
-                stopped.replacement = other.map(Replacement::from);
-            }
-            feed
+            FeedInfo::with_other(feed, other)
         });
         Ok(feeds.collect())
     }
@@ -317,8 +313,14 @@ impl Backend {
     }
 
     pub(crate) fn feed(&self, id: Uuid) -> Result<FeedInfo, ErrorCode> {
-        let (mut feeds, id) = (self.feeds()?.into_iter(), id.to_string());
-        feeds.find(|feed| feed.id == id).ok_or(ErrorCode::NotFound)
+        let mut feeds = self.store.feed_infos()?.into_iter();
+        let feed = feeds.find(|info| info.feed.id == id);
+        let feed = feed.ok_or(ErrorCode::NotFound)?;
+        let other = match feed.stopped {
+            Some(_) => self.store.replacement(id)?,
+            None => None,
+        };
+        Ok(FeedInfo::with_other(feed, other))
     }
 
     /// Answers with what is stored and marks it read. When that is an excerpt, or lacks

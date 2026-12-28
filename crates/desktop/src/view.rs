@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use feedstone_core::{
     blocks::{Block, BlockKind, Inline, VideoRef},
+    catalogue::CatalogueFeed,
     extract::metadata::{ArticleDate, Sourced},
     fetch::is_web,
     home,
@@ -16,7 +17,7 @@ use uuid::Uuid;
 
 use crate::api::{
     ArticleSource, ArticleView, Card, Comment, Episode, ErrorCode, FeedInfo, Home, Instead,
-    ListPage, Missing, Page, PageError, Reason, Stopped, TreeNode, Unread,
+    ListPage, Missing, Page, PageError, Reason, Replacement, Stopped, TreeNode, Unread,
 };
 use crate::images::hash_of;
 
@@ -285,7 +286,7 @@ impl From<store::FeedInfo> for FeedInfo {
         let stopped = info.stopped.map(|stopped| Stopped {
             since: stopped.since.to_string(),
             can_look: info.site.as_ref().is_some_and(may_ask_site),
-            // Another question to the store: see `Backend::feeds`.
+            // See `with_other`.
             replacement: None,
         });
         let is_hidden = info.private || info.at_home;
@@ -311,6 +312,17 @@ impl From<store::FeedInfo> for FeedInfo {
             last_error: info.last_error.map(ErrorCode::from),
             stopped,
         }
+    }
+}
+
+impl FeedInfo {
+    /// With the feed of the catalogue that can take its place, if it has stopped.
+    pub fn with_other(info: store::FeedInfo, other: Option<&CatalogueFeed>) -> Self {
+        let mut feed = FeedInfo::from(info);
+        if let Some(stopped) = &mut feed.stopped {
+            stopped.replacement = other.map(Replacement::from);
+        }
+        feed
     }
 }
 

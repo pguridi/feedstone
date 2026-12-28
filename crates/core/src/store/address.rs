@@ -8,7 +8,7 @@ use url::Url;
 use uuid::Uuid;
 
 use super::articles::update_lists;
-use super::feeds::address;
+use super::feeds::{address, unfollow};
 use super::position::between;
 use super::{Id, Store, StoreError, Time, collect_readable, merge, or_missing, search};
 use crate::fetch::is_web;
@@ -149,12 +149,7 @@ fn merge_feeds(tx: &Transaction, feed: Uuid, other: Uuid) -> Result<(), StoreErr
     )?;
     move_places(tx, feed, other, &now)?;
     move_articles(tx, feed, other)?;
-    tx.execute(
-        "UPDATE subscription SET
-             deleted_at = ?2, updated_at = ?2, device_id = (SELECT id FROM device)
-         WHERE feed_id = ?1",
-        params![Id(feed), now],
-    )?;
+    unfollow(tx, feed, &now)?;
     search::renamed(tx, other)?;
     Ok(())
 }

@@ -8,7 +8,7 @@ use std::{
 
 use feedstone_core::{
     catalogue::{CatalogueFeed, feeds},
-    pipeline::{Look, PipelineError},
+    pipeline::{Look, PipelineError, Refresher},
     store::Replaced,
 };
 use jiff::Timestamp;
@@ -126,6 +126,11 @@ pub(crate) struct Replacing {
     done: Mutex<HashMap<Uuid, Replaced>>,
 }
 
+async fn entries(refresher: &Refresher, feed: &Url) -> Result<Vec<LookEntry>, PipelineError> {
+    let look = refresher.look(feed).await?;
+    Ok(look.entries.into_iter().map(LookEntry::from).collect())
+}
+
 impl From<&CatalogueFeed> for Replacement {
     /// With the host that the catalogue shows too.
     fn from(feed: &CatalogueFeed) -> Self {
@@ -157,10 +162,7 @@ impl Backend {
     pub async fn look_at_catalogue(&self, id: &str) -> Answer<Vec<LookEntry>> {
         let feed = feeds().iter().find(|feed| feed.id == id);
         let feed = feed.ok_or(ErrorCode::NotFound)?;
-        let ask = async {
-            let look = self.refresher.look(&feed.url).await?;
-            Ok(look.entries.into_iter().map(LookEntry::from).collect())
-        };
+        let ask = entries(&self.refresher, &feed.url);
         self.looks.look(&feed.id, ask).await
     }
 
@@ -183,7 +185,7 @@ impl Backend {
     /// counts.
     pub async fn replace_feed(self: &Arc<Self>, id: &str, link: &str) -> Answer<api::Replaced> {
         let old = parse_id(id)?;
-        let known = self.store.replacements()?.remove(&old);
+        let known = self.store.replacement(old)?;
         let found = lock(&self.replacing.found).get(&old).cloned();
         let mut offered = known.map(|feed| feed.url.clone()).into_iter().chain(found);
         let link = offered.find(|offered| offered.as_str() == link);
@@ -216,12 +218,7 @@ impl Backend {
 mod tests {
     use std::{collections::HashSet, path::PathBuf};
 
-    use feedstone_core::{
-        fetch::Fetcher,
-        pipeline::{Pace, Refresher},
-        sources::Sources,
-        store::Store,
-    };
+    use feedstone_core::{fetch::Fetcher, pipeline::Pace, sources::Sources, store::Store};
     use tokio::task::JoinSet;
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
 
@@ -267,11 +264,7 @@ mod tests {
 
         async fn look(&self, id: &'static str) -> Answer<Vec<LookEntry>> {
             let feed = format!("{}/{id}", self.server.uri()).parse().unwrap();
-            let ask = async {
-                let look = self.refresher.look(&feed).await?;
-                Ok(look.entries.into_iter().map(LookEntry::from).collect())
-            };
-            self.looks.look(id, ask).await
+            self.looks.look(id, entries(&self.refresher, &feed)).await
         }
 
         async fn hits(&self) -> usize {

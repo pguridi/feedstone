@@ -516,12 +516,12 @@ impl Refresher {
                     let is_at_home = blocking(|| self.store.homes())?;
                     let outside = probes.iter().filter(|next| !is_at_home(&next.feed.url));
                     tries = tries.saturating_sub(outside.count());
-                    let mut before = HashMap::new();
+                    let mut before = Vec::new();
                     for next in probes {
                         let feed = next.feed.id;
                         // One that cannot be read counts as none in a refresh, too.
                         let state = blocking(|| self.store.fetch_state(feed)).unwrap_or_default();
-                        before.insert(feed, state);
+                        before.push((feed, state));
                         self.start(next, &mut asks, &mut asking, run);
                     }
                     let mut probed = Vec::new();
@@ -533,11 +533,9 @@ impl Refresher {
                     }
                     if is_online {
                         // Like a witness, they were asked only for others, and it was not the network.
-                        for (feed, _) in probed {
+                        for (feed, state) in before {
                             asking.signs.remove(&feed);
-                            if let Some(before) = before.remove(&feed) {
-                                blocking(|| take_back(feed, before, &self.store));
-                            }
+                            blocking(|| take_back(feed, state, &self.store));
                         }
                     } else {
                         unreached.extend(probed);

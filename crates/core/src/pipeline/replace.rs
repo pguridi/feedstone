@@ -1,15 +1,15 @@
 //! Another feed for one that stopped.
 
-use tokio::task::spawn_blocking;
 use url::Url;
 use uuid::Uuid;
 
-use super::subscribe::{MAX_CANDIDATES, Subscriber, named_feeds};
+use super::refresh::save_feed;
+use super::stopped::may_work_later;
+use super::subscribe::{MAX_CANDIDATES, feeds_on};
 use super::{Asker, Look, PipelineError, Refresher, blocking};
-use crate::fetch::FetchError;
 use crate::sources::discover::Found;
 use crate::sources::is_closed_page;
-use crate::store::{Replaced, StoreError, is_spelling_of};
+use crate::store::{Replaced, StoreError, is_spelling_of, own_title};
 
 /// Whether `Refresher::find_on_site` may ask this site.
 pub fn may_ask_site(site: &Url) -> bool {
@@ -25,7 +25,7 @@ impl Refresher {
         let mut stopped = feeds.into_iter().filter(|feed| feed.stopped.is_some());
         let dead = stopped.find(|feed| feed.feed.id == dead);
         let dead = dead.ok_or(StoreError::NotFound)?;
-        let site = dead.site.ok_or(StoreError::NotFound)?;
+        let site = dead.site.filter(may_ask_site).ok_or(StoreError::NotFound)?;
         let can_replace = |link: &Url| {
             let is_less_safe = dead.feed.url.scheme() == "https" && link.scheme() != "https";
             !is_less_safe && !is_spelling_of(link, &dead.feed.url)
@@ -35,8 +35,7 @@ impl Refresher {
             Err((_, Some(page))) => page,
             Err((error, None)) => return Err(error),
         };
-        let found = spawn_blocking(move || named_feeds(&page)).await;
-        let Found { mut all, named, .. } = found.unwrap_or_else(|_| Ok(Found::default()))?;
+        let Found { mut all, named, .. } = feeds_on(page).await?;
         all.truncate(named);
         all.retain(can_replace);
         let mut reason = None;
@@ -68,24 +67,21 @@ impl Refresher {
             Some(there) => there.feed.url,
             None => link.clone(),
         };
-        if self.pace.is_paused(&link, None) || blocking(|| self.wants_pause(&link))? {
-            return Err(FetchError::Status(429).into());
-        }
+        // Only a feed: a page there may name another one than the user saw.
+        let asked = self.ask_once(&link).await;
+        let (parsed, response, turn) = asked.map_err(|(error, _)| error)?;
         let asker = Asker::new(&self.fetcher, &self.sources, &self.pace, &self.store);
-        let replaced = Subscriber::new(asker, None, None).replace(old, &link).await;
-        if let Err(PipelineError::Fetch(error)) = &replaced {
-            self.rest(&link, error);
-        }
-        replaced
+        // As in a refresh, the turn is held until all is saved, unless more was asked.
+        let (parsed, _turn) = asker.add_more(&link, parsed, turn).await;
+        blocking(|| {
+            let s = &self.store;
+            let link = s.address_to_add(&link, &response.final_url)?;
+            let title = own_title(&parsed.title, &link);
+            let replaced = s.replace_feed(old, &link, &title, parsed.site.as_ref())?;
+            // The place is taken now. If this fails, the next refresh brings the articles.
+            let started = s.fetch_state(replaced.new).unwrap_or_default();
+            let _ = save_feed(replaced.new, &started, parsed, &response, s);
+            Ok(replaced)
+        })
     }
-}
-
-/// Whether a failure may be only of this moment.
-fn may_work_later(error: &PipelineError) -> bool {
-    matches!(
-        error,
-        PipelineError::Fetch(
-            FetchError::Network | FetchError::Timeout | FetchError::Status(429 | 500..=599)
-        )
-    )
 }

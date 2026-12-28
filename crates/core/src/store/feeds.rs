@@ -199,12 +199,10 @@ impl Store {
     /// Unsubscribes from a feed. Its articles leave Home, and the saved ones stay in the saved
     /// list. Everything is kept for `restore_feed`.
     pub fn remove_feed(&self, id: Uuid) -> Result<(), StoreError> {
-        self.change_subscription(
-            "UPDATE subscription SET
-                 deleted_at = ?2, updated_at = ?2, device_id = (SELECT id FROM device)
-             WHERE feed_id = ?1 AND deleted_at IS NULL",
-            params![Id(id), Time(Timestamp::now())],
-        )
+        match unfollow(&self.conn(), id, &Time(Timestamp::now()))? {
+            0 => Err(StoreError::NotFound),
+            _ => Ok(()),
+        }
     }
 
     /// Undoes `remove_feed`. The feed has its importance again. One that is not removed stays as it
@@ -258,12 +256,7 @@ impl Store {
         feeds.push(id);
         let now = Time(Timestamp::now());
         for feed in feeds {
-            tx.execute(
-                "UPDATE subscription SET
-                     private = ?3, updated_at = ?2, device_id = (SELECT id FROM device)
-                 WHERE feed_id = ?1",
-                params![Id(feed), now, private],
-            )?;
+            set_private(&tx, feed, Some(private), &now)?;
         }
         tx.commit()?;
         Ok(())
@@ -551,6 +544,31 @@ fn removed_spellings(conn: &Connection, feed: Uuid) -> rusqlite::Result<Vec<Uuid
     Ok(collect_readable(removed)?.0.into_iter().flatten().collect())
 }
 
+/// `None` is until the user decides.
+pub(super) fn set_private(
+    conn: &Connection,
+    feed: Uuid,
+    private: Option<bool>,
+    now: &Time,
+) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE subscription SET
+             private = ?3, updated_at = ?2, device_id = (SELECT id FROM device)
+         WHERE feed_id = ?1",
+        params![Id(feed), now, private],
+    )
+}
+
+/// Unsubscribes from a feed, and does nothing for one that is not followed. Tells how many it were.
+pub(super) fn unfollow(conn: &Connection, feed: Uuid, now: &Time) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE subscription SET
+             deleted_at = ?2, updated_at = ?2, device_id = (SELECT id FROM device)
+         WHERE feed_id = ?1 AND deleted_at IS NULL",
+        params![Id(feed), now],
+    )
+}
+
 /// `Store::restore_feed` for code that has the connection already.
 pub(super) fn restore_feed(conn: &Connection, id: Uuid) -> Result<(), StoreError> {
     change_subscription(
@@ -600,7 +618,7 @@ pub(super) fn address(conn: &Connection, feed: Uuid) -> rusqlite::Result<Option<
 }
 
 /// Never more of the address than its host, because the rest may hold a token.
-pub(super) fn own_title(title: &str, url: &Url) -> String {
+pub(crate) fn own_title(title: &str, url: &Url) -> String {
     match title {
         "" => url.host_str().unwrap_or_default(),
         title => title,

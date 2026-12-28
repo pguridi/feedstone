@@ -9,10 +9,10 @@ use url::Url;
 
 use super::refresh::{Refresher, is_paused};
 use super::subscribe::NoFeed;
-use super::{Asker, PipelineError, blocking, successful};
+use super::{Asker, PipelineError, Turn, blocking, successful};
 use crate::blocks::plain_text;
 use crate::extract::metadata::{date_of, sort_date};
-use crate::fetch::FetchError;
+use crate::fetch::{FetchError, Response};
 use crate::sources::{ParsedFeed, ParsedItem, is_closed_page};
 use crate::store::{StoreError, is_spelling_of, start_of_descriptions, start_of_words};
 
@@ -49,6 +49,17 @@ impl Refresher {
 
     /// The same, but whatever answered instead of a feed comes with the error.
     pub(super) async fn look_at(&self, feed: &Url) -> Result<Look, NoFeed> {
+        let (parsed, _, _turn) = self.ask_once(feed).await?;
+        Ok(blocking(|| {
+            Look::new(feed.clone(), parsed, Timestamp::now())
+        }))
+    }
+
+    /// Asks a feed as `look` says. The turn is to be held until the answer is used.
+    pub(super) async fn ask_once(
+        &self,
+        feed: &Url,
+    ) -> Result<(ParsedFeed, Arc<Response>, Turn<'_>), NoFeed> {
         let failed = |error: PipelineError| (error, None);
         if is_closed_page(feed) {
             return Err(failed(PipelineError::PagesNotAllowed));
@@ -72,15 +83,13 @@ impl Refresher {
             failed(error.into())
         })?);
         match asker.read(feed, &answer, &mut turn).await {
-            Ok(parsed) => Ok(blocking(|| {
-                Look::new(feed.clone(), parsed, Timestamp::now())
-            })),
+            Ok(parsed) => Ok((parsed, answer, turn)),
             Err(error) => Err((error.into(), Some(answer))),
         }
     }
 
     /// Lets the host of a link rest when it had too many requests, unless it said for how long.
-    pub(super) fn rest(&self, link: &Url, error: &FetchError) {
+    fn rest(&self, link: &Url, error: &FetchError) {
         if *error == FetchError::Status(429) && !self.pace.is_paused(link, None) {
             self.pace.pause(link, REST);
         }
@@ -88,7 +97,7 @@ impl Refresher {
 
     /// Whether the feed is followed, in any spelling of its address, and its server asked for a pause,
     /// maybe before the app started.
-    pub(super) fn wants_pause(&self, link: &Url) -> Result<bool, StoreError> {
+    fn wants_pause(&self, link: &Url) -> Result<bool, StoreError> {
         let now = Timestamp::now();
         let feeds = self.store.feeds()?.into_iter();
         let mut same = feeds.filter(|feed| is_spelling_of(&feed.url, link));
@@ -135,7 +144,7 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
-    use crate::fetch::{Fetcher, Response};
+    use crate::fetch::Fetcher;
     use crate::pipeline::Pace;
     use crate::sources::{FeedSource, Sources};
     use crate::store::Store;
