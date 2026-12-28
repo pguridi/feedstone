@@ -16,30 +16,15 @@ async function show(changes: Partial<FeedInfo>, interval: Settings["interval"] =
   return container;
 }
 
-test.each([
-  ["en", 30, "Every 30 minutes, automatic"],
-  ["en", 47, "Every 47 minutes, automatic"],
-  ["en", 60, "Every hour, automatic"],
-  ["en", 61, "Every hour, automatic"],
-  ["en", 90, "Every 1.5 hours, automatic"],
-  ["en", 1440, "Every 24 hours, automatic"],
-  ["es", 30, "Cada 30 minutos, automático"],
-  ["es", 90, "Cada 1,5 horas, automático"],
-  ["pt", 60, "A cada hora, automático"],
-  ["pt", 300, "A cada 5 horas, automático"],
-] as const)("in %s, %i minutes is %j", async (language, checkedEvery, text) => {
-  await i18n.changeLanguage(language);
-  expect(await show({ checkedEvery })).toHaveTextContent(text);
-});
-
-test("only an interval that is measured is called automatic", async () => {
-  expect(await show({ interval: "h3", checkedEvery: 180 })).toHaveTextContent(/^Every 3 hours$/);
-  expect(await show({ interval: null, checkedEvery: 180 }, "h3")).toHaveTextContent(/^Every 3 hours$/);
-  expect(await show({ interval: "automatic", checkedEvery: 45 }, "h3")).toHaveTextContent(/^Every 45 minutes, automatic$/);
+test("only an interval that somebody chose is shown", async () => {
+  expect(await show({ interval: "h3" })).toHaveTextContent(/^Every 3 hours$/);
+  expect(await show({ interval: null }, "h3")).toHaveTextContent(/^Every 3 hours$/);
+  expect(await show({ interval: "automatic" }, "h3")).toBeEmptyDOMElement();
+  expect(await show({ interval: null })).toBeEmptyDOMElement();
 });
 
 test("a new choice shows before the store has answered with its minutes", async () => {
-  expect(await show({ interval: "h12", checkedEvery: 30 })).toHaveTextContent(/^Every 12 hours$/);
+  expect(await show({ interval: "h12" })).toHaveTextContent(/^Every 12 hours$/);
 });
 
 test.each([

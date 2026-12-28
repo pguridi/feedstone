@@ -4,7 +4,6 @@ import type { FeedInfo } from "../api";
 import { toErrorCode } from "../api/errors";
 import { useSettings } from "../settings/context";
 import { domainOf } from "./address";
-import { intervalText } from "./interval";
 import { nameOf } from "./name";
 
 /** Making one is slow, and a list may need many. */
@@ -26,19 +25,25 @@ function pauseEnd(until: string | null, language: string): string | null {
 export function FeedDetails({ feed }: { feed: FeedInfo }) {
   const { t, i18n } = useTranslation();
   const { settings } = useSettings();
-  const { interval, checkedEvery, pausedUntil, lastError } = feed;
+  const { interval, pausedUntil, lastError } = feed;
   const domain = domainOf(feed.site);
+  const site = domain !== nameOf(feed, t) && domain;
+  // The usual says nothing.
+  const chosen = interval ?? settings?.interval ?? "automatic";
+  const every = chosen !== "automatic" && t(`settings.interval.${chosen}`);
   const time = pauseEnd(pausedUntil, i18n.language);
   return (
     <>
-      <p className="flex flex-wrap gap-x-2.5 text-xs text-muted-foreground">
-        {domain && domain !== nameOf(feed, t) && <bdi className="max-w-full truncate">{domain}</bdi>}
-        <bdi>{intervalText(interval ?? settings?.interval, checkedEvery, t)}</bdi>
-        {feed.private && (
-          <bdi className="flex items-center gap-1"><LockIcon aria-hidden className="size-3" />{t("feeds.menu.private")}</bdi>
-        )}
-        {time && <bdi>{t("feeds.paused", { time })}</bdi>}
-      </p>
+      {(site || every || feed.private || time) && (
+        <p className="flex flex-wrap gap-x-2.5 text-xs text-muted-foreground">
+          {site && <bdi className="max-w-full truncate">{site}</bdi>}
+          {every && <bdi>{every}</bdi>}
+          {feed.private && (
+            <bdi className="flex items-center gap-1"><LockIcon aria-hidden className="size-3" />{t("feeds.menu.private")}</bdi>
+          )}
+          {time && <bdi>{t("feeds.paused", { time })}</bdi>}
+        </p>
+      )}
       {lastError && (
         <p dir={i18n.dir()} className="mt-1 flex gap-1.5 text-xs text-pretty text-muted-foreground">
           <TriangleAlertIcon aria-hidden className="mt-0.5 size-3 shrink-0" />
