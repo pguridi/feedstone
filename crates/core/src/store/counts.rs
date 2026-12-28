@@ -19,7 +19,7 @@ pub struct Unread {
 
 impl Store {
     pub fn unread(&self) -> Result<Unread, StoreError> {
-        let conn = self.conn();
+        let conn = self.counts();
         let mut statement = conn.prepare_cached(
             "SELECT feed_id, (
                  SELECT count(DISTINCT item.article_id)

@@ -551,14 +551,6 @@ fn unread_articles_are_counted_for_each_feed() {
 // What later tasks fill. Whoever fills it removes the test of their task.
 
 #[test]
-fn until_task_7_a_search_finds_nothing() {
-    let t = TestStore::new();
-    t.created(item(t.feed("a"), "one"));
-    let query = Query::parse("one").unwrap();
-    assert_eq!(t.store.search(&query, None).unwrap(), Page::default());
-}
-
-#[test]
 fn until_task_9_there_are_no_folders_and_lists() {
     let t = TestStore::new();
     let (first, second) = (t.feed("b"), t.feed("a"));

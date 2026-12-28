@@ -297,7 +297,8 @@ impl Store {
         let stored: Vec<_> = saved.iter().filter_map(Saved::article).collect();
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        merge::place(&tx, feed, &stored)?;
+        // Later, because hundreds can come together at once, and everything waits for the store.
+        search::mark(&tx, &merge::place(&tx, feed, &stored)?)?;
         tx.commit()?;
         Ok(saved)
     }
@@ -510,7 +511,7 @@ impl Store {
         }
         // Last, because the names and the site-wide tags of its feeds come through its items.
         if is_written {
-            index(&tx, id)?;
+            search::index(&tx, id)?;
         }
         tx.commit()?;
         Ok(saved)
@@ -542,10 +543,12 @@ impl Store {
         };
         save_version(&tx, article, ContentSource::Page, &version)?;
         merge::page_changed(&tx, article)?;
-        if let Some(feed) = feed_of(&tx, article)? {
-            merge::place(&tx, feed, &[article])?;
-        }
-        index(&tx, article)?;
+        let mut changed = match feed_of(&tx, article)? {
+            Some(feed) => merge::place(&tx, feed, &[article])?,
+            None => BTreeSet::new(),
+        };
+        changed.insert(article);
+        search::index_all(&tx, &changed)?;
         tx.commit()?;
         Ok(())
     }
@@ -573,18 +576,14 @@ impl Store {
 }
 
 /// `Store::article` for code that has the connection already, such as inside a transaction.
-#[expect(dead_code, reason = "used once articles are indexed")]
 pub(super) fn read(conn: &Connection, id: Uuid) -> Result<Option<Article>, StoreError> {
     Ok(stored(conn, id)?.map(Stored::combine))
 }
 
-/// Indexes an article whose content changed, and the lead that shows it.
-fn index(tx: &Transaction, id: Uuid) -> Result<(), StoreError> {
-    let lead = merge::lead(tx, id)?;
-    if lead != id {
-        search::index(tx, lead)?;
-    }
-    search::index(tx, id)
+/// An article as it would be shown without the others of its group.
+pub(super) fn read_alone(conn: &Connection, id: Uuid) -> Result<Option<Article>, StoreError> {
+    let lead = merge::lead(conn, id)?;
+    Ok(stored_as(conn, lead, &[id], Shown::alone(id))?.map(Stored::combine))
 }
 
 /// What all items of one document share while they are saved.
@@ -616,6 +615,15 @@ fn stored(conn: &Connection, id: Uuid) -> Result<Option<Stored>, StoreError> {
     let lead = merge::lead(conn, id)?;
     let members = merge::members(conn, lead)?;
     let shown = merge::stored_choice(conn, lead, &members)?;
+    stored_as(conn, lead, &members, shown)
+}
+
+fn stored_as(
+    conn: &Connection,
+    lead: Uuid,
+    members: &[Uuid],
+    shown: Shown,
+) -> Result<Option<Stored>, StoreError> {
     let id = shown.article;
     let Some(mut feed) = version(conn, id, ContentSource::Feed)? else {
         return Ok(None);
@@ -643,7 +651,7 @@ fn stored(conn: &Connection, id: Uuid) -> Result<Option<Stored>, StoreError> {
     let items = items.collect::<rusqlite::Result<Vec<_>>>()?;
     let mut no_pages = false;
     for (member, item) in members.iter().zip(&items) {
-        no_pages |= item.no_pages && merge::may_forbid_pages(conn, *member, &members)?;
+        no_pages |= item.no_pages && merge::may_forbid_pages(conn, *member, members)?;
     }
     let place = members.iter().position(|member| *member == id);
     let newest = items[place.unwrap_or_default()].clone();
@@ -839,15 +847,6 @@ fn card(
     let id = row.get::<_, Id>("id")?.0;
     let members = merge::members(conn, id)?;
     let shown = merge::stored_choice(conn, id, &members)?;
-    let mut tags = match shown.how {
-        Use::PageAlone => vec![],
-        Use::Own | Use::Excerpt => tags(conn, shown.article, ContentSource::Feed)?,
-    };
-    // Those of a damaged page come back when it is loaded again.
-    let page = readable(self::tags(conn, shown.article, ContentSource::Page))?.unwrap_or_default();
-    if !page.is_empty() && shows_page(conn, shown.article)? {
-        tags.extend(page);
-    }
     Ok(ArticleSummary {
         id,
         title: row.get("title")?,
@@ -859,14 +858,28 @@ fn card(
         done: row.get("done")?,
         // The feed may have lost its importance since it was picked.
         reason: (list == List::Priority && row.get("important")?).then_some(Reason::ImportantFeed),
-        tags: without_site_wide(
-            conn,
-            feed_of(conn, shown.article)?.as_slice(),
-            tags,
-            site_wide,
-        )?,
+        tags: shown_tags(conn, &shown, site_wide)?,
         feeds: feeds_of(conn, id)?,
     })
+}
+
+/// The tags in `Article`, without reading its texts. `site_wide` is as in `without_site_wide`.
+pub(super) fn shown_tags(
+    conn: &Connection,
+    shown: &Shown,
+    site_wide: &mut HashMap<Uuid, HashSet<String>>,
+) -> rusqlite::Result<Vec<PublisherTag>> {
+    let mut tags = match shown.how {
+        Use::PageAlone => vec![],
+        Use::Own | Use::Excerpt => tags(conn, shown.article, ContentSource::Feed)?,
+    };
+    // Those of a damaged page come back when it is loaded again.
+    let page = readable(self::tags(conn, shown.article, ContentSource::Page))?.unwrap_or_default();
+    if !page.is_empty() && shows_page(conn, shown.article)? {
+        tags.extend(page);
+    }
+    let feed = feed_of(conn, shown.article)?;
+    without_site_wide(conn, feed.as_slice(), tags, site_wide)
 }
 
 /// The title as compared between items, or `None` when nothing is left of it.
@@ -1217,7 +1230,7 @@ fn save_version(
     update_lists(tx, &BTreeSet::from([id]))
 }
 
-fn is_saved(conn: &Connection, id: Uuid) -> rusqlite::Result<bool> {
+pub(super) fn is_saved(conn: &Connection, id: Uuid) -> rusqlite::Result<bool> {
     conn.prepare_cached("SELECT saved FROM article_card WHERE id = ?1")?
         .query_row([Id(merge::lead(conn, id)?)], |row| row.get(0))
 }
@@ -1311,7 +1324,7 @@ pub(super) fn update_lists(tx: &Transaction, articles: &BTreeSet<Uuid>) -> Resul
 }
 
 /// What an article says by itself, without the others of its group.
-fn own_metadata(conn: &Connection, id: Uuid) -> rusqlite::Result<Metadata> {
+pub(super) fn own_metadata(conn: &Connection, id: Uuid) -> rusqlite::Result<Metadata> {
     let (entry, feed) = metadata(conn, id, ContentSource::Feed)?.unwrap_or_default();
     Ok(match metadata(conn, id, ContentSource::Page)? {
         Some((loaded_for, page)) if entry.shows_page_of(&loaded_for) => {

@@ -175,7 +175,7 @@ fn move_articles(tx: &Transaction, feed: Uuid, other: Uuid) -> Result<(), StoreE
         move_item.execute(params![old.row, Id(other)])?;
         moved.push(old.article);
     }
-    merge::place(tx, other, &moved)
+    search::mark(tx, &merge::place(tx, other, &moved)?)
 }
 
 /// What tells an item of a feed from the others. An article can have several, because feeds change

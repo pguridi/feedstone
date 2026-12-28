@@ -70,6 +70,13 @@ impl TestStore {
         self.sql().execute_batch("DROP TRIGGER stop").unwrap();
     }
 
+    /// Where an article leads, as it is stored: see 009.
+    fn place_of(&self, id: Uuid) -> String {
+        let sql = "SELECT page_key FROM article WHERE id = ?1";
+        let place = self.sql().query_row(sql, [id.as_bytes()], |row| row.get(0));
+        place.unwrap()
+    }
+
     fn home(&self) -> Home {
         self.store.home(Timestamp::now(), TODAY, None).unwrap()
     }
@@ -2435,6 +2442,12 @@ fn a_story_that_moves_does_not_forget_an_edit() {
         t.store
             .save_item(of_news("https://news.example/moved"))
             .unwrap();
+        // It went along, and still waits for its own edit.
+        assert_eq!(
+            t.place_of(other),
+            format!("?!{}", t.place_of(story)),
+            "{is_newer} {has_third}"
+        );
         catch_up(&t.store, 200);
         assert_eq!(t.cards().len(), 2, "{is_newer} {has_third}");
         let sources = t.article(story).sources.len();

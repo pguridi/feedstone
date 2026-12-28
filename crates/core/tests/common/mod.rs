@@ -48,8 +48,8 @@ impl TestStore {
         Connection::open(self.folder.join("test.db")).unwrap()
     }
 
-    #[allow(dead_code, reason = "not every test uses it")]
     /// Changes the file from outside the app, as damage or another version of the app could.
+    #[allow(dead_code, reason = "not every test uses it")]
     pub fn change(&self, sql: &str) {
         assert!(self.sql().execute(sql, []).unwrap() > 0, "{sql}");
     }
@@ -86,10 +86,12 @@ pub fn page(loaded_for: FeedVersion) -> NewPage {
     }
 }
 
-/// Takes back migration 9. The view is only there to be dropped again.
-macro_rules! take_back_9 {
+/// Takes back migrations 9 and later. The view is only there to be dropped again.
+macro_rules! take_back_9_and_later {
     () => {
         "
+    DROP TABLE search_index;
+    DROP TABLE search_row;
     DROP VIEW article_card;
     DROP INDEX article_by_page;
     DROP INDEX article_by_lead;
@@ -103,12 +105,12 @@ macro_rules! take_back_9 {
 }
 
 #[allow(dead_code, reason = "not every test uses it")]
-pub const BACK_TO_VERSION_8: &str = concat!(take_back_9!(), "PRAGMA user_version = 8;");
+pub const BACK_TO_VERSION_8: &str = concat!(take_back_9_and_later!(), "PRAGMA user_version = 8;");
 
 /// Takes back migrations 5 and later, as a database of version 4 had none of them.
 #[allow(dead_code, reason = "not every test uses it")]
 pub const BACK_TO_VERSION_4: &str = concat!(
-    take_back_9!(),
+    take_back_9_and_later!(),
     "
     DROP TABLE allowed_host;
     DROP TABLE folder_feed;

@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use jiff::Timestamp;
 use rusqlite::config::DbConfig;
 use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef};
-use rusqlite::{Connection, ErrorCode, Row, RowIndex, ffi};
+use rusqlite::{Connection, ErrorCode, OpenFlags, Row, RowIndex, ffi};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use url::Url;
@@ -45,6 +45,9 @@ pub use lists::ListId;
 /// How long `open` waits for another process that is creating the database. The same as the wait
 /// of `rusqlite` for any other lock.
 const MAX_WAIT: Duration = Duration::from_secs(5);
+
+/// How large the file beside the database, with the recent changes, may stay once nobody reads them.
+const MAX_JOURNAL: i64 = 16 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -86,8 +89,12 @@ pub struct Skipped {
     pub feeds: usize,
 }
 
-/// The database. Its methods block, and run one at a time.
+/// The database. Its methods block, and run one at a time, except `search` and `unread`: these have
+/// connections of their own, which only read, so that nothing waits for them.
 pub struct Store {
+    searches: search::Searches,
+    counts: Mutex<Connection>,
+    /// After the others, so that it is closed last: only one that can write tidies up the files.
     conn: Mutex<Connection>,
     skipped_articles: AtomicUsize,
     skipped_feeds: AtomicUsize,
@@ -102,11 +109,9 @@ impl Store {
     fn open_with(path: &Path, migrations: &[&str]) -> Result<Store, StoreError> {
         make_private(path);
         let mut conn = Connection::open(path)?;
-        // Room for every statement of this module. The default is 16.
-        conn.set_prepared_statement_cache_capacity(64);
-        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
-        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
+        configure(&conn)?;
         use_wal(&conn)?;
+        conn.pragma_update(None, "journal_size_limit", MAX_JOURNAL)?;
         // Off while migrating, because rebuilding a table would delete the rows that refer to it.
         conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_FKEY, false)?;
         migrations::migrate(&mut conn, path, migrations)?;
@@ -116,6 +121,8 @@ impl Store {
             [Id(Uuid::now_v7())],
         )?;
         Ok(Store {
+            searches: search::Searches::new(open_reader(path)?),
+            counts: Mutex::new(open_reader(path)?),
             conn: Mutex::new(conn),
             skipped_articles: AtomicUsize::new(0),
             skipped_feeds: AtomicUsize::new(0),
@@ -130,16 +137,43 @@ impl Store {
         }
     }
 
-    /// Waits for the call that runs now, and lets no other start while the result lives. For the
-    /// moment before the app ends.
+    /// Waits for the call that runs now, and lets no other start while the result lives, except those
+    /// that only read. For the moment before the app ends.
     pub fn hold(&self) -> impl Drop + '_ {
         self.conn()
     }
 
     fn conn(&self) -> MutexGuard<'_, Connection> {
-        // A panic elsewhere left no half-made change: an open transaction rolls back.
-        self.conn.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.conn)
     }
+
+    /// The connection for `unread`. It cannot write.
+    fn counts(&self) -> MutexGuard<'_, Connection> {
+        lock(&self.counts)
+    }
+}
+
+/// A panic elsewhere left no half-made change: an open transaction rolls back.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What every connection has.
+fn configure(conn: &Connection) -> rusqlite::Result<()> {
+    // Room for every statement of this module. The default is 16.
+    conn.set_prepared_statement_cache_capacity(64);
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
+    Ok(())
+}
+
+/// Opens one more connection to a database that is open, which can only read.
+fn open_reader(path: &Path) -> rusqlite::Result<Connection> {
+    let mut flags = OpenFlags::default();
+    flags.remove(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE);
+    let conn = Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    configure(&conn)?;
+    Ok(conn)
 }
 
 /// Turns on the journal that lets others read during a write. Another process may be creating the
