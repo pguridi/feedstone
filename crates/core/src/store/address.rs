@@ -158,7 +158,7 @@ fn merge_feeds(tx: &Transaction, feed: Uuid, other: Uuid) -> Result<(), StoreErr
 }
 
 /// Moves the articles, with what the user did to them. Where `other` has the same story, its article
-/// gets that instead. The old one stays behind then, and also in doubt, with nothing carried over:
+/// gets that instead, when `merge::replace` allows it. The old one stays behind then, and also in doubt, with nothing carried over:
 /// what was saved is still in Saved.
 fn move_articles(tx: &Transaction, feed: Uuid, other: Uuid) -> Result<(), StoreError> {
     let (olds, news) = (entries(tx, feed)?, entries(tx, other)?);

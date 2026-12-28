@@ -381,7 +381,9 @@ mod tests {
     fn home_reads_little_of_100_000_articles() {
         static TAKEN: AtomicU64 = AtomicU64::new(0);
         let store = TestStore::new();
-        let first = store.add_feed(&"https://feed-1.example/".parse().unwrap(), "Feed", None);
+        let first = store
+            .add_feed(&"https://feed-1.example/".parse().unwrap(), "Feed", None)
+            .unwrap();
         let change = |sql: &str| store.conn().execute_batch(sql).unwrap();
         change(LIBRARY);
         let counting = || {
@@ -405,7 +407,7 @@ mod tests {
         let day = "2026-12-27".parse().unwrap();
         let home = || drop(store.home(now, day, None).unwrap());
         measure("no important feed", 950_000, &home);
-        store.set_feed_important(first.unwrap(), true).unwrap();
+        store.set_feed_important(first, true).unwrap();
         measure("one important feed", 1_150_000, &home);
         change("UPDATE subscription SET important = 1");
         measure("all feeds important", 875_000, &home);

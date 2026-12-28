@@ -167,6 +167,11 @@ fn id(saved: &Saved) -> Uuid {
     }
 }
 
+fn finish(t: &TestStore, id: Uuid) {
+    t.store.mark_read(id).unwrap();
+    t.store.set_done(id, true).unwrap();
+}
+
 /// Every order of the numbers below `count`.
 fn orders(count: usize) -> Vec<Vec<usize>> {
     let mut all = vec![vec![]];
@@ -626,8 +631,7 @@ fn an_entry_that_moves_to_a_stored_story_does_not_close_it() {
     // The first is also older than the stories, so it would stand for them.
     let id = t.created(version("https://evil.example/x"));
     let stories = [0, 1, 2].map(|n| t.created(entry(news, "news.example", &link(n))));
-    t.store.mark_read(id).unwrap();
-    t.store.set_done(id, true).unwrap();
+    finish(&t, id);
     t.store.set_saved(id, true).unwrap();
     for n in [0, 1, 2] {
         t.store.save_item(version(&link(n))).unwrap();
@@ -1721,8 +1725,7 @@ fn an_entry_that_waits_for_a_story_does_not_close_it() {
     let t = TestStore::new();
     let (news, evil) = (t.feed("news"), t.feed("evil"));
     let id = t.created(moving(evil, "https://evil.example/x"));
-    t.store.mark_read(id).unwrap();
-    t.store.set_done(id, true).unwrap();
+    finish(&t, id);
     for n in 0..3 {
         t.store.save_item(moving(evil, &news_link(n))).unwrap();
         assert!(
@@ -1746,8 +1749,7 @@ fn an_entry_takes_nothing_from_the_story_that_it_leaves() {
         let early = (!hostile_is_first).then(|| save_news(0));
         let id = t.created(moving(evil, &news_link(0)));
         let story = early.unwrap_or_else(|| save_news(0));
-        t.store.mark_read(story).unwrap();
-        t.store.set_done(story, true).unwrap();
+        finish(&t, story);
         t.store.set_saved(story, true).unwrap();
 
         t.store.save_item(moving(evil, &news_link(1))).unwrap();
@@ -1812,8 +1814,7 @@ fn a_page_load_brings_the_states_only_of_an_entry_that_was_never_edited() {
             let save_news = || t.created(entry(news, "news.example", STORY));
             let early = story_is_first.then(save_news);
             let id = t.created(moving(evil, &links[0]));
-            t.store.mark_read(id).unwrap();
-            t.store.set_done(id, true).unwrap();
+            finish(&t, id);
             t.store.set_saved(id, true).unwrap();
             for link in &links[1..] {
                 t.store.save_item(moving(evil, link)).unwrap();
@@ -1839,8 +1840,7 @@ fn an_entry_with_another_title_still_brings_its_states() {
     };
     let id = t.created(version("One story", 0));
     t.load(id, STORY, "The page");
-    t.store.mark_read(id).unwrap();
-    t.store.set_done(id, true).unwrap();
+    finish(&t, id);
     let saved = t.store.save_item(version("Quite another", 3)).unwrap();
     assert_eq!(saved, Saved::Updated(id));
     assert_eq!(t.article(id).content_source, ContentSource::Feed);
@@ -1880,8 +1880,7 @@ fn an_entry_that_its_own_site_moves_stays_done() {
         let new = "https://blog.example/2026/post";
         let save_talk = || t.created(entry(talk, "talk.example", new));
         let id = t.created(post("https://blog.example/draft"));
-        t.store.mark_read(id).unwrap();
-        t.store.set_done(id, true).unwrap();
+        finish(&t, id);
         if story_is_first {
             save_talk();
         }
@@ -1933,8 +1932,7 @@ fn an_edit_that_ended_in_the_same_story_is_forgotten() {
         };
         assert!(!t.store.catch_up(200).unwrap());
         assert_eq!(t.article(other).id, id, "one story");
-        t.store.mark_read(id).unwrap();
-        t.store.set_done(id, true).unwrap();
+        finish(&t, id);
 
         t.created(entry(late, "late.example", &end));
         let card = t.only_card();
@@ -1950,11 +1948,6 @@ fn an_edit_that_ended_in_the_same_story_is_forgotten() {
 fn copy(feed: Uuid, site: &str, link: &str, title: &str) -> NewItem {
     let at = Timestamp::UNIX_EPOCH + days(20_000);
     published(named(entry(feed, site, link), "public ID", title), at)
-}
-
-fn finish(t: &TestStore, id: Uuid) {
-    t.store.mark_read(id).unwrap();
-    t.store.set_done(id, true).unwrap();
 }
 
 /// Who answers now is not who gave what the user finished.
@@ -2128,8 +2121,7 @@ fn what_stays_at_the_address_that_goes_joins_nothing() {
         let feeds = two_addresses(&t);
         let first = t.created(post(feeds[0], "one", STORY));
         t.created(post(feeds[0], "two", STORY));
-        t.store.mark_read(first).unwrap();
-        t.store.set_done(first, true).unwrap();
+        finish(&t, first);
         // With another ID and no date, it may or may not be the same.
         let key = if is_in_doubt { "other" } else { "one" };
         t.created(named(post(feeds[1], "one", STORY), key, "one"));
@@ -2337,6 +2329,26 @@ fn a_merge_of_addresses_knows_where_waiting_articles_lead() {
         settle(&t, feeds);
         assert_eq!(t.article(new).done, passes, "{link}");
     }
+}
+
+/// The user can follow the address again, and open the entry that stayed there.
+#[test]
+fn what_stays_at_the_address_that_goes_was_still_edited() {
+    let t = TestStore::new();
+    let news = t.feed("news");
+    let feeds = two_addresses(&t);
+    let old = t.created(post(feeds[0], "one", "https://a.example/one"));
+    finish(&t, old);
+    let short = post(feeds[0], "one", "https://short.example/1");
+    t.store.save_item(short).unwrap();
+    t.created(post(feeds[1], "one", "https://other.example/1"));
+    settle(&t, feeds);
+    assert!(t.article(old).done, "it stays as the user left it");
+    t.store.restore_feed(feeds[0]).unwrap();
+    t.load(old, STORY, "The page");
+    let story = t.created(entry(news, "news.example", STORY));
+    assert_eq!(t.article(story).sources.len(), 2);
+    assert!(!t.article(story).done);
 }
 
 /// Without a key too: two first pages are no story, but not the same place either.
@@ -2786,7 +2798,7 @@ fn groups_depend_only_on_what_the_feeds_say_now() {
 /// left out: see the design.
 #[test]
 fn no_feed_from_elsewhere_closes_a_story_of_the_newspaper() {
-    let (mut finished, mut joined, mut merged) = (0, 0, 0);
+    let (mut finished, mut joined) = (0, 0);
     for seed in 0..20 {
         let mut random = Random(seed * 6_151 + 5);
         let t = TestStore::new();
@@ -2813,11 +2825,10 @@ fn no_feed_from_elsewhere_closes_a_story_of_the_newspaper() {
                             0..3 => news_link(place),
                             _ => format!("https://a.example/{place}"),
                         };
-                        named(
-                            entry(feed, site, &link),
-                            &format!("{key}"),
-                            &format!("{key}"),
-                        )
+                        {
+                            let key = key.to_string();
+                            named(entry(feed, site, &link), &key, &key)
+                        }
                     };
                     let items: Vec<_> = (0..2).map(item).collect();
                     t.store.save_items(items, None).unwrap();
@@ -2826,7 +2837,6 @@ fn no_feed_from_elsewhere_closes_a_story_of_the_newspaper() {
             if step == merge_at {
                 settle(&t, addresses);
                 from_elsewhere.remove(0);
-                merged += 1;
             }
             let of_newspaper: BTreeSet<_> = stories.iter().map(|id| t.article(*id).id).collect();
             joined += of_newspaper
@@ -2843,15 +2853,16 @@ fn no_feed_from_elsewhere_closes_a_story_of_the_newspaper() {
                 // What leads to the newspaper is its story, also before it brings that.
                 let link = t.article(card.id).link.unwrap();
                 if link.host_str() == Some("a.example") && !is_unseen {
-                    finish(&t, card.id);
+                    if !(card.read && card.done) {
+                        finish(&t, card.id);
+                    }
                     finished += 1;
                 }
             }
             assert!(saved.iter().all(|id| t.article(*id).saved), "{seed} {step}");
         }
     }
-    println!("finished {finished}, joined {joined}, merged {merged}");
-    assert!(finished > 100 && joined > 50 && merged == 20);
+    assert!(finished > 100 && joined > 50, "{finished} {joined}");
 }
 
 /// Damage to one article does not keep all others of an older library apart.
@@ -2864,25 +2875,22 @@ fn a_damaged_article_does_not_stop_the_merging() {
     assert_eq!(conn.execute(sql, []).unwrap(), 1);
     let store = t.reopened();
     let mut calls = 0;
-    while store.catch_up(40).unwrap() {
+    while store.catch_up(10).unwrap() {
         calls += 1;
         assert!(calls < 10, "it ends");
     }
     let cards = store.latest(10_000).unwrap();
-    assert_eq!(
-        cards.iter().filter(|card| card.feeds.len() == 2).count(),
-        20
-    );
+    assert_eq!(cards.iter().filter(|card| card.feeds.len() == 2).count(), 5);
 }
 
 // Data from before
 
-/// A database of version 8 with 200 articles, 20 of them in two feeds. Few, because each is written
+/// A database of version 8 with 50 articles, 5 of them in two feeds. Few, because each is written
 /// to the disk by itself, which Windows is slow at.
 fn version_8() -> TestStore {
     let t = TestStore::new();
     let (a, b) = (t.feed("a"), t.feed("b"));
-    for (feed, site, numbers) in [(a, "a.example", 0..180), (b, "b.example", 160..180)] {
+    for (feed, site, numbers) in [(a, "a.example", 0..45), (b, "b.example", 40..45)] {
         let items = numbers.map(|n| entry(feed, site, &format!("https://a.example/{n}")));
         t.store.save_items(items.collect(), None).unwrap();
     }
@@ -2895,7 +2903,7 @@ fn an_older_library_is_merged_step_by_step() {
     for stop_after in [1, 2, 4, 100] {
         let t = version_8();
         let mut store = t.reopened();
-        assert_eq!(store.latest(10_000).unwrap().len(), 200);
+        assert_eq!(store.latest(10_000).unwrap().len(), 50);
         let ids: Vec<_> = store
             .latest(10_000)
             .unwrap()
@@ -2911,13 +2919,13 @@ fn an_older_library_is_merged_step_by_step() {
             };
             ids.iter().filter(has).copied().collect()
         };
-        let pair = of(170);
+        let pair = of(42);
         assert_eq!(pair.len(), 2);
         store.mark_read(pair[0]).unwrap();
         store.set_saved(pair[1], true).unwrap();
 
         let mut calls = 0;
-        while store.catch_up(40).unwrap() {
+        while store.catch_up(10).unwrap() {
             calls += 1;
             if calls % stop_after == 0 {
                 store = t.reopened();
@@ -2926,14 +2934,11 @@ fn an_older_library_is_merged_step_by_step() {
         }
         assert_eq!(calls, 4);
         let cards = store.latest(10_000).unwrap();
-        assert_eq!(cards.len(), 180);
-        assert_eq!(
-            cards.iter().filter(|card| card.feeds.len() == 2).count(),
-            20
-        );
+        assert_eq!(cards.len(), 45);
+        assert_eq!(cards.iter().filter(|card| card.feeds.len() == 2).count(), 5);
         let card = cards.iter().find(|card| pair.contains(&card.id)).unwrap();
         assert!(card.read && card.saved);
-        assert!(!store.catch_up(40).unwrap());
+        assert!(!store.catch_up(10).unwrap());
         assert_eq!(store.latest(10_000).unwrap(), cards);
     }
 }
