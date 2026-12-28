@@ -1391,7 +1391,9 @@ fn a_damaged_index_stops_no_saving_and_is_made_again() {
             .save_item(dated(story(feed, "New", "common zebra"), 99))
             .unwrap_or_else(|error| panic!("{damage}: {error:?}"));
         let version = store.article(id).unwrap().unwrap().feed_version;
-        store.save_page(id, page(version)).unwrap();
+        let mut empty = page(version);
+        empty.metadata.word_count = 0;
+        store.save_page(id, empty).unwrap();
         // All are found while the index is made again, and it is emptied only once.
         assert_eq!(search(&store, "common").items.len(), 31, "{damage}");
         let left = t.outdated();

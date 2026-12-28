@@ -159,11 +159,15 @@ const COPY: &str = "
 
 /// The page of an article without anything in it.
 #[allow(dead_code, reason = "not every test uses it")]
+/// With as many words as a usual page: with hardly any, it would not be shown for a feed of another site.
 pub fn page(loaded_for: FeedVersion) -> NewPage {
     NewPage {
         loaded_for,
         final_url: url("https://page.example/"),
-        metadata: Metadata::default(),
+        metadata: Metadata {
+            word_count: 500,
+            ..Metadata::default()
+        },
         tags: vec![],
         blocks: vec![],
         text: String::new(),

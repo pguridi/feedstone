@@ -15,13 +15,16 @@ use url::Url;
 use uuid::Uuid;
 
 use super::address::is_followed;
-use super::articles::{ContentSource, feed_of, leads_to_page, metadata, shows_page, update_lists};
+use super::articles::{
+    ContentSource, feed_of, leads_to_page, metadata, shows_page, update_lists, versions,
+};
 use super::feeds::address;
 use super::{Id, Link, StoreError, collect_readable, home, or_missing, readable, search, states};
 use crate::extract::metadata::{
     Metadata, has_own_fragment, is_home, is_on_site, page_key, same_owner, same_page, story_key,
     value,
 };
+use crate::extract::words::MIN_SENTENCE;
 use crate::sources::is_service;
 
 /// How the content of an article is shown, alone or for its group. Whoever may be false never has the
@@ -31,10 +34,11 @@ use crate::sources::is_service;
 pub(super) enum Use {
     /// What its feed says and, once that is loaded, its page on the same site.
     Own,
-    /// Only what its page says, which core loaded from another site than the feed.
+    /// Only what its page says, which core loaded from another site than the feed. It stays when the
+    /// entry leads elsewhere, until another page is loaded: nothing of the entry stands beside it.
     PageAlone,
-    /// Only what its feed says, because its page is on another site and has no words, or is not where
-    /// the entry leads now.
+    /// Only what its feed says, because its page is on another site and has hardly any words, or the
+    /// entry may be another story by now.
     FeedAlone,
     /// The same for a story on another site, as an excerpt whatever the feed says about that.
     Excerpt,
@@ -67,17 +71,19 @@ pub(super) struct Shown {
 impl Shown {
     /// For an article without the others of its group.
     pub fn alone(conn: &Connection, article: Uuid) -> rusqlite::Result<Shown> {
-        let how = if !shows_page(conn, article)? {
-            Use::Own
-        } else {
-            match page_origin(conn, article)? {
-                Some(address) if is_from_site(conn, article, &page_key(&address))? => Use::Own,
-                Some(_) if leads_to_page(conn, article)? && has_words(conn, article)? => {
-                    Use::PageAlone
-                }
-                // Also when nobody knows whose page it is.
-                _ => Use::FeedAlone,
+        let Some((entry, loaded_for)) = versions(conn, article)? else {
+            return Ok(Shown {
+                article,
+                how: Use::Own,
+            });
+        };
+        let how = match page_origin(conn, article)? {
+            Some(address) if is_from_site(conn, article, &page_key(&address))? => Use::Own,
+            Some(_) if entry.keeps_page_of(&loaded_for) && has_words(conn, article)? => {
+                Use::PageAlone
             }
+            // Also when nobody knows whose page it is.
+            _ => Use::FeedAlone,
         };
         Ok(Shown { article, how })
     }
@@ -199,10 +205,12 @@ fn rank(conn: &Connection, article: Uuid, key: &str) -> rusqlite::Result<u8> {
     })
 }
 
-/// The page that an article is shown with, and its address. `None` when that was loaded for another link
-/// than the entry has now: the page then says nothing about where this one leads.
+/// The page that tells where an article leads, and its address. `None` when that was loaded for another
+/// link than the entry has now, unless it is still shown: the article then stays in its story.
 fn followed_page(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<(Url, Metadata)>> {
-    if !shows_page(conn, article)? {
+    // While an edit is saved, the link is still the old one.
+    let is_alone = Shown::alone(conn, article)?.how == Use::PageAlone;
+    if !is_alone && !shows_page(conn, article)? {
         return Ok(None);
     }
     let Some((loaded_for, page)) = metadata(conn, article, ContentSource::Page)? else {
@@ -211,13 +219,26 @@ fn followed_page(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<(U
     // The links themselves, because that to a first page has no key. What a script shows for a
     // fragment is not the page that core loaded.
     let is_followed = match (loaded_for.link(), link(conn, article)?) {
-        (Some(followed), Some(link)) => same_page(&followed, &link) && !has_own_fragment(&link),
+        (Some(followed), Some(link)) if same_page(&followed, &link) => !has_own_fragment(&link),
+        (Some(_), _) => is_alone,
         _ => false,
     };
     if !is_followed {
         return Ok(None);
     }
     Ok(page_origin(conn, article)?.map(|address| (address, page)))
+}
+
+/// Whether an edit led an article away from the page that it is still shown with. Asks the links
+/// themselves, because the page of a saved article counts as loaded for each edit.
+pub(super) fn has_left_its_page(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
+    let page = metadata(conn, article, ContentSource::Page)?;
+    let Some(followed) = page.and_then(|(loaded_for, _)| loaded_for.link()) else {
+        return Ok(false);
+    };
+    let link = link(conn, article)?;
+    Ok(!link.is_some_and(|link| same_page(&followed, &link))
+        && Shown::alone(conn, article)?.how == Use::PageAlone)
 }
 
 /// Where the page of an article is, whether or not the entry leads there now.
@@ -234,13 +255,12 @@ pub(super) fn page_origin(conn: &Connection, article: Uuid) -> rusqlite::Result<
     }
 }
 
-/// Whether the page of an article has any text. Its length is known without reading it.
+/// Whether the page of an article has enough words to take the place of a feed's text. Of the real pages
+/// tried, those with 7 words were "Loading…" and a menu, and the next had 41. As everywhere, fewer than
+/// `MIN_SENTENCE` are hardly a sentence. The text itself is not read, because it can be long.
 fn has_words(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
-    conn.prepare_cached(
-        "SELECT 1 FROM article_content
-         WHERE article_id = ?1 AND source = ?2 AND octet_length(text) > 0",
-    )?
-    .exists(params![Id(article), ContentSource::Page])
+    let page = metadata(conn, article, ContentSource::Page)?;
+    Ok(page.is_some_and(|(_, page)| page.word_count >= MIN_SENTENCE))
 }
 
 /// Whether an article may say that no page is loaded for its group. Any feed can say so, and a hostile
@@ -415,9 +435,13 @@ pub(super) fn edited(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
     place.write(tx, article)
 }
 
-/// The same for a new page. That is no edit, so an entry that was never edited stays so. One without a
-/// key whose feed was removed gets none any more: see `stay_alone`.
-pub(super) fn page_changed(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
+/// The same for a new page. That is no edit, so an entry that was never edited stays so, unless it `had_left`
+/// its former page. One without a key whose feed was removed gets none any more: see `stay_alone`.
+pub(super) fn page_changed(
+    tx: &Transaction,
+    article: Uuid,
+    had_left: bool,
+) -> rusqlite::Result<()> {
     let mut place = place_of(tx, article)?;
     if !place.is_waiting
         && place.key.is_empty()
@@ -427,6 +451,7 @@ pub(super) fn page_changed(tx: &Transaction, article: Uuid) -> rusqlite::Result<
         return Ok(());
     }
     place.is_waiting = true;
+    place.is_edited |= had_left;
     place.write(tx, article)
 }
 
@@ -450,10 +475,11 @@ pub(super) fn is_same_link(a: &Option<Url>, b: &Option<Url>) -> bool {
 }
 
 /// Where an article leads: to its page, or as long as that is not loaded, where its link does. Empty
-/// when that is no story.
+/// when that is no story, or not the one that is shown.
 fn find_key(conn: &Connection, article: Uuid) -> rusqlite::Result<String> {
     let key = match page(conn, article)? {
         Some(page) => Some(page),
+        None if has_left_its_page(conn, article)? => None,
         None => link(conn, article)?.as_ref().and_then(story_key),
     };
     Ok(key.unwrap_or_default())
