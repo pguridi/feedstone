@@ -398,7 +398,8 @@ fn is(name: &str, expected: &str) -> bool {
     name.eq_ignore_ascii_case(expected)
 }
 
-fn web_address(address: &str) -> Option<Url> {
+/// An address of the web within the limit. A relative one is none.
+pub(crate) fn web_address(address: &str) -> Option<Url> {
     let address = address.trim();
     // Parsing a long one is slow.
     if address.len() > MAX_ADDRESS {
