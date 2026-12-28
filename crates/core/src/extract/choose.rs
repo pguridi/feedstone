@@ -13,6 +13,7 @@ use super::around::around;
 use super::convert::{convert, convert_html};
 use super::edges::clean_edges;
 use super::metadata::{page_metadata, value};
+use super::paywall::is_cut;
 use super::{Document, ExtractError, NodeId, parse_page};
 use crate::blocks::{Block, BlockKind, Inline, count_images, number, plain_text};
 
@@ -142,6 +143,9 @@ pub fn extract(html: &str, url: &Url, mode: Mode) -> Result<Extracted, ExtractEr
     if length < SHORT_ARTICLE && is_bot_check(&convert(&page, url, &|_| true), url) {
         return Err(ExtractError::BotCheck);
     }
+    if mode == Mode::Both && is_cut(&page, url, &text) {
+        return Err(ExtractError::Paywalled);
+    }
     if length == 0 {
         return Err(ExtractError::NoArticle);
     }
@@ -235,7 +239,7 @@ fn is_bot_check(page: &[Block], url: &Url) -> bool {
 }
 
 /// Compares `text`, which is only letters and digits. One `*` in `pattern` stands for anything.
-fn matches(text: &str, pattern: &str) -> bool {
+pub(super) fn matches(text: &str, pattern: &str) -> bool {
     let Some((start, end)) = pattern.split_once('*') else {
         return text == letters(pattern);
     };
@@ -395,7 +399,7 @@ fn formulas_with_hidden_parts(page: &Document) -> HashSet<NodeId> {
 }
 
 /// Whether an element is hidden with everything inside. Style sheets are not read.
-fn hides(node: &NodeRef) -> bool {
+pub(super) fn hides(node: &NodeRef) -> bool {
     let is = |name: &str, wanted: &str| {
         node.attr(name)
             .is_some_and(|value| value.trim().eq_ignore_ascii_case(wanted))

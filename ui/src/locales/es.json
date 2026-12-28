@@ -146,6 +146,7 @@
       "home_page": "Falta el artículo completo: el sitio mostró su página principal en su lugar.",
       "other_page": "Falta el artículo completo: el sitio mostró otra página, quizás una para iniciar sesión.",
       "not_a_page": "El enlace lleva a un archivo, por ejemplo un PDF. Abre el original para verlo.",
+      "subscribers_only": "El artículo completo es solo para suscriptores del sitio.",
       "other": "No se pudo cargar el artículo completo."
     },
     "picturesError": {
@@ -156,6 +157,7 @@
       "home_page": "No se pudieron cargar las imágenes de este artículo: el sitio mostró su página principal en su lugar.",
       "other_page": "No se pudieron cargar las imágenes de este artículo: el sitio mostró otra página, quizás una para iniciar sesión.",
       "not_a_page": "No se pudieron cargar las imágenes de este artículo: el enlace lleva a un archivo, por ejemplo un PDF.",
+      "subscribers_only": "No se pudieron cargar las imágenes de este artículo: su página es solo para suscriptores del sitio.",
       "other": "No se pudieron cargar las imágenes de este artículo."
     },
     "settings": {

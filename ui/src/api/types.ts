@@ -56,7 +56,7 @@ spacing: number, background: "auto" | "white" | "sepia" | "night", }, };
 
 export type ErrorCode = "not_a_feed" | "invalid_link" | "blocked_address" | "not_found" | "network" | "timeout" | "too_large" | "refused" | "server" | "storage" | "unknown";
 
-export type PageError = ErrorCode | "home_page" | "other_page" | "not_a_page";
+export type PageError = ErrorCode | "home_page" | "other_page" | "not_a_page" | "subscribers_only";
 
 export type Block = { 
 /**

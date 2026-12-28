@@ -680,6 +680,22 @@ async fn a_page_that_cannot_be_read_keeps_the_excerpt() {
 }
 
 #[tokio::test]
+async fn a_page_for_subscribers_keeps_the_excerpt() {
+    let (site, _, article) = Site::with_excerpt().await;
+    let data = r#"{"@type": "NewsArticle", "isAccessibleForFree": false,
+        "hasPart": {"isAccessibleForFree": false, "cssSelector": ".paywall"}}"#;
+    let hidden = page("spiral").replace("<article>", "<article class='paywall' hidden>");
+    assert!(hidden.contains("hidden"));
+    let cut = format!("<script type='application/ld+json'>{data}</script>{hidden}");
+    site.serve("/post", html(cut)).await;
+    assert_error!(
+        site.load(article).await.unwrap_err(),
+        PipelineError::Extract(ExtractError::Paywalled)
+    );
+    site.assert_keeps_excerpt(article);
+}
+
+#[tokio::test]
 async fn a_shorter_page_keeps_the_text_of_the_feed() {
     let (site, _, article) = Site::with_excerpt().await;
     site.serve("/post", html("<article><p>Subscribe.</p></article>"))

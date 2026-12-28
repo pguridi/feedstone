@@ -7,6 +7,7 @@ pub(crate) mod date;
 mod edges;
 pub mod metadata;
 mod nesting;
+mod paywall;
 mod scan;
 pub mod tags;
 
@@ -19,6 +20,8 @@ pub enum ExtractError {
     NoArticle,
     #[error("the page checks for bots")]
     BotCheck,
+    #[error("the page is only for subscribers")]
+    Paywalled,
     #[error("the page has too many tags or attributes")]
     TooLarge,
     #[error("the page is nested too deeply, or would become so large when parsed")]

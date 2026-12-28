@@ -133,6 +133,8 @@ pub enum Instead {
     /// A file, such as a PDF.
     #[serde(rename = "not_a_page")]
     File,
+    /// The start of the article, because the rest is for subscribers.
+    SubscribersOnly,
 }
 
 impl From<PipelineError> for PageError {
@@ -141,6 +143,9 @@ impl From<PipelineError> for PageError {
             PipelineError::HomePage => PageError::Instead(Instead::HomePage),
             PipelineError::OtherPage => PageError::Instead(Instead::OtherPage),
             PipelineError::NotAPage => PageError::Instead(Instead::File),
+            PipelineError::Extract(ExtractError::Paywalled) => {
+                PageError::Instead(Instead::SubscribersOnly)
+            }
             PipelineError::NoLink | PipelineError::OtherSite => {
                 PageError::Error(ErrorCode::NotFound)
             }
@@ -303,6 +308,7 @@ mod tests {
             (PipelineError::NoLink, "not_found"),
             (PipelineError::OtherSite, "not_found"),
             (ExtractError::NoArticle.into(), "refused"),
+            (ExtractError::Paywalled.into(), "subscribers_only"),
             (ExtractError::TooLarge.into(), "too_large"),
             (FetchError::Timeout.into(), "timeout"),
             (PipelineError::HomePage, "home_page"),

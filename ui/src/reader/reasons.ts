@@ -8,9 +8,10 @@ const reasons: Partial<Record<ErrorCode, "offline" | "missing">> = {
 export const reasonKey = (code: ErrorCode) => `reader.error.${reasons[code] ?? "other"}` as const;
 
 /** A page can also be withheld: the site refuses us, or what it sends is no article. */
-const pageReasons: Partial<Record<PageError, "offline" | "missing" | "withheld" | "too_large" | "home_page" | "other_page" | "not_a_page">> = {
+const pageReasons: Partial<Record<PageError, "offline" | "missing" | "withheld" | "too_large" | "home_page" | "other_page" | "not_a_page" | "subscribers_only">> = {
   ...reasons, refused: "withheld", not_a_feed: "withheld", too_large: "too_large",
   home_page: "home_page", other_page: "other_page", not_a_page: "not_a_page",
+  subscribers_only: "subscribers_only",
 };
 
 /** Why only an excerpt is there, or no pictures. It stands above text that can be read, so it asks for nothing. */

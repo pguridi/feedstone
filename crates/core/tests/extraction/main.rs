@@ -2,6 +2,7 @@
 //! from `examples/score.rs`.
 
 mod around;
+mod paywall;
 
 use std::thread;
 use std::time::{Duration, Instant};
