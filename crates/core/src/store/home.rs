@@ -325,3 +325,117 @@ impl FromSql for Day {
         parse(value).map(Day)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicU64;
+    use std::time::Instant;
+
+    use super::*;
+    use crate::settings::{Interval, Settings};
+
+    /// How many steps of SQLite are counted at once.
+    const STEPS: u64 = 100;
+
+    /// 1,000 feeds with 100 articles each. 5,000 stories are in two feeds.
+    const LIBRARY: &str = "
+        CREATE TEMP TABLE entry AS
+            WITH RECURSIVE n (n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM n WHERE n < 94999)
+            SELECT n AS story, n AS number, n % 1000 AS feed FROM n
+            UNION ALL
+            SELECT n, 100000 + n, (n + 999) % 1000 FROM n WHERE n < 5000;
+        INSERT INTO article (id, first_seen, sort_date, title, page_key, lead_id)
+            SELECT CAST(printf('%016d', number) AS BLOB), '2026-01-01T00:00:00.000000000Z',
+                strftime('%Y-%m-%dT%H:%M:%S.000000000Z', '2026-01-01', story || ' minutes'),
+                'Story ' || story, 'https://news.example/' || story,
+                iif(number = story, NULL, CAST(printf('%016d', story) AS BLOB))
+            FROM entry;
+        INSERT INTO item (feed_id, item_key, article_id, fingerprint)
+            SELECT feed.id, number, CAST(printf('%016d', number) AS BLOB), 0
+            FROM entry JOIN feed ON feed.rowid = entry.feed + 1;
+        INSERT INTO article_tag (article_id, source, position, display, key)
+            SELECT CAST(printf('%016d', number) AS BLOB), 'feed', value,
+                'Tag ' || (story + value * 7) % 500, 'tag ' || (story + value * 7) % 500
+            FROM entry, json_each('[0,1,2,3,4]');
+        DROP TABLE entry;";
+
+    /// The limits are about a tenth above what it took when they were set. The count is always the
+    /// same, so more means that a query reads what it did not before. A new version of SQLite can
+    /// change it a little. A million steps took about 20 ms in a release build, and 60 ms here.
+    #[test]
+    fn home_reads_little_of_100_000_articles() {
+        let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
+        std::fs::create_dir(&folder).unwrap();
+        let store = Store::open(&folder.join("test.db")).unwrap();
+        let feeds: Vec<_> = (0..1_000)
+            .map(|n| {
+                let link = format!("https://feed-{n}.example/feed").parse().unwrap();
+                store.add_feed(&link, "Feed", None).unwrap()
+            })
+            .collect();
+        let change = |sql: &str| store.conn().execute_batch(sql).unwrap();
+        change(LIBRARY);
+        let steps = Arc::new(AtomicU64::new(0));
+        let count = steps.clone();
+        let counting = move || {
+            count.fetch_add(STEPS, Ordering::Relaxed);
+            false
+        };
+        store
+            .conn()
+            .progress_handler(STEPS as i32, Some(counting))
+            .unwrap();
+        let measure = |what: &str, limit: u64, load: &dyn Fn()| {
+            let before = steps.load(Ordering::Relaxed);
+            let start = Instant::now();
+            load();
+            let took = start.elapsed();
+            let taken = steps.load(Ordering::Relaxed) - before;
+            println!("{what}: {taken} steps, {took:?}");
+            assert!(taken <= limit, "{what}: {taken} steps");
+        };
+        let day = "2026-12-27".parse().unwrap();
+        let home = || {
+            drop(
+                store
+                    .home("2026-12-27T12:00:00Z".parse().unwrap(), day, None)
+                    .unwrap(),
+            )
+        };
+        measure("no important feed", 950_000, &home);
+        store.set_feed_important(feeds[0], true).unwrap();
+        measure("one important feed", 1_150_000, &home);
+        change("UPDATE subscription SET important = 1");
+        measure("all feeds important", 875_000, &home);
+        change(
+            "INSERT INTO daily_pick (id, article_id, day, first_day, updated_at, device_id)
+             SELECT randomblob(16), id, '2026-01-01', '2026-01-01', '', x'' FROM article",
+        );
+        measure("all picked before", 6_450_000, &home);
+        measure("nothing saved", 1_000, &|| drop(store.saved(None).unwrap()));
+        measure("unread", 3_300_000, &|| drop(store.unread().unwrap()));
+        measure("feeds", 33_000, &|| drop(store.feed_infos().unwrap()));
+        measure("settings", 1_000, &|| {
+            let interval = Interval::H24;
+            store
+                .save_settings(&Settings {
+                    interval,
+                    ..Settings::default()
+                })
+                .unwrap();
+        });
+        change(
+            "INSERT INTO item_state (id, article_id, done_at, updated_at, device_id)
+             SELECT randomblob(16), id, '', '', x'' FROM article WHERE rowid > 1",
+        );
+        measure("almost everything done", 6_450_000, &home);
+        change(
+            "INSERT INTO item_state (id, article_id, done_at, updated_at, device_id)
+             SELECT randomblob(16), id, '', '', x'' FROM article WHERE rowid = 1",
+        );
+        measure("everything done", 3_250_000, &home);
+        drop(store);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+}
