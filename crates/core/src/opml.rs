@@ -14,7 +14,7 @@ use url::Url;
 use crate::extract::metadata::{is_hidden, is_visible, without_login};
 use crate::fetch::{decode, is_web};
 use crate::sources::looks_private;
-use crate::store::{NewFeed, Outline};
+use crate::store::{NewFeed, Outline, is_spelling_of};
 
 /// The largest file, in bytes. Whoever reads one from disk stops there.
 pub const MAX_FILE: usize = 5_000_000;
@@ -366,15 +366,8 @@ impl Attributes {
     /// The UI shows the site, so it must not hold the secrets of the feed.
     fn site(&self, feed: &Url) -> Option<Url> {
         let site = without_login(web_address(self.site.as_deref()?)?);
-        (!is_own_address(&site, feed) && !looks_private(&site)).then_some(site)
+        (!is_spelling_of(&site, feed) && !looks_private(&site)).then_some(site)
     }
-}
-
-/// Whether a link is only the address of the feed itself, by http or https, and with or without a
-/// last slash. The login and the fragment do not matter.
-fn is_own_address(link: &Url, feed: &Url) -> bool {
-    (link.host(), link.port(), link.query()) == (feed.host(), feed.port(), feed.query())
-        && link.path().trim_end_matches('/') == feed.path().trim_end_matches('/')
 }
 
 /// Whether a name is an address that must not be seen: that of the feed itself, in any spelling, or
@@ -397,7 +390,7 @@ fn is_secret(name: &str, feed: Option<&Url>) -> bool {
         }
     };
     url.is_some_and(|url| {
-        feed.is_some_and(|feed| is_own_address(&url, feed)) || (is_link && looks_private(&url))
+        feed.is_some_and(|feed| is_spelling_of(&url, feed)) || (is_link && looks_private(&url))
     })
 }
 
