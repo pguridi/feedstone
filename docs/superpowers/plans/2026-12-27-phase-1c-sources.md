@@ -215,7 +215,7 @@ Paths without a crate are in `crates/core/src/` or `crates/core/tests/`.
 
 ## Contracts
 
-Task 1 creates all of this, with working defaults, so that the others compile from the start. Until its table exists, `search` finds nothing, `tree` gives every feed at the top level, the functions that change folders answer `NotFound`, `articles_in` and `unread` give nothing, and `catch_up` does nothing.
+Task 1 creates all of this, with working defaults, so that the others compile from the start. Until its task fills it: `search` and `articles_in` find nothing, `export` is empty, `done_all` marks nothing, `catch_up` does nothing, `settle_address` gives the same ID back, and `add_outlines` and the functions that change folders answer `NotFound`. `tree` gives every feed at the top level. `unread` counts for each feed from the start, or the dev app would lose its counts until Task 10; its folders are empty and `unchecked` is 0. The functions for what the user chooses for one feed (`set_feed_name`, `set_feed_private`, `set_feed_full_page`, `allow_host`, `feed_options`, and storing the choice in `set_feed_interval`) are complete, because no later task owns them. `Refresher` works, but asks one feed after another and ignores `allowed`, so a private address stays blocked; the app keeps its own loop until Task 4.
 
 ### The source contract, version 2 (`sources/mod.rs`)
 
@@ -235,8 +235,8 @@ pub trait Source: Send + Sync {
     fn read_answer(&self, link: &Url, answer: &Response) -> Result<Url, SourceError>; // default: NotAFeed
     /// Whether this source reads the feed at this address. Worked out from the address each time.
     fn reads(&self, feed: &Url) -> bool;
-    fn plan(&self, feed: &Url) -> Request;
-    fn parse(&self, response: &Response) -> Result<ParsedFeed, SourceError>;
+    fn plan(&self, feed: &Url) -> Request;                             // default: that of `FeedSource`
+    fn parse(&self, response: &Response) -> Result<ParsedFeed, SourceError>; // default: that of `FeedSource`
     fn more(&self, feed: &ParsedFeed) -> Vec<Request>;                 // default: none. At most 30 are made
     fn parse_more(&self, feed: &mut ParsedFeed, answers: &[Response]); // default: nothing
     /// The least time between two requests of this source, which then uses one connection.
@@ -253,15 +253,18 @@ impl Sources {
 }
 /// Whether an address probably holds a secret.
 pub fn looks_private(url: &Url) -> bool;
+pub const MAX_MORE: usize = 30;
 ```
 
-`ParsedFeed` gains `no_pages: bool`: the pages of its articles must not be fetched. `ParsedItem` and `NewItem` gain `discussion: Option<Url>` and `points: Option<u32>`. `NewItem` gains `origin: Option<Url>`, the site that answered, without the path.
+Most sources are feeds at an address made from a link, so they write only `id`, `resolve` and `reads`. `built_in()` asks in this order: Bluesky, GitHub, Substack, Medium, arXiv, Hacker News, Apple Podcasts, Mastodon, `FeedSource`. Mastodon is on any host, so it comes after those that know theirs. `Sources::resolve` gives `None` for a link that is not http or https, before it asks any source; an ordinary link is `Feed` with the same address, which may be a page that names a feed. `Resolution` has no `Debug`, because the address may be a secret. `FeedSource` sets `no_pages` from the generator "Substack" or "Medium", which is all that tells for a publication with its own domain, and `discussion` from the feed's comments link, so their sources need not.
+
+`ParsedFeed` gains `no_pages: bool`: the pages of its articles must not be fetched. `ParsedItem` and `NewItem` gain `discussion: Option<Url>` and `points: Option<u32>`. `NewItem` gains `origin: Option<Url>`, the site that answered, without the path; the pipeline fills it already, and it is stored from 009 on. Missing points keep the last ones, while a missing discussion removes the last one. The pipeline stores `no_pages` with `set_no_pages` at each successful fetch, before the items.
 
 ### Store
 
 ```rust
 /// `name` is what the user or a file calls it, and stays when the feed has another title.
-pub struct NewFeed { pub url: Url, pub name: Option<String>, pub site: Option<Url> }
+pub struct NewFeed { pub url: Url, pub name: Option<String>, pub site: Option<Url> }  // its `Debug` leaves out the URL
 pub enum Outline { Folder { name: String, children: Vec<Outline> }, Feed(NewFeed) }
 /// `id` is that of the folder, or of the place of the feed: a feed has one for each.
 pub enum Node { Folder { id: Uuid, name: String, children: Vec<Node> }, Feed { id: Uuid, feed_id: Uuid } }
@@ -300,11 +303,19 @@ impl Store {
     pub fn set_feed_private(&self, id: Uuid, private: bool) -> Result<(), StoreError>;
     pub fn set_feed_full_page(&self, id: Uuid, full_page: bool) -> Result<(), StoreError>;
     pub fn allow_host(&self, id: Uuid, host: &str, port: u16) -> Result<(), StoreError>;
+    pub fn set_no_pages(&self, id: Uuid, no_pages: bool) -> Result<(), StoreError>;       // what the feed says
     pub fn catch_up(&self, limit: u32) -> Result<bool, StoreError>;                 // merge, then index; true while work is left
     pub fn search(&self, query: &Query, cursor: Option<Cursor>) -> Result<Page, StoreError>;
-    pub fn save_page(&self, /* as today, then */ final_url: &Url) -> Result<(), StoreError>;
+    pub fn save_page(&self, article: Uuid, page: NewPage) -> Result<(), StoreError>;
 }
+/// `final_url` is the address that answered. It is stored from 009 on.
+pub struct NewPage { pub loaded_for: FeedVersion, pub final_url: Url, pub metadata: Metadata,
+    pub tags: Vec<PublisherTag>, pub blocks: Vec<Block>, pub text: String }
 ```
+
+**Adding and restoring.** `add_feed` of a feed that is present changes no choice. For one that is new or was removed, it sets `added_at`, clears the name and the choices, deletes the permission in `allowed_host`, and marks its places as deleted. It writes no place. `restore_feed` keeps everything.
+
+**A feed without a place** is shown at the end of the top level, by `Node::Feed` with the ID of the feed itself as `id`. The functions that take a place accept that ID, and the row that they write for it has it too. A deleted row with that ID comes back instead of a second one.
 
 `Article` gains `sources: Vec<ArticleSource>`, `page_unused`, true when the page is there and up to date but the feed's whole text is shown instead, though pictures or the full page were wanted, `no_pages`, true when any member's feed has it, and `full_page`, true when any member's feed has that. A card gains `feeds: Vec<Uuid>`, those of all members. `FetchState` gains `interval: Option<Duration>`, and `set_fetch_state` writes it: today's `INSERT OR REPLACE` would erase a column that it does not name. `FeedInfo` loses `unread`, and gains `private`, `full_page`, `no_pages`, `interval: Option<Interval>`, `checked_every: Duration`, which is what is in use, `paused_until`, `own_title`, and `named`, which tells whether the user or a file gave it a name. `title` is that name, else `own_title`, which is the feed's title, else the host of its address. `Settings` gains `reading: Vec<ReadingLanguage>` (`En`, `Es`, `Pt`), empty by default, and `interval: Interval`. `StoreError` gains `NotAllowed`, for a folder moved into itself or below level 32, an empty name, and the last place of a feed, and `Superseded`, for a search that a newer one ended.
 
@@ -316,7 +327,7 @@ pub enum Interval { #[default] Automatic, M15, M30, H1, H3, H12, H24 }
 pub fn in_use(feed: Option<Interval>, app: Interval, measured: Option<Duration>) -> Duration;
 ```
 
-`merge::lead(conn, article) -> Uuid` and `merge::shown(conn, lead) -> Uuid` give the article that stands for one in lists, and the one whose content is shown. Until Task 5 both give the same ID back. Two hooks are empty functions at first. `merge::place(tx, feed, articles)` is called once after a whole document is saved, in a transaction of its own, and after a page is saved. `search::index(tx, article)` is called last by `update_lists`; for an article that is no lead it removes the row, and `place` calls it again for each lead that it changed.
+`merge::lead(conn, article)` and `merge::shown(conn, lead)`, both `-> rusqlite::Result<Uuid>`, give the article that stands for one in lists, and the one whose content is shown. Until Task 5 both give the same ID back. Two hooks are empty functions at first. `merge::place(tx, feed, articles)` is called once after a whole document is saved, in a transaction of its own, with every article of it that is stored, changed or not. It is also called after a page is saved, in the same transaction, once for each feed of the article. `search::index(tx, article)` is called last by `update_lists`; for an article that is no lead it removes the row, and `place` calls it again for each lead that it changed.
 
 ### Pipeline
 
@@ -340,14 +351,16 @@ impl Pace {
     pub fn new() -> Pace;
     /// Waits for the host of `url` and the gap of `source`, which is `None` for a page. Both are
     /// held until the result is dropped.
-    pub async fn turn(&self, url: &Url, source: Option<&dyn Source>) -> impl Drop + '_;
+    pub async fn turn<'a>(&'a self, url: &Url, source: Option<&dyn Source>) -> Turn<'a>;
 }
+/// A type with a name: `impl Drop` would also borrow the address and the source.
+pub struct Turn<'a>;
 pub async fn load_full(article: Uuid, fetcher: &Fetcher, pace: &Pace, store: &Store) -> Result<(), PipelineError>;
-// `PipelineError` gains `PagesNotAllowed`, which the UI gets as `refused`.
+// `PipelineError` gains `PagesNotAllowed`, which the UI gets as `refused`. Task 6 answers with it.
 pub fn needs_page(article: &Article) -> bool;   // moves from desktop
 ```
 
-Each request for a feed, for `more` or for a page takes a turn first and calls the fetcher only then, so that its 30 seconds begin after the wait. A page goes before the feeds that wait for the same host, because somebody is reading. The host is that of the address that is asked, not those that it redirects to. Images take no turn: a page with many pictures would be slow. Until Task 4, `turn` never waits.
+Each request for a feed, for `more` or for a page takes a turn first and calls the fetcher only then, so that its 30 seconds begin after the wait. A page goes before the feeds that wait for the same host, because somebody is reading. The host is that of the address that is asked, not those that it redirects to. Images take no turn: a page with many pictures would be slow. Until Task 4, `turn` never waits. `load_full` takes its turn already; `refresh` and `subscribe` do not, so for them Task 4 adds it.
 
 ### Rust and the UI
 
@@ -377,7 +390,7 @@ renameFeed(id: string, name: string | null): Promise<void>;
 unread(): Promise<{ feeds: Record<string, number>; folders: Record<string, number>; unchecked: number }>;
 ```
 
-`ArticleView` gains `sources: { title, discussion: string | null, points: number | null }[]`. A card gains `feeds: string[]`. `FeedInfo` loses `unread`, and gains `private`, `fullPage`, `canLoadPages`, `interval`, `checkedEvery` in minutes, `pausedUntil`, `ownTitle` and `named`. `ErrorCode` gains `"not_opml"` and `"not_allowed"`. The UI never sends or receives a path.
+`ArticleView` gains `sources: { title, discussion: string | null, points: number | null }[]`. A card gains `feeds: string[]`. `FeedInfo` loses `unread`, and gains `private`, `fullPage`, `canLoadPages`, `interval`, `checkedEvery` in minutes, `pausedUntil`, `ownTitle` and `named`. `ErrorCode` gains `"not_opml"` and `"not_allowed"`. `Superseded` becomes `unknown`: the UI drops the answers of older searches itself. `pausedUntil` is `null` once the pause is over, though core still gives it. The UI never sends or receives a path.
 
 **What is missing in the reader.** In `ArticleView`, `missing` takes the place of `onlyPictures`, and is `null` exactly when `pageError` is. `PageError` gains `"unusable"`, for an article with `page_unused`. The first that applies:
 
@@ -392,9 +405,9 @@ unread(): Promise<{ feeds: Record<string, number>; folders: Record<string, numbe
 
 ### Task 1: Contracts, schema and split
 
-**Files:** Create `store/sql/008_sources.sql`, `store/{merge,search,folders,position,lists,counts,schedule,address}.rs`, `extract/words.rs`, `search.rs`, `opml.rs`, `starter.rs`, the eight source files, `pipeline/{mod,subscribe,refresh,page,pace}.rs`; modify `sources/{mod,feed}.rs`, `store/{mod,feeds,articles,migrations}.rs`, `settings.rs`, both `Cargo.toml`, `Cargo.lock`, `crates/desktop/{build.rs,capabilities/main.json,src/{api,commands,lib,view}.rs}`, `ui/src/api/`, `desktop/src/backend.rs`, `ui/src/feeds/FeedRow.tsx`, which takes the unread count from `unread()`, `ui/src/reader/{Article.tsx,reasons.ts}`, which take `missing`, the three locale files. Test: `tests/contract.rs`.
+**Files:** Create `store/sql/008_sources.sql`, `store/{merge,search,folders,position,lists,counts,schedule,address}.rs`, `extract/words.rs`, `search.rs`, `opml.rs`, `starter.rs`, the eight source files, `pipeline/{mod,subscribe,refresh,page,pace}.rs`; modify `sources/{mod,feed}.rs`, `store/{mod,feeds,articles,migrations}.rs`, `settings.rs`, both `Cargo.toml`, `Cargo.lock`, `crates/desktop/{build.rs,capabilities/main.json,src/{api,commands,lib,view}.rs}`, `ui/src/api/`, `desktop/src/backend.rs`, `ui/src/feeds/FeedRow.tsx`, which takes the unread count from `unread()`, `ui/src/reader/{Article.tsx,reasons.ts}`, which take `missing`, new `ui/src/home/useUnread.ts` and `ui/src/api/sample-folders.ts`, the three locale files. Test: `tests/contract.rs`. Also adds the dependencies `quick-xml` and `tauri-plugin-dialog`, so that no later task changes `Cargo.lock`. The plugin is not registered; `use tauri_plugin_dialog as _;` in `lib.rs` goes when Task 10 uses it.
 
-**Interfaces:** Produces everything under "Contracts". A source file starts as a type whose `resolve` gives `None` and `reads` gives `false`. A new command answers `unknown`. The sample API gives plausible data for each new call, so Tasks 11 to 13 need no Rust.
+**Interfaces:** Produces everything under "Contracts". A source file starts as a type whose `resolve` gives `None` and `reads` gives `false`. A new command answers `unknown`, except `unread`. The table of `missing` is in `view.rs` already, with a test for each row. The sample API gives plausible data for each new call, so Tasks 11 to 13 need no Rust.
 
 Migration 008:
 
@@ -466,14 +479,14 @@ ALTER TABLE fetch_state ADD COLUMN interval_s INTEGER;
 
 Each row has one update time. When two devices change different things of one feed, only the later change is kept after a sync. When two devices import the same file, both sets of folders are there. Both are for the phase of the server.
 
-- [ ] **Step 1:** Write failing tests: a version 7 database with feeds, articles, picks and states opens, and all of them read back the same; its feeds, also a removed one, each have one place at the top level, by name; two live places of one feed in one folder, or at the top level, are refused by the index, and a live one beside deleted ones is not; a place moves onto one that was deleted; `set_fetch_state` keeps the interval; `added_at` is set when a feed is added, also again, and not by `restore_feed`; a permission in `allowed_host` goes when the feed is added again; `restore_feed` keeps a feed's places, name and options, and `add_feed` of a removed one clears them; the settings of a version 7 database give `Automatic`, and so does an unknown name; new points on an unchanged entry are stored and the answer is still `Unchanged`; `Sources::built_in().of(url)` gives `feed` for an unknown address; a feed with `<generator>Substack</generator>` has `no_pages`.
-- [ ] **Step 2:** Write failing tests for `looks_private`. True: `https://u:p@a.example/feed`, `?token=x`, `?auth=x`, `?key=x`, `/feed/private/x`, and a path segment of 20 or more characters that mixes letters and digits without a hyphen. False: `https://blog.example/feed.xml`, `/2026/12/a-long-title-with-many-words`, and `https://www.youtube.com/feeds/videos.xml?channel_id=…`, which stays an ordinary feed.
-- [ ] **Step 3:** Write failing tests for backups, in `store/migrations.rs`: after a migration that worked, only the two backups with the highest versions are left; after one that failed, all are. Beside `feedstone.db`, none of these is touched: `feedstone.db.v5.backup.old`, `other.db.v5.backup`, `feedstone.db.v05.backup`, `feedstone.db.v.backup`, `feedstone.db.v5.backup.partial`, a folder and a symbolic link with the exact name. A file that cannot be deleted does not keep the app from opening.
-- [ ] **Step 4:** Run `cargo test -p feedstone-core --test contract` and `--lib migrations`. Expected: FAIL to compile.
-- [ ] **Step 5:** Implement. A backup is `<name of the database>.v<number without leading zeros>.backup`, a regular file in the same folder. Points and the discussion stay out of the fingerprint. For the feed's comments link, `feed-rs` gives `LinkTarget::Comments`. An item without one has no discussion.
-- [ ] **Step 6:** Split `pipeline.rs` in a commit of its own that only moves code.
-- [ ] **Step 7:** Run every test of both crates and of `ui/`, clippy, `cargo deny check` and `scripts/check-rules.sh`. Expected: PASS, and the tests of 1a and 1b unchanged except for new fields.
-- [ ] **Step 8:** Commit `feat: add version 2 of the source contract`.
+- [x] **Step 1:** Write failing tests: a version 7 database with feeds, articles, picks and states opens, and all of them read back the same; its feeds, also a removed one, each have one place at the top level, by name; two live places of one feed in one folder, or at the top level, are refused by the index, and a live one beside deleted ones is not; a place moves onto one that was deleted; `set_fetch_state` keeps the interval; `added_at` is set when a feed is added, also again, and not by `restore_feed`; a permission in `allowed_host` goes when the feed is added again; `restore_feed` keeps a feed's places, name and options, and `add_feed` of a removed one clears them; the settings of a version 7 database give `Automatic`, and so does an unknown name; new points on an unchanged entry are stored and the answer is still `Unchanged`; `Sources::built_in().of(url)` gives `feed` for an unknown address; a feed with `<generator>Substack</generator>` has `no_pages`.
+- [x] **Step 2:** Write failing tests for `looks_private`. True: `https://u:p@a.example/feed`, `?token=x`, `?auth=x`, `?key=x`, `?feedToken=x`, `/feed/private/x`, and a path segment of 20 or more characters that mixes letters and digits without a hyphen. False: `https://blog.example/feed.xml`, `/2026/12/a-long-title-with-many-words`, and `https://www.youtube.com/feeds/videos.xml?channel_id=…`, which stays an ordinary feed.
+- [x] **Step 3:** Write failing tests for backups, in `store/migrations.rs`: after a migration that worked, only the two backups with the highest versions are left; after one that failed, all are. Beside `feedstone.db`, none of these is touched: `feedstone.db.v5.backup.old`, `other.db.v5.backup`, `feedstone.db.v05.backup`, `feedstone.db.v.backup`, `feedstone.db.v5.backup.partial`, a folder and a symbolic link with the exact name. A file that cannot be deleted does not keep the app from opening.
+- [x] **Step 4:** Run `cargo test -p feedstone-core --test contract` and `--lib migrations`. Expected: FAIL to compile.
+- [x] **Step 5:** Implement. A backup is `<name of the database>.v<number without leading zeros>.backup`, a regular file in the same folder. Points and the discussion stay out of the fingerprint. For the feed's comments link, `feed-rs` gives `LinkTarget::Comments`. An item without one has no discussion.
+- [x] **Step 6:** Split `pipeline.rs` in a commit of its own that only moves code.
+- [x] **Step 7:** Run every test of both crates and of `ui/`, clippy, `cargo deny check` and `scripts/check-rules.sh`. Expected: PASS, and the tests of 1a and 1b unchanged except for new fields.
+- [x] **Step 8:** Commit `feat: add version 2 of the source contract`.
 
 ### Task 2: Sources made from a link
 
@@ -763,7 +776,7 @@ pub enum Question { AllowAddress { host: String, port: u16 }, ExportPrivate { co
 - [ ] **Step 1:** Write failing tests: each new command maps errors to one code and never returns an address or a path; a refused or cancelled dialog changes nothing; `allow_private_feed` asks with the host and port that will be contacted, also for `http://[::1]:8080/`, and never asks for a public address; `export_feeds(true)` asks before it writes, and the file is readable only by its owner; an import of 2,000 feeds in 300 folders answers within 2 seconds and fetches in the background; every change to folders or intervals tells the UI, and one that is not allowed gives `not_allowed`; the starter feeds go to the top level; `export_feeds` tells how many private feeds it left out; `restore_folder` works once, and gives `not_found` for a folder that was not removed since the start; `done_all` and its undo tell the UI once; `open_discussion` opens only the address stored at that position; a search from the UI with 1 MB of text is cut; `find_podcasts` waits at least 3 seconds between two calls and has a time limit; the capability file has no permission of the dialog or file system plugin.
 - [ ] **Step 2:** Implement with `tauri-plugin-dialog`, called from Rust only, never on the main thread: `blocking_pick_file`, `blocking_save_file`, `blocking_show`. It brings the file system plugin with it, which stays unregistered. Texts of dialogs are under `dialogs` in the locale files, read as those of the menu are.
 - [ ] **Step 3:** After the start, call `catch_up(200)` on another thread until nothing is left, with a pause of 50 ms between calls, then tell the UI.
-- [ ] **Step 4:** Write failing tests for `missing` in `tests/articles.rs`, one for each row of its table, and implement it in `view.rs`:
+- [ ] **Step 4:** Write failing tests for `missing` in `tests/articles.rs`, for what its table in `view.rs` needs from the rest:
   - An excerpt whose old full page is shown while the new one fails gives `update`, not `article`.
   - A page that loads without usable pictures gives `pictures` with `unusable`, also after the app was started again.
   - The filter in `open_article`: a load fails, then the feed gives the full text, and `pageError` and `missing` are `null`. When the feed gives an excerpt again, the failure is back without another request, until the user asks.
@@ -776,7 +789,7 @@ pub enum Question { AllowAddress { host: String, port: u16 }, ExportPrivate { co
 - [ ] **Step 1:** Write failing tests against `sampleApi`, in both layouts: `/` and "Search" in the command menu open the Search screen with the focus in its field; results come 200 ms after typing stops, and an older answer never replaces a newer one; J, K, Enter, E and S work in the results, Escape goes from the article to the results and then to the field; empty, no results, failed and still indexing each have a text in three languages; the text and the place are kept when coming back.
 - [ ] **Step 2:** Write failing tests for the reader: with several sources it lists them, "Hacker News, 123 points" opens the discussion, and points use the plural and number format of the language; one source without a discussion adds nothing; an article that disappears from the list because it merged stays open, and E and S still work. And for what is missing, in three languages, where Task 10 has the tests in Rust: `update` says that this may be an older version, and never that the full article is missing; `pictures` with `unusable` says that the page has no pictures that fit this text; `page` says that this is the feed's text because the full page could not be used; `article` and the other reasons for `pictures` stay as they are.
 - [ ] **Step 3:** Write failing tests for the list of a folder or feed, in both layouts: it has the name as its title; J, K, Enter, E and S work, and what is done leaves it; Escape goes from the article to the list and then to Home, and in Home does nothing; a folder or feed that was removed meanwhile goes to Home; an empty one has a text in three languages, and one whose feed fails says so; another list never shows the articles of the one before. "Mark all as done" is a command there, without a key of its own; it says how many, Undo brings them back, and a failure says so.
-- [ ] **Step 4:** Implement. In `useArticles`, a `View` is `home`, `saved`, `search`, or a `ListId`, so that lists and keys are shared. Only the last search and the last list are kept. `Main` holds the list that is open, with the function `openList(list: ListId, name: string)`. Task 13 gives it to the tree. `useUnread` asks at most every 5 seconds, and lowers the counts itself, by the `feeds` of the card, when an article is read or done.
+- [ ] **Step 4:** Implement. In `useArticles`, a `View` is `home`, `saved`, `search`, or a `ListId`, so that lists and keys are shared. Only the last search and the last list are kept. `Main` holds the list that is open, with the function `openList(list: ListId, name: string)`. Task 13 gives it to the tree. `useUnread`, which Task 1 made to ask at the start and after each change, asks at most every 5 seconds, and lowers the counts itself, by the `feeds` of the card, when an article is read or done.
 - [ ] **Step 5:** Run `pnpm test`, `pnpm lint` and `pnpm typecheck`. Expected: PASS. Commit `feat: add search, and lists of folders and feeds`.
 
 ### Task 12: UI: feeds and settings
