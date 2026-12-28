@@ -74,6 +74,7 @@ test("inside Tauri each method calls its own command, and no permission is left 
     launchAtLogin: () => api.launchAtLogin(),
     setLaunchAtLogin: () => api.setLaunchAtLogin(true),
     closeMedia: () => api.closeMedia(3),
+    nextMediaLoad: () => api.nextMediaLoad(),
   };
   for (const call of Object.values(methods)) await call();
 
@@ -126,6 +127,7 @@ test("inside Tauri each method calls its own command, and no permission is left 
     ["launch_at_login", {}],
     ["set_launch_at_login", { on: true }],
     ["close_media", { load: 3 }],
+    ["next_media_load", {}],
   ]);
   const used = calls.map(([command]) => `allow-${command.replaceAll("_", "-")}`);
   const events = ["core:event:allow-listen", "core:event:allow-unlisten"];

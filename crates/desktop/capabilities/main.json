@@ -54,6 +54,7 @@
     "allow-launch-at-login",
     "allow-set-launch-at-login",
     "allow-close-media",
+    "allow-next-media-load",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

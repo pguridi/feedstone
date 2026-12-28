@@ -3,6 +3,9 @@ import { Children, memo, type ReactNode, useMemo, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import type { ArticleSource, ArticleView } from "@/api";
 import { articleName } from "@/home/name";
+import { useMaybePlayer } from "@/player/context";
+import { PlayButton } from "@/player/PlayButton";
+import { episodeOf } from "@/player/tracks";
 import { type Reading, textStyle } from "./appearance";
 import { Blocks, OpenOriginal, spaced } from "./blocks/Blocks";
 import { visibleAddress } from "./blocks/address";
@@ -68,6 +71,7 @@ const Header = memo(function Header({ article, titleId }: { article: ArticleView
       <h1 id={titleId} dir={useDirection({ Text: title || opening })} className={title ? "text-[1.75em] leading-[1.18] font-semibold text-balance" : "sr-only"}>
         {articleName(title || opening, t)}
       </h1>
+      <Episode article={article} />
       <div className="mt-4 space-y-1 font-sans text-[13px] leading-normal text-muted-foreground">
         <Facts>
           {authors.length > 0 && <span className="text-foreground"><Names names={authors} /></span>}
@@ -106,6 +110,18 @@ const Header = memo(function Header({ article, titleId }: { article: ArticleView
     </header>
   );
 });
+
+/** The button that plays the episode of the article. */
+function Episode({ article }: { article: ArticleView }) {
+  const player = useMaybePlayer();
+  const track = episodeOf(article);
+  if (!player || !track) return null;
+  return (
+    <OwnWords className="mt-4 font-sans">
+      <PlayButton player={player} track={track} position={article.episode?.position} />
+    </OwnWords>
+  );
+}
 
 /** Who has the article, and where people talk about it. Nothing when that is only the site above. */
 function Sources({ sources, site }: { sources: ArticleSource[]; site: string }) {

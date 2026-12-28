@@ -138,6 +138,9 @@
       "original": "Open original page",
       "show_more": "Show more in Priority",
       "refresh": "Check for new articles",
+      "play_pause": "Play or pause",
+      "skip_back": "Back 15 seconds",
+      "skip_forward": "Forward 30 seconds",
       "home": "Go to Home",
       "saved": "Go to Saved",
       "search": "Search",
@@ -232,6 +235,37 @@
         "sans": "San Francisco",
         "mono": "Mono"
       }
+    }
+  },
+  "player": {
+    "title": "Player",
+    "play": "Play",
+    "pause": "Pause",
+    "continue": "Continue at {{time}}",
+    "in_text": "Audio in the text",
+    "in_text_number": "Audio {{number}} in the text",
+    "audio_number": "Audio {{number}}",
+    "which": "{{label}}, {{sound}}",
+    "position": "Position",
+    "speed": "Speed",
+    "speed_now": "Speed: {{speed}}×",
+    "times": "{{speed}}×",
+    "close": "Close the player",
+    "loading": "Loading",
+    "error": {
+      "no_ranges": "The site does not send parts of a file, so this cannot be played here.",
+      "not_media": "This is not a file with sound or video that feedstone can play.",
+      "too_large": "This file is too large to be played here.",
+      "too_soon": "Much of this file was loaded already. It works again later.",
+      "not_found": "The file is no longer at its address.",
+      "network": "The site could not be reached. Check your internet connection.",
+      "timeout": "The site took too long to answer.",
+      "refused": "The site does not let feedstone play this.",
+      "server": "The site has a problem of its own. Try again later.",
+      "blocked_address": "This leads to a private network, so feedstone does not play it.",
+      "storage": "Your articles could not be read on this computer.",
+      "changed": "The file keeps changing on the site. Try again later.",
+      "unknown": "This could not be played."
     }
   },
   "feeds": {

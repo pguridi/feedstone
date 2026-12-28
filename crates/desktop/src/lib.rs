@@ -12,6 +12,7 @@ mod dialogs;
 mod images;
 mod lock;
 mod login;
+mod media;
 mod menu;
 mod moving;
 mod package;
@@ -92,7 +93,7 @@ pub fn build_as<R: Runtime>(
     }
     // A new command also goes in `build.rs` and `capabilities/main.json`.
     #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
-    let mut app = images::serve(builder)
+    let mut app = media::serve(images::serve(builder))
         .manage(Connection::new(
             folder,
             fetcher,
@@ -169,6 +170,7 @@ pub fn build_as<R: Runtime>(
             commands::launch_at_login,
             commands::set_launch_at_login,
             commands::close_media,
+            commands::next_media_load,
         ])
         .build(context)?;
     #[cfg(target_os = "macos")]

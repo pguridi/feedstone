@@ -1,9 +1,12 @@
 import { cn } from "cn";
 import { AudioLinesIcon, PlayIcon } from "lucide-react";
-import type { ComponentProps } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { Block, Cell, Inline } from "@/api";
 import { Button } from "@/components/ui/button";
+import { useMaybePlayer } from "@/player/context";
+import { PlayButton } from "@/player/PlayButton";
+import { Video } from "@/player/Video";
 import { OwnWords } from "../OwnWords";
 import { useArticle, useDirection } from "./context";
 import { Texts } from "./Inlines";
@@ -57,8 +60,8 @@ function BlockView({ block, depth, listed }: { block: Block; depth: number; list
       </details>
     );
   }
-  if ("Audio" in kind) return <Media kind="audio" icon={AudioLinesIcon} />;
-  return <Media kind={"YouTube" in kind.Video.src ? "youtube" : "video"} icon={PlayIcon} />;
+  if ("Audio" in kind) return <Media block={block} kind="audio" icon={AudioLinesIcon} />;
+  return <Media block={block} kind={"YouTube" in kind.Video.src ? "youtube" : "video"} icon={PlayIcon} />;
 }
 
 /** Its numbers and bullets are on the side where most of its text starts. */
@@ -132,15 +135,23 @@ function TableCell({ cell: { header, text }, scope }: { cell: Cell; scope: "col"
   );
 }
 
-function Media({ kind, icon: Icon }: { kind: "audio" | "video" | "youtube"; icon: typeof PlayIcon }) {
+function Media({ block, kind, icon: Icon }: { block: Block; kind: "audio" | "video" | "youtube"; icon: typeof PlayIcon }) {
   const { t } = useTranslation();
-  return (
+  const player = useMaybePlayer();
+  const track = useArticle().tracks.get(block);
+  const row = (action?: ReactNode) => (
     <OwnWords className="flex flex-wrap items-center gap-3 rounded-lg border px-4 py-3 font-sans text-sm">
       <Icon aria-hidden className="size-4 text-muted-foreground" />
-      <span className="me-auto font-medium">{t(`reader.${kind}`)}</span>
+      <span className="me-auto font-medium">
+        {typeof track?.place === "number" ? t("player.audio_number", { number: track.place }) : t(`reader.${kind}`)}
+      </span>
+      {action}
       <OpenOriginal />
     </OwnWords>
   );
+  if (!player || !track) return row();
+  if (kind === "audio") return row(<PlayButton player={player} track={track} />);
+  return <Video player={player} track={track} row={row} />;
 }
 
 export function OpenOriginal() {

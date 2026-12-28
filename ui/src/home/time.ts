@@ -5,8 +5,8 @@ const DAY = 24 * HOUR;
 const relative = new Map<string, Intl.RelativeTimeFormat>();
 const absolute = new Map<string, Intl.DateTimeFormat>();
 
-/** Making a formatter is slow, and a list needs one for every row. */
-function cached<T>(formats: Map<string, T>, key: string, make: () => T): T {
+/** Making a formatter is slow, and a list needs one for every row, a player one for every second. */
+export function cached<T>(formats: Map<string, T>, key: string, make: () => T): T {
   let format = formats.get(key);
   if (!format) formats.set(key, (format = make()));
   return format;
