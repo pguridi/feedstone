@@ -93,24 +93,26 @@ fn keeps_code_and_images_between_paragraphs() {
 #[test]
 fn double_breaks_are_the_same_as_in_a_feed() {
     let link = "<a href='/boats'>all the boats</a>";
+    let around = long_text();
     for html in [
         format!("<p>It closed (see {link}.)<br><br>It opens with {link} again.</p>"),
         format!("<p>It closed (see {link}.)<br> <!-- ad --> <br/>\n<br>It opens.<br>Soon.</p>"),
         format!("<p><b>It closed (see {link}.)<br><br>It opens</b> with {link}.</p>"),
         "<p><br><br>It closed.<br><br>It opens.<br><br></p>".into(),
+        // The library removes these before it looks for double breaks.
+        format!("<p>It closed (see {link}.)<br><script>ad()</script><br>It opens with {link}.</p>"),
+        format!("<p>It closed (see {link}.)<br><style>a {{}}</style><br>It opens with {link}.</p>"),
         // A poem.
         "<p>The sea is wide<br>and grey<br><br>The boats are small<br>and gone</p>".into(),
         "<p>Type <code>open<br><br>close</code> and wait.</p>".into(),
         "<pre>open<br><br>close</pre>".into(),
         "<address>The harbour<br><br>Example street</address>".into(),
     ] {
-        let kinds = |blocks: Vec<Block>| blocks.into_iter().map(|block| block.kind);
-        let feed: Vec<_> = kinds(convert_html(&html, &address())).collect();
-        let around = long_text();
-        let found = article(&format!("{around}{html}{around}"));
-        // Without the text around it.
-        let page: Vec<_> = kinds(found.blocks).skip(6).take(feed.len()).collect();
-        assert_eq!(page, feed, "{html}\n{}", found.text);
+        let kinds =
+            |blocks: Vec<Block>| -> Vec<_> { blocks.into_iter().map(|block| block.kind).collect() };
+        let body = format!("{around}{html}{around}");
+        let feed = kinds(convert_html(&body, &address()));
+        assert_eq!(kinds(article(&body).blocks), feed, "{html}");
     }
 }
 
@@ -581,6 +583,10 @@ fn hostile_pages_do_not_take_long() {
         (
             "lines in nested tags",
             format!("<p>{}{}", many("<i>", 100), many("<br>", 145_000)),
+        ),
+        (
+            "lines in nested blocks",
+            format!("{}{}", many("<div>", 160), many("<br>", 145_000)),
         ),
         (
             "comments between lines",

@@ -106,7 +106,7 @@ pub fn extract(html: &str, url: &Url, mode: Mode) -> Result<Extracted, ExtractEr
     let page = parse_page(html)?;
     let copy = page.clone();
     if mode == Mode::Both {
-        keep_double_breaks(&copy);
+        separate_breaks(&copy);
     }
     let found = Readability::with_document(copy, None, None)
         .and_then(|mut readability| readability.parse());
@@ -132,20 +132,28 @@ pub fn extract(html: &str, url: &Url, mode: Mode) -> Result<Extracted, ExtractEr
     Ok(Extracted { blocks, text })
 }
 
-/// Puts a `<wbr>`, which shows nothing, between the `<br><br>` in paragraphs, code and
-/// addresses. Without it, `dom_smoothie` makes new paragraphs of them, and may split or lose the
-/// text around.
-fn keep_double_breaks(page: &Document) {
-    for line_break in page.select("p br, pre br, address br").nodes() {
-        let mut next = line_break.next_sibling();
-        while let Some(node) = next {
-            if node.has_name("br") {
-                node.insert_before(&page.tree.new_element("wbr"));
-            }
-            if node.is_element() || node.is_nonempty_text() {
-                break;
-            }
-            next = node.next_sibling();
+/// Puts a `<wbr>`, which shows nothing, after each `<br>` in paragraphs, code and addresses, so that
+/// no two stand together. `dom_smoothie` makes new paragraphs of `<br><br>`, and may split or lose
+/// the text around. In a `div` or a table cell it has to: old pages have the whole article there.
+fn separate_breaks(page: &Document) {
+    // Parents come first, so one pass is enough. Looking up from each `<br>` is slow on a deep page.
+    let mut inside = HashSet::new();
+    for node in page.root().descendants() {
+        let Some(element) = node.element_ref() else {
+            continue;
+        };
+        let name: &str = &element.name.local;
+        let is_inside = matches!(name, "p" | "pre" | "address")
+            || node
+                .parent()
+                .is_some_and(|parent| inside.contains(&parent.id));
+        let is_break = name == "br";
+        // The tree cannot change while an element is borrowed.
+        drop(element);
+        if is_inside && is_break {
+            node.insert_after(&page.tree.new_element("wbr"));
+        } else if is_inside {
+            inside.insert(node.id);
         }
     }
 }
