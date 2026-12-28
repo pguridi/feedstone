@@ -3942,6 +3942,47 @@ async fn a_new_owner_never_replaces_a_saved_text() {
     }
 }
 
+/// The blog moves to its own domain, and its old address redirects there. Nobody else is involved.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_feed_that_moved_goes_on_correcting_a_saved_text() {
+    let entry = |text: &str| {
+        ok(&format!(
+            "<rss version='2.0'><channel><title>Blog</title><item>
+             <title>The harbour</title><guid isPermaLink='false'>7</guid>
+             <link>https://blog.example/harbour</link>
+             <pubDate>01 Jan 2026 10:00:00 GMT</pubDate>
+             <description>{text}</description></item></channel></rss>"
+        ))
+    };
+    let mut world = World::new();
+    let has_moved = Arc::new(AtomicBool::new(false));
+    let moved = has_moved.clone();
+    let first = "The council voted, and the lamp in the harbour stays where it is.";
+    let fixed = "The council voted again, and the lamp in the harbour goes away now.";
+    let blog = world
+        .public("blog.example", move |_| {
+            match moved.load(Ordering::SeqCst) {
+                false => entry(first),
+                true => entry(fixed),
+            }
+        })
+        .await;
+    run(&world.refresher_of_all(), Which::Due).await;
+    let id = world.store.latest(9).unwrap()[0].id;
+    world.store.set_saved(id, true).unwrap();
+    let sql = "UPDATE article_content SET origin = 'https://old-home.example/'";
+    assert_eq!(world.t.sql().execute(sql, []).unwrap(), 1);
+    has_moved.store(true, Ordering::SeqCst);
+    for _ in 0..3 {
+        plan(&world, blog, -1);
+        run(&world.refresher_of_all(), Which::All).await;
+    }
+    assert_eq!(world.state(blog).last_error, None);
+    assert_eq!(world.hits("blog.example"), 4);
+    let article = world.store.article(id).unwrap().unwrap();
+    assert_eq!(plain_text(&article.blocks), fixed);
+}
+
 /// A new owner could say so once, and send anything the next day.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_304_does_not_bring_it_back() {

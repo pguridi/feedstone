@@ -26,6 +26,9 @@ CREATE TABLE article_version (
     -- The longest time that it stood without a break, in seconds, as far as that is known.
     stood          INTEGER NOT NULL DEFAULT 0,
     is_first       INTEGER NOT NULL DEFAULT 0,
+    -- Whether it was once the text of its source that the reader could show. Otherwise it only waited: it was
+    -- refused, much shorter, or behind a saved page. Nobody can tell later.
+    was_shown      INTEGER NOT NULL DEFAULT 0,
     -- As in article_content, but always what the feed said.
     is_excerpt     INTEGER NOT NULL,
     lacks_pictures INTEGER NOT NULL,

@@ -1,5 +1,6 @@
 //! Queries for articles and their content.
 
+use std::borrow::Cow;
 use std::collections::hash_map::{Entry, HashMap};
 use std::collections::{BTreeSet, HashSet};
 use std::sync::atomic::Ordering;
@@ -464,7 +465,19 @@ impl Store {
             )?
             .execute(params![Id(id), ContentSource::Page, fingerprint, before])?;
         }
-        if is_written {
+        let source = ContentSource::Feed;
+        // An unchanged one whose text is not the stored one may have been refused before.
+        let says_other =
+            |stored: &Version| !is_unchanged || stored.entry.fingerprint != fingerprint;
+        let has_new_owner = stored.as_ref().is_some_and(says_other) && is_from_old_owner(&tx, id)?;
+        let is_refused = has_new_owner && (is_unchanged || shows_saved_text(&tx, id)?);
+        if is_written
+            && is_unchanged
+            && let Some(stored) = stored.as_mut().filter(|_| is_refused)
+        {
+            // Repairs what is stored, and not with the words of the new owner.
+            save_version(&tx, id, source, stored, &is_own)?;
+        } else if is_written {
             let mut version = Version {
                 entry: FeedVersion {
                     fingerprint,
@@ -487,16 +500,6 @@ impl Store {
             version.remove_links(&is_own);
             let site =
                 |version: &Version| merge::origin_or_own(&tx, item.feed_id, version.origin.clone());
-            let source = ContentSource::Feed;
-            let has_new_owner =
-                stopped::has_new_owner(&tx, item.feed_id, versions::seen_at(&tx, id, source)?)?;
-            let is_refused = match &stored {
-                Some(stored) if !is_unchanged => {
-                    (has_new_owner || !is_same_site(site(&version)?, site(stored)?))
-                        && shows_saved_text(&tx, id)?
-                }
-                _ => false,
-            };
             if is_refused {
                 versions::keep_refused(&tx, id, source, &mut version)?;
             } else {
@@ -531,7 +534,19 @@ impl Store {
             }
         }
 
-        let audio = item.audio.filter(|audio| !is_own(&audio.url));
+        let mut leads = Leads {
+            link: link.map(Cow::Borrowed),
+            normalized_link: story.link.as_deref().map(Cow::Borrowed),
+            discussion: (item.discussion.as_ref())
+                .filter(|link| !is_own(link))
+                .map(|link| Cow::Borrowed(link.as_str())),
+            points: item.points,
+            audio: item.audio.filter(|audio| !is_own(&audio.url)),
+        };
+        if let Some(known) = known.as_ref().filter(|_| is_refused) {
+            leads = Leads::of(&tx, known.row)?;
+        }
+        let audio = leads.audio;
         let before = Shown::alone(&tx, id)?.how;
         // The link may differ even in an unchanged entry, in what `normalize_link` removes. The
         // discussion and its points are no change of the entry.
@@ -558,16 +573,13 @@ impl Store {
                 feed,
                 item.item_key,
                 Id(id),
-                link,
-                story.link,
+                leads.link,
+                leads.normalized_link,
                 story.title_key,
                 story.published.map(Time),
                 fingerprint,
-                item.discussion
-                    .as_ref()
-                    .filter(|link| !is_own(link))
-                    .map(Url::as_str),
-                item.points
+                leads.discussion,
+                leads.points
             ])
             .map_err(not_found)?;
         // The address of an episode may have a new token each time, which is no change of the entry. Those
@@ -626,7 +638,8 @@ impl Store {
             true => &page.text,
             false => "",
         };
-        let keeps_page = keeps_saved_page(&tx, article, replacement)?;
+        let keeps_page = keeps_saved_page(&tx, article, replacement)?
+            || (is_of_new_owner(&tx, article, &page.final_url)? && mended_is_saved(&tx, article)?);
         let source = ContentSource::Page;
         let mut version = Version {
             entry: page.loaded_for,
@@ -851,6 +864,9 @@ fn stored_as(
     let (saved, done) = conn
         .prepare_cached("SELECT saved, done FROM article_card WHERE id = ?1")?
         .query_row([Id(lead)], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    if saved && let Some(link) = &newest.link {
+        no_pages |= is_of_new_owner(conn, id, link)?;
+    }
     Ok(Some(Stored {
         lead,
         shown,
@@ -1259,6 +1275,38 @@ struct KnownItem {
     story: Story,
 }
 
+/// Where an entry leads.
+struct Leads<'a> {
+    link: Option<Cow<'a, str>>,
+    normalized_link: Option<Cow<'a, str>>,
+    discussion: Option<Cow<'a, str>>,
+    points: Option<u32>,
+    audio: Option<Audio>,
+}
+
+impl Leads<'_> {
+    /// Those of a stored item.
+    fn of(conn: &Connection, item: i64) -> rusqlite::Result<Self> {
+        conn.prepare_cached(
+            "SELECT link, normalized_link, discussion, points, audio, audio_seconds
+             FROM item WHERE id = ?1",
+        )?
+        .query_row([item], |row| {
+            let text = |column| -> rusqlite::Result<_> {
+                Ok(or_missing::<String>(row, column)?.map(Cow::Owned))
+            };
+            let seconds = or_missing(row, "audio_seconds")?;
+            Ok(Self {
+                link: text("link")?,
+                normalized_link: text("normalized_link")?,
+                discussion: text("discussion")?,
+                points: or_missing(row, "points")?,
+                audio: or_missing(row, "audio")?.map(|Link(url)| Audio { url, seconds }),
+            })
+        })
+    }
+}
+
 /// How an entry relates to an item that has its ID.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kinship {
@@ -1400,12 +1448,6 @@ fn combined(
 fn is_same_host(new: Option<Url>, old: Option<Url>) -> bool {
     new.zip(old)
         .is_some_and(|(new, old)| new.host_str() == old.host_str() && same_owner(&new, &old))
-}
-
-/// Whether two versions came from the same people. Unknown sites are not.
-fn is_same_site(new: Option<Url>, old: Option<Url>) -> bool {
-    new.zip(old)
-        .is_some_and(|(new, old)| same_owner(&new, &old))
 }
 
 fn without_query(link: &str) -> &str {
@@ -1568,18 +1610,38 @@ fn keeps_saved_page(tx: &Transaction, id: Uuid, replacement: &str) -> Result<boo
     if !keeps {
         return Ok(false);
     }
-    // Only an article whose lead exists tells whether it is saved.
-    merge::mend(tx, id)?;
     // The feed may have corrected the page before.
-    Ok(is_saved(tx, id)? && reader_shows_page(tx, id)?)
+    Ok(mended_is_saved(tx, id)? && reader_shows_page(tx, id)?)
 }
 
-/// Whether an article is what its saved story shows, with the words of its feed. Only those that the words
-/// came from may replace them: an address can lead to another site, or get a new owner.
-fn shows_saved_text(tx: &Transaction, id: Uuid) -> Result<bool, StoreError> {
-    // Only an article whose lead exists tells whether it is saved.
+/// `is_saved`, also after damage: only an article whose lead exists tells it.
+fn mended_is_saved(tx: &Transaction, id: Uuid) -> Result<bool, StoreError> {
     merge::mend(tx, id)?;
-    if !is_saved(tx, id)? {
+    Ok(is_saved(tx, id)?)
+}
+
+/// Whether the text of the feed is from before its address got a new owner.
+fn is_from_old_owner(conn: &Connection, id: Uuid) -> rusqlite::Result<bool> {
+    let Some(feed) = feed_of(conn, id)? else {
+        return Ok(false);
+    };
+    stopped::has_new_owner(
+        conn,
+        feed,
+        versions::seen_at(conn, id, ContentSource::Feed)?,
+    )
+}
+
+/// Whether the page at this address may be of a new owner of the feed, who did not write the text that is
+/// stored. One on another site than the feed is of whom it was before.
+fn is_of_new_owner(conn: &Connection, id: Uuid, address: &Url) -> rusqlite::Result<bool> {
+    Ok(is_from_old_owner(conn, id)? && !merge::is_from_elsewhere(conn, id, address)?)
+}
+
+/// Whether an article is what its saved story shows, with the words of its feed. A new owner of the address
+/// may not replace them.
+fn shows_saved_text(tx: &Transaction, id: Uuid) -> Result<bool, StoreError> {
+    if !mended_is_saved(tx, id)? {
         return Ok(false);
     }
     let lead = merge::lead(tx, id)?;

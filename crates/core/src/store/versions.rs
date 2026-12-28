@@ -51,6 +51,8 @@ pub struct KeptVersion {
     pub is_excerpt: bool,
     /// Whether it is the first text of this source.
     pub is_first: bool,
+    /// Whether the reader could show it once. Otherwise it only waited.
+    pub was_shown: bool,
     pub is_read: bool,
     pub is_saved: bool,
 }
@@ -75,7 +77,7 @@ impl Store {
         let conn = self.conn();
         let mut statement = conn.prepare_cached(
             "SELECT article_version.id, source, seen_at, last_seen_at, metadata, content, size, origin, is_excerpt,
-                 is_first, read_at IS NOT NULL AS is_read, saved_at IS NOT NULL AS is_saved
+                 is_first, was_shown, read_at IS NOT NULL AS is_read, saved_at IS NOT NULL AS is_saved
              FROM article_version
              LEFT JOIN article_version_state
                  ON version_id = article_version.id AND deleted_at IS NULL
@@ -105,6 +107,7 @@ fn kept(row: &Row) -> rusqlite::Result<KeptVersion> {
         origin: or_missing(row, "origin")?.map(|Link(origin)| origin),
         is_excerpt: row.get("is_excerpt")?,
         is_first: row.get("is_first")?,
+        was_shown: row.get("was_shown")?,
         is_read: row.get("is_read")?,
         is_saved: row.get("is_saved")?,
     })
@@ -186,11 +189,16 @@ fn keep_shown(
         Some(text) if exists(tx, text)? => text,
         _ => insert(tx, article, source, shown, seen_at, true)?,
     };
-    tx.prepare_cached("UPDATE article_version SET stood = max(stood, ?2) WHERE id = ?1")?
-        .execute(params![
-            Id(version),
-            Timestamp::now().duration_since(seen_at).as_secs()
-        ])?;
+    tx.prepare_cached(
+        "UPDATE article_version SET stood = max(stood, ?2), was_shown = max(was_shown, ?3)
+         WHERE id = ?1",
+    )?
+    .execute(params![
+        Id(version),
+        Timestamp::now().duration_since(seen_at).as_secs(),
+        // Behind a saved page it only waited.
+        !shown.is_covered
+    ])?;
     tx.prepare_cached(
         "INSERT INTO article_version_state (id, version_id, read_at, saved_at, updated_at, device_id)
          SELECT ?1, ?2, read_at, saved_at, ?5, (SELECT id FROM device)
