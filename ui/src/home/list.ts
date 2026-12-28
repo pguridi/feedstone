@@ -3,7 +3,7 @@ import type { Card, ErrorCode, FeedInfo } from "../api";
 import type { Feeds } from "../feeds/useFeeds";
 import type { Search } from "../search/useSearch";
 import type { Articles, View } from "./useArticles";
-import type { FeedsInFolders } from "./useUnread";
+import type { FeedsInFolders } from "../folders/useTree";
 
 export type Section = { id: "priority" | "everything_else" | "saved" | "results" | "list"; cards: Card[] };
 

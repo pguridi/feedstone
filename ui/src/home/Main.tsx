@@ -1,4 +1,4 @@
-import { createElement, memo, useMemo, useState } from "react";
+import { createElement, memo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ListId } from "@/api";
 import { Toaster } from "@/components/ui/sonner";
@@ -23,7 +23,7 @@ import { Sidebar } from "./Sidebar";
 import { useArticles } from "./useArticles";
 import { useHomeCommands } from "./useHomeCommands";
 import { useSelection } from "./useSelection";
-import { feedsInFolders, UnreadContext, useUnreadCounts } from "./useUnread";
+import { UnreadContext, useUnreadCounts } from "./useUnread";
 
 /**
  * The window: the sidebar, and the chosen screen in the chosen layout. The settings change with
@@ -38,13 +38,10 @@ export const Main = memo(function Main({ layout }: { layout?: string }) {
   const search = useSearch();
   const articles = useArticles(view ?? "home", search.query);
   const selection = useSelection(articles);
-  const { tree, load: loadTree } = useTree();
-  const inFolders = useMemo(() => tree && feedsInFolders(tree), [tree]);
+  const { tree, inFolders, load: loadTree } = useTree();
   const { unread, reload: countAgain } = useUnreadCounts(articles.changes, inFolders);
-  const feeds = useFeeds(() => {
-    void articles.reload();
-    countAgain();
-  });
+  const feeds = useFeeds(() => void reload());
+  /** For every change that shows in more than one place. */
   const reload = (options?: { isStale: boolean }) => {
     countAgain();
     return Promise.all([articles.reload(options), feeds.load(), loadTree()]);

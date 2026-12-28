@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import type { ImportReport } from "../api";
 import { useApi } from "../api/context";
 import { toErrorCode } from "../api/errors";
-import { useShown } from "../home/useShown";
+import { useShown } from "../hooks/useShown";
 
 type State = { is: "idle" | "busy" } | { is: "done" | "failed"; text: string };
 
@@ -21,19 +21,22 @@ export function useMoveFeeds(onImported: (isLeaving: boolean) => void) {
   // What it said is read once.
   const { show, shown } = useShown(() => setState((now) => (now.is === "busy" ? now : { is: "idle" })));
 
-  /** Shows what `work` answers, or nothing when it was cancelled. */
-  async function run(work: () => Promise<string | null>, explain: (error: unknown) => string) {
+  /** Says how it ended: in its place, or in a message when that is gone. */
+  const tell = (is: "done" | "failed", text: string, isGone = shown() === null) => {
+    if (isGone) toast[is === "done" ? "success" : "error"](text);
+    setState(isGone ? { is: "idle" } : { is, text });
+  };
+
+  /** `work` tells how it ended, or nothing when it was cancelled. */
+  async function run(work: () => Promise<void>, explain: (error: unknown) => string) {
     if (state.is === "busy") return;
     setState({ is: "busy" });
     try {
-      const text = await work();
-      if (text !== null && shown() === null) toast.success(text);
-      setState(text === null || shown() === null ? { is: "idle" } : { is: "done", text });
+      await work();
     } catch (error) {
-      const text = explain(error);
-      if (shown() === null) toast.error(text);
-      setState(shown() === null ? { is: "idle" } : { is: "failed", text });
+      tell("failed", explain(error));
     }
+    setState((now) => (now.is === "busy" ? { is: "idle" } : now));
   }
 
   const describe = ({ added, present, skipped }: ImportReport) =>
@@ -50,14 +53,11 @@ export function useMoveFeeds(onImported: (isLeaving: boolean) => void) {
       run(
         async () => {
           const report = await api.importFeeds();
-          if (!report) return null;
-          const text = describe(report);
-          if (report.added === 0) return text;
-          const isLeaving = shown() === "leaves";
-          onImported(isLeaving);
-          if (!isLeaving) return text;
-          toast.success(text);
-          return null;
+          if (!report) return;
+          // Without a new feed the form stays, whatever it is.
+          const isLeaving = report.added > 0 && shown() === "leaves";
+          if (report.added > 0) onImported(isLeaving);
+          tell("done", describe(report), isLeaving || shown() === null);
         },
         (error) => {
           const code = toErrorCode(error);
@@ -69,10 +69,11 @@ export function useMoveFeeds(onImported: (isLeaving: boolean) => void) {
       run(
         async () => {
           const report = await api.exportFeeds(includePrivate);
-          return report && sentences(
+          if (!report) return;
+          tell("done", sentences(
             t("feeds.move.exported"),
             report.leftOut > 0 && t("feeds.move.left_out", { count: report.leftOut }),
-          );
+          ));
         },
         () => t("feeds.move.export_failed"),
       ),

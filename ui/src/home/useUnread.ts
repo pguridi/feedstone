@@ -1,29 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import type { TreeNode, Unread } from "../api";
+import type { Unread } from "../api";
 import { useApi } from "../api/context";
+import type { FeedsInFolders } from "../folders/useTree";
 import { type Change, type Changes, isUnread } from "./useArticles";
 
 /** The store is asked at most this often. */
 const GAP = 5000;
 
-/** The IDs of the feeds in each folder and in those inside it. */
-export type FeedsInFolders = ReadonlyMap<string, ReadonlySet<string>>;
-
 /** An answer of the store, with what the user had changed when it was asked. */
 type Answer = { unread: Unread; changes: Changes };
-
-export function feedsInFolders(nodes: TreeNode[]): FeedsInFolders {
-  const all = new Map<string, Set<string>>();
-  const collect = (nodes: TreeNode[]): string[] =>
-    nodes.flatMap((node) => {
-      if (node.type === "feed") return [node.feedId];
-      const feeds = collect(node.children);
-      all.set(node.id, new Set(feeds));
-      return feeds;
-    });
-  collect(nodes);
-  return all;
-}
 
 /** What a change adds to the number of unread articles since another state of the changes. */
 const shift = (id: string, change: Change, before: Changes) =>
@@ -57,28 +42,27 @@ export function useUnreadCounts(changes: Changes, inFolders: FeedsInFolders | nu
   const [answer, setAnswer] = useState<Answer | null>(null);
   const latest = useRef(changes);
   const onChange = useRef(() => {});
-  const askNow = useRef(() => {});
+  const asked = useRef(0);
+  /** Only the newest request may replace the counts. */
+  const newest = useRef(0);
+
+  const ask = useCallback(() => {
+    const request = ++newest.current;
+    const changes = latest.current;
+    asked.current = Date.now();
+    api.unread().then(
+      (unread) => {
+        if (request === newest.current) setAnswer({ unread, changes });
+      },
+      // The last counts stay.
+      () => {},
+    );
+  }, [api]);
 
   useEffect(() => {
-    let asked = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     /** Whether something changed that the next answer may not have yet. */
     let again = false;
-    /** Only the newest request may replace the counts. */
-    let newest = 0;
-
-    const ask = () => {
-      const request = ++newest;
-      const changes = latest.current;
-      asked = Date.now();
-      api.unread().then(
-        (unread) => {
-          if (request === newest) setAnswer({ unread, changes });
-        },
-        // The last counts stay.
-        () => {},
-      );
-    };
     const askIn = (wait: number) => {
       timer = setTimeout(() => {
         timer = undefined;
@@ -90,22 +74,19 @@ export function useUnreadCounts(changes: Changes, inFolders: FeedsInFolders | nu
 
     ask();
     const stop = api.onArticlesChanged(() => {
-      if (timer === undefined) askIn(Math.max(0, asked + GAP - Date.now()));
+      if (timer === undefined) askIn(Math.max(0, asked.current + GAP - Date.now()));
     });
-    askNow.current = ask;
     onChange.current = () => {
       // Later, because the change is still on its way to the store.
       if (timer === undefined) askIn(GAP);
       else again = true;
     };
     return () => {
-      newest = -1;
       clearTimeout(timer);
       onChange.current = () => {};
-      askNow.current = () => {};
       stop();
     };
-  }, [api]);
+  }, [api, ask]);
 
   useEffect(() => {
     const before = latest.current;
@@ -115,7 +96,7 @@ export function useUnreadCounts(changes: Changes, inFolders: FeedsInFolders | nu
   }, [changes]);
 
   const unread = useMemo(() => answer && withChanges(answer, changes, inFolders), [answer, changes, inFolders]);
-  return { unread, reload: useCallback(() => askNow.current(), []) };
+  return { unread, reload: ask };
 }
 
 export const UnreadContext = createContext<Unread | null>(null);

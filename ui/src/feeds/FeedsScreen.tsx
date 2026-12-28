@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { LoadFailed } from "@/components/LoadFailed";
 import { ScreenBody } from "@/components/ScreenBody";
 import type { FeedInfo, ListId } from "../api";
-import { useStable } from "../home/useStable";
+import { useStable } from "../hooks/useStable";
 import type { OfferUndo } from "../home/useUndo";
 import { useUnread } from "../home/useUnread";
 import { FirstRun } from "../starter/FirstRun";

@@ -112,30 +112,29 @@ function Sources({ sources, site }: { sources: ArticleSource[]; site: string }) 
     .filter(({ name }) => name);
   if (shown.length < 2 && !shown[0]?.address) return null;
   /** The site above is the only source, so its name is there already. */
-  const isNamed = shown.length === 1 && shown[0]!.name === site;
+  const isKnown = shown.length === 1 && shown[0]!.name === site;
   return (
     <OwnWords>
       <ul aria-label={t("reader.sources")} className={cn("flex flex-wrap gap-x-1.5", dotted)}>
-        {shown.map(({ position, ...shown }) => (
-          <li key={position}><Source position={position} isNamed={isNamed} {...shown} /></li>
+        {shown.map(({ position, name, ...shown }) => (
+          <li key={position}><Source position={position} name={isKnown ? null : name} {...shown} /></li>
         ))}
       </ul>
     </OwnWords>
   );
 }
 
-/** The address is null when the discussion cannot be opened. */
-function Source({ source: { discussion, points }, position, address, name, isNamed }: {
+/** The address is null when the discussion cannot be opened, and the name when it stands above. */
+function Source({ source: { discussion, points }, position, address, name }: {
   source: ArticleSource;
   position: number;
   address: string | null;
   name: string | null;
-  isNamed: boolean;
 }) {
   const { t } = useTranslation();
   const { openDiscussion } = useArticle();
   const components = { source: <bdi>{name}</bdi> };
-  const text = isNamed ? (
+  const text = name === null ? (
     points !== null ? t("reader.points_only", { count: points }) : t("reader.discussion_only")
   ) : points !== null ? (
     <Trans

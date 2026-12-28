@@ -17,5 +17,5 @@ export function useShown(onHide: () => void) {
       hide();
     };
   }, [hide]);
-  return { show, shown: useCallback(() => how.current, []) };
+  return { show, shown: () => how.current };
 }

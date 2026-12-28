@@ -6,7 +6,7 @@ import { type Commands, makeCommands } from "../commands/commands";
 import { useUpdates } from "../updates/useUpdates";
 import { type OpenList, type Screen, viewOf } from "./screens";
 import { type Articles, keyOf } from "./useArticles";
-import { useStable } from "./useStable";
+import { useStable } from "../hooks/useStable";
 import type { Selection } from "./useSelection";
 import { type OfferUndo, useUndo } from "./useUndo";
 

@@ -20,10 +20,8 @@ type State = {
   /** What is no longer there. Opening it again makes another source, which may be there. */
   gone: Source | null;
   more: "idle" | "loading" | "failed";
-  /** Whether `lists` is known to be wrong. It goes when it cannot be loaded again. */
-  isStale: boolean;
 };
-const empty: State = { lists: null, key: null, failed: null, gone: null, more: "idle", isStale: false };
+const empty: State = { lists: null, key: null, failed: null, gone: null, more: "idle" };
 const nothing: Loaded = { priority: [], rest: [], next: null, canShowMore: false };
 
 /** What the user did to an article, with the article as it was before. It wins over a list that was requested before. */
@@ -85,6 +83,8 @@ export function useArticles(view: View, query: string) {
   const newest = useRef<Record<Slot, number>>({ home: 0, saved: 0, search: 0, list: 0 });
   /** How many articles to load again, so that a list does not shrink under the reader. */
   const shown = useRef<{ [slot in Slot]?: { key: string; count: number } }>({});
+  /** The lists that are known to be wrong. Each goes when it cannot be loaded again. */
+  const stale = useRef(new Set<Slot>());
   /** The list on the screen, for work that ends after it changed. */
   const visible = useRef(source);
 
@@ -108,6 +108,7 @@ export function useArticles(view: View, query: string) {
         // A page that was asked for meanwhile belongs to the list that goes now.
         newest.current[of]++;
         shown.current[of] = { key, count: lists.rest.length };
+        stale.current.delete(of);
         patch(of, { ...empty, lists, key });
       } catch (error) {
         if (request !== newest.current[of]) return;
@@ -125,10 +126,7 @@ export function useArticles(view: View, query: string) {
     await replace(from, from.page(null)).catch((error: unknown) => {
       const isGone = from.slot === "list" && error === "not_found";
       if (isGone) return patch(from.slot, { gone: from });
-      setStates((all) => {
-        const { isStale, ...state } = all[from.slot];
-        return { ...all, [from.slot]: { ...(isStale ? empty : { ...state, isStale }), failed: from.key } };
-      });
+      patch(from.slot, { ...(stale.current.has(from.slot) && empty), failed: from.key });
     });
   }, [patch, replace]);
 
@@ -225,11 +223,7 @@ export function useArticles(view: View, query: string) {
     loadMore,
     /** Never rejects. After `isStale`, no list stays as it is, not even when this fails. */
     reload: ({ isStale = false }: { isStale?: boolean } = {}) => {
-      if (isStale) {
-        setStates(({ home, saved, search, list }) => ({
-          home: { ...home, isStale }, saved: { ...saved, isStale }, search: { ...search, isStale }, list: { ...list, isStale },
-        }));
-      }
+      if (isStale) stale.current = new Set(["home", "saved", "search", "list"]);
       patch(visible.current.slot, { failed: null });
       return load();
     },

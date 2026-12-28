@@ -26,20 +26,21 @@ const withChange = (feed: FeedInfo, change: FeedChange): FeedInfo =>
 const isSame = (a: FeedInfo, b: FeedInfo) =>
   (Object.keys(b) as (keyof FeedInfo)[]).every((key) => a[key] === b[key]);
 
-/** The new list, with the old object for each feed that did not change, so that its row does not render. */
+/** The new list, with the old object for each feed that did not change, so that its row does not render. The old list when nothing did. */
 function keepSame(old: FeedInfo[] | null, next: FeedInfo[]): FeedInfo[] {
   const known = new Map(old?.map((feed) => [feed.id, feed]));
-  return next.map((feed) => {
+  const feeds = next.map((feed) => {
     const before = known.get(feed.id);
     return before && isSame(before, feed) ? before : feed;
   });
+  return old?.length === feeds.length && feeds.every((feed, index) => feed === old[index]) ? old : feeds;
 }
 
 type Update = (feeds: FeedInfo[]) => FeedInfo[];
 
 /**
  * The feeds, with the user's changes shown before they are stored. Called once, in `Main`, for the
- * whole window. `onStored` loads again what else shows them.
+ * whole window. `onStored` loads them again, with everything else that shows them.
  */
 export function useFeeds(onStored: () => void) {
   const api = useApi();
@@ -80,9 +81,11 @@ export function useFeeds(onStored: () => void) {
       await turn;
       setStored((all) => all && update(all));
       onStored();
+    } catch (error) {
+      void load();
+      throw error;
     } finally {
       setPending((all) => all.filter((other) => other !== update));
-      void load();
     }
   }
 

@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import type { ReadingLanguage } from "../api";
 import { useApi } from "../api/context";
-import { useShown } from "../home/useShown";
+import { useShown } from "../hooks/useShown";
 
 /**
  * Adds the bundled feeds of some topics. It takes a while, so this lives above the screens, which

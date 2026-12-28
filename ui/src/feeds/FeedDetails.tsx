@@ -33,7 +33,7 @@ export function FeedDetails({ feed }: { feed: FeedInfo }) {
     <>
       <p className="flex flex-wrap gap-x-2.5 text-xs text-muted-foreground">
         {domain && domain !== nameOf(feed, t) && <bdi className="max-w-full truncate">{domain}</bdi>}
-        <bdi>{intervalText(interval ?? settings?.interval, checkedEvery, t, i18n.language)}</bdi>
+        <bdi>{intervalText(interval ?? settings?.interval, checkedEvery, t)}</bdi>
         {feed.private && (
           <bdi className="flex items-center gap-1"><LockIcon aria-hidden className="size-3" />{t("feeds.menu.private")}</bdi>
         )}

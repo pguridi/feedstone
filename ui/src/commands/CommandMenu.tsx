@@ -19,22 +19,14 @@ export function CommandMenu({ commands, open, onOpenChange }: {
 }) {
   const { t } = useTranslation();
   const chosen = useRef<Command>(undefined);
-  /** What had the focus before, which nothing else remembers. */
-  const opener = useRef<Element>(null);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         showCloseButton={false}
         className="top-[18%] translate-y-0 gap-0 overflow-hidden p-0 data-[state=closed]:animate-none"
-        onOpenAutoFocus={() => {
-          opener.current = document.activeElement;
-        }}
-        onCloseAutoFocus={(event) => {
-          event.preventDefault();
-          if (opener.current instanceof HTMLElement) opener.current.focus({ preventScroll: true });
-          opener.current = null;
-          // The action may move the focus again.
+        onCloseAutoFocus={() => {
+          // The dialog gives the focus back right after this. The action may move it again.
           const command = chosen.current;
           chosen.current = undefined;
           if (command) queueMicrotask(command.run);

@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import type { ErrorCode, FeedInfo, Podcast } from "../api";
 import { useApi } from "../api/context";
 import { toErrorCode } from "../api/errors";
-import { useShown } from "../home/useShown";
+import { useShown } from "../hooks/useShown";
 import { domainOf, readTyped } from "./address";
 import { shortName } from "./name";
 
