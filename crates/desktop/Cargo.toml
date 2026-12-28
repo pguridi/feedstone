@@ -36,6 +36,7 @@ feedstone-core = { path = "../core" }
 jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 # On Windows, asks the system directly instead of starting PowerShell.
 open = { version = "5.4", features = ["shellexecute-on-windows"] }
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sys-locale = "0.3"

@@ -4,6 +4,7 @@
   "identifier": "dev.feedstone.app.dev",
   "plugins": {
     "updater": {
+      "pubkey": "",
       "endpoints": [
         "https://github.com/pguridi/feedstone/releases/download/dev-feed/latest.json"
       ]
