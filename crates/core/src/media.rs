@@ -3,9 +3,11 @@
 //! The server is hostile: it may send another file for each part, too much, too little, or never end.
 //! What it sent once must be the same when it is asked again.
 //!
-//! Playlists are refused, because the player of the system would fetch what they name by itself.
+//! Playlists, and MP4 files that name other files, are refused, because the player of the system would
+//! fetch what they name by itself.
 
 mod format;
+mod outside;
 mod traffic;
 mod turns;
 
@@ -22,6 +24,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::fetch::{FetchError, Fetcher, PartFault, PartRequest, PartResponse};
+use outside::{EDGE, names_a_file};
 use traffic::Traffic;
 use turns::{Turn, Turns};
 
@@ -334,8 +337,28 @@ struct Content {
     last: Option<Url>,
     /// The least used one first.
     kept: Vec<(u64, Chunk)>,
-    /// The SHA-256 of each chunk that was loaded, also of those that are not kept.
-    hashes: HashMap<u64, [u8; 32]>,
+    /// Each chunk that was loaded, also those that are not kept.
+    seen: HashMap<u64, Seen>,
+}
+
+/// What stays known of a chunk.
+struct Seen {
+    /// The SHA-256.
+    hash: [u8; 32],
+    /// The first and the last bytes, for what lies across two chunks.
+    start: Vec<u8>,
+    end: Vec<u8>,
+}
+
+impl Seen {
+    fn new(hash: [u8; 32], bytes: &[u8]) -> Seen {
+        let edge = bytes.len().min(EDGE);
+        Seen {
+            hash,
+            start: bytes[..edge].to_vec(),
+            end: bytes[bytes.len() - edge..].to_vec(),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -351,6 +374,29 @@ type Chunk = Arc<Vec<u8>>;
 type Loading = watch::Receiver<Option<Result<Chunk, MediaError>>>;
 
 impl Content {
+    /// Whether a new chunk names another file, alone or together with those beside it. Then the player
+    /// never gets it, so it never has the whole name.
+    fn leads_outside(&self, number: u64, bytes: &[u8]) -> bool {
+        let is_mp4 = self
+            .known
+            .as_ref()
+            .is_some_and(|known| known.mime.ends_with("/mp4"));
+        if !is_mp4 {
+            return false;
+        }
+        let before = number
+            .checked_sub(1)
+            .and_then(|before| self.seen.get(&before));
+        let before = before.map_or(&[][..], |seen| &seen.end);
+        let after = self.seen.get(&(number + 1));
+        let after = after.map_or(&[][..], |seen| &seen.start);
+        let Seen { start, end, .. } = Seen::new([0; 32], bytes);
+        // The whole chunk is too long to be copied.
+        [bytes, &[before, &start].concat(), &[&end, after].concat()]
+            .into_iter()
+            .any(names_a_file)
+    }
+
     fn chunk(&mut self, number: u64) -> Option<Chunk> {
         let place = self.kept.iter().position(|(kept, _)| *kept == number)?;
         let found = self.kept.remove(place);
@@ -546,9 +592,16 @@ impl File {
         let mut state = lock(&self.state);
         state.check(load)?;
         self.learn(&mut state, &part)?;
-        let known = state.content.hashes.insert(number, hash);
-        if known.is_some_and(|known| known != hash) {
-            return Err(state.change());
+        match state.content.seen.get(&number) {
+            Some(seen) if seen.hash != hash => return Err(state.change()),
+            Some(_) => {}
+            None if state.content.leads_outside(number, &part.bytes) => {
+                return Err(MediaError::NotMedia);
+            }
+            None => {
+                let seen = Seen::new(hash, &part.bytes);
+                state.content.seen.insert(number, seen);
+            }
         }
         state.content.last = Some(part.final_url).filter(|url| *url != self.first);
         let chunk = Arc::new(part.bytes);

@@ -659,6 +659,54 @@ async fn the_type_comes_from_the_bytes() {
     assert_eq!(error, Some(MediaError::OutOfRange));
 }
 
+/// The player of macOS would ask the server that such a file names, whatever kind the file claims to be.
+#[tokio::test]
+async fn an_mp4_that_names_another_file_is_refused_wherever_it_does_so() {
+    let start = b"\0\0\0\x10ftypisom\0\0\0\0";
+    let there = b"\0\0\0\x20rdrf\0\0\0\0url \0\0\0\x0chttp://a/b\0";
+    let mp4 = |place: usize| {
+        let mut file = vec![0xaa; 3 * CHUNK];
+        file[..start.len()].copy_from_slice(start);
+        file[place..place + there.len()].copy_from_slice(there);
+        file
+    };
+    let places = [
+        20,
+        CHUNK - 31,
+        CHUNK - 10,
+        CHUNK,
+        CHUNK + 5,
+        2 * CHUNK - 7,
+        3 * CHUNK - 40,
+    ];
+    for place in places {
+        // Forwards, and with the later parts first.
+        for order in [[0, 1, 2], [2, 1, 0]] {
+            let server = serving(File::new(mp4(place), None)).await;
+            let (media, key) = opened(&address(&server));
+            let mut got = vec![0; 3 * CHUNK];
+            for number in order {
+                let start = number * CHUNK;
+                let read = media.read(1, &key, start as u64, Some((start + CHUNK - 1) as u64));
+                match read.await {
+                    Ok(part) => got[start..start + CHUNK].copy_from_slice(&part.bytes),
+                    Err(error) => assert_eq!(error, MediaError::NotMedia, "{place}"),
+                }
+            }
+            assert!(
+                got[place..place + there.len()] != there[..],
+                "{place} {order:?}"
+            );
+            assert_eq!(media.problem(&key), Some(MediaError::NotMedia), "{place}");
+        }
+    }
+    // In sound that is no MP4 nobody follows it.
+    let mut file = sound(CHUNK);
+    file[100..100 + there.len()].copy_from_slice(there);
+    let server = serving(File::new(file, None)).await;
+    assert!(first_read(&address(&server)).await.is_ok());
+}
+
 #[tokio::test]
 async fn a_redirect_cannot_reach_a_private_address() {
     let secret = serving(File::new(sound(20), None)).await;
