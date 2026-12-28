@@ -257,6 +257,7 @@ Layouts are separate views over the same data, selection and commands, registere
 
 **Platforms.** v1 ships on macOS. Windows and Linux follow.
 - Anything specific to an operating system sits behind an interface in `desktop`: credentials, tray, launch at login, notifications, updates, fonts.
+- The app updates itself from its channel, stable or dev, and only restarts when the user asks. A build from somebody's own computer never updates. See [docs/releases.md](../../releases.md).
 - Shortcuts are defined by meaning, then shown as Cmd or Ctrl.
 - CI builds and tests `core` on macOS, Windows and Linux from the first commit, and builds `desktop` on macOS. **[call]**
 - Each platform uses a different web engine, so UI features must exist in WebKit, WebView2 and WebKitGTK.
