@@ -7,7 +7,8 @@ use feedstone_core::{
     extract::metadata::{ArticleDate, Sourced},
     fetch::is_web,
     home,
-    store::{self, Article, ArticleSummary},
+    pipeline::is_paused,
+    store::{self, Article, ArticleSummary, FetchState},
 };
 use jiff::{Timestamp, tz::TimeZone};
 use url::Url;
@@ -200,6 +201,11 @@ impl From<home::Page> for Page {
 impl From<store::FeedInfo> for FeedInfo {
     /// Never with the address of the feed, which may hold a token.
     fn from(info: store::FeedInfo) -> Self {
+        let pause = FetchState {
+            paused_until: info.paused_until,
+            ..FetchState::default()
+        };
+        let is_paused = is_paused(&pause, Timestamp::now());
         FeedInfo {
             id: info.feed.id.to_string(),
             title: info.title,
@@ -214,7 +220,7 @@ impl From<store::FeedInfo> for FeedInfo {
             checked_every: u32::try_from(info.checked_every.as_secs() / 60).unwrap_or(u32::MAX),
             paused_until: info
                 .paused_until
-                .filter(|until| *until > Timestamp::now())
+                .filter(|_| is_paused)
                 .map(|until| until.to_string()),
             last_error: info.last_error.map(ErrorCode::from),
         }
@@ -541,6 +547,9 @@ mod tests {
         assert_eq!(shown, expected);
         // A pause that is over is none.
         assert_eq!(FeedInfo::from(info(now)).paused_until, None);
+        // Nor is one that was set while the clock was wrong: core does not wait for it.
+        let wrong = now + SignedDuration::from_hours(24 * 365);
+        assert_eq!(FeedInfo::from(info(wrong)).paused_until, None);
     }
 
     #[test]

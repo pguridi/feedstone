@@ -64,7 +64,7 @@ impl Refresher {
 
     /// Refreshes feeds and closes the day. A feed that fails keeps its error for the list of feeds.
     /// `day` gives the local day of the moment when the refresh begins. `news` is called at most
-    /// every 3 seconds while articles arrive.
+    /// every 3 seconds while articles arrive, and not at the end.
     ///
     /// For now it fetches one feed after another, and the app has its own loop.
     pub async fn refresh(

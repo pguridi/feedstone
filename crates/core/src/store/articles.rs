@@ -495,7 +495,10 @@ fn stored(conn: &Connection, id: Uuid) -> Result<Option<Stored>, StoreError> {
                 feed_id: row.get::<_, Id>("feed_id")?.0,
                 title: match name {
                     Some(name) => name,
-                    None => own_title(&feed_title, &row.get::<_, Link>("url")?.0),
+                    None => match or_missing(row, "url")? {
+                        Some(Link(url)) => own_title(&feed_title, &url),
+                        None => feed_title.clone(),
+                    },
                 },
                 discussion: or_missing(row, "discussion")?.map(|Link(link)| link),
                 points: or_missing(row, "points")?,
@@ -985,6 +988,7 @@ fn count_new_content(tx: &Transaction, feed: &Id, article: Uuid) -> Result<u64, 
              -- Most of an item is also in an index.
              + (SELECT sum(
                     ifnull(octet_length(link), 0)
+                    + ifnull(octet_length(discussion), 0)
                     + 2 * octet_length(item_key)
                     + 2 * ifnull(octet_length(normalized_link), 0)
                     + 2 * ifnull(octet_length(title_key), 0)

@@ -502,6 +502,10 @@ fn new_points_are_stored_without_a_change_of_the_article() {
         (&sources()[0].discussion, sources()[0].points),
         (&None, None)
     );
+    // Nor does a damaged address of its feed.
+    t.store.set_feed_name(feed, None).unwrap();
+    t.change("UPDATE feed SET url = 'x'");
+    assert_eq!(sources()[0].title, "a");
 }
 
 #[test]
@@ -697,6 +701,53 @@ fn the_link_to_the_comments_is_the_discussion() {
         "x".repeat(3000)
     );
     assert_eq!(of(&long).discussion, None);
+    // `feed-rs` drops it when it is the link itself. A source that needs it reads `link` then.
+    let same = "https://talk.example/1";
+    let item = of(&format!("<link>{same}</link><comments>{same}</comments>"));
+    assert_eq!((item.link, item.discussion), (Some(url(same)), None));
+}
+
+/// The UI gets the discussion, and the address of a feed may be a secret.
+#[test]
+fn a_discussion_never_has_the_login_or_the_address_of_the_feed() {
+    let source: &dyn Source = &Test;
+    let feed = url("https://user:pw@a.example/feed?token=secret");
+    let of = |comments: &str| {
+        let body = rss(&format!(
+            "<item><title>One</title><comments>{comments}</comments></item>"
+        ));
+        let mut answer = response(&body);
+        answer.final_url = feed.clone();
+        source.parse(&answer).unwrap().items.remove(0).discussion
+    };
+    assert_eq!(of("/post/1"), Some(url("https://a.example/post/1")));
+    assert_eq!(
+        of("https://x:y@b.example/1"),
+        Some(url("https://b.example/1"))
+    );
+    for own in ["#c", "?token=secret", "/feed?token=secret#c", feed.as_str()] {
+        assert_eq!(of(own), None, "{own}");
+    }
+}
+
+#[test]
+fn a_discussion_counts_as_new_content() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let bytes = |key: &str, discussion: Option<Url>| -> i64 {
+        let mut item = item(feed, key);
+        item.discussion = discussion;
+        let Saved::Created(id) = t.store.save_item(item).unwrap() else {
+            panic!("it is new");
+        };
+        let sql = "SELECT bytes FROM recent_content WHERE article_id = ?1";
+        t.sql()
+            .query_row(sql, [id.as_bytes()], |row| row.get(0))
+            .unwrap()
+    };
+    let talk = url(&format!("https://talk.example/{}", "x".repeat(1000)));
+    let length = i64::try_from(talk.as_str().len()).unwrap();
+    assert_eq!(bytes("two", Some(talk)) - bytes("one", None), length);
 }
 
 #[test]

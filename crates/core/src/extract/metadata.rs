@@ -499,7 +499,7 @@ pub(crate) fn web_link(base: &Url, link: &str) -> Option<Url> {
         .filter(|url| matches!(url.scheme(), "http" | "https"))
 }
 
-fn without_login(mut url: Url) -> Url {
+pub(crate) fn without_login(mut url: Url) -> Url {
     // These fail only for links without a host, which `web_link` never returns.
     let _ = url.set_username("");
     let _ = url.set_password(None);

@@ -17,7 +17,7 @@ use crate::blocks::{Block, fit, plain_text};
 use crate::extract::convert::convert_html;
 use crate::extract::date::read_date;
 use crate::extract::metadata::{
-    ArticleDate, FeedValues, feed_metadata, start_of, web_link, without_tracking,
+    ArticleDate, FeedValues, feed_metadata, start_of, web_link, without_login, without_tracking,
 };
 use crate::extract::words::count_words;
 use crate::fetch::{Request, Response, is_web};
@@ -228,7 +228,7 @@ impl Channel<'_> {
         let mut links = entry.links.iter();
         let discussion = links
             .find(|link| link.target == Some(LinkTarget::Comments))
-            .and_then(|link| web_link(self.url, &link.href));
+            .and_then(|link| self.discussion(&link.href));
         let raw_tags: Vec<_> = entry.categories.into_iter().map(|tag| tag.term).collect();
         if drop_repeats(&mut blocks, &metadata, link.as_ref(), &raw_tags) {
             metadata.word_count = count_words(&plain_text(&blocks));
@@ -249,6 +249,18 @@ impl Channel<'_> {
             points: None,
         };
         (item, key_parts, (extent, has_content))
+    }
+
+    /// Where readers discuss an item. The UI gets it, so never with a login, which a relative link
+    /// takes from the feed's address, and never that address itself, which may hold a token.
+    fn discussion(&self, link: &str) -> Option<Url> {
+        let page = |url: Url| {
+            let mut url = without_login(url);
+            url.set_fragment(None);
+            url
+        };
+        let link = web_link(self.url, link).map(without_login)?;
+        (page(link.clone()) != page(self.url.clone())).then_some(link)
     }
 
     /// The address in an RSS item's `guid`, unless the feed says that it is none.
