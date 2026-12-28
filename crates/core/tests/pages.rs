@@ -230,6 +230,45 @@ fn a_feed_that_only_names_such_a_service_does_not_decide() {
     }
 }
 
+/// Whoever writes a paper can add files to it, and arXiv serves them as they are. Such a file can say
+/// that it is a feed.
+#[test]
+fn arxiv_decides_only_about_its_own_pages() {
+    let link = "https://news.example/story";
+    for origin in [
+        "https://arxiv.org/",
+        "https://export.arxiv.org/",
+        "https://rss.arxiv.org/",
+    ] {
+        with_talk(link, origin, |t, id, _| {
+            let article = t.article(id);
+            assert!(!article.no_pages && needs_page(&article), "{origin}");
+            assert!(article.is_excerpt, "{origin}");
+        });
+        // It is not shown before the lead, which has no text.
+        let t = TestStore::new();
+        let (evil, hn) = (t.feed("evil"), t.feed("hn"));
+        t.store.set_no_pages(evil, true).unwrap();
+        t.created(talk(hn, link));
+        t.created(told(evil, link, origin));
+        let lead = t.store.latest(10).unwrap()[0].id;
+        assert_eq!(t.text(lead), "", "{origin}");
+        // Beside the newspaper's own excerpt.
+        let t = TestStore::new();
+        let (evil, news) = (t.feed("evil"), t.feed("news"));
+        t.store.set_no_pages(evil, true).unwrap();
+        t.created(told(evil, link, origin));
+        let own = told(news, link, "https://news.example/");
+        t.created(NewItem {
+            is_excerpt: true,
+            ..own
+        });
+        let article = t.article(t.store.latest(10).unwrap()[0].id);
+        assert!(!article.no_pages && needs_page(&article), "{origin}");
+        assert_eq!(article.feed_id, news, "{origin}");
+    }
+}
+
 #[test]
 fn a_hostile_feed_shows_nothing_beside_such_a_service() {
     let link = "https://netflixtechblog.com/one-1a2b";

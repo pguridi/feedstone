@@ -177,11 +177,12 @@ pub(crate) fn is_closed_page(link: &Url) -> bool {
         && !may_be_feed(link, &parts)
 }
 
-/// Whether what answered from this site was written by a service for others: Substack, Medium and
-/// arXiv. Whoever publishes there chooses neither where the links of the feed lead nor what it says
-/// about its pages.
-pub(crate) fn is_service(origin: &Url) -> bool {
-    allows_only_feeds(origin) || Arxiv.reads(origin)
+/// Whether what answered from this site was written by a service for others, and may speak for the page
+/// with this `page_key`. Whoever publishes on Substack or Medium chooses neither where the links of the
+/// feed lead nor what it says about its pages. On arXiv they can upload any file, so it speaks only
+/// for its own.
+pub(crate) fn is_service(origin: &Url, page_key: &str) -> bool {
+    allows_only_feeds(origin) || (Arxiv.reads(origin) && arxiv::has_page(page_key))
 }
 
 /// A word that ends in one of these names a secret, such as `apikey`.

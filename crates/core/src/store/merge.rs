@@ -155,7 +155,7 @@ fn rank(conn: &Connection, article: Uuid, key: &str) -> rusqlite::Result<u8> {
         (true, false) if !is_excerpt => 1,
         (false, true) => 2,
         (true, false) => 3,
-        (false, false) if origin.as_ref().is_some_and(is_service) => 4,
+        (false, false) if origin.is_some_and(|site| is_service(&site, key)) => 4,
         (false, false) => LEAD,
     })
 }
@@ -204,7 +204,7 @@ pub(super) fn may_forbid_pages(
         return Ok(false);
     };
     let origin = feed_origin(conn, article)?;
-    Ok(origin.is_some_and(|origin| is_on_site(&key, &origin) || is_service(&origin)))
+    Ok(origin.is_some_and(|origin| is_on_site(&key, &origin) || is_service(&origin, &key)))
 }
 
 /// Whether the feed's text of an article came from the site of the page with this key.
