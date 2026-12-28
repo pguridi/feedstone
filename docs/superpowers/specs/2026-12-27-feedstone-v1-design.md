@@ -96,7 +96,7 @@ UI: draws blocks, calls a short list of commands
 | Part | Responsibility | Must not |
 |---|---|---|
 | `crates/core` | Fetching, parsing, storage, ranking, embeddings, AI | Depend on Tauri |
-| `crates/desktop` | Tauri shell: commands, menu bar, credential store, media protocol, player page | Contain business logic |
+| `crates/desktop` | Tauri shell: commands, menu bar, credential store, media protocol, player page (paused, section 13) | Contain business logic |
 | `ui/` | Rendering and input | Reach the network, files, SQL or keys |
 
 Core modules: `sources`, `fetch`, `extract`, `store`, `search`, `embed`, `ai`, `rank`. Only `store` contains SQL. Secrets reach core through a trait. On macOS `desktop` implements it with Keychain; other platforms and the server supply their own.
@@ -120,13 +120,14 @@ Outside plugins are not loaded in v1. **[call]** The plan for them:
 | Source | Method |
 |---|---|
 | RSS, Atom, JSON Feed | Direct, with auto-discovery from a page URL |
-| YouTube channels, podcasts, Bluesky, Mastodon, GitHub releases, arXiv, Substack, Medium | Public feed derived from the link |
+| Podcasts, Bluesky, Mastodon, GitHub releases, arXiv, Substack, Medium | Public feed derived from the link |
 | Hacker News | Feed, plus the public API for points |
+| YouTube channels | Paused by the owner, see "Later" in the roadmap. A YouTube feed that somebody pastes works as an ordinary feed |
 
 - Podcast search by name uses Apple's public search. **[call]**
 - One feed may add at most 50 MB in 24 hours, counting all that is stored of its entries. What is above that comes in later, and nothing is deleted. **[call]**
 - Respect ETag, Last-Modified and Retry-After. Default refresh 30 minutes, adaptive between 15 minutes and 24 hours. arXiv: one request per 3 seconds. **[call]**
-- YouTube feeds hold about 15 items and sometimes return 404, so retry before showing an error.
+- YouTube feeds hold about 15 items and sometimes return 404, so retry before showing an error. This waits for YouTube as a source, which is paused.
 - Substack's terms ban scraping, so only its feed is used; full-page fetching is off there.
 - OPML import and export. This is v1's only sharing feature.
 - **Private feeds** (such as paid podcasts with a token in the URL) are supported. Their URLs are treated as secrets: redacted from logs, never in shareable data, and left out of OPML exports unless the user includes them. Likely tokens are detected, and the user can mark any feed private. **[call]**
@@ -240,7 +241,7 @@ Layouts are separate views over the same data, selection and commands, registere
 
 **Reader:** a clean reader mode with text size, line width, spacing, font (serif, alternative serif, sans, mono; on macOS: New York, Charter, San Francisco, SF Mono or Menlo) and background (auto, white, sepia, night). Settings apply to every article.
 
-**Media:** an audio player with speed control and remembered position. YouTube plays inline (section 13). No downloads or transcripts.
+**Media:** an audio player with speed control and remembered position. YouTube plays inline (section 13), which is paused: videos open the original page. No downloads or transcripts.
 - Audio streams through Rust with seeking, temporary buffering and its own limits, so the UI never contacts the network. Direct video files play the same way. Video from other sites opens in the browser. **[call]**
 
 ## 12. Languages and platforms
@@ -259,9 +260,11 @@ Layouts are separate views over the same data, selection and commands, registere
 - Shortcuts are defined by meaning, then shown as Cmd or Ctrl.
 - CI builds and tests `core` on macOS, Windows and Linux from the first commit, and builds `desktop` on macOS. **[call]**
 - Each platform uses a different web engine, so UI features must exist in WebKit, WebView2 and WebKitGTK.
-- Tauri's documentation warns that on Linux it cannot tell a frame's requests from the window's own. The inline YouTube player must therefore use a separate window there, unless a security review clears it.
+- Tauri's documentation warns that on Linux it cannot tell a frame's requests from the window's own. The inline YouTube player, which is paused, must therefore use a separate window there, unless a security review clears it.
 
 ## 13. YouTube player
+
+**Paused by the owner on 2026-12-27.** It is not part of v1's phases for now; the roadmap lists it under "Later". Until then videos open the original page. The rest of this section holds for when it returns.
 
 YouTube's terms allow only its own embedded player. The block shows a thumbnail and title; nothing from the player loads until the user clicks play.
 
