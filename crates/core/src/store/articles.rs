@@ -28,7 +28,7 @@ use crate::extract::metadata::{
     Metadata, date_of, is_hidden, is_visible, merge as merge_metadata, page_alone, plain,
     same_owner, same_page, sort_date, value, without_login, without_tracking,
 };
-use crate::extract::own_words::has_own_words;
+use crate::extract::own_words::Page;
 use crate::extract::tags::{PublisherTag, clean_tags};
 use crate::extract::words::count_words;
 use crate::hash::fnv1a;
@@ -613,7 +613,8 @@ impl Store {
     }
 }
 
-/// `Store::article` for code that has the connection already, such as inside a transaction.
+/// `Store::article` for code that has the connection already, such as inside a transaction. It never has
+/// a comment, which only the reader shows.
 pub(super) fn read(conn: &Connection, id: Uuid) -> Result<Option<Article>, StoreError> {
     Ok(stored(conn, id)?.map(Stored::combine))
 }
@@ -734,7 +735,9 @@ fn stored_as(
 
 /// What each feed from another site than the shown text says, for `first_comment`.
 fn possible_comments(conn: &Connection, stored: &Stored) -> rusqlite::Result<Vec<Comment>> {
-    if !matches!(stored.shown.how, Use::Own | Use::PageAlone) {
+    let is_excerpt =
+        stored.shown.how == Use::Own && stored.page.is_none() && stored.feed.is_excerpt;
+    if is_excerpt || !stored.shown.how.has_page() {
         return Ok(vec![]);
     }
     let mut comments = vec![];
@@ -766,8 +769,9 @@ fn first_comment(article: &Article, comments: Vec<Comment>) -> Option<Comment> {
     } = &article.metadata;
     let about = [title, description].map(|text| value(text).map_or("", String::as_str));
     let shown = [about[0], about[1], &plain_text(&article.blocks)].join("\n");
+    let page = Page::new(&shown);
     let mut comments = comments.into_iter();
-    comments.find(|comment| has_own_words(&comment.blocks, &shown))
+    comments.find(|comment| page.is_commented_by(&comment.blocks))
 }
 
 /// The newest item has the ID that the feed uses now.

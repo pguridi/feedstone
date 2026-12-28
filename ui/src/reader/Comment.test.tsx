@@ -6,10 +6,15 @@ import i18n from "@/i18n";
 import { article, block, image, link, p, showReader, text } from "./testing";
 
 let heightOfText = 0;
+let resized: () => void;
 
 beforeEach(() => {
   heightOfText = 0;
-  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(notify: () => void) { resized = notify; }
+    observe() {}
+    disconnect() {}
+  });
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(() => heightOfText);
   Element.prototype.scrollIntoView = vi.fn();
 });
@@ -121,10 +126,13 @@ test("a long comment is short until the user wants all of it", async () => {
   expect(Element.prototype.scrollIntoView).toHaveBeenCalledOnce();
 });
 
-test("a short comment has no button", async () => {
+test("a short comment has no button until a picture makes it long", async () => {
   heightOfText = 100;
   showReader({ comment: comment() });
   expect(within(await box()).queryByRole("button")).toBeNull();
+  heightOfText = 3000;
+  act(() => resized());
+  expect(within(await box()).getByRole("button", { name: "Show all" })).toBeVisible();
 });
 
 test("a link that is cut away shows all when it gets the focus", async () => {

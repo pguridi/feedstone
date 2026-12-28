@@ -31,13 +31,13 @@ impl<'a> Addresses<'a> {
     /// Those of its comment come last.
     pub fn of(article: &'a Article) -> Self {
         let comment = article.comment.as_ref();
-        Self::in_texts([
+        Self::in_texts(&[
             &article.blocks,
             comment.map_or(&[], |comment| &comment.blocks),
         ])
     }
 
-    fn in_texts<const N: usize>(texts: [&'a [Block]; N]) -> Self {
+    fn in_texts(texts: &[&'a [Block]]) -> Self {
         let mut addresses = Self::default();
         for blocks in texts {
             addresses.add_blocks(blocks);
@@ -449,7 +449,7 @@ mod tests {
                 ],
             }),
         ];
-        let addresses = Addresses::in_texts([&blocks]);
+        let addresses = Addresses::in_texts(&[&blocks]);
         let links = [
             "https://a.example/1",
             "https://a.example/2",
@@ -493,7 +493,7 @@ mod tests {
                 src: url("https://v.example/a.mp3"),
             }),
         ];
-        let addresses = Addresses::in_texts([&blocks]);
+        let addresses = Addresses::in_texts(&[&blocks]);
         assert!(addresses.links.is_empty() && addresses.images.is_empty());
     }
 

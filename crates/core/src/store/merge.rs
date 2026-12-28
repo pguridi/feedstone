@@ -194,24 +194,17 @@ pub(super) fn commenters(
     let Some(key) = key else {
         return Ok(vec![]);
     };
-    let (mut followed, mut removed) = (vec![], vec![]);
+    let mut speaking = vec![];
     for member in &members {
-        let is_followed = match feed_of(conn, *member)? {
-            Some(feed) => is_followed(conn, feed)?,
-            None => false,
-        };
-        let found = if is_followed {
-            &mut followed
-        } else {
-            &mut removed
-        };
-        found.push(*member);
+        if let Some(feed) = feed_of(conn, *member)?
+            && is_followed(conn, feed)?
+        {
+            speaking.push(*member);
+        }
     }
-    let speaking = if followed.is_empty() {
-        removed
-    } else {
-        followed
-    };
+    if speaking.is_empty() {
+        speaking.clone_from(&members);
+    }
     let mut commenters = vec![];
     for member in speaking {
         // One that waits may lead elsewhere by now.

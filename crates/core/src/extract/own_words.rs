@@ -4,43 +4,17 @@
 //! copy in which one line differs would count as a comment, and be shown above the same article.
 
 use std::collections::HashSet;
-use std::hash::{DefaultHasher, Hash, Hasher};
-use std::slice::from_ref;
 
+use super::choose::{MAX_COMPARED, text_of};
 use super::words::{MIN_SENTENCE, count_words, is_unspaced};
-use crate::blocks::{Block, BlockKind, Inline, plain_text};
+use crate::blocks::{Block, BlockKind, Inline};
+use crate::hash::fnv1a;
 
 /// Words that follow each other on the page too are taken from there when they are as many.
 const RUN: usize = 4;
 /// A text with more than this many copied words for each of its own is a copy with small differences,
 /// such as the name of a photographer.
 const MAX_COPIED: u32 = 4;
-/// Longer texts of a page and a feed together, in bytes, are not compared: see `choose`.
-const MAX_COMPARED: usize = 500_000;
-
-/// Whether a feed says something that is not on the page: more than an excerpt, a copy, a quote or a
-/// link. `page` has all that the page says, also its title and description.
-pub(crate) fn has_own_words(feed: &[Block], page: &str) -> bool {
-    // What is quoted is of somebody else.
-    let said = feed.iter().filter(|block| !is_quote_or_link(block));
-    let said: Vec<_> = said.map(|block| plain_text(from_ref(block))).collect();
-    let length: usize = said.iter().map(String::len).sum();
-    if length == 0 || length + page.len() > MAX_COMPARED {
-        return false;
-    }
-    let page = Page::new(page);
-    let (mut own, mut copied) = (0, 0);
-    for line in said.iter().flat_map(|text| text.lines()) {
-        let words = words(line);
-        let new = page.lacks(&words);
-        let count = count_words(&new.join(" "));
-        copied += count_words(&words.join(" ")) - count;
-        if count >= MIN_SENTENCE || ends_as_sentence(line) {
-            own += count;
-        }
-    }
-    own > 0 && own.saturating_mul(MAX_COPIED) >= copied
-}
 
 /// Whether a block is a quote, or a paragraph with nothing but links, such as "Comments".
 fn is_quote_or_link(block: &Block) -> bool {
@@ -62,20 +36,50 @@ fn ends_as_sentence(line: &str) -> bool {
     end.contains(['.', '!', '?', '。', '！', '？']) && !end.contains('…') && !end.contains("...")
 }
 
-/// The words of a page, to look others up.
-struct Page {
+/// The words of a page, to compare what several feeds say with them.
+pub(crate) struct Page {
+    /// Of its text, in bytes.
+    length: usize,
     runs: HashSet<[u64; RUN]>,
     lines: HashSet<Vec<u64>>,
 }
 
 impl Page {
-    fn new(text: &str) -> Page {
+    /// `text` has all that the page says, also its title and description.
+    pub(crate) fn new(text: &str) -> Page {
+        let length = text.len();
+        // Too long to be compared with anything.
+        let text = if length > MAX_COMPARED { "" } else { text };
         let lines: Vec<_> = text.lines().map(|line| hashes(&words(line))).collect();
         let all = lines.concat();
         Page {
+            length,
             runs: all.array_windows().copied().collect(),
             lines: lines.into_iter().filter(|line| line.len() < RUN).collect(),
         }
+    }
+
+    /// Whether a feed says something that is not on the page: more than an excerpt, a copy, a quote or a
+    /// link.
+    pub(crate) fn is_commented_by(&self, feed: &[Block]) -> bool {
+        // What is quoted is of somebody else.
+        let said = feed.iter().filter(|block| !is_quote_or_link(block));
+        let said: Vec<_> = said.map(text_of).collect();
+        let length: usize = said.iter().map(String::len).sum();
+        if length + self.length > MAX_COMPARED {
+            return false;
+        }
+        let (mut own, mut copied) = (0, 0);
+        for line in said.iter().flat_map(|text| text.lines()) {
+            let words = words(line);
+            let new = self.lacks(&words);
+            let count = count_words(&new.join(" "));
+            copied += count_words(&words.join(" ")) - count;
+            if count >= MIN_SENTENCE || ends_as_sentence(line) {
+                own += count;
+            }
+        }
+        own > 0 && own.saturating_mul(MAX_COPIED) >= copied
     }
 
     /// The words of a line that the page does not have in the same place of a sentence.
@@ -96,34 +100,22 @@ impl Page {
 
 /// Words in lower case, without signs. A character of Japanese or Chinese is a word here.
 fn words(line: &str) -> Vec<String> {
-    let mut words = vec![String::new()];
+    let mut spaced = String::with_capacity(line.len());
     for c in line.chars() {
-        let is_alone = is_unspaced(c);
-        // An apostrophe has several forms, and is inside a word.
-        if is_alone || !(c.is_alphanumeric() || matches!(c, '\'' | '’')) {
-            words.push(String::new());
-        }
-        if c.is_alphanumeric() {
-            words
-                .last_mut()
-                .expect("it is never empty")
-                .extend(c.to_lowercase());
-        }
-        if is_alone {
-            words.push(String::new());
+        if is_unspaced(c) {
+            spaced.extend([' ', c, ' ']);
+        } else if c.is_alphanumeric() {
+            spaced.extend(c.to_lowercase());
+        } else if !matches!(c, '\'' | '’') {
+            // An apostrophe has several forms, and is inside a word.
+            spaced.push(' ');
         }
     }
-    words.retain(|word| !word.is_empty());
-    words
+    spaced.split_whitespace().map(String::from).collect()
 }
 
 fn hashes(words: &[String]) -> Vec<u64> {
-    let hash = |word: &String| {
-        let mut hasher = DefaultHasher::new();
-        word.hash(&mut hasher);
-        hasher.finish()
-    };
-    words.iter().map(hash).collect()
+    words.iter().map(|word| fnv1a(word.as_bytes())).collect()
 }
 
 #[cfg(test)]
@@ -143,6 +135,10 @@ mod tests {
         BlockKind::Paragraph {
             text: vec![Inline::Text(text.into())],
         }
+    }
+
+    fn paragraphs(text: &str) -> Vec<BlockKind> {
+        text.lines().map(paragraph).collect()
     }
 
     fn quote(text: &str) -> BlockKind {
@@ -166,7 +162,7 @@ mod tests {
     }
 
     fn says(kinds: Vec<BlockKind>) -> bool {
-        has_own_words(&blocks(kinds), PAGE)
+        Page::new(PAGE).is_commented_by(&blocks(kinds))
     }
 
     #[test]
@@ -212,8 +208,7 @@ mod tests {
 
     #[test]
     fn what_the_page_says_too_is_no_comment() {
-        let copy: Vec<_> = PAGE.lines().map(paragraph).collect();
-        assert!(!says(copy.clone()), "a copy");
+        assert!(!says(paragraphs(PAGE)), "a copy");
         assert!(!says(vec![quote(PAGE)]), "a quote");
         assert!(!says(vec![quote("What another page says about the pier.")]));
         for excerpt in [
@@ -233,8 +228,8 @@ mod tests {
     #[test]
     fn a_copy_with_other_words_here_and_there_is_no_comment() {
         let edited = PAGE.replace("Monday", "Tuesday").replace("nine", "ten");
-        assert!(!says(edited.lines().map(paragraph).collect()));
-        let mut longer: Vec<_> = PAGE.lines().map(paragraph).collect();
+        assert!(!says(paragraphs(&edited)));
+        let mut longer = paragraphs(PAGE);
         longer.push(paragraph("Photo by Rui Tavares for the harbour office."));
         assert!(!says(longer));
     }
@@ -242,7 +237,7 @@ mod tests {
     #[test]
     fn languages_without_spaces_are_compared_too() {
         let page = "灯台の光が十年ぶりに港に戻ることになった。町の議会が月曜日に決めた。";
-        let says = |text: &str| has_own_words(&blocks(vec![paragraph(text)]), page);
+        let says = |text: &str| Page::new(page).is_commented_by(&blocks(vec![paragraph(text)]));
         assert!(!says("灯台の光が十年ぶりに港に戻ることになった。"));
         assert!(says("子供のころ、あの船に何度も乗ったのを思い出した。"));
     }
@@ -258,8 +253,8 @@ mod tests {
             (words("a. b.\n"), words("a. c.\n")),
             ("灯".repeat(100_000), "灯".repeat(100_000)),
         ] {
-            let blocks = blocks(feed.lines().map(paragraph).collect());
-            has_own_words(&blocks, &page);
+            let blocks = blocks(paragraphs(&feed));
+            Page::new(&page).is_commented_by(&blocks);
         }
         assert!(
             start.elapsed() < std::time::Duration::from_secs(10),
