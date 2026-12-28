@@ -163,9 +163,18 @@ fn key(hash: u32) -> Key {
     }
 }
 
+/// Has given out the first nine loads, so that a test can write their numbers.
+fn media_with(fetcher: Fetcher) -> Media {
+    let media = Media::new(Arc::new(fetcher));
+    for number in 1..10 {
+        assert_eq!(media.next_load(), number);
+    }
+    media
+}
+
 /// With the file at this address open.
 fn opened(url: &Url) -> (Media, Key) {
-    let media = Media::new(Arc::new(allowing(url)));
+    let media = media_with(allowing(url));
     media.open(1, key(1), url.clone(), None).unwrap();
     (media, key(1))
 }
@@ -224,7 +233,8 @@ where
                 let _ = stream.write_all(&bytes).await;
                 match then {
                     Then::Close => {}
-                    Then::Hang => std::future::pending().await,
+                    // Until the client leaves, so that no connections pile up.
+                    Then::Hang => while stream.read_u8().await.is_ok() {},
                     Then::Drip => {
                         while stream.write_all(b"a").await.is_ok() {
                             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -369,6 +379,24 @@ async fn an_address_that_has_expired_is_looked_up_again() {
             "{status}"
         );
     }
+}
+
+/// The server wants a pause, so another request would be wrong.
+#[tokio::test]
+async fn a_last_place_that_wants_a_pause_is_left_alone() {
+    let server = MockServer::start().await;
+    route(&server, "/episode", redirect_to("/file")).await;
+    let (file, asks) = (File::new(sound(2 * CHUNK), None), AtomicUsize::new(0));
+    let place = move |request: &Request| match asks.fetch_add(1, Ordering::Relaxed) {
+        0 => file.respond(request),
+        _ => ResponseTemplate::new(429),
+    };
+    route(&server, "/file", place).await;
+    let (media, key) = opened(&address(&server).join("/episode").unwrap());
+    let read = media.read(1, &key, 0, Some(2 * CHUNK as u64 - 1)).await;
+    let expected = MediaError::Fetch(FetchError::Status(429));
+    assert_eq!(read.err(), Some(expected));
+    assert_eq!(asked(&server).await, ["/episode", "/file", "/file"]);
 }
 
 /// A server whose first address says no is not asked twice.
@@ -647,7 +675,7 @@ async fn a_redirect_cannot_reach_a_private_address() {
 async fn an_allowed_private_host_is_only_for_its_file() {
     let server = serving(File::new(sound(20), None)).await;
     let url = address(&server);
-    let media = Media::new(Arc::new(Fetcher::new(HashSet::new())));
+    let media = media_with(Fetcher::new(HashSet::new()));
     media
         .open(1, key(1), url.clone(), Some(place(&url)))
         .unwrap();
@@ -735,6 +763,17 @@ async fn what_expands_is_refused() {
     assert_eq!(first_read(&url).await.err(), Some(MediaError::NoRanges));
 }
 
+/// It would fit once it is unpacked, but nobody would count what came.
+#[tokio::test]
+async fn what_is_packed_is_refused_also_when_it_fits() {
+    // An `ID3` and zeros, 50 bytes.
+    let packed = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\x13\xf3\x74\x31\x66\x61\x20\x09\x00\x00\x5a\xe6\x77\x08\x32\x00\x00\x00";
+    let head = "Content-Range: bytes 0-49/50\r\nContent-Encoding: gzip\r\n";
+    let answer = answer(206, head, packed);
+    let url = raw(move |_, _| (answer.clone(), Then::Close)).await;
+    assert_eq!(first_read(&url).await.err(), Some(MediaError::NoRanges));
+}
+
 #[tokio::test]
 async fn a_server_that_hardly_sends_anything_is_given_up() {
     let head = "Content-Range: bytes 0-99999/100000\r\nContent-Length: 100000\r\n";
@@ -747,7 +786,7 @@ async fn a_server_that_hardly_sends_anything_is_given_up() {
     .await;
     // It would take a day, so the short limit makes no difference on a slow computer.
     let fetcher = allowing(&url).https_only(Duration::from_secs(6));
-    let media = Media::new(Arc::new(fetcher));
+    let media = media_with(fetcher);
     media.open(1, key(1), url, None).unwrap();
     let key = key(1);
     let read = media.read(1, &key, 0, None);
@@ -818,6 +857,50 @@ async fn a_long_file_that_changed_can_still_be_read() {
     assert_eq!(read.err(), Some(MediaError::Changed));
     media.open(2, key.clone(), address(&server), None).unwrap();
     assert!(media.read(2, &key, 0, None).await.is_ok());
+}
+
+/// What is on its way counts from the start, because nobody waits for its end.
+#[tokio::test]
+async fn loads_that_are_replaced_again_and_again_have_an_end() {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let count = requests.clone();
+    let url = raw(move |_, _| {
+        count.fetch_add(1, Ordering::SeqCst);
+        (vec![], Then::Hang)
+    })
+    .await;
+    let media = media_with(allowing(&url));
+    let most = 64 * MB / CHUNK;
+    let key = key(1);
+    let open = || {
+        let load = media.next_load();
+        media.open(load, key.clone(), url.clone(), None).unwrap();
+        load
+    };
+    for number in 0..most {
+        tokio::select! {
+            read = media.read(open(), &key, 0, None) => panic!("{read:?}"),
+            () = until(|| requests.load(Ordering::SeqCst) > number) => {}
+        }
+    }
+    let read = media.read(open(), &key, 0, None).await;
+    assert_eq!(read.err(), Some(MediaError::TooMuchTraffic));
+}
+
+/// A chunk is counted before it is asked, and this file is much shorter.
+#[tokio::test]
+async fn what_did_not_come_is_not_counted() {
+    let file = File::new(sound(20), None);
+    let server = serving(file.clone()).await;
+    let media = media_with(allowing(&address(&server)));
+    let more_than_most = 64 * MB / CHUNK + 1;
+    for _ in 0..more_than_most {
+        let load = media.next_load();
+        media.open(load, key(1), address(&server), None).unwrap();
+        assert!(media.read(load, &key(1), 0, None).await.is_ok());
+        media.close(load);
+    }
+    file.served(more_than_most).await;
 }
 
 /// Nobody knows how much came before a failure, such as headers without end.
@@ -891,7 +974,7 @@ async fn a_newer_load_takes_the_place_of_an_older_one() {
     let server = serving(File::new(sound(20), None)).await;
     let url = address(&server);
     let allowed = HashSet::from([place(&silent), place(&url)]);
-    let media = Arc::new(Media::new(Arc::new(Fetcher::new(allowed))));
+    let media = Arc::new(media_with(Fetcher::new(allowed)));
     let read = media.read(5, &key(1), 0, None).await;
     assert_eq!(read.err(), Some(MediaError::NotOpen));
     assert_eq!(media.problem(&key(1)), Some(MediaError::NotOpen));
@@ -922,6 +1005,34 @@ async fn a_newer_load_takes_the_place_of_an_older_one() {
     assert!(media.read(6, &key(2), 0, None).await.is_ok());
     assert_eq!(media.problem(&key(2)), None);
     assert_eq!(media.problem(&key(1)), None);
+}
+
+/// Otherwise the highest number would lock the player until the app starts again.
+#[tokio::test]
+async fn a_number_that_was_never_given_does_nothing() {
+    let server = serving(File::new(sound(20), None)).await;
+    let url = address(&server);
+    let media = Media::new(Arc::new(allowing(&url)));
+    let key = key(1);
+    let load = media.next_load();
+    let replaced = Some(MediaError::Replaced);
+    for is_open in [false, true] {
+        for number in [0, load + 1, u64::MAX] {
+            assert_eq!(media.read(number, &key, 0, None).await.err(), replaced);
+            let open = media.open(number, key.clone(), url.clone(), None);
+            assert_eq!(open.err(), replaced, "{number}");
+            media.close(number);
+            assert_eq!(media.problem(&key), None);
+        }
+        if !is_open {
+            media.open(load, key.clone(), url.clone(), None).unwrap();
+        }
+        assert!(media.read(load, &key, 0, None).await.is_ok());
+    }
+    media.close(load);
+    let next = media.next_load();
+    media.open(next, key.clone(), url, None).unwrap();
+    assert!(media.read(next, &key, 0, None).await.is_ok());
 }
 
 /// Two requests of the player can both find that a file is not open.
@@ -1031,6 +1142,28 @@ async fn the_newest_read_goes_first() {
     for read in reads {
         read.await.unwrap().unwrap();
     }
+}
+
+/// Long reads that the player gave up may hold all the memory for answers.
+#[tokio::test]
+async fn a_short_read_does_not_wait_for_memory() {
+    let bytes = sound(9 * MB);
+    let url = raw(move |_, request| match asked_range(request) {
+        (0, end) => (part_of(&bytes, 0, end, ""), Then::Close),
+        _ => (vec![], Then::Hang),
+    })
+    .await;
+    let (media, key) = opened(&url);
+    let media = Arc::new(media);
+    media.read(1, &key, 0, Some(9)).await.unwrap();
+    for _ in 0..8 {
+        let (media, key) = (media.clone(), key.clone());
+        tokio::spawn(async move { media.read(1, &key, 0, Some(8 * MB as u64 - 1)).await });
+    }
+    settle().await;
+    let read = media.read(1, &key, 0, Some(9));
+    let read = tokio::time::timeout(Duration::from_secs(20), read).await;
+    assert!(read.expect("it does not wait").is_ok());
 }
 
 #[tokio::test]

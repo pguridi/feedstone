@@ -11,8 +11,11 @@ use super::lock;
 
 /// How many requests run at a time, also while a file takes the place of another.
 const MAX_REQUESTS: usize = 2;
-/// How much memory all answers together may take while they are made.
+/// How much memory all longer answers together may take while they are made.
 const MAX_ANSWERS: u64 = 64 << 20;
+/// Up to this length an answer does not wait for memory. The player reads so little after a jump, and must
+/// not wait for long reads that it gave up.
+const SHORT_ANSWER: u64 = 1 << 20;
 
 /// The newest read goes first: the player does not say when it gave up an older one.
 #[derive(Default)]
@@ -28,7 +31,7 @@ struct State {
     is_reading_ahead: bool,
     /// The numbers of the reads that wait. Each waits for one chunk at a time.
     waiting: BTreeSet<u64>,
-    /// The bytes of all answers that are made.
+    /// The bytes of all longer answers that are made.
     answers: u64,
     /// The reads that wait for memory.
     hungry: BTreeSet<u64>,
@@ -52,14 +55,18 @@ impl Turns {
         }
     }
 
-    /// Waits until there is memory for an answer, which must be smaller than all together.
+    /// Waits until there is memory for an answer, which must be smaller than all together. A short one
+    /// takes none.
     pub async fn memory(self: &Arc<Self>, read: u64, bytes: u64) -> Memory {
-        lock(&self.state).hungry.insert(read);
         let mut memory = Memory {
             turns: self.clone(),
             read,
             bytes: 0,
         };
+        if bytes <= SHORT_ANSWER {
+            return memory;
+        }
+        lock(&self.state).hungry.insert(read);
         loop {
             let mut changed = pin!(self.changed());
             changed.as_mut().enable();
