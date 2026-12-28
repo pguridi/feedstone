@@ -436,23 +436,24 @@ impl PrivateAddresses {
 
     /// Those at home count only as a whole link, because "10" and "localhost" are ordinary names too.
     fn has(&self, url: &Url, is_link: bool) -> bool {
-        (is_link && self.is_at_home(url)) || self.pages.contains(&page_key(url))
+        (is_link && is_at_home(url, &self.hosts)) || self.pages.contains(&page_key(url))
     }
+}
 
-    /// As far as it can be told without DNS: by an IP address that is not public, by a name that
-    /// never leads elsewhere, or because the user allowed the host.
-    fn is_at_home(&self, url: &Url) -> bool {
-        url.host().is_some_and(|host| match host {
-            Host::Domain(name) => {
-                let bare = name.strip_suffix('.').unwrap_or(name);
-                self.hosts.contains(name)
-                    || bare == "localhost"
-                    || bare.ends_with(".localhost")
-                    || bare.ends_with(".local")
-            }
-            ip => is_private_ip(&ip),
-        })
-    }
+/// Whether an address is on this computer or the home network, as far as it can be told without DNS: by
+/// an IP address that is not public, by a name that never leads elsewhere, or because the user allowed
+/// the host for a feed.
+pub(super) fn is_at_home(url: &Url, allowed: &HashSet<String>) -> bool {
+    url.host().is_some_and(|host| match host {
+        Host::Domain(name) => {
+            let bare = name.strip_suffix('.').unwrap_or(name);
+            allowed.contains(name)
+                || bare == "localhost"
+                || bare.ends_with(".localhost")
+                || bare.ends_with(".local")
+        }
+        ip => is_private_ip(&ip),
+    })
 }
 
 /// The tree without the feeds that `feeds` has not.

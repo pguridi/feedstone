@@ -1,5 +1,6 @@
 //! Queries for feeds, subscriptions and fetch state.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -13,6 +14,7 @@ use url::Url;
 use uuid::Uuid;
 
 use super::address::is_followed;
+use super::folders::is_at_home;
 use super::{
     Id, Link, Store, StoreError, Time, collect_readable, is_spelling_of, not_found, or_missing,
     readable, search,
@@ -65,6 +67,8 @@ pub struct FeedInfo {
     pub important: bool,
     /// As the user chose or, until then, whether its address looks like it.
     pub private: bool,
+    /// Whether it is on this computer or the home network. Exports leave it out then, like a private one.
+    pub at_home: bool,
     /// Whether the user always wants the full page.
     pub full_page: bool,
     /// Whether the pages of its articles must not be fetched.
@@ -338,6 +342,9 @@ impl Store {
     pub fn feed_infos(&self) -> Result<Vec<FeedInfo>, StoreError> {
         let app = self.settings()?.interval;
         let conn = self.conn();
+        let mut statement = conn.prepare_cached("SELECT DISTINCT host FROM allowed_host")?;
+        let allowed = collect_readable(statement.query_map([], |row| row.get(0))?)?.0;
+        let allowed: HashSet<String> = allowed.into_iter().collect();
         let mut statement = conn.prepare_cached(
             "SELECT feed.id, url, title, site, no_pages, important, private, full_page, name,
                  check_interval, interval_s, paused_until, last_error
@@ -360,6 +367,7 @@ impl Store {
                 site: or_missing(row, "site")?.and_then(|Link(site)| shown_site(&site, &feed.url)),
                 important: row.get("important")?,
                 private: is_private(row, &feed.url)?,
+                at_home: is_at_home(&feed.url, &allowed),
                 full_page: row.get("full_page")?,
                 no_pages: row.get("no_pages")?,
                 interval,

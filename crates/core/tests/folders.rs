@@ -684,12 +684,13 @@ fn a_feed_on_an_allowed_host_is_in_no_export() {
     assert_eq!(t.store.export(false).unwrap(), (vec![], 1));
     t.store.set_feed_private(feed, false).unwrap();
     assert_eq!(t.store.export(false).unwrap(), (vec![], 1));
+    assert!(t.info(feed).at_home);
     assert_eq!(t.store.export(true).unwrap().0.len(), 1);
     // It is the same machine for another feed.
-    t.store
-        .add_feed(&url("http://nas.lan/other"), "Other", None)
-        .unwrap();
+    let other = url("http://nas.lan/other");
+    let other = t.store.add_feed(&other, "Other", None).unwrap();
     assert_eq!(t.store.export(false).unwrap(), (vec![], 2));
+    assert!(t.info(other).at_home);
 }
 
 #[test]
@@ -815,6 +816,8 @@ fn an_address_at_home_is_in_no_export() {
             let (outlines, left_out) = t.store.export(false).unwrap();
             assert_eq!(outlines.len(), usize::from(is_shared), "{host}");
             assert_eq!(left_out, u32::from(!is_shared), "{host}");
+            // So the list of feeds can say which one that is.
+            assert_eq!(t.info(feed).at_home, !is_shared, "{host}");
             // The app never showed it as private, so this is no word about that.
             t.store.set_feed_private(feed, false).unwrap();
         }
