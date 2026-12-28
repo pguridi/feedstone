@@ -3,6 +3,8 @@
 //! Apple only tells where the feed of a show is. The feed is on the show's own host, and
 //! `FeedSource` reads it.
 
+use std::time::Duration;
+
 use serde::Deserialize;
 use serde_json::Value;
 use serde_json::value::RawValue;
@@ -23,6 +25,11 @@ pub struct ApplePodcasts;
 impl Source for ApplePodcasts {
     fn id(&self) -> &'static str {
         "podcasts"
+    }
+
+    /// Apple allows about 20 calls a minute.
+    fn gap(&self) -> Duration {
+        Duration::from_secs(3)
     }
 
     /// The page of a show, such as `/us/podcast/the-daily/id1200361736`.
