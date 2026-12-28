@@ -1,4 +1,5 @@
 import { createElement, memo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { Interval, ListId } from "@/api";
 import { Toaster } from "@/components/ui/sonner";
@@ -84,23 +85,33 @@ export const Main = memo(function Main({ layout, interval, closedFolders, onClos
     selection.openCard(track.card);
   };
   const sidebar = useRef<HTMLElement>(null);
-  const closePlayer = () => {
-    // The name of the screen, or the first one when the open folder or feed is not shown there. A list
-    // or an article then takes the focus from it.
+  /** The name of the screen, or the first one when the open folder or feed is not shown there. */
+  const focusName = () => {
     const names = sidebar.current!;
     (names.querySelector<HTMLElement>("[aria-current=page]") ?? names.querySelector("button")!).focus();
+  };
+  const closePlayer = () => {
+    // A list or an article then takes the focus from it.
+    focusName();
     if (view) selection.refocus();
     player.close();
   };
   const adding = useAddFeed(() => void reload());
+  /** Opens a screen from a button that goes away with the focus. */
+  const leaveFor = (screen: "home" | "discover") => {
+    flushSync(commands[screen].run);
+    focusName();
+  };
   /** Feeds were added. Who still sees the form for the first ones goes to their articles. */
   const onAdded = (isLeaving: boolean) => {
-    if (isLeaving) commands.home.run();
+    if (isLeaving) leaveFor("home");
+    // The feeds can be there before the answer. Then the form is gone already, with the focus.
+    else if (document.activeElement === document.body) focusName();
     void reload();
   };
   const moving = useMoveFeeds(onAdded);
-  const starting = useStart(onAdded);
   const stopped = useStopped(feeds, { offerUndo, fail }, reload);
+  const starting = useStart(onAdded, () => leaveFor("discover"));
   const [discover] = useState(makePlace);
   const openMenu = () => setMenuOpen(true);
   useShortcuts(commands, openMenu);
@@ -128,7 +139,7 @@ export const Main = memo(function Main({ layout, interval, closedFolders, onClos
               ) : view ? (
                 createElement(layoutFor(layout), { list, selection, commands, Reader })
               ) : screen === "discover" ? (
-                <DiscoverScreen place={discover} tree={source} commands={commands} onStored={() => void reload()} />
+                <DiscoverScreen place={discover} startLanguages={starting.languages[0]} tree={source} commands={commands} onStored={() => void reload()} />
               ) : screen === "feeds" ? (
                 <FeedsScreen
                   tree={source}

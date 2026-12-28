@@ -285,14 +285,14 @@ test("the choices for a feed are kept", async () => {
   await expect(api.renameFeed("nothing", "a")).rejects.toBe("not_found");
 });
 
-test("feeds come from starter lists, podcasts, files and the own network", async () => {
+test("feeds come from the catalogue, podcasts, files and the own network", async () => {
   const api = createSampleApi();
   const count = async () => (await api.feeds()).length;
   const before = await count();
-  const topics = await api.starterTopics();
-  const wanted = topics[0]!.feeds.filter(({ language }) => language === "es").length;
-  expect(await api.addStarter([topics[0]!.id], ["es"])).toBe(wanted);
-  expect(await api.addStarter([topics[0]!.id], ["es"])).toBe(0);
+  const ids = (await api.catalogue()).feeds.filter(({ firstRun, language }) => firstRun && language === "es").map(({ id }) => id);
+  const wanted = ids.length;
+  expect(await api.followCatalogue(ids)).toBe(wanted);
+  expect(await api.followCatalogue(ids)).toBe(0);
   expect(await count()).toBe(before + wanted);
 
   const [podcast] = await api.findPodcasts("radio");

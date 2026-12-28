@@ -3,7 +3,7 @@ import { sampleApi } from "./sample";
 import { tauriApi } from "./tauri";
 import type {
   ArticleView, Catalogue, DoneAll, ErrorCode, ExportReport, FeedInfo, Home, ImportReport, Interval, ListId, ListPage, LookEntry, Page,
-  Podcast, ReadingLanguage, Replaced, Replacement, SearchPage, Settings, StarterTopic, TreeNode, Unread, UpdateInfo,
+  Podcast, Replaced, Replacement, SearchPage, Settings, TreeNode, Unread, UpdateInfo,
 } from "./types";
 
 export type * from "./types";
@@ -67,9 +67,6 @@ export interface Api {
    * since then stays. Can be repeated when it fails.
    */
   undoReplace(id: string): Promise<void>;
-  starterTopics(): Promise<StarterTopic[]>;
-  /** Answers with how many feeds are new. */
-  addStarter(topics: string[], languages: ReadingLanguage[]): Promise<number>;
   /** This and the export ask for a file in a dialog of the system. `null` when it is cancelled. */
   importFeeds(): Promise<ImportReport | null>;
   exportFeeds(includePrivate: boolean): Promise<ExportReport | null>;

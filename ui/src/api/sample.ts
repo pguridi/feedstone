@@ -1,5 +1,5 @@
 import type {
-  Api, ArticleSource, CatalogueFeed, ArticleView, Card, ErrorCode, FeedInfo, Interval, ListId, Podcast, Replacement, Settings, StarterTopic, UpdateInfo,
+  Api, ArticleSource, CatalogueFeed, ArticleView, Card, ErrorCode, FeedInfo, Interval, ListId, Podcast, Replacement, Settings, UpdateInfo,
 } from ".";
 import { type SampleArticle, sampleArticles, sampleFeed, sampleFeeds, walk } from "./sample-articles";
 import { followedAtFirst, sampleCatalogue, sampleLook, sampleSuggestions, sampleTopics, silentSite } from "./sample-catalogue";
@@ -18,17 +18,6 @@ const podcasts: Podcast[] = [
   { title: "Radio Compiler", author: "Ada Byte", link: "https://radio-compiler.example/feed" },
   { title: "La radio del código", author: "Eva Nube", link: "https://radio-codigo.example/feed" },
   { title: "Papo de Dados", author: "Rui Tabela", link: "https://papo.example/feed" },
-];
-const topics: StarterTopic[] = [
-  {
-    id: "programming", feeds: [
-      { title: "Compiler Weekly", language: "en" },
-      { title: "Semana del Código", language: "es" },
-      { title: "Código da Semana", language: "pt" },
-    ],
-  },
-  { id: "science", feeds: [{ title: "Lab Letters", language: "en" }, { title: "Cartas del Laboratorio", language: "es" }] },
-  { id: "space", feeds: [{ title: "Orbit Report", language: "en" }] },
 ];
 
 /** What the site of `paper_boats` names once it is asked. */
@@ -409,14 +398,6 @@ export function createSampleApi(
       undo();
       replaced.delete(id);
       announce();
-    },
-    starterTopics: async () => structuredClone(topics),
-    addStarter: async (ids, languages) => {
-      const wanted = topics.filter(({ id }) => ids.includes(id)).flatMap((topic) => topic.feeds)
-        .filter(({ language }) => languages.includes(language));
-      const added = wanted.filter(({ title }) => subscribe(`starter:${title}`, title, "https://starter.example/"));
-      announce();
-      return added.length;
     },
     // As if a file with these was chosen. One is there already, and one has a bad address.
     importFeeds: async () => {

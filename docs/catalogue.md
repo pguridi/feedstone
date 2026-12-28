@@ -1,6 +1,6 @@
 # The catalogue
 
-The feeds that come with the app, by topic, in English, Spanish and Portuguese, for browsing and for suggestions. The data is `crates/core/src/starter/catalogue.json`, one feed on each line. The topics are in `docs/taxonomy.md`. Discover shows it: `ui/src/discover/`. The starter lists of the first run (`lists.json`) are separate and stay as they are, but a feed that is in both has the same address.
+The feeds that come with the app, by topic, in English, Spanish and Portuguese, for the first run, for browsing and for suggestions. The data is `crates/core/src/starter/catalogue.json`, one feed on each line. The topics are in `docs/taxonomy.md`. Discover shows it: `ui/src/discover/`. The first run offers a part of it: `ui/src/starter/`.
 
 ## What the file says about a feed
 
@@ -8,7 +8,7 @@ The feeds that come with the app, by topic, in English, Spanish and Portuguese, 
 
 - The description is one line in our own words, in the three languages. No text or picture is copied from a site.
 - The country is that of the publisher. It is empty when the feed belongs to none or it is not clear.
-- About two feeds for each first-level topic and language are offered on the first run.
+- About two feeds for each first-level topic and language are offered on the first run, at most four. One of them posts daily where the catalogue has such a feed: what is older than 7 days is no news, so Home would begin almost empty.
 
 ## How a feed gets in
 
@@ -16,7 +16,7 @@ The feeds that come with the app, by topic, in English, Spanish and Portuguese, 
 - **It works in feedstone.** It answers over https to the app's own fetcher, its articles can be read, and it posted within the time that its rhythm allows. No login.
 - **Its texts were read**, and the topics come from them and not from its name.
 - **News is balanced** between left, middle and right, between countries, and with public broadcasters. The file names no lean. A change here is for the owner to see.
-- **Its address is the one that its site names**, if both have the same feed: whoever pastes the address of the site gets that one, and Discover then knows it. The starter lists have the same address.
+- **Its address is the one that its site names**, if both have the same feed: whoever pastes the address of the site gets that one, and Discover then knows it. The feeds of the short lists that came before the catalogue keep their address, which a test holds: whoever follows them would otherwise have them twice.
 - **Never:** hate, conspiracy, gambling, adult content, miracle cures, content farms, or mainly advertising. YouTube is paused.
 
 ## Sources and licences

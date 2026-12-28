@@ -4,27 +4,37 @@ import { toast } from "sonner";
 import type { ReadingLanguage } from "../api";
 import { useApi } from "../api/context";
 import { useShown } from "../hooks/useShown";
+import type { OwnLanguages } from "../settings/useReadingLanguages";
 
 /**
- * Adds the bundled feeds of some topics. It takes a while, so this lives above the screens, which
- * people can leave meanwhile. `onStarted` is told whether the form was still there.
+ * Follows feeds of the catalogue. It takes a while, so this lives above the screens, which
+ * people can leave meanwhile. `onStarted` is told whether the form was still there. `seeAll` opens
+ * Discover, for who would rather choose each feed, so what was chosen stays here meanwhile.
  */
-export function useStart(onStarted: (isLeaving: boolean) => void) {
+export function useStart(onStarted: (isLeaving: boolean) => void, seeAll: () => void) {
   const { t } = useTranslation();
   const api = useApi();
   const [state, setState] = useState<"idle" | "adding" | "failed">("idle");
+  /** IDs of topics. */
+  const [topics, setTopics] = useState<string[]>([]);
+  const languages: OwnLanguages = useState<ReadingLanguage[] | null>(null);
   const { show, shown } = useShown(() => setState((now) => (now === "failed" ? "idle" : now)));
 
   return {
     state,
     show,
+    seeAll,
+    topics,
+    setTopics,
+    languages,
     /** Whether they were added. */
-    start: async (topics: string[], languages: ReadingLanguage[]): Promise<boolean> => {
+    start: async (ids: string[]): Promise<boolean> => {
       if (state === "adding") return false;
       setState("adding");
       try {
-        const count = await api.addStarter(topics, languages);
-        toast.success(t("starter.started", { count }));
+        const count = await api.followCatalogue(ids);
+        // None are new when it was pressed again before the form went away.
+        if (count > 0) toast.success(t("feeds.move.added", { count }));
         setState("idle");
         onStarted(shown() !== null);
         return true;

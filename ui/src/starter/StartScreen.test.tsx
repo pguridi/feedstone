@@ -2,7 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import type { Api } from "../api";
 import { field } from "../feeds/testing";
-import { goFeeds, goHome, goSaved, setUpBrowser, showMain, title, withoutFeeds } from "../home/testing";
+import { card, goFeeds, goHome, goSaved, home, setUpBrowser, showMain, title, withoutFeeds } from "../home/testing";
 import i18n from "../i18n";
 import en from "../locales/en.json";
 
@@ -32,7 +32,39 @@ test("Start stays in Home, which then waits for the articles", async () => {
   const { user } = await showStart();
   await user.click(await screen.findByRole("checkbox", { name: "Programming" }));
   await user.click(screen.getByRole("button", { name: en.starter.start }));
-  expect(await screen.findByText(/on their way/)).toBeVisible();
+  expect(await screen.findByText("2 feeds were added.")).toBeVisible();
+  expect(await screen.findByText(en.home.empty.no_articles.title)).toBeVisible();
+  expect(topics()).toBeNull();
+});
+
+test("offline, Home says so after Start, and not that all is well", async () => {
+  const base = await withoutFeeds();
+  const feeds: Api["feeds"] = async () => (await base.feeds()).map((feed) => ({ ...feed, lastError: "network" }));
+  const { user } = await showStart({ ...base, feeds, home: async () => home() });
+  await user.click(await screen.findByRole("checkbox", { name: "Programming" }));
+  await user.click(screen.getByRole("button", { name: en.starter.start }));
+  expect(await screen.findByText(en.home.empty.offline.title)).toBeVisible();
+  expect(screen.getByText(en.home.empty.offline.text)).toBeVisible();
+});
+
+test("Home shows the articles that are there while some of the new feeds do not answer", async () => {
+  const base = await withoutFeeds();
+  const isFollowed = async () => (await base.feeds()).length > 0;
+  const { user } = await showStart({
+    ...base,
+    feeds: async () => (await base.feeds()).map((feed, index) => ({ ...feed, lastError: index === 0 ? null : "timeout" })),
+    home: async () => home({ rest: (await isFollowed()) ? [card("first")] : [] }),
+    unread: async () => ({ ...(await base.unread()), unchecked: (await isFollowed()) ? 1 : 0 }),
+  });
+  await user.click(await screen.findByRole("checkbox", { name: "Programming" }));
+  await user.click(screen.getByRole("checkbox", { name: "Español" }));
+  await user.click(screen.getByRole("button", { name: en.starter.start }));
+  expect(await screen.findByText("Title first")).toBeVisible();
+  expect(screen.getByText(/of 1 feeds checked/)).toBeVisible();
+});
+
+test("while feeds could not be loaded, nobody is taken for new", async () => {
+  showMain({ feeds: () => Promise.reject("storage") }, "one_list", await withoutFeeds());
   expect(await screen.findByText(en.home.empty.no_articles.title)).toBeVisible();
   expect(topics()).toBeNull();
 });
