@@ -1,7 +1,8 @@
 -- The articles that can be searched, by the number that they have in the index.
 CREATE TABLE search_row (
     id         INTEGER PRIMARY KEY,
-    article_id BLOB NOT NULL UNIQUE REFERENCES article (id) ON DELETE CASCADE,
+    -- Without a cascade, so that code that deletes an article and forgets the index fails at once.
+    article_id BLOB NOT NULL UNIQUE REFERENCES article (id),
     -- Whether the index is out of date for it, as after its feed got another name. It is compared
     -- without the index until it is indexed again.
     outdated   INTEGER NOT NULL DEFAULT 0

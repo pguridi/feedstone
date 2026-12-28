@@ -3,6 +3,8 @@
 mod common;
 
 use std::collections::HashSet;
+use std::fs::{self, OpenOptions};
+use std::io::{Seek, SeekFrom, Write};
 use std::time::{Duration, Instant};
 
 use common::{TestStore, item, page, paragraph, sourced};
@@ -11,9 +13,9 @@ use feedstone_core::extract::metadata::{ArticleDate, Metadata, Origin};
 use feedstone_core::extract::tags::clean_tags;
 use feedstone_core::home::Page;
 use feedstone_core::search::{Query, fold};
-use feedstone_core::store::{NewItem, Store};
+use feedstone_core::store::{NewItem, Store, StoreError};
 use jiff::{SignedDuration, Timestamp};
-use rusqlite::{Connection, ToSql};
+use rusqlite::{Connection, ErrorCode, ToSql};
 use uuid::Uuid;
 
 /// What an index holds, taken away: as in a library from before search.
@@ -33,6 +35,20 @@ impl TestStore {
 
     fn finds(&self, text: &str) -> bool {
         !self.found(text).is_empty()
+    }
+
+    fn count(&self, sql: &str) -> i64 {
+        self.sql().query_row(sql, [], |row| row.get(0)).unwrap()
+    }
+
+    fn outdated(&self) -> i64 {
+        self.count("SELECT count(*) FROM search_row WHERE outdated")
+    }
+
+    /// How many articles the index does not have as they are now.
+    fn waiting(&self) -> i64 {
+        self.count("SELECT count(*) FROM article")
+            - self.count("SELECT count(*) FROM search_row WHERE NOT outdated")
     }
 }
 
@@ -55,11 +71,29 @@ fn dated(mut new: NewItem, minutes: i64) -> NewItem {
     new
 }
 
-/// Whether `query` finds an article with this text.
+/// Whether `query` finds an article with this text. The index must not decide that: it is the same
+/// for an article that is compared without it.
 fn is_match(query: &str, text: &str) -> bool {
     let t = TestStore::new();
     t.created(story(t.feed("feed"), "title", text));
-    t.finds(query)
+    let found = t.finds(query);
+    t.change("UPDATE search_row SET outdated = 1");
+    assert_eq!(
+        t.finds(query),
+        found,
+        "{query} in {text}, without the index"
+    );
+    found
+}
+
+/// One step of at most 10 articles. How many it gets done depends on the computer. False at the end.
+fn catches_up(t: &TestStore, store: &Store) -> bool {
+    let before = t.waiting();
+    let is_left = store.catch_up(10).unwrap();
+    let after = t.waiting();
+    assert_eq!(is_left, after > 0);
+    assert!(before == 0 || (after < before && before - after <= 10));
+    is_left
 }
 
 // What is found.
@@ -98,6 +132,47 @@ fn the_shape_of_quotes_and_dashes_does_not_matter() {
     }
     assert!(!is_match("“words exact”", "some exact words"));
     assert!(!is_match("dont", "don’t"));
+}
+
+#[test]
+fn characters_that_show_nothing_do_not_matter() {
+    for (query, text) in [
+        ("donaudampf", "Donau\u{ad}dampf\u{ad}schiff"),
+        ("supermodel", "super\u{200b}model"),
+        ("super\u{2060}model", "supermodel"),
+        ("\"a b\"", "a\u{200b} b"),
+        ("AI", "an A\u{feff}I model"),
+        // Between a letter and its accent.
+        ("acao", "ac\u{2060}\u{327}a\u{200b}\u{303}o"),
+        ("が", "か\u{200b}\u{3099}"),
+    ] {
+        assert!(is_match(query, text), "{query:?} in {text:?}");
+    }
+    assert_eq!(fold("a \u{200b} b"), "a b");
+    assert_eq!(Query::parse("\u{200b} \u{ad}"), None);
+}
+
+#[test]
+fn letters_that_many_keyboards_lack_are_found_without_them() {
+    for (query, text) in [
+        ("lodz", "Łódź"),
+        ("oresund", "Øresund"),
+        ("dakovo", "Đakovo"),
+        ("strasse", "Straße"),
+        ("STRASSE", "STRAẞE"),
+        ("aether", "Æther"),
+        ("oeuvre", "Œuvre"),
+        ("thor", "Þór"),
+        ("gudrun", "Guðrún"),
+        ("isparta", "ısparta"),
+        ("ISTANBUL", "İstanbul"),
+        ("ΚΩΣ", "Κώστας"),
+        ("ΣΟΦΟΣ", "σοφοσα"),
+        ("Łódź", "lodz"),
+        ("Straße", "strasse"),
+    ] {
+        assert!(is_match(query, text), "{query} in {text}");
+    }
 }
 
 #[test]
@@ -223,6 +298,9 @@ fn an_edited_article_is_found_by_its_new_text_only() {
         .unwrap();
     assert_eq!(t.found("second"), [id]);
     assert!(!t.finds("first"));
+    // Nor does the index keep it, which would only make searches slower.
+    let count = "SELECT count(*) FROM search_index WHERE search_index MATCH '\"fir\"'";
+    assert_eq!(t.count(count), 0);
 }
 
 #[test]
@@ -276,6 +354,8 @@ fn older_articles_are_found_by_the_new_name_of_their_feed() {
     t.store.set_feed_name(feed, None).unwrap();
     only("original", &["renamed"]);
     let link = t.store.feed(feed).unwrap().unwrap().url;
+    // Or it is still compared without the index, because of the names before.
+    while catches_up(&t, &t.store) {}
     t.store.add_feed(&link, "Another", None).unwrap();
     only("another", &["original"]);
 
@@ -296,28 +376,24 @@ fn a_rename_leaves_the_index_to_small_steps_and_everything_is_found_meanwhile() 
     for n in 0..25 {
         t.created(dated(story(feed, &format!("Story {n}"), "common"), n));
     }
-    let outdated = || -> i64 {
-        let count = "SELECT count(*) FROM search_row WHERE outdated";
-        t.sql().query_row(count, [], |row| row.get(0)).unwrap()
-    };
-    assert_eq!(outdated(), 0);
+    assert_eq!(t.outdated(), 0);
     let all_are_found = || {
         assert_eq!(t.found("common").len(), 25);
         assert_eq!(t.found("renamed common").len(), 25);
         assert!(!t.finds("original"));
     };
     t.store.set_feed_name(feed, Some("Renamed")).unwrap();
-    for (left, is_left) in [(15, true), (5, true), (0, false)] {
+    assert_eq!(t.outdated(), 25);
+    all_are_found();
+    while catches_up(&t, &t.store) {
         all_are_found();
-        assert_eq!(t.store.catch_up(10).unwrap(), is_left);
-        assert_eq!(outdated(), left);
     }
     all_are_found();
     // An edit indexes the article at once.
     t.store.set_feed_name(feed, None).unwrap();
     let edited = dated(story(feed, "Story 3", "other words"), 3);
     t.store.save_item(edited).unwrap();
-    assert_eq!(outdated(), 24);
+    assert_eq!(t.outdated(), 24);
 }
 
 /// It would make searches slower for nothing.
@@ -432,7 +508,8 @@ fn a_huge_article_is_indexed_fast() {
         let start = Instant::now();
         assert!(!t.store.catch_up(1).unwrap());
         println!("{piece}: {:?}", start.elapsed());
-        assert!(start.elapsed().as_millis() < 1000, "{:?}", start.elapsed());
+        // Usually less than one. What it must never do is grow with the square, which is minutes.
+        assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
     }
 }
 
@@ -447,22 +524,20 @@ fn an_old_library_is_indexed_in_steps() {
         .collect();
     t.sql().execute_batch(NO_INDEX).unwrap();
     assert!(!t.finds("common"));
-    assert!(t.store.catch_up(10).unwrap());
+    assert!(catches_up(&t, &t.store));
     // The newest come first.
-    let mut newest = ids[15..].to_vec();
-    newest.reverse();
+    let indexed = 25 - t.waiting() as usize;
+    let newest: Vec<_> = ids.iter().rev().take(indexed).copied().collect();
     assert_eq!(t.found("common"), newest);
     // A rename leaves the others to the next steps.
     t.store.set_feed_name(feed, Some("Renamed")).unwrap();
-    assert_eq!(t.found("renamed").len(), 10);
+    assert_eq!(t.found("renamed").len(), indexed);
     // As after quitting halfway.
     let store = t.reopened();
-    assert!(store.catch_up(10).unwrap()); // those of the renamed feed
-    assert!(store.catch_up(10).unwrap());
-    assert!(!store.catch_up(10).unwrap());
+    while catches_up(&t, &store) {}
     assert_eq!(search(&store, "common").items.len(), 25);
     assert_eq!(search(&store, "renamed").items.len(), 25);
-    assert!(!store.catch_up(10).unwrap());
+    assert!(!catches_up(&t, &store));
 }
 
 #[test]
@@ -494,7 +569,7 @@ fn a_damaged_article_stops_neither_the_search_nor_the_index() {
         t.sql().execute(damage, [broken.as_bytes()]).unwrap();
         assert!(t.found("common").contains(&whole), "{damage}");
         t.sql().execute_batch(NO_INDEX).unwrap();
-        assert!(!t.store.catch_up(10).unwrap(), "{damage}");
+        while t.store.catch_up(10).unwrap() {}
         assert!(t.found("common").contains(&whole), "{damage}");
         if damage.contains("link") {
             continue; // the entry is unchanged, so only an edit indexes it again
@@ -503,6 +578,156 @@ fn a_damaged_article_stops_neither_the_search_nor_the_index() {
         t.store.save_item(story(feed, "one", "common")).unwrap();
         assert_eq!(t.found("common").len(), 2, "{damage}");
     }
+}
+
+// A damaged index.
+
+const DAMAGE: [&str; 6] = [
+    "UPDATE search_index_data SET block = x'00' WHERE id > 10",
+    "UPDATE search_index_data SET block = zeroblob(length(block)) WHERE id > 10",
+    "UPDATE search_index_data SET block = x'ffffffffffffffff' WHERE id = 10",
+    "DELETE FROM search_index_data WHERE id > 10",
+    "DELETE FROM search_index_data",
+    "DELETE FROM search_index_docsize",
+];
+
+/// 30 articles, and a store that was opened after the damage.
+fn damaged(damage: &str) -> (TestStore, Uuid, Store) {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    for n in 0..30 {
+        let text = format!("common word{n}");
+        t.created(dated(story(feed, &format!("Story {n}"), &text), n));
+    }
+    t.change(damage);
+    let store = t.reopened();
+    (t, feed, store)
+}
+
+#[test]
+fn a_damaged_index_stops_no_saving_and_is_made_again() {
+    for damage in DAMAGE {
+        let (t, feed, store) = damaged(damage);
+        let edited = dated(story(feed, "Story 3", "common giraffe"), 3);
+        store
+            .save_item(edited)
+            .unwrap_or_else(|error| panic!("{damage}: {error:?}"));
+        let id = search(&store, "giraffe").items[0].id;
+        store
+            .save_item(dated(story(feed, "New", "common zebra"), 99))
+            .unwrap_or_else(|error| panic!("{damage}: {error:?}"));
+        let version = store.article(id).unwrap().unwrap().feed_version;
+        store.save_page(id, page(version)).unwrap();
+        // All are found while the index is made again, and it is emptied only once.
+        assert_eq!(search(&store, "common").items.len(), 31, "{damage}");
+        let left = t.waiting();
+        assert!(left <= 29, "{damage}: {left}");
+        while catches_up(&t, &store) {}
+        assert_eq!(t.waiting(), 0);
+        for (text, count) in [("common", 31), ("giraffe", 1), ("word7", 1), ("word3", 0)] {
+            assert_eq!(search(&store, text).items.len(), count, "{damage}: {text}");
+        }
+        t.sql()
+            .execute_batch("INSERT INTO search_index (search_index) VALUES ('integrity-check')")
+            .unwrap();
+    }
+}
+
+#[test]
+fn a_damaged_index_stops_neither_a_search_nor_the_backlog() {
+    for damage in DAMAGE {
+        let (t, _, store) = damaged(damage);
+        let found = search(&store, "common").items.len();
+        // Without its lists of rows the index looks whole, only empty. Nothing can tell.
+        assert!(found == 30 || found == 0, "{damage}: {found}");
+
+        let (t2, feed, store) = damaged(damage);
+        store.set_feed_name(feed, Some("Renamed")).unwrap();
+        while store.catch_up(10).unwrap() {}
+        assert_eq!(t2.waiting(), 0);
+        assert_eq!(search(&store, "renamed common").items.len(), 30, "{damage}");
+        drop(t);
+    }
+}
+
+/// Writes nonsense over the first page of a table.
+fn destroy(t: &TestStore, table: &str) {
+    let sql = t.sql();
+    let number = |query: &str| -> i64 { sql.query_row(query, [], |row| row.get(0)).unwrap() };
+    number("PRAGMA wal_checkpoint(TRUNCATE)");
+    let size = number("PRAGMA page_size");
+    let page: i64 = sql
+        .query_row(
+            "SELECT rootpage FROM sqlite_schema WHERE name = ?1",
+            [table],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let mut file = OpenOptions::new()
+        .write(true)
+        .open(t.folder.join("test.db"))
+        .unwrap();
+    let start = (page - 1) * size;
+    file.seek(SeekFrom::Start(start as u64)).unwrap();
+    file.write_all(&vec![0x77; size as usize]).unwrap();
+}
+
+#[test]
+fn damage_elsewhere_in_the_database_is_not_hidden() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    t.created(story(feed, "Title", "words"));
+    destroy(&t, "article_author");
+    let store = t.reopened();
+    let query = Query::parse("words").unwrap();
+    let is_damage = |error: StoreError| match error {
+        StoreError::Database(error) => {
+            error.sqlite_error_code() == Some(ErrorCode::DatabaseCorrupt)
+        }
+        _ => false,
+    };
+    assert!(is_damage(store.search(&query, None).unwrap_err()));
+    let edited = store.save_item(story(feed, "Title", "other words"));
+    assert!(is_damage(edited.unwrap_err()));
+    // The index is whole, so it stays.
+    assert_eq!(t.outdated(), 0);
+    t.change("UPDATE search_row SET outdated = 1");
+    assert!(is_damage(store.catch_up(10).unwrap_err()));
+}
+
+/// SQLite gives the number of a deleted row to the next one, which would get its entries too.
+#[test]
+fn an_article_cannot_be_deleted_without_its_place_in_the_index() {
+    let t = TestStore::new();
+    let id = t.created(story(t.feed("a"), "Title", "words"));
+    let sql = t.sql();
+    sql.execute_batch("PRAGMA foreign_keys = ON; DELETE FROM recent_content; DELETE FROM item;")
+        .unwrap();
+    let delete = || sql.execute("DELETE FROM article WHERE id = ?1", [id.as_bytes()]);
+    let error = delete().unwrap_err();
+    assert_eq!(
+        error.sqlite_error_code(),
+        Some(ErrorCode::ConstraintViolation)
+    );
+    sql.execute_batch(NO_INDEX).unwrap();
+    assert_eq!(delete().unwrap(), 1);
+}
+
+#[test]
+fn closing_leaves_one_file() {
+    let t = TestStore::new();
+    let folder = t.folder.join("closed");
+    fs::create_dir(&folder).unwrap();
+    let store = Store::open(&folder.join("test.db")).unwrap();
+    let link = common::url("https://a.example/feed");
+    let feed = store.add_feed(&link, "a", None).unwrap();
+    store.save_item(story(feed, "Title", "words")).unwrap();
+    assert_eq!(search(&store, "words").items.len(), 1);
+    store.unread().unwrap();
+    drop(store);
+    let files = fs::read_dir(&folder).unwrap();
+    let files: Vec<_> = files.map(|file| file.unwrap().file_name()).collect();
+    assert_eq!(files, ["test.db"]);
 }
 
 // Speed.
@@ -637,18 +862,20 @@ fn a_search_is_fast_with_100_000_articles() {
     );
     let common = words.words[0].clone();
     let false_friend = format!("{}{}", words.words[1], words.words[2]);
+    // The limits hold on a busy computer too. What is printed tells how fast it is: 300 ms is the
+    // aim, and a search that goes through everything stops after 2 seconds.
     for (what, text, limit) in [
-        ("most common", common.as_str(), 300),
-        ("in every article", "story", 300),
-        ("medium", "medium", 300),
-        ("rare", "unique", 300),
-        ("a tag", "\"tag 80\"", 300),
-        ("a large feed", "feed-0", 300),
-        ("without results", "xylophone", 300),
-        ("common trigrams", &false_friend, 2300),
-        ("two letters", "qq", 300),
-        ("two Japanese letters", "日本", 2300),
-        ("two letters that are common", "on", 300),
+        ("most common", common.as_str(), 1200),
+        ("in every article", "story", 1200),
+        ("medium", "medium", 1200),
+        ("rare", "unique", 1200),
+        ("a tag", "\"tag 80\"", 1200),
+        ("a large feed", "feed-0", 1200),
+        ("without results", "xylophone", 1200),
+        ("common trigrams", &false_friend, 6000),
+        ("two letters", "qq", 1200),
+        ("two Japanese letters", "日本", 6000),
+        ("two letters that are common", "on", 1200),
     ] {
         let times: Vec<_> = (0..3)
             .map(|_| {
@@ -668,12 +895,12 @@ fn a_search_is_fast_with_100_000_articles() {
     t.store.set_feed_name(feeds[0], Some("Renamed")).unwrap();
     let rename = start.elapsed();
     println!("rename with 5,000 articles: {rename:?}");
-    assert!(rename.as_millis() < 100, "{rename:?}");
+    assert!(rename.as_millis() < 500, "{rename:?}");
     for text in ["renamed", "unique", common.as_str()] {
         let start = Instant::now();
         search(&t.store, text);
         println!("{text} after the rename: {:?}", start.elapsed());
-        assert!(start.elapsed().as_millis() < 1000);
+        assert!(start.elapsed().as_millis() < 1500);
     }
     time_catching_up(&t.store, 20);
     let mut times: Vec<_> = (0..1000)

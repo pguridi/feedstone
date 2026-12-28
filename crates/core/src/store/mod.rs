@@ -45,6 +45,9 @@ pub use lists::ListId;
 /// of `rusqlite` for any other lock.
 const MAX_WAIT: Duration = Duration::from_secs(5);
 
+/// How large the file beside the database, with the recent changes, may stay once nobody reads them.
+const MAX_JOURNAL: i64 = 16 * 1024 * 1024;
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("the database failed")]
@@ -88,9 +91,10 @@ pub struct Skipped {
 /// The database. Its methods block, and run one at a time, except `search` and `unread`: these have
 /// connections of their own, which only read, so that nothing waits for them.
 pub struct Store {
-    conn: Mutex<Connection>,
     searches: search::Searches,
     counts: Mutex<Connection>,
+    /// After the others, so that it is closed last: only one that can write tidies up the files.
+    conn: Mutex<Connection>,
     skipped_articles: AtomicUsize,
     skipped_feeds: AtomicUsize,
 }
@@ -106,6 +110,7 @@ impl Store {
         let mut conn = Connection::open(path)?;
         configure(&conn)?;
         use_wal(&conn)?;
+        conn.pragma_update(None, "journal_size_limit", MAX_JOURNAL)?;
         // Off while migrating, because rebuilding a table would delete the rows that refer to it.
         conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_FKEY, false)?;
         migrations::migrate(&mut conn, path, migrations)?;
@@ -115,9 +120,9 @@ impl Store {
             [Id(Uuid::now_v7())],
         )?;
         Ok(Store {
-            conn: Mutex::new(conn),
             searches: search::Searches::new(open_reader(path)?),
             counts: Mutex::new(open_reader(path)?),
+            conn: Mutex::new(conn),
             skipped_articles: AtomicUsize::new(0),
             skipped_feeds: AtomicUsize::new(0),
         })

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use rusqlite::{
     Connection, ErrorCode, InterruptHandle, OptionalExtension, Params, Transaction,
-    TransactionBehavior, params,
+    TransactionBehavior, ffi, params,
 };
 use uuid::Uuid;
 
@@ -27,6 +27,8 @@ use crate::search::{Query, fold_fields, index_text};
 
 /// How long one search may compare articles.
 const MAX_TIME: Duration = Duration::from_secs(2);
+/// How long one step of the backlog may take, as nothing else can use the main connection meanwhile.
+const MAX_STEP: Duration = Duration::from_millis(50);
 
 /// The connection for searches, which run one at a time. A new one ends the one before.
 pub(super) struct Searches {
@@ -66,7 +68,8 @@ impl Searches {
 impl Store {
     /// One page of the articles that a query finds, newest first. Those of removed feeds only when
     /// they are saved. It may have fewer than `PAGE`, or none, and still a next page: after two
-    /// seconds a search gives what it has, and the next page goes on from there.
+    /// seconds a search gives what it has, and the next page goes on from there. The time is only
+    /// checked between articles, so what SQLite does before the first one can add to it.
     ///
     /// A newer call ends the one that runs, which then fails with `Superseded`.
     pub fn search(&self, query: &Query, cursor: Option<Cursor>) -> Result<Page, StoreError> {
@@ -82,9 +85,16 @@ impl Store {
         let number = self.searches.start();
         let mut conn = self.searches.conn();
         let end = Instant::now() + time;
-        let page = find(&mut conn, query, cursor, end, &|| {
-            *self.searches.newest() == number
-        });
+        let is_newest = || *self.searches.newest() == number;
+        let mut page = find(&mut conn, query, cursor, end, &is_newest);
+        if page.as_ref().is_err_and(is_index_damaged) {
+            let mut main = self.conn();
+            let tx = main.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            empty(&tx)?;
+            tx.commit()?;
+            drop(main);
+            page = find(&mut conn, query, cursor, end, &is_newest);
+        }
         match page {
             Err(StoreError::Database(error))
                 if error.sqlite_error_code() == Some(ErrorCode::OperationInterrupted) =>
@@ -97,10 +107,15 @@ impl Store {
 
     /// Does a part of the work that waits: merges up to `limit` articles that an older version of the
     /// app left, or indexes them, and those of renamed feeds, when all are merged. True while work is
-    /// left. To be called at the start, and after a feed was added or renamed.
+    /// left. To be called at the start, and after a feed was added or renamed. Indexing also ends
+    /// after about 50 ms, with at least one article done.
     pub fn catch_up(&self, limit: u32) -> Result<bool, StoreError> {
+        self.catch_up_for(MAX_STEP, limit)
+    }
+
+    fn catch_up_for(&self, time: Duration, limit: u32) -> Result<bool, StoreError> {
         let mut conn = self.conn();
-        Ok(merge::backlog(&mut conn, limit)? || backlog(&mut conn, limit)?)
+        Ok(merge::backlog(&mut conn, limit)? || backlog(&mut conn, time, limit)?)
     }
 }
 
@@ -321,30 +336,77 @@ fn whole(conn: &Connection, id: Uuid) -> Result<Option<Article>, StoreError> {
     }
 }
 
-/// Indexes up to `limit` articles: those that are outdated, and then those that are not in the index,
-/// the newest first. True while more are left.
-fn backlog(conn: &mut Connection, limit: u32) -> Result<bool, StoreError> {
-    // The extra one tells whether more are left.
-    let most = i64::from(limit) + 1;
+/// Indexes up to `limit` articles, or as many as it can in this time: those that are outdated, and
+/// then those that are not in the index, the newest first. True while more are left.
+fn backlog(conn: &mut Connection, time: Duration, limit: u32) -> Result<bool, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let mut waiting = ids(
-        &tx,
-        "SELECT article_id FROM search_row WHERE outdated ORDER BY id DESC LIMIT ?1",
-        [most],
-    )?;
-    waiting.extend(ids(
-        &tx,
-        "SELECT id FROM article_card
-         WHERE NOT EXISTS (SELECT 1 FROM search_row WHERE article_id = article_card.id)
-         ORDER BY sort_date DESC, id DESC
-         LIMIT ?1",
-        [most - waiting.len() as i64],
-    )?);
-    for &article in waiting.iter().take(limit as usize) {
-        index(&tx, article)?;
-    }
+    let is_left = mending(&tx, || {
+        let start = Instant::now();
+        // The extra one tells whether more are left.
+        let most = i64::from(limit) + 1;
+        let mut waiting = ids(
+            &tx,
+            "SELECT article_id FROM search_row WHERE outdated ORDER BY id DESC LIMIT ?1",
+            [most],
+        )?;
+        waiting.extend(ids(
+            &tx,
+            "SELECT id FROM article_card
+             WHERE NOT EXISTS (SELECT 1 FROM search_row WHERE article_id = article_card.id)
+             ORDER BY sort_date DESC, id DESC
+             LIMIT ?1",
+            [most - waiting.len() as i64],
+        )?);
+        let mut done = 0;
+        for &article in waiting.iter().take(limit as usize) {
+            if done > 0 && start.elapsed() >= time {
+                break;
+            }
+            write(&tx, article)?;
+            done += 1;
+        }
+        Ok(done < waiting.len())
+    })?;
     tx.commit()?;
-    Ok(waiting.len() > limit as usize)
+    Ok(is_left)
+}
+
+/// Does work that writes to the index. When the index is damaged, empties it and does the work once
+/// more: the index can be made again, and must not stop what is saved with it.
+fn mending<T>(tx: &Transaction, work: impl Fn() -> Result<T, StoreError>) -> Result<T, StoreError> {
+    let work = || {
+        let result = work()?;
+        // The index keeps back what it was given until the commit, which could then still fail.
+        tx.prepare_cached("INSERT INTO search_index (search_index) VALUES ('flush')")?
+            .execute([])?;
+        Ok(result)
+    };
+    match work() {
+        Err(error) if is_index_damaged(&error) => {
+            empty(tx)?;
+            work()
+        }
+        result => result,
+    }
+}
+
+/// Only for what a virtual table says about its own content. SQLite has another code for damage to
+/// the file, which emptying the index would hide.
+fn is_index_damaged(error: &StoreError) -> bool {
+    let StoreError::Database(error) = error else {
+        return false;
+    };
+    let cause = error.sqlite_error();
+    cause.is_some_and(|cause| cause.extended_code.get() == ffi::SQLITE_CORRUPT_VTAB)
+}
+
+/// Empties the index. The articles are compared without it until `backlog` has indexed them again.
+fn empty(tx: &Transaction) -> Result<(), StoreError> {
+    tx.execute_batch(
+        "INSERT INTO search_index (search_index) VALUES ('delete-all');
+         UPDATE search_row SET outdated = 1 WHERE NOT outdated;",
+    )?;
+    Ok(())
 }
 
 /// Marks the articles of a feed that got another name or title, which they are found by. `backlog`
@@ -368,8 +430,13 @@ fn ids(conn: &Connection, sql: &str, params: impl Params) -> rusqlite::Result<Ve
 
 /// Indexes all that could be shown of an article. For one that is no lead, removes it from the index
 /// and indexes its lead, which may show its text.
-/// It reads no more than it must, because `backlog` calls it for whole libraries.
 pub(super) fn index(tx: &Transaction, article: Uuid) -> Result<(), StoreError> {
+    mending(tx, || write(tx, article))
+}
+
+/// `index` without care for damage. It reads no more than it must, because `backlog` calls it for
+/// whole libraries.
+fn write(tx: &Transaction, article: Uuid) -> Result<(), StoreError> {
     let row = row_of(tx, article)?;
     if let Some(row) = row {
         tx.prepare_cached("DELETE FROM search_index WHERE rowid = ?1")?
@@ -379,7 +446,7 @@ pub(super) fn index(tx: &Transaction, article: Uuid) -> Result<(), StoreError> {
     if lead != article {
         tx.prepare_cached("DELETE FROM search_row WHERE article_id = ?1")?
             .execute([Id(article)])?;
-        return index(tx, lead);
+        return write(tx, lead);
     }
     let names = feeds_of(tx, article)?
         .into_iter()
@@ -412,10 +479,12 @@ fn row_of(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<i64>> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::path::PathBuf;
+    use std::sync::mpsc;
     use std::{fs, thread};
 
-    use super::super::{NewItem, Saved};
+    use super::super::{MAX_JOURNAL, NewItem, Saved};
     use super::*;
     use crate::blocks::{Block, BlockKind, Inline};
     use crate::extract::metadata::Metadata;
@@ -501,34 +570,133 @@ mod tests {
     }
 
     #[test]
-    fn nothing_waits_for_a_search_and_a_newer_one_ends_it() {
-        // Slow enough that the first search is still running at the end.
-        let library = Library::new((0..100).map(|n| format!("{n} {}", "é ".repeat(8_000))));
+    fn a_step_without_time_indexes_one_article() {
+        let library = Library::new((0..3).map(|n| format!("word {n}")));
         let store = &library.store;
-        let endless = Query::parse("日本").unwrap();
-        let other = Query::parse("feed").unwrap();
-        let search = |query| store.search_for(Duration::from_secs(600), query, None);
+        let feed = store.feeds().unwrap()[0].id;
+        store.set_feed_name(feed, Some("Renamed")).unwrap();
+        let outdated = || -> i64 {
+            let count = "SELECT count(*) FROM search_row WHERE outdated";
+            store.conn().query_row(count, [], |row| row.get(0)).unwrap()
+        };
+        for left in [2, 1, 0] {
+            let is_left = store.catch_up_for(Duration::ZERO, 10).unwrap();
+            assert_eq!((is_left, outdated()), (left > 0, left));
+        }
+    }
+
+    #[test]
+    fn the_file_of_recent_changes_stays_small() {
+        let library = Library::new([]);
+        let store = &library.store;
+        let write = |bytes: i64| {
+            let sql = "INSERT INTO filler VALUES (zeroblob(?1))";
+            store.conn().execute(sql, [bytes]).unwrap();
+        };
+        let size = || {
+            fs::metadata(library.folder.join("test.db-wal"))
+                .unwrap()
+                .len()
+        };
+        store
+            .conn()
+            .execute_batch("CREATE TABLE filler (bytes BLOB)")
+            .unwrap();
+        // While somebody reads, SQLite can only add to it.
+        let mut reader = store.counts();
+        let reading = reader.transaction().unwrap();
+        let count = "SELECT count(*) FROM filler";
+        reading.query_row(count, [], |_| Ok(())).unwrap();
+        write(3 * MAX_JOURNAL);
+        assert!(size() > 3 * MAX_JOURNAL as u64);
+        drop(reading);
+        for _ in 0..3 {
+            write(1);
+        }
+        assert!(size() <= MAX_JOURNAL as u64, "{}", size());
+    }
+
+    /// Runs until something interrupts it, and tells when it started.
+    fn endless(conn: &Connection, started: &mpsc::Sender<()>) -> rusqlite::Result<()> {
+        let sql =
+            "WITH RECURSIVE n (x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT x FROM n";
+        let mut statement = conn.prepare(sql)?;
+        let mut rows = statement.query([])?;
+        let end = Instant::now() + Duration::from_secs(60);
+        while rows.next()?.is_some() && Instant::now() < end {
+            let _ = started.send(());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn nothing_waits_for_a_search_and_a_newer_one_interrupts_it() {
+        let library = Library::new((0..100).map(|n| n.to_string()));
+        let store = &library.store;
+        let (started, has_started) = mpsc::channel();
         thread::scope(|scope| {
-            let first = scope.spawn(|| search(&endless));
-            while *store.searches.newest() == 0 || store.searches.conn.try_lock().is_ok() {
-                thread::yield_now();
-            }
+            let first = scope.spawn(move || endless(&store.searches.conn(), &started));
+            has_started.recv().unwrap();
             assert!(store.article(library.articles[0]).unwrap().is_some());
             store.mark_read(library.articles[0]).unwrap();
             assert_eq!(store.unread().unwrap().feeds.values().sum::<u32>(), 99);
             assert!(!first.is_finished());
 
-            assert_eq!(search(&other).unwrap().items.len(), 100);
-            assert!(matches!(first.join().unwrap(), Err(StoreError::Superseded)));
+            let page = store.search(&Query::parse("feed").unwrap(), None).unwrap();
+            assert_eq!(page.items.len(), 100);
+            let error = first.join().unwrap().unwrap_err();
+            let code = error.sqlite_error_code();
+            assert_eq!(code, Some(ErrorCode::OperationInterrupted));
+        });
+    }
+
+    /// The interrupt misses a search that waits for its turn, or is between two statements.
+    #[test]
+    fn a_search_that_is_no_longer_the_newest_ends_by_itself() {
+        let library = Library::new((0..9).map(|n| format!("word {n}")));
+        let query = Query::parse("word").unwrap();
+        let mut conn = library.store.searches.conn();
+        let end = Instant::now() + Duration::from_secs(600);
+        for checks in 0..9 {
+            let left = Cell::new(checks);
+            let is_newest = || left.replace(left.get() - 1) > 0;
+            let page = find(&mut conn, &query, None, end, &is_newest);
+            assert!(matches!(page, Err(StoreError::Superseded)), "{checks}");
+        }
+    }
+
+    #[test]
+    fn a_search_that_was_interrupted_says_that_a_newer_one_took_its_place() {
+        let library = Library::new((0..100).map(|n| format!("{n} {}", "é ".repeat(4_000))));
+        let store = &library.store;
+        let slow = Query::parse("日本").unwrap();
+        thread::scope(|scope| {
+            let first = scope.spawn(|| {
+                // Until the interrupt meets one: a fast computer may be done before.
+                let end = Instant::now() + Duration::from_secs(60);
+                while Instant::now() < end {
+                    if let Err(error) = store.search_for(Duration::from_secs(600), &slow, None) {
+                        return Some(error);
+                    }
+                }
+                None
+            });
+            while !first.is_finished() {
+                store.searches.interrupt.interrupt();
+                thread::yield_now();
+            }
+            let error = first.join().unwrap();
+            assert!(matches!(error, Some(StoreError::Superseded)), "{error:?}");
         });
     }
 
     #[test]
-    fn the_connection_for_searches_cannot_write() {
+    fn the_connections_for_reading_cannot_write() {
         let library = Library::new([]);
         let reader = library.store.searches.conn();
         for conn in [&*reader, &*library.store.counts()] {
-            assert!(conn.execute("DELETE FROM feed", []).is_err());
+            let error = conn.execute("DELETE FROM feed", []).unwrap_err();
+            assert_eq!(error.sqlite_error_code(), Some(ErrorCode::ReadOnly));
         }
     }
 }

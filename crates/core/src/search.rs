@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use unicode_normalization::char::is_combining_mark;
 
+use crate::extract::metadata::is_hidden;
 use crate::extract::tags;
 
 /// How much of a query counts, in characters.
@@ -88,8 +89,8 @@ fn short_entries(text: &str) -> Vec<String> {
     words.into_iter().map(fill_up).collect()
 }
 
-/// Text as it is compared: lower case without accents, with one space between words, and with one
-/// shape for each kind of quote and dash.
+/// Text as it is compared: lower case without accents or characters that show nothing, with one space
+/// between words, and with one shape for each kind of quote and dash.
 pub fn fold(text: &str) -> String {
     let mut folded = String::with_capacity(text.len());
     for word in text.split(is_gap) {
@@ -102,7 +103,14 @@ pub fn fold(text: &str) -> String {
             folded.push_str(word);
             folded[start..].make_ascii_lowercase();
         } else {
-            folded.extend(tags::key(word).chars().map(plain_sign));
+            // Before the accents, which may stand behind one of them.
+            let shown: String = word.chars().filter(|c| !is_hidden(*c)).collect();
+            for c in tags::key(&shown).chars() {
+                match plain_letters(c) {
+                    Some(letters) => folded.push_str(letters),
+                    None => folded.push(plain_sign(c)),
+                }
+            }
         }
         if folded.len() == start {
             folded.truncate(before);
@@ -116,6 +124,23 @@ pub fn fold(text: &str) -> String {
 pub(crate) fn fold_fields<'a>(fields: impl IntoIterator<Item = &'a str>) -> String {
     let fields: Vec<_> = fields.into_iter().map(fold).collect();
     fields.join("\n")
+}
+
+/// What people type for a letter that their keyboard lacks, or that has two forms. These are letters
+/// of their own, so they do not lose an accent like others.
+fn plain_letters(c: char) -> Option<&'static str> {
+    Some(match c {
+        'ł' => "l",
+        'ø' => "o",
+        'đ' | 'ð' => "d",
+        'ı' => "i",
+        'ß' => "ss",
+        'æ' => "ae",
+        'œ' => "oe",
+        'þ' => "th",
+        'ς' => "σ",
+        _ => return None,
+    })
 }
 
 /// The sign on a keyboard for one that writing programs put in its place.
