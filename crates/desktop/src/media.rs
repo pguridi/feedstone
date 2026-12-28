@@ -236,6 +236,8 @@ mod tests {
             browser: Arc::new(|_| Ok(())),
             dialogs: Some(Arc::new(Nobody)),
             updates: UpdateOptions::new(Fetcher::new(HashSet::new())),
+            login: None,
+            is_hidden: false,
             refresh_wait: Duration::ZERO,
         }
     }
