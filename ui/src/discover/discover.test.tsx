@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { expect, test, vi } from "vitest";
+import { beforeAll, expect, test, vi } from "vitest";
 import type { Api, Catalogue, CatalogueFeed, LookEntry, ReadingLanguage } from "../api";
 import { ApiContext } from "../api/context";
 import { createSampleApi } from "../api/sample";
@@ -10,6 +10,8 @@ import { goHome, later, openMenu, setUpBrowser, setWide, showMain, title } from 
 import i18n from "../i18n";
 
 setUpBrowser();
+// The select needs them, and jsdom has none.
+beforeAll(() => void Object.assign(Element.prototype, { hasPointerCapture: () => false, releasePointerCapture: () => {} }));
 
 const main = () => within(screen.getByRole("main"));
 const goDiscover = () => within(screen.getByRole("navigation", { name: i18n.t("home.navigation") })).getByRole("button", { name: i18n.t("discover.title") });
@@ -347,6 +349,14 @@ test("a key that is held asks a site once, also when it refuses at once", async 
   expect(lookAtCatalogue).toHaveBeenCalledTimes(2);
 });
 
+test("a key that is held switches a language once", async () => {
+  await showAll();
+  const button = screen.getByRole("button", { name: "Spanish" });
+  // Whether the browser would press the button for it.
+  expect(fireEvent.keyDown(button, { key: "Enter" })).toBe(true);
+  expect(fireEvent.keyDown(button, { key: "Enter", repeat: true })).toBe(false);
+});
+
 test("closing and opening a look while it is tried again does not ask a second time", async () => {
   const answers = [later<LookEntry[]>(), later<LookEntry[]>()];
   const lookAtCatalogue = vi.fn(() => answers[lookAtCatalogue.mock.calls.length - 1]!.promise);
@@ -391,7 +401,7 @@ test("a look that failed says so in its place, and trying again keeps the focus 
   fails = false;
   await user.click(inRow("Tide Tables", "Try again"));
   expect(await screen.findByText("Where to begin")).toBeVisible();
-  await waitFor(() => expect(inRow("Tide Tables", "Latest articles")).toHaveFocus());
+  expect(inRow("Tide Tables", "Latest articles")).toHaveFocus();
 });
 
 test("a long list shows 50 feeds, and more with a button that hands on the focus", async () => {
@@ -460,7 +470,6 @@ test("everything works with the keyboard", async () => {
 });
 
 test("in a narrow window a select above the list takes the place of the topics", async () => {
-  Object.assign(Element.prototype, { hasPointerCapture: () => false, releasePointerCapture: () => {} });
   const { user } = await show();
   setWide(false);
   expect(screen.queryByRole("navigation", { name: "Topics" })).toBeNull();
@@ -474,7 +483,6 @@ test("in a narrow window a select above the list takes the place of the topics",
 });
 
 test("in a narrow window the select says that these are results, and choosing all ends the search", async () => {
-  Object.assign(Element.prototype, { hasPointerCapture: () => false, releasePointerCapture: () => {} });
   const { user } = await showAll();
   const all = names();
   setWide(false);

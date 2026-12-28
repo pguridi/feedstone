@@ -12,6 +12,7 @@ import { shorten, shortName } from "../feeds/name";
 import type { TreeSource } from "../folders/Tree";
 import { useStableAll } from "../hooks/useStable";
 import { type Language, languageIds } from "../i18n";
+import { ignoreHeldKey } from "../keyboard/ignoreHeldKey";
 import { useReadingLanguages } from "../settings/useReadingLanguages";
 import { FeedRow, type RowActions } from "./FeedRow";
 import { type Entry, find, indexCatalogue, inLanguages, inTopic } from "./filter";
@@ -130,7 +131,7 @@ export function DiscoverScreen({ place, tree, commands, onStored }: {
             const isOn = languages.includes(language);
             return (
               <button
-                key={language} type="button" aria-pressed={isOn}
+                key={language} type="button" aria-pressed={isOn} onKeyDown={ignoreHeldKey}
                 onClick={() => {
                   toggle(language);
                   show({});
