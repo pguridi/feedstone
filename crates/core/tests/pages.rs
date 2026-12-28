@@ -123,6 +123,42 @@ fn a_wanted_page_is_loaded_once_for_each_version_of_the_entry() {
     assert!(t.needs_page(id));
 }
 
+/// An update of the app may count the words of an entry in another way, and then take it for whole.
+/// The feed changed nothing, so the page that was loaded stays as it is.
+#[test]
+fn a_page_stays_when_only_the_count_of_words_changed() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let entry = |text: &str, words, is_excerpt| {
+        let mut entry = NewItem {
+            blocks: paragraph(text.into()),
+            text: text.into(),
+            is_excerpt,
+            ..item(feed, "one")
+        };
+        entry.metadata.word_count = words;
+        entry
+    };
+    let page = "Text of one\nAnd all the rest.";
+    let id = t.created(entry("Text of one", 1, true));
+    t.store.set_saved(id, true).unwrap();
+    t.save_text(id, page);
+    for (words, is_excerpt) in [(2, true), (149, false)] {
+        t.store
+            .save_item(entry("Text of one", words, is_excerpt))
+            .unwrap();
+        let article = t.article(id);
+        assert_eq!(t.text(id), page);
+        assert!(!article.page_outdated && !article.is_excerpt && !needs_page(&article));
+    }
+    // The feed changed its text too.
+    t.store
+        .save_item(entry("Text of one, corrected", 150, false))
+        .unwrap();
+    assert!(t.article(id).page_outdated);
+    assert_eq!(t.text(id), "Text of one, corrected");
+}
+
 #[test]
 fn no_page_of_a_service_that_allows_only_feeds_is_needed_from_any_feed() {
     let t = TestStore::new();
