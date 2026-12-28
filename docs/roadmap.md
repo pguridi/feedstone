@@ -2,7 +2,7 @@
 
 Work top to bottom. Each phase gets its own plan in `docs/superpowers/plans/`.
 
-**Now:** the v1 design is approved. Phase 0 is done; see `docs/research/`. Phase 1 is split into four parts, each with its own plan. Parts 1a, the core pipeline, 1b, the app, and 1c, all sources, are built; `docs/research/phase-1c-first-use.md` says how the first use went and what is left. Next is 1d, which has no plan yet.
+**Now:** the v1 design is approved. Phase 0 is done; see `docs/research/`. Phase 1 is split into four parts, each with its own plan. Parts 1a, the core pipeline, 1b, the app, and 1c, all sources, are built; `docs/research/phase-1c-first-use.md` says how the first use went and what is left. Next is 1d, whose plan the owner approved on 2026-12-28: `docs/superpowers/plans/2026-12-28-phase-1d.md`.
 
 ## v1
 
