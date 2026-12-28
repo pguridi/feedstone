@@ -27,6 +27,7 @@ info() { plutil -extract "$1" raw "$app/Contents/Info.plist"; }
 [ "$(info CFBundleIdentifier)" = "$(wanted identifier)" ] || fail "not the app of $channel"
 [ "$(info CFBundleShortVersionString)" = "$version" ] || fail "not version $version"
 grep -aqF "$(wanted 'plugins.updater.endpoints[0]')" "$binary" || fail "not the feed of $channel"
+grep -aqF -- "$(wanted plugins.updater.pubkey)" "$binary" || fail "not the key of $channel"
 
 # An app built to try updates takes them from this computer, and restarts without being asked.
 if grep -aqF "update-trial" "$binary"; then

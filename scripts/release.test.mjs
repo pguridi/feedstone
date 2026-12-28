@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { test } from "node:test";
-import { compare, feed, plan, toDelete, verify } from "./release.mjs";
+import { compare, feed, keyBytes, newerThan, plan, toDelete, verify } from "./release.mjs";
 
 const stable = (version, tags = []) => plan({ channel: "stable", version, tags, count: 120 });
 const dev = (version, tags = [], count = 120) => plan({ channel: "dev", version, tags, count });
@@ -92,6 +92,23 @@ test("the feed names the package of its own release", () => {
   assert.match(url, /\/v0\.2\.0\/feedstone\.app\.tar\.gz$/);
 });
 
+test("a release knows whether something newer of its channel is out", () => {
+  const releases = [
+    release("v0.2.0", { isPrerelease: false }),
+    release("v0.4.0", { isPrerelease: false, isDraft: true }),
+    release("v0.3.0-dev.10"),
+    release("v0.3.0-dev.9"),
+    release("dev-feed"),
+  ];
+  assert.equal(newerThan("v0.1.0", releases), "v0.2.0");
+  assert.equal(newerThan("v0.2.0", releases), "");
+  assert.equal(newerThan("v0.3.0", releases), "");
+  assert.equal(newerThan("v0.3.0-dev.8", releases), "v0.3.0-dev.10");
+  assert.equal(newerThan("v0.3.0-dev.10", releases), "");
+  assert.equal(newerThan("v0.1.0", []), "");
+  assert.throws(() => newerThan("dev-feed", releases), /not a tag/);
+});
+
 /** Signs like minisign, which Tauri uses. */
 function signer(id = "12345678") {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
@@ -127,5 +144,14 @@ test("a signature is checked with the key that is inside the app", () => {
     "no key": { key: "" },
   })) {
     assert.throws(() => verify({ ...good, ...bad }), /signature|public key/, what);
+  }
+});
+
+test("only a public key is taken for one", () => {
+  assert.equal(keyBytes(signer().key).length, 42);
+  const box = (bytes) => Buffer.from(`untrusted comment: x\n${Buffer.from(bytes).toString("base64")}\n`).toString("base64");
+  // As long as the private key that Tauri makes.
+  for (const bad of ["", "x", box("Ed" + "k".repeat(156)), box("RW" + "k".repeat(40))]) {
+    assert.throws(() => keyBytes(bad), /not a public key/);
   }
 });

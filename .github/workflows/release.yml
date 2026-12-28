@@ -15,6 +15,11 @@ concurrency:
   cancel-in-progress: false
   queue: max
 
+# With this, bash also stops when a command before a pipe fails. The default does not.
+defaults:
+  run:
+    shell: bash
+
 env:
   CHANNEL: ${{ github.ref == 'refs/heads/main' && 'stable' || 'dev' }}
 
@@ -35,7 +40,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0 # To count the commits.
-      - run: node scripts/release.mjs key
+      - run: node scripts/release.mjs key "$CHANNEL"
       - id: plan
         run: node scripts/release.mjs plan "$CHANNEL" | tee -a "$GITHUB_OUTPUT"
 
@@ -43,6 +48,8 @@ jobs:
     needs: [ci, plan]
     runs-on: macos-latest # Apple Silicon
     timeout-minutes: 45
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
     env:
       VERSION: ${{ needs.plan.outputs.version }}
       BUILD: ${{ needs.plan.outputs.build }}
@@ -54,6 +61,11 @@ jobs:
       - uses: ./.github/actions/setup-ui
       - run: bash scripts/build-app.sh "$CHANNEL" "$VERSION" "$BUILD" out
       - run: bash scripts/check-app.sh out/*.app "$CHANNEL" "$VERSION"
+      # The jobs below only take these files. The dmg has no signature of ours.
+      - id: sums
+        run: |
+          sums="$(cd out && shasum -a 256 ./*.dmg ./*.app.tar.gz)"
+          printf 'sums<<END\n%s\nEND\n' "$sums" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: app
@@ -63,29 +75,34 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # The only job that sees the key. It runs nothing that was built, and cannot write to the repo.
+  # The only job that sees a key: that of its own channel, because each environment lets in only one
+  # branch. It runs nothing that was built, installs only the signer, and cannot write to the repo.
   sign:
     needs: [plan, build]
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    environment: release
+    environment: ${{ github.ref == 'refs/heads/main' && 'release-stable' || 'release-dev' }}
     env:
       VERSION: ${{ needs.plan.outputs.version }}
+      SUMS: ${{ needs.build.outputs.sums }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-ui
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: scripts/signer
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: app
           path: out
-      - run: ui/node_modules/.bin/tauri signer sign --app-version "$VERSION" out/*.app.tar.gz
+      - run: sha256sum --check --strict <<< "$SUMS"
+        working-directory: out
+      - run: scripts/signer/node_modules/.bin/tauri signer sign --app-version "$VERSION" out/*.app.tar.gz
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       # Against the public key in the app. With another key, no installed app would take the update.
-      - run: node scripts/release.mjs verify out/*.app.tar.gz out/*.app.tar.gz.sig "$VERSION"
+      - run: node scripts/release.mjs verify "$CHANNEL" out/*.app.tar.gz out/*.app.tar.gz.sig "$VERSION"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signature
@@ -93,9 +110,9 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Each step can run again after a failure, so "Re-run failed jobs" is always safe.
+  # Each step can run again after a failure. It refuses when something newer is out by then.
   publish:
-    needs: [plan, sign]
+    needs: [plan, build, sign]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -106,13 +123,20 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
       TAG: ${{ needs.plan.outputs.tag }}
       PREVIOUS: ${{ needs.plan.outputs.previous }}
+      SUMS: ${{ needs.build.outputs.sums }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: app
           path: out
-          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signature
+          path: out
+      - run: sha256sum --check --strict <<< "$SUMS"
+        working-directory: out
       - run: node scripts/release.mjs feed "$CHANNEL" "$VERSION" out/*.sig > out/latest.json
       - run: bash scripts/publish.sh

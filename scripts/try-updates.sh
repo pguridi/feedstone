@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tries updates with finished apps on this Mac: an old one takes a new one from a local server, and
-# refuses what it must. It makes a key for this only, uses a home folder of its own, and publishes
+# refuses what it must. It makes keys for this only, uses a home folder of its own, and publishes
 # nothing. The apps open windows for a few seconds. Usage: try-updates.sh NEW_FOLDER
 set -euo pipefail
 
@@ -23,15 +23,17 @@ finish() {
 trap finish EXIT
 fail() { echo "FAIL: $1" >&2; [ ! -f "$work/log" ] || cat "$work/log" >&2; exit 1; }
 
-for key in key other; do "$tauri" signer generate --ci --password "" -w "$work/$key" > /dev/null; done
+for key in stable dev; do "$tauri" signer generate --ci --password "" -w "$work/$key" > /dev/null; done
 sign() { # sign KEY VERSION FILE: prints the signature
   "$tauri" signer sign -f "$work/$1" --password "" --app-version "$2" "$3" > /dev/null
   cat "$3.sig"
 }
-cat > "$work/trial.json" <<JSON
-{ "plugins": { "updater": { "pubkey": "$(cat "$work/key.pub")",
+for channel in stable dev; do
+  cat > "$work/$channel.json" <<JSON
+{ "plugins": { "updater": { "pubkey": "$(cat "$work/$channel.pub")",
   "endpoints": ["http://127.0.0.1:$port/latest.json"], "dangerousInsecureTransportProtocol": true } } }
 JSON
+done
 
 mkdir "$work/web"
 node -e '
@@ -50,7 +52,7 @@ for channel in stable dev; do
     number=$((number + 1))
     echo "building $channel ${!version}"
     bash "$root/scripts/build-app.sh" "$channel" "${!version}" "$number" "$work/$channel-$age" \
-      --config "$work/trial.json" --features update-trial --bundles app > "$work/build.log" 2>&1 ||
+      --config "$work/$channel.json" --features update-trial --bundles app > "$work/build.log" 2>&1 ||
       { tail -40 "$work/build.log" >&2; exit 1; }
   done
 done
@@ -95,7 +97,7 @@ for channel in stable dev; do
   package="$(echo "$work/$channel-new/"*.tar.gz)"
   older="$(echo "$work/$channel-old/"*.tar.gz)"
   foreign="$(echo "$work/$other-new/"*.tar.gz)"
-  good="$(sign key "$new" "$package")"
+  good="$(sign "$channel" "$new" "$package")"
 
   # The first start has no feed, and makes the data.
   : > "$work/web/latest.json"
@@ -115,16 +117,16 @@ for channel in stable dev; do
   printf 'X' | dd of="$work/changed" bs=1 seek=100000 conv=notrunc 2> /dev/null
   offer "$new" "$work/changed" "$good"; refuses "a changed byte" "Err(Refused)"
   cp "$package" "$work/copy"
-  offer "$new" "$package" "$(sign other "$new" "$work/copy")"; refuses "another key" "Err(Refused)"
+  offer "$new" "$package" "$(sign "$other" "$new" "$work/copy")"; refuses "the key of $other" "Err(Refused)"
   cp "$older" "$work/copy"
-  signature="$(sign key "$old" "$work/copy")"
+  signature="$(sign "$channel" "$old" "$work/copy")"
   offer "$old" "$older" "$signature"; refuses "the same version" "Ok(())"
   offer "$new" "$older" "$signature"; refuses "an old version announced as a new one" "Err(Refused)"
   cp "$older" "$work/copy"
-  offer "0.0.1-dev.1" "$older" "$(sign key 0.0.1-dev.1 "$work/copy")"; refuses "an older version" "Ok(())"
+  offer "0.0.1-dev.1" "$older" "$(sign "$channel" 0.0.1-dev.1 "$work/copy")"; refuses "an older version" "Ok(())"
   cp "$foreign" "$work/copy"
   # Newer than both, so that only the app inside can be the reason.
-  offer 9.0.0 "$foreign" "$(sign key 9.0.0 "$work/copy")"; refuses "the app of $other" "Err(Refused)"
+  offer 9.0.0 "$foreign" "$(sign "$channel" 9.0.0 "$work/copy")"; refuses "the app of $other" "Err(Refused)"
   [ "$(mark)" = "$before" ] || fail "the data changed"
 
   # As an app from the internet that the user has already allowed to open. macOS must not ask again.
