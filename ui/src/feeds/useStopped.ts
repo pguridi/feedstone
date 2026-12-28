@@ -1,3 +1,4 @@
+import type { TFunction } from "i18next";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -32,6 +33,8 @@ const fresh: Attempt = { busy: null, isQuiet: false, problem: null };
 export const stoppedOf = (feeds: FeedInfo[] | null) => (feeds ?? []).filter(({ stopped }) => stopped !== null);
 /** Whether its address answers, but maybe for somebody else. Then only the user can go on. */
 export const needsDecision = ({ lastError }: FeedInfo) => lastError === "other_feed";
+/** Whether another feed is taking its place. It then leaves by itself, so it is not removed. */
+export const isLeaving = (attempt?: Attempt) => attempt?.busy === "replace";
 /** Those that "Try all again" asks. */
 export const retryable = (feeds: FeedInfo[] | null) => stoppedOf(feeds).filter((feed) => !needsDecision(feed));
 
@@ -72,9 +75,10 @@ export function useStopped(
       // `not_found` can mean the address, or that the feed became one with another.
       outcome = (await isIn(stoppedOf, id)) ? { is: "failed", code: toErrorCode(error) } : { is: "gone" };
     }
-    // A search for a new address stores nothing, and a round loads the rest once at its end.
-    if (isQuiet) await load();
-    else if (work !== "look" || outcome.is !== "done") await onStored();
+    // A search for a new address stores nothing. A round loads the list when a feed leaves it, and the rest at its end.
+    if (isQuiet) {
+      if (outcome.is !== "failed") await load();
+    } else if (work !== "look" || outcome.is !== "done") await onStored();
     busy.current.delete(id);
     note(id, { busy: null, problem: outcome.is === "failed" && !isQuiet ? { work, code: outcome.code } : null });
     return outcome;
@@ -96,16 +100,15 @@ export function useStopped(
       }
       checked++;
       setRound((now) => now && { ...now, checked });
+      // No other answer could be saved either.
+      const last = outcomes.at(-1);
+      if (last?.is === "failed" && last.code === "storage") break;
     }
     if (outcomes.some(({ is }) => is !== "failed")) void onStored();
+    else await load();
     setRound(null);
-    const back = outcomes.filter(({ is }) => is === "done").length;
-    const failed = outcomes.flatMap((outcome) => (outcome.is === "failed" ? [outcome.code] : []));
-    if (back + failed.length === 0) return;
-    const isOffline = back === 0 && failed.length > 1 && failed.every((code) => code === "network");
-    const result = isOffline ? t("feeds.stopped.unreachable")
-      : back > 0 ? t("feeds.stopped.back", { count: back })
-      : t("feeds.stopped.back_none");
+    const result = resultOf(outcomes, t);
+    if (!result) return;
     // Not in the place of an Undo that the user may want.
     toast(sentences(checked < total && t("feeds.stopped.stopped_early", { asked: checked, total }), result));
   }
@@ -123,7 +126,9 @@ export function useStopped(
     retry: async (feed: FeedInfo, accept: boolean) => {
       const { is } = await run(feed.id, "retry", () => api.retryFeed(feed.id, accept));
       // Nobody wants to hear that of a feed that they removed meanwhile.
-      if (is === "done" && (await isIn((all) => all, feed.id))) toast.success(t("feeds.stopped.works", { title: shortName(feed, t) }));
+      if (is === "done" && (await isIn((all) => all, feed.id))) {
+        toast.success(t(accept ? "feeds.stopped.accepted" : "feeds.stopped.works", { title: shortName(feed, t) }));
+      }
     },
     look: ({ id }: FeedInfo) => run(id, "look", async () => note(id, { found: await api.findReplacement(id) })),
     replace: async ({ id }: FeedInfo, { title, link }: Replacement) => {
@@ -145,7 +150,7 @@ export function useStopped(
       void removal.catch(offerUndo(t("feeds.removed", { title: shortName(feed, t) }), () => removal.then(() => restore(feed.id))));
     },
     removeAll: async () => {
-      const ids = stoppedOf(feeds).map(({ id }) => id);
+      const ids = stoppedOf(feeds).map(({ id }) => id).filter((id) => !isLeaving(attempts[id]));
       const removals = await Promise.allSettled(ids.map(remove));
       const removed = ids.filter((_, index) => removals[index]!.status === "fulfilled");
       const left = reasonsOf(removals).length;
@@ -162,6 +167,24 @@ export function useStopped(
       });
     },
   };
+}
+
+/** What is true of all that a round asked. Empty when there is nothing to say. */
+function resultOf(outcomes: Outcome<unknown>[], t: TFunction): string {
+  const back = outcomes.filter(({ is }) => is === "done").length;
+  const codes = outcomes.flatMap((outcome) => (outcome.is === "failed" ? [outcome.code] : []));
+  const decide = codes.filter((code) => code === "other_feed").length;
+  const isFull = codes.includes("storage");
+  // These two say nothing about the feed, so it is not said to fail.
+  const isNone = back + decide === 0 && !isFull && codes.some((code) => code !== "refused");
+  const isOffline = codes.length > 1 && codes.every((code) => code === "network");
+  return sentences(
+    back > 0 && t("feeds.stopped.back", { count: back }),
+    decide > 0 && t("feeds.stopped.decide", { count: decide }),
+    isNone && t(isOffline ? "feeds.stopped.unreachable" : "feeds.stopped.back_none"),
+    codes.includes("refused") && t("feeds.stopped.paused"),
+    isFull && t("feeds.stopped.failed.storage"),
+  );
 }
 
 /** Why some failed. One that is not there any more is no failure. */

@@ -81,13 +81,16 @@ test("a stopped feed has its name, its host and what it can do, and no site is a
 });
 
 test.each([
-  ["gone", "The site says that this feed is gone for good. It has not worked since November 24."],
-  ["not_found", "There has been nothing at its address since November 24."],
-  ["not_a_feed", "Its address has had no feed since November 24."],
-  ["refused", "The site has not let feedstone in since November 24."],
+  ["gone", "The site says that this feed is gone for good. The feed has not worked since November 24."],
+  ["not_found", "There is nothing at its address. The feed has not worked since November 24."],
+  ["not_a_feed", "There is no feed at its address. The feed has not worked since November 24."],
+  ["refused", "The last time, the site did not let feedstone in. The feed has not worked since November 24."],
   ["other_feed", "It may belong to somebody else now."],
-  ["timeout", "The site has not answered as expected since November 24."],
-  ["unknown", "The site has not answered as expected since November 24."],
+  ["timeout", "The last time, the site did not answer as expected. The feed has not worked since November 24."],
+  ["unknown", "The last time, the site did not answer as expected."],
+  // Neither is the fault of the site.
+  ["storage", "The last answer could not be saved on this computer. The feed has not worked since November 24."],
+  ["blocked_address", "Its address leads to a private network, so feedstone does not open it."],
 ] as const)("%s has its reason", async (lastError, text) => {
   await library(stopped("a", { lastError })).show();
   await shown(1);
@@ -99,7 +102,8 @@ test.each(languages)("in %s, everything about a stopped feed is in that language
   await library(stopped("a", { replacement: btree }), stopped("b")).show();
   await shown(2);
   const day = new Intl.DateTimeFormat(language, { day: "numeric", month: "long" }).format(new Date(SINCE));
-  expect(item("a")).toHaveTextContent(texts.feeds.stopped.why.silent.replace("{{date}}", day));
+  expect(item("a")).toHaveTextContent(`${texts.feeds.stopped.why.silent} ${texts.feeds.stopped.since.replace("{{date}}", day)}`);
+  expect(item("a")).toHaveTextContent(texts.feeds.stopped.replace_effect);
   expect(buttons("a")).toEqual([texts.feeds.stopped.replace, texts.feeds.stopped.retry, texts.feeds.stopped.remove]);
   expect(section()).toHaveTextContent(texts.feeds.stopped.retry_all);
   expect(section()).not.toHaveTextContent(/\{\{|feeds\./);
@@ -124,9 +128,9 @@ test("trying again without success keeps the row, says so, and shows the reason 
 });
 
 test.each([
-  ["network", /Check your internet connection/],
+  ["network", /If other sites do not open either, check your internet connection/],
   ["timeout", /took too long/],
-  ["refused", /did not let feedstone in\. Try again later/],
+  ["refused", /The site wants no requests from feedstone right now\. Try again later/],
   ["storage", /free disk space/],
   ["other_feed", /Nothing from it was saved/],
   ["server", /still does not work/],
@@ -210,6 +214,8 @@ test("another feed at the address is followed only when the user wants", async (
   await user.click(button("a", "Follow it anyway"));
   await waitFor(() => expect(section()).toBeNull());
   expect(changes.retryFeed.mock.calls).toEqual([["a", true]]);
+  // It may be somebody else's, so it is not the old one that works again.
+  expect(await screen.findByText("feedstone follows Feed a again.")).toBeVisible();
 });
 
 test.each([false, true])("Replace, then Undo, when the other feed was there: %s", async (wasThere) => {
@@ -227,6 +233,45 @@ test.each([false, true])("Replace, then Undo, when the other feed was there: %s"
   expect(changes.removeFeed.mock.calls).toEqual(wasThere ? [] : [["new"]]);
   expect(changes.restoreFeed.mock.calls).toEqual([["a"]]);
   expect(within(screen.getByRole("tree")).queryAllByText("The B-Tree")).toHaveLength(wasThere ? 1 : 0);
+});
+
+test("before a click, a row says what Replace does with the folder, the settings and the articles", async () => {
+  await library(stopped("a", { replacement: btree }), stopped("b", { canLook: true })).show();
+  await shown(2);
+  const effect = "The other feed takes over the folder and settings, unless you follow it already, and only the saved articles of this one stay.";
+  expect(item("a")).toHaveTextContent(effect);
+  expect(button("a", "Replace")).toHaveAccessibleDescription(`Feed a ${effect}`);
+  expect(item("b")).not.toHaveTextContent("takes over");
+});
+
+test("while a feed is being replaced, neither Remove nor Remove all takes it away", async () => {
+  const { show, changes } = library(stopped("a", { replacement: btree }), stopped("b"), stopped("c"));
+  changes.replaceFeed.mockImplementation(() => later<never>().promise);
+  const { user } = await show();
+  await shown(3);
+  await user.click(button("a", "Replace"));
+  expect(button("a", "Remove")).toHaveAttribute("aria-disabled", "true");
+  await user.click(button("a", "Remove"));
+  await user.click(there().getByRole("button", { name: "Remove all" }));
+  await waitFor(() => expect(names()).toEqual(["Feed a"]));
+  expect(changes.removeFeed.mock.calls).toEqual([["b"], ["c"]]);
+});
+
+test("below, in all feeds, a stopped one keeps its number and says since when, without the mark of the narrow tree", async () => {
+  const { show, changes } = library(stopped("a"), feed());
+  changes.unread.mockResolvedValue({ feeds: { a: 3 }, folders: {}, unchecked: 0 });
+  await show();
+  await shown(1);
+  const wide = within(screen.getByRole("main")).getByRole("tree");
+  await waitFor(() => expect(within(wide).getByRole("treeitem", { name: "Feed a 3 unread" })).toHaveTextContent("Not working since November 24"));
+  expect(wide).not.toHaveTextContent("stopped working");
+});
+
+test("each button says of which feed it is", async () => {
+  await library(stopped("a", { canLook: true }), stopped("b", { lastError: "other_feed" })).show();
+  await shown(2);
+  for (const id of ["a", "b"])
+    for (const one of within(item(id)).getAllByRole("button")) expect(one).toHaveAccessibleDescription(`Feed ${id}`);
 });
 
 test("an Undo of Replace that stopped halfway can go on", async () => {
@@ -421,12 +466,16 @@ test("Try all again can be stopped, and asks no more after the one on its way", 
   const waiting = answering(all);
   const { user } = await all.show();
   await shown(5);
+  // For screen readers it is there before its text, because they can miss that of a region that just appeared.
+  const progress = there().getAllByRole("status").find((one) => !one.closest("li"))!;
+  expect(progress).toBeEmptyDOMElement();
   await user.click(retryAll());
   await asked(waiting, "n0");
+  expect(progress).toHaveTextContent("0 of 40 feeds checked");
   await waiting[0]!.fails();
   await asked(waiting, "n0", "n1");
   await user.click(there().getByRole("button", { name: "Stop" }));
-  expect(section()).toHaveTextContent("Stopping after this one");
+  expect(progress).toHaveTextContent("Stopping after this one");
   await waiting[1]!.fails();
   expect(await screen.findByText("Stopped after 2 of 40 feeds. None of them works again yet.")).toBeVisible();
   await waitFor(() => expect(retryAll()).toHaveFocus());
@@ -450,7 +499,7 @@ test("Try all again goes on when the user leaves the screen, and is still there 
   await waiting[1]!.fails("network");
   await asked(waiting, "n0", "n1", "n2");
   await waiting[2]!.fails("network");
-  expect(await screen.findByText("No site could be reached. Check your internet connection, then try again.")).toBeVisible();
+  expect(await screen.findByText("None of them could be reached. If other sites do not open either, check your internet connection.")).toBeVisible();
 });
 
 test("Try all again leaves out feeds that were removed or came back meanwhile", async () => {
@@ -470,4 +519,77 @@ test("Try all again leaves out feeds that were removed or came back meanwhile", 
   await waiting[1]!.fails();
   expect(waiting).toHaveLength(2);
   expect(document.body).not.toHaveTextContent("could not be removed");
+});
+
+/** Answers each try with the code of its feed, and those without one work again. */
+async function roundOf(codes: (ErrorCode | null)[]) {
+  const all = library(...many(codes.length));
+  all.changes.retryFeed.mockImplementation(async (id) => {
+    const code = codes[Number(id.slice(1))];
+    if (!code) return all.wake(id);
+    all.find(id).lastError = code;
+    throw code;
+  });
+  const { user } = await all.show();
+  await shown(Math.min(codes.length, 5));
+  await user.click(retryAll());
+}
+
+test.each<[string, (ErrorCode | null)[], string]>([
+  ["all sites want a pause", ["refused", "refused", "refused"],
+    "Some sites want no requests from feedstone right now. Try again later."],
+  ["one site wants a pause", ["server", "refused"],
+    "None of them works again yet. Some sites want no requests from feedstone right now. Try again later."],
+  ["all wait for a decision", ["other_feed", "other_feed"],
+    "2 feeds answer again, but may belong to somebody else now. You decide whether to follow them."],
+  ["one works and one waits for a decision", [null, "other_feed", "server"],
+    "1 feed works again. 1 feed answers again, but may belong to somebody else now. You decide whether to follow it."],
+  ["one works and the others cannot be reached", ["network", null, "network"], "1 feed works again."],
+  ["the disk is full at once", ["storage", "server"],
+    "Stopped after 1 of 2 feeds. This could not be saved on this computer. Check that there is free disk space, then try again."],
+  ["the disk is full after one that works", [null, "storage", "server"],
+    "Stopped after 2 of 3 feeds. 1 feed works again. This could not be saved on this computer. Check that there is free disk space, then try again."],
+])("Try all again, when %s, says only what is true", async (_, codes, text) => {
+  await roundOf(codes);
+  expect(await screen.findByText(text)).toBeVisible();
+});
+
+test("after a round in which a feed came back, the rest of the window is loaded once", async () => {
+  const all = library(...many(3));
+  const waiting = answering(all);
+  const { user } = await all.show();
+  await shown(3);
+  await waitFor(() => expect(all.changes.unread).toHaveBeenCalled());
+  const before = all.changes.unread.mock.calls.length;
+  await user.click(retryAll());
+  await asked(waiting, "n0");
+  await waiting[0]!.works();
+  await asked(waiting, "n0", "n1");
+  await waiting[1]!.works();
+  await asked(waiting, "n0", "n1", "n2");
+  expect(all.changes.unread).toHaveBeenCalledTimes(before);
+  await waiting[2]!.fails();
+  await screen.findByText("2 feeds work again.");
+  await waitFor(() => expect(all.changes.unread).toHaveBeenCalledTimes(before + 1));
+});
+
+test("the end of a round leaves the Undo of a removed feed where it is", async () => {
+  const all = library(...many(3));
+  const waiting = answering(all);
+  const { user } = await all.show();
+  await shown(3);
+  await user.click(retryAll());
+  await asked(waiting, "n0");
+  await user.click(button("n1", "Remove"));
+  await screen.findByRole("button", { name: "Undo" });
+  await waiting[0]!.fails();
+  await asked(waiting, "n0", "n2");
+  await waiting[1]!.fails();
+  await screen.findByText("None of them works again yet.");
+  // One that is leaving is marked a moment later, and is still drawn here.
+  await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+  const undo = screen.getByRole("button", { name: "Undo" });
+  expect(undo.closest("[data-sonner-toast]")).toHaveAttribute("data-removed", "false");
+  await user.click(undo);
+  await shown(3);
 });

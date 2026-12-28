@@ -10,7 +10,7 @@ import { useStableAll } from "../hooks/useStable";
 import { ignoreHeldKey } from "../keyboard/ignoreHeldKey";
 import { domainOf } from "./address";
 import { nameOf, sentences, shorten } from "./name";
-import { type Attempt, needsDecision, retryable, stoppedOf, type StoppedWork } from "./useStopped";
+import { type Attempt, isLeaving, needsDecision, retryable, stoppedOf, type StoppedWork } from "./useStopped";
 
 /** The rows that are shown before the user wants all. */
 const FEW = 5;
@@ -44,10 +44,14 @@ function Action({ isOff = false, isBusy = false, onPress, className = "", childr
   );
 }
 
-function reasonOf({ lastError, stopped }: FeedInfo, t: TFunction, language: string): string {
-  const known = ["gone", "not_found", "not_a_feed", "refused", "other_feed"] as const;
-  const why = known.find((code) => code === lastError) ?? "silent";
-  return t(`feeds.stopped.why.${why}`, { date: dayOf(stopped!.since, language) });
+function reasonOf(feed: FeedInfo, t: TFunction, language: string): string {
+  const known = ["gone", "not_found", "not_a_feed", "refused", "other_feed", "storage", "blocked_address"] as const;
+  const why = known.find((code) => code === feed.lastError) ?? "silent";
+  // Apart, because the reason is that of the last time, and the first failure can have had another.
+  return sentences(
+    t(`feeds.stopped.why.${why}`),
+    !needsDecision(feed) && t("feeds.stopped.since", { date: dayOf(feed.stopped!.since, language) }),
+  );
 }
 
 /** What the user can do about a failure, when that is known. */
@@ -89,46 +93,51 @@ const StoppedRow = memo(function StoppedRow({ feed, attempt, actions }: {
       ? { text: t("feeds.stopped.replace"), work: "replace", run: () => actions.replace(feed, replacement) }
       : feed.stopped!.canLook && { text: t("feeds.stopped.look"), work: "look", run: () => actions.look(feed) };
   return (
-    <li tabIndex={-1} data-id={feed.id} className="border-t py-3">
-      <div className="flex flex-wrap items-baseline gap-x-2.5">
-        <span id={id} data-name dir="auto" title={title} className="line-clamp-2 min-w-0 font-medium break-words">{title}</span>
-        {host && host !== title && <bdi className="min-w-0 text-xs break-all text-muted-foreground">{host}</bdi>}
-      </div>
-      <p className="text-[13px] text-pretty text-muted-foreground">
-        {reasonOf(feed, t, i18n.language)}
+    <li tabIndex={-1} data-id={feed.id} className="group border-t py-1 outline-none">
+      <div className="-mx-3 rounded-md px-3 py-2 outline-ring group-focus-visible:outline-2">
+        <div className="flex flex-wrap items-baseline gap-x-2.5">
+          <span id={id} data-name dir="auto" title={title} className="line-clamp-2 min-w-0 font-medium break-words">{title}</span>
+          {host && host !== title && <bdi className="min-w-0 text-xs break-all text-muted-foreground">{host}</bdi>}
+        </div>
+        <p className="text-[13px] text-pretty text-muted-foreground">
+          {reasonOf(feed, t, i18n.language)}
+          {replacement && (
+            <>
+              {" "}
+              {t(known ? "feeds.stopped.in_catalogue" : "feeds.stopped.found")}{" "}
+              {/* Two parts, so that no name can hide or turn around whose feed it is. */}
+              <span data-replacement className="font-medium break-words text-foreground">
+                <bdi>{shorten(replacement.title)}</bdi>, <bdi className="break-all">{replacement.host}</bdi>
+              </span>
+            </>
+          )}
+        </p>
         {replacement && (
-          <>
-            {" "}
-            {t(known ? "feeds.stopped.in_catalogue" : "feeds.stopped.found")}{" "}
-            {/* Two parts, so that no name can hide or turn around whose feed it is. */}
-            <span data-replacement className="font-medium break-words text-foreground">
-              <bdi>{shorten(replacement.title)}</bdi>, <bdi className="break-all">{replacement.host}</bdi>
-            </span>
-          </>
+          <p id={`${id}-effect`} className="text-[13px] text-pretty text-muted-foreground">{t("feeds.stopped.replace_effect")}</p>
         )}
-      </p>
-      {/* Always there, because screen readers can miss the text of a region that just appeared. */}
-      <p role="status" className="text-[13px] text-pretty">{attempt && newsOf(attempt, t)}</p>
-      <div className="mt-2 flex flex-wrap gap-1.5">
-        {main && (
+        {/* Always there, because screen readers can miss the text of a region that just appeared. */}
+        <p role="status" className="text-[13px] text-pretty">{attempt && newsOf(attempt, t)}</p>
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {main && (
+            <Action
+              {...action} aria-describedby={replacement ? `${id} ${id}-effect` : id} variant={replacement ? "default" : "outline"}
+              isBusy={busy === main.work} onPress={main.run}
+            >
+              {main.text}
+            </Action>
+          )}
+          {!isOther && (
+            <Action {...action} isBusy={busy === "retry"} onPress={() => actions.retry(feed, false)}>
+              {t("feeds.stopped.retry")}
+            </Action>
+          )}
           <Action
-            {...action} variant={replacement ? "default" : "outline"}
-            isBusy={busy === main.work} onPress={main.run}
+            aria-describedby={id} variant="ghost" isOff={isLeaving(attempt)} onPress={() => actions.remove(feed)}
+            className="ms-auto -me-3 font-normal text-muted-foreground"
           >
-            {main.text}
+            {t("feeds.stopped.remove")}
           </Action>
-        )}
-        {!isOther && (
-          <Action {...action} isBusy={busy === "retry"} onPress={() => actions.retry(feed, false)}>
-            {t("feeds.stopped.retry")}
-          </Action>
-        )}
-        <Action
-          aria-describedby={id} variant="ghost" onPress={() => actions.remove(feed)}
-          className="ms-auto -me-3 font-normal text-muted-foreground"
-        >
-          {t("feeds.stopped.remove")}
-        </Action>
+        </div>
       </div>
     </li>
   );
@@ -192,16 +201,15 @@ export function StoppedFeeds({ feeds, work, onLeave }: { feeds: FeedInfo[]; work
         </div>
       </div>
       <p className="text-[13px] text-pretty text-muted-foreground">{t("feeds.stopped.text")}</p>
+      {/* Always there too. */}
+      <p id="stopped-round" role="status" className="mt-2 text-[13px] tabular-nums empty:mt-0">
+        {round && (round.isStopping ? t("feeds.stopped.stopping") : t("feeds.progress", { checked: round.checked, total: round.total }))}
+      </p>
       {round && (
-        <div className="mt-2 text-[13px] tabular-nums">
-          <p id="stopped-round">
-            {round.isStopping ? t("feeds.stopped.stopping") : t("feeds.progress", { checked: round.checked, total: round.total })}
-          </p>
-          <progress
-            aria-labelledby="stopped-round" max={round.total} value={round.checked}
-            className="mt-1.5 block h-1 w-full appearance-none overflow-clip rounded-full border-0 bg-foreground/9 [&::-webkit-progress-bar]:bg-transparent [&::-webkit-progress-value]:bg-primary"
-          />
-        </div>
+        <progress
+          aria-labelledby="stopped-round" max={round.total} value={round.checked}
+          className="mt-1.5 block h-1 w-full appearance-none overflow-clip rounded-full border-0 bg-foreground/9 [&::-webkit-progress-bar]:bg-transparent [&::-webkit-progress-value]:bg-primary"
+        />
       )}
       <ul ref={list} aria-labelledby="stopped-feeds" className="mt-3">
         {shown.map((feed) => (
