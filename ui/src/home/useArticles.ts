@@ -146,18 +146,6 @@ export function useArticles(view: View, query: string) {
     });
   }, [patch, replace]);
 
-  /**
-   * What the list on the screen stands for, when it is that of a folder or feed. Without a list that
-   * loaded, this loads it first. Null when that fails.
-   */
-  const momentOfList = useCallback(async () => {
-    const { slot: of, key } = visible.current;
-    const known = () => (shown.current[of]?.key === key ? shown.current[of].moment : null);
-    let isOver = false;
-    while (known() === null && !isOver && visible.current.key === key) isOver = await load();
-    return known();
-  }, [load]);
-
   const state = states[slot];
   const { more } = state;
   const isOwn = state.key === source.key;
@@ -242,6 +230,20 @@ export function useArticles(view: View, query: string) {
     } catch {
       if (request === newest.current[slot]) patch(slot, { more: "failed" });
     }
+  }
+
+  /**
+   * What the list on the screen stands for, when it is that of a folder or feed. Without a list that
+   * loaded, this loads it first. `moment` is null when that fails. `isNew` is whether it had failed
+   * before, so that the user has not seen what it has now.
+   */
+  async function momentOfList() {
+    const { slot: of, key } = visible.current;
+    const known = () => (shown.current[of]?.key === key ? shown.current[of] : null);
+    const isNew = hasFailed || known()?.moment === null;
+    let isOver = false;
+    while (!known()?.moment && !isOver && visible.current.key === key) isOver = await load();
+    return { moment: known()?.moment ?? null, isNew };
   }
 
   // Undo and refresh call these long after the render they come from. `reload` and `setDone` load

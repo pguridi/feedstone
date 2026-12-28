@@ -3,6 +3,7 @@ import { describe, expect, test, vi } from "vitest";
 import type { Api, FeedInfo, ListId, ListPage } from "../api";
 import { createSampleApi } from "../api/sample";
 import i18n from "../i18n";
+import en from "../locales/en.json";
 import type { Sidebar } from "./Sidebar";
 import {
   announce, card, feed, goHome, goSaved, home, later, manyArticles, manyCards, opened, openMenu, openReader, pass, press, ready, rows, selectedRow, setUpBrowser, showMain, title, treeRows,
@@ -211,31 +212,47 @@ test("Mark all as done tells which list was on the screen", async () => {
   expect(doneAll.mock.calls[1]![1]).toBeNull();
 });
 
-test("after a list failed to load again, Mark all as done waits for one that loads", async () => {
-  let loads = 0;
-  let answer: () => Promise<ListPage> = async () => ({ items: [card("a")], next: null, moment: `load ${++loads}` });
-  const doneAll = vi.fn<Api["doneAll"]>(async () => ({ at: "x", count: 1 }));
+test("after a list failed to load again, Mark all as done shows it first and marks nothing", async () => {
+  let answer: () => Promise<ListPage> = async () => ({ items: [card("a")], next: null, moment: "old" });
+  const doneAll = vi.fn<Api["doneAll"]>(async () => ({ at: "x", count: 2 }));
   const { api, user } = showMain({ doneAll, articlesIn: () => answer() });
   await ready(api);
   await openList("Databases");
   await screen.findByText("Title a");
-  const works = answer;
   answer = () => Promise.reject("storage");
   await announce(api);
   // What is on the screen may not be what the list has by now.
   expect(screen.getByText("Title a")).toBeVisible();
   await runCommand(user, "mark all");
-  expect(await screen.findByText("This could not be saved. Try again.")).toBeVisible();
-  expect(doneAll).not.toHaveBeenCalled();
+  expect(await screen.findByText(en.home.not_stored)).toBeVisible();
 
   const slow = later<ListPage>();
   answer = () => slow.promise;
   await runCommand(user, "mark all");
-  await act(async () => {});
+  const both: ListPage = { items: [card("a"), card("b")], next: null, moment: "new" };
+  answer = async () => both;
+  await act(async () => slow.resolve(both));
+  expect(await screen.findByText("Title b")).toBeVisible();
+  expect(await screen.findByText(en.home.all_done_look)).toBeVisible();
   expect(doneAll).not.toHaveBeenCalled();
-  answer = works;
-  await act(async () => slow.resolve({ items: [card("a"), card("b")], next: null, moment: "again" }));
-  await waitFor(() => expect(doneAll).toHaveBeenCalledExactlyOnceWith({ type: "folder", id: "databases" }, "again"));
+
+  await runCommand(user, "mark all");
+  await waitFor(() => expect(doneAll).toHaveBeenCalledExactlyOnceWith({ type: "folder", id: "databases" }, "new"));
+});
+
+test("after a list failed the first time, Mark all as done shows it first and marks nothing", async () => {
+  let answer: () => Promise<ListPage> = () => Promise.reject("storage");
+  const doneAll = vi.fn<Api["doneAll"]>(async () => ({ at: "x", count: 1 }));
+  const { api, user } = showMain({ doneAll, articlesIn: () => answer() });
+  await ready(api);
+  await openList("Databases");
+  await screen.findByRole("alert");
+  answer = async () => ({ items: [card("a")], next: null, moment: "new" });
+  await user.click(await screen.findByRole("button", { name: "Options for Databases" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Mark all as done" }));
+  expect(await screen.findByText(en.home.all_done_look)).toBeVisible();
+  expect(screen.getByText("Title a")).toBeVisible();
+  expect(doneAll).not.toHaveBeenCalled();
 });
 
 test("while a list loads for the first time, Mark all as done waits for it", async () => {
