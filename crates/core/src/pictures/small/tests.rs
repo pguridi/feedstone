@@ -496,9 +496,14 @@ fn webp_of(flags: u8, parts: &[&[u8]]) -> Vec<u8> {
 
 /// An animation of 32 by 24 whose only frame has these parts.
 fn animation(flags: u8, parts: &[&[u8]]) -> Vec<u8> {
+    animation_of(flags, &[parts])
+}
+
+fn animation_of(flags: u8, frames: &[&[&[u8]]]) -> Vec<u8> {
     let place = [0, 0, 0, 0, 0, 0, 31, 0, 0, 23, 0, 0, 0, 0, 0, 0];
-    let frame = part(b"ANMF", &[&place[..], &parts.concat()].concat());
-    webp_of(flags | 2, &[&part(b"ANIM", &[0; 6]), &frame])
+    let frame = |parts: &&[&[u8]]| part(b"ANMF", &[&place[..], &parts.concat()].concat());
+    let frames: Vec<u8> = frames.iter().flat_map(frame).collect();
+    webp_of(flags | 2, &[&part(b"ANIM", &[0; 6]), &frames])
 }
 
 /// Transparency that is not packed, for 32 by 24.
@@ -576,8 +581,10 @@ fn a_webp_holds_at_most_500_kb_of_lossless_data() {
     assert!(!is_sound(webp_of(0, &[&lossless(500_001)])));
     let transparency = part(b"ALPH", &vec![0; 500_001]);
     assert!(!is_sound(webp_of(16, &[&transparency, &LOSSY[12..]])));
-    // All frames together.
-    assert!(is_sound(animation(0, &[&lossless(500_000)])));
+    // All of the first frame together, and nothing of the others, which are not read.
+    let (most, more) = (lossless(500_000), lossless(500_001));
+    assert!(is_sound(animation_of(0, &[&[&most], &[&more], &[&most]])));
+    assert!(!is_sound(animation_of(0, &[&[&more], &[&most]])));
     assert!(!is_sound(animation(
         0,
         &[&lossless(250_000), &lossless(250_001)]

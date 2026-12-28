@@ -34,7 +34,8 @@ const MAX_MEMORY: u64 = 128_000_000;
 
 /// For what a PNG holds beside its pixels. A longer profile is dropped, which changes nothing for us.
 const MAX_BESIDE: u64 = 8_000_000;
-/// Of a WebP. Its tables can take 170 times the bytes that they have in the file.
+/// Of a WebP, or of the first frame of an animation. The tables can take 170 times the bytes that they
+/// have in the file.
 const MAX_LOSSLESS: usize = 500_000;
 /// Of a JPEG. Each one walks the whole picture. Usual are 1, or about 10 when it is progressive.
 const MAX_SCANS: usize = 20;
@@ -306,10 +307,11 @@ fn whole_jpeg(bytes: &[u8]) -> Option<&[u8]> {
     (scans <= MAX_SCANS).then_some(whole)
 }
 
-/// A WebP, if all its parts are there, no frame is larger than the picture, and the lossless data is
-/// not too long. The decoder makes room for all of these before it finds out.
+/// A WebP, if all its parts are there, and what is read of it is neither larger than the picture nor
+/// has too much lossless data. The decoder makes room for all of these before it finds out.
 fn sound_webp(bytes: &[u8], (width, height): (u32, u32)) -> Option<&[u8]> {
     let mut parts = webp_parts(bytes.get(12..)?)?;
+    let mut is_first = true;
     for (kind, data) in parts.clone() {
         if kind == b"ANMF" {
             let frame = webp_parts(data.get(16..)?)?;
@@ -321,7 +323,11 @@ fn sound_webp(bytes: &[u8], (width, height): (u32, u32)) -> Option<&[u8]> {
             if !begins_with_pixels {
                 return None;
             }
-            parts.extend(frame);
+            // The decoder unpacks no other.
+            if is_first {
+                parts.extend(frame);
+                is_first = false;
+            }
         }
     }
     let mut lossless = 0;
