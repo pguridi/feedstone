@@ -86,6 +86,9 @@ mod macos {
         length: usize,
     }
 
+    /// The name of a movie at `UNCHECKED` that names no other file.
+    const HARMLESS: &str = "harmless";
+
     /// The longest answer without our check, as with it.
     const MOST: usize = 1 << 20;
 
@@ -147,6 +150,7 @@ mod macos {
                         ("mp3", "audio/mpeg", *b"\xff\xfb\x90\0"),
                         ("aac", "audio/aac", *b"\xff\xf1\x50\x80"),
                         ("flac", "audio/flac", *b"fLaC"),
+                        ("ogg", "audio/ogg", *b"OggS"),
                     ]
                     .map(|(name, mime, size)| {
                         let movie = names_a_movie(&format!("{uri}/{name}"));
@@ -326,13 +330,19 @@ mod macos {
             println!("test a_file_cannot_make_the_player_fetch ... ok");
 
             // Not a test: it tells whether the player of this system would follow them without our check.
+            // The harmless movie shows that files arrive this way at all.
+            page.open(&format!("{UNCHECKED}://localhost/{HARMLESS}"));
+            page.wait_for("player.error !== null || player.readyState >= 1");
+            let is_played = page.is("player.readyState >= 1");
+            println!("without the check, the harmless movie is played: {is_played}");
             for Hostile { name, .. } in HOSTILE.get().unwrap() {
                 let before = asked().len();
                 page.open(&format!("{UNCHECKED}://localhost/{name}"));
                 page.ask("player.play().catch(() => {}); 0");
                 thread::sleep(Duration::from_secs(3));
                 let is_followed = asked().len() > before;
-                println!("without the check, the player follows {name}: {is_followed}");
+                let state = page.ask("[player.readyState, player.error?.code ?? null]");
+                println!("without the check, the player follows {name}: {is_followed}, {state}");
             }
             page.ask("player.remove(); 0");
         }
@@ -553,13 +563,15 @@ mod macos {
     }
 
     pub fn unchecked(path: &str, headers: &HeaderMap) -> Response<Vec<u8>> {
-        let Some(file) = hostile(&path[1..]) else {
-            return Response::builder().status(404).body(vec![]).unwrap();
+        let (bytes, length, mime) = match hostile(&path[1..]) {
+            Some(file) => (file.bytes.clone(), file.length, file.mime),
+            // All its samples are in the file.
+            None => (mp4(&entry(1, "")), 100_000, "video/mp4"),
         };
-        let (range, part) = cut(&file.bytes, file.length, headers, MOST);
+        let (range, part) = cut(&bytes, length, headers, MOST);
         Response::builder()
             .status(206)
-            .header("content-type", file.mime)
+            .header("content-type", mime)
             .header("accept-ranges", "bytes")
             .header("content-range", range)
             .body(part)

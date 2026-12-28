@@ -3,8 +3,8 @@
 //! The server is hostile: it may send another file for each part, too much, too little, or never end.
 //! What it sent once must be the same when it is asked again.
 //!
-//! Playlists, and movies that name other files, are refused, because the player of the system would fetch
-//! what they name by itself.
+//! Playlists, and movies that name other files, are refused, because the player of the system may
+//! fetch what they name by itself: see `outside.rs`.
 
 mod format;
 mod outside;

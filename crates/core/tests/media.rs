@@ -669,7 +669,7 @@ async fn the_type_comes_from_the_bytes() {
     assert_eq!(error, Some(MediaError::OutOfRange));
 }
 
-/// The player of macOS would ask the server that such a file names.
+/// AVFoundation would ask the server that such a file names.
 #[tokio::test]
 async fn a_file_that_names_another_is_refused_wherever_it_does_so() {
     let start = b"\0\0\0\x10ftypisom\0\0\0\0";
@@ -717,7 +717,8 @@ async fn every_type_that_is_played_is_searched() {
     for (start, mime) in PLAYED {
         let mut file = vec![0; 2 * CHUNK];
         file[..start.len()].copy_from_slice(start);
-        let place = CHUNK + 100;
+        // Far from the ends of a chunk, which are looked at once more with the next one.
+        let place = CHUNK + 1_000;
         file[place..place + THERE.len()].copy_from_slice(THERE);
         let server = serving(File::new(file, None)).await;
         let (media, key) = opened(&address(&server));
@@ -755,8 +756,8 @@ impl Respond for Sparse {
     }
 }
 
-/// The first four bytes of a movie are the size of its first box, and they can be those of sound. The
-/// player of macOS then plays the movie, and asks for the file that it names.
+/// The first four bytes of a movie are the size of its first box, and they can be those of sound.
+/// AVFoundation then plays the movie, and asks for the file that it names.
 #[tokio::test]
 async fn a_movie_that_begins_like_sound_is_refused() {
     let movie = [b"\0\0\0\x30rmra\0\0\0\x28rmda", THERE].concat();

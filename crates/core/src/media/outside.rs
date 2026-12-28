@@ -1,6 +1,9 @@
-//! Finds what makes a movie name other files. The player of macOS fetches those by itself, also from this
-//! computer, and also when the file says that it is an ordinary MP4 or begins like an MP3. So every file is
-//! searched, whatever its type.
+//! Finds what makes a movie name other files. AVFoundation, the player of macOS, fetches those by itself,
+//! also from this computer, and also when the file says that it is an ordinary MP4 or begins like an MP3.
+//! So every file is searched, whatever its type.
+//!
+//! This was seen with AVFoundation alone, on macOS 26.5. WebKit uses it too, but in a window it did not
+//! follow the MP4 files that were tried. That may change with any version.
 //!
 //! It looks for the names of the boxes in all bytes instead of following the boxes, because a hostile file
 //! can be built so that the player follows them in another way.
