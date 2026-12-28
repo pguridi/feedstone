@@ -1,0 +1,13 @@
+{
+  "$schema": "../../../ui/node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "feedstone",
+  "identifier": "dev.feedstone.app",
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "endpoints": [
+        "https://github.com/pguridi/feedstone/releases/latest/download/latest.json"
+      ]
+    }
+  }
+}

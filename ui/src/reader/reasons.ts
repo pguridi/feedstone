@@ -1,4 +1,4 @@
-import type { ErrorCode, PageError } from "@/api";
+import type { ErrorCode, Missing, PageError } from "@/api";
 
 const reasons: Partial<Record<ErrorCode, "offline" | "missing">> = {
   network: "offline", timeout: "offline", not_found: "missing",
@@ -14,6 +14,6 @@ const pageReasons: Partial<Record<PageError, "offline" | "missing" | "withheld" 
   subscribers_only: "subscribers_only",
 };
 
-/** Why only an excerpt is there, or no pictures. It stands above text that can be read, so it asks for nothing. */
-export const pageReasonKey = (code: PageError, onlyPictures: boolean) =>
-  `reader.${onlyPictures ? "picturesError" : "pageError"}.${pageReasons[code] ?? "other"}` as const;
+/** Why the page is not shown, by what is missing without it. It stands above text that can be read, so it asks for nothing. */
+export const pageReasonKey = (code: PageError, missing: Missing | null) =>
+  `reader.${missing === "pictures" ? "picturesError" : "pageError"}.${pageReasons[code] ?? "other"}` as const;

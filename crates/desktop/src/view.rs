@@ -1,18 +1,23 @@
 //! Turns core's articles into what the reader gets.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use feedstone_core::{
     blocks::{Block, BlockKind, Inline},
     extract::metadata::{ArticleDate, Sourced},
     fetch::is_web,
     home,
-    store::{self, Article, ArticleSummary},
+    pipeline::is_paused,
+    store::{self, Article, ArticleSummary, FetchState},
 };
-use jiff::tz::TimeZone;
+use jiff::{Timestamp, tz::TimeZone};
 use url::Url;
+use uuid::Uuid;
 
-use crate::api::{ArticleView, Card, ErrorCode, FeedInfo, Home, Page, PageError, Reason};
+use crate::api::{
+    ArticleSource, ArticleView, Card, ErrorCode, FeedInfo, Home, Instead, Missing, Page, PageError,
+    Reason, Unread,
+};
 
 /// The addresses in an article, each once and in reading order. The UI names one by its position,
 /// so it never chooses an address itself.
@@ -97,6 +102,19 @@ pub fn original(article: &Article) -> Option<&Url> {
     links.into_iter().flatten().find(|url| is_web(url))
 }
 
+/// What is not shown because the page could not be loaded or used.
+fn missing(article: &Article) -> Missing {
+    if article.is_excerpt {
+        Missing::Article
+    } else if article.feed_is_excerpt {
+        Missing::Update
+    } else if article.feed_lacks_pictures {
+        Missing::Pictures
+    } else {
+        Missing::Page
+    }
+}
+
 impl ArticleView {
     /// A missing title stays empty: the UI has the words for it.
     pub fn new(article: Article, page_error: Option<PageError>) -> Self {
@@ -104,6 +122,9 @@ impl ArticleView {
         let addresses = Addresses::of(&article.blocks);
         let (links, images) = (texts(addresses.links), texts(addresses.images));
         let url = original(&article).map(Url::to_string);
+        let unusable = PageError::Instead(Instead::Unusable);
+        let page_error = page_error.or(article.page_unused.then_some(unusable));
+        let missing = page_error.map(|_| missing(&article));
         let metadata = article.metadata;
         ArticleView {
             id: article.id.to_string(),
@@ -119,12 +140,21 @@ impl ArticleView {
             saved: article.saved,
             done: article.done,
             is_excerpt: article.is_excerpt,
-            only_pictures: page_error.is_some() && !article.feed_is_excerpt,
             page_error,
+            missing,
+            sources: article.sources.into_iter().map(source).collect(),
             blocks: article.blocks,
             links,
             images,
         }
+    }
+}
+
+fn source(source: store::ArticleSource) -> ArticleSource {
+    ArticleSource {
+        title: source.title,
+        discussion: source.discussion.filter(is_web).map(String::from),
+        points: source.points,
     }
 }
 
@@ -142,6 +172,7 @@ impl From<ArticleSummary> for Card {
             reason: article.reason.map(|reason| match reason {
                 home::Reason::ImportantFeed => Reason::ImportantFeed,
             }),
+            feeds: article.feeds.iter().map(Uuid::to_string).collect(),
         }
     }
 }
@@ -170,13 +201,42 @@ impl From<home::Page> for Page {
 impl From<store::FeedInfo> for FeedInfo {
     /// Never with the address of the feed, which may hold a token.
     fn from(info: store::FeedInfo) -> Self {
+        let pause = FetchState {
+            paused_until: info.paused_until,
+            ..FetchState::default()
+        };
+        let is_paused = is_paused(&pause, Timestamp::now());
         FeedInfo {
             id: info.feed.id.to_string(),
-            title: info.feed.title,
+            title: info.title,
+            own_title: info.own_title,
+            named: info.named,
             site: info.site.filter(is_web).map(String::from),
             important: info.important,
-            unread: info.unread,
+            private: info.private,
+            full_page: info.full_page,
+            can_load_pages: !info.no_pages,
+            interval: info.interval,
+            checked_every: u32::try_from(info.checked_every.as_secs() / 60).unwrap_or(u32::MAX),
+            paused_until: info
+                .paused_until
+                .filter(|_| is_paused)
+                .map(|until| until.to_string()),
             last_error: info.last_error.map(ErrorCode::from),
+        }
+    }
+}
+
+impl From<store::Unread> for Unread {
+    fn from(unread: store::Unread) -> Self {
+        let by_id = |counts: HashMap<Uuid, u32>| {
+            let counts = counts.into_iter();
+            counts.map(|(id, count)| (id.to_string(), count)).collect()
+        };
+        Unread {
+            feeds: by_id(unread.feeds),
+            folders: by_id(unread.folders),
+            unchecked: unread.unchecked,
         }
     }
 }
@@ -196,11 +256,14 @@ fn date(date: ArticleDate) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use feedstone_core::blocks::{Cell, VideoRef};
     use feedstone_core::extract::metadata::{Metadata, Origin};
     use feedstone_core::extract::tags::clean_tags;
-    use feedstone_core::store::{ContentSource, FeedVersion};
-    use uuid::Uuid;
+    use feedstone_core::settings::Interval;
+    use feedstone_core::store::{ContentSource, Feed, FeedVersion};
+    use jiff::SignedDuration;
 
     use super::*;
 
@@ -342,6 +405,15 @@ mod tests {
             site: "The feed".into(),
             saved: true,
             done: false,
+            sources: vec![store::ArticleSource {
+                feed_id: Uuid::nil(),
+                title: "The feed".into(),
+                discussion: Some(url("https://talk.example/1")),
+                points: Some(7),
+            }],
+            page_unused: false,
+            no_pages: false,
+            full_page: false,
         }
     }
 
@@ -380,7 +452,10 @@ mod tests {
             "done": false,
             "isExcerpt": false,
             "pageError": "timeout",
-            "onlyPictures": true,
+            "missing": "page",
+            "sources": [
+                { "title": "The feed", "discussion": "https://talk.example/1", "points": 7 },
+            ],
             "blocks": [{ "id": 0, "kind": { "Image": {
                 "src": "https://i.example/1",
                 "alt": "",
@@ -390,6 +465,91 @@ mod tests {
             "images": ["https://i.example/1"],
         });
         assert_eq!(shown, expected);
+    }
+
+    #[test]
+    fn what_is_missing_without_the_page() {
+        let failed = Some(PageError::Error(ErrorCode::Server));
+        // What is shown, what the feed gave, and whether that lacks pictures.
+        for (shown, feed, lacks_pictures, expected) in [
+            (true, true, false, Missing::Article),
+            (true, true, true, Missing::Article),
+            (false, true, false, Missing::Update),
+            (false, true, true, Missing::Update),
+            (false, false, true, Missing::Pictures),
+            (false, false, false, Missing::Page),
+        ] {
+            let article = |page_unused| Article {
+                is_excerpt: shown,
+                feed_is_excerpt: feed,
+                feed_lacks_pictures: lacks_pictures,
+                page_unused,
+                ..article(Metadata::default())
+            };
+            let of = |article, error| {
+                let view = ArticleView::new(article, error);
+                (view.page_error, view.missing)
+            };
+            assert_eq!(of(article(false), None), (None, None));
+            assert_eq!(of(article(false), failed), (failed, Some(expected)));
+            let unusable = Some(PageError::Instead(Instead::Unusable));
+            assert_eq!(of(article(true), None), (unusable, Some(expected)));
+            assert_eq!(of(article(true), failed), (failed, Some(expected)));
+        }
+    }
+
+    #[test]
+    fn a_discussion_is_always_a_web_page() {
+        let mut article = article(Metadata::default());
+        article.sources[0].discussion = Some(url("file:///etc/passwd"));
+        assert_eq!(ArticleView::new(article, None).sources[0].discussion, None);
+    }
+
+    #[test]
+    fn a_feed_never_shows_its_address() {
+        let now = Timestamp::now();
+        let info = |paused_until| store::FeedInfo {
+            feed: Feed {
+                id: Uuid::nil(),
+                url: url("https://u:secret@a.example/secret?token=secret"),
+                title: String::new(),
+            },
+            title: "Mine".into(),
+            own_title: "a.example".into(),
+            named: true,
+            site: Some(url("https://a.example/")),
+            important: false,
+            private: true,
+            full_page: true,
+            no_pages: true,
+            interval: Some(Interval::H3),
+            checked_every: Duration::from_hours(3),
+            paused_until: Some(paused_until),
+            last_error: None,
+        };
+        let later = now + SignedDuration::from_hours(1);
+        let shown = serde_json::to_value(FeedInfo::from(info(later))).unwrap();
+        let expected = serde_json::json!({
+            "id": "00000000-0000-0000-0000-000000000000",
+            "title": "Mine",
+            "ownTitle": "a.example",
+            "named": true,
+            "site": "https://a.example/",
+            "important": false,
+            "private": true,
+            "fullPage": true,
+            "canLoadPages": false,
+            "interval": "h3",
+            "checkedEvery": 180,
+            "pausedUntil": later.to_string(),
+            "lastError": null,
+        });
+        assert_eq!(shown, expected);
+        // A pause that is over is none.
+        assert_eq!(FeedInfo::from(info(now)).paused_until, None);
+        // Nor is one that was set while the clock was wrong: core does not wait for it.
+        let wrong = now + SignedDuration::from_hours(24 * 365);
+        assert_eq!(FeedInfo::from(info(wrong)).paused_until, None);
     }
 
     #[test]

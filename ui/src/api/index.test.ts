@@ -25,7 +25,7 @@ test("inside Tauri each method calls its own command, and no permission is left 
   insideTauri((command, args) => void calls.push([command, args]));
   const settings = { language: "auto" } as Settings;
   const api = getApi();
-  const methods: { [K in Exclude<keyof Api, "onArticlesChanged">]: () => Promise<unknown> } = {
+  const methods: { [K in Exclude<keyof Api, `on${string}`>]: () => Promise<unknown> } = {
     home: () => api.home(null),
     saved: () => api.saved("c"),
     morePriority: () => api.morePriority(),
@@ -39,9 +39,35 @@ test("inside Tauri each method calls its own command, and no permission is left 
     removeFeed: () => api.removeFeed("f"),
     restoreFeed: () => api.restoreFeed("f"),
     setFeedImportant: () => api.setFeedImportant("f", true),
+    setFeedPrivate: () => api.setFeedPrivate("f", true),
+    setFeedFullPage: () => api.setFeedFullPage("f", false),
+    setFeedInterval: () => api.setFeedInterval("f", "h3"),
+    renameFeed: () => api.renameFeed("f", null),
+    allowPrivateFeed: () => api.allowPrivateFeed("http://nas.example/"),
+    unread: () => api.unread(),
+    search: () => api.search("a", "c"),
+    findPodcasts: () => api.findPodcasts("a"),
+    starterTopics: () => api.starterTopics(),
+    addStarter: () => api.addStarter(["web"], ["en"]),
+    importFeeds: () => api.importFeeds(),
+    exportFeeds: () => api.exportFeeds(true),
+    openDiscussion: () => api.openDiscussion("1", 0, "https://a.example/"),
+    folders: () => api.folders(),
+    createFolder: () => api.createFolder(null, "n"),
+    renameFolder: () => api.renameFolder("d", "n"),
+    moveNode: () => api.moveNode("p", "d", null),
+    removePlace: () => api.removePlace("p"),
+    removeFolder: () => api.removeFolder("d"),
+    restoreFolder: () => api.restoreFolder("d"),
+    articlesIn: () => api.articlesIn({ type: "folder", id: "d" }, null),
+    doneAll: () => api.doneAll({ type: "feed", id: "f" }),
+    undoDoneAll: () => api.undoDoneAll("2026-12-27T00:00:00Z"),
     refresh: () => api.refresh(),
     settings: () => api.settings(),
     saveSettings: () => api.saveSettings(settings),
+    updateInfo: () => api.updateInfo(),
+    checkForUpdates: () => api.checkForUpdates(),
+    restartToUpdate: () => api.restartToUpdate(),
   };
   for (const call of Object.values(methods)) await call();
 
@@ -59,9 +85,35 @@ test("inside Tauri each method calls its own command, and no permission is left 
     ["remove_feed", { id: "f" }],
     ["restore_feed", { id: "f" }],
     ["set_feed_important", { id: "f", important: true }],
+    ["set_feed_private", { id: "f", isPrivate: true }],
+    ["set_feed_full_page", { id: "f", fullPage: false }],
+    ["set_feed_interval", { id: "f", interval: "h3" }],
+    ["rename_feed", { id: "f", name: null }],
+    ["allow_private_feed", { link: "http://nas.example/" }],
+    ["unread", {}],
+    ["search", { query: "a", cursor: "c" }],
+    ["find_podcasts", { text: "a" }],
+    ["starter_topics", {}],
+    ["add_starter", { topics: ["web"], languages: ["en"] }],
+    ["import_feeds", {}],
+    ["export_feeds", { includePrivate: true }],
+    ["open_discussion", { articleId: "1", source: 0, url: "https://a.example/" }],
+    ["folders", {}],
+    ["create_folder", { parent: null, name: "n" }],
+    ["rename_folder", { id: "d", name: "n" }],
+    ["move_node", { id: "p", folder: "d", before: null }],
+    ["remove_place", { id: "p" }],
+    ["remove_folder", { id: "d" }],
+    ["restore_folder", { id: "d" }],
+    ["articles_in", { list: { type: "folder", id: "d" }, cursor: null }],
+    ["done_all", { list: { type: "feed", id: "f" } }],
+    ["undo_done_all", { at: "2026-12-27T00:00:00Z" }],
     ["refresh", {}],
     ["settings", {}],
     ["save_settings", { settings }],
+    ["update_info", {}],
+    ["check_for_updates", {}],
+    ["restart_to_update", {}],
   ]);
   const used = calls.map(([command]) => `allow-${command.replaceAll("_", "-")}`);
   const events = ["core:event:allow-listen", "core:event:allow-unlisten"];
@@ -83,16 +135,27 @@ test.each([
   await expect(getApi().feeds()).rejects.toBe("unknown");
 });
 
-test("changes are heard until the listener is removed", async () => {
+test("an update that fails rejects with its own code", async () => {
+  insideTauri(() => Promise.reject("not_installed"));
+  await expect(getApi().restartToUpdate()).rejects.toBe("not_installed");
+  insideTauri(() => Promise.reject("a sentence from Tauri"));
+  await expect(getApi().checkForUpdates()).rejects.toBe("unavailable");
+});
+
+test.each([
+  ["onArticlesChanged", "articles-changed"],
+  ["onUpdateChanged", "update-changed"],
+  ["onCheckUpdatesChosen", "check-updates-chosen"],
+] as const)("%s hears %s until the listener is removed", async (method, event) => {
   insideTauri(() => null);
   const callback = vi.fn();
-  const stop = getApi().onArticlesChanged(callback);
-  await emit("articles-changed");
+  const stop = getApi()[method](callback);
+  await emit(event);
   expect(callback).toHaveBeenCalledOnce();
   stop();
   await vi.waitFor(async () => {
     callback.mockClear();
-    await emit("articles-changed");
+    await emit(event);
     expect(callback).not.toHaveBeenCalled();
   });
 });

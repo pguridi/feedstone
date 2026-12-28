@@ -11,7 +11,7 @@ const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsa
     img-src 'self' feedstone-image:; font-src 'self'; connect-src ipc: http://ipc.localhost";
 
 /// The commands of the contract, as in `Api` in `ui/src/api/index.ts`.
-const COMMANDS: [&str; 16] = [
+const COMMANDS: [&str; 42] = [
     "home",
     "saved",
     "more_priority",
@@ -28,6 +28,32 @@ const COMMANDS: [&str; 16] = [
     "refresh",
     "settings",
     "save_settings",
+    "update_info",
+    "check_for_updates",
+    "restart_to_update",
+    "search",
+    "find_podcasts",
+    "starter_topics",
+    "add_starter",
+    "import_feeds",
+    "export_feeds",
+    "open_discussion",
+    "allow_private_feed",
+    "set_feed_private",
+    "set_feed_full_page",
+    "set_feed_interval",
+    "folders",
+    "create_folder",
+    "rename_folder",
+    "move_node",
+    "remove_place",
+    "remove_folder",
+    "restore_folder",
+    "articles_in",
+    "done_all",
+    "undo_done_all",
+    "rename_feed",
+    "unread",
 ];
 
 #[test]
@@ -83,7 +109,7 @@ fn only_the_main_window_may_use_only_the_contract() {
     let expected: BTreeSet<_> = COMMANDS
         .iter()
         .map(|command| format!("allow-{}", command.replace('_', "-")))
-        // `onArticlesChanged` listens to an event.
+        // `onArticlesChanged` and `onUpdates` listen to events.
         .chain(["core:event:allow-listen", "core:event:allow-unlisten"].map(str::to_owned))
         .collect();
     assert_eq!(allowed, expected);
@@ -92,8 +118,6 @@ fn only_the_main_window_may_use_only_the_contract() {
 #[test]
 fn the_app_is_described_for_macos() {
     let conf = read("tauri.conf.json");
-    assert_eq!(conf["identifier"], "dev.feedstone.app");
-    assert_eq!(conf["productName"], "feedstone");
     assert_eq!(conf["bundle"]["macOS"]["minimumSystemVersion"], "14.0");
     assert_eq!(conf["bundle"]["macOS"]["signingIdentity"], "-");
 }
@@ -111,7 +135,7 @@ fn the_finished_app_uses_its_protections() {
     let run = run.split("pub fn run() {").nth(1).unwrap();
     let run = run.split("\n}").next().unwrap();
     assert!(run.contains("hide_panic_messages();"));
-    assert!(run.contains("real_options()"));
+    assert!(run.contains("real_options(context.config())"));
     assert!(source("main.rs").contains("feedstone_desktop::run()"));
 }
 
@@ -125,4 +149,82 @@ fn the_window_is_made_in_rust() {
     assert_eq!(windows[0]["create"], false);
     // Any script in the page could hear the paths of files dropped on the window.
     assert_eq!(windows[0]["dragDropEnabled"], false);
+}
+
+/// The identifier also names the data folder. Changing one that is published loses the data and the
+/// updates of everyone who has that app.
+#[test]
+fn stable_dev_and_local_are_three_apps() {
+    let names = |file: &str| {
+        let conf = read(file);
+        ["identifier", "productName"].map(|key| conf[key].as_str().unwrap().to_owned())
+    };
+    assert_eq!(
+        names("channels/stable.json"),
+        ["dev.feedstone.app", "feedstone"]
+    );
+    assert_eq!(
+        names("channels/dev.json"),
+        ["dev.feedstone.app.dev", "feedstone Dev"]
+    );
+    assert_eq!(
+        names("tauri.conf.json"),
+        ["dev.feedstone.app.local", "feedstone Local"]
+    );
+    let icon = |file: &str| fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(file)).unwrap();
+    let dev = read("channels/dev.json");
+    let icons = dev["bundle"]["icon"].as_array().unwrap();
+    assert_eq!(icons.len(), 5);
+    for file in icons.iter().map(|file| file.as_str().unwrap()) {
+        assert_ne!(icon(file), icon(&file.replace("icons/dev/", "icons/")));
+    }
+}
+
+/// A channel changes who the app is and where its updates come from, and no other setting.
+#[test]
+fn each_channel_has_its_own_feed_over_https() {
+    let releases = "https://github.com/pguridi/feedstone/releases";
+    let feed = |name: &str| {
+        let conf = read(&format!("channels/{name}.json"));
+        let mut keys: Vec<_> = conf.as_object().unwrap().keys().cloned().collect();
+        keys.retain(|key| key != "$schema" && key != "bundle");
+        keys.sort();
+        assert_eq!(keys, ["identifier", "plugins", "productName"], "{name}");
+        // Nothing here may allow http.
+        let updater = conf["plugins"]["updater"].as_object().unwrap();
+        let mut keys: Vec<_> = updater.keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["endpoints", "pubkey"], "{name}");
+        updater["endpoints"].clone()
+    };
+    assert_eq!(
+        feed("stable"),
+        json!([format!("{releases}/latest/download/latest.json")])
+    );
+    assert_eq!(
+        feed("dev"),
+        json!([format!("{releases}/download/dev-feed/latest.json")])
+    );
+    assert_eq!(
+        read("channels/dev.json")["bundle"]
+            .as_object()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let updater = read("tauri.conf.json")["plugins"]["updater"].clone();
+    // A local build has neither.
+    assert_eq!(updater, json!({ "pubkey": "", "endpoints": [] }));
+}
+
+/// With the same key, a push to `develop` could make an update for the stable apps.
+#[test]
+fn each_channel_has_its_own_key() {
+    let [stable, dev] = ["stable", "dev"].map(|name| {
+        let key = read(&format!("channels/{name}.json"))["plugins"]["updater"]["pubkey"].clone();
+        key.as_str().unwrap().to_owned()
+    });
+    // Both are empty until the owner makes them.
+    assert!(stable.is_empty() || stable != dev);
 }

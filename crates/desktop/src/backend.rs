@@ -11,8 +11,8 @@ use std::{
 use feedstone_core::{
     fetch::{Fetcher, is_web},
     images::{Image, Images},
-    pipeline::{is_paused, load_full, subscribe},
-    store::{Article, ContentSource, Store, StoreError},
+    pipeline::{Pace, is_paused, load_full, needs_page, subscribe},
+    store::{Article, Store, StoreError},
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use tauri::{
@@ -27,6 +27,7 @@ use crate::{
     changes,
     images::hash_of,
     refresh::Refreshes,
+    updates::UpdateOptions,
     view::{Addresses, original},
 };
 
@@ -40,6 +41,7 @@ pub struct Options {
     pub fetcher: Fetcher,
     /// Normally [`open_in_browser`].
     pub browser: Browser,
+    pub updates: UpdateOptions,
 }
 
 /// Opens the store when it is first needed. After a failure the next command tries again, and the
@@ -52,11 +54,11 @@ pub struct Connection {
 }
 
 impl Connection {
-    pub fn new(options: Options) -> Self {
+    pub fn new(folder: Option<PathBuf>, fetcher: Fetcher, browser: Browser) -> Self {
         Connection {
-            folder: options.folder,
-            fetcher: Arc::new(options.fetcher),
-            browser: options.browser,
+            folder,
+            fetcher: Arc::new(fetcher),
+            browser,
             backend: Mutex::new(None),
         }
     }
@@ -100,7 +102,7 @@ fn create_private(folder: &Path) -> io::Result<()> {
 }
 
 /// A panic elsewhere left the value whole: each change is one step.
-fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+pub fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -108,6 +110,8 @@ pub struct Backend {
     pub(crate) store: Arc<Store>,
     pub(crate) fetcher: Arc<Fetcher>,
     pub(crate) refreshes: Refreshes,
+    /// Shared by everything that asks for feeds or pages.
+    pace: Pace,
     images: Images,
     browser: Browser,
     changed: Box<dyn Fn() + Send + Sync>,
@@ -129,6 +133,7 @@ impl Backend {
             store,
             fetcher,
             refreshes: Refreshes::default(),
+            pace: Pace::new(),
             browser,
             changed,
             pages: Mutex::default(),
@@ -235,7 +240,7 @@ impl Backend {
     }
 
     async fn fetch_page(&self, id: Uuid) -> Result<(), PageError> {
-        let load = || load_full(id, &self.fetcher, &self.store);
+        let load = || load_full(id, &self.fetcher, &self.pace, &self.store);
         let mut loaded = load().await;
         // The feed may have changed the article meanwhile.
         if loaded.is_ok() && self.stored(id).is_ok_and(|article| needs_page(&article)) {
@@ -305,13 +310,6 @@ impl Backend {
 /// An ID from the UI. A wrong one names nothing.
 pub fn parse_id(id: &str) -> Result<Uuid, ErrorCode> {
     id.parse().map_err(|_| ErrorCode::NotFound)
-}
-
-/// Whether the feed gave only an excerpt or left out pictures, and the page for it is missing or
-/// outdated. The text of a feed is cleaner than that of a page, so otherwise a full one is enough.
-fn needs_page(article: &Article) -> bool {
-    let has_page = article.content_source == ContentSource::Page && !article.page_outdated;
-    (article.feed_is_excerpt || article.feed_lacks_pictures) && !has_page
 }
 
 /// The day where the user is.

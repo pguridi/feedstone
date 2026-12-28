@@ -20,6 +20,7 @@ encoding_rs = "0.8"
 feed-rs = "3.1"
 # Core needs no time zone data, because every time is stored in UTC. `feed-rs` turns it on anyway.
 jiff = { version = "1.1", default-features = false, features = ["serde", "std"] }
+quick-xml = "0.42"
 # A proxy would bypass the address checks. Leaving out `system-proxy` is not enough, because
 # `http_proxy` and similar variables still work: the client must also call `.no_proxy()`.
 reqwest = { version = "0.13", default-features = false, features = ["charset", "gzip", "http2", "rustls"] }

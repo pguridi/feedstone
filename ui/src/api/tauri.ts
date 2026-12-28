@@ -1,13 +1,23 @@
 import { type InvokeArgs, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Api } from ".";
-import { toErrorCode } from "./errors";
+import { toErrorCode, toUpdateError } from "./errors";
 
 /** Rust answers with a code. Tauri itself answers with a sentence, for example to a refused call. */
 const call = <T>(command: string, args?: InvokeArgs): Promise<T> =>
   invoke<T>(command, args).catch((error: unknown) => {
     throw toErrorCode(error);
   });
+
+const callUpdates = <T>(command: string): Promise<T> =>
+  invoke<T>(command).catch((error: unknown) => {
+    throw toUpdateError(error);
+  });
+
+function hear(event: string, callback: () => void) {
+  const listening = listen(event, callback);
+  return () => void listening.then((stop) => stop());
+}
 
 /** Calls the commands in `crates/desktop`. */
 export const tauriApi: Api = {
@@ -24,11 +34,36 @@ export const tauriApi: Api = {
   removeFeed: (id) => call("remove_feed", { id }),
   restoreFeed: (id) => call("restore_feed", { id }),
   setFeedImportant: (id, important) => call("set_feed_important", { id, important }),
+  setFeedPrivate: (id, isPrivate) => call("set_feed_private", { id, isPrivate }),
+  setFeedFullPage: (id, fullPage) => call("set_feed_full_page", { id, fullPage }),
+  setFeedInterval: (id, interval) => call("set_feed_interval", { id, interval }),
+  renameFeed: (id, name) => call("rename_feed", { id, name }),
+  allowPrivateFeed: (link) => call("allow_private_feed", { link }),
+  unread: () => call("unread"),
+  search: (query, cursor) => call("search", { query, cursor }),
+  findPodcasts: (text) => call("find_podcasts", { text }),
+  starterTopics: () => call("starter_topics"),
+  addStarter: (topics, languages) => call("add_starter", { topics, languages }),
+  importFeeds: () => call("import_feeds"),
+  exportFeeds: (includePrivate) => call("export_feeds", { includePrivate }),
+  openDiscussion: (articleId, source, url) => call("open_discussion", { articleId, source, url }),
+  folders: () => call("folders"),
+  createFolder: (parent, name) => call("create_folder", { parent, name }),
+  renameFolder: (id, name) => call("rename_folder", { id, name }),
+  moveNode: (id, folder, before) => call("move_node", { id, folder, before }),
+  removePlace: (id) => call("remove_place", { id }),
+  removeFolder: (id) => call("remove_folder", { id }),
+  restoreFolder: (id) => call("restore_folder", { id }),
+  articlesIn: (list, cursor) => call("articles_in", { list, cursor }),
+  doneAll: (list) => call("done_all", { list }),
+  undoDoneAll: (at) => call("undo_done_all", { at }),
   refresh: () => call("refresh"),
   settings: () => call("settings"),
   saveSettings: (settings) => call("save_settings", { settings }),
-  onArticlesChanged: (callback) => {
-    const listening = listen("articles-changed", callback);
-    return () => void listening.then((stop) => stop());
-  },
+  updateInfo: () => call("update_info"),
+  checkForUpdates: () => callUpdates("check_for_updates"),
+  restartToUpdate: () => callUpdates("restart_to_update"),
+  onArticlesChanged: (callback) => hear("articles-changed", callback),
+  onUpdateChanged: (callback) => hear("update-changed", callback),
+  onCheckUpdatesChosen: (callback) => hear("check-updates-chosen", callback),
 };

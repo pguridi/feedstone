@@ -15,7 +15,8 @@ use super::Document;
 use super::around::MAX_CLASS;
 use super::choose::{count, hides, letters};
 use super::convert::convert;
-use super::metadata::{LinkedData, Page, count_words, json_ld, start_of, values};
+use super::metadata::{LinkedData, Page, json_ld, start_of, values};
+use super::words::count_words;
 use crate::blocks::plain_text;
 
 /// An article with fewer letters may be only its first lines.

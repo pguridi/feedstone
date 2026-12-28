@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use feedstone_core::blocks::{Block, BlockKind, Inline, plain_text};
 use feedstone_core::extract::metadata::{Metadata, Origin, Sourced};
-use feedstone_core::store::{NewItem, Store};
+use feedstone_core::store::{FeedInfo, FeedVersion, NewItem, NewPage, Saved, Store};
 use rusqlite::Connection;
 use url::Url;
 use uuid::Uuid;
@@ -29,6 +29,20 @@ impl TestStore {
         Store::open(&self.folder.join("test.db")).unwrap()
     }
 
+    #[allow(dead_code, reason = "not every test uses it")]
+    pub fn created(&self, item: NewItem) -> Uuid {
+        match self.store.save_item(item).unwrap() {
+            Saved::Created(id) => id,
+            other => panic!("expected a new article, got {other:?}"),
+        }
+    }
+
+    #[allow(dead_code, reason = "not every test uses it")]
+    pub fn info(&self, feed: Uuid) -> FeedInfo {
+        let infos = self.store.feed_infos().unwrap();
+        infos.into_iter().find(|one| one.feed.id == feed).unwrap()
+    }
+
     /// The database itself, to make what the app does not, such as damage.
     pub fn sql(&self) -> Connection {
         Connection::open(self.folder.join("test.db")).unwrap()
@@ -44,6 +58,40 @@ impl TestStore {
         self.store.add_feed(&link, name, None).unwrap()
     }
 }
+
+/// The page of an article without anything in it.
+#[allow(dead_code, reason = "not every test uses it")]
+pub fn page(loaded_for: FeedVersion) -> NewPage {
+    NewPage {
+        loaded_for,
+        final_url: url("https://page.example/"),
+        metadata: Metadata::default(),
+        tags: vec![],
+        blocks: vec![],
+        text: String::new(),
+    }
+}
+
+/// Takes back migrations 5 and later, as a database of version 4 had none of them.
+#[allow(dead_code, reason = "not every test uses it")]
+pub const BACK_TO_VERSION_4: &str = "
+    DROP TABLE allowed_host;
+    DROP TABLE folder_feed;
+    DROP TABLE folder;
+    ALTER TABLE feed DROP COLUMN no_pages;
+    ALTER TABLE item DROP COLUMN discussion;
+    ALTER TABLE item DROP COLUMN points;
+    ALTER TABLE subscription DROP COLUMN added_at;
+    ALTER TABLE subscription DROP COLUMN private;
+    ALTER TABLE subscription DROP COLUMN full_page;
+    ALTER TABLE subscription DROP COLUMN name;
+    ALTER TABLE subscription DROP COLUMN check_interval;
+    ALTER TABLE item_state DROP COLUMN is_old;
+    ALTER TABLE fetch_state DROP COLUMN interval_s;
+    ALTER TABLE article_content DROP COLUMN entry;
+    ALTER TABLE fetch_state DROP COLUMN paused_until;
+    ALTER TABLE article_content DROP COLUMN lacks_pictures;
+    PRAGMA user_version = 4;";
 
 impl Drop for TestStore {
     fn drop(&mut self) {
@@ -82,5 +130,8 @@ pub fn item(feed_id: Uuid, key: &str) -> NewItem {
         blocks,
         is_excerpt: false,
         lacks_pictures: false,
+        discussion: None,
+        points: None,
+        origin: None,
     }
 }

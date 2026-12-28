@@ -1,0 +1,9 @@
+{
+  "name": "feedstone-signer",
+  "description": "Only what the job that sees the signing key needs. The version is that of ui/package.json.",
+  "private": true,
+  "license": "AGPL-3.0-or-later",
+  "dependencies": {
+    "@tauri-apps/cli": "2.13.1"
+  }
+}

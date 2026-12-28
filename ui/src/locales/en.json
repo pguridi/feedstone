@@ -1,6 +1,7 @@
 {
   "menu": {
     "about": "About feedstone",
+    "checkUpdates": "Check for Updates…",
     "services": "Services",
     "hide": "Hide feedstone",
     "hideOthers": "Hide Others",
@@ -113,7 +114,8 @@
       "home": "Go to Home",
       "saved": "Go to Saved",
       "feeds": "Go to Feeds",
-      "settings": "Go to Settings"
+      "settings": "Go to Settings",
+      "check_updates": "Check for updates"
     },
     "unsave": "Remove from saved"
   },
@@ -218,6 +220,9 @@
       "refused": "The site did not let feedstone in. Look on the site for a link to its feed. If this address already was its feed, try again later.",
       "server": "The site has a problem of its own. Try again later.",
       "storage": "The feed could not be saved on this computer. Check that there is free disk space, then try again.",
+      "too_new": "A newer version of feedstone used them last, so this one leaves them untouched. Install the newest version to go on.",
+      "not_opml": "This file is not a list of feeds. Export your feeds from the other app as OPML, then choose that file.",
+      "not_allowed": "This change is not possible, so everything stays as it was.",
       "unknown": "Something unexpected went wrong. Try again, or quit feedstone and open it again."
     },
     "failing_errors": {
@@ -231,6 +236,9 @@
       "refused": "The site does not let feedstone in. If this goes on, look for another feed on the site.",
       "server": "The site has a problem of its own. feedstone keeps trying, so there is nothing to do.",
       "storage": "New articles could not be saved on this computer. Check that there is free disk space.",
+      "too_new": "A newer version of feedstone used them last, so this one leaves them untouched. Install the newest version to go on.",
+      "not_opml": "This file is not a list of feeds. Export your feeds from the other app as OPML, then choose that file.",
+      "not_allowed": "This change is not possible, so everything stays as it was.",
       "unknown": "The last check failed for an unexpected reason. feedstone keeps trying."
     }
   },
@@ -262,5 +270,29 @@
       "three_panes_text": "The article opens beside the list. You keep your place in sight."
     },
     "load_failed": "Your settings could not be loaded. Try again, or quit feedstone and open it again."
+  },
+  "updates": {
+    "version": "Version {{version}}.",
+    "title": "Updates",
+    "stable": "Stable channel. You get releases.",
+    "dev": "Dev channel. You get a new build after every change, and some have mistakes.",
+    "local": "Built on this computer. It does not update.",
+    "automatic": "Look for updates automatically",
+    "automatic_text": "At the start and every few hours. feedstone asks GitHub, which sees your internet address and nothing else about you.",
+    "checking": "Looking for updates. A download can take a few minutes.",
+    "up_to_date": "You have the newest version.",
+    "ready": "Version {{version}} is ready. Restart feedstone when it suits you.",
+    "restart": "Restart to update",
+    "restarting": "feedstone restarts as soon as its current work is done.",
+    "errors": {
+      "offline": "GitHub could not be reached. Check your internet connection, then try again.",
+      "unavailable": "No update could be found right now. Try again later.",
+      "refused": "The update was not installed, because feedstone could not confirm that it is genuine. Your app stays as it is. Try again later.",
+      "not_installed": "The update could not be installed. Make sure that feedstone is in the Applications folder and that you may change it, then try again."
+    }
+  },
+  "too_new": {
+    "title": "This version is too old for your articles",
+    "text": "A newer version of feedstone used them last, so this one leaves them untouched. Install the newest version to go on."
   }
 }

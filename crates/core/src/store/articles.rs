@@ -13,16 +13,18 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 use uuid::Uuid;
 
+use super::feeds::own_title;
 use super::{
     Id, Json, Link, Store, StoreError, Time, collect_readable, not_found, or_missing, readable,
     to_sql_error,
 };
-use crate::blocks::{BLOCK_FORMAT, Block};
+use crate::blocks::{BLOCK_FORMAT, Block, plain_text, remove_links};
 use crate::extract::choose::{Extracted, more_complete, with_pictures};
 use crate::extract::metadata::{
-    Metadata, count_words, merge, same_page, sort_date, value, without_tracking,
+    Metadata, is_address_of, merge, same_page, sort_date, value, without_login, without_tracking,
 };
 use crate::extract::tags::{PublisherTag, clean_tags};
+use crate::extract::words::count_words;
 use crate::hash::fnv1a;
 use crate::home::Reason;
 
@@ -50,6 +52,12 @@ pub struct NewItem {
     pub is_excerpt: bool,
     /// Whether the feed left out pictures of the article.
     pub lacks_pictures: bool,
+    /// Where people talk about it.
+    pub discussion: Option<Url>,
+    /// What readers gave it there. `None` when it is not known now: the last ones stay.
+    pub points: Option<u32>,
+    /// The site that answered with the feed, without the path, which may be private.
+    pub origin: Option<Url>,
 }
 
 /// What happened to the article of a saved item, with the article's ID.
@@ -61,6 +69,29 @@ pub enum Saved {
     /// Nothing was saved, because the feed brought too much new content in the last day. The item
     /// can be saved later.
     LeftOut,
+}
+
+/// What to store for the page of an article.
+pub struct NewPage {
+    /// From the `Article` that the page was loaded for. If the feed changed since, the page is
+    /// outdated from the start.
+    pub loaded_for: FeedVersion,
+    /// The address that answered. Not stored yet: its column comes with the merging of articles.
+    pub final_url: Url,
+    pub metadata: Metadata,
+    pub tags: Vec<PublisherTag>,
+    pub blocks: Vec<Block>,
+    pub text: String,
+}
+
+impl Saved {
+    /// The article, if it is stored.
+    fn article(&self) -> Option<Uuid> {
+        match self {
+            Saved::Created(id) | Saved::Updated(id) | Saved::Unchanged(id) => Some(*id),
+            Saved::LeftOut => None,
+        }
+    }
 }
 
 /// What is known about an article.
@@ -127,6 +158,25 @@ pub struct Article {
     pub site: String,
     pub saved: bool,
     pub done: bool,
+    /// The feeds that have it.
+    pub sources: Vec<ArticleSource>,
+    /// Whether the page is there and up to date, but the feed's whole text is shown instead, though
+    /// pictures or the full page were wanted.
+    pub page_unused: bool,
+    /// Whether the page must not be fetched, because one of its feeds does not allow it.
+    pub no_pages: bool,
+    /// Whether the user always wants the full page for one of its feeds.
+    pub full_page: bool,
+}
+
+/// What one feed adds to an article.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArticleSource {
+    pub feed_id: Uuid,
+    /// As in `FeedInfo`.
+    pub title: String,
+    pub discussion: Option<Url>,
+    pub points: Option<u32>,
 }
 
 /// An article as shown in a list.
@@ -145,6 +195,8 @@ pub struct ArticleSummary {
     pub reason: Option<Reason>,
     /// Without site-wide tags.
     pub tags: Vec<PublisherTag>,
+    /// The feeds that have it.
+    pub feeds: Vec<Uuid>,
 }
 
 /// The form of a link by which items are matched to an article.
@@ -168,12 +220,40 @@ impl Store {
     /// outdated. Text of the same story that shrinks to less than half is kept, because the feed
     /// probably cut it.
     pub fn save_item(&self, item: NewItem) -> Result<Saved, StoreError> {
-        self.save_one(item, false)
+        let mut saved = self.save_items(vec![item], None)?;
+        Ok(saved.remove(0))
     }
 
-    /// Saves the items of one document in turn. Two that differ only in the query of their link are
-    /// two articles, because the document has both.
-    pub fn save_items(&self, items: Vec<NewItem>) -> Result<Vec<Saved>, StoreError> {
+    /// Saves the items of one document, which are of one feed, in turn. Two that differ only in the
+    /// query of their link are two articles, because the document has both.
+    ///
+    /// `answered` is the address that answered, after redirects. A link that is only this address or
+    /// the feed's own is not stored for the reader, because it may hold a token. Such a link still
+    /// counts when entries are compared, so that no stored entry seems new or edited without it. A
+    /// login does not count: an entry that was stored with one in a link is updated once, or stored
+    /// again when that link is all that tells it apart.
+    pub fn save_items(
+        &self,
+        mut items: Vec<NewItem>,
+        answered: Option<&Url>,
+    ) -> Result<Vec<Saved>, StoreError> {
+        let Some(feed) = items.first().map(|item| item.feed_id) else {
+            return Ok(vec![]);
+        };
+        // The login of the user is only for the feed.
+        for item in &mut items {
+            item.link = item.link.take().map(without_login);
+            item.discussion = item.discussion.take().map(without_login);
+            if let Some(image) = &mut item.metadata.image {
+                image.value = without_login(image.value.clone());
+            }
+        }
+        let address = super::feeds::address(&self.conn(), feed)?;
+        let answered = answered.filter(|url| {
+            let is_same = |address| is_address_of(url, address);
+            !address.as_ref().is_some_and(is_same)
+        });
+        let own: Vec<_> = address.iter().chain(answered).collect();
         let looks: Vec<_> = items
             .iter()
             .map(|item| {
@@ -186,16 +266,24 @@ impl Store {
         for look in &looks {
             *alike.entry(look).or_insert(0) += 1;
         }
-        items
+        let saved = items
             .into_iter()
             .zip(&looks)
-            .map(|(item, look)| self.save_one(item, alike[look] > 1))
-            .collect()
+            .map(|(item, look)| self.save_one(item, alike[look] > 1, &own))
+            .collect::<Result<Vec<_>, _>>()?;
+        let stored: Vec<_> = saved.iter().filter_map(Saved::article).collect();
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        super::merge::place(&tx, feed, &stored)?;
+        tx.commit()?;
+        Ok(saved)
     }
 
-    fn save_one(&self, item: NewItem, has_twin: bool) -> Result<Saved, StoreError> {
+    fn save_one(&self, item: NewItem, has_twin: bool, own: &[&Url]) -> Result<Saved, StoreError> {
         let feed = Id(item.feed_id);
-        let link = item.link.as_ref().map(Url::as_str);
+        let is_own = |link: &Url| own.iter().any(|own| is_address_of(link, own));
+        let link = item.link.as_ref().filter(|link| !is_own(link));
+        let link = link.map(Url::as_str);
         let story = Story::of(&item);
         let fingerprint = fingerprint(BLOCK_FORMAT, &item, story.link.as_deref())?;
 
@@ -258,13 +346,20 @@ impl Store {
             )?
             .execute(params![Id(id), Time(Timestamp::now())])?;
         }
-        let stored = match &known {
+        let mut stored = match &known {
             Some(_) => readable(version(&tx, id, ContentSource::Feed))?.flatten(),
             None => None,
         };
         let is_unchanged = matches!(saved, Saved::Unchanged(_));
+        // Older versions of the app stored them.
+        let had_own = is_unchanged
+            && stored
+                .as_mut()
+                .is_some_and(|stored| stored.remove_links(&is_own));
         // An article that is damaged is saved again.
-        if !is_unchanged || stored.is_none() || !lists_are_readable(&tx, id)? {
+        let is_written =
+            !is_unchanged || had_own || stored.is_none() || !lists_are_readable(&tx, id)?;
+        if is_written {
             let mut version = Version {
                 entry: FeedVersion {
                     fingerprint,
@@ -283,22 +378,28 @@ impl Store {
             if let Some(stored) = stored.filter(|_| is_same_story || is_unchanged) {
                 version.keep_longer_text(stored);
             }
+            version.remove_links(&is_own);
             save_version(&tx, id, ContentSource::Feed, &version)?;
         }
 
-        // The link may differ even in an unchanged entry, in what `normalize_link` removes.
+        // The link may differ even in an unchanged entry, in what `normalize_link` removes. The
+        // discussion and its points are no change of the entry.
         tx.prepare_cached(
             "INSERT INTO item (
                  id, feed_id, item_key, article_id, link, normalized_link, title_key, published,
-                 fingerprint
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 fingerprint, discussion, points
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT (id) DO UPDATE SET
                  link = excluded.link,
                  normalized_link = excluded.normalized_link,
                  title_key = excluded.title_key,
                  published = excluded.published,
-                 fingerprint = excluded.fingerprint
-             WHERE fingerprint <> excluded.fingerprint OR link IS NOT excluded.link",
+                 fingerprint = excluded.fingerprint,
+                 discussion = excluded.discussion,
+                 points = ifnull(excluded.points, points)
+             WHERE fingerprint <> excluded.fingerprint OR link IS NOT excluded.link
+                 OR discussion IS NOT excluded.discussion
+                 OR points IS NOT ifnull(excluded.points, points)",
         )?
         .execute(params![
             own_row,
@@ -309,7 +410,12 @@ impl Store {
             story.link,
             story.title_key,
             story.published.map(Time),
-            fingerprint
+            fingerprint,
+            item.discussion
+                .as_ref()
+                .filter(|link| !is_own(link))
+                .map(Url::as_str),
+            item.points
         ])
         .map_err(not_found)?;
         // An ID that is new at each refresh adds an item, even when nothing else changes.
@@ -319,35 +425,36 @@ impl Store {
                 return Ok(Saved::LeftOut); // and the transaction rolls back
             }
         }
+        // Last, because the names and the site-wide tags of its feeds come through its items.
+        if is_written {
+            super::search::index(&tx, id)?;
+        }
         tx.commit()?;
         Ok(saved)
     }
 
     /// Saves what an article's page says, as it is: the feed's version is kept beside it.
-    /// `loaded_for` is from the `Article` that the page was loaded for. If the feed changed since,
-    /// the page is outdated from the start.
     /// The article may move in the lists: see `Cursor`.
-    pub fn save_page(
-        &self,
-        article: Uuid,
-        loaded_for: FeedVersion,
-        metadata: Metadata,
-        tags: Vec<PublisherTag>,
-        blocks: Vec<Block>,
-        text: String,
-    ) -> Result<(), StoreError> {
+    pub fn save_page(&self, article: Uuid, page: NewPage) -> Result<(), StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version = Version {
-            entry: loaded_for,
-            metadata,
-            tags,
+            entry: page.loaded_for,
+            metadata: page.metadata,
+            tags: page.tags,
             block_format: BLOCK_FORMAT,
-            content: Extracted { blocks, text },
+            content: Extracted {
+                blocks: page.blocks,
+                text: page.text,
+            },
             is_excerpt: false,
             lacks_pictures: false,
         };
         save_version(&tx, article, ContentSource::Page, &version)?;
+        for feed in feeds_of(&tx, article)? {
+            super::merge::place(&tx, feed, &[article])?;
+        }
+        super::search::index(&tx, article)?;
         tx.commit()?;
         Ok(())
     }
@@ -355,40 +462,121 @@ impl Store {
     /// An article, combined from what its feed and its page say. A damaged page counts as not
     /// loaded, so that it is loaded again.
     pub fn article(&self, id: Uuid) -> Result<Option<Article>, StoreError> {
-        let conn = self.conn();
-        let Some(feed) = version(&conn, id, ContentSource::Feed)? else {
-            return Ok(None);
-        };
-        let page = readable(version(&conn, id, ContentSource::Page))?.flatten();
-        let page_outdated = page
-            .as_ref()
-            .is_some_and(|page| page.entry.fingerprint != feed.entry.fingerprint);
-        // The page of what may be another story counts as not loaded.
-        let page = page.filter(|page| feed.entry.shows_page_of(&page.entry));
-        let mut tags = feed.tags;
-        if let Some(page) = &page {
-            tags.extend_from_slice(&page.tags);
-        }
-        let tags = without_site_wide(&conn, id, tags, &mut HashMap::new())?;
-        // The newest item has the ID that the feed uses now.
-        let (Id(feed_id), item_key, link, feed_title) = conn.query_row(
-            "SELECT feed_id, item_key, link, feed.title
-             FROM item JOIN feed ON feed.id = feed_id
+        // The store is free again before two long texts are compared, which takes a while.
+        let stored = stored(&self.conn(), id)?;
+        Ok(stored.map(Stored::combine))
+    }
+
+    /// The newest articles, by `sort_date`. Damaged ones are left out: see `skipped`.
+    pub fn latest(&self, limit: u32) -> Result<Vec<ArticleSummary>, StoreError> {
+        let (latest, skipped) = cards(
+            &self.conn(),
+            "SELECT * FROM article_card ORDER BY sort_date DESC, id DESC",
+            [],
+            limit,
+            List::Other,
+        )?;
+        self.skipped_articles.store(skipped, Ordering::Relaxed);
+        Ok(latest)
+    }
+}
+
+/// `Store::article` for code that has the connection already, such as inside a transaction.
+#[expect(dead_code, reason = "used once articles are indexed")]
+pub(super) fn read(conn: &Connection, id: Uuid) -> Result<Option<Article>, StoreError> {
+    Ok(stored(conn, id)?.map(Stored::combine))
+}
+
+/// What is stored about an article, before it is combined.
+struct Stored {
+    id: Uuid,
+    feed: Version,
+    page: Option<Version>,
+    page_outdated: bool,
+    tags: Vec<PublisherTag>,
+    newest: Newest,
+    saved: bool,
+    done: bool,
+}
+
+fn stored(conn: &Connection, id: Uuid) -> Result<Option<Stored>, StoreError> {
+    let Some(mut feed) = version(conn, id, ContentSource::Feed)? else {
+        return Ok(None);
+    };
+    let page = readable(version(conn, id, ContentSource::Page))?.flatten();
+    let page_outdated = page
+        .as_ref()
+        .is_some_and(|page| page.entry.fingerprint != feed.entry.fingerprint);
+    // The page of what may be another story counts as not loaded.
+    let page = page.filter(|page| feed.entry.shows_page_of(&page.entry));
+    let mut tags = std::mem::take(&mut feed.tags);
+    if let Some(page) = &page {
+        tags.extend_from_slice(&page.tags);
+    }
+    let tags = without_site_wide(conn, &feeds_of(conn, id)?, tags, &mut HashMap::new())?;
+    // The newest item has the ID that the feed uses now.
+    let newest = conn
+        .prepare_cached(
+            "SELECT feed_id, item_key, link, discussion, points, url, title, name, no_pages,
+                 ifnull(full_page AND deleted_at IS NULL, 0) AS full_page
+             FROM item
+             JOIN feed ON feed.id = feed_id
+             LEFT JOIN subscription USING (feed_id)
              WHERE article_id = ?1
              ORDER BY item.id DESC
              LIMIT 1",
-            [Id(id)],
-            |row| {
-                let link = row.get::<_, Option<Link>>(2)?;
-                Ok((row.get(0)?, row.get(1)?, link, row.get(3)?))
-            },
-        )?;
-        let (saved, done) = conn
-            .prepare_cached("SELECT saved, done FROM article_card WHERE id = ?1")?
-            .query_row([Id(id)], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        // Comparing two long texts takes a while.
-        drop(conn);
+        )?
+        .query_row([Id(id)], |row| {
+            let feed_title: String = row.get("title")?;
+            let name: Option<String> = or_missing(row, "name")?;
+            let source = ArticleSource {
+                feed_id: row.get::<_, Id>("feed_id")?.0,
+                title: match name {
+                    Some(name) => name,
+                    None => match or_missing(row, "url")? {
+                        Some(Link(url)) => own_title(&feed_title, &url),
+                        None => feed_title.clone(),
+                    },
+                },
+                discussion: or_missing(row, "discussion")?.map(|Link(link)| link),
+                points: or_missing(row, "points")?,
+            };
+            Ok(Newest {
+                source,
+                item_key: row.get("item_key")?,
+                link: row.get::<_, Option<Link>>("link")?.map(|Link(link)| link),
+                feed_title,
+                no_pages: row.get("no_pages")?,
+                full_page: row.get("full_page")?,
+            })
+        })?;
+    let (saved, done) = conn
+        .prepare_cached("SELECT saved, done FROM article_card WHERE id = ?1")?
+        .query_row([Id(id)], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(Some(Stored {
+        id,
+        feed,
+        page,
+        page_outdated,
+        tags,
+        newest,
+        saved,
+        done,
+    }))
+}
 
+impl Stored {
+    fn combine(self) -> Article {
+        let Stored {
+            id,
+            feed,
+            page,
+            page_outdated,
+            tags,
+            newest,
+            saved,
+            done,
+        } = self;
         let feed_is_excerpt = feed.is_excerpt;
         let mut is_excerpt = feed_is_excerpt;
         let (content_source, metadata, content) = match page {
@@ -407,12 +595,14 @@ impl Store {
                 (ContentSource::Page, metadata, content)
             }
         };
-        let site = value(&metadata.site_name).cloned().unwrap_or(feed_title);
-        Ok(Some(Article {
+        let site = value(&metadata.site_name)
+            .cloned()
+            .unwrap_or(newest.feed_title);
+        Article {
             id,
-            feed_id,
-            item_key,
-            link: link.map(|link| link.0),
+            feed_id: newest.source.feed_id,
+            item_key: newest.item_key,
+            link: newest.link,
             content_source,
             page_outdated,
             feed_version: feed.entry,
@@ -425,21 +615,22 @@ impl Store {
             site,
             saved,
             done,
-        }))
+            sources: vec![newest.source],
+            page_unused: false,
+            no_pages: newest.no_pages,
+            full_page: newest.full_page,
+        }
     }
+}
 
-    /// The newest articles, by `sort_date`. Damaged ones are left out: see `skipped`.
-    pub fn latest(&self, limit: u32) -> Result<Vec<ArticleSummary>, StoreError> {
-        let (latest, skipped) = cards(
-            &self.conn(),
-            "SELECT * FROM article_card ORDER BY sort_date DESC, id DESC",
-            [],
-            limit,
-            List::Other,
-        )?;
-        self.skipped_articles.store(skipped, Ordering::Relaxed);
-        Ok(latest)
-    }
+/// The newest item of an article, with what its feed adds.
+struct Newest {
+    source: ArticleSource,
+    item_key: String,
+    link: Option<Url>,
+    feed_title: String,
+    no_pages: bool,
+    full_page: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -481,6 +672,7 @@ fn card(
     site_wide: &mut HashMap<Uuid, HashSet<String>>,
 ) -> rusqlite::Result<ArticleSummary> {
     let id = row.get::<_, Id>("id")?.0;
+    let feeds = feeds_of(conn, id)?;
     let mut tags = tags(conn, id, ContentSource::Feed)?;
     // Those of a damaged page come back when it is loaded again.
     let page = readable(self::tags(conn, id, ContentSource::Page))?.unwrap_or_default();
@@ -497,7 +689,8 @@ fn card(
         saved: row.get("saved")?,
         // The feed may have lost its importance since it was picked.
         reason: (list == List::Priority && row.get("important")?).then_some(Reason::ImportantFeed),
-        tags: without_site_wide(conn, id, tags, site_wide)?,
+        tags: without_site_wide(conn, &feeds, tags, site_wide)?,
+        feeds,
     })
 }
 
@@ -755,6 +948,19 @@ struct Version {
 }
 
 impl Version {
+    /// Removes the links that `goes` picks. Returns whether there were any.
+    fn remove_links(&mut self, goes: &dyn Fn(&Url) -> bool) -> bool {
+        let image = &mut self.metadata.image;
+        let has_image = image.take_if(|image| goes(&image.value)).is_some();
+        let has_link = remove_links(&mut self.content.blocks, goes);
+        if has_link {
+            // The words below a picture leave with it.
+            self.content.text = plain_text(&self.content.blocks);
+            self.metadata.word_count = count_words(&self.content.text);
+        }
+        has_image | has_link
+    }
+
     /// Keeps the stored text when less than half of it is left: the feed probably cut it.
     fn keep_longer_text(&mut self, stored: Version) {
         if self.content.length() * 2 < stored.content.length() {
@@ -833,6 +1039,7 @@ fn count_new_content(tx: &Transaction, feed: &Id, article: Uuid) -> Result<u64, 
              -- Most of an item is also in an index.
              + (SELECT sum(
                     ifnull(octet_length(link), 0)
+                    + ifnull(octet_length(discussion), 0)
                     + 2 * octet_length(item_key)
                     + 2 * ifnull(octet_length(normalized_link), 0)
                     + 2 * ifnull(octet_length(title_key), 0)
@@ -993,22 +1200,18 @@ fn tags(conn: &Connection, id: Uuid, source: ContentSource) -> rusqlite::Result<
     .collect()
 }
 
-/// Leaves out the tags that are site-wide in any of the article's feeds, and repeated ones. `known`
+/// Leaves out the tags that are site-wide in any of `feeds`, and repeated ones. `known`
 /// keeps the site-wide tags of each feed between calls.
 fn without_site_wide(
     conn: &Connection,
-    id: Uuid,
+    feeds: &[Uuid],
     mut tags: Vec<PublisherTag>,
     known: &mut HashMap<Uuid, HashSet<String>>,
 ) -> rusqlite::Result<Vec<PublisherTag>> {
     if tags.is_empty() {
         return Ok(tags);
     }
-    let mut statement =
-        conn.prepare_cached("SELECT DISTINCT feed_id FROM item WHERE article_id = ?1")?;
-    let feeds = statement.query_map([Id(id)], |row| row.get(0))?;
-    for feed in feeds {
-        let Id(feed) = feed?;
+    for &feed in feeds {
         let site_wide = match known.entry(feed) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => entry.insert(site_wide_tags(conn, feed)?),
@@ -1016,6 +1219,12 @@ fn without_site_wide(
         tags.retain(|tag| !site_wide.contains(&tag.key));
     }
     Ok(clean_tags(tags.into_iter().map(|tag| tag.display)))
+}
+
+fn feeds_of(conn: &Connection, article: Uuid) -> rusqlite::Result<Vec<Uuid>> {
+    conn.prepare_cached("SELECT DISTINCT feed_id FROM item WHERE article_id = ?1")?
+        .query_map([Id(article)], |row| Ok(row.get::<_, Id>(0)?.0))?
+        .collect()
 }
 
 /// The keys of the feed's site-wide tags. Only what the feed says counts. Worked out when reading,
@@ -1068,6 +1277,9 @@ mod tests {
             text: String::new(),
             is_excerpt: false,
             lacks_pictures: false,
+            discussion: None,
+            points: None,
+            origin: None,
         };
         let of = |format| fingerprint(format, &item, None).unwrap();
         assert_ne!(of(1), of(2));

@@ -7,6 +7,7 @@ import { ScreenBody } from "@/components/ScreenBody";
 import type { FeedInfo } from "../api";
 import { useApi } from "../api/context";
 import type { OfferUndo } from "../home/useUndo";
+import { useUnread } from "../home/useUnread";
 import { AddFeed } from "./AddFeed";
 import { FeedRow } from "./FeedRow";
 import { nameOf, shortName } from "./name";
@@ -18,6 +19,7 @@ export function FeedsScreen({ adding, offerUndo }: { adding: AddingFeed; offerUn
   const { t, i18n } = useTranslation();
   const api = useApi();
   const { feeds, failed, load, setImportant, remove } = useFeeds();
+  const unread = useUnread();
   const field = useRef<HTMLInputElement>(null);
 
   const hasAdded = adding.state.is === "added";
@@ -61,6 +63,7 @@ export function FeedsScreen({ adding, offerUndo }: { adding: AddingFeed; offerUn
                   <FeedRow
                     key={feed.id}
                     feed={feed}
+                    unread={unread?.feeds[feed.id] ?? 0}
                     onImportant={() =>
                       void setImportant(feed.id, !feed.important).catch(() => toast.error(t("home.not_stored")))
                     }

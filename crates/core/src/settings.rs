@@ -1,5 +1,7 @@
 //! The user's settings, their limits and defaults. `store` keeps them.
 
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -9,7 +11,7 @@ pub const WIDTH: (f64, f64) = (48.0, 90.0);
 pub const SPACING: (f64, f64) = (1.3, 2.0);
 
 /// Serialized, it has the form that the UI uses.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Settings {
     #[cfg_attr(feature = "ts", ts(inline))]
@@ -20,6 +22,26 @@ pub struct Settings {
     pub layout: Layout,
     #[cfg_attr(feature = "ts", ts(inline))]
     pub reader: ReaderSettings,
+    /// Whether the app looks for updates by itself.
+    pub check_updates: bool,
+    /// The languages that the user reads, each once. Empty until they choose.
+    pub reading: Vec<ReadingLanguage>,
+    /// How often feeds are checked that have no choice of their own.
+    pub interval: Interval,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            language: Language::default(),
+            theme: Theme::default(),
+            layout: Layout::default(),
+            reader: ReaderSettings::default(),
+            check_updates: true,
+            reading: vec![],
+            interval: Interval::default(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +54,55 @@ pub enum Language {
     En,
     Es,
     Pt,
+}
+
+/// A language in which the starter lists have feeds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ReadingLanguage {
+    En,
+    Es,
+    Pt,
+}
+
+/// How often to check a feed for new articles. Stored under these names, in the settings and for a
+/// feed. An unknown name counts as not chosen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum Interval {
+    /// By how often the feed posts.
+    #[default]
+    Automatic,
+    M15,
+    M30,
+    H1,
+    H3,
+    H12,
+    H24,
+}
+
+/// The automatic interval of a feed whose posts do not tell one.
+const NOT_MEASURED: Duration = Duration::from_mins(30);
+/// The limits of the automatic interval.
+const AUTOMATIC: (Duration, Duration) = (Duration::from_mins(15), Duration::from_hours(24));
+
+/// The interval that applies to a feed: its own choice, or else that of the app. `measured` is the
+/// automatic one, when there is one. A pause and the wait after a failure are not part of this.
+pub fn in_use(feed: Option<Interval>, app: Interval, measured: Option<Duration>) -> Duration {
+    match feed.unwrap_or(app) {
+        Interval::Automatic => {
+            let (min, max) = AUTOMATIC;
+            measured.unwrap_or(NOT_MEASURED).clamp(min, max)
+        }
+        Interval::M15 => Duration::from_mins(15),
+        Interval::M30 => Duration::from_mins(30),
+        Interval::H1 => Duration::from_hours(1),
+        Interval::H3 => Duration::from_hours(3),
+        Interval::H12 => Duration::from_hours(12),
+        Interval::H24 => Duration::from_hours(24),
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +191,13 @@ impl Settings {
                 spacing: field(reader, "spacing", default.spacing),
                 background: field(reader, "background", default.background),
             },
+            check_updates: field(&stored, "check_updates", true),
+            // One that is unknown does not hide the others.
+            reading: field(&stored, "reading", Vec::<Value>::new())
+                .iter()
+                .filter_map(|language| ReadingLanguage::deserialize(language).ok())
+                .collect(),
+            interval: field(&stored, "interval", Interval::default()),
         };
         settings.within_limits()
     }
@@ -136,6 +214,8 @@ impl Settings {
         limit(&mut self.reader.size, SIZE, default.size);
         limit(&mut self.reader.width, WIDTH, default.width);
         limit(&mut self.reader.spacing, SPACING, default.spacing);
+        self.reading.sort_unstable();
+        self.reading.dedup();
         self
     }
 }

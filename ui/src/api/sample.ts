@@ -1,13 +1,53 @@
-import type { Api, ArticleView, Block, Card, ErrorCode, FeedInfo, Settings } from ".";
-import { type SampleArticle, sampleArticles, sampleFeeds, walk } from "./sample-articles";
+import type {
+  Api, ArticleView, Block, Card, ErrorCode, FeedInfo, Interval, ListId, Podcast, Settings, StarterTopic, UpdateInfo,
+} from ".";
+import { type SampleArticle, sampleArticles, sampleFeed, sampleFeeds, walk } from "./sample-articles";
+import { createSampleFolders } from "./sample-folders";
 import { isErrorCode } from "./errors";
 import { readerLimits } from "./types";
 
 const PAGE = 100;
 const PICKS = 10;
+const updateInfo: UpdateInfo = { version: "0.1.0", channel: "stable", ready: null };
+
+const minutes: Record<Interval, number> = {
+  automatic: 30, m15: 15, m30: 30, h1: 60, h3: 180, h12: 720, h24: 1440,
+};
+const podcasts: Podcast[] = [
+  { title: "Radio Compiler", author: "Ada Byte", link: "https://radio-compiler.example/feed" },
+  { title: "La radio del código", author: "Eva Nube", link: "https://radio-codigo.example/feed" },
+  { title: "Papo de Dados", author: "Rui Tabela", link: "https://papo.example/feed" },
+];
+const topics: StarterTopic[] = [
+  {
+    id: "programming", feeds: [
+      { title: "Compiler Weekly", language: "en" },
+      { title: "Semana del Código", language: "es" },
+      { title: "Código da Semana", language: "pt" },
+    ],
+  },
+  { id: "science", feeds: [{ title: "Lab Letters", language: "en" }, { title: "Cartas del Laboratorio", language: "es" }] },
+  { id: "space", feeds: [{ title: "Orbit Report", language: "en" }] },
+];
 
 const fail = (code: ErrorCode) => Promise.reject(code);
 const clamp = (value: number, [min, max]: readonly [number, number]) => Math.min(max, Math.max(min, value));
+
+function webUrl(link: string): URL | null {
+  const url = URL.parse(link);
+  return url && /^https?:$/.test(url.protocol) ? url : null;
+}
+
+/** Whether an article has every word, whatever their case. */
+function matches(article: SampleArticle, query: string) {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  let text = [article.title, ...article.authors, ...article.tags].join("\n");
+  walk(article.blocks, ({ Text }) => {
+    if (typeof Text === "string") text += `\n${Text}`;
+  });
+  text = text.toLowerCase();
+  return words.length > 0 && words.every((word) => text.includes(word));
+}
 
 /** The addresses and number of words in an article, which Rust works out in the real app. */
 function describe(blocks: Block[]) {
@@ -41,6 +81,9 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
     .map((article) => ({ ...article, read: false, saved: false, done: false }))
     .sort((a, b) => b.date.localeCompare(a.date));
   type Item = (typeof items)[number];
+  const folders = createSampleFolders();
+  /** What was marked as done together, by the moment. */
+  const doneTogether = new Map<string, Item[]>();
   const picks = new Set<string>();
   const listeners = new Set<() => void>();
   let settings: Settings = {
@@ -48,6 +91,9 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
     theme: "auto",
     layout: "one_list",
     reader: { font: "serif", size: 18, width: 66, spacing: 1.6, background: "auto" },
+    check_updates: true,
+    reading: [],
+    interval: "automatic",
   };
 
   const feedOf = (item: Item) => feeds.find((feed) => feed.id === item.feed)!;
@@ -67,6 +113,7 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
     read: item.read,
     saved: item.saved,
     reason: picks.has(item.id) ? { code: "important_feed" } : null,
+    feeds: [item.feed],
   });
 
   /** The cursor is the last item of the page before, which may have left the list since then. */
@@ -92,8 +139,9 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
 
   const info = (feed: (typeof feeds)[number]): FeedInfo => ({
     ...feed,
-    unread: items.filter((item) => item.feed === feed.id && isListed(item) && !item.read).length,
+    checkedEvery: minutes[feed.interval ?? settings.interval],
   });
+  const present = () => feeds.filter((feed) => !removed.has(feed.id));
   const announce = () => listeners.forEach((listener) => listener());
 
   async function change<T extends { id: string }>(list: T[], id: string, values: Partial<T>) {
@@ -101,6 +149,43 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
     if (!found) return fail("not_found");
     Object.assign(found, values);
   }
+
+  async function changeFeed(id: string, values: Partial<FeedInfo>) {
+    if (removed.has(id)) return fail("not_found");
+    await change(feeds, id, values);
+    announce();
+  }
+
+  /** Whether it is new. */
+  function subscribe(id: string, title: string, site = id) {
+    const isKnown = feeds.some((feed) => feed.id === id);
+    if (!isKnown) feeds.push(sampleFeed(id, title, { site }));
+    return removed.delete(id) || !isKnown;
+  }
+
+  function addFeed(url: URL) {
+    const id = feeds.find((feed) => feed.site === `${url.origin}/`)?.id ?? `${url.origin}/`;
+    subscribe(id, url.hostname);
+    announce();
+    return info(feeds.find((feed) => feed.id === id)!);
+  }
+
+  /** Runs a change of the folders. Those throw a code, which rejects here. */
+  async function changeFolders<T>(run: () => T): Promise<T> {
+    listFolders();
+    const answer = run();
+    announce();
+    return answer;
+  }
+  const listFolders = () => folders.list(present().map(({ id }) => id));
+
+  function feedsIn(list: ListId): Set<string> {
+    if (list.type === "folder") return folders.feedsOf(list.id);
+    if (!present().some(({ id }) => id === list.id)) throw "not_found" satisfies ErrorCode;
+    return new Set([list.id]);
+  }
+  const listedIn = (inside: Set<string>) => items.filter((item) => isListed(item) && inside.has(item.feed));
+  const countUnread = (inside: Set<string>) => listedIn(inside).filter((item) => !item.read).length;
 
   return {
     home: async (cursor) => home(cursor),
@@ -122,7 +207,8 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
         updated: item.updated ?? null,
         isExcerpt: item.isExcerpt ?? false,
         pageError: null,
-        onlyPictures: false,
+        missing: null,
+        sources: [{ title: feedOf(item).title, discussion: item.discussion ?? null, points: item.points ?? null }],
         ...describe(blocks),
       };
     },
@@ -133,22 +219,14 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
       const item = items.find((entry) => entry.id === articleId);
       if (!item || describe(item.blocks).links[link] !== url) return fail("not_found");
     },
-    feeds: async () => feeds.filter((feed) => !removed.has(feed.id)).map(info),
+    feeds: async () => present().map(info),
     addFeed: async (link) => {
-      const url = URL.parse(link);
-      if (!url || !/^https?:$/.test(url.protocol)) return fail("invalid_link");
+      const url = webUrl(link);
+      if (!url) return fail("invalid_link");
       if (url.hostname === "localhost") return fail("blocked_address");
       const code = url.hostname.split(".")[0]!.replaceAll("-", "_");
       if (isErrorCode(code)) return fail(code);
-      const site = `${url.origin}/`;
-      let feed = feeds.find((entry) => entry.site === site);
-      if (!feed) {
-        feed = { id: site, title: url.hostname, site, important: false, lastError: null };
-        feeds.push(feed);
-      }
-      removed.delete(feed.id);
-      announce();
-      return info(feed);
+      return addFeed(url);
     },
     removeFeed: async (id) => {
       removed.add(id);
@@ -158,8 +236,85 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
       if (!feeds.some((feed) => feed.id === id)) return fail("not_found");
       if (removed.delete(id)) announce();
     },
-    setFeedImportant: async (id, important) => {
-      await change(feeds, id, { important });
+    setFeedImportant: (id, important) => changeFeed(id, { important }),
+    setFeedPrivate: (id, isPrivate) => changeFeed(id, { private: isPrivate }),
+    setFeedFullPage: (id, fullPage) => changeFeed(id, { fullPage }),
+    setFeedInterval: (id, interval) => changeFeed(id, { interval }),
+    renameFeed: async (id, name) => {
+      const own = feeds.find((feed) => feed.id === id)?.ownTitle ?? "";
+      const title = name?.trim();
+      return changeFeed(id, { title: title || own, named: Boolean(title) });
+    },
+    // The dialog is always accepted.
+    allowPrivateFeed: async (link) => {
+      const url = webUrl(link);
+      return url ? addFeed(url) : fail("invalid_link");
+    },
+    unread: async () => {
+      const counts: Record<string, number> = {};
+      const count = (nodes: ReturnType<typeof listFolders>) => {
+        for (const node of nodes) {
+          if (node.type === "feed") continue;
+          counts[node.id] = countUnread(folders.feedsOf(node.id));
+          count(node.children);
+        }
+      };
+      count(listFolders());
+      const own = present().map(({ id }) => [id, countUnread(new Set([id]))]);
+      return { feeds: Object.fromEntries(own), folders: counts, unchecked: 0 };
+    },
+    search: async (query, cursor) => ({
+      ...page(cursor, (item) => (item.saved || !removed.has(item.feed)) && matches(item, query)),
+      indexing: false,
+    }),
+    findPodcasts: async (text) => {
+      const wanted = text.trim().toLowerCase();
+      return podcasts.filter(({ title, author }) => wanted && `${title}\n${author}`.toLowerCase().includes(wanted));
+    },
+    starterTopics: async () => structuredClone(topics),
+    addStarter: async (ids, languages) => {
+      const wanted = topics.filter(({ id }) => ids.includes(id)).flatMap((topic) => topic.feeds)
+        .filter(({ language }) => languages.includes(language));
+      const added = wanted.filter(({ title }) => subscribe(`starter:${title}`, title, "https://starter.example/"));
+      announce();
+      return added.length;
+    },
+    // As if a file with these was chosen. One is there already, and one has a bad address.
+    importFeeds: async () => {
+      const added = ["Imported One", "Imported Two"].filter((title) =>
+        subscribe(`imported:${title}`, title, "https://imported.example/"));
+      announce();
+      return { added: added.length, present: 3 - added.length, skipped: 1 };
+    },
+    exportFeeds: async (includePrivate) => ({
+      leftOut: includePrivate ? 0 : present().filter((feed) => feed.private).length,
+    }),
+    openDiscussion: async (articleId, source, url) => {
+      const item = items.find((entry) => entry.id === articleId);
+      if (source !== 0 || !item?.discussion || item.discussion !== url) return fail("not_found");
+    },
+    folders: async () => listFolders(),
+    createFolder: (parent, name) => changeFolders(() => folders.create(parent, name)),
+    renameFolder: (id, name) => changeFolders(() => folders.rename(id, name)),
+    moveNode: (id, folder, before) => changeFolders(() => folders.move(id, folder, before)),
+    removePlace: (id) => changeFolders(() => folders.removePlace(id)),
+    removeFolder: (id) => changeFolders(() => folders.removeFolder(id)),
+    restoreFolder: (id) => changeFolders(() => folders.restoreFolder(id)),
+    articlesIn: async (list, cursor) => {
+      const inside = feedsIn(list);
+      return page(cursor, (item) => isListed(item) && inside.has(item.feed));
+    },
+    doneAll: async (list) => {
+      const done = listedIn(feedsIn(list));
+      done.forEach((item) => (item.done = true));
+      const at = new Date().toISOString();
+      doneTogether.set(at, [...(doneTogether.get(at) ?? []), ...done]);
+      announce();
+      return { at, count: done.length };
+    },
+    undoDoneAll: async (at) => {
+      doneTogether.get(at)?.forEach((item) => (item.done = false));
+      doneTogether.delete(at);
       announce();
     },
     refresh: async () => announce(),
@@ -181,6 +336,12 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
       listeners.add(callback);
       return () => listeners.delete(callback);
     },
+    // As in a stable app that has the newest version.
+    updateInfo: async () => updateInfo,
+    checkForUpdates: async () => updateInfo,
+    restartToUpdate: () => Promise.reject("unavailable"),
+    onUpdateChanged: () => () => {},
+    onCheckUpdatesChosen: () => () => {},
   };
 }
 

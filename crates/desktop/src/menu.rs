@@ -3,15 +3,24 @@
 use feedstone_core::settings::Language;
 use serde::Deserialize;
 use tauri::{
-    AppHandle, Builder, Runtime,
-    menu::{AboutMetadata, Menu, PredefinedMenuItem as Item, Submenu, WINDOW_SUBMENU_ID},
+    AppHandle, Builder, Emitter, Manager, Runtime,
+    menu::{
+        AboutMetadata, Menu, MenuEvent, MenuItem, PredefinedMenuItem as Item, Submenu,
+        WINDOW_SUBMENU_ID,
+    },
 };
+
+use crate::{channel::Channel, window::MAIN};
+
+/// The ID of "Check for updates".
+const CHECK_UPDATES: &str = "check-updates";
 
 /// The part "menu" of the language files.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Texts {
     about: String,
+    check_updates: String,
     services: String,
     hide: String,
     hide_others: String,
@@ -89,7 +98,19 @@ pub fn translate<R: Runtime>(app: &AppHandle<R>, language: Language) -> tauri::R
     Ok(())
 }
 
-/// Only standard items: the system gives them their shortcuts and does the work. The ID of the menu
+/// The UI does what was chosen, because it shows how that goes.
+pub fn chosen<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
+    if event.id() != CHECK_UPDATES {
+        return;
+    }
+    if let Some(window) = app.get_webview_window(MAIN) {
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+    let _ = app.emit("check-updates-chosen", ());
+}
+
+/// Mostly standard items: the system gives them their shortcuts and does the work. The ID of the menu
 /// is the code of its language.
 fn menu<R: Runtime>(app: &AppHandle<R>, code: &str) -> tauri::Result<Menu<R>> {
     let texts = texts(code);
@@ -117,6 +138,11 @@ fn menu<R: Runtime>(app: &AppHandle<R>, code: &str) -> tauri::Result<Menu<R>> {
             &Item::quit(app, Some(&texts.quit))?,
         ],
     )?;
+    if Channel::of(app.config()).has_updates() {
+        let check =
+            MenuItem::with_id(app, CHECK_UPDATES, &texts.check_updates, true, None::<&str>)?;
+        app_menu.insert(&check, 1)?;
+    }
     let edit = Submenu::with_items(
         app,
         &texts.edit,

@@ -10,6 +10,7 @@ mod nesting;
 mod paywall;
 mod scan;
 pub mod tags;
+pub(crate) mod words;
 
 pub use dom_smoothie::dom_query::{Document, NodeId};
 use serde::{Deserialize, Serialize};

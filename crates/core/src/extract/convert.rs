@@ -8,6 +8,7 @@ use std::rc::Rc;
 use dom_smoothie::dom_query::{Element, NodeRef};
 use url::Url;
 
+use super::metadata::without_login;
 use super::scan::{Scanner, Token, closes_all};
 use super::{Document, NodeId, parse_page};
 use crate::blocks::{Block, BlockKind, Cell, Inline, VideoRef, drop_spare_room, number};
@@ -779,7 +780,7 @@ impl Converter<'_> {
             .find_map(|child| pick(&*child.element_ref()?))
     }
 
-    /// A link that is safe to give out: http, https or mailto.
+    /// A link that is safe to give out: http, https or mailto, and without a login.
     fn resolve(&self, link: &str) -> Option<Url> {
         let link = link.trim();
         if link.is_empty() {
@@ -792,7 +793,7 @@ impl Converter<'_> {
             return None;
         }
         let url = self.base.join(link).ok()?;
-        matches!(url.scheme(), "http" | "https" | "mailto").then_some(url)
+        matches!(url.scheme(), "http" | "https" | "mailto").then(|| without_login(url))
     }
 
     /// The same for something to load, so without mailto.

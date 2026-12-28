@@ -1,7 +1,7 @@
 import { expect, test, vi } from "vitest";
 import { createSampleApi } from "./sample";
 import { type SampleArticle, sampleArticles } from "./sample-articles";
-import type { Block, BlockKind, Inline, VideoRef } from "./types";
+import type { Block, BlockKind, Inline, TreeNode, VideoRef } from "./types";
 
 /** Every block, inline and kind name in an article, however deeply nested. */
 function names(blocks: Block[]): string[] {
@@ -171,4 +171,156 @@ test("settings are kept and clamped like in Rust", async () => {
   const saved = await api.saveSettings(settings);
   expect(saved.reader).toMatchObject({ size: 26, width: 48, spacing: 2 });
   expect(await api.settings()).toEqual(saved);
+});
+
+/** The tree as text: folders with what they hold, and feeds by their ID. */
+const outline = (nodes: TreeNode[]): unknown[] =>
+  nodes.map((node) => (node.type === "feed" ? node.feedId : { [node.name]: outline(node.children) }));
+const cardsOf = (page: { items: { id: string }[] }) => page.items.map(({ id }) => id);
+
+test("folders can be made, renamed, moved, removed and restored", async () => {
+  const api = createSampleApi();
+  const before = outline(await api.folders());
+  const callback = vi.fn();
+  api.onArticlesChanged(callback);
+  const outer = await api.createFolder(null, " Outer ");
+  const inner = await api.createFolder(outer, "Inner");
+  await api.moveNode("desk", inner, null);
+  await api.renameFolder(inner, "Renamed");
+  expect(outline(await api.folders())).toContainEqual({ Outer: [{ Renamed: ["desk"] }] });
+  expect(callback).toHaveBeenCalledTimes(4);
+  await api.moveNode("cafe", inner, "desk");
+  expect(outline(await api.folders())).toContainEqual({ Outer: [{ Renamed: ["cafe", "desk"] }] });
+
+  const full = await api.folders();
+  await api.removeFolder(inner);
+  expect(outline(await api.folders())).toContainEqual({ Outer: ["cafe", "desk"] });
+  await api.restoreFolder(inner);
+  expect(await api.folders()).toEqual(full);
+  await expect(api.restoreFolder(inner)).rejects.toBe("not_found");
+  await api.removeFolder(outer);
+  await api.removeFolder(inner);
+  expect(outline(await api.folders())).toHaveLength(before.length);
+});
+
+test("a change of folders that makes no sense is refused", async () => {
+  const api = createSampleApi();
+  const outer = await api.createFolder(null, "Outer");
+  const inner = await api.createFolder(outer, "Inner");
+  const before = await api.folders();
+  await expect(api.createFolder(null, " ")).rejects.toBe("not_allowed");
+  await expect(api.renameFolder(outer, "")).rejects.toBe("not_allowed");
+  await expect(api.moveNode(outer, inner, null)).rejects.toBe("not_allowed");
+  await expect(api.moveNode(outer, outer, null)).rejects.toBe("not_allowed");
+  await expect(api.removePlace("desk")).rejects.toBe("not_allowed");
+  await expect(api.createFolder("nothing", "a")).rejects.toBe("not_found");
+  await expect(api.moveNode("nothing", null, null)).rejects.toBe("not_found");
+  await expect(api.moveNode("desk", "nothing", null)).rejects.toBe("not_found");
+  await expect(api.moveNode("desk", null, inner)).rejects.toBe("not_found");
+  expect(await api.folders()).toEqual(before);
+});
+
+test("a feed can stand in two folders, and leaves all of them when it is removed", async () => {
+  const api = createSampleApi();
+  const places = (nodes: TreeNode[]): string[] =>
+    nodes.flatMap((node) => (node.type === "folder" ? places(node.children) : node.feedId === "query" ? [node.id] : []));
+  const [first, second, ...others] = places(await api.folders());
+  expect(second).toBeDefined();
+  expect(others).toEqual([]);
+  await api.removeFeed("query");
+  expect(places(await api.folders())).toEqual([]);
+  await api.restoreFeed("query");
+  expect(places(await api.folders())).toEqual([first, second]);
+  await api.removePlace(first!);
+  expect(places(await api.folders())).toEqual([second]);
+});
+
+test("a list has the articles of a feed or a folder, and its counts agree", async () => {
+  const api = createSampleApi();
+  const folder = (await api.folders()).find((node) => node.type === "folder")!;
+  const list = { type: "folder", id: folder.id } as const;
+  const { items } = await api.articlesIn(list, null);
+  const unread = await api.unread();
+  expect(items.length).toBeGreaterThan(5);
+  expect(unread.folders[folder.id]).toBe(items.length);
+  const feed = { type: "feed", id: items[0]!.feeds[0]! } as const;
+  const own = await api.articlesIn(feed, null);
+  expect(own.items.every((card) => card.feeds.includes(feed.id))).toBe(true);
+  expect(unread.feeds[feed.id]).toBe(own.items.length);
+
+  const { at, count } = await api.doneAll(list);
+  expect(count).toBe(items.length);
+  expect((await api.articlesIn(list, null)).items).toEqual([]);
+  expect((await api.unread()).folders[folder.id]).toBe(0);
+  await api.undoDoneAll(at);
+  expect(cardsOf(await api.articlesIn(list, null))).toEqual(cardsOf({ items }));
+  await expect(api.articlesIn({ type: "feed", id: "nothing" }, null)).rejects.toBe("not_found");
+  await expect(api.doneAll({ type: "folder", id: "nothing" })).rejects.toBe("not_found");
+});
+
+test("search finds words in titles and texts, also in what is done", async () => {
+  const api = createSampleApi();
+  const { id, title } = (await api.home(null)).rest[0]!;
+  await api.setDone(id, true);
+  expect(cardsOf(await api.search(title.toUpperCase(), null))).toContain(id);
+  expect((await api.search("zzzz nothing", null)).items).toEqual([]);
+  expect((await api.search("  ", null)).items).toEqual([]);
+});
+
+test("the choices for a feed are kept", async () => {
+  const api = createSampleApi();
+  const desk = async () => (await api.feeds()).find(({ id }) => id === "desk")!;
+  expect(await desk()).toMatchObject({ checkedEvery: 30, interval: null });
+  await api.setFeedPrivate("desk", true);
+  await api.setFeedFullPage("desk", true);
+  await api.setFeedInterval("desk", "h12");
+  await api.renameFeed("desk", " Mine ");
+  expect(await desk()).toMatchObject({
+    private: true, fullPage: true, interval: "h12", checkedEvery: 720, title: "Mine", ownTitle: "Desk Software", named: true,
+  });
+  await api.setFeedInterval("desk", null);
+  await api.saveSettings({ ...(await api.settings()), interval: "h1" });
+  await api.renameFeed("desk", null);
+  expect(await desk()).toMatchObject({ interval: null, checkedEvery: 60, title: "Desk Software", named: false });
+  await expect(api.renameFeed("nothing", "a")).rejects.toBe("not_found");
+});
+
+test("feeds come from starter lists, podcasts, files and the own network", async () => {
+  const api = createSampleApi();
+  const count = async () => (await api.feeds()).length;
+  const before = await count();
+  const topics = await api.starterTopics();
+  const wanted = topics[0]!.feeds.filter(({ language }) => language === "es").length;
+  expect(await api.addStarter([topics[0]!.id], ["es"])).toBe(wanted);
+  expect(await api.addStarter([topics[0]!.id], ["es"])).toBe(0);
+  expect(await count()).toBe(before + wanted);
+
+  const [podcast] = await api.findPodcasts("radio");
+  expect(await api.addFeed(podcast!.link)).toMatchObject({ named: false });
+  expect(await api.findPodcasts("zzzz")).toEqual([]);
+
+  const imported = (await api.importFeeds())!;
+  expect(imported.added).toBeGreaterThan(0);
+  expect(await count()).toBe(before + wanted + 1 + imported.added);
+  expect(await api.importFeeds()).toMatchObject({ added: 0 });
+  const hidden = (await api.feeds()).filter((feed) => feed.private).length;
+  expect(hidden).toBeGreaterThan(0);
+  expect(await api.exportFeeds(false)).toEqual({ leftOut: hidden });
+  expect(await api.exportFeeds(true)).toEqual({ leftOut: 0 });
+
+  expect(await api.allowPrivateFeed("http://nas.example:8080/feed")).toMatchObject({ title: "nas.example" });
+  await expect(api.allowPrivateFeed("nonsense")).rejects.toBe("invalid_link");
+});
+
+test("a discussion opens by its position and address", async () => {
+  const api = createSampleApi();
+  const views = await Promise.all(sampleArticles.map(({ id }) => api.openArticle(id, true)));
+  const { id, sources } = views.find((view) => view.sources[0]!.points)!;
+  const { discussion } = sources[0]!;
+  await expect(api.openDiscussion(id, 0, discussion!)).resolves.toBeUndefined();
+  await expect(api.openDiscussion(id, 1, discussion!)).rejects.toBe("not_found");
+  await expect(api.openDiscussion(id, 0, "https://other.example/")).rejects.toBe("not_found");
+  // Some have no points, and most no discussion.
+  expect(views.some((view) => view.sources[0]!.discussion && view.sources[0]!.points === null)).toBe(true);
+  expect(views.some((view) => view.sources[0]!.discussion === null)).toBe(true);
 });

@@ -4,14 +4,14 @@ mod common;
 
 use common::{TestStore, url};
 use feedstone_core::blocks::{Block, BlockKind};
-use feedstone_core::extract::metadata::{ArticleDate, Metadata, Origin, Sourced};
+use feedstone_core::extract::metadata::{ArticleDate, Origin, Sourced};
 use feedstone_core::extract::tags::clean_tags;
 use feedstone_core::home::{Cursor, Home, PAGE, Page, Reason};
 use feedstone_core::settings::{
-    Background, Font, Language, Layout, ReaderSettings, Settings, Theme,
+    Background, Font, Interval, Language, Layout, ReaderSettings, ReadingLanguage, Settings, Theme,
 };
 use feedstone_core::store::{
-    ArticleSummary, FeedError, FeedInfo, FetchState, NewItem, Saved, Store, StoreError,
+    ArticleSummary, FeedError, FetchState, NewItem, NewPage, Saved, Store, StoreError,
 };
 use jiff::civil::{Date, date};
 use jiff::{SignedDuration, Timestamp};
@@ -44,9 +44,14 @@ impl TestStore {
     /// Saves a page with nothing but this, for the entry that is stored.
     fn load_page(&self, id: Uuid, blocks: Vec<Block>, text: String) {
         let entry = self.store.article(id).unwrap().unwrap().feed_version;
-        let saved = self
-            .store
-            .save_page(id, entry, Metadata::default(), vec![], blocks, text);
+        let saved = self.store.save_page(
+            id,
+            NewPage {
+                blocks,
+                text,
+                ..common::page(entry)
+            },
+        );
         saved.unwrap();
     }
 
@@ -80,11 +85,6 @@ impl TestStore {
 
     fn done(&self, id: Uuid) {
         self.store.set_done(id, true).unwrap();
-    }
-
-    fn info(&self, feed: Uuid) -> FeedInfo {
-        let infos = self.store.feed_infos().unwrap();
-        infos.into_iter().find(|one| one.feed.id == feed).unwrap()
     }
 }
 
@@ -631,11 +631,13 @@ fn an_article_is_an_excerpt_only_while_it_shows_one() {
         let version = t.store.article(id).unwrap().unwrap().feed_version;
         let saved = t.store.save_page(
             id,
-            version,
-            page.metadata,
-            page.tags,
-            page.blocks,
-            page.text,
+            NewPage {
+                metadata: page.metadata,
+                tags: page.tags,
+                blocks: page.blocks,
+                text: page.text,
+                ..common::page(version)
+            },
         );
         saved.unwrap();
     };
@@ -1076,9 +1078,10 @@ fn a_feed_has_what_the_ui_shows() {
     assert_eq!((&info.feed.url, &*info.feed.title), (&link, "A"));
     assert_eq!(info.site, Some(site));
     assert_eq!(
-        (info.unread, info.important, info.last_error),
-        (2, false, None)
+        (t.store.unread().unwrap().feeds[&feed], info.important),
+        (2, false)
     );
+    assert_eq!(info.last_error, None);
     assert_eq!(t.info(t.feed("b")).site, None);
 
     let failed = |last_error| FetchState {
@@ -1151,6 +1154,9 @@ fn changed_settings() -> Settings {
             spacing: 1.5,
             background: Background::Sepia,
         },
+        check_updates: false,
+        reading: vec![ReadingLanguage::Es],
+        interval: Interval::H3,
     }
 }
 
@@ -1170,6 +1176,9 @@ fn settings_have_the_form_of_the_contract() {
         "language": "pt", "theme": "dark", "layout": "three_panes",
         "reader": { "font": "serif_alt", "size": 20.0, "width": 70.0, "spacing": 1.5,
             "background": "sepia" },
+        "check_updates": false,
+        "reading": ["es"],
+        "interval": "h3",
     });
     assert_eq!(json, expected);
 }

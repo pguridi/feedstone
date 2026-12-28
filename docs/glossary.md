@@ -20,3 +20,4 @@ Use these words in code, docs and the interface.
 | Done | Finished with; leaves both lists. Different from read, which only means opened |
 | Digest | The daily briefing at the top of Home |
 | Summary | A short version of one article |
+| Channel | Where an app gets its updates: stable or dev. Each is an app of its own. A build from your own computer is local, and has none |

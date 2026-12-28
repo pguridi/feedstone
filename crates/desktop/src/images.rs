@@ -141,6 +141,9 @@ mod tests {
             let item = NewItem {
                 is_excerpt: false,
                 lacks_pictures: false,
+                discussion: None,
+                points: None,
+                origin: None,
                 feed_id: store.add_feed(&feed, "A", None).unwrap(),
                 item_key: "a".into(),
                 link: None,

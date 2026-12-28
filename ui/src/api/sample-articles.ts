@@ -12,18 +12,26 @@ export type SampleArticle = {
   language: string;
   tags: string[];
   isExcerpt?: boolean;
+  discussion?: string;
+  points?: number;
   blocks: Block[];
 };
 
-export const sampleFeeds: Omit<FeedInfo, "unread">[] = [
-  { id: "query", title: "Query Plan", site: "https://query-plan.example/", important: true, lastError: null },
-  { id: "lowlevel", title: "Lowlevel Notes", site: "https://lowlevel.example/", important: true, lastError: null },
-  { id: "desk", title: "Desk Software", site: "https://desk.example/", important: false, lastError: "timeout" },
-  { id: "cuaderno", title: "Cuaderno de Código", site: "https://cuaderno.example/", important: true, lastError: null },
-  { id: "faro", title: "El Faro Técnico", site: "https://faro.example/", important: false, lastError: null },
-  { id: "cafe", title: "Café com Bytes", site: "https://cafe.example/", important: true, lastError: null },
-  { id: "oficina", title: "Oficina Digital", site: "https://oficina.example/", important: false, lastError: null },
-  { id: "daftar", title: "دفتر البرمجة", site: "https://daftar.example/", important: false, lastError: null },
+export const sampleFeed = (id: string, title: string, changes: Partial<FeedInfo> = {}): FeedInfo => ({
+  id, title, ownTitle: title, named: false, site: `https://${id}.example/`, important: false, private: false,
+  fullPage: false, canLoadPages: true, interval: null, checkedEvery: 30, pausedUntil: null, lastError: null,
+  ...changes,
+});
+
+export const sampleFeeds: FeedInfo[] = [
+  sampleFeed("query", "Query Plan", { site: "https://query-plan.example/", important: true }),
+  sampleFeed("lowlevel", "Lowlevel Notes", { important: true, interval: "h3" }),
+  sampleFeed("desk", "Desk Software", { lastError: "timeout" }),
+  sampleFeed("cuaderno", "Cuaderno de Código", { important: true, canLoadPages: false }),
+  sampleFeed("faro", "El Faro Técnico", { named: true, ownTitle: "Faro" }),
+  sampleFeed("cafe", "Café com Bytes", { important: true, fullPage: true }),
+  sampleFeed("oficina", "Oficina Digital", { private: true }),
+  sampleFeed("daftar", "دفتر البرمجة"),
 ];
 
 type Text = string | Inline | (string | Inline)[];
@@ -187,6 +195,9 @@ export const sampleArticles: SampleArticle[] = pools.flatMap(([language, seeds],
     authors,
     date: hoursAgo(1 + i * i * 1.3 + pool * 0.4),
     ...(updatedHoursAgo !== undefined && { updated: hoursAgo(updatedHoursAgo) }),
+    // The first ones of each language are talked about, one without points.
+    ...(i < 2 && { discussion: `https://talk.example/${language}-${i + 1}` }),
+    ...(i < 1 && { points: 1234 }),
     blocks: number(blocks),
   })),
 );

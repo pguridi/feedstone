@@ -699,3 +699,47 @@ async fn cookies_and_the_referring_page_are_never_sent() {
         assert!(!request.headers.contains_key("referer"));
     }
 }
+
+#[tokio::test]
+async fn a_fetcher_for_https_refuses_http_also_after_a_redirect() {
+    let server = serving(redirect_to("http://1.1.1.1/file")).await;
+    let fetcher = allowing_server(&server).https_only(Duration::from_secs(5));
+    for url in ["http://1.1.1.1/", &server.uri()] {
+        let error = error_for(&fetcher, url).await;
+        assert_eq!(error, Some(FetchError::BadScheme), "{url}");
+    }
+}
+
+#[tokio::test]
+async fn a_fetcher_for_https_has_its_own_time_limit() {
+    let slow = ResponseTemplate::new(200).set_delay(Duration::from_secs(5));
+    let server = serving(slow).await;
+    let fetcher = allowing_server(&server).https_only(Duration::from_millis(100));
+    let error = error_for(&fetcher, &server.uri()).await;
+    assert_eq!(error, Some(FetchError::Timeout));
+}
+
+#[tokio::test]
+async fn a_private_address_gives_the_host_and_port_that_would_be_asked() {
+    let fetcher = Fetcher::new(HashSet::new());
+    for (link, expected) in [
+        ("http://127.0.0.1:8080/feed", Some(("127.0.0.1", 8080))),
+        (
+            "https://user:secret@192.168.1.2/feed",
+            Some(("192.168.1.2", 443)),
+        ),
+        ("http://[::1]:8080/", Some(("[::1]", 8080))),
+        ("http://localhost/", Some(("localhost", 80))),
+        // Other spellings of the same address.
+        ("http://2130706433/", Some(("127.0.0.1", 80))),
+        ("http://1.1.1.1/", None),
+        ("http://[2606:4700::1111]/", None),
+        ("file:///etc/passwd", None),
+        ("ftp://127.0.0.1/", None),
+        ("http://nothing.invalid/", None),
+    ] {
+        let found = fetcher.private_host(&link.parse().unwrap()).await;
+        let expected = expected.map(|(host, port)| (host.to_owned(), port));
+        assert_eq!(found, expected, "{link}");
+    }
+}

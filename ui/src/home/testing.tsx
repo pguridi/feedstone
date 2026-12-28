@@ -5,7 +5,7 @@ import { afterEach, beforeAll, vi } from "vitest";
 import type { Api, Card, FeedInfo, Home } from "../api";
 import { ApiContext } from "../api/context";
 import { createSampleApi } from "../api/sample";
-import { type SampleArticle, sampleArticles } from "../api/sample-articles";
+import { type SampleArticle, sampleArticles, sampleFeed } from "../api/sample-articles";
 import i18n from "../i18n";
 import { Main } from "./Main";
 
@@ -137,7 +137,7 @@ export function manyArticles(count: number): SampleArticle[] {
 export function card(id: string, changes: Partial<Card> = {}): Card {
   return {
     id, title: `Title ${id}`, site: "A site", author: null, date: "2026-01-01T00:00:00Z", tags: [],
-    read: false, saved: false, reason: null, ...changes,
+    read: false, saved: false, reason: null, feeds: ["f"], ...changes,
   };
 }
 
@@ -158,6 +158,5 @@ export function pagedHome(count: number, size: number): Api["home"] {
   };
 }
 
-export function feed(changes: Partial<FeedInfo> = {}): FeedInfo {
-  return { id: "f", title: "A feed", site: null, important: true, unread: 0, lastError: null, ...changes };
-}
+export const feed = (changes: Partial<FeedInfo> = {}): FeedInfo =>
+  sampleFeed("f", "A feed", { site: null, important: true, ...changes });
