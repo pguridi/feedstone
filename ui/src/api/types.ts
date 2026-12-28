@@ -254,10 +254,6 @@ export type Podcast = { title: string, author: string,
  */
 link: string, };
 
-export type StarterTopic = { id: string, feeds: Array<StarterFeed>, };
-
-export type StarterFeed = { title: string, language: ReadingLanguage, };
-
 export type ImportReport = { added: number, present: number, skipped: number, };
 
 export type ExportReport = { 

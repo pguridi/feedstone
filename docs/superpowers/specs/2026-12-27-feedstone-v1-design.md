@@ -135,7 +135,7 @@ Outside plugins are not loaded in v1. **[call]** The plan for them:
 - Substack's terms ban scraping, so only its feed is used; full-page fetching is off there.
 - OPML import and export, with folders as deep as the file has them, up to 32 levels. This is v1's only sharing feature.
 - **Private feeds** (such as paid podcasts with a token in the URL) are supported. Their URLs are treated as secrets: redacted from logs, never in shareable data, and left out of OPML exports unless the user includes them. Likely tokens are detected, and the user can mark any feed private. **[call]**
-- **Starter lists:** on first run the user picks topics and is subscribed to a bundled list of good public feeds for each, in the languages they read.
+- **First run:** the user picks topics and follows the feeds that the catalogue offers for each, about two for each language that they read. No site is asked before they press Start. "See all feeds" opens Discover.
 
 Fetching continues in the menu bar after the window closes. Gaps while the Mac is off are accepted.
 - Closing the window hides it, and its icon leaves the Dock. The setting "Keep running" is on at first; without it, closing ends the app. Cmd+Q always does.
@@ -334,4 +334,4 @@ See [the roadmap](../../roadmap.md). Phase 1 must be usable every day by itself.
 
 ## 18. Left to the builder
 
-Exact schema, component structure, ranking weights, topic list contents, starter feeds, and visual detail within section 11.
+Exact schema, component structure, ranking weights, topic list contents, the feeds of the first run, and visual detail within section 11.
