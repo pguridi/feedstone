@@ -10,18 +10,24 @@ use jiff::Timestamp;
 use jiff::fmt::rfc2822::DateTimeParser;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::header::{
-    CONTENT_ENCODING, CONTENT_TYPE, ETAG, HeaderMap, HeaderName, IF_MODIFIED_SINCE, IF_NONE_MATCH,
-    LAST_MODIFIED, LOCATION, RETRY_AFTER,
+    ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_RANGE, CONTENT_TYPE, ETAG, HeaderMap, HeaderName,
+    IF_MODIFIED_SINCE, IF_NONE_MATCH, IF_RANGE, LAST_MODIFIED, LOCATION, RANGE, RETRY_AFTER,
 };
-use reqwest::{Client, ClientBuilder, redirect};
+use reqwest::{Client, ClientBuilder, RequestBuilder, redirect};
+use tokio::time::{Instant, timeout_at};
 use url::{Host, Url};
 
-use super::{FetchError, Request, Response, is_private_ip, is_public, is_web};
+use super::{
+    FetchError, PartFault, PartRequest, PartResponse, Request, Response, is_private_ip, is_public,
+    is_web,
+};
 
 const USER_AGENT: &str = "feedstone/0.1";
 /// For the whole fetch: every redirect, and reading the body.
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REDIRECTS: usize = 5;
+/// Podcasts often go through several counters.
+const MAX_PART_REDIRECTS: usize = 10;
 /// The longest wait that is reported, about 136 years.
 const FOREVER: Duration = Duration::from_secs(u32::MAX as u64);
 /// How much of a page is searched for its encoding.
@@ -88,9 +94,73 @@ impl Fetcher {
 
     /// Fetches anything, as the bytes that arrived, under the same rules.
     pub async fn get_bytes(&self, req: Request) -> Result<Response<Vec<u8>>, FetchError> {
-        tokio::time::timeout(self.timeout, self.follow(req))
+        let add = |url: &Url, mut request: RequestBuilder| {
+            // They describe the copy of the site that was asked. Another site must not learn
+            // them, and could wrongly answer that nothing changed.
+            if url.origin() == req.url.origin() {
+                if let Some(etag) = &req.etag {
+                    request = request.header(IF_NONE_MATCH, etag);
+                }
+                if let Some(last_modified) = &req.last_modified {
+                    request = request.header(IF_MODIFIED_SINCE, last_modified);
+                }
+            }
+            request
+        };
+        let fetch = async {
+            let (url, response) = self.follow(&req.url, MAX_REDIRECTS, add).await?;
+            read(url, response, req.max_bytes).await
+        };
+        tokio::time::timeout(self.timeout, fetch)
             .await
             .unwrap_or(Err(FetchError::Timeout))
+    }
+
+    /// Fetches a part of a file under the same rules, except that it follows more redirects. A status
+    /// other than 206 comes without a body, which is not read.
+    pub async fn get_part(&self, req: PartRequest) -> Result<PartResponse, FetchError> {
+        let deadline = Instant::now() + self.timeout;
+        let last = req.start.saturating_add((req.len as u64).saturating_sub(1));
+        let if_range = req.if_range.as_ref().filter(|tag| !tag.starts_with("W/"));
+        let add = |url: &Url, request: RequestBuilder| {
+            let request = request
+                // The places in a compressed file would be others.
+                .header(ACCEPT_ENCODING, "identity")
+                .header(RANGE, format!("bytes={}-{last}", req.start));
+            match if_range {
+                // As in `get_bytes`, only for the site that gave it.
+                Some(tag) if url.origin() == req.url.origin() => request.header(IF_RANGE, tag),
+                _ => request,
+            }
+        };
+        let (final_url, response) =
+            timeout_at(deadline, self.follow(&req.url, MAX_PART_REDIRECTS, add))
+                .await
+                .unwrap_or(Err(FetchError::Timeout))?;
+        let headers = response.headers();
+        let mut part = PartResponse {
+            final_url,
+            status: response.status().as_u16(),
+            total: None,
+            etag: header(headers, ETAG).map(str::to_owned),
+            bytes: Vec::new(),
+            fault: None,
+            retry_after: header(headers, RETRY_AFTER).and_then(wait),
+        };
+        if part.status == 206 {
+            part.total = total(headers, req.start, last);
+            part.fault = match part.total {
+                Some(total) => {
+                    // At most `len`, because `total` checked the range.
+                    let length = (last.min(total - 1) - req.start + 1) as usize;
+                    read_part(response, length, deadline, &mut part.bytes)
+                        .await
+                        .err()
+                }
+                None => Some(PartFault::Unfit),
+            };
+        }
+        Ok(part)
     }
 
     /// The host and port of an address on a private network, as `Store::allow_host` takes them. `None`
@@ -111,24 +181,21 @@ impl Fetcher {
         is_private.then_some(place)
     }
 
-    async fn follow(&self, req: Request) -> Result<Response<Vec<u8>>, FetchError> {
-        let mut url = req.url.clone();
-        for _ in 0..=MAX_REDIRECTS {
-            let mut request = self.client_for(&url)?.get(url.clone());
-            // They describe the copy of the site that was asked. Another site must not learn
-            // them, and could wrongly answer that nothing changed.
-            if url.origin() == req.url.origin() {
-                if let Some(etag) = &req.etag {
-                    request = request.header(IF_NONE_MATCH, etag);
-                }
-                if let Some(last_modified) = &req.last_modified {
-                    request = request.header(IF_MODIFIED_SINCE, last_modified);
-                }
-            }
+    /// Asks an address and those that it redirects to, and gives the last one with its answer. `add`
+    /// completes the request for each.
+    async fn follow(
+        &self,
+        first: &Url,
+        max_redirects: usize,
+        add: impl Fn(&Url, RequestBuilder) -> RequestBuilder,
+    ) -> Result<(Url, reqwest::Response), FetchError> {
+        let mut url = first.clone();
+        for _ in 0..=max_redirects {
+            let request = add(&url, self.client_for(&url)?.get(url.clone()));
             let response = request.send().await.map_err(fetch_error)?;
             let status = response.status().as_u16();
             if !matches!(status, 301 | 302 | 303 | 307 | 308) {
-                return read(url, response, req.max_bytes).await;
+                return Ok((url, response));
             }
             // Accents may arrive unescaped, which `HeaderValue::to_str` would refuse.
             url = response
@@ -254,6 +321,54 @@ async fn read(
         last_modified: owned(LAST_MODIFIED),
         retry_after: header(headers, RETRY_AFTER).and_then(wait),
     })
+}
+
+/// The length of the whole file, if the answer says that it holds just the bytes from `start` to `last`
+/// of it, or to its end.
+fn total(headers: &HeaderMap, start: u64, last: u64) -> Option<u64> {
+    if is_compressed(headers) {
+        return None;
+    }
+    let (range, total) = header(headers, CONTENT_RANGE)?
+        .strip_prefix("bytes ")?
+        .split_once('/')?;
+    let (from, to) = range.split_once('-')?;
+    let total = number(total)?;
+    let is_fit = number(from)? == start && start < total && number(to)? == last.min(total - 1);
+    is_fit.then_some(total)
+}
+
+/// Digits only: `parse` would also take a sign.
+fn number(text: &str) -> Option<u64> {
+    text.bytes()
+        .all(|c| c.is_ascii_digit())
+        .then(|| text.parse().ok())?
+}
+
+/// Adds exactly `length` bytes to `bytes`. After an error, those that came before it are there.
+async fn read_part(
+    mut response: reqwest::Response,
+    length: usize,
+    deadline: Instant,
+    bytes: &mut Vec<u8>,
+) -> Result<(), PartFault> {
+    bytes.reserve_exact(length);
+    let next = async |response: &mut reqwest::Response| {
+        let chunk = timeout_at(deadline, response.chunk()).await;
+        let chunk = chunk.map_or(Err(FetchError::Timeout), |chunk| chunk.map_err(fetch_error));
+        chunk.map_err(PartFault::Broken)
+    };
+    while let Some(chunk) = next(&mut response).await? {
+        let fitting = chunk.len().min(length - bytes.len());
+        bytes.extend_from_slice(&chunk[..fitting]);
+        if fitting < chunk.len() {
+            return Err(PartFault::Unfit);
+        }
+    }
+    match bytes.len() == length {
+        true => Ok(()),
+        false => Err(PartFault::Broken(FetchError::Network)),
+    }
 }
 
 fn is_compressed(headers: &HeaderMap) -> bool {
