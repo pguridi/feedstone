@@ -643,13 +643,14 @@ fn a_followed_feed_that_waits_for_an_answer_never_takes_the_place() {
 // A new owner of the address
 
 impl TestStore {
-    /// Since when the address may have another owner.
-    fn owner(&self, feed: Uuid) -> Option<String> {
-        let sql = "SELECT new_owner_at FROM feed WHERE id = ?1";
-        let owner = self
-            .sql()
-            .query_row(sql, [feed.as_bytes()], |row| row.get(0));
-        owner.unwrap()
+    /// A stopped feed, and another that stopped too. The user follows that one or has removed it.
+    fn two_stopped(&self, was_there: bool) -> (Uuid, Uuid) {
+        let (dead, new) = (self.dead(), self.new_feed("new"));
+        self.stop(new, days_ago(1));
+        if !was_there {
+            self.store.remove_feed(new).unwrap();
+        }
+        (dead, new)
     }
 
     fn set_owner(&self, feed: Uuid, at: &str) {
@@ -668,14 +669,9 @@ fn undo_takes_back_the_new_owner_that_the_replacement_noted() {
         for earlier in [None, Some(EARLIER)] {
             let of = format!("{was_there} {earlier:?}");
             let t = TestStore::new();
-            let dead = t.dead();
-            let new = t.new_feed("new");
+            let (dead, new) = t.two_stopped(was_there);
             if let Some(at) = earlier {
                 t.set_owner(new, at);
-            }
-            t.stop(new, days_ago(1));
-            if !was_there {
-                t.store.remove_feed(new).unwrap();
             }
             let replaced = t.replace(dead).unwrap();
             assert!(t.owner(new).as_deref() > earlier, "{of}");
@@ -701,12 +697,7 @@ fn undo_leaves_a_new_owner_that_was_noted_since() {
     for (name, change) in changes {
         for was_there in [false, true] {
             let t = TestStore::new();
-            let dead = t.dead();
-            let new = t.new_feed("new");
-            t.stop(new, days_ago(1));
-            if !was_there {
-                t.store.remove_feed(new).unwrap();
-            }
+            let (dead, new) = t.two_stopped(was_there);
             let replaced = t.replace(dead).unwrap();
             change(&t, new);
             let noted = t.owner(new);

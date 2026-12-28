@@ -138,6 +138,16 @@ impl TestStore {
         self.store.set_fetch_state(feed, &state).unwrap();
     }
 
+    /// Since when the address may have another owner.
+    #[allow(dead_code, reason = "not every test uses it")]
+    pub fn owner(&self, feed: Uuid) -> Option<String> {
+        let sql = "SELECT new_owner_at FROM feed WHERE id = ?1";
+        let owner = self
+            .sql()
+            .query_row(sql, [feed.as_bytes()], |row| row.get(0));
+        owner.unwrap()
+    }
+
     /// A feed from before the app stored when each was added, so that none of its articles is old.
     #[allow(dead_code, reason = "not every test uses it")]
     pub fn feed(&self, name: &str) -> Uuid {

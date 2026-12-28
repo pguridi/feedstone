@@ -13,6 +13,7 @@ use super::feeds::{
     FetchState, add_feed, allow_host, fetch_state, forget_host, is_private, places, remove_places,
     restore_feed, set_fetch_state, set_private, start_subscription, title_of, unfollow,
 };
+use super::stopped::{new_owner, take_back_new_owner};
 use super::{Id, Link, Store, StoreError, Time, or_missing, search};
 
 /// A feed that took the place of a stopped one, for `undo_replacement`.
@@ -110,10 +111,7 @@ impl Store {
             Some(new) if there.is_none() => removed(&tx, new)?,
             _ => None,
         };
-        let owner_before = match known {
-            Some(new) => new_owner(&tx, new)?,
-            None => None,
-        };
+        let owner_before = known.map(|new| new_owner(&tx, new)).transpose()?.flatten();
         let new = match there {
             Some(new) if fetch_state(&tx, new)?.waits_for_user() => {
                 return Err(StoreError::NotFound);
@@ -172,10 +170,7 @@ impl Store {
             && noted.added_at == added_at
             && is_followed(&tx, new)?
         {
-            tx.execute(
-                "UPDATE feed SET new_owner_at = ?2 WHERE id = ?1 AND new_owner_at IS ?3",
-                params![Id(new), noted.before, noted.at],
-            )?;
+            take_back_new_owner(&tx, new, noted.at.as_deref(), noted.before.as_deref())?;
         }
         if let Some(came) = &replaced.came
             && came.added_at == added_at
@@ -235,12 +230,6 @@ fn times(tx: &Transaction, feed: Uuid) -> rusqlite::Result<(Option<String>, Opti
         [Id(feed)],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )
-}
-
-/// When the feed may have got another owner, as it is stored.
-fn new_owner(tx: &Transaction, feed: Uuid) -> rusqlite::Result<Option<String>> {
-    let sql = "SELECT new_owner_at FROM feed WHERE id = ?1";
-    tx.query_row(sql, [Id(feed)], |row| row.get(0))
 }
 
 /// What a removed feed has. `None` for one that was never followed.

@@ -499,9 +499,10 @@ pub(super) fn add_feed(
 }
 
 /// Subscribes to a stored feed. One that was removed starts anew, without its places and what was
-/// chosen for it: `Removed` keeps all that is lost here. Only a private one stays private, or an export would show it to others without a
+/// chosen for it. Only a private one stays private, or an export would show it to others without a
 /// word. One that is present stays as it is, and the answer is false. A stopped one counts as new for
-/// its server either way: following it again is how the user says that it works.
+/// its server either way: following it again is how the user says that it works. All that is lost or
+/// noted here has to be in `Removed` or `NotedOwner`, for the Undo of a replacement.
 pub(super) fn start_subscription(tx: &Transaction, feed: Uuid) -> rusqlite::Result<bool> {
     let now = Time(Timestamp::now());
     let starts = tx

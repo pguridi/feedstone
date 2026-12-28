@@ -416,21 +416,15 @@ fn the_text_that_stands_for_a_saved_one_is_never_dropped() {
 fn a_new_owner_is_remembered_when_two_feeds_become_one() {
     let t = TestStore::new();
     let (old, new) = both(&t);
-    let noted = |feed: Uuid| -> Option<String> {
-        let sql = "SELECT new_owner_at FROM feed WHERE id = ?1";
-        t.sql()
-            .query_row(sql, [feed.as_bytes()], |row| row.get(0))
-            .unwrap()
-    };
     // Following again a feed that works is no new owner.
     add(&t, "http://a.example/feed");
-    assert_eq!(noted(old), None);
+    assert_eq!(t.owner(old), None);
     change(&t, old, |state| state.stopped_at = Some(Timestamp::now()));
     add(&t, "http://a.example/feed");
-    let at = noted(old);
-    assert!(at.is_some() && noted(new).is_none());
+    let at = t.owner(old);
+    assert!(at.is_some() && t.owner(new).is_none());
     settle(&t, old, "https://a.example/feed");
-    assert_eq!(noted(new), at);
+    assert_eq!(t.owner(new), at);
 }
 
 /// The other article was only read, so nobody saved this text.
