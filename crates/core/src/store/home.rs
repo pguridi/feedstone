@@ -186,7 +186,9 @@ fn add(
         "INSERT INTO daily_pick (id, article_id, day, first_day, updated_at, device_id)
          VALUES (?1, ?2, ?3, ?4, ?5, (SELECT id FROM device))
          ON CONFLICT (article_id, day) DO UPDATE SET
-             first_day = excluded.first_day,
+             first_day = iif(
+                 deleted_at IS NULL, min(first_day, excluded.first_day), excluded.first_day
+             ),
              updated_at = excluded.updated_at,
              device_id = excluded.device_id,
              deleted_at = NULL",
@@ -203,31 +205,13 @@ fn add(
 
 /// Gives an article the picks of another one, for the same days.
 pub(super) fn copy_picks(tx: &Transaction, from: Uuid, to: Uuid) -> rusqlite::Result<()> {
-    let picks: Vec<(String, String)> = tx
-        .prepare_cached(
-            "SELECT day, first_day FROM daily_pick WHERE article_id = ?1 AND deleted_at IS NULL",
-        )?
-        .query_map([Id(from)], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .collect::<rusqlite::Result<_>>()?;
-    for (day, first_day) in picks {
-        tx.prepare_cached(
-            "INSERT INTO daily_pick (id, article_id, day, first_day, updated_at, device_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, (SELECT id FROM device))
-             ON CONFLICT (article_id, day) DO UPDATE SET
-                 first_day = iif(
-                     deleted_at IS NULL, min(first_day, excluded.first_day), excluded.first_day
-                 ),
-                 updated_at = excluded.updated_at,
-                 device_id = excluded.device_id,
-                 deleted_at = NULL",
-        )?
-        .execute(params![
-            Id(Uuid::now_v7()),
-            Id(to),
-            day,
-            first_day,
-            Time(Timestamp::now())
-        ])?;
+    let mut picks = tx.prepare_cached(
+        "SELECT day, first_day FROM daily_pick WHERE article_id = ?1 AND deleted_at IS NULL",
+    )?;
+    let rows = picks.query_map([Id(from)], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let (picks, _) = collect_readable(rows)?;
+    for (Day(day), first_day) in &picks {
+        add(tx, Timestamp::now(), *day, &Id(to), first_day)?;
     }
     Ok(())
 }

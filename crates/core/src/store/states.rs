@@ -151,31 +151,19 @@ pub(super) fn mark_old(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> 
 /// of two is kept, and the story is old only when both are. What is left is only whether the first
 /// one is old by itself.
 pub(super) fn give(tx: &Transaction, from: Uuid, to: Uuid) -> rusqlite::Result<()> {
-    // `min` of two values is null when one is.
     tx.prepare_cached(
         "INSERT INTO item_state (
              id, article_id, read_at, done_at, saved_at, is_old, updated_at, device_id
          )
-         SELECT ?1, ?3, given.read_at, given.done_at, given.saved_at, 0, ?4,
-             (SELECT id FROM device)
-         FROM (SELECT 1) LEFT JOIN item_state AS given
-             ON given.article_id = ?2 AND given.deleted_at IS NULL
-         WHERE given.id IS NOT NULL
-             OR EXISTS (SELECT 1 FROM item_state WHERE article_id = ?3)
+         SELECT ?1, ?3, min(read_at), min(done_at), min(saved_at),
+             count(*) = 2 AND min(is_old), ?4, (SELECT id FROM device)
+         FROM item_state WHERE article_id IN (?2, ?3) AND deleted_at IS NULL
+         HAVING count(*) > 0
          ON CONFLICT (article_id) DO UPDATE SET
-             read_at = iif(deleted_at IS NULL,
-                 coalesce(min(read_at, excluded.read_at), read_at, excluded.read_at),
-                 excluded.read_at),
-             done_at = iif(deleted_at IS NULL,
-                 coalesce(min(done_at, excluded.done_at), done_at, excluded.done_at),
-                 excluded.done_at),
-             saved_at = iif(deleted_at IS NULL,
-                 coalesce(min(saved_at, excluded.saved_at), saved_at, excluded.saved_at),
-                 excluded.saved_at),
-             is_old = is_old AND deleted_at IS NULL AND ifnull((
-                 SELECT given.is_old FROM item_state AS given
-                 WHERE given.article_id = ?2 AND given.deleted_at IS NULL
-             ), 0),
+             read_at = excluded.read_at,
+             done_at = excluded.done_at,
+             saved_at = excluded.saved_at,
+             is_old = excluded.is_old,
              updated_at = excluded.updated_at,
              device_id = excluded.device_id,
              deleted_at = NULL",
@@ -196,27 +184,21 @@ pub(super) fn give(tx: &Transaction, from: Uuid, to: Uuid) -> rusqlite::Result<(
     Ok(())
 }
 
-/// Gives an article the states of the lead that stood for it. It is old when all of `members` are by
-/// themselves: those that it stands for now.
-pub(super) fn copy(
-    tx: &Transaction,
-    lead: Uuid,
-    to: Uuid,
-    members: &[Uuid],
-) -> rusqlite::Result<()> {
-    let mut is_old = true;
-    for member in members {
-        is_old &= tx
-            .prepare_cached(
-                "SELECT 1 FROM item_state WHERE article_id = ?1 AND is_old AND deleted_at IS NULL",
-            )?
-            .exists([Id(*member)])?;
-    }
+/// Gives an article the states of the lead that stood for it. It is old when all that it stands for
+/// now are by themselves, so the group has to be changed before.
+pub(super) fn copy(tx: &Transaction, lead: Uuid, to: Uuid) -> rusqlite::Result<()> {
     tx.prepare_cached(
         "INSERT INTO item_state (
              id, article_id, read_at, done_at, saved_at, is_old, updated_at, device_id
          )
-         SELECT ?1, ?3, read_at, done_at, saved_at, ?4, ?5, (SELECT id FROM device)
+         SELECT ?1, ?3, read_at, done_at, saved_at,
+             NOT EXISTS (
+                 SELECT 1 FROM article
+                 LEFT JOIN item_state AS own
+                     ON own.article_id = article.id AND own.deleted_at IS NULL
+                 WHERE (article.id = ?3 OR article.lead_id = ?3) AND NOT ifnull(own.is_old, 0)
+             ),
+             ?4, (SELECT id FROM device)
          FROM item_state WHERE article_id = ?2 AND deleted_at IS NULL
          ON CONFLICT (article_id) DO UPDATE SET
              read_at = excluded.read_at,
@@ -231,7 +213,6 @@ pub(super) fn copy(
         Id(Uuid::now_v7()),
         Id(lead),
         Id(to),
-        is_old,
         Time(Timestamp::now())
     ])?;
     // So that the images of a saved story stay with each part of it.

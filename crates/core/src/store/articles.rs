@@ -1,7 +1,7 @@
 //! Queries for articles and their content.
 
-use std::collections::HashSet;
 use std::collections::hash_map::{Entry, HashMap};
+use std::collections::{BTreeSet, HashSet};
 use std::sync::atomic::Ordering;
 
 use jiff::{SignedDuration, Timestamp};
@@ -389,12 +389,11 @@ impl Store {
         let led_to = merge::link(&tx, id)?;
         let showed_page = is_written && shows_page(&tx, id)?;
         if is_written {
-            let own_site = merge::own_site(&tx, item.feed_id)?;
             let mut version = Version {
                 entry: FeedVersion {
                     fingerprint,
                     story: Some(story.clone()),
-                    article: None,
+                    article: Some(id),
                 },
                 metadata: item.metadata,
                 tags: item.tags,
@@ -408,7 +407,12 @@ impl Store {
                 origin: item.origin,
             };
             if let Some(stored) = stored.filter(|_| is_same_story || is_unchanged) {
-                version.keep_longer_text(stored, own_site.as_ref());
+                let site = |version: &Version| {
+                    merge::origin_or_own(&tx, item.feed_id, version.origin.clone())
+                };
+                if is_same_host(site(&version)?, site(&stored)?) {
+                    version.keep_longer_text(stored);
+                }
             }
             version.remove_links(&is_own);
             save_version(&tx, id, ContentSource::Feed, &version)?;
@@ -416,8 +420,9 @@ impl Store {
 
         // The link may differ even in an unchanged entry, in what `normalize_link` removes. The
         // discussion and its points are no change of the entry.
-        tx.prepare_cached(
-            "INSERT INTO item (
+        let written = tx
+            .prepare_cached(
+                "INSERT INTO item (
                  id, feed_id, item_key, article_id, link, normalized_link, title_key, published,
                  fingerprint, discussion, points
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
@@ -432,24 +437,24 @@ impl Store {
              WHERE fingerprint <> excluded.fingerprint OR link IS NOT excluded.link
                  OR discussion IS NOT excluded.discussion
                  OR points IS NOT ifnull(excluded.points, points)",
-        )?
-        .execute(params![
-            own_row,
-            feed,
-            item.item_key,
-            Id(id),
-            link,
-            story.link,
-            story.title_key,
-            story.published.map(Time),
-            fingerprint,
-            item.discussion
-                .as_ref()
-                .filter(|link| !is_own(link))
-                .map(Url::as_str),
-            item.points
-        ])
-        .map_err(not_found)?;
+            )?
+            .execute(params![
+                own_row,
+                feed,
+                item.item_key,
+                Id(id),
+                link,
+                story.link,
+                story.title_key,
+                story.published.map(Time),
+                fingerprint,
+                item.discussion
+                    .as_ref()
+                    .filter(|link| !is_own(link))
+                    .map(Url::as_str),
+                item.points
+            ])
+            .map_err(not_found)?;
         // An ID that is new at each refresh adds an item, even when nothing else changes.
         if !is_unchanged || own_row.is_none() {
             let new_content = count_new_content(&tx, &feed, id)?;
@@ -468,8 +473,8 @@ impl Store {
             }
         }
         // `place` works the key out again, or `catch_up` when the app is closed before that.
-        let leads_elsewhere = merge::link(&tx, id)? != led_to;
-        if leads_elsewhere || (showed_page && !shows_page(&tx, id)?) {
+        let leads_elsewhere = written > 0 && merge::link(&tx, id)? != led_to;
+        if leads_elsewhere || (is_written && showed_page != shows_page(&tx, id)?) {
             merge::forget_key(&tx, id)?;
         }
         // Last, because the names and the site-wide tags of its feeds come through its items.
@@ -506,7 +511,7 @@ impl Store {
         };
         save_version(&tx, article, ContentSource::Page, &version)?;
         merge::forget_key(&tx, article)?;
-        for feed in feeds_of(&tx, article)? {
+        if let Some(feed) = feed_of(&tx, article)? {
             merge::place(&tx, feed, &[article])?;
         }
         index(&tx, article)?;
@@ -579,7 +584,7 @@ struct Stored {
 fn stored(conn: &Connection, id: Uuid) -> Result<Option<Stored>, StoreError> {
     let lead = merge::lead(conn, id)?;
     let members = merge::members(conn, lead)?;
-    let shown = merge::choose(conn, &members)?.unwrap_or(Shown::alone(lead));
+    let shown = merge::stored_choice(conn, lead, &members)?;
     let id = shown.article;
     let Some(mut feed) = version(conn, id, ContentSource::Feed)? else {
         return Ok(None);
@@ -597,7 +602,12 @@ fn stored(conn: &Connection, id: Uuid) -> Result<Option<Stored>, StoreError> {
         }
         tags.extend_from_slice(&page.tags);
     }
-    let tags = without_site_wide(conn, &feeds_of(conn, id)?, tags, &mut HashMap::new())?;
+    let tags = without_site_wide(
+        conn,
+        feed_of(conn, id)?.as_slice(),
+        tags,
+        &mut HashMap::new(),
+    )?;
     let items = members.iter().map(|member| newest_item(conn, *member));
     let items = items.collect::<rusqlite::Result<Vec<_>>>()?;
     let place = members.iter().position(|member| *member == id);
@@ -694,14 +704,12 @@ impl Stored {
             Some(page) => {
                 let mut metadata = combined(&page.entry, page.metadata, &feed.entry, feed.metadata);
                 let page_text = page.content.text.clone();
-                let is_wanted =
-                    !feed_is_excerpt && !page_outdated && (feed_lacks_pictures || full_page);
-                let content = match (feed_is_excerpt, feed_lacks_pictures) {
+                let (content, is_wanted) = match (feed_is_excerpt, feed_lacks_pictures) {
                     // The feed may have corrected what the page still says.
-                    (false, _) if page_outdated => feed.content,
-                    (false, _) if full_page => with_cut_end(page.content, feed.content),
-                    (false, true) => with_pictures(page.content, feed.content),
-                    _ => more_complete(page.content, feed.content),
+                    (false, _) if page_outdated => (feed.content, false),
+                    (false, _) if full_page => (with_cut_end(page.content, feed.content), true),
+                    (false, true) => (with_pictures(page.content, feed.content), true),
+                    _ => (more_complete(page.content, feed.content), false),
                 };
                 page_unused = is_wanted && content.text != page_text;
                 is_excerpt &= content.text != page_text;
@@ -719,10 +727,7 @@ impl Stored {
             link,
             content_source,
             page_outdated,
-            feed_version: FeedVersion {
-                article: Some(shown.article),
-                ..feed.entry
-            },
+            feed_version: feed.entry,
             metadata,
             tags,
             blocks: content.blocks,
@@ -791,10 +796,7 @@ fn card(
 ) -> rusqlite::Result<ArticleSummary> {
     let id = row.get::<_, Id>("id")?.0;
     let members = merge::members(conn, id)?;
-    let shown = match members.len() {
-        1 => Shown::alone(id),
-        _ => merge::stored_choice(conn, id)?,
-    };
+    let shown = merge::stored_choice(conn, id, &members)?;
     let mut tags = match shown.how {
         Use::PageAlone => vec![],
         Use::Own | Use::Excerpt => tags(conn, shown.article, ContentSource::Feed)?,
@@ -803,11 +805,6 @@ fn card(
     let page = readable(self::tags(conn, shown.article, ContentSource::Page))?.unwrap_or_default();
     if !page.is_empty() && shows_page(conn, shown.article)? {
         tags.extend(page);
-    }
-    let of_shown = feeds_of(conn, shown.article)?;
-    let mut feeds = Vec::new();
-    for member in members {
-        feeds.extend(feeds_of(conn, member)?);
     }
     Ok(ArticleSummary {
         id,
@@ -820,8 +817,13 @@ fn card(
         done: row.get("done")?,
         // The feed may have lost its importance since it was picked.
         reason: (list == List::Priority && row.get("important")?).then_some(Reason::ImportantFeed),
-        tags: without_site_wide(conn, &of_shown, tags, site_wide)?,
-        feeds,
+        tags: without_site_wide(
+            conn,
+            feed_of(conn, shown.article)?.as_slice(),
+            tags,
+            site_wide,
+        )?,
+        feeds: feeds_of(conn, id)?,
     })
 }
 
@@ -978,6 +980,15 @@ fn combined(
     merge_metadata(page, feed)
 }
 
+/// Whether two versions came from one host. A hostile feed could otherwise redirect to the true one
+/// first, and then put a false title and image on its words. Stricter than `same_site`: only the
+/// scheme may differ.
+fn is_same_host(new: Option<Url>, old: Option<Url>) -> bool {
+    new.zip(old).is_some_and(|(new, old)| {
+        new.host_str().is_some() && new.host_str() == old.host_str() && new.port() == old.port()
+    })
+}
+
 fn without_query(link: &str) -> &str {
     link.split('?').next().unwrap_or(link)
 }
@@ -1095,16 +1106,10 @@ impl Version {
         has_image | has_link
     }
 
-    /// Keeps the stored text when less than half of it is left: the feed probably cut it. Not a text
-    /// from another site: a hostile feed could redirect to the true one first, and then put a false
-    /// title and image on its words. `own` is for a version without an origin.
-    fn keep_longer_text(&mut self, stored: Version, own: Option<&Url>) {
-        let host = |version: &Version| {
-            let origin = version.origin.as_ref().or(own)?;
-            Some((origin.host_str()?.to_owned(), origin.port()))
-        };
-        let is_same_site = host(self).is_some_and(|site| host(&stored) == Some(site));
-        if is_same_site && self.content.length() * 2 < stored.content.length() {
+    /// Keeps the stored text when less than half of it is left: the feed probably cut it. Only for a
+    /// text from the same host: see `is_same_host`.
+    fn keep_longer_text(&mut self, stored: Version) {
+        if self.content.length() * 2 < stored.content.length() {
             self.metadata.word_count = count_words(&stored.content.text);
             self.block_format = stored.block_format;
             self.content = stored.content;
@@ -1151,7 +1156,7 @@ fn save_version(
     for (n, tag) in (0_u32..).zip(&version.tags) {
         add_tag.execute(params![Id(id), source, n, tag.display, tag.key])?;
     }
-    update_lists(tx, id)
+    update_lists(tx, &BTreeSet::from([id]))
 }
 
 fn is_saved(conn: &Connection, id: Uuid) -> rusqlite::Result<bool> {
@@ -1204,8 +1209,10 @@ fn content_of_others(conn: &Connection, feed: &Id) -> rusqlite::Result<u64> {
     let now = Timestamp::now();
     let bytes: i64 = conn
         .prepare_cached(
-            "SELECT ifnull(sum(bytes), 0) FROM recent_content
-             WHERE feed_id <> ?1 AND saved_at BETWEEN ?2 AND ?3",
+            // By feed, because those without news leave their old rows.
+            "SELECT ifnull(sum(bytes), 0)
+             FROM feed CROSS JOIN recent_content ON feed_id = feed.id
+             WHERE feed.id <> ?1 AND saved_at BETWEEN ?2 AND ?3",
         )?
         .query_row(
             params![feed, Time(now - CONTENT_WINDOW), Time(now)],
@@ -1214,29 +1221,35 @@ fn content_of_others(conn: &Connection, feed: &Id) -> rusqlite::Result<u64> {
     Ok(bytes.unsigned_abs())
 }
 
-/// Works out again what the lists show of an article, and of its lead. What is damaged counts as
-/// missing.
-pub(super) fn update_lists(tx: &Transaction, id: Uuid) -> Result<(), StoreError> {
-    let lead = merge::lead(tx, id)?;
-    if lead != id {
-        let own = own_metadata(tx, id)?;
-        write_lists(tx, id, &own, &own, None)?;
-    }
-    let own = own_metadata(tx, lead)?;
-    let members = merge::members(tx, lead)?;
-    let Some(shown) = merge::choose(tx, &members)? else {
-        return write_lists(tx, lead, &own, &own, None);
-    };
-    let metadata = match shown.how {
-        Use::PageAlone => {
-            let page = metadata(tx, shown.article, ContentSource::Page)?;
-            let page = page.map(|(_, page)| page).unwrap_or_default();
-            page_alone(page, merge::page_origin(tx, shown.article)?.as_ref())
+/// Works out again what the lists show of these articles, and of their leads. What is damaged counts
+/// as missing.
+pub(super) fn update_lists(tx: &Transaction, articles: &BTreeSet<Uuid>) -> Result<(), StoreError> {
+    let mut leads = BTreeSet::new();
+    for article in articles {
+        let lead = merge::lead(tx, *article)?;
+        leads.insert(lead);
+        if lead != *article {
+            let own = own_metadata(tx, *article)?;
+            write_lists(tx, *article, &own, &own, None)?;
         }
-        Use::Own | Use::Excerpt => own_metadata(tx, shown.article)?,
-    };
-    let other = Some(shown.article).filter(|article| *article != lead);
-    write_lists(tx, lead, &metadata, &own, other)
+    }
+    // Last, because their date is the newest of the group.
+    for lead in leads {
+        let own = own_metadata(tx, lead)?;
+        let shown = merge::choose(tx, lead, &merge::members(tx, lead)?)?;
+        let other = Some(shown.article).filter(|article| *article != lead);
+        let metadata = match shown.how {
+            Use::PageAlone => {
+                let page = metadata(tx, shown.article, ContentSource::Page)?;
+                let page = page.map(|(_, page)| page).unwrap_or_default();
+                page_alone(page, merge::page_origin(tx, shown.article)?.as_ref())
+            }
+            Use::Own | Use::Excerpt if other.is_none() => own.clone(),
+            Use::Own | Use::Excerpt => own_metadata(tx, shown.article)?,
+        };
+        write_lists(tx, lead, &metadata, &own, other)?;
+    }
+    Ok(())
 }
 
 /// What an article says by itself, without the others of its group.
@@ -1326,7 +1339,7 @@ fn version(
     .query_row(params![Id(id), source], |row| {
         let (Json(metadata), Json(blocks)) = (row.get(2)?, row.get(3)?);
         Ok(Version {
-            entry: feed_version(row, 0)?,
+            entry: feed_version(row, 0, id)?,
             metadata,
             tags,
             block_format: row.get(5)?,
@@ -1343,11 +1356,11 @@ fn version(
 }
 
 /// From the columns `feed_version` and `entry`, which start at `first`.
-fn feed_version(row: &Row, first: usize) -> rusqlite::Result<FeedVersion> {
+fn feed_version(row: &Row, first: usize, article: Uuid) -> rusqlite::Result<FeedVersion> {
     Ok(FeedVersion {
         fingerprint: row.get(first)?,
         story: or_missing(row, first + 1)?.map(|Json(story)| story),
-        article: None,
+        article: Some(article),
     })
 }
 
@@ -1364,7 +1377,7 @@ pub(super) fn shows_page(conn: &Connection, id: Uuid) -> rusqlite::Result<bool> 
         )?
         .query_row(
             params![Id(id), ContentSource::Feed, ContentSource::Page],
-            |row| Ok((feed_version(row, 0)?, feed_version(row, 2)?)),
+            |row| Ok((feed_version(row, 0, id)?, feed_version(row, 2, id)?)),
         )
         .optional();
     let versions = readable(versions)?.flatten();
@@ -1384,7 +1397,7 @@ pub(super) fn metadata(
         )?
         .query_row(params![Id(id), source], |row| {
             let Json(metadata) = row.get(2)?;
-            Ok((feed_version(row, 0)?, metadata))
+            Ok((feed_version(row, 0, id)?, metadata))
         })
         .optional();
     Ok(readable(found)?.flatten())
@@ -1426,10 +1439,21 @@ fn without_site_wide(
     Ok(clean_tags(tags.into_iter().map(|tag| tag.display)))
 }
 
-pub(super) fn feeds_of(conn: &Connection, article: Uuid) -> rusqlite::Result<Vec<Uuid>> {
-    conn.prepare_cached("SELECT DISTINCT feed_id FROM item WHERE article_id = ?1")?
-        .query_map([Id(article)], |row| Ok(row.get::<_, Id>(0)?.0))?
-        .collect()
+/// The feed that an article belongs to, whichever stands for it.
+pub(super) fn feed_of(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<Uuid>> {
+    let feed = conn
+        .prepare_cached("SELECT feed_id FROM item WHERE article_id = ?1 LIMIT 1")?
+        .query_row([Id(article)], |row| row.get(0))
+        .optional()?;
+    Ok(feed.map(|Id(feed)| feed))
+}
+
+/// The feeds that have the story of a lead, in the order in which they brought it.
+pub(super) fn feeds_of(conn: &Connection, lead: Uuid) -> rusqlite::Result<Vec<Uuid>> {
+    let feeds = merge::members(conn, lead)?
+        .into_iter()
+        .filter_map(|member| feed_of(conn, member).transpose());
+    feeds.collect()
 }
 
 /// The keys of the feed's site-wide tags. Only what the feed says counts. Worked out when reading,

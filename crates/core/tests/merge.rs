@@ -14,7 +14,7 @@ use feedstone_core::home::Home;
 use feedstone_core::images::Images;
 use feedstone_core::pipeline::{Pace, load_full, refresh, subscribe};
 use feedstone_core::store::{
-    Article, ArticleSummary, ContentSource, NewItem, NewPage, Saved, Store, StoreError,
+    Article, ArticleSummary, ContentSource, NewItem, NewPage, Saved, StoreError,
 };
 use jiff::civil::{Date, date};
 use jiff::{SignedDuration, Timestamp};
@@ -82,12 +82,6 @@ impl TestStore {
             .unwrap();
         let picks = statement.query_map([], |row| Ok((Uuid::from_bytes(row.get(0)?), row.get(1)?)));
         picks.unwrap().map(Result::unwrap).collect()
-    }
-
-    /// A feed that the user adds now.
-    fn new_feed(&self, name: &str) -> Uuid {
-        let link = url(&format!("https://{name}.example/feed"));
-        self.store.add_feed(&link, name, None).unwrap()
     }
 
     fn added(&self, feed: Uuid, days_ago: i64) {
@@ -1585,6 +1579,27 @@ fn an_unchanged_entry_is_grouped_again() {
     t.only_card();
 }
 
+/// The link of an entry stays while its story changes, and with it whether the page is shown.
+#[test]
+fn a_page_that_is_shown_again_gives_its_address_again() {
+    let t = TestStore::new();
+    let (a, b) = (t.feed("a"), t.feed("b"));
+    let short = |title: &str, day: i64| {
+        let mut item = entry(a, "a.example", "https://short.example/1");
+        item.item_key = "one".into();
+        item.metadata.title = sourced(title.into(), Origin::Feed);
+        published(item, Timestamp::UNIX_EPOCH + days(20_000 + day))
+    };
+    let first = t.created(short("One story", 0));
+    t.load(first, STORY, "The page");
+    t.created(entry(b, "b.example", STORY));
+    t.only_card();
+    t.store.save_item(short("Quite another", 3)).unwrap();
+    assert_eq!(t.cards().len(), 2);
+    t.store.save_item(short("One story", 0)).unwrap();
+    t.only_card();
+}
+
 /// Undo in a list has to know what an article was before.
 #[test]
 fn a_card_says_whether_its_story_is_done() {
@@ -1595,7 +1610,7 @@ fn a_card_says_whether_its_story_is_done() {
     t.store.set_saved(member, true).unwrap();
     let saved = || t.store.saved(None).unwrap().items.remove(0);
     assert!(!saved().done);
-    assert!(!t.store.home(Timestamp::now(), TODAY, None).unwrap().rest.items[0].done);
+    assert!(!t.home().rest.items[0].done);
     t.store.set_done(member, true).unwrap();
     assert!(saved().done);
     assert!(t.only_card().done);
@@ -1612,7 +1627,7 @@ fn an_older_story_of_an_important_feed_is_picked() {
     let others = (0..1_100).map(|n| entry(b, "b.example", &format!("https://b.example/{n}")));
     t.store.save_items(others.collect(), None).unwrap();
     t.store.set_feed_important(a, true).unwrap();
-    let home = t.store.home(Timestamp::now(), TODAY, None).unwrap();
+    let home = t.home();
     let picked: Vec<_> = home.priority.iter().map(|card| card.id).collect();
     assert_eq!(picked, [lead]);
 }
@@ -1637,7 +1652,7 @@ fn an_older_library_of_100_000_articles_is_merged_in_the_background() {
     }
     t.sql().execute_batch(BACK_TO_VERSION_8).unwrap();
     let start = Instant::now();
-    let store = Store::open(&t.folder.join("test.db")).unwrap();
+    let store = t.reopened();
     println!("open and migrate: {:?}", start.elapsed());
     let start = Instant::now();
     let mut longest = std::time::Duration::ZERO;

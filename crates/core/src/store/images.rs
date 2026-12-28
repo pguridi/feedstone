@@ -42,9 +42,13 @@ impl Store {
         tx.execute(
             "DELETE FROM image_cache
              WHERE fetched_at < ?1 AND key NOT IN (
-                 SELECT key FROM image_use JOIN article ON article.id = article_id
-                 WHERE ifnull(lead_id, article.id) IN (
+                 SELECT key FROM image_use
+                 WHERE article_id IN (
                      SELECT article_id FROM item_state
+                     WHERE saved_at IS NOT NULL AND deleted_at IS NULL
+                     UNION ALL
+                     SELECT article.id
+                     FROM item_state JOIN article ON lead_id = article_id
                      WHERE saved_at IS NOT NULL AND deleted_at IS NULL
                  )
              )",

@@ -119,12 +119,7 @@ fn from_version_7(t: &TestStore) -> TestStore {
 #[test]
 fn a_version_7_database_keeps_everything() {
     let t = TestStore::new();
-    let feeds = ["Zeta", "alpha", "Beta"].map(|name| {
-        let link = url(&format!("https://{name}.example/feed"));
-        let feed = t.store.add_feed(&link, name, None).unwrap();
-        t.never_added(feed);
-        feed
-    });
+    let feeds = ["Zeta", "alpha", "Beta"].map(|name| t.feed(name));
     t.store.set_feed_important(feeds[0], true).unwrap();
     let articles: Vec<_> = (0..30)
         .map(|n| t.created(item(feeds[n % 3], &format!("a{n}"))))
@@ -225,8 +220,7 @@ fn the_fetch_state_keeps_the_interval() {
 #[test]
 fn the_moment_a_feed_was_added_is_kept() {
     let t = TestStore::new();
-    let link = url("https://a.example/feed");
-    let add = || t.store.add_feed(&link, "a", None).unwrap();
+    let add = || t.new_feed("a");
     let start = Timestamp::now();
     let feed = add();
     let first = t.added_at(feed).unwrap();

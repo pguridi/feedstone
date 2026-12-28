@@ -55,10 +55,15 @@ impl TestStore {
 
     /// A feed from before the app stored when each was added, so that none of its articles is old.
     pub fn feed(&self, name: &str) -> Uuid {
-        let link = url(&format!("https://{name}.example/feed"));
-        let feed = self.store.add_feed(&link, name, None).unwrap();
+        let feed = self.new_feed(name);
         self.never_added(feed);
         feed
+    }
+
+    /// A feed that the user adds now.
+    pub fn new_feed(&self, name: &str) -> Uuid {
+        let link = url(&format!("https://{name}.example/feed"));
+        self.store.add_feed(&link, name, None).unwrap()
     }
 
     pub fn never_added(&self, feed: Uuid) {

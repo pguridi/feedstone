@@ -10,7 +10,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use url::Url;
 use uuid::Uuid;
 
-use super::articles::{ContentSource, feeds_of, metadata, shows_page, update_lists};
+use super::articles::{ContentSource, feed_of, metadata, shows_page, update_lists};
 use super::feeds::address;
 use super::{Id, Link, StoreError, home, or_missing, search, states};
 use crate::extract::metadata::{is_home, is_on_site, same_site, story_key, value};
@@ -76,37 +76,44 @@ pub(super) fn members(conn: &Connection, lead: Uuid) -> rusqlite::Result<Vec<Uui
 /// 3. one from the site of the story, with an excerpt;
 /// 4. the lead.
 ///
-/// `None` for an article without a group.
-pub(super) fn choose(conn: &Connection, members: &[Uuid]) -> rusqlite::Result<Option<Shown>> {
-    let ([lead, _, ..], Some(key)) = (members, key_of(conn, members)?) else {
-        return Ok(match members {
-            [lead, _, ..] => Some(Shown {
-                article: *lead,
-                how: Use::Excerpt,
-            }),
-            _ => None,
-        });
-    };
-    let mut best = (4, *lead);
-    for member in members {
-        let rank = rank(conn, *member, &key)?;
-        if rank < best.0 {
-            best = (rank, *member);
+/// An article without a group is shown as its feed gives it. `members` are those of the lead.
+pub(super) fn choose(conn: &Connection, lead: Uuid, members: &[Uuid]) -> rusqlite::Result<Shown> {
+    if members.len() < 2 {
+        return Ok(Shown::alone(lead));
+    }
+    let mut best = (4, lead);
+    if let Some(key) = key_of(conn, members)? {
+        for member in members {
+            let rank = rank(conn, *member, &key)?;
+            if rank < best.0 {
+                best = (rank, *member);
+            }
         }
     }
-    Ok(Some(Shown {
+    Ok(Shown {
         article: best.1,
         how: how(best.0),
-    }))
+    })
 }
 
-/// Like `choose`, for the article that was chosen when the group last changed.
-pub(super) fn stored_choice(conn: &Connection, lead: Uuid) -> rusqlite::Result<Shown> {
+/// What `choose` gave when the lists were last written, so that an article opens as its card shows
+/// it. How it may be shown is still checked again.
+pub(super) fn stored_choice(
+    conn: &Connection,
+    lead: Uuid,
+    members: &[Uuid],
+) -> rusqlite::Result<Shown> {
+    if members.len() < 2 {
+        return Ok(Shown::alone(lead));
+    }
     let article = shown(conn, lead)?;
-    let key = key_of(conn, &[article, lead])?.unwrap_or_default();
+    let rank = match key_of(conn, members)? {
+        Some(key) => rank(conn, article, &key)?,
+        None => 4,
+    };
     Ok(Shown {
         article,
-        how: how(rank(conn, article, &key)?),
+        how: how(rank),
     })
 }
 
@@ -128,7 +135,7 @@ fn rank(conn: &Connection, article: Uuid, key: &str) -> rusqlite::Result<u8> {
         // what is known.
         origin.is_none() || is_on_site(origin)
     };
-    let is_own = is_on_site(feed_origin(conn, article)?);
+    let is_own = is_from_site(conn, article, key)?;
     let is_excerpt = conn
         .prepare_cached(
             "SELECT is_excerpt FROM article_content WHERE article_id = ?1 AND source = ?2",
@@ -150,13 +157,14 @@ pub(super) fn page_origin(conn: &Connection, article: Uuid) -> rusqlite::Result<
     origin(conn, article, ContentSource::Page)
 }
 
-/// The site that an article's text from the feed came from, or `None` when that is not known.
-fn feed_origin(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<Url>> {
+/// Whether the feed's text of an article came from the site of the page with this key.
+fn is_from_site(conn: &Connection, article: Uuid, key: &str) -> rusqlite::Result<bool> {
     let stored = origin(conn, article, ContentSource::Feed)?;
-    match feeds_of(conn, article)?.first() {
-        Some(feed) if stored.is_none() => own_site(conn, *feed),
-        _ => Ok(stored),
-    }
+    let origin = match feed_of(conn, article)? {
+        Some(feed) => origin_or_own(conn, feed, stored)?,
+        None => stored,
+    };
+    Ok(origin.is_some_and(|origin| is_on_site(key, &origin)))
 }
 
 fn origin(
@@ -171,9 +179,16 @@ fn origin(
     Ok(origin.flatten().map(|Link(origin)| origin))
 }
 
-/// Where the text of a feed came from when that was not stored: its own address. Unknown when that
-/// leads to another site.
-pub(super) fn own_site(conn: &Connection, feed: Uuid) -> rusqlite::Result<Option<Url>> {
+/// The site that a text of a feed came from. When that was not stored, it is the feed's own address,
+/// or unknown when that leads to another site.
+pub(super) fn origin_or_own(
+    conn: &Connection,
+    feed: Uuid,
+    stored: Option<Url>,
+) -> rusqlite::Result<Option<Url>> {
+    if stored.is_some() {
+        return Ok(stored);
+    }
     let has_moved = conn
         .prepare_cached("SELECT 1 FROM fetch_state WHERE feed_id = ?1 AND moved_to IS NOT NULL")?
         .exists([Id(feed)])?;
@@ -251,8 +266,8 @@ pub(super) fn backlog(conn: &mut Connection, limit: u32) -> Result<bool, StoreEr
             .collect()
     };
     for article in waiting(limit)? {
-        match feeds_of(&tx, article)?.first() {
-            Some(feed) => place(&tx, *feed, &[article])?,
+        match feed_of(&tx, article)? {
+            Some(feed) => place(&tx, feed, &[article])?,
             None => set_key(&tx, article, Some(""))?,
         }
     }
@@ -264,10 +279,23 @@ pub(super) fn backlog(conn: &mut Connection, limit: u32) -> Result<bool, StoreEr
 /// Puts articles of one feed in their groups. Called once after a whole document is saved, with each
 /// of its articles that is stored, changed or not, and after a page is saved, with its article.
 pub(super) fn place(tx: &Transaction, feed: Uuid, articles: &[Uuid]) -> Result<(), StoreError> {
+    let changed = group(tx, feed, articles)?;
+    update_lists(tx, &changed)?;
+    for article in changed {
+        search::index(tx, article)?;
+    }
+    Ok(())
+}
+
+/// `place` without what follows from it. Gives each article that joined or left a group, and each
+/// lead whose group or key changed.
+fn group(tx: &Transaction, feed: Uuid, articles: &[Uuid]) -> rusqlite::Result<BTreeSet<Uuid>> {
     let mut places = BTreeSet::new();
     let mut changed = BTreeSet::new();
     for article in articles {
         match page_key(tx, *article)? {
+            // Nearly all of a refresh, so nothing more is read for it.
+            Some(key) if key.is_empty() || is_alone(tx, *article, &key)? => {}
             Some(key) => {
                 places.insert((feed, key));
             }
@@ -279,13 +307,18 @@ pub(super) fn place(tx: &Transaction, feed: Uuid, articles: &[Uuid]) -> Result<(
             settle(tx, *feed, key, &mut changed)?;
         }
     }
-    for article in &changed {
-        update_lists(tx, *article)?;
-    }
-    for article in changed {
-        search::index(tx, article)?;
-    }
-    Ok(())
+    Ok(changed)
+}
+
+/// Whether no other article leads to the same page, and none stands for this one.
+fn is_alone(conn: &Connection, article: Uuid, key: &str) -> rusqlite::Result<bool> {
+    let has_company = conn
+        .prepare_cached(
+            "SELECT 1 FROM article
+             WHERE (page_key = ?2 AND id <> ?1) OR (id = ?1 AND lead_id IS NOT NULL)",
+        )?
+        .exists(params![Id(article), key])?;
+    Ok(!has_company)
 }
 
 /// Works out the key of an article. Gives it, and those of others that go with it, each with its
@@ -315,19 +348,16 @@ fn find_key(
     }
 
     // The site of the story moved it.
-    let origin = feed_origin(tx, article)?;
-    let is_own = |key: &str| {
-        origin
-            .as_ref()
-            .is_some_and(|origin| is_on_site(key, origin))
+    let has_moved = match &old {
+        Some(old) => is_from_site(tx, article, &key)? && is_from_site(tx, article, old)?,
+        None => false,
     };
-    let has_moved = is_own(&key) && old.is_some_and(|old| is_own(&old));
     let mut leaving = vec![article];
     for &&other in &others {
         // Core followed the link that both have.
         let is_followed =
             is_page && self::link(tx, other)? == link && self::page(tx, other)?.is_none();
-        let Some(&its_feed) = feeds_of(tx, other)?.first() else {
+        let Some(its_feed) = feed_of(tx, other)? else {
             continue;
         };
         if !key.is_empty() && (has_moved || is_followed) && !has_another(tx, its_feed, &key)? {
@@ -349,7 +379,8 @@ fn find_key(
 /// Whether a feed has an article with this key.
 fn has_another(conn: &Connection, feed: Uuid, key: &str) -> rusqlite::Result<bool> {
     conn.prepare_cached(
-        "SELECT 1 FROM article JOIN item ON article_id = article.id
+        // `CROSS JOIN`, or SQLite would read all items of the feed.
+        "SELECT 1 FROM article CROSS JOIN item ON article_id = article.id
          WHERE page_key = ?1 AND feed_id = ?2",
     )?
     .exists(params![key, Id(feed)])
@@ -445,7 +476,7 @@ fn leave(tx: &Transaction, article: Uuid, changed: &mut BTreeSet<Uuid>) -> rusql
     if old != article {
         tx.prepare_cached("UPDATE article SET lead_id = NULL WHERE id = ?1")?
             .execute([Id(article)])?;
-        states::copy(tx, old, article, &[article])?;
+        states::copy(tx, old, article)?;
         changed.insert(old);
         return Ok(());
     }
@@ -455,8 +486,72 @@ fn leave(tx: &Transaction, article: Uuid, changed: &mut BTreeSet<Uuid>) -> rusql
     };
     tx.prepare_cached("UPDATE article SET lead_id = iif(id = ?2, NULL, ?2) WHERE lead_id = ?1")?
         .execute([Id(old), Id(next)])?;
-    states::copy(tx, old, next, &group[1..])?;
+    states::copy(tx, old, next)?;
     home::copy_picks(tx, old, next)?;
     changed.insert(next);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::articles::feeds_of;
+    use super::super::{Store, Time};
+    use super::*;
+
+    /// Adds an article with one item, both with this number as their ID.
+    fn add(tx: &Transaction, feed: Uuid, number: u128, link: &str) -> Uuid {
+        let id = Uuid::from_u128(number);
+        let seen =
+            Time(jiff::Timestamp::UNIX_EPOCH + jiff::SignedDuration::from_secs(number as i64));
+        tx.execute(
+            "INSERT INTO article (id, first_seen, sort_date) VALUES (?1, ?2, ?2)",
+            params![Id(id), seen],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO item (id, feed_id, item_key, article_id, link, fingerprint)
+             VALUES (?4, ?2, 'one', ?1, ?3, 0)",
+            params![Id(id), Id(feed), link, number as i64],
+        )
+        .unwrap();
+        id
+    }
+
+    /// Search indexes these again, and finds a story by the names of all its feeds.
+    #[test]
+    fn whatever_changes_with_a_group_is_told() {
+        let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
+        std::fs::create_dir(&folder).unwrap();
+        let store = Store::open(&folder.join("test.db")).unwrap();
+        let feeds = ["a", "b", "c"].map(|name| {
+            let link = Url::parse(&format!("https://{name}.example/feed")).unwrap();
+            store.add_feed(&link, name, None).unwrap()
+        });
+        {
+            let mut conn = store.conn();
+            let tx = conn.transaction().unwrap();
+            let story = "https://news.example/story";
+            let [first, second, third] =
+                [0, 1, 2].map(|n| add(&tx, feeds[n], n as u128 + 1, story));
+            let place = |n: usize, article| group(&tx, feeds[n], &[article]).unwrap();
+            let nothing = BTreeSet::new();
+            assert_eq!(place(1, second), nothing, "alone");
+            assert_eq!(place(2, third), BTreeSet::from([second, third]));
+            assert_eq!(feeds_of(&tx, second).unwrap(), [feeds[1], feeds[2]]);
+            // An older one becomes the lead.
+            assert_eq!(place(0, first), BTreeSet::from([first, second]));
+            assert_eq!(feeds_of(&tx, first).unwrap(), feeds);
+            assert_eq!(feeds_of(&tx, third).unwrap(), [feeds[2]]);
+            assert_eq!(place(0, first), nothing, "again");
+
+            let other = "UPDATE item SET link = 'https://news.example/other' WHERE article_id = ?1";
+            tx.execute(other, [Id(first)]).unwrap();
+            forget_key(&tx, first).unwrap();
+            assert_eq!(place(0, first), BTreeSet::from([first, second]));
+            assert_eq!(feeds_of(&tx, first).unwrap(), [feeds[0]]);
+            assert_eq!(feeds_of(&tx, second).unwrap(), [feeds[1], feeds[2]]);
+        }
+        drop(store);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 }
