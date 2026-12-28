@@ -93,7 +93,7 @@ impl Store {
                 known: HashMap::new(),
                 added: Added::default(),
             };
-            import.add(outlines, None, 1)?;
+            import.add(outlines, None)?;
             Ok(import.added)
         })
     }
@@ -137,11 +137,8 @@ impl Store {
     pub fn create_folder(&self, parent: Option<Uuid>, name: &str) -> Result<Uuid, StoreError> {
         let name = folder_name(name)?;
         self.change_folders(|_, forest| {
-            if forest.level(parent)? >= MAX_LEVELS {
-                return Err(StoreError::NotAllowed);
-            }
-            let folder = forest.add(What::Folder(name));
-            forest.stand(&[folder], parent, forest.inside(parent).len());
+            let folder = forest.add(Uuid::now_v7(), What::Folder(name));
+            forest.stand(&[folder], parent, forest.inside(parent).len())?;
             Ok(folder)
         })
     }
@@ -168,7 +165,6 @@ impl Store {
             if !forest.has(id) {
                 forest.recall(tx, id)?;
             }
-            let level = forest.level(folder)?;
             let find = |forest: &Forest, before| {
                 let mut beside = forest.inside(folder).iter();
                 beside.position(|id| *id == before)
@@ -184,7 +180,7 @@ impl Store {
                 }
             } else {
                 forest.folder(id)?;
-                if forest.is_inside(folder, id) || level + forest.height(id) > MAX_LEVELS {
+                if forest.is_inside(folder, id) {
                     return Err(StoreError::NotAllowed);
                 }
             }
@@ -193,8 +189,7 @@ impl Store {
             }
             forest.leave(id);
             let at = before.and_then(|before| find(forest, before));
-            forest.stand(&[id], folder, at.unwrap_or(forest.inside(folder).len()));
-            Ok(())
+            forest.stand(&[id], folder, at.unwrap_or(forest.inside(folder).len()))
         })
     }
 
@@ -218,10 +213,9 @@ impl Store {
             let parent = forest.parent(id);
             let position = forest.position(id).to_owned();
             let above = forest.places_in(parent);
-            let feeds = forest.places_in(Some(id));
+            let feeds = forest.places_in(Some(id)).into_iter();
             let double: HashMap<_, _> = feeds
-                .iter()
-                .filter_map(|(feed, place)| Some((*place, *above.get(feed)?)))
+                .filter_map(|(feed, place)| Some((place, *above.get(&feed)?)))
                 .collect();
             let held = forest.inside(Some(id)).iter();
             let held: Vec<_> = held
@@ -230,17 +224,19 @@ impl Store {
                     above: double.get(&id).copied().unwrap_or(id),
                 })
                 .collect();
-            for place in double.keys() {
-                forest.remove(*place);
-            }
-            let moved = forest.inside(Some(id)).to_vec();
-            for id in &moved {
-                forest.leave(*id);
+            let mut moved = vec![];
+            for held in &held {
+                if held.above == held.id {
+                    forest.leave(held.id);
+                    moved.push(held.id);
+                } else {
+                    forest.remove(held.id);
+                }
             }
             let mut beside = forest.inside(parent).iter();
             let at = beside.position(|other| *other == id).unwrap_or(0);
             forest.remove(id);
-            forest.stand(&moved, parent, at);
+            forest.stand(&moved, parent, at)?;
             Ok(RemovedFolder {
                 id,
                 name,
@@ -280,13 +276,10 @@ impl Store {
             } else {
                 beside.len()
             };
-            forest.add_again(removed.id, removed.name.clone());
-            forest.stand(&[removed.id], parent, at);
-            forest.stand(&back, Some(removed.id), 0);
-            if forest.level(parent)? + forest.height(removed.id) > MAX_LEVELS {
-                return Err(StoreError::NotAllowed);
-            }
-            Ok(())
+            forest.add(removed.id, What::Folder(removed.name.clone()));
+            // With what it holds, so that all of it counts for the last level.
+            forest.stand(&back, Some(removed.id), 0)?;
+            forest.stand(&[removed.id], parent, at)
         })
     }
 
@@ -359,13 +352,8 @@ struct Import<'a> {
 }
 
 impl<'a> Import<'a> {
-    /// Adds outlines to a folder, behind what is there. `level` is that of the folders among them.
-    fn add(
-        &mut self,
-        outlines: &'a [Outline],
-        folder: Option<Uuid>,
-        level: usize,
-    ) -> Result<(), StoreError> {
+    /// Adds outlines to a folder, behind what is there.
+    fn add(&mut self, outlines: &'a [Outline], folder: Option<Uuid>) -> Result<(), StoreError> {
         // The folders from before the import, by name. The second of a name matches the second.
         let mut old: HashMap<String, VecDeque<Uuid>> = HashMap::new();
         for id in self.forest.inside(folder) {
@@ -379,13 +367,10 @@ impl<'a> Import<'a> {
         for outline in outlines {
             match outline {
                 Outline::Folder { name, children } => {
-                    if level > MAX_LEVELS {
-                        return Err(StoreError::NotAllowed);
-                    }
                     let name = clean_name(name);
                     let same = old.get_mut(&name).and_then(VecDeque::pop_front);
                     let id = same.unwrap_or_else(|| {
-                        let id = self.forest.add(What::Folder(name));
+                        let id = self.forest.add(Uuid::now_v7(), What::Folder(name));
                         new.push(id);
                         id
                     });
@@ -398,15 +383,16 @@ impl<'a> Import<'a> {
                     }
                     if places.insert(feed) {
                         let is_followed = true;
-                        new.push(self.forest.add(What::Place { feed, is_followed }));
+                        let place = What::Place { feed, is_followed };
+                        new.push(self.forest.add(Uuid::now_v7(), place));
                     }
                 }
             }
         }
         let end = self.forest.inside(folder).len();
-        self.forest.stand(&new, folder, end);
+        self.forest.stand(&new, folder, end)?;
         for (id, children) in inner {
-            self.add(children, Some(id), level + 1)?;
+            self.add(children, Some(id))?;
         }
         Ok(())
     }

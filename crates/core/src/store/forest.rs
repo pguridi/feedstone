@@ -1,11 +1,13 @@
 //! The tree of folders and places in memory: read and repaired at once, changed, and then stored.
 
 use std::collections::{HashMap, HashSet};
+use std::iter::successors;
 
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
+use super::address::is_followed;
 use super::folders::Node;
 use super::position::{is_valid, run_between};
 use super::{Id, StoreError, Time, collect_readable, or_missing, readable};
@@ -338,16 +340,17 @@ impl Forest {
         })
     }
 
+    /// A folder and those it is inside of, from the inner to the outer.
+    fn way_up(&self, folder: Option<Uuid>) -> impl Iterator<Item = Uuid> {
+        successors(folder, |id| self.parent(*id))
+    }
+
     /// How deep a folder is, from 1. The top level is 0.
     pub fn level(&self, folder: Option<Uuid>) -> Result<usize, StoreError> {
-        let mut level = 0;
-        let mut next = folder;
-        while let Some(id) = next {
+        if let Some(id) = folder {
             self.folder(id)?;
-            level += 1;
-            next = self.nodes[&id].parent;
         }
-        Ok(level)
+        Ok(self.way_up(folder).count())
     }
 
     /// How many levels a node needs. A place needs none.
@@ -361,47 +364,24 @@ impl Forest {
 
     /// Whether a folder is this node or inside it.
     pub fn is_inside(&self, folder: Option<Uuid>, id: Uuid) -> bool {
-        let mut next = folder;
-        while let Some(folder) = next {
-            if folder == id {
-                return true;
-            }
-            next = self.nodes[&folder].parent;
-        }
-        false
+        self.way_up(folder).any(|folder| folder == id)
     }
 
-    /// A new node, which stands nowhere yet.
-    pub fn add(&mut self, what: What) -> Uuid {
-        let id = Uuid::now_v7();
+    /// Adds a node with this ID, which stands nowhere yet.
+    pub fn add(&mut self, id: Uuid, what: What) -> Uuid {
         self.nodes.insert(id, Stored::new(what));
         id
     }
 
-    /// Brings back a folder that was removed, with its ID. It stands nowhere yet.
-    pub fn add_again(&mut self, id: Uuid, name: String) {
-        self.nodes.insert(id, Stored::new(What::Folder(name)));
-    }
-
     /// Brings back a place that was removed. It stands nowhere yet.
     pub fn recall(&mut self, tx: &Transaction, id: Uuid) -> Result<(), StoreError> {
-        let place = tx
-            .prepare_cached(
-                "SELECT feed_id, EXISTS (
-                     SELECT 1 FROM subscription
-                     WHERE feed_id = folder_feed.feed_id AND deleted_at IS NULL
-                 )
-                 FROM folder_feed WHERE id = ?1",
-            )?
-            .query_row([Id(id)], |row| {
-                Ok(What::Place {
-                    feed: row.get::<_, Id>(0)?.0,
-                    is_followed: row.get(1)?,
-                })
-            })
+        let feed: Option<Id> = tx
+            .prepare_cached("SELECT feed_id FROM folder_feed WHERE id = ?1")?
+            .query_row([Id(id)], |row| row.get(0))
             .optional()?;
-        self.nodes
-            .insert(id, Stored::new(place.ok_or(StoreError::NotFound)?));
+        let Id(feed) = feed.ok_or(StoreError::NotFound)?;
+        let is_followed = is_followed(tx, feed)?;
+        self.add(id, What::Place { feed, is_followed });
         Ok(())
     }
 
@@ -411,8 +391,18 @@ impl Forest {
     }
 
     /// Puts nodes that stand nowhere into a folder, in this order, before the one that is `at` there
-    /// now. Those with the same position as the one before them move on.
-    pub fn stand(&mut self, nodes: &[Uuid], folder: Option<Uuid>, at: usize) {
+    /// now. Those with the same position as the one before them move on. Nothing may come to stand
+    /// below the last level.
+    pub fn stand(
+        &mut self,
+        nodes: &[Uuid],
+        folder: Option<Uuid>,
+        at: usize,
+    ) -> Result<(), StoreError> {
+        let height = nodes.iter().map(|id| self.height(*id)).max().unwrap_or(0);
+        if self.level(folder)? + height > MAX_LEVELS {
+            return Err(StoreError::NotAllowed);
+        }
         let beside = self.inside.entry(folder).or_default();
         let position = |id: Option<&Uuid>| Some(&*self.nodes[id?].position);
         let after = position(at.checked_sub(1).and_then(|at| beside.get(at)));
@@ -428,6 +418,7 @@ impl Forest {
             node.position = position;
             self.changed.push(id);
         }
+        Ok(())
     }
 
     /// Takes a node out of its folder, to stand elsewhere.

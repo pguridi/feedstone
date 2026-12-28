@@ -5,10 +5,10 @@ mod common;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use common::{TestStore, item, url};
+use common::{TestStore, is_not_found, item, url};
 use feedstone_core::extract::metadata::{ArticleDate, Origin};
 use feedstone_core::home::{Cursor, PAGE};
-use feedstone_core::store::{FeedError, FetchState, ListId, NewItem, StoreError};
+use feedstone_core::store::{FeedError, FetchState, ListId, NewItem};
 use jiff::civil::date;
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::params;
@@ -29,10 +29,6 @@ fn dated(feed: Uuid, key: &str, minutes: i64) -> NewItem {
         Origin::Feed,
     );
     item
-}
-
-fn is_not_found<T: std::fmt::Debug>(result: Result<T, StoreError>) {
-    assert!(matches!(result, Err(StoreError::NotFound)), "{result:?}");
 }
 
 impl TestStore {

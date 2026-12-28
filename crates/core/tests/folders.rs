@@ -5,7 +5,7 @@ mod common;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use common::{TestStore, item, url};
+use common::{TestStore, is_not_found, item, url};
 use feedstone_core::opml::{self, MAX_FILE, OpmlError};
 use feedstone_core::search::Query;
 use feedstone_core::store::{Added, FetchState, NewFeed, Node, Outline, RemovedFolder, StoreError};
@@ -38,10 +38,6 @@ fn is_not_allowed<T: std::fmt::Debug>(result: Result<T, StoreError>) {
     assert!(matches!(result, Err(StoreError::NotAllowed)), "{result:?}");
 }
 
-fn is_not_found<T: std::fmt::Debug>(result: Result<T, StoreError>) {
-    assert!(matches!(result, Err(StoreError::NotFound)), "{result:?}");
-}
-
 impl TestStore {
     fn shown(&self) -> String {
         let infos = self.store.feed_infos().unwrap();
@@ -56,7 +52,8 @@ impl TestStore {
 
     fn ids(&self, name: &str) -> Vec<Uuid> {
         let infos = self.store.feed_infos().unwrap();
-        let named: HashSet<_> = infos.iter().filter(|info| info.title == name).collect_ids();
+        let named = infos.iter().filter(|info| info.title == name);
+        let named: HashSet<_> = named.map(|info| info.feed.id).collect();
         let mut found = vec![];
         walk(&self.store.tree().unwrap(), &mut |node| match node {
             Node::Folder { id, name: own, .. } if own == name => found.push(*id),
@@ -125,16 +122,6 @@ impl TestStore {
 
     fn removed(&self, name: &str) -> RemovedFolder {
         self.store.remove_folder(self.id(name)).unwrap()
-    }
-}
-
-trait Ids {
-    fn collect_ids(self) -> HashSet<Uuid>;
-}
-
-impl<'a, T: Iterator<Item = &'a feedstone_core::store::FeedInfo>> Ids for T {
-    fn collect_ids(self) -> HashSet<Uuid> {
-        self.map(|info| info.feed.id).collect()
     }
 }
 
@@ -882,6 +869,123 @@ fn an_error_halfway_changes_nothing() {
         .add_outlines(&outlines(&inside("New", &line("new"))))
         .unwrap_err();
     assert_eq!((t.rows(), t.store.feeds().unwrap()), (rows, feeds));
+}
+
+/// Always the same numbers, so that a failure comes back.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, count: usize) -> usize {
+        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005);
+        self.0 = self.0.wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) as usize % count
+    }
+
+    fn one_of<T: Copy>(&mut self, all: &[T]) -> Option<T> {
+        (!all.is_empty()).then(|| all[self.below(all.len())])
+    }
+}
+
+fn beside(nodes: &[Node], folder: Option<Uuid>) -> Vec<Uuid> {
+    let id_of = |node: &Node| match node {
+        Node::Folder { id, .. } | Node::Feed { id, .. } => *id,
+    };
+    let Some(folder) = folder else {
+        return nodes.iter().map(id_of).collect();
+    };
+    let mut found = vec![];
+    walk(nodes, &mut |node| match node {
+        Node::Folder { id, children, .. } if *id == folder => {
+            found = children.iter().map(id_of).collect();
+        }
+        _ => {}
+    });
+    found
+}
+
+/// After each of many changes, a node stands exactly where it was put, an undone removal leaves no
+/// trace, and every feed is still there, once in each folder.
+#[test]
+fn many_changes_in_a_row_keep_the_tree_whole() {
+    let mut random = Random(7);
+    let t = library();
+    for name in ["e", "f", "g", "h"] {
+        t.new_feed(name);
+    }
+    let feeds: HashSet<_> = t
+        .store
+        .feeds()
+        .unwrap()
+        .iter()
+        .map(|feed| feed.id)
+        .collect();
+    for step in 0..400 {
+        let tree = t.store.tree().unwrap();
+        let (mut folders, mut all) = (vec![], vec![]);
+        walk(&tree, &mut |node| match node {
+            Node::Folder { id, .. } => {
+                folders.push(*id);
+                all.push(*id);
+            }
+            Node::Feed { id, .. } => all.push(*id),
+        });
+        let target = random.one_of(&folders).filter(|_| random.below(4) > 0);
+        match random.below(8) {
+            0 if folders.len() < 12 => drop(t.store.create_folder(target, "N").unwrap()),
+            1 => {
+                if let Some(folder) = random.one_of(&folders) {
+                    let removed = t.store.remove_folder(folder).unwrap();
+                    if random.below(3) > 0 {
+                        t.store.restore_folder(&removed).unwrap();
+                        assert_eq!(t.store.tree().unwrap(), tree, "{step}");
+                    }
+                }
+            }
+            2 => drop(t.store.add_outlines(&outlines(&inside("A", &line("a"))))),
+            _ => {
+                let id = random.one_of(&all).unwrap();
+                let there = beside(&tree, target);
+                let before = random.one_of(&there).filter(|before| *before != id);
+                if t.store.move_node(id, target, before).is_ok() {
+                    let now = beside(&t.store.tree().unwrap(), target);
+                    let mut expected = there;
+                    expected.retain(|other| *other != id);
+                    if now != expected {
+                        let at = before
+                            .and_then(|before| expected.iter().position(|other| *other == before));
+                        expected.insert(at.unwrap_or(expected.len()), id);
+                    }
+                    assert_eq!(now, expected, "{step}");
+                } else {
+                    assert_eq!(t.store.tree().unwrap(), tree, "{step}");
+                }
+            }
+        }
+        let mut seen = HashSet::new();
+        let tree = t.store.tree().unwrap();
+        let mut check = |nodes: &[Node]| {
+            let own: Vec<_> = nodes
+                .iter()
+                .filter_map(|node| match node {
+                    Node::Feed { feed_id, .. } => Some(*feed_id),
+                    Node::Folder { .. } => None,
+                })
+                .collect();
+            assert_eq!(
+                own.iter().collect::<HashSet<_>>().len(),
+                own.len(),
+                "{step}"
+            );
+            seen.extend(own);
+        };
+        check(&tree);
+        walk(&tree, &mut |node| {
+            if let Node::Folder { children, .. } = node {
+                check(children);
+            }
+        });
+        assert_eq!(seen, feeds, "{step}");
+    }
 }
 
 // Damaged data, as sync may bring it
