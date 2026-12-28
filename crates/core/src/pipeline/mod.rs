@@ -10,6 +10,7 @@ mod page;
 mod refresh;
 mod subscribe;
 
+use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -121,7 +122,29 @@ struct Asker<'a> {
     in_round: bool,
 }
 
+/// What reaches this host and port on a private network. Only the feed that the user allowed it for
+/// may use it.
+fn fetcher_for(place: (String, u16)) -> Fetcher {
+    Fetcher::new(HashSet::from([place]))
+}
+
 impl<'a> Asker<'a> {
+    /// Outside a round.
+    fn new(
+        fetcher: &'a Fetcher,
+        sources: &'a Arc<Sources>,
+        pace: &'a Pace,
+        store: &'a Store,
+    ) -> Self {
+        Asker {
+            fetcher,
+            sources,
+            pace,
+            store,
+            in_round: false,
+        }
+    }
+
     /// Waits for the turn of a source and asks. The turn that is given back holds only the place in
     /// the round, for as long as the answer is read.
     async fn ask(
@@ -157,7 +180,9 @@ impl<'a> Asker<'a> {
         turn: Turn<'t>,
     ) -> (ParsedFeed, Option<Turn<'t>>) {
         let source = self.sources.of(feed);
-        let requests = source.more(&parsed);
+        // It reads what the feed says, so it can panic like a parser. Then there is no more to ask.
+        let more = AssertUnwindSafe(|| source.more(&parsed));
+        let requests = blocking(|| catch_unwind(more)).unwrap_or_default();
         if requests.is_empty() {
             return (parsed, Some(turn));
         }

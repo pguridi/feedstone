@@ -1,6 +1,6 @@
 //! Finding the feed behind a link.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -11,11 +11,11 @@ use url::Url;
 use uuid::Uuid;
 
 use super::refresh::{is_paused, save_feed};
-use super::{Asker, Pace, PipelineError, blocking, successful};
+use super::{Asker, Pace, PipelineError, blocking, fetcher_for, successful};
 use crate::fetch::{FetchError, Fetcher, Response};
 use crate::sources::discover::find_feeds;
 use crate::sources::{FeedSource, ParsedFeed, Resolution, Source, Sources};
-use crate::store::{Store, other_spelling};
+use crate::store::{Store, StoreError, other_spelling};
 
 /// How many of the feeds that a page names are tried.
 const MAX_CANDIDATES: usize = 5;
@@ -23,13 +23,8 @@ const MAX_CANDIDATES: usize = 5;
 /// Subscribes to a feed, or to the first feed that a page names, and saves its items. For a program
 /// that does this once: an app has a `Refresher`, whose requests wait for each other.
 pub async fn subscribe(link: &Url, f: &Fetcher, s: &Store) -> Result<Uuid, PipelineError> {
-    let asker = Asker {
-        fetcher: f,
-        sources: &Arc::new(Sources::built_in()),
-        pace: &Pace::new(),
-        store: s,
-        in_round: false,
-    };
+    let (sources, pace) = (Arc::new(Sources::built_in()), Pace::new());
+    let asker = Asker::new(f, &sources, &pace, s);
     Subscriber::new(asker, None, None).subscribe(link).await
 }
 
@@ -56,7 +51,7 @@ impl<'a> Subscriber<'a> {
         turns: Option<&'a Mutex<HashMap<Uuid, Instant>>>,
     ) -> Self {
         let permission = allowed.map(|place| Permission {
-            fetcher: Fetcher::new(HashSet::from([place.clone()])),
+            fetcher: fetcher_for(place.clone()),
             place,
         });
         Subscriber {
@@ -133,7 +128,8 @@ impl<'a> Subscriber<'a> {
         let held = self.turns.filter(|_| present.is_some());
         let held = held.map(Mutex::try_lock);
         if let Some(feed) = present {
-            self.allow(feed, link)?;
+            self.allow(feed, link)
+                .map_err(|error| failed(error.into()))?;
             if let Some(held) = &held {
                 let state = s.fetch_state(feed).map_err(|error| failed(error.into()))?;
                 if held.is_err() || is_paused(&state, Timestamp::now()) {
@@ -151,7 +147,7 @@ impl<'a> Subscriber<'a> {
             Ok(parsed) => asker.add_more(link, parsed, turn).await.0,
             Err(error) => return Err((error.into(), Some(response))),
         };
-        self.save(link, present, parsed, &response).map_err(failed)
+        blocking(|| self.save(link, present, parsed, &response)).map_err(failed)
     }
 
     fn save(
@@ -175,18 +171,17 @@ impl<'a> Subscriber<'a> {
             title => title,
         };
         let feed = s.add_feed(link, title, parsed.site.as_ref())?;
-        self.allow(feed, link).map_err(|(error, _)| error)?;
+        self.allow(feed, link)?;
         let started = s.fetch_state(feed)?;
         save_feed(feed, &started, parsed, response, s)?;
         Ok(feed)
     }
 
     /// Only for a feed on the host that the user confirmed. A page there may name one elsewhere.
-    fn allow(&self, feed: Uuid, link: &Url) -> Result<(), NoFeed> {
+    fn allow(&self, feed: Uuid, link: &Url) -> Result<(), StoreError> {
         if let Some(Permission { place, .. }) = self.permission_for(link) {
             let (host, port) = place;
-            let allowed = self.asker.store.allow_host(feed, host, *port);
-            allowed.map_err(|error| (error.into(), None))?;
+            self.asker.store.allow_host(feed, host, *port)?;
         }
         Ok(())
     }

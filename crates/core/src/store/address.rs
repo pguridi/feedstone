@@ -5,13 +5,13 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use url::Url;
 use uuid::Uuid;
 
-use super::feeds::{address, start_subscription};
+use super::feeds::address;
 use super::{Id, Store, StoreError, Time, search};
 
 impl Store {
     /// The feed answered from another spelling of its address. Gives the feed that has it now: this
-    /// one, or one that was there already and gets the places of this one, its importance, and its
-    /// name when it has none. That one keeps its own choices, unless the user had removed it.
+    /// one, or one that the user follows too, which keeps its choices and gets the places of this
+    /// one, its importance, and its name when it has none.
     pub fn settle_address(&self, id: Uuid, answered: &Url) -> Result<Uuid, StoreError> {
         let mut conn = self.conn();
         // Nearly every feed answers from its own address, so this is asked before a transaction.
@@ -30,13 +30,18 @@ impl Store {
             )
             .optional()?;
         let settled = match other {
-            Some(Id(other)) => {
+            Some(Id(other)) if is_followed(&tx, other)? => {
                 merge(&tx, id, other)?;
                 other
             }
+            // A feed that was removed gives its address away: the articles, and what the user read,
+            // are with this one.
+            Some(Id(other)) => {
+                swap_addresses(&tx, id, other)?;
+                id
+            }
             None => {
-                let sql = "UPDATE feed SET url = ?2 WHERE id = ?1";
-                tx.execute(sql, params![Id(id), url.as_str()])?;
+                set_address(&tx, id, url.as_str())?;
                 id
             }
         };
@@ -79,22 +84,28 @@ fn is_followed(tx: &Transaction, feed: Uuid) -> rusqlite::Result<bool> {
     tx.prepare_cached(sql)?.exists([Id(feed)])
 }
 
+fn set_address(tx: &Transaction, feed: Uuid, url: &str) -> rusqlite::Result<usize> {
+    tx.prepare_cached("UPDATE feed SET url = ?2 WHERE id = ?1")?
+        .execute(params![Id(feed), url])
+}
+
+fn swap_addresses(tx: &Transaction, feed: Uuid, other: Uuid) -> rusqlite::Result<()> {
+    let url = |feed: Uuid| {
+        let sql = "SELECT url FROM feed WHERE id = ?1";
+        tx.query_row(sql, [Id(feed)], |row| row.get::<_, String>(0))
+    };
+    let (own, others) = (url(feed)?, url(other)?);
+    // No two feeds have the same one, not even in between.
+    set_address(tx, other, &format!("swap:{other}"))?;
+    set_address(tx, feed, &others)?;
+    set_address(tx, other, &own)?;
+    Ok(())
+}
+
 /// Gives `other` what `feed` has, and unsubscribes from `feed`. Its articles stay, as after a
 /// removal.
 fn merge(tx: &Transaction, feed: Uuid, other: Uuid) -> Result<(), StoreError> {
     let now = Time(Timestamp::now());
-    let is_new = start_subscription(tx, other)?;
-    if is_new {
-        tx.execute(
-            "UPDATE subscription SET
-                 (private, full_page, check_interval, added_at) = (
-                     SELECT private, full_page, check_interval, added_at
-                     FROM subscription WHERE feed_id = ?1
-                 )
-             WHERE feed_id = ?2",
-            params![Id(feed), Id(other)],
-        )?;
-    }
     let is_named = tx.execute(
         "UPDATE subscription SET
              name = old.name, updated_at = ?3, device_id = (SELECT id FROM device)
@@ -115,22 +126,21 @@ fn merge(tx: &Transaction, feed: Uuid, other: Uuid) -> Result<(), StoreError> {
          SELECT ?2, host, port FROM allowed_host WHERE feed_id = ?1",
         params![Id(feed), Id(other)],
     )?;
-    move_places(tx, feed, other)?;
+    move_places(tx, feed, other, &now)?;
     tx.execute(
         "UPDATE subscription SET
              deleted_at = ?2, updated_at = ?2, device_id = (SELECT id FROM device)
          WHERE feed_id = ?1",
         params![Id(feed), now],
     )?;
-    if is_new || is_named {
+    if is_named {
         search::renamed(tx, other)?;
     }
     Ok(())
 }
 
 /// The new places have IDs of their own, because the old rows stay as deleted ones.
-fn move_places(tx: &Transaction, feed: Uuid, other: Uuid) -> rusqlite::Result<()> {
-    let now = Timestamp::now();
+fn move_places(tx: &Transaction, feed: Uuid, other: Uuid, now: &Time) -> rusqlite::Result<()> {
     let places: Vec<Id> = tx
         .prepare(
             "UPDATE folder_feed SET
@@ -138,7 +148,7 @@ fn move_places(tx: &Transaction, feed: Uuid, other: Uuid) -> rusqlite::Result<()
              WHERE feed_id = ?1 AND deleted_at IS NULL
              RETURNING id",
         )?
-        .query_map(params![Id(feed), Time(now)], |row| row.get(0))?
+        .query_map(params![Id(feed), now], |row| row.get(0))?
         .collect::<Result<_, _>>()?;
     for place in places {
         // Nothing where it stands already.

@@ -138,7 +138,7 @@ This needs no rule about "the first refresh", so it also holds for a feed that a
 
 ## Two addresses
 
-After a fetch, the final address may differ from the feed's only by `http` and `https`, with their usual ports, or by one last slash. Then the site itself says that both are the same, on the same host. If no other feed has the final address, this one takes it. If one has it, that feed keeps its choices and gets the places of this one, its importance, and its name when it has none, and this one is removed. A change from `https` to `http` is never taken. Nothing is guessed without such a redirect: some sites answer differently.
+After a fetch, the final address may differ from the feed's only by `http` and `https`, with their usual ports, or by one last slash. Then the site itself says that both are the same, on the same host. If no other feed has the final address, this one takes it, also from a feed that the user had removed, which gets the old address in return: the articles and what was read are with the feed that is followed. If the user follows one that has it, that feed keeps its choices and gets the places of this one, its importance, and its name when it has none, and this one is removed. A change from `https` to `http` is never taken. Nothing is guessed without such a redirect: some sites answer differently.
 
 ## Refreshing many feeds
 
@@ -149,7 +149,7 @@ A server that never answers takes 30 seconds, so 1,000 of them would block every
 
 A round takes at most 4 feeds of one host, and the others wait for the next. With 2 requests at a time for each host and 30 seconds for each, a slow host then holds a round for about a minute, not for three.
 
-After each round the list of what is due is made again, and a refresh that the user asked for goes next. The one that ran before waits until it ends, because it asks for the same feeds. The day is closed when all feeds of the first kind were asked, so an import does not hold it back. A feed that waits for its host or its source holds none of the 6 places.
+After each round the list of what is due is made again, and a refresh that the user asked for goes next. The one that ran before waits until it ends, because it asks for the same feeds. In one refresh each feed is asked once, except that one that works is asked again when it is due again, at the earliest after 15 minutes: hundreds of dead feeds take hours. The day is closed when all feeds of the first kind were asked, so an import does not hold it back. A feed that waits for its host or its source holds none of the 6 places.
 
 ## Intervals
 
@@ -160,7 +160,7 @@ For each feed, the first that applies:
 3. The feed's own choice. It may also be "Automatic".
 4. The app's choice, which is "Automatic" at first.
 
-"Automatic" is a quarter of the usual gap between the feed's last posts, within 15 minutes and 24 hours, and 30 minutes when there are too few dates. It is measured on every successful fetch, also when a fixed interval is chosen, so that switching works at once. The gap between two requests to one source, such as arXiv, always holds as well.
+"Automatic" is a quarter of the usual gap between the feed's last posts, within 15 minutes and 24 hours, and 30 minutes when there are too few dates. When a feed that was measured before has too few for a while, as some at weekends, it keeps what was measured. It is measured on every successful fetch, also when a fixed interval is chosen, so that switching works at once. The gap between two requests to one source, such as arXiv, always holds as well.
 
 A shorter choice counts from now, and a longer one from the next check. Refreshing by hand ignores intervals, as today.
 
@@ -379,7 +379,7 @@ pub async fn load_full(article: Uuid, fetcher: &Fetcher, pace: &Pace, store: &St
 pub fn needs_page(article: &Article) -> bool;   // moves from desktop
 ```
 
-Each request for a feed, for `more` or for a page takes a turn first and calls the fetcher only then, so that its 30 seconds begin after the wait. A page goes before the feeds that wait for the same host, because somebody is reading. The host is that of the address that is asked, not those that it redirects to. Images take no turn: a page with many pictures would be slow. The 6 places are those of a round: a page and a feed that is being added wait only for their host and their source, because somebody is waiting for them. The place of a feed is held until its articles are saved, except while it asks for `more`. The gap of a source is counted from the end of its last request.
+Each request for a feed, for `more` or for a page takes a turn first and calls the fetcher only then, so that its 30 seconds begin after the wait. A page goes before the feeds that wait for the same host, because somebody is reading. The host is that of the address that is asked, not those that it redirects to. Images take no turn: a page with many pictures would be slow. The 6 places are those of a round: a page and a feed that is being added wait only for their host and their source, because somebody is waiting for them. The place of a feed is held until its articles are saved. One that asks for `more` gives it back before that, and is saved without one. The gap of a source is counted from the end of its last request.
 
 `refresh(feed, fetcher, store)` and `subscribe(link, fetcher, store)` stay as functions for a program that does this once, such as the examples and tests. They have the built-in sources and a `Pace` of their own, so an app uses `Refresher`.
 

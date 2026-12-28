@@ -44,7 +44,7 @@ impl Store {
     }
 }
 
-fn stored(conn: &Connection) -> rusqlite::Result<Settings> {
+pub(super) fn stored(conn: &Connection) -> rusqlite::Result<Settings> {
     let stored = conn
         .prepare_cached("SELECT value FROM setting WHERE deleted_at IS NULL")?
         .query_row([], |row| row.get::<_, String>(0))

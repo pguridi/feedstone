@@ -18,6 +18,7 @@ use feedstone_core::store::{FeedError, FetchState, Store, StoreError};
 use jiff::civil::{Date, date};
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::params;
+use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 use url::Url;
 use uuid::Uuid;
@@ -296,32 +297,37 @@ fn the_feed_that_stays_keeps_its_name() {
 }
 
 /// The user removed the other one, so nothing of it is worth keeping.
+/// Its articles, what was read, and what was chosen are all with the feed that is followed.
 #[test]
-fn a_removed_feed_takes_over_all_that_was_chosen() {
+fn a_removed_feed_gives_its_address_away() {
     let t = TestStore::new();
     let removed = add(&t, "https://a.example/feed");
-    let old_place = folder(&t, "Before");
-    place(&t, Some(old_place), removed);
     t.store.set_feed_name(removed, Some("Before")).unwrap();
     t.store.remove_feed(removed).unwrap();
 
     let feed = add(&t, "http://a.example/feed");
-    let new_place = folder(&t, "Now");
-    place(&t, Some(new_place), feed);
+    let folder = folder(&t, "Now");
+    place(&t, Some(folder), feed);
     t.store.set_feed_name(feed, Some("Now")).unwrap();
     t.store.set_feed_private(feed, true).unwrap();
-    t.store.set_feed_full_page(feed, true).unwrap();
-    t.store
-        .set_feed_interval(feed, Some(Interval::H12))
-        .unwrap();
-    t.store.allow_host(feed, "a.example", 80).unwrap();
     let chosen = t.store.feed_options(feed).unwrap();
+    t.created(item(feed, "One"));
+    let home = || t.store.home(Timestamp::now(), TODAY, None).unwrap();
+    let before = format!("{:?}", home());
+    assert!(before.contains("One"));
 
-    assert_eq!(settle(&t, feed, "https://a.example/feed"), removed);
-    assert_eq!(followed(&t), [removed]);
-    assert_eq!(t.store.feed_options(removed).unwrap(), chosen);
-    assert_eq!(t.info(removed).title, "Now");
-    assert_eq!(places(&t, removed), [Some(new_place)].into());
+    assert_eq!(settle(&t, feed, "https://a.example/feed"), feed);
+    assert_eq!(address(&t, feed), "https://a.example/feed");
+    assert_eq!(followed(&t), [feed]);
+    assert_eq!(format!("{:?}", home()), before);
+    assert_eq!(t.store.feed_options(feed).unwrap(), chosen);
+    assert_eq!(t.info(feed).title, "Now");
+    assert_eq!(places(&t, feed), [Some(folder)].into());
+
+    // The removed one has the old address, and following that leads to the feed that is there.
+    assert_eq!(add(&t, "http://a.example/feed"), removed);
+    assert_eq!(settle(&t, removed, "https://a.example/feed"), feed);
+    assert_eq!(followed(&t), [feed]);
 }
 
 #[test]
@@ -352,6 +358,7 @@ struct Test {
     /// What to ask for that instead. The answer is the address.
     asks: Option<Url>,
     more: Vec<Url>,
+    more_panics: bool,
     panics: bool,
 }
 
@@ -395,6 +402,7 @@ impl Source for Test {
         FeedSource.plan(feed)
     }
     fn more(&self, _feed: &ParsedFeed) -> Vec<Request> {
+        assert!(!self.more_panics, "a panic on purpose");
         self.more.iter().map(|url| FeedSource.plan(url)).collect()
     }
     /// The points of all items are the sum of the numbers in the answers.
@@ -665,6 +673,12 @@ async fn run(refresher: &Refresher, which: Which) -> bool {
     refreshed.await.unwrap()
 }
 
+/// Does the same in the background.
+fn spawn(refresher: &Arc<Refresher>, which: Which) -> JoinHandle<bool> {
+    let refresher = refresher.clone();
+    tokio::spawn(async move { run(&refresher, which).await })
+}
+
 fn ok(body: &str) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_raw(body, "application/rss+xml")
 }
@@ -856,8 +870,8 @@ async fn new_articles_are_told_before_a_slow_feed_ends() {
         world.follow_working(&feed);
     }
     let told = Mutex::new(Vec::new());
-    let start = Instant::now();
     let refresher = world.refresher(vec![]);
+    let start = Instant::now();
     let news = || told.lock().unwrap().push(start.elapsed().as_secs());
     refresher
         .refresh(Which::Due, |_| TODAY, news)
@@ -877,8 +891,7 @@ async fn waiting_takes_one_round_and_keeps_the_next_from_starting() {
         world.follow(&feed);
     }
     let refresher = world.refresher(vec![]);
-    let refreshing = refresher.clone();
-    let refresh = tokio::spawn(async move { run(&refreshing, Which::Due).await });
+    let refresh = spawn(&refresher, Which::Due);
     until(|| refresher.try_start().is_none()).await;
     let turn = refresher.wait().await;
     let asked = || {
@@ -903,8 +916,7 @@ async fn a_refresh_ends_while_another_waits_for_its_turn() {
     let feed = world.feed(rss(&["One"]), 300).await;
     world.follow_working(&feed);
     let refresher = world.refresher(vec![]);
-    let refreshing = refresher.clone();
-    let refresh = tokio::spawn(async move { run(&refreshing, Which::All).await });
+    let refresh = spawn(&refresher, Which::All);
     until(|| world.asked(&feed).len() == 1).await;
     let _turn = refresher.wait().await;
     let ended = timeout(Duration::from_secs(5), refresh).await;
@@ -985,7 +997,7 @@ async fn the_further_answers_of_a_source_are_used() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn without_the_further_answers_the_items_are_saved() {
-    for case in ["missing", "silent", "hostile", "private"] {
+    for case in ["missing", "silent", "hostile", "private", "panic"] {
         let mut world = World::new();
         world.limit = Some(Duration::from_millis(400));
         let feed = [world.feed(rss(&["One"]), 0).await];
@@ -998,13 +1010,15 @@ async fn without_the_further_answers_the_items_are_saved() {
         };
         let source = Test {
             more: vec![more; 30],
+            more_panics: case == "panic",
             ..Test::of(&feed)
         };
         let start = Instant::now();
-        let id = world
-            .refresher(vec![source])
-            .subscribe(&feed[0], None)
-            .await;
+        let refresher = world.refresher(vec![source]);
+        // A panic in the task of the test would end the test.
+        let link = feed[0].clone();
+        let added = tokio::spawn(async move { refresher.subscribe(&link, None).await });
+        let id = added.await.expect(case);
         assert_eq!(world.titles(), ["One"], "{case}");
         assert_eq!(world.state(id.unwrap()).last_error, None);
         // A server that is silent is not asked 30 times.
@@ -1016,10 +1030,10 @@ async fn without_the_further_answers_the_items_are_saved() {
 async fn a_source_leads_to_the_feed_of_a_link() {
     let mut world = World::new();
     let feed = world.feed(rss(&["Right"]), 0).await;
-    let address = feed.to_string();
+    let named = feed.to_string();
     let site = world
         .server(move |path| match path {
-            "/ask" => status(200).set_body_string(address.clone()),
+            "/ask" => status(200).set_body_string(named.clone()),
             _ => ok(&rss(&["Wrong"])),
         })
         .await;
@@ -1035,13 +1049,9 @@ async fn a_source_leads_to_the_feed_of_a_link() {
         },
     ] {
         let id = world.refresher(vec![source]).subscribe(&link, None).await;
-        assert_eq!(address_of(&world, id.unwrap()), feed.as_str());
+        assert_eq!(address(&world.t, id.unwrap()), feed.as_str());
         assert_eq!(world.titles(), ["Right"]);
     }
-}
-
-fn address_of(world: &World, feed: Uuid) -> String {
-    address(&world.t, feed)
 }
 
 /// Such as `youtube.com/@name`, which looks like a profile of Mastodon.
@@ -1074,7 +1084,7 @@ async fn a_link_that_a_source_took_by_mistake_is_an_ordinary_one() {
             .refresher(vec![source])
             .subscribe(&at("/profile"), None)
             .await;
-        assert_eq!(address_of(&world, id.unwrap()), at("/real").as_str());
+        assert_eq!(address(&world.t, id.unwrap()), at("/real").as_str());
     }
     // A site that has a problem now may well be the right one.
     let source = Test {
@@ -1160,7 +1170,7 @@ async fn a_permission_is_not_passed_on_to_the_feed_of_another_host() {
         .subscribe(&page, allowed)
         .await
         .unwrap();
-    assert_eq!(address_of(&world, id), feed.as_str());
+    assert_eq!(address(&world.t, id), feed.as_str());
     assert_eq!(world.t.store.feed_options(id).unwrap().allowed_host, None);
 }
 
@@ -1313,18 +1323,12 @@ async fn dead_feeds_hold_back_neither_the_others_nor_the_user() {
             .filter(|id| world.state(**id).failures > 0)
             .count()
     };
-    let first = {
-        let refresher = refresher.clone();
-        tokio::spawn(async move { run(&refresher, Which::Due).await })
-    };
+    let first = spawn(&refresher, Which::Due);
     until(|| !closed_days(&world).is_empty()).await;
     assert_eq!((world.times().len(), failed()), (60, 0));
 
     // In the middle of the first round of dead feeds, the user asks.
-    let second = {
-        let refresher = refresher.clone();
-        tokio::spawn(async move { run(&refresher, Which::All).await })
-    };
+    let second = spawn(&refresher, Which::All);
     until(|| world.times().len() == 120).await;
     assert_eq!(failed(), 12, "it began after the round that ran");
     for refresh in [first, second] {
@@ -1338,6 +1342,8 @@ async fn dead_feeds_hold_back_neither_the_others_nor_the_user() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn one_host_is_asked_twice_at_a_time_and_holds_nobody_back() {
+    // Long enough for a slow computer to do what happens during the first two requests.
+    const DELAY: Duration = Duration::from_millis(400);
     let mut world = World::new();
     let page = "<article><p>".to_owned() + &"The keepers climbed the stairs. ".repeat(40);
     let slow = world
@@ -1348,7 +1354,7 @@ async fn one_host_is_asked_twice_at_a_time_and_holds_nobody_back() {
                 "/image" => return status(200).set_body_raw(PNG, "image/png"),
                 _ => ok(&rss(&["One"])),
             };
-            answer.set_delay(Duration::from_millis(150))
+            answer.set_delay(DELAY)
         })
         .await;
     for n in 0..20 {
@@ -1367,22 +1373,20 @@ async fn one_host_is_asked_twice_at_a_time_and_holds_nobody_back() {
     let article = world.t.created(entry);
     let source = Test {
         more: vec![slow.join("/number").unwrap()],
-        ..Test::of(&[slow.clone()])
+        ..Test::of(std::slice::from_ref(&slow))
     };
     let refresher = world.refresher(vec![source]);
+    let fetcher = world.fetcher();
+    let folder = world.t.folder.join("images");
+    let images = Images::new(folder, world.store.clone(), fetcher.clone());
     let start = Instant::now();
-    let refresh = tokio::spawn(async move { run(&refresher, Which::Due).await });
+    let refresh = spawn(&refresher, Which::Due);
     until(|| world.asked(&slow).len() == 2).await;
 
-    let folder = world.t.folder.join("images");
-    let images = Images::new(folder, world.store.clone(), world.fetcher());
     let image = images.get(article, &slow.join("/image").unwrap()).await;
     assert!(image.is_ok());
-    assert!(
-        start.elapsed() < Duration::from_millis(150),
-        "images wait for nobody"
-    );
-    load_full(article, &world.fetcher(), &world.pace, &world.store)
+    assert!(start.elapsed() < DELAY, "images wait for nobody");
+    load_full(article, &fetcher, &world.pace, &world.store)
         .await
         .unwrap();
     assert!(refresh.await.unwrap());
@@ -1396,7 +1400,7 @@ async fn one_host_is_asked_twice_at_a_time_and_holds_nobody_back() {
         .collect();
     assert_eq!(paths.len(), 41);
     let times: Vec<_> = paths.iter().map(|(at, _)| *at).collect();
-    assert_eq!(most_at_once(&times, 150), 2);
+    assert_eq!(most_at_once(&times, 400), 2);
     // Two feeds ran when it came, and two more waited.
     let page = paths.iter().position(|(_, path)| *path == "/page").unwrap();
     assert!(page <= 3, "{page}");
@@ -1410,7 +1414,7 @@ async fn one_host_is_asked_twice_at_a_time_and_holds_nobody_back() {
         assert_eq!(first, 4);
     }
     for feed in &others {
-        assert!(world.asked(feed)[0].duration_since(start) < Duration::from_millis(600));
+        assert!(world.asked(feed)[0].duration_since(start) < DELAY * 4);
     }
 }
 
@@ -1453,7 +1457,7 @@ async fn a_redirect_to_the_other_spelling_settles_the_address() {
         // One alone takes the address, and its state goes with it.
         let old = world.follow_working(&site);
         run(&refresher, Which::Due).await;
-        assert_eq!(address_of(&world, old), new.as_str());
+        assert_eq!(address(&world.t, old), new.as_str());
         assert_eq!(world.state(old).etag.as_deref(), Some("\"1\""));
 
         // One that is there gets what the other has.
@@ -1554,8 +1558,7 @@ async fn adding_a_feed_never_waits_for_a_refresh() {
     let new = world.feed(rss(&["New"]), 0).await;
     let id = world.follow_working(&slow);
     let refresher = world.refresher(vec![]);
-    let refreshing = refresher.clone();
-    let refresh = tokio::spawn(async move { run(&refreshing, Which::Due).await });
+    let refresh = spawn(&refresher, Which::Due);
     until(|| world.asked(&slow).len() == 1).await;
     assert_eq!(refresher.subscribe(&slow, None).await.unwrap(), id);
     refresher.subscribe(&new, None).await.unwrap();

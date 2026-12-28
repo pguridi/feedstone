@@ -188,6 +188,8 @@ impl Channel<'_> {
         let shown_html = content_html.as_deref().or(summary_html.as_deref());
         let lacks_pictures = shown_html.is_some_and(leaves_out_pictures);
         // Without a title the text tells the item from others, so then it is needed as it came.
+        // Its key changes when more or less room is left for it another time, and then it is stored
+        // again. That is only for an item without an ID or a link, in a feed that is made to be huge.
         let unread = shown_html.filter(|_| !has_room && entry.title.is_none());
         let unread = unread.map(String::from);
         let mut summary = to_blocks(summary_html);

@@ -10,6 +10,8 @@ use serde::de::IntoDeserializer;
 use serde::de::value::{Error as ValueError, StrDeserializer};
 use uuid::Uuid;
 
+use super::feeds::{change_subscription, measured};
+use super::settings::stored;
 use super::{Id, Store, StoreError, Time, collect_readable, or_missing, to_sql_error};
 use crate::settings::{Interval, in_use};
 
@@ -21,19 +23,16 @@ impl Store {
         id: Uuid,
         interval: Option<Interval>,
     ) -> Result<(), StoreError> {
-        let app = self.settings()?.interval;
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let changed = tx.execute(
+        change_subscription(
+            &tx,
             "UPDATE subscription SET
                  check_interval = ?3, updated_at = ?2, device_id = (SELECT id FROM device)
              WHERE feed_id = ?1 AND deleted_at IS NULL",
             params![Id(id), Time(Timestamp::now()), interval],
         )?;
-        if changed == 0 {
-            return Err(StoreError::NotFound);
-        }
-        hasten(&tx, app, Some(id))?;
+        hasten(&tx, stored(&tx)?.interval, Some(id))?;
         tx.commit()?;
         Ok(())
     }
@@ -73,9 +72,7 @@ pub(super) fn hasten(
     let planned = statement.query_map(params![Time(now), feed.map(Id)], |row| {
         let Id(feed) = row.get("feed_id")?;
         let next: Option<Time> = or_missing(row, "next_at")?;
-        let seconds: Option<u32> = or_missing(row, "interval_s")?;
-        let measured = seconds.map(|seconds| Duration::from_secs(seconds.into()));
-        let interval = in_use(or_missing(row, "check_interval")?, app, measured);
+        let interval = in_use(or_missing(row, "check_interval")?, app, measured(row)?);
         Ok((feed, next, now + interval))
     })?;
     for (feed, next, sooner) in collect_readable(planned)?.0 {
