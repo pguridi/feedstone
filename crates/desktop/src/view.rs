@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use crate::api::{
     ArticleSource, ArticleView, Card, Comment, Episode, ErrorCode, FeedInfo, Home, Instead,
-    ListPage, Missing, Page, PageError, Reason, TreeNode, Unread,
+    ListPage, Missing, Page, PageError, Reason, Stopped, TreeNode, Unread,
 };
 use crate::images::hash_of;
 
@@ -304,6 +304,11 @@ impl From<store::FeedInfo> for FeedInfo {
                 .filter(|_| is_paused)
                 .map(|until| until.to_string()),
             last_error: info.last_error.map(ErrorCode::from),
+            stopped: info.stopped.map(|stopped| Stopped {
+                since: stopped.since.to_string(),
+                can_look: false,
+                replacement: None,
+            }),
         }
     }
 }
@@ -373,6 +378,7 @@ mod tests {
             checked_every: Duration::from_secs(3600),
             paused_until: None,
             last_error: Some(FeedError::Network),
+            stopped: None,
         }
     }
 
@@ -757,6 +763,10 @@ mod tests {
             checked_every: Duration::from_hours(3),
             paused_until: Some(paused_until),
             last_error: None,
+            stopped: Some(store::Stopped {
+                at: now,
+                since: now - SignedDuration::from_hours(24 * 40),
+            }),
             ..feed("https://u:secret@a.example/secret?token=secret")
         };
         let later = now + SignedDuration::from_hours(1);
@@ -777,6 +787,11 @@ mod tests {
             "checkedEvery": 180,
             "pausedUntil": later.to_string(),
             "lastError": null,
+            "stopped": {
+                "since": (now - SignedDuration::from_hours(24 * 40)).to_string(),
+                "canLook": false,
+                "replacement": null,
+            },
         });
         assert_eq!(shown, expected);
         // A pause that is over is none.

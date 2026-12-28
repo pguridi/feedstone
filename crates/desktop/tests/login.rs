@@ -397,7 +397,7 @@ mod macos {
     /// The switch says what happens at the next login.
     #[test]
     fn a_file_that_the_user_changed_counts_for_what_it_does() {
-        let changes: [(&str, bool, Change); 7] = [
+        let changes: [(&str, bool, Change); 9] = [
             ("one more setting", true, |file| {
                 file.insert("Nice".into(), 5.into());
             }),
@@ -417,6 +417,13 @@ mod macos {
             }),
             ("another program", false, |file| {
                 file.insert("ProgramArguments".into(), started(Path::new("/bin/ls")));
+            }),
+            // macOS starts this one, whatever the list says.
+            ("another program before the list", false, |file| {
+                file.insert("Program".into(), "/bin/ls".into());
+            }),
+            ("a program that is no text", false, |file| {
+                file.insert("Program".into(), 5.into());
             }),
             ("no program", false, |file| {
                 file.remove("ProgramArguments");
@@ -457,6 +464,42 @@ mod macos {
         assert_eq!(is_on(&window), Ok(json!(true)));
         assert_eq!(mac.read()["ProgramArguments"], started(&agent.program));
         assert_eq!(mac.names(), [format!("{ID}.plist")]);
+    }
+
+    /// Whoever made the link looks after what it leads to.
+    #[test]
+    fn a_start_leaves_a_link_alone() {
+        let mac = Mac::new();
+        mac.installed().set(true).unwrap();
+        let real = mac.0.0.join("ours.plist");
+        fs::rename(mac.file(), &real).unwrap();
+        symlink(&real, mac.file()).unwrap();
+        let before = fs::read(&real).unwrap();
+        fs::rename(
+            mac.0.0.join("Applications/feedstone.app"),
+            mac.0.0.join("feedstone.app"),
+        )
+        .unwrap();
+        mac.agent("feedstone.app").follow().unwrap();
+        assert!(mac.file().is_symlink());
+        assert_eq!(fs::read(&real).unwrap(), before);
+    }
+
+    /// It may still be there, and only cannot be seen now.
+    #[test]
+    fn a_start_takes_over_only_when_the_old_app_is_surely_gone() {
+        let mac = Mac::new();
+        mac.install("Downloads/feedstone.app");
+        mac.installed().set(true).unwrap();
+        let before = fs::read(mac.file()).unwrap();
+        let folder = mac.0.0.join("Applications");
+        let mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o000);
+        let followed = mac.agent("Downloads/feedstone.app").follow();
+        // So that the folder can be deleted.
+        mode(0o700);
+        followed.unwrap();
+        assert_eq!(fs::read(mac.file()).unwrap(), before);
     }
 
     /// An update replaces the app where it is. And whoever tries another copy for a moment keeps the

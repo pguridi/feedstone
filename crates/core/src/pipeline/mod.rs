@@ -5,9 +5,11 @@
 //! an app should use a runtime with several threads: other tasks then move to another one.
 
 mod landing;
+mod look;
 mod pace;
 mod page;
 mod refresh;
+mod stopped;
 mod subscribe;
 
 use std::collections::HashSet;
@@ -44,6 +46,9 @@ pub enum PipelineError {
     Extract(#[from] ExtractError),
     #[error(transparent)]
     Store(#[from] StoreError),
+    /// A feed that stopped answers again, but with nothing that is known from before.
+    #[error("the address has another feed now")]
+    OtherFeed,
     #[error("the article has no link")]
     NoLink,
     #[error("the page redirects to another site")]
@@ -67,12 +72,14 @@ impl From<&PipelineError> for FeedError {
                 FetchError::TooLarge => FeedError::TooLarge,
                 FetchError::Timeout => FeedError::Timeout,
                 FetchError::Network => FeedError::Network,
-                FetchError::Status(404 | 410) => FeedError::NotFound,
+                FetchError::Status(404) => FeedError::NotFound,
+                FetchError::Status(410) => FeedError::Gone,
                 FetchError::Status(400..=499) => FeedError::Refused,
                 FetchError::Status(_) | FetchError::TooManyRedirects => FeedError::Server,
             },
             PipelineError::Source(_) => FeedError::NotAFeed,
             PipelineError::Store(_) => FeedError::Storage,
+            PipelineError::OtherFeed => FeedError::OtherFeed,
             // The next ones are only for the page of an article.
             PipelineError::PagesNotAllowed => FeedError::Refused,
             PipelineError::Extract(_)

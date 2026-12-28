@@ -562,10 +562,6 @@ impl<'a> Import<'a> {
         for place in self.removed.remove(&id).unwrap_or_default() {
             self.forest.forget(place);
         }
-        // So that it is asked at once, as a new one.
-        self.tx
-            .prepare_cached("DELETE FROM fetch_state WHERE feed_id = ?1")?
-            .execute([Id(id)])?;
         self.tx
             .prepare_cached("UPDATE feed SET site = ?2 WHERE id = ?1 AND site IS NULL")?
             .execute(params![Id(id), site])?;

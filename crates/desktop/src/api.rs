@@ -4,7 +4,9 @@ use std::collections::HashMap;
 
 use feedstone_core::{
     blocks::Block,
+    catalogue::{self, TextLength},
     extract::ExtractError,
+    fetch::FetchError,
     home::InvalidCursor,
     opml::OpmlError,
     pipeline::PipelineError,
@@ -224,6 +226,134 @@ pub struct FeedInfo {
     /// Until when its server asked for no more visits. `null` when there is no pause.
     pub paused_until: Option<String>,
     pub last_error: Option<ErrorCode>,
+    /// Set when it failed for so long that it is asked only once a month.
+    pub stopped: Option<Stopped>,
+}
+
+/// What the user is told of a feed that stopped, and what they can do.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub struct Stopped {
+    /// When it began to fail.
+    pub since: String,
+    /// Whether `findReplacement` has a site to look at.
+    pub can_look: bool,
+    /// A feed of the catalogue from the same site.
+    pub replacement: Option<Replacement>,
+}
+
+/// A feed that can take the place of one that stopped.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct Replacement {
+    pub title: String,
+    pub host: String,
+    /// For `replaceFeed`.
+    pub link: String,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub struct Replaced {
+    pub feed: FeedInfo,
+    /// Whether the user followed it already, so Undo must not remove it.
+    pub was_there: bool,
+}
+
+/// The feeds that come with the app.
+#[derive(Debug, Default, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct Catalogue {
+    /// Each one stands behind its parent.
+    pub topics: Vec<CatalogueTopic>,
+    pub feeds: Vec<CatalogueFeed>,
+    pub suggestions: Vec<Suggestion>,
+}
+
+/// A text of the catalogue in each language of the app.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct Texts {
+    pub en: String,
+    pub es: String,
+    pub pt: String,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct CatalogueTopic {
+    pub id: String,
+    /// `null` on the first of the two levels.
+    pub parent: Option<String>,
+    pub name: Texts,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogueFeed {
+    pub id: String,
+    pub title: String,
+    /// That of its site. The UI never gets the address.
+    pub host: String,
+    pub description: Texts,
+    /// The main one first.
+    pub topics: Vec<String>,
+    pub language: ReadingLanguage,
+    /// As in ISO 3166-1, when it matters to a reader.
+    pub country: Option<String>,
+    pub kind: Kind,
+    pub rhythm: Rhythm,
+    #[cfg_attr(test, ts(type = "\"whole\" | \"excerpts\""))]
+    pub text: TextLength,
+    /// Whether it is offered on the first run.
+    pub first_run: bool,
+    /// The ID of the feed when the user follows it.
+    pub followed: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Newspaper,
+    Magazine,
+    Blog,
+    Podcast,
+    Institution,
+    Newsletter,
+    Community,
+}
+
+/// How often a feed posts.
+#[derive(Clone, Copy, Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum Rhythm {
+    ManyDaily,
+    Daily,
+    Weekly,
+    Monthly,
+    Rarely,
+}
+
+/// A feed of the catalogue that may please the user.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct Suggestion {
+    pub id: String,
+    /// One or two feeds that the user follows, by the ID of the feed.
+    pub because: Vec<String>,
+}
+
+/// An article that a feed has now, as plain text and without its link.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct LookEntry {
+    pub title: String,
+    pub published: Option<String>,
 }
 
 /// How many articles are unread, by the ID of the feed or folder.
@@ -323,6 +453,10 @@ pub enum ErrorCode {
     InvalidLink,
     BlockedAddress,
     NotFound,
+    /// The site says that it is gone for good.
+    Gone,
+    /// A feed that stopped answers again, but with nothing that is known from before.
+    OtherFeed,
     Network,
     Timeout,
     TooLarge,
@@ -409,15 +543,42 @@ impl From<PipelineError> for PageError {
             PipelineError::Extract(ExtractError::Paywalled) => {
                 PageError::Instead(Instead::SubscribersOnly)
             }
-            PipelineError::NoLink | PipelineError::OtherSite => {
-                PageError::Error(ErrorCode::NotFound)
-            }
+            // Only for a feed does it matter that it is gone for good.
+            PipelineError::Fetch(FetchError::Status(410))
+            | PipelineError::NoLink
+            | PipelineError::OtherSite => PageError::Error(ErrorCode::NotFound),
             PipelineError::Extract(ExtractError::TooLarge | ExtractError::TooDeep) => {
                 PageError::Error(ErrorCode::TooLarge)
             }
             // The page has no article in it.
             PipelineError::Extract(_) => PageError::Error(ErrorCode::Refused),
             error => PageError::Error(error.into()),
+        }
+    }
+}
+
+impl From<catalogue::Kind> for Kind {
+    fn from(of_core: catalogue::Kind) -> Self {
+        match of_core {
+            catalogue::Kind::Newspaper => Kind::Newspaper,
+            catalogue::Kind::Magazine => Kind::Magazine,
+            catalogue::Kind::Blog => Kind::Blog,
+            catalogue::Kind::Podcast => Kind::Podcast,
+            catalogue::Kind::Institution => Kind::Institution,
+            catalogue::Kind::Newsletter => Kind::Newsletter,
+            catalogue::Kind::Community => Kind::Community,
+        }
+    }
+}
+
+impl From<catalogue::Rhythm> for Rhythm {
+    fn from(of_core: catalogue::Rhythm) -> Self {
+        match of_core {
+            catalogue::Rhythm::ManyDaily => Rhythm::ManyDaily,
+            catalogue::Rhythm::Daily => Rhythm::Daily,
+            catalogue::Rhythm::Weekly => Rhythm::Weekly,
+            catalogue::Rhythm::Monthly => Rhythm::Monthly,
+            catalogue::Rhythm::Rarely => Rhythm::Rarely,
         }
     }
 }
@@ -429,6 +590,8 @@ impl From<FeedError> for ErrorCode {
             FeedError::InvalidLink => ErrorCode::InvalidLink,
             FeedError::BlockedAddress => ErrorCode::BlockedAddress,
             FeedError::NotFound => ErrorCode::NotFound,
+            FeedError::Gone => ErrorCode::Gone,
+            FeedError::OtherFeed => ErrorCode::OtherFeed,
             FeedError::Network => ErrorCode::Network,
             FeedError::Timeout => ErrorCode::Timeout,
             FeedError::TooLarge => ErrorCode::TooLarge,
@@ -484,10 +647,10 @@ mod tests {
 
     use feedstone_core::{
         blocks::{BlockKind, Cell, Inline, VideoRef},
-        fetch::FetchError,
         settings::{SIZE, SPACING, SPEED, Settings, WIDTH},
         sources::SourceError,
     };
+    use serde::de::DeserializeOwned;
     use ts_rs::{Config, TS};
 
     use super::*;
@@ -507,6 +670,17 @@ mod tests {
             Missing::decl(&config),
             ArticleSource::decl(&config),
             FeedInfo::decl(&config),
+            Stopped::decl(&config),
+            Replacement::decl(&config),
+            Replaced::decl(&config),
+            Catalogue::decl(&config),
+            CatalogueTopic::decl(&config),
+            CatalogueFeed::decl(&config),
+            Texts::decl(&config),
+            Kind::decl(&config),
+            Rhythm::decl(&config),
+            Suggestion::decl(&config),
+            LookEntry::decl(&config),
             Unread::decl(&config),
             ListId::decl(&config),
             TreeNode::decl(&config),
@@ -572,7 +746,7 @@ mod tests {
             (FetchError::TooManyRedirects, ErrorCode::Server),
             (FetchError::Timeout, ErrorCode::Timeout),
             (FetchError::Status(404), ErrorCode::NotFound),
-            (FetchError::Status(410), ErrorCode::NotFound),
+            (FetchError::Status(410), ErrorCode::Gone),
             (FetchError::Status(403), ErrorCode::Refused),
             (FetchError::Status(429), ErrorCode::Refused),
             (FetchError::Status(503), ErrorCode::Server),
@@ -591,6 +765,7 @@ mod tests {
                 ErrorCode::NotAFeed,
             ),
             (SourceError::Malformed.into(), ErrorCode::NotAFeed),
+            (PipelineError::OtherFeed, ErrorCode::OtherFeed),
             (StoreError::NotFound.into(), ErrorCode::NotFound),
             (StoreError::TooNew.into(), ErrorCode::TooNew),
             (StoreError::NotAllowed.into(), ErrorCode::NotAllowed),
@@ -599,6 +774,20 @@ mod tests {
             let name = format!("{error:?}");
             assert_eq!(ErrorCode::from(error), code, "{name}");
         }
+    }
+
+    /// The UI has the same words for a feed of the catalogue as its file.
+    #[test]
+    fn each_kind_and_rhythm_of_core_keeps_its_name() {
+        fn check<Core: DeserializeOwned, Ui: From<Core> + Serialize + TS>() {
+            // Every name that the UI knows, such as `"blog" | "podcast"`.
+            for name in Ui::inline(&Config::default()).split(" | ") {
+                let of_core: Core = serde_json::from_str(name).unwrap();
+                assert_eq!(serde_json::to_string(&Ui::from(of_core)).unwrap(), name);
+            }
+        }
+        check::<catalogue::Kind, Kind>();
+        check::<catalogue::Rhythm, Rhythm>();
     }
 
     #[test]
@@ -610,6 +799,7 @@ mod tests {
             (ExtractError::Paywalled.into(), "subscribers_only"),
             (ExtractError::TooLarge.into(), "too_large"),
             (FetchError::Timeout.into(), "timeout"),
+            (FetchError::Status(410).into(), "not_found"),
             (PipelineError::HomePage, "home_page"),
             (PipelineError::OtherPage, "other_page"),
             (PipelineError::NotAPage, "not_a_page"),

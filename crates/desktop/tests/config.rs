@@ -13,7 +13,7 @@ const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsa
     media-src feedstone-media:; font-src 'self'; connect-src ipc: http://ipc.localhost";
 
 /// The commands of the contract, as in `Api` in `ui/src/api/index.ts`.
-const COMMANDS: [&str; 49] = [
+const COMMANDS: [&str; 55] = [
     "home",
     "saved",
     "more_priority",
@@ -63,6 +63,12 @@ const COMMANDS: [&str; 49] = [
     "set_launch_at_login",
     "close_media",
     "next_media_load",
+    "catalogue",
+    "follow_catalogue",
+    "look_at_catalogue",
+    "retry_feed",
+    "find_replacement",
+    "replace_feed",
 ];
 
 #[test]
@@ -181,6 +187,12 @@ fn the_finished_app_uses_its_protections() {
     assert!(run.contains("real_options(context.config())"));
     assert!(run.contains("run_one_copy(app, PATIENCE,"));
     assert!(run.contains("tray::start(app, Language::Auto)"));
+    // Without an icon in the menu bar, the one in the Dock comes back.
+    assert!(run.contains("app.set_activation_policy(ActivationPolicy::Regular)"));
+    // No test starts with `--hidden`, so none would see a window at each login.
+    assert!(lib.contains("is_hidden: login::is_hidden(env::args_os()),"));
+    assert!(lib.contains("builder.activate_ignoring_other_apps(false)"));
+    assert!(lib.contains("app.set_activation_policy(ActivationPolicy::Accessory)"));
     assert!(source("main.rs").contains("feedstone_desktop::run()"));
     // Tauri's own restart would pass on `--hidden`, and end this test.
     let updates = source("updates.rs");

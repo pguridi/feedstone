@@ -90,6 +90,46 @@ fn the_commands_of_feeds_and_folders_answer_with_data_or_a_code() {
             json!({ "topics": ["nonsense"], "languages": ["en"] }),
             Ok(json!(0)),
         ),
+        // No ID of the catalogue is a UUID, and none of these is one of the catalogue.
+        ("follow_catalogue", json!({ "ids": [] }), Ok(json!(0))),
+        (
+            "follow_catalogue",
+            json!({ "ids": [id, "", "../x", "' OR 1", "https://a.example/feed"] }),
+            Ok(json!(0)),
+        ),
+        (
+            "follow_catalogue",
+            json!({ "ids": vec!["nonsense"; 10_000] }),
+            Ok(json!(0)),
+        ),
+        ("look_at_catalogue", json!({ "id": id }), not_found()),
+        (
+            "look_at_catalogue",
+            json!({ "id": "https://a.example/feed" }),
+            not_found(),
+        ),
+        (
+            "retry_feed",
+            json!({ "id": id, "accept": true }),
+            not_found(),
+        ),
+        (
+            "retry_feed",
+            json!({ "id": "../x", "accept": false }),
+            not_found(),
+        ),
+        ("find_replacement", json!({ "id": id }), not_found()),
+        ("find_replacement", json!({ "id": "../x" }), not_found()),
+        (
+            "replace_feed",
+            json!({ "id": id, "link": "https://a.example/feed" }),
+            not_found(),
+        ),
+        (
+            "replace_feed",
+            json!({ "id": id, "link": "file:///etc/passwd" }),
+            not_found(),
+        ),
         ("import_feeds", json!({}), Ok(json!(null))),
         (
             "export_feeds",
@@ -250,6 +290,11 @@ fn the_commands_of_feeds_and_folders_answer_with_data_or_a_code() {
     for load in 1..=3 {
         assert_eq!(call(&window, "next_media_load", json!({})), Ok(json!(load)));
     }
+    let catalogue = call(&window, "catalogue", json!({})).unwrap();
+    for list in ["topics", "feeds", "suggestions"] {
+        assert!(catalogue[list].is_array(), "{list}");
+    }
+    assert!(!catalogue.to_string().contains("://"));
     let topics = call(&window, "starter_topics", json!({})).unwrap();
     assert!(topics[0]["feeds"][0]["title"].is_string(), "{topics}");
     assert!(!topics.to_string().contains("http"));

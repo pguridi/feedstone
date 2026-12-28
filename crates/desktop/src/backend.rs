@@ -271,6 +271,16 @@ impl Backend {
         self.subscribe(&link, place).await.map(Some)
     }
 
+    /// Asks a stopped feed now. Until feeds stop, there is none.
+    pub async fn retry_feed(
+        self: &Arc<Self>,
+        id: &str,
+        _accept: bool,
+    ) -> Result<FeedInfo, ErrorCode> {
+        parse_id(id)?;
+        Err(ErrorCode::NotFound)
+    }
+
     async fn subscribe(
         self: &Arc<Self>,
         link: &Url,

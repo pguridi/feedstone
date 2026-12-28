@@ -99,7 +99,7 @@ UI: draws blocks, calls a short list of commands
 | `crates/desktop` | Tauri shell: commands, menu bar, credential store, media protocol, player page (paused, section 13) | Contain business logic |
 | `ui/` | Rendering and input | Reach the network, files, SQL or keys |
 
-Core modules: `sources`, `fetch`, `extract`, `store`, `search`, `embed`, `ai`, `rank`. Only `store` contains SQL. Secrets reach core through a trait. On macOS `desktop` implements it with Keychain; other platforms and the server supply their own.
+Core modules: `sources`, `fetch`, `extract`, `media`, `store`, `search`, `embed`, `ai`, `rank`. Only `store` contains SQL. Secrets reach core through a trait. On macOS `desktop` implements it with Keychain; other platforms and the server supply their own.
 
 ## 6. Sources
 
@@ -136,7 +136,11 @@ Outside plugins are not loaded in v1. **[call]** The plan for them:
 - **Private feeds** (such as paid podcasts with a token in the URL) are supported. Their URLs are treated as secrets: redacted from logs, never in shareable data, and left out of OPML exports unless the user includes them. Likely tokens are detected, and the user can mark any feed private. **[call]**
 - **Starter lists:** on first run the user picks topics and is subscribed to a bundled list of good public feeds for each, in the languages they read.
 
-Fetching continues in the menu bar after the window closes, with optional launch at login. It catches up after sleep. Gaps while the Mac is off are accepted.
+Fetching continues in the menu bar after the window closes. Gaps while the Mac is off are accepted.
+- Closing the window hides it, and its icon leaves the Dock. The setting "Keep running" is on at first; without it, closing ends the app. Cmd+Q always does.
+- "Open at login" is off until the user turns it on, and then the app starts without a window. Only a packaged app of a channel has it.
+- The app looks for feeds that are due every minute. After sleep it looks every 10 seconds for 2 minutes while feeds wait for the network. **[call]**
+- A second copy of the app on the same data ends by itself.
 
 ## 7. From page to blocks
 
@@ -185,7 +189,7 @@ The central rule: **facts about an article and facts about the user live in sepa
 | Group | Tables (indicative) |
 |---|---|
 | About articles | `feed`, `article`, `article_content`, `label`, `summary`, `embedding` |
-| About the user | `subscription`, `folder`, `folder_feed`, `item_state`, `feedback`, `interest`, `setting` |
+| About the user | `subscription`, `folder`, `folder_feed`, `item_state`, `listening`, `feedback`, `interest`, `setting` |
 | Local only | `raw_page`, `image_cache`, `job`, `ai_usage` |
 
 - `label`, `summary` and `embedding` record the model, prompt version and time. Summaries are keyed by language. Translations will use the same pattern and stay private, because a full translation is a copy of someone's work.
@@ -271,6 +275,9 @@ Layouts are separate views over the same data, selection and commands, registere
 
 **Media:** an audio player with speed control and remembered position. YouTube plays inline (section 13), which is paused: videos open the original page. No downloads or transcripts.
 - Audio streams through Rust with seeking, temporary buffering and its own limits, so the UI never contacts the network. Direct video files play the same way. Video from other sites opens in the browser. **[call]**
+- One player stands below the lists and the reader, and goes on when the screen changes or the window closes. It has the title, play and pause, back 15 seconds, forward 30, a slider, the speed and close. Speed is one setting for all podcasts. **[call]**
+- The position of an episode is kept, and an episode that was heard to the end stays in the lists. Sound in the text of an article plays in the same place, without a position. **[call]**
+- Nothing is loaded before the user presses Play. A server that cannot send parts of a file is not played, and the original page is offered. **[call]**
 
 ## 12. Languages and platforms
 

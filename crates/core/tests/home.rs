@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{TestStore, url};
+use common::{TestStore, days_ago, url};
 use feedstone_core::blocks::{Block, BlockKind};
 use feedstone_core::extract::metadata::{ArticleDate, Origin, Sourced};
 use feedstone_core::extract::tags::clean_tags;
@@ -11,7 +11,8 @@ use feedstone_core::settings::{
     Background, Font, Interval, Language, Layout, ReaderSettings, ReadingLanguage, Settings, Theme,
 };
 use feedstone_core::store::{
-    ArticleSummary, FeedError, FetchState, NewItem, NewPage, Saved, Store, StoreError,
+    ArticleSummary, Failing, FeedError, FetchState, NewItem, NewPage, Saved, Stopped, Store,
+    StoreError,
 };
 use jiff::civil::{Date, date};
 use jiff::{SignedDuration, Timestamp};
@@ -1228,6 +1229,8 @@ fn a_feed_has_what_the_ui_shows() {
         FeedError::InvalidLink,
         FeedError::BlockedAddress,
         FeedError::NotFound,
+        FeedError::Gone,
+        FeedError::OtherFeed,
         FeedError::Network,
         FeedError::Timeout,
         FeedError::TooLarge,
@@ -1247,6 +1250,42 @@ fn a_feed_has_what_the_ui_shows() {
     assert_eq!(t.info(feed).last_error, Some(FeedError::Unknown));
     t.store.set_fetch_state(feed, &failed(None)).unwrap();
     assert_eq!(t.info(feed).last_error, None);
+}
+
+#[test]
+fn feed_infos_tell_who_stopped() {
+    let t = TestStore::new();
+    let (works, fails, stopped) = (t.feed("works"), t.feed("fails"), t.feed("stopped"));
+    let (since, at) = (days_ago(40), days_ago(3));
+    let failing = FetchState {
+        failures: 12,
+        last_error: Some(FeedError::Gone),
+        failing: Failing {
+            since: Some(since),
+            days: 12,
+            ..Failing::default()
+        },
+        ..FetchState::default()
+    };
+    t.store.set_fetch_state(fails, &failing).unwrap();
+    let state = FetchState {
+        stopped_at: Some(at),
+        ..failing
+    };
+    t.store.set_fetch_state(stopped, &state).unwrap();
+    assert_eq!(t.info(works).stopped, None);
+    assert_eq!(t.info(fails).stopped, None);
+    assert_eq!(t.info(stopped).stopped, Some(Stopped { at, since }));
+
+    // Without a first day, it has not worked since it stopped at the latest.
+    for damage in ["NULL", "'long ago'"] {
+        t.change(&format!("UPDATE fetch_state SET failing_since = {damage}"));
+        assert_eq!(t.info(stopped).stopped, Some(Stopped { at, since: at }));
+    }
+    // One that is damaged is asked like any other.
+    t.change("UPDATE fetch_state SET stopped_at = 'zzz'");
+    assert_eq!(t.info(stopped).stopped, None);
+    assert_eq!(t.store.fetch_state(stopped).unwrap().stopped_at, None);
 }
 
 #[test]

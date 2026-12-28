@@ -49,6 +49,12 @@ const COMMANDS: &[&str] = &[
     "set_launch_at_login",
     "close_media",
     "next_media_load",
+    "catalogue",
+    "follow_catalogue",
+    "look_at_catalogue",
+    "retry_feed",
+    "find_replacement",
+    "replace_feed",
 ];
 
 fn main() {

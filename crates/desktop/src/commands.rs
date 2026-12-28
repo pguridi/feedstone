@@ -11,9 +11,9 @@ use tauri::{AppHandle, Runtime, State};
 
 use crate::{
     api::{
-        ArticleView, DoneAll, ErrorCode, ExportReport, FeedInfo, Home, ImportReport, ListId,
-        ListPage, Page, Podcast, SearchPage, StarterTopic, TreeNode, Unread, UpdateError,
-        UpdateInfo,
+        ArticleView, Catalogue, DoneAll, ErrorCode, ExportReport, FeedInfo, Home, ImportReport,
+        ListId, ListPage, LookEntry, Page, Podcast, Replaced, Replacement, SearchPage,
+        StarterTopic, TreeNode, Unread, UpdateError, UpdateInfo,
     },
     backend::{Connection, backend, local_day, parse_id, parse_list, parse_optional_id},
     changes,
@@ -197,6 +197,50 @@ pub fn search<R: Runtime>(
 #[tauri::command]
 pub async fn find_podcasts<R: Runtime>(app: AppHandle<R>, text: String) -> Answer<Vec<Podcast>> {
     backend(&app)?.find_podcasts(&text).await
+}
+
+#[tauri::command(async)]
+pub fn catalogue<R: Runtime>(app: AppHandle<R>) -> Answer<Catalogue> {
+    backend(&app)?.catalogue()
+}
+
+#[tauri::command(async)]
+pub fn follow_catalogue<R: Runtime>(app: AppHandle<R>, ids: Vec<String>) -> Answer<u32> {
+    backend(&app)?.follow_catalogue(&ids)
+}
+
+#[tauri::command]
+pub async fn look_at_catalogue<R: Runtime>(
+    app: AppHandle<R>,
+    id: String,
+) -> Answer<Vec<LookEntry>> {
+    backend(&app)?.look_at_catalogue(&id).await
+}
+
+#[tauri::command]
+pub async fn retry_feed<R: Runtime>(
+    app: AppHandle<R>,
+    id: String,
+    accept: bool,
+) -> Answer<FeedInfo> {
+    backend(&app)?.retry_feed(&id, accept).await
+}
+
+#[tauri::command]
+pub async fn find_replacement<R: Runtime>(
+    app: AppHandle<R>,
+    id: String,
+) -> Answer<Option<Replacement>> {
+    backend(&app)?.find_replacement(&id).await
+}
+
+#[tauri::command]
+pub async fn replace_feed<R: Runtime>(
+    app: AppHandle<R>,
+    id: String,
+    link: String,
+) -> Answer<Replaced> {
+    backend(&app)?.replace_feed(&id, &link).await
 }
 
 #[tauri::command(async)]
