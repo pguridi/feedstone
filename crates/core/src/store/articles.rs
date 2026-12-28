@@ -22,13 +22,16 @@ use super::{
 use crate::blocks::{BLOCK_FORMAT, Block, plain_text, remove_forced_direction, remove_links};
 use crate::extract::choose::{Extracted, more_complete, with_cut_end, with_pictures};
 use crate::extract::metadata::{
-    Metadata, merge as merge_metadata, page_alone, same_owner, same_page, sort_date, story_key,
-    value, without_login, without_tracking,
+    Metadata, merge as merge_metadata, page_alone, plain, same_owner, same_page, sort_date,
+    story_key, value, without_login, without_tracking,
 };
 use crate::extract::tags::{PublisherTag, clean_tags};
 use crate::extract::words::count_words;
 use crate::hash::fnv1a;
 use crate::home::Reason;
+
+/// The longest name that an article without a title gets from its text.
+const MAX_OPENING: usize = 200;
 
 /// A tag is site-wide when more than half of a feed's latest items have it.
 const RECENT_ITEMS: u32 = 50;
@@ -197,6 +200,8 @@ pub struct ArticleSource {
 pub struct ArticleSummary {
     pub id: Uuid,
     pub title: Option<String>,
+    /// The first words of its text, only for one without a title, such as a post.
+    pub opening: Option<String>,
     /// The name of its site or, without one, of its feed.
     pub site: String,
     /// The first one.
@@ -848,9 +853,14 @@ fn card(
     let id = row.get::<_, Id>("id")?.0;
     let members = merge::members(conn, id)?;
     let shown = merge::stored_choice(conn, id, &members)?;
+    let title: Option<String> = row.get("title")?;
     Ok(ArticleSummary {
         id,
-        title: row.get("title")?,
+        opening: match title {
+            Some(_) => None,
+            None => opening(conn, &shown)?,
+        },
+        title,
         site: row.get("site")?,
         author: row.get("author")?,
         sort_date: row.get::<_, Time>("sort_date")?.0,
@@ -862,6 +872,23 @@ fn card(
         tags: shown_tags(conn, &shown, site_wide)?,
         feeds: feeds_of(conn, id)?,
     })
+}
+
+/// The first words of what is shown. Those of the feed stay when its page was loaded too, so that a
+/// post keeps its name.
+fn opening(conn: &Connection, shown: &Shown) -> rusqlite::Result<Option<String>> {
+    let source = match shown.how {
+        Use::PageAlone => ContentSource::Page,
+        Use::Own | Use::Excerpt => ContentSource::Feed,
+    };
+    let start: Option<String> = conn
+        .prepare_cached(
+            "SELECT substr(text, 1, 1000) FROM article_content
+             WHERE article_id = ?1 AND source = ?2",
+        )?
+        .query_row(params![Id(shown.article), source], |row| row.get(0))
+        .optional()?;
+    Ok(start.and_then(|start| plain(&start, MAX_OPENING)))
 }
 
 /// The tags in `Article`, without reading its texts. `site_wide` is as in `without_site_wide`.

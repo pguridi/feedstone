@@ -167,7 +167,7 @@ impl From<ArticleSummary> for Card {
     fn from(article: ArticleSummary) -> Self {
         Card {
             id: article.id.to_string(),
-            title: article.title.unwrap_or_default(),
+            title: article.title.or(article.opening).unwrap_or_default(),
             site: article.site,
             author: article.author,
             date: article.sort_date.to_string(),

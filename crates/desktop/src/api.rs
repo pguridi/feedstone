@@ -59,6 +59,7 @@ pub struct SearchPage {
 #[cfg_attr(test, derive(TS))]
 pub struct Card {
     pub id: String,
+    /// Of an article without a title, its first words. Empty when it has none either.
     pub title: String,
     pub site: String,
     pub author: Option<String>,

@@ -85,6 +85,18 @@ test.each([
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
+test.each([
+  ["en", "Untitled"],
+  ["es", "Sin título"],
+  ["pt", "Sem título"],
+])("an article without any words has a name in %s, also in the message", async (language, name) => {
+  await i18n.changeLanguage(language);
+  const { user } = showMain({ home: async () => home({ rest: [card("a", { title: "" })] }) });
+  expect(await screen.findByRole("listitem")).toHaveTextContent(name);
+  await user.keyboard("e");
+  expect(await screen.findByText(name)).toBeVisible();
+});
+
 test("a change that is not stored is taken back, with a message", async () => {
   const { api, user } = showMain({
     setDone: () => Promise.reject("storage"),

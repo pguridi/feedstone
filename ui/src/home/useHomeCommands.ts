@@ -59,7 +59,7 @@ export function useHomeCommands(
       latest().returnTo(id);
       return articles.setDone(card, false);
     };
-    const withdraw = offerUndo(t("home.marked_done"), undo, id, title);
+    const withdraw = offerUndo(t("home.marked_done"), undo, id, title || t("home.untitled"));
     try {
       await articles.setDone(card, true);
     } catch {

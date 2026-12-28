@@ -615,6 +615,44 @@ fn an_article_has_what_the_ui_shows() {
     assert!(article(full).is_excerpt && !article(bare).is_excerpt);
 }
 
+/// Posts of Mastodon and Bluesky have none, and a list of them would show only dates.
+#[test]
+fn an_article_without_a_title_has_its_first_words() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let post = |n, title: Option<&str>, text: &str| {
+        let mut post = item(feed, "a", n);
+        post.metadata.title = title.and_then(|title| sourced(title.into()));
+        post.text = text.into();
+        t.save(post)
+    };
+    post(0, None, "");
+    post(1, Some("A title"), "Its text");
+    post(2, None, &"long ".repeat(100_000));
+    // Signs that hide or reorder text go, as in a title.
+    post(3, None, "\u{202e}First\u{200b} line\n\nSecond <b>line</b>");
+
+    let cards = t.home(TODAY).rest.items;
+    let openings: Vec<_> = cards.iter().map(|card| card.opening.as_deref()).collect();
+    assert_eq!(openings[0], Some("First line Second <b>line</b>"));
+    assert_eq!(openings[1], Some("long ".repeat(40).trim_end()));
+    assert_eq!(openings[2..], [None, None]);
+    assert_eq!(cards[2].title.as_deref(), Some("A title"));
+}
+
+/// A post that was read keeps its name in the lists.
+#[test]
+fn the_first_words_stay_when_the_page_is_loaded() {
+    let t = TestStore::new();
+    let mut post = item(t.feed("a"), "a", 0);
+    post.metadata.title = None;
+    let post = t.save(post);
+    let blocks = common::paragraph("Menu. Text of a-0".into());
+    t.load_page(post, blocks, "Menu. Text of a-0".into());
+    let card = &t.home(TODAY).rest.items[0];
+    assert_eq!(card.opening.as_deref(), Some("Text of a-0"));
+}
+
 #[test]
 fn an_article_is_an_excerpt_only_while_it_shows_one() {
     let t = TestStore::new();

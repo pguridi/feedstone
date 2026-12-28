@@ -61,7 +61,9 @@ const Header = memo(function Header({ article, titleId }: { article: ArticleView
   const updatedDay = updated && day.format(new Date(updated));
   return (
     <header className="mb-[2em]">
-      <h1 id={titleId} dir={useDirection({ Text: title })} className="text-[1.75em] leading-[1.18] font-semibold text-balance">{title}</h1>
+      <h1 id={titleId} dir={useDirection({ Text: title })} className={title ? "text-[1.75em] leading-[1.18] font-semibold text-balance" : "sr-only"}>
+        {title || t("home.untitled")}
+      </h1>
       <div className="mt-4 space-y-1 font-sans text-[13px] leading-normal text-muted-foreground">
         <Facts>
           {authors.length > 0 && <span className="text-foreground"><Names names={authors} /></span>}

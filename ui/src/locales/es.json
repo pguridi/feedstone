@@ -41,6 +41,7 @@
   },
   "home": {
     "title": "Inicio",
+    "untitled": "Sin título",
     "navigation": "Pantallas",
     "views": {
       "saved": "Guardados",

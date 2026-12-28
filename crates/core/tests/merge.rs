@@ -822,6 +822,7 @@ fn without_the_newspaper_the_text_is_an_excerpt_until_its_page_is_loaded() {
             assert_eq!(article.content_source, ContentSource::Page);
             assert_eq!(article.site, "news.example");
             assert_eq!(t.only_card().site, "news.example");
+            assert_eq!(t.only_card().opening.as_deref(), Some("Short."));
 
             // An edit of the hostile entry changes nothing of that.
             let mut edited = hostile(feeds[0]);

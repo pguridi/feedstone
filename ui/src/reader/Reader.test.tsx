@@ -49,6 +49,12 @@ test("what is not known is left out", async () => {
   expect(shown).toHaveTextContent(/^The titleThe site$/);
 });
 
+test("a post without a title is still named, for those who do not see it", async () => {
+  showReader({ title: "" });
+  expect(await screen.findByRole("heading", { level: 1, name: "Untitled" })).toHaveClass("sr-only");
+  expect(screen.getByRole("region", { name: "Untitled" })).toBeVisible();
+});
+
 test("an update on the day of publication is not repeated", async () => {
   showReader({ published: "2026-12-20T12:00:00Z", updated: "2026-12-20T12:30:00Z" });
   await screen.findByRole("article");
