@@ -1,8 +1,20 @@
 //! The main window, which never leaves the app and has no network of its own.
 
-use tauri::{
-    App, AppHandle, Manager, Runtime, Url, WebviewWindowBuilder, webview::NewWindowResponse,
+use std::{
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
 };
+
+use tauri::{
+    AppHandle, Manager, Runtime, Url, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    webview::NewWindowResponse,
+};
+
+use crate::{backend::lock, changes, tray};
 
 /// The label of the window, also in `tauri.conf.json` and `capabilities/main.json`.
 pub const MAIN: &str = "main";
@@ -15,8 +27,28 @@ pub const MAIN: &str = "main";
 const NO_NETWORK: &str = "for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', \
     'RTCDataChannel', 'WebTransport']) delete globalThis[name];";
 
+/// How long the window must keep its size before leaving full screen counts as over. The system says
+/// when it is, but Tauri does not pass that on. The animation takes less than a second, and the size
+/// changes at its start and at its end.
+const STILL: Duration = Duration::from_secs(1);
+/// How often to look whether it is over.
+const LOOK: Duration = Duration::from_millis(100);
+
+/// What became of the window.
+#[derive(Default)]
+pub struct Life {
+    /// Whether the user closed it, so that it is hidden or about to be.
+    is_closed: AtomicBool,
+    /// Whether closing it ends the app.
+    ends_app: AtomicBool,
+    /// How many dialogs are open over it.
+    dialogs: AtomicUsize,
+    /// When it last changed its size.
+    resized: Mutex<Option<Instant>>,
+}
+
 /// Opens the window described in `tauri.conf.json`.
-pub fn open<R: Runtime>(app: &App<R>) -> tauri::Result<()> {
+pub fn open<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let config = app.config();
     let dev_url = config.build.dev_url.clone().filter(|_| tauri::is_dev());
 
@@ -36,11 +68,129 @@ pub fn open<R: Runtime>(app: &App<R>) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Whether the user can see the window. One that is not open yet counts, because it soon is.
+/// Brings the window to the front, from wherever it is. Opens it if there is none.
+pub fn show<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
+    app.state::<Life>().is_closed.store(false, Ordering::SeqCst);
+    // First, or the window could not get the focus.
+    tray::set_in_dock(app, true);
+    let Some(window) = app.get_webview_window(MAIN) else {
+        return open(app);
+    };
+    window.unminimize()?;
+    window.show()?;
+    // The screen where it was may be gone.
+    if window.current_monitor()?.is_none() {
+        window.center()?;
+    }
+    window.set_focus()?;
+    changes::shown(app);
+    Ok(())
+}
+
+/// Hides the window, and the app goes on. In full screen it leaves that first: otherwise an empty
+/// screen would stay.
+pub fn hide<R: Runtime>(app: &AppHandle<R>) {
+    let Some(window) = app.get_webview_window(MAIN) else {
+        return;
+    };
+    let asked = Instant::now();
+    app.state::<Life>().is_closed.store(true, Ordering::SeqCst);
+    if !is_full(&window) {
+        hide_now(app);
+        return;
+    }
+    let _ = window.set_fullscreen(false);
+    let app = app.clone();
+    thread::spawn(move || {
+        let life = app.state::<Life>();
+        // It can still be entering full screen, and leaves it only after that.
+        while life.is_closed.load(Ordering::SeqCst)
+            && (is_full(&window) || !is_still(asked, *lock(&life.resized), Instant::now()))
+        {
+            thread::sleep(LOOK);
+        }
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || hide_now(&handle));
+    });
+}
+
+fn is_full<R: Runtime>(window: &WebviewWindow<R>) -> bool {
+    window.is_fullscreen().unwrap_or(false)
+}
+
+/// Unless the user wanted it back meanwhile.
+fn hide_now<R: Runtime>(app: &AppHandle<R>) {
+    if !app.state::<Life>().is_closed.load(Ordering::SeqCst) {
+        return;
+    }
+    if let Some(window) = app.get_webview_window(MAIN) {
+        let _ = window.hide();
+        tray::set_in_dock(app, false);
+    }
+}
+
+/// Whether the window has kept its size for long enough since it was asked to leave full screen.
+fn is_still(asked: Instant, resized: Option<Instant>, now: Instant) -> bool {
+    let last = resized.map_or(asked, |resized| resized.max(asked));
+    now.saturating_duration_since(last) >= STILL
+}
+
+/// Keeps the window open while this lives.
+pub struct Kept<R: Runtime>(AppHandle<R>);
+
+/// Shows the window, if it is not, for a dialog that is about to open over it.
+pub fn keep_for_dialog<R: Runtime>(app: &AppHandle<R>) -> Kept<R> {
+    app.state::<Life>().dialogs.fetch_add(1, Ordering::SeqCst);
+    if !is_shown(app) {
+        let _ = show(app);
+    }
+    Kept(app.clone())
+}
+
+impl<R: Runtime> Drop for Kept<R> {
+    fn drop(&mut self) {
+        let life = self.0.state::<Life>();
+        life.dialogs.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Whether closing the window leaves the app running, as in the settings.
+pub fn set_keep_running<R: Runtime>(app: &AppHandle<R>, keeps: bool) {
+    let life = app.state::<Life>();
+    life.ends_app.store(!keeps, Ordering::SeqCst);
+    // It was closed before the settings were known.
+    if !keeps
+        && life.is_closed.load(Ordering::SeqCst)
+        && let Some(window) = app.get_webview_window(MAIN)
+    {
+        let _ = window.destroy();
+    }
+}
+
+/// On the main thread, so nothing here may wait for the store.
+pub fn on_event<R: Runtime>(app: &AppHandle<R>, event: &WindowEvent) {
+    let life = app.state::<Life>();
+    match event {
+        WindowEvent::CloseRequested { api, .. } if !life.ends_app.load(Ordering::SeqCst) => {
+            api.prevent_close();
+            // A dialog would go away with the window, and with it the way to answer.
+            if life.dialogs.load(Ordering::SeqCst) == 0 {
+                hide(app);
+            }
+        }
+        WindowEvent::Focused(true) if is_shown(app) => changes::shown(app),
+        WindowEvent::Resized(_) => *lock(&life.resized) = Some(Instant::now()),
+        _ => {}
+    }
+}
+
+/// Whether the user can see the window. Without one, the app started hidden.
 pub fn is_shown<R: Runtime>(app: &AppHandle<R>) -> bool {
-    app.get_webview_window(MAIN).is_none_or(|window| {
-        window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false)
-    })
+    let is_closed = app.state::<Life>().is_closed.load(Ordering::SeqCst);
+    !is_closed
+        && app.get_webview_window(MAIN).is_some_and(|window| {
+            window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false)
+        })
 }
 
 /// Whether the window, or a frame in it, may go to an address. `dev_url` is the address of Vite.
@@ -67,6 +217,22 @@ mod tests {
     } else {
         "tauri://localhost"
     };
+
+    #[test]
+    fn full_screen_is_left_when_the_window_keeps_its_size() {
+        let asked = Instant::now();
+        let at = |ms| asked + Duration::from_millis(ms);
+        // A size from before says nothing.
+        for before in [None, asked.checked_sub(STILL)] {
+            assert!(!is_still(asked, before, at(984)));
+            assert!(is_still(asked, before, at(1_000)));
+        }
+        // The end of a slow animation.
+        assert!(!is_still(asked, Some(at(900)), at(1_884)));
+        assert!(is_still(asked, Some(at(900)), at(1_900)));
+        // It changed just now, on another thread.
+        assert!(!is_still(asked, Some(at(20)), at(4)));
+    }
 
     #[test]
     fn the_app_may_open_its_own_pages() {

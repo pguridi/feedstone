@@ -141,6 +141,8 @@ fn the_finished_app_uses_its_protections() {
     let run = run.split("\n}").next().unwrap();
     assert!(run.contains("hide_panic_messages();"));
     assert!(run.contains("real_options(context.config())"));
+    assert!(run.contains("run_one_copy(app, PATIENCE,"));
+    assert!(run.contains("tray::start(app, Language::Auto)"));
     assert!(source("main.rs").contains("feedstone_desktop::run()"));
 }
 

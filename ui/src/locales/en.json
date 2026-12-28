@@ -20,6 +20,13 @@
     "fullScreen": "Toggle Full Screen",
     "closeWindow": "Close Window"
   },
+  "tray": {
+    "open": "Open {{name}}",
+    "refresh": "Check Feeds Now",
+    "pause": "Pause",
+    "restart": "Restart to Update",
+    "quit": "Quit {{name}}"
+  },
   "dialogs": {
     "pick": "Import feeds",
     "save": "Export feeds",
@@ -463,6 +470,10 @@
       "refused": "The update was not installed, because feedstone could not confirm that it is genuine. Your app stays as it is. Try again later.",
       "not_installed": "The update could not be installed. Make sure that feedstone is in the Applications folder and that you may change it, then try again."
     }
+  },
+  "preparing": {
+    "title": "Preparing your library",
+    "text": "After an update this can take a few minutes. Your articles appear as soon as it is done."
   },
   "too_new": {
     "title": "This version is too old for your articles",

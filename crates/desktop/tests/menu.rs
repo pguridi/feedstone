@@ -12,7 +12,7 @@ use feedstone_core::{
 use serde_json::json;
 use tauri::{
     AppHandle, Manager,
-    menu::MenuItemKind,
+    menu::{Menu, MenuItemKind},
     test::{MockRuntime, mock_builder},
 };
 
@@ -49,6 +49,10 @@ fn main() {
     texts.insert(2, file["menu"]["checkUpdates"].as_str().unwrap().into());
     assert_eq!(shown(updating.handle()), texts);
 
+    // The menu of the icon, without the icon: that would be in the menu bar of whoever runs this.
+    let icon_menu = feedstone_desktop::icon_menu(app.handle(), Language::En).unwrap();
+    assert_eq!(items(&icon_menu), expected_of_icon("en", false));
+
     // The page saves while the main thread runs the app, which only does one thing a second here.
     let handle = app.handle().clone();
     thread::spawn(move || {
@@ -68,6 +72,17 @@ fn main() {
                 assert_eq!(texts.recv().unwrap(), expected(language), "{language}");
             }
             println!("test the_menu_follows_the_language_setting ... ok");
+            for (language, plays) in [("es", true), ("pt", false)] {
+                settings["language"] = json!(language);
+                call(&window, "save_settings", json!({ "settings": settings })).unwrap();
+                call(&window, "set_playing", json!({ "playing": plays })).unwrap();
+                let (send, texts) = mpsc::channel();
+                let menu = icon_menu.clone();
+                let look = move || send.send(items(&menu)).unwrap();
+                handle.run_on_main_thread(look).unwrap();
+                assert_eq!(texts.recv().unwrap(), expected_of_icon(language, plays));
+            }
+            println!("test the_menu_of_the_icon_follows_the_language ... ok");
         });
         let is_wrong = result.join().is_err();
         drop(folder);
@@ -96,6 +111,28 @@ fn shown(app: &AppHandle<MockRuntime>) -> Vec<String> {
     }
     texts.retain(|text| !text.is_empty());
     texts
+}
+
+/// The texts of the menu of the icon, and whether each can be chosen.
+fn items(menu: &Menu<MockRuntime>) -> Vec<(String, bool)> {
+    let items = menu.items().unwrap().into_iter();
+    let items = items.filter_map(|item| item.as_menuitem().cloned());
+    items
+        .map(|item| (item.text().unwrap(), item.is_enabled().unwrap()))
+        .collect()
+}
+
+/// The same, from the file of a language, when no update is ready.
+fn expected_of_icon(language: &str, plays: bool) -> Vec<(String, bool)> {
+    let file = read(&format!("../../ui/src/locales/{language}.json"));
+    let item = |key: &str| {
+        let text = file["tray"][key].as_str().unwrap();
+        (
+            text.replace("{{name}}", "feedstone Local"),
+            key != "pause" || plays,
+        )
+    };
+    ["open", "refresh", "pause", "quit"].map(item).into()
 }
 
 /// The same texts, from the file of a language.

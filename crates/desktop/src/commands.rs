@@ -16,8 +16,9 @@ use crate::{
         UpdateInfo,
     },
     backend::{backend, local_day, parse_id, parse_list, parse_optional_id},
-    menu, moving,
+    moving,
     refresh::Which,
+    tray,
     updates::Updates,
 };
 
@@ -132,12 +133,7 @@ pub fn save_settings<R: Runtime>(app: AppHandle<R>, settings: Settings) -> Answe
         // Each feed says how often it is checked.
         backend.changed();
     }
-    // The menu can only change on the main thread. They are saved, whatever happens to it.
-    let language = settings.language;
-    let handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        let _ = menu::translate(&handle, language);
-    });
+    crate::apply(&app, &settings);
     Ok(settings)
 }
 
@@ -369,10 +365,10 @@ pub fn media_problem(article_id: String, item: String, hash: String) -> Answer<O
     Ok(None)
 }
 
-/// For the menu of the icon, which is not there yet.
+/// For "Pause" in the menu of the icon.
 #[tauri::command(async)]
-pub fn set_playing(playing: bool) {
-    let _ = playing;
+pub fn set_playing<R: Runtime>(app: AppHandle<R>, playing: bool) {
+    tray::set_playing(&app, playing);
 }
 
 /// Whether the app opens when the user logs in. It cannot yet.

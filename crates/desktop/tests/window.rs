@@ -28,7 +28,7 @@ fn main() {
         // The app would run for good.
         process::exit(i32::from(result.is_err()));
     });
-    app.run(|_, _| {});
+    app.run(feedstone_desktop::on_event);
 }
 
 #[cfg(target_os = "macos")]
@@ -91,5 +91,14 @@ mod macos {
         thread::sleep(Duration::from_secs(1));
         assert_eq!(ask(&window, place), home, "the page left the app");
         println!("test the_window_is_locked ... ok");
+
+        ask(&window, "globalThis.before = 7; 0");
+        window.close().unwrap();
+        until("the window is hidden", || !window.is_visible().unwrap());
+        assert_eq!(ask(&window, "globalThis.before"), 7, "the page goes on");
+        feedstone_desktop::show(app).unwrap();
+        until("the window is back", || window.is_visible().unwrap());
+        assert_eq!(ask(&window, "globalThis.before"), 7, "the same page");
+        println!("test closing_hides_the_window_and_the_page_goes_on ... ok");
     }
 }

@@ -20,6 +20,13 @@
     "fullScreen": "Tela cheia",
     "closeWindow": "Fechar janela"
   },
+  "tray": {
+    "open": "Abrir {{name}}",
+    "refresh": "Buscar artigos novos",
+    "pause": "Pausar",
+    "restart": "Reiniciar para atualizar",
+    "quit": "Encerrar {{name}}"
+  },
   "dialogs": {
     "pick": "Importar fontes",
     "save": "Exportar fontes",
@@ -477,6 +484,10 @@
       "refused": "A atualização não foi instalada, porque o feedstone não conseguiu confirmar que é autêntica. Seu app continua como está. Tente mais tarde.",
       "not_installed": "Não foi possível instalar a atualização. Verifique se o feedstone está na pasta Aplicativos e se você pode alterá-lo, e tente de novo."
     }
+  },
+  "preparing": {
+    "title": "Preparando sua biblioteca",
+    "text": "Depois de uma atualização, isso pode levar alguns minutos. Seus artigos aparecem assim que terminar."
   },
   "too_new": {
     "title": "Esta versão é antiga demais para seus artigos",
