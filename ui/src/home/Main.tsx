@@ -41,10 +41,7 @@ export const Main = memo(function Main({ layout }: { layout?: string }) {
     setScreen({ list, name });
   };
   // Nobody loses the article that they are reading: then Home comes when it is closed.
-  if (articles.isGone && selection.openId === null) {
-    articles.forgetList();
-    setScreen("home");
-  }
+  if (articles.isGone && selection.openId === null) setScreen("home");
 
   return (
     <UnreadContext value={unread}>

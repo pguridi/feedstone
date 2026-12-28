@@ -22,7 +22,9 @@ export function SearchField({ search, selection }: {
   }, [focus]);
 
   const onKeyDown = (event: KeyboardEvent) => {
-    if (event.nativeEvent.isComposing || (event.key !== "Enter" && event.key !== "ArrowDown")) return;
+    // 229: in WebKit, the Enter that ends a composition comes after it.
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key !== "Enter" && event.key !== "ArrowDown") return;
     event.preventDefault();
     if (!text.trim()) return;
     submit();

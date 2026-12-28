@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 import type { ArticleSource, Missing, PageError } from "@/api";
 import i18n from "@/i18n";
-import { p, showReader, text } from "./testing";
+import { article, p, showReader, text } from "./testing";
 
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -86,17 +86,10 @@ test("hostile sources are ordinary text, and keep their positions", async () => 
 
 test("sources that arrive while reading are shown", async () => {
   let known = [source("A blog")];
-  let announce = () => {};
-  showReader({}, {
-    openArticle: async () => ({ ...(await import("./testing")).article({ sources: known }) }),
-    onArticlesChanged: (callback) => {
-      announce = callback;
-      return () => {};
-    },
-  });
+  const { api } = showReader({}, { openArticle: async () => article({ sources: known }) });
   await screen.findByRole("article");
   known = [...known, source("Hacker News", { discussion: talk, points: 9 })];
-  await act(async () => announce());
+  await act(() => api.refresh());
   expect(await sources()).toHaveLength(2);
 });
 
@@ -139,3 +132,13 @@ test.each<PageError>(["network", "not_found", "not_a_page", "home_page", "unusab
     expect(screen.queryByText(/full article|excerpt|PDF/)).toBeNull();
   },
 );
+
+test("one source with a discussion that cannot be opened adds nothing", async () => {
+  showReader({ sources: [source("A blog", { discussion: "javascript:alert(1)" })] });
+  expect(await screen.findByRole("article")).toHaveTextContent(/^The titleThe site$/);
+});
+
+test("a discussion without a name has that of its site", async () => {
+  showReader({ sources: [source("", { discussion: talk, points: 2 })] });
+  expect(await screen.findByRole("link", { name: "talk.example, 2 points" })).toBeVisible();
+});

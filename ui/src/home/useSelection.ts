@@ -59,6 +59,7 @@ export function useSelection({ slot, key, priority, rest, refreshed, markRead }:
   /** Gives the focus back to the list or to the search field, also when nothing is open. */
   const close = (on: "list" | "field" = "list") => {
     clearTimeout(timer.current);
+    setAwaited(null);
     setOpenId(null);
     setFocus({ on });
   };
@@ -109,7 +110,10 @@ export function useSelection({ slot, key, priority, rest, refreshed, markRead }:
     },
     close,
     /** The search field has the focus, and what arrives in the list must not take it. */
-    stayInField: () => setFocus((now) => (now.on === "field" ? now : { on: "field" })),
+    stayInField: () => {
+      setAwaited(null);
+      setFocus((now) => (now.on === "field" ? now : { on: "field" }));
+    },
   };
 }
 

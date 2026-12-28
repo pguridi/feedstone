@@ -1,16 +1,13 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import { createSampleApi } from "../api/sample";
-import { ready, selectedRow, setUpBrowser, showMain } from "../home/testing";
+import { openMenu, ready, selectedRow, setUpBrowser, showMain } from "../home/testing";
 import i18n from "../i18n";
 import en from "../locales/en.json";
 import es from "../locales/es.json";
 import pt from "../locales/pt.json";
 
 setUpBrowser();
-
-// jsdom is not a Mac.
-const openMenu = "{Control>}k{/Control}";
 
 test.each([
   ["en", en],

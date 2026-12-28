@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 
 /** Says what happened when there is no list to show, and what to do about it. The title can be a name from outside. */
 export function Message({ title, text, isAlert, isStatus, children }: {
-  title?: string;
+  title?: string | null;
   text: string;
   isAlert?: boolean;
   isStatus?: boolean;

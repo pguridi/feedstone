@@ -30,6 +30,7 @@ export function useHomeCommands(
   const updates = useUpdates();
   const { offerUndo, canUndo, undoLast, fail } = useUndo();
   const [refreshing, setRefreshing] = useState(false);
+  const [markingAll, setMarkingAll] = useState(false);
   /** An undo can run long after it was offered, when another article or list is shown. */
   const latest = useLatest(selection);
 
@@ -58,6 +59,7 @@ export function useHomeCommands(
 
   async function markAllDone(list: ListId) {
     selection.close();
+    setMarkingAll(true);
     try {
       const { at, count } = await api.doneAll(list);
       const number = new Intl.NumberFormat(i18n.language).format(count);
@@ -65,6 +67,8 @@ export function useHomeCommands(
       await articles.reload();
     } catch {
       fail(t("home.not_stored"));
+    } finally {
+      setMarkingAll(false);
     }
   }
 
@@ -108,7 +112,7 @@ export function useHomeCommands(
     },
     done: { enabled: target !== null, run: () => target && void markDone(target) },
     done_all: {
-      enabled: openList !== null && (selection.current !== null || articles.hasNext),
+      enabled: openList !== null && !markingAll && (selection.current !== null || articles.hasNext),
       run: () => openList && void markAllDone(openList),
     },
     undo: { enabled: canUndo, run: undoLast },

@@ -63,6 +63,7 @@ export function setUpBrowser() {
     } as Element["scrollTo"];
   });
   afterEach(async () => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     observers.clear();
     act(() => void toast.dismiss());
@@ -86,6 +87,13 @@ export const selectedRow = () => document.querySelector<HTMLElement>("li [aria-c
 export const goHome = () => screen.getByRole("button", { name: /^Home/ });
 export const goFeeds = () => screen.getByRole("button", { name: "Feeds" });
 export const goSaved = () => screen.getByRole("button", { name: "Saved" });
+export const goSearch = () => screen.getByRole("button", { name: "Search" });
+
+/** The keys that open the menu of commands. jsdom is not a Mac. */
+export const openMenu = "{Control>}k{/Control}";
+
+/** The open article, or null. */
+export const opened = () => screen.queryByRole("article");
 
 /** The open article with its toolbar. It scrolls and takes the focus. */
 export const openReader = async () => (await screen.findByRole("article")).closest("section")!;
@@ -95,6 +103,9 @@ export const scroller = () => screen.getAllByRole("region")[0]!.parentElement!.p
 
 /** Scrolls like the mouse does. */
 export const scrollTo = (top: number) => act(async () => scroller().scrollTo({ top }));
+
+/** Lets time go by while the timers are fake. */
+export const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 
 /** Tells the app that its articles changed. */
 export const announce = (api: Api) => act(() => api.refresh());

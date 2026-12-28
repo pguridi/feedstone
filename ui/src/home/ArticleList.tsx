@@ -90,10 +90,10 @@ function EmptyList({ list, reason, commands }: {
   commands: Commands;
 }) {
   const { t } = useTranslation();
-  if (reason === "nothing_here") return <Message title={list.name ?? undefined} text={t("home.nothing_here")} />;
+  if (reason === "nothing_here") return <Message title={list.name} text={t("home.nothing_here")} />;
   if (reason === "feed_failing") {
     return (
-      <Message title={list.name ?? undefined} text={t(`feeds.failing_errors.${toErrorCode(list.failure)}`)}>
+      <Message title={list.name} text={t(`feeds.failing_errors.${toErrorCode(list.failure)}`)}>
         <Button size="sm" onClick={commands.feeds.run}>{t("home.see_feeds")}</Button>
       </Message>
     );

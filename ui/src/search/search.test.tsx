@@ -1,18 +1,15 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import type { Api, SearchPage } from "../api";
 import { createSampleApi } from "../api/sample";
 import {
-  announce, card, goHome, home, later, manyArticles, manyCards, openReader, press, ready, rows, scroller, selectedRow, setUpBrowser, showMain,
+  announce, card, goHome, goSearch, home, later, manyArticles, manyCards, opened, openMenu, openReader, pass, press, ready, rows, scroller, selectedRow, setUpBrowser, showMain,
 } from "../home/testing";
 import i18n from "../i18n";
 
 setUpBrowser();
-afterEach(() => vi.useRealTimers());
 
 const field = () => screen.getByRole<HTMLInputElement>("searchbox");
-const opened = () => screen.queryByRole("article");
-const goSearch = () => screen.getByRole("button", { name: i18n.t("home.views.search") });
 const found = (items: SearchPage["items"], changes: Partial<SearchPage> = {}): SearchPage => ({
   items, next: null, indexing: false, ...changes,
 });
@@ -49,7 +46,7 @@ describe.each(["one_list", "three_panes"])("in %s", (layout) => {
   test("the menu of commands and the sidebar open it too", async () => {
     const { api, user } = showMain({}, layout);
     await ready(api);
-    await user.keyboard("{Control>}k{/Control}");
+    await user.keyboard(openMenu);
     await user.keyboard("search{Enter}");
     await waitFor(() => expect(field()).toHaveFocus());
     await user.click(goHome());
@@ -108,7 +105,6 @@ test("a search waits until typing stops for 200 ms", async () => {
   await showSearch({ search });
   vi.useFakeTimers();
   const type = (value: string) => fireEvent.change(field(), { target: { value } });
-  const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
   type("r");
   await pass(150);
   type("ru");
@@ -250,4 +246,60 @@ test("Home is as before after a search", async () => {
   await announce(api);
   expect(rows()).toHaveLength(3);
   expect(screen.queryByRole("searchbox")).toBeNull();
+});
+
+test.each([
+  ["the first search", ""],
+  ["a search after one without results", "zzzz"],
+])("%s does not say that nothing was found while it runs", async (_, before) => {
+  const answer = later<SearchPage>();
+  await showSearch({ search: async (query) => (query === "rust" ? answer.promise : found([])) });
+  if (before) await searchFor(before);
+  await searchFor("rust");
+  expect(screen.queryByText(/No articles found/)).toBeNull();
+  await act(async () => answer.resolve(found([])));
+  expect(screen.getByText(/No articles found/)).toBeVisible();
+});
+
+test("an undo from another list does not take the focus while typing", async () => {
+  const { user } = await showSearch({}, "one_list", createSampleApi(manyArticles(3)));
+  await user.click(goHome());
+  await user.keyboard("e");
+  await user.keyboard("/");
+  await user.click(await screen.findByRole("button", { name: "Undo" }));
+  await user.click(field());
+  await searchFor("article number 0");
+  expect(rows()).toHaveLength(1);
+  expect(field()).toHaveFocus();
+});
+
+test("Enter tries a failed search again", async () => {
+  const search = vi.fn<Api["search"]>(async () => found([card("x")])).mockRejectedValueOnce("storage");
+  const { user } = await showSearch({ search });
+  await searchFor("rust");
+  expect(screen.getByRole("alert")).toBeVisible();
+  await user.keyboard("{Enter}");
+  expect(await screen.findByText("Title x", {}, { timeout: 1000 })).toBeVisible();
+  expect(search).toHaveBeenCalledTimes(2);
+  expect(selectedRow()).toHaveFocus();
+});
+
+test("the Enter that ends a composition in WebKit does not search", async () => {
+  const search = vi.fn(async () => found([]));
+  await showSearch({ search });
+  fireEvent.change(field(), { target: { value: "日本" } });
+  // It comes after the composition, with the code of a key that the input method used.
+  fireEvent.keyDown(field(), { key: "Enter", keyCode: 229 });
+  expect(search).not.toHaveBeenCalled();
+  expect(field()).toHaveFocus();
+});
+
+test("a search does not ask for the feeds, which it has no use for", async () => {
+  const base = createSampleApi();
+  const feeds = vi.fn(base.feeds);
+  await showSearch({ feeds }, "one_list", base);
+  feeds.mockClear();
+  await searchFor("rust");
+  expect(rows().length).toBeGreaterThan(0);
+  expect(feeds).not.toHaveBeenCalled();
 });

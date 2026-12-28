@@ -1,11 +1,11 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import type { Api, ListId, Page } from "../api";
 import { createSampleApi } from "../api/sample";
 import i18n from "../i18n";
 import type { Sidebar } from "./Sidebar";
 import {
-  announce, card, feed, goHome, goSaved, home, later, manyArticles, manyCards, openReader, press, ready, rows, selectedRow, setUpBrowser, showMain,
+  announce, card, feed, goHome, goSaved, home, later, manyArticles, manyCards, opened, openMenu, openReader, pass, press, ready, rows, selectedRow, setUpBrowser, showMain,
 } from "./testing";
 import { useUnread } from "./useUnread";
 
@@ -32,13 +32,11 @@ vi.mock("./Sidebar", async (original) => {
 });
 
 setUpBrowser();
-afterEach(() => vi.useRealTimers());
 
 const openList = (name: string) => fireEvent.click(screen.getByText(`list ${name}`));
-const opened = () => screen.queryByRole("article");
 const title = () => within(screen.getByRole("main")).getByRole("heading", { level: 1 });
 async function runCommand(user: ReturnType<typeof showMain>["user"], name: string) {
-  await user.keyboard("{Control>}k{/Control}");
+  await user.keyboard(openMenu);
   await user.keyboard(name);
   await user.keyboard("{Enter}");
 }
@@ -156,11 +154,46 @@ describe.each(["one_list", "three_panes"])("in %s", (layout) => {
   });
 });
 
+test("a list that was left while reading, and came back, opens at the first click", async () => {
+  const base = createSampleApi();
+  let isThere = true;
+  const articlesIn = vi.fn<Api["articlesIn"]>(async (list, cursor) => {
+    if (!isThere) throw "not_found";
+    return base.articlesIn(list, cursor);
+  });
+  const { api, user } = showMain({ articlesIn }, "one_list", base);
+  await ready(api);
+  openList("Query Plan");
+  await screen.findByRole("heading", { level: 2, name: "Query Plan" });
+  await user.keyboard("{Enter}");
+  await openReader();
+  isThere = false;
+  await announce(api);
+  await user.click(goHome());
+  isThere = true;
+  openList("Query Plan");
+  await act(async () => {});
+  expect(title()).toHaveTextContent("Query Plan");
+});
+
+test("Mark all as done runs once at a time", async () => {
+  const answer = later<Awaited<ReturnType<Api["doneAll"]>>>();
+  const doneAll = vi.fn(() => answer.promise);
+  const { api, user } = showMain({ doneAll });
+  await ready(api);
+  openList("Databases");
+  await screen.findByRole("heading", { level: 2, name: "Databases" });
+  await runCommand(user, "mark all");
+  await runCommand(user, "mark all");
+  expect(doneAll).toHaveBeenCalledOnce();
+  await act(async () => answer.reject("storage"));
+});
+
 test("Mark all as done is only possible in a list with articles, and has no key", async () => {
   const { api, user } = showMain({ articlesIn: async (list) => ({ items: list.id === "code" ? [card("a")] : [], next: null }) });
   await ready(api);
   const isOffered = async () => {
-    await user.keyboard("{Control>}k{/Control}");
+    await user.keyboard(openMenu);
     const option = await screen.findByRole("option", { name: "Mark all as done" });
     const offered = option.getAttribute("aria-disabled") !== "true";
     await user.keyboard("{Escape}");
@@ -318,7 +351,6 @@ const counts = () => JSON.parse(document.querySelector("[data-counts]")!.textCon
 /** Gives an article to every ID. */
 const sample = createSampleApi();
 const openArticle: Api["openArticle"] = async (id) => ({ ...(await sample.openArticle("en-1", true)), id });
-const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 
 test("reading and marking lower the counts at once, by the feeds of the article", async () => {
   const unread = async () => ({ feeds: { query: 5, desk: 4, lowlevel: 1 }, folders: { code: 6, spanish: 0, databases: 5 }, unchecked: 0 });
@@ -356,6 +388,16 @@ test("a change that is not stored brings the count back, and no count is below 0
   expect(counts().feeds).toEqual({ f: 0, query: 1 });
   await act(async () => answer.reject("storage"));
   expect(counts().feeds).toEqual({ f: 0, query: 2 });
+});
+
+test("saving an article does not ask for the counts again", async () => {
+  vi.useFakeTimers();
+  const unread = vi.fn<Api["unread"]>(async () => ({ feeds: { f: 1 }, folders: {}, unchecked: 0 }));
+  showMain({ unread, setSaved: async () => {}, home: async () => home({ rest: [card("a")] }) });
+  await pass(10_000);
+  press("s", 1);
+  await pass(10_000);
+  expect(unread).toHaveBeenCalledOnce();
 });
 
 test("the store is asked for the counts at most every 5 seconds", async () => {

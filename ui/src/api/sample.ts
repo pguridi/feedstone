@@ -97,11 +97,13 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
   };
 
   const feedOf = (item: Item) => feeds.find((feed) => feed.id === item.feed)!;
-  const feedIds = (item: Item) => (item.also ? [item.feed, item.also.feed] : [item.feed]);
-  const isFollowed = (item: Item) => feedIds(item).some((id) => !removed.has(id));
+  const copies = (item: Item) => (item.also ? [item, item.also] : [item]);
+  const feedIds = (item: Item) => copies(item).map(({ feed }) => feed);
+  const followedIds = (item: Item) => feedIds(item).filter((id) => !removed.has(id));
+  const isFollowed = (item: Item) => followedIds(item).length > 0;
   const isListed = (item: Item) => !item.done && isFollowed(item);
   const sourcesOf = (item: Item): ArticleSource[] =>
-    [item, ...(item.also ? [item.also] : [])].map(({ feed, discussion, points }) => ({
+    copies(item).map(({ feed, discussion, points }) => ({
       title: feeds.find(({ id }) => id === feed)!.title, discussion: discussion ?? null, points: points ?? null,
     }));
   const candidates = () =>
@@ -191,7 +193,7 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
     return new Set([list.id]);
   }
   const isListedIn = (item: Item, inside: Set<string>) =>
-    !item.done && feedIds(item).some((id) => inside.has(id) && !removed.has(id));
+    !item.done && followedIds(item).some((id) => inside.has(id));
   const listedIn = (inside: Set<string>) => items.filter((item) => isListedIn(item, inside));
   const countUnread = (inside: Set<string>) => listedIn(inside).filter((item) => !item.read).length;
 

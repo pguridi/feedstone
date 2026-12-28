@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Api, Card, FeedInfo, Home, ListId } from "../api";
+import type { Api, Card, FeedInfo, Home, ListId, Page } from "../api";
 import { useApi } from "../api/context";
 
 export type View = "home" | "saved" | "search" | ListId;
@@ -14,17 +14,18 @@ type Source = { slot: Slot; key: string; page: (cursor: string | null) => Promis
 /** What is known about one list. It stays while another one is shown, so that coming back is quick. */
 type State = {
   lists: Loaded | null;
-  /** The keys of what `lists` answers, of what failed, and of what is no longer there. */
+  /** The keys of what `lists` answers and of what failed. */
   key: string | null;
   failed: string | null;
-  gone: string | null;
+  /** What is no longer there. Opening it again makes another source, which may be there. */
+  gone: Source | null;
   more: "idle" | "loading" | "failed";
 };
 const empty: State = { lists: null, key: null, failed: null, gone: null, more: "idle" };
 const nothing: Loaded = { priority: [], rest: [], next: null, canShowMore: false };
 
 /** What the user did to an article, with the article as it was before. It wins over a list that was requested before. */
-type Change = { card: Card; read?: boolean; saved?: boolean; done?: boolean };
+export type Change = { card: Card; read?: boolean; saved?: boolean; done?: boolean };
 export type Changes = ReadonlyMap<string, Change>;
 export const isUnread = ({ card, read, done }: Change) => !(read ?? card.read) && !done;
 
@@ -36,23 +37,22 @@ type Writes = {
   stored: { [key in Stored]?: boolean };
 };
 
+/** The pages of a list without Priority. */
+const plain =
+  (load: (cursor: string | null) => Promise<Page & { indexing?: boolean }>): Source["page"] =>
+  async (cursor) => {
+    const { items, ...page } = await load(cursor);
+    return { ...nothing, ...page, rest: items };
+  };
+
 function sourceOf(api: Api, view: View, query: string): Source {
   if (view === "home") return { slot: view, key: view, page: (cursor) => api.home(cursor) };
-  const ask = {
-    saved: (cursor: string | null) => api.saved(cursor),
-    search: async (cursor: string | null) => (query ? api.search(query, cursor) : { items: [], next: null }),
-  };
-  const [slot, key, load] =
-    typeof view === "object"
-      ? (["list", `${view.type} ${view.id}`, (cursor: string | null) => api.articlesIn(view, cursor)] as const)
-      : ([view, view === "search" ? `search ${query}` : view, ask[view]] as const);
-  return {
-    slot, key,
-    page: async (cursor) => {
-      const { items, ...page } = await load(cursor);
-      return { ...nothing, ...page, rest: items };
-    },
-  };
+  if (view === "saved") return { slot: view, key: view, page: plain((cursor) => api.saved(cursor)) };
+  if (view === "search") {
+    const page = plain(async (cursor) => (query ? api.search(query, cursor) : { items: [], next: null }));
+    return { slot: view, key: `search ${query}`, page };
+  }
+  return { slot: "list", key: `${view.type} ${view.id}`, page: plain((cursor) => api.articlesIn(view, cursor)) };
 }
 
 /** Adds a page. An item can come twice when the list changed between two pages. */
@@ -78,7 +78,7 @@ export function useArticles(view: View, query: string) {
   const [feeds, setFeeds] = useState<FeedInfo[] | null>(null);
   const [changes, setChanges] = useState<Changes>(new Map());
   const writes = useRef(new Map<string, Writes>());
-  /** Only the newest request for a list may replace it. */
+  /** Only the newest request for a list may replace it. A page belongs to the list of its number. */
   const newest = useRef<Record<Slot, number>>({ home: 0, saved: 0, search: 0, list: 0 });
   /** How many articles to load again, so that a list does not shrink under the reader. */
   const shown = useRef<{ [slot in Slot]?: { key: string; count: number } }>({});
@@ -94,21 +94,26 @@ export function useArticles(view: View, query: string) {
   const replace = useCallback(
     async ({ slot: of, key, page }: Source, first: Promise<Loaded>) => {
       const request = ++newest.current[of];
-      const before = shown.current[of];
-      const wanted = before?.key === key ? before.count : 0;
+      // Asked each time, because a page can still arrive meanwhile.
+      const wanted = () => (shown.current[of]?.key === key ? shown.current[of].count : 0);
+      // Only these two say something about the feeds.
+      const usesFeeds = of === "home" || of === "list";
       try {
-        const [start, nextFeeds] = await Promise.all([first, api.feeds().catch(() => null)]);
+        const [start, nextFeeds] = await Promise.all([first, usesFeeds && api.feeds().catch(() => null)]);
         let lists = start;
-        while (request === newest.current[of] && lists.next && lists.rest.length < wanted) {
+        while (request === newest.current[of] && lists.next && lists.rest.length < wanted()) {
           lists = append(lists, await page(lists.next));
         }
         if (request !== newest.current[of]) return;
+        // A page that was asked for meanwhile belongs to the list that goes now.
+        newest.current[of]++;
         shown.current[of] = { key, count: lists.rest.length };
-        setFeeds(nextFeeds);
+        if (nextFeeds !== false) setFeeds(nextFeeds);
         patch(of, { ...empty, lists, key });
       } catch (error) {
         if (request !== newest.current[of]) return;
-        // A page that was loading was dropped for this request.
+        // A page that was loading before was dropped for this request, so all of them are.
+        newest.current[of]++;
         patch(of, { more: "idle" });
         throw error;
       }
@@ -120,7 +125,7 @@ export function useArticles(view: View, query: string) {
     const from = visible.current;
     await replace(from, from.page(null)).catch((error: unknown) => {
       const isGone = from.slot === "list" && error === "not_found";
-      patch(from.slot, isGone ? { gone: from.key } : { failed: from.key });
+      patch(from.slot, isGone ? { gone: from } : { failed: from.key });
     });
   }, [patch, replace]);
 
@@ -135,7 +140,9 @@ export function useArticles(view: View, query: string) {
   const isOwn = state.key === source.key;
   const isBlank = view === "search" && !query;
   const hasFailed = !isOwn && !isBlank && state.failed === source.key;
-  const lists = isBlank ? nothing : isOwn || (view === "search" && !hasFailed) ? state.lists : null;
+  /** The results of the search before stay meanwhile. That it had none says nothing about this one. */
+  const keepsLast = view === "search" && !hasFailed && Boolean(state.lists?.rest.length);
+  const lists = isBlank ? nothing : isOwn || keepsLast ? state.lists : null;
 
   const { priority, rest } = useMemo(() => {
     const show = (cards: Card[] = []) =>
@@ -203,9 +210,7 @@ export function useArticles(view: View, query: string) {
     /** Whether some articles cannot be found yet. */
     isIndexing: lists?.indexing ?? false,
     /** Whether the folder or feed is no longer there. */
-    isGone: slot === "list" && state.gone === source.key,
-    /** Lets a list that was gone be opened again. */
-    forgetList: () => patch("list", empty),
+    isGone: state.gone === source,
     /** What the user did in all lists. */
     changes,
     status: lists ? ("ready" as const) : hasFailed ? ("failed" as const) : ("loading" as const),

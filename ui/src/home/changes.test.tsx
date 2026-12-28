@@ -1,8 +1,9 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { expect, test } from "vitest";
+import type { Home } from "../api";
 import { createSampleApi } from "../api/sample";
 import {
-  announce, card, goHome, goSaved, home, later, manyArticles, pagedHome, press, ready, rows, selectedRow, setUpBrowser,
+  announce, card, goHome, goSaved, home, later, manyArticles, manyCards, pagedHome, press, ready, rows, selectedRow, setUpBrowser,
   showMain,
 } from "./testing";
 
@@ -219,4 +220,43 @@ test("an original page that does not open says so", async () => {
   await ready(api);
   await user.keyboard("o");
   expect(await screen.findByText("The original page could not be opened.")).toBeVisible();
+});
+
+test("a page that was asked for during a reload does not bring the old list back", async () => {
+  const [reload, page] = [later<Home>(), later<Home>()];
+  const old = home({ rest: manyCards(80), next: "next" });
+  let isReloading = false;
+  const { api } = showMain({
+    home: (cursor) => (cursor ? page.promise : isReloading ? reload.promise : Promise.resolve(old)),
+  });
+  await screen.findAllByRole("listitem");
+  isReloading = true;
+  await announce(api);
+  press("j", 79);
+  await act(async () => reload.resolve(home({ rest: [card("new"), ...manyCards(80)] })));
+  await act(async () => page.resolve(home({ rest: manyCards(5, "more ") })));
+  press("k", 80);
+  expect(await screen.findByText("Title new", {}, { timeout: 1000 })).toBeInTheDocument();
+});
+
+test("a reload keeps the page that arrived while it ran", async () => {
+  const reload = later<Home>();
+  let isReloading = false;
+  const first = home({ rest: manyCards(80), next: "next" });
+  const again = later<Home>();
+  const pages = [Promise.resolve(home({ rest: manyCards(5, "more ") })), again.promise];
+  const { api } = showMain({
+    home: async (cursor) => (cursor ? pages.shift()! : isReloading ? reload.promise : first),
+  });
+  await screen.findAllByRole("listitem");
+  isReloading = true;
+  await announce(api);
+  press("j", 79);
+  await act(async () => {});
+  press("j", 3);
+  expect(selectedRow()).toHaveTextContent("Title more 2");
+  await act(async () => reload.resolve(first));
+  expect(selectedRow()).toHaveTextContent("Title more 2");
+  await act(async () => again.resolve(home({ rest: manyCards(5, "more ") })));
+  expect(selectedRow()).toHaveTextContent("Title more 2");
 });

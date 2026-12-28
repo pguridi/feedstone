@@ -37,11 +37,11 @@ function whyHomeIsEmpty(feeds: FeedInfo[] | null): Empty {
   return "no_articles";
 }
 
-function whyEmpty(view: View, feeds: FeedInfo[] | null, query: string): Empty {
+function whyEmpty(view: View, feeds: FeedInfo[] | null, query: string, failure: ErrorCode | null): Empty {
   if (view === "home") return whyHomeIsEmpty(feeds);
   if (view === "saved") return "nothing_saved";
   if (view === "search") return query ? "no_results" : "no_query";
-  return failureOf(view, feeds) ? "feed_failing" : "nothing_here";
+  return failure ? "feed_failing" : "nothing_here";
 }
 
 export function useListData(articles: Articles, search: Search, name: string | null): ListData {
@@ -54,18 +54,24 @@ export function useListData(articles: Articles, search: Search, name: string | n
   const sections = useMemo((): Section[] => {
     if (!isShown) return [];
     if (view !== "home") {
-      return [{ id: view === "saved" ? "saved" : view === "search" ? "results" : "list", cards: rest }];
+      return [{ id: typeof view === "object" ? "list" : view === "search" ? "results" : view, cards: rest }];
     }
     const picks: Section = { id: "priority", cards: priority };
     return rest.length > 0 || hasNext ? [picks, { id: "everything_else", cards: rest }] : [picks];
   }, [isShown, view, priority, rest, hasNext]);
-  const { text, query, type, submit } = search;
+  const { text, query, type } = search;
+  const failure = failureOf(view, feeds);
+  const submit = () => {
+    search.submit();
+    // The same words would not be searched again.
+    if (status === "failed" && text.trim() === query) void reload();
+  };
   return {
     view, key, status, canShowMore, hasNext, more, loadMore, reload,
     sections,
     name,
-    empty: isEmpty ? whyEmpty(view, feeds, query) : null,
-    failure: failureOf(view, feeds),
+    empty: isEmpty ? whyEmpty(view, feeds, query, failure) : null,
+    failure,
     priorityNote: feeds && !feeds.some(({ important }) => important) ? "no_important_feeds" : "caught_up",
     search: view === "search" ? { text, type, submit, isSearching, isIndexing } : null,
   };

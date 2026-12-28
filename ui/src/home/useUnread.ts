@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { TreeNode, Unread } from "../api";
 import { useApi } from "../api/context";
-import { type Changes, isUnread } from "./useArticles";
+import { type Change, type Changes, isUnread } from "./useArticles";
 
 /** The store is asked at most this often. */
 const GAP = 5000;
@@ -23,6 +23,10 @@ function feedsInFolders(nodes: TreeNode[]) {
   return all;
 }
 
+/** What a change adds to the number of unread articles since another state of the changes. */
+const shift = (id: string, change: Change, before: Changes) =>
+  Number(isUnread(change)) - Number(isUnread(before.get(id) ?? { card: change.card }));
+
 /** The counts of the store, with what the user has changed since then. */
 function withChanges({ unread, inFolders, changes: before }: Answer, changes: Changes): Unread {
   const feeds = { ...unread.feeds };
@@ -31,7 +35,7 @@ function withChanges({ unread, inFolders, changes: before }: Answer, changes: Ch
     if (Object.hasOwn(counts, id)) counts[id] = Math.max(0, counts[id]! + by);
   };
   for (const [id, change] of changes) {
-    const by = Number(isUnread(change)) - Number(isUnread(before.get(id) ?? { card: change.card }));
+    const by = shift(id, change, before);
     if (by === 0) continue;
     for (const feed of change.card.feeds) add(feeds, feed, by);
     // A folder counts an article once, also when several of its feeds have it.
@@ -96,9 +100,10 @@ export function useUnreadCounts(changes: Changes): Unread | null {
   }, [api]);
 
   useEffect(() => {
-    if (latest.current === changes) return;
+    const before = latest.current;
     latest.current = changes;
-    onChange.current();
+    // Saving an article changes no count.
+    if ([...changes].some(([id, change]) => shift(id, change, before) !== 0)) onChange.current();
   }, [changes]);
 
   return useMemo(() => answer && withChanges(answer, changes), [answer, changes]);

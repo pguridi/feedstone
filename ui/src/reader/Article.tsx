@@ -105,25 +105,33 @@ const Header = memo(function Header({ article, titleId }: { article: ArticleView
 function Sources({ sources }: { sources: ArticleSource[] }) {
   const { t } = useTranslation();
   const shown = sources
-    .map((source, position) => ({ source, position }))
-    .filter(({ source }) => source.title || source.discussion);
-  if (shown.length < 2 && !shown[0]?.source.discussion) return null;
+    .map((source, position) => {
+      const address = source.discussion && visibleAddress(source.discussion);
+      return { source, position, address, name: source.title || address };
+    })
+    .filter(({ name }) => name);
+  if (shown.length < 2 && !shown[0]?.address) return null;
   return (
     <OwnWords>
       <ul aria-label={t("reader.sources")} className={cn("flex flex-wrap gap-x-1.5", dotted)}>
-        {shown.map(({ source, position }) => (
-          <li key={position}><Source source={source} position={position} /></li>
+        {shown.map(({ position, ...shown }) => (
+          <li key={position}><Source position={position} {...shown} /></li>
         ))}
       </ul>
     </OwnWords>
   );
 }
 
-function Source({ source: { title, discussion, points }, position }: { source: ArticleSource; position: number }) {
+/** The address is null when the discussion cannot be opened. */
+function Source({ source: { discussion, points }, position, address, name }: {
+  source: ArticleSource;
+  position: number;
+  address: string | null;
+  name: string | null;
+}) {
   const { i18n } = useTranslation();
   const { openDiscussion } = useArticle();
-  const address = discussion && visibleAddress(discussion);
-  const components = { source: <bdi>{title}</bdi> };
+  const components = { source: <bdi>{name}</bdi> };
   const text = points !== null ? (
     <Trans
       i18nKey="reader.points"
