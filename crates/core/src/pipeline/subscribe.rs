@@ -14,10 +14,12 @@ use super::{Asker, Pace, PipelineError, blocking, fetcher_for, successful};
 use crate::fetch::{FetchError, Fetcher, Response};
 use crate::sources::discover::find_feeds;
 use crate::sources::{FeedSource, ParsedFeed, Resolution, Source, Sources, is_closed_page};
-use crate::store::{Store, StoreError};
+use crate::store::{FetchState, Store, StoreError};
 
 /// How many of the feeds that a page names are tried.
 const MAX_CANDIDATES: usize = 5;
+/// The largest page that is searched for feeds, in bytes. A feed may be larger.
+const MAX_PAGE: usize = 10_000_000;
 
 /// Subscribes to a feed, or to the first feed that a page names, and saves its items. For a program
 /// that does this once: an app has a `Refresher`, whose requests wait for each other.
@@ -135,7 +137,21 @@ impl<'a> Subscriber<'a> {
                 .map_err(|error| failed(error.into()))?;
             if let Some(held) = &held {
                 let state = s.fetch_state(feed).map_err(|error| failed(error.into()))?;
-                if held.is_err() || is_paused(&state, Timestamp::now()) {
+                let is_paused = is_paused(&state, Timestamp::now());
+                // To follow it again is how the user says that a stopped feed works. It is asked as a new
+                // one, whatever a refresh does, and after a pause that its server asked for.
+                if is_paused {
+                    let fresh = |state: FetchState| {
+                        state.stopped_at?;
+                        Some(FetchState {
+                            paused_until: state.paused_until,
+                            ..FetchState::default()
+                        })
+                    };
+                    s.change_fetch(feed, fresh)
+                        .map_err(|error| failed(error.into()))?;
+                }
+                if is_paused || held.is_err() && state.stopped_at.is_none() {
                     return Ok(feed);
                 }
             }
@@ -143,11 +159,12 @@ impl<'a> Subscriber<'a> {
 
         let asker = self.asker_for(link);
         let source = asker.sources.of(link);
-        let (answer, turn) = asker.ask(source, source.plan(link)).await;
+        let (answer, mut turn) = asker.ask(source, source.plan(link)).await;
         let answer = answer.and_then(successful);
         let response = Arc::new(answer.map_err(|error| failed(error.into()))?);
-        let parsed = match asker.read(link, &response).await {
-            Ok(parsed) => asker.add_more(link, parsed, turn).await.0,
+        // As in a refresh, the turn is held until all is saved, unless more was asked.
+        let (parsed, _turn) = match asker.read(link, &response, &mut turn).await {
+            Ok(parsed) => asker.add_more(link, parsed, turn).await,
             Err(error) => return Err((error.into(), Some(response))),
         };
         blocking(|| self.save(link, present, parsed, &response)).map_err(failed)
@@ -208,6 +225,9 @@ impl<'a> Subscriber<'a> {
 /// The feeds that a page names, and how many of them it declares as its own.
 fn named_feeds(page: &Response) -> Result<(Vec<Url>, usize), PipelineError> {
     check_service(&page.final_url)?;
+    if page.body.len() > MAX_PAGE {
+        return Err(FetchError::TooLarge.into());
+    }
     Ok(find_feeds(&page.body, &page.final_url))
 }
 
