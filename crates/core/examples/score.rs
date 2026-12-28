@@ -1,14 +1,19 @@
 //! Measures extraction on the saved pages in `testset/`, which is not in the repository.
 //!
-//! Usage: `cargo run --release -p feedstone-core --example score [-- --failures]`
+//! Usage: `cargo run --release -p feedstone-core --example score [-- OPTIONS]`
+//!
+//! - `--failures`: explains the bad tuning pages.
+//! - `--holdout`: measures the holdout pages, which are left out otherwise. They are never explained,
+//!   so that nobody tunes a rule on them.
+//! - `--testset DIR` and `--expectations FILE`: other pages.
+//! - `--text DIR`: writes the text of each tuning page there, as our rules choose it.
 //!
 //! A page is good when every `keep` quote is in the text and no `drop` quote is, comparing
 //! letters and digits only. `missing` and `extra` count the pages with
-//! either problem. `--failures` explains the bad tuning pages. The holdout pages stay unexplained,
-//! so that nobody tunes a rule on them.
+//! either problem.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -44,6 +49,7 @@ struct Outcome {
     /// Quotes from around the article that are.
     extra: Vec<String>,
     counts: Counts,
+    text: String,
     took: Duration,
 }
 
@@ -64,11 +70,20 @@ struct Total {
 
 fn main() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let file = root.join("tests/extraction/expectations.toml");
-    let text = std::fs::read_to_string(file).expect("the expectations are in the repository");
-    let Expectations { page: pages } = toml::from_str(&text).expect("the expectations are valid");
-    let testset = root.join("../../testset");
-    let failures = std::env::args().any(|argument| argument == "--failures");
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let has = |name: &str| arguments.iter().any(|argument| argument == name);
+    let path = |name: &str| {
+        let place = arguments.iter().position(|argument| argument == name)?;
+        Some(PathBuf::from(arguments.get(place + 1).expect(name)))
+    };
+    let file = path("--expectations").unwrap_or(root.join("tests/extraction/expectations.toml"));
+    let testset = path("--testset").unwrap_or(root.join("../../testset"));
+    let (failures, holdout, texts) = (has("--failures"), has("--holdout"), path("--text"));
+
+    let text = std::fs::read_to_string(file).expect("the expectations can be read");
+    let Expectations { page: mut pages } =
+        toml::from_str(&text).expect("the expectations are valid");
+    pages.retain(|page| holdout || !page.holdout);
 
     for mode in [Mode::SmoothieOnly, Mode::Both] {
         println!("{mode:?}");
@@ -76,6 +91,14 @@ fn main() {
         report(&pages, &outcomes);
         if failures {
             explain(&pages, &outcomes);
+        }
+        if let (Some(folder), Mode::Both) = (&texts, mode) {
+            for (page, outcome) in pages.iter().zip(&outcomes) {
+                if !page.holdout {
+                    let file = folder.join(file_name(&page.url)).with_extension("txt");
+                    std::fs::write(file, &outcome.text).expect("the text can be written");
+                }
+            }
         }
         println!();
     }
@@ -111,9 +134,10 @@ fn check(page: &Page, testset: &Path, mode: Mode) -> Outcome {
     // A refused page has no text, so all of it is missing.
     let text = result.map_or(String::new(), |article| {
         count(&article.blocks, &mut counts);
-        letters(&article.text)
+        article.text
     });
-    let has = |quote: &&String| text.contains(&letters(quote));
+    let found = letters(&text);
+    let has = |quote: &&String| found.contains(&letters(quote));
     Outcome {
         missing: page
             .keep
@@ -123,6 +147,7 @@ fn check(page: &Page, testset: &Path, mode: Mode) -> Outcome {
             .collect(),
         extra: page.drop.iter().filter(has).cloned().collect(),
         counts,
+        text,
         took,
     }
 }
