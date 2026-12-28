@@ -144,14 +144,79 @@ test("a link that is cut away shows all when it gets the focus", async () => {
     vi.spyOn(element, "getBoundingClientRect").mockReturnValue({ bottom } as DOMRect);
   const more = screen.getByRole("button", { name: "Show all" });
   at(document.getElementById(more.getAttribute("aria-controls")!)!, 300);
+  // In the part that fades out.
   const [seen, hidden] = [screen.getByRole("link", { name: "Seen" }), screen.getByRole("link", { name: "Hidden" })];
   at(seen, 50);
-  at(hidden, 900);
+  at(hidden, 290);
   act(() => seen.focus());
   expect(more).toHaveAttribute("aria-expanded", "false");
   act(() => hidden.focus());
   expect(more).toHaveAttribute("aria-expanded", "true");
   expect(hidden).toHaveFocus();
+});
+
+test("a comment is cut to less in a small window", async () => {
+  heightOfText = 300;
+  showReader({ comment: comment() });
+  expect(within(await box()).queryByRole("button")).toBeNull();
+  vi.stubGlobal("innerHeight", 500);
+  fireEvent(window, new Event("resize"));
+  const more = within(await box()).getByRole("button", { name: "Show all" });
+  expect(document.getElementById(more.getAttribute("aria-controls")!)).toHaveStyle({ maxHeight: "175px" });
+});
+
+test("a part that the user opens in a short comment is shown whole", async () => {
+  heightOfText = 100;
+  const details = block({ Collapsible: { summary: [text("More")], blocks: [p(text("The rest"))] } });
+  showReader({ comment: comment({ blocks: [details] }) });
+  await box();
+  await userEvent.click(screen.getByText("More"));
+  heightOfText = 3000;
+  act(() => resized());
+  expect(within(await box()).getByRole("button", { name: "Show less" })).toBeVisible();
+});
+
+/** Gives an element a place, which can change while it is on the screen. */
+const place = (element: Element, now: () => { top: number; height: number }) =>
+  vi.spyOn(element, "getBoundingClientRect").mockImplementation(() => {
+    const { top, height } = now();
+    return { top, height, bottom: top + height } as DOMRect;
+  });
+
+type Heights = [top: number, before: number, after: number];
+test.each<[string, { box: Heights; picture: Heights; moved: number }]>([
+  ["a cut box above does not grow, and nothing moves", { box: [-900, 386, 386], picture: [-700, 400, 1400], moved: 0 }],
+  ["a box above that gets shorter", { box: [-900, 386, 172], picture: [-700, 400, 30], moved: -214 }],
+  ["a hidden picture of a cut box above", { box: [-300, 200, 172], picture: [50, 400, 30], moved: -28 }],
+  ["an open box that grows above what is read in it", { box: [-900, 1300, 2300], picture: [-700, 400, 1400], moved: 1000 }],
+  ["a picture that is in sight", { box: [-100, 900, 1900], picture: [200, 400, 1400], moved: 0 }],
+])("a picture that arrives keeps the place by the height of the box: %s", async (_, { box: [top, before, after], picture, moved }) => {
+  const src = "https://images.example/a.png";
+  showReader({ comment: comment({ blocks: [image(src, "A boat")] }), images: [src] });
+  const region = await box();
+  const img = screen.getByRole("img");
+  Object.defineProperties(img, { naturalWidth: { value: 600 }, naturalHeight: { value: 1400 } });
+  const frame = img.parentElement!;
+  const hasArrived = () => frame.style.aspectRatio !== "";
+  place(region, () => ({ top, height: hasArrived() ? after : before }));
+  place(frame, () => ({ top: picture[0], height: hasArrived() ? picture[2] : picture[1] }));
+  const scroller = region.closest<HTMLElement>("[tabindex]")!;
+  scroller.scrollTop = 5000;
+  fireEvent.load(img);
+  expect(hasArrived()).toBe(true);
+  expect(scroller.scrollTop).toBe(5000 + moved);
+});
+
+test("a box above that is cut later moves nothing", async () => {
+  heightOfText = 100;
+  showReader({ comment: comment() });
+  const region = await box();
+  const scroller = region.closest<HTMLElement>("[tabindex]")!;
+  place(region, () => ({ top: -900, height: within(region).queryByRole("button") ? 386 : 200 }));
+  scroller.scrollTop = 5000;
+  heightOfText = 3000;
+  act(() => resized());
+  expect(scroller.scrollTop).toBe(5186);
 });
 
 test("another article starts with a short comment again", async () => {

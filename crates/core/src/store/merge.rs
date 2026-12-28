@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::address::is_followed;
 use super::articles::{
-    ContentSource, feed_of, leads_to_page, metadata, shows_page, update_lists, versions,
+    ContentSource, feed_of, is_saved, leads_to_page, metadata, shows_page, update_lists, versions,
 };
 use super::feeds::address;
 use super::{Id, Link, StoreError, collect_readable, home, or_missing, readable, search, states};
@@ -181,10 +181,14 @@ fn how(conn: &Connection, article: Uuid, rank: u8) -> rusqlite::Result<Use> {
     })
 }
 
-/// The articles whose feed may comment on what is shown for a lead, oldest first, each with the site
-/// that its text came from. That is another one than the site of the story. When nobody knows it, the
-/// words have no name to stand under. A feed that was removed is silent, unless the user follows none of
-/// them any more: then the article is there because it was saved, with these words.
+/// The most feeds that are asked for a comment on one story. Each costs a comparison with the whole page
+/// whenever the article is opened.
+const MAX_COMMENTERS: usize = 10;
+
+/// The articles whose feed may comment on what is shown for a lead, each with the site that its text came
+/// from. That is another one than the site of the story. When nobody knows it, the words have no name to
+/// stand under. The oldest of a followed feed is first. Those of removed feeds come after them in a saved
+/// article, which was saved with these words, and are silent in any other that a followed feed has.
 pub(super) fn commenters(
     conn: &Connection,
     lead: Uuid,
@@ -199,16 +203,17 @@ pub(super) fn commenters(
     let Some(key) = key else {
         return Ok(vec![]);
     };
-    let mut speaking = vec![];
+    let (mut speaking, mut removed) = (vec![], vec![]);
     for member in &members {
-        if let Some(feed) = feed_of(conn, *member)?
-            && is_followed(conn, feed)?
-        {
-            speaking.push(*member);
+        match feed_of(conn, *member)? {
+            Some(feed) if is_followed(conn, feed)? => speaking.push(*member),
+            _ => removed.push(*member),
         }
     }
-    if speaking.is_empty() {
-        speaking.clone_from(&members);
+    // Without its row for the lists, nobody knows whether it is saved.
+    let is_saved = readable(is_saved(conn, lead).optional())?.flatten();
+    if speaking.is_empty() || is_saved == Some(true) {
+        speaking.append(&mut removed);
     }
     let mut commenters = vec![];
     for member in speaking {
@@ -219,6 +224,9 @@ pub(super) fn commenters(
             && !has_left_its_page(conn, member)?
         {
             commenters.push((member, site));
+        }
+        if commenters.len() == MAX_COMMENTERS {
+            break;
         }
     }
     Ok(commenters)

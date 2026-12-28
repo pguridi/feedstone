@@ -5,6 +5,8 @@
 
 use std::collections::HashSet;
 
+use unicode_normalization::UnicodeNormalization;
+
 use super::choose::{MAX_COMPARED, text_of};
 use super::words::{MIN_SENTENCE, count_words, is_unspaced};
 use crate::blocks::{Block, BlockKind, Inline};
@@ -16,16 +18,27 @@ const RUN: usize = 4;
 /// such as the name of a photographer.
 const MAX_COPIED: u32 = 4;
 
-/// Whether a block is a quote, or a paragraph with nothing but links, such as "Comments".
+/// How a sentence ends, also in Arabic, Urdu, Hindi, Japanese and Chinese.
+const ENDS: [char; 11] = ['.', '!', '?', '。', '！', '？', '؟', '۔', '।', '｡', '．'];
+
+/// Whether a block is a quote, or has nothing but links, such as "Comments".
 fn is_quote_or_link(block: &Block) -> bool {
     match &block.kind {
         BlockKind::Quote { .. } => true,
-        BlockKind::Paragraph { text } => text.iter().all(|inline| match inline {
-            Inline::Link { .. } | Inline::LineBreak => true,
-            Inline::Text(text) => !text.contains(char::is_alphanumeric),
-            _ => false,
-        }),
+        BlockKind::Paragraph { text } => text.iter().all(is_link),
+        BlockKind::List { items, .. } => items.iter().flatten().all(is_quote_or_link),
         _ => false,
+    }
+}
+
+/// Whether this has no words beside links.
+fn is_link(inline: &Inline) -> bool {
+    match inline {
+        Inline::Link { .. } | Inline::LineBreak => true,
+        Inline::Text(text) | Inline::Code(text) => !text.contains(char::is_alphanumeric),
+        Inline::Strong(text) | Inline::Emphasis(text) | Inline::Sub(text) | Inline::Sup(text) => {
+            text.iter().all(is_link)
+        }
     }
 }
 
@@ -33,7 +46,7 @@ fn is_quote_or_link(block: &Block) -> bool {
 fn ends_as_sentence(line: &str) -> bool {
     let end = line.trim_end_matches(|c: char| !c.is_alphanumeric());
     let end = &line[end.len()..];
-    end.contains(['.', '!', '?', '。', '！', '？']) && !end.contains('…') && !end.contains("...")
+    end.contains(ENDS) && !end.contains('…') && !end.contains("...")
 }
 
 /// The words of a page, to compare what several feeds say with them.
@@ -98,20 +111,42 @@ impl Page {
     }
 }
 
-/// Words in lower case, without signs. A character of Japanese or Chinese is a word here.
+/// Words in lower case, without signs and addresses. A character of Japanese or Chinese is a word here.
 fn words(line: &str) -> Vec<String> {
     let mut spaced = String::with_capacity(line.len());
-    for c in line.chars() {
-        if is_unspaced(c) {
-            spaced.extend([' ', c, ' ']);
-        } else if c.is_alphanumeric() {
-            spaced.extend(c.to_lowercase());
-        } else if !matches!(c, '\'' | '’') {
-            // An apostrophe has several forms, and is inside a word.
-            spaced.push(' ');
+    for part in line.split_whitespace() {
+        let (before, after) = around_address(part);
+        // An accent can be a character of its own.
+        for c in before.chars().chain([' ']).chain(after.chars()).nfc() {
+            if is_unspaced(c) {
+                spaced.extend([' ', c, ' ']);
+            } else if c.is_alphanumeric() {
+                spaced.extend(c.to_lowercase());
+            } else if !matches!(c, '\'' | '’') {
+                // An apostrophe has several forms, and is inside a word.
+                spaced.push(' ');
+            }
         }
+        spaced.push(' ');
     }
     spaced.split_whitespace().map(String::from).collect()
+}
+
+/// What stands before and after the address in a part of a line without spaces, or all of it and nothing.
+/// The address ends at the first character that is not of ASCII, because Japanese has no spaces.
+fn around_address(part: &str) -> (&str, &str) {
+    let start = match part.find("://") {
+        Some(end) => part[..end]
+            .trim_end_matches(|c: char| c.is_ascii_alphabetic())
+            .len(),
+        None => part.find(char::is_alphanumeric).unwrap_or_default(),
+    };
+    let (before, address) = part.split_at(start);
+    if !address.contains("://") && !address.starts_with("www.") {
+        return (part, "");
+    }
+    let end = address.find(|c: char| !c.is_ascii());
+    (before, end.map_or("", |end| &address[end..]))
 }
 
 fn hashes(words: &[String]) -> Vec<u64> {
@@ -187,6 +222,11 @@ mod tests {
             ("Lovely (and overdue.)", true),
             ("やった。", true),
             ("¡Por fin!", true),
+            ("هل هذا صحيح؟", true),
+            ("آخرکار یہ ہو گیا۔", true),
+            ("आखिरकार यह हो गया।", true),
+            ("ﾔｯﾀ｡", true),
+            ("やった．", true),
             ("Comments", false),
             ("Read more…", false),
             ("Keep reading...", false),
@@ -203,7 +243,20 @@ mod tests {
             link("The discussion of this story on another site!"),
             link("2."),
         ];
+        let bold = Inline::Strong(vec![Inline::Emphasis(only_links.clone())]);
+        let item = |text| blocks(vec![BlockKind::Paragraph { text }]);
+        let list = BlockKind::List {
+            ordered: false,
+            items: vec![item(only_links.clone()), item(vec![bold.clone()])],
+        };
+        assert!(!says(vec![list]));
+        assert!(!says(vec![BlockKind::Paragraph { text: vec![bold] }]));
         assert!(!says(vec![BlockKind::Paragraph { text: only_links }]));
+        let list = BlockKind::List {
+            ordered: false,
+            items: vec![blocks(vec![paragraph(COMMENT)])],
+        };
+        assert!(says(vec![list]));
     }
 
     #[test]
@@ -222,6 +275,35 @@ mod tests {
         ] {
             assert!(!says(vec![paragraph(excerpt)]), "{excerpt}");
         }
+    }
+
+    /// What hnrss.org writes under each story.
+    #[test]
+    fn addresses_are_no_words() {
+        let about = "Article URL: https://news.example/2026/12/28/the-light-returns-to-the-old-pier.html\n\
+            Comments URL: https://talk.example/item?id=42\n\
+            Points: 43\n\
+            # Comments: 12";
+        assert!(!says(paragraphs(about)));
+        for text in [
+            "(www.talk.example/one-two-three-four-five-six-seven-eight)",
+            "HTTPS://talk.example/one-two-three-four-five-six-seven-eight",
+        ] {
+            assert!(!says(vec![paragraph(text)]), "{text}");
+        }
+        assert!(says(vec![paragraph("Finally! https://talk.example/1.")]));
+        // No space ends them in Japanese and Chinese.
+        assert!(says(vec![paragraph("https://talk.example/1を見て。")]));
+    }
+
+    /// An accent can be a character of its own.
+    #[test]
+    fn a_copy_with_accents_written_in_another_way_is_no_comment() {
+        let page = "El año pasado la población pidió más luz también allí, según el último número.";
+        let copy: String = page.nfd().collect();
+        assert_ne!(page, copy);
+        assert!(!Page::new(page).is_commented_by(&blocks(vec![paragraph(&copy)])));
+        assert!(!Page::new(&copy).is_commented_by(&blocks(vec![paragraph(page)])));
     }
 
     /// As when the feed is of the site itself, but answers from another host.
@@ -252,6 +334,9 @@ mod tests {
             (words("a\n"), words("a\n")),
             (words("a. b.\n"), words("a. c.\n")),
             ("灯".repeat(100_000), "灯".repeat(100_000)),
+            ("http://a ".repeat(40_000), "a".into()),
+            ("http://".repeat(50_000), "www.".repeat(20_000)),
+            ("\u{301}".repeat(100_000), "a".into()),
         ] {
             let blocks = blocks(paragraphs(&feed));
             Page::new(&page).is_commented_by(&blocks);

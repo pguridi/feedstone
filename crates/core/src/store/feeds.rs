@@ -18,7 +18,7 @@ use super::{
     Id, Link, Store, StoreError, Time, collect_readable, is_spelling_of, not_found, or_missing,
     readable, search,
 };
-use crate::extract::metadata::{page_key, without_login, without_tracking};
+use crate::extract::metadata::{page_key, plain, site_of, without_login, without_tracking};
 use crate::fetch::is_private_ip;
 use crate::opml::clean_name;
 use crate::settings::{Interval, in_use};
@@ -572,24 +572,35 @@ pub(super) fn is_at_home(url: &Url, allowed: &HashSet<String>) -> bool {
     })
 }
 
-/// The host of the site that answered with a feed. `None` when the feed is private or at home.
-pub(super) fn public_host(
+/// The most characters of the name of an owner that are shown: hardly any is longer.
+const MAX_OWNER: usize = 64;
+
+/// Who answered with a feed, for the user: the host of `site`, and on one that many people share the
+/// owner of the pages too, such as `medium.com/@ana`. `None` when the user marked the feed as private, or
+/// when it is at home. One that only looks private shows its host, because it chose its address and could
+/// hide who it is, but nothing else, which may be the secret.
+pub(super) fn public_site(
     conn: &Connection,
     feed: Uuid,
     site: &Url,
 ) -> rusqlite::Result<Option<String>> {
-    let allowed = allowed_hosts(conn)?;
-    let is_hidden = conn
+    let (Link(url), is_marked): (Link, Option<bool>) = conn
         .prepare_cached(
             "SELECT url, private FROM feed LEFT JOIN subscription ON feed_id = feed.id
              WHERE feed.id = ?1",
         )?
         .query_row([Id(feed)], |row| {
-            let Link(url) = row.get("url")?;
-            let is_at_home = [&url, site].iter().any(|url| is_at_home(url, &allowed));
-            Ok(is_at_home || is_private(row, &url)?)
+            Ok((row.get("url")?, or_missing(row, "private")?))
         })?;
-    Ok(site.host_str().filter(|_| !is_hidden).map(String::from))
+    let allowed = allowed_hosts(conn)?;
+    let addresses = [&url, site];
+    if is_marked == Some(true) || addresses.iter().any(|url| is_at_home(url, &allowed)) {
+        return Ok(None);
+    }
+    let owner = site_of(site).filter(|_| !addresses.iter().any(|url| looks_private(url)));
+    let owner = owner.and_then(|site| plain(site.path().trim_end_matches('/'), MAX_OWNER));
+    let host = site.host_str().unwrap_or_default();
+    Ok(Some(format!("{host}{}", owner.unwrap_or_default())))
 }
 
 /// The hosts that the user allowed for any feed, for `is_at_home`.

@@ -125,7 +125,8 @@ pub struct ArticleView {
 pub struct Comment {
     /// The name of the feed, which can call itself anything.
     pub feed: String,
-    /// The host that answered with the feed. `null` for a feed that is private or at home.
+    /// The host that answered with the feed, with the owner on a shared one, such as `medium.com/@ana`.
+    /// `null` for a feed that the user marked as private, or one at home.
     pub host: Option<String>,
     pub language: Option<String>,
     pub blocks: Vec<Block>,

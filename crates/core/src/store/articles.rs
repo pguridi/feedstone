@@ -14,7 +14,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use url::Url;
 use uuid::Uuid;
 
-use super::feeds::{own_title, public_host, title_of};
+use super::feeds::{own_title, public_site, title_of};
 use super::merge::{self, Shown, Use};
 use super::{
     Id, Json, Link, Store, StoreError, Time, collect_readable, is_spelling_of, not_found,
@@ -201,8 +201,8 @@ pub struct Article {
 pub struct Comment {
     /// The name of the feed, as in `ArticleSource`.
     pub feed: String,
-    /// The host that answered with the feed, because it can give itself any name. `None` when that is
-    /// not to be shown: the feed is private or on the home network.
+    /// The host that answered with the feed, because it can give itself any name, with the owner of the
+    /// pages on a shared host. `None` when that is not to be shown: see `public_site`.
     pub host: Option<String>,
     pub language: Option<String>,
     pub blocks: Vec<Block>,
@@ -756,21 +756,26 @@ fn possible_comments(conn: &Connection, stored: &Stored) -> rusqlite::Result<Vec
     }
     let mut comments = vec![];
     for (article, site) in merge::commenters(conn, stored.lead, &stored.shown)? {
-        let Some(feed) = feed_of(conn, article)? else {
-            continue;
-        };
         // Damage to one costs no more than its box.
-        let Some(version) = readable(version(conn, article, ContentSource::Feed))?.flatten() else {
-            continue;
-        };
-        comments.push(Comment {
-            feed: title_of(conn, feed)?,
-            host: public_host(conn, feed, &site)?,
-            language: version.metadata.language.map(|language| language.value),
-            blocks: version.content.blocks,
-        });
+        comments.extend(readable(comment(conn, article, &site))?.flatten());
     }
     Ok(comments)
+}
+
+/// What the feed of an article says, whose text came from `site`.
+fn comment(conn: &Connection, article: Uuid, site: &Url) -> rusqlite::Result<Option<Comment>> {
+    let Some(feed) = feed_of(conn, article)? else {
+        return Ok(None);
+    };
+    let Some(version) = version(conn, article, ContentSource::Feed)? else {
+        return Ok(None);
+    };
+    Ok(Some(Comment {
+        feed: title_of(conn, feed)?,
+        host: public_site(conn, feed, site)?,
+        language: version.metadata.language.map(|language| language.value),
+        blocks: version.content.blocks,
+    }))
 }
 
 /// The first that says something which the shown text does not.

@@ -84,7 +84,8 @@ export type Comment = {
  */
 feed: string, 
 /**
- * The host that answered with the feed. `null` for a feed that is private or at home.
+ * The host that answered with the feed, with the owner on a shared one, such as `medium.com/@ana`.
+ * `null` for a feed that the user marked as private, or one at home.
  */
 host: string | null, language: string | null, blocks: Array<Block>, };
 
