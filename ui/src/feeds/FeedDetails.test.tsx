@@ -66,3 +66,15 @@ test("a feed that fails and has no site shows its host, unless that is its name"
   expect(await show({ title: "News", host: "a.example" })).toBeEmptyDOMElement();
   expect(await show({ title: "b.example", host: "b.example", lastError: "timeout" })).not.toHaveTextContent("b.example");
 });
+
+test.each([
+  ["en", "Not working since November 24, 2019"],
+  ["es", "No funciona desde el 24 de noviembre de 2019"],
+  ["pt", "Não funciona desde 24 de novembro de 2019"],
+])("in %s, a stopped feed says since when, in place of why it fails", async (language, text) => {
+  await i18n.changeLanguage(language);
+  const stopped = { since: new Date(2019, 10, 24, 12).toISOString(), canLook: true, replacement: null };
+  const container = await show({ title: "News", host: "a.example", lastError: "timeout", stopped });
+  expect(container).toHaveTextContent(`a.example${text}`);
+  expect(container).toHaveTextContent(new RegExp(`${text}$`));
+});

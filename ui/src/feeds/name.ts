@@ -13,3 +13,6 @@ export const shorten = (name: string): string => {
 };
 
 export const shortName = (feed: FeedInfo, t: TFunction): string => shorten(nameOf(feed, t));
+
+/** One message of those parts that are there. */
+export const sentences = (...parts: (string | false | undefined)[]): string => parts.filter(Boolean).join(" ");

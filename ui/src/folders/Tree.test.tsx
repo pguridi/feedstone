@@ -169,6 +169,17 @@ describe("the rows", () => {
     expect(await row("Something")).toHaveAccessibleName("Something 2 unread");
   });
 
+  test("a stopped feed has a mark in the place of its number, and still opens", async () => {
+    const { user } = await show({ unread: async () => ({ feeds: { old_tree: 4, desk: 2 }, folders: {}, unchecked: 0 }) });
+    const stopped = await row("Old Tree");
+    expect(stopped).toHaveAccessibleName("Old Tree stopped working");
+    expect(stopped).not.toHaveTextContent("4");
+    expect(stopped.querySelector("svg.lucide-triangle-alert")).not.toBeNull();
+    expect(await row("Desk Software")).toHaveAccessibleName("Desk Software 2 unread");
+    await user.click(stopped);
+    expect(title()).toHaveTextContent("Old Tree");
+  });
+
   test("show how much is unread, but not 0, and at most 999+", async () => {
     await show({ unread: async () => ({ feeds: { desk: 1000, lowlevel: 999, cafe: 0 }, folders: { code: 7 }, unchecked: 0 }) });
     await waitFor(async () => expect(await row("Desk Software")).toHaveTextContent("999+"));
