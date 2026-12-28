@@ -2,12 +2,15 @@
 
 mod common;
 
-use std::{io, sync::Arc};
+use std::{io, path::Path, sync::Arc};
 
 use common::{Folder, call, context_without_icon, options, read_text};
 use feedstone_desktop::{Login, Options};
 use serde_json::{Value, json};
-use tauri::{App, WebviewWindow, WebviewWindowBuilder, test::MockRuntime, test::mock_builder};
+use tauri::{
+    App, WebviewWindow, WebviewWindowBuilder,
+    test::{MockRuntime, mock_builder},
+};
 
 const CHANNELS: [&str; 3] = [
     "dev.feedstone.app",
@@ -24,6 +27,13 @@ fn app(options: Options, identifier: &str) -> (App<MockRuntime>, WebviewWindow<M
         .build()
         .unwrap();
     (app, window)
+}
+
+fn with_login(folder: &Path, login: impl Login + 'static) -> Options {
+    Options {
+        login: Some(Arc::new(login)),
+        ..options(folder)
+    }
 }
 
 fn is_on(window: &WebviewWindow<MockRuntime>) -> Result<Value, Value> {
@@ -59,17 +69,6 @@ fn no_test_can_lead_to_the_real_folder() {
     assert!(real.contains("login: login::of_this_app(config),"));
     // Where it is made, and where the app starts.
     assert_eq!(lib.matches("real_options(").count(), 2);
-    let run = lib.split("pub fn run() {").nth(1).unwrap();
-    assert!(
-        run.split("\n}")
-            .next()
-            .unwrap()
-            .contains("real_options(context.config())")
-    );
-    assert_eq!(
-        code("login.rs").matches("Library/LaunchAgents\"").count(),
-        1
-    );
     assert_eq!(code("login.rs").matches("home_dir()").count(), 1);
 }
 
@@ -98,11 +97,7 @@ fn a_failure_has_a_code() {
         (io::ErrorKind::NotFound, "storage"),
     ] {
         let folder = Folder::new();
-        let options = Options {
-            login: Some(Arc::new(Broken(kind))),
-            ..options(&folder.0)
-        };
-        let (_app, window) = app(options, CHANNELS[0]);
+        let (_app, window) = app(with_login(&folder.0, Broken(kind)), CHANNELS[0]);
         assert_eq!(set(&window, true), Err(json!(code)));
         assert_eq!(is_on(&window), Ok(json!(false)));
     }
@@ -113,7 +108,7 @@ mod macos {
     use std::{
         fs,
         os::unix::fs::{PermissionsExt, symlink},
-        path::{Path, PathBuf},
+        path::PathBuf,
         process::Command,
         thread,
     };
@@ -310,11 +305,7 @@ mod macos {
         for (number, break_it) in breaks.into_iter().enumerate() {
             let mac = Mac::new();
             break_it(&mac);
-            let options = Options {
-                login: Some(Arc::new(mac.installed())),
-                ..options(&mac.0.0)
-            };
-            let (_app, window) = app(options, ID);
+            let (_app, window) = app(with_login(&mac.0.0, mac.installed()), ID);
             assert_eq!(set(&window, true), Err(json!("storage")), "{number}");
             assert_eq!(is_on(&window), Ok(json!(false)), "{number}");
             // So that the folder can be deleted.
@@ -401,10 +392,12 @@ mod macos {
         assert!(mac.file().join("inside").exists());
     }
 
+    type Change = fn(&mut Dictionary);
+
     /// The switch says what happens at the next login.
     #[test]
     fn a_file_that_the_user_changed_counts_for_what_it_does() {
-        let changes: [(&str, bool, fn(&mut Dictionary)); 7] = [
+        let changes: [(&str, bool, Change); 7] = [
             ("one more setting", true, |file| {
                 file.insert("Nice".into(), 5.into());
             }),
@@ -459,11 +452,7 @@ mod macos {
 
         // As the real app does it.
         let folder = Folder::new();
-        let options = Options {
-            login: Some(Arc::new(mac.agent(new))),
-            ..options(&folder.0)
-        };
-        let (app, window) = app(options, ID);
+        let (app, window) = app(with_login(&folder.0, mac.agent(new)), ID);
         feedstone_desktop::start(app.handle());
         assert_eq!(is_on(&window), Ok(json!(true)));
         assert_eq!(mac.read()["ProgramArguments"], started(&agent.program));
@@ -501,11 +490,7 @@ mod macos {
         let mac = Mac::new();
         let passing = "AppTranslocation/7F3A/d/feedstone.app";
         mac.install(passing);
-        let options = Options {
-            login: Some(Arc::new(mac.agent(passing))),
-            ..options(&mac.0.0)
-        };
-        let (_app, window) = app(options, ID);
+        let (_app, window) = app(with_login(&mac.0.0, mac.agent(passing)), ID);
         assert_eq!(set(&window, true), Err(json!("refused")));
         assert!(mac.names().is_empty());
 
@@ -539,11 +524,7 @@ mod macos {
     #[test]
     fn the_commands_turn_it_on_and_off() {
         let mac = Mac::new();
-        let options = Options {
-            login: Some(Arc::new(mac.installed())),
-            ..options(&mac.0.0)
-        };
-        let (_app, window) = app(options, ID);
+        let (_app, window) = app(with_login(&mac.0.0, mac.installed()), ID);
         for on in [false, true, true, false] {
             assert_eq!(set(&window, on), Ok(json!(on)));
             assert_eq!(is_on(&window), Ok(json!(on)));

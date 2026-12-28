@@ -88,16 +88,19 @@ impl AtLogin {
 
 /// That of the system, for an installed app of a channel. Only for the real app: it leads to the
 /// folder of whoever uses this computer.
-#[cfg(all(target_os = "macos", not(feature = "update-trial")))]
+#[cfg(target_os = "macos")]
 pub fn of_this_app(config: &Config) -> Option<Arc<dyn Login>> {
+    // An app made to try updates has the name of an installed one, and must not take its place.
+    if cfg!(feature = "update-trial") {
+        return None;
+    }
     let program = std::env::current_exe().ok()?;
     let agent = LaunchAgent::of(config, &std::env::home_dir()?, program)?;
     Some(Arc::new(agent))
 }
 
-/// Not on other systems yet. An app made to try updates has the name of an installed one, and must
-/// not take its place.
-#[cfg(not(all(target_os = "macos", not(feature = "update-trial"))))]
+/// Not on other systems yet.
+#[cfg(not(target_os = "macos"))]
 pub fn of_this_app(_: &Config) -> Option<Arc<dyn Login>> {
     None
 }
@@ -135,7 +138,6 @@ mod macos {
     impl LaunchAgent {
         /// `None` for a local build, and for a program that is not inside an app: it changes or goes
         /// away all the time.
-        #[cfg_attr(feature = "update-trial", allow(dead_code))]
         pub(super) fn of(config: &Config, home: &Path, program: PathBuf) -> Option<LaunchAgent> {
             let app = program.ancestors().nth(3)?;
             let is_app = program.is_absolute()

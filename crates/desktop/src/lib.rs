@@ -91,7 +91,8 @@ pub fn build_as<R: Runtime>(
         builder = builder.activate_ignoring_other_apps(false);
     }
     // A new command also goes in `build.rs` and `capabilities/main.json`.
-    let app = images::serve(builder)
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut app = images::serve(builder)
         .manage(Connection::new(
             folder,
             fetcher,
@@ -171,14 +172,10 @@ pub fn build_as<R: Runtime>(
         ])
         .build(context)?;
     #[cfg(target_os = "macos")]
-    let app = {
-        let mut app = app;
-        if is_hidden {
-            // Before it runs, so that its icon does not appear in the Dock first.
-            app.set_activation_policy(ActivationPolicy::Accessory);
-        }
-        app
-    };
+    if is_hidden {
+        // Before it runs, so that its icon does not appear in the Dock first.
+        app.set_activation_policy(ActivationPolicy::Accessory);
+    }
     Ok(app)
 }
 

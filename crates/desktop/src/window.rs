@@ -51,7 +51,7 @@ pub struct Life {
 }
 
 /// Opens the window described in `tauri.conf.json`.
-pub fn open<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
+pub fn open<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>> {
     let config = app.config();
     let dev_url = config.build.dev_url.clone().filter(|_| tauri::is_dev());
 
@@ -67,8 +67,7 @@ pub fn open<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         window = window.proxy_url("http://127.0.0.1:1".parse().expect("a valid address"));
     }
     window = window.on_navigation(move |url| is_own_address(url, dev_url.as_ref()));
-    window.build()?;
-    Ok(())
+    window.build()
 }
 
 /// Brings the window to the front, from wherever it is. Opens it if there is none.
@@ -76,11 +75,9 @@ pub fn show<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     app.state::<Life>().is_closed.store(false, Ordering::SeqCst);
     // First, or the window could not get the focus.
     tray::set_in_dock(app, true);
-    if app.get_webview_window(MAIN).is_none() {
-        open(app)?;
-    }
-    let Some(window) = app.get_webview_window(MAIN) else {
-        return Ok(());
+    let window = match app.get_webview_window(MAIN) {
+        Some(window) => window,
+        None => open(app)?,
     };
     window.unminimize()?;
     window.show()?;
