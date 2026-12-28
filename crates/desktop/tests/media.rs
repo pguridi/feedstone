@@ -36,10 +36,17 @@ fn main() {
 mod macos {
     use std::{
         collections::HashSet,
-        sync::{OnceLock, mpsc},
-        time::Duration,
+        net::{SocketAddr, TcpListener},
+        sync::{
+            Arc, OnceLock,
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        },
+        thread,
+        time::{Duration, Instant},
     };
 
+    use base64::{Engine, engine::general_purpose::STANDARD};
     use feedstone_core::{
         blocks::{Block, BlockKind},
         extract::metadata::Metadata,
@@ -64,6 +71,9 @@ mod macos {
     /// has it.
     pub const UNCHECKED: &str = "unchecked";
 
+    /// The page where the CSP allows other sources too.
+    const ALLOWED: &str = "/allowed";
+
     /// The hostile files. They name addresses at the site that must never be asked.
     static HOSTILE: OnceLock<Vec<(&str, Vec<u8>)>> = OnceLock::new();
 
@@ -75,6 +85,7 @@ mod macos {
         files: MockServer,
         /// What the hostile files name.
         named: MockServer,
+        tls: Tls,
         article: String,
     }
 
@@ -83,12 +94,18 @@ mod macos {
             let csp = &read("tauri.conf.json")["app"]["security"]["devCsp"];
             let csp = csp.as_str().unwrap();
             assert!(csp.contains("media-src feedstone-media:"));
-            let ours = format!("media-src {UNCHECKED}: ");
-            let csp = csp.replace("media-src ", &ours);
-            let page = html("<!doctype html>").insert_header("content-security-policy", csp);
-            let site = serve(move |_: &Request| page.clone());
+            let page = |sources: &str| {
+                let csp = csp.replace("media-src ", &format!("media-src {sources} "));
+                html("<!doctype html>").insert_header("content-security-policy", csp)
+            };
+            let app = page(&format!("{UNCHECKED}:"));
+            let allowed = page("http: https: data: blob:");
+            let site = serve(move |request: &Request| match request.url.path() {
+                ALLOWED => allowed.clone(),
+                _ => app.clone(),
+            });
 
-            let named = serve(|request: &Request| part_of(&silence(), &request.headers));
+            let named = serve(|request: &Request| part_of(&silence(SECONDS), &request.headers));
             let uri = named.uri();
             HOSTILE.get_or_init(|| {
                 vec![
@@ -103,7 +120,7 @@ mod macos {
             let files = serve(
                 |request: &Request| match hostile(&request.url.path()[1..]) {
                     Some(bytes) => part_of(bytes, &request.headers),
-                    None => part_of(&silence(), &request.headers),
+                    None => part_of(&silence(SECONDS), &request.headers),
                 },
             );
 
@@ -114,6 +131,7 @@ mod macos {
                 site,
                 files,
                 named,
+                tls: Tls::new(),
                 article,
             }
         }
@@ -138,8 +156,9 @@ mod macos {
                 page.ask("document.readyState + location.origin") == home
             });
             self.an_episode_plays_and_seeks(&page);
-            self.only_our_address_plays(&page);
             self.a_file_cannot_make_the_player_fetch(&page);
+            // The last one, because it leaves the page.
+            self.only_our_address_plays(&page);
         }
 
         fn view(&self, page: &Page) -> Value {
@@ -176,26 +195,59 @@ mod macos {
             println!("test an_episode_plays_and_seeks ... ok");
         }
 
+        /// Every other source is tried with a real file of sound: first under the CSP of the app, and then
+        /// under one that allows it, or an error would prove nothing. Looks at all of them before it fails.
         fn only_our_address_plays(&self, page: &Page) {
-            page.ask(
-                "globalThis.stopped = 0;
-                 document.addEventListener('securitypolicyviolation', () => stopped++); 0",
-            );
-            let direct = json!(format!("{}/direct", self.files.uri()));
-            let https = json!("https://127.0.0.1:9/a.mp3");
-            for source in [
-                direct.to_string(),
-                https.to_string(),
-                "'data:audio/wav;base64,UklGRg=='".into(),
-                "URL.createObjectURL(new Blob(['RIFF'], { type: 'audio/wav' }))".into(),
-            ] {
-                page.ask("stopped = 0; 0");
-                page.open_script(&source);
-                page.until("the CSP stops it", "stopped > 0");
-                page.until("it fails", "player.error !== null");
+            let direct = json!(format!("{}/direct", self.files.uri())).to_string();
+            let https = json!(format!("https://{}/a.wav", self.tls.address)).to_string();
+            let data = "'data:audio/wav;base64,' + file".to_owned();
+            let blob = "URL.createObjectURL(new Blob([Uint8Array.from(atob(file), \
+                (c) => c.charCodeAt(0))], { type: 'audio/wav' }))";
+            let sources = [
+                ("http", direct),
+                ("https", https),
+                ("data", data),
+                ("blob", blob.to_owned()),
+            ];
+            let asked = || {
+                let requests = wait(self.files.received_requests()).unwrap();
+                let direct = requests.iter().filter(|r| r.url.path() == "/direct");
+                (direct.count(), self.tls.connections.load(Ordering::SeqCst))
+            };
+            let mut wrong = vec![];
+            for (place, is_allowed) in [("/again", false), (ALLOWED, true)] {
+                page.ask(&format!("location.href = '{place}'; 0"));
+                let there = format!(
+                    "document.readyState === 'complete' && location.pathname === '{place}'"
+                );
+                page.until("the page is there", &there);
+                page.ask(&format!(
+                    "{WATCH} globalThis.file = '{}'; 0",
+                    STANDARD.encode(silence(1))
+                ));
+                for (name, source) in &sources {
+                    let before = asked();
+                    page.open_script(source);
+                    let found = page.what_happens();
+                    let is_asked = asked() != before;
+                    println!("{name}, allowed: {is_allowed}, server asked: {is_asked}, {found}");
+                    // As it should be for a source that is stopped, and for one that plays.
+                    let is_silent = found["length"] == "NaN" && found["time"] == 0.0;
+                    let plays = found["time"].as_f64() > Some(0.0);
+                    let is_right = match (is_allowed, *name) {
+                        (false, _) => is_silent && !is_asked,
+                        (true, "http") => plays && is_asked,
+                        // Nobody has a certificate for this one.
+                        (true, "https") => is_asked,
+                        (true, _) => plays,
+                    };
+                    if !is_right {
+                        wrong.push(format!("{name}, allowed: {is_allowed}"));
+                    }
+                }
             }
-            let asked = wait(self.files.received_requests()).unwrap();
-            assert!(asked.iter().all(|request| request.url.path() != "/direct"));
+            page.ask("player.remove(); 0");
+            assert!(wrong.is_empty(), "{wrong:?}");
             println!("test only_our_address_plays ... ok");
         }
 
@@ -219,13 +271,54 @@ mod macos {
                 let before = asked().len();
                 page.open(&format!("{UNCHECKED}://localhost/{name}"));
                 page.ask("player.play().catch(() => {}); 0");
-                std::thread::sleep(Duration::from_secs(3));
+                thread::sleep(Duration::from_secs(3));
                 let is_followed = asked().len() > before;
                 println!("without the check, the player follows {name}: {is_followed}");
             }
             page.ask("player.remove(); 0");
         }
     }
+
+    /// Accepts connections for https, and ends each at once.
+    struct Tls {
+        address: SocketAddr,
+        connections: Arc<AtomicUsize>,
+    }
+
+    impl Tls {
+        fn new() -> Tls {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let connections = Arc::new(AtomicUsize::new(0));
+            let count = connections.clone();
+            thread::spawn(move || {
+                for _ in listener.incoming() {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }
+            });
+            Tls {
+                address,
+                connections,
+            }
+        }
+    }
+
+    /// Notes what the CSP stops.
+    const WATCH: &str = "globalThis.stopped = [];
+        document.addEventListener('securitypolicyviolation', (event) => {
+            stopped.push([event.effectiveDirective, event.blockedURI.slice(0, 60)]);
+        });";
+
+    /// What became of the source of the player.
+    const FOUND: &str = "({
+        stopped,
+        error: player.error && [player.error.code, player.error.message],
+        networkState: player.networkState,
+        readyState: player.readyState,
+        length: String(player.duration),
+        time: player.currentTime,
+        play: player.failure ?? null,
+    })";
 
     struct Page(WebviewWindow);
 
@@ -239,11 +332,33 @@ mod macos {
             serde_json::from_str(&answer.unwrap_or_default()).unwrap_or_default()
         }
 
+        fn is(&self, script: &str) -> bool {
+            !matches!(self.ask(script), Value::Null | Value::Bool(false))
+        }
+
         fn until(&self, what: &str, script: &str) {
-            until(what, || {
-                let answer = self.ask(script);
-                !matches!(answer, Value::Null | Value::Bool(false))
-            });
+            until(what, || self.is(script));
+        }
+
+        /// Waits until this is so, but only for some time: it may never be.
+        fn wait_for(&self, script: &str) {
+            let start = Instant::now();
+            while !self.is(script) && start.elapsed() < Duration::from_secs(10) {
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        /// Tries to play the source that the player just got. In a hidden window events can come some
+        /// seconds late.
+        fn what_happens(&self) -> Value {
+            self.wait_for("player.error !== null || player.readyState >= 1");
+            self.ask("player.play().catch((error) => { player.failure = String(error) }); 0");
+            self.wait_for(
+                "player.currentTime > 0 || (player.error !== null && stopped.length > 0)",
+            );
+            let found = self.ask(FOUND);
+            assert!(found.is_object(), "the page answers");
+            found
         }
 
         /// Calls a command as the UI does.
@@ -268,6 +383,7 @@ mod macos {
         fn open_script(&self, source: &str) {
             self.ask(&format!(
                 "globalThis.player?.remove();
+                 globalThis.stopped = [];
                  globalThis.player = document.createElement('audio');
                  player.muted = true;
                  player.preload = 'auto';
@@ -365,9 +481,9 @@ mod macos {
 
     const RATE: u32 = 44_100;
 
-    /// A WAV file, larger than what is asked from a server at a time.
-    fn silence() -> Vec<u8> {
-        let length = SECONDS as u32 * RATE * 2;
+    /// A WAV file. With `SECONDS` it is larger than what is asked from a server at a time.
+    fn silence(seconds: usize) -> Vec<u8> {
+        let length = seconds as u32 * RATE * 2;
         let mut file = [&b"RIFF"[..], &(length + 36).to_le_bytes(), b"WAVEfmt "].concat();
         file.extend(16_u32.to_le_bytes());
         // PCM, one channel, 16 bits.
