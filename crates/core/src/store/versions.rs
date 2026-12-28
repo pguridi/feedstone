@@ -8,7 +8,7 @@ use std::io::{Read, Write};
 use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -40,6 +40,8 @@ pub struct KeptVersion {
     pub source: ContentSource,
     /// When this device first saw it.
     pub seen_at: Timestamp,
+    /// The same until the text comes back, and then when it did.
+    pub last_seen_at: Timestamp,
     pub metadata: Metadata,
     pub tags: Vec<PublisherTag>,
     pub blocks: Vec<Block>,
@@ -72,7 +74,7 @@ impl Store {
     pub fn kept_versions(&self, article: Uuid) -> Result<Vec<KeptVersion>, StoreError> {
         let conn = self.conn();
         let mut statement = conn.prepare_cached(
-            "SELECT article_version.id, source, seen_at, metadata, content, size, origin, is_excerpt,
+            "SELECT article_version.id, source, seen_at, last_seen_at, metadata, content, size, origin, is_excerpt,
                  is_first, read_at IS NOT NULL AS is_read, saved_at IS NOT NULL AS is_saved
              FROM article_version
              LEFT JOIN article_version_state
@@ -96,6 +98,7 @@ fn kept(row: &Row) -> rusqlite::Result<KeptVersion> {
         id: row.get::<_, Id>("id")?.0,
         source: row.get("source")?,
         seen_at: row.get::<_, Time>("seen_at")?.0,
+        last_seen_at: row.get::<_, Time>("last_seen_at")?.0,
         metadata,
         tags: content.tags,
         blocks: content.blocks,
@@ -183,6 +186,11 @@ fn keep_shown(
         Some(text) if exists(tx, text)? => text,
         _ => insert(tx, article, source, shown, seen_at, true)?,
     };
+    tx.prepare_cached("UPDATE article_version SET stood = max(stood, ?2) WHERE id = ?1")?
+        .execute(params![
+            Id(version),
+            Timestamp::now().duration_since(seen_at).as_secs()
+        ])?;
     tx.prepare_cached(
         "INSERT INTO article_version_state (id, version_id, read_at, saved_at, updated_at, device_id)
          SELECT ?1, ?2, read_at, saved_at, ?5, (SELECT id FROM device)
@@ -217,7 +225,7 @@ fn exists(conn: &Connection, version: Uuid) -> rusqlite::Result<bool> {
         .exists([Id(version)])
 }
 
-/// Stores a version, or finds the one with the same text. `may_be_first` is whether nothing came before it
+/// Stores a version, or notes that the one with the same text came back. `may_be_first` is whether nothing came before it
 /// that is not kept.
 fn insert(
     tx: &Transaction,
@@ -233,16 +241,26 @@ fn insert(
         .prepare_cached(
             "INSERT INTO article_version (
                  id, article_id, source, feed_version, entry, origin, metadata, block_format,
-                 is_excerpt, lacks_pictures, content, size, text_length, hash, seen_at, is_first
+                 is_excerpt, lacks_pictures, content, size, text_length, hash, seen_at, is_first, last_seen_at
              ) VALUES (
                  ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
                  ?16 AND NOT EXISTS (
                      SELECT 1 FROM article_version
                      WHERE article_id = ?2 AND source = ?3 AND is_first
-                 )
+                 ), ?15
              )
              ON CONFLICT (article_id, source, hash) DO UPDATE SET
-                 is_first = max(is_first, excluded.is_first)
+                 is_first = max(is_first, excluded.is_first),
+                 -- One that waits stood until the next one came.
+                 stood = max(stood, ifnull(
+                     unixepoch((
+                         SELECT min(next.last_seen_at) FROM article_version AS next
+                         WHERE next.article_id = ?2 AND next.source = ?3
+                             AND next.last_seen_at > article_version.last_seen_at
+                     )) - unixepoch(last_seen_at),
+                     0
+                 )),
+                 last_seen_at = max(last_seen_at, excluded.last_seen_at)
              RETURNING id",
         )?
         .query_row(
@@ -255,7 +273,7 @@ fn insert(
                 origin.as_ref().map(Url::as_str),
                 Json(&version.metadata),
                 version.block_format,
-                version.is_excerpt,
+                version.is_excerpt && !version.is_covered,
                 version.lacks_pictures,
                 content,
                 size as i64,
@@ -321,27 +339,26 @@ fn unpack(content: &[u8], size: i64) -> Option<Unpacked> {
     (json.len() as u64 == size).then(|| serde_json::from_slice(&json).ok())?
 }
 
-/// Drops versions of one source until the others are within the limits. These always stay: the first one,
-/// those that the user read or saved, the one whose text is shown, and the newest, because it may be a
-/// text that nothing else has any more.
-///
-/// Of the others, the one that stood for the shortest time before the next one goes first. So a feed that
-/// changes its text all the time drops its own changes, and not a text that stood for a week.
-pub(super) fn thin(
-    tx: &Transaction,
-    article: Uuid,
-    source: ContentSource,
-) -> Result<(), StoreError> {
-    struct Row {
-        id: i64,
-        seen_at: Timestamp,
-        bytes: u64,
-        stays: bool,
-    }
-    let mut statement = tx.prepare_cached(
-        "SELECT version.rowid, seen_at,
+/// A row of `article_version`, for deciding which ones go.
+struct Kept {
+    id: Uuid,
+    last_seen_at: Timestamp,
+    stood: SignedDuration,
+    bytes: u64,
+    stays: bool,
+}
+
+/// The versions of one source, in the order in which the site gave them. These always stay: the first one,
+/// those that the user read or saved, the one whose text is shown, and the newest, because it may be a text
+/// that nothing else has any more. When the clock was set back, that is the one that was written last.
+fn kept_of(conn: &Connection, article: Uuid, source: ContentSource) -> rusqlite::Result<Vec<Kept>> {
+    let mut statement = conn.prepare_cached(
+        "SELECT version.id, last_seen_at, stood,
              octet_length(content) + octet_length(metadata) + ifnull(octet_length(entry), 0),
              is_first
+                 OR version.rowid = (
+                     SELECT max(rowid) FROM article_version WHERE article_id = ?1 AND source = ?2
+                 )
                  OR version.id IS (
                      SELECT text_of FROM article_content WHERE article_id = ?1 AND source = ?2
                  )
@@ -352,41 +369,155 @@ pub(super) fn thin(
                  )
          FROM article_version AS version
          WHERE article_id = ?1 AND source = ?2
-         ORDER BY seen_at, id",
+         ORDER BY last_seen_at, version.id",
     )?;
-    let rows = statement.query_map(params![Id(article), source], |row| {
-        Ok(Row {
-            id: row.get(0)?,
+    let kept = statement.query_map(params![Id(article), source], |row| {
+        Ok(Kept {
+            id: row.get::<_, Id>(0)?.0,
             // A damaged one is no reason to keep the feed from being saved.
-            seen_at: or_missing(row, 1)?.map_or(Timestamp::MIN, |Time(time)| time),
-            bytes: row.get::<_, i64>(2)?.unsigned_abs(),
-            stays: row.get(3)?,
+            last_seen_at: or_missing(row, 1)?.map_or(Timestamp::MIN, |Time(time)| time),
+            stood: SignedDuration::from_secs(row.get(2)?),
+            bytes: row.get::<_, i64>(3)?.unsigned_abs(),
+            stays: row.get(4)?,
         })
     })?;
-    let mut rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-    if let Some(newest) = rows.last_mut() {
+    let mut kept = kept.collect::<rusqlite::Result<Vec<_>>>()?;
+    if let Some(newest) = kept.last_mut() {
         newest.stays = true;
     }
+    Ok(kept)
+}
+
+/// Drops versions of one source until those that may go are within the limits.
+pub(super) fn thin(tx: &Transaction, article: Uuid, source: ContentSource) -> rusqlite::Result<()> {
+    let mut kept = kept_of(tx, article, source)?;
+    // Nothing else has to go for one that is too large by itself.
+    for huge in kept.extract_if(.., |one| !one.stays && one.bytes > MAX_BYTES) {
+        delete(tx, huge.id)?;
+    }
     loop {
-        let free = || rows.iter().filter(|row| !row.stays);
-        let bytes: u64 = free().map(|row| row.bytes).sum();
-        if free().count() <= MAX_VERSIONS && bytes <= MAX_BYTES {
+        let loose = || kept.iter().filter(|one| !one.stays);
+        let bytes: u64 = loose().map(|one| one.bytes).sum();
+        if loose().count() <= MAX_VERSIONS && bytes <= MAX_BYTES {
             return Ok(());
         }
-        // The newest one stays, so each that may go has a next one.
-        let stood = rows.array_windows().enumerate();
-        let stood = stood.filter(|(_, [row, _])| !row.stays);
-        let shortest =
-            stood.min_by_key(|(_, [row, next])| next.seen_at.duration_since(row.seen_at));
-        let Some((shortest, _)) = shortest else {
+        if drop_shortest(tx, &mut kept, |_| true)?.is_none() {
             return Ok(());
-        };
-        tx.prepare_cached("DELETE FROM article_version WHERE rowid = ?1")?
-            .execute([rows.remove(shortest).id])?;
+        }
     }
 }
 
-fn seen_at(conn: &Connection, article: Uuid, source: ContentSource) -> rusqlite::Result<Timestamp> {
+/// Of the versions that may go, drops the one that stood for the shortest time, and gives its size. So a feed
+/// that changes its text all the time drops its own changes, and not a text that stood for a week. Its longest
+/// time counts: a feed could otherwise bring that text back for a minute, to push it out.
+fn drop_shortest(
+    tx: &Transaction,
+    kept: &mut Vec<Kept>,
+    may_go: impl Fn(&Kept) -> bool,
+) -> rusqlite::Result<Option<u64>> {
+    // The newest one stays, so each that may go has a next one.
+    let shortest = kept
+        .array_windows()
+        .enumerate()
+        .filter(|(_, [one, _])| !one.stays && may_go(one))
+        .min_by_key(|(_, [one, next])| {
+            let until_next = next.last_seen_at.duration_since(one.last_seen_at);
+            one.stood.max(until_next)
+        });
+    let Some((shortest, _)) = shortest else {
+        return Ok(None);
+    };
+    let gone = kept.remove(shortest);
+    delete(tx, gone.id)?;
+    Ok(Some(gone.bytes))
+}
+
+fn delete(tx: &Transaction, version: Uuid) -> rusqlite::Result<()> {
+    tx.prepare_cached("DELETE FROM article_version WHERE id = ?1")?
+        .execute([Id(version)])?;
+    Ok(())
+}
+
+/// Whether a version was written since `start`, so that it counts in the limit of a day. One from the future
+/// comes from a wrong clock, and would count for too long.
+fn is_since(start: Timestamp) -> impl Fn(&Kept) -> bool {
+    let recent = first_id_at(start)..first_id_at(Timestamp::now() + SignedDuration::from_secs(1));
+    move |one| recent.contains(&one.id)
+}
+
+/// Notes what the versions of an article take that were written since `start`: those that always stay, and
+/// those that may go. `recent_content` must have a row for it already.
+pub(super) fn count(
+    tx: &Transaction,
+    feed: &Id,
+    article: Uuid,
+    start: Timestamp,
+) -> rusqlite::Result<()> {
+    let (mut stay, mut loose) = (0, 0);
+    for source in [ContentSource::Feed, ContentSource::Page] {
+        for one in kept_of(tx, article, source)?
+            .into_iter()
+            .filter(is_since(start))
+        {
+            *(if one.stays { &mut stay } else { &mut loose }) += one.bytes as i64;
+        }
+    }
+    tx.prepare_cached(
+        "UPDATE recent_content SET kept_bytes = ?3, loose_bytes = ?4
+         WHERE feed_id = ?1 AND article_id = ?2",
+    )?
+    .execute(params![feed, Id(article), stay, loose])?;
+    Ok(())
+}
+
+/// Drops versions of a feed that were written since `start`, until those that may go take no more than
+/// `room`. The article with the most of them is first. Each round drops one at least, or finds that the
+/// article has none any more, so all rounds together take no longer than writing them did.
+pub(super) fn give_up(
+    tx: &Transaction,
+    feed: &Id,
+    start: Timestamp,
+    mut loose: u64,
+    room: u64,
+) -> rusqlite::Result<()> {
+    while loose > room {
+        let most = tx
+            .prepare_cached(
+                "SELECT article_id, loose_bytes FROM recent_content
+                 WHERE feed_id = ?1 AND loose_bytes > 0
+                 ORDER BY loose_bytes DESC LIMIT 1",
+            )?
+            .query_row([feed], |row| {
+                Ok((row.get::<_, Id>(0)?.0, row.get::<_, i64>(1)?.unsigned_abs()))
+            })
+            .optional()?;
+        let Some((article, counted)) = most else {
+            return Ok(());
+        };
+        let too_much = loose - room;
+        let mut freed = 0;
+        for source in [ContentSource::Feed, ContentSource::Page] {
+            let mut kept = kept_of(tx, article, source)?;
+            while freed < too_much
+                && let Some(bytes) = drop_shortest(tx, &mut kept, is_since(start))?
+            {
+                freed += bytes;
+            }
+        }
+        // The user may have read one meanwhile, and `thin` may have dropped others.
+        count(tx, feed, article, start)?;
+        loose = loose.saturating_sub(if freed == 0 { counted } else { freed });
+    }
+    Ok(())
+}
+
+/// When this device first saw the text that is shown. The only place that reads the column, because it is
+/// empty for a text from before there were versions.
+pub(super) fn seen_at(
+    conn: &Connection,
+    article: Uuid,
+    source: ContentSource,
+) -> rusqlite::Result<Timestamp> {
     let seen_at = conn
         .prepare_cached(
             "SELECT ifnull(seen_at, first_seen)
@@ -584,7 +715,7 @@ mod tests {
     fn the_first_id_of_a_moment_is_below_all_of_it() {
         let before = first_id_at(Timestamp::now());
         let id = Uuid::now_v7();
-        let after = first_id_at(Timestamp::now() + jiff::SignedDuration::from_secs(1));
+        let after = first_id_at(Timestamp::now() + SignedDuration::from_secs(1));
         assert!(before <= id && id < after);
     }
 }

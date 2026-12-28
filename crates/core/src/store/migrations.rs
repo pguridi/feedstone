@@ -221,7 +221,7 @@ mod tests {
             0x6590_4811_c17d_ae7e,
             0x1e8c_35a7_e470_ebd4,
             0x6def_ab77_dcc3_091c,
-            0xc6cecb54ba452b3f,
+            0x14b0e8092deed7cd,
         ];
         let hashes: Vec<_> = MIGRATIONS.iter().map(|sql| fingerprint(sql)).collect();
         assert_eq!(hashes, released);
@@ -350,15 +350,47 @@ mod tests {
             let found: (String, String, bool, u32) = store
                 .conn()
                 .query_row(
-                    "SELECT seen_at, read_at, saved_at IS NOT NULL,
+                    "SELECT ifnull(seen_at, first_seen), read_at, saved_at IS NOT NULL,
                          (SELECT count(*) FROM article_version)
-                     FROM article_content JOIN article_content_state USING (article_id, source)",
+                     FROM article_content JOIN article_content_state USING (article_id, source)
+                         JOIN article ON article.id = article_id",
                     [],
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                 )
                 .unwrap();
             assert_eq!(found, (seen.into(), seen.into(), false, 0), "{version}");
         }
+    }
+
+    /// It would never open again.
+    #[test]
+    fn a_damaged_library_gets_versions_too() {
+        let opens_after = |damage: &str| {
+            let old = Old::new();
+            drop(Store::open_with(&old.path, &MIGRATIONS[..12]).unwrap());
+            let conn = Connection::open(&old.path).unwrap();
+            conn.execute_batch(
+                "PRAGMA foreign_keys = OFF;
+                 INSERT INTO article (id, first_seen, sort_date) VALUES (x'01', '', ''), (x'02', '', '');
+                 INSERT INTO article_content (article_id, source, feed_version, metadata,
+                         block_format, blocks, text)
+                     VALUES (x'01', 'feed', 0, '{}', 1, '[]', ''),
+                         (x'02', 'feed', 0, '{}', 1, '[]', ''),
+                         (x'03', 'feed', 0, '{}', 1, '[]', '');
+                 INSERT INTO item_state (id, article_id, read_at, updated_at, device_id)
+                     VALUES (x'01', x'01', 'read', '', x'03'), (x'02', x'02', 'read', '', x'03');",
+            )
+            .unwrap();
+            conn.execute_batch(damage).unwrap();
+            drop(conn);
+            Store::open(&old.path).unwrap_or_else(|error| panic!("{damage}: {error}"));
+        };
+        // Two stories show the same article.
+        opens_after("UPDATE article SET shown_id = x'01' WHERE id = x'02'");
+        // One shows an article that is gone, but whose text is not.
+        opens_after("UPDATE article SET shown_id = x'03' WHERE id = x'02'");
+        opens_after("UPDATE item_state SET article_id = x'09' WHERE id = x'02'");
+        opens_after("DELETE FROM article_content");
     }
 
     #[test]

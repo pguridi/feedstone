@@ -465,18 +465,6 @@ impl Store {
             .execute(params![Id(id), ContentSource::Page, fingerprint, before])?;
         }
         if is_written {
-            // The same text as before corrects nothing.
-            let is_same_text =
-                (stored.as_ref()).is_some_and(|stored| stored.content.text == item.text);
-            let replacement = match item.is_excerpt || is_same_text {
-                true => "",
-                false => &item.text,
-            };
-            let keeps_page = known.is_some() && keeps_saved_page(&tx, id, replacement)?;
-            if keeps_page {
-                keep_page(&tx, id, fingerprint)?;
-            }
-            let covers_feed = keeps_page && Shown::alone(&tx, id)?.how == Use::Own;
             let mut version = Version {
                 entry: FeedVersion {
                     fingerprint,
@@ -491,30 +479,52 @@ impl Store {
                     text: item.text,
                 },
                 is_excerpt: item.is_excerpt,
+                is_covered: false,
                 lacks_pictures: item.lacks_pictures,
                 origin: item.origin,
                 text_of: None,
             };
-            if let Some(mut stored) = stored.filter(|_| is_same_story || is_unchanged) {
-                let site = |version: &Version| {
-                    merge::origin_or_own(&tx, item.feed_id, version.origin.clone())
+            version.remove_links(&is_own);
+            let site =
+                |version: &Version| merge::origin_or_own(&tx, item.feed_id, version.origin.clone());
+            let is_refused = match &stored {
+                Some(stored) if !is_unchanged => {
+                    !is_same_site(site(&version)?, site(stored)?) && shows_saved_text(&tx, id)?
+                }
+                _ => false,
+            };
+            if is_refused {
+                versions::keep_refused(&tx, id, ContentSource::Feed, &mut version)?;
+            } else {
+                // The same text as before corrects nothing.
+                let is_same_text = (stored.as_ref())
+                    .is_some_and(|stored| stored.content.text == version.content.text);
+                let replacement = match version.is_excerpt || is_same_text {
+                    true => "",
+                    false => &version.content.text,
                 };
-                if is_much_shorter(version.content.length(), stored.content.length())
+                let keeps_page = known.is_some() && keeps_saved_page(&tx, id, replacement)?;
+                if keeps_page {
+                    keep_page(&tx, id, fingerprint)?;
+                }
+                let covers_feed = keeps_page && Shown::alone(&tx, id)?.how == Use::Own;
+                if let Some(mut stored) = stored.filter(|_| is_same_story || is_unchanged)
+                    && is_much_shorter(version.content.length(), stored.content.length())
                     && is_same_host(site(&version)?, site(&stored)?)
                 {
+                    stored.remove_links(&is_own);
                     for text in [&mut stored, &mut version] {
-                        text.remove_links(&is_own);
                         text.remove_forced_direction();
                     }
                     let source = ContentSource::Feed;
                     let text_of = versions::keep_cut(&tx, id, source, &stored, &version)?;
                     version.keep_longer_text(stored, text_of);
                 }
+                // Or the reader would take it for a correction of the page.
+                version.is_covered |= covers_feed && !version.is_excerpt;
+                version.is_excerpt |= covers_feed;
+                save_version(&tx, id, ContentSource::Feed, &mut version, &is_own)?;
             }
-            // Or the reader would take it for a correction of the page.
-            version.is_excerpt |= covers_feed;
-            version.remove_links(&is_own);
-            save_version(&tx, id, ContentSource::Feed, &mut version, &is_own)?;
         }
 
         let audio = item.audio.filter(|audio| !is_own(&audio.url));
@@ -572,18 +582,11 @@ impl Store {
         };
         // An ID that is new at each refresh adds an item, even when nothing else changes.
         if !is_unchanged || own_row.is_none() {
-            let new_content = count_new_content(&tx, &feed, id)?;
             let others = match document.others {
                 Some(others) => others,
                 None => *document.others.insert(content_of_others(&tx, &feed)?),
             };
-            let is_late = others + new_content > MAX_ALL_CONTENT;
-            let most = if is_late {
-                MAX_LATE_CONTENT
-            } else {
-                MAX_NEW_CONTENT
-            };
-            if new_content > most {
+            if !has_room(&tx, &feed, id, others)? {
                 return Ok(Saved::LeftOut); // and the transaction rolls back
             }
         }
@@ -631,6 +634,7 @@ impl Store {
                 text: page.text,
             },
             is_excerpt: false,
+            is_covered: false,
             lacks_pictures: false,
             origin: Some(without_login(page.final_url)),
             text_of: None,
@@ -706,7 +710,7 @@ struct Document<'a> {
     /// The addresses of the feed itself.
     own: &'a [&'a Url],
     /// What the other feeds added in the last day. Read once, when something is new.
-    others: Option<u64>,
+    others: Option<NewContent>,
     /// The new episodes of unchanged entries, each with its row in `item` and its article.
     sounds: Vec<(i64, Uuid, Option<Audio>)>,
 }
@@ -1392,6 +1396,12 @@ fn is_same_host(new: Option<Url>, old: Option<Url>) -> bool {
         .is_some_and(|(new, old)| new.host_str() == old.host_str() && same_owner(&new, &old))
 }
 
+/// Whether two versions came from the same people. Unknown sites are not.
+fn is_same_site(new: Option<Url>, old: Option<Url>) -> bool {
+    new.zip(old)
+        .is_some_and(|(new, old)| same_owner(&new, &old))
+}
+
 fn without_query(link: &str) -> &str {
     link.split('?').next().unwrap_or(link)
 }
@@ -1489,6 +1499,8 @@ pub(super) struct Version {
     /// Whether `content` is probably only part of the article, or a saved page stays before it. Never for a
     /// page.
     pub(super) is_excerpt: bool,
+    /// Whether `content` is whole, and only such a page makes it an excerpt.
+    pub(super) is_covered: bool,
     /// Whether the feed left out pictures of `content`. Never for a page.
     pub(super) lacks_pictures: bool,
     /// The site that answered with the feed, or the address of the page. `None` when that was not
@@ -1528,6 +1540,7 @@ impl Version {
         self.block_format = stored.block_format;
         self.content = stored.content;
         self.is_excerpt = stored.is_excerpt;
+        self.is_covered = stored.is_covered;
         self.lacks_pictures = stored.lacks_pictures;
         self.text_of = Some(text_of);
     }
@@ -1553,6 +1566,19 @@ fn keeps_saved_page(tx: &Transaction, id: Uuid, replacement: &str) -> Result<boo
     merge::mend(tx, id)?;
     // The feed may have corrected the page before.
     Ok(is_saved(tx, id)? && reader_shows_page(tx, id)?)
+}
+
+/// Whether an article is what its saved story shows, with the words of its feed. An address can get another
+/// owner, and only the site that the words came from may replace them then.
+fn shows_saved_text(tx: &Transaction, id: Uuid) -> Result<bool, StoreError> {
+    // Only an article whose lead exists tells whether it is saved.
+    merge::mend(tx, id)?;
+    if !is_saved(tx, id)? {
+        return Ok(false);
+    }
+    let lead = merge::lead(tx, id)?;
+    let shown = merge::stored_choice(tx, lead, &merge::members(tx, lead)?)?;
+    Ok(shown.article == id && shown.how.has_feed())
 }
 
 /// Counts the page of an article as loaded for the version with this fingerprint. The story that it was
@@ -1632,8 +1658,8 @@ fn save_version(
     tx.prepare_cached(
         "INSERT OR REPLACE INTO article_content (
              article_id, source, feed_version, metadata, block_format, blocks, text, is_excerpt,
-             entry, lacks_pictures, origin, seen_at, text_of
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+             entry, lacks_pictures, origin, seen_at, text_of, is_covered
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
     )?
     .execute(params![
         Id(id),
@@ -1648,7 +1674,8 @@ fn save_version(
         version.lacks_pictures,
         version.origin.as_ref().map(Url::as_str),
         Time(seen_at),
-        version.text_of.map(Id)
+        version.text_of.map(Id),
+        version.is_covered
     ])
     .map_err(not_found)?;
     versions::thin(tx, id, source)?;
@@ -1670,13 +1697,70 @@ pub(super) fn is_saved(conn: &Connection, id: Uuid) -> rusqlite::Result<bool> {
         .query_row([Id(merge::lead(conn, id)?)], |row| row.get(0))
 }
 
-/// Records what the feed says about an article as new content, and returns how many bytes the feed
-/// added within `CONTENT_WINDOW`. An article counts once, however often it changes, with the versions that
-/// were kept of it meanwhile.
-fn count_new_content(tx: &Transaction, feed: &Id, article: Uuid) -> Result<u64, StoreError> {
+/// What feeds added within `CONTENT_WINDOW`, in bytes.
+#[derive(Clone, Copy)]
+struct NewContent {
+    /// What is shown.
+    shown: u64,
+    /// The versions that always stay, and those that may go: see `versions`.
+    kept: u64,
+    loose: u64,
+}
+
+impl NewContent {
+    fn of(row: &Row) -> rusqlite::Result<NewContent> {
+        let bytes = |column| Ok::<_, rusqlite::Error>(row.get::<_, i64>(column)?.unsigned_abs());
+        Ok(NewContent {
+            shown: bytes(0)?,
+            kept: bytes(1)?,
+            loose: bytes(2)?,
+        })
+    }
+
+    fn all(self) -> u64 {
+        self.shown + self.kept + self.loose
+    }
+}
+
+/// How much one feed may add, when all have added so much.
+fn most_content(all: u64) -> u64 {
+    if all > MAX_ALL_CONTENT {
+        MAX_LATE_CONTENT
+    } else {
+        MAX_NEW_CONTENT
+    }
+}
+
+/// Whether a feed may still add what the article got. Old texts are given up before a new one is, and those
+/// that always stay have as much room again, so that an article does not stop being updated because of them.
+fn has_room(
+    tx: &Transaction,
+    feed: &Id,
+    article: Uuid,
+    others: NewContent,
+) -> Result<bool, StoreError> {
+    let start = Timestamp::now() - CONTENT_WINDOW;
+    let own = count_new_content(tx, feed, article, start)?;
+    if own.shown > most_content(others.shown + own.shown) {
+        return Ok(false);
+    }
+    let most = most_content(others.all() + own.all());
+    let room = most.saturating_sub(own.shown + own.kept);
+    versions::give_up(tx, feed, start, own.loose, room)?;
+    Ok(own.kept <= most)
+}
+
+/// Records what the feed says about an article as new content, and returns what the feed added since
+/// `start`. An article counts once, however often it changes, beside the versions that were kept meanwhile.
+fn count_new_content(
+    tx: &Transaction,
+    feed: &Id,
+    article: Uuid,
+    start: Timestamp,
+) -> Result<NewContent, StoreError> {
     let now = Timestamp::now();
     tx.prepare_cached("DELETE FROM recent_content WHERE feed_id = ?1 AND saved_at < ?2")?
-        .execute(params![feed, Time(now - CONTENT_WINDOW)])?;
+        .execute(params![feed, Time(start)])?;
     // A date in the future comes from a wrong clock, and would count for too long. By itself,
     // because an index finds only one range at a time.
     tx.prepare_cached("DELETE FROM recent_content WHERE feed_id = ?1 AND saved_at > ?2")?
@@ -1690,10 +1774,6 @@ fn count_new_content(tx: &Transaction, feed: &Id, article: Uuid) -> Result<u64, 
                 FROM article_tag WHERE article_id = ?2 AND source = ?4)
              + (SELECT ifnull(sum(octet_length(name)), 0)
                 FROM article_author WHERE article_id = ?2)
-             + (SELECT ifnull(sum(
-                    octet_length(content) + octet_length(metadata) + ifnull(octet_length(entry), 0)
-                ), 0)
-                FROM article_version WHERE article_id = ?2 AND id BETWEEN ?5 AND ?6)
              -- Most of an item is also in an index.
              + (SELECT sum(
                     -- Also in the key of its article, and in the index of that.
@@ -1708,36 +1788,31 @@ fn count_new_content(tx: &Transaction, feed: &Id, article: Uuid) -> Result<u64, 
                 FROM (SELECT * FROM item WHERE article_id = ?2 ORDER BY id DESC LIMIT 100))
          FROM article_content WHERE article_id = ?2 AND source = ?4",
     )?
-    .execute(params![
-        feed,
-        Id(article),
-        Time(now),
-        ContentSource::Feed,
-        Id(versions::first_id_at(now - CONTENT_WINDOW)),
-        Id(versions::first_id_at(now + SignedDuration::from_secs(1)))
-    ])
+    .execute(params![feed, Id(article), Time(now), ContentSource::Feed])
     .map_err(not_found)?;
-    let bytes: i64 = tx
-        .prepare_cached("SELECT sum(bytes) FROM recent_content WHERE feed_id = ?1")?
-        .query_row([feed], |row| row.get(0))?;
-    Ok(bytes.unsigned_abs())
+    versions::count(tx, feed, article, start)?;
+    let own = tx
+        .prepare_cached(
+            "SELECT sum(bytes), sum(kept_bytes), sum(loose_bytes)
+             FROM recent_content WHERE feed_id = ?1",
+        )?
+        .query_row([feed], NewContent::of)?;
+    Ok(own)
 }
 
-/// How many bytes the other feeds added within `CONTENT_WINDOW`.
-fn content_of_others(conn: &Connection, feed: &Id) -> rusqlite::Result<u64> {
+/// What the other feeds added within `CONTENT_WINDOW`.
+fn content_of_others(conn: &Connection, feed: &Id) -> rusqlite::Result<NewContent> {
     let now = Timestamp::now();
-    let bytes: i64 = conn
-        .prepare_cached(
-            // By feed, because those without news leave their old rows.
-            "SELECT ifnull(sum(bytes), 0)
+    conn.prepare_cached(
+        // By feed, because those without news leave their old rows.
+        "SELECT ifnull(sum(bytes), 0), ifnull(sum(kept_bytes), 0), ifnull(sum(loose_bytes), 0)
              FROM feed CROSS JOIN recent_content ON feed_id = feed.id
              WHERE feed.id <> ?1 AND saved_at BETWEEN ?2 AND ?3",
-        )?
-        .query_row(
-            params![feed, Time(now - CONTENT_WINDOW), Time(now)],
-            |row| row.get(0),
-        )?;
-    Ok(bytes.unsigned_abs())
+    )?
+    .query_row(
+        params![feed, Time(now - CONTENT_WINDOW), Time(now)],
+        NewContent::of,
+    )
 }
 
 /// Works out again what the lists show of these articles, and of their leads. What is damaged counts
@@ -1874,7 +1949,7 @@ pub(super) fn stored_version(
     let tags = tags(conn, id, source)?;
     conn.prepare_cached(
         "SELECT feed_version, entry, metadata, blocks, text, block_format, is_excerpt,
-             lacks_pictures, origin, text_of
+             lacks_pictures, origin, text_of, is_covered
          FROM article_content
          WHERE article_id = ?1 AND source = ?2",
     )?
@@ -1893,6 +1968,7 @@ pub(super) fn stored_version(
             lacks_pictures: row.get(7)?,
             origin: or_missing(row, 8)?.map(|Link(origin)| origin),
             text_of: or_missing(row, 9)?.map(|Id(version)| version),
+            is_covered: row.get(10)?,
         })
     })
     .optional()

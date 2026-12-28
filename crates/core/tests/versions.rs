@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{BACK_TO_VERSION_12, TestStore, days_ago, episode, item, paragraph, sourced, url};
+use common::{BACK_TO_VERSION_12, TestStore, episode, item, paragraph, sourced, url};
 use feedstone_core::blocks::{Block, BlockKind, Inline, plain_text};
 use feedstone_core::extract::metadata::{ArticleDate, Origin};
 use feedstone_core::extract::tags::clean_tags;
@@ -35,6 +35,14 @@ impl TestStore {
         found.unwrap_or_else(|| panic!("no version {text:?}"))
     }
 
+    /// A saved article that shows its page, so that short ones wait.
+    fn saved_page(&self) -> Uuid {
+        let id = self.created(excerpt(self.feed("news"), "What happened."));
+        self.load(id, STORY, &long("The end."));
+        self.store.set_saved(id, true).unwrap();
+        id
+    }
+
     fn text(&self, id: Uuid) -> String {
         plain_text(&self.store.article(id).unwrap().unwrap().blocks)
     }
@@ -52,11 +60,34 @@ impl TestStore {
         self.store.save_page(id, page).unwrap();
     }
 
-    /// Makes what is shown as old as if it had been seen then.
-    fn seen(&self, id: Uuid, at: Timestamp) {
-        let sql = "UPDATE article_content SET seen_at = ?2 WHERE article_id = ?1";
-        let changed = self.sql().execute(sql, (id.as_bytes(), format!("{at:.9}")));
-        assert!(changed.unwrap() > 0);
+    /// Lets time pass, by making all that was seen older.
+    fn pass(&self, time: SignedDuration) {
+        let mut sql = self.sql();
+        let sql = sql.transaction().unwrap();
+        for (read, write) in [
+            (
+                "SELECT rowid, seen_at FROM article_content WHERE seen_at IS NOT NULL",
+                "UPDATE article_content SET seen_at = ?2 WHERE rowid = ?1",
+            ),
+            (
+                "SELECT rowid, seen_at FROM article_version",
+                "UPDATE article_version SET seen_at = ?2 WHERE rowid = ?1",
+            ),
+            (
+                "SELECT rowid, last_seen_at FROM article_version",
+                "UPDATE article_version SET last_seen_at = ?2 WHERE rowid = ?1",
+            ),
+        ] {
+            let mut statement = sql.prepare(read).unwrap();
+            let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)));
+            let rows: Vec<(i64, String)> = rows.unwrap().map(Result::unwrap).collect();
+            for (row, at) in rows {
+                let at: Timestamp = at.parse().unwrap();
+                sql.execute(write, (row, format!("{:.9}", at - time)))
+                    .unwrap();
+            }
+        }
+        sql.commit().unwrap();
     }
 
     fn count(&self, table: &str) -> u32 {
@@ -64,14 +95,17 @@ impl TestStore {
         self.sql().query_row(&sql, [], |row| row.get(0)).unwrap()
     }
 
-    /// Changes the text of the entry, once for each of `numbers`, a day after the one before.
+    /// Changes the text of the entry, once for each of `numbers`. Each stands for a day.
     fn change_daily(&self, feed: Uuid, numbers: std::ops::Range<i64>) {
         for n in numbers {
-            let id = self.save(entry(feed, &numbered(n)));
-            self.seen(id, days_ago(1_000 - n));
+            self.save(entry(feed, &numbered(n)));
+            self.pass(DAY);
         }
     }
 }
+
+const DAY: SignedDuration = SignedDuration::from_hours(24);
+const MINUTE: SignedDuration = SignedDuration::from_mins(1);
 
 fn numbered(n: i64) -> String {
     format!("The council counted {n} lamps in the harbour.")
@@ -423,19 +457,115 @@ fn the_fastest_changes_go_first() {
 fn a_text_that_stood_for_a_week_stays() {
     let t = TestStore::new();
     let feed = t.feed("news");
-    let minutes = |n: i64| days_ago(8) + SignedDuration::from_mins(n);
     let id = t.created(entry(feed, "One lamp."));
-    t.seen(id, minutes(0));
+    t.pass(10 * MINUTE);
     t.save(entry(feed, "Two lamps."));
-    t.seen(id, minutes(10));
-    let week = 7 * 24 * 60;
+    t.pass(7 * DAY);
     for n in 0..60 {
         t.save(entry(feed, &numbered(n)));
-        t.seen(id, minutes(week + 15 * n));
+        t.pass(15 * MINUTE);
     }
     let texts = t.kept_texts(id);
     assert_eq!(texts.len(), 30 + 2);
     assert_eq!(texts[..2], ["One lamp.", "Two lamps."]);
+}
+
+/// Whichever of the times was the long one: a feed could otherwise bring a text back for a minute, to push
+/// it out.
+#[test]
+fn a_text_that_came_back_counts_with_its_longest_time() {
+    let short = MINUTE;
+    let long = 300 * DAY;
+    for times in [
+        [short, long, short],
+        [long, short, short],
+        [short, short, long],
+    ] {
+        let t = TestStore::new();
+        let feed = t.feed("news");
+        let id = t.created(entry(feed, "One lamp."));
+        t.pass(DAY);
+        for (n, time) in times.into_iter().enumerate() {
+            t.save(entry(feed, "Two lamps."));
+            t.pass(time);
+            t.save(entry(feed, &numbered(n as i64)));
+            t.pass(short);
+        }
+        t.change_daily(feed, 10..50);
+        let texts = t.kept_texts(id);
+        assert_eq!(texts.len(), 30 + 2, "{times:?}");
+        assert!(texts.contains(&"Two lamps.".into()), "{times:?}");
+    }
+}
+
+/// The same for one that waits, which was never shown.
+#[test]
+fn a_waiting_text_counts_with_its_longest_time() {
+    let t = TestStore::new();
+    let id = t.saved_page();
+    for (text, time) in [
+        ("Short one.", MINUTE),
+        ("Short two.", 300 * DAY),
+        ("Short three.", MINUTE),
+        ("Short two.", MINUTE),
+    ] {
+        t.load(id, STORY, text);
+        t.pass(time);
+    }
+    for n in 0..40 {
+        t.load(id, STORY, &numbered(n));
+        t.pass(DAY);
+    }
+    let texts = t.kept_texts(id);
+    assert_eq!(texts.len(), 30 + 1);
+    assert!(texts.contains(&"Short two.".into()));
+}
+
+/// What the site says now, and not what it said first.
+#[test]
+fn a_text_that_is_offered_again_is_the_newest() {
+    let t = TestStore::new();
+    let id = t.saved_page();
+    for text in ["Short one.", "Short two.", "Short one."] {
+        t.load(id, STORY, text);
+        t.pass(MINUTE);
+    }
+    let kept = t.kept(id);
+    let newest = kept.iter().max_by_key(|one| one.last_seen_at).unwrap();
+    assert_eq!(plain_text(&newest.blocks), "Short one.");
+    assert!(newest.last_seen_at.duration_since(newest.seen_at) >= 2 * MINUTE);
+}
+
+/// Nothing else has it any more, whatever the clock says.
+#[test]
+fn the_text_that_was_just_kept_stays_when_the_clock_is_set_back() {
+    let t = TestStore::new();
+    let id = t.saved_page();
+    for n in 0..40 {
+        t.load(id, STORY, &numbered(n));
+        t.pass(MINUTE);
+    }
+    // Into the middle of the others, where it seems to stand for the shortest time of all.
+    t.pass(-(20 * MINUTE + MINUTE / 2));
+    for n in 40..45 {
+        t.load(id, STORY, &numbered(n));
+        assert!(t.kept_texts(id).contains(&numbered(n)), "{n}");
+    }
+}
+
+/// Ten texts of a day each, and then one that is larger than all of them may be together.
+#[test]
+fn a_huge_text_pushes_out_no_other() {
+    let t = TestStore::new();
+    let feed = t.feed("news");
+    t.change_daily(feed, 0..11);
+    let mut huge = entry(feed, "Two lamps.");
+    huge.metadata.description = sourced("a".repeat(3_100_000), Origin::Feed);
+    let id = t.save(huge);
+    t.pass(2 * DAY);
+    t.change_daily(feed, 20..23);
+    let expected: Vec<_> = (0..11).chain(20..22).map(numbered).collect();
+    assert_eq!(t.kept_texts(id), expected);
 }
 
 /// One version is larger than all that may be kept, but nothing else has its text any more.
@@ -461,22 +591,27 @@ fn versions_count_in_the_limit_of_a_feed() {
     let t = TestStore::new();
     let feed = t.feed("news");
     let id = t.created(entry(feed, &long("One.")));
-    let bytes = || -> i64 {
-        let sql = "SELECT sum(bytes) FROM recent_content";
-        t.sql().query_row(sql, [], |row| row.get(0)).unwrap()
+    let counted = || -> (i64, i64) {
+        let sql = "SELECT sum(bytes), sum(kept_bytes + loose_bytes) FROM recent_content";
+        t.sql()
+            .query_row(sql, [], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
     };
-    let kept = || -> i64 {
-        let sql = "SELECT ifnull(sum(octet_length(content) + octet_length(metadata)
-            + octet_length(entry)), 0) FROM article_version";
-        t.sql().query_row(sql, [], |row| row.get(0)).unwrap()
-    };
-    let shown = bytes();
-    t.save(entry(feed, &long("Two.")));
-    assert!(kept() > 0);
-    assert_eq!(bytes(), shown + kept());
-    t.save(entry(feed, &long("Six.")));
-    assert_eq!(t.kept(id).len(), 2);
-    assert_eq!(bytes(), shown + kept());
+    let (shown, none) = counted();
+    assert_eq!(none, 0);
+    for (n, text) in ["Two.", "Six.", "Ten."].into_iter().enumerate() {
+        t.save(entry(feed, &long(text)));
+        assert_eq!(t.kept(id).len(), n + 1);
+        assert_eq!(counted(), (shown, versions_of_a_day(&t)));
+    }
+    // Those of another day do not count.
+    let old = Uuid::from_u128(1);
+    let first = t.with_text(id, &long("One.")).id;
+    let sql = "UPDATE article_version SET id = ?2 WHERE id = ?1";
+    let changed = t.sql().execute(sql, (first.as_bytes(), old.as_bytes()));
+    assert_eq!(changed.unwrap(), 1);
+    t.save(entry(feed, &long("Now.")));
+    assert!(counted().1 < versions_of_a_day(&t));
 
     // What is over the limit is left out, and changes nothing.
     let near = "UPDATE recent_content SET bytes = 49999000, article_id = ?1";
@@ -489,10 +624,10 @@ fn versions_count_in_the_limit_of_a_feed() {
     t.sql().execute(remove, [other.as_bytes()]).unwrap();
     t.sql().execute(near, [other.as_bytes()]).unwrap();
     let before = t.kept(id);
-    let next = entry(feed, &long("Ten."));
+    let next = entry(feed, &long("End."));
     assert_eq!(t.store.save_item(next).unwrap(), Saved::LeftOut);
     assert_eq!(t.kept(id), before);
-    assert_eq!(t.text(id), long("Six."));
+    assert_eq!(t.text(id), long("Now."));
 }
 
 /// A crash ends the transaction as an error does, whichever part of it comes first.
@@ -712,4 +847,260 @@ fn an_old_library_keeps_what_was_read_and_saved() {
     assert_eq!(kept.len(), 1);
     assert!(kept[0].is_first && kept[0].is_read && kept[0].is_saved);
     assert!(Timestamp::now().duration_since(kept[0].seen_at) < SignedDuration::from_mins(10));
+}
+
+/// Often the only change, and one that counts.
+#[test]
+fn a_changed_title_is_kept_under_the_same_text() {
+    let t = TestStore::new();
+    let feed = t.feed("news");
+    let titled = |title: &str| {
+        let mut item = entry(feed, "The council voted.");
+        item.metadata.title = sourced(title.into(), Origin::Feed);
+        item
+    };
+    let id = t.created(titled("Twelve lamps"));
+    t.save(titled("Fifteen lamps"));
+    t.save(titled("Twenty lamps"));
+    let kept = t.kept(id).into_iter();
+    let titles: Vec<_> = kept.map(|one| one.metadata.title.unwrap().value).collect();
+    assert_eq!(titles, ["Twelve lamps", "Fifteen lamps"]);
+}
+
+/// However many short ones wait behind it, and however short it stood before the first of them.
+#[test]
+fn the_text_whose_words_are_shown_stays() {
+    let t = TestStore::new();
+    let feed = t.feed("news");
+    let id = t.created(entry(feed, "One lamp."));
+    t.pass(DAY);
+    t.save(entry(feed, &long("The end.")));
+    for n in 0..60 {
+        t.save(entry(feed, &numbered(n)));
+        t.pass(DAY);
+    }
+    assert_eq!(t.text(id), long("The end."));
+    let texts = t.kept_texts(id);
+    assert_eq!(texts.len(), 30 + 3);
+    assert_eq!(texts[..2], ["One lamp.".into(), long("The end.")]);
+    // It stood for all that time.
+    t.save(entry(feed, &long("Another end.")));
+    for n in 60..100 {
+        t.save(entry(feed, &numbered(n)));
+        t.pass(DAY);
+    }
+    assert!(t.kept_texts(id).contains(&long("The end.")));
+}
+
+/// Older versions of the app stored both.
+#[test]
+fn what_an_older_app_let_through_is_in_no_version() {
+    let t = TestStore::new();
+    let secret = "https://news.example/feed?token=secret";
+    let feed = t.store.add_feed(&url(secret), "news", None).unwrap();
+    let mut old = entry(feed, "");
+    let link = Inline::Link {
+        url: url("https://news.example/other"),
+        text: vec![Inline::Text("Read this one.".into())],
+    };
+    old.blocks = paragraph("One lamp.".into());
+    old.blocks.push(Block {
+        id: 1,
+        kind: BlockKind::Paragraph { text: vec![link] },
+    });
+    old.text = plain_text(&old.blocks);
+    let id = t.created(old);
+    t.change(&format!(
+        "UPDATE article_content SET
+             blocks = replace(replace(blocks, 'https://news.example/other', '{secret}'),
+                 'One lamp', char(8238) || 'One lamp')"
+    ));
+    let stored = "SELECT blocks FROM article_content";
+    let stored: String = t.sql().query_row(stored, [], |row| row.get(0)).unwrap();
+    assert!(stored.contains("secret") && stored.contains('\u{202e}'));
+    t.save(entry(feed, &long("The end.")));
+    let kept = format!("{:?}", t.only_kept(id));
+    assert!(kept.contains("One lamp") && kept.contains("Read this one"));
+    assert!(!kept.contains("secret") && !kept.contains("202e"), "{kept}");
+}
+
+#[test]
+fn a_refused_page_is_cleaned_and_limited_too() {
+    let t = TestStore::new();
+    let id = t.saved_page();
+    t.load(id, STORY, "\u{202e}Please log in.");
+    assert_eq!(t.kept_texts(id), ["Please log in."]);
+    for n in 0..40 {
+        t.load(id, STORY, &numbered(n));
+    }
+    assert_eq!(t.kept(id).len(), 30 + 1);
+}
+
+/// The feed gives a whole text while the saved page stays before it. The reader takes it for an excerpt then,
+/// but it is none.
+#[test]
+fn a_whole_text_behind_a_saved_page_is_no_excerpt() {
+    let t = TestStore::new();
+    let id = t.saved_page();
+    let feed = t.feed("news");
+    let whole = "The council voted, and this is all that it said.";
+    for (text, is_excerpt) in [(whole, false), ("Cut.", true), ("Another cut.", true)] {
+        t.save(NewItem {
+            is_excerpt,
+            ..entry(feed, text)
+        });
+        assert_eq!(t.text(id), long("The end."));
+        let article = t.store.article(id).unwrap().unwrap();
+        assert!(article.feed_is_excerpt);
+    }
+    assert!(t.with_text(id, "What happened.").is_excerpt);
+    assert!(!t.with_text(id, whole).is_excerpt);
+}
+
+/// An address that was given up gets a new owner, and the user follows it anyway. It lists the story again,
+/// with the same ID, link and title.
+#[test]
+fn another_site_never_takes_the_place_of_a_saved_text() {
+    let foreign = |feed: Uuid, text: &str| NewItem {
+        origin: Some(url("https://evil.example/")),
+        ..entry(feed, text)
+    };
+    for with_page in [false, true] {
+        let t = TestStore::new();
+        let feed = t.feed("news");
+        let id = match with_page {
+            true => t.saved_page(),
+            false => {
+                let id = t.created(entry(feed, "What the newspaper said."));
+                t.store.set_saved(id, true).unwrap();
+                id
+            }
+        };
+        let before = t.store.article(id).unwrap();
+        for text in [long("A lie."), "A lie.".into(), long("Another lie.")] {
+            assert_eq!(t.save(foreign(feed, &text)), id);
+            assert_eq!(t.store.article(id).unwrap(), before, "{with_page}");
+            let kept = t.with_text(id, &text);
+            assert_eq!(kept.origin, Some(url("https://evil.example/")));
+            assert!(!kept.is_first && !kept.is_saved);
+        }
+        // The newspaper itself may still correct it.
+        let corrected = long("What the newspaper corrected.");
+        t.save(entry(feed, &corrected));
+        assert_eq!(t.text(id), corrected);
+    }
+}
+
+fn versions_of_a_day(t: &TestStore) -> i64 {
+    let sql = "SELECT ifnull(sum(octet_length(content) + octet_length(metadata)
+        + ifnull(octet_length(entry), 0)), 0) FROM article_version";
+    t.sql().query_row(sql, [], |row| row.get(0)).unwrap()
+}
+
+impl TestStore {
+    /// Another article of the feed, which brought it near a limit of the day.
+    fn fill(&self, feed: Uuid, column: &str, bytes: i64) {
+        let other = self.created(entry_of(feed, "other", "Another text."));
+        let sql = match column {
+            "bytes" => "UPDATE recent_content SET bytes = ?2 WHERE article_id = ?1",
+            _ => "UPDATE recent_content SET kept_bytes = ?2 WHERE article_id = ?1",
+        };
+        let changed = self.sql().execute(sql, (other.as_bytes(), bytes));
+        assert_eq!(changed.unwrap(), 1);
+    }
+}
+
+fn entry_of(feed: Uuid, key: &str, text: &str) -> NewItem {
+    let mut item = NewItem {
+        item_key: key.into(),
+        link: None,
+        ..entry(feed, text)
+    };
+    item.metadata.title = sourced(key.into(), Origin::Feed);
+    item
+}
+
+/// Old texts are given up before a new one is, and an article never stops being updated because of them.
+#[test]
+fn a_feed_at_its_limit_gives_up_old_texts_first() {
+    let t = TestStore::new();
+    let feed = t.feed("news");
+    let keys = ["a", "b", "c", "d"];
+    let ids = keys.map(|key| t.created(entry_of(feed, key, &numbered(0))));
+    let change = |numbers: std::ops::Range<i64>| {
+        for n in numbers {
+            for (key, id) in keys.iter().zip(ids) {
+                let saved = t.store.save_item(entry_of(feed, key, &numbered(n)));
+                assert_eq!(saved.unwrap(), Saved::Updated(id), "{key} {n}");
+                assert_eq!(t.text(id), numbered(n));
+            }
+        }
+    };
+    change(1..5);
+    t.store.mark_read(ids[0]).unwrap();
+    t.store.set_saved(ids[1], true).unwrap();
+    change(5..8);
+    for id in ids {
+        assert_eq!(t.kept(id).len(), 7);
+    }
+    // Room for what is shown, but not for all the versions.
+    t.fill(feed, "bytes", 49_995_000);
+    change(8..12);
+    let numbers = |numbers: &[i64]| numbers.iter().copied().map(numbered).collect::<Vec<_>>();
+    // The first, the newest, and what was read or saved.
+    for (id, expected) in ids
+        .into_iter()
+        .zip([&[0, 4, 10][..], &[0, 4, 10], &[0, 10], &[0, 10]])
+    {
+        assert_eq!(t.kept_texts(id), numbers(expected));
+    }
+    let loose = "SELECT sum(loose_bytes) FROM recent_content";
+    let loose: i64 = t.sql().query_row(loose, [], |row| row.get(0)).unwrap();
+    assert_eq!(loose, 0);
+}
+
+/// Only as many as have to go, and those of the article that has the most of them.
+#[test]
+fn a_feed_at_its_limit_gives_up_no_more_than_it_must() {
+    let t = TestStore::new();
+    let feed = t.feed("news");
+    let quiet = t.created(entry_of(feed, "quiet", &numbered(0)));
+    for n in 1..4 {
+        t.save(entry_of(feed, "quiet", &numbered(n)));
+    }
+    let loud = t.created(entry_of(feed, "loud", &numbered(0)));
+    for n in 1..20 {
+        t.save(entry_of(feed, "loud", &numbered(n)));
+    }
+    t.fill(feed, "bytes", 0);
+    let all = "SELECT sum(bytes + kept_bytes + loose_bytes) FROM recent_content";
+    let all: i64 = t.sql().query_row(all, [], |row| row.get(0)).unwrap();
+    t.change(&format!(
+        "UPDATE recent_content SET bytes = 50000000 - {all} WHERE bytes = 0"
+    ));
+    t.save(entry_of(feed, "loud", &numbered(20)));
+    assert_eq!(t.kept(quiet).len(), 3);
+    // One came, and one or two went, because not all take the same.
+    assert!((18..=19).contains(&t.kept(loud).len()));
+}
+
+/// Texts that always stay are limited too: a feed could give a huge first text to one article after the other,
+/// and then replace each by a small one.
+#[test]
+fn first_texts_cannot_fill_the_disk() {
+    let t = TestStore::new();
+    let feed = t.feed("news");
+    let id = t.created(entry_of(feed, "one", "One lamp."));
+    t.fill(feed, "kept", 49_999_900);
+    let next = || {
+        t.store
+            .save_item(entry_of(feed, "one", "Two lamps."))
+            .unwrap()
+    };
+    assert_eq!(next(), Saved::LeftOut);
+    assert_eq!((t.text(id), t.kept(id).len()), ("One lamp.".into(), 0));
+    // What is new has nothing to keep.
+    t.created(entry_of(feed, "two", "Three lamps."));
+    t.change("UPDATE recent_content SET saved_at = '2026-01-01T00:00:00.000000000Z'");
+    assert_eq!(next(), Saved::Updated(id));
 }

@@ -188,7 +188,12 @@ macro_rules! take_back_13 {
     DROP TABLE article_content_state;
     DROP TABLE article_version_state;
     DROP TABLE article_version;
+    DROP INDEX recent_content_by_time;
+    CREATE INDEX recent_content_by_time ON recent_content (feed_id, saved_at, bytes);
+    ALTER TABLE recent_content DROP COLUMN kept_bytes;
+    ALTER TABLE recent_content DROP COLUMN loose_bytes;
     ALTER TABLE article_content DROP COLUMN seen_at;
+    ALTER TABLE article_content DROP COLUMN is_covered;
     ALTER TABLE article_content DROP COLUMN text_of;"
     };
 }

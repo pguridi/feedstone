@@ -392,22 +392,43 @@ fn assert_home(t: &TestStore, expected: &[(&str, bool)]) {
 fn the_text_that_stands_for_a_saved_one_is_never_dropped() {
     let t = TestStore::new();
     let (old, new) = both(&t);
-    let version = |text: &str| {
-        let blocks = paragraph(text.into());
-        NewItem {
-            text: text.into(),
-            blocks,
-            ..item(new, "saved")
-        }
+    // Without a link, or both would be one story before the feeds are one.
+    let version = |feed: Uuid, text: &str| NewItem {
+        text: text.into(),
+        blocks: paragraph(text.into()),
+        link: None,
+        ..item(feed, "saved")
     };
-    let id = t.created(version("One lamp."));
-    let saved = t.created(item(old, "saved"));
+    let id = t.created(version(new, "One lamp."));
+    let saved = t.created(version(old, "What the old feed said."));
     t.store.set_saved(saved, true).unwrap();
+    assert!(!t.store.article(id).unwrap().unwrap().saved);
     settle(&t, old, "https://a.example/feed");
-    t.store.save_item(version("Two lamps.")).unwrap();
+    assert!(t.store.article(id).unwrap().unwrap().saved);
+    t.store.save_item(version(new, "Two lamps.")).unwrap();
     let kept = t.store.kept_versions(id).unwrap();
     assert_eq!(kept.len(), 1);
     assert!(kept[0].is_saved);
+}
+
+/// The other article was only read, so nobody saved this text.
+#[test]
+fn a_text_that_stands_for_one_that_was_not_saved_has_no_mark() {
+    let t = TestStore::new();
+    let (old, new) = both(&t);
+    let version = |feed: Uuid, text: &str| NewItem {
+        text: text.into(),
+        blocks: paragraph(text.into()),
+        link: None,
+        ..item(feed, "read")
+    };
+    let id = t.created(version(new, "One lamp."));
+    let read = t.created(version(old, "What the old feed said."));
+    t.store.mark_read(read).unwrap();
+    settle(&t, old, "https://a.example/feed");
+    t.store.save_item(version(new, "Two lamps.")).unwrap();
+    let kept = t.store.kept_versions(id).unwrap();
+    assert!(kept.len() == 1 && !kept[0].is_saved);
 }
 
 #[test]
