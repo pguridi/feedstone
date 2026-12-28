@@ -980,6 +980,64 @@ fn a_story_for_a_feed_that_wants_full_pages_is_found_by_both_texts() {
     }
 }
 
+/// No page may come for what Medium wrote, so the story shows that, and not who saw it first.
+#[test]
+fn a_story_is_found_by_what_a_service_wrote_for_it() {
+    let t = TestStore::new();
+    let (talk, blog) = (t.feed("talk"), t.feed("blog"));
+    t.store.set_no_pages(blog, true).unwrap();
+    let tagged = |feed, site, title, text, tag: &str| {
+        let mut new = entry(feed, site, "https://blog.example/one", title, text);
+        new.tags = clean_tags([tag.to_owned()]);
+        new
+    };
+    let lead = t.created(tagged(talk, "talk.example", "Seen", "a zebra", "Gossip"));
+    t.created(tagged(
+        blog,
+        "medium.com",
+        "Morning",
+        "a giraffe",
+        "Savanna",
+    ));
+    let shown = t.store.article(lead).unwrap().unwrap();
+    assert_eq!(plain_text(&shown.blocks), "a giraffe");
+    for text in ["giraffe", "morning", "savanna", "zebra", "seen"] {
+        assert_eq!(found_both_ways(&t, text), [lead], "{text}");
+    }
+    assert!(found_both_ways(&t, "gossip").is_empty());
+}
+
+/// The count of words of an entry in Japanese changed with an update of the app, which then takes the
+/// entry for whole. Its page stays, and so does what finds it.
+#[test]
+fn a_new_count_of_words_changes_nothing_that_is_found() {
+    for in_group in [false, true] {
+        let t = TestStore::new();
+        let news = t.feed("news");
+        let new = |words, is_excerpt| {
+            let mut new = entry(news, "news.example", STORY, "朝刊", "灯台の光");
+            new.metadata.word_count = words;
+            new.is_excerpt = is_excerpt;
+            new
+        };
+        let id = t.created(new(1, true));
+        t.load(id, STORY, "灯台の光が港に戻る", "漁師");
+        if in_group {
+            let talk = t.feed("talk");
+            t.created(entry(talk, "talk.example", STORY, "Seen", "a zebra"));
+        }
+        for is_changed in [false, true] {
+            if is_changed {
+                t.store.save_item(new(2, false)).unwrap();
+            }
+            for text in ["灯台", "港に戻る", "漁師", "朝刊"] {
+                let case = format!("{text} {in_group} {is_changed}");
+                assert_eq!(found_both_ways(&t, text), [id], "{case}");
+            }
+        }
+    }
+}
+
 /// Damage to the row of one feed or article, or to what names it.
 #[test]
 fn a_damaged_id_stops_neither_the_search_nor_the_index_nor_a_rename() {
@@ -1073,23 +1131,27 @@ fn the_stories_of_an_old_library_are_found_all_the_time() {
 #[test]
 fn the_index_follows_whatever_changes_with_groups() {
     const WORDS: [&str; 8] = ["ape", "bee", "cat", "dog", "elk", "fox", "gnu", "hen"];
-    let sites = ["news", "talk", "blog", "wire"];
+    let sites = ["news", "talk", "blog", "wire", "medium"];
     for seed in 1..=3 {
         let mut numbers = Random(seed * 7919);
         let mut random = |count: u64| (numbers.next() % count) as usize;
         let t = TestStore::new();
         let feeds = sites.map(|name| t.feed(name));
         for step in 0..60 {
-            let of = random(4);
+            let of = random(5);
             let feed = feeds[of];
-            let site = format!("{}.example", sites[of]);
+            let site = match sites[of] {
+                "medium" => "medium.com".to_owned(),
+                name => format!("{name}.example"),
+            };
             let link = format!("https://{}.example/{}", sites[random(2)], random(3));
             let word = WORDS[random(8)];
-            match random(10) {
+            match random(12) {
                 0..=5 => {
                     let title = format!("Entry {}", random(4));
                     let mut new = entry(feed, &site, &link, &title, &format!("one {word}"));
                     new.is_excerpt = random(2) == 0;
+                    new.metadata.word_count = random(2) as u32 + 2;
                     new.tags = clean_tags([format!("tag {}", WORDS[random(8)])]);
                     t.store.save_item(new).unwrap();
                 }
@@ -1099,6 +1161,8 @@ fn the_index_follows_whatever_changes_with_groups() {
                 }
                 7 if random(2) == 0 => drop(t.store.remove_feed(feed)),
                 7 => drop(t.store.restore_feed(feed)),
+                8 => drop(t.store.set_feed_full_page(feed, random(2) == 0)),
+                9 => t.store.set_no_pages(feed, random(2) == 0).unwrap(),
                 _ => {
                     let cards = t.store.latest(100).unwrap();
                     if cards.is_empty() {
@@ -1111,8 +1175,20 @@ fn the_index_follows_whatever_changes_with_groups() {
             if step % 4 == 3 {
                 t.store.catch_up(3).unwrap();
             }
+            let followed = t.store.feeds().unwrap();
+            let is_followed = |id: &Uuid| followed.iter().any(|feed| feed.id == *id);
+            let cards = t.store.latest(100).unwrap();
             for word in WORDS {
-                found_both_ways(&t, word);
+                let found = found_both_ways(&t, word);
+                // Whatever a story shows finds it.
+                for card in &cards {
+                    let shown = t.store.article(card.id).unwrap().unwrap();
+                    if plain_text(&shown.blocks).contains(word)
+                        && card.feeds.iter().any(is_followed)
+                    {
+                        assert!(found.contains(&card.id), "{word} {seed} {step}");
+                    }
+                }
             }
         }
     }
