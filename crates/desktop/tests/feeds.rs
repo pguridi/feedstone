@@ -11,11 +11,12 @@ use std::{
 use common::{Folder, Setup, call, html, item, options, rss, until, xml};
 use feedstone_core::fetch::Fetcher;
 use feedstone_core::store::{FeedError, FetchState, Store};
-use feedstone_desktop::Options;
+use feedstone_desktop::{Options, icon_chosen};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::json;
 use tauri::{
     App, WebviewWindow, WebviewWindowBuilder,
+    menu::MenuEvent,
     test::{MockRuntime, mock_builder},
 };
 use wiremock::ResponseTemplate;
@@ -137,6 +138,27 @@ fn a_second_click_at_once_starts_nothing() {
         }
         assert_eq!(store.fetch_state(feed).unwrap().failures, count);
     }
+}
+
+/// Clicks in the window and in the menu of the icon count together.
+#[test]
+fn check_feeds_now_keeps_the_limit() {
+    let folder = Folder::new();
+    let options = Options {
+        refresh_wait: Duration::from_secs(3600),
+        ..options(&folder.0)
+    };
+    let (app, window) = app_with(options);
+    let store = Store::open(&folder.0.join("feedstone.db")).unwrap();
+    // It is refused before anything is sent, and each time counts.
+    let link = "http://127.0.0.1:1/feed".parse().unwrap();
+    let feed = store.add_feed(&link, "", None).unwrap();
+    let failures = || store.fetch_state(feed).unwrap().failures;
+    let id = "icon-refresh".into();
+    icon_chosen(app.handle(), MenuEvent { id });
+    until("the icon refreshes", || failures() == 1);
+    assert_eq!(call(&window, "refresh", json!({})), Ok(json!(null)));
+    assert_eq!(failures(), 1);
 }
 
 /// Otherwise "Try again" would answer that all is well, and nothing would have run.

@@ -17,7 +17,6 @@ use tauri::{
 
 use crate::{
     backend::{backend, lock},
-    refresh::Which,
     texts,
     updates::Updates,
     window,
@@ -219,7 +218,7 @@ pub fn chosen<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
             spawn(async move {
                 // A feed that fails says so in the list of feeds.
                 if let Ok(backend) = backend(&app) {
-                    let _ = backend.refresh(Which::All).await;
+                    let _ = backend.refresh_asked().await;
                 }
             });
         }

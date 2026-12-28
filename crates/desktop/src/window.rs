@@ -104,23 +104,26 @@ pub fn hide<R: Runtime>(app: &AppHandle<R>) {
     }
     let _ = window.set_fullscreen(false);
     let app = app.clone();
-    thread::spawn(move || {
-        let life = app.state::<Life>();
-        // It can still be entering full screen, and leaves it only after that.
-        let then: fn(&AppHandle<R>) = loop {
-            if !life.is_closed.load(Ordering::SeqCst) {
-                return;
-            }
-            let resized = *lock(&life.resized);
-            match leaving(is_full(&window), asked, resized, Instant::now()) {
-                Leaving::Goes => thread::sleep(LOOK),
-                Leaving::Done => break hide_now,
-                Leaving::Failed => break stay,
-            }
-        };
-        let handle = app.clone();
-        let _ = app.run_on_main_thread(move || then(&handle));
-    });
+    thread::spawn(move || leave(&app, asked, || is_full(&window)));
+}
+
+/// Waits until a closed window has left full screen, and hides it. It stays if it cannot leave.
+fn leave<R: Runtime>(app: &AppHandle<R>, asked: Instant, is_full: impl Fn() -> bool) {
+    let life = app.state::<Life>();
+    // It can still be entering full screen, and leaves it only after that.
+    let then: fn(&AppHandle<R>) = loop {
+        if !life.is_closed.load(Ordering::SeqCst) {
+            return;
+        }
+        let resized = *lock(&life.resized);
+        match leaving(is_full(), asked, resized, Instant::now()) {
+            Leaving::Goes => thread::sleep(LOOK),
+            Leaving::Done => break hide_now,
+            Leaving::Failed => break stay,
+        }
+    };
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || then(&handle));
 }
 
 fn is_full<R: Runtime>(window: &WebviewWindow<R>) -> bool {
@@ -256,8 +259,10 @@ fn is_own_address(url: &Url, dev_url: Option<&Url>) -> bool {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::sync::mpsc;
+
     use tauri::{
-        App,
+        App, Listener,
         test::{MockRuntime, mock_builder, mock_context, noop_assets},
     };
 
@@ -295,6 +300,23 @@ pub(crate) mod tests {
     } else {
         "tauri://localhost"
     };
+
+    /// The mock has no full screen, so the test says how it goes.
+    #[test]
+    fn a_window_that_cannot_leave_full_screen_stays_and_hears_of_news() {
+        let app = app_with_window();
+        let (send, heard) = mpsc::channel();
+        app.listen("articles-changed", move |_| send.send(()).unwrap());
+        let app = app.handle();
+        let long_ago = Instant::now().checked_sub(LIMIT).unwrap();
+        for (is_full, stays) in [(false, false), (true, true)] {
+            app.state::<Life>().is_closed.store(true, Ordering::SeqCst);
+            changes::tell(app);
+            leave(app, long_ago, || is_full);
+            assert_eq!(is_shown(app), stays);
+            assert_eq!(heard.try_recv().is_ok(), stays);
+        }
+    }
 
     #[test]
     fn full_screen_is_left_when_the_window_keeps_its_size() {
