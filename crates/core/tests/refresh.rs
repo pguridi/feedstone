@@ -4277,6 +4277,29 @@ async fn a_probe_without_an_answer_keeps_its_state_when_another_has_one() {
     assert_eq!(world.state(dead).failures, 1);
 }
 
+/// The error stays then, but not a day of failure.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_probe_counts_no_day_even_when_its_state_cannot_be_taken_back() {
+    let mut world = World::new();
+    world.public("dead.example", |_| broken()).await;
+    let silent = world.public("a.example", |_| broken()).await;
+    let good = world.public("b.example", |_| ok(&rss(&["News"]))).await;
+    for feed in [silent, good] {
+        plan(&world, feed, 20);
+    }
+    let sql = format!(
+        "CREATE TRIGGER broken BEFORE UPDATE ON fetch_state
+         WHEN new.feed_id = x'{}' AND new.last_error IS NULL
+         BEGIN SELECT RAISE(ABORT, 'broken'); END;",
+        silent.simple()
+    );
+    world.t.sql().execute_batch(&sql).unwrap();
+    run(&world.refresher_of_all(), Which::Due).await;
+    assert_eq!(world.hits("a.example"), 1);
+    assert_eq!(world.state(silent).failures, 1);
+    assert_eq!(world.counted(silent), (0, 0));
+}
+
 /// What a server asks for holds, whoever asked it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_witness_that_wants_a_pause_gets_it() {

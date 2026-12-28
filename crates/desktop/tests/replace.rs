@@ -6,6 +6,7 @@ use common::{Setup, html, item, rss, xml};
 use feedstone_core::{catalogue, store::FetchState};
 use jiff::Timestamp;
 use serde_json::{Value, json};
+use wiremock::ResponseTemplate;
 
 fn stop(setup: &Setup, id: &str) {
     let state = FetchState {
@@ -187,4 +188,57 @@ fn a_feed_of_the_catalogue_is_offered_and_taken() {
     assert!(of(&setup, &old).is_none());
     undo(&setup, &old).unwrap();
     assert_eq!(seen(&setup), before);
+}
+
+/// Such as on a full disk.
+#[test]
+fn an_undo_that_failed_can_be_repeated() {
+    let setup = site_with_a_feed();
+    let old = dead(&setup, "/old");
+    find(&setup, &old).unwrap();
+    let before = seen(&setup);
+    replace(&setup, &old, &setup.url("/new")).unwrap();
+    let after = seen(&setup);
+    let sql = rusqlite::Connection::open(setup.folder.0.join("feedstone.db")).unwrap();
+    let broken = "CREATE TRIGGER broken BEFORE UPDATE ON subscription
+        BEGIN SELECT RAISE(ABORT, 'broken'); END;";
+    sql.execute_batch(broken).unwrap();
+    assert_eq!(undo(&setup, &old), Err(json!("storage")));
+    assert_eq!(seen(&setup), after);
+    sql.execute_batch("DROP TRIGGER broken").unwrap();
+    undo(&setup, &old).unwrap();
+    assert_eq!(seen(&setup), before);
+}
+
+/// The UI undoes the newest first, but nothing here relies on that.
+#[test]
+fn feeds_with_the_same_replacement_come_back_in_any_order() {
+    for is_newest_first in [true, false] {
+        let setup = site_with_a_feed();
+        let mut olds = [dead(&setup, "/old"), dead(&setup, "/other")];
+        let before = seen(&setup);
+        let link = setup.url("/new");
+        for old in &olds {
+            find(&setup, old).unwrap();
+            replace(&setup, old, &link).unwrap();
+        }
+        if is_newest_first {
+            olds.reverse();
+        }
+        undo(&setup, &olds[0]).unwrap();
+        let feeds = setup.call("feeds", json!({})).unwrap();
+        assert_eq!(feeds.as_array().unwrap().len(), 2, "{is_newest_first}");
+        assert!(of(&setup, &olds[1]).is_none());
+        undo(&setup, &olds[1]).unwrap();
+        assert_eq!(seen(&setup), before, "{is_newest_first}");
+    }
+}
+
+/// The UI has a text of its own for it.
+#[test]
+fn a_site_that_names_a_feed_of_no_use_has_its_own_code() {
+    let setup = site_with_a_feed();
+    setup.serve("/new", ResponseTemplate::new(403));
+    let old = dead(&setup, "/old");
+    assert_eq!(find(&setup, &old), Err(json!("not_a_feed")));
 }

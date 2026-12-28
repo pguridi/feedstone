@@ -137,6 +137,7 @@ impl LookEntry {
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
+    use std::path::PathBuf;
     use std::time::Duration;
 
     use tokio::time::timeout;
@@ -149,6 +150,39 @@ mod tests {
     use crate::sources::{FeedSource, Sources};
     use crate::store::Store;
 
+    fn refresher(allowed: HashSet<(String, u16)>) -> (Refresher, PathBuf) {
+        let folder = std::env::temp_dir().join(format!("feedstone-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir(&folder).unwrap();
+        let refresher = Refresher::new(
+            Arc::new(Store::open(&folder.join("test.db")).unwrap()),
+            Arc::new(Fetcher::new(allowed)),
+            Arc::new(Sources::built_in()),
+            Arc::new(Pace::new()),
+        );
+        (refresher, folder)
+    }
+
+    #[test]
+    fn a_host_rests_for_five_minutes_and_a_longer_pause_stays() {
+        let (refresher, folder) = refresher(HashSet::new());
+        let link: Url = "https://busy.example/feed".parse().unwrap();
+        let busy = FetchError::Status(429);
+        let minutes = || {
+            let end = refresher.pace.end_of_pause(&link).unwrap();
+            end.duration_since(Timestamp::now()).as_secs() / 60
+        };
+        refresher.rest(&link, &FetchError::Status(503));
+        assert!(refresher.pace.end_of_pause(&link).is_none());
+        refresher.rest(&link, &busy);
+        assert_eq!(minutes(), 4, "not quite five");
+        // The host said for how long.
+        refresher.pace.pause(&link, Duration::from_secs(60 * 60));
+        refresher.rest(&link, &busy);
+        assert_eq!(minutes(), 59);
+        drop(refresher);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
     /// Two of them at once could take all the memory.
     #[tokio::test]
     async fn a_look_at_a_large_feed_waits_while_another_one_is_read() {
@@ -159,16 +193,9 @@ mod tests {
         );
         let feed = ResponseTemplate::new(200).set_body_raw(feed, "application/rss+xml");
         Mock::given(any()).respond_with(feed).mount(&server).await;
-        let folder = std::env::temp_dir().join(format!("feedstone-{}", uuid::Uuid::now_v7()));
-        std::fs::create_dir(&folder).unwrap();
         let place = ("127.0.0.1".to_owned(), server.address().port());
-        let pace = Arc::new(Pace::new());
-        let refresher = Refresher::new(
-            Arc::new(Store::open(&folder.join("test.db")).unwrap()),
-            Arc::new(Fetcher::new(HashSet::from([place]))),
-            Arc::new(Sources::built_in()),
-            pace.clone(),
-        );
+        let (refresher, folder) = refresher(HashSet::from([place]));
+        let pace = refresher.pace.clone();
         let link: Url = server.uri().parse().unwrap();
 
         let other: Url = "https://other.example/feed".parse().unwrap();

@@ -6,7 +6,9 @@ use std::thread;
 
 use common::{TestStore, days_ago, is_not_found, item, url};
 use feedstone_core::settings::Interval;
-use feedstone_core::store::{FeedInfo, NewFeed, Node, Outline, Replaced, StoreError};
+use feedstone_core::store::{
+    FeedError, FeedInfo, FetchState, NewFeed, Node, Outline, Replaced, StoreError,
+};
 use url::Url;
 use uuid::Uuid;
 
@@ -325,8 +327,6 @@ fn undo_leaves_what_the_user_chose_for_a_feed_that_was_there() {
     let replaced = t.replace(dead).unwrap();
     let folder = t.store.create_folder(None, "Later").unwrap();
     t.store.move_node(new, Some(folder), None).unwrap();
-    t.store.set_feed_important(new, true).unwrap();
-    t.store.set_feed_name(new, Some("Later")).unwrap();
     let (chosen, tree) = (t.info(new), t.store.tree().unwrap());
     t.store.undo_replacement(&replaced).unwrap();
     // Only "private" came from the replacement.
@@ -398,4 +398,221 @@ fn undo_after_the_folder_was_removed_shows_the_old_feed() {
     let tree = shape(&t.store.tree().unwrap(), dead, dead);
     assert_eq!(tree.matches(&dead.to_string()).count(), 1, "{tree}");
     assert!(!tree.contains(&replaced.new.to_string()));
+}
+
+/// In doubt it stays private: an export would show the feed to others without a word.
+#[test]
+fn undo_leaves_private_what_was_changed_since() {
+    type Change = fn(&TestStore, Uuid);
+    let changes: [(&str, Change); 3] = [
+        ("off and on", |t, new| {
+            t.store.set_feed_private(new, false).unwrap();
+            t.store.set_feed_private(new, true).unwrap();
+        }),
+        ("removed and followed again", |t, new| {
+            t.store.remove_feed(new).unwrap();
+            assert_eq!(t.new_feed("new"), new);
+        }),
+        ("something else", |t, new| {
+            t.store.set_feed_name(new, Some("Later")).unwrap();
+        }),
+    ];
+    for (name, change) in changes {
+        for was_there in [false, true] {
+            let t = TestStore::new();
+            let dead = t.dead();
+            t.store.set_feed_private(dead, true).unwrap();
+            if was_there {
+                t.new_feed("new");
+            }
+            let replaced = t.replace(dead).unwrap();
+            let new = replaced.new;
+            change(&t, new);
+            t.store.undo_replacement(&replaced).unwrap();
+            // Either it is there and private, or it is when it comes back.
+            if !t.has(new) {
+                t.store.restore_feed(new).unwrap();
+            }
+            assert!(t.info(new).private, "{name} {was_there}");
+        }
+    }
+    // The same for one that was removed before.
+    let t = TestStore::new();
+    let dead = t.dead();
+    let music = t.music();
+    t.store.remove_feed(music).unwrap();
+    let replaced = t.replace(dead).unwrap();
+    t.store.set_feed_private(music, true).unwrap();
+    t.store.undo_replacement(&replaced).unwrap();
+    t.store.restore_feed(music).unwrap();
+    let info = t.info(music);
+    assert_eq!((&*info.title, info.private), ("My music", true));
+    // What they turned off stays off.
+    let t = TestStore::new();
+    let dead = t.dead();
+    t.store.set_feed_private(dead, true).unwrap();
+    let new = t.new_feed("new");
+    let replaced = t.replace(dead).unwrap();
+    t.store.set_feed_private(new, false).unwrap();
+    t.store.undo_replacement(&replaced).unwrap();
+    assert!(!t.info(new).private);
+}
+
+// A removed feed that takes the place, and several replacements
+
+impl TestStore {
+    /// A feed at the new address with a choice of each kind, in a folder of its own.
+    fn music(&self) -> Uuid {
+        let s = &self.store;
+        let feed = s.add_feed(&new_link(), "New", None).unwrap();
+        let folder = s.create_folder(None, "Music").unwrap();
+        s.move_node(feed, Some(folder), None).unwrap();
+        s.set_feed_name(feed, Some("My music")).unwrap();
+        s.set_feed_interval(feed, Some(Interval::H1)).unwrap();
+        s.set_feed_private(feed, false).unwrap();
+        s.allow_host(feed, "nas.example", 8080).unwrap();
+        feed
+    }
+}
+
+#[test]
+fn a_removed_feed_that_took_the_place_comes_back_as_it_was() {
+    for is_private in [false, true] {
+        let t = TestStore::new();
+        let dead = t.dead();
+        t.store.set_feed_private(dead, is_private).unwrap();
+        let music = t.music();
+        t.stop(music, days_ago(3));
+        let before = t.seen();
+        let of_music = || {
+            let state = t.store.fetch_state(music).unwrap();
+            (state, t.store.feed_options(music).unwrap())
+        };
+        let own = of_music();
+        t.store.remove_feed(music).unwrap();
+        let replaced = t.replace(dead).unwrap();
+        assert_eq!((replaced.new, replaced.was_there), (music, false));
+        assert_eq!(t.info(music).title, "My name");
+        assert_eq!(t.store.feed_options(music).unwrap().allowed_host, None);
+        // Articles are found by the name of their feed.
+        t.created(item(music, "one"));
+        t.store.undo_replacement(&replaced).unwrap();
+        assert!(!t.has(music));
+        // Twice changes nothing.
+        t.store.undo_replacement(&replaced).unwrap();
+        t.store.restore_feed(music).unwrap();
+        assert_eq!(t.seen(), before);
+        assert_eq!(of_music(), own);
+        // It is the user's now, so an Undo too many leaves it.
+        t.store.undo_replacement(&replaced).unwrap();
+        assert_eq!(t.seen(), before);
+    }
+}
+
+#[test]
+fn a_chain_of_two_replacements_is_undone_in_any_order() {
+    for first in [0, 1] {
+        let t = TestStore::new();
+        let a = t.dead();
+        let c = t.music();
+        t.stop(c, days_ago(2));
+        let before = t.seen();
+        let b = url("https://b2.example/feed");
+        let one = t.store.replace_feed(a, &b, "B", None).unwrap();
+        let link = url("https://dead.example/feed");
+        let two = t.store.replace_feed(c, &link, "Dead", None).unwrap();
+        assert_eq!(two.new, a);
+        assert_eq!(t.info(a).title, "My music");
+        let mut done = vec![one, two];
+        t.store.undo_one_of(&mut done, first).unwrap();
+        t.store.undo_one_of(&mut done, 0).unwrap();
+        assert_eq!(t.seen(), before, "{first}");
+    }
+}
+
+#[test]
+fn two_feeds_with_the_same_replacement_are_undone_in_any_order() {
+    // Whether the user follows the new one, removed it, or never had it.
+    for has in ["it", "removed", "none"] {
+        for first in [0, 1] {
+            let of = format!("{has} {first}");
+            let t = TestStore::new();
+            let a = t.dead();
+            let b = t.new_feed("other");
+            t.stop(b, days_ago(1));
+            t.store.set_feed_private(a, true).unwrap();
+            let music = (has != "none").then(|| t.music());
+            let own = t.seen();
+            if has == "removed" {
+                t.store.remove_feed(music.unwrap()).unwrap();
+            }
+            let before = t.seen();
+            let mut done = vec![t.replace(a).unwrap(), t.replace(b).unwrap()];
+            let new = done[0].new;
+            t.store.undo_one_of(&mut done, first).unwrap();
+            // The other one still needs it.
+            assert!(t.has(new), "{of}");
+            assert_eq!((t.has(a), t.has(b)), (first == 0, first == 1), "{of}");
+            assert!(t.info(new).private, "{of}");
+            t.store.undo_one_of(&mut done, 0).unwrap();
+            assert_eq!(t.seen(), before, "{of}");
+            if let Some(music) = music {
+                t.store.restore_feed(music).unwrap();
+                assert_eq!(t.seen(), own, "{of}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_undo_of_one_of_several_that_fails_can_be_repeated() {
+    let t = TestStore::new();
+    let a = t.dead();
+    let b = t.new_feed("other");
+    t.stop(b, days_ago(1));
+    let before = t.seen();
+    let mut done = vec![t.replace(a).unwrap(), t.replace(b).unwrap()];
+    let after = t.seen();
+    t.break_writes("subscription");
+    assert!(t.store.undo_one_of(&mut done, 0).is_err());
+    t.mend_writes();
+    assert_eq!((t.seen(), done.len()), (after, 2));
+    t.store.undo_one_of(&mut done, 0).unwrap();
+    t.store.undo_one_of(&mut done, 0).unwrap();
+    assert_eq!(t.seen(), before);
+}
+
+// A followed feed that has stopped
+
+fn stopped_with(t: &TestStore, feed: Uuid, error: FeedError) {
+    t.stop(feed, days_ago(1));
+    let state = FetchState {
+        last_error: Some(error),
+        ..t.store.fetch_state(feed).unwrap()
+    };
+    t.store.set_fetch_state(feed, &state).unwrap();
+}
+
+/// The caller has asked it before.
+#[test]
+fn a_followed_feed_that_stopped_works_again_when_it_takes_the_place() {
+    let t = TestStore::new();
+    let dead = t.dead();
+    let new = t.new_feed("new");
+    stopped_with(&t, new, FeedError::Gone);
+    let replaced = t.replace(dead).unwrap();
+    assert_eq!((replaced.new, replaced.was_there), (new, true));
+    assert_eq!(t.info(new).stopped, None);
+}
+
+/// It may belong to somebody else now, and only the user can tell.
+#[test]
+fn a_followed_feed_that_waits_for_an_answer_never_takes_the_place() {
+    let t = TestStore::new();
+    let dead = t.dead();
+    let new = t.new_feed("new");
+    stopped_with(&t, new, FeedError::OtherFeed);
+    let before = t.seen();
+    is_not_found(t.replace(dead));
+    assert_eq!(t.seen(), before);
 }

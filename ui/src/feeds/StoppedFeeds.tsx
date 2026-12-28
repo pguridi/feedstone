@@ -68,7 +68,11 @@ function newsOf({ busy, isQuiet, problem, found }: Attempt, t: TFunction): strin
   const advice = adviceFor(code, t);
   if (work === "replace") return sentences(t("feeds.stopped.replace_failed"), advice);
   if (advice) return advice;
-  if (work === "look") return t("feeds.stopped.look_failed");
+  if (work === "look") {
+    if (code === "blocked_address") return t("feeds.stopped.why.blocked_address");
+    // What the site names, not the site.
+    return t(code === "not_a_feed" ? "feeds.stopped.unusable" : "feeds.stopped.look_failed");
+  }
   return t(code === "other_feed" ? "feeds.stopped.answered" : "feeds.stopped.still");
 }
 
@@ -113,7 +117,9 @@ const StoppedRow = memo(function StoppedRow({ feed, attempt, actions }: {
           )}
         </p>
         {replacement && (
-          <p id={`${id}-effect`} className="text-[13px] text-pretty text-muted-foreground">{t("feeds.stopped.replace_effect")}</p>
+          <p id={`${id}-effect`} className="text-[13px] text-pretty text-muted-foreground">
+            {sentences(t("feeds.stopped.replace_effect"), feed.private && t("feeds.stopped.replace_private"))}
+          </p>
         )}
         {/* Always there, because screen readers can miss the text of a region that just appeared. */}
         <p role="status" className="text-[13px] text-pretty">{attempt && newsOf(attempt, t)}</p>

@@ -123,7 +123,8 @@ pub(crate) struct Replacing {
     looks: Looks<Uuid, Option<Replacement>>,
     /// What their sites named, for as long as the app runs: the UI still shows it.
     found: Mutex<HashMap<Uuid, Url>>,
-    done: Mutex<HashMap<Uuid, Replaced>>,
+    /// The oldest first.
+    done: Mutex<Vec<Replaced>>,
 }
 
 async fn entries(refresher: &Refresher, feed: &Url) -> Result<Vec<LookEntry>, PipelineError> {
@@ -192,7 +193,10 @@ impl Backend {
         let link = link.ok_or(ErrorCode::NotFound)?;
         let replaced = self.refresher.replace(old, &link).await?;
         let (new, was_there) = (replaced.new, replaced.was_there);
-        lock(&self.replacing.done).insert(old, replaced);
+        let mut done = lock(&self.replacing.done);
+        done.retain(|other| other.old != old);
+        done.push(replaced);
+        drop(done);
         self.wrote();
         Ok(api::Replaced {
             feed: self.feed(new)?,
@@ -201,22 +205,24 @@ impl Backend {
     }
 
     /// Takes back `replace_feed`, as long as the app runs. One that failed can be repeated, and one more
-    /// than needed changes nothing.
+    /// than needed changes nothing. The order does not matter: see `Store::undo_one_of`.
     pub fn undo_replace(self: &Arc<Self>, id: &str) -> Answer<()> {
         let old = parse_id(id)?;
         let mut done = lock(&self.replacing.done);
-        let Some(replaced) = done.get(&old) else {
-            return self.feed(old).map(drop);
-        };
-        self.change(|store| store.undo_replacement(replaced))?;
-        done.remove(&old);
-        Ok(())
+        match done.iter().position(|one| one.old == old) {
+            Some(at) => self.change(|store| store.undo_one_of(&mut done, at)),
+            None => self.feed(old).map(drop),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashSet, path::PathBuf};
+    use std::{
+        collections::HashSet,
+        path::PathBuf,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
 
     use feedstone_core::{fetch::Fetcher, pipeline::Pace, sources::Sources, store::Store};
     use tokio::task::JoinSet;
@@ -378,6 +384,33 @@ mod tests {
         site.looks.time = TIME;
         assert!(site.look("a").await.is_ok());
         assert_eq!(site.looks.places.available_permits(), AT_A_TIME);
+    }
+
+    /// Fewer would let two silent sites hold up all others.
+    #[tokio::test]
+    async fn six_looks_ask_at_a_time() {
+        let looks = Arc::new(Looks::<usize, ()>::default());
+        let (asking, gate) = (Arc::new(AtomicUsize::new(0)), Arc::new(Semaphore::new(0)));
+        let mut clicks = JoinSet::new();
+        for id in 0..10 {
+            let (looks, asking, gate) = (looks.clone(), asking.clone(), gate.clone());
+            clicks.spawn(async move {
+                let ask = async {
+                    asking.fetch_add(1, Ordering::SeqCst);
+                    let _ = gate.acquire().await;
+                    Ok(())
+                };
+                looks.look(id, ask).await
+            });
+        }
+        // The tests run on one thread, so by then each has gone as far as it can.
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(asking.load(Ordering::SeqCst), 6);
+        gate.close();
+        assert!(clicks.join_all().await.iter().all(Result::is_ok));
+        assert_eq!(asking.load(Ordering::SeqCst), 10);
     }
 
     #[tokio::test]

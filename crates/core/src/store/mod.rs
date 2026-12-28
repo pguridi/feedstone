@@ -262,6 +262,7 @@ fn collect_readable<T>(
 }
 
 /// An ID as its 16 bytes.
+#[derive(Clone, Copy)]
 struct Id(Uuid);
 
 impl ToSql for Id {

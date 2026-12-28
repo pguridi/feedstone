@@ -319,6 +319,27 @@ test("the site is asked for a new address after a click, and what it names can t
   expect(changes.replaceFeed.mock.calls).toEqual([["a", btree.link]]);
 });
 
+test.each(languages)("in %s, a search says whether the site leads nowhere, or names a feed of no use", async (language, texts) => {
+  await i18n.changeLanguage(language);
+  const { show, changes } = library(stopped("a", { canLook: true }), stopped("b", { canLook: true }));
+  changes.findReplacement.mockImplementation((id) => Promise.reject(id === "a" ? "blocked_address" : "not_a_feed"));
+  const { user } = await show();
+  await shown(2);
+  for (const id of ["a", "b"]) await user.click(button(id, texts.feeds.stopped.look));
+  await waitFor(() => expect(note("a")).toHaveTextContent(texts.feeds.stopped.why.blocked_address));
+  await waitFor(() => expect(note("b")).toHaveTextContent(texts.feeds.stopped.unusable));
+});
+
+test.each(languages)("in %s, a private feed says that the other one becomes private too", async (language, texts) => {
+  await i18n.changeLanguage(language);
+  await library({ ...stopped("a", { replacement: btree }), private: true }, stopped("b", { replacement: btree })).show();
+  await shown(2);
+  expect(texts.feeds.stopped.replace_private).toBeTruthy();
+  expect(item("a")).toHaveTextContent(texts.feeds.stopped.replace_private);
+  expect(button("a", texts.feeds.stopped.replace)).toHaveAccessibleDescription(new RegExp(texts.feeds.stopped.replace_private));
+  expect(item("b")).not.toHaveTextContent(texts.feeds.stopped.replace_private);
+});
+
 test("a site that does not answer the search for a new address says so", async () => {
   const { show, changes } = library(stopped("a", { canLook: true }));
   changes.findReplacement.mockRejectedValue("server");

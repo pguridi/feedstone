@@ -1364,6 +1364,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(folder);
     }
 
+    /// Somebody else can change it while the other probes are asked.
+    #[test]
+    fn only_the_failure_of_a_probe_is_taken_back() {
+        let (refresher, folder) = refresher();
+        let store = refresher.store.clone();
+        let feed = store.add_feed(&"https://a.example/".parse().unwrap(), "", None);
+        let feed = feed.unwrap();
+        let before = FetchState {
+            etag: Some("one".into()),
+            ..FetchState::default()
+        };
+        let failed = |failures: u32, error: FeedError| FetchState {
+            failures,
+            last_error: Some(error),
+            ..before.clone()
+        };
+        for (now, is_ours) in [
+            (failed(1, FeedError::Timeout), true),
+            (failed(2, FeedError::Timeout), false),
+            (failed(1, FeedError::Gone), false),
+            // Followed again, or asked with success.
+            (FetchState::default(), false),
+        ] {
+            store.set_fetch_state(feed, &now).unwrap();
+            take_back(feed, before.clone(), &store);
+            let expected = if is_ours { &before } else { &now };
+            assert_eq!(store.fetch_state(feed).unwrap(), *expected);
+        }
+        drop((refresher, store));
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
     #[test]
     fn a_feed_is_a_witness_for_an_hour() {
         let (refresher, folder) = refresher();

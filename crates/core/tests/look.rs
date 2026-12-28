@@ -10,7 +10,7 @@ use common::{TestStore, url};
 use feedstone_core::fetch::{FetchError, Fetcher};
 use feedstone_core::pipeline::{Look, Pace, PipelineError, Refresher, Which, is_due};
 use feedstone_core::sources::Sources;
-use feedstone_core::store::{FetchState, StoreError};
+use feedstone_core::store::{FeedError, FetchState, StoreError};
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::types::Value;
 use tokio::task::JoinSet;
@@ -375,6 +375,12 @@ impl Site {
         found.map(|look| look.url.path().to_owned())
     }
 
+    /// Whether the site names a feed, but none that can be used.
+    async fn names_no_use(&self, dead: Uuid) -> bool {
+        let found = self.refresher.find_on_site(dead).await;
+        matches!(found, Err(PipelineError::Source(_)))
+    }
+
     async fn asked(&self) -> Vec<String> {
         let requests = self.server.received_requests().await.unwrap();
         requests.iter().map(|one| one.url.path().into()).collect()
@@ -419,7 +425,7 @@ async fn a_site_cannot_lead_to_a_private_network() {
     let links = names("http://127.0.0.1:1/feed") + &names("http://localhost:1/feed") + &names("/r");
     let (site, dead) = Site::with_page(page(&links)).await;
     site.serve("/r", leads_home()).await;
-    assert_eq!(site.found(dead).await, None);
+    assert!(site.names_no_use(dead).await);
 
     let (site, dead) = Site::with_page(leads_home()).await;
     let found = site.refresher.find_on_site(dead).await;
@@ -434,7 +440,7 @@ async fn a_site_cannot_lead_to_a_private_network() {
 async fn a_site_that_names_many_feeds_gets_few_requests() {
     let links: String = (0..500).map(|n| names(&format!("/feed-{n}"))).collect();
     let (site, dead) = Site::with_page(page(&(names("file:///etc/passwd") + &links))).await;
-    assert_eq!(site.found(dead).await, None);
+    assert!(site.names_no_use(dead).await);
     let asked = site.asked().await;
     assert_eq!(asked.len(), 6);
     assert!(asked[1..].iter().all(|path| path.starts_with("/feed-")));
@@ -445,7 +451,7 @@ async fn a_feed_on_http_never_replaces_one_on_https() {
     let (site, _) = Site::with_page(page(&names("/new"))).await;
     site.serve("/new", feed(&item("One", 1))).await;
     let safe = site.dead(&url("https://dead.example/feed"));
-    assert_eq!(site.found(safe).await, None);
+    assert!(site.names_no_use(safe).await);
     assert_eq!(site.asked().await, ["/"]);
 }
 
@@ -488,6 +494,46 @@ async fn only_the_site_of_a_stopped_feed_is_asked() {
         ));
     }
     assert_eq!(site.hits().await, 0);
+}
+
+/// "No other feed was found" would be wrong then too.
+#[tokio::test]
+async fn a_feed_that_refuses_is_named_but_of_no_use() {
+    let (site, dead) = Site::with_page(page(&(names(DEAD) + &names("/new")))).await;
+    site.serve("/new", ResponseTemplate::new(403)).await;
+    assert!(site.names_no_use(dead).await);
+    assert_eq!(site.asked().await, ["/", "/new"]);
+}
+
+/// It may belong to somebody else now, and only the user can tell.
+#[tokio::test]
+async fn a_followed_feed_that_waits_for_an_answer_is_not_offered() {
+    let (site, dead) = Site::with_page(page(&names("/new"))).await;
+    site.serve("/new", feed(&item("One", 1))).await;
+    let new = site.dead(&site.url("/new"));
+    assert_eq!(site.found(dead).await.as_deref(), Some("/new"));
+    let state = FetchState {
+        last_error: Some(FeedError::OtherFeed),
+        ..site.t.store.fetch_state(new).unwrap()
+    };
+    site.t.store.set_fetch_state(new, &state).unwrap();
+    assert!(site.names_no_use(dead).await);
+    assert_eq!(site.asked().await, ["/", "/new", "/"]);
+}
+
+#[tokio::test]
+async fn a_followed_feed_that_stopped_has_to_answer_first() {
+    let (site, dead) = Site::with_page(page("")).await;
+    let link = site.url("/new");
+    let new = site.dead(&link);
+    let before = site.all();
+    assert!(site.refresher.replace(dead, &link).await.is_err());
+    assert_eq!((site.hits().await, site.all()), (1, before));
+    site.serve("/new", feed(&item("One", 1))).await;
+    let replaced = site.refresher.replace(dead, &link).await.unwrap();
+    assert_eq!((replaced.new, replaced.was_there), (new, true));
+    assert_eq!((site.hits().await, site.followed()), (2, vec![new]));
+    assert_eq!(site.t.info(new).stopped, None);
 }
 
 /// "No other feed was found" would be wrong then.

@@ -8,8 +8,8 @@ use super::stopped::may_work_later;
 use super::subscribe::{MAX_CANDIDATES, feeds_on};
 use super::{Asker, Look, PipelineError, Refresher, blocking};
 use crate::sources::discover::Found;
-use crate::sources::is_closed_page;
-use crate::store::{Replaced, StoreError, is_spelling_of, own_title};
+use crate::sources::{SourceError, is_closed_page};
+use crate::store::{FeedError, Replaced, StoreError, is_spelling_of, own_title};
 
 /// Whether `Refresher::find_on_site` may ask this site.
 pub fn may_ask_site(site: &Url) -> bool {
@@ -18,28 +18,39 @@ pub fn may_ask_site(site: &Url) -> bool {
 
 impl Refresher {
     /// The first feed that the site of a stopped one names and that works. Nothing is saved, and only
-    /// public addresses are asked. `None` when it names no other feed. An error when it named one that
-    /// may work later.
+    /// public addresses are asked. `None` when it names no other feed. When it names some, but none that can
+    /// be used, the error is `NotAFeed`, or that of one that may work later.
     pub async fn find_on_site(&self, dead: Uuid) -> Result<Option<Look>, PipelineError> {
         let feeds = blocking(|| self.store.feed_infos())?;
-        let mut stopped = feeds.into_iter().filter(|feed| feed.stopped.is_some());
-        let dead = stopped.find(|feed| feed.feed.id == dead);
+        let stopped = || feeds.iter().filter(|feed| feed.stopped.is_some());
+        let dead = stopped().find(|feed| feed.feed.id == dead);
         let dead = dead.ok_or(StoreError::NotFound)?;
-        let site = dead.site.filter(may_ask_site).ok_or(StoreError::NotFound)?;
-        let can_replace = |link: &Url| {
+        let site = dead.site.as_ref().filter(|site| may_ask_site(site));
+        let site = site.ok_or(StoreError::NotFound)?;
+        let is_other = |link: &Url| !is_spelling_of(link, &dead.feed.url);
+        // One that is followed, but may belong to somebody else now, is no better than the dead one.
+        let waiting = stopped().filter(|feed| feed.last_error == Some(FeedError::OtherFeed));
+        let waiting: Vec<_> = waiting.map(|feed| &feed.feed.url).collect();
+        let can_be_used = |link: &Url| {
             let is_less_safe = dead.feed.url.scheme() == "https" && link.scheme() != "https";
-            !is_less_safe && !is_spelling_of(link, &dead.feed.url)
+            !is_less_safe && !waiting.iter().any(|other| is_spelling_of(link, other))
         };
-        let page = match self.look_at(&site).await {
-            Ok(look) => return Ok(can_replace(&look.url).then_some(look)),
+        let page = match self.look_at(site).await {
+            Ok(look) if !is_other(&look.url) => return Ok(None),
+            Ok(look) if can_be_used(&look.url) => return Ok(Some(look)),
+            Ok(_) => return Err(SourceError::NotAFeed.into()),
             Err((_, Some(page))) => page,
             Err((error, None)) => return Err(error),
         };
         let Found { mut all, named, .. } = feeds_on(page).await?;
         all.truncate(named);
-        all.retain(can_replace);
+        all.retain(is_other);
+        if all.is_empty() {
+            return Ok(None);
+        }
         let mut reason = None;
-        for link in all.iter().take(MAX_CANDIDATES) {
+        let usable = all.iter().filter(|link| can_be_used(link));
+        for link in usable.take(MAX_CANDIDATES) {
             match self.look_at(link).await {
                 Ok(look) => return Ok(Some(look)),
                 // The database failed, not the feed.
@@ -48,7 +59,7 @@ impl Refresher {
                 Err(_) => {}
             }
         }
-        reason.map_or(Ok(None), Err)
+        Err(reason.unwrap_or(SourceError::NotAFeed.into()))
     }
 
     /// Follows the feed at an address in the place of a stopped one: see `Store::replace_feed`. One that is

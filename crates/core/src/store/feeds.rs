@@ -153,6 +153,13 @@ pub struct FetchState {
     pub stopped_at: Option<Timestamp>,
 }
 
+impl FetchState {
+    /// Whether the feed answers again, but seems to be another one, so that only the user can go on.
+    pub(crate) fn waits_for_user(&self) -> bool {
+        self.stopped_at.is_some() && self.last_error == Some(FeedError::OtherFeed)
+    }
+}
+
 /// The days on which a feed failed in a row, as far as they were counted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Failing {
@@ -289,11 +296,7 @@ impl Store {
     /// Lets a feed reach one host and port on a private network, in place of the one before. Only
     /// after the user confirmed it.
     pub fn allow_host(&self, id: Uuid, host: &str, port: u16) -> Result<(), StoreError> {
-        let allowed = self.conn().execute(
-            "INSERT OR REPLACE INTO allowed_host (feed_id, host, port) VALUES (?1, ?2, ?3)",
-            params![Id(id), host, port],
-        );
-        allowed.map_err(not_found)?;
+        allow_host(&self.conn(), id, host, port).map_err(not_found)?;
         Ok(())
     }
 
@@ -511,14 +514,8 @@ pub(super) fn start_subscription(tx: &Transaction, feed: Uuid) -> rusqlite::Resu
         )?
         .execute(params![Id(Uuid::now_v7()), Id(feed), now])?;
     if starts > 0 {
-        tx.prepare_cached("DELETE FROM allowed_host WHERE feed_id = ?1")?
-            .execute([Id(feed)])?;
-        tx.prepare_cached(
-            "UPDATE folder_feed SET
-                 deleted_at = ?2, updated_at = ?2, device_id = (SELECT id FROM device)
-             WHERE feed_id = ?1 AND deleted_at IS NULL",
-        )?
-        .execute(params![Id(feed), now])?;
+        forget_host(tx, feed)?;
+        remove_places(tx, feed, &now)?;
     }
     // So that it is asked at once, as a new one. Also without the ETag of before, because its address
     // may have another owner by now.
@@ -527,6 +524,34 @@ pub(super) fn start_subscription(tx: &Transaction, feed: Uuid) -> rusqlite::Resu
     )?
     .execute(params![Id(feed), starts > 0])?;
     Ok(starts > 0)
+}
+
+/// `Store::allow_host` for code that has the connection already.
+pub(super) fn allow_host(
+    conn: &Connection,
+    feed: Uuid,
+    host: &str,
+    port: u16,
+) -> rusqlite::Result<usize> {
+    conn.execute(
+        "INSERT OR REPLACE INTO allowed_host (feed_id, host, port) VALUES (?1, ?2, ?3)",
+        params![Id(feed), host, port],
+    )
+}
+
+pub(super) fn forget_host(conn: &Connection, feed: Uuid) -> rusqlite::Result<usize> {
+    conn.prepare_cached("DELETE FROM allowed_host WHERE feed_id = ?1")?
+        .execute([Id(feed)])
+}
+
+/// Takes a feed out of all folders.
+pub(super) fn remove_places(conn: &Connection, feed: Uuid, now: &Time) -> rusqlite::Result<usize> {
+    conn.prepare_cached(
+        "UPDATE folder_feed SET
+             deleted_at = ?2, updated_at = ?2, device_id = (SELECT id FROM device)
+         WHERE feed_id = ?1 AND deleted_at IS NULL",
+    )?
+    .execute(params![Id(feed), now])
 }
 
 /// The removed feeds that keep this one out of an export: see `private_page`.

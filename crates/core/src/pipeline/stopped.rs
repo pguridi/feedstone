@@ -92,8 +92,7 @@ pub(super) fn forget_try(state: &mut FetchState, now: Timestamp) {
 /// Why a feed is shown to fail. Whether a stopped one is another feed by now stays the question, until an
 /// answer says more.
 pub(super) fn reason(state: &FetchState, error: &PipelineError) -> FeedError {
-    let is_asked = state.stopped_at.is_some() && state.last_error == Some(FeedError::OtherFeed);
-    match is_asked && says_little(error) {
+    match state.waits_for_user() && says_little(error) {
         true => FeedError::OtherFeed,
         false => error.into(),
     }
