@@ -141,13 +141,20 @@ fn a_flood_of_questions_opens_one_dialog_after_the_other_and_none_after_a_refusa
                     1 => ("export_feeds", json!({ "includePrivate": false })),
                     _ => ("allow_private_feed", link.clone()),
                 };
-                assert_eq!(call(window, command, args), Ok(json!(null)));
+                let answer = call(window, command, args);
+                assert!([Ok(json!(null)), Err(json!("too_soon"))].contains(&answer));
             });
         }
     });
+    // Without a question the answer says so, and is no refusal by the user.
     for _ in 0..20 {
+        let before = slow.questions.load(Ordering::SeqCst);
         let answer = call(&window, "allow_private_feed", link.clone());
-        assert_eq!(answer, Ok(json!(null)));
+        let expected = match slow.questions.load(Ordering::SeqCst) - before {
+            0 => Err(json!("too_soon")),
+            _ => Ok(json!(null)),
+        };
+        assert_eq!(answer, expected);
     }
     // One for every 5 seconds, should the computer be that slow.
     let most = 1 + start.elapsed().as_secs() as usize / 5;

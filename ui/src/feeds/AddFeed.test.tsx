@@ -168,6 +168,26 @@ describe("an address on the own network", () => {
     expect(field()).toHaveValue("http://localhost/");
   });
 
+  test("says that it is too soon to ask again after a refusal", async () => {
+    const answers = [null, Promise.reject("too_soon"), Promise.reject("too_soon"), null];
+    answers.forEach((answer) => answer?.catch(() => {}));
+    const { user } = await showFeeds({ allowPrivateFeed: async () => answers.shift()! });
+    const press = async () => user.click(await screen.findByRole("button", { name: en.feeds.allow }));
+    await user.type(field(), "http://localhost/{Enter}");
+    await press();
+    expect(await screen.findByRole("alert")).toHaveTextContent(en.feeds.blocked);
+    for (let time = 0; time < 2; time++) {
+      const before = screen.getByRole("alert");
+      await press();
+      expect(await screen.findByRole("alert")).toHaveTextContent(en.feeds.adding_errors.too_soon);
+      // A new one, so that screen readers say it each time.
+      expect(before).not.toBeInTheDocument();
+    }
+    await press();
+    expect(await screen.findByRole("alert")).toHaveTextContent(en.feeds.blocked);
+    expect(answers).toHaveLength(0);
+  });
+
   test("cannot be allowed when a public address leads to it", async () => {
     const no = () => Promise.reject("blocked_address");
     const { user } = await showFeeds({ addFeed: no, allowPrivateFeed: no });

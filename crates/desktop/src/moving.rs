@@ -19,7 +19,7 @@ use uuid::Uuid;
 use crate::{
     api::{ErrorCode, ExportReport, ImportReport, StarterFeed, StarterTopic},
     backend::Backend,
-    dialogs::{Dialogs, Question},
+    dialogs::{Patient, Question},
     refresh::Which,
 };
 
@@ -28,7 +28,7 @@ impl Backend {
     /// if the user had cancelled it, or a broken window could cover the screen with them.
     pub async fn ask<T: Send + 'static>(
         self: &Arc<Self>,
-        work: impl FnOnce(&Arc<Backend>, &dyn Dialogs) -> Result<Option<T>, ErrorCode> + Send + 'static,
+        work: impl FnOnce(&Arc<Backend>, &Patient) -> Result<Option<T>, ErrorCode> + Send + 'static,
     ) -> Result<Option<T>, ErrorCode> {
         let this = self.clone();
         let asked = spawn_blocking(move || match this.asking.try_lock() {
@@ -68,7 +68,7 @@ impl Backend {
             if include_private && private > 0 {
                 // Before the question, which says how many are in it.
                 outlines = this.store.export(true)?.0;
-                if !dialogs.confirm(Question::ExportPrivate { count: private }) {
+                if !dialogs.confirm(Question::ExportPrivate { count: private })? {
                     return Ok(None);
                 }
             }

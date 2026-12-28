@@ -199,7 +199,7 @@ impl Backend {
         let place = self.fetcher.private_host(&link).await;
         if let Some((host, port)) = place.clone() {
             let question = Question::AllowAddress { host, port };
-            let agreed = self.ask(|_, dialogs| Ok(dialogs.confirm(question).then_some(())));
+            let agreed = self.ask(|_, dialogs| Ok(dialogs.confirm(question)?.then_some(())));
             if agreed.await?.is_none() {
                 return Ok(None);
             }

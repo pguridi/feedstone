@@ -76,7 +76,7 @@ export function useMoveFeeds(onImported: (isLeaving: boolean) => void) {
             report.leftOut > 0 && t("feeds.move.left_out", { count: report.leftOut }),
           ));
         },
-        () => t("feeds.move.export_failed"),
+        (error) => t(toErrorCode(error) === "too_soon" ? "feeds.adding_errors.too_soon" : "feeds.move.export_failed"),
       ),
   };
 }

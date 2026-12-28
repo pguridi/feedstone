@@ -38,7 +38,7 @@ export interface Api {
   setFeedInterval(id: string, interval: Interval | null): Promise<void>;
   /** `null` is the feed's own title. */
   renameFeed(id: string, name: string | null): Promise<void>;
-  /** Asks in a dialog of the system. `null` when the user refuses. */
+  /** Asks in a dialog of the system. `null` when the user refuses, and `too_soon` right after that. */
   allowPrivateFeed(link: string): Promise<FeedInfo | null>;
   unread(): Promise<Unread>;
   /** Also finds what is done. */

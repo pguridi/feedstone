@@ -17,6 +17,7 @@ use tauri_plugin_dialog::{
 #[cfg(target_os = "macos")]
 use crate::alert;
 use crate::{
+    api::ErrorCode,
     backend::{backend, lock},
     texts,
     window::MAIN,
@@ -43,8 +44,7 @@ pub enum Question {
 /// How long no question is asked after a refusal.
 const REST: Duration = Duration::from_secs(5);
 
-/// Takes a refusal as the answer to all that is asked right after it. Otherwise a broken window could
-/// ask until the user gives in.
+/// Asks nothing right after a refusal. Otherwise a broken window could ask until the user gives in.
 pub struct Patient {
     dialogs: Arc<dyn Dialogs>,
     refused: Mutex<Option<Instant>>,
@@ -57,26 +57,25 @@ impl Patient {
             refused: Mutex::default(),
         }
     }
-}
 
-impl Dialogs for Patient {
-    fn pick_opml(&self) -> Option<PathBuf> {
+    pub fn pick_opml(&self) -> Option<PathBuf> {
         self.dialogs.pick_opml()
     }
 
-    fn save_opml(&self) -> Option<PathBuf> {
+    pub fn save_opml(&self) -> Option<PathBuf> {
         self.dialogs.save_opml()
     }
 
-    fn confirm(&self, question: Question) -> bool {
+    /// Whether the user agrees, or `TooSoon` when they were not asked.
+    pub fn confirm(&self, question: Question) -> Result<bool, ErrorCode> {
         let mut refused = lock(&self.refused);
         if refused.is_some_and(|at| at.elapsed() < REST) {
-            return false;
+            return Err(ErrorCode::TooSoon);
         }
         let agrees = self.dialogs.confirm(question);
         // From the answer on, because the user may take long.
         *refused = (!agrees).then(Instant::now);
-        agrees
+        Ok(agrees)
     }
 }
 
@@ -328,16 +327,17 @@ mod tests {
             let agrees = dialogs.confirm(Question::ExportPrivate { count });
             (agrees, person.asked.load(Ordering::SeqCst))
         };
-        assert_eq!(ask(1), (false, 1));
+        assert_eq!(ask(1), (Ok(false), 1));
         person.agrees.store(true, Ordering::SeqCst);
         // A refusal that is never over while this runs, however slow the computer is.
         *lock(&dialogs.refused) = Some(Instant::now() + REST);
-        assert_eq!((ask(1), ask(2)), ((false, 1), (false, 1)));
+        let too_soon = (Err(ErrorCode::TooSoon), 1);
+        assert_eq!([ask(1), ask(2)], [too_soon; 2]);
         // Files are no questions.
         assert!(dialogs.pick_opml().is_some() && dialogs.save_opml().is_some());
         *lock(&dialogs.refused) = Instant::now().checked_sub(REST);
-        assert_eq!(ask(1), (true, 2));
+        assert_eq!(ask(1), (Ok(true), 2));
         // After a yes the next one is asked at once.
-        assert_eq!(ask(1), (true, 3));
+        assert_eq!(ask(1), (Ok(true), 3));
     }
 }

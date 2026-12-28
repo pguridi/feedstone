@@ -97,6 +97,7 @@
     "all_done_one": "{{count, number}} article marked as done",
     "all_done_other": "{{count, number}} articles marked as done",
     "all_done_none": "There was nothing left to mark as done",
+    "all_done_look": "The list was loaded again, and nothing was marked yet. Look through it, then mark all as done.",
     "not_stored": "This could not be saved. Try again.",
     "undo_lost": "This can no longer be undone.",
     "refresh_failed": "Could not check for new articles. Try again. If it keeps failing, quit feedstone and open it again.",
@@ -322,6 +323,7 @@
       "too_new": "A newer version of feedstone used them last, so this one leaves them untouched. Install the newest version to go on.",
       "not_opml": "This file is not a list of feeds. Export your feeds from the other app as OPML, then choose that file.",
       "not_allowed": "This change is not possible, so everything stays as it was.",
+      "too_soon": "feedstone waits a few seconds after a no before it asks again. Try again in a moment.",
       "unknown": "Something unexpected went wrong. Try again, or quit feedstone and open it again."
     },
     "failing_errors": {
@@ -338,6 +340,7 @@
       "too_new": "A newer version of feedstone used them last, so this one leaves them untouched. Install the newest version to go on.",
       "not_opml": "This file is not a list of feeds. Export your feeds from the other app as OPML, then choose that file.",
       "not_allowed": "This change is not possible, so everything stays as it was.",
+      "too_soon": "feedstone waits a few seconds after a no before it asks again. Try again in a moment.",
       "unknown": "The last check failed for an unexpected reason. feedstone keeps trying."
     }
   },

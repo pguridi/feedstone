@@ -80,6 +80,13 @@ describe("an export", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(move.export_failed);
   });
 
+  test("right after a refusal says that it is too soon to ask again", async () => {
+    const { user } = await showFeeds({ exportFeeds: () => Promise.reject("too_soon") });
+    await screen.findByText("Query Plan");
+    await user.click(button(move.export));
+    expect(await screen.findByRole("alert")).toHaveTextContent(en.feeds.adding_errors.too_soon);
+  });
+
   test("is not offered without feeds", async () => {
     await showFeeds({ feeds: async () => [] });
     await screen.findByText(en.starter.title);

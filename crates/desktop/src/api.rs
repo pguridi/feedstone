@@ -277,6 +277,8 @@ pub enum ErrorCode {
     NotOpml,
     /// A folder inside itself or too deep, an empty name, or the last place of a feed.
     NotAllowed,
+    /// The user just refused something, so nothing was asked. In a few seconds it is again.
+    TooSoon,
     /// Anything else, such as a call that Tauri itself refuses.
     Unknown,
 }

@@ -172,7 +172,7 @@ export type Interval = "automatic" | "m15" | "m30" | "h1" | "h3" | "h12" | "h24"
 
 export type ReadingLanguage = "en" | "es" | "pt";
 
-export type ErrorCode = "not_a_feed" | "invalid_link" | "blocked_address" | "not_found" | "network" | "timeout" | "too_large" | "refused" | "server" | "storage" | "too_new" | "not_opml" | "not_allowed" | "unknown";
+export type ErrorCode = "not_a_feed" | "invalid_link" | "blocked_address" | "not_found" | "network" | "timeout" | "too_large" | "refused" | "server" | "storage" | "too_new" | "not_opml" | "not_allowed" | "too_soon" | "unknown";
 
 export type UpdateInfo = { version: string, channel: "stable" | "dev" | "local", 
 /**

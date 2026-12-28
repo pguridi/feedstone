@@ -99,6 +99,7 @@
     "all_done_other": "{{count, number}} artículos marcados como hechos",
     "all_done_many": "{{count, number}} de artículos marcados como hechos",
     "all_done_none": "No quedaba nada por marcar como hecho",
+    "all_done_look": "La lista se volvió a cargar y todavía no se marcó nada. Revísala y luego marca todo como hecho.",
     "not_stored": "No se pudo guardar el cambio. Vuelve a intentarlo.",
     "undo_lost": "Esto ya no se puede deshacer.",
     "refresh_failed": "No se pudo buscar artículos nuevos. Vuelve a intentarlo. Si sigue fallando, cierra feedstone y ábrelo de nuevo.",
@@ -334,6 +335,7 @@
       "too_new": "Los usó por última vez una versión más nueva de feedstone, así que esta no los toca. Instala la versión más reciente para continuar.",
       "not_opml": "Este archivo no es una lista de fuentes. Exporta tus fuentes desde la otra aplicación como OPML y elige ese archivo.",
       "not_allowed": "Este cambio no es posible, así que todo queda como estaba.",
+      "too_soon": "Después de un no, feedstone espera unos segundos antes de volver a preguntar. Inténtalo de nuevo en un momento.",
       "unknown": "Ocurrió algo inesperado. Vuelve a intentarlo, o cierra feedstone y ábrelo de nuevo."
     },
     "failing_errors": {
@@ -350,6 +352,7 @@
       "too_new": "Los usó por última vez una versión más nueva de feedstone, así que esta no los toca. Instala la versión más reciente para continuar.",
       "not_opml": "Este archivo no es una lista de fuentes. Exporta tus fuentes desde la otra aplicación como OPML y elige ese archivo.",
       "not_allowed": "Este cambio no es posible, así que todo queda como estaba.",
+      "too_soon": "Después de un no, feedstone espera unos segundos antes de volver a preguntar. Inténtalo de nuevo en un momento.",
       "unknown": "La última revisión falló por un motivo inesperado. feedstone lo sigue intentando."
     }
   },

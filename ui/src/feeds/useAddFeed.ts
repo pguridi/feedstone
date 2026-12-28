@@ -12,8 +12,8 @@ type Failure =
   | { reason: "not_allowable" | ErrorCode }
   /** The search for podcasts failed. */
   | { reason: "search"; code: ErrorCode }
-  /** The user can allow this address. */
-  | { reason: "blocked"; link: string };
+  /** The user can allow this address, though not right after a refusal. */
+  | { reason: "blocked"; link: string; isTooSoon?: boolean };
 
 type State =
   | { is: "idle" | "adding" | "searching" }
@@ -49,7 +49,7 @@ export function useAddFeed(onAdded: () => void) {
 
   const messageOf = (failure: Failure): string => {
     switch (failure.reason) {
-      case "blocked": return t("feeds.blocked");
+      case "blocked": return t(failure.isTooSoon ? "feeds.adding_errors.too_soon" : "feeds.blocked");
       case "not_allowable": return t("feeds.not_allowable");
       case "search": {
         const { code } = failure;
@@ -68,11 +68,10 @@ export function useAddFeed(onAdded: () => void) {
     blocked: Failure,
   ) {
     if (state.is === "adding") return;
-    const before = state;
     setState({ is: "adding" });
     try {
       const feed = await ask(link);
-      if (!feed) return setState(before);
+      if (!feed) return setState({ is: "failed", reason: "blocked", link });
       const is = known?.some(({ id }) => id === feed.id) ? "already_added" : "added";
       setText("");
       setPodcasts(null);
@@ -85,7 +84,10 @@ export function useAddFeed(onAdded: () => void) {
       }
     } catch (error) {
       const reason = toErrorCode(error);
-      const failure = reason === "blocked_address" ? blocked : { reason };
+      const failure: Failure =
+        reason === "blocked_address" ? blocked
+        : reason === "too_soon" ? { reason: "blocked", link, isTooSoon: true }
+        : { reason };
       setState({ is: "failed", ...failure });
       if (shown() === null) {
         // Only the domain: the rest of an address can hold a secret.
