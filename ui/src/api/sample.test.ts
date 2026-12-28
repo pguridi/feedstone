@@ -426,6 +426,7 @@ test("a feed of the catalogue can be followed, and is offered again after that e
   expect(callback).toHaveBeenCalledOnce();
   expect(await api.followCatalogue(free)).toBe(0);
   expect(await api.followCatalogue(["nothing"])).toBe(0);
+  expect(callback).toHaveBeenCalledOnce();
   expect(await api.feeds()).toHaveLength(before.length + 2);
   const id = (await followed(free[0]!))!;
   expect((await api.feeds()).map((feed) => feed.id)).toContain(id);
@@ -466,7 +467,7 @@ test("a look gives at most 5 titles, and one site does not answer", async () => 
 test("three feeds stopped: one can be replaced, one not yet, and one address has another feed", async () => {
   const feeds = (await createSampleApi().feeds()).filter(({ stopped }) => stopped);
   expect(feeds.map(({ lastError, stopped }) => [lastError, stopped!.replacement !== null, stopped!.canLook])).toEqual([
-    ["gone", true, false], ["not_found", false, true], ["other_feed", false, true],
+    ["gone", true, true], ["not_found", false, true], ["other_feed", false, true],
   ]);
 });
 
@@ -514,6 +515,68 @@ test("a replacement takes the places and choices, and can be taken back", async 
   await expect(createSampleApi().replaceFeed(missing!.id, found.link)).rejects.toBe("not_found");
   const { feed: there } = await api.replaceFeed(missing!.id, found.link);
   expect(there.title).toBe(found.title);
+});
+
+test("a feed that is followed again starts anew, and only a private one stays private", async () => {
+  const api = createSampleApi();
+  const other = (await api.feeds()).find(({ lastError }) => lastError === "other_feed")!;
+  const find = async (id: string) => (await api.feeds()).find((feed) => feed.id === id);
+  await api.setFeedImportant(other.id, true);
+  // Still followed: only what stopped it is over.
+  await api.addFeed(other.site!);
+  expect(await find(other.id)).toEqual({ ...other, important: true, stopped: null, lastError: null });
+
+  const [suggestion] = (await api.catalogue()).suggestions;
+  const catalogueId = suggestion!.id;
+  await api.followCatalogue([catalogueId]);
+  const id = (await api.catalogue()).feeds.find((feed) => feed.id === catalogueId)!.followed!;
+  const fresh = await find(id);
+  const folder = await api.createFolder(null, "Mine");
+  await api.moveNode(id, folder, null);
+  await api.renameFeed(id, "My name");
+  await api.setFeedImportant(id, true);
+  await api.setFeedInterval(id, "h3");
+  await api.setFeedFullPage(id, true);
+  await api.setFeedPrivate(id, true);
+  await api.removeFeed(id);
+  expect(await api.followCatalogue([catalogueId])).toBe(1);
+  expect(await find(id)).toEqual({ ...fresh, private: true });
+  expect(outline(await api.folders())).toContainEqual({ Mine: [] });
+  expect(outline(await api.folders())).toContain(id);
+});
+
+test("a replacement gets the name, the interval and the full page of the old feed", async () => {
+  const api = createSampleApi();
+  const gone = (await api.feeds()).find(({ stopped }) => stopped?.replacement)!;
+  await api.renameFeed(gone.id, "My name");
+  await api.setFeedInterval(gone.id, "h12");
+  await api.setFeedFullPage(gone.id, true);
+  const { feed } = await api.replaceFeed(gone.id, gone.stopped!.replacement!.link);
+  expect(feed).toMatchObject({ title: "My name", named: true, interval: "h12", fullPage: true, private: false });
+  expect(feed.ownTitle).toBe(gone.stopped!.replacement!.title);
+});
+
+test.each(["old", "new"])("a replacement is private when the %s feed was", async (which) => {
+  const api = createSampleApi();
+  const gone = (await api.feeds()).find(({ stopped }) => stopped?.replacement)!;
+  const { title, link } = gone.stopped!.replacement!;
+  if (which === "old") await api.setFeedPrivate(gone.id, true);
+  else {
+    const { id } = (await api.catalogue()).feeds.find((feed) => feed.title === title)!;
+    await api.followCatalogue([id]);
+    const followed = (await api.catalogue()).feeds.find((feed) => feed.id === id)!.followed!;
+    await api.setFeedPrivate(followed, true);
+    await api.removeFeed(followed);
+  }
+  expect((await api.replaceFeed(gone.id, link)).feed.private).toBe(true);
+});
+
+test("a link that was offered for one feed does not replace another", async () => {
+  const api = createSampleApi();
+  const [gone, missing] = (await api.feeds()).filter(({ stopped }) => stopped);
+  const found = (await api.findReplacement(missing!.id))!;
+  await expect(api.replaceFeed(gone!.id, found.link)).rejects.toBe("not_found");
+  await expect(api.replaceFeed(missing!.id, gone!.stopped!.replacement!.link)).rejects.toBe("not_found");
 });
 
 test("a feed that is there already keeps its own choices when it replaces another", async () => {
