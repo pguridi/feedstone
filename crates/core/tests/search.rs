@@ -949,6 +949,37 @@ fn a_story_is_not_found_by_a_page_that_an_edit_replaced() {
     }
 }
 
+/// The newspaper's article shows its longer page alone. Another feed of the story wants full pages, for
+/// which the full text of a feed counts more, so the story shows that.
+#[test]
+fn a_story_for_a_feed_that_wants_full_pages_is_found_by_both_texts() {
+    let t = TestStore::new();
+    let news = entry(
+        t.feed("news"),
+        "news.example",
+        STORY,
+        "Morning",
+        "a giraffe",
+    );
+    let lead = t.created(news);
+    t.load(
+        lead,
+        STORY,
+        "the page is longer and has an elephant",
+        "Page",
+    );
+    let talk = t.feed("talk");
+    t.created(entry(talk, "talk.example", STORY, "Seen", "a zebra"));
+    assert!(found_both_ways(&t, "giraffe").is_empty());
+    t.store.set_feed_full_page(talk, true).unwrap();
+    let shown = t.store.article(lead).unwrap().unwrap();
+    assert!(format!("{:?}", shown.blocks).contains("giraffe"));
+    // By that, and still by what the article would show alone.
+    for text in ["giraffe", "elephant"] {
+        assert_eq!(found_both_ways(&t, text), [lead], "{text}");
+    }
+}
+
 /// Damage to the row of one feed or article, or to what names it.
 #[test]
 fn a_damaged_id_stops_neither_the_search_nor_the_index_nor_a_rename() {
