@@ -1,13 +1,21 @@
 //! When a feed stops, and how it comes back.
 
-use jiff::Timestamp;
+use std::time::Duration;
+
+use jiff::{SignedDuration, Timestamp};
 use uuid::Uuid;
 
 use super::refresh::is_paused;
 use super::{Asker, PipelineError, Refresher};
 use crate::fetch::FetchError;
+use crate::sources::SourceError;
 pub use crate::store::Sign;
-use crate::store::StoreError;
+use crate::store::{FetchState, MONTH, StoreError};
+
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+/// For how long a stopped feed is asked each day: see `next_try`. Less than three days, because each try is
+/// a little later than a day after the last.
+const TRIES: SignedDuration = SignedDuration::from_hours(3 * 24 - 1);
 
 /// What a failure says about a feed. `None` when the error does not say that it is dead: a server that has
 /// too much to do is alive, and an address is often blocked by the network of the user.
@@ -35,6 +43,28 @@ pub fn sign_of(error: &PipelineError) -> Option<Sign> {
     }
 }
 
+/// When a stopped feed is asked again after a failure: in a month, or the next day when the answer says
+/// little about the feed. That is on three days at most, and then it waits for its month again. Meanwhile
+/// `Failing::counted_at`, which no day needs any more, has the first of these tries.
+pub(super) fn next_try(state: &mut FetchState, error: &PipelineError, now: Timestamp) -> Duration {
+    let says_little = matches!(
+        error,
+        PipelineError::Fetch(FetchError::Status(429) | FetchError::Network | FetchError::Timeout)
+            | PipelineError::Source(SourceError::NotAFeed)
+    );
+    if says_little {
+        // A later time is from a clock that was ahead.
+        let first = state.failing.counted_at.map(|first| first.min(now));
+        let first = first.filter(|first| now.duration_since(*first) < MONTH / 2);
+        let first = first.unwrap_or(now);
+        state.failing.counted_at = Some(first);
+        if now.duration_since(first) < TRIES {
+            return DAY;
+        }
+    }
+    MONTH.unsigned_abs()
+}
+
 impl Refresher {
     /// Asks one stopped feed now. `accept` also takes one that seems to be another feed. One that came
     /// back meanwhile is not asked.
@@ -52,6 +82,9 @@ impl Refresher {
         }
         let link = self.store.feed(feed)?.ok_or(StoreError::NotFound)?.url;
         let asker = Asker {
+            // For its host this is no click, or trying many feeds would ask a host that wants a pause for
+            // each of them.
+            clicked: None,
             retry: Some(accept),
             ..Asker::new(&self.fetcher, &self.sources, &self.pace, &self.store)
         };

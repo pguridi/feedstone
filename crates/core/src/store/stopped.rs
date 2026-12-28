@@ -1,20 +1,22 @@
 //! Counts the days on which a feed failed.
 
 use jiff::{SignedDuration, Timestamp};
-use rusqlite::{TransactionBehavior, params};
+use rusqlite::{Connection, TransactionBehavior, params};
 use url::Url;
 use uuid::Uuid;
 
 use super::address::is_followed;
+use super::articles::title_key;
 use super::feeds::{FetchState, address, allowed_hosts, fetch_state, is_at_home, set_fetch_state};
-use super::{Id, Store, StoreError, normalize_link};
+use super::{Id, Store, StoreError, Time, normalize_link};
 use crate::extract::metadata::{is_home, without_login};
 
 /// How often a stopped feed is asked, and for how long a feed fails before it stops.
 pub(crate) const MONTH: SignedDuration = SignedDuration::from_hours(30 * 24);
 /// The least time between two days that count. Less than 24 hours, because a feed is asked at another
-/// time each day.
+/// time each day. With 410 three days are enough, so those are whole ones.
 const DAY: SignedDuration = SignedDuration::from_hours(20);
+const GONE_DAY: SignedDuration = SignedDuration::from_hours(24);
 /// On how many days a feed fails before it stops, and how many are enough when it is gone for good.
 const DAYS: u32 = 10;
 const GONE_DAYS: u32 = 3;
@@ -27,31 +29,33 @@ pub enum Sign {
     Failed,
 }
 
+/// What tells an entry of a feed from the others.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Traits<'a> {
+    pub key: &'a str,
+    pub link: Option<&'a Url>,
+    pub title: Option<&'a str>,
+    pub published: Option<Timestamp>,
+}
+
 impl Store {
     /// Counts a day of failure, at most one in 20 hours, and stops the feed when it is enough. Starts
     /// from the state that is stored now, as `fail_fetch` does and after it: a feed that works by now, or
-    /// was followed again, is not counted. Neither is one at home, whose server may be off for a holiday.
+    /// was followed again, is not counted. Neither is one at home, whose server may be off for a holiday,
+    /// nor one that has stopped.
     pub fn count_failure(&self, feed: Uuid, sign: Sign, now: Timestamp) -> Result<(), StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let Some(url) = address(&tx, feed)? else {
+        let Some(stored) = countable(&tx, feed)? else {
             return Ok(());
         };
-        if !is_followed(&tx, feed)? || is_at_home(&url, &allowed_hosts(&tx)?) {
-            return Ok(());
-        }
-        let stored = fetch_state(&tx, feed)?;
         let mut state = stored.clone();
-        if state.last_error.is_none() {
-            return Ok(());
-        }
+        let is_new_day = is_new_day(&stored, sign, now);
         let failing = &mut state.failing;
         // A later time is from a clock that was ahead.
         let past = |time: Timestamp| time.min(now);
         let since = past(failing.since.unwrap_or(now));
         let before = failing.counted_at.map(past);
-        let passed = before.map(|before| now.duration_since(before));
-        let is_new_day = passed.is_none_or(|passed| passed >= DAY);
         failing.since = Some(since);
         failing.days = failing.days.saturating_add(is_new_day.into());
         failing.gone_days = match sign {
@@ -62,8 +66,8 @@ impl Store {
         let is_dead = failing.gone_days >= GONE_DAYS
             || failing.days >= DAYS && now.duration_since(since) >= MONTH;
         // After so long a pause the clock may be wrong, so another day has to say the same.
-        let is_sure = passed.is_some_and(|passed| passed <= MONTH);
-        if state.stopped_at.is_none() && is_dead && is_sure {
+        let is_sure = before.is_some_and(|before| now.duration_since(before) <= MONTH);
+        if is_dead && is_sure {
             state.stopped_at = Some(now);
             state.next_at = Some(now + MONTH);
         }
@@ -73,6 +77,17 @@ impl Store {
             tx.commit()?;
         }
         Ok(())
+    }
+
+    /// Whether `count_failure` would count a day.
+    pub(crate) fn would_count(
+        &self,
+        feed: Uuid,
+        sign: Sign,
+        now: Timestamp,
+    ) -> Result<bool, StoreError> {
+        let state = countable(&self.conn(), feed)?;
+        Ok(state.is_some_and(|state| is_new_day(&state, sign, now)))
     }
 
     /// Changes the state that is stored now, or leaves it when `change` gives none. In one transaction,
@@ -92,31 +107,37 @@ impl Store {
         Ok(true)
     }
 
-    /// Whether the feed has an entry with one of these IDs or links, or never had any entry. A link to
-    /// the start page of a site says nothing about an entry.
-    pub fn knows_any(
-        &self,
-        feed: Uuid,
-        entries: &[(&str, Option<&Url>)],
-    ) -> Result<bool, StoreError> {
+    /// Whether the feed has one of these entries. An ID or a link alone does not tell: a feed can use an
+    /// ID again, and whoever buys a domain begins with post number 1, too. The date has to agree, or the
+    /// title when one of the two has no date, or else both the ID and the link. A link to the start page of
+    /// a site says nothing, and neither does one that is the ID.
+    pub fn knows_any(&self, feed: Uuid, entries: &[Traits<'_>]) -> Result<bool, StoreError> {
+        // `item` has an index for each, and SQLite would use only one of them for both in one query.
         let conn = self.conn();
-        let mut any = conn.prepare_cached("SELECT 1 FROM item WHERE feed_id = ?1")?;
-        if !any.exists([Id(feed)])? {
-            return Ok(true);
-        }
-        let mut by_key =
-            conn.prepare_cached("SELECT 1 FROM item WHERE feed_id = ?1 AND item_key = ?2")?;
-        let mut by_link =
-            conn.prepare_cached("SELECT 1 FROM item WHERE feed_id = ?1 AND normalized_link = ?2")?;
-        for (key, link) in entries {
-            if by_key.exists(params![Id(feed), key])? {
-                return Ok(true);
-            }
-            let link = link.filter(|link| !is_home(link));
+        let mut by_key = conn.prepare_cached(
+            "SELECT 1 FROM item WHERE feed_id = ?1 AND item_key = ?2 AND CASE
+                 WHEN published IS NOT NULL AND ?3 IS NOT NULL THEN published = ?3
+                 WHEN title_key IS NOT NULL AND ?4 IS NOT NULL THEN title_key = ?4
+                 ELSE normalized_link = ?5 END",
+        )?;
+        // All of it is in the index, because many entries may have one link.
+        let mut by_link = conn.prepare_cached(
+            "SELECT 1 FROM item WHERE feed_id = ?1 AND normalized_link = ?2 AND CASE
+                 WHEN published IS NOT NULL AND ?3 IS NOT NULL THEN published = ?3
+                 ELSE title_key = ?4 END",
+        )?;
+        for entry in entries {
+            let link = entry.link.filter(|link| !is_home(link));
             // As it is stored.
             let link = link.map(|link| normalize_link(&without_login(link.clone())));
-            // Without a link nothing is equal to it.
-            if by_link.exists(params![Id(feed), link])? {
+            let key = Url::parse(entry.key).ok().map(|key| normalize_link(&key));
+            // It says no more than the ID then.
+            let other = link.as_ref().filter(|link| key.as_ref() != Some(link));
+            let title = entry.title.and_then(title_key);
+            let date = entry.published.map(Time);
+            if by_key.exists(params![Id(feed), entry.key, date, title, other])?
+                || by_link.exists(params![Id(feed), link, date, title])?
+            {
                 return Ok(true);
             }
         }
@@ -128,4 +149,28 @@ impl Store {
         let allowed = allowed_hosts(&self.conn())?;
         Ok(move |url: &Url| is_at_home(url, &allowed))
     }
+}
+
+/// The state of a feed whose failures count: see `Store::count_failure`.
+fn countable(conn: &Connection, feed: Uuid) -> Result<Option<FetchState>, StoreError> {
+    let Some(url) = address(conn, feed)? else {
+        return Ok(None);
+    };
+    if !is_followed(conn, feed)? || is_at_home(&url, &allowed_hosts(conn)?) {
+        return Ok(None);
+    }
+    let state = fetch_state(conn, feed)?;
+    let is_failing = state.last_error.is_some() && state.stopped_at.is_none();
+    Ok(is_failing.then_some(state))
+}
+
+/// Whether a failure is on another day than the last one that counted.
+fn is_new_day(state: &FetchState, sign: Sign, now: Timestamp) -> bool {
+    let day = match sign {
+        Sign::Gone => GONE_DAY,
+        Sign::Failed => DAY,
+    };
+    let counted_at = state.failing.counted_at;
+    // A later time is from a clock that was ahead.
+    counted_at.is_none_or(|counted_at| now.duration_since(counted_at.min(now)) >= day)
 }

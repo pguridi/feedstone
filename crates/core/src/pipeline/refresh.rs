@@ -15,7 +15,7 @@ use url::Url;
 use uuid::Uuid;
 
 use super::pace::Host;
-use super::stopped::{Sign, sign_of};
+use super::stopped::{Sign, next_try, sign_of};
 use super::subscribe::Subscriber;
 use super::{
     Asker, MAX_WAIT, Pace, PipelineError, Turn, after, blocking, fetcher_for, has_come,
@@ -28,7 +28,7 @@ use crate::fetch::{FetchError, Fetcher, Request, Response};
 use crate::settings::{NOT_MEASURED, automatic};
 use crate::sources::{ParsedFeed, Sources};
 use crate::store::{
-    Failing, Feed, FeedError, FetchState, MONTH, NewItem, Saved, Store, StoreError,
+    Failing, Feed, FeedError, FetchState, NewItem, Saved, Store, StoreError, Traits,
 };
 
 /// After the first failure of a feed.
@@ -453,6 +453,10 @@ impl Refresher {
                         // Not at the end, which may be hours away.
                         blocking(|| self.settle(ended.feed, ended.start, true, &mut asks));
                     }
+                    // Not at the end, because the app may be closed before.
+                    if is_online {
+                        blocking(|| self.count(&mut asking.signs, &asks, Timestamp::now()));
+                    }
                 }
                 Ok(None) => {}
                 Err(error) => failed = Some(error),
@@ -492,8 +496,11 @@ impl Refresher {
                 signs.retain(|feed, _| !unreached.contains_key(feed));
             }
         }
-        // After `settle`, which plans the next try of a feed that stops here.
-        blocking(|| self.count(&asking.signs, &asks, Timestamp::now()));
+        blocking(|| self.count(&mut asking.signs, &asks, Timestamp::now()));
+        if is_online {
+            self.find_witness(run, &mut left, &mut asks, &mut asking, &mut teller)
+                .await?;
+        }
         let is_offline = !is_online && !unreached.is_empty();
         self.was_offline.store(is_offline, Ordering::Relaxed);
         if closed.is_none() && is_online {
@@ -505,8 +512,8 @@ impl Refresher {
 
     /// Counts this day for each feed that failed, but only while a feed on another host worked in the
     /// last hour. Without a network, or behind the login page of a hotel, none does. One at home is no
-    /// witness, because it works without the network outside.
-    fn count(&self, signs: &HashMap<Uuid, (Host, Sign)>, asks: &Asks, now: Timestamp) {
+    /// witness, because it works without the network outside. Those without a witness stay in `signs`.
+    fn count(&self, signs: &mut HashMap<Uuid, (Host, Sign)>, asks: &Asks, now: Timestamp) {
         if signs.is_empty() {
             return;
         }
@@ -518,12 +525,77 @@ impl Refresher {
             worked.filter(|(_, (url, time))| is_recent(*time, now, WITNESS) && !is_at_home(url));
         // One of two is always on another host.
         let witnesses: Vec<_> = witnesses.map(|(host, _)| host).take(2).collect();
-        for (&feed, (host, sign)) in signs {
-            if witnesses.iter().any(|witness| *witness != host) {
+        signs.retain(|feed, (host, sign)| {
+            let has_witness = witnesses.iter().any(|witness| *witness != host);
+            if has_witness {
                 // Another day will count, if this one cannot be saved.
-                let _ = self.store.count_failure(feed, *sign, now);
+                let _ = self.store.count_failure(*feed, *sign, now);
+            }
+            !has_witness
+        });
+    }
+
+    /// Asks up to three feeds that worked before, one after the other, while a failure would add a day and
+    /// has no witness. Otherwise a dead feed that is never due together with another one would never stop.
+    async fn find_witness(
+        &self,
+        run: Run,
+        left: &mut Left,
+        asks: &mut Asks,
+        asking: &mut Asking,
+        teller: &mut Teller<impl Fn()>,
+    ) -> Result<(), StoreError> {
+        for _ in 0..PROBES {
+            // Whoever waits for the turn asks others, which may be witnesses.
+            if !run.is_next(&self.requested.borrow()) {
+                break;
+            }
+            let Some(next) = blocking(|| self.witness(run.asked, asks, &asking.signs))? else {
+                break;
+            };
+            self.start(next, asks, asking, run, false);
+            if let Some(ended) = asking.ended(left, asks, teller).await?
+                && !ended.reached
+            {
+                blocking(|| self.settle(ended.feed, ended.start, true, asks));
+            }
+            blocking(|| self.count(&mut asking.signs, asks, Timestamp::now()));
+        }
+        Ok(())
+    }
+
+    /// A feed to ask for one of these that failed.
+    fn witness(
+        &self,
+        asked: Instant,
+        asks: &Asks,
+        signs: &HashMap<Uuid, (Host, Sign)>,
+    ) -> Result<Option<Next>, StoreError> {
+        let now = Timestamp::now();
+        let mut hosts = HashSet::new();
+        for (feed, (host, sign)) in signs {
+            if !hosts.contains(host) && self.store.would_count(*feed, *sign, now)? {
+                hosts.insert(host);
             }
         }
+        if hosts.is_empty() {
+            return Ok(None);
+        }
+        let is_at_home = self.store.homes()?;
+        let mut others = self.states()?.filter(|(feed, state)| {
+            let host = Host::of(&feed.url);
+            has_worked(state)
+                && state.last_error.is_none()
+                && asks.is_left(feed.id, asked)
+                && hosts.iter().any(|dead| **dead != host)
+                && !is_at_home(&feed.url)
+                && self.is_free(feed, state, now, None)
+        });
+        Ok(others.next().map(|(feed, _)| Next {
+            feed,
+            kind: Kind::Again,
+            is_unchecked: false,
+        }))
     }
 
     /// Plans the next try soon for a feed that was not reached, if the network may be the reason.
@@ -875,7 +947,7 @@ impl Asker<'_> {
         if let Err(error) = &refreshed
             && !is_kept
         {
-            s.fail_fetch(feed, &state, |now| failed(now, error.into(), asked))?;
+            s.fail_fetch(feed, &state, |now| failed(now, error, asked))?;
         }
         refreshed.map(Some)
     }
@@ -897,10 +969,12 @@ impl Asker<'_> {
         if settled == feed {
             return save_feed(feed, started, parsed, &answer, self.store);
         }
-        // That one may have stopped. By now it has the entries of both.
+        // That one may have stopped. By now it has the entries of both. When the user has just followed the
+        // address that leads there, that is the answer already.
+        let is_new = started.interval.is_none() && started.stopped_at.is_none();
         let started = self.store.fetch_state(settled)?;
-        if let Err(error) = self.check_known(settled, &started, &parsed) {
-            let end = |now| failed(now, (&error).into(), None);
+        if !is_new && let Err(error) = self.check_known(settled, &started, &parsed) {
+            let end = |now| failed(now, &error, None);
             self.store.fail_fetch(settled, &started, end)?;
             return Err(error);
         }
@@ -919,7 +993,12 @@ impl Asker<'_> {
             return Ok(());
         }
         let entries = parsed.items.iter();
-        let entries = entries.map(|item| (item.key.as_str(), item.link.as_ref()));
+        let entries = entries.map(|item| Traits {
+            key: &item.key,
+            link: item.link.as_ref(),
+            title: item.metadata.title.as_ref().map(|title| &*title.value),
+            published: item.metadata.published.as_ref().map(|date| date.value.at),
+        });
         let entries: Vec<_> = entries.collect();
         blocking(|| {
             // The user may have followed the feed again meanwhile.
@@ -1106,17 +1185,17 @@ fn worked(state: FetchState, wait: Duration, asked: Option<Duration>) -> FetchSt
 }
 
 /// The state after a fetch that failed: how often in a row, why, and when to try again. That is in 30
-/// minutes, doubled for each failure after the first, or in a month when the feed is stopped. A server
-/// can ask for more. The days on which it failed are counted elsewhere: see `Refresher::count`.
-fn failed(state: FetchState, error: FeedError, asked: Option<Duration>) -> FetchState {
+/// minutes, doubled for each failure after the first, or later when the feed is stopped: see `next_try`. A
+/// server can ask for more. The days on which it failed are counted elsewhere: see `Refresher::count`.
+fn failed(mut state: FetchState, error: &PipelineError, asked: Option<Duration>) -> FetchState {
     let doublings = state.failures.min(10);
     let wait = match state.stopped_at {
-        Some(_) => MONTH.unsigned_abs(),
+        Some(_) => next_try(&mut state, error, Timestamp::now()),
         None => FAILURE_WAIT * 2_u32.pow(doublings),
     };
     FetchState {
         failures: state.failures.saturating_add(1),
-        last_error: Some(error),
+        last_error: Some(error.into()),
         next_at: Some(after(
             wait.max(asked.unwrap_or_default()),
             longest_wait(&state),
@@ -1221,8 +1300,8 @@ mod tests {
                 worked,
                 ..Asks::default()
             };
-            let signs = HashMap::from([(feed, (Host::of(&dead), Sign::Failed))]);
-            refresher.count(&signs, &asks, now);
+            let mut signs = HashMap::from([(feed, (Host::of(&dead), Sign::Failed))]);
+            refresher.count(&mut signs, &asks, now);
             let state = store.fetch_state(feed).unwrap();
             assert_eq!(state.failing.days, days, "{name} {minutes}");
         }

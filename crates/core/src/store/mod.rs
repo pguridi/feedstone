@@ -48,7 +48,7 @@ pub use feeds::{Failing, Feed, FeedError, FeedInfo, FeedOptions, FetchState, Sto
 pub use folders::{Added, NewFeed, Node, Outline, RemovedFolder};
 pub use lists::ListId;
 pub(crate) use stopped::MONTH;
-pub use stopped::Sign;
+pub use stopped::{Sign, Traits};
 
 /// How long `open` waits for another process that is creating the database. The same as the wait
 /// of `rusqlite` for any other lock.

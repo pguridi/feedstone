@@ -1480,10 +1480,12 @@ async fn stop(site: &Site, feed: Uuid) -> FetchState {
 
 #[tokio::test]
 async fn a_success_clears_what_was_counted() {
-    let (site, feed) = Site::subscribed(&rss("")).await;
+    // A stopped feed comes back with an entry that is known.
+    let old = rss("<item><title>Old</title><guid>1</guid></item>");
+    let (site, feed) = Site::subscribed(&old).await;
     // "Not changed" is no success of a feed that stopped: see `a_304_does_not_bring_it_back`.
     for (works, is_stopped) in [
-        (feed_response(&rss("")), true),
+        (feed_response(&old), true),
         (ResponseTemplate::new(304), false),
     ] {
         let mut state = stop(&site, feed).await;
