@@ -102,7 +102,7 @@ where
         let host = url(&item).host_str().unwrap_or_default().to_owned();
         hosts.entry(host).or_default().push((at, item));
     }
-    let fetcher = Arc::new(Fetcher::new(HashSet::new()).https_only(TIMEOUT));
+    let fetcher = Arc::new(fetcher());
     let turns = Arc::new(Semaphore::new(AT_ONCE));
     let mut tasks = JoinSet::new();
     for items in hosts.into_values() {
@@ -121,17 +121,51 @@ where
     results.into_iter().map(|(_, result)| result).collect()
 }
 
+/// Why there is no good answer.
+#[derive(Debug, PartialEq)]
+enum Problem {
+    /// The site is there but does not want to answer this computer, or not now.
+    Refused(u16),
+    Failed(String),
+}
+
+impl From<String> for Problem {
+    fn from(why: String) -> Problem {
+        Problem::Failed(why)
+    }
+}
+
+impl std::fmt::Display for Problem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Problem::Refused(status) => write!(f, "status {status}"),
+            Problem::Failed(why) => f.write_str(why),
+        }
+    }
+}
+
+/// The fetcher of the app, which takes no http here.
+fn fetcher() -> Fetcher {
+    Fetcher::new(HashSet::new()).https_only(TIMEOUT)
+}
+
 /// Asks once more when there was no answer, because one lost connection says little.
-async fn get(fetcher: &Fetcher, request: Request) -> Result<Response, String> {
+async fn get(fetcher: &Fetcher, request: Request) -> Result<Response, Problem> {
     let mut answer = fetcher.get(request.clone()).await;
     if matches!(answer, Err(FetchError::Timeout | FetchError::Network)) {
         tokio::time::sleep(BEFORE_RETRY).await;
         answer = fetcher.get(request).await;
     }
     let response = answer.map_err(|error| error.to_string())?;
-    match response.status {
-        200..300 => Ok(response),
-        status => Err(format!("status {status}")),
+    check_status(response.status)?;
+    Ok(response)
+}
+
+fn check_status(status: u16) -> Result<(), Problem> {
+    match status {
+        200..300 => Ok(()),
+        401 | 403 | 429 | 500.. => Err(Problem::Refused(status)),
+        _ => Err(Problem::Failed(format!("status {status}"))),
     }
 }
 
@@ -152,19 +186,19 @@ enum Answer {
     NoFeed(Vec<Url>),
 }
 
-async fn ask(fetcher: &Fetcher, feed: &Url) -> Result<Answer, String> {
+async fn ask(fetcher: &Fetcher, feed: &Url) -> Result<Answer, Problem> {
     let plan = Sources::built_in().of(feed).plan(feed);
     let response = get(fetcher, plan).await?;
     let feed = feed.clone();
     let answer = tokio::task::spawn_blocking(move || read(&feed, &response, Timestamp::now()));
-    answer.await.map_err(|_| "it broke the parser".to_owned())
+    Ok(answer.await.map_err(|_| "it broke the parser".to_owned())?)
 }
 
 /// Like [`ask`], for an address that must be a feed.
-async fn ask_feed(fetcher: &Fetcher, feed: &Url) -> Result<Reading, String> {
+async fn ask_feed(fetcher: &Fetcher, feed: &Url) -> Result<Reading, Problem> {
     match ask(fetcher, feed).await? {
-        Answer::Feed(reading) => *reading,
-        Answer::NoFeed(_) => Err("not a feed".to_owned()),
+        Answer::Feed(reading) => Ok((*reading)?),
+        Answer::NoFeed(_) => Err("not a feed".to_owned().into()),
     }
 }
 
@@ -229,6 +263,8 @@ enum State {
     Moved(Url),
     /// It answers, but nothing new came for longer than its rhythm allows.
     Stopped(Timestamp),
+    /// Says nothing about the feed, so it never counts as a failure.
+    Refused(u16),
     Dead(String),
 }
 
@@ -245,6 +281,11 @@ impl Checked {
     }
 }
 
+/// Whether so many failed that the reason is probably the network of this computer.
+fn is_our_network(failed: usize, all: usize) -> bool {
+    failed * MANY > all
+}
+
 async fn check(options: Options) -> Result<(), Failure> {
     let checked = for_each_host(
         feeds().to_vec(),
@@ -254,7 +295,7 @@ async fn check(options: Options) -> Result<(), Failure> {
     .await;
     let today = Timestamp::now().strftime("%Y-%m-%d").to_string();
     let failed: Vec<_> = checked.iter().filter(|checked| checked.failed()).collect();
-    let counts = failed.len() * MANY <= checked.len();
+    let counts = !is_our_network(failed.len(), checked.len());
 
     let mut removed = BTreeSet::new();
     if let Some(file) = options.history.filter(|_| counts) {
@@ -263,8 +304,7 @@ async fn check(options: Options) -> Result<(), Failure> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => History::new(),
             Err(error) => return Err(error.into()),
         };
-        let failed = failed.iter().map(|checked| checked.feed.id.as_str());
-        let mut history = remember(old, failed, &today);
+        let mut history = remember(old, &checked, &today);
         if let Some(days) = options.remove_after {
             removed = take_dead(&mut history, days);
             if !removed.is_empty() {
@@ -286,12 +326,16 @@ async fn check(options: Options) -> Result<(), Failure> {
         failed.len(),
         removed.len()
     );
+    if !counts {
+        return Err("more than a quarter of the feeds failed".into());
+    }
     Ok(())
 }
 
 async fn visit(fetcher: &Fetcher, feed: CatalogueFeed) -> Checked {
     let (state, differs) = match ask_feed(fetcher, &feed.url).await {
-        Err(why) => (State::Dead(why), None),
+        Err(Problem::Refused(status)) => (State::Refused(status), None),
+        Err(Problem::Failed(why)) => (State::Dead(why), None),
         Ok(reading) => {
             let mut other = vec![];
             if let Some(rhythm) = reading.rhythm.filter(|rhythm| *rhythm != feed.rhythm) {
@@ -326,15 +370,22 @@ fn without_query(url: &Url) -> &str {
     &url[..url::Position::AfterPath]
 }
 
-/// Adds today to the feeds that failed, and forgets all others.
-fn remember<'a>(mut old: History, failed: impl Iterator<Item = &'a str>, today: &str) -> History {
-    failed
-        .map(|id| {
-            let mut days = old.remove(id).unwrap_or_default();
+/// Adds today to the feeds that failed, and forgets those that are good. A refusal changes nothing.
+fn remember(mut old: History, checked: &[Checked], today: &str) -> History {
+    let mut history = History::new();
+    for checked in checked {
+        let id = &checked.feed.id;
+        let mut days = old.remove(id).unwrap_or_default();
+        if checked.failed() {
             days.insert(today.to_owned());
-            (id.to_owned(), days)
-        })
-        .collect()
+        } else if !matches!(checked.state, State::Refused(_)) {
+            continue;
+        }
+        if !days.is_empty() {
+            history.insert(id.clone(), days);
+        }
+    }
+    history
 }
 
 /// Takes out the feeds that failed on at least so many days.
@@ -392,6 +443,13 @@ fn report(checked: &[Checked], removed: &BTreeSet<String>, today: &str, counts: 
         State::Dead(why) => Some(why.clone()),
         _ => None,
     });
+    section(
+        "Refused, which counts for nothing",
+        &|checked| match checked.state {
+            State::Refused(status) => Some(format!("status {status}")),
+            _ => None,
+        },
+    );
     section("Stopped", &|checked| match checked.state {
         State::Stopped(newest) => Some(format!("nothing since {}", newest.strftime("%Y-%m-%d"))),
         _ => None,
@@ -449,7 +507,7 @@ async fn candidate(fetcher: &Fetcher, link: Url) -> Candidate {
         Err(error) => {
             return Candidate {
                 asked,
-                error: Some(error),
+                error: Some(error.to_string()),
                 ..Candidate::default()
             };
         }
@@ -502,12 +560,12 @@ async fn candidate(fetcher: &Fetcher, link: Url) -> Candidate {
 }
 
 /// Reads the feed at an address, or the first good one that the page there names.
-async fn find(fetcher: &Fetcher, link: Url) -> Result<(Url, Reading), String> {
+async fn find(fetcher: &Fetcher, link: Url) -> Result<(Url, Reading), Problem> {
     let named = match ask(fetcher, &link).await? {
         Answer::Feed(reading) => return Ok((link, (*reading)?)),
         Answer::NoFeed(named) => named,
     };
-    let mut error = "no feed found".to_owned();
+    let mut error = Problem::Failed("no feed found".to_owned());
     for feed in named.into_iter().take(MAX_FOUND) {
         match ask_feed(fetcher, &feed).await {
             Ok(reading) => return Ok((feed, reading)),
@@ -524,7 +582,9 @@ async fn words_of_page(fetcher: &Fetcher, url: Url) -> Result<usize, String> {
         etag: None,
         last_modified: None,
     };
-    let page = get(fetcher, request).await?;
+    let page = get(fetcher, request)
+        .await
+        .map_err(|error| error.to_string())?;
     let found =
         tokio::task::spawn_blocking(move || extract(&page.body, &page.final_url, Mode::Both));
     let found = found.await.map_err(|_| "the page broke the parser")?;
@@ -541,6 +601,7 @@ fn short(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use feedstone_core::catalogue::FEEDS;
+    use feedstone_core::sources::{FeedSource, Source};
 
     use super::*;
 
@@ -597,6 +658,14 @@ mod tests {
         state(feed, &reading(response).unwrap().unwrap(), now())
     }
 
+    fn checked(state: State) -> Checked {
+        Checked {
+            feed: first_feed(),
+            state,
+            differs: None,
+        }
+    }
+
     fn ids(ids: &[&str]) -> BTreeSet<String> {
         ids.iter().map(|id| (*id).to_owned()).collect()
     }
@@ -632,13 +701,42 @@ mod tests {
         let future = item("28").replace("2026", "2999");
         assert_eq!(reading(&rss(&future)).unwrap().err().unwrap(), "no dates");
         assert!(reading(&rss("")).unwrap().is_err());
-        let empty = "<item><pubDate>27 Dec 2026 10:00:00 GMT</pubDate></item>".repeat(3);
-        assert!(!matches!(reading(&rss(&empty)), Some(Ok(_))));
+        let empty = "<item><pubDate>27 Dec 2026 10:00:00 GMT</pubDate></item>";
+        assert!(!matches!(reading(&rss(&empty.repeat(3))), Some(Ok(_))));
+        let half = item("27") + empty;
+        assert!(reading(&rss(&half)).unwrap().is_err());
+    }
+
+    #[test]
+    fn a_refusal_is_no_failure() {
+        for status in [401, 403, 429, 500, 503] {
+            assert_eq!(check_status(status), Err(Problem::Refused(status)));
+        }
+        for status in [304, 404, 410] {
+            assert!(matches!(check_status(status), Err(Problem::Failed(_))));
+        }
+        assert_eq!(check_status(200), Ok(()));
+        assert!(!checked(State::Refused(403)).failed());
+    }
+
+    #[tokio::test]
+    async fn http_is_not_asked() {
+        let plan = FeedSource.plan(&"http://one.example/feed".parse().unwrap());
+        let answer = fetcher().get(plan).await;
+        assert!(matches!(answer, Err(FetchError::BadScheme)));
+    }
+
+    #[test]
+    fn more_than_a_quarter_is_our_network() {
+        assert!(!is_our_network(0, 8));
+        assert!(!is_our_network(2, 8));
+        assert!(is_our_network(3, 8));
     }
 
     #[test]
     fn days_of_failure_add_up_until_a_good_answer() {
-        let failed = |old, day| remember(old, ["one"].into_iter(), day);
+        let after = |state, old, day| remember(old, &[checked(state)], day);
+        let failed = |old, day| after(State::Dead("gone".to_owned()), old, day);
         let history = failed(History::new(), "2026-12-01");
         // The same day counts once.
         let history = failed(failed(history, "2026-12-08"), "2026-12-08");
@@ -647,8 +745,9 @@ mod tests {
             History::from([("one".to_owned(), ids(&["2026-12-01", "2026-12-08"]))])
         );
         assert_eq!(take_dead(&mut history.clone(), 3), ids(&[]));
-        let good = remember(history.clone(), [].into_iter(), "2026-12-15");
-        assert!(good.is_empty());
+        assert!(after(State::Good, history.clone(), "2026-12-15").is_empty());
+        let refused = after(State::Refused(403), history.clone(), "2026-12-15");
+        assert_eq!(refused, history);
         let mut history = failed(history, "2026-12-15");
         assert_eq!(take_dead(&mut history, 3), ids(&["one"]));
         assert!(history.is_empty());
@@ -662,7 +761,11 @@ mod tests {
         let last = without(LINES, &ids(&["two"])).unwrap();
         assert_eq!(last, format!("[\n{}\n]\n", lines[1].trim_end_matches(',')));
         assert!(without(LINES, &ids(&["three"])).is_err());
-        assert_eq!(without(FEEDS, &ids(&[])).unwrap(), FEEDS);
+        // Git on Windows may end the lines of a file with \r\n.
+        let feeds = FEEDS.replace("\r\n", "\n");
+        for text in [feeds.clone(), feeds.replace('\n', "\r\n")] {
+            assert_eq!(without(&text, &ids(&[])).unwrap(), feeds);
+        }
     }
 
     #[test]

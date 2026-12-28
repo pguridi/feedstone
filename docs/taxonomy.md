@@ -8,7 +8,7 @@ The catalogue uses it now (`docs/catalogue.md`). In phase 2 it is also the fixed
 
 - **Two levels, never more.** A topic below the first level is a topic like any other: an article about Rust gets `rust`, and shows up under Programming because of that.
 - **IDs are English and never change.** Labels will be stored under them. A name or a definition may be improved. A topic that is no longer wanted is left out of new choices, and its ID is not used again for something else.
-- **A new topic needs enough to read.** Add one when several feeds in more than one language would have it as their main topic, or many articles each week. Until then a tag is enough.
+- **A new topic needs enough to read.** Add one when several feeds in more than one language would have it as their main topic, or many articles each week. Until then a tag is enough. Several topics of today have only one feed: they are looked at again before the first label is stored, because after that their IDs stay.
 - **Topics know no language and no place.** A post in Portuguese about Go gets `go`. Local news gets `news`, and the country stands in its own field.
 - **A topic is about the subject.** What kind of text it is (a review, an interview, a podcast), how good it is, and which side it takes are not topics.
 
@@ -18,7 +18,7 @@ A feed or an article has one main topic, and at most two more.
 
 1. Ask what it is about for the person who reads it, not what the author's profession is or what the site is called.
 2. Take the narrow topic when most of it fits. Take the one above when it spreads over several.
-3. Add another topic only when somebody who follows that topic would want this too.
+3. Add another topic only when somebody who follows that topic would want this too. The one above the main topic is never added: it follows from it.
 4. When two fit equally well, the more unusual one goes first: it says more.
 
 Doubtful cases:
@@ -306,7 +306,7 @@ In the order in which they are shown. The definitions are in English because the
 | ID | English | Spanish | Portuguese | Definition |
 |---|---|---|---|---|
 | `transport` | Transport | Transporte | Transporte | How people and goods move. |
-| `cars` | Cars | Coches | Carros | New and old cars, driving and the car industry. |
+| `cars` | Cars | Automóviles | Carros | New and old cars, driving and the car industry. |
 | `motorcycles` | Motorcycles | Motos | Motos | Motorcycles, riding and building them. |
 | `aviation` | Aviation | Aviación | Aviação | Aircraft, airlines and airports. |
 | `trains` | Trains | Trenes | Trens | Railways and metros. |

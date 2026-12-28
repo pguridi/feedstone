@@ -3,11 +3,14 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use feedstone_core::catalogue::{CatalogueFeed, FEEDS, TOPICS, Texts, Topic, feeds, topics};
+use feedstone_core::catalogue::{
+    CatalogueFeed, FEEDS, Rhythm, TOPICS, Texts, Topic, feeds, topics,
+};
 use feedstone_core::settings::ReadingLanguage;
 use feedstone_core::sources::{Resolution, Sources, looks_private};
 use feedstone_core::starter;
 use feedstone_core::store::normalize_link;
+use jiff::SignedDuration;
 use url::Url;
 
 const LANGUAGES: [ReadingLanguage; 3] = [
@@ -16,6 +19,17 @@ const LANGUAGES: [ReadingLanguage; 3] = [
     ReadingLanguage::Pt,
 ];
 const MAX_BYTES: usize = 400_000;
+/// Of ISO 3166-1.
+const COUNTRIES: &str = "AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL \
+BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM \
+DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY \
+HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC \
+LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE \
+NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD \
+SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA \
+UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW";
+/// How many feeds of a first-level topic are offered on the first run in one language.
+const MAX_FIRST_RUN: usize = 4;
 
 /// The first level above each topic, which is itself for a topic of the first level.
 fn first_levels() -> BTreeMap<String, String> {
@@ -43,7 +57,13 @@ fn assert_line(text: &str, max: usize, of: &str) {
         "{of}: {text}"
     );
     assert_eq!(text, text.trim(), "{of}");
-    assert!(!text.contains(['<', '>', '\n', '\t']), "{of}: {text}");
+    // The last ones are invisible, and some of them turn the text around.
+    let is_bad = |c: char| {
+        c.is_control()
+            || matches!(c, '<' | '>' | '\u{ad}' | '\u{61c}' | '\u{feff}')
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}')
+    };
+    assert!(!text.contains(is_bad), "{of}: {text:?}");
     assert!(!text.contains("http"), "{of}: {text}");
 }
 
@@ -112,21 +132,30 @@ fn the_topics_of_the_starter_lists_are_there() {
 #[test]
 fn each_feed_is_there_once_and_has_known_topics() {
     let topics = first_levels();
+    let countries: HashSet<_> = COUNTRIES.split_whitespace().collect();
+    let mut places = HashSet::new();
     let (mut ids, mut titles, mut addresses) = (HashSet::new(), HashSet::new(), HashSet::new());
     for feed in feeds() {
         assert!(is_id(&feed.id), "{}", feed.id);
         assert_line(&feed.title, 60, &feed.id);
         assert_texts(&feed.description, 120, &feed.id);
+        let Texts { en, es, pt } = &feed.description;
+        assert!(en != es && en != pt, "{} is not translated", feed.id);
         assert!((1..=3).contains(&feed.topics.len()), "{}", feed.id);
         let different: HashSet<_> = feed.topics.iter().collect();
         assert_eq!(different.len(), feed.topics.len(), "{}", feed.id);
         for topic in &feed.topics {
             assert!(topics.contains_key(topic), "{}: {topic}", feed.id);
         }
+        // It follows from the main topic.
+        let main = &feed.topics[0];
+        assert!(!feed.topics[1..].contains(&topics[main]), "{}", feed.id);
         if let Some(country) = &feed.country {
-            let is_code = country.len() == 2 && country.chars().all(|c| c.is_ascii_uppercase());
-            assert!(is_code, "{}: {country}", feed.id);
+            assert!(countries.contains(&**country), "{}: {country}", feed.id);
         }
+        // Probably the same feed at another address of the site.
+        let place = (&feed.site, feed.language, main);
+        assert!(places.insert(place), "{} is there twice", feed.site);
         // The same feed behind another way to write its address.
         let address = feed.url.as_str().trim_start_matches("https://");
         let address = address.trim_start_matches("www.").trim_end_matches('/');
@@ -213,15 +242,33 @@ fn each_first_level_has_feeds_in_each_language() {
     let first_levels = first_levels();
     for topic in first_levels.values().collect::<HashSet<_>>() {
         for language in LANGUAGES {
-            let mut of_both = feeds().iter().filter(|feed| {
+            let of_both = feeds().iter().filter(|feed| {
                 feed.language == language && first_levels[&feed.topics[0]] == *topic
             });
             assert!(of_both.clone().count() >= 2, "{topic} in {language:?}");
+            let first_run = of_both.filter(|feed| feed.first_run).count();
             assert!(
-                of_both.any(|feed| feed.first_run),
-                "{topic} in {language:?}"
+                (1..=MAX_FIRST_RUN).contains(&first_run),
+                "{topic} in {language:?}: {first_run} on the first run"
             );
         }
+    }
+}
+
+/// With a wrong limit the tool would call a good feed dead.
+#[test]
+fn a_feed_may_miss_some_posts_before_it_counts_as_stopped() {
+    for (hours, rhythm) in [
+        (3, Rhythm::ManyDaily),
+        (24, Rhythm::Daily),
+        (7 * 24, Rhythm::Weekly),
+        (30 * 24, Rhythm::Monthly),
+        (90 * 24, Rhythm::Rarely),
+    ] {
+        let gap = SignedDuration::from_hours(hours);
+        assert_eq!(Rhythm::of(gap), rhythm);
+        assert!(rhythm.longest_silence() >= gap * 4, "{rhythm:?}");
+        assert!(rhythm.longest_silence() >= SignedDuration::from_hours(10 * 24));
     }
 }
 
