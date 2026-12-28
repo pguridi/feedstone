@@ -135,6 +135,14 @@ impl Store {
         let site = site.filter(|site| !is_address_of(site, url));
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let known: Option<Id> = tx
+            .query_row(
+                "SELECT id FROM feed WHERE url = ?1",
+                [url.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let before = known.map(|feed| title_of(&tx, feed.0)).transpose()?;
         let feed: Id = tx.query_row(
             "INSERT INTO feed (id, url, title, site) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (url) DO UPDATE SET title = excluded.title, site = excluded.site
@@ -148,7 +156,10 @@ impl Store {
             |row| row.get(0),
         )?;
         start_subscription(&tx, feed.0)?;
-        search::renamed(&tx, feed.0)?;
+        // It takes a while for a feed with many articles.
+        if before.is_some() && before != Some(title_of(&tx, feed.0)?) {
+            search::renamed(&tx, feed.0)?;
+        }
         tx.commit()?;
         Ok(feed.0)
     }
@@ -216,6 +227,7 @@ impl Store {
             .collect();
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let before = title_of(&tx, id).optional()?;
         change_subscription(
             &tx,
             "UPDATE subscription SET
@@ -223,7 +235,9 @@ impl Store {
              WHERE feed_id = ?1 AND deleted_at IS NULL",
             params![Id(id), Time(Timestamp::now()), name],
         )?;
-        search::renamed(&tx, id)?;
+        if before != Some(title_of(&tx, id)?) {
+            search::renamed(&tx, id)?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -459,6 +473,27 @@ pub(super) fn own_title(title: &str, url: &Url) -> String {
         title => title,
     }
     .to_owned()
+}
+
+/// What the lists call a feed, as in `FeedInfo::title`. From the columns `name`, `title` and `url`.
+pub(super) fn shown_title(row: &Row) -> rusqlite::Result<String> {
+    if let Some(name) = or_missing(row, "name")? {
+        return Ok(name);
+    }
+    let title: String = or_missing(row, "title")?.unwrap_or_default();
+    Ok(match or_missing(row, "url")? {
+        Some(Link(url)) => own_title(&title, &url),
+        None => title,
+    })
+}
+
+/// `shown_title` of one feed.
+pub(super) fn title_of(conn: &Connection, id: Uuid) -> rusqlite::Result<String> {
+    conn.prepare_cached(
+        "SELECT url, title, name FROM feed LEFT JOIN subscription ON feed_id = feed.id
+         WHERE feed.id = ?1",
+    )?
+    .query_row([Id(id)], shown_title)
 }
 
 /// From the column `private`, which is null until the user decides.
