@@ -128,7 +128,7 @@ Outside plugins are not loaded in v1. **[call]** The plan for them:
 - All feeds together may add 2 GB in 24 hours, and then 250 KB each. At most 2 requests for feeds and pages at a time go to one host; images are not counted. **[call]**
 - One feed may add at most 50 MB in 24 hours, counting all that is stored of its entries. What is above that comes in later, and nothing is deleted. **[call]**
 - Respect ETag, Last-Modified and Retry-After. arXiv: one request per 3 seconds. **[call]**
-- How often feeds are checked is a setting: "Automatic" by default, or a fixed interval, and each feed can have its own. Automatic adapts to how often a feed posts, between 15 minutes and 24 hours. A pause that a server asks for and the backoff after failures always win. The feed shows the interval in use.
+- How often feeds are checked is a setting: "Automatic" by default, or a fixed interval, and each feed can have its own. Automatic adapts to how often a feed posts, between 15 minutes and 24 hours. A pause that a server asks for and the backoff after failures always win. The row of a feed shows only an interval that was chosen for it. Its menu says what is in use, such as "As in the app (automatic, now every 30 minutes)".
 - YouTube feeds hold about 15 items and sometimes return 404, so retry before showing an error. This waits for YouTube as a source, which is paused.
 - Substack's terms ban scraping, so only its feed is used; full-page fetching is off there.
 - OPML import and export, with folders as deep as the file has them, up to 32 levels. This is v1's only sharing feature.
@@ -188,6 +188,8 @@ The central rule: **facts about an article and facts about the user live in sepa
 - Database migrations run in a transaction after an automatic backup. Two backups are kept: the one just made and the highest other one. **[call]**
 
 **Search:** full-text in v1 behind an interface. It uses the trigram tokenizer so Japanese and Chinese work, with a slower fallback for terms under three characters. **[call]** Vectors are stored as BLOBs in a normal table and scanned straight from SQLite in Rust. Measured at 40 ms for 100,000 articles with 384 dimensions. Storing them as 8-bit integers is faster and smaller, but its scale must first be chosen from real vectors.
+
+While old articles wait to be indexed, a search can answer with empty pages that have a next one. The screen asks for the next one by itself and says "Still searching". It says that nothing was found only after the last page. A new text or leaving the screen ends it, and coming back goes on. News that arrives meanwhile is loaded once at its end, because a search that began again each time would never get there.
 
 ## 9. Labels and ranking
 
