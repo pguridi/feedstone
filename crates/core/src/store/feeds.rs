@@ -131,7 +131,8 @@ pub struct FetchState {
 
 impl Store {
     /// Subscribes to a feed. One with the same address is kept, with the new title and site. One
-    /// that was removed starts anew: only `restore_feed` keeps its places and what was chosen for it.
+    /// that was removed starts anew, but private if it was: only `restore_feed` keeps its places and
+    /// all that was chosen for it.
     pub fn add_feed(&self, url: &Url, title: &str, site: Option<&Url>) -> Result<Uuid, StoreError> {
         let site = site.and_then(|site| shown_site(site, url));
         let mut conn = self.conn();
@@ -339,7 +340,7 @@ impl Store {
                 title: name.unwrap_or_else(|| own_title.clone()),
                 own_title,
                 // Not needed to show the feed, so a damaged one counts as none.
-                site: or_missing(row, "site")?.map(|Link(link)| link),
+                site: or_missing(row, "site")?.and_then(|Link(site)| shown_site(&site, &feed.url)),
                 important: row.get("important")?,
                 private: is_private(row, &feed.url)?,
                 full_page: row.get("full_page")?,
@@ -410,7 +411,8 @@ impl Store {
 }
 
 /// Subscribes to a stored feed. One that was removed starts anew, without its places and what was
-/// chosen for it. One that is present stays as it is, and the answer is false.
+/// chosen for it. Only a private one stays private, or an export would show it to others without a
+/// word. One that is present stays as it is, and the answer is false.
 pub(super) fn start_subscription(tx: &Transaction, feed: Uuid) -> rusqlite::Result<bool> {
     let now = Time(Timestamp::now());
     let starts = tx.execute(
@@ -422,7 +424,7 @@ pub(super) fn start_subscription(tx: &Transaction, feed: Uuid) -> rusqlite::Resu
              device_id = excluded.device_id,
              deleted_at = NULL,
              important = 0,
-             private = NULL,
+             private = nullif(private, 0),
              full_page = 0,
              name = NULL,
              check_interval = NULL
@@ -453,10 +455,12 @@ pub(super) fn change_subscription(
     }
 }
 
-/// The site of a feed as it is stored and shown, without its login. `None` for one that is only an
+/// The site of a feed as it is stored and shown, without its login and the part after `#`, which can
+/// be a token. Also for one that is stored, because older versions of the app kept all. `None` for one that is only an
 /// address of the feed itself, or may hold a secret.
 pub(crate) fn shown_site(site: &Url, feed: &Url) -> Option<Url> {
-    let site = without_login(site.clone());
+    let mut site = without_login(site.clone());
+    site.set_fragment(None);
     (!is_spelling_of(&site, feed) && !looks_private(&site)).then_some(site)
 }
 

@@ -297,14 +297,15 @@ fn a_restored_feed_has_its_choices_and_one_added_again_starts_anew() {
     t.store.remove_feed(feed).unwrap();
     assert_eq!(t.store.tree().unwrap(), []);
     t.feed("a");
-    let nothing = FeedOptions {
-        private: false,
+    // Only this stays, or an export would show its address to others.
+    let only_private = FeedOptions {
+        private: true,
         full_page: false,
         no_pages: false,
         allowed_host: None,
         interval: None,
     };
-    assert_eq!(t.options(feed), nothing);
+    assert_eq!(t.options(feed), only_private);
     let info = t.info(feed);
     assert_eq!((&*info.title, info.named), ("a", false));
     // Its old places are gone. Without one, it is shown with its own ID.
