@@ -695,6 +695,67 @@ fn a_private_address_does_not_leave_as_something_else() {
     }
 }
 
+/// Names without a scheme, such as those that an import gives. Most look like addresses only by chance.
+#[test]
+fn a_secret_does_not_leave_in_a_name_without_a_scheme() {
+    let open = "https://open.example/feed";
+    let secrets = [
+        "open.example/feed?utm_token=SEKRET",
+        "open.example/feed?utm_key=SEKRET",
+        "OPEN.example/feed/?UTM_Secret=SEKRET",
+        "www.open.example/feed?utm_source=x&utm_auth=SEKRET",
+        "feed:open.example/feed?utm_token=SEKRET#top",
+        "me:SEKRET@open.example/feed",
+        "SEKRET@open.example/feed",
+        "me:SEKRET@open.example/feed?utm_token=SEKRET",
+    ];
+    let shown = [
+        "open.example/feed",
+        "open.example/feed?utm_source=x",
+        "me@home",
+        "me@open.example",
+        "token=x",
+        "Private",
+    ];
+    for name in [&secrets[..], &shown[..]].concat() {
+        // The feed with the secret is there, was removed, or never was.
+        for state in ["followed", "removed", "unknown"] {
+            let t = TestStore::new();
+            let add = |link: &str, title: &str| t.store.add_feed(&url(link), title, None).unwrap();
+            // The open feed has that name too: a spelling of its own address is never shown for it.
+            let feed = add(open, name);
+            let other = add("https://other.example/feed", "Other");
+            t.store.set_feed_name(other, Some(name)).unwrap();
+            let folder = t.folder(None, name);
+            t.store.move_node(other, Some(folder), None).unwrap();
+            let is_secret = name.contains("SEKRET");
+            if is_secret && state != "unknown" {
+                let link = format!("https://{}", name.trim_start_matches("feed:"));
+                let private = add(&link, "Secret");
+                assert_ne!(private, feed);
+                if state == "removed" {
+                    t.store.remove_feed(private).unwrap();
+                }
+            }
+            let (shared, left_out) = t.store.export(false).unwrap();
+            let file = opml::write(&shared);
+            let case = format!("{name}, {state}: {file}");
+            assert_eq!(
+                left_out,
+                u32::from(is_secret && state == "followed"),
+                "{case}"
+            );
+            assert!(
+                file.contains(open) && file.contains("other.example"),
+                "{case}"
+            );
+            assert!(!file.contains("SEKRET"), "{case}");
+            let names = file.matches(&format!("\"{name}\"")).count();
+            assert_eq!(names > 0, !is_secret, "{case}");
+        }
+    }
+}
+
 /// The user allowed that host because it is on the home network.
 #[test]
 fn a_feed_on_an_allowed_host_is_in_no_export() {

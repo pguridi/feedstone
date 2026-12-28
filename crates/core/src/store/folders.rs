@@ -15,6 +15,7 @@ use super::{Id, Link, Store, StoreError, collect_readable, is_spelling_of, or_mi
 use crate::extract::metadata::page_key;
 use crate::fetch::is_private_ip;
 use crate::opml::{MAX_LEVELS, clean_name, shown_name};
+use crate::sources::looks_private;
 
 /// A feed to subscribe to, which is not fetched yet.
 #[derive(Clone, PartialEq, Eq)]
@@ -418,11 +419,13 @@ fn where_it_went(
 }
 
 /// The addresses that an export must not have: those of private feeds in any spelling, also when the
-/// feed was removed, and those on this computer or the home network.
+/// feed was removed, those with a secret, and those on this computer or the home network.
 #[derive(Default)]
 struct PrivateAddresses {
-    /// By their `page_key`.
+    /// What keeps out a feed, whoever has it: see `private_page`.
     pages: HashSet<String>,
+    /// The `page_key` of every feed. A name that is one of them is an address, also without a scheme.
+    feeds: HashSet<String>,
     /// Those that the user allowed for a feed, because they are on the home network.
     hosts: HashSet<String>,
 }
@@ -431,12 +434,19 @@ impl PrivateAddresses {
     fn add(&mut self, row: &Row, url: &Url) -> rusqlite::Result<()> {
         self.hosts.extend(or_missing::<String>(row, "host")?);
         self.pages.extend(private_page(row, url)?);
+        self.feeds.insert(page_key(url));
         Ok(())
     }
 
     /// Those at home count only as a whole link, because "10" and "localhost" are ordinary names too.
+    /// So is "me@home", unless a feed is there. `shown_name` looks for secrets in whole links.
     fn has(&self, url: &Url, is_link: bool) -> bool {
-        (is_link && self.is_at_home(url)) || self.pages.contains(&page_key(url))
+        let page = page_key(url);
+        self.pages.contains(&page)
+            || match is_link {
+                true => self.is_at_home(url),
+                false => looks_private(url) && self.feeds.contains(&page),
+            }
     }
 
     /// As far as it can be told without DNS: by an IP address that is not public, by a name that
