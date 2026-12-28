@@ -17,7 +17,7 @@ export const link = (url: string, label: string): Inline => ({ Link: { url, text
 export const image = (src: string, alt = "") => block({ Image: { src, alt, caption: [] } });
 
 export const article = (changes: Partial<ArticleView> = {}): ArticleView => ({
-  id: "a1", title: "The title", authors: [], site: "The site", url: "https://site.example/a1",
+  id: "a1", title: "The title", opening: "", authors: [], site: "The site", url: "https://site.example/a1",
   published: null, updated: null, language: "en", tags: [], wordCount: 0, saved: false, done: false,
   isExcerpt: false, pageError: null, missing: null, sources: [], blocks: [], links: [], images: [], ...changes,
 });

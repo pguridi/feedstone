@@ -19,7 +19,8 @@ use super::articles::{ContentSource, feed_of, metadata, shows_page, update_lists
 use super::feeds::address;
 use super::{Id, Link, StoreError, collect_readable, home, or_missing, readable, search, states};
 use crate::extract::metadata::{
-    Metadata, has_own_fragment, is_home, is_on_site, same_owner, same_page, story_key, value,
+    Metadata, has_own_fragment, is_home, is_on_site, page_key, same_owner, same_page, story_key,
+    value,
 };
 use crate::sources::is_service;
 
@@ -189,6 +190,24 @@ fn followed_page(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<(U
     // An older version of the app did not store where a page came from.
     let address = origin(conn, article, ContentSource::Page)?.or(followed);
     Ok(address.map(|address| (address, page)))
+}
+
+/// Where the page of an article is, when that is not the site that its feed answered from. Asked only
+/// for an article that is shown with its page.
+pub(super) fn page_elsewhere(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<Url>> {
+    let address = match origin(conn, article, ContentSource::Page)? {
+        Some(address) => Some(address),
+        // An older version of the app did not store it.
+        None => {
+            let page = metadata(conn, article, ContentSource::Page)?;
+            page.and_then(|(loaded_for, _)| loaded_for.link())
+        }
+    };
+    let Some(address) = address else {
+        return Ok(None);
+    };
+    let is_own = is_from_site(conn, article, &page_key(&address))?;
+    Ok((!is_own).then_some(address))
 }
 
 /// Whether an article may say that no page is loaded for its group. Any feed can say so, and a hostile

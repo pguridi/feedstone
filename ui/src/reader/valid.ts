@@ -83,6 +83,7 @@ export function validArticle(article: ArticleView): ArticleView {
   return {
     ...article,
     title: string(article.title),
+    opening: string(article.opening),
     authors: strings(article.authors),
     site: string(article.site),
     url: optional(article.url),
