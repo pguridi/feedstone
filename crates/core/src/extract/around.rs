@@ -1,28 +1,37 @@
 //! Finds what a page puts around and between the paragraphs of its article: boxes with links to
 //! other articles, notes about the author, forms, and tables of contents.
 //!
-//! A box is known by its structure: where its links lead, and how little else it says. Names of
-//! classes only count for small boxes. Losing a real sentence is worse than leaving junk, so every
-//! rule has a limit on the text that it may remove.
+//! This only names boxes. What the article is gets chosen on the whole page, and then the named
+//! boxes are taken out of it, so text in no such box cannot get lost.
+//!
+//! A box is known by its structure: where its links lead, and how little else it says. Losing a real
+//! sentence is worse than leaving junk, so no rule may take more than `MAX_BOX` letters or a quarter
+//! of the page at once. A table of contents may be longer, because its lines are also headings.
+//! `choose` limits what all of them take together.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 
 use dom_smoothie::dom_query::NodeRef;
 use url::Url;
 
-use super::choose::{attribute_is, count, hides};
+use super::choose::{attribute_is, count, hides, letters};
 use super::metadata::{MAX_LINK, same_page, same_site, start_of};
 use super::{Document, NodeId};
+use crate::hash::fnv1a;
 
 /// Boxes with more letters than this may be part of the article.
-pub(super) const MAX_BOX: usize = 600;
+const MAX_BOX: usize = 600;
+/// Letters outside links in a box that is only known by its name or its form.
+const MAX_SAID: usize = 250;
 /// Letters outside links in a box of links, such as "Recommended for you".
 const MAX_LABEL: usize = 80;
 /// Titles of articles are longer than this, and names of sections shorter.
 const MIN_TITLE: usize = 15;
-/// Letters before a link in a line such as "Read also: ...", and in the link itself.
-pub(super) const MAX_LEAD: usize = 30;
-const MIN_LINKED: usize = 25;
+/// Letters in a line that only announces what comes next.
+const MAX_LEAD: usize = 30;
+/// Links to places on the page in a table of contents.
+const MIN_CONTENTS: usize = 3;
 /// Without this much text beside it, a box may be the article.
 const MIN_ARTICLE: usize = 300;
 /// With less text above it, a box may hold the introduction.
@@ -31,29 +40,40 @@ const MIN_BEFORE: usize = 150;
 const MIN_PIECE: usize = 40;
 /// Letters before the name of the author in a line such as "Written by ...".
 const MAX_BY: usize = 15;
-/// Some pages have the note about an author more than once, such as above and below the text.
-const MAX_NOTES: usize = 3;
-/// Bytes in a line that only leads to another article. Longer ones are not read.
+/// Bytes of a line that are read. Longer ones are no label and no title.
 const MAX_LINE: usize = 1_000;
-/// How far into a box its first words are looked for, and how often that is done on a page.
+/// How far into an element its first words are looked for, and how often that is done on a page.
 const MAX_STEPS: usize = 200;
 const MAX_SEARCHES: usize = 20_000;
-/// Of a class or an ID. The rest is not read.
+/// Of a class. The rest is not read.
 pub(super) const MAX_CLASS: usize = 500;
 
-/// Words in names of classes and IDs that developers give to such boxes. They are in English on
-/// most sites, whatever the language of the text.
-const NAMES: [&str; 27] = [
+/// What a paragraph says before a link to another article of the site. Other words before a link,
+/// such as "Correction:" or "January:", belong to the text.
+static LEADS: LazyLock<HashSet<String>> = LazyLock::new(|| {
+    let leads = [
+        "read also",
+        "also read",
+        "lea también",
+        "lee también",
+        "leé también",
+        "leer también",
+        "te puede interesar",
+        "también te puede interesar",
+        "leia também",
+    ];
+    leads.into_iter().map(letters).collect()
+});
+/// Words in names of classes that developers give to such boxes. They are in English on
+/// most sites, whatever the language of the text. IDs do not count: many are made from headings.
+const NAMES: [&str; 24] = [
     "advert",
     "advertisement",
     "breadcrumb",
     "breadcrumbs",
-    "cta",
     "donate",
     "donation",
     "modal",
-    "nav",
-    "navigation",
     "newsletter",
     "offcanvas",
     "pagination",
@@ -73,15 +93,7 @@ const NAMES: [&str; 27] = [
     "upsell",
 ];
 /// The same for a note about the author, which also has to name the author.
-const AUTHOR_NAMES: [&str; 7] = [
-    "author",
-    "autor",
-    "autora",
-    "bio",
-    "byline",
-    "contrib",
-    "contributor",
-];
+const AUTHOR_NAMES: [&str; 6] = ["author", "autor", "autora", "bio", "contrib", "contributor"];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Link {
@@ -100,6 +112,7 @@ enum Role {
     Box,
     List,
     Paragraph,
+    Heading,
     Text,
     Other,
 }
@@ -120,10 +133,20 @@ struct Part<'a> {
     here: usize,
     service: usize,
     own_links: usize,
+    /// A hash of the address of one of those, and whether another one leads elsewhere.
+    own_page: Option<u64>,
+    several_pages: bool,
+    /// Has a sentence outside headings and links. It may be about a product, or tell what a story is
+    /// about.
+    says: bool,
+    /// Those that have a heading or a picture, or are in a heading.
+    card_links: usize,
     here_links: usize,
+    /// Has a heading or a picture.
+    rich: bool,
     /// Has a field for an address or for text.
     asks: bool,
-    /// Has something to press, such as a link or a button.
+    /// Has a button or a field. Links do not count.
     acts: bool,
     /// Has something that only articles have.
     solid: bool,
@@ -137,32 +160,6 @@ impl Part<'_> {
     }
 }
 
-/// Drops the authors that the text itself is about, such as a company, because then a line with the
-/// name is no note.
-pub(super) fn drop_subjects(page: &Document, authors: &mut Vec<String>) {
-    let mut left: Vec<_> = authors
-        .iter()
-        .map(|author| (author.to_lowercase(), MAX_NOTES))
-        .collect();
-    let root = page.root();
-    // Scripts name the author many times.
-    let is_code = |node: &NodeRef| node.has_name("script") || node.has_name("style");
-    let texts = root.descendants_it().filter(NodeRef::is_text);
-    let texts = texts.filter(|text| !text.parent().is_some_and(|parent| is_code(&parent)));
-    for text in texts.map(|node| node.text()) {
-        if left.is_empty() {
-            break;
-        }
-        if count(&text) >= MIN_PIECE {
-            let text = text.to_lowercase();
-            left.retain_mut(|(author, left)| {
-                !text.contains(author.as_str()) || left.checked_sub(1).map(|n| *left = n).is_some()
-            });
-        }
-    }
-    authors.retain(|author| left.iter().any(|(name, _)| *name == author.to_lowercase()));
-}
-
 /// The elements around the article, each with everything inside.
 pub(super) fn around(page: &Document, url: &Url, authors: &[String]) -> HashSet<NodeId> {
     let (parts, article) = read(page, url);
@@ -170,9 +167,12 @@ pub(super) fn around(page: &Document, url: &Url, authors: &[String]) -> HashSet<
     if article < MIN_ARTICLE {
         return found;
     }
+    let authors = authors.iter().map(|author| line(author));
     let mut search = Search {
+        repeated: repeated_links(&parts),
         parts: &parts,
-        authors,
+        // A single word can be the start of any sentence.
+        authors: authors.filter(|author| author.contains(' ')).collect(),
         article,
         left: MAX_SEARCHES,
     };
@@ -187,6 +187,52 @@ pub(super) fn around(page: &Document, url: &Url, authors: &[String]) -> HashSet<
         }
     }
     found
+}
+
+/// For each place, how many links before it lead to a place on the page and say the same as one of
+/// its headings.
+fn repeated_links(parts: &[Part]) -> Vec<usize> {
+    if !parts.iter().any(|part| part.here_links >= MIN_CONTENTS) {
+        return vec![0; parts.len() + 1];
+    }
+    // Either may have a number in front.
+    let title = |place| {
+        let text = letters(&first_words(parts, place));
+        text.trim_start_matches(|c: char| c.is_ascii_digit())
+            .to_owned()
+    };
+    let headings = (0..parts.len()).filter(|place| parts[*place].role == Role::Heading);
+    let headings: HashSet<_> = headings.take(MAX_SEARCHES).map(title).collect();
+    let mut count = 0;
+    let mut before = Vec::with_capacity(parts.len() + 1);
+    for (place, part) in parts.iter().enumerate() {
+        before.push(count);
+        if part.here_links > 0 && part.node.has_name("a") {
+            let title = title(place);
+            count += usize::from(!title.is_empty() && headings.contains(&title));
+        }
+    }
+    before.push(count);
+    before
+}
+
+/// The first pieces of text in an element, also those that are folded away.
+fn first_words(parts: &[Part], place: usize) -> String {
+    let mut text = String::new();
+    let inside = &parts[place + 1..parts[place].end];
+    let texts = inside
+        .iter()
+        .take(MAX_STEPS)
+        .filter(|part| part.role == Role::Text);
+    for part in texts {
+        // Boxes in boxes read the same text again.
+        text.push_str(start_of(&part.node.text(), MAX_LINE));
+        text.push(' ');
+        if text.len() > MAX_LINE {
+            break;
+        }
+    }
+    text
 }
 
 /// Reads a page once. Also gives the letters of all its real text.
@@ -213,6 +259,11 @@ fn read<'a>(page: &'a Document, url: &Url) -> (Vec<Part<'a>>, usize) {
             here: 0,
             service: 0,
             own_links: 0,
+            own_page: None,
+            several_pages: false,
+            says: false,
+            card_links: 0,
+            rich: false,
             here_links: 0,
             asks: false,
             acts: false,
@@ -232,6 +283,7 @@ fn read<'a>(page: &'a Document, url: &Url) -> (Vec<Part<'a>>, usize) {
                 }
                 if link == Link::None && count >= MIN_PIECE {
                     article += count;
+                    part.says = true;
                 }
             }
         } else {
@@ -243,7 +295,10 @@ fn read<'a>(page: &'a Document, url: &Url) -> (Vec<Part<'a>>, usize) {
     // Children come after their parents.
     for place in (1..parts.len()).rev() {
         let (before, rest) = parts.split_at_mut(place);
-        let part = &rest[0];
+        let part = &mut rest[0];
+        if part.link == Link::Own && part.node.has_name("a") {
+            part.card_links = usize::from(part.rich || is_in_heading(&part.node));
+        }
         if let Some(parent) = before.get_mut(part.parent) {
             parent.end = parent.end.max(part.end);
             parent.plain += part.plain;
@@ -251,7 +306,15 @@ fn read<'a>(page: &'a Document, url: &Url) -> (Vec<Part<'a>>, usize) {
             parent.here += part.here;
             parent.service += part.service;
             parent.own_links += part.own_links;
+            let differ = |(one, other)| one != other;
+            parent.several_pages |=
+                part.several_pages || parent.own_page.zip(part.own_page).is_some_and(differ);
+            parent.own_page = parent.own_page.or(part.own_page);
+            // Of what is hidden, nothing is `plain`.
+            parent.says |= part.says && part.role != Role::Heading;
+            parent.card_links += part.card_links;
             parent.here_links += part.here_links;
+            parent.rich |= part.rich;
             parent.asks |= part.asks;
             parent.acts |= part.acts;
             parent.solid |= part.solid;
@@ -260,10 +323,23 @@ fn read<'a>(page: &'a Document, url: &Url) -> (Vec<Part<'a>>, usize) {
     (parts, article)
 }
 
-/// The line before a box when it only announces it, such as "Read also:".
+/// Whether a link is in a heading, directly or in one element such as a `span`.
+fn is_in_heading(link: &NodeRef) -> bool {
+    link.ancestors_it(Some(2)).any(|parent| is_heading(&parent))
+}
+
+fn is_heading(node: &NodeRef) -> bool {
+    ["h2", "h3", "h4", "h5", "h6"]
+        .iter()
+        .any(|name| node.has_name(name))
+}
+
+/// The line before a box when it only announces it. Something else may follow the box, and then the
+/// line may announce that.
 fn label_before(node: &NodeRef) -> Option<NodeId> {
     let before = node.prev_element_sibling()?;
-    if !before.has_name("p") && !before.has_name("div") {
+    let heading = is_heading(&before);
+    if !heading && !before.has_name("p") && !before.has_name("div") {
         return None;
     }
     let mut text = String::new();
@@ -276,8 +352,13 @@ fn label_before(node: &NodeRef) -> Option<NodeId> {
             text.push_str(start_of(&inside.text(), MAX_LINE + 1));
         }
     }
-    let is_label =
-        text.len() <= MAX_LINE && count(&text) <= MAX_LEAD && text.trim_end().ends_with(':');
+    let is_last = || {
+        node.next_element_sibling()
+            .is_none_or(|next| is_heading(&next))
+    };
+    let is_label = count(&text) <= MAX_LEAD
+        && (LEADS.contains(&letters(&text))
+            || (heading || text.trim_end().ends_with(':')) && is_last());
     is_label.then_some(before.id)
 }
 
@@ -286,13 +367,22 @@ fn read_element(part: &mut Part, url: &Url) {
         return;
     };
     part.silent |= hides(&part.node);
-    part.acts = matches!(&*name, "a" | "button" | "input");
+    part.acts = matches!(&*name, "button" | "input");
     match &*name {
         "div" | "section" | "article" | "aside" | "nav" | "footer" | "form" | "header"
         | "address" | "dialog" => part.role = Role::Box,
         "ul" | "ol" => part.role = Role::List,
         "p" => part.role = Role::Paragraph,
-        "h1" | "blockquote" | "pre" | "table" | "math" => part.solid = true,
+        "h1" => {
+            part.role = Role::Heading;
+            part.solid = true;
+        }
+        "h2" | "h3" | "h4" | "h5" | "h6" => {
+            part.role = Role::Heading;
+            part.rich = true;
+        }
+        "img" => part.rich = true,
+        "blockquote" | "pre" | "table" | "dl" | "math" => part.solid = true,
         "script" | "style" | "noscript" | "template" | "svg" | "button" | "select" | "head" => {
             part.silent = true;
         }
@@ -304,6 +394,8 @@ fn read_element(part: &mut Part, url: &Url) {
         "a" => {
             part.link = kind_of_link(&part.node, url);
             part.own_links = usize::from(part.link == Link::Own);
+            let href = part.node.attr("href").filter(|_| part.link == Link::Own);
+            part.own_page = href.map(|href| fnv1a(href.as_bytes()));
             part.here_links = usize::from(part.link == Link::Here);
         }
         _ => {}
@@ -322,8 +414,12 @@ fn kind_of_link(link: &NodeRef, url: &Url) -> Link {
         return Link::None;
     };
     let rel = link.attr("rel").unwrap_or_default();
-    if rel.split_ascii_whitespace().any(|word| word == "tag") {
+    let is_said = |name| rel.split_ascii_whitespace().any(|word| word == name);
+    if is_said("tag") {
         Link::Service
+    } else if is_said("sponsored") {
+        // To a shop, also when the link goes through the site.
+        Link::None
     } else if same_site(&to, url) {
         match to.fragment() {
             Some(_) if same_page(&to, url) => Link::Here,
@@ -342,7 +438,10 @@ fn kind_of_link(link: &NodeRef, url: &Url) -> Link {
 
 struct Search<'a> {
     parts: &'a [Part<'a>],
-    authors: &'a [String],
+    /// As `line` writes them.
+    authors: Vec<String>,
+    /// Of `repeated_links`.
+    repeated: Vec<usize>,
     /// Letters of all the real text of the page.
     article: usize,
     /// How often first words may still be read.
@@ -350,53 +449,58 @@ struct Search<'a> {
 }
 
 impl Search<'_> {
+    /// Of `first_words`, as long as the page may still be searched.
+    fn first_words(&mut self, place: usize) -> Option<String> {
+        self.left = self.left.checked_sub(1)?;
+        Some(first_words(self.parts, place))
+    }
+
     fn is_around(&mut self, place: usize) -> bool {
         let part = &self.parts[place];
-        if part.silent || part.letters() == 0 {
+        // Something solid is only in articles, or is the title of the page.
+        if part.silent || part.solid || part.letters() == 0 {
             return false;
         }
-        let minor = part.letters() * 4 <= self.article;
-        let small = minor && part.letters() <= MAX_BOX;
+        if part.letters() * 4 > self.article {
+            return false;
+        }
+        if matches!(part.role, Role::Box | Role::List) && self.is_contents(place) {
+            return true;
+        }
+        if part.letters() > MAX_BOX {
+            return false;
+        }
         match part.role {
             Role::Box => {
-                is_contents(part)
+                has_services(part)
                     || is_box_of_links(part)
                     || self.has_cards(place)
-                    || minor && is_dialog(&part.node)
-                    || small
-                        && (self.has_short_links(part)
-                            || !part.solid && (part.asks || self.is_named(part))
-                            || self.is_about_author(place))
+                    || part.plain <= MAX_SAID
+                        && (is_form(part) || is_named(part) || is_dialog(&part.node))
+                    || self.is_about_author(place)
             }
-            Role::List => is_contents(part) || small && self.has_short_links(part),
-            Role::Paragraph => {
-                small && (self.only_leads_elsewhere(place) || self.is_about_author(place))
-            }
-            Role::Text | Role::Other => false,
+            Role::List => has_services(part),
+            Role::Paragraph => self.only_leads_elsewhere(place) || self.is_about_author(place),
+            Role::Heading | Role::Text | Role::Other => false,
         }
     }
 
-    /// Whether an element stands after most of the text.
-    fn is_late(&self, part: &Part) -> bool {
-        part.before * 5 > self.article * 3
+    /// Whether nearly everything in an element leads to other places on the page, and says the same
+    /// as the headings there. So it holds nothing that is not also in the text.
+    fn is_contents(&self, place: usize) -> bool {
+        let part = &self.parts[place];
+        let repeated = self.repeated[part.end] - self.repeated[place];
+        part.here_links >= MIN_CONTENTS
+            && part.plain + part.own + part.service <= MAX_LEAD
+            && repeated * 5 >= part.here_links * 4
     }
 
-    /// Whether an element is mostly tags or links for sharing, or stands after the text and is
-    /// mostly links to sections of the site.
-    fn has_short_links(&self, part: &Part) -> bool {
-        let linked = part.own + part.service;
-        let short = part.own_links >= 3 && part.own < MIN_TITLE * part.own_links;
-        !part.solid
-            && linked >= 4 * (part.plain + part.here)
-            && (part.service > 2 * part.own || short && self.is_late(part))
-    }
-
-    /// Whether a box after the text is a row of equal boxes, each with a link to another page of the
-    /// site. The link may be empty and cover the box.
+    /// Whether a box after the text is a row of equal boxes, each with a heading or a picture and a
+    /// link to another page of the site. The link may be empty and cover the box.
     fn has_cards(&self, place: usize) -> bool {
         let part = &self.parts[place];
-        if part.solid || !self.is_late(part) || part.own_links < 2 || part.letters() > self.article
-        {
+        let is_late = part.before * 5 > self.article * 3;
+        if !is_late || part.own_links < 2 || part.says {
             return false;
         }
         let mut next = place + 1;
@@ -405,7 +509,7 @@ impl Search<'_> {
         while next < part.end {
             let child = &self.parts[next];
             next = child.end;
-            if child.own_links == 0 || !(1..=MAX_BOX).contains(&child.letters()) {
+            if child.own_links == 0 || !child.rich || child.role != Role::Box {
                 continue;
             }
             let Some(class) = child.node.class().and_then(|class| first_word(&class)) else {
@@ -419,107 +523,74 @@ impl Search<'_> {
         cards >= 2 && inside * 5 >= part.letters() * 4
     }
 
-    /// Whether the name of a box says that it is not part of the article. A name alone is not enough
-    /// for real text: such boxes want something pressed. Above the text a box can hold the
-    /// introduction, whatever its name, and a long line in a menu is no text yet.
-    fn is_named(&self, part: &Part) -> bool {
-        part.before >= MIN_BEFORE
-            && (part.acts || part.letters() <= MAX_LABEL)
-            && has_name(&part.node, &NAMES)
-    }
-
-    /// Whether a box starts with the name of the author. One before most of the text can be an
-    /// introduction, so it also needs a class that says what it is, as a paragraph always does.
+    /// Whether an element starts with the name of the author, and has a class that says that it is
+    /// about them. The name alone is no sign: it may say who speaks or who reviews. Above the text the
+    /// introduction may stand beside the name.
     fn is_about_author(&mut self, place: usize) -> bool {
         let part = &self.parts[place];
-        if part.solid || self.authors.is_empty() {
+        let is_after_text = part.before * 2 >= self.article;
+        if !is_after_text || !has_name(&part.node, &AUTHOR_NAMES) {
             return false;
         }
-        let late = part.role == Role::Box && part.before * 2 > self.article;
-        if !late && !has_name(&part.node, &AUTHOR_NAMES) {
+        let Some(text) = self.first_words(place) else {
             return false;
-        }
-        let text = self.first_words(place);
+        };
+        let text = line(&text);
         self.authors.iter().any(|author| is_by(&text, author))
     }
 
-    /// The first pieces of text in an element.
-    fn first_words(&mut self, place: usize) -> String {
-        let mut text = String::new();
-        if self.left == 0 {
-            return text;
-        }
-        self.left -= 1;
-        let inside = &self.parts[place + 1..self.parts[place].end];
-        for part in inside.iter().take(MAX_STEPS) {
-            if part.role == Role::Text && !part.silent {
-                // Boxes in boxes read the same text again.
-                text.push_str(start_of(part.node.text().trim_start(), MAX_BOX));
-                text.push(' ');
-                if text.len() > MAX_BOX {
-                    break;
-                }
-            }
-        }
-        text
-    }
-
-    /// Whether a paragraph is a short text and then a link to another article, such as "Read also:
-    /// ...". The short text may be in the link.
+    /// Whether a paragraph is only a known phrase and then a link to another article, such as "Read
+    /// also: ...". The phrase may be in the link.
     fn only_leads_elsewhere(&mut self, place: usize) -> bool {
         let part = &self.parts[place];
-        if part.own < MIN_LINKED || part.plain > MAX_LEAD || part.here + part.service > 0 {
+        let has_link = part.own >= MIN_TITLE && part.own_links == 1;
+        if !has_link || part.here + part.service > 0 || part.plain > MAX_LEAD {
             return false;
         }
-        if self.left == 0 || part.end - place > MAX_STEPS {
-            return false;
-        }
-        self.left -= 1;
-        let inside = &self.parts[place + 1..part.end];
-        let Some(last) = inside.iter().rposition(|part| part.node.has_name("a")) else {
+        let Some(text) = self.first_words(place) else {
             return false;
         };
-        let mut texts = inside.iter().filter(|part| part.role == Role::Text);
-        if texts.any(|part| part.node.text().len() > MAX_LINE) {
-            return false;
-        }
-        let texts = |parts: &[Part]| -> String {
-            let texts = parts.iter().filter(|part| part.role == Role::Text);
-            texts.map(|part| part.node.text().to_string()).collect()
-        };
-        let end = inside[last].end - place - 1;
-        let (lead, linked) = (texts(&inside[..last]), texts(&inside[last..end]));
-        if count(&texts(&inside[end..])) > 0 {
-            return false;
-        }
-        if count(&lead) == 0 {
-            let split = linked.split_once([':', '|']);
-            return split.is_some_and(|(lead, title)| {
-                (1..=MAX_LEAD).contains(&count(lead)) && count(title) >= MIN_LINKED
-            });
-        }
-        count(&lead) <= MAX_LEAD
-            && lead.trim_end().ends_with([':', '|'])
-            && count(&linked) >= MIN_LINKED
+        let lead = text.split_once([':', '|']).map(|(lead, _)| letters(lead));
+        // Outside the link is nothing else.
+        lead.is_some_and(|lead| {
+            LEADS.contains(&lead) && (part.plain == 0 || part.plain == count(&lead))
+        })
     }
 }
 
-/// Whether nearly everything in an element leads to other places on the page.
-fn is_contents(part: &Part) -> bool {
-    part.here_links >= 3
-        && part.plain + part.own + part.service <= MAX_LEAD
-        && part.here > part.plain
+/// Whether an element is mostly tags or links for sharing.
+fn has_services(part: &Part) -> bool {
+    part.service > 2 * part.own && part.own + part.service >= 4 * (part.plain + part.here)
 }
 
-/// Whether a box has titles of other articles on the site and little else.
+/// Whether a box in or after the text has titles of other articles on the site and little else. A
+/// list of links that the author wrote looks the same, but has no cards. A single link may be the
+/// name of a product or the heading of a section, so its box needs a name.
 fn is_box_of_links(part: &Part) -> bool {
     let rest = part.plain + part.here + part.service;
-    !part.solid
+    let is_aside = part.node.has_name("aside") || part.node.has_name("nav");
+    let is_said = is_aside || has_name(&part.node, &NAMES);
+    part.before >= MIN_BEFORE
         && rest <= MAX_LABEL
         && part.own >= 2 * rest
-        // A single link needs a label. Without one it may be a paragraph.
-        && (part.own_links > 1 || part.own_links == 1 && rest > 0)
         && part.own >= MIN_TITLE * part.own_links
+        && part.own_links > 0
+        && (is_said || part.several_pages && part.card_links * 2 >= part.own_links)
+}
+
+/// Whether the name of a box says that it is not part of the article. A name alone is not enough
+/// for real text: such boxes want something pressed. A link is a weaker sign than a button, because
+/// sentences have links too. Above the text a box can hold the introduction, whatever its name, and
+/// a long line in a menu is no text yet.
+fn is_named(part: &Part) -> bool {
+    part.before >= MIN_BEFORE
+        && (part.acts || part.letters() <= MAX_LABEL && part.own_links + part.here_links > 0)
+        && has_name(&part.node, &NAMES)
+}
+
+/// Whether a box asks for an address. Above the text the introduction may be in the same box.
+fn is_form(part: &Part) -> bool {
+    part.asks && part.before >= MIN_BEFORE
 }
 
 fn is_dialog(node: &NodeRef) -> bool {
@@ -528,49 +599,43 @@ fn is_dialog(node: &NodeRef) -> bool {
         || attribute_is(node, "aria-modal", "true")
 }
 
-/// Whether one of these is a whole word in the class or the ID of an element.
+/// Whether one of these is a whole word in the class of an element.
 fn has_name(node: &NodeRef, names: &[&str]) -> bool {
-    ["class", "id"].iter().any(|attribute| {
-        node.attr(attribute).is_some_and(|value| {
-            let mut word = String::new();
-            let mut after_small = false;
-            for c in value.chars().take(MAX_CLASS).chain([' ']) {
-                // `newsletterBox` is two words too.
-                if !c.is_ascii_alphabetic() || after_small && c.is_ascii_uppercase() {
-                    if names.contains(&word.as_str()) {
-                        return true;
-                    }
-                    word.clear();
-                }
-                if c.is_ascii_alphabetic() {
-                    word.push(c.to_ascii_lowercase());
-                }
-                after_small = c.is_ascii_lowercase();
+    let Some(value) = node.class() else {
+        return false;
+    };
+    let mut word = String::new();
+    let mut after_small = false;
+    for c in value.chars().take(MAX_CLASS).chain([' ']) {
+        // `newsletterBox` is two words too.
+        if !c.is_ascii_alphabetic() || after_small && c.is_ascii_uppercase() {
+            if names.contains(&word.as_str()) {
+                return true;
             }
-            false
-        })
-    })
+            word.clear();
+        }
+        if c.is_ascii_alphabetic() {
+            word.push(c.to_ascii_lowercase());
+        }
+        after_small = c.is_ascii_lowercase();
+    }
+    false
+}
+
+/// A text in small letters, with one space between words.
+fn line(text: &str) -> String {
+    let words: Vec<_> = text.split_whitespace().collect();
+    words.join(" ").to_lowercase()
 }
 
 /// Whether a text starts with the name of its author, or with a few words such as "Written by" and
-/// then the name. Not when the name says who speaks.
-pub(super) fn is_by(text: &str, author: &str) -> bool {
-    let line = |text: &str| {
-        let words: Vec<_> = text.split_whitespace().collect();
-        words.join(" ").to_lowercase()
-    };
-    let author = line(author);
-    // A single word can be the start of any sentence.
-    if !author.contains(' ') {
-        return false;
-    }
-    let text = line(text);
-    let Some((before, after)) = text.split_once(&author) else {
-        return false;
-    };
-    count(before) <= MAX_BY
-        && !after.trim_start().starts_with(':')
-        && !after.starts_with(char::is_alphanumeric)
+/// then the name. Not when the name says who speaks. Both are written by `line`.
+fn is_by(text: &str, author: &str) -> bool {
+    text.split_once(author).is_some_and(|(before, after)| {
+        count(before) <= MAX_BY
+            && !after.trim_start().starts_with(':')
+            && !after.starts_with(char::is_alphanumeric)
+    })
 }
 
 /// Boxes of one kind share their first class, and the next ones can say what is in each.

@@ -14,7 +14,7 @@ Work top to bottom. Each phase gets its own plan in `docs/superpowers/plans/`.
 
 **Phase 1: reading and unification**
 - [x] 1a, core pipeline: workspace, CI on three platforms, security checks, blocks, extraction, metadata and publisher tags, storage, safe fetching, source contract, feeds
-- [ ] Better extraction: 80% good pages is reached on the old pages (82% and 83%), but not on new sites (56%, from 31%). What is left needs several pages of one site to compare. See `docs/research/phase-1-better-extraction.md`
+- [ ] Better extraction: 80% good pages is not reached (76% and 70% on the old pages, 43% on new sites, from 31%), because losing no real text comes first. What is left needs several pages of one site to compare. See `docs/research/phase-1-better-extraction.md`
 - [x] A signal for paywalled pages, so the reader shows an excerpt and a link instead of a cut article
 - [x] 1b, the app: Tauri shell, translation files, Home, both layouts, the reader
 - [ ] Original pages are kept: compressed, for 30 days, and permanently for saved articles

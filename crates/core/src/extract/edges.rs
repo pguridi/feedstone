@@ -1,128 +1,118 @@
-//! Cleans the first and last blocks of an article, which often are not part of it.
+//! Drops the lines above the text that the reader shows itself: the title and the date.
 
-use url::Url;
+use jiff::tz::Offset;
+use jiff::{SignedDuration, Timestamp};
 
-use super::around::{MAX_BOX, MAX_LEAD, is_by};
-use super::choose::{count, letters, text_of};
-use super::metadata::same_site;
-use crate::blocks::{Block, BlockKind, Inline};
+use super::choose::{count, letters, letters_of, text_of};
+use crate::blocks::{Block, BlockKind};
 
 /// Paragraphs with at least this many letters are real text.
 const MIN_TEXT: usize = 80;
 /// Shorter titles can be the start of a real line.
 const MIN_TITLE: usize = 10;
-/// A line with a name and a date is shorter.
-const MAX_LINE: usize = 100;
+/// How many blocks can stand above the text. In a poem or a list no block may be long.
+const MAX_TOP: usize = 6;
 
-pub(super) fn clean_edges(blocks: &mut Vec<Block>, url: &Url, title: &str, authors: &[String]) {
-    let mut texts = (0..blocks.len()).filter(|place| is_text(&blocks[*place]));
-    // The first one may be the introduction, with dates and names below it.
-    let Some(start) = texts.next().map(|first| texts.next().unwrap_or(first)) else {
+/// How the names of months start in some languages with Latin letters.
+const MONTHS: [&str; 36] = [
+    "jan", "ene", "gen", "feb", "fev", "fév", "mar", "mär", "maa", "apr", "abr", "avr", "may",
+    "mai", "maj", "mei", "mag", "jun", "jui", "giu", "jul", "lug", "aug", "ago", "aoû", "sep",
+    "set", "oct", "okt", "out", "ott", "nov", "dec", "déc", "dez", "dic",
+];
+
+/// Only looks above the second long paragraph, because the first may be the introduction. `dates` are
+/// those that the data of the page gives. The reader shows no other date, so other ones stay.
+pub(super) fn drop_heading_lines(
+    blocks: &mut Vec<Block>,
+    title: &str,
+    dates: &[Timestamp],
+    authors: &[String],
+) {
+    let is_text = |block: &Block| count(&text_of(block)) >= MIN_TEXT;
+    let texts = (0..blocks.len()).filter(|place| is_text(&blocks[*place]));
+    let Some(end) = texts.take(2).last() else {
         return;
     };
     let title = letters(title);
+    let is_date = |block: &Block| {
+        let day = day_in(block, authors);
+        day.is_some_and(|day| dates.iter().any(|date| is_near(&day, *date)))
+    };
+    // When dates follow later, they say when each entry of a list is from.
+    let mut may_be_date = blocks[..end.min(MAX_TOP)].iter().any(is_date)
+        && !blocks[end..]
+            .iter()
+            .any(|block| day_in(block, authors).is_some());
+    let mut found_date = false;
     let mut place = 0;
     blocks.retain(|block| {
         place += 1;
-        place > start || !is_heading_line(block, &title, authors)
+        if place > end.min(MAX_TOP) {
+            return true;
+        }
+        if may_be_date && is_date(block) {
+            found_date = true;
+            return false;
+        }
+        // A second date only belongs to the article when it is right after the first.
+        may_be_date &= !found_date;
+        !is_title(block, &title)
     });
-    drop_leftovers(blocks, url, authors);
-    // Once is enough, and looking through the whole article again and again would take long.
-    if is_repeated(blocks) {
-        blocks.pop();
-        drop_leftovers(blocks, url, authors);
+}
+
+fn is_title(block: &Block, title: &str) -> bool {
+    let is_line = matches!(
+        block.kind,
+        BlockKind::Paragraph { .. } | BlockKind::Heading { .. }
+    );
+    is_line && title.len() >= MIN_TITLE && letters_of(block) == title
+}
+
+/// A year, and the other numbers beside it.
+type Day = (i16, Vec<i8>);
+
+/// The date in a line that is mostly one date, such as "Updated: 27.12.2026 | 20:03", also after the
+/// name of the author. Has no number that is not in a date or a time.
+fn day_in(block: &Block, authors: &[String]) -> Option<Day> {
+    if !matches!(block.kind, BlockKind::Paragraph { .. }) {
+        return None;
     }
-}
-
-/// Drops the last blocks that are not part of the text, but never all of it.
-fn drop_leftovers(blocks: &mut Vec<Block>, url: &Url, authors: &[String]) {
-    let mut texts = blocks.iter().filter(|block| is_text(block)).count();
-    while let Some(last) = blocks.last()
-        && texts > 1
-        && is_leftover(last, url, authors)
-    {
-        texts -= usize::from(is_text(last));
-        blocks.pop();
-    }
-}
-
-/// Whether only the last paragraph was already there, as on pages with a summary for visitors who
-/// cannot read on.
-fn is_repeated(blocks: &[Block]) -> bool {
-    let known = |place: usize| {
-        let text = text_of(&blocks[place]);
-        count(&text) >= MIN_TEXT && blocks[..place].iter().any(|block| text_of(block) == text)
-    };
-    let last = blocks.len().saturating_sub(1);
-    last > 0 && known(last) && !known(last - 1)
-}
-
-/// Whether a block above the text repeats the title, or says who wrote it and when. The reader
-/// shows those itself.
-fn is_heading_line(block: &Block, title: &str, authors: &[String]) -> bool {
     let text = text_of(block);
-    let all = letters(&text);
-    let is_title = all.len() >= MIN_TITLE && all == title;
-    match block.kind {
-        BlockKind::Heading { .. } => is_title,
-        BlockKind::Paragraph { .. } => {
-            let by = |author: &String| {
-                let rest = all.len().saturating_sub(letters(author).len());
-                let is_short = rest <= 10 || all.len() <= MAX_LINE && has_year(&text);
-                is_short && is_by(&text, author)
-            };
-            is_title || is_date_line(&text) || authors.iter().any(by)
-        }
-        _ => false,
+    if !text.contains(|c: char| c.is_ascii_digit()) {
+        return None;
     }
-}
-
-fn has_year(text: &str) -> bool {
-    let mut numbers = text.split(|c: char| !c.is_ascii_digit());
-    numbers
-        .any(|number| number.len() == 4 && (number.starts_with("19") || number.starts_with("20")))
-}
-
-/// Whether a line is mostly a date or a number, such as "Updated: 27.12.2026 | 20:03".
-fn is_date_line(text: &str) -> bool {
-    let digits = text.chars().filter(char::is_ascii_digit).count();
-    let all = count(text);
-    digits > 4 && (digits == all || has_year(text) && digits * 10 >= all * 3)
-}
-
-/// Whether the last block says nothing by itself, only leads to other pages of the site, or is about
-/// the author.
-fn is_leftover(block: &Block, url: &Url, authors: &[String]) -> bool {
-    match &block.kind {
-        BlockKind::Heading { .. } | BlockKind::Divider => true,
-        BlockKind::Paragraph { text } => {
-            let all = text_of(block);
-            only_links(text, url)
-                || count(&all) <= MAX_LEAD && all.trim_end().ends_with(':')
-                || count(&all) <= MAX_BOX && authors.iter().any(|author| is_by(&all, author))
-        }
-        BlockKind::List { items, .. } => items.iter().flatten().all(
-            |block| matches!(&block.kind, BlockKind::Paragraph { text } if only_links(text, url)),
-        ),
-        _ => false,
+    let mut text = text.to_lowercase();
+    for author in authors {
+        text = text.replace(&author.to_lowercase(), " ");
     }
-}
-
-/// Whether all letters are in links to other pages of the site.
-fn only_links(text: &[Inline], url: &Url) -> bool {
-    let mut linked = false;
-    let rest = text.iter().all(|inline| match inline {
-        Inline::Link { url: to, .. } => {
-            linked = true;
-            same_site(to, url)
-        }
-        Inline::Text(text) => !text.contains(char::is_alphanumeric),
-        Inline::LineBreak => true,
-        _ => false,
+    let numbers = text.split(|c: char| !c.is_ascii_digit());
+    let numbers: Vec<_> = numbers.filter(|number| !number.is_empty()).collect();
+    let (years, rest): (Vec<&str>, Vec<&str>) = numbers.iter().partition(|number| {
+        number.len() == 4 && (number.starts_with("19") || number.starts_with("20"))
     });
-    linked && rest
+    let year = years.first()?;
+    let digits: usize = numbers.iter().map(|number| number.len()).sum();
+    let is_date = years.iter().all(|other| other == year)
+        // Day, month and year, or the name of the month.
+        && (numbers.len() > 2 || numbers.len() > 1 && has_month(&text))
+        && rest.iter().all(|number| number.len() <= 2)
+        && digits * 10 >= count(&text) * 3;
+    let rest = rest.iter().filter_map(|number| number.parse().ok());
+    is_date.then_some((year.parse().ok()?, rest.collect()))
 }
 
-fn is_text(block: &Block) -> bool {
-    count(&text_of(block)) >= MIN_TEXT
+/// Whether a line can be about this date. It may be a day off, because of time zones.
+fn is_near((year, numbers): &Day, date: Timestamp) -> bool {
+    [-24, 0, 24].into_iter().any(|hours| {
+        let date = date.checked_add(SignedDuration::from_hours(hours));
+        let day = date.map(|date| Offset::UTC.to_datetime(date));
+        day.is_ok_and(|day| day.year() == *year && numbers.contains(&day.day()))
+    })
+}
+
+/// Whether a word is the name of a month. Those are short.
+fn has_month(text: &str) -> bool {
+    let words = text.split(|c: char| !c.is_alphabetic());
+    let mut words = words.filter(|word| word.len() <= 12);
+    words.any(|word| MONTHS.iter().any(|month| word.starts_with(month)))
 }

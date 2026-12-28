@@ -1,8 +1,9 @@
-//! Knows a page that says it is only for subscribers and holds just the start of its article. Only
-//! says so: what the page hides stays hidden.
+//! Knows a page that says it is only for subscribers and visibly ends before its article does. Only
+//! says so: what the page hides in its HTML stays hidden.
 //!
 //! Many sites say that every article is for subscribers and still send some of them whole. So what
-//! a page says is not enough: something also has to be missing. A miss is better than a false alarm.
+//! a page says is not enough, and neither is a short text or a number of words: sites count those
+//! in their own ways. A miss is better than a false alarm.
 
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -13,19 +14,17 @@ use url::Url;
 
 use super::Document;
 use super::around::MAX_CLASS;
-use super::choose::{count, hides, letters};
+use super::choose::{count, hides, is_shown, letters};
 use super::convert::convert;
 use super::metadata::{LinkedData, Page, json_ld, start_of, values};
-use super::words::count_words;
 use crate::blocks::plain_text;
 
-/// An article with fewer letters may be only its first lines.
-const SHORT: usize = 300;
-/// Lines with fewer letters are menus and labels.
-const MIN_LINE: usize = 40;
-/// A page may count its words in another way, so it has to say that there are far more.
-const TIMES_MORE: usize = 2;
-const MORE_WORDS: usize = 100;
+/// A hidden part with fewer letters may be only the box that asks to subscribe.
+const MIN_HIDDEN: usize = 300;
+/// A longer text that ends in "…" may be complete.
+const MAX_TEASER: usize = 1_500;
+/// How many lines after the end of the text a notice can stand.
+const MAX_AFTER: usize = 3;
 /// Of the parts of a page that are only for subscribers, and of the elements that each one names.
 const MAX_PARTS: usize = 5;
 const MAX_ELEMENTS: usize = 20;
@@ -64,46 +63,42 @@ const NOTICES: [&str; 26] = [
 /// Whether the page says that it is only for subscribers and does not show all of its article.
 /// `text` is what was found.
 pub(super) fn is_cut(page: &Document, url: &Url, text: &str) -> bool {
-    let is_short = letters(text).chars().count() < SHORT;
+    ends_at_notice(page, url, text) || hides_locked_part(page, url, text)
+}
+
+/// Whether the text breaks off with "…", and right after that stands a known notice. A notice
+/// elsewhere may be a quote.
+fn ends_at_notice(page: &Document, url: &Url, text: &str) -> bool {
+    // The notice may have been taken for the last lines.
+    let mut lines = text.lines().rev().take(MAX_AFTER + 1);
+    let Some(end) = lines.find(|line| {
+        let line = line.trim_end();
+        line.ends_with('…') || line.ends_with("...")
+    }) else {
+        return false;
+    };
+    if count(text) > MAX_TEASER {
+        return false;
+    }
+    let shown = plain_text(&convert(page, url, &|id| is_shown(page, id)));
+    let after = shown.lines().skip_while(|line| *line != end).skip(1);
+    after.take(MAX_AFTER).any(is_notice)
+}
+
+/// Whether the page names a part that is not free, and hides more in it than it shows.
+fn hides_locked_part(page: &Document, url: &Url, text: &str) -> bool {
     let roots = json_ld(page);
     let data = LinkedData::new(&roots);
     let article = data.article(url, Page::new(page).canonical(url).as_ref());
-    let locked = || {
-        let parts = values(article, "hasPart").iter();
-        parts.filter(|part| is_free(part) == Some(false))
-    };
-    let declared = match is_free(article) {
-        Some(free) => !free,
-        None => locked().next().is_some(),
-    };
-    if declared && is_short {
-        // A short note can be complete.
-        let said = word_count(article);
-        return said.is_none_or(|said| said > count_words(text) as usize * TIMES_MORE);
-    }
-    let end = text.trim_end();
-    let looks_cut = is_short || end.ends_with('…') || end.ends_with("...");
-    if !declared && !looks_cut {
+    if is_free(article) == Some(true) {
         return false;
     }
-    let is_shown = |id| !page.tree.get(&id).is_some_and(|node| hides(&node));
-    let shown = plain_text(&convert(page, url, &is_shown));
-    if looks_cut && shown.lines().any(is_notice) {
-        return true;
-    }
-    if !declared {
-        return false;
-    }
-    let lines = shown.lines();
-    let shown: Vec<_> = lines
-        .filter(|line| letters(line).len() >= MIN_LINE)
-        .collect();
-    let words = count_words(&shown.join("\n")) as usize;
-    let names = locked().filter_map(|part| part.get("cssSelector")?.as_str());
+    let parts = values(article, "hasPart").iter();
+    let locked = parts.filter(|part| is_free(part) == Some(false));
+    let names = locked.filter_map(|part| part.get("cssSelector")?.as_str());
     let names: HashSet<_> = names.take(MAX_PARTS).collect();
-    let found = letters(text).len().max(SHORT);
-    said_words(article) > words * TIMES_MORE + MORE_WORDS
-        || names.iter().any(|name| hidden_letters(page, name) > found)
+    let found = count(text).max(MIN_HIDDEN);
+    names.iter().any(|name| hidden_letters(page, name) > found)
 }
 
 /// What a page says about access. Some write the value as text or as an address.
@@ -114,21 +109,6 @@ fn is_free(node: &Value) -> Option<bool> {
         let is = |wanted: &str| value.eq_ignore_ascii_case(wanted);
         (is("true") || is("false")).then(|| is("true"))
     })
-}
-
-/// How many words the article has, says the page. Its own copy of the text is only counted.
-fn said_words(article: &Value) -> usize {
-    let body = article.get("articleBody").and_then(Value::as_str);
-    let body = body.map_or(0, |body| count_words(body) as usize);
-    word_count(article).unwrap_or(0).max(body)
-}
-
-fn word_count(article: &Value) -> Option<usize> {
-    let count = article.get("wordCount")?;
-    let text = || count.as_str()?.trim().parse().ok();
-    let count = count.as_u64().or_else(text)?;
-    // Zero stands for a number that nobody filled in.
-    usize::try_from(count).ok().filter(|count| *count > 0)
 }
 
 fn is_notice(line: &str) -> bool {

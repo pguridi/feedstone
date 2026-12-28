@@ -9,9 +9,9 @@ use dom_smoothie::Readability;
 use dom_smoothie::dom_query::NodeRef;
 use url::Url;
 
-use super::around::{around, drop_subjects};
-use super::convert::{convert, convert_html};
-use super::edges::clean_edges;
+use super::around::around;
+use super::convert::{convert, convert_html, is_separate};
+use super::edges::drop_heading_lines;
 use super::metadata::{page_metadata, value};
 use super::paywall::is_cut;
 use super::{Document, ExtractError, NodeId, parse_page};
@@ -21,6 +21,10 @@ use crate::blocks::{Block, BlockKind, Inline, count_images, number, plain_text};
 const SHORT_ARTICLE: usize = 300;
 /// Introductions are longer than this. Shorter pieces are dates, names and buttons.
 const MIN_INTRODUCTION: usize = 40;
+/// Stands on what is not part of the article, while `dom_smoothie` chooses it.
+const MARK: &str = "data-feedstone-around";
+/// All boxes together are at most one part in this many of the chosen text.
+const MAX_LOSS: usize = 4;
 /// How many authors are looked for in the text.
 const MAX_AUTHORS: usize = 5;
 /// Credits of photos are shorter than this.
@@ -114,29 +118,38 @@ pub fn extract(html: &str, url: &Url, mode: Mode) -> Result<Extracted, ExtractEr
     let mut authors = value(&about.authors).cloned().unwrap_or_default();
     authors.truncate(MAX_AUTHORS);
     let copy = page.clone();
-    let mut left_out = HashSet::new();
+    let mut boxes = HashSet::new();
     if mode == Mode::Both {
-        drop_subjects(&page, &mut authors);
-        left_out = around(&page, url, &authors);
-        for id in &left_out {
-            copy.tree.remove_from_parent(id);
-        }
+        boxes = around(&page, url, &authors);
+        mark(&copy, &boxes);
         separate_breaks(&copy);
     }
     let found = Readability::with_document(copy, None, None)
         .and_then(|mut readability| readability.parse());
-    let mut blocks = found.map_or(vec![], |article| convert_html(&article.content, url));
+    let content = found.map_or(String::new(), |article| article.content.to_string());
+    let content = parse_page(&content).map_err(|_| content);
+    let mut blocks = match &content {
+        Ok(content) => convert(content, url, &|_| true),
+        Err(content) => convert_html(content, url),
+    };
     if mode == Mode::Both {
+        let cleaned = content.ok().map(|content| without_marked(&content, url));
+        match cleaned.filter(|cleaned| loses_little(&blocks, cleaned)) {
+            Some(cleaned) => blocks = cleaned,
+            None => boxes.clear(),
+        }
         let title = page.select("title").first().text();
-        left_out.extend(formulas_with_hidden_parts(&page));
+        boxes.extend(formulas_with_hidden_parts(&page));
         let shown = convert(&page, url, &|id| {
-            !left_out.contains(&id) && !page.tree.get(&id).is_some_and(|node| hides(&node))
+            !boxes.contains(&id) && is_shown(&page, id)
         });
         let description = value(&about.description).map_or("", String::as_str);
         add_introduction(&mut blocks, shown, &title, description);
         drop_junk(&mut blocks);
         let title = value(&about.title).map_or("", String::as_str);
-        clean_edges(&mut blocks, url, title, &authors);
+        let dates = [value(&about.published), value(&about.updated)];
+        let dates: Vec<_> = dates.into_iter().flatten().map(|date| date.at).collect();
+        drop_heading_lines(&mut blocks, title, &dates, &authors);
         number(&mut blocks);
     }
     let text = plain_text(&blocks);
@@ -151,6 +164,42 @@ pub fn extract(html: &str, url: &Url, mode: Mode) -> Result<Extracted, ExtractEr
         return Err(ExtractError::NoArticle);
     }
     Ok(Extracted { blocks, text })
+}
+
+/// Marks elements and the blocks inside, because `dom_smoothie` may replace the outer one. It chooses
+/// the same text with marks as without. A name or a link in a line has no mark: when the line has
+/// lost its own, they would be cut out of a sentence.
+fn mark(page: &Document, boxes: &HashSet<NodeId>) {
+    // A page has no say in this.
+    page.select(&format!("[{MARK}]")).remove_attr(MARK);
+    for node in boxes.iter().filter_map(|id| page.tree.get(id)) {
+        node.set_attr(MARK, "");
+        for inside in node.descendants() {
+            if inside.node_name().is_some_and(|name| is_separate(&name)) {
+                inside.set_attr(MARK, "");
+            }
+        }
+    }
+}
+
+/// Whether an element itself does not hide.
+pub(super) fn is_shown(page: &Document, id: NodeId) -> bool {
+    !page.tree.get(&id).is_some_and(|node| hides(&node))
+}
+
+/// The chosen text without the boxes in it.
+fn without_marked(content: &Document, url: &Url) -> Vec<Block> {
+    let is_marked = |node: NodeRef| node.has_attr(MARK);
+    convert(content, url, &|id| {
+        !content.tree.get(&id).is_some_and(is_marked)
+    })
+}
+
+/// Whether most of the text is still there. If not, the page is a list or an index, and the boxes
+/// are what it is about.
+fn loses_little(whole: &[Block], cleaned: &[Block]) -> bool {
+    let whole = count(&plain_text(whole));
+    whole.saturating_sub(count(&plain_text(cleaned))) * MAX_LOSS <= whole
 }
 
 /// Puts a `<wbr>`, which shows nothing, after each `<br>` in code, addresses and paragraphs outside
@@ -440,7 +489,7 @@ pub(super) fn text_of(block: &Block) -> String {
     plain_text(from_ref(block))
 }
 
-fn letters_of(block: &Block) -> String {
+pub(super) fn letters_of(block: &Block) -> String {
     letters(&text_of(block))
 }
 

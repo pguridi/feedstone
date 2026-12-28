@@ -157,7 +157,7 @@ fn is_dropped(name: &str) -> bool {
 }
 
 /// Tags whose text stands apart from the text around them.
-fn is_separate(name: &str) -> bool {
+pub(super) fn is_separate(name: &str) -> bool {
     matches!(
         name,
         "address"

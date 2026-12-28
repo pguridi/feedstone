@@ -2,12 +2,12 @@
 //! from `examples/score.rs`.
 
 mod around;
+mod limits;
 mod paywall;
 
 use std::fmt::Display;
-use std::sync::{Mutex, PoisonError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use feedstone_core::blocks::{Block, BlockKind};
 use feedstone_core::extract::ExtractError;
@@ -32,21 +32,34 @@ fn page_in(html: &str, mode: Mode) -> Result<Extracted, ExtractError> {
     extract(html, &address(), mode)
 }
 
-/// Reads hostile pages side by side. The limit is generous, because tests run without optimisation.
+/// Reads hostile pages side by side. The limit is generous, because tests run without optimisation,
+/// and it is one of processor time, because other programs may keep the computer busy.
 fn assert_fast<N: Display + Sync>(pages: &[(N, String)]) {
-    // One test at a time, so that they do not slow each other down.
-    static TURN: Mutex<()> = Mutex::new(());
-    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     thread::scope(|scope| {
         for (name, html) in pages {
             scope.spawn(move || {
-                let start = Instant::now();
+                let start = own_time();
                 let _ = page(html);
-                let took = start.elapsed();
+                let took = own_time().saturating_sub(start);
                 assert!(took < Duration::from_secs(20), "{name} took {took:?}");
             });
         }
     });
+}
+
+/// How long the processor has worked for this thread.
+#[cfg(unix)]
+fn own_time() -> Duration {
+    let time = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
+    Duration::try_from(time).unwrap()
+}
+
+/// Other systems count the time on the clock.
+#[cfg(not(unix))]
+fn own_time() -> Duration {
+    static START: std::sync::LazyLock<std::time::Instant> =
+        std::sync::LazyLock::new(std::time::Instant::now);
+    START.elapsed()
 }
 
 fn address() -> Url {
@@ -55,13 +68,17 @@ fn address() -> Url {
 
 /// Extracts a page with a menu, a title, `body` and a footer.
 fn article(body: &str) -> Extracted {
-    page(&format!(
+    page(&article_page(body)).unwrap()
+}
+
+/// The page of `article`.
+fn article_page(body: &str) -> String {
+    format!(
         "<html><head><title>The harbour</title></head><body>\
          <nav><ul><li><a href='/'>Home</a></li><li><a href='/news'>News</a></li></ul></nav>\
          <main><article><h1>The harbour</h1>{body}</article></main>\
          <footer><p>Copyright of the example newspaper</p></footer></body></html>"
-    ))
-    .unwrap()
+    )
 }
 
 fn paragraphs(texts: &[&str]) -> String {

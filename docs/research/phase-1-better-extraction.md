@@ -2,7 +2,9 @@
 
 Measured on 2026-12-28 with `cargo run --release -p feedstone-core --example score`.
 
-**Result: better everywhere, but the 80% mark is only reached on the old pages.** On 48 new pages from sites that are not in the set, good pages went from 15 (31%) to 27 (56%). On the old sets, 41 of 50 tuning pages (82%) and 20 of 24 holdout pages (83%) are good. The new pages are the honest number: the old sets are kinder than the web is.
+**Result: compared with the old rules, no real text is lost on the 423 pages whose changes were read, but there are fewer good pages than the first version had.** On 48 new pages from sites that are not in the set, good pages went from 15 (31%) to 21 (43%). On the old sets, 38 of 50 tuning pages (76%) and 17 of 24 holdout pages (70%) are good. The 80% mark is not reached.
+
+This is the second version. The first one had 27 (56%), 41 (82%) and 20 (83%), but a review with 247 other pages found that it lost real text on 10 of them, among it all the ingredients of a recipe and two whole reviews. The rules were made narrower or dropped, because losing nothing real matters more than the number of good pages.
 
 ## How it was measured
 
@@ -14,61 +16,78 @@ Measured on 2026-12-28 with `cargo run --release -p feedstone-core --example sco
 
 ## Good pages
 
-| Set | Before | **After** | Text missing | Junk left in |
-|---|---|---|---|---|
-| Tuning, all (50) | 35 (70%) | **41 (82%)** | 1 → 1 | 14 → 8 |
-| Tuning, English (38) | 27 (71%) | **30 (78%)** | 1 → 1 | 10 → 7 |
-| Tuning, Spanish (6) | 4 (66%) | **6 (100%)** | 0 → 0 | 2 → 0 |
-| Tuning, Portuguese (6) | 4 (66%) | **5 (83%)** | 0 → 0 | 2 → 1 |
-| **Holdout, all (24)** | 17 (70%) | **20 (83%)** | 1 → 1 | 6 → 3 |
-| Holdout, Spanish (12) | 8 (66%) | **10 (83%)** | 0 → 0 | 4 → 2 |
-| Holdout, Portuguese (12) | 9 (75%) | **10 (83%)** | 1 → 1 | 2 → 1 |
-| **New, all (48)** | 15 (31%) | **27 (56%)** | 16 → 5 | 28 → 17 |
-| New, English (15) | 5 (33%) | **8 (53%)** | 4 → 1 | 10 → 6 |
-| New, Spanish (15) | 4 (26%) | **8 (53%)** | 8 → 2 | 7 → 5 |
-| New, Portuguese (17) | 5 (29%) | **10 (58%)** | 4 → 2 | 11 → 6 |
-| New, Italian (1) | 1 | **1** | 0 → 0 | 0 → 0 |
+| Set | Before | First version | **Now** | Text missing | Junk left in |
+|---|---|---|---|---|---|
+| Tuning, all (50) | 35 (70%) | 41 (82%) | **38 (76%)** | 1 → 1 | 14 → 11 |
+| Tuning, English (38) | 27 (71%) | 30 (78%) | **28 (73%)** | 1 → 1 | 10 → 9 |
+| Tuning, Spanish (6) | 4 (66%) | 6 (100%) | **5 (83%)** | 0 → 0 | 2 → 1 |
+| Tuning, Portuguese (6) | 4 (66%) | 5 (83%) | **5 (83%)** | 0 → 0 | 2 → 1 |
+| **Holdout, all (24)** | 17 (70%) | 20 (83%) | **17 (70%)** | 1 → 1 | 6 → 6 |
+| Holdout, Spanish (12) | 8 (66%) | 10 (83%) | **8 (66%)** | 0 → 0 | 4 → 4 |
+| Holdout, Portuguese (12) | 9 (75%) | 10 (83%) | **9 (75%)** | 1 → 1 | 2 → 2 |
+| **New, all (48)** | 15 (31%) | 27 (56%) | **21 (43%)** | 16 → 5 | 28 → 24 |
+| New, English (15) | 5 (33%) | 8 (53%) | **5 (33%)** | 4 → 1 | 10 → 10 |
+| New, Spanish (15) | 4 (26%) | 8 (53%) | **7 (46%)** | 8 → 2 | 7 → 6 |
+| New, Portuguese (17) | 5 (29%) | 10 (58%) | **8 (47%)** | 4 → 2 | 11 → 8 |
+| New, Italian (1) | 1 | 1 | **1** | 0 → 0 | 0 → 0 |
 
-Percentages are rounded down. All sets keep the same code blocks and tables.
+Percentages are rounded down. All sets keep the same code blocks and tables. The numbers of missing texts and junk count pages.
 
-**One fix came after the first look at these numbers.** The first run on the new pages gave the same 27 good pages, but one real introduction was lost that the old rules had. It stood in a box called `newsletter-page-intro`. That page was opened and the rule was corrected, for every site. "Text missing" on the new pages was 6 before the fix. A second page was opened too, `abc.es`, see below. Strictly, these two pages no longer count as unseen.
+The new pages were measured several times by now, and two of them were opened for the first version: one had lost its introduction, and `abc.es` is explained below. So they are less unseen than they were.
+
+## Text that disappears
+
+The old and the new text of each page were compared line by line. Every line that is nowhere in the new text was read.
+
+| Pages | Number | Lines gone | Real text among them |
+|---|---|---|---|
+| Of the review, news and blogs in many languages, lists, documentation | 247 | 86 | **none** |
+| Fetched for this: recipes (10), reviews of many products (8), lists (13), documentation (19), interviews (4), poems (8), link posts (10) | 72 | 24 | **none** |
+| Tuning, development and pages with a paywall | 104 | 39 | **none** |
+
+What goes is: labels of tables of contents, dates and titles that the reader shows itself, notes about the author, forms and calls to subscribe, and links to other articles. On the 122 pages of the tuning, holdout and new sets, no quote that was found before is lost, no junk is new, and no page got worse. The last two sets were only counted, not read.
+
+The first run on the 72 pages found losses that the review did not have: product names that are links to a shop, short items of a newsletter in a class called `newsletter-html`, a part of a recipe in a class called `rn-share`, and dates that say when each entry of a list is from. They are corrected and tested.
 
 ## What changed in the text
 
-- **Boxes around the text**, found by structure: nearly all letters are links to other pages of the site; links to places on the same page (tables of contents); links with `rel=tag` or for sharing; a field for an address; rows of equal cards after the text; a start with the name of the author, late on the page. Each rule has a limit on how much text it may remove.
-- **Names of classes** such as `newsletter` count only for a small box, after real text, that also has a link or a button or says very little.
-- **Lines that only lead to another article**, such as "Read also: …", if the rest of the line is a link to the same site.
-- **The first and last lines:** a repeated title, a line that is a date, the name of the author, a heading with nothing below it, a paragraph that was already there.
+- **The choice does not change.** `dom_smoothie` chooses on the whole page. The boxes that a rule names are taken out of its result, so text in no such box cannot get lost.
+- **Boxes around the text**, found by structure: titles of other pages of the site with headings or pictures; links to places on the same page that say the same as its headings; links with `rel=tag` or for sharing; a field for an address; rows of equal cards late on the page that say nothing but titles; a note late on the page that has the class of an author and starts with their name.
+- **Limits.** A box has at most 600 letters and a quarter of the page. A table of contents may be longer. If all boxes together are more than a quarter of the text, all of them stay, because the page is a list.
+- **Names of classes** such as `newsletter` count only for a small box, after real text, that also has a button, or a link and very few words. IDs do not count.
+- **Lines that only lead to another article**, if they start with a known phrase such as "Read also:".
+- **The first lines:** a repeated title, and the date if it is the one in the data of the page.
 - **Introductions** may be a heading, or stand above the title if they are the description that the page gives of itself.
+
+Dropped since the first version: rules for the name of the author alone, for lists of short links, for last headings and lists, and for a paragraph that repeats an earlier one.
 
 ## What got worse
 
-- No page of the 122 that was good before is bad now, and no quote that was found before is lost.
-- One piece of junk is new on the new pages.
-- There are fewer images: 192 to 184 on the tuning pages, 69 to 59 on the holdout and 108 to 97 on the new pages. All that were lost on the tuning and development pages were checked: photos of authors, logos, adverts and thumbnails of other articles. Those on the holdout and the new pages were not looked at.
-- Pages take longer, because each is read once more. The slowest tuning page took under 0.2 seconds in a release build.
+- More junk stays than in the first version, mostly notes about the author without a class that says so, and related links without headings.
+- There are as many images as before on the tuning pages (192). There are 68 instead of 69 on the holdout and 101 instead of 108 on the new pages. Those were not looked at.
+- Pages take longer, because each is read once more. The slowest tuning page took 0.1 to 0.8 seconds in a release build, on a computer that was busy with other work.
 
 Cloudflare: 8 pages and their feed were fetched once. Every line of the feed is on every page, and the text is the same as before, byte for byte.
 
 ## Paywalled pages
 
-A page is marked only if something is missing **and** the page says why:
+A page is marked only if its text visibly stops **and** the page says why:
 
-- it says that it is not free (`isAccessibleForFree` in JSON-LD), and shows almost no text, or far less than the number of words it gives, or hides the part that it names as locked;
-- or it shows a known sentence such as "Subscribe to continue reading", and is very short or ends in "…".
+- it ends in "…", is short, and a known sentence such as "Subscribe to continue reading" stands right after that;
+- or it names a part as locked in its data (JSON-LD), and hides that part, which is longer than what it shows.
 
-Saying "not free" alone is not enough: 19 of the pages here say so and send the whole text. The hidden part is only counted, never shown.
+Saying "not free" is not enough: 19 of the pages here say so and send the whole text. Since the review, a short text or a number of words is no sign either. Sites count scripts and comments too, and Chinese has no spaces. The hidden part is only counted, never shown.
 
-| Pages | Cut | Marked | Complete, but marked |
-|---|---|---|---|
-| Used for making the rule (53) | 6 | 3 | **0** |
-| Old sets (74) | none known | 0 | **0** |
-| New (49) | 2 | 1 | **0** |
-
-- The new page that is marked is `abc.es`. It was noted as free, because its hidden text had been read from the source. The page shows a teaser and hides the rest, so the mark is right. Its quotes were not changed, so it still counts as a bad page.
-- **Missed:** `elespectador.com` and `haaretz.com`, because other text on the page hides how short the article is, and `elnorte.com` and `reforma.com`, which show one paragraph and no notice.
+- **False alarms: none** on all pages above, also not on the 247 of the review and the 72 of risky kinds.
+- **Marked:** `abc.es` among the new pages, which shows a teaser and hides the rest, and two of the 25 pages with a paywall.
+- **Missed:** `elespectador.com`, `haaretz.com`, `elnorte.com`, `reforma.com`, and also `slowboring.com` (two pages) and `repubblica.it`, which the first version marked.
 
 ## What is still wrong
+
+Real text that the rules can still lose:
+
+- A short paragraph in the middle of an article, in the same small box as a field for an address. It looks the same as the text of a call to subscribe. No page that was read has one.
+- A line in a table of contents that is worded unlike its heading, if nearly all the others are the same. On the Spanish page of `gnu.org` these are two lines, and their sections stay.
 
 From the tuning pages, all junk but the first:
 
@@ -83,12 +102,12 @@ From the tuning pages, all junk but the first:
 What is left is mostly text that only its meaning shows to be junk. More phrases or names of classes would raise the number on these pages and not on the next ones, as in phase 1a. Two things could help:
 
 1. **Compare several pages of one site.** A block that is the same on many of them is not the article. This needs earlier pages of the feed at hand, and extraction sees one page at a time. It fits once original pages are kept.
-2. **More pages to measure with.** These 48 are now seen as totals, and two of them opened.
+2. **More pages to measure with.** These 48 were measured several times, and two of them opened.
 
 ## Not checked
 
 - Which new pages fail, and why. Nobody looked, so that they can be used again.
 - Pages for people who are signed in, and pages that a script fills.
-- Class names that a style sheet hides. Style sheets are still not read.
+- Text that only a style sheet hides. Style sheets are still not read, so it is shown, also when the page names it as locked.
 - The message in the reader was tested in the UI tests, not looked at in the app.
 - `dom_smoothie` alone takes about 3 seconds on 2 MB of signs without letters inside 200 nested boxes, in a release build. That is not new, and no limit covers it.
