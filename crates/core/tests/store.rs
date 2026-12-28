@@ -351,6 +351,7 @@ fn saving_pages_never_changes_which_tags_are_site_wide() {
             .save_page(
                 id,
                 NewPage {
+                    final_url: url("https://a.example/page"),
                     metadata,
                     tags: page_tags,
                     ..common::page(version)
@@ -1578,7 +1579,7 @@ fn damage_to_what_matches_entries_blocks_nothing() {
     ] {
         let t = TestStore::new();
         let feed = t.feed("a");
-        let entry = || story(feed, "Story", "https://n.example/a", MONDAY);
+        let entry = || story(feed, "Story", "https://a.example/a", MONDAY);
         let id = with_page(&t, entry());
         let shown = |article: Article| (article.blocks, article.metadata, article.tags);
         let before = shown(t.article(id));

@@ -15,7 +15,9 @@ use url::Url;
 use uuid::Uuid;
 
 use super::address::is_followed;
-use super::articles::{ContentSource, feed_of, metadata, shows_page, update_lists};
+use super::articles::{
+    ContentSource, feed_of, is_loaded_for_entry, metadata, shows_page, update_lists,
+};
 use super::feeds::address;
 use super::{Id, Link, StoreError, collect_readable, home, or_missing, readable, search, states};
 use crate::extract::metadata::{
@@ -24,15 +26,19 @@ use crate::extract::metadata::{
 };
 use crate::sources::is_service;
 
-/// How the content of an article is shown for its group. Whoever may be false never has the last
-/// word: any feed can link to a newspaper's article and give another text for it.
+/// How the content of an article is shown, alone or for its group. Whoever may be false never has the
+/// last word: any feed can link to a newspaper's article and give another text for it. So what a feed
+/// and a page say is combined only when both are of one site.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Use {
-    /// What its feed and its page say. The feed is of the site that the story is on.
+    /// What its feed says and, once that is loaded, its page on the same site.
     Own,
-    /// Only what its page says, which core loaded from that site.
+    /// Only what its page says, which core loaded from another site than the feed.
     PageAlone,
-    /// What its feed says, as an excerpt whatever the feed says about that.
+    /// Only what its feed says, because its page is on another site and has no words, or is not where
+    /// the entry leads now.
+    FeedAlone,
+    /// The same for a story on another site, as an excerpt whatever the feed says about that.
     Excerpt,
 }
 
@@ -44,12 +50,21 @@ pub(super) struct Shown {
 }
 
 impl Shown {
-    /// For an article without a group, which is shown as its feed gives it.
-    pub fn alone(article: Uuid) -> Shown {
-        Shown {
-            article,
-            how: Use::Own,
-        }
+    /// For an article without the others of its group.
+    pub fn alone(conn: &Connection, article: Uuid) -> rusqlite::Result<Shown> {
+        let how = if !shows_page(conn, article)? {
+            Use::Own
+        } else {
+            match page_origin(conn, article)? {
+                Some(address) if is_from_site(conn, article, &page_key(&address))? => Use::Own,
+                Some(_) if leads_to_page(conn, article)? && has_words(conn, article)? => {
+                    Use::PageAlone
+                }
+                // Also when nobody knows whose page it is.
+                _ => Use::FeedAlone,
+            }
+        };
+        Ok(Shown { article, how })
     }
 }
 
@@ -87,15 +102,15 @@ const LEAD: u8 = 5;
 
 /// Chooses whose content a group shows: the first of these that there is, and the oldest of several.
 /// 1. an article from the site of the story, with the full text or a loaded page;
-/// 2. any article with a loaded page, for the page alone;
+/// 2. any article with a loaded page that has words, for the page alone;
 /// 3. one from the site of the story, with an excerpt;
 /// 4. one that a service such as Medium wrote, because no page may come, and the lead can be empty;
 /// 5. the lead.
 ///
-/// An article without a group is shown as its feed gives it. `members` are those of the lead.
+/// An article without a group is shown as in `Shown::alone`. `members` are those of the lead.
 pub(super) fn choose(conn: &Connection, lead: Uuid, members: &[Uuid]) -> rusqlite::Result<Shown> {
     if members.len() < 2 {
-        return Ok(Shown::alone(lead));
+        return Shown::alone(conn, lead);
     }
     let mut best = (LEAD, lead);
     if let Some(key) = key_of(conn, members)? {
@@ -108,7 +123,7 @@ pub(super) fn choose(conn: &Connection, lead: Uuid, members: &[Uuid]) -> rusqlit
     }
     Ok(Shown {
         article: best.1,
-        how: how(best.0),
+        how: how(conn, best.1, best.0)?,
     })
 }
 
@@ -120,7 +135,7 @@ pub(super) fn stored_choice(
     members: &[Uuid],
 ) -> rusqlite::Result<Shown> {
     if members.len() < 2 {
-        return Ok(Shown::alone(lead));
+        return Shown::alone(conn, lead);
     }
     let article = shown(conn, lead)?;
     let rank = match key_of(conn, members)? {
@@ -129,16 +144,20 @@ pub(super) fn stored_choice(
     };
     Ok(Shown {
         article,
-        how: how(rank),
+        how: how(conn, article, rank)?,
     })
 }
 
-fn how(rank: u8) -> Use {
-    match rank {
-        1 | 3 => Use::Own,
+fn how(conn: &Connection, article: Uuid, rank: u8) -> rusqlite::Result<Use> {
+    Ok(match rank {
+        1 | 3 => match Shown::alone(conn, article)?.how {
+            Use::Own => Use::Own,
+            // The feed is of the site of the story, so a page elsewhere is not the story.
+            _ => Use::FeedAlone,
+        },
         2 => Use::PageAlone,
         _ => Use::Excerpt,
-    }
+    })
 }
 
 /// The place of an article in the list of `choose`. What the feed says about its site or its page
@@ -157,10 +176,10 @@ fn rank(conn: &Connection, article: Uuid, key: &str) -> rusqlite::Result<u8> {
     Ok(match (is_own, has_page) {
         (true, true) => 1,
         (true, false) if !is_excerpt => 1,
-        (false, true) => 2,
+        (false, true) if has_words(conn, article)? => 2,
         (true, false) => 3,
-        (false, false) if origin.is_some_and(|site| is_service(&site, key)) => 4,
-        (false, false) => LEAD,
+        (false, _) if origin.is_some_and(|site| is_service(&site, key)) => 4,
+        (false, _) => LEAD,
     })
 }
 
@@ -179,35 +198,51 @@ fn followed_page(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<(U
     };
     // The links themselves, because that to a first page has no key. What a script shows for a
     // fragment is not the page that core loaded.
-    let followed = loaded_for.link();
-    let is_followed = match (&followed, link(conn, article)?) {
-        (Some(followed), Some(link)) => same_page(followed, &link) && !has_own_fragment(&link),
+    let is_followed = match (loaded_for.link(), link(conn, article)?) {
+        (Some(followed), Some(link)) => same_page(&followed, &link) && !has_own_fragment(&link),
         _ => false,
     };
     if !is_followed {
         return Ok(None);
     }
-    // An older version of the app did not store where a page came from.
-    let address = origin(conn, article, ContentSource::Page)?.or(followed);
-    Ok(address.map(|address| (address, page)))
+    Ok(page_origin(conn, article)?.map(|address| (address, page)))
 }
 
-/// Where the page of an article is, when that is not the site that its feed answered from. Asked only
-/// for an article that is shown with its page.
-pub(super) fn page_elsewhere(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<Url>> {
-    let address = match origin(conn, article, ContentSource::Page)? {
-        Some(address) => Some(address),
-        // An older version of the app did not store it.
-        None => {
-            let page = metadata(conn, article, ContentSource::Page)?;
-            page.and_then(|(loaded_for, _)| loaded_for.link())
-        }
-    };
-    let Some(address) = address else {
-        return Ok(None);
-    };
-    let is_own = is_from_site(conn, article, &page_key(&address))?;
-    Ok((!is_own).then_some(address))
+/// Where the page of an article is, whether or not the entry leads there now.
+pub(super) fn page_origin(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<Url>> {
+    let stored = origin(conn, article, ContentSource::Page)?;
+    if stored.is_some() {
+        return Ok(stored);
+    }
+    // An older version of the app did not store it.
+    let page = metadata(conn, article, ContentSource::Page)?;
+    match page.and_then(|(loaded_for, _)| loaded_for.link()) {
+        None if is_loaded_for_entry(conn, article)? => link(conn, article),
+        followed => Ok(followed),
+    }
+}
+
+/// Whether the entry of an article leads to its page: it is the one that this was loaded for, or it has
+/// a link to the same page, or to a part of that.
+fn leads_to_page(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
+    if is_loaded_for_entry(conn, article)? {
+        return Ok(true);
+    }
+    let page = metadata(conn, article, ContentSource::Page)?;
+    let followed = page.and_then(|(loaded_for, _)| loaded_for.link());
+    Ok(match (followed, link(conn, article)?) {
+        (Some(followed), Some(link)) => same_page(&followed, &link),
+        _ => false,
+    })
+}
+
+/// Whether the page of an article has any text. Its length is known without reading it.
+fn has_words(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
+    conn.prepare_cached(
+        "SELECT 1 FROM article_content
+         WHERE article_id = ?1 AND source = ?2 AND octet_length(text) > 0",
+    )?
+    .exists(params![Id(article), ContentSource::Page])
 }
 
 /// Whether an article may say that no page is loaded for its group. Any feed can say so, and a hostile
