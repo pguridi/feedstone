@@ -1,6 +1,6 @@
 # The catalogue
 
-The feeds that come with the app, by topic, in English, Spanish and Portuguese, for browsing and for suggestions. The data is `crates/core/src/starter/catalogue.json`, one feed on each line. The topics are in `docs/taxonomy.md`. No screen shows it yet. The starter lists of the first run (`lists.json`) are separate and stay as they are.
+The feeds that come with the app, by topic, in English, Spanish and Portuguese, for browsing and for suggestions. The data is `crates/core/src/starter/catalogue.json`, one feed on each line. The topics are in `docs/taxonomy.md`. Discover shows it: `ui/src/discover/`. The starter lists of the first run (`lists.json`) are separate and stay as they are, but a feed that is in both has the same address.
 
 ## What the file says about a feed
 
@@ -16,6 +16,7 @@ The feeds that come with the app, by topic, in English, Spanish and Portuguese, 
 - **It works in feedstone.** It answers over https to the app's own fetcher, its articles can be read, and it posted within the time that its rhythm allows. No login.
 - **Its texts were read**, and the topics come from them and not from its name.
 - **News is balanced** between left, middle and right, between countries, and with public broadcasters. The file names no lean. A change here is for the owner to see.
+- **Its address is the one that its site names**, if both have the same feed: whoever pastes the address of the site gets that one, and Discover then knows it. The starter lists have the same address.
 - **Never:** hate, conspiracy, gambling, adult content, miracle cures, content farms, or mainly advertising. YouTube is paused.
 
 ## Sources and licences
@@ -39,7 +40,7 @@ Only take a list under a licence that fits AGPL-3.0-or-later, and add it here. D
 cargo run -p feedstone-core --example catalogue -- check --report report.md
 ```
 
-It asks each feed once, one at a time for each host, and says which are dead, stopped or moved, which refused to answer, and which post differently from what the file says. It changes nothing. When more than a quarter fails, it ends with an error.
+It asks each feed once, one at a time for each host, and says which are dead, stopped or moved, which refused to answer, and which post differently from what the file says. Unless more than a quarter fails, which ends with an error, it writes the day to `crates/core/src/starter/checked.txt`. The app hides a feed that stopped on somebody's computer and was removed there until a version with a newer day comes. Then it asks each site once, and lists those that name another feed first: some name a section, so somebody has to look. The check changes nothing else.
 
 One bad day proves nothing. With `--history days.json` it remembers on which days a feed failed, and with `--remove-after 3` it removes the feeds that failed on three different days with no good answer between them. When more than a quarter fails at once, the network is the likely reason, and nothing is remembered or removed. A refusal (401, 403, 429 or an error of the server) never counts: many sites refuse the computers of a data centre and answer everybody else. Somebody still reads the change: the tests fail when a topic runs out of feeds in a language.
 

@@ -1,16 +1,98 @@
 //! A look at a feed of the catalogue, and another feed in the place of one that stopped.
 
-use std::sync::Arc;
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use feedstone_core::{catalogue::feeds, pipeline::Refresher};
+use tokio::{sync::Semaphore, time::timeout};
+use url::Url;
 
 use crate::{
     api::{ErrorCode, LookEntry, Replaced, Replacement},
-    backend::{Backend, parse_id},
+    backend::{Backend, lock, parse_id},
 };
+
+/// How many looks ask at a time.
+const AT_A_TIME: usize = 2;
+/// How many looks are remembered, and for how long.
+const REMEMBERED: usize = 20;
+const FRESH: Duration = Duration::from_secs(10 * 60);
+/// For a look with its waits: for the looks before it, for its host, and for the answer.
+const TIME: Duration = Duration::from_secs(60);
+
+type Answer = Result<Vec<LookEntry>, ErrorCode>;
+
+/// The last answer for a feed. Whoever asks for the feed holds the lock, and others wait for it.
+type Last = Arc<tokio::sync::Mutex<Option<(Instant, Answer)>>>;
+
+/// The looks since the app started. Only in memory.
+pub(crate) struct Looks {
+    /// By the ID of the feed, the last used at the end.
+    last: Mutex<Vec<(&'static str, Last)>>,
+    places: Semaphore,
+    time: Duration,
+}
+
+impl Default for Looks {
+    fn default() -> Self {
+        Looks {
+            last: Mutex::default(),
+            places: Semaphore::new(AT_A_TIME),
+            time: TIME,
+        }
+    }
+}
+
+impl Looks {
+    /// Asks a feed, unless it answered a short time ago. Several clicks while it is asked share the
+    /// answer, also when it is an error. An error is not remembered for later ones.
+    async fn look(&self, refresher: &Refresher, id: &'static str, feed: &Url) -> Answer {
+        let clicked = Instant::now();
+        let last = self.last(id);
+        let mut last = last.lock().await;
+        if let Some((at, answer)) = &*last
+            && (*at >= clicked || answer.is_ok() && at.elapsed() < FRESH)
+        {
+            return answer.clone();
+        }
+        let ask = async {
+            // It is never closed.
+            let _place = self.places.acquire().await;
+            refresher.look(feed).await
+        };
+        let answer = match timeout(self.time, ask).await {
+            Ok(Ok(look)) => Ok(look.entries.into_iter().map(LookEntry::from).collect()),
+            Ok(Err(error)) => Err(error.into()),
+            Err(_) => Err(ErrorCode::Timeout),
+        };
+        *last = Some((Instant::now(), answer.clone()));
+        answer
+    }
+
+    fn last(&self, id: &'static str) -> Last {
+        let mut all = lock(&self.last);
+        let known = all.iter().position(|(other, _)| *other == id);
+        let last = known.map(|at| all.remove(at).1).unwrap_or_default();
+        all.push((id, last.clone()));
+        if all.len() > REMEMBERED {
+            // Not one that is asked now, or a click on it would ask again.
+            let idle = all
+                .iter()
+                .position(|(_, last)| Arc::strong_count(last) == 1);
+            idle.map(|at| all.remove(at));
+        }
+        last
+    }
+}
 
 impl Backend {
     /// The newest titles of a feed of the catalogue. Its site is asked.
-    pub async fn look_at_catalogue(&self, _id: &str) -> Result<Vec<LookEntry>, ErrorCode> {
-        Err(ErrorCode::NotFound)
+    pub async fn look_at_catalogue(&self, id: &str) -> Answer {
+        let feed = feeds().iter().find(|feed| feed.id == id);
+        let feed = feed.ok_or(ErrorCode::NotFound)?;
+        self.looks.look(&self.refresher, &feed.id, &feed.url).await
     }
 
     /// Asks the site of a stopped feed for another one.
@@ -28,5 +110,178 @@ impl Backend {
     ) -> Result<Replaced, ErrorCode> {
         parse_id(id)?;
         Err(ErrorCode::NotFound)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::HashSet, path::PathBuf};
+
+    use feedstone_core::{fetch::Fetcher, pipeline::Pace, sources::Sources, store::Store};
+    use tokio::task::JoinSet;
+    use uuid::Uuid;
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
+
+    use super::*;
+
+    const FEED: &str = "<rss version=\"2.0\"><channel><title>Pier</title>
+        <item><title>One</title><link>https://pier.example/1?key=2</link>
+        <pubDate>01 Mar 2024 10:00:00 GMT</pubDate></item>
+        <item><description>First words</description></item></channel></rss>";
+    const IDS: [&str; 22] = [
+        "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r",
+        "s", "t", "u", "v",
+    ];
+
+    /// A server that answers every request like this, and what asks it.
+    struct Site {
+        server: MockServer,
+        refresher: Refresher,
+        looks: Looks,
+        folder: PathBuf,
+    }
+
+    impl Site {
+        async fn new(answer: ResponseTemplate) -> Site {
+            let server = MockServer::builder().start().await;
+            Mock::given(any()).respond_with(answer).mount(&server).await;
+            let place = ("127.0.0.1".to_owned(), server.address().port());
+            let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
+            std::fs::create_dir(&folder).unwrap();
+            let refresher = Refresher::new(
+                Arc::new(Store::open(&folder.join("feedstone.db")).unwrap()),
+                Arc::new(Fetcher::new(HashSet::from([place]))),
+                Arc::new(Sources::built_in()),
+                Arc::new(Pace::new()),
+            );
+            Site {
+                server,
+                refresher,
+                looks: Looks::default(),
+                folder,
+            }
+        }
+
+        async fn look(&self, id: &'static str) -> Answer {
+            let feed = format!("{}/{id}", self.server.uri()).parse().unwrap();
+            self.looks.look(&self.refresher, id, &feed).await
+        }
+
+        async fn hits(&self) -> usize {
+            self.server.received_requests().await.unwrap().len()
+        }
+
+        /// Asks for the first feed twenty times at once. The tests run on one thread, so each click
+        /// stands in line before the first gets its answer.
+        async fn click(self: &Arc<Self>) -> Vec<Answer> {
+            let mut clicks = JoinSet::new();
+            for _ in 0..20 {
+                let site = self.clone();
+                clicks.spawn(async move { site.look("a").await });
+            }
+            clicks.join_all().await
+        }
+    }
+
+    impl Drop for Site {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.folder);
+        }
+    }
+
+    fn ok() -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_raw(FEED, "application/rss+xml")
+    }
+
+    #[tokio::test]
+    async fn twenty_clicks_ask_once() {
+        let site = Arc::new(Site::new(ok()).await);
+        let answers = site.click().await;
+        assert_eq!((answers.len(), site.hits().await), (20, 1));
+        // Without a link, and without the address of the feed.
+        let expected = serde_json::json!([
+            { "title": "First words", "published": null },
+            { "title": "One", "published": "2024-03-01T10:00:00Z" },
+        ]);
+        for answer in answers {
+            assert_eq!(serde_json::to_value(answer.unwrap()).unwrap(), expected);
+        }
+        // Also later, as when the user left the screen and came back.
+        site.look("a").await.unwrap();
+        assert_eq!(site.hits().await, 1);
+    }
+
+    #[tokio::test]
+    async fn clicks_share_a_failure_and_a_later_one_asks_again() {
+        let site = Arc::new(Site::new(ResponseTemplate::new(500)).await);
+        for answer in site.click().await {
+            assert_eq!(answer.err(), Some(ErrorCode::Server));
+        }
+        assert_eq!(site.hits().await, 1);
+        assert!(site.look("a").await.is_err());
+        assert_eq!(site.hits().await, 2);
+    }
+
+    #[tokio::test]
+    async fn the_last_twenty_looks_are_remembered_for_ten_minutes() {
+        let site = Site::new(ok()).await;
+        for id in &IDS[..20] {
+            site.look(id).await.unwrap();
+        }
+        // The first is used again, so the second goes.
+        site.look("a").await.unwrap();
+        site.look("u").await.unwrap();
+        assert_eq!(lock(&site.looks.last).len(), REMEMBERED);
+        site.look("a").await.unwrap();
+        assert_eq!(site.hits().await, 21);
+        site.look("b").await.unwrap();
+        assert_eq!(site.hits().await, 22);
+
+        let old = Instant::now().checked_sub(FRESH);
+        // A computer that has just started has no such moment.
+        if let Some(old) = old {
+            site.looks.last("a").lock().await.as_mut().unwrap().0 = old;
+            site.look("a").await.unwrap();
+            assert_eq!(site.hits().await, 23);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_look_that_waits_too_long_gives_up_and_leaves_its_place() {
+        let mut site = Site::new(ok()).await;
+        site.looks.time = Duration::from_millis(100);
+        let places = site.looks.places.acquire_many(2).await.unwrap();
+        assert_eq!(site.look("a").await.err(), Some(ErrorCode::Timeout));
+        assert_eq!(site.hits().await, 0);
+        drop(places);
+        site.looks.time = TIME;
+        assert!(site.look("a").await.is_ok());
+        assert_eq!(site.looks.places.available_permits(), AT_A_TIME);
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_fails_has_its_code() {
+        for (answer, code) in [
+            (ResponseTemplate::new(404), ErrorCode::NotFound),
+            (ResponseTemplate::new(410), ErrorCode::Gone),
+            (ResponseTemplate::new(403), ErrorCode::Refused),
+            (ResponseTemplate::new(503), ErrorCode::Server),
+            (
+                ResponseTemplate::new(200).set_body_string("<p>Log in"),
+                ErrorCode::NotAFeed,
+            ),
+            (
+                ResponseTemplate::new(302).insert_header("location", "http://127.0.0.1:1/feed"),
+                ErrorCode::BlockedAddress,
+            ),
+        ] {
+            let site = Site::new(answer).await;
+            assert_eq!(site.look("a").await.err(), Some(code));
+        }
+        let site = Site::new(ResponseTemplate::new(503).insert_header("retry-after", "60")).await;
+        for code in [ErrorCode::Server, ErrorCode::Refused] {
+            assert_eq!(site.look("a").await.err(), Some(code));
+        }
+        assert_eq!(site.hits().await, 1, "it wants a pause");
     }
 }

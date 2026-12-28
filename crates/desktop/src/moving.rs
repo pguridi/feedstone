@@ -14,6 +14,7 @@ use feedstone_core::{
     store::{Added, NewFeed, Outline},
 };
 use tauri::async_runtime::{spawn, spawn_blocking};
+use url::Url;
 use uuid::Uuid;
 
 use crate::{
@@ -95,7 +96,8 @@ impl Backend {
         Ok(self.add_all(&chosen(topics, languages))?.added)
     }
 
-    fn add_all(self: &Arc<Self>, outlines: &[Outline]) -> Result<Added, ErrorCode> {
+    /// Follows all of these at once, and fetches the new ones in the background.
+    pub fn add_all(self: &Arc<Self>, outlines: &[Outline]) -> Result<Added, ErrorCode> {
         let added = self.change(|store| store.add_outlines(outlines))?;
         let this = self.clone();
         // The new ones are due. Each that fails says so in the list of feeds.
@@ -128,15 +130,17 @@ fn chosen(topics: &[String], languages: &[ReadingLanguage]) -> Vec<Outline> {
         .iter()
         .filter(|feed| topics.iter().any(|topic| topic == feed.topic))
         .filter(|feed| languages.contains(&feed.language))
-        .map(|feed| {
-            Outline::Feed(NewFeed {
-                url: feed.url.clone(),
-                // It has its own title as soon as it was fetched.
-                name: None,
-                site: None,
-            })
-        })
+        .map(|feed| unnamed(&feed.url))
         .collect()
+}
+
+/// A feed to follow, which has its own title as soon as it was fetched.
+pub fn unnamed(url: &Url) -> Outline {
+    Outline::Feed(NewFeed {
+        url: url.clone(),
+        name: None,
+        site: None,
+    })
 }
 
 /// Reads a file, but no more of it than tells that it is too large.

@@ -144,6 +144,7 @@
       "home": "Go to Home",
       "saved": "Go to Saved",
       "search": "Search",
+      "discover": "Go to Discover",
       "feeds": "Go to Feeds",
       "settings": "Go to Settings",
       "check_updates": "Check for updates"
@@ -430,6 +431,57 @@
       "empty": "No matching folders",
       "top": "Top level"
     }
+  },
+  "discover": {
+    "title": "Discover",
+    "text": "Feeds chosen for feedstone. Looking around here asks no site and tells nobody anything.",
+    "search": "Search by name, site or subject",
+    "loading": "Loading the catalogue",
+    "load_failed": "The catalogue could not be loaded. Try again, or quit feedstone and open it again.",
+    "languages": {
+      "title": "Languages",
+      "en": "English",
+      "es": "Spanish",
+      "pt": "Portuguese"
+    },
+    "topics": "Topics",
+    "for_you": "For you",
+    "all": "All",
+    "feeds_one": "{{count, number}} feed",
+    "feeds_other": "{{count, number}} feeds",
+    "results": "Results",
+    "suggestions": "Suggestions",
+    "suggestions_note": "worked out on this computer",
+    "because": "Because you follow {{first}}",
+    "because_both": "Because you follow {{first}} and {{second}}",
+    "follow": "Follow",
+    "following": "Following",
+    "follow_named": "Follow {{title}}",
+    "unfollow_named": "Stop following {{title}}",
+    "latest": "Latest articles",
+    "asking": "Asking the feed of {{host}}",
+    "asked": "feedstone asked the feed of {{host}} for these. Nothing was stored.",
+    "asked_none": "feedstone asked the feed of {{host}}. It has no articles right now.",
+    "look_errors": {
+      "network": "The feed of {{host}} could not be reached. Check your internet connection, then try again.",
+      "timeout": "No answer came from the feed of {{host}} in time. Try again later.",
+      "refused": "The feed of {{host}} does not let feedstone in right now. Try again later.",
+      "server": "The feed of {{host}} has a problem of its own. Try again later.",
+      "unexpected": "The feed of {{host}} did not answer as expected.",
+      "own": "The latest articles could not be loaded. Try again, or quit feedstone and open it again."
+    },
+    "none": "No feed was found. Try another word.",
+    "more_in_other_languages": "There are more in other languages.",
+    "rhythm": {
+      "many_daily": "Several times a day",
+      "daily": "About once a day",
+      "weekly": "About once a week",
+      "monthly": "About once a month",
+      "rarely": "A few times a year"
+    },
+    "whole": "Whole text",
+    "excerpts": "Excerpts",
+    "podcast": "Podcast"
   },
   "starter": {
     "title": "Or start with what you like to read",

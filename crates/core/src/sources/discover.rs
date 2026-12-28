@@ -29,6 +29,13 @@ pub fn discover(html: &str, base: &Url) -> Vec<Url> {
     find_feeds(html, base).0
 }
 
+/// Only those that the page declares. The first one is what the user gets for the address of the page.
+pub fn declared(html: &str, base: &Url) -> Vec<Url> {
+    let (mut feeds, declared) = find_feeds(html, base);
+    feeds.truncate(declared);
+    feeds
+}
+
 /// The same as `discover`, with how many of the first ones the page declares.
 pub(crate) fn find_feeds(html: &str, base: &Url) -> (Vec<Url>, usize) {
     let mut feeds = Vec::new();

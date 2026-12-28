@@ -12,7 +12,7 @@ import { useIsWide } from "../hooks/useIsWide";
 import { type OpenList, type Screen, screenNames } from "./screens";
 
 /** What stands above the folders and feeds, and what stands below them. */
-const above: Screen[] = ["home", "saved", "search"];
+const above: Screen[] = ["home", "saved", "search", "discover"];
 const below: Screen[] = ["feeds", "settings"];
 
 function Item({ icon: Icon, name, hint, isCurrent, onClick }: {
