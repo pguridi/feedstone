@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use url::Url;
 
+use super::trim::{MAX_AUTHORS_READ, MAX_ITEMS};
 use super::{FeedSource, ParsedFeed, ParsedItem, Resolution, Source, SourceError};
 use crate::blocks::{BlockKind, Inline, plain_text};
 use crate::extract::words::count_words;
@@ -41,13 +42,24 @@ impl Source for Arxiv {
         Some(Resolution::Feed(feed))
     }
 
-    /// Every feed there, also at the older addresses: the gap is for the whole site.
+    /// Every feed there, also at the older addresses: the gap is for all of them.
     fn reads(&self, feed: &Url) -> bool {
         is_arxiv(feed)
     }
 
     fn parse(&self, response: &Response) -> Result<ParsedFeed, SourceError> {
-        let mut feed = FeedSource.parse(response)?;
+        // Not `..response.clone()`, which would copy the old body too.
+        let mut feed = FeedSource.parse(&Response {
+            final_url: response.final_url.clone(),
+            status: response.status,
+            content_type: response.content_type.clone(),
+            body: papers_as_html(&response.body),
+            etag: response.etag.clone(),
+            last_modified: response.last_modified.clone(),
+            retry_after: response.retry_after,
+        })?;
+        // The abstract is the text, whatever its length. The user can still open the page.
+        feed.no_pages = true;
         let mut seen = HashSet::new();
         feed.items.retain_mut(|item| {
             // The feed also has new versions of older papers, which are no news.
@@ -55,6 +67,8 @@ impl Source for Arxiv {
             if let Some(paper) = paper(&item.key) {
                 item.key = format!("arxiv:{paper}");
             }
+            item.is_excerpt = item.blocks.is_empty();
+            item.metadata.description = None;
             !is_replaced && seen.insert(item.key.clone())
         });
         Ok(feed)
@@ -65,9 +79,66 @@ impl Source for Arxiv {
     }
 }
 
+/// The hosts with papers. Others, such as the blog, are ordinary sites.
 fn is_arxiv(url: &Url) -> bool {
-    let host = url.host_str().unwrap_or_default();
-    host == "arxiv.org" || host.ends_with(".arxiv.org")
+    matches!(
+        url.host_str(),
+        Some("arxiv.org" | "www.arxiv.org" | "rss.arxiv.org" | "export.arxiv.org")
+    )
+}
+
+/// Abstracts are plain text, but the description of an RSS item is read as HTML: `$a<b$` would lose
+/// its end. This writes each as HTML, and gives each author an element, because arXiv writes all of
+/// them as one name.
+///
+/// It knows only how arXiv writes its feed. Anything else stays as it is.
+fn papers_as_html(body: &str) -> String {
+    let html = change_each(body, "<description>", "</description>", |text| {
+        text.replace("&amp;", "&amp;amp;")
+            .replace("&lt;", "&amp;lt;")
+    });
+    // The separator is long, so no more are written than `FeedSource` reads.
+    let mut items = 0;
+    change_each(&html, "<dc:creator>", "</dc:creator>", |names| {
+        items += 1;
+        match items > MAX_ITEMS || names.contains('<') {
+            true => names.to_string(),
+            false => split_names(names).join("</dc:creator><dc:creator>"),
+        }
+    })
+}
+
+/// Changes what stands between each `start` and the `end` after it.
+fn change_each(
+    text: &str,
+    start: &str,
+    end: &str,
+    mut change: impl FnMut(&str) -> String,
+) -> String {
+    let mut changed = String::with_capacity(text.len());
+    let mut parts = text.split(start);
+    changed.push_str(parts.next().unwrap_or_default());
+    for part in parts {
+        let (inside, rest) = part.split_at(part.find(end).unwrap_or(0));
+        changed.push_str(start);
+        changed.push_str(&change(inside));
+        changed.push_str(rest);
+    }
+    changed
+}
+
+/// The names in `Ada L (LORIA, UL), Alan T`. Commas in brackets belong to an affiliation.
+fn split_names(names: &str) -> Vec<&str> {
+    let mut depth = 0;
+    let names = names.split(|c| {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        c == ',' && depth <= 0
+    });
+    names.map(str::trim).take(MAX_AUTHORS_READ).collect()
 }
 
 /// The number of a paper without its version, from `oai:arXiv.org:2203.01250v1`.
@@ -103,14 +174,7 @@ fn take_heading(item: &mut ParsedItem) -> Option<bool> {
         item.blocks.remove(0);
     }
 
-    let metadata = &mut item.metadata;
-    metadata.word_count = count_words(&plain_text(&item.blocks));
-    metadata.description = metadata.description.take().and_then(|mut description| {
-        if let Some((_, rest)) = split_heading(&description.value) {
-            description.value = rest.to_string();
-        }
-        (!description.value.is_empty()).then_some(description)
-    });
+    item.metadata.word_count = count_words(&plain_text(&item.blocks));
     Some(is_replaced)
 }
 

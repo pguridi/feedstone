@@ -1,6 +1,6 @@
 //! arXiv, Hacker News and podcasts, with friendly and hostile answers.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use feedstone_core::blocks::plain_text;
 use feedstone_core::extract::metadata::Sourced;
@@ -120,6 +120,8 @@ fn every_feed_of_arxiv_waits_three_seconds() {
     }
     for feed in [
         "https://notarxiv.org/rss/cs.CL",
+        // An ordinary blog, whose pages may be loaded.
+        "https://blog.arxiv.org/feed/",
         "https://arxiv.org.evil.example/rss/cs.CL",
     ] {
         assert!(!Arxiv.reads(&url(feed)), "{feed}");
@@ -158,10 +160,10 @@ fn replaced_papers_are_left_out() {
 fn the_text_of_a_paper_is_its_abstract() {
     for kind in ["new", "cross"] {
         let item = papers(&paper("2203.01250v1", kind)).items.remove(0);
-        let words = "Abstract: We study words and what they do.";
+        let words = "Abstract: We study <b>words</b> and what they do.";
         assert_eq!(text(&item), words);
-        assert_eq!(item.metadata.word_count, 8);
-        assert!(description(&item).is_none_or(|text| text == words));
+        assert!(item.metadata.word_count > 0);
+        assert_eq!((description(&item), item.is_excerpt), (None, false));
         assert_eq!(item.link, Some(url("https://arxiv.org/abs/2203.01250v1")));
     }
     // In Atom the first line really is one.
@@ -171,6 +173,89 @@ fn the_text_of_a_paper_is_its_abstract() {
     let answer = response("https://rss.arxiv.org/atom/cs.CL", body);
     let item = Arxiv.parse(&answer).unwrap().items.remove(0);
     assert_eq!(text(&item), "Abstract: Words.");
+}
+
+/// A paper with this in its feed, as it is written there.
+fn paper_with(title: &str, words: &str, authors: &str) -> ParsedItem {
+    let item = format!(
+        "<item><title>{title}</title><description>arXiv:1.1v1 Announce Type: new \nAbstract: {words}</description>
+         <guid isPermaLink=\"false\">oai:arXiv.org:1.1v1</guid><dc:creator>{authors}</dc:creator></item>"
+    );
+    papers(&item).items.remove(0)
+}
+
+fn authors(item: &ParsedItem) -> Vec<&str> {
+    let authors = item.metadata.authors.as_ref();
+    let authors = authors.map_or(&[][..], |authors| &authors.value);
+    authors.iter().map(String::as_str).collect()
+}
+
+#[test]
+fn the_pages_of_papers_are_not_loaded() {
+    let feed = papers(&paper("2203.01250v1", "new"));
+    assert!(feed.no_pages && !feed.items[0].is_excerpt);
+    assert!(papers("").no_pages);
+}
+
+#[test]
+fn an_abstract_is_plain_text() {
+    for (written, shown) in [
+        ("If $a&lt;b$ then $b&gt;a$.", "If $a<b$ then $b>a$."),
+        ("Where x &lt; y holds.", "Where x < y holds."),
+        ("Models &amp; data \\&amp; more.", "Models & data \\& more."),
+        (
+            "The sign &amp;lt; and &amp;amp; too.",
+            "The sign &lt; and &amp; too.",
+        ),
+        (
+            "&lt;script&gt;alert(1)&lt;/script&gt;&lt;img src=x onerror=alert(1)&gt;",
+            "<script>alert(1)</script><img src=x onerror=alert(1)>",
+        ),
+    ] {
+        let item = paper_with("$a&lt;b$ &amp; x &lt; y", written, "A");
+        assert_eq!(text(&item), format!("Abstract: {shown}"));
+        assert_eq!(item.blocks.len(), 1);
+        let title = item.metadata.title.unwrap().value;
+        assert_eq!(title, "$a<b$ & x < y");
+    }
+}
+
+#[test]
+fn each_author_of_a_paper_has_a_name() {
+    let of = |names: &str| {
+        let item = paper_with("T", "W", names);
+        authors(&item).join("|")
+    };
+    assert_eq!(of("Ada L., Alan T."), "Ada L.|Alan T.");
+    assert_eq!(of("Ada L"), "Ada L");
+    // The commas of an affiliation separate no names.
+    let affiliated = "Ada L (LORIA, UL (Nancy, France)), Tom &amp; Co, Alan T (MIT)";
+    let expected = "Ada L (LORIA, UL (Nancy, France))|Tom & Co|Alan T (MIT)";
+    assert_eq!(of(affiliated), expected);
+    // More letters than one name may have.
+    let many: Vec<_> = (0..100).map(|n| format!("Somebody Number{n}")).collect();
+    assert_eq!(of(&many.join(", ")), many[..20].join("|"));
+}
+
+#[test]
+fn damaged_authors_break_no_feed() {
+    for names in [
+        "",
+        ", ,",
+        "(((a, b",
+        "a)), b",
+        "<![CDATA[Ada, Alan]]>",
+        "<b>a, b</b>",
+    ] {
+        assert_eq!(text(&paper_with("T", "W", names)), "Abstract: W", "{names}");
+    }
+    let open = "<item><title>A</title><dc:creator>a, b<description>&lt;";
+    let _ = Arxiv.parse(&response(PAPERS, open));
+    // Each separator becomes many letters, so only as many as are read may.
+    let hostile = format!("<item><dc:creator>{}</dc:creator></item>", "a, ".repeat(30));
+    let start = Instant::now();
+    papers(&hostile.repeat(50_000));
+    assert!(start.elapsed() < Duration::from_secs(10));
 }
 
 #[test]
@@ -287,6 +372,22 @@ fn a_story_without_a_page_of_its_own_has_a_discussion() {
 fn other_words_of_a_story_stay() {
     let item = "<item><title>Jobs</title><link>https://site.example/</link><description>Comments are closed.</description></item>";
     assert_eq!(text(&front(item).items[0]), "Comments are closed.");
+}
+
+#[test]
+fn signs_in_the_title_of_a_story_stay() {
+    for (written, shown) in [
+        ("Why $a&lt;b$ &amp; x &lt; y", "Why $a<b$ & x < y"),
+        (
+            "A &#x3C;1.44MB catalog, don&#x27;t",
+            "A <1.44MB catalog, don't",
+        ),
+        ("The &lt;b&gt; tag", "The <b> tag"),
+    ] {
+        let item = story("https://site.example/a", &talk(1)).replace("Story", written);
+        let title = front(&item).items.remove(0).metadata.title.unwrap();
+        assert_eq!(title.value, shown);
+    }
 }
 
 #[test]
