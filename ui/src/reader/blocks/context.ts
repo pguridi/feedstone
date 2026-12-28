@@ -1,19 +1,25 @@
 import { createContext, useContext } from "react";
 import type { ArticleView, Block, Inline } from "@/api";
+import { tracksOf } from "@/player/tracks";
 import { articleDirection, textDirection } from "../direction";
 import { headingLevels } from "./headings";
 
 const positions = (addresses: string[]) => new Map(addresses.map((address, i) => [address, i]));
 
 /** What the blocks need to know about their article. Looking up an address must not scan the list. */
-export const describeArticle = ({ id, url, title, language, blocks, links, images }: ArticleView) => ({
-  id,
-  direction: articleDirection(language, title),
-  hasOriginal: url !== null,
-  links: positions(links),
-  images: positions(images),
-  headings: headingLevels(blocks),
-});
+export const describeArticle = (article: ArticleView) => {
+  const { id, url, title, language, blocks, links, images } = article;
+  return {
+    id,
+    direction: articleDirection(language, title),
+    hasOriginal: url !== null,
+    links: positions(links),
+    images: positions(images),
+    headings: headingLevels(blocks),
+    /** What the blocks with a file play. */
+    tracks: tracksOf(article),
+  };
+};
 
 export type Pointer = "mouse" | "focus";
 

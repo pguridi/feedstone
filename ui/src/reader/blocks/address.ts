@@ -1,3 +1,5 @@
+import type { Media } from "@/player/tracks";
+
 /**
  * What people see of an address: its real domain, or the recipients of an email. Null when it is
  * not one we open. Letters outside ASCII come out encoded, so look-alikes cannot hide.
@@ -19,6 +21,10 @@ export function imageAddress(articleId: string, position: number, url: string): 
   const digits = (hash >>> 0).toString(16).padStart(8, "0");
   return `feedstone-image://localhost/${encodeURIComponent(articleId)}/${position}/${digits}`;
 }
+
+/** Where Rust serves a file for a player. `load` is a number from `nextMediaLoad`, for this source alone. */
+export const mediaAddress = (load: number, { articleId, item, hash }: Media) =>
+  `feedstone-media://localhost/${load}/${encodeURIComponent(articleId)}/${item}/${hash}`;
 
 const SHOWN = 3;
 

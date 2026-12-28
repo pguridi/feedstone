@@ -14,6 +14,9 @@ import type { TreeSource } from "../folders/Tree";
 import { useTree } from "../folders/useTree";
 import { useShortcuts } from "../keyboard/useShortcuts";
 import { layoutFor } from "../layouts";
+import { PlayerContext } from "../player/context";
+import { PlayerBar } from "../player/PlayerBar";
+import { usePlayer } from "../player/usePlayer";
 import { Reader } from "../reader/Reader";
 import { useSearch } from "../search/useSearch";
 import { SettingsScreen } from "../settings/SettingsScreen";
@@ -68,7 +71,15 @@ export const Main = memo(function Main({ layout, interval, closedFolders, onClos
   };
   const checkTotal = useCheckTotal(unread?.unchecked);
   const list = useListData({ ...articles, reload }, search, typeof screen === "object" ? nameNow(screen) : null, feeds, inFolders, checkTotal);
-  const { commands, offerUndo, orSay, markAllDone } = useHomeCommands(articles, selection, screen, setScreen, reload);
+  const { player, track } = usePlayer();
+  const { commands, offerUndo, orSay, markAllDone, openOriginal } =
+    useHomeCommands(articles, selection, screen, setScreen, reload, track && player);
+  /** The other screens have no reader. They keep Home ready, so it is there. */
+  const openPlaying = () => {
+    if (!track) return;
+    if (!view) setScreen("home");
+    selection.openCard(track.card);
+  };
   const adding = useAddFeed(() => void reload());
   /** Feeds were added. Who still sees the form for the first ones goes to their articles. */
   const onAdded = (isLeaving: boolean) => {
@@ -93,28 +104,46 @@ export const Main = memo(function Main({ layout, interval, closedFolders, onClos
 
   return (
     <UnreadContext value={unread}>
-      <div className="flex h-screen overflow-hidden">
-        <Sidebar screen={screen} commands={commands} tree={source} onOpenMenu={openMenu} />
-        <main className="flex min-w-0 flex-1">
-          {needsFeeds ? (
-            <StartScreen adding={adding} moving={moving} starting={starting} />
-          ) : view ? (
-            createElement(layoutFor(layout), { list, selection, commands, Reader })
-          ) : screen === "feeds" ? (
-            <FeedsScreen
-              tree={source}
-              adding={adding}
-              moving={moving}
-              starting={starting}
-              checkTotal={checkTotal}
-            />
-          ) : (
-            <SettingsScreen />
-          )}
-        </main>
-        <CommandMenu commands={commands} open={isMenuOpen} onOpenChange={setMenuOpen} />
-        <Toaster />
-      </div>
+      <PlayerContext value={player}>
+        <div className="flex h-screen overflow-hidden">
+          <Sidebar screen={screen} commands={commands} tree={source} onOpenMenu={openMenu} />
+          <div className="flex min-w-0 flex-1 flex-col">
+            <div className="relative flex min-h-0 flex-1">
+              <main className="flex min-w-0 flex-1">
+                {needsFeeds ? (
+                  <StartScreen adding={adding} moving={moving} starting={starting} />
+                ) : view ? (
+                  createElement(layoutFor(layout), { list, selection, commands, Reader })
+                ) : screen === "feeds" ? (
+                  <FeedsScreen
+                    tree={source}
+                    adding={adding}
+                    moving={moving}
+                    starting={starting}
+                    checkTotal={checkTotal}
+                  />
+                ) : (
+                  <SettingsScreen />
+                )}
+              </main>
+              {/* `contain` keeps the messages in here, so that they do not cover the player. */}
+              <div className="pointer-events-none absolute inset-0 z-60 contain-layout [&_[data-sonner-toast]]:pointer-events-auto">
+                <Toaster />
+              </div>
+            </div>
+            {track && (
+              <PlayerBar
+                player={player}
+                track={track}
+                commands={commands}
+                onOpen={openPlaying}
+                onOpenOriginal={() => openOriginal(track.articleId)}
+              />
+            )}
+          </div>
+          <CommandMenu commands={commands} open={isMenuOpen} onOpenChange={setMenuOpen} />
+        </div>
+      </PlayerContext>
     </UnreadContext>
   );
 });

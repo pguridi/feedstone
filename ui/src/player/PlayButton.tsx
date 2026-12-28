@@ -1,0 +1,29 @@
+import { PauseIcon, PlayIcon } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import { Button } from "@/components/ui/button";
+import { useHeard, usePlayerState } from "./context";
+import type { Player } from "./player";
+import { clockTime, roughTime } from "./time";
+import type { Track } from "./tracks";
+
+/** Plays something of an article in the bar. `position` is where the user left it, as the article knows it. */
+export function PlayButton({ player, track, position = 0 }: { player: Player; track: Track; position?: number }) {
+  const { t, i18n } = useTranslation();
+  const { isOn } = usePlayerState(player);
+  const heard = useHeard(player, track.articleId);
+  const isPlaying = isOn && player.isCurrent(track);
+  const from = track.item === "episode" ? (heard ?? position) : 0;
+  const Icon = isPlaying ? PauseIcon : PlayIcon;
+  return (
+    <Button variant="outline" size="sm" onClick={() => (isPlaying ? player.pause() : player.play(track, from))}>
+      <Icon aria-hidden className="fill-current" />
+      {isPlaying ? t("player.pause") : from > 0 ? t("player.continue", { time: clockTime(from) }) : t("player.play")}
+      {!isPlaying && from === 0 && track.seconds !== null && (
+        <>
+          {" "}
+          <span className="font-normal text-muted-foreground">{roughTime(track.seconds, i18n.language)}</span>
+        </>
+      )}
+    </Button>
+  );
+}

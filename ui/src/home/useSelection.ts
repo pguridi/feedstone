@@ -25,7 +25,7 @@ export function useSelection({ slot, key, priority, rest, refreshed, markRead }:
   useEffect(() => () => clearTimeout(timer.current), []);
 
   const indexOf = (id?: string | null) => cards.findIndex((card) => card.id === id);
-  const setPlace = (index: number) => setPlaces((all) => ({ ...all, [slot]: { key, card: cards[index]!, index } }));
+  const setPlace = (index: number, card = cards[index]!) => setPlaces((all) => ({ ...all, [slot]: { key, card, index } }));
 
   const isReading = openId !== null;
   const last = places[slot];
@@ -55,6 +55,17 @@ export function useSelection({ slot, key, priority, rest, refreshed, markRead }:
   const show = (card: Card) => {
     setOpenId(card.id);
     markRead(card);
+  };
+  const openAt = (index: number, card: Card) => {
+    clearTimeout(timer.current);
+    setAwaited(null);
+    setPlace(index, card);
+    show(card);
+    setFocus({ on: "reader" });
+  };
+  const open = (id: string) => {
+    const index = indexOf(id);
+    if (index >= 0) openAt(index, cards[index]!);
   };
   /** Gives the focus back to the list or to the search field, also when nothing is open. */
   const close = (on: "list" | "field" = "list") => {
@@ -100,13 +111,14 @@ export function useSelection({ slot, key, priority, rest, refreshed, markRead }:
     returnTo: (id: string) => {
       if (!isReading) setAwaited(id);
     },
-    open: (id: string) => {
-      const index = indexOf(id);
-      if (index < 0) return;
-      clearTimeout(timer.current);
-      goTo(index);
-      show(cards[index]!);
-      setFocus({ on: "reader" });
+    open,
+    /**
+     * Opens an article that may not be in the list. It is then like one that left the list while it was
+     * open, right before the current one, so that J, K and closing go on from there.
+     */
+    openCard: (card: Card) => {
+      if (indexOf(card.id) >= 0) return open(card.id);
+      openAt(Math.max(index, 0), card);
     },
     close,
     /** The search field has the focus, and what arrives in the list must not take it. */

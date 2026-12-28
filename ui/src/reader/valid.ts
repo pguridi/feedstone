@@ -1,4 +1,4 @@
-import type { ArticleSource, ArticleView, Block, BlockKind, Cell, Comment, Inline, PageError, VideoRef } from "@/api";
+import type { ArticleSource, ArticleView, Block, BlockKind, Cell, Comment, Episode, Inline, PageError, VideoRef } from "@/api";
 
 // The types promise all of this, but an article can be stored by one version and read by another.
 // One bad value must cost no more than itself.
@@ -58,7 +58,6 @@ function blockKind(value: unknown): BlockKind | undefined {
     const { summary, blocks: inner } = fields(Collapsible);
     return { Collapsible: { summary: inlines(summary), blocks: blocks(inner) } };
   }
-  // Both only show that there is something to play on the original page.
   if (Video) {
     const src = fields(Video).src;
     return typeof src === "object" && src ? { Video: { src: src as VideoRef } } : undefined;
@@ -80,6 +79,15 @@ function comment(value: unknown): Comment | null {
   const said = blocks(received);
   if (!string(feed) || said.length === 0) return null;
   return { feed: string(feed), host: optional(host), language: optional(language), blocks: said };
+}
+
+const seconds = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null);
+
+/** Its hash becomes a part of an address. */
+function episode(value: unknown): Episode | null {
+  const { hash, seconds: length, position } = fields(value);
+  if (!/^[0-9a-f]{8}$/.test(string(hash))) return null;
+  return { hash: string(hash), seconds: seconds(length), position: seconds(position) ?? 0 };
 }
 
 /** A cell that is not one stays as an empty cell, or the rest of its row would move. */
@@ -107,5 +115,7 @@ export function validArticle(article: ArticleView): ArticleView {
     sources: list(article.sources).map(source),
     links: list(article.links).map(string),
     images: list(article.images).map(string),
+    episode: episode(article.episode),
+    media: list(article.media).map(string),
   };
 }
