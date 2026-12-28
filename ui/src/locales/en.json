@@ -365,7 +365,7 @@
       "invalid_link": "This is not the address of a site. Copy it from your browser, for example https://example.com.",
       "blocked_address": "This address is on your own computer or network, and feedstone does not open those. Use a public address.",
       "not_found": "There is no page at this address. Check it for mistakes, or try the main page of the site.",
-      "gone": "The site says that this feed is gone for good.",
+      "gone": "The site says that this feed is gone for good. Try the main page of the site.",
       "other_feed": "Its address answers again, but with nothing that feedstone knows from before. It may belong to somebody else now.",
       "network": "The site could not be reached. Check the address and your internet connection, then try again.",
       "timeout": "The site took too long to answer. Wait a moment, then try again.",

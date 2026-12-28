@@ -221,6 +221,8 @@ pub(super) fn trim_xml(xml: &str, base: usize) -> Result<Trimmed, SourceError> {
             "group" => Part::LeftOut,
             // Nobody reads these.
             "text" | "credit" if is_media => Part::LeftOut,
+            // A web page, whose address `feed-rs` would take for that of the file around it.
+            "player" if is_media => Part::LeftOut,
             "duration" if is_media && !is_duration(rest) => Part::LeftOut,
             _ => Part::Kept,
         };

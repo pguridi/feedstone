@@ -2,7 +2,7 @@
 
 Work top to bottom. Each phase gets its own plan in `docs/superpowers/plans/`.
 
-**Now:** the v1 design is approved. Phase 0 is done; see `docs/research/`. Phase 1 is split into four parts, each with its own plan. Parts 1a, the core pipeline, 1b, the app, and 1c, all sources, are built; `docs/research/phase-1c-first-use.md` says how the first use went and what is left. Next is 1d, whose plan the owner approved on 2026-12-28: `docs/superpowers/plans/2026-12-28-phase-1d.md`. After it comes Discover, approved on the same day: `docs/superpowers/plans/2026-12-28-discover.md`. Then come icons and thumbnails, also approved on that day: `docs/superpowers/plans/2026-12-28-images.md`.
+**Now:** the v1 design is approved. Phase 0 is done; see `docs/research/`. Phase 1 is split into four parts, each with its own plan. All four are built: 1a, the core pipeline, 1b, the app, 1c, all sources, and 1d, daily use. `docs/research/phase-1d-first-use.md` says how the first use of 1d went and what is left, such as the steps for the owner at a real Mac. Next is Discover, approved on 2026-12-28: `docs/superpowers/plans/2026-12-28-discover.md`. Then come icons and thumbnails, also approved on that day: `docs/superpowers/plans/2026-12-28-images.md`.
 
 ## v1
 
@@ -19,8 +19,8 @@ Work top to bottom. Each phase gets its own plan in `docs/superpowers/plans/`.
 - [x] 1b, the app: Tauri shell, translation files, Home, both layouts, the reader
 - [ ] Original pages are kept: compressed, for 30 days, and permanently for saved articles
 - [x] 1c, all sources: the remaining built-in sources, starter lists, merging across sources, OPML, search
+- [x] 1d, daily use: audio, menu bar, background refresh
 - [x] The catalogue: checked feeds by topic, as data and a tool. See `docs/catalogue.md`
-- [ ] 1d, daily use: audio, menu bar, background refresh
 - [ ] Discover: a catalogue of feeds by topic, with suggestions, and followed feeds that die are noticed
 - [ ] Icons and thumbnails: each feed with the icon of its site, and articles in lists with their picture
 

@@ -196,9 +196,19 @@ export function createSampleApi(
 
   /** Whether it is new. */
   function subscribe(id: string, title: string, site = id) {
-    const isKnown = feeds.some((feed) => feed.id === id);
-    if (!isKnown) feeds.push(sampleFeed(id, title, { site }));
-    return removed.delete(id) || !isKnown;
+    const known = feeds.find((feed) => feed.id === id);
+    if (!known) {
+      feeds.push(sampleFeed(id, title, { site }));
+      return true;
+    }
+    if (known.stopped) Object.assign(known, { stopped: null, lastError: null });
+    if (!removed.delete(id)) return false;
+    // It starts anew, without what was chosen for it. Only a private one stays private.
+    Object.assign(known, sampleFeed(id, known.ownTitle, {
+      site: known.site, host: known.host, canLoadPages: known.canLoadPages, private: known.private,
+    }));
+    folders.forgetPlaces(id);
+    return true;
   }
 
   /** The ID that a feed of the catalogue has when it is followed. */
@@ -375,7 +385,7 @@ export function createSampleApi(
       if (!wasThere) {
         const { important, interval, fullPage, named } = old;
         Object.assign(feed, {
-          important, interval, fullPage, named, private: old.private, title: named ? old.title : feed.ownTitle,
+          important, interval, fullPage, named, private: old.private || feed.private, title: named ? old.title : feed.ownTitle,
         });
         listFolders();
         folders.copyPlaces(id, newId);
