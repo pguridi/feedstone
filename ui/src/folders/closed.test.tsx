@@ -54,21 +54,6 @@ test("a folder that is gone is not remembered", async () => {
   await waitFor(async () => expect(await api.settings()).toMatchObject({ closed_folders: ["code"] }));
 });
 
-test("a version of the store that does not keep them leaves them closed until the app ends", async () => {
-  const base = createSampleApi();
-  const saveSettings: Api["saveSettings"] = async (next) => {
-    const kept = await base.saveSettings(next);
-    delete kept.closed_folders;
-    return kept;
-  };
-  const { user } = await start({ ...base, saveSettings });
-  await user.click(toggle(await row("Programming")));
-  await user.click(toggle(await row("Databases")));
-  await waitFor(async () => expect(await base.settings()).toMatchObject({ closed_folders: ["code", "databases"] }));
-  expect(outline().slice(0, 2)).toEqual(["Programming", "Databases"]);
-  expect(await row("Programming")).toHaveAttribute("aria-expanded", "false");
-});
-
 test("the menu of a folder closes and opens all", async () => {
   const { user } = await show();
   const all = outline();

@@ -1158,6 +1158,7 @@ fn changed_settings() -> Settings {
         check_updates: false,
         reading: vec![ReadingLanguage::Es],
         interval: Interval::H3,
+        closed_folders: vec!["b".into(), "a".into()],
     }
 }
 
@@ -1180,8 +1181,48 @@ fn settings_have_the_form_of_the_contract() {
         "check_updates": false,
         "reading": ["es"],
         "interval": "h3",
+        "closed_folders": ["b", "a"],
     });
     assert_eq!(json, expected);
+}
+
+#[test]
+fn closed_folders_are_bounded() {
+    let t = TestStore::new();
+    let with = |closed_folders| Settings {
+        closed_folders,
+        ..Settings::default()
+    };
+    let kept = |ids| {
+        let saved = t.store.save_settings(&with(ids)).unwrap();
+        assert_eq!(t.store.settings().unwrap(), saved);
+        saved.closed_folders
+    };
+    let longest = "é".repeat(64);
+    let ids = ["b", "a", "b", "", &longest, &(longest.clone() + "x")].map(String::from);
+    assert_eq!(kept(ids.into()), ["b", "a", &longest]);
+    let many: Vec<_> = (0..10_001).map(|n| n.to_string()).collect();
+    assert_eq!(kept(many.clone()), many[..10_000]);
+
+    // From before there were any, damaged, and from a UI that does not send them.
+    for (stored, expected) in [
+        (r#"{"theme": "dark"}"#, vec![]),
+        (r#"{"theme": "dark", "closed_folders": 7}"#, vec![]),
+        (
+            r#"{"theme": "dark", "closed_folders": ["a", 7, null]}"#,
+            vec!["a"],
+        ),
+    ] {
+        let sql = "UPDATE setting SET value = ?1";
+        assert_eq!(t.sql().execute(sql, [stored]).unwrap(), 1);
+        let settings = t.store.settings().unwrap();
+        assert_eq!(settings.theme, Theme::Dark);
+        assert_eq!(settings.closed_folders, expected);
+    }
+    let mut sent = serde_json::to_value(Settings::default()).unwrap();
+    sent.as_object_mut().unwrap().remove("closed_folders");
+    let read: Settings = serde_json::from_value(sent).unwrap();
+    assert_eq!(read, Settings::default());
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! The user's settings, their limits and defaults. `store` keeps them.
 
 use std::cmp::Reverse;
+use std::collections::HashSet;
 use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
@@ -11,6 +12,9 @@ use serde_json::Value;
 pub const SIZE: (f64, f64) = (14.0, 26.0);
 pub const WIDTH: (f64, f64) = (48.0, 90.0);
 pub const SPACING: (f64, f64) = (1.3, 2.0);
+
+/// The most closed folders that are kept, and the most characters of the ID of one.
+const CLOSED: (usize, usize) = (10_000, 64);
 
 /// Serialized, it has the form that the UI uses.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -30,6 +34,9 @@ pub struct Settings {
     pub reading: Vec<ReadingLanguage>,
     /// How often feeds are checked that have no choice of their own.
     pub interval: Interval,
+    /// The IDs of the folders that are closed in the tree, each once.
+    #[serde(default)]
+    pub closed_folders: Vec<String>,
 }
 
 impl Default for Settings {
@@ -42,6 +49,7 @@ impl Default for Settings {
             check_updates: true,
             reading: vec![],
             interval: Interval::default(),
+            closed_folders: vec![],
         }
     }
 }
@@ -224,6 +232,10 @@ impl Settings {
                 .filter_map(|language| ReadingLanguage::deserialize(language).ok())
                 .collect(),
             interval: field(&stored, "interval", Interval::default()),
+            closed_folders: field(&stored, "closed_folders", Vec::<Value>::new())
+                .iter()
+                .filter_map(|id| id.as_str().map(str::to_owned))
+                .collect(),
         };
         settings.within_limits()
     }
@@ -242,6 +254,12 @@ impl Settings {
         limit(&mut self.reader.spacing, SPACING, default.spacing);
         self.reading.sort_unstable();
         self.reading.dedup();
+        let (most, longest) = CLOSED;
+        let mut seen = HashSet::new();
+        self.closed_folders.retain(|id| {
+            !id.is_empty() && id.chars().nth(longest).is_none() && seen.insert(id.clone())
+        });
+        self.closed_folders.truncate(most);
         self
     }
 }

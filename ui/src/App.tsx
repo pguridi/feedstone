@@ -23,7 +23,7 @@ export function App() {
    * window has to render for none.
    */
   const [closedFolders, setClosedFolders] = useState<string[] | null>();
-  if (closedFolders === undefined && (settings || failure)) setClosedFolders(settings ? (settings.closed_folders ?? []) : null);
+  if (closedFolders === undefined && (settings || failure)) setClosedFolders(settings ? settings.closed_folders : null);
   const keepClosed = useStable((ids: string[]) => stored.change({ closed_folders: ids }));
 
   // Only when it changes: setting it renders every text again, and settings change with each step

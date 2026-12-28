@@ -102,6 +102,7 @@ export function createSampleApi(
     check_updates: true,
     reading: [],
     interval: "automatic",
+    closed_folders: [],
   };
 
   const feedOf = (item: Item) => feeds.find((feed) => feed.id === item.feed)!;

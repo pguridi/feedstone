@@ -146,7 +146,11 @@ reading: Array<ReadingLanguage>,
 /**
  * How often feeds are checked that have no choice of their own.
  */
-interval: Interval, };
+interval: Interval, 
+/**
+ * The IDs of the folders that are closed in the tree, each once.
+ */
+closed_folders: Array<string>, };
 
 export type Interval = "automatic" | "m15" | "m30" | "h1" | "h3" | "h12" | "h24";
 
