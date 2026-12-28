@@ -7,14 +7,14 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicU8, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
     },
     thread,
     time::{Duration, Instant},
 };
 
 use feedstone_core::{fetch::Fetcher, store::Store};
-use feedstone_desktop::{Options, UpdateOptions};
+use feedstone_desktop::{Dialogs, Options, Question, UpdateOptions};
 use jiff::{Timestamp, fmt::rfc2822, tz::TimeZone};
 use serde_json::{Value, json};
 use tauri::{
@@ -44,12 +44,65 @@ impl Drop for Folder {
     }
 }
 
+/// Answers instead of a person. At first it cancels and refuses everything.
+#[derive(Default)]
+pub struct Answers {
+    pub file: Mutex<Option<PathBuf>>,
+    pub agrees: AtomicBool,
+    /// What was asked, in order: a question, or "open" or "save" for a file.
+    pub asked: Mutex<Vec<String>>,
+}
+
+impl Answers {
+    fn note(&self, what: String) {
+        self.asked.lock().unwrap().push(what);
+    }
+
+    pub fn take_asked(&self) -> Vec<String> {
+        mem::take(&mut self.asked.lock().unwrap())
+    }
+
+    pub fn choose(&self, file: impl Into<PathBuf>) {
+        *self.file.lock().unwrap() = Some(file.into());
+    }
+
+    /// Waits until the app asks again after a refusal.
+    pub fn rest(&self) {
+        thread::sleep(Duration::from_millis(5_100));
+    }
+
+    pub fn agree(&self, agrees: bool) {
+        self.agrees.store(agrees, Ordering::SeqCst);
+    }
+}
+
+impl Dialogs for Answers {
+    fn pick_opml(&self) -> Option<PathBuf> {
+        self.note("open".into());
+        self.file.lock().unwrap().clone()
+    }
+
+    fn save_opml(&self) -> Option<PathBuf> {
+        self.note("save".into());
+        self.file.lock().unwrap().clone()
+    }
+
+    fn confirm(&self, question: Question) -> bool {
+        self.note(match question {
+            Question::AllowAddress { host, port } => format!("allow {host} {port}"),
+            Question::ExportPrivate { count } => format!("export {count}"),
+        });
+        self.agrees.load(Ordering::SeqCst)
+    }
+}
+
 /// An app that keeps its data in this folder, reaches no private address and opens no browser.
 pub fn options(folder: &Path) -> Options {
     Options {
         folder: Some(folder.to_owned()),
         fetcher: Fetcher::new(HashSet::new()),
         browser: Arc::new(|_: &Url| Ok(())),
+        dialogs: Some(Arc::new(Answers::default())),
         updates: UpdateOptions::new(Fetcher::new(HashSet::new())),
     }
 }
@@ -59,6 +112,7 @@ pub struct Setup {
     pub window: WebviewWindow<MockRuntime>,
     pub app: App<MockRuntime>,
     pub opened: Arc<Mutex<Vec<String>>>,
+    pub dialogs: Arc<Answers>,
     changes: Arc<AtomicUsize>,
     mocks: AtomicU8,
     pub server: MockServer,
@@ -67,17 +121,41 @@ pub struct Setup {
 
 impl Setup {
     pub fn new() -> Setup {
-        Self::open(Folder::new(), || Ok(()))
+        Self::open(Folder::new(), || Ok(())).settled()
+    }
+
+    /// After its first look for work, of which the UI hears once.
+    fn settled(self) -> Setup {
+        until("the first look ends", || self.changes() == 1);
+        self.changes.store(0, Ordering::SeqCst);
+        self
     }
 
     /// Starts the app on a folder that may have data already.
     pub fn open(folder: Folder, start: fn() -> io::Result<()>) -> Setup {
         let server = new_server();
+        let place = ("127.0.0.1".into(), server.address().port());
+        Self::with(folder, Fetcher::new(HashSet::from([place])), server, start)
+    }
+
+    /// The app without a network: each request fails at once.
+    pub fn offline() -> Setup {
+        let fetcher = Fetcher::new(HashSet::new()).https_only(Duration::ZERO);
+        Self::with(Folder::new(), fetcher, new_server(), || Ok(())).settled()
+    }
+
+    fn with(
+        folder: Folder,
+        fetcher: Fetcher,
+        server: MockServer,
+        start: fn() -> io::Result<()>,
+    ) -> Setup {
+        let dialogs = Arc::new(Answers::default());
         let opened = Arc::new(Mutex::new(Vec::new()));
         let seen = opened.clone();
-        let port = server.address().port();
         let options = Options {
-            fetcher: Fetcher::new(HashSet::from([("127.0.0.1".into(), port)])),
+            fetcher,
+            dialogs: Some(dialogs.clone()),
             browser: Arc::new(move |url: &Url| {
                 seen.lock().unwrap().push(url.to_string());
                 start()
@@ -94,10 +172,12 @@ impl Setup {
         let window = WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
             .unwrap();
+        feedstone_desktop::catch_up(app.handle());
         Setup {
             window,
             app,
             opened,
+            dialogs,
             changes,
             mocks: AtomicU8::new(0),
             server,
@@ -161,10 +241,8 @@ impl Setup {
     }
 
     pub fn titles(&self) -> Vec<String> {
-        let home = self.home();
-        let cards = home["rest"].as_array().unwrap().iter();
-        let titles = cards.map(|card| card["title"].as_str().unwrap().to_owned());
-        titles.collect()
+        let rest = json!({ "items": self.home()["rest"] });
+        titles(&rest).into_iter().map(str::to_owned).collect()
     }
 
     /// The ID of the article with this title.
@@ -174,6 +252,12 @@ impl Setup {
         let card = cards.iter().find(|card| card["title"] == title).unwrap();
         card["id"].as_str().unwrap().to_owned()
     }
+}
+
+/// The titles on a page of a list or a search.
+pub fn titles(page: &Value) -> Vec<&str> {
+    let items = page["items"].as_array().unwrap().iter();
+    items.map(|card| card["title"].as_str().unwrap()).collect()
 }
 
 /// A server of its own for each app. `MockServer::start` gives the address of an earlier one again,
@@ -244,15 +328,7 @@ pub fn call_from(
     command: &str,
     args: Value,
 ) -> Result<Value, Value> {
-    let request = InvokeRequest {
-        cmd: command.into(),
-        callback: CallbackFn(0),
-        error: CallbackFn(1),
-        url: url.parse().unwrap(),
-        body: InvokeBody::Json(args),
-        headers: Default::default(),
-        invoke_key: INVOKE_KEY.to_string(),
-    };
+    let request = request_from(url, command, args);
     get_ipc_response(window, request).map(|body| body.deserialize().unwrap())
 }
 
@@ -262,10 +338,28 @@ pub fn call(
     command: &str,
     args: Value,
 ) -> Result<Value, Value> {
-    let url = if cfg!(windows) {
-        "http://tauri.localhost"
-    } else {
-        "tauri://localhost"
-    };
-    call_from(window, url, command, args)
+    call_from(window, UI, command, args)
+}
+
+/// The call of a command as the UI sends it.
+pub fn request(command: &str, args: Value) -> InvokeRequest {
+    request_from(UI, command, args)
+}
+
+const UI: &str = if cfg!(windows) {
+    "http://tauri.localhost"
+} else {
+    "tauri://localhost"
+};
+
+fn request_from(url: &str, command: &str, args: Value) -> InvokeRequest {
+    InvokeRequest {
+        cmd: command.into(),
+        callback: CallbackFn(0),
+        error: CallbackFn(1),
+        url: url.parse().unwrap(),
+        body: InvokeBody::Json(args),
+        headers: Default::default(),
+        invoke_key: INVOKE_KEY.to_string(),
+    }
 }

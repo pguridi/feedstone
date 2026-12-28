@@ -15,8 +15,8 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::api::{
-    ArticleSource, ArticleView, Card, ErrorCode, FeedInfo, Home, Instead, Missing, Page, PageError,
-    Reason, Unread,
+    ArticleSource, ArticleView, Card, ErrorCode, FeedInfo, Home, Instead, ListPage, Missing, Page,
+    PageError, Reason, TreeNode, Unread,
 };
 
 /// The addresses in an article, each once and in reading order. The UI names one by its position,
@@ -150,10 +150,15 @@ impl ArticleView {
     }
 }
 
+/// Where people talk about an article. Always a web page.
+pub fn discussion(source: &store::ArticleSource) -> Option<&Url> {
+    source.discussion.as_ref().filter(|url| is_web(url))
+}
+
 fn source(source: store::ArticleSource) -> ArticleSource {
     ArticleSource {
+        discussion: discussion(&source).map(Url::to_string),
         title: source.title,
-        discussion: source.discussion.filter(is_web).map(String::from),
         points: source.points,
     }
 }
@@ -169,6 +174,7 @@ impl From<ArticleSummary> for Card {
             tags: article.tags.into_iter().map(|tag| tag.display).collect(),
             read: article.read,
             saved: article.saved,
+            done: article.done,
             reason: article.reason.map(|reason| match reason {
                 home::Reason::ImportantFeed => Reason::ImportantFeed,
             }),
@@ -198,22 +204,55 @@ impl From<home::Page> for Page {
     }
 }
 
+impl From<home::Page> for ListPage {
+    fn from(page: home::Page) -> Self {
+        let moment = page.moment.map(|moment| moment.to_string());
+        let Page { items, next } = page.into();
+        ListPage {
+            items,
+            next,
+            moment,
+        }
+    }
+}
+
+impl From<store::Node> for TreeNode {
+    fn from(node: store::Node) -> Self {
+        match node {
+            store::Node::Folder { id, name, children } => TreeNode::Folder {
+                id: id.to_string(),
+                name,
+                children: children.into_iter().map(TreeNode::from).collect(),
+            },
+            store::Node::Feed { id, feed_id } => TreeNode::Feed {
+                id: id.to_string(),
+                feed_id: feed_id.to_string(),
+            },
+        }
+    }
+}
+
 impl From<store::FeedInfo> for FeedInfo {
-    /// Never with the address of the feed, which may hold a token.
+    /// Never with more of the address of the feed than its host, because the rest may hold a token.
     fn from(info: store::FeedInfo) -> Self {
         let pause = FetchState {
             paused_until: info.paused_until,
             ..FetchState::default()
         };
         let is_paused = is_paused(&pause, Timestamp::now());
+        let site = info.site.filter(is_web).map(String::from);
+        let is_hidden = info.private || info.at_home;
+        let host = info.feed.url.host_str().filter(|_| !is_hidden);
         FeedInfo {
             id: info.feed.id.to_string(),
             title: info.title,
             own_title: info.own_title,
             named: info.named,
-            site: info.site.filter(is_web).map(String::from),
+            site,
             important: info.important,
             private: info.private,
+            at_home: info.at_home,
+            host: host.map(String::from),
             full_page: info.full_page,
             can_load_pages: !info.no_pages,
             interval: info.interval,
@@ -262,13 +301,70 @@ mod tests {
     use feedstone_core::extract::metadata::{Metadata, Origin};
     use feedstone_core::extract::tags::clean_tags;
     use feedstone_core::settings::Interval;
-    use feedstone_core::store::{ContentSource, Feed, FeedVersion};
+    use feedstone_core::store::{ContentSource, Feed, FeedError, FeedVersion};
     use jiff::SignedDuration;
 
     use super::*;
 
     fn url(text: &str) -> Url {
         text.parse().unwrap()
+    }
+
+    fn feed(address: &str) -> store::FeedInfo {
+        store::FeedInfo {
+            feed: Feed {
+                id: Uuid::nil(),
+                url: url(address),
+                title: String::new(),
+            },
+            title: "Mine".into(),
+            own_title: String::new(),
+            named: true,
+            site: None,
+            important: false,
+            private: false,
+            at_home: false,
+            full_page: false,
+            no_pages: false,
+            interval: None,
+            checked_every: Duration::from_secs(3600),
+            paused_until: None,
+            last_error: Some(FeedError::Network),
+        }
+    }
+
+    #[test]
+    fn the_site_of_a_feed_is_only_a_web_address() {
+        for (site, expected) in [
+            ("https://a.example/", Some("https://a.example/")),
+            ("http://a.example/", Some("http://a.example/")),
+            ("javascript:alert(1)", None),
+            ("file:///etc/passwd", None),
+            ("data:text/html,x", None),
+            ("feedstone-image://a/", None),
+        ] {
+            let info = store::FeedInfo {
+                site: Some(url(site)),
+                ..feed("https://a.example/feed")
+            };
+            assert_eq!(FeedInfo::from(info).site.as_deref(), expected, "{site}");
+        }
+    }
+
+    /// So two that fail and have the same name can be told apart.
+    #[test]
+    fn a_feed_tells_its_host_unless_it_is_private() {
+        let address = "https://user:secret@a.example/secret/feed?token=secret";
+        let host = |change: fn(&mut store::FeedInfo)| {
+            let mut info = feed(address);
+            change(&mut info);
+            let info = FeedInfo::from(info);
+            assert!(!serde_json::to_string(&info).unwrap().contains("secret"));
+            info.host
+        };
+        assert_eq!(host(|_| {}).as_deref(), Some("a.example"));
+        assert_eq!(host(|info| info.private = true), None);
+        assert_eq!(host(|info| info.at_home = true), None);
     }
 
     fn block(kind: BlockKind) -> Block {
@@ -509,23 +605,17 @@ mod tests {
     fn a_feed_never_shows_its_address() {
         let now = Timestamp::now();
         let info = |paused_until| store::FeedInfo {
-            feed: Feed {
-                id: Uuid::nil(),
-                url: url("https://u:secret@a.example/secret?token=secret"),
-                title: String::new(),
-            },
-            title: "Mine".into(),
             own_title: "a.example".into(),
-            named: true,
             site: Some(url("https://a.example/")),
-            important: false,
             private: true,
+            at_home: true,
             full_page: true,
             no_pages: true,
             interval: Some(Interval::H3),
             checked_every: Duration::from_hours(3),
             paused_until: Some(paused_until),
             last_error: None,
+            ..feed("https://u:secret@a.example/secret?token=secret")
         };
         let later = now + SignedDuration::from_hours(1);
         let shown = serde_json::to_value(FeedInfo::from(info(later))).unwrap();
@@ -537,6 +627,8 @@ mod tests {
             "site": "https://a.example/",
             "important": false,
             "private": true,
+            "atHome": true,
+            "host": null,
             "fullPage": true,
             "canLoadPages": false,
             "interval": "h3",

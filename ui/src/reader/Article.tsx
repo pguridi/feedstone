@@ -1,9 +1,12 @@
+import { cn } from "cn";
 import { Children, memo, type ReactNode, useMemo, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
-import type { ArticleView } from "@/api";
+import type { ArticleSource, ArticleView } from "@/api";
 import { type Reading, textStyle } from "./appearance";
 import { Blocks, OpenOriginal, spaced } from "./blocks/Blocks";
-import { type ArticleActions, ArticleContext, describeArticle, useDirection } from "./blocks/context";
+import { visibleAddress } from "./blocks/address";
+import { type ArticleActions, ArticleContext, describeArticle, useArticle, useDirection } from "./blocks/context";
+import { OpenLink } from "./blocks/Inlines";
 import { keepIds } from "./keepIds";
 import { OwnWords } from "./OwnWords";
 import { pageReasonKey } from "./reasons";
@@ -52,7 +55,7 @@ const Body = memo(function Body({ article }: { article: ArticleView }) {
 /** Memoised for the same reason. */
 const Header = memo(function Header({ article, titleId }: { article: ArticleView; titleId: string }) {
   const { t, i18n } = useTranslation();
-  const { title, authors, site, published, updated, wordCount, isExcerpt, pageError, missing, tags } = article;
+  const { title, authors, site, published, updated, wordCount, isExcerpt, pageError, missing, sources, tags } = article;
   const day = new Intl.DateTimeFormat(i18n.language, { dateStyle: "long" });
   const publishedDay = published && day.format(new Date(published));
   const updatedDay = updated && day.format(new Date(updated));
@@ -79,6 +82,7 @@ const Header = memo(function Header({ article, titleId }: { article: ArticleView
             <OwnWords as="bdi">{t("reader.readingTime", { minutes: Math.ceil(wordCount / WORDS_PER_MINUTE) })}</OwnWords>
           )}
         </Facts>
+        <Sources sources={sources} site={site} />
         {tags.length > 0 && (
           <ul className="mt-2 flex flex-wrap gap-1.5 text-xs">
             {tags.map((tag, i) => (
@@ -97,12 +101,65 @@ const Header = memo(function Header({ article, titleId }: { article: ArticleView
   );
 });
 
+/** Who has the article, and where people talk about it. Nothing when that is only the site above. */
+function Sources({ sources, site }: { sources: ArticleSource[]; site: string }) {
+  const { t } = useTranslation();
+  const shown = sources
+    .map((source, position) => {
+      const address = source.discussion && visibleAddress(source.discussion);
+      return { source, position, address, name: source.title || address };
+    })
+    .filter(({ name }) => name);
+  if (shown.length < 2 && !shown[0]?.address) return null;
+  /** The site above is the only source, so its name is there already. */
+  const isKnown = shown.length === 1 && shown[0]!.name === site;
+  return (
+    <OwnWords>
+      <ul aria-label={t("reader.sources")} className={cn("flex flex-wrap gap-x-1.5", dotted)}>
+        {shown.map(({ position, name, ...shown }) => (
+          <li key={position}><Source position={position} name={isKnown ? null : name} {...shown} /></li>
+        ))}
+      </ul>
+    </OwnWords>
+  );
+}
+
+/** The address is null when the discussion cannot be opened, and the name when it stands above. */
+function Source({ source: { discussion, points }, position, address, name }: {
+  source: ArticleSource;
+  position: number;
+  address: string | null;
+  name: string | null;
+}) {
+  const { t } = useTranslation();
+  const { openDiscussion } = useArticle();
+  const components = { source: <bdi>{name}</bdi> };
+  const text = name === null ? (
+    points !== null ? t("reader.points_only", { count: points }) : t("reader.discussion_only")
+  ) : points !== null ? (
+    <Trans
+      i18nKey="reader.points"
+      count={points}
+      components={components}
+    />
+  ) : address ? (
+    <Trans i18nKey="reader.discussion" components={components} />
+  ) : (
+    components.source
+  );
+  if (!discussion || !address) return text;
+  return <OpenLink address={address} onOpen={() => openDiscussion(position, discussion)}>{text}</OpenLink>;
+}
+
+/** A dot between things in a row. */
+const dotted = "[&>*+*]:before:me-1.5 [&>*+*]:before:content-['·']";
+
 /** The dot is outside each fact, which may have another direction. */
 function Facts({ children }: { children: ReactNode }) {
   const facts = Children.toArray(children);
   if (facts.length === 0) return null;
   return (
-    <div className="flex flex-wrap gap-x-1.5 [&>*+*]:before:me-1.5 [&>*+*]:before:content-['·']">
+    <div className={cn("flex flex-wrap gap-x-1.5", dotted)}>
       {facts.map((fact, i) => <span key={i}>{fact}</span>)}
     </div>
   );

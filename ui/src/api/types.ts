@@ -8,13 +8,23 @@ next: string | null, canShowMore: boolean, };
 
 export type Page = { items: Array<Card>, next: string | null, };
 
+export type ListPage = { items: Array<Card>, next: string | null, 
+/**
+ * What the list stands for, to give to `doneAll`. Only on the first page.
+ */
+moment: string | null, };
+
 export type SearchPage = { items: Array<Card>, next: string | null, 
 /**
  * Whether articles from before are still being indexed, so that some may be missing.
  */
 indexing: boolean, };
 
-export type Card = { id: string, title: string, site: string, author: string | null, date: string, tags: Array<string>, read: boolean, saved: boolean, reason: Reason | null, 
+export type Card = { id: string, title: string, site: string, author: string | null, date: string, tags: Array<string>, read: boolean, saved: boolean, 
+/**
+ * Only in Saved and in a search: the other lists leave it out.
+ */
+done: boolean, reason: Reason | null, 
 /**
  * The IDs of the feeds that have it.
  */
@@ -68,7 +78,15 @@ title: string,
 /**
  * What the feed calls itself, or the host of its address.
  */
-ownTitle: string, named: boolean, site: string | null, important: boolean, private: boolean, fullPage: boolean, 
+ownTitle: string, named: boolean, site: string | null, important: boolean, private: boolean, 
+/**
+ * Whether it is on this computer or the home network. Exports leave it out then, as if it were private.
+ */
+atHome: boolean, 
+/**
+ * The host of its address. `null` for a feed that is private or at home.
+ */
+host: string | null, fullPage: boolean, 
 /**
  * Whether the feed allows to load the pages of its articles.
  */
@@ -114,7 +132,11 @@ export type ExportReport = {
 /**
  * Private feeds that are not in the file.
  */
-leftOut: number, };
+leftOut: number, 
+/**
+ * Whether the file is larger than what feedstone reads. It is whole.
+ */
+tooLarge: boolean, };
 
 export type Settings = { language: "auto" | "en" | "es" | "pt", theme: "auto" | "light" | "dark", layout: "one_list" | "three_panes", reader: { font: "serif" | "serif_alt" | "sans" | "mono", 
 /**
@@ -140,13 +162,17 @@ reading: Array<ReadingLanguage>,
 /**
  * How often feeds are checked that have no choice of their own.
  */
-interval: Interval, };
+interval: Interval, 
+/**
+ * The IDs of the folders that are closed in the tree, each once.
+ */
+closed_folders: Array<string>, };
 
 export type Interval = "automatic" | "m15" | "m30" | "h1" | "h3" | "h12" | "h24";
 
 export type ReadingLanguage = "en" | "es" | "pt";
 
-export type ErrorCode = "not_a_feed" | "invalid_link" | "blocked_address" | "not_found" | "network" | "timeout" | "too_large" | "refused" | "server" | "storage" | "too_new" | "not_opml" | "not_allowed" | "unknown";
+export type ErrorCode = "not_a_feed" | "invalid_link" | "blocked_address" | "not_found" | "network" | "timeout" | "too_large" | "refused" | "server" | "storage" | "too_new" | "not_opml" | "not_allowed" | "too_soon" | "unknown";
 
 export type UpdateInfo = { version: string, channel: "stable" | "dev" | "local", 
 /**

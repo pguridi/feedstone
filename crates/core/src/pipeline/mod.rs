@@ -22,7 +22,8 @@ use url::Url;
 
 use crate::extract::ExtractError;
 use crate::fetch::{FetchError, Fetcher, Request, Response};
-use crate::sources::{MAX_MORE, ParsedFeed, Source, SourceError, Sources};
+use crate::sources::podcasts::{FoundPodcast, read_results};
+use crate::sources::{ApplePodcasts, MAX_MORE, ParsedFeed, Source, SourceError, Sources};
 use crate::store::{FeedError, Store, StoreError};
 
 pub use pace::{Pace, Turn};
@@ -128,6 +129,17 @@ fn successful(response: Response) -> Result<Response, FetchError> {
         200..=299 => Ok(response),
         status => Err(FetchError::Status(status)),
     }
+}
+
+/// Asks for podcasts by name. `request` is from [`crate::sources::podcasts::search_request`].
+pub async fn find_podcasts(
+    request: Request,
+    fetcher: &Fetcher,
+    pace: &Pace,
+) -> Result<Vec<FoundPodcast>, PipelineError> {
+    let mut turn = pace.turn(&request.url, Some(&ApplePodcasts)).await;
+    let answer = successful(turn.ask(fetcher, request).await?)?;
+    Ok(read_results(&answer)?)
 }
 
 /// What it takes to ask for a feed and read the answer.

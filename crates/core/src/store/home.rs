@@ -313,7 +313,12 @@ fn page(conn: &Connection, sql: &str, params: impl Params) -> rusqlite::Result<(
         sort_date: last.sort_date,
         id: last.id,
     });
-    Ok((Page { items, next }, skipped))
+    let page = Page {
+        items,
+        next,
+        moment: None,
+    };
+    Ok((page, skipped))
 }
 
 /// A date as text, which sorts by time.

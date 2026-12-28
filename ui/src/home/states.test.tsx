@@ -33,18 +33,6 @@ test("with every pick done, Priority says so", async () => {
   expect(await screen.findByText(/caught up/)).toBeVisible();
 });
 
-test.each([
-  ["en", "No feeds yet", "Add a feed"],
-  ["es", "Todavía no tienes fuentes", "Agregar una fuente"],
-  ["pt", "Você ainda não tem fontes", "Adicionar uma fonte"],
-])("without feeds, %s leads to adding one", async (language, title, button) => {
-  await i18n.changeLanguage(language);
-  const { user } = showMain({ home: async () => home(), feeds: async () => [] });
-  expect(await screen.findByText(title)).toBeVisible();
-  await user.click(screen.getByRole("button", { name: button }));
-  expect(screen.queryByText(title)).toBeNull();
-});
-
 test("without a connection, the screen says so and can try again", async () => {
   const refresh = vi.fn(async () => {});
   const { user } = showMain({

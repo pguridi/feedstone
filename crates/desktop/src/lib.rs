@@ -1,14 +1,21 @@
 //! The feedstone app: a window, and the short list of commands it may call.
 
+#[cfg(target_os = "macos")]
+mod alert;
 mod api;
 mod backend;
+mod catch_up;
 mod changes;
 mod channel;
 mod commands;
+mod dialogs;
 mod images;
 mod menu;
+mod moving;
 mod package;
+mod podcasts;
 mod refresh;
+mod texts;
 #[cfg(feature = "update-trial")]
 mod trial;
 mod updates;
@@ -16,6 +23,9 @@ mod view;
 mod window;
 
 pub use backend::{Browser, Options, open_in_browser};
+#[cfg(target_os = "macos")]
+pub use dialogs::alert_of;
+pub use dialogs::{Dialogs, Question};
 pub use menu::with_menu;
 pub use updates::{Restart, UpdateOptions};
 
@@ -24,9 +34,7 @@ use std::{collections::HashSet, panic, sync::Arc};
 use backend::{Connection, backend};
 use channel::Channel;
 use feedstone_core::fetch::Fetcher;
-// Not used yet: the import and export of feeds will ask for files with it.
 use tauri::{App, AppHandle, Builder, Config, Context, Manager, Runtime, WindowEvent};
-use tauri_plugin_dialog as _;
 
 /// Builds the app without starting it, so tests can use a runtime without a screen.
 pub fn build<R: Runtime>(builder: Builder<R>, options: Options) -> tauri::Result<App<R>> {
@@ -52,16 +60,23 @@ pub fn build_as<R: Runtime>(
         folder,
         fetcher,
         browser,
+        dialogs,
         updates,
     } = options;
+    if dialogs.is_none() {
+        // For Rust only too. It would bring the plugin for files, which stays out.
+        builder = builder.plugin(tauri_plugin_dialog::init());
+    }
     // A new command also goes in `build.rs` and `capabilities/main.json`.
     images::serve(builder)
-        .manage(Connection::new(folder, fetcher, browser))
+        .manage(Connection::new(folder, fetcher, browser, dialogs))
         .manage(updates::Updates::new(updates))
         .manage(changes::Missed::default())
         .setup(|app| {
             start(app.handle());
-            Ok(window::open(app)?)
+            window::open(app)?;
+            catch_up(app.handle());
+            Ok(())
         })
         .on_window_event(|window, event| {
             if let WindowEvent::Focused(true) = event {
@@ -128,6 +143,14 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
     updates::start(app);
 }
 
+/// Does what an earlier version of the app or a crash left. After the window is open, so that it does
+/// not wait.
+pub fn catch_up<R: Runtime>(app: &AppHandle<R>) {
+    if let Ok(backend) = backend(app) {
+        backend.catch_up();
+    }
+}
+
 pub fn run() {
     #[cfg(feature = "update-trial")]
     trial::only_in_the_script();
@@ -154,6 +177,7 @@ fn real_options(config: &Config) -> Options {
         // No private address is allowed.
         fetcher: Fetcher::new(HashSet::new()),
         browser: Arc::new(open_in_browser),
+        dialogs: None,
         updates: UpdateOptions::new(Fetcher::new(update_hosts(config))),
     }
 }

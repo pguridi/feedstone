@@ -19,6 +19,7 @@ export function useShortcuts(commands: Commands, openMenu: () => void) {
     }
     const command = Object.values(commands).find(({ keys }) => keys.includes(shortcut));
     if (!command?.enabled) return;
+    if (command.onArticle && event.target instanceof Element && event.target.closest("[role=tree]")) return;
     event.preventDefault();
     if (command.repeats || !event.repeat) command.run();
   });

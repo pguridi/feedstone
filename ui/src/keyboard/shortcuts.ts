@@ -6,20 +6,24 @@ export type Shortcut = string;
 /** The way to write a shortcut on this platform. */
 export function shortcutLabel(shortcut: Shortcut): string {
   const mac = isMac();
-  const names: Record<string, string> = mac
-    ? { mod: "⌘", enter: "↵", escape: "Esc" }
-    : { mod: "Ctrl", enter: "Enter", escape: "Esc" };
+  const names: Record<string, string> = {
+    escape: "Esc", arrowup: "↑", arrowdown: "↓",
+    ...(mac ? { mod: "⌘", alt: "⌥", enter: "↵" } : { mod: "Ctrl", alt: "Alt", enter: "Enter" }),
+  };
   return shortcut
     .split("+")
     .map((part) => names[part] ?? part.toUpperCase())
     .join(mac ? "" : "+");
 }
 
+/** A key without upper and lower case, such as "/". Some keyboards need Shift for it. */
+const isSign = (key: string) => key.length === 1 && key !== " " && key.toLowerCase() === key.toUpperCase();
+
 /** The shortcut that was pressed, or null when it has a modifier that no shortcut uses. */
 export function pressedShortcut(event: Pick<KeyboardEvent, "key" | "altKey" | "ctrlKey" | "metaKey" | "shiftKey">): Shortcut | null {
   const [mod, other] = isMac() ? [event.metaKey, event.ctrlKey] : [event.ctrlKey, event.metaKey];
   if (event.altKey || other) return null;
-  return (mod ? "mod+" : "") + (event.shiftKey ? "shift+" : "") + event.key.toLowerCase();
+  return (mod ? "mod+" : "") + (event.shiftKey && !isSign(event.key) ? "shift+" : "") + event.key.toLowerCase();
 }
 
 /** Whether a key pressed here belongs to what has the focus, such as a field, a menu or a button. */

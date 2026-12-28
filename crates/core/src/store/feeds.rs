@@ -1,5 +1,6 @@
 //! Queries for feeds, subscriptions and fetch state.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -9,7 +10,7 @@ use rusqlite::types::{Assign, FromSql, FromSqlResult, ToSql, ValueRef};
 use rusqlite::{
     Connection, OptionalExtension, Params, Row, Transaction, TransactionBehavior, params,
 };
-use url::Url;
+use url::{Host, Url};
 use uuid::Uuid;
 
 use super::address::is_followed;
@@ -18,6 +19,7 @@ use super::{
     readable, search,
 };
 use crate::extract::metadata::{page_key, without_login, without_tracking};
+use crate::fetch::is_private_ip;
 use crate::opml::clean_name;
 use crate::settings::{Interval, in_use};
 use crate::sources::looks_private;
@@ -65,6 +67,8 @@ pub struct FeedInfo {
     pub important: bool,
     /// As the user chose or, until then, whether its address looks like it.
     pub private: bool,
+    /// Whether it is on this computer or the home network. Exports leave it out then, like a private one.
+    pub at_home: bool,
     /// Whether the user always wants the full page.
     pub full_page: bool,
     /// Whether the pages of its articles must not be fetched.
@@ -338,6 +342,7 @@ impl Store {
     pub fn feed_infos(&self) -> Result<Vec<FeedInfo>, StoreError> {
         let app = self.settings()?.interval;
         let conn = self.conn();
+        let allowed = allowed_hosts(&conn)?;
         let mut statement = conn.prepare_cached(
             "SELECT feed.id, url, title, site, no_pages, important, private, full_page, name,
                  check_interval, interval_s, paused_until, last_error
@@ -360,6 +365,7 @@ impl Store {
                 site: or_missing(row, "site")?.and_then(|Link(site)| shown_site(&site, &feed.url)),
                 important: row.get("important")?,
                 private: is_private(row, &feed.url)?,
+                at_home: is_at_home(&feed.url, &allowed),
                 full_page: row.get("full_page")?,
                 no_pages: row.get("no_pages")?,
                 interval,
@@ -543,6 +549,29 @@ pub(super) fn title_of(conn: &Connection, id: Uuid) -> rusqlite::Result<String> 
 /// From the column `private`, which is null until the user decides.
 pub(super) fn is_private(row: &Row, url: &Url) -> rusqlite::Result<bool> {
     Ok(or_missing(row, "private")?.unwrap_or_else(|| looks_private(url)))
+}
+
+/// Whether an address is on this computer or the home network, as far as it can be told without DNS: by
+/// an IP address that is not public, by a name that never leads elsewhere, or because the user allowed
+/// the host for a feed.
+pub(super) fn is_at_home(url: &Url, allowed: &HashSet<String>) -> bool {
+    url.host().is_some_and(|host| match host {
+        Host::Domain(name) => {
+            let bare = name.strip_suffix('.').unwrap_or(name);
+            allowed.contains(name)
+                || bare == "localhost"
+                || bare.ends_with(".localhost")
+                || bare.ends_with(".local")
+        }
+        ip => is_private_ip(&ip),
+    })
+}
+
+/// The hosts that the user allowed for any feed, for `is_at_home`.
+pub(super) fn allowed_hosts(conn: &Connection) -> rusqlite::Result<HashSet<String>> {
+    let mut statement = conn.prepare_cached("SELECT DISTINCT host FROM allowed_host")?;
+    let hosts = collect_readable(statement.query_map([], |row| row.get(0))?)?.0;
+    Ok(hosts.into_iter().collect())
 }
 
 /// The `page_key` that a private feed keeps out of exports, whichever feed has it. `None` for one that

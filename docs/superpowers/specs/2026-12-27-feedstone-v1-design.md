@@ -128,7 +128,7 @@ Outside plugins are not loaded in v1. **[call]** The plan for them:
 - All feeds together may add 2 GB in 24 hours, and then 250 KB each. At most 2 requests for feeds and pages at a time go to one host; images are not counted. **[call]**
 - One feed may add at most 50 MB in 24 hours, counting all that is stored of its entries. What is above that comes in later, and nothing is deleted. **[call]**
 - Respect ETag, Last-Modified and Retry-After. arXiv: one request per 3 seconds. **[call]**
-- How often feeds are checked is a setting: "Automatic" by default, or a fixed interval, and each feed can have its own. Automatic adapts to how often a feed posts, between 15 minutes and 24 hours. A pause that a server asks for and the backoff after failures always win. The feed shows the interval in use.
+- How often feeds are checked is a setting: "Automatic" by default, or a fixed interval, and each feed can have its own. Automatic adapts to how often a feed posts, between 15 minutes and 24 hours. A pause that a server asks for and the backoff after failures always win. The row of a feed shows only an interval that was chosen for it. Its menu says what is in use, such as "As in the app (automatic, now every 30 minutes)".
 - YouTube feeds hold about 15 items and sometimes return 404, so retry before showing an error. This waits for YouTube as a source, which is paused.
 - Substack's terms ban scraping, so only its feed is used; full-page fetching is off there.
 - OPML import and export, with folders as deep as the file has them, up to 32 levels. This is v1's only sharing feature.
@@ -194,6 +194,8 @@ The central rule: **facts about an article and facts about the user live in sepa
 
 **Search:** full-text in v1 behind an interface. It uses the trigram tokenizer so Japanese and Chinese work, with a slower fallback for terms under three characters, which must be whole words and stop after 2 seconds. Results are newest first. **[call]** Vectors are stored as BLOBs in a normal table and scanned straight from SQLite in Rust. Measured at 40 ms for 100,000 articles with 384 dimensions. Storing them as 8-bit integers is faster and smaller, but its scale must first be chosen from real vectors.
 
+While old articles wait to be indexed, a search can answer with empty pages that have a next one. The screen asks for the next one by itself and says "Still searching". It says that nothing was found only after the last page. A new text or leaving the screen ends it, and coming back goes on. News that arrives meanwhile is loaded once at its end, because a search that began again each time would never get there.
+
 ## 9. Labels and ranking
 
 **Labels.** A fixed topic list ships with the app and drives the feed. The AI must choose topics from it. It may also add free-form tags for detail. Topics are language-independent, so a Japanese post about Rust gets "Rust".
@@ -240,7 +242,7 @@ Modern and minimal, in the spirit of Linear. Light and dark. Everything reachabl
 
 The daily set is stored, not recalculated on every refresh. It is picked at the first open of each local day, and fills up to 10 until the first refresh of that day has ended. **[call]** In phase 1, before AI ranking, picks come from feeds and keywords marked important.
 
-**Folders** hold feeds and other folders. A feed is subscribed once and may stand in several. The tree of folders and feeds stands in the sidebar, under Home, Saved and Search, with its own scrolling, so that Settings is always visible. A window with only icons there has it on the Feeds screen. Choosing a folder or a feed opens its list, newest first and without what is done, in the chosen layout. Esc goes from an article to its list, and from there to Home. "Mark all as done" works on such a list, with Undo.
+**Folders** hold feeds and other folders. A feed is subscribed once and may stand in several. The tree of folders and feeds stands in the sidebar, under Home, Saved and Search, with its own scrolling, so that Settings is always visible. A window with only icons there has it on the Feeds screen. Choosing a folder or a feed opens its list, newest first and without what is done, in the chosen layout. Esc goes from an article to its list, and from there to Home. "Mark all as done" works on such a list, with Undo. What came into the list on the screen after it was loaded stays. Closed folders stay closed after a restart, and the menu of a folder closes or opens all. A new folder at the top level comes first. While a folder or feed has the focus, E, S and O do nothing; J and K go on to the articles.
 
 **Old articles.** What the first answer of a new feed brings is no news when it was published more than 7 days before the user added the feed, or has no date: it does not count as unread and is not in Home, but stays in the list of its feed. The newest article of that answer is always news, and so is everything that comes later. A story in a group is old only when it is for all its feeds. Articles from before this was stored are all news.
 

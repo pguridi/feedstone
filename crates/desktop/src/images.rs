@@ -163,6 +163,7 @@ mod tests {
                     folder.join("images"),
                     fetcher,
                     Arc::new(|_: &url::Url| Ok(())),
+                    Arc::new(crate::dialogs::Nobody),
                     Box::new(|| {}),
                 ),
                 folder,

@@ -7,7 +7,9 @@ export const nameOf = ({ title, site }: FeedInfo, t: TFunction): string =>
   title.trim() || domainOf(site) || t("feeds.no_name");
 
 /** A name that leaves room for the rest of a message. */
-export const shortName = (feed: FeedInfo, t: TFunction): string => {
-  const letters = [...nameOf(feed, t)];
-  return letters.length > 60 ? `${letters.slice(0, 60).join("")}…` : letters.join("");
+export const shorten = (name: string): string => {
+  const letters = [...name];
+  return letters.length > 60 ? `${letters.slice(0, 60).join("")}…` : name;
 };
+
+export const shortName = (feed: FeedInfo, t: TFunction): string => shorten(nameOf(feed, t));

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import type { ErrorCode, Settings } from "../api";
+import type { ErrorCode, Interval, Settings } from "../api";
 import { useApi } from "../api/context";
 import { defaultReading } from "../reader/appearance";
 import type { SettingsChange, SettingsState } from "./context";
@@ -13,7 +13,11 @@ const withChange = (settings: Settings, change: SettingsChange): Settings => ({
 });
 
 /** Loads the settings, and stores every change to them: those of the app and those of the reader. */
-export function useStoredSettings(): SettingsState & { failure?: ErrorCode } {
+export function useStoredSettings(): SettingsState & {
+  failure?: ErrorCode;
+  /** The interval of the app, once it is stored. */
+  storedInterval?: Interval;
+} {
   const api = useApi();
   const { t } = useTranslation();
   const [stored, setStored] = useState<Settings>();
@@ -75,5 +79,5 @@ export function useStoredSettings(): SettingsState & { failure?: ErrorCode } {
 
   const settings = useMemo(() => stored && withChange(stored, unsaved), [stored, unsaved]);
   const reading = settings?.reader ?? (failure ? { ...defaultReading, ...unsaved.reader } : undefined);
-  return { settings, reading, readingFailed, failure, change, reload };
+  return { settings, storedInterval: stored?.interval, reading, readingFailed, failure, change, reload };
 }

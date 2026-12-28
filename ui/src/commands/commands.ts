@@ -1,7 +1,7 @@
 import type { LucideIcon } from "lucide-react";
 import {
-  ArrowDownIcon, ArrowLeftIcon, ArrowUpIcon, BookmarkIcon, CheckIcon, DownloadIcon, ExternalLinkIcon, HouseIcon,
-  ListPlusIcon, RefreshCwIcon, RssIcon, SettingsIcon, TextIcon, Undo2Icon,
+  ArrowDownIcon, ArrowLeftIcon, ArrowUpIcon, BookmarkIcon, CheckCheckIcon, CheckIcon, DownloadIcon, ExternalLinkIcon, HouseIcon,
+  ListPlusIcon, RefreshCwIcon, RssIcon, SearchIcon, SettingsIcon, TextIcon, Undo2Icon,
 } from "lucide-react";
 import type { Shortcut } from "../keyboard/shortcuts";
 import type en from "../locales/en.json";
@@ -15,6 +15,8 @@ export type Command = {
   keys: Shortcut[];
   /** Whether holding the key down runs it again. */
   repeats?: boolean;
+  /** Whether it acts on the current article. Nobody expects that while a folder or feed has the focus. */
+  onArticle?: boolean;
   enabled: boolean;
   /** For commands that switch something on and off. */
   pressed?: boolean;
@@ -23,7 +25,7 @@ export type Command = {
 
 export type Commands = Record<CommandId, Command>;
 
-type Fixed = Pick<Command, "icon" | "keys" | "repeats">;
+type Fixed = Pick<Command, "icon" | "keys" | "repeats" | "onArticle">;
 
 /** Every action, in the order of the menu. A new one needs a name in `commands.names`. */
 const fixed: Record<CommandId, Fixed> = {
@@ -31,14 +33,16 @@ const fixed: Record<CommandId, Fixed> = {
   previous: { icon: ArrowUpIcon, keys: ["k"], repeats: true },
   open: { icon: TextIcon, keys: ["enter"] },
   back: { icon: ArrowLeftIcon, keys: ["escape"] },
-  done: { icon: CheckIcon, keys: ["e"] },
+  done: { icon: CheckIcon, keys: ["e"], onArticle: true },
+  done_all: { icon: CheckCheckIcon, keys: [] },
   undo: { icon: Undo2Icon, keys: ["z", "mod+z"] },
-  save: { icon: BookmarkIcon, keys: ["s"] },
-  original: { icon: ExternalLinkIcon, keys: ["o"] },
+  save: { icon: BookmarkIcon, keys: ["s"], onArticle: true },
+  original: { icon: ExternalLinkIcon, keys: ["o"], onArticle: true },
   show_more: { icon: ListPlusIcon, keys: [] },
   refresh: { icon: RefreshCwIcon, keys: ["r"] },
   home: { icon: HouseIcon, keys: [] },
   saved: { icon: BookmarkIcon, keys: [] },
+  search: { icon: SearchIcon, keys: ["/"] },
   feeds: { icon: RssIcon, keys: [] },
   settings: { icon: SettingsIcon, keys: ["mod+,"] },
   check_updates: { icon: DownloadIcon, keys: [] },

@@ -4,7 +4,7 @@ import { createSampleApi } from "../api/sample";
 import { type LayoutProps, layouts } from "../layouts";
 import { ArticleList } from "./ArticleList";
 import {
-  announce, card, goHome, goSaved, home, later, manyArticles, manyCards, openReader, pagedHome, press, ready, resize, rows, scrollTo, scroller, selectedRow,
+  announce, card, goHome, goSaved, home, later, manyArticles, manyCards, opened, openReader, pagedHome, press, ready, resize, rows, scrollTo, scroller, selectedRow,
   setUpBrowser, showMain,
 } from "./testing";
 
@@ -16,7 +16,6 @@ afterEach(() => {
 });
 
 const settings = "{Control>},{/Control}";
-const opened = () => screen.queryByRole("article");
 
 describe.each(["one_list", "three_panes"])("in %s", (layout) => {
   test("Home still shows the current article after another screen", async () => {

@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { Card } from "../api";
+import type { Card, ListId } from "../api";
 import { useApi } from "../api/context";
 import { type Commands, makeCommands } from "../commands/commands";
 import { useUpdates } from "../updates/useUpdates";
-import { type Screen, viewOf } from "./screens";
-import type { Articles } from "./useArticles";
+import { type OpenList, type Screen, viewOf } from "./screens";
+import { type Articles, keyOf } from "./useArticles";
+import { useStable } from "../hooks/useStable";
 import type { Selection } from "./useSelection";
 import { type OfferUndo, useUndo } from "./useUndo";
 
@@ -22,41 +23,83 @@ function useLatest<T>(value: T): () => T {
 export function useHomeCommands(
   articles: Articles,
   selection: Selection,
-  screen: Screen,
+  screen: Screen | OpenList,
   setScreen: (screen: Screen) => void,
-): { commands: Commands; offerUndo: OfferUndo } {
+  /** Loads again everything that a change of many articles shows in. Never rejects. */
+  reload: (options?: { isStale: boolean }) => Promise<unknown>,
+): {
+  commands: Commands;
+  offerUndo: OfferUndo;
+  /** Says when a change was not stored. */
+  orSay: (stored: Promise<unknown>) => void;
+  markAllDone: (list: ListId) => Promise<void>;
+} {
   const api = useApi();
   const { t } = useTranslation();
   const updates = useUpdates();
-  const { offerUndo, canUndo, undoLast, fail } = useUndo();
+  const { offerUndo, canUndo, undoLast, fail, tell } = useUndo();
+  const orSay = (stored: Promise<unknown>) => void stored.catch(() => fail(t("home.not_stored")));
   const [refreshing, setRefreshing] = useState(false);
+  /** The lists that are being marked as done. */
+  const [marking, setMarking] = useState<string[]>([]);
   /** An undo can run long after it was offered, when another article or list is shown. */
   const latest = useLatest(selection);
 
-  const hasList = viewOf(screen) !== null;
+  const view = viewOf(screen);
+  const hasList = view !== null;
+  /** The folder or feed whose list is shown. */
+  const openList = typeof view === "object" ? view : null;
   const target = hasList ? selection.current : null;
   const isOpen = selection.openId !== null;
 
-  async function markDone({ id, title }: Card) {
+  async function markDone(card: Card) {
+    const { id, title } = card;
     const next = selection.leave();
     const undo = () => {
       latest().returnTo(id);
-      return articles.setDone(id, false);
+      return articles.setDone(card, false);
     };
     const withdraw = offerUndo(t("home.marked_done"), undo, id, title);
     try {
-      await articles.setDone(id, true);
+      await articles.setDone(card, true);
     } catch {
       if (latest().current?.id === next) latest().returnTo(id);
       withdraw();
     }
   }
 
+  /** For any list. What came into the list on the screen after it was loaded stays. */
+  const markAllDone = useStable(async (list: ListId) => {
+    const key = keyOf(list);
+    if (marking.includes(key)) return;
+    const isShown = openList !== null && keyOf(openList) === key;
+    if (isShown) selection.close();
+    setMarking((all) => [...all, key]);
+    try {
+      let moment = null;
+      if (isShown) {
+        const list = await articles.momentOfList();
+        // Otherwise what the user never saw would be marked too.
+        if (list.moment === null) return fail(t("home.not_stored"));
+        if (list.isNew) return tell(t("home.all_done_look"));
+        moment = list.moment;
+      }
+      const { at, count } = await api.doneAll(list, moment);
+      if (count === 0) tell(t("home.all_done_none"));
+      else offerUndo(t("home.all_done", { count }), () => api.undoDoneAll(at).then(() => reload({ isStale: true })));
+      await reload({ isStale: true });
+    } catch {
+      fail(t("home.not_stored"));
+    } finally {
+      setMarking((all) => all.filter((other) => other !== key));
+    }
+  });
+
   async function refresh() {
     setRefreshing(true);
     try {
       await api.refresh();
-      await articles.reload();
+      await reload();
     } catch {
       fail(t("home.refresh_failed"));
     } finally {
@@ -67,11 +110,12 @@ export function useHomeCommands(
   const go = (to: Screen) => ({
     run: () => {
       // It also gives the focus to the list, when the sidebar was used to get there.
-      selection.close();
+      selection.close(to === "search" ? "field" : "list");
       setScreen(to);
     },
   });
 
+  const home = go("home");
   const settings = go("settings");
   // The menu of the system has the same command, and Settings shows how it goes.
   const showSettings = useLatest(settings.run);
@@ -81,13 +125,24 @@ export function useHomeCommands(
     next: { enabled: hasList && selection.canMove(1), run: () => selection.move(1) },
     previous: { enabled: hasList && selection.canMove(-1), run: () => selection.move(-1) },
     open: { enabled: target !== null, run: () => target && selection.open(target.id) },
-    back: { enabled: isOpen, run: selection.close },
+    back: {
+      enabled: isOpen || openList !== null || view === "search",
+      run: () => {
+        if (isOpen) selection.close();
+        else if (openList) home.run();
+        else selection.close("field");
+      },
+    },
     done: { enabled: target !== null, run: () => target && void markDone(target) },
+    done_all: {
+      enabled: openList !== null && !marking.includes(keyOf(openList)) && (selection.current !== null || articles.hasNext),
+      run: () => openList && void markAllDone(openList),
+    },
     undo: { enabled: canUndo, run: undoLast },
     save: {
       enabled: target !== null,
       pressed: target?.saved ?? false,
-      run: () => target && articles.setSaved(target.id, !target.saved).catch(() => fail(t("home.not_stored"))),
+      run: () => target && orSay(articles.setSaved(target, !target.saved)),
     },
     original: {
       enabled: target !== null,
@@ -98,8 +153,9 @@ export function useHomeCommands(
       run: () => articles.showMore().catch(() => fail(t("home.more_failed"))),
     },
     refresh: { enabled: !refreshing, run: () => void refresh() },
-    home: go("home"),
+    home,
     saved: go("saved"),
+    search: go("search"),
     feeds: go("feeds"),
     settings,
     check_updates: {
@@ -110,5 +166,5 @@ export function useHomeCommands(
       },
     },
   });
-  return { commands, offerUndo };
+  return { commands, offerUndo, orSay, markAllDone };
 }

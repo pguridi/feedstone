@@ -1,5 +1,5 @@
 import { cn } from "cn";
-import { type ElementType, type HTMLAttributes, type KeyboardEvent, type MouseEvent, useState } from "react";
+import { type ElementType, type HTMLAttributes, type KeyboardEvent, type MouseEvent, type ReactNode, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Inline } from "@/api";
 import { visibleAddress } from "./address";
@@ -48,32 +48,33 @@ const isVisible = (text: Inline[]): boolean =>
   });
 
 function Link({ url, text }: { url: string; text: Inline[] }) {
-  const link = useArticle().links.get(url);
+  const { links, openLink } = useArticle();
+  const link = links.get(url);
   const address = visibleAddress(url);
   if (link === undefined || address === null || !isVisible(text)) return <Inlines text={text} plain />;
-  return <OpenLink link={link} url={url} address={address} text={text} />;
+  return <OpenLink address={address} onOpen={() => openLink(link, url)}><Inlines text={text} plain /></OpenLink>;
 }
 
 /**
- * It has no `href`: Rust opens the link by its number. It shows its own address, so that this is
+ * It has no `href`: Rust opens the link by its number, which `onOpen` asks for. It shows its own address, so that this is
  * always the one that opens, also when the article changes under the mouse.
  */
-function OpenLink({ link, url, address, text }: { link: number; url: string; address: string; text: Inline[] }) {
-  const { openLink, point } = useArticle();
+export function OpenLink({ address, onOpen, children }: { address: string; onOpen: () => void; children: ReactNode }) {
+  const { point } = useArticle();
   const [corner, showIn] = useState<HTMLElement | null>(null);
 
   const onMouse = ({ movementX, movementY }: MouseEvent) =>
     point("mouse", showIn, movementX === 0 && movementY === 0);
   const onClick = (event: MouseEvent) => {
     event.preventDefault();
-    openLink(link, url);
+    onOpen();
   };
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key !== "Enter") return;
     event.preventDefault();
     // People see where they go before they go. A key that is held down repeats the same press.
     if (!corner) point("focus", showIn);
-    else if (!event.repeat) openLink(link, url);
+    else if (!event.repeat) onOpen();
   };
   return (
     <a
@@ -89,7 +90,7 @@ function OpenLink({ link, url, address, text }: { link: number; url: string; add
       onFocus={() => point("focus", showIn)}
       onBlur={() => point("focus", null)}
     >
-      <Inlines text={text} plain />
+      {children}
       {corner && createPortal(<p className="break-all">{address}</p>, corner)}
     </a>
   );

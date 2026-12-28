@@ -1,4 +1,4 @@
-import type { Block, BlockKind, Cell, FeedInfo, Inline } from "./types";
+import type { Block, BlockKind, Cell, FeedInfo, Inline, Missing, PageError } from "./types";
 
 // Invented articles that try to break the layout. All addresses are reserved for examples.
 
@@ -14,11 +14,15 @@ export type SampleArticle = {
   isExcerpt?: boolean;
   discussion?: string;
   points?: number;
+  /** Another feed that has it too. */
+  also?: { feed: string; discussion?: string; points?: number };
+  /** Why its page is not shown, and what is missing without it. */
+  without?: { pageError: PageError; missing: Missing };
   blocks: Block[];
 };
 
 export const sampleFeed = (id: string, title: string, changes: Partial<FeedInfo> = {}): FeedInfo => ({
-  id, title, ownTitle: title, named: false, site: `https://${id}.example/`, important: false, private: false,
+  id, title, ownTitle: title, named: false, site: `https://${id}.example/`, important: false, private: false, atHome: false, host: null,
   fullPage: false, canLoadPages: true, interval: null, checkedEvery: 30, pausedUntil: null, lastError: null,
   ...changes,
 });
@@ -78,7 +82,7 @@ const START = Date.UTC(2026, 11, 27, 9, 30);
 const hoursAgo = (hours: number) => new Date(START - hours * 3_600_000).toISOString();
 
 type Seed = Pick<SampleArticle, "feed" | "title" | "tags" | "blocks"> &
-  Partial<Pick<SampleArticle, "authors" | "isExcerpt">> & { updatedHoursAgo?: number };
+  Partial<Pick<SampleArticle, "authors" | "isExcerpt" | "also" | "without">> & { updatedHoursAgo?: number };
 
 const english: Seed[] = [
   {
@@ -99,6 +103,7 @@ const english: Seed[] = [
   {
     feed: "query", title: "What we learned moving 4 TB of Postgres to logical replication",
     authors: ["Tomas Reed", "Aiko Mori"], tags: ["Databases", "Postgres"],
+    also: { feed: "desk", discussion: "https://news.example/item?id=1", points: 321 },
     blocks: [
       p("We moved in one weekend, after three months of preparation."),
       table(["Step", "Size", "Time", "What went wrong", "What we would change"],
@@ -125,8 +130,8 @@ const english: Seed[] = [
     p("A timer is the smallest useful thing that lives in the menu bar."), block({ Video: { src: { YouTube: { id: "aaaaaaaaaaa" } } } }), block({ Video: { src: { File: { src: "https://media.example/timer.mp4" } } } }),
   ] },
   { feed: "desk", title: "Episode 112: why local-first is hard to sync", tags: ["Local-first", "Podcast"], blocks: [p("An hour about clocks, conflicts and patience."), block({ Audio: { src: "https://media.example/112.mp3" } })] },
-  { feed: "query", title: "Small models are good enough for classification", tags: ["AI"], isExcerpt: true, blocks: [p("We compared five models on ten thousand titles. The smallest was right almost as often as the largest…")] },
-  { feed: "lowlevel", title: "Reading a flame graph without guessing", tags: ["Performance"], blocks: [p("Width is time, height is depth, and colour means nothing."), p("Start from the widest box that is yours.")] },
+  { feed: "query", title: "Small models are good enough for classification", tags: ["AI"], isExcerpt: true, without: { pageError: "network", missing: "article" }, blocks: [p("We compared five models on ten thousand titles. The smallest was right almost as often as the largest…")] },
+  { feed: "lowlevel", title: "Reading a flame graph without guessing", tags: ["Performance"], without: { pageError: "timeout", missing: "update" }, blocks: [p("Width is time, height is depth, and colour means nothing."), p("Start from the widest box that is yours.")] },
   { feed: "lowlevel", title: "The cache line you share by accident", tags: ["Performance", "CPU"], blocks: [p("Two counters, two threads, one cache line: eight times slower."), pre("c", "struct {\n  _Alignas(64) long a;\n  _Alignas(64) long b;\n};")] },
   { feed: "query", title: "Your index is not used, and that is fine", tags: ["Databases", "SQL"], blocks: [p("For a table that fits in a few pages, reading all of it is faster.")] },
   { feed: "desk", title: "Notes on designing for one user", tags: ["Design"], blocks: [p("You can skip the settings page."), p("You cannot skip the undo button.")] },
@@ -144,7 +149,7 @@ const spanish: Seed[] = [
   { feed: "cuaderno", title: "Dejé de usar microservicios y no pasó nada", tags: ["Arquitectura"], blocks: [quote(p("Si dos servicios se despliegan siempre juntos, son uno solo.")), p("Volvimos a un único proceso en dos semanas.")] },
   { feed: "cuaderno", title: "Pruebas que fallan por la razón correcta", tags: ["Pruebas"], blocks: [p("Una prueba que nunca falló no demostró nada todavía.")] },
   { feed: "cuaderno", title: "El orden alfabético no existe", authors: ["Lucía Ferreyra"], tags: ["Unicode"], blocks: [p("La eñe va después de la ene, salvo cuando no: depende del idioma y del año.")] },
-  { feed: "faro", title: "El teclado que armé en un fin de semana largo", tags: ["Hardware"], blocks: [image("https://images.example/teclado.jpg", "Un teclado sin tapa", "Faltan dos teclas, y no aparecen."), p("La parte difícil fue elegir la fuente de las teclas.")] },
+  { feed: "faro", title: "El teclado que armé en un fin de semana largo", tags: ["Hardware"], without: { pageError: "unusable", missing: "pictures" }, blocks: [image("https://images.example/teclado.jpg", "Un teclado sin tapa", "Faltan dos teclas, y no aparecen."), p("La parte difícil fue elegir la fuente de las teclas.")] },
   { feed: "faro", title: "Energía solar en el balcón: seis meses de datos", tags: ["Energía"], blocks: [table(["Mes", "kWh"], ["Mayo", "31,4"], ["Junio", "27,9"], ["Julio", "29,2"])] },
   { feed: "faro", title: "Guía breve para respaldar tus fotos", tags: ["Copias"], isExcerpt: true, blocks: [p("Tres copias, dos medios distintos, una fuera de casa. El resto del artículo está en el sitio original…")] },
   { feed: "faro", title: "Los satélites que ya nadie controla", tags: ["Espacio"], blocks: [p("Siguen en órbita, transmiten de vez en cuando y nadie les contesta.")] },
@@ -161,7 +166,7 @@ const portuguese: Seed[] = [
     pre("python", "def p99(tempos):\n    return sorted(tempos)[int(len(tempos) * 0.99)]"),
   ] },
   { feed: "cafe", title: "SQLite em produção: três anos depois", authors: ["Marina Campos"], tags: ["Bancos de dados"], updatedHoursAgo: 2, blocks: [p("Um arquivo, um processo, nenhuma chamada de madrugada."), image("https://images.example/sqlite.png", "Um gráfico quase plano", "Leituras por segundo")] },
-  { feed: "cafe", title: "Por que a sua fila precisa de um limite", tags: ["Arquitetura"], blocks: [p("Uma fila sem limite só adia a queda, e a torna maior.")] },
+  { feed: "cafe", title: "Por que a sua fila precisa de um limite", tags: ["Arquitetura"], without: { pageError: "unusable", missing: "page" }, blocks: [p("Uma fila sem limite só adia a queda, e a torna maior.")] },
   { feed: "cafe", title: "Um compilador em quinhentas linhas", tags: ["Compiladores"], blocks: [pre("rust", "enum Expr {\n    Num(i64),\n    Soma(Box<Expr>, Box<Expr>),\n}"), p("O resto são detalhes, e os detalhes são o trabalho.")] },
   { feed: "cafe", title: "Não confie no relógio da máquina", tags: ["Sistemas"], blocks: [p("Ele anda para trás mais vezes do que você imagina.")] },
   { feed: "cafe", title: "Lendo código dos outros sem sofrer", tags: ["Carreira"], isExcerpt: true, blocks: [p("Comece pelos testes, siga pelos nomes e deixe os comentários para o fim…")] },

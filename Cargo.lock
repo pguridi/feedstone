@@ -1000,10 +1000,14 @@ name = "feedstone-desktop"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "block2",
  "feedstone-core",
  "flate2",
  "jiff",
  "minisign",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
  "open",
  "plist",
  "rusqlite",

@@ -25,6 +25,8 @@
   --destructive: #b3261e;
   --border: #e2e7eb;
   --input: #e2e7eb;
+  /* The border of a field, 3:1 against the background: it is all that shows where to type. */
+  --field: #8a949e;
   --ring: #2f4bc7;
   --sidebar: #f3f5f7;
 }
@@ -48,6 +50,7 @@
   --destructive: #ff8a80;
   --border: #2b323b;
   --input: #2b323b;
+  --field: #66717d;
   --ring: #93a6ff;
   --sidebar: #161a20;
 }
@@ -72,6 +75,7 @@
   --color-destructive: var(--destructive);
   --color-border: var(--border);
   --color-input: var(--input);
+  --color-field: var(--field);
   --color-ring: var(--ring);
   --color-sidebar: var(--sidebar);
   --radius-sm: calc(var(--radius) - 4px);

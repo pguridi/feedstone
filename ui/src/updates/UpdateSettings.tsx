@@ -1,5 +1,6 @@
 import { useId } from "react";
 import { useTranslation } from "react-i18next";
+import { CheckRow } from "@/components/CheckRow";
 import { useSettings } from "../settings/context";
 import { UpdateStatus } from "./UpdateStatus";
 import { useUpdates } from "./useUpdates";
@@ -18,22 +19,14 @@ export function UpdateSettings() {
         {t("updates.version", { version: info.version })} {t(`updates.${info.channel}`)}
       </p>
       {settings && info.channel !== "local" && (
-        <label className="-mx-3 mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-2.5 rounded-[7px] px-3 py-2 hover:bg-foreground/4 has-focus-visible:outline-2 has-focus-visible:-outline-offset-2 has-focus-visible:outline-ring">
-          <input
-            type="checkbox"
+        <div className="mt-3">
+          <CheckRow
+            name={t("updates.automatic")}
+            text={t("updates.automatic_text")}
             checked={settings.check_updates}
-            aria-labelledby={`${id}-automatic`}
-            aria-describedby={`${id}-automatic-text`}
-            onChange={(event) => change({ check_updates: event.target.checked })}
-            className="mt-[3px] size-3.5 accent-primary outline-none"
+            onChange={(check_updates) => change({ check_updates })}
           />
-          <span>
-            <span id={`${id}-automatic`} className="font-medium">{t("updates.automatic")}</span>
-            <span id={`${id}-automatic-text`} className="block text-pretty text-muted-foreground">
-              {t("updates.automatic_text")}
-            </span>
-          </span>
-        </label>
+        </div>
       )}
       <div className="mt-3">
         <UpdateStatus />

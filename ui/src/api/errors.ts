@@ -14,6 +14,7 @@ const codes: Record<ErrorCode, true> = {
   too_new: true,
   not_opml: true,
   not_allowed: true,
+  too_soon: true,
   unknown: true,
 };
 

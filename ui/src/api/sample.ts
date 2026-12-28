@@ -1,5 +1,5 @@
 import type {
-  Api, ArticleView, Block, Card, ErrorCode, FeedInfo, Interval, ListId, Podcast, Settings, StarterTopic, UpdateInfo,
+  Api, ArticleSource, ArticleView, Block, Card, ErrorCode, FeedInfo, Interval, ListId, Podcast, Settings, StarterTopic, UpdateInfo,
 } from ".";
 import { type SampleArticle, sampleArticles, sampleFeed, sampleFeeds, walk } from "./sample-articles";
 import { createSampleFolders } from "./sample-folders";
@@ -73,8 +73,16 @@ function describe(blocks: Block[]) {
  * independent one.
  *
  * To see a failure, add a feed whose address starts with its code: `https://too-large.example/`.
+ *
+ * With `isSilent`, only `refresh` announces a change. Then a screen that forgets to load again what
+ * it changed itself shows the old state.
+ *
+ * With `emptyPages`, a search first gives that many pages without results, as the store does while
+ * it looks through old articles that are not indexed yet.
  */
-export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api {
+export function createSampleApi(
+  articles: SampleArticle[] = sampleArticles, { isSilent = false, emptyPages = 0 }: { isSilent?: boolean; emptyPages?: number } = {},
+): Api {
   const feeds = sampleFeeds.map((feed) => ({ ...feed }));
   const removed = new Set<string>();
   const items = articles
@@ -94,10 +102,19 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
     check_updates: true,
     reading: [],
     interval: "automatic",
+    closed_folders: [],
   };
 
   const feedOf = (item: Item) => feeds.find((feed) => feed.id === item.feed)!;
-  const isListed = (item: Item) => !item.done && !removed.has(item.feed);
+  const copies = (item: Item) => (item.also ? [item, item.also] : [item]);
+  const feedIds = (item: Item) => copies(item).map(({ feed }) => feed);
+  const followedIds = (item: Item) => feedIds(item).filter((id) => !removed.has(id));
+  const isFollowed = (item: Item) => followedIds(item).length > 0;
+  const isListed = (item: Item) => !item.done && isFollowed(item);
+  const sourcesOf = (item: Item): ArticleSource[] =>
+    copies(item).map(({ feed, discussion, points }) => ({
+      title: feeds.find(({ id }) => id === feed)!.title, discussion: discussion ?? null, points: points ?? null,
+    }));
   const candidates = () =>
     items.filter((item) => isListed(item) && feedOf(item).important && !picks.has(item.id));
   const pick = () => candidates().slice(0, PICKS).forEach((item) => picks.add(item.id));
@@ -112,8 +129,9 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
     tags: item.tags,
     read: item.read,
     saved: item.saved,
+    done: item.done,
     reason: picks.has(item.id) ? { code: "important_feed" } : null,
-    feeds: [item.feed],
+    feeds: feedIds(item),
   });
 
   /** The cursor is the last item of the page before, which may have left the list since then. */
@@ -142,7 +160,10 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
     checkedEvery: minutes[feed.interval ?? settings.interval],
   });
   const present = () => feeds.filter((feed) => !removed.has(feed.id));
-  const announce = () => listeners.forEach((listener) => listener());
+  const tellAll = () => listeners.forEach((listener) => listener());
+  const announce = () => {
+    if (!isSilent) tellAll();
+  };
 
   async function change<T extends { id: string }>(list: T[], id: string, values: Partial<T>) {
     const found = list.find((entry) => entry.id === id);
@@ -184,7 +205,9 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
     if (!present().some(({ id }) => id === list.id)) throw "not_found" satisfies ErrorCode;
     return new Set([list.id]);
   }
-  const listedIn = (inside: Set<string>) => items.filter((item) => isListed(item) && inside.has(item.feed));
+  const isListedIn = (item: Item, inside: Set<string>) =>
+    !item.done && followedIds(item).some((id) => inside.has(id));
+  const listedIn = (inside: Set<string>) => items.filter((item) => isListedIn(item, inside));
   const countUnread = (inside: Set<string>) => listedIn(inside).filter((item) => !item.read).length;
 
   return {
@@ -206,9 +229,9 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
         published: item.date,
         updated: item.updated ?? null,
         isExcerpt: item.isExcerpt ?? false,
-        pageError: null,
-        missing: null,
-        sources: [{ title: feedOf(item).title, discussion: item.discussion ?? null, points: item.points ?? null }],
+        pageError: item.without?.pageError ?? null,
+        missing: item.without?.missing ?? null,
+        sources: sourcesOf(item),
         ...describe(blocks),
       };
     },
@@ -263,10 +286,14 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
       const own = present().map(({ id }) => [id, countUnread(new Set([id]))]);
       return { feeds: Object.fromEntries(own), folders: counts, unchecked: 0 };
     },
-    search: async (query, cursor) => ({
-      ...page(cursor, (item) => (item.saved || !removed.has(item.feed)) && matches(item, query)),
-      indexing: false,
-    }),
+    search: async (query, cursor) => {
+      const looked = /^empty (\d+)$/.exec(cursor ?? "empty 0")?.[1];
+      if (looked && Number(looked) < emptyPages) return { items: [], next: `empty ${Number(looked) + 1}`, indexing: true };
+      return {
+        ...page(looked ? null : cursor, (item) => (item.saved || isFollowed(item)) && matches(item, query)),
+        indexing: emptyPages > 0,
+      };
+    },
     findPodcasts: async (text) => {
       const wanted = text.trim().toLowerCase();
       return podcasts.filter(({ title, author }) => wanted && `${title}\n${author}`.toLowerCase().includes(wanted));
@@ -287,11 +314,12 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
       return { added: added.length, present: 3 - added.length, skipped: 1 };
     },
     exportFeeds: async (includePrivate) => ({
-      leftOut: includePrivate ? 0 : present().filter((feed) => feed.private).length,
+      leftOut: includePrivate ? 0 : present().filter((feed) => feed.private || feed.atHome).length,
+      tooLarge: false,
     }),
     openDiscussion: async (articleId, source, url) => {
       const item = items.find((entry) => entry.id === articleId);
-      if (source !== 0 || !item?.discussion || item.discussion !== url) return fail("not_found");
+      if (!item || sourcesOf(item)[source]?.discussion !== url) return fail("not_found");
     },
     folders: async () => listFolders(),
     createFolder: (parent, name) => changeFolders(() => folders.create(parent, name)),
@@ -302,7 +330,8 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
     restoreFolder: (id) => changeFolders(() => folders.restoreFolder(id)),
     articlesIn: async (list, cursor) => {
       const inside = feedsIn(list);
-      return page(cursor, (item) => isListed(item) && inside.has(item.feed));
+      // No article arrives here later, so one moment is enough.
+      return { ...page(cursor, (item) => isListedIn(item, inside)), moment: cursor === null ? "0" : null };
     },
     doneAll: async (list) => {
       const done = listedIn(feedsIn(list));
@@ -317,7 +346,7 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
       doneTogether.delete(at);
       announce();
     },
-    refresh: async () => announce(),
+    refresh: async () => tellAll(),
     settings: async () => structuredClone(settings),
     saveSettings: async (next) => {
       const { reader } = next;
