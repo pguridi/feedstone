@@ -516,7 +516,7 @@ Each row has one update time. When two devices change different things of one fe
 
 **Interfaces:** Consumes `Source`, `FeedSource::parse`. Produces the types `Bluesky`, `Mastodon`, `GitHub`, `Substack`, `Medium`.
 
-- [ ] **Step 1:** Write failing tests for `resolve`:
+- [x] **Step 1:** Write failing tests for `resolve`:
 
 | Link | Result |
 |---|---|
@@ -537,10 +537,10 @@ Each row has one update time. When two devices change different things of one fe
 | `medium.com/feed/@ev`, `ev.medium.com/feed` | `None`, the same |
 | `any.example/@name.rss`, `/tags/x.rss`, `bsky.app/profile/x/rss` | `None`, the same |
 
-- [ ] **Step 2:** Write failing tests for the answers: Substack and Medium set `no_pages`; a cut Substack post is an excerpt; a GitHub release named `1.101.0` gets the title `rust 1.101.0`, and one that already names the project stays; Bluesky's date `18 Dec 2026 18:27 +0000` is exact; script in any title or description comes out as text. Test through `Sources::built_in()` that each of the five gets its links, Mastodon on any host too: a source that is missing there breaks no other test.
-- [ ] **Step 3:** Run `cargo test -p feedstone-core --test link_sources`. Expected: FAIL.
-- [ ] **Step 4:** Implement. Hosts are compared whole, never by their end, except for `.substack.com` and `.medium.com` with the dot.
-- [ ] **Step 5:** Run again. Expected: PASS. Commit `feat: follow profiles, publications and releases by link`.
+- [x] **Step 2:** Write failing tests for the answers: Substack and Medium set `no_pages`; a cut Substack post is an excerpt; a GitHub release named `1.101.0` gets the title `rust 1.101.0`, and one that already names the project stays; Bluesky's date `18 Dec 2026 18:27 +0000` is exact; script in any title or description comes out as text. Test through `Sources::built_in()` that each of the five gets its links, Mastodon on any host too: a source that is missing there breaks no other test.
+- [x] **Step 3:** Run `cargo test -p feedstone-core --test link_sources`. Expected: FAIL.
+- [x] **Step 4:** Implement. Hosts are compared whole, never by their end, except for `.substack.com` and `.medium.com` with the dot.
+- [x] **Step 5:** Run again. Expected: PASS. Commit `feat: follow profiles, publications and releases by link`.
 
 ### Task 3: arXiv, Hacker News and podcasts
 
