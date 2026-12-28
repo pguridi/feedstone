@@ -12,7 +12,7 @@ A local-first desktop feed reader. Pick your topics, let your own AI label what 
 - Every action from the keyboard. Cmd+K lists them all.
 - English, Spanish and Portuguese, light and dark.
 
-**Not yet:** AI, a YouTube player, audio and search. Videos and audio open the original page. What the first trial found is in [these notes](docs/research/phase-1b-first-use.md).
+**Not yet:** AI, audio and search. Videos and audio open the original page. What the first trial found is in [these notes](docs/research/phase-1b-first-use.md).
 
 ## Install
 
@@ -28,7 +28,7 @@ There are no automatic updates: to update, download the newest build and replace
 
 ## What it will do
 
-- Bring blogs, news, YouTube channels, podcasts and social feeds into one place, with a short daily list worth finishing.
+- Bring blogs, news, podcasts and social feeds into one place, with a short daily list worth finishing.
 - Work without an account, a subscription or AI. If you want AI, bring your own key.
 - Keep your reading history on your computer.
 - Speak English, Spanish and Portuguese from the start.
