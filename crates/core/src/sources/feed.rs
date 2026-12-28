@@ -35,6 +35,8 @@ const MAX_KEY: usize = 500;
 const MAX_CONTENT: usize = 80_000_000;
 /// The part of it that images and other media leave free, so that every item can have its text.
 const FOR_TEXT: usize = MAX_CONTENT / 2;
+/// With less room than this, no content is read: it would take memory only to be left out.
+const MIN_ROOM: usize = 1_000;
 
 /// The services whose terms allow reading the feed but not the pages. Their publications can have a
 /// domain of their own, where only the feed tells who made it.
@@ -156,7 +158,8 @@ struct Channel<'a> {
 impl Channel<'_> {
     /// An item, with what decides its key and whether it is an excerpt: the parts of the key, how
     /// much of the text it seems to have, and whether it has content besides a description. `room`
-    /// is what the content of this and later items may take.
+    /// is what the content of this and later items may take. Once it is used up, the others keep only
+    /// what is beside their content.
     fn item(&self, entry: Entry, room: &mut usize) -> (ParsedItem, Vec<String>, (Extent, bool)) {
         let own_link = main_link(&entry.links, self.url);
         let link = own_link.clone().or_else(|| self.link_in_id(&entry.id));
@@ -172,7 +175,11 @@ impl Channel<'_> {
             base = root;
         }
 
-        let to_blocks = |html: Option<Cow<str>>| html.map_or(vec![], |html| blocks(&html, &base));
+        let has_room = *room >= MIN_ROOM;
+        let to_blocks = |html: Option<Cow<str>>| {
+            let html = html.filter(|_| has_room);
+            html.map_or(vec![], |html| blocks(&html, &base))
+        };
         let summary_html = entry.summary.as_ref().map(|text| match self.is_rss() {
             true => Cow::from(&text.content),
             false => html(text),
@@ -180,6 +187,9 @@ impl Channel<'_> {
         let content_html = self.content(&entry);
         let shown_html = content_html.as_deref().or(summary_html.as_deref());
         let lacks_pictures = shown_html.is_some_and(leaves_out_pictures);
+        // Without a title the text tells the item from others, so then it is needed as it came.
+        let unread = shown_html.filter(|_| !has_room && entry.title.is_none());
+        let unread = unread.map(String::from);
         let mut summary = to_blocks(summary_html);
         let content = to_blocks(content_html);
         if summary.is_empty() && content.is_empty() {
@@ -216,7 +226,8 @@ impl Channel<'_> {
             self.url,
             text,
         );
-        let key_parts = self.key_parts(&entry, own_link.as_ref(), text);
+        let key_text = unread.as_deref().unwrap_or(text);
+        let key_parts = self.key_parts(&entry, own_link.as_ref(), key_text);
         let mut blocks = if has_content { content } else { summary };
         let item_text = ItemText {
             blocks: &blocks,
@@ -235,7 +246,7 @@ impl Channel<'_> {
         if drop_repeats(&mut blocks, &metadata, link.as_ref(), &raw_tags) {
             metadata.word_count = count_words(&plain_text(&blocks));
         }
-        if fit(&mut blocks, room, FOR_TEXT) {
+        if fit(&mut blocks, room, FOR_TEXT) || !has_room {
             extent = Extent::Cut;
         }
 
