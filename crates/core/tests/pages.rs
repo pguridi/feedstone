@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use common::{TestStore, item, paragraph, url};
 use feedstone_core::blocks::{Block, BlockKind, Inline, plain_text};
+use feedstone_core::extract::metadata::Origin;
 use feedstone_core::fetch::{FetchError, Fetcher, Response};
 use feedstone_core::pipeline::{
     Pace, PipelineError, Refresher, Which, load_full, needs_page, refresh, subscribe,
@@ -157,6 +158,43 @@ fn a_page_stays_when_only_the_count_of_words_changed() {
         .unwrap();
     assert!(t.article(id).page_outdated);
     assert_eq!(t.text(id), "Text of one, corrected");
+}
+
+/// Without the entry that a page was loaded for, as after damage, only the fingerprint tells that the
+/// page belongs to this one. The lists then show what the article does.
+#[test]
+fn a_page_without_its_entry_stays_in_the_lists_when_only_the_count_of_words_changed() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let entry = |words| {
+        let mut entry = NewItem {
+            is_excerpt: true,
+            ..item(feed, "one")
+        };
+        entry.metadata.word_count = words;
+        entry
+    };
+    let id = t.created(entry(1));
+    let mut page = NewPage {
+        blocks: paragraph("Text of one\nAnd the rest.".into()),
+        text: "Text of one\nAnd the rest.".into(),
+        ..common::page(t.article(id).feed_version)
+    };
+    page.metadata.title = common::sourced("Title of the page".into(), Origin::Markup);
+    page.metadata.authors = common::sourced(vec!["Eva".into()], Origin::Markup);
+    t.store.save_page(id, page).unwrap();
+    t.change("UPDATE article_content SET entry = NULL WHERE source = 'page'");
+    let shown = || {
+        let article = t.article(id);
+        assert_eq!(article.content_source, ContentSource::Page);
+        let card = t.store.latest(1).unwrap().remove(0);
+        assert_eq!(card.title, article.metadata.title.map(|title| title.value));
+        (card.title.unwrap(), card.author)
+    };
+    let before = shown();
+    assert_eq!(before.1.as_deref(), Some("Eva"));
+    t.store.save_item(entry(2)).unwrap();
+    assert_eq!(shown(), before);
 }
 
 #[test]

@@ -410,6 +410,15 @@ impl Store {
             !is_unchanged || had_more || stored.is_none() || !lists_are_readable(&tx, id)?;
         let old_link = merge::link(&tx, id)?;
         let showed_page = is_written && shows_page(&tx, id)?;
+        if let Some(before) = recounted {
+            // The feed changed nothing, so the page is as good as it was. Before the entry is
+            // saved, because that writes the lists, which show the page.
+            tx.prepare_cached(
+                "UPDATE article_content SET feed_version = ?3
+                 WHERE article_id = ?1 AND source = ?2 AND feed_version = ?4",
+            )?
+            .execute(params![Id(id), ContentSource::Page, fingerprint, before])?;
+        }
         if is_written {
             let mut version = Version {
                 entry: FeedVersion {
@@ -441,14 +450,6 @@ impl Store {
             // tells it from others.
             version.remove_forced_direction();
             save_version(&tx, id, ContentSource::Feed, &version)?;
-        }
-        if let Some(before) = recounted {
-            // The feed changed nothing, so the page is as good as it was.
-            tx.prepare_cached(
-                "UPDATE article_content SET feed_version = ?3
-                 WHERE article_id = ?1 AND source = ?2 AND feed_version = ?4",
-            )?
-            .execute(params![Id(id), ContentSource::Page, fingerprint, before])?;
         }
 
         // The link may differ even in an unchanged entry, in what `normalize_link` removes. The
