@@ -1,6 +1,6 @@
 //! The images of articles: fetched once, checked, and kept in files.
 
-mod format;
+pub(crate) mod format;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -217,7 +217,7 @@ fn accept(bytes: Vec<u8>) -> Result<Image, ImageError> {
     let (mime, (width, height)) = format::inspect(&bytes).ok_or(ImageError::NotAccepted)?;
     // Two numbers of 32 bits always fit.
     let pixels = u64::from(width) * u64::from(height);
-    if (2..=MAX_PIXELS).contains(&pixels) {
+    if mime != format::ICO && (2..=MAX_PIXELS).contains(&pixels) {
         let bytes = Arc::new(bytes);
         Ok(Image { mime, bytes })
     } else {

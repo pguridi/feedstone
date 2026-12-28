@@ -23,6 +23,7 @@ Work top to bottom. Each phase gets its own plan in `docs/superpowers/plans/`.
 - [x] The catalogue: checked feeds by topic, as data and a tool. See `docs/catalogue.md`. No screen shows it yet
 - [ ] Discover: a catalogue of feeds by topic, with suggestions, and followed feeds that die are noticed
 - [ ] Icons and thumbnails: each feed with the icon of its site, and articles in lists with their picture
+- [ ] Earlier versions of an article: kept when a site changes its text, then shown, compared and switched. Plan, approved: `docs/superpowers/plans/2026-12-28-article-versions.md`
 
 **Phase 2: triage**
 - [ ] Embeddings and labels

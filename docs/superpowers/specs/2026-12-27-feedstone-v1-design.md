@@ -121,13 +121,14 @@ Outside plugins are not loaded in v1. **[call]** The plan for them:
 |---|---|
 | RSS, Atom, JSON Feed | Direct, with auto-discovery from a page URL |
 | Podcasts, Bluesky, Mastodon, GitHub releases, arXiv, Substack, Medium | Public feed derived from the link |
-| Hacker News | Feed, plus the public API for points |
+| Hacker News | Feed, plus one request to its public search (`hn.algolia.com`) for the points of all posts in it |
 | YouTube channels | Paused by the owner, see "Later" in the roadmap. A YouTube feed that somebody pastes works as an ordinary feed |
 
 - Podcast search by name uses Apple's public search. **[call]**
 - All feeds together may add 2 GB in 24 hours, and then 250 KB each. At most 2 requests for feeds and pages at a time go to one host; images are not counted. **[call]**
 - One feed may add at most 50 MB in 24 hours, counting all that is stored of its entries. What is above that comes in later, and nothing is deleted. **[call]**
 - Six feeds are checked at a time, and the next one starts as soon as one ends, so a dead site holds one of six places for up to 30 seconds. Feeds that worked the last time go first. A file with many dead sites still takes minutes, while the app stays usable. **[call]**
+- A feed may have 30 MB after unpacking, and its first 500 entries are read. Those above 5 MB are read one at a time, because a hostile one takes many times its size in memory. **[call]**
 - Respect ETag, Last-Modified and Retry-After. arXiv: one request per 3 seconds. **[call]**
 - How often feeds are checked is a setting: "Automatic" by default, or a fixed interval, and each feed can have its own. Automatic adapts to how often a feed posts, between 15 minutes and 24 hours. A pause that a server asks for and the backoff after failures always win. The row of a feed shows only an interval that was chosen for it. Its menu says what is in use, such as "As in the app (automatic, now every 30 minutes)".
 - YouTube feeds hold about 15 items and sometimes return 404, so retry before showing an error. This waits for YouTube as a source, which is paused.

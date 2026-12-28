@@ -18,6 +18,8 @@ dom_smoothie = "0.20"
 encoding_rs = "0.8"
 # `sanitize` stays off: extract::convert is the only path from HTML to blocks.
 feed-rs = "3.1"
+# Only what sites use. SVG and AVIF have no decoder here, and `ico` brings `bmp`, which icons hold.
+image = { version = "0.25", default-features = false, features = ["gif", "ico", "jpeg", "png", "webp"] }
 # Core needs no time zone data, because every time is stored in UTC. `feed-rs` turns it on anyway.
 jiff = { version = "1.1", default-features = false, features = ["serde", "std"] }
 quick-xml = "0.42"

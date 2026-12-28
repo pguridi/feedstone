@@ -6,6 +6,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use feedstone_core::fetch::{FetchError, Fetcher, Request, Response, is_public};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use url::Url;
 use wiremock::matchers::{any, header, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -742,4 +743,148 @@ async fn a_private_address_gives_the_host_and_port_that_would_be_asked() {
         let expected = expected.map(|(host, port)| (host.to_owned(), port));
         assert_eq!(found, expected, "{link}");
     }
+}
+
+/// Answers one request with these pieces, each as a chunk of its own, and then stays silent without
+/// closing the connection. `length` is what it says about the whole page.
+async fn silent_after(pieces: &[&'static [u8]], length: Option<usize>) -> (Fetcher, Url) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let pieces = pieces.to_vec();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = [0; 4096];
+        let _ = stream.read(&mut request).await;
+        let how = match length {
+            Some(length) => format!("content-length: {length}"),
+            None => "transfer-encoding: chunked".to_owned(),
+        };
+        let start = format!("HTTP/1.1 200 OK\r\ncontent-type: text/html\r\n{how}\r\n\r\n");
+        stream.write_all(start.as_bytes()).await.unwrap();
+        for piece in pieces {
+            let piece = match length {
+                Some(_) => piece.to_vec(),
+                None => [format!("{:x}\r\n", piece.len()).as_bytes(), piece, b"\r\n"].concat(),
+            };
+            stream.write_all(&piece).await.unwrap();
+            stream.flush().await.unwrap();
+        }
+        std::future::pending::<()>().await;
+    });
+    let url = format!("http://127.0.0.1:{port}/").parse().unwrap();
+    (allowing("127.0.0.1", port), url)
+}
+
+async fn head_of(fetcher: &Fetcher, url: &str, max_bytes: usize) -> Response {
+    let request = Request {
+        max_bytes,
+        ..request(url)
+    };
+    match fetcher.get_head(request).await {
+        Ok(response) => response,
+        Err(error) => panic!("{error:?}"),
+    }
+}
+
+/// The server never sends the rest, so waiting for it would end in a timeout.
+#[tokio::test]
+async fn only_the_head_of_a_large_page_is_loaded() {
+    let head = b"<html><head><title>Pier</title></head><body>The rest";
+    let (fetcher, url) = silent_after(&[head], Some(5_000_000)).await;
+    let response = head_of(&fetcher, url.as_str(), 512 * 1024).await;
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body, "<html><head><title>Pier</title></head>");
+}
+
+#[tokio::test]
+async fn the_end_of_the_head_is_found_across_chunks_and_in_any_case() {
+    let cases: [&[&[u8]]; 5] = [
+        &[b"<HEAD>a</HE", b"AD><body>"],
+        &[b"<HEAD>a<", b"/", b"h", b"E", b"aD", b">"],
+        &[b"<HEAD>a</head", b">", b"b"],
+        &[b"<HEAD>a</head\n", b">"],
+        &[b"<HEAD>a</he", b"</head>b"],
+    ];
+    for pieces in cases {
+        let (fetcher, url) = silent_after(pieces, None).await;
+        let body = head_of(&fetcher, url.as_str(), 10_000).await.body;
+        assert!(body.starts_with("<HEAD>a</"), "{body}");
+        let end = body.to_ascii_lowercase();
+        assert!(
+            end.trim_end().trim_end_matches('>').ends_with("</head"),
+            "{body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_page_without_the_end_of_a_head_is_loaded_up_to_the_limit() {
+    let page = "<header>a</header><p>ñ".repeat(100);
+    let server = serving(ResponseTemplate::new(200).set_body_raw(page.clone(), "text/html")).await;
+    let fetcher = allowing_server(&server);
+    assert_eq!(head_of(&fetcher, &server.uri(), 10_000).await.body, page);
+    let cut = head_of(&fetcher, &server.uri(), 1_000).await.body;
+    // A letter may be cut in two.
+    let whole = cut.trim_end_matches('\u{fffd}');
+    assert!(page.starts_with(whole) && whole.len() >= 999, "{cut}");
+    // Nothing more is awaited once the limit is reached.
+    let (fetcher, url) = silent_after(&[b"0123456789"], None).await;
+    assert_eq!(head_of(&fetcher, url.as_str(), 10).await.body, "0123456789");
+}
+
+#[tokio::test]
+async fn a_head_has_at_most_512_kb_whatever_is_asked() {
+    let page = ResponseTemplate::new(200).set_body_raw(vec![b'a'; 1_000_000], "text/html");
+    let server = serving(page).await;
+    let body = head_of(&allowing_server(&server), &server.uri(), 1_000_000)
+        .await
+        .body;
+    assert_eq!(body.len(), 512 * 1024);
+}
+
+#[tokio::test]
+async fn a_head_that_grows_when_unpacked_stops_at_the_limit() {
+    let bomb = ResponseTemplate::new(200)
+        .insert_header("content-encoding", "gzip")
+        .set_body_bytes(BOMB);
+    let server = serving(bomb).await;
+    let body = head_of(&allowing_server(&server), &server.uri(), 10_000)
+        .await
+        .body;
+    assert_eq!(body.len(), 10_000);
+}
+
+#[tokio::test]
+async fn a_head_is_unpacked_and_an_error_page_has_none() {
+    // `<head><title>A</title></head><p>B`, compressed with gzip.
+    const PACKED: &[u8] = &[
+        0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x13, 0xb3, 0xc9, 0x48, 0x4d, 0x4c,
+        0xb1, 0xb3, 0x29, 0xc9, 0x2c, 0xc9, 0x49, 0xb5, 0x73, 0xb4, 0xd1, 0x87, 0x30, 0x6c, 0xf4,
+        0x21, 0xc2, 0x05, 0x76, 0x4e, 0x00, 0x32, 0x14, 0x3c, 0x50, 0x21, 0x00, 0x00, 0x00,
+    ];
+    let packed = ResponseTemplate::new(200)
+        .insert_header("content-encoding", "gzip")
+        .set_body_bytes(PACKED);
+    let server = serving(packed).await;
+    let body = head_of(&allowing_server(&server), &server.uri(), 10_000)
+        .await
+        .body;
+    assert_eq!(body, "<head><title>A</title></head>");
+
+    let server = serving(ResponseTemplate::new(404).set_body_string("<head></head>")).await;
+    let response = head_of(&allowing_server(&server), &server.uri(), 10_000).await;
+    assert_eq!((response.status, response.body.as_str()), (404, ""));
+}
+
+#[tokio::test]
+async fn a_head_is_never_fetched_from_the_network_at_home() {
+    let other = serving(ResponseTemplate::new(200)).await;
+    for location in [other.uri(), "http://169.254.169.254/latest/".to_owned()] {
+        let server = serving(redirect_to(&location)).await;
+        let answer = allowing_server(&server)
+            .get_head(request(&server.uri()))
+            .await;
+        assert_eq!(answer.err(), Some(FetchError::BlockedAddress), "{location}");
+    }
+    assert!(other.received_requests().await.unwrap().is_empty());
 }
