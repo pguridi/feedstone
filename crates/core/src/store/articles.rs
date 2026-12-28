@@ -229,7 +229,9 @@ impl Store {
     ///
     /// `answered` is the address that answered, after redirects. A link that is only this address or
     /// the feed's own is not stored for the reader, because it may hold a token. Such a link still
-    /// counts when entries are compared, so that no stored entry seems new or edited without it.
+    /// counts when entries are compared, so that no stored entry seems new or edited without it. A
+    /// login does not count: an entry that was stored with one in a link is updated once, or stored
+    /// again when that link is all that tells it apart.
     pub fn save_items(
         &self,
         mut items: Vec<NewItem>,
@@ -516,10 +518,10 @@ fn stored(conn: &Connection, id: Uuid) -> Result<Option<Stored>, StoreError> {
     let newest = conn
         .prepare_cached(
             "SELECT feed_id, item_key, link, discussion, points, url, title, name, no_pages,
-                 full_page AND deleted_at IS NULL AS full_page
+                 ifnull(full_page AND deleted_at IS NULL, 0) AS full_page
              FROM item
              JOIN feed ON feed.id = feed_id
-             JOIN subscription USING (feed_id)
+             LEFT JOIN subscription USING (feed_id)
              WHERE article_id = ?1
              ORDER BY item.id DESC
              LIMIT 1",

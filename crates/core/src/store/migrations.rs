@@ -58,7 +58,7 @@ pub(super) fn migrate(
     }
     tx.pragma_update(None, "user_version", migrations.len() as i64)?;
     tx.commit()?;
-    remove_old_backups(path);
+    remove_old_backups(path, current);
     Ok(())
 }
 
@@ -100,9 +100,10 @@ fn backup_path(path: &Path, version: usize) -> PathBuf {
     name.into()
 }
 
-/// Deletes the backups of the database at `path`, except the two of the highest versions. What is not
-/// certainly one of them stays, and so does one that cannot be deleted.
-fn remove_old_backups(path: &Path) {
+/// Deletes the backups of the database at `path`, except `BACKUPS`: the one of the version that was
+/// just `made`, and the highest others. Higher ones may be older, when the user went back to an older
+/// copy. What is not certainly a backup stays, and so does one that cannot be deleted.
+fn remove_old_backups(path: &Path, made: usize) {
     // `parent` of a file name alone is an empty path, which is no folder.
     let folder = path.parent().filter(|folder| folder != &Path::new(""));
     let Ok(entries) = fs::read_dir(folder.unwrap_or(Path::new("."))) else {
@@ -114,7 +115,7 @@ fn remove_old_backups(path: &Path) {
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
         .filter_map(|entry| Some((backup_version(path, &entry.file_name())?, entry.path())))
         .collect();
-    backups.sort();
+    backups.sort_by_key(|(version, _)| (*version == made, *version));
     backups.truncate(backups.len().saturating_sub(BACKUPS));
     for (_, backup) in backups {
         let _ = fs::remove_file(backup);
@@ -350,7 +351,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_newest_two_backups_are_kept() {
+    fn the_backup_just_made_and_the_highest_other_one_are_kept() {
         let old = Old::new();
         let names = |old: &Old| {
             let mut names: Vec<_> = fs::read_dir(&old.folder)
@@ -368,7 +369,8 @@ mod tests {
         let all = [1, 10, 2, 9].map(|version| format!("test.db.v{version}.backup"));
         assert_eq!(names(&old), all);
         old.open_with(ADDS_COLUMN).unwrap();
-        assert_eq!(names(&old), ["test.db.v10.backup", "test.db.v9.backup"]);
+        // Also when higher ones are there, from before the user went back to an older copy.
+        assert_eq!(names(&old), ["test.db.v1.backup", "test.db.v10.backup"]);
     }
 
     #[test]
@@ -404,7 +406,8 @@ mod tests {
         assert!(old.folder.join("test.db.v6.backup").is_dir());
         #[cfg(unix)]
         assert!(old.folder.join("test.db.v7.backup").is_symlink());
-        assert!(!old.folder.join("test.db.v1.backup").exists());
+        assert!(!backup_path(&old.path, 20).exists());
+        assert!(backup_path(&old.path, 21).exists());
     }
 
     /// Where a backup cannot be deleted. The folder may not be read at all.
@@ -422,7 +425,7 @@ mod tests {
         };
         for mode in [0o500, 0o300] {
             set_mode(mode);
-            remove_old_backups(&old.path);
+            remove_old_backups(&old.path, 0);
             set_mode(0o700);
             assert!(backup_path(&old.path, 20).exists(), "{mode:o}");
         }

@@ -185,7 +185,7 @@ The central rule: **facts about an article and facts about the user live in sepa
   - Read, done, saved and feedback belong to the merged article. When two merge later, any "saved" or "done" is kept. Unsubscribing keeps saved articles. **[call]**
 - Sync readiness: user tables have UUIDv7 IDs, an update time, a device ID, and deletions kept as markers. Articles are identified across devices by their normalized link, or by a hash of feed and item ID when there is none. No sync code in v1. **[call]**
 - To sync later: subscriptions, folders, read and saved state, highlights once they exist, settings, AI results. Never API keys. One person per account.
-- Database migrations run in a transaction after an automatic backup. The newest two backups are kept. **[call]**
+- Database migrations run in a transaction after an automatic backup. Two backups are kept: the one just made and the highest other one. **[call]**
 
 **Search:** full-text in v1 behind an interface. It uses the trigram tokenizer so Japanese and Chinese work, with a slower fallback for terms under three characters. **[call]** Vectors are stored as BLOBs in a normal table and scanned straight from SQLite in Rust. Measured at 40 ms for 100,000 articles with 384 dimensions. Storing them as 8-bit integers is faster and smaller, but its scale must first be chosen from real vectors.
 

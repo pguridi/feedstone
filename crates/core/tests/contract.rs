@@ -525,8 +525,6 @@ fn an_article_and_its_card_tell_about_its_feed() {
     t.store.set_feed_full_page(feed, true).unwrap();
     assert_eq!(flags(), (true, true, false));
     assert!(t.info(feed).no_pages && t.options(feed).no_pages);
-    // Until Task 6, both change nothing.
-    assert!(!needs_page(&t.store.article(id).unwrap().unwrap()));
 }
 
 #[test]
@@ -550,34 +548,59 @@ fn unread_articles_are_counted_for_each_feed() {
         .unwrap();
     let unread = t.store.unread().unwrap();
     assert_eq!(unread.feeds, [(a, 1), (b, 0)].into());
-    assert_eq!((unread.folders.len(), unread.unchecked), (0, 0));
 }
 
-// What later tasks fill
+// What later tasks fill. Whoever fills it removes the test of their task.
 
 #[test]
-fn what_is_not_built_yet_says_so() {
+fn until_task_4_an_address_stays() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let other = url("https://a.example/feed/");
+    assert_eq!(t.store.settle_address(feed, &other).unwrap(), feed);
+}
+
+#[test]
+fn until_task_5_no_articles_are_merged() {
+    let t = TestStore::new();
+    for name in ["a", "b"] {
+        t.created(item(t.feed(name), "one"));
+    }
+    assert!(!t.store.catch_up(200).unwrap());
+    assert_eq!(t.store.latest(10).unwrap().len(), 2);
+}
+
+#[test]
+fn until_task_6_the_choice_of_full_pages_changes_nothing() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let id = t.created(item(feed, "one"));
+    t.store.set_feed_full_page(feed, true).unwrap();
+    assert!(!needs_page(&t.store.article(id).unwrap().unwrap()));
+}
+
+#[test]
+fn until_task_7_a_search_finds_nothing() {
+    let t = TestStore::new();
+    t.created(item(t.feed("a"), "one"));
+    let query = Query::parse("one").unwrap();
+    assert_eq!(t.store.search(&query, None).unwrap(), Page::default());
+}
+
+#[test]
+fn until_task_9_there_are_no_folders_and_lists() {
     let t = TestStore::new();
     let (first, second) = (t.feed("b"), t.feed("a"));
+    t.created(item(first, "one"));
     let node = |feed_id| Node::Feed {
         id: feed_id,
         feed_id,
     };
     assert_eq!(t.store.tree().unwrap(), [node(first), node(second)]);
-    let new = NewFeed {
-        url: url("https://c.example/feed?token=secret"),
-        name: None,
-        site: None,
-    };
-    let outline = [Outline::Folder {
-        name: "F".into(),
-        children: vec![Outline::Feed(new)],
-    }];
-    assert!(!format!("{outline:?}").contains("secret"));
     let not_found = |result: Result<(), StoreError>| {
         assert!(matches!(result, Err(StoreError::NotFound)), "{result:?}");
     };
-    not_found(t.store.add_outlines(&outline).map(|_: Added| ()));
+    not_found(t.store.add_outlines(&[]).map(|_: Added| ()));
     not_found(t.store.create_folder(None, "F").map(|_| ()));
     not_found(t.store.rename_folder(first, "F"));
     not_found(t.store.move_node(first, None, None));
@@ -589,12 +612,40 @@ fn what_is_not_built_yet_says_so() {
     let (at, count) = t.store.done_all(list).unwrap();
     assert_eq!(count, 0);
     t.store.undo_done_all(at).unwrap();
-    assert!(!t.store.catch_up(200).unwrap());
+    let unread = t.store.unread().unwrap();
+    assert_eq!((unread.folders.len(), unread.unchecked), (0, 0));
+}
+
+#[test]
+fn an_outline_never_prints_an_address() {
+    let feed = Outline::Feed(NewFeed {
+        url: url("https://c.example/feed?token=secret"),
+        name: None,
+        site: Some(url("https://c.example/secret")),
+    });
+    let outline = Outline::Folder {
+        name: "F".into(),
+        children: vec![feed],
+    };
+    assert!(!format!("{outline:?}").contains("secret"));
+}
+
+#[test]
+fn nothing_is_no_query() {
     assert!(Query::parse(" \n").is_none());
-    let query = Query::parse("text").unwrap();
-    assert_eq!(t.store.search(&query, None).unwrap(), Page::default());
-    let other = url("https://b.example/feed/");
-    assert_eq!(t.store.settle_address(first, &other).unwrap(), first);
+}
+
+#[test]
+fn an_article_opens_without_its_subscription() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let id = t.created(item(feed, "one"));
+    t.store.set_feed_full_page(feed, true).unwrap();
+    // Only damage or a sync can take it away.
+    t.change("DELETE FROM subscription");
+    let article = t.store.article(id).unwrap().unwrap();
+    assert_eq!(article.sources[0].title, "a");
+    assert!(!article.full_page);
 }
 
 // Sources

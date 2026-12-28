@@ -26,7 +26,13 @@ fn backlog(_conn: &mut Connection, _limit: u32) -> Result<bool, StoreError> {
     Ok(false)
 }
 
-/// Indexes an article as it is shown now: see `articles::read`. For one that is no lead, removes it from the index.
+/// Brings the index up to date after a feed got another name or title, which its articles are found by.
+pub(super) fn renamed(_tx: &Transaction, _feed: Uuid) -> Result<(), StoreError> {
+    Ok(())
+}
+
+/// Indexes an article as it is shown now: see `articles::read`. For one that is no lead, removes it
+/// from the index.
 pub(super) fn index(_tx: &Transaction, _article: Uuid) -> Result<(), StoreError> {
     Ok(())
 }
