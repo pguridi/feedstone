@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use jiff::civil::Date;
@@ -99,7 +99,7 @@ pub struct Refresher {
     /// Told when there may be new feeds, for the refresh that runs.
     added: Notify,
     /// When `may_click` last agreed.
-    clicked: std::sync::Mutex<Option<Instant>>,
+    clicked: Mutex<Option<Instant>>,
 }
 
 /// What was asked since the app started.
@@ -314,15 +314,14 @@ impl Refresher {
             asks: Mutex::default(),
             requested: watch::Sender::default(),
             added: Notify::new(),
-            clicked: Default::default(),
+            clicked: Mutex::default(),
         }
     }
 
     /// Whether the user may ask for a refresh at this moment, which then counts as asked. A script in
     /// the UI could ask without pause, and each time all feeds would be asked.
-    pub fn may_click(&self, now: Instant) -> bool {
-        let clicked = self.clicked.lock();
-        let mut clicked = clicked.unwrap_or_else(PoisonError::into_inner);
+    pub async fn may_click(&self, now: Instant) -> bool {
+        let mut clicked = self.clicked.lock().await;
         let may = clicked.is_none_or(|last| now.saturating_duration_since(last) >= CLICKS);
         if may {
             *clicked = Some(now);

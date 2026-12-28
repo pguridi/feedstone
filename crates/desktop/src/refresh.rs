@@ -94,10 +94,13 @@ impl Waking {
     fn looks(&mut self, has_slept: bool, offline: usize) -> bool {
         if has_slept {
             self.left = LOOKS_SOON;
-        } else if self.left > 0 {
-            self.left = if offline > 0 { self.left - 1 } else { 0 };
-            return offline > 0;
+            return true;
         }
+        if self.left > 0 && offline == 0 {
+            self.left = 0;
+            return false;
+        }
+        self.left = self.left.saturating_sub(1);
         true
     }
 }
@@ -110,7 +113,7 @@ impl Backend {
     }
 
     async fn refresh_asked_at(self: &Arc<Self>, now: Instant) -> Result<(), ErrorCode> {
-        if !self.refresher.may_click(now) {
+        if !self.refresher.may_click(now).await {
             return Ok(());
         }
         self.refresh(Which::All).await
