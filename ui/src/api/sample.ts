@@ -1,10 +1,11 @@
-import type { Api, ArticleView, Block, Card, ErrorCode, FeedInfo, Settings } from ".";
+import type { Api, ArticleView, Block, Card, ErrorCode, FeedInfo, Settings, UpdateInfo } from ".";
 import { type SampleArticle, sampleArticles, sampleFeeds, walk } from "./sample-articles";
 import { isErrorCode } from "./errors";
 import { readerLimits } from "./types";
 
 const PAGE = 100;
 const PICKS = 10;
+const updateInfo: UpdateInfo = { version: "0.1.0", channel: "stable", ready: null };
 
 const fail = (code: ErrorCode) => Promise.reject(code);
 const clamp = (value: number, [min, max]: readonly [number, number]) => Math.min(max, Math.max(min, value));
@@ -48,6 +49,7 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
     theme: "auto",
     layout: "one_list",
     reader: { font: "serif", size: 18, width: 66, spacing: 1.6, background: "auto" },
+    check_updates: true,
   };
 
   const feedOf = (item: Item) => feeds.find((feed) => feed.id === item.feed)!;
@@ -181,6 +183,12 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
       listeners.add(callback);
       return () => listeners.delete(callback);
     },
+    // As in a stable app that has the newest version.
+    updateInfo: async () => updateInfo,
+    checkForUpdates: async () => updateInfo,
+    restartToUpdate: () => Promise.reject("unavailable"),
+    onUpdateChanged: () => () => {},
+    onCheckUpdatesChosen: () => () => {},
   };
 }
 

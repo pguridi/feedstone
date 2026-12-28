@@ -1151,6 +1151,7 @@ fn changed_settings() -> Settings {
             spacing: 1.5,
             background: Background::Sepia,
         },
+        check_updates: false,
     }
 }
 
@@ -1170,6 +1171,7 @@ fn settings_have_the_form_of_the_contract() {
         "language": "pt", "theme": "dark", "layout": "three_panes",
         "reader": { "font": "serif_alt", "size": 20.0, "width": 70.0, "spacing": 1.5,
             "background": "sepia" },
+        "check_updates": false,
     });
     assert_eq!(json, expected);
 }

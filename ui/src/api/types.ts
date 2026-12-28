@@ -52,9 +52,21 @@ width: number,
 /**
  * Line height.
  */
-spacing: number, background: "auto" | "white" | "sepia" | "night", }, };
+spacing: number, background: "auto" | "white" | "sepia" | "night", }, 
+/**
+ * Whether the app looks for updates by itself.
+ */
+check_updates: boolean, };
 
-export type ErrorCode = "not_a_feed" | "invalid_link" | "blocked_address" | "not_found" | "network" | "timeout" | "too_large" | "refused" | "server" | "storage" | "unknown";
+export type ErrorCode = "not_a_feed" | "invalid_link" | "blocked_address" | "not_found" | "network" | "timeout" | "too_large" | "refused" | "server" | "storage" | "too_new" | "unknown";
+
+export type UpdateInfo = { version: string, channel: "stable" | "dev" | "local", 
+/**
+ * The version that a restart brings. `null` when there is none.
+ */
+ready: string | null, };
+
+export type UpdateError = "offline" | "unavailable" | "refused" | "not_installed";
 
 export type PageError = ErrorCode | "home_page" | "other_page" | "not_a_page";
 

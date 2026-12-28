@@ -16,15 +16,18 @@ A local-first desktop feed reader. Pick your topics, let your own AI label what 
 
 ## Install
 
-The app is not signed by Apple yet, so macOS asks for an extra step. You need a Mac with Apple Silicon and a GitHub account.
+You need a Mac with Apple Silicon. There are two channels. They are separate apps with separate data, so you can have both.
 
-1. Sign in to GitHub and open the [Build runs](https://github.com/pguridi/feedstone/actions/workflows/build.yml). Choose the newest one with a green tick.
-2. Under "Artifacts", download `feedstone-macos-apple-silicon`. Downloads are kept for 30 days.
-3. Open the zip, then the dmg inside it, and drag feedstone to Applications.
-4. Open feedstone. macOS blocks it. Close the message.
-5. Go to System Settings, Privacy & Security, scroll down to the message about feedstone, and choose "Open Anyway".
+- **Stable**, for everyday use: [download feedstone](https://github.com/pguridi/feedstone/releases/latest/download/feedstone-macos-apple-silicon.dmg). The link works from the first stable release on.
+- **Dev**, a new build after every change, sometimes broken: [download feedstone Dev](https://github.com/pguridi/feedstone/releases/download/dev-feed/feedstone-dev-macos-apple-silicon.dmg). It has an orange icon.
 
-There are no automatic updates: to update, download the newest build and replace the app. Your feeds and articles stay.
+The app is not signed by Apple yet, so macOS asks for an extra step the first time:
+
+1. Open the dmg and drag the app to Applications.
+2. Open the app. macOS blocks it. Close the message.
+3. Go to System Settings, Privacy & Security, scroll down to the message about the app, and choose "Open Anyway".
+
+After that it updates itself: it downloads new versions of its own channel, and "Restart to update" appears when one is ready. You can turn that off in Settings. If you had installed a build from before these channels, replace it with the stable app. Your feeds and articles stay. How releases work is in [docs/releases.md](docs/releases.md).
 
 ## What it will do
 

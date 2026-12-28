@@ -33,6 +33,7 @@ These hold for every change. If a task seems to need an exception, stop and ask 
 - `docs/superpowers/specs/2026-12-27-feedstone-v1-design.md`: the v1 design. Read the matching section before planning or building a feature.
 - `docs/security.md`: threat model. Read before touching fetching, parsing, commands, AI, keys, media or dependencies.
 - `docs/decisions.md`: what was decided and why. Read before proposing a different approach.
+- `docs/releases.md`: channels, versions, and how a release is made, signed and undone.
 - `docs/glossary.md`: the project's words. Read before naming a type, table, command or label.
 
 ## Commands
@@ -42,12 +43,16 @@ These hold for every change. If a task seems to need an exception, stop and ask 
 - In `ui/`: `pnpm install` once, then `pnpm test`, `pnpm lint` and `pnpm typecheck`.
 - `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `scripts/check-rules.sh`: the other checks CI runs.
 - `cargo run -p feedstone-core --example read -- <link>`: subscribes to a real site and prints its newest articles.
-- In `ui/`, `pnpm tauri dev`: runs the app. It uses the same data folder as the installed app, `~/Library/Application Support/dev.feedstone.app`.
-- In `ui/`, `pnpm tauri build -- --locked`: builds the app and its dmg into `target/release/bundle/`.
+- In `ui/`, `pnpm tauri dev`: runs the app as `feedstone Local`, with its data in `~/Library/Application Support/dev.feedstone.app.local`. The installed apps use other folders: leave those alone.
+- In `ui/`, `pnpm tauri build -- --locked`: builds that same local app and its dmg into `target/release/bundle/`.
+- `node --test scripts/release.test.mjs scripts/workflows.test.mjs` and `scripts/test-publish.sh`: the tests of the release scripts and of `release.yml`.
+- `scripts/try-updates.sh <new folder>`: tries real updates on this Mac. It takes some minutes and opens windows.
 
 ## Finishing a change
 
 After implementing each task or milestone, always run the `simplify` skill on its changes, before review. Then rerun the tests and commit what it improved. Keep the rules above, planned interfaces and hostile test cases intact when simplifying.
+
+**Branches.** Start work from `develop`, and open pull requests to `develop`. `main` only gets merges from `develop`, and each one is a stable release that needs a new version. Every push to `develop` reaches the installed dev apps. Read `docs/releases.md` before touching versions, updates or workflows.
 
 **Pull requests.** Open them ready for review, not as drafts, and assign them to `pguridi`. Then watch CI until it is green, and fix what fails. Merging is the owner's decision.
 

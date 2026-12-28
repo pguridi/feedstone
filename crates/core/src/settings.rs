@@ -9,7 +9,7 @@ pub const WIDTH: (f64, f64) = (48.0, 90.0);
 pub const SPACING: (f64, f64) = (1.3, 2.0);
 
 /// Serialized, it has the form that the UI uses.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Settings {
     #[cfg_attr(feature = "ts", ts(inline))]
@@ -20,6 +20,20 @@ pub struct Settings {
     pub layout: Layout,
     #[cfg_attr(feature = "ts", ts(inline))]
     pub reader: ReaderSettings,
+    /// Whether the app looks for updates by itself.
+    pub check_updates: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            language: Language::default(),
+            theme: Theme::default(),
+            layout: Layout::default(),
+            reader: ReaderSettings::default(),
+            check_updates: true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +134,7 @@ impl Settings {
                 spacing: field(reader, "spacing", default.spacing),
                 background: field(reader, "background", default.background),
             },
+            check_updates: field(&stored, "check_updates", true),
         };
         settings.within_limits()
     }
