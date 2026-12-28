@@ -13,6 +13,12 @@ pub(super) fn mime(bytes: &[u8]) -> Option<&'static str> {
     } else if at(4).is_some_and(|name| name == b"ftyp") {
         match at(8)? {
             b"M4A " | b"M4B " => Some("audio/mp4"),
+            // Pictures.
+            b"avif" | b"avis" | b"heic" | b"heix" | b"heim" | b"heis" | b"hevc" | b"hevx"
+            | b"mif1" | b"msf1" => None,
+            // Of QuickTime. It may only name other files, which the player would fetch. This is no defence
+            // against a file with a false brand.
+            b"qt  " => None,
             _ => Some("video/mp4"),
         }
     } else {

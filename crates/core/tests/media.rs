@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::future::ready;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -10,6 +10,7 @@ use feedstone_core::fetch::{FetchError, Fetcher, PartRequest};
 use feedstone_core::media::{Item, Key, Media, MediaError, Part};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 use url::Url;
 use uuid::Uuid;
 use wiremock::matchers::{any, path};
@@ -117,6 +118,13 @@ async fn until(mut is_so: impl FnMut() -> bool) {
     panic!("it never happened");
 }
 
+/// Lets all that can go on do so.
+async fn settle() {
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+}
+
 fn redirect_to(place: &str) -> ResponseTemplate {
     ResponseTemplate::new(302).insert_header("location", place)
 }
@@ -158,7 +166,7 @@ fn key(hash: u32) -> Key {
 /// With the file at this address open.
 fn opened(url: &Url) -> (Media, Key) {
     let media = Media::new(Arc::new(allowing(url)));
-    media.open(key(1), url.clone(), None);
+    media.open(1, key(1), url.clone(), None).unwrap();
     (media, key(1))
 }
 
@@ -169,7 +177,7 @@ fn address(server: &MockServer) -> Url {
 /// What the first read of a file gives.
 async fn first_read(url: &Url) -> Result<Part, MediaError> {
     let (media, key) = opened(url);
-    let read = media.read(&key, 0, Some(9)).await;
+    let read = media.read(1, &key, 0, Some(9)).await;
     assert_eq!(media.problem(&key), read.as_ref().err().copied());
     read
 }
@@ -255,7 +263,7 @@ async fn a_range_is_answered_whole() {
         (2 * MB, Some(usize::MAX), last),
     ] {
         let part = media
-            .read(&key, start as u64, end.map(|end| end as u64))
+            .read(1, &key, start as u64, end.map(|end| end as u64))
             .await
             .unwrap();
         assert!(part.bytes == bytes[start..=expected], "{start}-{end:?}");
@@ -264,7 +272,7 @@ async fn a_range_is_answered_whole() {
     }
     let total = total as u64;
     for (start, end) in [(total, None), (u64::MAX, Some(u64::MAX)), (9, Some(8))] {
-        let read = media.read(&key, start, end).await;
+        let read = media.read(1, &key, start, end).await;
         assert_eq!(read.err(), Some(MediaError::OutOfRange), "{start}-{end:?}");
     }
 }
@@ -277,13 +285,13 @@ async fn small_ranges_ask_the_server_once() {
     let (media, key) = opened(&address(&server));
     for n in 0..40 {
         let (start, end) = (n * 12_000, (n + 1) * 12_000 - 1);
-        let part = media.read(&key, start as u64, Some(end as u64)).await;
+        let part = media.read(1, &key, start as u64, Some(end as u64)).await;
         assert!(part.unwrap().bytes == bytes[start..=end]);
     }
     file.served(2).await;
     // What was read ahead is there, and only now the next one is asked.
     media
-        .read(&key, CHUNK as u64, Some(CHUNK as u64))
+        .read(1, &key, CHUNK as u64, Some(CHUNK as u64))
         .await
         .unwrap();
     file.served(3).await;
@@ -300,7 +308,7 @@ async fn the_least_used_part_goes_first() {
     let (media, key) = opened(&address(&server));
     let read = async |n: usize| {
         let at = (n * CHUNK) as u64;
-        media.read(&key, at, Some(at)).await.unwrap();
+        media.read(1, &key, at, Some(at)).await.unwrap();
     };
     for n in 0..34 {
         read(n).await;
@@ -324,7 +332,7 @@ async fn after_redirects_only_the_last_address_is_asked() {
     route(&server, "/file", file.clone()).await;
     let (media, key) = opened(&address(&server).join("/episode").unwrap());
     media
-        .read(&key, 0, Some(4 * CHUNK as u64 - 1))
+        .read(1, &key, 0, Some(4 * CHUNK as u64 - 1))
         .await
         .unwrap();
     assert_eq!(
@@ -335,7 +343,7 @@ async fn after_redirects_only_the_last_address_is_asked() {
 
 #[tokio::test]
 async fn an_address_that_has_expired_is_looked_up_again() {
-    for status in [403, 404, 410] {
+    for status in [400, 401, 403, 404, 410] {
         let server = MockServer::start().await;
         let bytes = sound(2 * CHUNK);
         let file = File::new(bytes.clone(), Some("\"1\""));
@@ -353,7 +361,7 @@ async fn an_address_that_has_expired_is_looked_up_again() {
         };
         route(&server, "/old", old).await;
         let (media, key) = opened(&address(&server).join("/episode").unwrap());
-        let part = media.read(&key, 0, Some(2 * CHUNK as u64 - 1)).await;
+        let part = media.read(1, &key, 0, Some(2 * CHUNK as u64 - 1)).await;
         assert!(part.unwrap().bytes == bytes, "{status}");
         assert_eq!(
             asked(&server).await,
@@ -402,18 +410,22 @@ async fn a_file_that_changed_is_not_mixed() {
         let file = File::new(old.clone(), before);
         let server = serving(file.clone()).await;
         let (media, key) = opened(&address(&server));
-        media.read(&key, 0, Some(9)).await.unwrap();
+        media.read(1, &key, 0, Some(9)).await.unwrap();
         file.served(2).await;
         file.replace(bytes.clone(), after);
         let far = 3 * CHUNK as u64;
-        let read = media.read(&key, far, Some(far)).await;
-        assert_eq!(read.err(), Some(MediaError::Changed), "{before:?}");
+        // The player that has bytes of the old one never gets any of the new one.
+        for start in [far, 0, far] {
+            let read = media.read(1, &key, start, Some(start)).await;
+            assert_eq!(read.err(), Some(MediaError::Changed), "{before:?}");
+        }
         assert_eq!(media.problem(&key), Some(MediaError::Changed));
-        let part = media.read(&key, 0, Some(4 * CHUNK as u64 - 1)).await;
+        media.open(2, key.clone(), address(&server), None).unwrap();
+        assert_eq!(media.problem(&key), None);
+        let part = media.read(2, &key, 0, Some(4 * CHUNK as u64 - 1)).await;
         let part = part.unwrap();
         assert!(part.bytes == bytes[..4 * CHUNK], "{before:?}");
         assert_eq!(part.total, bytes.len() as u64);
-        assert_eq!(media.problem(&key), None);
     }
 }
 
@@ -421,24 +433,122 @@ async fn a_file_that_changed_is_not_mixed() {
 #[tokio::test]
 async fn a_change_that_was_seen_while_reading_ahead_is_told() {
     let old = sound(3 * CHUNK);
-    let new = other_sound(3 * CHUNK);
     let file = File::new(old.clone(), Some("\"1\""));
     let server = serving(file.clone()).await;
     let (media, key) = opened(&address(&server));
-    media.read(&key, 0, Some(9)).await.unwrap();
+    media.read(1, &key, 0, Some(9)).await.unwrap();
     file.served(2).await;
-    file.replace(new.clone(), Some("\"2\""));
+    file.replace(other_sound(3 * CHUNK), Some("\"2\""));
     let at = CHUNK as u64;
     let error = loop {
-        match media.read(&key, at, Some(at + 9)).await {
+        match media.read(1, &key, at, Some(at + 9)).await {
             Ok(part) => assert!(part.bytes == old[CHUNK..CHUNK + 10]),
             Err(error) => break error,
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     };
     assert_eq!(error, MediaError::Changed);
-    let part = media.read(&key, at, Some(at + 9)).await.unwrap();
-    assert!(part.bytes == new[CHUNK..CHUNK + 10]);
+}
+
+/// The long read has a part of the old file already, and gets the next one of the new file.
+#[tokio::test]
+async fn a_long_read_ends_when_another_one_sees_the_change() {
+    let old = Arc::new(sound(4 * CHUNK));
+    let new = Arc::new(other_sound(4 * CHUNK));
+    let (is_new, gate) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(Semaphore::new(0)),
+    );
+    let (is_other, opens) = (is_new.clone(), gate.clone());
+    let started = Arc::new(AtomicUsize::new(0));
+    let count = started.clone();
+    let url = raw_later(move |_, request| {
+        let (old, new) = (old.clone(), new.clone());
+        let (is_new, gate, count) = (is_new.clone(), gate.clone(), count.clone());
+        async move {
+            let (start, end) = asked_range(&request);
+            count.fetch_add(1, Ordering::SeqCst);
+            if start == CHUNK {
+                gate.acquire().await.unwrap().forget();
+            }
+            match is_new.load(Ordering::SeqCst) {
+                true => (part_of(&new, start, end, "ETag: \"2\"\r\n"), Then::Close),
+                false => (part_of(&old, start, end, "ETag: \"1\"\r\n"), Then::Close),
+            }
+        }
+    })
+    .await;
+    let (media, key) = opened(&url);
+    let media = Arc::new(media);
+    media.read(1, &key, 0, Some(9)).await.unwrap();
+    let long = {
+        let (media, key) = (media.clone(), key.clone());
+        let end = Some(2 * CHUNK as u64 - 1);
+        tokio::spawn(async move { media.read(1, &key, 0, end).await.err() })
+    };
+    // The first part, and the second one, for which the long read waits.
+    until(|| started.load(Ordering::SeqCst) >= 2).await;
+    settle().await;
+    is_other.store(true, Ordering::SeqCst);
+    let far = 3 * CHUNK as u64;
+    let read = media.read(1, &key, far, Some(far)).await;
+    assert_eq!(read.err(), Some(MediaError::Changed));
+    opens.add_permits(9);
+    assert_eq!(long.await.unwrap(), Some(MediaError::Changed));
+}
+
+/// With the same length and without a tag, nothing else tells it.
+#[tokio::test]
+async fn a_part_that_was_forgotten_must_be_the_same_again() {
+    let mut list = b"#EXTM3U\n#EXTINF:9,\nhttp://127.0.0.1/a.ts\n".to_vec();
+    list.resize(36 * CHUNK, b'\n');
+    let old = sound(36 * CHUNK);
+    let mut index = old.clone();
+    index[2 * CHUNK + 7] ^= 1;
+    for (other, number) in [(list, 0), (index, 2)] {
+        let file = File::new(old.clone(), None);
+        let server = serving(file.clone()).await;
+        let (media, key) = opened(&address(&server));
+        for n in 0..36 {
+            let at = (n * CHUNK) as u64;
+            media.read(1, &key, at, Some(at)).await.unwrap();
+        }
+        file.served(36).await;
+        // It still knows the hash, also for a new load.
+        media.open(2, key.clone(), address(&server), None).unwrap();
+        file.replace(other, None);
+        let at = (number * CHUNK) as u64;
+        let read = media.read(2, &key, at, Some(at + 9)).await;
+        assert_eq!(read.err(), Some(MediaError::Changed), "{number}");
+    }
+}
+
+/// Each server behind a name can write its own tag for the same file.
+#[tokio::test]
+async fn servers_with_other_tags_change_nothing_for_good() {
+    let bytes = sound(9 * CHUNK);
+    for (tags, changes) in [(["\"a\"", "\"b\""], 1), (["\"a\"", "W/\"a\""], 0)] {
+        let content = bytes.clone();
+        let url = raw(move |number, request| {
+            let (start, end) = asked_range(request);
+            let tag = format!("ETag: {}\r\n", tags[number % 2]);
+            (part_of(&content, start, end, &tag), Then::Close)
+        })
+        .await;
+        let (media, key) = opened(&url);
+        let mut load = 1;
+        for start in (0..bytes.len()).step_by(CHUNK) {
+            let end = Some(start as u64 + 9);
+            let mut read = media.read(load, &key, start as u64, end).await;
+            if read.as_ref().err() == Some(&MediaError::Changed) {
+                load += 1;
+                media.open(load, key.clone(), url.clone(), None).unwrap();
+                read = media.read(load, &key, start as u64, end).await;
+            }
+            assert!(read.unwrap().bytes == bytes[start..start + 10]);
+        }
+        assert_eq!(load, 1 + changes, "{tags:?}");
+    }
 }
 
 #[tokio::test]
@@ -447,7 +557,7 @@ async fn a_lost_connection_is_tried_once_more() {
     let head = "Content-Range: bytes 0-999/1000\r\nContent-Length: 1000\r\n";
     // How many are lost in a row, and how the first two reads end.
     let lost = MediaError::Fetch(FetchError::Network);
-    for (losses, expected) in [(1, [None, None]), (2, [Some(lost), None])] {
+    for (losses, first) in [(1, None), (2, Some(lost))] {
         let body = bytes.clone();
         let url = raw(move |number, _| match number {
             // Before the answer, and in the middle of it.
@@ -457,9 +567,9 @@ async fn a_lost_connection_is_tried_once_more() {
         })
         .await;
         let (media, key) = opened(&url);
-        for expected in expected {
-            let read = media.read(&key, 0, None).await;
-            assert_eq!(media.problem(&key), expected);
+        for expected in [first, None] {
+            let read = media.read(1, &key, 0, None).await;
+            assert_eq!(media.problem(&key), first);
             assert_eq!(read.as_ref().err().copied(), expected);
             assert!(read.is_err() || read.unwrap().bytes == bytes);
         }
@@ -495,6 +605,10 @@ async fn the_type_comes_from_the_bytes() {
         (&utf16("<html>"), None),
         (b"\xff\xfb\xff\xff\0\0", None),
         (b"RIFF\x24\0\0\0WEBPVP8 ", None),
+        // Pictures, and a file that can only name others.
+        (b"\0\0\0\x1cftypavif\0\0\0\0", None),
+        (b"\0\0\0\x1cftypheic\0\0\0\0", None),
+        (b"\0\0\0\x14ftypqt  \0\0\0\0qt  ", None),
         (b"ID3", None),
         (b"\xff", None),
         (b"\0\0\0\x20ftyp", None),
@@ -534,19 +648,25 @@ async fn an_allowed_private_host_is_only_for_its_file() {
     let server = serving(File::new(sound(20), None)).await;
     let url = address(&server);
     let media = Media::new(Arc::new(Fetcher::new(HashSet::new())));
-    media.open(key(1), url.clone(), Some(place(&url)));
-    assert!(media.read(&key(1), 0, None).await.is_ok());
+    media
+        .open(1, key(1), url.clone(), Some(place(&url)))
+        .unwrap();
+    assert!(media.read(1, &key(1), 0, None).await.is_ok());
     let blocked = MediaError::Fetch(FetchError::BlockedAddress);
-    media.open(key(2), url.clone(), None);
-    assert_eq!(media.read(&key(2), 0, None).await.err(), Some(blocked));
+    media.open(2, key(2), url.clone(), None).unwrap();
+    assert_eq!(media.read(2, &key(2), 0, None).await.err(), Some(blocked));
     // Nor another place than the one that was allowed.
-    media.open(key(3), url.clone(), Some(("127.0.0.1".into(), 1)));
-    assert_eq!(media.read(&key(3), 0, None).await.err(), Some(blocked));
-    // The same file is no longer allowed.
-    media.open(key(3), url.clone(), Some(place(&url)));
-    assert!(media.read(&key(3), 0, None).await.is_ok());
-    media.open(key(3), url, None);
-    assert_eq!(media.read(&key(3), 0, None).await.err(), Some(blocked));
+    media
+        .open(3, key(3), url.clone(), Some(("127.0.0.1".into(), 1)))
+        .unwrap();
+    assert_eq!(media.read(3, &key(3), 0, None).await.err(), Some(blocked));
+    // The same file, allowed and then no longer.
+    let allowed = Some(place(&url));
+    media.open(4, key(3), url.clone(), allowed).unwrap();
+    assert!(media.read(4, &key(3), 0, None).await.is_ok());
+    media.open(5, key(3), url, None).unwrap();
+    let read = media.read(5, &key(3), 0, None).await;
+    assert_eq!(read.err(), Some(blocked));
     assert_eq!(asked(&server).await.len(), 2);
 }
 
@@ -586,6 +706,13 @@ async fn a_part_that_is_not_what_was_asked_is_refused() {
     }
 }
 
+#[tokio::test]
+async fn the_unit_of_a_part_may_have_capitals() {
+    let answer = answer(206, "Content-Range: Bytes 0-99/100\r\n", &sound(100));
+    let url = raw(move |_, _| (answer.clone(), Then::Close)).await;
+    assert!(first_read(&url).await.is_ok());
+}
+
 /// 100,000 zero bytes that say they are 50, compressed with gzip.
 #[tokio::test]
 async fn what_expands_is_refused() {
@@ -619,10 +746,14 @@ async fn a_server_that_hardly_sends_anything_is_given_up() {
     })
     .await;
     // It would take a day, so the short limit makes no difference on a slow computer.
-    let fetcher = allowing(&url).https_only(Duration::from_secs(2));
+    let fetcher = allowing(&url).https_only(Duration::from_secs(6));
     let media = Media::new(Arc::new(fetcher));
-    media.open(key(1), url, None);
-    let error = media.read(&key(1), 0, None).await.err();
+    media.open(1, key(1), url, None).unwrap();
+    let key = key(1);
+    let read = media.read(1, &key, 0, None);
+    // Without a limit of its own the test would never end when the one of the fetcher is broken.
+    let read = tokio::time::timeout(Duration::from_secs(60), read).await;
+    let error = read.expect("it is given up").err();
     assert_eq!(error, Some(MediaError::Fetch(FetchError::Timeout)));
     assert_eq!(requests.load(Ordering::Relaxed), 1, "it is not asked again");
 }
@@ -639,9 +770,9 @@ async fn too_much_is_refused() {
     let most = 8 * MB as u64;
     let server = serving(File::new(sound(9 * MB), None)).await;
     let (media, key) = opened(&address(&server));
-    let part = media.read(&key, 7, Some(most + 6)).await.unwrap();
+    let part = media.read(1, &key, 7, Some(most + 6)).await.unwrap();
     assert_eq!(part.bytes.len() as u64, most);
-    let read = media.read(&key, 7, Some(most + 7)).await;
+    let read = media.read(1, &key, 7, Some(most + 7)).await;
     assert_eq!(read.err(), Some(MediaError::TooLarge));
 }
 
@@ -654,12 +785,18 @@ async fn the_traffic_of_a_file_has_an_end() {
     let (media, key) = opened(&address(&server));
     let most = 64 * MB / CHUNK;
     for _ in 0..most {
-        let read = media.read(&key, 0, None).await;
+        let read = media.read(1, &key, 0, None).await;
         assert_eq!(read.err(), Some(MediaError::NotMedia));
     }
-    for _ in 0..3 {
-        let read = media.read(&key, 0, None).await;
-        assert_eq!(read.err(), Some(MediaError::TooLarge));
+    // Neither a new load nor another file in between gives more.
+    for load in [2, 4] {
+        media
+            .open(load, key.clone(), address(&server), None)
+            .unwrap();
+        let read = media.read(load, &key, 0, None).await;
+        assert_eq!(read.err(), Some(MediaError::TooMuchTraffic));
+        let other = crate::key(9);
+        media.open(load + 1, other, address(&server), None).unwrap();
     }
     file.served(most).await;
 }
@@ -673,13 +810,35 @@ async fn a_long_file_that_changed_can_still_be_read() {
     let (media, key) = opened(&address(&server));
     for _ in 0..2 {
         for start in (0..bytes.len()).step_by(MB) {
-            media.read(&key, start as u64, None).await.unwrap();
+            media.read(1, &key, start as u64, None).await.unwrap();
         }
     }
     file.replace(bytes, Some("\"2\""));
-    let read = media.read(&key, 0, None).await;
+    let read = media.read(1, &key, 0, None).await;
     assert_eq!(read.err(), Some(MediaError::Changed));
-    assert!(media.read(&key, 0, None).await.is_ok());
+    media.open(2, key.clone(), address(&server), None).unwrap();
+    assert!(media.read(2, &key, 0, None).await.is_ok());
+}
+
+/// Nobody knows how much came before a failure, such as headers without end.
+#[tokio::test]
+async fn a_request_that_fails_counts_as_a_whole_part() {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let count = requests.clone();
+    let url = raw(move |_, _| {
+        count.fetch_add(1, Ordering::SeqCst);
+        (vec![], Then::Close)
+    })
+    .await;
+    let (media, key) = opened(&url);
+    let most = 64 * MB / CHUNK;
+    for _ in 0..most / 2 {
+        let read = media.read(1, &key, 0, None).await;
+        assert_eq!(read.err(), Some(MediaError::Fetch(FetchError::Network)));
+    }
+    let read = media.read(1, &key, 0, None).await;
+    assert_eq!(read.err(), Some(MediaError::TooMuchTraffic));
+    assert_eq!(requests.load(Ordering::SeqCst), most);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -696,15 +855,10 @@ async fn a_thousand_reads_ask_two_at_a_time_and_nothing_twice() {
             let now = running.fetch_add(1, Ordering::SeqCst) + 1;
             most.fetch_max(now, Ordering::SeqCst);
             all.fetch_add(1, Ordering::SeqCst);
-            let request = request.to_lowercase();
-            let asked = request
-                .lines()
-                .find_map(|line| line.strip_prefix("range: "));
-            let (start, end) = range(asked.unwrap());
+            let (start, end) = asked_range(&request);
             // So that others would come meanwhile.
             tokio::time::sleep(Duration::from_millis(20)).await;
-            let head = format!("Content-Range: bytes {start}-{end}/{}\r\n", file.len());
-            let answer = answer(206, &head, &file[start..=end]);
+            let answer = part_of(&file, start, end, "");
             // Before the answer, after which the next request may come.
             running.fetch_sub(1, Ordering::SeqCst);
             (answer, Then::Close)
@@ -718,7 +872,7 @@ async fn a_thousand_reads_ask_two_at_a_time_and_nothing_twice() {
         tokio::spawn(async move {
             let start = n * 10_487 % (bytes.len() - 100);
             let part = media
-                .read(&key, start as u64, Some(start as u64 + 99))
+                .read(1, &key, start as u64, Some(start as u64 + 99))
                 .await;
             assert!(part.unwrap().bytes == bytes[start..start + 100], "{n}");
         })
@@ -732,32 +886,42 @@ async fn a_thousand_reads_ask_two_at_a_time_and_nothing_twice() {
 }
 
 #[tokio::test]
-async fn another_file_takes_the_place_of_the_first() {
+async fn a_newer_load_takes_the_place_of_an_older_one() {
     let silent = raw(|_, _| (vec![], Then::Hang)).await;
     let server = serving(File::new(sound(20), None)).await;
     let url = address(&server);
     let allowed = HashSet::from([place(&silent), place(&url)]);
     let media = Arc::new(Media::new(Arc::new(Fetcher::new(allowed))));
-    let read = media.read(&key(1), 0, None).await;
+    let read = media.read(5, &key(1), 0, None).await;
     assert_eq!(read.err(), Some(MediaError::NotOpen));
     assert_eq!(media.problem(&key(1)), Some(MediaError::NotOpen));
 
-    media.open(key(1), silent, None);
+    media.open(5, key(1), silent.clone(), None).unwrap();
     assert_eq!(media.problem(&key(1)), None);
     // More than may ask, so that some would keep the new file from being asked.
     let waiting = [0, 1, 2].map(|_| {
         let media = media.clone();
-        tokio::spawn(async move { media.read(&key(1), 0, None).await.err() })
+        tokio::spawn(async move { media.read(5, &key(1), 0, None).await.err() })
     });
     tokio::task::yield_now().await;
-    media.open(key(2), url, None);
-    assert!(media.read(&key(2), 0, None).await.is_ok());
-    for read in waiting {
-        assert_eq!(read.await.unwrap(), Some(MediaError::NotOpen));
-    }
-    let read = media.read(&key(1), 0, None).await;
+    let read = media.read(6, &key(2), 0, None).await;
     assert_eq!(read.err(), Some(MediaError::NotOpen));
+    media.open(6, key(2), url.clone(), None).unwrap();
+    assert!(media.read(6, &key(2), 0, None).await.is_ok());
+    let replaced = Some(MediaError::Replaced);
+    for read in waiting {
+        assert_eq!(read.await.unwrap(), replaced);
+    }
+    // The old player asks again, and its handler would open the file: nothing changes. Nor may a load
+    // have two files.
+    for (load, key) in [(5, key(1)), (5, key(2)), (6, key(1)), (0, key(2))] {
+        assert_eq!(media.read(load, &key, 0, None).await.err(), replaced);
+        let open = media.open(load, key, silent.clone(), None);
+        assert_eq!(open.err(), replaced, "{load}");
+    }
+    assert!(media.read(6, &key(2), 0, None).await.is_ok());
     assert_eq!(media.problem(&key(2)), None);
+    assert_eq!(media.problem(&key(1)), None);
 }
 
 /// Two requests of the player can both find that a file is not open.
@@ -766,10 +930,163 @@ async fn opening_the_same_file_again_keeps_it() {
     let file = File::new(sound(20), None);
     let server = serving(file.clone()).await;
     let (media, key) = opened(&address(&server));
-    media.read(&key, 0, None).await.unwrap();
-    media.open(key.clone(), address(&server), None);
-    media.read(&key, 0, None).await.unwrap();
+    // Also for a new load, as "Try again" makes.
+    for load in [1, 1, 2] {
+        media
+            .open(load, key.clone(), address(&server), None)
+            .unwrap();
+        media.read(load, &key, 0, None).await.unwrap();
+    }
     file.served(1).await;
+}
+
+#[tokio::test]
+async fn a_file_that_was_closed_stays_closed() {
+    let file = File::new(sound(20), None);
+    let server = serving(file.clone()).await;
+    let (media, key) = opened(&address(&server));
+    media.open(3, key.clone(), address(&server), None).unwrap();
+    // The bar of an older one closes late.
+    media.close(2);
+    assert!(media.read(3, &key, 0, None).await.is_ok());
+    media.close(3);
+    let read = media.read(3, &key, 0, None).await;
+    assert_eq!(read.err(), Some(MediaError::Replaced));
+    let open = media.open(3, key.clone(), address(&server), None);
+    assert_eq!(open.err(), Some(MediaError::Replaced));
+    assert_eq!(media.problem(&key), None);
+    media.open(4, key.clone(), address(&server), None).unwrap();
+    assert!(media.read(4, &key, 0, None).await.is_ok());
+    // Nothing of it was kept.
+    file.served(2).await;
+}
+
+#[tokio::test]
+async fn a_problem_stays_until_the_next_load() {
+    let bytes = sound(4 * CHUNK);
+    let url = raw(move |_, request| {
+        let (start, end) = asked_range(request);
+        let answer = match start == 3 * CHUNK {
+            true => answer(500, "", b""),
+            false => part_of(&bytes, start, end, ""),
+        };
+        (answer, Then::Close)
+    })
+    .await;
+    let (media, key) = opened(&url);
+    let at = 3 * CHUNK as u64;
+    let error = Some(MediaError::Fetch(FetchError::Status(500)));
+    assert_eq!(media.read(1, &key, at, Some(at)).await.err(), error);
+    media.read(1, &key, 0, Some(9)).await.unwrap();
+    assert_eq!(media.problem(&key), error);
+    media.open(2, key.clone(), url, None).unwrap();
+    assert_eq!(media.problem(&key), None);
+}
+
+/// The player does not say that it gave up an older place when the user jumps.
+#[tokio::test]
+async fn the_newest_read_goes_first() {
+    let bytes = Arc::new(sound(40 * CHUNK));
+    let gate = Arc::new(Semaphore::new(0));
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let (opens, seen) = (gate.clone(), order.clone());
+    let url = raw_later(move |_, request| {
+        let (bytes, gate, order) = (bytes.clone(), gate.clone(), order.clone());
+        async move {
+            let (start, end) = asked_range(&request);
+            order.lock().unwrap().push(start / CHUNK);
+            if ![0, 39 * CHUNK].contains(&start) {
+                gate.acquire().await.unwrap().forget();
+            }
+            (part_of(&bytes, start, end, ""), Then::Close)
+        }
+    })
+    .await;
+    let (media, key) = opened(&url);
+    let media = Arc::new(media);
+    // Loads the first part and the last one, after which there is nothing to read ahead.
+    let last = 39 * CHUNK as u64;
+    media.read(1, &key, last, Some(last)).await.unwrap();
+    let count = || seen.lock().unwrap().len();
+    assert_eq!(count(), 2);
+    let read = |from: usize, to: usize| {
+        let (media, key) = (media.clone(), key.clone());
+        let (start, end) = ((from * CHUNK) as u64, (to * CHUNK) as u64);
+        tokio::spawn(async move { media.read(1, &key, start, Some(end)).await.map(|_| ()) })
+    };
+    // A long one takes both turns, and wants more.
+    let mut reads = vec![read(5, 12)];
+    until(|| count() == 4).await;
+    for place in [20, 25, 30] {
+        reads.push(read(place, place));
+        // Each has its place in the line before the next one comes.
+        settle().await;
+    }
+    for turns in 5..=7 {
+        opens.add_permits(1);
+        until(|| count() == turns).await;
+    }
+    assert_eq!(seen.lock().unwrap()[4..], [30, 25, 20]);
+    opens.add_permits(99);
+    for read in reads {
+        read.await.unwrap().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_server_without_parts_is_asked_once() {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let count = requests.clone();
+    let url = raw(move |_, _| {
+        count.fetch_add(1, Ordering::SeqCst);
+        (answer(206, "", b"ID3"), Then::Close)
+    })
+    .await;
+    assert_eq!(first_read(&url).await.err(), Some(MediaError::NoRanges));
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+}
+
+/// Otherwise the first address could take it for its own tag that is out of date, and send all.
+#[tokio::test]
+async fn the_tag_of_the_last_place_is_not_for_the_first() {
+    let server = MockServer::start().await;
+    let file = File::new(sound(2 * CHUNK), Some("\"1\""));
+    let (asked_first, asked_last) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let first = file.clone();
+    let episode = move |request: &Request| match asked_first.fetch_add(1, Ordering::SeqCst) {
+        0 => redirect_to("/old"),
+        _ => first.respond(request),
+    };
+    route(&server, "/episode", episode).await;
+    let old = move |request: &Request| match asked_last.fetch_add(1, Ordering::SeqCst) {
+        0 => file.respond(request),
+        _ => ResponseTemplate::new(403),
+    };
+    route(&server, "/old", old).await;
+    let (media, key) = opened(&address(&server).join("/episode").unwrap());
+    let end = 2 * CHUNK as u64 - 1;
+    assert!(media.read(1, &key, 0, Some(end)).await.is_ok());
+    let requests = server.received_requests().await.unwrap();
+    let to_first = requests.iter().filter(|one| one.url.path() == "/episode");
+    let has_tag: Vec<_> = to_first
+        .map(|one| one.headers.contains_key("if-range"))
+        .collect();
+    assert_eq!(has_tag, [false, false]);
+}
+
+#[test]
+fn a_part_is_printed_without_its_bytes() {
+    let part = Part {
+        mime: "audio/mpeg",
+        start: 0,
+        total: 9,
+        bytes: b"secret".to_vec(),
+    };
+    let text = format!("{part:?}");
+    assert!(
+        text.contains("length: 6") && !text.contains("115"),
+        "{text}"
+    );
 }
 
 #[tokio::test]
@@ -819,4 +1136,18 @@ async fn a_part_tells_what_the_next_request_needs() {
     assert_eq!(fetcher.get_part(request).await.ok().unwrap().status, 206);
     let requests = other.received_requests().await.unwrap();
     assert_eq!(header(&requests[0], "if-range"), None);
+}
+
+/// The bytes that a request asks for.
+fn asked_range(request: &str) -> (usize, usize) {
+    let request = request.to_lowercase();
+    let mut lines = request.lines();
+    range(lines.find_map(|line| line.strip_prefix("range: ")).unwrap())
+}
+
+/// An honest answer with a part of a file, and other headers.
+fn part_of(file: &[u8], start: usize, end: usize, headers: &str) -> Vec<u8> {
+    let (total, end) = (file.len(), end.min(file.len() - 1));
+    let range = format!("Content-Range: bytes {start}-{end}/{total}\r\n{headers}");
+    answer(206, &range, &file[start..=end])
 }
