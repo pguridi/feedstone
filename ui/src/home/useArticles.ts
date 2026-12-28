@@ -7,7 +7,7 @@ export type View = "home" | "saved" | "search" | ListId;
 
 /** Where a list is kept. Only the last search is kept, and the last list of a folder or feed. */
 type Slot = "home" | "saved" | "search" | "list";
-type Loaded = Home & { indexing?: boolean };
+type Loaded = Home & { indexing?: boolean; moment?: string | null };
 
 /** What to ask for. The key tells apart what takes turns in one slot. */
 type Source = { slot: Slot; key: string; page: (cursor: string | null) => Promise<Loaded> };
@@ -42,7 +42,7 @@ export const keyOf = (list: ListId) => `${list.type} ${list.id}`;
 
 /** The pages of a list without Priority. */
 const plain =
-  (load: (cursor: string | null) => Promise<Page & { indexing?: boolean }>): Source["page"] =>
+  (load: (cursor: string | null) => Promise<Page & Pick<Loaded, "indexing" | "moment">>): Source["page"] =>
   async (cursor) => {
     const { items, ...page } = await load(cursor);
     return { ...nothing, ...page, rest: items };
@@ -248,6 +248,8 @@ export function useArticles(view: View, query: string) {
     canShowMore: lists?.canShowMore ?? false,
     hasNext: Boolean(lists?.next),
     more,
+    /** What the list stands for, when it is that of a folder or feed. */
+    moment: (isOwn && lists?.moment) || null,
     loadMore,
     /** Never rejects. After `isStale`, no list stays as it is, not even when this fails. */
     reload: ({ isStale = false }: { isStale?: boolean } = {}) => {

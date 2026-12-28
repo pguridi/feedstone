@@ -34,6 +34,16 @@ pub struct Page {
     pub next: Option<String>,
 }
 
+/// Like `Page`, for a folder or feed.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct ListPage {
+    pub items: Vec<Card>,
+    pub next: Option<String>,
+    /// What the list stands for, to give to `doneAll`. Only on the first page.
+    pub moment: Option<String>,
+}
+
 /// Like `Page`, for a search.
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(TS))]
@@ -406,6 +416,7 @@ mod tests {
         let types = [
             Home::decl(&config),
             Page::decl(&config),
+            ListPage::decl(&config),
             SearchPage::decl(&config),
             Card::decl(&config),
             Reason::decl(&config),

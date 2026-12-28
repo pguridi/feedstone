@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, test, vi } from "vitest";
-import type { Api, FeedInfo, ListId, Page } from "../api";
+import type { Api, FeedInfo, ListId, ListPage } from "../api";
 import { createSampleApi } from "../api/sample";
 import i18n from "../i18n";
 import type { Sidebar } from "./Sidebar";
@@ -184,8 +184,35 @@ test("Mark all as done runs once at a time", async () => {
   await act(async () => answer.reject("storage"));
 });
 
+test("Mark all as done tells which list was on the screen", async () => {
+  let loads = 0;
+  const doneAll = vi.fn<Api["doneAll"]>(async () => ({ at: "x", count: 1 }));
+  const { api, user } = showMain({
+    doneAll,
+    articlesIn: async (_, cursor) =>
+      cursor === null
+        ? { items: [card("a")], next: "more", moment: `load ${++loads}` }
+        : { items: [card("b")], next: null, moment: null },
+  });
+  await ready(api);
+  await openList("Databases");
+  await screen.findByText("Title a");
+  await screen.findByText("Title b");
+  const shown = `load ${loads}`;
+  await runCommand(user, "mark all");
+  await waitFor(() => expect(doneAll).toHaveBeenCalledOnce());
+  expect(doneAll.mock.calls[0]![1]).toBe(shown);
+
+  // A list that is not on the screen has none, not even the one from before.
+  await user.click(goHome());
+  await user.click(await screen.findByRole("button", { name: "Options for Databases" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Mark all as done" }));
+  await waitFor(() => expect(doneAll).toHaveBeenCalledTimes(2));
+  expect(doneAll.mock.calls[1]![1]).toBeNull();
+});
+
 test("Mark all as done is only possible in a list with articles, and has no key", async () => {
-  const { api, user } = showMain({ articlesIn: async (list) => ({ items: list.id === "code" ? [card("a")] : [], next: null }) });
+  const { api, user } = showMain({ articlesIn: async (list) => ({ items: list.id === "code" ? [card("a")] : [], next: null, moment: null }) });
   await ready(api);
   const isOffered = async () => {
     await user.keyboard(openMenu);
@@ -222,7 +249,7 @@ test("marking all that fails says so, and so does its undo", async () => {
   const base = createSampleApi();
   let isDown = true;
   const { api, user } = showMain({
-    doneAll: (list) => (isDown ? Promise.reject("storage") : base.doneAll(list)),
+    doneAll: (...args) => (isDown ? Promise.reject("storage") : base.doneAll(...args)),
     undoDoneAll: () => Promise.reject("storage"),
   }, "one_list", base);
   await ready(api);
@@ -240,10 +267,10 @@ test("marking all that fails says so, and so does its undo", async () => {
 });
 
 test("a list never shows the articles of the one before", async () => {
-  const slow = { databases: later<Page>(), query: later<Page>() };
+  const slow = { databases: later<ListPage>(), query: later<ListPage>() };
   const { api } = showMain({
     articlesIn: async (list) =>
-      list.id === "code" ? { items: [card("code")], next: null } : slow[list.id as "query"].promise,
+      list.id === "code" ? { items: [card("code")], next: null, moment: null } : slow[list.id as "query"].promise,
   });
   await ready(api);
   await openList("Programming");
@@ -252,25 +279,25 @@ test("a list never shows the articles of the one before", async () => {
   expect(screen.queryByText("Title code")).toBeNull();
   expect(screen.getByRole("status")).toHaveTextContent("Loading your articles");
   await openList("Query Plan");
-  await act(async () => slow.databases.resolve({ items: [card("databases")], next: null }));
+  await act(async () => slow.databases.resolve({ items: [card("databases")], next: null, moment: null }));
   expect(rows()).toHaveLength(0);
-  await act(async () => slow.query.resolve({ items: [card("query")], next: null }));
+  await act(async () => slow.query.resolve({ items: [card("query")], next: null, moment: null }));
   expect(screen.getByText("Title query")).toBeVisible();
   expect(rows()).toHaveLength(1);
 });
 
 test("a page of the list before is not added to the next one", async () => {
-  const slow = later<Page>();
+  const slow = later<ListPage>();
   const { api } = showMain({
     articlesIn: async (list, cursor) =>
-      cursor ? slow.promise : { items: manyCards(3, `${list.id} `), next: list.id === "code" ? "more" : null },
+      cursor ? slow.promise : { items: manyCards(3, `${list.id} `), next: list.id === "code" ? "more" : null, moment: null },
   });
   await ready(api);
   await openList("Programming");
   await screen.findByText("Title code 0");
   await openList("Databases");
   await screen.findByText("Title databases 0");
-  await act(async () => slow.resolve({ items: [card("late")], next: null }));
+  await act(async () => slow.resolve({ items: [card("late")], next: null, moment: null }));
   expect(rows()).toHaveLength(3);
   expect(screen.queryByText("Title late")).toBeNull();
 });
@@ -296,7 +323,7 @@ test.each([
   ["pt", "Não há mais nada para ler aqui. Os artigos novos aparecem assim que houver."],
 ])("an empty list says so in %s, under its name", async (language, text) => {
   await i18n.changeLanguage(language);
-  showMain({ articlesIn: async () => ({ items: [], next: null }) });
+  showMain({ articlesIn: async () => ({ items: [], next: null, moment: null }) });
   await screen.findAllByRole("listitem");
   await openList("Databases");
   expect(await screen.findByText(text)).toBeVisible();
@@ -305,7 +332,7 @@ test.each([
 
 test("an empty list of a feed that fails says why", async () => {
   const { user } = showMain({
-    articlesIn: async () => ({ items: [], next: null }),
+    articlesIn: async () => ({ items: [], next: null, moment: null }),
     feeds: async () => [feed({ id: "desk", lastError: "server" }), feed({ title: "Other" })],
   });
   await screen.findAllByRole("listitem");
@@ -321,7 +348,7 @@ describe("an empty folder", () => {
     await i18n.changeLanguage(language);
     const base = createSampleApi();
     const feeds = async () => (await base.feeds()).map((feed) => ({ ...feed, lastError: errors[feed.id] ?? null }));
-    const shown = showMain({ articlesIn: async () => ({ items: [], next: null }), feeds }, "one_list", base);
+    const shown = showMain({ articlesIn: async () => ({ items: [], next: null, moment: null }), feeds }, "one_list", base);
     await screen.findAllByRole("listitem");
     await waitFor(() => expect(counts()).not.toBeNull());
     await openList("Databases");

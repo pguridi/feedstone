@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use common::{TestStore, is_not_found, item, url};
 use feedstone_core::extract::metadata::{ArticleDate, Origin};
-use feedstone_core::home::{Cursor, PAGE};
+use feedstone_core::home::{Cursor, Moment, PAGE};
 use feedstone_core::store::{FeedError, FetchState, ListId, NewItem};
 use jiff::civil::date;
 use jiff::{SignedDuration, Timestamp};
@@ -133,7 +133,7 @@ fn a_folder_lists_what_is_in_the_folders_inside_it() {
     t.store.remove_feed(c).unwrap();
     assert_eq!(t.titles(ListId::Folder(outer)), "of-1 of-0");
     is_not_found(t.store.articles_in(ListId::Feed(c), None));
-    is_not_found(t.store.done_all(ListId::Feed(c)));
+    is_not_found(t.store.done_all(ListId::Feed(c), None));
     t.store.remove_folder(inner).unwrap();
     is_not_found(t.store.articles_in(ListId::Folder(inner), None));
     is_not_found(t.store.articles_in(ListId::Folder(a), None));
@@ -197,7 +197,7 @@ fn a_story_is_listed_and_counted_once() {
     assert_eq!(t.all(ListId::Folder(folder)), [both]);
     assert_eq!([b, folder].map(|id| t.unread_in(id)), [1, 1]);
     assert!(!t.store.unread().unwrap().feeds.contains_key(&a));
-    let (_, count) = t.store.done_all(ListId::Feed(b)).unwrap();
+    let (_, count) = t.store.done_all(ListId::Feed(b), None).unwrap();
     assert_eq!(count, 1);
     assert!(t.all(ListId::Folder(folder)).is_empty());
     assert_eq!([b, folder].map(|id| t.unread_in(id)), [0, 0]);
@@ -276,7 +276,7 @@ fn marking_all_as_done_marks_all_pages_and_can_be_undone() {
     t.store.set_done(all[0], true).unwrap();
     t.store.set_saved(all[1], true).unwrap();
     t.store.mark_read(all[2]).unwrap();
-    let (at, count) = t.store.done_all(list).unwrap();
+    let (at, count) = t.store.done_all(list, None).unwrap();
     assert_eq!(count, 239);
     assert!(t.all(list).is_empty());
     assert_eq!(t.all(ListId::Feed(b)).len(), 1);
@@ -303,7 +303,7 @@ fn marking_all_as_done_marks_all_pages_and_can_be_undone() {
     assert_eq!(read.collect::<Vec<_>>(), [all[2]]);
     assert_eq!(
         t.store
-            .done_all(ListId::Folder(t.folder_with(None, "F", &[])))
+            .done_all(ListId::Folder(t.folder_with(None, "F", &[])), None)
             .unwrap()
             .1,
         0
@@ -321,7 +321,7 @@ fn marking_all_as_done_marks_the_article_that_stands_for_a_story() {
             WHERE done_at IS NOT NULL";
         t.sql().query_row(sql, [], |row| row.get(0)).unwrap()
     };
-    let (at, count) = t.store.done_all(ListId::Feed(b)).unwrap();
+    let (at, count) = t.store.done_all(ListId::Feed(b), None).unwrap();
     assert_eq!((count, done()), (1, Some(lead.simple().to_string())));
     assert_eq!([a, b, c].map(|feed| t.unread_in(feed)), [0; 3]);
 
@@ -350,7 +350,7 @@ fn marking_all_as_done_closes_no_story_that_the_list_did_not_show() {
         if is_there_before {
             save_news();
         }
-        let (at, count) = t.store.done_all(ListId::Feed(evil)).unwrap();
+        let (at, count) = t.store.done_all(ListId::Feed(evil), None).unwrap();
         assert_eq!(count, 1);
         let mut moved = dated(evil, "bait", 1);
         moved.link = Some(url("https://news.example/story"));
@@ -366,6 +366,89 @@ fn marking_all_as_done_closes_no_story_that_the_list_did_not_show() {
     }
 }
 
+/// What came after the list was loaded was not on the screen.
+#[test]
+fn marking_all_as_done_leaves_what_came_after_the_list() {
+    let t = TestStore::new();
+    let (a, b, c) = (t.feed("a"), t.feed("b"), t.feed("c"));
+    let folder = ListId::Folder(t.folder_with(None, "F", &[a, b]));
+    let moment = |list| t.store.articles_in(list, None).unwrap().moment;
+    let empty = moment(folder);
+    many(&t, a, "a", 150, 0);
+    let elsewhere = t.created(dated(c, "story", 400));
+    let first = t.store.articles_in(folder, None).unwrap();
+    // The next page belongs to the first one.
+    let next = t.store.articles_in(folder, first.next).unwrap();
+    assert_eq!((next.items.len(), next.moment), (50, None));
+
+    // One is newer, one has an old date, and one makes a story that was there part of the list.
+    many(&t, a, "late", 1, 500);
+    many(&t, b, "early", 1, -5);
+    let joined = story(&t, &[b, c], "story", 400);
+    assert_eq!(joined, elsewhere);
+    // As text it goes to the UI and back.
+    let text = first.moment.unwrap().to_string();
+    let (at, count) = t.store.done_all(folder, text.parse().ok()).unwrap();
+    assert_eq!(count, 150);
+    assert_eq!(t.titles(folder), "late-0 story early-0");
+    assert_eq!(t.store.done_all(folder, empty).unwrap().1, 0);
+    t.store.undo_done_all(at).unwrap();
+    assert_eq!(t.all(folder).len(), 153);
+    // One that was read again has them.
+    assert_eq!(t.store.done_all(folder, moment(folder)).unwrap().1, 153);
+    for wrong in ["", "x", "1_2", "99999999999999999999"] {
+        assert!(wrong.parse::<Moment>().is_err(), "{wrong}");
+    }
+}
+
+/// It is still the story that the list showed.
+#[test]
+fn marking_all_as_done_marks_a_story_that_another_feed_joined_since() {
+    let t = TestStore::new();
+    let (a, b) = (t.feed("a"), t.feed("b"));
+    t.created(dated(a, "one", 1));
+    let folder = ListId::Folder(t.folder_with(None, "F", &[a, b]));
+    let moment = t.store.articles_in(folder, None).unwrap().moment;
+    story(&t, &[b, a], "one", 1);
+    assert_eq!(t.store.done_all(folder, moment).unwrap().1, 1);
+    assert!(t.all(folder).is_empty());
+}
+
+/// The entry is old, but the story that it moved to was never in this list.
+#[test]
+fn marking_all_as_done_closes_no_story_that_an_edit_brought_since() {
+    let t = TestStore::new();
+    let (evil, news) = (t.feed("evil"), t.feed("news"));
+    t.created(dated(evil, "bait", 1));
+    t.created(dated(news, "story", 2));
+    let list = ListId::Feed(evil);
+    let moment = t.store.articles_in(list, None).unwrap().moment;
+    let mut moved = dated(evil, "bait", 1);
+    moved.link = Some(url("https://news.example/story"));
+    t.store.save_item(moved).unwrap();
+    assert_eq!(t.all(list), t.all(ListId::Feed(news)));
+    assert_eq!(t.store.done_all(list, moment).unwrap().1, 0);
+    assert_eq!(t.unread_in(news), 1);
+}
+
+/// When two addresses turn out to be one feed, its list gets the articles of the other one.
+#[test]
+fn marking_all_as_done_leaves_what_another_address_brought_since() {
+    let t = TestStore::new();
+    let old = t.store.add_feed(&url("http://a.example/feed"), "A", None);
+    let new = t.store.add_feed(&url("https://a.example/feed"), "A", None);
+    let (old, new) = (old.unwrap(), new.unwrap());
+    t.created(dated(old, "from-old", 1));
+    t.created(dated(new, "from-new", 2));
+    let list = ListId::Feed(new);
+    let moment = t.store.articles_in(list, None).unwrap().moment;
+    let settled = t.store.settle_address(old, &url("https://a.example/feed"));
+    assert_eq!(settled.unwrap(), new);
+    assert_eq!(t.titles(list), "from-new from-old");
+    assert_eq!(t.store.done_all(list, moment).unwrap().1, 1);
+    assert_eq!(t.titles(list), "from-old");
+}
+
 #[test]
 fn marking_all_as_done_leaves_what_is_too_damaged_to_be_shown() {
     let t = TestStore::new();
@@ -375,7 +458,7 @@ fn marking_all_as_done_leaves_what_is_too_damaged_to_be_shown() {
     t.change("UPDATE article SET sort_date = 'x' WHERE title = 'date'");
     let list = ListId::Feed(feed);
     assert_eq!(t.all(list), [ids[0]]);
-    assert_eq!(t.store.done_all(list).unwrap().1, 1);
+    assert_eq!(t.store.done_all(list, None).unwrap().1, 1);
     // They still count as unread. Whatever repairs them later brings them back.
     assert_eq!(t.unread_in(feed), 2);
     t.change("UPDATE article SET title = 'title' WHERE title = CAST(x'ff' AS TEXT)");
@@ -392,7 +475,7 @@ fn two_that_follow_each_other_are_undone_by_themselves() {
     }
     let mut moments = vec![];
     for feed in &feeds {
-        moments.push(t.store.done_all(ListId::Feed(*feed)).unwrap().0);
+        moments.push(t.store.done_all(ListId::Feed(*feed), None).unwrap().0);
     }
     assert_eq!(moments.iter().collect::<HashSet<_>>().len(), 20);
     // No clock gives such a moment, so nothing else can be done at it.
@@ -438,14 +521,14 @@ fn an_old_article_stays_old_when_all_is_marked_and_undone() {
     let articles = vec![dated(feed, "newest", 9), dated(feed, "older", 5)];
     t.store.save_items(articles, None).unwrap();
     let list = ListId::Feed(feed);
-    let (at, count) = t.store.done_all(list).unwrap();
+    let (at, count) = t.store.done_all(list, None).unwrap();
     assert_eq!(count, 2);
     t.store.undo_done_all(at).unwrap();
     assert_eq!(t.titles(list), "newest older");
     assert_eq!(t.unread_in(feed), 1);
     // A state that sync deleted starts empty.
     t.change("UPDATE item_state SET deleted_at = 'x', saved_at = 'x', read_at = 'x'");
-    t.store.done_all(list).unwrap();
+    t.store.done_all(list, None).unwrap();
     assert!(t.store.saved(None).unwrap().items.is_empty());
 }
 
@@ -601,7 +684,7 @@ fn lists_of_100_000_articles_are_quick() {
     measure("tree", 200, &|| drop(t.store.tree().unwrap()));
     measure("export", 200, &|| drop(t.store.export(false).unwrap()));
     let start = Instant::now();
-    let (at, count) = t.store.done_all(ListId::Folder(outer)).unwrap();
+    let (at, count) = t.store.done_all(ListId::Folder(outer), None).unwrap();
     println!("done_all: {:?} for {count}", start.elapsed());
     assert_eq!(count, 100_000);
     assert!(start.elapsed() < Duration::from_secs(2));

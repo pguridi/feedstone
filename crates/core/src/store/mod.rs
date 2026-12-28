@@ -122,6 +122,7 @@ impl Store {
             "INSERT INTO device (only_row, id) VALUES (1, ?1) ON CONFLICT DO NOTHING",
             [Id(Uuid::now_v7())],
         )?;
+        lists::watch(&conn)?;
         Ok(Store {
             searches: search::Searches::new(open_reader(path)?),
             counts: Mutex::new(open_reader(path)?),

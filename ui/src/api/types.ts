@@ -8,6 +8,12 @@ next: string | null, canShowMore: boolean, };
 
 export type Page = { items: Array<Card>, next: string | null, };
 
+export type ListPage = { items: Array<Card>, next: string | null, 
+/**
+ * What the list stands for, to give to `doneAll`. Only on the first page.
+ */
+moment: string | null, };
+
 export type SearchPage = { items: Array<Card>, next: string | null, 
 /**
  * Whether articles from before are still being indexed, so that some may be missing.

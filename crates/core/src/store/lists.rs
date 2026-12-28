@@ -12,11 +12,39 @@ use super::articles::{ArticleSummary, List, cards, feeds_of};
 use super::forest::Forest;
 use super::home::{start_date, start_id};
 use super::{Id, Json, Store, StoreError, Time, readable};
-use crate::home::{Cursor, PAGE, Page};
+use crate::home::{Cursor, Moment, PAGE, Page};
 
 /// How many articles that are not done are looked at before the feeds are. Nearly every list fills its
 /// page from these.
 const WALK: usize = 2_000;
+
+/// Numbers each article that comes into a list: a new one, one that joins or leaves a story, one
+/// that an edit led elsewhere (see 009), and one that another address of its feed had. In memory, so
+/// only for as long as the store is open.
+const WATCH: &str = "
+    CREATE TEMP TABLE arrival (number INTEGER PRIMARY KEY, article_id BLOB NOT NULL) STRICT;
+    CREATE INDEX temp.arrival_by_article ON arrival (article_id, number);
+    CREATE TEMP TRIGGER article_came AFTER INSERT ON main.article BEGIN
+        INSERT INTO arrival (article_id) VALUES (new.id);
+    END;
+    CREATE TEMP TRIGGER article_joined AFTER UPDATE OF lead_id ON main.article
+    WHEN new.lead_id IS NOT old.lead_id BEGIN
+        INSERT INTO arrival (article_id) VALUES (new.id);
+    END;
+    CREATE TEMP TRIGGER article_edited AFTER UPDATE OF page_key ON main.article
+    WHEN new.page_key IS NOT old.page_key AND ltrim(new.page_key, '?') LIKE '!%' BEGIN
+        INSERT INTO arrival (article_id) VALUES (new.id);
+    END;
+    CREATE TEMP TRIGGER article_moved AFTER UPDATE OF feed_id ON main.item
+    WHEN new.feed_id IS NOT old.feed_id BEGIN
+        INSERT INTO arrival (article_id) VALUES (new.article_id);
+    END;";
+
+/// Starts to number what comes into the lists through this connection, which is the one that writes.
+pub(super) fn watch(conn: &Connection) -> rusqlite::Result<()> {
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    conn.execute_batch(WATCH)
+}
 
 /// What a list shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -32,26 +60,41 @@ impl Store {
     pub fn articles_in(&self, list: ListId, cursor: Option<Cursor>) -> Result<Page, StoreError> {
         let conn = self.conn();
         let feeds = feeds_in(&conn, list)?;
+        let moment = match cursor {
+            None => Some(now(&conn)?),
+            Some(_) => None,
+        };
         // The extra one tells that there is a next page.
         let most = PAGE as usize + 1;
         let mut found = match walk(&conn, &feeds, cursor, most)? {
             Some(found) => found,
-            None => from_feeds(&conn, &feeds, cursor, most)?,
+            None => from_feeds(&conn, &feeds, None, cursor, most)?,
         };
         let has_next = found.len() == most;
         found.truncate(PAGE as usize);
         let next = found.last().filter(|_| has_next).copied();
         let (items, skipped) = cards_of(&conn, &found)?;
         self.skipped_articles.store(skipped, Ordering::Relaxed);
-        Ok(Page { items, next })
+        Ok(Page {
+            items,
+            next,
+            moment,
+        })
     }
 
-    /// Marks all that is in a list as done at one moment, which `undo_done_all` takes back. Also tells
-    /// how many articles that were.
-    pub fn done_all(&self, list: ListId) -> Result<(Timestamp, u32), StoreError> {
+    /// Marks all that is in a list as done at one time, which `undo_done_all` takes back. Also tells
+    /// how many articles that were. What came into the list after `seen` stays open, because the user
+    /// did not see it. `None` is for a list that was not shown: all that it has now.
+    ///
+    /// Known limit: a feed or folder that was moved into the folder since counts as seen.
+    pub fn done_all(
+        &self,
+        list: ListId,
+        seen: Option<Moment>,
+    ) -> Result<(Timestamp, u32), StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let found = from_feeds(&tx, &feeds_in(&tx, list)?, None, usize::MAX)?;
+        let found = from_feeds(&tx, &feeds_in(&tx, list)?, seen, None, usize::MAX)?;
         // Not what is too damaged to be shown: nobody finished that.
         let found = cards_of(&tx, &found)?.0;
         let at = unused_moment(&tx, Timestamp::now())?;
@@ -133,11 +176,19 @@ fn walk(
     Ok(None)
 }
 
-/// The next articles of these feeds, from all that the feeds have. One query together with the cards
-/// would take many times as long.
+/// The moment of a list that is read now.
+fn now(conn: &Connection) -> rusqlite::Result<Moment> {
+    conn.prepare_cached("SELECT ifnull(max(number), 0) FROM arrival")?
+        .query_row([], |row| row.get(0).map(Moment))
+}
+
+/// The next articles of these feeds, from all that the feeds have. With `seen`, only stories that one
+/// of these feeds had in the list by then. One query together with the cards would take many times as
+/// long.
 fn from_feeds(
     conn: &Connection,
     feeds: &HashSet<Uuid>,
+    seen: Option<Moment>,
     cursor: Option<Cursor>,
     most: usize,
 ) -> rusqlite::Result<Vec<Cursor>> {
@@ -149,6 +200,9 @@ fn from_feeds(
                  FROM json_each(?3) AS feed
                  CROSS JOIN item ON item.feed_id = unhex(feed.value)
                  CROSS JOIN article AS member ON member.id = item.article_id
+                 WHERE ?4 IS NULL OR NOT EXISTS (
+                     SELECT 1 FROM arrival WHERE article_id = member.id AND number > ?4
+                 )
              )
              AND (sort_date, id) < (coalesce(?1, x''), coalesce(?2, x''))
              AND NOT EXISTS (
@@ -158,7 +212,13 @@ fn from_feeds(
          ORDER BY sort_date DESC, id DESC",
     )?;
     let feeds: Vec<_> = feeds.iter().map(|feed| feed.simple().to_string()).collect();
-    let mut rows = statement.query(params![start_date(cursor), start_id(cursor), Json(feeds)])?;
+    let seen = seen.map(|Moment(number)| number);
+    let mut rows = statement.query(params![
+        start_date(cursor),
+        start_id(cursor),
+        Json(feeds),
+        seen
+    ])?;
     let mut found = vec![];
     while found.len() < most
         && let Some(row) = rows.next()?

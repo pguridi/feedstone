@@ -327,7 +327,8 @@ export function createSampleApi(
     restoreFolder: (id) => changeFolders(() => folders.restoreFolder(id)),
     articlesIn: async (list, cursor) => {
       const inside = feedsIn(list);
-      return page(cursor, (item) => isListedIn(item, inside));
+      // No article arrives here later, so one moment is enough.
+      return { ...page(cursor, (item) => isListedIn(item, inside)), moment: cursor === null ? "0" : null };
     },
     doneAll: async (list) => {
       const done = listedIn(feedsIn(list));

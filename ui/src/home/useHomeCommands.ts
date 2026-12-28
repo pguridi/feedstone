@@ -68,14 +68,15 @@ export function useHomeCommands(
     }
   }
 
-  /** For any list, also one that is not shown. */
+  /** For any list. What came into the list on the screen after it was loaded stays. */
   const markAllDone = useStable(async (list: ListId) => {
     const key = keyOf(list);
     if (marking.includes(key)) return;
-    if (openList && keyOf(openList) === key) selection.close();
+    const isShown = openList !== null && keyOf(openList) === key;
+    if (isShown) selection.close();
     setMarking((all) => [...all, key]);
     try {
-      const { at, count } = await api.doneAll(list);
+      const { at, count } = await api.doneAll(list, isShown ? articles.moment : null);
       if (count === 0) tell(t("home.all_done_none"));
       else offerUndo(t("home.all_done", { count }), () => api.undoDoneAll(at).then(() => reload({ isStale: true })));
       await reload({ isStale: true });

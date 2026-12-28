@@ -112,7 +112,7 @@ fn commands_that_are_not_built_yet_answer_unknown() {
         ("remove_folder", json!({ "id": id })),
         ("restore_folder", json!({ "id": id })),
         ("articles_in", json!({ "list": folder, "cursor": null })),
-        ("done_all", json!({ "list": feed })),
+        ("done_all", json!({ "list": feed, "moment": null })),
         ("undo_done_all", json!({ "at": "2026-12-27T00:00:00Z" })),
         ("rename_feed", json!({ "id": id, "name": null })),
     ] {

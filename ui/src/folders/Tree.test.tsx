@@ -103,7 +103,7 @@ describe("the rows", () => {
   });
 
   test("the row of a list that was opened elsewhere comes into view", async () => {
-    const articlesIn = async () => ({ items: [card("x")], next: null });
+    const articlesIn = async () => ({ items: [card("x")], next: null, moment: null });
     const { user } = await show({ ...manyFeeds(500), articlesIn });
     await user.click(goFeeds());
     const main = within(await screen.findByRole("tree", { name: "Your feeds" }));
@@ -566,7 +566,7 @@ test("the store that announces nothing shows a changed tree all the same", async
 
 test("the list of a folder without a name has the title that the tree gives it", async () => {
   const folders = async (): Promise<TreeNode[]> => [{ type: "folder", id: "none", name: " ", children: [] }];
-  const { user } = await show({ folders, articlesIn: async () => ({ items: [card("x")], next: null }) });
+  const { user } = await show({ folders, articlesIn: async () => ({ items: [card("x")], next: null, moment: null }) });
   await user.click(await row("Untitled"));
   await waitFor(() => expect(title()).toHaveTextContent("Untitled"));
 });

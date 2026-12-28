@@ -248,14 +248,14 @@ test("a list has the articles of a feed or a folder, and its counts agree", asyn
   expect(own.items.every((card) => card.feeds.includes(feed.id))).toBe(true);
   expect(unread.feeds[feed.id]).toBe(own.items.length);
 
-  const { at, count } = await api.doneAll(list);
+  const { at, count } = await api.doneAll(list, null);
   expect(count).toBe(items.length);
   expect((await api.articlesIn(list, null)).items).toEqual([]);
   expect((await api.unread()).folders[folder.id]).toBe(0);
   await api.undoDoneAll(at);
   expect(cardsOf(await api.articlesIn(list, null))).toEqual(cardsOf({ items }));
   await expect(api.articlesIn({ type: "feed", id: "nothing" }, null)).rejects.toBe("not_found");
-  await expect(api.doneAll({ type: "folder", id: "nothing" })).rejects.toBe("not_found");
+  await expect(api.doneAll({ type: "folder", id: "nothing" }, null)).rejects.toBe("not_found");
 });
 
 test("search finds words in titles and texts, also in what is done", async () => {

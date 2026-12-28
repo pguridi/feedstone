@@ -55,7 +55,7 @@ The design leaves these open. Each is the simplest that works. None stops Task 1
 | 14 | Things are moved with a menu and with Option and the arrow keys | Dragging as well, which needs a library and still a way without a mouse |
 | 15 | Importing adds and never moves: a folder with the same name in the same place is used again, and what is there keeps its place | Put each import in a new folder, so that a second import doubles everything |
 | 16 | The fixed intervals are 15 and 30 minutes, 1, 3, 12 and 24 hours | Any number of minutes, which needs a field and its errors |
-| 17 | "Mark all as done" also marks what arrived after the list was shown | Leave out what came in the last seconds, which needs the time of the list in each call |
+| 17 | "Mark all as done" leaves what came into the list after it was loaded: the first page tells its moment, and the UI gives it back. For a list that is not on the screen, it marks all that is there | Mark that too |
 
 ## Sources: is access allowed, free and without a key?
 
@@ -316,8 +316,8 @@ impl Store {
     pub fn restore_folder(&self, removed: &RemovedFolder) -> Result<(), StoreError>;
     pub fn articles_in(&self, list: ListId, cursor: Option<Cursor>) -> Result<Page, StoreError>;
     pub fn unread(&self) -> Result<Unread, StoreError>;
-    /// Marks all that is in a list as done at one moment, which `undo_done_all` takes back.
-    pub fn done_all(&self, list: ListId) -> Result<(Timestamp, u32), StoreError>;
+    /// Marks all that is in a list as done at one time, which `undo_done_all` takes back. What came after `seen` stays.
+    pub fn done_all(&self, list: ListId, seen: Option<Moment>) -> Result<(Timestamp, u32), StoreError>;
     pub fn undo_done_all(&self, at: Timestamp) -> Result<(), StoreError>;
     pub fn set_feed_name(&self, id: Uuid, name: Option<&str>) -> Result<(), StoreError>;    // `None`: the feed's own title
     /// The feed answered from another spelling of its address. Gives the feed that has it now.
@@ -426,8 +426,8 @@ moveNode(id: string, folder: string | null, before: string | null): Promise<void
 removePlace(id: string): Promise<void>;
 removeFolder(id: string): Promise<void>;
 restoreFolder(id: string): Promise<void>;                 // `not_found` after the app was closed
-articlesIn(list: ListId, cursor: string | null): Promise<Page>;   // { type: "folder" | "feed", id }
-doneAll(list: ListId): Promise<{ at: string; count: number }>;
+articlesIn(list: ListId, cursor: string | null): Promise<ListPage>;   // { type: "folder" | "feed", id }. Its first page has a `moment`
+doneAll(list: ListId, moment: string | null): Promise<{ at: string; count: number }>;
 undoDoneAll(at: string): Promise<void>;
 renameFeed(id: string, name: string | null): Promise<void>;
 unread(): Promise<{ feeds: Record<string, number>; folders: Record<string, number>; unchecked: number }>;
@@ -849,6 +849,7 @@ pub(super) fn run_between(after: Option<&str>, before: Option<&str>, count: usiz
 - What stands in a folder that sync deleted keeps its position, now among those of the top level.
 - The lists: a feed that is not followed, and an unknown folder, are `NotFound`.
 - `done_all` uses a moment that no clock of Windows or macOS gives, because `undo_done_all` knows its articles only by that.
+- The moment of a list is a number, not a time: triggers in memory number each article that is new, joins or leaves a story, is led elsewhere by an edit, or comes from another address of its feed. A clock can stand still for 16 ms or go back. It holds until the store is closed. A feed that the user moves into the folder meanwhile counts as seen.
 - `done_all` leaves out what is too damaged for the list to show, and does not tell it in its number. `unread` still counts it, because looking at each card would take too long there.
 - An export leaves nothing out because of its size, because other readers may take it. It can be larger than `opml::MAX_FILE`, which the app sees by the length of the text.
 - An export has no name for a feed without one and without a title, instead of the host: importing it would make that its name for ever.

@@ -155,7 +155,11 @@ fn find(
         PAGE,
         List::Other,
     )?;
-    Ok(Page { items, next })
+    Ok(Page {
+        items,
+        next,
+        moment: None,
+    })
 }
 
 /// The IDs of the articles of one page, in hexadecimal, and where the next page starts.

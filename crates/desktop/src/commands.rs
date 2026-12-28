@@ -10,8 +10,9 @@ use tauri::{AppHandle, Runtime, State};
 
 use crate::{
     api::{
-        ArticleView, DoneAll, ErrorCode, ExportReport, FeedInfo, Home, ImportReport, ListId, Page,
-        Podcast, SearchPage, StarterTopic, TreeNode, Unread, UpdateError, UpdateInfo,
+        ArticleView, DoneAll, ErrorCode, ExportReport, FeedInfo, Home, ImportReport, ListId,
+        ListPage, Page, Podcast, SearchPage, StarterTopic, TreeNode, Unread, UpdateError,
+        UpdateInfo,
     },
     backend::{backend, local_day, parse_id},
     menu,
@@ -257,13 +258,13 @@ pub fn restore_folder(id: String) -> Answer<()> {
 }
 
 #[tauri::command(async)]
-pub fn articles_in(list: ListId, cursor: Option<String>) -> Answer<Page> {
+pub fn articles_in(list: ListId, cursor: Option<String>) -> Answer<ListPage> {
     not_yet((list, cursor))
 }
 
 #[tauri::command(async)]
-pub fn done_all(list: ListId) -> Answer<DoneAll> {
-    not_yet(list)
+pub fn done_all(list: ListId, moment: Option<String>) -> Answer<DoneAll> {
+    not_yet((list, moment))
 }
 
 #[tauri::command(async)]

@@ -2,7 +2,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { sampleApi } from "./sample";
 import { tauriApi } from "./tauri";
 import type {
-  ArticleView, DoneAll, ExportReport, FeedInfo, Home, ImportReport, Interval, ListId, Page, Podcast,
+  ArticleView, DoneAll, ExportReport, FeedInfo, Home, ImportReport, Interval, ListId, ListPage, Page, Podcast,
   ReadingLanguage, SearchPage, Settings as StoredSettings, StarterTopic, TreeNode, Unread, UpdateInfo,
 } from "./types";
 
@@ -67,8 +67,12 @@ export interface Api {
   removeFolder(id: string): Promise<void>;
   /** `not_found` after the app was closed. */
   restoreFolder(id: string): Promise<void>;
-  articlesIn(list: ListId, cursor: string | null): Promise<Page>;
-  doneAll(list: ListId): Promise<DoneAll>;
+  articlesIn(list: ListId, cursor: string | null): Promise<ListPage>;
+  /**
+   * `moment` is that of the list as the user sees it: what came later stays. `null` marks all that
+   * the list has now.
+   */
+  doneAll(list: ListId, moment: string | null): Promise<DoneAll>;
   /** `at` is what `doneAll` answered. */
   undoDoneAll(at: string): Promise<void>;
   refresh(): Promise<void>;

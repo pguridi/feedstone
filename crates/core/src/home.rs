@@ -32,7 +32,14 @@ pub struct Page {
     pub items: Vec<ArticleSummary>,
     /// Where the next page starts. `None` on the last one.
     pub next: Option<Cursor>,
+    /// What the first page of `articles_in` stands for, to give to `done_all`. `None` otherwise.
+    pub moment: Option<Moment>,
 }
+
+/// How far the arrivals of articles in lists had got. As text it can go to the UI and back. It holds
+/// until the store is closed. No time, because a clock can stand still or go back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Moment(pub(crate) i64);
 
 /// Why an article is in Priority. A pick stays when its reason is gone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,7 +59,7 @@ pub struct Cursor {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("not a place in a list")]
+#[error("not a place or moment of a list")]
 pub struct InvalidCursor;
 
 impl fmt::Display for Cursor {
@@ -70,6 +77,20 @@ impl FromStr for Cursor {
             sort_date: sort_date.parse().map_err(|_| InvalidCursor)?,
             id: id.parse().map_err(|_| InvalidCursor)?,
         })
+    }
+}
+
+impl fmt::Display for Moment {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl FromStr for Moment {
+    type Err = InvalidCursor;
+
+    fn from_str(text: &str) -> Result<Self, InvalidCursor> {
+        text.parse().map(Moment).map_err(|_| InvalidCursor)
     }
 }
 
