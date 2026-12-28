@@ -1443,10 +1443,15 @@ fn keep_saved_page(
     if !is_saved(tx, id)? {
         return Ok(false);
     }
+    // An older version of the app may not have stored the entry. The link is still the old one, and after
+    // this edit nobody could tell where the page is from.
+    let link = merge::link(tx, id)?.as_ref().map(normalize_link);
     tx.prepare_cached(
-        "UPDATE article_content SET feed_version = ?3 WHERE article_id = ?1 AND source = ?2",
+        "UPDATE article_content
+         SET feed_version = ?3, entry = coalesce(entry, json_object('link', ?4))
+         WHERE article_id = ?1 AND source = ?2",
     )?
-    .execute(params![Id(id), ContentSource::Page, fingerprint])?;
+    .execute(params![Id(id), ContentSource::Page, fingerprint, link])?;
     Ok(true)
 }
 
