@@ -822,10 +822,10 @@ impl Asker<'_> {
         link: &Url,
         started: &FetchState,
         answer: Response,
-        turn: Turn<'_>,
+        mut turn: Turn<'_>,
     ) -> Result<Refresh, PipelineError> {
         let answer = Arc::new(successful(answer)?);
-        let parsed = self.read(link, &answer).await?;
+        let parsed = self.read(link, &answer, &mut turn).await?;
         // Without more to ask, the place in the refresh is held until all is saved.
         let (parsed, _turn) = self.add_more(link, parsed, turn).await;
         let settled = blocking(|| self.store.settle_address(feed, &answer.final_url))?;
