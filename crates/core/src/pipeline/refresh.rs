@@ -1,6 +1,6 @@
 //! Fetching a feed again, and when.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -233,13 +233,17 @@ impl Refresher {
             is_online |= asks.reached.is_some_and(|time| is_recent(time, now));
             if !is_online {
                 let start = Instant::now();
-                let probes = blocking(|| self.probes(asked, &asks))?;
-                let probed = self
-                    .ask(probes, start, &mut asks, &mut teller, clicked)
-                    .await;
-                is_online = probed.iter().any(|probe| probe.reached);
-                if !is_online {
-                    unreached.extend(probed.into_iter().map(|probe| (probe.feed, start)));
+                if let Some(probes) = blocking(|| self.probes(asked, &asks))? {
+                    let probed = self
+                        .ask(probes, start, &mut asks, &mut teller, clicked)
+                        .await;
+                    is_online = probed.iter().any(|probe| probe.reached);
+                    if !is_online {
+                        unreached.extend(probed.into_iter().map(|probe| (probe.feed, start)));
+                    }
+                } else {
+                    // Otherwise a dead feed would be asked every 5 minutes until a pause ends.
+                    is_online = !blocking(|| self.failed_together(&unreached))?;
                 }
             }
             blocking(|| {
@@ -298,7 +302,10 @@ impl Refresher {
     ) -> Result<Round, StoreError> {
         let now = Timestamp::now();
         let (mut first, mut again, mut others) = (Vec::new(), Vec::new(), Vec::new());
-        for (feed, state) in self.unpaused(now, which.clicked(asked))? {
+        for (feed, state) in self.states()? {
+            if !self.is_free(&feed, &state, now, which.clicked(asked)) {
+                continue;
+            }
             let (is_due, has_worked) = (is_due(&state, now), has_worked(&state));
             if which == Which::Due && !is_due {
                 continue;
@@ -342,29 +349,56 @@ impl Refresher {
         })
     }
 
-    /// Some feeds that worked and are not due.
-    fn probes(&self, asked: Instant, asks: &Asks) -> Result<Vec<Uuid>, StoreError> {
-        let feeds = self.unpaused(Timestamp::now(), None)?.into_iter();
-        let feeds = feeds.filter(|(feed, _)| asks.is_left(feed.id, asked));
-        let worked = feeds.filter(|(_, state)| state.last_error.is_none());
-        Ok(worked.take(PROBES).map(|(feed, _)| feed.id).collect())
+    /// Some feeds that worked and are not due. `None` when there are such feeds, but nobody may be
+    /// asked, because each wants a pause.
+    fn probes(&self, asked: Instant, asks: &Asks) -> Result<Option<Vec<Uuid>>, StoreError> {
+        let now = Timestamp::now();
+        let worked = self
+            .states()?
+            .filter(|(feed, state)| asks.is_left(feed.id, asked) && state.last_error.is_none());
+        let worked: Vec<_> = worked.collect();
+        let free = worked
+            .iter()
+            .filter(|(feed, state)| self.is_free(feed, state, now, None));
+        let probes: Vec<_> = free.take(PROBES).map(|(feed, _)| feed.id).collect();
+        Ok((worked.is_empty() || !probes.is_empty()).then_some(probes))
     }
 
-    /// The feeds that want no pause, and whose host wants none: see `Pace::is_paused`.
-    fn unpaused(
-        &self,
-        now: Timestamp,
-        clicked: Option<Instant>,
-    ) -> Result<Vec<(Feed, FetchState)>, StoreError> {
-        let feeds = self.store.feeds()?.into_iter().map(|feed| {
+    /// Whether feeds on several hosts that had worked cannot be reached now: rather this computer is
+    /// offline than all of them. `unreached` are those of this refresh. The failures of others were
+    /// taken back a few minutes ago, for the same reason.
+    fn failed_together(&self, unreached: &HashMap<Uuid, Instant>) -> Result<bool, StoreError> {
+        let failed = self.states()?.filter(|(feed, state)| {
+            let is_new = unreached.contains_key(&feed.id);
+            let before = FetchState {
+                failures: state.failures.saturating_sub(u32::from(is_new)),
+                ..state.clone()
+            };
+            let error = before.last_error;
+            has_worked(&before) && matches!(error, Some(FeedError::Network | FeedError::Timeout))
+        });
+        let hosts: HashSet<_> = failed.map(|(feed, _)| Host::of(&feed.url)).collect();
+        Ok(hosts.len() > 1)
+    }
+
+    /// Each feed that is followed, with its state.
+    fn states(&self) -> Result<impl Iterator<Item = (Feed, FetchState)>, StoreError> {
+        Ok(self.store.feeds()?.into_iter().map(|feed| {
             // A state that cannot be read must not keep a feed from being asked.
             let state = self.store.fetch_state(feed.id).unwrap_or_default();
             (feed, state)
-        });
-        let is_free = |(feed, state): &(Feed, FetchState)| {
-            !is_paused(state, now) && !self.pace.is_paused(&feed.url, clicked)
-        };
-        Ok(feeds.filter(is_free).collect())
+        }))
+    }
+
+    /// Whether a feed wants no pause, and its host wants none: see `Pace::is_paused`.
+    fn is_free(
+        &self,
+        feed: &Feed,
+        state: &FetchState,
+        now: Timestamp,
+        clicked: Option<Instant>,
+    ) -> bool {
+        !is_paused(state, now) && !self.pace.is_paused(&feed.url, clicked)
     }
 
     /// Asks for these feeds, a few at once. One that panics stops no other, and is left out.

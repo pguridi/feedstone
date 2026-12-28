@@ -21,6 +21,7 @@ use super::{Id, Link, StoreError, home, or_missing, readable, search, states};
 use crate::extract::metadata::{
     Metadata, has_own_fragment, is_home, is_on_site, same_owner, same_page, story_key, value,
 };
+use crate::sources::is_service;
 
 /// How the content of an article is shown for its group. Whoever may be false never has the last
 /// word: any feed can link to a newspaper's article and give another text for it.
@@ -77,18 +78,22 @@ pub(super) fn members(conn: &Connection, lead: Uuid) -> rusqlite::Result<Vec<Uui
     .collect()
 }
 
+/// The last place in the list of `choose`.
+const LEAD: u8 = 5;
+
 /// Chooses whose content a group shows: the first of these that there is, and the oldest of several.
 /// 1. an article from the site of the story, with the full text or a loaded page;
 /// 2. any article with a loaded page, for the page alone;
 /// 3. one from the site of the story, with an excerpt;
-/// 4. the lead.
+/// 4. one that a service such as Medium wrote, because no page may come, and the lead can be empty;
+/// 5. the lead.
 ///
 /// An article without a group is shown as its feed gives it. `members` are those of the lead.
 pub(super) fn choose(conn: &Connection, lead: Uuid, members: &[Uuid]) -> rusqlite::Result<Shown> {
     if members.len() < 2 {
         return Ok(Shown::alone(lead));
     }
-    let mut best = (4, lead);
+    let mut best = (LEAD, lead);
     if let Some(key) = key_of(conn, members)? {
         for member in members {
             let rank = rank(conn, *member, &key)?;
@@ -116,7 +121,7 @@ pub(super) fn stored_choice(
     let article = shown(conn, lead)?;
     let rank = match key_of(conn, members)? {
         Some(key) => rank(conn, article, &key)?,
-        None => 4,
+        None => LEAD,
     };
     Ok(Shown {
         article,
@@ -136,7 +141,8 @@ fn how(rank: u8) -> Use {
 /// never counts, only who answered.
 fn rank(conn: &Connection, article: Uuid, key: &str) -> rusqlite::Result<u8> {
     let has_page = page_address(conn, article)?.is_some_and(|address| is_on_site(key, &address));
-    let is_own = is_from_site(conn, article, key)?;
+    let origin = feed_origin(conn, article)?;
+    let is_own = origin.as_ref().is_some_and(|site| is_on_site(key, site));
     let is_excerpt = conn
         .prepare_cached(
             "SELECT is_excerpt FROM article_content WHERE article_id = ?1 AND source = ?2",
@@ -149,7 +155,8 @@ fn rank(conn: &Connection, article: Uuid, key: &str) -> rusqlite::Result<u8> {
         (true, false) if !is_excerpt => 1,
         (false, true) => 2,
         (true, false) => 3,
-        (false, false) => 4,
+        (false, false) if origin.is_some_and(|site| is_service(&site, key)) => 4,
+        (false, false) => LEAD,
     })
 }
 
@@ -182,7 +189,9 @@ fn followed_page(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<(U
 }
 
 /// Whether an article may say that no page is loaded for its group. Any feed can say so, and a hostile
-/// one would keep the page away that shows how false its text is. Alone, that is only about itself.
+/// one would keep the page away that shows how false its text is. So only a feed of the story's own
+/// site may, or one that a service wrote: the feed of a publication on Medium with a domain of its own
+/// answers from Medium. Alone, that is only about itself.
 pub(super) fn may_forbid_pages(
     conn: &Connection,
     article: Uuid,
@@ -191,20 +200,26 @@ pub(super) fn may_forbid_pages(
     if members.len() < 2 {
         return Ok(true);
     }
-    match key_of(conn, members)? {
-        Some(key) => is_from_site(conn, article, &key),
-        None => Ok(false),
-    }
+    let Some(key) = key_of(conn, members)? else {
+        return Ok(false);
+    };
+    let origin = feed_origin(conn, article)?;
+    Ok(origin.is_some_and(|origin| is_on_site(&key, &origin) || is_service(&origin, &key)))
 }
 
 /// Whether the feed's text of an article came from the site of the page with this key.
 fn is_from_site(conn: &Connection, article: Uuid, key: &str) -> rusqlite::Result<bool> {
-    let stored = origin(conn, article, ContentSource::Feed)?;
-    let origin = match feed_of(conn, article)? {
-        Some(feed) => origin_or_own(conn, feed, stored)?,
-        None => stored,
-    };
+    let origin = feed_origin(conn, article)?;
     Ok(origin.is_some_and(|origin| is_on_site(key, &origin)))
+}
+
+/// The site that the feed's text of an article came from, if that is known.
+fn feed_origin(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<Url>> {
+    let stored = origin(conn, article, ContentSource::Feed)?;
+    match feed_of(conn, article)? {
+        Some(feed) => origin_or_own(conn, feed, stored),
+        None => Ok(stored),
+    }
 }
 
 /// The one rule for what "read" and "done" of an article mean for the story with this key: they pass to

@@ -13,7 +13,7 @@ use feedstone_core::blocks::{Block, BlockKind, Inline, plain_text};
 use feedstone_core::extract::metadata::Origin;
 use feedstone_core::fetch::{Fetcher, Response};
 use feedstone_core::home::Page;
-use feedstone_core::pipeline::{Pace, Refresher, Which, load_full, needs_page, subscribe};
+use feedstone_core::pipeline::{Pace, Refresher, Which, load_full, subscribe};
 use feedstone_core::search::Query;
 use feedstone_core::settings::{Interval, ReadingLanguage, Settings, in_use};
 use feedstone_core::sources::{
@@ -549,15 +549,6 @@ fn unread_articles_are_counted_for_each_feed() {
 }
 
 // What later tasks fill. Whoever fills it removes the test of their task.
-
-#[test]
-fn until_task_6_the_choice_of_full_pages_changes_nothing() {
-    let t = TestStore::new();
-    let feed = t.feed("a");
-    let id = t.created(item(feed, "one"));
-    t.store.set_feed_full_page(feed, true).unwrap();
-    assert!(!needs_page(&t.store.article(id).unwrap().unwrap()));
-}
 
 #[test]
 fn until_task_9_there_are_no_folders_and_lists() {
