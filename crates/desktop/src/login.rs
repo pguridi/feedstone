@@ -276,8 +276,8 @@ mod macos {
             };
             let is_moved = program_of(&content).is_some_and(|program| {
                 // Not when it only cannot be looked at now.
-                let is_gone = matches!(Path::new(program).try_exists(), Ok(false));
-                content == self.content(program) && is_gone
+                content == self.content(program)
+                    && matches!(Path::new(program).try_exists(), Ok(false))
             });
             // A link was made by the user.
             if is_moved && !self.file().is_symlink() && !self.is_passing() {

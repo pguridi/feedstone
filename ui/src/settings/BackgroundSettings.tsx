@@ -46,8 +46,8 @@ function useLogin() {
   /** Undefined until it is known, and where the app cannot do it. */
   const [isOn, setIsOn] = useState<boolean>();
   const [failure, setFailure] = useState<"login_failed" | "login_move">();
+  /** While a change is under way, nothing else is asked. */
   const isBusy = useRef(false);
-
   /** Counts the changes, so that an answer from before one is not shown. */
   const changes = useRef(0);
 
