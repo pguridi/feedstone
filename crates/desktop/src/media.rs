@@ -22,9 +22,6 @@ use crate::{
 
 /// Adds the address scheme to the app.
 pub fn serve<R: Runtime>(builder: Builder<R>) -> Builder<R> {
-    let builder = builder.on_page_load(|webview, page| {
-        page_loads(webview.app_handle(), webview.label(), page.event());
-    });
     builder.register_asynchronous_uri_scheme_protocol(
         "feedstone-media",
         |context, request, responder| {
@@ -37,9 +34,9 @@ pub fn serve<R: Runtime>(builder: Builder<R>) -> Builder<R> {
     )
 }
 
-/// A page that starts has no player yet, so what the one before it read ends.
-fn page_loads<R: Runtime>(app: &AppHandle<R>, window: &str, event: PageLoadEvent) {
-    if window == MAIN && matches!(event, PageLoadEvent::Started) {
+/// A page that starts in the main window has no player yet, so what the one before it read ends.
+pub fn page_loads<R: Runtime>(app: &AppHandle<R>, event: PageLoadEvent) {
+    if matches!(event, PageLoadEvent::Started) {
         app.state::<Connection>().media.close_all();
     }
 }
@@ -696,10 +693,9 @@ mod tests {
         let [open, given] = [0; 2].map(|_| setup.media().next_load());
         let app = setup.app.handle();
         assert_part(&setup.get(open, &episode, "bytes=0-1").await, 0, 1, "open");
-        page_loads(app, "other", PageLoadEvent::Started);
-        page_loads(app, "main", PageLoadEvent::Finished);
+        page_loads(app, PageLoadEvent::Finished);
         assert_part(&setup.get(open, &episode, "bytes=2-3").await, 2, 3, "on");
-        page_loads(app, "main", PageLoadEvent::Started);
+        page_loads(app, PageLoadEvent::Started);
         for load in [open, given] {
             assert_empty(&setup.get(load, &episode, "bytes=0-1").await, 404, "old");
         }

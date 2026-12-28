@@ -801,7 +801,6 @@ async fn a_movie_that_begins_like_sound_is_refused() {
 #[tokio::test]
 async fn a_file_that_names_another_is_not_read_any_more() {
     let mut file = sound(3 * CHUNK);
-    file[..12].copy_from_slice(b"\0\0\0\x10ftypisom");
     file[CHUNK..CHUNK + THERE.len()].copy_from_slice(THERE);
     let file = File::new(file, None);
     let server = serving(file.clone()).await;

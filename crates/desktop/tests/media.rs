@@ -224,9 +224,14 @@ mod macos {
             )
         }
 
-        fn an_episode_plays_and_seeks(&self, page: &Page) {
+        /// The same for the episode.
+        fn episode(&self, page: &Page) -> String {
             let view = self.view(page);
-            page.open(&self.address(page, "episode", &view["episode"]["hash"]));
+            self.address(page, "episode", &view["episode"]["hash"])
+        }
+
+        fn an_episode_plays_and_seeks(&self, page: &Page) {
+            page.open(&self.episode(page));
             page.until("the length is known", "player.readyState >= 1");
             let length = page.ask("player.duration").as_f64().unwrap();
             assert!((length - SECONDS as f64).abs() < 0.5, "{length}");
@@ -244,18 +249,17 @@ mod macos {
         }
 
         fn a_new_page_ends_the_old_loads(&self, page: &Page) {
-            let view = self.view(page);
-            let address = self.address(page, "episode", &view["episode"]["hash"]);
+            let address = self.episode(page);
             page.open(&address);
             page.until("it is open", "player.readyState >= 1");
             // Given out, but not used.
-            let unused = self.address(page, "episode", &view["episode"]["hash"]);
+            let unused = self.episode(page);
             page.go_to("/new");
             for old in [address, unused] {
                 page.open(&old);
                 page.until("the old load is refused", "player.error !== null");
             }
-            page.open(&self.address(page, "episode", &view["episode"]["hash"]));
+            page.open(&self.episode(page));
             page.until("a new load works", "player.readyState >= 1");
             println!("test a_new_page_ends_the_old_loads ... ok");
         }

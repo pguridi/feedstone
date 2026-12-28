@@ -231,21 +231,17 @@ impl Media {
     pub fn close(&self, load: u64) {
         let mut opened = lock(&self.opened);
         if self.may_be_used(&opened, load) {
-            self.end(&mut opened, load);
+            self.shared.first.send_replace(load + 1);
+            opened.file = None;
+            opened.problem = None;
         }
     }
 
     /// Ends every load that was given out, for a page that begins anew and knows none of them.
     pub fn close_all(&self) {
-        let mut opened = lock(&self.opened);
-        let last = opened.given;
-        self.end(&mut opened, last);
-    }
-
-    fn end(&self, opened: &mut Opened, load: u64) {
-        self.shared.first.send_replace(load + 1);
-        opened.file = None;
-        opened.problem = None;
+        // On its own line, or it would still be locked for `close`.
+        let last = lock(&self.opened).given;
+        self.close(last);
     }
 
     /// Reads from `start` to `end`, which is included, as in HTTP. `None` is the end of the file, but

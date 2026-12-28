@@ -4,6 +4,8 @@ use tauri::{
     App, AppHandle, Manager, Runtime, Url, WebviewWindowBuilder, webview::NewWindowResponse,
 };
 
+use crate::media;
+
 /// The label of the window, also in `tauri.conf.json` and `capabilities/main.json`.
 pub const MAIN: &str = "main";
 
@@ -24,7 +26,8 @@ pub fn open<R: Runtime>(app: &App<R>) -> tauri::Result<()> {
         // `feedstone Dev` in that app.
         .title(&app.package_info().name)
         .initialization_script_for_all_frames(NO_NETWORK)
-        .on_new_window(|_, _| NewWindowResponse::Deny);
+        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .on_page_load(|window, page| media::page_loads(window.app_handle(), page.event()));
     // A proxy that does not exist stops what no CSP covers, such as `<link rel=preconnect>`. The
     // app's own pages and commands need no network. Vite does, so not during development.
     #[cfg(target_os = "macos")]
