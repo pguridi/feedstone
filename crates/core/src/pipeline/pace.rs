@@ -1,7 +1,8 @@
 //! Whose turn it is to ask a host or a source.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::ops::Deref;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -16,8 +17,11 @@ use crate::sources::Source;
 
 /// How many requests run at a time for each host.
 const FOR_HOST: usize = 2;
-/// How many feeds of a round are asked and read at a time.
-const FOR_ROUND: usize = 6;
+/// How many feeds of a refresh are asked and read at a time.
+const FOR_REFRESH: usize = 6;
+/// How many that come later go before a feed that may never answer. Those that work go first, but
+/// slow ones must not keep new ones out for good.
+const LATER: u64 = 250;
 
 /// Keeps requests from being too many for one host, or too close for one source. The app makes one,
 /// and everything that asks for feeds or pages shares it. Images take no turn: a page with many
@@ -35,7 +39,7 @@ struct State {
     hosts: HashMap<Host, usize>,
     /// The sources that keep a gap.
     sources: HashMap<&'static str, Asked>,
-    /// How many places of the round are taken.
+    /// How many places of the refresh are taken.
     places: usize,
     /// The hosts that asked for a pause, also those whose pause has ended since the last one came.
     pauses: HashMap<Host, Pause>,
@@ -84,14 +88,31 @@ struct Wanted {
     /// A source that keeps a gap, and how long it is.
     source: Option<(&'static str, Duration)>,
     is_page: bool,
-    /// Whether it needs one of the places of the round.
-    in_round: bool,
+    /// Whether it needs one of the places of the refresh.
+    in_refresh: bool,
+    /// Whether it may never answer: it did not the last time, or was never asked.
+    is_unsure: bool,
+}
+
+impl Wanted {
+    /// `source` is `None` for a page.
+    fn new(url: &Url, source: Option<&dyn Source>) -> Wanted {
+        Wanted {
+            host: Host::of(url),
+            source: source
+                .map(|source| (source.id(), source.gap()))
+                .filter(|(_, gap)| !gap.is_zero()),
+            is_page: source.is_none(),
+            in_refresh: false,
+            is_unsure: false,
+        }
+    }
 }
 
 impl State {
     fn can_start(&self, wanted: &Wanted, now: Instant) -> bool {
         self.hosts.get(&wanted.host).is_none_or(|n| *n < FOR_HOST)
-            && (!wanted.in_round || self.places < FOR_ROUND)
+            && (!wanted.in_refresh || self.places < FOR_REFRESH)
             && match wanted.source.and_then(|(id, _)| self.sources.get(id)) {
                 None => true,
                 Some(Asked::Now) => false,
@@ -99,12 +120,15 @@ impl State {
             }
     }
 
-    /// The one to start next: a page before a feed, then the one that came first. Those that wait
-    /// for something else keep nobody from starting.
+    /// The one to start next: a page before a feed, then the one that came first, see also `LATER`.
+    /// Those that wait for something else keep nobody from starting.
     fn first(&self, now: Instant) -> Option<u64> {
         let ready = self.waiting.iter();
         let ready = ready.filter(|(_, wanted)| self.can_start(wanted, now));
-        let first = ready.min_by_key(|(number, wanted)| (!wanted.is_page, *number));
+        let first = ready.min_by_key(|(number, wanted)| {
+            let later = if wanted.is_unsure { LATER } else { 0 };
+            (!wanted.is_page, number + later)
+        });
         first.map(|(number, _)| *number)
     }
 
@@ -113,7 +137,7 @@ impl State {
         if let Some((id, _)) = wanted.source {
             self.sources.insert(id, Asked::Now);
         }
-        self.places += usize::from(wanted.in_round);
+        self.places += usize::from(wanted.in_refresh);
     }
 
     /// When the gap of the source ends, if that is what this one waits for.
@@ -131,7 +155,7 @@ pub struct Turn<'a> {
     pace: &'a Pace,
     /// `None` once the host and the source are free again.
     asks: Option<(Host, Option<(&'static str, Duration)>)>,
-    in_round: bool,
+    in_refresh: bool,
 }
 
 impl Turn<'_> {
@@ -150,7 +174,7 @@ impl Turn<'_> {
         answer
     }
 
-    /// Lets others ask the host and the source, because the answer has arrived. A place in the round
+    /// Lets others ask the host and the source, because the answer has arrived. A place in the refresh
     /// is held until this is dropped, so that few answers are read at a time.
     fn answered(&mut self) {
         let Some((host, source)) = self.asks.take() else {
@@ -176,7 +200,7 @@ impl Turn<'_> {
 impl Drop for Turn<'_> {
     fn drop(&mut self) {
         self.answered();
-        if self.in_round {
+        if self.in_refresh {
             self.pace.state().places -= 1;
             self.pace.changed.notify_waiters();
         }
@@ -184,12 +208,28 @@ impl Drop for Turn<'_> {
 }
 
 /// Leaves the queue when it is dropped, also by somebody who gave up.
-struct InQueue<'a> {
-    pace: &'a Pace,
+pub(super) struct InQueue<P: Deref<Target = Pace>> {
+    pace: P,
     number: u64,
+    wanted: Wanted,
 }
 
-impl Drop for InQueue<'_> {
+impl<P: Deref<Target = Pace>> InQueue<P> {
+    fn enter(pace: P, wanted: Wanted) -> Self {
+        let mut state = pace.state();
+        let number = state.next;
+        state.next += 1;
+        state.waiting.push((number, wanted.clone()));
+        drop(state);
+        InQueue {
+            pace,
+            number,
+            wanted,
+        }
+    }
+}
+
+impl<P: Deref<Target = Pace>> Drop for InQueue<P> {
     fn drop(&mut self) {
         let mut state = self.pace.state();
         state.waiting.retain(|(number, _)| *number != self.number);
@@ -251,36 +291,39 @@ impl Pace {
     /// first, because somebody is reading. Call the fetcher only then, so that its time limit begins
     /// after the wait. The host is that of the address that is asked, not those that it redirects to.
     pub async fn turn<'a>(&'a self, url: &Url, source: Option<&dyn Source>) -> Turn<'a> {
-        self.wait(url, source, false).await
+        self.start(InQueue::enter(self, Wanted::new(url, source)))
+            .await
     }
 
-    /// Also waits for one of the 6 places of a round. Whoever waits for a host or a source holds
+    /// Also waits for one of the 6 places of a refresh. Whoever waits for a host or a source holds
     /// none of them.
-    pub(super) async fn turn_in_round<'a>(&'a self, url: &Url, source: &dyn Source) -> Turn<'a> {
-        self.wait(url, Some(source), true).await
+    pub(super) async fn turn_in_refresh<'a>(&'a self, url: &Url, source: &dyn Source) -> Turn<'a> {
+        let wanted = Wanted {
+            in_refresh: true,
+            ..Wanted::new(url, Some(source))
+        };
+        self.start(InQueue::enter(self, wanted)).await
     }
 
-    async fn wait<'a>(
-        &'a self,
+    /// Stands in line for `turn_in_refresh` from now on, for a task that has yet to begin: `start`
+    /// waits for the turn. `is_unsure` is whether the feed may never answer.
+    pub(super) fn line_up(
+        self: &Arc<Self>,
         url: &Url,
-        source: Option<&dyn Source>,
-        in_round: bool,
-    ) -> Turn<'a> {
+        source: &dyn Source,
+        is_unsure: bool,
+    ) -> InQueue<Arc<Pace>> {
         let wanted = Wanted {
-            host: Host::of(url),
-            source: source
-                .map(|source| (source.id(), source.gap()))
-                .filter(|(_, gap)| !gap.is_zero()),
-            is_page: source.is_none(),
-            in_round,
+            in_refresh: true,
+            is_unsure,
+            ..Wanted::new(url, Some(source))
         };
-        let place = {
-            let mut state = self.state();
-            let number = state.next;
-            state.next += 1;
-            state.waiting.push((number, wanted.clone()));
-            InQueue { pace: self, number }
-        };
+        InQueue::enter(self.clone(), wanted)
+    }
+
+    /// Waits for the turn of somebody who stands in line.
+    pub(super) async fn start<P: Deref<Target = Pace>>(&self, place: InQueue<P>) -> Turn<'_> {
+        let wanted = place.wanted.clone();
         loop {
             let mut changed = std::pin::pin!(self.changed.notified());
             // Before looking, so that no change is missed.
@@ -307,7 +350,7 @@ impl Pace {
         Turn {
             pace: self,
             asks: Some((wanted.host, wanted.source)),
-            in_round,
+            in_refresh: wanted.in_refresh,
         }
     }
 
@@ -324,18 +367,18 @@ mod tests {
     use super::*;
     use crate::sources::FeedSource;
 
-    /// Several slow hosts would otherwise fill the round with feeds that nobody asks, and all others
+    /// Several slow hosts would otherwise fill the places with feeds that nobody asks, and all others
     /// would stand behind them.
     #[test]
-    fn whoever_waits_for_a_host_holds_no_place_of_the_round() {
+    fn whoever_waits_for_a_host_holds_no_place_of_the_refresh() {
         let pace = Pace::new();
         let mut seen = Context::from_waker(Waker::noop());
         let hosts = ["slow", "late", "a", "b", "c"]
             .map(|name| -> Url { format!("https://{name}.example/feed").parse().unwrap() });
         let [slow, late, a, b, c] = &hosts;
-        // Four of each slow host come first, as many as a round has.
+        // Four of each slow host come first, as many as a refresh lets in.
         let mut turns: Vec<_> = [slow, slow, slow, slow, late, late, late, late, a, b, c]
-            .map(|host| Box::pin(pace.turn_in_round(host, &FeedSource)))
+            .map(|host| Box::pin(pace.turn_in_refresh(host, &FeedSource)))
             .into();
         // Nothing here waits for time, so one look tells who may start.
         let mut started = turns
@@ -359,6 +402,33 @@ mod tests {
         }
         let last = turns[10].as_mut().poll(&mut seen);
         assert!(last.is_ready());
+    }
+
+    /// Whatever the order in which the tasks begin.
+    #[test]
+    fn feeds_that_may_never_answer_go_later_but_not_last() {
+        let pace = Arc::new(Pace::new());
+        let feed = |n: u64| format!("https://{n}.example/feed").parse().unwrap();
+        let mut seen = Context::from_waker(Waker::noop());
+        let full: Vec<_> = (0..6)
+            .map(|n| pace.line_up(&feed(n), &FeedSource, false))
+            .map(
+                |place| match std::pin::pin!(pace.start(place)).poll(&mut seen) {
+                    Poll::Ready(turn) => turn,
+                    Poll::Pending => panic!("there is room"),
+                },
+            )
+            .collect();
+        let unsure = pace.line_up(&feed(6), &FeedSource, true);
+        let sure = (7..300).map(|n| pace.line_up(&feed(n), &FeedSource, false));
+        let mut sure: Vec<_> = sure.collect();
+        drop(full);
+        let next = || pace.state().first(Instant::now());
+        for _ in 1..LATER {
+            assert_eq!(next(), Some(sure[0].number));
+            sure.remove(0);
+        }
+        assert_eq!(next(), Some(unsure.number));
     }
 
     /// A link without `www.` leads to one with it. The next request goes to the first again.

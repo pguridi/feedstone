@@ -158,20 +158,20 @@ Adding a removed feed again by its old link takes that feed when the final addre
 
 ## Refreshing many feeds
 
-A server that never answers takes 30 seconds, so 1,000 of them would block everything for more than an hour. A refresh therefore works in rounds, and lets go of its turn between them.
+A server that never answers takes 30 seconds, so 1,000 of them would block everything for more than an hour. Six feeds are asked at a time, and the next one starts as soon as one ends. (Until 2026-12-28 a refresh worked in rounds, and each waited for its slowest feed.)
 
-1. First the feeds that worked the last time, up to 50 in a round.
-2. Then those that were never checked or failed, up to 12 in a round.
+1. First the feeds that worked the last time. Up to 50 of them stand in line or are asked.
+2. Then those that were never checked or failed, up to 12. They also get the places that the first ones cannot use, because those wait for their host.
 
-A round takes at most 4 feeds of one host, and the others wait for the next. With 2 requests at a time for each host and 30 seconds for each, a slow host then holds a round for about a minute, not for three.
+At most 4 feeds of one host are among them. With 2 requests at a time for each host, a slow host then holds 2 of the 6 places. A feed of the second kind lets up to 250 that came later go first, so slow feeds starve no new ones.
 
-After each round the list of what is due is made again, and a refresh that the user asked for goes next. The one that ran before waits until it ends, because it asks for the same feeds. A refresh ends when each feed had its turn. Until then one that works is asked again when it is due again, because hundreds of dead feeds take hours. After five rounds of the first kind one of the second follows, so slow feeds starve no new ones. The day is closed when all feeds of the first kind had their first turn, so an import does not hold it back. A feed that waits for its host or its source holds none of the 6 places.
+The list of what is left is made again after every 12 feeds, and when somebody asks for a refresh, such as after a second import. When the user asks for a refresh, or the restart of an update waits, the feeds that only stand in line leave it, and those that are asked end, which takes about 30 seconds at most. The refresh that ran before then waits until the other one ends, because it asks for the same feeds. A refresh ends when each feed had its turn. Until then one that works is asked again when it is due again, because hundreds of dead feeds take hours. The day is closed when all feeds of the first kind had their first turn, so an import does not hold it back. A feed that waits for its host or its source holds none of the 6 places.
 
 An automatic refresh leaves a feed alone that was asked in the last 15 minutes, by the clock, also when nothing could be saved because the disk is full. When a host answers 429 or 503 with `Retry-After`, it gets no automatic request until that time is over, at most a day, for any of its feeds, and a source is asked for no more of `more`. This is kept in memory, so it is forgotten when the app ends; the feed that was answered keeps its own pause in the database. A click asks one feed of such a host: if it answers anything else, the pause is over and the others follow, and if it asks for a pause again, they wait.
 
 **Offline.** When no feed was reached, neither in this refresh nor in the last 15 minutes, up to 3 healthy feeds are asked, on hosts that want no pause. If none answers, the failures are taken back, and the feeds are due again in 5 minutes. Otherwise they count. When there are healthy feeds left but each wants a pause, nobody can be asked: then feeds on two or more hosts that had worked and now cannot be reached mean that this computer is offline, and the failure of a single one counts. But a feed that worked before, and fails for the first time before any other was reached, is tried again after 5 minutes once: the network may just have come back.
 
-**Known and left:** a refresh that passes midnight closes the new day only in the next one. The limit of 2 requests counts the host that is asked, so up to 6 feeds of a round can meet on one host that they redirect to.
+**Known and left:** a refresh that passes midnight closes the new day only in the next one. The limit of 2 requests counts the host that is asked, so up to 6 feeds can meet on one host that they redirect to.
 
 ## Intervals
 
@@ -375,9 +375,9 @@ impl Refresher {
     /// every 3 seconds while articles arrive, and not at the end: the caller tells the UI once more then,
     /// unless the answer is false, because no feed was asked.
     pub async fn refresh(&self, which: Which, day: impl Fn(Timestamp) -> Date, news: impl Fn()) -> Result<bool, StoreError>;
-    /// The turn to refresh, or `None` while a round runs. Adding a feed holds it, as today.
+    /// The turn to refresh, or `None` while feeds are asked. Adding a feed holds it, as today.
     pub fn try_start(&self) -> Option<impl Drop + '_>;
-    /// Waits for the round that runs. The restart of an update holds it.
+    /// Waits for the feeds that are asked. The restart of an update holds it.
     pub async fn wait(&self) -> impl Drop + '_;
     pub async fn subscribe(&self, link: &Url, allowed: Option<(String, u16)>) -> Result<Uuid, PipelineError>;
 }
@@ -401,7 +401,7 @@ pub async fn load_full(article: Uuid, fetcher: &Fetcher, pace: &Pace, store: &St
 pub fn needs_page(article: &Article) -> bool;   // moves from desktop
 ```
 
-Each request for a feed, for `more` or for a page takes a turn first and calls the fetcher only then, so that its 30 seconds begin after the wait. A page goes before the feeds that wait for the same host, because somebody is reading. The host is that of the address that is asked, not those that it redirects to. Images take no turn: a page with many pictures would be slow. The 6 places are those of a round: a page and a feed that is being added wait only for their host and their source, because somebody is waiting for them. The place of a feed is held until its articles are saved. One that asks for `more` gives it back before that, and is saved without one. The gap of a source is counted from the end of its last request.
+Each request for a feed, for `more` or for a page takes a turn first and calls the fetcher only then, so that its 30 seconds begin after the wait. A page goes before the feeds that wait for the same host, because somebody is reading. The host is that of the address that is asked, not those that it redirects to. Images take no turn: a page with many pictures would be slow. The 6 places are those of a refresh: a page and a feed that is being added wait only for their host and their source, because somebody is waiting for them. The place of a feed is held until its articles are saved. One that asks for `more` gives it back before that, and is saved without one. The gap of a source is counted from the end of its last request.
 
 `refresh(feed, fetcher, store)` and `subscribe(link, fetcher, store)` stay as functions for a program that does this once, such as the examples and tests. They have the built-in sources and a `Pace` of their own, so an app uses `Refresher`.
 
