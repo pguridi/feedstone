@@ -168,6 +168,13 @@ pub(crate) fn allows_only_feeds(url: &Url) -> bool {
     Substack.reads(url) || Medium.reads(url)
 }
 
+/// Whether what answered from this site was written by a service for others: Substack, Medium and
+/// arXiv. Whoever publishes there chooses neither where the links of the feed lead nor what it says
+/// about its pages.
+pub(crate) fn is_service(origin: &Url) -> bool {
+    allows_only_feeds(origin) || Arxiv.reads(origin)
+}
+
 /// A word that ends in one of these names a secret, such as `apikey`.
 const SECRET_ENDS: [&str; 4] = ["key", "password", "secret", "token"];
 /// These do so only as a whole word: many others end in them.

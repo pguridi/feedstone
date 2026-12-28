@@ -140,6 +140,117 @@ fn no_page_of_a_service_that_allows_only_feeds_is_needed_from_any_feed() {
     }
 }
 
+// Services that write the feeds of others
+
+/// Hacker News links to a story, and says nothing about it.
+fn talk(feed: Uuid, link: &str) -> NewItem {
+    NewItem {
+        link: Some(url(link)),
+        origin: Some(url("https://news.ycombinator.com/")),
+        blocks: vec![],
+        text: String::new(),
+        is_excerpt: true,
+        ..item(feed, "talk")
+    }
+}
+
+/// A feed that answered from `origin` has the story too.
+fn told(feed: Uuid, link: &str, origin: &str) -> NewItem {
+    NewItem {
+        link: Some(url(link)),
+        origin: Some(url(origin)),
+        ..item(feed, origin)
+    }
+}
+
+/// Saves the same story from Hacker News and from a feed that has no pages, in both orders.
+fn with_talk(link: &str, origin: &str, check: impl Fn(&TestStore, Uuid, Uuid)) {
+    for talk_first in [false, true] {
+        let t = TestStore::new();
+        let (own, hn) = (t.feed("own"), t.feed("hn"));
+        t.store.set_no_pages(own, true).unwrap();
+        let mut items = [told(own, link, origin), talk(hn, link)];
+        if talk_first {
+            items.reverse();
+        }
+        for item in items {
+            t.created(item);
+        }
+        let cards = t.store.latest(10).unwrap();
+        assert_eq!(cards.len(), 1, "{origin}");
+        check(&t, cards[0].id, own);
+    }
+}
+
+#[test]
+fn a_service_that_writes_the_feeds_of_others_decides_about_their_pages() {
+    for (link, origin) in [
+        (
+            "https://netflixtechblog.com/one-1a2b",
+            "https://medium.com/netflix-techblog",
+        ),
+        ("https://blog.example/one-1a2b", "https://name.medium.com/"),
+        // It redirects to the domain of the publication as a rule. This one did not.
+        ("https://letter.example/p/one", "https://name.substack.com/"),
+        ("https://arxiv.org/abs/2203.01250", "https://rss.arxiv.org/"),
+        (
+            "https://arxiv.org/abs/2203.01250",
+            "https://export.arxiv.org/",
+        ),
+        // And the publication itself, on its own domain.
+        ("https://letter.example/p/one", "https://letter.example/"),
+    ] {
+        with_talk(link, origin, |t, id, own| {
+            let article = t.article(id);
+            assert!(article.no_pages && !needs_page(&article), "{origin}");
+            // No page will come, so what the feed says is shown, not the nothing of Hacker News.
+            assert_eq!(t.text(id), format!("Text of {origin}"));
+            assert_eq!(article.feed_id, own);
+            t.store.remove_feed(own).unwrap();
+            assert!(!t.article(id).no_pages, "a removed feed has no say");
+        });
+    }
+}
+
+#[test]
+fn a_feed_that_only_names_such_a_service_does_not_decide() {
+    for origin in [
+        "https://evil.example/",
+        "https://medium.com.evil.example/",
+        "https://notsubstack.com/",
+        "https://arxiv.org.evil.example/",
+    ] {
+        with_talk("https://news.example/story", origin, |t, id, _| {
+            let article = t.article(id);
+            assert!(!article.no_pages && needs_page(&article), "{origin}");
+        });
+    }
+}
+
+#[test]
+fn a_hostile_feed_shows_nothing_beside_such_a_service() {
+    let link = "https://netflixtechblog.com/one-1a2b";
+    for places in [[0, 1, 2], [2, 1, 0], [1, 2, 0], [0, 2, 1]] {
+        let t = TestStore::new();
+        let (evil, medium, hn) = (t.feed("evil"), t.feed("medium"), t.feed("hn"));
+        t.store.set_no_pages(medium, true).unwrap();
+        let items = [
+            told(evil, link, "https://evil.example/"),
+            told(medium, link, "https://medium.com/netflix-techblog"),
+            talk(hn, link),
+        ];
+        let mut items = items.map(Some);
+        for place in places {
+            t.created(items[place].take().unwrap());
+        }
+        let id = t.store.latest(10).unwrap()[0].id;
+        assert_eq!(t.article(id).feed_id, medium, "{places:?}");
+        assert!(t.article(id).no_pages);
+        // Medium is not the site of the story, so this stays below a page that was loaded.
+        assert!(t.article(id).is_excerpt);
+    }
+}
+
 // Loading
 
 struct Site {
