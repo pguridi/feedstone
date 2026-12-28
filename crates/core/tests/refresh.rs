@@ -758,17 +758,18 @@ async fn a_page_goes_before_the_feeds_that_wait() {
         sleep(Duration::from_millis(20)).await;
     };
     let free = async {
-        sleep(Duration::from_millis(60)).await;
+        sleep(Duration::from_millis(200)).await;
         let (first, second) = held;
         drop(first);
         // Only one place at a time, so that the order shows.
         sleep(Duration::from_millis(100)).await;
         drop(second);
     };
+    // Far enough apart for the clock of Windows, which has steps of 16 ms.
     tokio::join!(
         wait("feed 1", 0, Some(&source)),
-        wait("feed 2", 10, Some(&source)),
-        wait("page", 20, None),
+        wait("feed 2", 50, Some(&source)),
+        wait("page", 100, None),
         free,
     );
     assert_eq!(*order.lock().unwrap(), ["page", "feed 1", "feed 2"]);
