@@ -50,6 +50,19 @@ impl TestStore {
         self.count("SELECT count(*) FROM search_row WHERE outdated")
     }
 
+    /// Saves the page at `link` for an article.
+    fn load(&self, id: Uuid, link: &str, text: &str, tag: &str) {
+        let article = self.store.article(id).unwrap().unwrap();
+        let loaded = NewPage {
+            final_url: common::url(link),
+            blocks: paragraph(text.to_owned()),
+            text: text.to_owned(),
+            tags: clean_tags([tag.to_owned()]),
+            ..page(article.feed_version)
+        };
+        self.store.save_page(id, loaded).unwrap();
+    }
+
     /// The same, with those that wait for their group first.
     fn waiting(&self) -> i64 {
         self.outdated() + self.count("SELECT count(*) FROM article WHERE page_key IS NULL")
@@ -636,13 +649,7 @@ fn a_story_is_found_by_the_page_of_any_of_its_feeds() {
         };
         let new = |(feed, site, text)| entry(t.feed(feed), site, STORY, feed, text);
         let lead = t.created(new(first));
-        let loaded = NewPage {
-            final_url: common::url(STORY),
-            blocks: paragraph("the page has an elephant".into()),
-            text: "the page has an elephant".into(),
-            ..page(t.store.article(lead).unwrap().unwrap().feed_version)
-        };
-        t.store.save_page(lead, loaded).unwrap();
+        t.load(lead, STORY, "the page has an elephant", "Page");
         t.created(new(second));
         for text in ["elephant", "giraffe", "zebra"] {
             assert_eq!(found_both_ways(&t, text), [lead], "{text} {is_talk_first}");
@@ -798,6 +805,62 @@ fn after_a_merge_of_two_addresses_each_story_is_found_once() {
     }
 }
 
+/// The address that goes has two entries for one page, so neither is in its story until one moves.
+#[test]
+fn a_story_that_begins_with_a_merge_of_addresses_is_found_once() {
+    let t = TestStore::new();
+    let [old, new] = ["http", "https"].map(|scheme| {
+        let link = common::url(&format!("{scheme}://news.example/feed"));
+        t.store.add_feed(&link, scheme, None).unwrap()
+    });
+    t.created(entry(old, "news.example", STORY, "one", "an apple"));
+    let moved = t.created(entry(old, "news.example", STORY, "two", "a banana"));
+    let talk = t.created(entry(
+        t.feed("talk"),
+        "talk.example",
+        STORY,
+        "Seen",
+        "a plum",
+    ));
+    let other = "https://news.example/one";
+    t.created(entry(new, "news.example", other, "one", "an apple"));
+    assert_eq!(found_both_ways(&t, "plum"), [talk]);
+    let answered = common::url("https://news.example/feed");
+    t.store.settle_address(old, &answered).unwrap();
+    for _ in 0..2 {
+        assert_eq!(found_both_ways(&t, "plum banana"), [moved]);
+        while catches_up(&t, &t.store) {}
+    }
+}
+
+/// The app was closed after an edit was saved, and before the entry came into its group.
+#[test]
+fn a_story_that_is_put_together_after_a_crash_is_found_once() {
+    let t = TestStore::new();
+    let genuine = t.created(entry(
+        t.feed("news"),
+        "news.example",
+        STORY,
+        "Morning",
+        "a giraffe",
+    ));
+    let other = "https://other.example/story";
+    let linking = t.created(entry(
+        t.feed("talk"),
+        "talk.example",
+        other,
+        "Seen",
+        "a zebra",
+    ));
+    let edit = "UPDATE item SET link = ?2 WHERE article_id = ?1";
+    let sql = t.sql();
+    sql.execute(edit, (linking.as_bytes(), STORY)).unwrap();
+    let wait = "UPDATE article SET page_key = NULL WHERE id = ?1";
+    sql.execute(wait, [linking.as_bytes()]).unwrap();
+    while catches_up(&t, &t.store) {}
+    assert_eq!(found_both_ways(&t, "giraffe zebra"), [genuine]);
+}
+
 /// From before groups and from before search.
 #[test]
 fn the_stories_of_an_old_library_are_found_all_the_time() {
@@ -830,11 +893,8 @@ fn the_index_follows_whatever_changes_with_groups() {
     const WORDS: [&str; 8] = ["ape", "bee", "cat", "dog", "elk", "fox", "gnu", "hen"];
     let sites = ["news", "talk", "blog", "wire"];
     for seed in 1..=3 {
-        let mut words = Words {
-            words: vec![],
-            state: seed * 7919,
-        };
-        let mut random = |count: u64| (words.random() % count) as usize;
+        let mut numbers = Random(seed * 7919);
+        let mut random = |count: u64| (numbers.next() % count) as usize;
         let t = TestStore::new();
         let feeds = sites.map(|name| t.feed(name));
         for step in 0..60 {
@@ -863,24 +923,14 @@ fn the_index_follows_whatever_changes_with_groups() {
                         continue;
                     }
                     let id = cards[random(cards.len() as u64)].id;
-                    let article = t.store.article(id).unwrap().unwrap();
-                    let loaded = NewPage {
-                        final_url: common::url(&link),
-                        blocks: paragraph(format!("page {word}")),
-                        text: format!("page {word}"),
-                        tags: clean_tags([format!("tag {}", WORDS[random(8)])]),
-                        ..page(article.feed_version)
-                    };
-                    t.store.save_page(id, loaded).unwrap();
+                    t.load(id, &link, &format!("page {word}"), WORDS[random(8)]);
                 }
             }
             if step % 4 == 3 {
                 t.store.catch_up(3).unwrap();
             }
             for word in WORDS {
-                let found = found_both_ways(&t, word);
-                let distinct: HashSet<_> = found.iter().collect();
-                assert_eq!(distinct.len(), found.len());
+                found_both_ways(&t, word);
             }
         }
     }
@@ -944,6 +994,8 @@ fn a_damaged_article_stops_neither_the_search_nor_the_index() {
         "UPDATE item SET link = 'x' WHERE article_id = ?1",
         "DELETE FROM article_content WHERE article_id = ?1",
         "UPDATE search_row SET article_id = x'00' WHERE article_id = ?1",
+        "INSERT INTO article_tag (article_id, source, position, display, key)
+         VALUES (?1, 'feed', 9, CAST(x'ff' AS TEXT), 'x')",
     ] {
         let t = TestStore::new();
         let feed = t.feed("a");
@@ -955,8 +1007,12 @@ fn a_damaged_article_stops_neither_the_search_nor_the_index() {
         assert!(t.found("common").contains(&whole), "{damage}");
         t.sql().execute_batch(NOT_INDEXED).unwrap();
         while t.store.catch_up(10).unwrap() {}
+        assert_eq!(t.outdated(), 0, "{damage}");
         assert!(t.found("common").contains(&whole), "{damage}");
-        if damage.contains("link") || damage.contains("search_row") {
+        if ["link", "search_row", "article_tag"]
+            .iter()
+            .any(|name| damage.contains(name))
+        {
             continue; // the entry is unchanged, so only an edit indexes it again
         }
         // The feed says it again, and the article is whole again.
@@ -1115,7 +1171,19 @@ fn closing_leaves_one_file() {
 /// Words of a language that does not exist, the first ones much more common, as in real ones.
 struct Words {
     words: Vec<String>,
-    state: u64,
+    random: Random,
+}
+
+/// Numbers that are the same in each run.
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 >> 8
+    }
 }
 
 impl Words {
@@ -1126,13 +1194,13 @@ impl Words {
         ];
         let mut words = Words {
             words: vec![],
-            state: 7,
+            random: Random(7),
         };
         let mut known = HashSet::new();
         while known.len() < 30_000 {
-            let count = 1 + words.random() % 4;
+            let count = 1 + words.random.next() % 4;
             let word: String = (0..count)
-                .map(|_| syllables[(words.random() % 16) as usize])
+                .map(|_| syllables[(words.random.next() % 16) as usize])
                 .collect();
             if known.insert(word.clone()) {
                 words.words.push(word);
@@ -1141,17 +1209,10 @@ impl Words {
         words
     }
 
-    fn random(&mut self) -> u64 {
-        self.state ^= self.state << 13;
-        self.state ^= self.state >> 7;
-        self.state ^= self.state << 17;
-        self.state >> 8
-    }
-
     fn text(&mut self, count: usize) -> String {
         let words: Vec<_> = (0..count)
             .map(|_| {
-                let part = (self.random() % 1_000_000) as f64 / 1_000_000.0;
+                let part = (self.random.next() % 1_000_000) as f64 / 1_000_000.0;
                 let place = (self.words.len() as f64).powf(part) as usize - 1;
                 self.words[place].clone()
             })
@@ -1231,6 +1292,14 @@ fn a_search_is_fast_with_100_000_articles() {
         }
         add_directly(&tx, feeds[feed], n, &text);
     }
+    // Every tenth joins the one before, which is from another feed.
+    tx.execute_batch(
+        "UPDATE article SET page_key = '';
+         UPDATE article SET lead_id = (
+             SELECT id FROM article AS lead WHERE lead.rowid = article.rowid - 1
+         ) WHERE rowid % 10 = 0;",
+    )
+    .unwrap();
     tx.commit().unwrap();
 
     conn.execute_batch("DROP TABLE search_index; DROP TABLE search_row")

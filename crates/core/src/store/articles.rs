@@ -297,7 +297,7 @@ impl Store {
         let stored: Vec<_> = saved.iter().filter_map(Saved::article).collect();
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        merge::place(&tx, feed, &stored)?;
+        search::index_all(&tx, &merge::place(&tx, feed, &stored)?)?;
         tx.commit()?;
         Ok(saved)
     }
@@ -518,10 +518,12 @@ impl Store {
         };
         save_version(&tx, article, ContentSource::Page, &version)?;
         merge::page_changed(&tx, article)?;
-        if let Some(feed) = feed_of(&tx, article)? {
-            merge::place(&tx, feed, &[article])?;
-        }
-        search::index(&tx, article)?;
+        let mut changed = match feed_of(&tx, article)? {
+            Some(feed) => merge::place(&tx, feed, &[article])?,
+            None => BTreeSet::new(),
+        };
+        changed.insert(article);
+        search::index_all(&tx, &changed)?;
         tx.commit()?;
         Ok(())
     }
@@ -802,15 +804,6 @@ fn card(
     let id = row.get::<_, Id>("id")?.0;
     let members = merge::members(conn, id)?;
     let shown = merge::stored_choice(conn, id, &members)?;
-    let mut tags = match shown.how {
-        Use::PageAlone => vec![],
-        Use::Own | Use::Excerpt => tags(conn, shown.article, ContentSource::Feed)?,
-    };
-    // Those of a damaged page come back when it is loaded again.
-    let page = readable(self::tags(conn, shown.article, ContentSource::Page))?.unwrap_or_default();
-    if !page.is_empty() && shows_page(conn, shown.article)? {
-        tags.extend(page);
-    }
     Ok(ArticleSummary {
         id,
         title: row.get("title")?,
@@ -822,14 +815,28 @@ fn card(
         done: row.get("done")?,
         // The feed may have lost its importance since it was picked.
         reason: (list == List::Priority && row.get("important")?).then_some(Reason::ImportantFeed),
-        tags: without_site_wide(
-            conn,
-            feed_of(conn, shown.article)?.as_slice(),
-            tags,
-            site_wide,
-        )?,
+        tags: shown_tags(conn, &shown, site_wide)?,
         feeds: feeds_of(conn, id)?,
     })
+}
+
+/// The tags in `Article`, without reading its texts. `site_wide` is as in `without_site_wide`.
+pub(super) fn shown_tags(
+    conn: &Connection,
+    shown: &Shown,
+    site_wide: &mut HashMap<Uuid, HashSet<String>>,
+) -> rusqlite::Result<Vec<PublisherTag>> {
+    let mut tags = match shown.how {
+        Use::PageAlone => vec![],
+        Use::Own | Use::Excerpt => tags(conn, shown.article, ContentSource::Feed)?,
+    };
+    // Those of a damaged page come back when it is loaded again.
+    let page = readable(self::tags(conn, shown.article, ContentSource::Page))?.unwrap_or_default();
+    if !page.is_empty() && shows_page(conn, shown.article)? {
+        tags.extend(page);
+    }
+    let feed = feed_of(conn, shown.article)?;
+    without_site_wide(conn, feed.as_slice(), tags, site_wide)
 }
 
 /// The title as compared between items, or `None` when nothing is left of it.
@@ -1429,7 +1436,7 @@ fn tags(conn: &Connection, id: Uuid, source: ContentSource) -> rusqlite::Result<
 
 /// Leaves out the tags that are site-wide in any of `feeds`, and repeated ones. `known`
 /// keeps the site-wide tags of each feed between calls.
-pub(super) fn without_site_wide(
+fn without_site_wide(
     conn: &Connection,
     feeds: &[Uuid],
     mut tags: Vec<PublisherTag>,

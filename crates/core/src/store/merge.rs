@@ -391,7 +391,8 @@ pub(super) fn backlog(conn: &mut Connection, limit: u32) -> Result<bool, StoreEr
         }
     }
     for (feed, articles) in feeds {
-        place(&tx, feed, &articles)?;
+        // Each could be a long story, and the caller waits for the store.
+        search::mark(&tx, &place(&tx, feed, &articles)?)?;
     }
     let is_left = !waiting(1)?.is_empty();
     tx.commit()?;
@@ -400,10 +401,17 @@ pub(super) fn backlog(conn: &mut Connection, limit: u32) -> Result<bool, StoreEr
 
 /// Puts articles of one feed in their groups. Called once after a whole document is saved, with each
 /// of its articles that is stored, changed or not, and after a page is saved, with its article.
-pub(super) fn place(tx: &Transaction, feed: Uuid, articles: &[Uuid]) -> Result<(), StoreError> {
+///
+/// Gives what `group` does. The caller must pass it to `search`, to be indexed now or later.
+#[must_use = "search must hear of it"]
+pub(super) fn place(
+    tx: &Transaction,
+    feed: Uuid,
+    articles: &[Uuid],
+) -> Result<BTreeSet<Uuid>, StoreError> {
     let changed = group(tx, feed, articles)?;
     update_lists(tx, &changed)?;
-    search::index_all(tx, &changed)
+    Ok(changed)
 }
 
 /// `place` without what follows from it. Gives each article that joined or left a group, and each
