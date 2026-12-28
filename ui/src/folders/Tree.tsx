@@ -16,7 +16,7 @@ import { useStableAll } from "../hooks/useStable";
 import { pressedShortcut } from "../keyboard/shortcuts";
 import { MoveTo } from "./MoveTo";
 import { NewFolder } from "./NewFolder";
-import { findNode, folderTitle, layOut, type Row, stepTo, targetsFor, withFeeds } from "./nodes";
+import { findNode, folderTitle, hiding, isUnmade, layOut, placeOf, type Row, type Step, stepTo, targetsFor, withFeeds } from "./nodes";
 import { type Question, type TreeActions, TreeRow } from "./TreeRow";
 import type { Folders } from "./useTree";
 
@@ -52,7 +52,7 @@ function useOffset(tree: { current: HTMLElement | null }) {
 
 /**
  * The folders and feeds. It is one stop for Tab, and the arrows move inside it. Only the rows that
- * can be seen are drawn. `details` adds a second line to each feed, and buttons that always show.
+ * can be seen are drawn. `details` adds a second line to each feed, and more buttons.
  */
 export function Tree({ source, list = null, details, ...label }: {
   source: TreeSource;
@@ -73,26 +73,43 @@ export function Tree({ source, list = null, details, ...label }: {
   const rows = useMemo(() => layOut(nodes, feeds ?? [], closed), [nodes, feeds, closed]);
   const hasFolders = nodes.some(({ type }) => type === "folder");
 
-  /** The row that Tab stops at. When it goes away, the one that takes its place does. */
-  const [stop, setStop] = useState<{ id: string; index: number } | null>(null);
+  /**
+   * The row that Tab stops at. When a closed folder hides it, the folder is. When it goes away, the
+   * one that takes its place is, until the one that was there `before` comes back.
+   */
+  const [stop, setStop] = useState<{ id: string; index: number; before?: string } | null>(null);
   const [menu, setMenu] = useState<string | null>(null);
   const [dialog, setDialog] = useState<Question | null>(null);
 
   const listKey = list && keyOf(list);
   const isOpenList = (row: Row) => keyOf(listOf(row)) === listKey;
+  /** The closed folders with the open list in them. */
+  const holders = useMemo(
+    () => new Set(listKey && hiding(nodes, closed, (node) =>
+      keyOf({ type: node.type, id: node.type === "feed" ? node.feedId : node.id }) === listKey)),
+    [nodes, closed, listKey],
+  );
   /** What was last brought to the user's attention. */
-  const [seen, setSeen] = useState<{ listKey: string | null; made: string | null }>({ listKey: null, made });
-  const found = rows.findIndex(({ id }) => id === stop?.id);
-  let current = found >= 0 ? found : Math.max(0, Math.min(stop?.index ?? 0, rows.length - 1));
+  const [seen, setSeen] = useState<{ listKey: string | null; made: Folders["made"] }>({ listKey: null, made });
+  const indexOf = (id: string | undefined) => (id === undefined ? -1 : rows.findIndex((row) => row.id === id));
+  let current = indexOf(stop?.before);
+  if (current < 0) current = indexOf(stop?.id);
+  if (current < 0 && stop) current = indexOf(hiding(nodes, closed, ({ id }) => id === stop.id)[0]);
+  const isGone = current < 0;
+  if (isGone) current = Math.max(0, Math.min(stop?.index ?? 0, rows.length - 1));
   if (rows.length > 0 && (seen.listKey !== listKey || seen.made !== made)) {
     setSeen({ listKey, made });
-    const isNew = seen.made !== made;
-    const isStop = !isNew && isOpenList(rows[current]!);
-    const next = isStop ? current : rows.findIndex((row) => (isNew ? row.id === made : isOpenList(row)));
+    let next = -1;
+    if (seen.made === made) {
+      if (!isOpenList(rows[current]!)) next = rows.findIndex(isOpenList);
+      // Who went on meanwhile stays where they are.
+    } else if (stop?.id === made?.parent) next = indexOf(made?.id);
     if (next >= 0) current = next;
   }
   const at = rows[current];
-  if (at && (stop?.id !== at.id || stop.index !== current)) setStop({ id: at.id, index: current });
+  if (at && (stop?.id !== at.id || stop.index !== current)) {
+    setStop({ id: at.id, index: current, before: isGone ? stop?.id : stop?.id === at.id ? stop.before : undefined });
+  }
 
   // What they are about went away. They must not come back together with it.
   if (menu !== null && !rows.some(({ id }) => id === menu)) setMenu(null);
@@ -120,16 +137,19 @@ export function Tree({ source, list = null, details, ...label }: {
   /** The keys moved to another row, and it may not be drawn yet. */
   const wantsFocus = useRef(false);
   const hasFocus = useRef(false);
-  const revealed = useRef<typeof seen>(seen);
+  const revealed = useRef(seen.listKey);
   useLayoutEffect(() => {
     const row = stopRow();
     if (!row) return;
-    // The row that had the focus is gone.
-    const isLost = hasFocus.current && document.activeElement === document.body;
-    const isNews = revealed.current !== seen && (seen.listKey !== null || seen.made !== revealed.current.made);
-    revealed.current = seen;
-    if (wantsFocus.current || isLost || (isNews && hasFocus.current)) row.focus({ preventScroll: true });
-    if (wantsFocus.current || isLost || isNews) row.scrollIntoView({ block: "nearest" });
+    const active = document.activeElement;
+    const focused = active?.closest("[role=treeitem]");
+    // The row that had the focus is gone, or another one is the stop now.
+    const isElsewhere = hasFocus.current && (active === document.body || (focused && focused !== row));
+    const isNews = seen.listKey !== null && revealed.current !== seen.listKey;
+    revealed.current = seen.listKey;
+    const takesFocus = wantsFocus.current || isElsewhere;
+    if (takesFocus) row.focus({ preventScroll: true });
+    if (takesFocus || isNews) row.scrollIntoView({ block: "nearest" });
     wantsFocus.current = false;
   });
 
@@ -144,12 +164,23 @@ export function Tree({ source, list = null, details, ...label }: {
   const offer = (text: string, removal: Promise<unknown>, bringBack: () => Promise<unknown>) =>
     void removal.catch(offerUndo(text, () => removal.then(bringBack)));
 
-  const open = (row: Row) => onOpen(listOf(row), row.type === "feed" ? nameOf(row.feed, t) : folderTitle(row.name, t));
-  const step = (id: string, by: 1 | -1) => {
+  const open = (row: Row) => !isUnmade(row.id) && onOpen(listOf(row), row.type === "feed" ? nameOf(row.feed, t) : folderTitle(row.name, t));
+  const step = (id: string, by: Step) => {
     const next = stepTo(nodes, id, by);
     if (!next) return;
     wantsFocus.current = hasFocus.current;
     orSay(folders.move(id, next.parent, next.before));
+  };
+  /** To another folder, which may be closed or far away. */
+  const moveTo = (id: string, title: string, folder: string | null) => {
+    const from = placeOf(nodes, id);
+    const target = folder === null ? null : findNode(nodes, folder);
+    if (!from || target?.type === "feed") return;
+    offer(
+      target ? t("folders.moved", { title: shorten(title), folder: shorten(folderTitle(target.name, t)) })
+        : t("folders.moved_top", { title: shorten(title) }),
+      folders.move(id, folder, null), () => folders.move(id, from.parent, from.before),
+    );
   };
   const openMenu = (id: string, isOpen: boolean) => {
     setMenu(isOpen ? id : null);
@@ -158,6 +189,7 @@ export function Tree({ source, list = null, details, ...label }: {
 
   const actions = useStableAll<TreeActions>({
     open,
+    setAllOpen: folders.setAllOpen,
     toggle: (id) => folders.setOpen(id, closed.has(id)),
     menu: openMenu,
     focus: () => stopRow()?.focus(),
@@ -187,7 +219,10 @@ export function Tree({ source, list = null, details, ...label }: {
       return;
     }
     const isFolder = at.type === "folder";
-    const keys: Record<string, () => void> = {
+    // Held since before the row had the focus, it does nothing.
+    const openAt = () => !event.repeat && open(at);
+    const menuAt = () => !isUnmade(at.id) && openMenu(at.id, true);
+    const keys: Record<string, () => unknown> = {
       arrowdown: () => goTo(current + 1),
       arrowup: () => goTo(current - 1),
       home: () => goTo(0),
@@ -200,14 +235,14 @@ export function Tree({ source, list = null, details, ...label }: {
         if (isFolder && at.isOpen) folders.setOpen(at.id, false);
         else goTo(rows.findIndex(({ id }) => id === at.parent));
       },
-      // Held since before the row had the focus, it does nothing.
-      enter: () => !event.repeat && open(at),
-      contextmenu: () => openMenu(at.id, true),
-      "shift+f10": () => openMenu(at.id, true),
+      enter: openAt,
+      " ": openAt,
+      contextmenu: menuAt,
+      "shift+f10": menuAt,
     };
     const shortcut = pressedShortcut(event) ?? "";
-    // A button in the row that was clicked keeps this key.
-    if (!Object.hasOwn(keys, shortcut) || (shortcut === "enter" && (event.target as Element).closest("button"))) return;
+    // A button in the row that was clicked keeps these keys.
+    if (!Object.hasOwn(keys, shortcut) || (keys[shortcut] === openAt && (event.target as Element).closest("button"))) return;
     event.preventDefault();
     keys[shortcut]!();
   };
@@ -248,6 +283,7 @@ export function Tree({ source, list = null, details, ...label }: {
               measure={virtual.measureElement}
               unread={count(row)}
               isCurrent={isOpenList(row)}
+              isHolder={holders.has(row.id)}
               isStop={index === current}
               isMenuOpen={menu === row.id}
               hasFolders={hasFolders}
@@ -264,6 +300,7 @@ export function Tree({ source, list = null, details, ...label }: {
           node={asked}
           nodes={nodes}
           source={source}
+          onMove={moveTo}
           onClose={() => setDialog(null)}
           returnFocus={actions.focus}
         />
@@ -273,12 +310,13 @@ export function Tree({ source, list = null, details, ...label }: {
 }
 
 /** What the menu of a row asks for: a name, or a place. */
-function TreeDialog({ is, node, nodes, source, ...dialog }: {
+function TreeDialog({ is, node, nodes, source, onMove, ...dialog }: {
   is: Question["is"];
   /** What it is about. */
   node: TreeNode;
   nodes: TreeNode[];
   source: TreeSource;
+  onMove: (id: string, title: string, folder: string | null) => void;
   onClose: () => void;
   returnFocus: () => void;
 }) {
@@ -289,12 +327,8 @@ function TreeDialog({ is, node, nodes, source, ...dialog }: {
   const name = node.type === "folder" ? node.name : "";
   if (is === "create") return <NewFolder source={source} parent={id} {...dialog} />;
   if (is === "move") {
-    return (
-      <MoveTo
-        title={shorten(feed ? nameOf(feed, t) : folderTitle(name, t))}
-        targets={targetsFor(nodes, id)} onMove={(folder) => orSay(folders.move(id, folder, null))} {...dialog}
-      />
-    );
+    const title = feed ? nameOf(feed, t) : folderTitle(name, t);
+    return <MoveTo title={shorten(title)} targets={targetsFor(nodes, id)} onMove={(folder) => onMove(id, title, folder)} {...dialog} />;
   }
   if (feed) return <RenameFeed feed={feed} onRename={(name) => orSay(change(feed.id, { name }))} {...dialog} />;
   return (

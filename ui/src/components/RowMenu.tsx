@@ -11,11 +11,13 @@ export type RowMenuProps = {
   onOpenChange: (open: boolean) => void;
   /** Gives the focus back to the row. */
   returnFocus: () => void;
+  /** Beside the button, because above or below it a low window has no room for a long menu. */
+  side: "left" | "right";
   className?: string;
 };
 
 /** The menu of a row, with the button that opens it. `title` is the name of what the row stands for. */
-export function RowMenu({ title, width, children, open, onOpenChange, returnFocus, className }: RowMenuProps & {
+export function RowMenu({ title, width, children, open, onOpenChange, returnFocus, side, className }: RowMenuProps & {
   title: string;
   width: string;
   children: ReactNode;
@@ -30,7 +32,9 @@ export function RowMenu({ title, width, children, open, onOpenChange, returnFocu
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
-        align="end"
+        side={side}
+        align="start"
+        collisionPadding={8}
         className={width}
         onCloseAutoFocus={(event) => {
           event.preventDefault();

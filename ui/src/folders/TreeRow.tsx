@@ -9,7 +9,7 @@ import { nameOf } from "../feeds/name";
 import type { FeedChange } from "../feeds/useFeeds";
 import { isSame } from "../hooks/isSame";
 import { FolderMenu, PlaceItems } from "./FolderMenu";
-import { folderTitle, MAX_LEVEL, type Row } from "./nodes";
+import { folderTitle, isUnmade, MAX_LEVEL, type Row, type Step } from "./nodes";
 
 /** What the menu of a row asks for in a dialog. A new folder is made inside of `id`. */
 export type Question = { is: "rename" | "create" | "move"; id: string };
@@ -19,11 +19,12 @@ export type TreeActions = {
   open: (row: Row) => void;
   /** Opens a closed folder, and closes an open one. */
   toggle: (id: string) => void;
+  setAllOpen: (isOpen: boolean) => void;
   /** Opens or closes the menu of a row. */
   menu: (id: string, isOpen: boolean) => void;
   /** Gives the focus to the row that has the stop for Tab. */
   focus: () => void;
-  move: (id: string, by: 1 | -1) => void;
+  move: (id: string, by: Step) => void;
   ask: (question: Question) => void;
   doneAll: (list: ListId) => void;
   removePlace: (id: string) => void;
@@ -33,27 +34,36 @@ export type TreeActions = {
   removeFeed: (feed: FeedInfo, places: number) => void;
 };
 
-/** The space before a level. A deep one gets no more than the sixth, so that its name stays readable. */
-const indent = (level: number) => (Math.min(level, 6) - 1) * 12;
+/** From this level on, the space before a row stops growing, so that its name stays readable. A number says how deep it is. */
+const DEEP = 6;
+const indent = (level: number) => (Math.min(level, DEEP) - 1) * 12;
 
 /** The most that a number beside a name says. */
 const MOST = 999;
 
+/** Shows a button of a wide row only when somebody is there, or when nobody can hover. */
+const QUIET = "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100";
+
 /** It is no stop for Tab, because the tree is one. */
-function RowButton({ name, onClick, children }: { name: string; onClick: () => void; children: ReactNode }) {
+function RowButton({ name, isQuiet = true, onClick, children }: {
+  name: string;
+  isQuiet?: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
   return (
     <Button
       variant="ghost" size="icon-sm" tabIndex={-1} title={name} aria-label={name}
-      className="text-muted-foreground" onClick={onClick}
+      className={cn("text-muted-foreground", isQuiet && QUIET)} onClick={onClick}
     >
       {children}
     </Button>
   );
 }
 
-/** One folder or feed. With `details` it is taller, and has buttons that always show. */
+/** One folder or feed. With `details` it is taller, and has more buttons. */
 export const TreeRow = memo(function TreeRow({
-  row, index, top, measure, unread, isCurrent, isStop, isMenuOpen, hasFolders, details, actions,
+  row, index, top, measure, unread, isCurrent, isHolder, isStop, isMenuOpen, hasFolders, details, actions,
 }: {
   row: Row;
   index: number;
@@ -62,6 +72,8 @@ export const TreeRow = memo(function TreeRow({
   unread: number;
   /** Whether its list is open. */
   isCurrent: boolean;
+  /** Whether it is closed and the open list is in it. */
+  isHolder: boolean;
   /** Whether Tab stops here. The tree is one stop, so nothing else in it is. */
   isStop: boolean;
   isMenuOpen: boolean;
@@ -75,7 +87,9 @@ export const TreeRow = memo(function TreeRow({
   const { id, level } = row;
   const title = row.type === "feed" ? nameOf(row.feed, t) : folderTitle(row.name, t);
   const isWide = details !== undefined;
-  const text = unread > 0 && t("feeds.unread", { count: unread });
+  const isMade = !isUnmade(id);
+  const isEmpty = row.type === "folder" && isMade && row.isEmpty;
+  const text = isEmpty ? t("folders.empty") : unread > 0 && t("feeds.unread", { count: unread });
 
   const onClick = (event: MouseEvent<HTMLElement>) => {
     // The menu is drawn elsewhere, but its clicks come by here too.
@@ -85,10 +99,10 @@ export const TreeRow = memo(function TreeRow({
   };
 
   const place = {
-    canMoveUp: row.position > 0,
-    canMoveDown: row.position < row.count - 1,
+    canMoveUp: row.canMoveUp,
+    canMoveDown: row.canMoveDown,
     canMoveTo: hasFolders,
-    onMove: (by: 1 | -1) => actions.move(id, by),
+    onMove: (by: Step) => actions.move(id, by),
     onMoveTo: () => actions.ask({ is: "move", id }),
   };
   const menu = {
@@ -96,8 +110,9 @@ export const TreeRow = memo(function TreeRow({
     onOpenChange: (isOpen: boolean) => actions.menu(id, isOpen),
     returnFocus: actions.focus,
     onRename: () => actions.ask({ is: "rename", id }),
+    side: isWide ? ("left" as const) : ("right" as const),
     className: isWide
-      ? undefined
+      ? `${QUIET} data-[state=open]:opacity-100`
       : "absolute inset-y-0 end-0 size-7 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 data-[state=open]:opacity-100",
   };
 
@@ -110,7 +125,8 @@ export const TreeRow = memo(function TreeRow({
       aria-posinset={row.position + 1}
       aria-setsize={row.count}
       aria-expanded={row.type === "folder" ? row.isOpen : undefined}
-      aria-current={isCurrent ? "page" : undefined}
+      aria-current={isCurrent ? "page" : isHolder ? "true" : undefined}
+      aria-disabled={isMade ? undefined : true}
       aria-labelledby={text ? `${uid}-name ${uid}-unread` : `${uid}-name`}
       aria-describedby={isWide && row.type === "feed" ? `${uid}-details` : undefined}
       tabIndex={isStop ? 0 : -1}
@@ -121,6 +137,8 @@ export const TreeRow = memo(function TreeRow({
         isWide ? "gap-1 rounded-[7px] pe-1.5" : "h-7 items-center rounded-md pe-2",
         // A folder has one line, beside a button that is taller.
         isWide && (row.type === "folder" ? "items-center py-0.5" : "items-start py-2"),
+        isHolder && "font-semibold",
+        !isMade && "text-muted-foreground",
         isCurrent ? "bg-foreground/9 font-semibold" : isWide ? "hover:bg-foreground/4" : "hover:bg-foreground/7",
       )}
     >
@@ -133,6 +151,14 @@ export const TreeRow = memo(function TreeRow({
           {row.type === "folder" && (
             <ChevronRightIcon className={cn("size-3.5 transition-transform rtl:-scale-x-100", row.isOpen && "rotate-90")} />
           )}
+        </span>
+      )}
+      {level >= DEEP && (
+        <span
+          aria-hidden data-level title={t("folders.level", { level })}
+          className={cn("me-1.5 shrink-0 text-[10px] font-normal text-muted-foreground tabular-nums", isWide && row.type === "feed" && "leading-5")}
+        >
+          {level}
         </span>
       )}
       {/* The name decides the direction, so that the details stay below it. WebKit needs the
@@ -154,19 +180,22 @@ export const TreeRow = memo(function TreeRow({
       {text && !isWide && (
         <span
           className={cn(
-            "ms-2 shrink-0 text-xs font-normal text-muted-foreground tabular-nums group-hover:opacity-0 group-focus-visible:opacity-0",
+            "ms-2 shrink-0 text-xs font-normal tabular-nums group-hover:opacity-0 group-focus-visible:opacity-0",
+            isCurrent ? "text-foreground/80" : "text-muted-foreground",
             isMenuOpen && "opacity-0",
           )}
         >
-          <span aria-hidden>{unread > MOST ? `${MOST}+` : unread}</span>
-          <span id={`${uid}-unread`} className="sr-only">{text}</span>
+          {!isEmpty && <span aria-hidden>{unread > MOST ? `${MOST}+` : unread}</span>}
+          <span id={`${uid}-unread`} className={isEmpty && level < DEEP ? undefined : "sr-only"}>{text}</span>
         </span>
       )}
-      {row.type === "folder" ? (
+      {row.type === "folder" ? isMade && (
         <FolderMenu
           {...menu}
           title={title}
           place={place}
+          isOpen={row.isOpen}
+          onSetAllOpen={actions.setAllOpen}
           onDoneAll={() => actions.doneAll({ type: "folder", id })}
           onCreate={level < MAX_LEVEL ? () => actions.ask({ is: "create", id }) : undefined}
           onRemove={() => actions.removeFolder(id, row.name)}
@@ -176,6 +205,7 @@ export const TreeRow = memo(function TreeRow({
           {isWide && (
             <RowButton
               name={t(row.feed.important ? "feeds.unmark_important" : "feeds.mark_important", { title })}
+              isQuiet={!row.feed.important}
               onClick={() => actions.changeFeed(row.feed.id, { important: !row.feed.important })}
             >
               <StarIcon className={cn(row.feed.important && "fill-primary text-primary")} />

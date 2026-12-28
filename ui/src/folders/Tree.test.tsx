@@ -10,7 +10,9 @@ import {
 } from "../home/testing";
 import i18n from "../i18n";
 import en from "../locales/en.json";
-import { manyFeeds, named, nameOf, optionsOf, outline, row, rows, sidebar, tree } from "./testing";
+import {
+  choose, focused, focusOn, item, manyFeeds, named, nameOf, optionsOf, outline, row, rows, show, sidebar, toggle, tree,
+} from "./testing";
 
 setUpBrowser();
 
@@ -18,27 +20,6 @@ const all = [
   "Programming", "-Query Plan", "-Lowlevel Notes", "-En español", "--Cuaderno de Código", "--El Faro Técnico",
   "Databases", "-Query Plan", "Desk Software", "Café com Bytes", "Oficina Digital", "دفتر البرمجة",
 ];
-
-type Args = Parameters<typeof showMain>;
-/** The app with the sample folders, once they are there. */
-async function show(...args: Args) {
-  const shown = showMain(...args);
-  await sidebar().findAllByRole("treeitem");
-  await screen.findAllByRole("listitem");
-  return shown;
-}
-type User = ReturnType<typeof showMain>["user"];
-const focusOn = async (name: string, index = 0) => {
-  const target = (await named(name))[index]!;
-  act(() => target.focus());
-  return target;
-};
-const item = (name: string) => screen.getByRole("menuitem", { name });
-async function choose(user: User, name: string, action: string, index = 0) {
-  await user.click(optionsOf((await named(name))[index]!));
-  await user.click(item(action));
-}
-const focused = () => nameOf(document.activeElement!);
 
 describe("the places", () => {
   test("the tree stands between Search and Feeds, and the menu of commands comes last", async () => {
@@ -141,7 +122,7 @@ describe("the rows", () => {
     const { user } = await show();
     const folder = await row("Programming");
     expect(folder).toHaveAttribute("aria-expanded", "true");
-    await user.click(folder.querySelector("[data-toggle]")!);
+    await user.click(toggle(folder));
     expect(folder).toHaveAttribute("aria-expanded", "false");
     expect(outline()).toEqual(["Programming", ...all.slice(6)]);
     // The arrow does not open the list.
@@ -150,7 +131,7 @@ describe("the rows", () => {
     const main = within(await screen.findByRole("tree", { name: "Your feeds" }));
     const same = main.getAllByRole("treeitem")[0]!;
     expect(same).toHaveAttribute("aria-expanded", "false");
-    await user.click(same.querySelector("[data-toggle]")!);
+    await user.click(toggle(same));
     expect(outline()).toEqual(all);
     expect(await row("Desk Software")).not.toHaveAttribute("aria-expanded");
   });
@@ -172,6 +153,19 @@ describe("the rows", () => {
     const indents = rows().slice(0, 9).map((row) => parseInt(row.style.paddingInlineStart));
     expect(new Set(indents.slice(0, 6)).size).toBe(6);
     expect(new Set(indents.slice(5)).size).toBe(1);
+    // From there on a number says how deep it is.
+    expect(rows().slice(0, 9).map((row) => row.querySelector("[data-level]")?.textContent)).toEqual([
+      undefined, undefined, undefined, undefined, undefined, "6", "7", "8", "9",
+    ]);
+  });
+
+  test("an empty folder says so", async () => {
+    await show({ folders: async () => [
+      { type: "folder", id: "a", name: "Nothing", children: [] },
+      { type: "folder", id: "b", name: "Something", children: [{ type: "feed", id: "p", feedId: "desk" }] },
+    ], unread: async () => ({ feeds: {}, folders: { b: 2 }, unchecked: 0 }) });
+    expect(await row("Nothing")).toHaveAccessibleName("Nothing Empty");
+    expect(await row("Something")).toHaveAccessibleName("Something 2 unread");
   });
 
   test("show how much is unread, but not 0, and at most 999+", async () => {
@@ -283,17 +277,42 @@ describe("the keys", () => {
     expect(folders).toHaveBeenCalledOnce();
   });
 
-  test("J, K and E still work on the articles", async () => {
+  test("J goes on to the articles, but E, S and O do nothing to them from here", async () => {
     const base = createSampleApi();
-    const setDone = vi.fn(base.setDone);
-    const { user } = await show({ setDone }, "one_list", base);
-    const first = (await base.home(null)).priority[0]!;
+    const [setDone, setSaved, openOriginal] = [vi.fn(base.setDone), vi.fn(base.setSaved), vi.fn(base.openOriginal)];
+    const { user } = await show({ setDone, setSaved, openOriginal }, "one_list", base);
     await focusOn("Databases");
-    await user.keyboard("e");
-    expect(setDone).toHaveBeenCalledExactlyOnceWith(first.id, true);
-    await focusOn("Databases");
+    await user.keyboard("eso");
+    for (const act of [setDone, setSaved, openOriginal]) expect(act).not.toHaveBeenCalled();
     await user.keyboard("j");
     expect(selectedRow()).toHaveFocus();
+    await user.keyboard("e");
+    expect(setDone).toHaveBeenCalledOnce();
+  });
+
+  test("Space opens the list as Enter does", async () => {
+    const { user } = await show();
+    await focusOn("Databases");
+    await user.keyboard(" ");
+    await waitFor(() => expect(title()).toHaveTextContent("Databases"));
+  });
+
+  test("a key for a button in the row, or for an open menu, is not for the tree", async () => {
+    const moveNode = vi.fn(async () => {});
+    const { user } = await show({ moveNode });
+    await user.click(goFeeds());
+    const star = await screen.findByRole("button", { name: "Mark Desk Software as important" });
+    act(() => star.focus());
+    await user.keyboard("{Enter}");
+    expect(star).toHaveAccessibleName(/^Unmark/);
+    await user.keyboard(" ");
+    expect(star).toHaveAccessibleName(/^Mark/);
+    expect(title()).toHaveTextContent("Feeds");
+    await focusOn("Databases");
+    await user.keyboard("{Shift>}{F10}{/Shift}");
+    await screen.findByRole("menu");
+    await user.keyboard("{Alt>}{ArrowUp}{/Alt}");
+    expect(moveNode).not.toHaveBeenCalled();
   });
 
   test.each(["{ContextMenu}", "{Shift>}{F10}{/Shift}"])("%s opens the menu of the row, and Escape gives the focus back", async (keys) => {
@@ -361,13 +380,16 @@ describe("changes", () => {
     expect((await api.folders())[1]).toMatchObject({ children: [{}, { name: "SQLite" }] });
   });
 
-  test("the Feeds screen makes one at the top level", async () => {
-    const { user } = await show();
+  test("the Feeds screen makes one at the top", async () => {
+    const { api, user } = await show();
     await user.click(goFeeds());
     const button = await screen.findByRole("button", { name: "New folder" });
     await user.click(button);
     await user.type(await field(), "Later{Enter}");
-    expect(outline().at(-1)).toBe("Later");
+    // At the top, where it can be seen from the button.
+    expect(outline()[0]).toBe("Later");
+    await waitFor(async () => expect((await api.folders())[0]).toMatchObject({ name: "Later" }));
+    expect(outline()[0]).toBe("Later");
     await waitFor(() => expect(button).toHaveFocus());
   });
 
@@ -392,6 +414,35 @@ describe("changes", () => {
       "Programming", "-Query Plan", "-En español", "--Cuaderno de Código", "--El Faro Técnico", "--Lowlevel Notes",
     ]);
     await waitFor(() => expect(focused()).toBe("Lowlevel Notes"));
+  });
+
+  test("a message says where it went, and Undo puts it back where it stood", async () => {
+    const { api, user } = await show();
+    await user.click(toggle(await row("Databases")));
+    await choose(user, "Query Plan", "Remove from this folder");
+    const before = outline();
+    await choose(user, "Lowlevel Notes", "Move to…");
+    await user.keyboard("databases{Enter}");
+    expect(await screen.findByText("Lowlevel Notes is now in Databases.")).toBeVisible();
+    expect(outline()).not.toContain("-Lowlevel Notes");
+    // The closed folder has it now.
+    await waitFor(() => expect(focused()).toBe("Databases"));
+    await user.click(screen.getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(outline()).toEqual(before));
+    await waitFor(async () => expect((await api.folders())[0]).toMatchObject({ children: [{ id: "lowlevel" }, { id: "spanish" }] }));
+    await choose(user, "Lowlevel Notes", "Move to…");
+    await user.click(await screen.findByRole("option", { name: "Top level" }));
+    expect(await screen.findByText("Lowlevel Notes is now at the top level.")).toBeVisible();
+  });
+
+  test("Move to top puts a row before its neighbours", async () => {
+    const { api, user } = await show();
+    await choose(user, "En español", "Move to top");
+    expect(outline().slice(0, 5)).toEqual(["Programming", "-En español", "--Cuaderno de Código", "--El Faro Técnico", "-Query Plan"]);
+    await waitFor(() => expect(focused()).toBe("En español"));
+    await waitFor(async () => expect((await api.folders())[0]).toMatchObject({ children: [{ id: "spanish" }, {}, {}] }));
+    await user.click(optionsOf(await row("En español")));
+    expect(item("Move to top")).toHaveAttribute("aria-disabled", "true");
   });
 
   test("a folder cannot move into itself", async () => {
@@ -459,6 +510,7 @@ describe("removing", () => {
     await choose(user, "Databases", "Remove folder");
     expect(await screen.findByText(en.home.not_stored)).toBeVisible();
     expect(outline()).toEqual(all);
+    await waitFor(() => expect(focused()).toBe("Databases"));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Undo" })).toBeNull());
   });
 
@@ -533,8 +585,8 @@ test.each(languages)("in %s, every action has its text", async (language, texts)
   const { user } = await show();
   await user.click(optionsOf((await named("Query Plan"))[1]!));
   const own = texts.folders;
-  for (const name of [own.move_up, own.move_down, own.move_to, own.remove_place, texts.feeds.menu.remove]) expect(item(name)).toBeVisible();
+  for (const name of [own.move_up, own.move_down, own.move_top, own.move_to, own.remove_place, texts.feeds.menu.remove]) expect(item(name)).toBeVisible();
   await user.keyboard("{Escape}");
   await user.click(optionsOf(await row("Databases")));
-  for (const name of [own.new_inside, own.move_to, own.remove]) expect(item(name)).toBeVisible();
+  for (const name of [own.new_inside, own.move_to, own.close_all, own.remove]) expect(item(name)).toBeVisible();
 });

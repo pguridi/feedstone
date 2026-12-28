@@ -31,7 +31,12 @@ import { UnreadContext, useUnreadCounts } from "./useUnread";
  * The window: the sidebar, and the chosen screen in the chosen layout. The settings change with
  * each step of a slider, and only those who use them should render then.
  */
-export const Main = memo(function Main({ layout }: { layout?: string }) {
+export const Main = memo(function Main({ layout, closedFolders, onClosedFolders }: {
+  layout?: string;
+  /** Those that were closed when the app ended. */
+  closedFolders?: string[];
+  onClosedFolders?: (ids: string[]) => void;
+}) {
   const { t } = useTranslation();
   const [screen, setScreen] = useState<Screen | OpenList>("home");
   const [isMenuOpen, setMenuOpen] = useState(false);
@@ -40,7 +45,7 @@ export const Main = memo(function Main({ layout }: { layout?: string }) {
   const search = useSearch();
   const articles = useArticles(view ?? "home", search.query);
   const selection = useSelection(articles);
-  const folders = useTree(() => void reload());
+  const folders = useTree(() => void reload(), closedFolders, onClosedFolders);
   const { tree, inFolders } = folders;
   const { unread, reload: countAgain } = useUnreadCounts(articles.changes, inFolders);
   const feeds = useFeeds(() => void reload());
