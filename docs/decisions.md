@@ -70,3 +70,10 @@ What was decided and why. Add a row when the owner decides something; mark a rep
 | 2026-12-28 | The menu bar shows only an icon, without the number of unread articles | The owner's choice. A number would call for attention all day |
 | 2026-12-28 | An episode that was heard to the end stays in the lists until the user marks it as done | The owner's choice. Nothing leaves by itself |
 | 2026-12-28 | Sound goes on when the window is closed, with "Pause" in the menu of the icon | The owner's choice. A podcast is heard while doing something else |
+| 2026-12-28 | A catalogue of feeds comes with the app. Users browse it by topic in Discover and get suggestions, and dead feeds are dropped from it | The owner's choice. Good feeds are hard to find, and browsing a list inside the app tells nobody anything |
+| 2026-12-28 | A followed feed is dead after "gone for good" (410) on 3 different days, or after any other failure on at least 10 different days over at least 30 days. Only days on which another feed worked count | The owner's choice. A wrong setting on a server, a bad week or a computer that is offline must not end a feed |
+| 2026-12-28 | A dead feed is asked once a month, "Check feeds now" leaves it out, and it stands in a list on the Feeds screen. Only the user removes it | The owner's choice. Nothing of the user is deleted by itself |
+| 2026-12-28 | A dead feed comes back by itself only with an article that feedstone knows from before. Otherwise the user is asked | The owner's choice. Somebody else may have bought the address |
+| 2026-12-28 | Discover stands in the sidebar, under Search | The owner's choice |
+| 2026-12-28 | Suggestions stand only at the top of Discover, six at a time, each with its reason. There is no "not interested" button for now | The owner's choice. Home stays for reading |
+| 2026-12-28 | The names of topics and the descriptions in the catalogue stand in its data file, in three languages, not in the translation files. By the coordinator, owner to confirm | They belong to the data and change with it. Tests of the file hold that no language is missing |
