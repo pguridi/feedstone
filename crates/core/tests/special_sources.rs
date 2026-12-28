@@ -5,8 +5,10 @@ use std::time::Duration;
 use feedstone_core::blocks::plain_text;
 use feedstone_core::extract::metadata::Sourced;
 use feedstone_core::fetch::{Request, Response};
+use feedstone_core::sources::podcasts::{FoundPodcast, read_results, search_request};
 use feedstone_core::sources::{
-    Arxiv, HackerNews, MAX_MORE, ParsedFeed, ParsedItem, Resolution, Source, Sources,
+    ApplePodcasts, Arxiv, HackerNews, MAX_MORE, ParsedFeed, ParsedItem, Resolution, Source,
+    SourceError, Sources,
 };
 use url::Url;
 
@@ -361,4 +363,176 @@ fn an_answer_without_usable_points_changes_nothing() {
     });
     HackerNews.parse_more(&mut feed, &answers);
     assert_eq!(feed, before);
+}
+
+// Podcasts
+
+const SHOW: &str = "https://podcasts.apple.com/us/podcast/x/id527522523";
+
+/// What Apple answers about these shows.
+fn shows(results: &str) -> Response {
+    let body = format!(r#"{{"resultCount": 1, "results": [{results}]}}"#);
+    response("https://itunes.apple.com/search", &body)
+}
+
+fn found(results: &str) -> Vec<FoundPodcast> {
+    read_results(&shows(results)).unwrap()
+}
+
+/// The value of a parameter of a search. Each is there once.
+fn parameter(request: &Request, name: &str) -> String {
+    let mut values = request.url.query_pairs().filter(|pair| pair.0 == name);
+    let value = values.next().unwrap().1.into_owned();
+    assert!(values.next().is_none(), "{name} is there twice");
+    value
+}
+
+#[test]
+fn the_page_of_a_podcast_leads_to_a_question() {
+    for link in [
+        SHOW,
+        "https://podcasts.apple.com/podcast/id527522523",
+        "https://podcasts.apple.com/es/podcast/x/id527522523?i=1000&l=en",
+        "https://itunes.apple.com/us/podcast/x/id527522523?mt=2",
+    ] {
+        let Some(Resolution::Ask(request)) = ApplePodcasts.resolve(&url(link)) else {
+            panic!("{link} asks nothing");
+        };
+        let lookup = "https://itunes.apple.com/lookup?id=527522523&entity=podcast";
+        assert_eq!(asked(&request), (lookup, 1_000_000));
+    }
+    for link in [
+        "https://podcasts.apple.com/us/artist/npr/id125443881",
+        "https://podcasts.apple.com/us/podcast/x",
+        "https://podcasts.apple.com/us/podcast/x/id5&term=a",
+        "https://podcasts.apple.com/us/podcast/x/id",
+        "https://podcasts.apple.com.evil.example/us/podcast/x/id5",
+        "https://site.example/us/podcast/x/id5",
+    ] {
+        assert!(ApplePodcasts.resolve(&url(link)).is_none(), "{link}");
+    }
+    // Its feed can be on any host, and is an ordinary one.
+    assert!(!ApplePodcasts.reads(&url("https://site.example/podcast.rss")));
+}
+
+#[test]
+fn the_answer_about_a_podcast_has_its_feed() {
+    let read = |answer: &Response| ApplePodcasts.read_answer(&url(SHOW), answer);
+    let named = r#"{"collectionName": "A", "feedUrl": "https://a.example/rss"}"#;
+    assert_eq!(read(&shows(named)), Ok(url("https://a.example/rss")));
+    let nameless = r#"{"feedUrl": "http://a.example/rss"}"#;
+    assert_eq!(read(&shows(nameless)), Ok(url("http://a.example/rss")));
+    for none in ["", "{}", r#"{"feedUrl": "file:///etc/passwd"}"#] {
+        assert_eq!(read(&shows(none)), Err(SourceError::NotAFeed), "{none}");
+    }
+    // `Fetcher` leaves the body of an error empty.
+    let failed = Response {
+        status: 403,
+        ..response(SHOW, "")
+    };
+    assert_eq!(read(&failed), Err(SourceError::Malformed));
+}
+
+#[test]
+fn a_search_for_podcasts_is_one_limited_request() {
+    let request = search_request("  radio ambulante ", "ar").unwrap();
+    assert_eq!(request.url.host_str(), Some("itunes.apple.com"));
+    assert_eq!(
+        (request.url.scheme(), request.url.path()),
+        ("https", "/search")
+    );
+    assert_eq!(request.max_bytes, 1_000_000);
+    for (name, value) in [
+        ("media", "podcast"),
+        ("entity", "podcast"),
+        ("limit", "25"),
+        ("country", "AR"),
+        ("term", "radio ambulante"),
+    ] {
+        assert_eq!(parameter(&request, name), value);
+    }
+    for text in ["", "  \n\t"] {
+        assert!(search_request(text, "US").is_none());
+    }
+}
+
+#[test]
+fn a_search_cannot_change_the_request() {
+    let text = "a&limit=200#x%26country=FR";
+    let request = search_request(text, "US").unwrap();
+    assert_eq!(parameter(&request, "term"), text);
+    assert_eq!(parameter(&request, "limit"), "25");
+    assert_eq!(request.url.fragment(), None);
+
+    let request = search_request(&"ñ".repeat(5_000), "US").unwrap();
+    assert_eq!(parameter(&request, "term"), "ñ".repeat(100));
+    for country in ["", "U", "USA", "U1", "ñ", "&a", "12"] {
+        let request = search_request("a", country).unwrap();
+        assert_eq!(parameter(&request, "country"), "US", "{country}");
+    }
+}
+
+#[test]
+fn reads_the_podcasts_that_were_found() {
+    let results = found(
+        r#"{"kind": "podcast", "collectionName": "Radio Ambulante", "artistName": "NPR",
+            "feedUrl": "https://a.example/rss", "artworkUrl600": "https://art.example/a.jpg"},
+           {"collectionName": "No feed", "artistName": "B"},
+           {"collectionName": "Bad", "artistName": "B", "feedUrl": "javascript:alert(1)"},
+           {"collectionName": "Bad", "artistName": "B", "feedUrl": "/rss"},
+           {"collectionName": "Bad", "artistName": "B", "feedUrl": 5},
+           null, 7, [],
+           {"collectionName": 5, "feedUrl": "https://b.example/rss"}"#,
+    );
+    let podcast = |title: &str, author: &str, feed: &str| FoundPodcast {
+        title: title.into(),
+        author: author.into(),
+        feed: url(feed),
+    };
+    assert_eq!(
+        results,
+        [
+            podcast("Radio Ambulante", "NPR", "https://a.example/rss"),
+            // Without a name, the site is all that tells what it is.
+            podcast("b.example", "", "https://b.example/rss"),
+        ]
+    );
+    assert!(!format!("{results:?}").contains("art.example"));
+    assert_eq!(found(""), []);
+}
+
+#[test]
+fn names_of_podcasts_are_short_plain_text() {
+    let long = "x".repeat(900);
+    let results = found(&format!(
+        r#"{{"collectionName": "<b>A</b>\u202e &amp;\nB", "artistName": "{long}", "feedUrl": "https://a.example/rss"}},
+           {{"collectionName": "{long}", "artistName": "\u200b", "feedUrl": "https://a.example/2"}}"#
+    ));
+    assert_eq!(results[0].title, "<b>A</b> &amp; B");
+    assert_eq!(results[0].author.len(), 500);
+    assert_eq!(results[1].title.len(), 500);
+    assert_eq!(results[1].author, "");
+}
+
+#[test]
+fn no_more_podcasts_are_read_than_were_asked_for() {
+    let one = r#"{"collectionName": "A", "feedUrl": "https://a.example/rss"}"#;
+    assert_eq!(found(&vec![one; 5_000].join(",")).len(), 25);
+}
+
+#[test]
+fn an_answer_that_is_no_list_of_podcasts_is_refused() {
+    let nested = "[".repeat(900_000);
+    for body in [
+        "",
+        "null",
+        "[]",
+        "<html>",
+        "{}",
+        r#"{"results": 5}"#,
+        &nested,
+    ] {
+        let answer = response("https://itunes.apple.com/search", body);
+        assert_eq!(read_results(&answer), Err(SourceError::Malformed));
+    }
 }
