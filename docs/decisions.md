@@ -85,3 +85,4 @@ What was decided and why. Add a row when the owner decides something; mark a rep
 | 2026-12-28 | Small copies of pictures are kept for 30 days, always for saved articles and the 20 newest of each feed, and have at most 500 MB | The owner's choice. About 120 MB are expected with 300 feeds |
 | 2026-12-28 | The crate `image` reads the pictures of lists in Rust and makes small copies | The owner's choice. The web view never gets the original of a picture that the user did not open. It brings 13 crates, all with permissive licences |
 | 2026-12-28 | A switch "Pictures in lists" is in Settings, on at first. Icons stay without it | The owner's choice. Whoever does not want the requests can turn them off |
+| 2026-12-28 | Earlier versions of an article are kept when a newer one changes or removes text. One can see that there were updates, see the differences, and switch between the versions | The owner's choice. A text that a site cuts or changes was lost before |
