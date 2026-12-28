@@ -1,0 +1,1026 @@
+//! Folders, the places of feeds in them, and moving both in and out as OPML.
+
+mod common;
+
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+
+use common::{TestStore, item, url};
+use feedstone_core::opml::{self, MAX_FILE, OpmlError};
+use feedstone_core::search::Query;
+use feedstone_core::store::{Added, FetchState, NewFeed, Node, Outline, RemovedFolder, StoreError};
+use jiff::Timestamp;
+use rusqlite::params;
+use uuid::Uuid;
+
+/// Folders with what is inside them, such as `A(one B(two)) three`.
+fn text(nodes: &[Node], names: &HashMap<Uuid, String>) -> String {
+    let all: Vec<_> = nodes
+        .iter()
+        .map(|node| match node {
+            Node::Folder { name, children, .. } => format!("{name}({})", text(children, names)),
+            Node::Feed { feed_id, .. } => names[feed_id].clone(),
+        })
+        .collect();
+    all.join(" ")
+}
+
+fn walk<'a>(nodes: &'a [Node], see: &mut impl FnMut(&'a Node)) {
+    for node in nodes {
+        see(node);
+        if let Node::Folder { children, .. } = node {
+            walk(children, see);
+        }
+    }
+}
+
+fn is_not_allowed<T: std::fmt::Debug>(result: Result<T, StoreError>) {
+    assert!(matches!(result, Err(StoreError::NotAllowed)), "{result:?}");
+}
+
+fn is_not_found<T: std::fmt::Debug>(result: Result<T, StoreError>) {
+    assert!(matches!(result, Err(StoreError::NotFound)), "{result:?}");
+}
+
+impl TestStore {
+    fn shown(&self) -> String {
+        let infos = self.store.feed_infos().unwrap();
+        let names = infos.into_iter().map(|info| (info.feed.id, info.title));
+        text(&self.store.tree().unwrap(), &names.collect())
+    }
+
+    /// The ID of the folder with this name, or of the first place of the feed with it.
+    fn id(&self, name: &str) -> Uuid {
+        self.ids(name)[0]
+    }
+
+    fn ids(&self, name: &str) -> Vec<Uuid> {
+        let infos = self.store.feed_infos().unwrap();
+        let named: HashSet<_> = infos.iter().filter(|info| info.title == name).collect_ids();
+        let mut found = vec![];
+        walk(&self.store.tree().unwrap(), &mut |node| match node {
+            Node::Folder { id, name: own, .. } if own == name => found.push(*id),
+            Node::Feed { id, feed_id } if named.contains(feed_id) => found.push(*id),
+            _ => {}
+        });
+        found
+    }
+
+    fn feed_id(&self, name: &str) -> Uuid {
+        let infos = self.store.feed_infos().unwrap();
+        infos
+            .iter()
+            .find(|info| info.title == name)
+            .unwrap()
+            .feed
+            .id
+    }
+
+    fn folder(&self, parent: Option<Uuid>, name: &str) -> Uuid {
+        self.store.create_folder(parent, name).unwrap()
+    }
+
+    fn import(&self, body: &str) -> Added {
+        self.store.add_outlines(&outlines(body)).unwrap()
+    }
+
+    fn export(&self) -> Vec<Outline> {
+        self.store.export(true).unwrap().0
+    }
+
+    /// What is stored about folders and places, to see that nothing changed.
+    fn rows(&self) -> Vec<String> {
+        let conn = self.sql();
+        let sql = "SELECT json_array(hex(id), hex(parent_id), name, position, updated_at, deleted_at)
+                FROM folder
+            UNION ALL
+            SELECT json_array(hex(id), hex(folder_id), hex(feed_id), position, updated_at, deleted_at)
+                FROM folder_feed
+            ORDER BY 1";
+        let mut statement = conn.prepare(sql).unwrap();
+        let rows = statement.query_map([], |row| row.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    }
+
+    fn add_folder_row(&self, id: Uuid, parent: Option<Uuid>, name: &str, position: &str) {
+        // Sync may bring a folder before its parent.
+        let conn = self.sql();
+        conn.pragma_update(None, "foreign_keys", false).unwrap();
+        let sql = "INSERT INTO folder (id, parent_id, name, position, updated_at, device_id)
+            VALUES (?1, ?2, ?3, ?4, '', x'01')";
+        let parent = parent.map(Uuid::into_bytes);
+        conn.execute(sql, params![id.as_bytes(), parent, name, position])
+            .unwrap();
+    }
+
+    fn add_place_row(&self, id: &[u8], folder: Option<Uuid>, feed: Uuid, position: &str) {
+        let sql =
+            "INSERT INTO folder_feed (id, folder_id, feed_id, position, updated_at, device_id)
+            VALUES (?1, ?2, ?3, ?4, '', x'01')";
+        let folder = folder.map(Uuid::into_bytes);
+        self.sql()
+            .execute(sql, params![id, folder, feed.as_bytes(), position])
+            .unwrap();
+    }
+
+    fn removed(&self, name: &str) -> RemovedFolder {
+        self.store.remove_folder(self.id(name)).unwrap()
+    }
+}
+
+trait Ids {
+    fn collect_ids(self) -> HashSet<Uuid>;
+}
+
+impl<'a, T: Iterator<Item = &'a feedstone_core::store::FeedInfo>> Ids for T {
+    fn collect_ids(self) -> HashSet<Uuid> {
+        self.map(|info| info.feed.id).collect()
+    }
+}
+
+fn outlines(body: &str) -> Vec<Outline> {
+    let file = format!("<opml version='2.0'><body>{body}</body></opml>");
+    let import = opml::read(file.as_bytes()).unwrap();
+    assert_eq!(import.skipped, 0);
+    import.outlines
+}
+
+/// A feed in a file, called by its name.
+fn line(name: &str) -> String {
+    format!("<outline text='{name}' xmlUrl='https://{name}.example/feed'/>")
+}
+
+fn inside(name: &str, body: &str) -> String {
+    format!("<outline text='{name}'>{body}</outline>")
+}
+
+/// `A(a b B(c)) d`, with a second place for `a` in `B`.
+fn library() -> TestStore {
+    let t = TestStore::new();
+    let inner = inside("B", &(line("c") + &line("a")));
+    t.import(&(inside("A", &(line("a") + &line("b") + &inner)) + &line("d")));
+    assert_eq!(t.shown(), "A(a b B(c a)) d");
+    t
+}
+
+// OPML
+
+#[test]
+fn an_import_is_exported_as_it_was() {
+    let deep = inside(
+        "1",
+        &inside("2", &inside("3", &inside("4", &inside("5", &line("x"))))),
+    );
+    let body = [
+        line("a"),
+        inside(
+            "Same",
+            &(line("b") + &inside("Same", &line("a")) + &line("c")),
+        ),
+        deep,
+        line("d"),
+        inside("Same", &line("a")),
+        inside("", &line("e")),
+        inside("Empty", ""),
+        "<outline xmlUrl='https://nameless.example/feed'/>".to_owned(),
+        "<outline text=' Site ' xmlUrl='https://f.example/feed' htmlUrl='https://f.example/'/>"
+            .to_owned(),
+    ]
+    .concat();
+    let expected = outlines(&body);
+    let t = TestStore::new();
+    let added = t.store.add_outlines(&expected).unwrap();
+    assert_eq!(
+        added,
+        Added {
+            added: 8,
+            present: 0
+        }
+    );
+    assert_eq!(t.export(), expected);
+    let file = opml::write(&t.export());
+    assert_eq!(opml::read(file.as_bytes()).unwrap().outlines, expected);
+
+    // The titles of the feeds change nothing where the file has a name.
+    for info in t.store.feed_infos().unwrap() {
+        let site = url("https://site.example/");
+        t.store
+            .fill_feed(info.feed.id, "Own title", Some(&site))
+            .unwrap();
+    }
+    let named = |outlines: &[Outline]| {
+        let all = format!("{outlines:?}");
+        (
+            all.matches("Own title").count(),
+            all.replace("Own title", ""),
+        )
+    };
+    let (titles, rest) = named(&t.export());
+    assert_eq!(titles, 1, "only the one without a name");
+    assert_eq!(rest.replace("Some(\"\")", "None"), named(&expected).1);
+}
+
+#[test]
+fn importing_a_file_twice_changes_nothing() {
+    let t = TestStore::new();
+    let same = inside("Same", &line("a")) + &inside("Same", &(line("b") + &line("a")));
+    let body = same + &line("c") + &inside("", &inside("", &line("c")));
+    assert_eq!(
+        t.import(&body),
+        Added {
+            added: 3,
+            present: 0
+        }
+    );
+    let (rows, shown) = (t.rows(), t.shown());
+    assert_eq!(
+        t.import(&body),
+        Added {
+            added: 0,
+            present: 3
+        }
+    );
+    assert_eq!((t.rows(), t.shown()), (rows, shown));
+}
+
+#[test]
+fn a_second_file_adds_to_the_folders_that_are_there() {
+    let t = library();
+    t.store.set_feed_name(t.feed_id("b"), Some("Mine")).unwrap();
+    let more = inside("B", &(line("new") + &line("c"))) + &line("b") + &inside("C", &line("a"));
+    let body = line("top") + &inside("A", &more) + &inside("A", &line("d"));
+    assert_eq!(
+        t.import(&body),
+        Added {
+            added: 2,
+            present: 4
+        }
+    );
+    // The second "A" of the file is no folder that was there.
+    assert_eq!(t.shown(), "A(a Mine B(c a new) C(a)) d top A(d)");
+}
+
+#[test]
+fn a_folder_matches_only_one_with_exactly_its_name_in_its_place() {
+    let t = library();
+    t.import(&(inside("B", &line("x")) + &inside("a", "") + &inside("A ", "")));
+    assert_eq!(t.shown(), "A(a b B(c a)) d B(x) a() A ()");
+}
+
+#[test]
+fn a_feed_without_a_place_keeps_the_one_at_the_top_level() {
+    let t = TestStore::new();
+    let feed = t.new_feed("a");
+    assert_eq!(
+        t.import(&inside("F", &line("a"))),
+        Added {
+            added: 0,
+            present: 1
+        }
+    );
+    assert_eq!(t.shown(), "a F(a)");
+    assert_eq!(t.id("a"), feed);
+}
+
+#[test]
+fn a_removed_feed_comes_back_only_at_the_places_of_the_file() {
+    let t = library();
+    let feed = t.feed_id("a");
+    let state = FetchState {
+        etag: Some("old".into()),
+        next_at: Some(Timestamp::now() + Duration::from_secs(9_000)),
+        ..FetchState::default()
+    };
+    t.store.set_fetch_state(feed, &state).unwrap();
+    t.store.set_feed_important(feed, true).unwrap();
+    t.store.set_feed_private(feed, true).unwrap();
+    t.store.remove_feed(feed).unwrap();
+    assert_eq!(t.store.unread().unwrap().unchecked, 3);
+
+    assert_eq!(
+        t.import(&inside("New", &line("a"))),
+        Added {
+            added: 1,
+            present: 0
+        }
+    );
+    assert_eq!(t.shown(), "A(b B(c)) d New(a)");
+    assert_eq!(t.feed_id("a"), feed);
+    assert_eq!(t.store.fetch_state(feed).unwrap(), FetchState::default());
+    assert_eq!(t.store.unread().unwrap().unchecked, 4);
+    let info = t.info(feed);
+    assert_eq!((info.important, info.private), (false, false));
+}
+
+#[test]
+fn an_imported_feed_is_asked_at_once() {
+    let t = library();
+    for feed in t.store.feeds().unwrap() {
+        assert_eq!(t.store.fetch_state(feed.id).unwrap().next_at, None);
+        assert_eq!(feed.title, "", "the feed gives its own title later");
+    }
+}
+
+/// Its articles are still there, and are found by the name that it has now.
+#[test]
+fn a_feed_that_comes_back_is_found_by_its_new_name() {
+    let t = TestStore::new();
+    let feed = t.new_feed("a");
+    let article = t.created(item(feed, "one"));
+    while t.store.catch_up(100).unwrap() {}
+    t.store.remove_feed(feed).unwrap();
+    t.import("<outline text='Lighthouse' xmlUrl='https://a.example/feed'/>");
+    while t.store.catch_up(100).unwrap() {}
+    let found = t
+        .store
+        .search(&Query::parse("lighthouse").unwrap(), None)
+        .unwrap();
+    assert_eq!(
+        found.items.iter().map(|item| item.id).collect::<Vec<_>>(),
+        [article]
+    );
+}
+
+/// Outlines may come from elsewhere than a file.
+#[test]
+fn outlines_are_cleaned_like_those_of_a_file() {
+    let t = TestStore::new();
+    let feed = |link: &str, site: &str| {
+        Outline::Feed(NewFeed {
+            url: url(link),
+            name: Some("a\u{202e}\nb".into()),
+            site: Some(url(site)),
+        })
+    };
+    let folder = Outline::Folder {
+        name: "x".repeat(600),
+        children: vec![
+            feed("https://a.example/feed", "http://a.example/feed/"),
+            feed("https://b.example/feed", "https://b.example/?token=secret"),
+            feed("https://c.example/feed", "https://me:pass@c.example/"),
+        ],
+    };
+    t.store.add_outlines(&[folder]).unwrap();
+    let infos = t.store.feed_infos().unwrap();
+    let sites: Vec<_> = infos.iter().map(|info| info.site.clone()).collect();
+    assert_eq!(sites, [None, None, Some(url("https://c.example/"))]);
+    assert!(infos.iter().all(|info| info.title == "a b"));
+    assert_eq!(t.shown(), format!("{}(a b a b a b)", "x".repeat(500)));
+}
+
+#[test]
+fn outlines_below_the_last_level_are_refused_as_a_whole() {
+    let t = TestStore::new();
+    let nested = |levels: usize| {
+        (0..levels).fold(vec![], |children, _| {
+            let name = "F".into();
+            vec![Outline::Folder { name, children }]
+        })
+    };
+    is_not_allowed(t.store.add_outlines(&nested(33)));
+    assert!(t.rows().is_empty());
+    t.store.add_outlines(&nested(32)).unwrap();
+    assert_eq!(t.export(), nested(32));
+}
+
+#[test]
+fn a_large_import_is_quick_and_keeps_its_order() {
+    let t = TestStore::new();
+    let folders: Vec<_> = (0..300)
+        .map(|n| {
+            let feeds = (0..7).map(|k| line(&format!("f{}", n * 7 + k)));
+            inside(&format!("F{n}"), &feeds.collect::<String>())
+        })
+        .collect();
+    let expected = outlines(&folders.concat());
+    let start = std::time::Instant::now();
+    assert_eq!(t.store.add_outlines(&expected).unwrap().added, 2_100);
+    println!("import: {:?}", start.elapsed());
+    assert!(start.elapsed() < Duration::from_secs(20));
+    assert_eq!(t.export(), expected);
+}
+
+/// The app can tell by the length of the text. Nothing is left out: another reader may take it.
+#[test]
+fn several_imports_can_give_an_export_that_is_too_large_to_read() {
+    let t = TestStore::new();
+    let name = "x".repeat(500);
+    let feed = format!("<outline text='{name}' xmlUrl='https://a.example/feed'/>");
+    for file in 0..2 {
+        let folders = (0..2_400).map(|n| inside(&format!("{file} {n}"), &feed));
+        t.import(&folders.collect::<String>());
+    }
+    let file = opml::write(&t.export());
+    assert!(file.len() > MAX_FILE);
+    assert_eq!(opml::read(file.as_bytes()), Err(OpmlError::TooLarge));
+    assert_eq!(file.matches("xmlUrl").count(), 4_800);
+}
+
+// Private feeds in exports
+
+#[test]
+fn private_feeds_are_exported_only_when_asked() {
+    let t = TestStore::new();
+    let secret = |link: &str| format!("<outline text='S' xmlUrl='{link}'/>");
+    let tokens = [
+        "https://paid.example/feed?token=SECRET",
+        "https://me:SECRET@login.example/feed",
+        "https://part.example/private/SECRET",
+        "https://long.example/SECRETa1b2c3d4e5f6a7b8c9",
+    ];
+    let inner = inside("Paid", &tokens.map(secret).concat());
+    // One of them stands in two folders, and counts once.
+    t.import(
+        &(line("open")
+            + &line("marked")
+            + &inside("Mixed", &(line("b") + &inner))
+            + &secret(tokens[0])),
+    );
+    t.store.set_feed_private(t.feed_id("marked"), true).unwrap();
+    // One that is gone is in no export, and is not counted.
+    t.import(&secret("https://gone.example/feed?token=SECRET"));
+    let gone = t.store.feed_infos().unwrap().last().unwrap().feed.id;
+    t.store.remove_feed(gone).unwrap();
+
+    let (shared, left_out) = t.store.export(false).unwrap();
+    assert_eq!(left_out, 5);
+    let expected = outlines(&(line("open") + &inside("Mixed", &(line("b") + &inside("Paid", "")))));
+    assert_eq!(shared, expected);
+    let file = opml::write(&shared);
+    for word in ["SECRET", "marked", "paid.example", "gone"] {
+        assert!(!file.contains(word), "{word}");
+    }
+
+    let (all, left_out) = t.store.export(true).unwrap();
+    assert_eq!(left_out, 0);
+    let file = opml::write(&all);
+    assert_eq!(file.matches("SECRET").count(), 5);
+    assert!(file.contains("marked") && !file.contains("gone"));
+}
+
+/// The user's word counts for more than how an address looks, both ways.
+#[test]
+fn a_choice_about_private_decides_about_the_export() {
+    let t = TestStore::new();
+    t.import("<outline text='S' xmlUrl='https://a.example/feed?token=x'/>");
+    let feed = t.feed_id("S");
+    assert_eq!(t.store.export(false).unwrap(), (vec![], 1));
+    t.store.set_feed_private(feed, false).unwrap();
+    assert_eq!(t.store.export(false).unwrap().1, 0);
+    // A damaged choice is none.
+    t.change("UPDATE subscription SET private = 9e9");
+    assert_eq!(t.store.export(false).unwrap(), (vec![], 1));
+}
+
+/// As one may be stored that an older version of the app took from a feed.
+#[test]
+fn an_export_has_no_secret_in_a_site() {
+    let t = TestStore::new();
+    t.import(&(line("a") + &line("b") + &line("c")));
+    for (feed, site) in [
+        ("a", "https://a.example/?token=SECRET"),
+        ("b", "https://me:SECRET@b.example/"),
+        ("c", "https://c.example/"),
+    ] {
+        let sql = "UPDATE feed SET site = ?2 WHERE url = ?1";
+        let link = format!("https://{feed}.example/feed");
+        assert_eq!(t.sql().execute(sql, [&*link, site]).unwrap(), 1);
+    }
+    let file = opml::write(&t.store.export(false).unwrap().0);
+    assert!(!file.contains("SECRET"), "{file}");
+    assert!(file.contains(r#"htmlUrl="https://b.example/""#), "{file}");
+    assert!(file.contains(r#"htmlUrl="https://c.example/""#), "{file}");
+}
+
+#[test]
+fn a_damaged_feed_does_not_stop_an_export() {
+    let t = library();
+    t.change("UPDATE feed SET url = 'SECRET' WHERE url LIKE '%//b.%'");
+    let (left, _) = t.store.export(false).unwrap();
+    assert_eq!(opml::write(&left).matches("xmlUrl").count(), 4);
+}
+
+// Changes
+
+#[test]
+fn a_new_folder_stands_at_the_end() {
+    let t = library();
+    let top = t.folder(None, " New\u{202e}\nname ");
+    t.folder(Some(top), "Inner");
+    t.folder(Some(t.id("B")), "Last");
+    assert_eq!(t.shown(), "A(a b B(c a Last())) d New name(Inner())");
+}
+
+#[test]
+fn the_name_of_a_folder_is_cleaned_and_never_empty() {
+    let t = library();
+    let folder = t.id("A");
+    let rows = t.rows();
+    for name in ["", "  ", "\n", "\u{200b}", "\u{202e} \u{2800}"] {
+        is_not_allowed(t.store.create_folder(None, name));
+        is_not_allowed(t.store.rename_folder(folder, name));
+    }
+    assert_eq!(t.rows(), rows);
+    t.store
+        .rename_folder(folder, &format!(" {}", "é".repeat(600)))
+        .unwrap();
+    assert_eq!(t.id(&"é".repeat(500)), folder);
+    is_not_found(t.store.rename_folder(t.id("d"), "Name"));
+    is_not_found(t.store.rename_folder(Uuid::now_v7(), "Name"));
+}
+
+/// Otherwise an export would change what the app shows.
+#[test]
+fn the_name_of_a_feed_is_cleaned_like_that_of_a_folder() {
+    let t = library();
+    let feed = t.feed_id("d");
+    t.store
+        .set_feed_name(feed, Some(" My\u{202e}\nfeed "))
+        .unwrap();
+    assert_eq!(t.info(feed).title, "My feed");
+    t.store.set_feed_name(feed, Some("\u{200b}")).unwrap();
+    assert!(!t.info(feed).named);
+}
+
+#[test]
+fn a_node_moves_to_the_start_the_end_and_between_two() {
+    let t = library();
+    let moves = |name: &str, folder: Option<&str>, before: Option<&str>| {
+        let (id, folder) = (t.id(name), folder.map(|name| t.id(name)));
+        let before = before.map(|name| *t.ids(name).last().unwrap());
+        t.store.move_node(id, folder, before).unwrap();
+        assert!(t.ids(name).contains(&id), "the ID stays");
+        t.shown()
+    };
+    assert_eq!(moves("d", None, Some("A")), "d A(a b B(c a))");
+    assert_eq!(moves("d", None, None), "A(a b B(c a)) d");
+    assert_eq!(moves("d", Some("B"), Some("a")), "A(a b B(c d a))");
+    assert_eq!(moves("B", None, Some("A")), "B(c d a) A(a b)");
+    assert_eq!(moves("b", Some("A"), None), "B(c d a) A(a b)");
+    // Before itself is where it stands.
+    assert_eq!(moves("d", Some("B"), Some("d")), "B(c d a) A(a b)");
+    assert_eq!(moves("A", Some("B"), Some("c")), "B(A(a b) c d a)");
+}
+
+#[test]
+fn a_move_changes_one_row() {
+    let t = library();
+    let changed = |change: &dyn Fn()| {
+        let before: HashSet<_> = t.rows().into_iter().collect();
+        change();
+        t.rows().iter().filter(|row| !before.contains(*row)).count()
+    };
+    let (a, d) = (t.id("A"), t.id("d"));
+    assert_eq!(changed(&|| t.store.move_node(d, None, Some(a)).unwrap()), 1);
+    assert_eq!(
+        changed(&|| t.store.move_node(d, Some(a), Some(t.id("b"))).unwrap()),
+        1
+    );
+    // Between two with equal positions, the second one moves on as well.
+    t.change("UPDATE folder_feed SET position = 'V'");
+    // Those are in the order of their IDs.
+    assert_eq!(t.shown(), "A(d a b B(c a))");
+    let (c, b) = (t.id("c"), t.id("b"));
+    assert_eq!(
+        changed(&|| t.store.move_node(c, Some(a), Some(b)).unwrap()),
+        2
+    );
+    assert_eq!(t.shown(), "A(d a c b B(a))");
+}
+
+#[test]
+fn a_place_that_was_left_can_be_taken_again() {
+    let t = library();
+    let (feed, folder) = (t.id("d"), t.id("A"));
+    for _ in 0..3 {
+        t.store.move_node(feed, Some(folder), None).unwrap();
+        assert_eq!(t.shown(), "A(a b B(c a) d)");
+        t.store.move_node(feed, None, None).unwrap();
+        assert_eq!(t.shown(), "A(a b B(c a)) d");
+    }
+    // Another one may stand there too, once it was removed.
+    let place = t.ids("a")[1];
+    t.store.remove_place(place).unwrap();
+    t.store.move_node(t.id("a"), Some(t.id("B")), None).unwrap();
+    assert_eq!(t.shown(), "A(b B(c a)) d");
+}
+
+#[test]
+fn a_folder_never_moves_into_itself_or_below_the_last_level() {
+    let t = library();
+    let (a, b) = (t.id("A"), t.id("B"));
+    let mut deep = t.folder(None, "1");
+    let top = deep;
+    for level in 2..=31 {
+        deep = t.folder(Some(deep), &level.to_string());
+    }
+    let last = t.folder(Some(deep), "32");
+    let rows = t.rows();
+    is_not_allowed(t.store.move_node(a, Some(a), None));
+    is_not_allowed(t.store.move_node(a, Some(b), None));
+    is_not_allowed(t.store.move_node(top, Some(last), None));
+    is_not_allowed(t.store.move_node(b, Some(last), None));
+    // It fits, but not with the folder inside it.
+    is_not_allowed(t.store.move_node(a, Some(deep), None));
+    is_not_allowed(t.store.create_folder(Some(last), "33"));
+    assert_eq!(t.rows(), rows);
+    t.store.move_node(b, Some(deep), None).unwrap();
+    t.store.move_node(t.id("d"), Some(last), None).unwrap();
+}
+
+#[test]
+fn unknown_nodes_and_neighbours_are_not_found() {
+    let t = library();
+    let (a, b, d) = (t.id("A"), t.id("B"), t.id("d"));
+    let rows = t.rows();
+    let unknown = Uuid::now_v7();
+    is_not_found(t.store.move_node(unknown, None, None));
+    is_not_found(t.store.move_node(d, Some(unknown), None));
+    is_not_found(t.store.move_node(d, Some(d), None));
+    is_not_found(t.store.move_node(d, None, Some(unknown)));
+    is_not_found(t.store.move_node(d, Some(b), Some(a)));
+    is_not_found(t.store.create_folder(Some(unknown), "F"));
+    is_not_found(t.store.create_folder(Some(d), "F"));
+    is_not_found(t.store.remove_folder(d));
+    is_not_found(t.store.remove_folder(unknown));
+    is_not_found(t.store.remove_place(a));
+    is_not_found(t.store.remove_place(unknown));
+    assert_eq!(t.rows(), rows);
+}
+
+/// The place where it stands already is the one that stays, and the other comes back with its ID.
+#[test]
+fn a_feed_that_moves_to_where_it_stands_is_there_once() {
+    let t = library();
+    let [first, second] = t.ids("a")[..] else {
+        panic!("two places are expected");
+    };
+    let folder = t.id("B");
+    t.store
+        .move_node(first, Some(folder), Some(t.id("c")))
+        .unwrap();
+    assert_eq!(t.shown(), "A(b B(c a)) d");
+    assert_eq!(t.id("a"), second);
+    // As Undo does.
+    t.store
+        .move_node(first, Some(t.id("A")), Some(t.id("b")))
+        .unwrap();
+    assert_eq!(t.shown(), "A(a b B(c a)) d");
+    assert_eq!(t.ids("a"), [first, second]);
+}
+
+#[test]
+fn the_last_place_of_a_feed_stays() {
+    let t = library();
+    let [first, second] = t.ids("a")[..] else {
+        panic!("two places are expected");
+    };
+    t.store.remove_place(first).unwrap();
+    let rows = t.rows();
+    is_not_allowed(t.store.remove_place(second));
+    let new = t.new_feed("new");
+    is_not_allowed(t.store.remove_place(new));
+    assert_eq!(t.rows(), rows);
+    assert_eq!(t.shown(), "A(b B(c a)) d new");
+}
+
+#[test]
+fn a_removed_feed_shows_nowhere_until_it_is_restored() {
+    let t = library();
+    let (feed, places) = (t.feed_id("a"), t.ids("a"));
+    t.store.remove_feed(feed).unwrap();
+    assert_eq!(t.shown(), "A(b B(c)) d");
+    is_not_found(t.store.move_node(places[0], None, None));
+    is_not_found(t.store.remove_place(places[0]));
+    // What happens around it in the meantime does no harm.
+    t.store
+        .move_node(t.id("d"), Some(t.id("A")), Some(t.id("b")))
+        .unwrap();
+    t.store.restore_feed(feed).unwrap();
+    assert_eq!(t.shown(), "A(a d b B(c a))");
+    assert_eq!(t.ids("a"), places);
+}
+
+/// The screens know such a place by the ID of the feed, also after it moved: Undo sends it again.
+#[test]
+fn a_feed_without_a_place_moves_by_its_own_id() {
+    let t = library();
+    let (x, y) = (t.new_feed("x"), t.new_feed("y"));
+    assert_eq!(t.shown(), "A(a b B(c a)) d x y");
+    assert_eq!((t.id("x"), t.id("y")), (x, y));
+    let folder = t.id("B");
+    t.store.move_node(x, Some(folder), Some(t.id("c"))).unwrap();
+    assert_eq!(t.shown(), "A(a b B(x c a)) d y");
+    assert_eq!((t.id("x"), t.id("y")), (x, y));
+    t.store.move_node(x, None, Some(y)).unwrap();
+    assert_eq!(t.shown(), "A(a b B(c a)) d x y");
+    assert_eq!(t.id("x"), x);
+    // One can also be what another one stands before.
+    let z = t.new_feed("z");
+    t.store.move_node(t.id("d"), None, Some(z)).unwrap();
+    assert_eq!(t.shown(), "A(a b B(c a)) x y d z");
+}
+
+/// Added again, it starts at the end, also when a row with its ID is left from before.
+#[test]
+fn a_feed_that_starts_anew_stands_at_the_end() {
+    let t = library();
+    let x = t.new_feed("x");
+    t.store.move_node(x, Some(t.id("B")), None).unwrap();
+    t.store.remove_feed(x).unwrap();
+    let y = t.new_feed("y");
+    assert_eq!(t.new_feed("x"), x);
+    // The clock of Windows may give both the same moment.
+    let sql = "UPDATE subscription SET added_at = '9999' WHERE feed_id = ?1";
+    t.sql().execute(sql, [x.as_bytes()]).unwrap();
+    assert_eq!(t.shown(), "A(a b B(c a)) d y x");
+    t.store.move_node(y, None, Some(t.id("A"))).unwrap();
+    assert_eq!(t.shown(), "y A(a b B(c a)) d x");
+    assert_eq!(t.id("x"), x);
+}
+
+#[test]
+fn two_addresses_of_one_feed_keep_their_places() {
+    let t = library();
+    let top = |link: &str| t.store.add_feed(&url(link), "Two", None).unwrap();
+    let old = top("http://two.example/feed");
+    let new = top("https://two.example/feed");
+    t.store.move_node(new, Some(t.id("A")), None).unwrap();
+    let settled = t
+        .store
+        .settle_address(old, &url("https://two.example/feed"));
+    assert_eq!(settled.unwrap(), new);
+    assert_eq!(t.shown(), "A(a b B(c a) Two) d Two");
+    // Each can be moved and taken away as any other.
+    t.store
+        .move_node(t.ids("Two")[1], None, Some(t.id("A")))
+        .unwrap();
+    assert_eq!(t.shown(), "Two A(a b B(c a) Two) d");
+    t.store.remove_place(t.ids("Two")[1]).unwrap();
+    assert_eq!(t.shown(), "Two A(a b B(c a)) d");
+}
+
+// Removing a folder
+
+#[test]
+fn what_a_folder_held_takes_its_place() {
+    let t = library();
+    t.store.move_node(t.id("d"), None, Some(t.id("A"))).unwrap();
+    let last = t.new_feed("e");
+    t.store.move_node(last, None, None).unwrap();
+    let removed = t.removed("A");
+    assert_eq!(t.shown(), "d a b B(c a) e");
+    t.store.restore_folder(&removed).unwrap();
+    assert_eq!(t.shown(), "d A(a b B(c a)) e");
+    // Once is enough.
+    t.store.restore_folder(&removed).unwrap();
+    assert_eq!(t.shown(), "d A(a b B(c a)) e");
+}
+
+#[test]
+fn a_feed_that_stands_above_already_keeps_that_place() {
+    let t = library();
+    let (ids, folder) = (t.ids("a"), t.id("B"));
+    let removed = t.removed("B");
+    assert_eq!(t.shown(), "A(a b c) d");
+    assert_eq!(t.id("a"), ids[0]);
+    t.store.restore_folder(&removed).unwrap();
+    assert_eq!(t.shown(), "A(a b B(c a)) d");
+    assert_eq!((t.ids("a"), t.id("B")), (ids, folder));
+}
+
+#[test]
+fn undo_leaves_what_the_user_moved_or_removed_since() {
+    let t = library();
+    let removed = t.removed("A");
+    assert_eq!(t.shown(), "a b B(c a) d");
+    let new = t.folder(None, "New");
+    t.store.move_node(t.id("b"), Some(new), None).unwrap();
+    t.store.remove_feed(t.feed_id("a")).unwrap();
+    t.new_feed("a");
+    // The order beside each other is no reason to leave one.
+    t.store.move_node(t.id("B"), None, None).unwrap();
+    t.store.restore_folder(&removed).unwrap();
+    assert_eq!(t.shown(), "A(B(c)) d New(b) a");
+
+    let t = library();
+    let removed = t.removed("B");
+    t.store.remove_place(t.id("a")).unwrap_err();
+    t.store.move_node(t.id("a"), None, None).unwrap();
+    t.store.restore_folder(&removed).unwrap();
+    assert_eq!(t.shown(), "A(b B(c)) d a", "its second place went with it");
+}
+
+#[test]
+fn undo_puts_a_folder_at_the_top_level_when_the_one_above_is_gone() {
+    let t = library();
+    let inner = t.removed("B");
+    let outer = t.removed("A");
+    assert_eq!(t.shown(), "a b c d");
+    t.store.restore_folder(&inner).unwrap();
+    assert_eq!(t.shown(), "a b d B(c a)");
+    t.store.restore_folder(&outer).unwrap();
+    assert_eq!(t.shown(), "A(a b) d B(c a)");
+
+    // In the usual order all is as before.
+    let t = library();
+    let (inner, outer) = (t.removed("B"), t.removed("A"));
+    t.store.restore_folder(&outer).unwrap();
+    t.store.restore_folder(&inner).unwrap();
+    assert_eq!(t.shown(), "A(a b B(c a)) d");
+}
+
+#[test]
+fn undo_never_puts_a_folder_below_the_last_level() {
+    let t = library();
+    let removed = t.removed("B");
+    let mut deep = t.folder(None, "1");
+    for level in 2..=31 {
+        deep = t.folder(Some(deep), &level.to_string());
+    }
+    t.store.move_node(t.id("A"), Some(deep), None).unwrap();
+    let shown = t.shown();
+    is_not_allowed(t.store.restore_folder(&removed));
+    assert_eq!(t.shown(), shown);
+}
+
+#[test]
+fn removing_folders_never_unsubscribes() {
+    let t = library();
+    let hidden = t.feed_id("c");
+    t.store.remove_feed(hidden).unwrap();
+    let feeds = t.store.feeds().unwrap();
+    for name in ["A", "B"] {
+        t.removed(name);
+        assert_eq!(t.store.feeds().unwrap(), feeds);
+    }
+    assert_eq!(t.shown(), "a b d");
+    // Also one that was removed keeps its place.
+    t.store.restore_feed(hidden).unwrap();
+    assert_eq!(t.shown(), "a b c d");
+}
+
+#[test]
+fn an_error_halfway_changes_nothing() {
+    let t = library();
+    let removed = t.removed("B");
+    let (rows, feeds) = (t.rows(), t.store.feeds().unwrap());
+    t.sql()
+        .execute_batch(
+            "CREATE TRIGGER full BEFORE UPDATE ON folder_feed WHEN NEW.position <> OLD.position
+                 BEGIN SELECT RAISE(ABORT, 'full'); END;
+             CREATE TRIGGER full_too BEFORE INSERT ON folder_feed
+                 BEGIN SELECT RAISE(ABORT, 'full'); END;",
+        )
+        .unwrap();
+    t.store.remove_folder(t.id("A")).unwrap_err();
+    t.store.restore_folder(&removed).unwrap_err();
+    t.store
+        .move_node(t.id("d"), Some(t.id("A")), None)
+        .unwrap_err();
+    t.store
+        .add_outlines(&outlines(&inside("New", &line("new"))))
+        .unwrap_err();
+    assert_eq!((t.rows(), t.store.feeds().unwrap()), (rows, feeds));
+}
+
+// Damaged data, as sync may bring it
+
+/// Every live folder is shown once, and every feed at least once. The next change stores the tree as
+/// it was shown.
+fn check_shown(t: &TestStore, expected: &str) {
+    assert_eq!(t.shown(), expected);
+    let extra = t.folder(None, "Extra");
+    assert_eq!(t.shown(), format!("{expected} Extra()").trim_start());
+    t.store.remove_folder(extra).unwrap();
+    assert_eq!(t.shown(), expected);
+    // Nothing is left to repair: the next one changes only itself.
+    let before: HashSet<_> = t.rows().into_iter().collect();
+    t.folder(None, "Another");
+    assert_eq!(
+        t.rows().iter().filter(|row| !before.contains(*row)).count(),
+        1
+    );
+}
+
+#[test]
+fn a_circle_is_broken_at_its_lowest_id() {
+    let t = TestStore::new();
+    let ids: Vec<_> = (1..=4).map(Uuid::from_u128).collect();
+    // A stands in B, B in C and C in A. D is below them.
+    for (n, parent, name) in [(1, 2, "B"), (2, 0, "C"), (0, 1, "A"), (3, 1, "D")] {
+        t.add_folder_row(ids[n], Some(ids[parent]), name, "V");
+    }
+    let feed = t.new_feed("a");
+    t.store.move_node(feed, Some(ids[1]), None).unwrap();
+    assert_eq!(t.shown(), "A(C(B(D() a)))");
+    let t = TestStore::new();
+    t.add_folder_row(ids[1], Some(ids[1]), "Self", "V");
+    t.new_feed("a");
+    check_shown(&t, "Self() a");
+}
+
+#[test]
+fn what_stands_in_a_folder_that_is_gone_is_at_the_top_level() {
+    let t = library();
+    t.change("UPDATE folder SET deleted_at = 'x' WHERE name = 'A'");
+    // "a" stands in both folders, and stays in the one that is there too.
+    // Each keeps its position, which is now one among those of the top level.
+    check_shown(&t, "a d b B(c a)");
+
+    let t = library();
+    let a = t.feed_id("a");
+    t.add_place_row(Uuid::now_v7().as_bytes(), None, a, "zz");
+    t.change("UPDATE folder SET deleted_at = 'x'");
+    let shown = t.shown();
+    assert_eq!(shown.matches('a').count(), 1, "{shown}");
+    assert!(
+        shown.ends_with(" a"),
+        "the place that is there wins: {shown}"
+    );
+    check_shown(&t, &shown);
+}
+
+#[test]
+fn a_folder_below_the_last_level_is_shown_at_the_top() {
+    let t = TestStore::new();
+    let ids: Vec<_> = (0..40).map(|_| Uuid::now_v7()).collect();
+    for (n, id) in ids.iter().enumerate() {
+        let parent = n.checked_sub(1).map(|n| ids[n]);
+        t.add_folder_row(*id, parent, &format!("{:02}", n + 1), "V");
+    }
+    let nested = |range: std::ops::RangeInclusive<usize>| {
+        let count = range.clone().count();
+        let open: String = range.map(|n| format!("{n:02}(")).collect();
+        open + &")".repeat(count)
+    };
+    check_shown(&t, &format!("{} {}", nested(1..=32), nested(33..=40)));
+}
+
+#[test]
+fn damaged_positions_keep_the_order_that_they_show() {
+    let t = TestStore::new();
+    let ids: Vec<_> = (0..8).map(|_| Uuid::now_v7()).collect();
+    // "V0" leaves no room after "V", and "~" is behind every position that there is.
+    let positions = ["", "", "V", "V", "V0", "V0", "~", "~"];
+    for (n, (id, position)) in ids.iter().zip(positions).enumerate() {
+        t.add_folder_row(*id, None, &n.to_string(), position);
+    }
+    t.new_feed("a");
+    let shown = "0() 1() 2() 3() 4() 5() 6() 7() a";
+    check_shown(&t, shown);
+    for (n, before) in [(7, 0), (0, 4), (5, 3)] {
+        t.store.move_node(ids[n], None, Some(ids[before])).unwrap();
+    }
+    assert_eq!(t.shown(), "7() 1() 2() 5() 3() 0() 4() 6() a Another()");
+}
+
+#[test]
+fn a_place_with_a_damaged_id_counts_as_none() {
+    let t = TestStore::new();
+    let (a, b) = (t.new_feed("a"), t.new_feed("b"));
+    t.add_place_row(b"damaged", None, a, "zV");
+    t.add_place_row(Uuid::now_v7().as_bytes(), None, b, "zW");
+    assert_eq!(t.id("a"), a);
+    check_shown(&t, "b a");
+    // Also inside a folder, where another place cannot be then.
+    let t = TestStore::new();
+    let a = t.new_feed("a");
+    let folder = t.folder(None, "F");
+    t.change("DELETE FROM folder_feed");
+    t.add_place_row(b"", Some(folder), a, "V");
+    assert_eq!(t.shown(), "F() a");
+    t.store.move_node(a, Some(folder), None).unwrap();
+    assert_eq!(t.shown(), "F(a)");
+}
+
+#[test]
+fn folders_with_other_damage_are_shown_too() {
+    let t = library();
+    t.change("UPDATE folder SET name = CAST(x'ff' AS TEXT) WHERE name = 'B'");
+    assert_eq!(t.shown(), "A(a b (c a)) d");
+    t.change("UPDATE folder SET position = CAST(x'ff' AS TEXT) WHERE name = 'A'");
+    assert_eq!(t.shown(), "A(a b (c a)) d");
+    let conn = t.sql();
+    conn.pragma_update(None, "foreign_keys", false).unwrap();
+    conn.execute("UPDATE folder SET parent_id = x'01' WHERE name <> 'A'", [])
+        .unwrap();
+    assert_eq!(t.shown(), "A(a b) d (c a)");
+    t.store.move_node(t.id("d"), Some(t.id("A")), None).unwrap();
+    // One without a usable ID can be neither shown nor changed. What it held is still there.
+    conn.execute("UPDATE folder SET id = x'01' WHERE name = 'A'", [])
+        .unwrap();
+    let shown = t.shown();
+    for name in ["a", "b", "c", "d"] {
+        assert!(shown.contains(name), "{name}: {shown}");
+    }
+}
+
+#[test]
+fn a_feed_without_a_place_is_shown_in_the_order_of_adding() {
+    let t = library();
+    for name in ["z", "y", "x"] {
+        t.new_feed(name);
+    }
+    check_shown(&t, "A(a b B(c a)) d z y x");
+}

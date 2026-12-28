@@ -25,6 +25,7 @@ impl TestStore {
     }
 
     /// Opens the same file again, as after a restart.
+    #[allow(dead_code, reason = "not every test uses it")]
     pub fn reopened(&self) -> Store {
         Store::open(&self.folder.join("test.db")).unwrap()
     }
@@ -55,6 +56,7 @@ impl TestStore {
     }
 
     /// A feed from before the app stored when each was added, so that none of its articles is old.
+    #[allow(dead_code, reason = "not every test uses it")]
     pub fn feed(&self, name: &str) -> Uuid {
         let feed = self.new_feed(name);
         self.never_added(feed);
@@ -67,6 +69,7 @@ impl TestStore {
         self.store.add_feed(&link, name, None).unwrap()
     }
 
+    #[allow(dead_code, reason = "not every test uses it")]
     pub fn never_added(&self, feed: Uuid) {
         let sql = "UPDATE subscription SET added_at = NULL WHERE feed_id = ?1";
         self.sql().execute(sql, [feed.as_bytes()]).unwrap();
