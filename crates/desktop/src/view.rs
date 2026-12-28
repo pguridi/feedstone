@@ -98,7 +98,8 @@ impl<'a> Addresses<'a> {
 }
 
 /// The page of an article. The feed's own link comes first, because a page could name any other as
-/// its canonical one.
+/// its canonical one. Never the address of the episode, which some feeds give as that of its page: it may
+/// hold a token.
 pub fn original(article: &Article) -> Option<&Url> {
     let canonical = article
         .metadata
@@ -106,7 +107,9 @@ pub fn original(article: &Article) -> Option<&Url> {
         .as_ref()
         .map(|found| &found.value);
     let links = [article.link.as_ref(), canonical];
-    links.into_iter().flatten().find(|url| is_web(url))
+    let is_sound = |url: &Url| article.audio.as_ref().is_some_and(|audio| audio.is_at(url));
+    let mut links = links.into_iter().flatten();
+    links.find(|url| is_web(url) && !is_sound(url))
 }
 
 /// What is not shown because the page could not be loaded or used.

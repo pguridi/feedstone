@@ -374,9 +374,9 @@ fn a_failure_is_told_only_while_the_page_is_needed() {
 }
 
 /// An item with an episode at this address.
-fn episode(address: &str) -> String {
+fn episode(title: &str, link: &str, text: &str, address: &str) -> String {
     let enclosure = format!(r#"<enclosure url="{address}" type="audio/mpeg"/></item>"#);
-    item("Light", "", "The notes.").replace("</item>", &enclosure)
+    item(title, link, text).replace("</item>", &enclosure)
 }
 
 /// The address may hold the token of somebody who pays, so not even the UI sees it.
@@ -384,7 +384,8 @@ fn episode(address: &str) -> String {
 fn the_ui_never_gets_the_address_of_an_episode() {
     let setup = Setup::new();
     let address = "https://cdn.example/1.mp3?token=secret";
-    setup.add("/feed", &rss("Pier", &episode(address)));
+    let of = |title: &str, link: &str, text: &str| episode(title, link, text, address);
+    setup.add("/feed", &rss("Pier", &of("Light", "", "The notes.")));
     let article = setup.article("Light");
     let shown = open(&setup, &article);
     let hash = shown["episode"]["hash"].as_str().unwrap();
@@ -393,12 +394,46 @@ fn the_ui_never_gets_the_address_of_an_episode() {
     assert_eq!(shown["episode"], expected);
     assert!(!shown.to_string().contains("cdn.example"), "{shown}");
     assert!(!shown.to_string().contains("secret"), "{shown}");
+
+    // Feeds give it in other places too.
+    let guid = format!("<guid>{address}</guid></item>");
+    let notes = format!("The notes. <audio src='{address}'></audio>");
+    let items = [
+        of("Link", address, "The notes."),
+        of("Guid", "", "The notes.").replace("</item>", &guid),
+        of("Player", "", &notes),
+    ];
+    setup.add("/others", &rss("Others", &items.concat()));
+    for title in ["Link", "Guid", "Player"] {
+        let article = setup.article(title);
+        let shown = open(&setup, &article);
+        assert!(shown["episode"]["hash"].is_string(), "{shown}");
+        assert_eq!(shown["url"], json!(null), "{title}");
+        assert!(!shown.to_string().contains("secret"), "{shown}");
+        let opened = setup.call("open_original", json!({ "id": article }));
+        assert_eq!(opened, Err(json!("not_found")), "{title}");
+        if title == "Player" {
+            assert_eq!(shown["media"], json!([hash]));
+            assert!(
+                shown["blocks"].to_string().contains(r#"{"Audio":{}}"#),
+                "{shown}"
+            );
+        }
+    }
+    // What the feed writes into its text is for the reader.
+    let link = format!("<a href='{address}'>Download</a>");
+    setup.add("/link", &rss("Text", &of("Text", "", &link)));
+    let shown = open(&setup, &setup.article("Text"));
+    assert_eq!(shown["links"], json!([address]));
 }
 
 #[test]
 fn an_episode_goes_on_where_it_was_left() {
     let setup = Setup::new();
-    let feed = rss("Pier", &episode("https://cdn.example/1.mp3"));
+    let feed = rss(
+        "Pier",
+        &episode("Light", "", "The notes.", "https://cdn.example/1.mp3"),
+    );
     setup.add("/feed", &feed);
     let article = setup.article("Light");
     let before = setup.changes();

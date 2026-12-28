@@ -11,7 +11,8 @@ use feedstone_core::{
     settings::{Interval, ReadingLanguage},
     store::{FeedError, StoreError},
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer, ser::Error};
+use serde_json::Value;
 #[cfg(test)]
 use ts_rs::TS;
 
@@ -110,6 +111,7 @@ pub struct ArticleView {
     pub missing: Option<Missing>,
     /// The feeds that have it. The UI opens a discussion by its position here.
     pub sources: Vec<ArticleSource>,
+    #[serde(serialize_with = "without_sounds")]
     pub blocks: Vec<Block>,
     /// Each distinct address once. The UI opens a link by its position here.
     pub links: Vec<String>,
@@ -120,6 +122,26 @@ pub struct ArticleView {
     /// The hashes of the addresses of the blocks `Audio` and `Video` with a file, in their order and
     /// also inside other blocks. The UI plays one by its position here.
     pub media: Vec<String>,
+}
+
+/// The blocks without the addresses of sounds, which can be that of the episode. The UI plays them by
+/// their position in `media`.
+fn without_sounds<S: Serializer>(blocks: &[Block], serializer: S) -> Result<S::Ok, S::Error> {
+    fn remove(value: &mut Value) {
+        match value {
+            Value::Array(values) => values.iter_mut().for_each(remove),
+            Value::Object(fields) => {
+                if let Some(Value::Object(audio)) = fields.get_mut("Audio") {
+                    audio.remove("src");
+                }
+                fields.values_mut().for_each(remove);
+            }
+            _ => {}
+        }
+    }
+    let mut blocks = serde_json::to_value(blocks).map_err(S::Error::custom)?;
+    remove(&mut blocks);
+    blocks.serialize(serializer)
 }
 
 #[derive(Debug, Serialize)]

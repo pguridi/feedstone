@@ -233,7 +233,7 @@ export type Block = {
  */
 id: number, kind: BlockKind, };
 
-export type BlockKind = { "Paragraph": { text: Array<Inline>, } } | { "Heading": { level: number, text: Array<Inline>, } } | { "List": { ordered: boolean, items: Array<Array<Block>>, } } | { "Quote": { blocks: Array<Block>, } } | { "Code": { language: string | null, text: string, } } | { "Image": { src: string, alt: string, caption: Array<Inline>, } } | { "Table": { rows: Array<Array<Cell>>, } } | "Divider" | { "Collapsible": { summary: Array<Inline>, blocks: Array<Block>, } } | { "Video": { src: VideoRef, } } | { "Audio": { src: string, } };
+export type BlockKind = { "Paragraph": { text: Array<Inline>, } } | { "Heading": { level: number, text: Array<Inline>, } } | { "List": { ordered: boolean, items: Array<Array<Block>>, } } | { "Quote": { blocks: Array<Block>, } } | { "Code": { language: string | null, text: string, } } | { "Image": { src: string, alt: string, caption: Array<Inline>, } } | { "Table": { rows: Array<Array<Cell>>, } } | "Divider" | { "Collapsible": { summary: Array<Inline>, blocks: Array<Block>, } } | { "Video": { src: VideoRef, } } | { "Audio": Record<string, never> };
 
 export type Cell = { header: boolean, text: Array<Inline>, };
 

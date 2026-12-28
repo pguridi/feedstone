@@ -11,6 +11,7 @@ use url::Url;
 use crate::blocks::Block;
 use crate::extract::metadata::{Metadata, without_login};
 use crate::fetch::{Request, Response, is_web};
+use crate::store::is_spelling_of;
 
 pub mod arxiv;
 pub mod bluesky;
@@ -284,6 +285,11 @@ impl Audio {
         let url = without_login(self.url);
         let is_kept = is_web(&url) && url.as_str().len() <= MAX_AUDIO;
         is_kept.then_some(Audio { url, ..self })
+    }
+
+    /// Whether a link is only the address of the episode, in any spelling.
+    pub fn is_at(&self, link: &Url) -> bool {
+        is_spelling_of(link, &self.url)
     }
 }
 

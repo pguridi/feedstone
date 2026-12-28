@@ -40,7 +40,7 @@ pub(super) enum Use {
     /// entry leads elsewhere, until another page is loaded: nothing of the entry stands beside it.
     PageAlone,
     /// Only what its feed says, because its page is on another site and has hardly any words, or the
-    /// entry may be another story by now.
+    /// entry has sound, which would stand under the name of that site, or may be another story by now.
     FeedAlone,
     /// The same for a story on another site, as an excerpt whatever the feed says about that.
     Excerpt,
@@ -81,6 +81,7 @@ impl Shown {
         };
         let how = match page_origin(conn, article)? {
             Some(address) if is_from_site(conn, article, &page_key(&address))? => Use::Own,
+            Some(address) if !may_show_page(conn, article, &address)? => Use::FeedAlone,
             Some(_) if entry.keeps_page_of(&loaded_for) && has_words(conn, article)? => {
                 Use::PageAlone
             }
@@ -89,6 +90,21 @@ impl Shown {
         };
         Ok(Shown { article, how })
     }
+}
+
+/// Whether the page at this address may be shown for an entry that stands alone. Beside sound only one
+/// of its own site may, because the sound would stand under the name of the other.
+pub(super) fn may_show_page(
+    conn: &Connection,
+    article: Uuid,
+    address: &Url,
+) -> rusqlite::Result<bool> {
+    let audio = newest_address(
+        conn,
+        article,
+        "SELECT audio FROM item WHERE article_id = ?1 ORDER BY id DESC LIMIT 1",
+    )?;
+    Ok(audio.is_none() || is_from_site(conn, article, &page_key(address))?)
 }
 
 /// The article that stands for this one in lists, which has the states of the user. An unknown ID
@@ -459,11 +475,20 @@ pub(super) fn page_changed(
 
 /// The link that the feed uses now for an article, which the newest item has.
 pub(super) fn link(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<Url>> {
-    let link = conn
-        .prepare_cached("SELECT link FROM item WHERE article_id = ?1 ORDER BY id DESC LIMIT 1")?
+    newest_address(
+        conn,
+        article,
+        "SELECT link FROM item WHERE article_id = ?1 ORDER BY id DESC LIMIT 1",
+    )
+}
+
+/// An address that `sql` finds for an article. A damaged one is missing.
+fn newest_address(conn: &Connection, article: Uuid, sql: &str) -> rusqlite::Result<Option<Url>> {
+    let address = conn
+        .prepare_cached(sql)?
         .query_row([Id(article)], |row| or_missing(row, 0))
         .optional()?;
-    Ok(link.flatten().map(|Link(link)| link))
+    Ok(address.flatten().map(|Link(address)| address))
 }
 
 /// Whether two links of an entry lead to the same place, so that an edit from one to the other moved

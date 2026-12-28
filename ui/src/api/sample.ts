@@ -382,7 +382,11 @@ export function createSampleApi(
     updateInfo: async () => updateInfo,
     checkForUpdates: async () => updateInfo,
     restartToUpdate: () => Promise.reject("unavailable"),
-    savePosition: (articleId, seconds) => change(items, articleId, { position: Math.floor(seconds) }),
+    savePosition: async (articleId, seconds) => {
+      // On the way to Rust these become null, which is refused.
+      if (!Number.isFinite(seconds)) return fail("unknown");
+      return change(items, articleId, { position: clamp(Math.trunc(seconds), [0, 2 ** 32 - 1]) });
+    },
     mediaProblem: async () => null,
     setPlaying: async () => {},
     launchAtLogin: async () => opensAtLogin,

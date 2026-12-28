@@ -1863,6 +1863,38 @@ fn audio_reaches_an_entry_that_did_not_change() {
     assert_eq!(t.reopened().article(id).unwrap().unwrap().audio, audio());
 }
 
+/// Some feeds give each episode a new token whenever they are asked. One write to the disk for each entry
+/// would take seconds.
+#[test]
+fn new_addresses_of_episodes_are_written_together() {
+    let t = TestStore::new();
+    let feed = t.feed("show");
+    let document = |token: &str| {
+        let items = ["one", "two", "three"].map(|key| NewItem {
+            audio: episode(&format!("https://cdn.example/{key}.mp3?token={token}"), 60),
+            ..item(feed, key)
+        });
+        t.store.save_items(items.into(), None)
+    };
+    let saved = document("a").unwrap();
+    let addresses = || {
+        let found = saved.iter().map(|saved| match saved {
+            Saved::Created(id) => t.article(*id).audio.unwrap().url.to_string(),
+            other => panic!("{other:?}"),
+        });
+        found.collect::<Vec<_>>()
+    };
+    let before = addresses();
+    let stop = "CREATE TRIGGER stop BEFORE UPDATE ON item WHEN NEW.item_key = 'three'
+        BEGIN SELECT RAISE(ABORT, 'stop'); END;";
+    t.sql().execute_batch(stop).unwrap();
+    assert!(document("b").is_err());
+    assert_eq!(addresses(), before, "none is written without the others");
+    t.sql().execute_batch("DROP TRIGGER stop").unwrap();
+    document("b").unwrap();
+    assert!(addresses().iter().all(|link| link.ends_with("token=b")));
+}
+
 #[test]
 fn an_entry_that_loses_its_enclosure_loses_its_audio() {
     let t = TestStore::new();

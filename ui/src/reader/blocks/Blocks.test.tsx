@@ -295,7 +295,7 @@ test.each([
   ["YouTube video", block({ Video: { src: { YouTube: { id: "aaaaaaaaaaa" } } } })],
   ["Video", block({ Video: { src: { File: { src: "https://media.example/a.mp4" } } } })],
   ["Video", block({ Video: { src: { Link: { url: "https://video.example/a" } } } })],
-  ["Audio", block({ Audio: { src: "https://media.example/a.mp3" } })],
+  ["Audio", block({ Audio: {} })],
 ])("%s shows a title and opens the original page", async (title, media) => {
   const openOriginal = vi.fn(async () => {});
   const article = await show([media], {}, { openOriginal });
