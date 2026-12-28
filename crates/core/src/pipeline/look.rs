@@ -61,10 +61,10 @@ impl Refresher {
         let source = self.sources.of(feed);
         let turn = asker.turn(source, feed).await;
         let asked = asker.ask_unless_paused(turn, source.plan(feed)).await;
-        let (answer, _turn) = asked.ok_or_else(paused)?;
+        let (answer, mut turn) = asked.ok_or_else(paused)?;
         let answer = answer.and_then(successful);
         let answer = Arc::new(answer.map_err(|error| failed(error.into()))?);
-        match asker.read(feed, &answer).await {
+        match asker.read(feed, &answer, &mut turn).await {
             Ok(parsed) => Ok(blocking(|| {
                 Look::new(feed.clone(), parsed, Timestamp::now())
             })),
