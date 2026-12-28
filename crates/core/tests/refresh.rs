@@ -1571,6 +1571,23 @@ async fn a_look_that_finds_nothing_due_closes_the_day() {
     assert_eq!(closed_days(&world).len(), 1);
 }
 
+/// Only the end of the refresh knows then that there is a network.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_day_closes_when_only_a_probe_finds_the_network() {
+    let mut world = World::new();
+    let dead = world.server(|_| broken()).await;
+    world.follow_working(&dead);
+    let healthy = world.feed(rss(&["New"]), 0).await;
+    let feed = world.follow_working(&healthy);
+    plan(&world, feed, 20);
+    open_home(&world, feed);
+    let refresher = world.refresher(vec![]);
+    run(&refresher, Which::Due).await;
+    assert_eq!(world.asked(&healthy).len(), 1, "as a probe");
+    assert!(!refresher.was_offline());
+    assert_eq!(closed_days(&world), [TODAY.to_string()]);
+}
+
 /// Picks an article of this feed for today. Without one there is no day to close.
 fn open_home(world: &World, feed: Uuid) {
     world.store.set_feed_important(feed, true).unwrap();

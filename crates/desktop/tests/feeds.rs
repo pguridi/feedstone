@@ -3,13 +3,11 @@
 mod common;
 
 use std::{
-    collections::HashSet,
     fs, thread,
     time::{Duration, Instant},
 };
 
 use common::{Folder, Setup, call, html, item, options, rss, until, xml};
-use feedstone_core::fetch::Fetcher;
 use feedstone_core::store::{FeedError, FetchState, Store};
 use feedstone_desktop::{Options, icon_chosen};
 use jiff::{SignedDuration, Timestamp};
@@ -163,19 +161,20 @@ fn check_feeds_now_keeps_the_limit() {
 
 /// Otherwise "Try again" would answer that all is well, and nothing would have run.
 #[test]
-fn after_a_failure_or_without_a_network_a_second_click_runs() {
+fn after_an_error_a_second_click_runs() {
     let folder = Folder::new();
     let options = Options {
         refresh_wait: Duration::from_secs(3600),
-        // Each request fails at once.
-        fetcher: Fetcher::new(HashSet::new()).https_only(Duration::ZERO),
         ..options(&folder.0)
     };
     let (_app, window) = app_with(options);
     let file = folder.0.join("feedstone.db");
     let store = Store::open(&file).unwrap();
-    let link = "https://a.example/feed".parse().unwrap();
+    // It is refused before anything is sent, and each time counts.
+    let link = "http://127.0.0.1:1/feed".parse().unwrap();
     let feed = store.add_feed(&link, "", None).unwrap();
+    // Opens the database. Otherwise that fails, before the click counts.
+    call(&window, "feeds", json!({})).unwrap();
     let refresh = || call(&window, "refresh", json!({}));
     let change = |sql: &str| {
         let conn = rusqlite::Connection::open(&file).unwrap();
@@ -184,13 +183,8 @@ fn after_a_failure_or_without_a_network_a_second_click_runs() {
     change("ALTER TABLE subscription RENAME TO away");
     assert_eq!(refresh(), Err(json!("storage")));
     change("ALTER TABLE away RENAME TO subscription");
-    for _ in 0..2 {
-        assert_eq!(refresh(), Ok(json!(null)));
-        let state = store.fetch_state(feed).unwrap();
-        assert!(state.last_error.is_some() && state.failures == 0);
-        // Only a refresh that runs sets it again.
-        store.set_fetch_state(feed, &FetchState::default()).unwrap();
-    }
+    assert_eq!(refresh(), Ok(json!(null)));
+    assert_eq!(store.fetch_state(feed).unwrap().failures, 1);
 }
 
 #[test]

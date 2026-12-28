@@ -77,7 +77,8 @@ pub enum MediaError {
     /// This load is newer than the one that is open, so whoever knows the address may open it.
     #[error("the file is not open")]
     NotOpen,
-    /// A newer load took its place, or it was closed. It must never be opened again.
+    /// A newer load took its place, it was closed, or its number was never given out. It must never be
+    /// opened again.
     #[error("another file is played now")]
     Replaced,
     #[error("the server does not send parts of the file")]
@@ -101,7 +102,8 @@ pub enum MediaError {
 
 /// Reads one file at a time. An app has one.
 ///
-/// Each time that the player gets a source, that is a new load, with a higher number than all before.
+/// Each time that the player gets a source, that is a new load, with a number from `next_load`. Any other
+/// number is refused as `Replaced`, so that a high one cannot lock the player.
 /// Only the highest one that was opened is read. So an old player that asks for more never takes the
 /// place of a new one.
 pub struct Media {
@@ -119,6 +121,8 @@ struct Shared {
 
 #[derive(Default)]
 struct Opened {
+    /// The last load that was given out.
+    given: u64,
     /// That of the load `Shared::first`.
     file: Option<Arc<File>>,
     /// Why a read of this load failed. A good one does not take it back: the player asks for several
@@ -135,18 +139,31 @@ impl Media {
         Media {
             fetcher,
             shared: Arc::new(Shared {
-                first: watch::Sender::new(0),
+                // No load has the number 0.
+                first: watch::Sender::new(1),
                 turns: Arc::default(),
             }),
             opened: Mutex::default(),
         }
     }
 
+    /// The number for a new load, higher than all before.
+    pub fn next_load(&self) -> u64 {
+        let mut opened = lock(&self.opened);
+        opened.given += 1;
+        opened.given
+    }
+
+    /// Whether this load was given out, and neither closed nor replaced.
+    fn may_be_used(&self, opened: &Opened, load: u64) -> bool {
+        (*self.shared.first.borrow()..=opened.given).contains(&load)
+    }
+
     /// Opens a file for a load. Reads of older ones end with `Replaced`. The same file keeps what was
     /// loaded. `allowed` is the private host that the user allowed for the feed.
     ///
-    /// `Replaced` when there is a newer load, or this one has another file. Two reads can find at once
-    /// that a load is not open, so opening it again changes nothing.
+    /// `Replaced` when there is a newer load, this one has another file, or nobody gave out its number.
+    /// Opening a load again changes nothing, because two reads can find at once that it is not open.
     pub fn open(
         &self,
         load: u64,
@@ -162,7 +179,7 @@ impl Media {
         if load == first && same.is_some() {
             return Ok(());
         }
-        if load < first || (load == first && opened.file.is_some()) {
+        if !self.may_be_used(&opened, load) || (load == first && opened.file.is_some()) {
             return Err(MediaError::Replaced);
         }
         let file = match same {
@@ -207,11 +224,11 @@ impl Media {
     }
 
     /// Ends a load and all before it, and forgets the file with its address. Does nothing when there is a
-    /// newer one.
+    /// newer one, or nobody gave out its number.
     pub fn close(&self, load: u64) {
         let mut opened = lock(&self.opened);
-        if load >= *self.shared.first.borrow() {
-            self.shared.first.send_replace(load.saturating_add(1));
+        if self.may_be_used(&opened, load) {
+            self.shared.first.send_replace(load + 1);
             opened.file = None;
             opened.problem = None;
         }
@@ -231,7 +248,7 @@ impl Media {
             let mut opened = lock(&self.opened);
             let first = *self.shared.first.borrow();
             match &opened.file {
-                _ if load < first => return Err(MediaError::Replaced),
+                _ if !self.may_be_used(&opened, load) => return Err(MediaError::Replaced),
                 Some(file) if load == first && file.key == *key => file.clone(),
                 Some(_) if load == first => return Err(MediaError::Replaced),
                 _ => {
@@ -421,20 +438,24 @@ impl File {
         // At most `MAX_ANSWER`.
         let length = (last - start + 1) as usize;
         let _memory = self.shared.turns.memory(read, length as u64).await;
-        let mut bytes = Vec::with_capacity(length);
+        // Shared, and copied only when all are there: very many reads may wait for the same ones.
+        let mut chunks = Vec::new();
         for number in start / CHUNK..=last / CHUNK {
             if number < last / CHUNK {
                 self.read_ahead(number + 1, load);
             }
-            let chunk = self.chunk(number, load, read).await?;
-            // Below `CHUNK`, so they fit.
-            let from = start.saturating_sub(number * CHUNK) as usize;
-            let to = (last - number * CHUNK).min(CHUNK - 1) as usize;
-            bytes.extend_from_slice(&chunk[from..=to]);
+            chunks.push(self.chunk(number, load, read).await?);
         }
         let next = last / CHUNK + 1;
         if next * CHUNK < total {
             self.read_ahead(next, load);
+        }
+        let mut bytes = Vec::with_capacity(length);
+        for (number, chunk) in (start / CHUNK..).zip(chunks) {
+            // Below `CHUNK`, so they fit.
+            let from = start.saturating_sub(number * CHUNK) as usize;
+            let to = (last - number * CHUNK).min(CHUNK - 1) as usize;
+            bytes.extend_from_slice(&chunk[from..=to]);
         }
         Ok(Part {
             mime,
@@ -598,14 +619,14 @@ impl File {
             .await
     }
 
-    /// Asks an address, or the first one, and counts what arrives.
+    /// Asks an address, or the first one. A whole chunk counts before, and what did not come is given back.
     async fn request(
         &self,
         url: Option<Url>,
         start: u64,
         if_range: Option<String>,
     ) -> Result<PartResponse, MediaError> {
-        if !lock(&self.traffic).has_room(CHUNK, Instant::now()) {
+        if !lock(&self.traffic).take(CHUNK, Instant::now()) {
             return Err(MediaError::TooMuchTraffic);
         }
         let request = PartRequest {
@@ -615,15 +636,11 @@ impl File {
             if_range,
         };
         let part = self.fetcher.get_part(request).await;
-        // Only a part that fits tells how much came, also when it broke off. All else counts as a chunk.
-        let bytes = match &part {
-            Ok(part) if part.status == 206 && part.fault != Some(PartFault::Unfit) => {
-                part.bytes.len() as u64
-            }
-            _ => CHUNK,
-        };
-        lock(&self.traffic).add(bytes);
         let part = part.map_err(MediaError::Fetch)?;
+        // Only a part that fits tells how much came, also when it broke off.
+        if part.status == 206 && part.fault != Some(PartFault::Unfit) {
+            lock(&self.traffic).give_back(CHUNK.saturating_sub(part.bytes.len() as u64));
+        }
         match part.fault {
             None => Ok(part),
             Some(PartFault::Unfit) => Err(MediaError::NoRanges),
@@ -641,4 +658,63 @@ fn is_same(a: &str, b: &str) -> bool {
 fn lock<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {
     // Each change is whole before anything can panic.
     state.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use wiremock::matchers::any;
+    use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+    use super::*;
+
+    /// A script can start very many reads that wait for a slow server.
+    #[tokio::test]
+    async fn reads_that_wait_share_what_they_have() {
+        const READS: usize = 1_500;
+        let server = MockServer::start().await;
+        let answer = |request: &Request| {
+            // The second chunk does not come while the test runs.
+            let (start, end, delay) = match request.headers["range"].to_str().unwrap() {
+                "bytes=0-524287" => (0, CHUNK - 1, 0),
+                _ => (CHUNK, 2 * CHUNK - 1, 3_600),
+            };
+            let range = format!("bytes {start}-{end}/{}", 2 * CHUNK);
+            let mut bytes = b"ID3\x04".to_vec();
+            bytes.resize(CHUNK as usize, 0);
+            ResponseTemplate::new(206)
+                .insert_header("content-range", range)
+                .set_body_bytes(bytes)
+                .set_delay(Duration::from_secs(delay))
+        };
+        Mock::given(any()).respond_with(answer).mount(&server).await;
+        let place = ("127.0.0.1".to_owned(), server.address().port());
+        let fetcher = Fetcher::new(HashSet::from([place]));
+        let media = Arc::new(Media::new(Arc::new(fetcher)));
+        let key = Key {
+            article: Uuid::nil(),
+            item: Item::Episode,
+            hash: 0,
+        };
+        let load = media.next_load();
+        let url = server.uri().parse().unwrap();
+        media.open(load, key.clone(), url, None).unwrap();
+        media.read(load, &key, 0, Some(9)).await.unwrap();
+
+        for _ in 0..READS {
+            let (media, key) = (media.clone(), key.clone());
+            tokio::spawn(async move { media.read(load, &key, 0, None).await });
+        }
+        // Each goes on until it waits for the second chunk. At least one does so in each round.
+        for _ in 0..READS {
+            tokio::task::yield_now().await;
+        }
+        let file = lock(&media.opened).file.clone().unwrap();
+        let state = lock(&file.state);
+        let [(0, chunk)] = &state.content.kept[..] else {
+            panic!("only the first chunk came");
+        };
+        assert_eq!(Arc::strong_count(chunk), 1 + READS);
+    }
 }
