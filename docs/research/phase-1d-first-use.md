@@ -79,4 +79,4 @@ Made with the code of version 10: 300 feeds, 100,200 articles, 782 MB. The relea
 
 - The steps for the owner: sound, media keys, headphones, sleep, full screen, a video with Space and P, and a real login.
 - The new text for `docs/security.md`, which waits for the owner.
-- The limit for feeds, and the points of Hacker News.
+- The limit for feeds, and the points of Hacker News. Decided since: 30 MB, and one request for all points. See `docs/decisions.md`.

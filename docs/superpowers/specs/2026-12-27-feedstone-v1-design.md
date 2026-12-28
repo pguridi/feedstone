@@ -121,7 +121,7 @@ Outside plugins are not loaded in v1. **[call]** The plan for them:
 |---|---|
 | RSS, Atom, JSON Feed | Direct, with auto-discovery from a page URL |
 | Podcasts, Bluesky, Mastodon, GitHub releases, arXiv, Substack, Medium | Public feed derived from the link |
-| Hacker News | Feed, plus the public API for points |
+| Hacker News | Feed, plus one request to its public search (`hn.algolia.com`) for the points of all posts in it |
 | YouTube channels | Paused by the owner, see "Later" in the roadmap. A YouTube feed that somebody pastes works as an ordinary feed |
 
 - Podcast search by name uses Apple's public search. **[call]**

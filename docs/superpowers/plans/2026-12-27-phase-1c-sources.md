@@ -275,7 +275,7 @@ impl Sources {
 }
 /// Whether an address probably holds a secret.
 pub fn looks_private(url: &Url) -> bool;
-pub const MAX_MORE: usize = 30;
+pub const MAX_MORE: usize = 1;                                     // 30 until Hacker News gave all points in one answer
 ```
 
 Most sources are feeds at an address made from a link, so they write only `id`, `resolve` and `reads`. `built_in()` asks in this order: Bluesky, GitHub, Substack, Medium, arXiv, Hacker News, Apple Podcasts, Mastodon, `FeedSource`. Mastodon is on any host, so it comes after those that know theirs. `Sources::resolve` gives `None` for a link that is not http or https, before it asks any source; an ordinary link is `Feed` with the same address, which may be a page that names a feed. `Resolution` has no `Debug`, because the address may be a secret. `FeedSource` sets `no_pages` from the generator "Substack" or "Medium", which is all that tells for a publication with its own domain, and `discussion` from the feed's comments link, without a login and never the feed's own address, so their sources need not. When the comments link is the item's link too, `feed-rs` drops it and `discussion` is `None`: a source that needs it takes `link`.
@@ -956,7 +956,7 @@ pub enum Question { AllowAddress { host: String, port: u16 }, ExportPrivate { co
 Its text is the owner's to approve. This plan does not change it.
 
 - **OPML files:** limits on size, depth, outlines and tags; no document types or external entities; only http and https; an import never allows a private address. A tree has at most 32 levels, and reading it ends whatever sync brings.
-- **Answers of sources:** a source's request goes through the same fetcher and limits; an address found in an answer is as hostile as any link. A source may make at most 30 further requests for a feed.
+- **Answers of sources:** a source's request goes through the same fetcher and limits; an address found in an answer is as hostile as any link. A source may make one further request for a feed.
 - **Limits for all feeds:** 2 GB a day together, then 250 KB for each feed, and 2 requests at a time for each host, images not counted, so that a file with thousands of addresses can neither fill the disk nor be aimed at one server.
 - **Article hijacking:** the exact rule of Task 5: a text counts as the site's own only by the address that answered when it was saved, and is never kept beside the title of another. New accepted risk: when no source is on the article's own site, a hostile feed's title and excerpt can show until the page is loaded, with that feed's name beside them.
 - **Private addresses:** allowed for one feed, one host and one port, after a native dialog, with a fetcher of its own. The permission is stored on the device and never synced. Images there stay blocked.

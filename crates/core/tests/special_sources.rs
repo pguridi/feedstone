@@ -7,8 +7,8 @@ use feedstone_core::extract::metadata::Sourced;
 use feedstone_core::fetch::{Request, Response};
 use feedstone_core::sources::podcasts::{FoundPodcast, read_results, search_request};
 use feedstone_core::sources::{
-    ApplePodcasts, Arxiv, HackerNews, MAX_MORE, ParsedFeed, ParsedItem, Resolution, Source,
-    SourceError, Sources,
+    ApplePodcasts, Arxiv, HackerNews, ParsedFeed, ParsedItem, Resolution, Source, SourceError,
+    Sources,
 };
 use url::Url;
 
@@ -392,8 +392,10 @@ fn stories(ids: impl IntoIterator<Item = u64>) -> ParsedFeed {
     front(&ids.into_iter().map(story).collect::<String>())
 }
 
-fn answer(body: &str) -> Response {
-    response("https://hacker-news.firebaseio.com/v0/item/1.json", body)
+/// What the search answers with these posts.
+fn posts(hits: &str) -> Response {
+    let body = format!(r#"{{"hits": [{hits}], "nbHits": 3, "page": 0}}"#);
+    response("https://hn.algolia.com/api/v1/search", &body)
 }
 
 fn points(feed: &ParsedFeed) -> Vec<Option<u32>> {
@@ -476,13 +478,22 @@ fn a_story_that_comes_twice_is_one_item() {
 }
 
 #[test]
-fn points_are_asked_for_the_first_stories() {
-    let requests = HackerNews.more(&stories(1..=40));
-    assert_eq!(requests.len(), MAX_MORE);
-    let first = "https://hacker-news.firebaseio.com/v0/item/1.json";
-    assert_eq!(asked(&requests[0]), (first, 100_000));
-    let last = "https://hacker-news.firebaseio.com/v0/item/30.json";
-    assert_eq!(asked(&requests[29]), (last, 100_000));
+fn the_points_of_all_stories_are_asked_for_at_once() {
+    let requests = HackerNews.more(&stories([51080048, 7, u64::MAX]));
+    assert_eq!(requests.len(), 1);
+    let search = "https://hn.algolia.com/api/v1/search?tags=story,(story_51080048,story_7,story_18446744073709551615)&hitsPerPage=100&attributesToRetrieve=points&attributesToHighlight=none";
+    assert_eq!(asked(&requests[0]), (search, 100_000));
+    assert!(HackerNews.more(&stories([])).is_empty());
+}
+
+/// The answer has no room for more.
+#[test]
+fn points_are_asked_for_the_first_100_stories() {
+    let requests = HackerNews.more(&stories(1..=140));
+    assert_eq!(requests.len(), 1);
+    let search = requests[0].url.as_str();
+    assert_eq!(search.matches("story_").count(), 100);
+    assert!(search.contains(",story_100)") && !search.contains("story_101"));
 }
 
 #[test]
@@ -503,47 +514,113 @@ fn only_a_discussion_on_hacker_news_is_asked_about() {
     }
 }
 
+/// Only the number that was read gets into the address.
+#[test]
+fn nothing_of_the_feed_gets_into_the_question_as_text() {
+    for (written, number) in [
+        ("007", "story_7)"),
+        ("%2B7", "story_7)"),
+        ("7&tags=x", "story_7)"),
+    ] {
+        let comments = format!("https://news.ycombinator.com/item?id={written}");
+        let feed = front(&story(
+            "https://site.example/a",
+            &comments.replace('&', "&amp;"),
+        ));
+        let search = HackerNews.more(&feed).remove(0).url;
+        let tags = search.query_pairs().filter(|(name, _)| name == "tags");
+        let tags: Vec<_> = tags.map(|(_, value)| value.into_owned()).collect();
+        assert_eq!(tags, [format!("story,({number}")], "{written}");
+    }
+}
+
 #[test]
 fn points_are_matched_by_the_number_of_the_story() {
     let mut feed = stories([1, 2, 3]);
-    let answers = [
-        r#"{"id": 3, "score": 30, "type": "story", "kids": [5, 6]}"#,
-        r#"{"id": 1, "score": 0}"#,
-    ];
-    HackerNews.parse_more(&mut feed, &answers.map(answer));
+    let hits = r#"{"objectID": "3", "points": 30, "_highlightResult": {"title": {"value": "x"}}},
+        {"objectID": "1", "points": 0}"#;
+    HackerNews.parse_more(&mut feed, &[posts(hits)]);
     assert_eq!(points(&feed), [Some(0), None, Some(30)]);
 }
 
 #[test]
+fn a_damaged_post_hides_no_others() {
+    let nested = "[".repeat(1_000) + &"]".repeat(1_000);
+    for damaged in [
+        "null",
+        "7",
+        "[]",
+        "{}",
+        r#""<b>x</b>""#,
+        r#"{"objectID": "1"}"#,
+        r#"{"points": 5}"#,
+        r#"{"objectID": "1", "points": null}"#,
+        r#"{"objectID": "1", "points": "5"}"#,
+        r#"{"objectID": "1", "points": "<b>5</b>"}"#,
+        r#"{"objectID": "1", "points": -5}"#,
+        r#"{"objectID": "1", "points": 1.5}"#,
+        r#"{"objectID": "1", "points": 1000000000000}"#,
+        r#"{"objectID": "1", "points": 1e999}"#,
+        r#"{"objectID": "1", "points": 5, "points": 6}"#,
+        r#"{"objectID": 1, "points": 5}"#,
+        r#"{"objectID": "-1", "points": 5}"#,
+        r#"{"objectID": "1x", "points": 5}"#,
+        r#"{"objectID": "99999999999999999999999", "points": 5}"#,
+        // Nobody asked for it.
+        r#"{"objectID": "77", "points": 5}"#,
+        &format!(r#"{{"objectID": "1", "points": {nested}}}"#),
+    ] {
+        let mut feed = stories([1, 2]);
+        feed.items[0].points = Some(9);
+        let hits = format!(r#"{damaged}, {{"objectID": "2", "points": 20}}"#);
+        HackerNews.parse_more(&mut feed, &[posts(&hits)]);
+        assert_eq!(points(&feed), [Some(9), Some(20)], "{damaged}");
+    }
+}
+
+#[test]
+fn the_first_answer_about_a_story_counts() {
+    let mut feed = stories([1, 2]);
+    let hits = r#"{"objectID": "1", "points": null}, {"objectID": "1", "points": 5},
+        {"objectID": "1", "points": 4000000000}, {"objectID": "01", "points": 6}"#;
+    HackerNews.parse_more(&mut feed, &[posts(hits)]);
+    assert_eq!(points(&feed), [Some(5), None]);
+}
+
+#[test]
 fn an_answer_without_usable_points_changes_nothing() {
-    let mut feed = stories(1..=31);
+    let mut feed = stories(1..=101);
     feed.items[0].points = Some(9);
     let before = feed.clone();
+    let good = r#"{"objectID": "1", "points": 5}"#;
     let mut answers: Vec<_> = [
-        "null",
         "",
-        "<html>",
+        "null",
         "[]",
-        r#"{"id": 1}"#,
-        r#"{"id": 1, "score": "x"}"#,
-        r#"{"id": 1, "score": -5}"#,
-        r#"{"id": 1, "score": 1000000000000}"#,
-        r#"{"id": 1, "score": 1.5}"#,
-        r#"{"id": "1", "score": 5}"#,
-        r#"{"score": 5}"#,
-        r#"{"id": 77, "score": 5}"#,
-        // In the feed, but beyond those that were asked about.
-        r#"{"id": 31, "score": 5}"#,
+        "{}",
+        "<html><body>Too many requests</body></html>",
+        r#"{"hits": null}"#,
+        r#"{"hits": "<b>x</b>"}"#,
+        r#"{"hits": {"objectID": "1", "points": 5}}"#,
+        // It was cut.
+        r#"{"hits": [{"objectID": "1", "points": 5}"#,
+        &"[".repeat(90_000),
+        &format!(r#"{{"hits": {}"#, "[".repeat(90_000)),
     ]
-    .map(answer)
+    .map(|body| response("https://hn.algolia.com/api/v1/search", body))
     .into();
-    answers.push(answer(&"[".repeat(90_000)));
+    // In the feed, but beyond those that were asked about.
+    answers.push(posts(r#"{"objectID": "101", "points": 5}"#));
     answers.push(Response {
         status: 500,
-        ..answer(r#"{"id": 1, "score": 5}"#)
+        ..posts(good)
     });
     HackerNews.parse_more(&mut feed, &answers);
     assert_eq!(feed, before);
+    HackerNews.parse_more(&mut feed, &[]);
+    assert_eq!(feed, before);
+    HackerNews.parse_more(&mut feed, &[posts(good)]);
+    assert_eq!(feed.items[0].points, Some(5), "the others were read");
 }
 
 // Podcasts

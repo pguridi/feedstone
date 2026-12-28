@@ -1764,14 +1764,43 @@ async fn the_further_answers_of_a_source_are_used() {
     let feed = [world.feed(rss(&["One", "Two"]), 0).await];
     let api = world.server(|_| status(200).set_body_string("2")).await;
     let source = Test {
-        // Only 30 are asked.
-        more: vec![api.clone(); 33],
+        // Only the first is asked.
+        more: vec![api.clone(); 3],
         ..Test::of(&feed)
     };
     let refresher = world.refresher(vec![source]);
     refresher.subscribe(&feed[0], None).await.unwrap();
-    assert_eq!(world.asked(&api).len(), 30);
-    assert_eq!(points(&world), [Some(60), Some(60)]);
+    assert_eq!(world.asked(&api).len(), 1);
+    assert_eq!(points(&world), [Some(2), Some(2)]);
+}
+
+/// Such as Hacker News, whose points are at another host.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_feed_that_did_not_change_asks_for_nothing_further() {
+    let mut world = World::new();
+    // What the feed and the other host answer now.
+    let state = Arc::new(Mutex::new((200, "7")));
+    let now = state.clone();
+    let feed = world.server(move |_| match now.lock().unwrap().0 {
+        200 => ok(&rss(&["One"])),
+        code => status(code),
+    });
+    let feed = [feed.await];
+    let now = state.clone();
+    let api = world.server(move |_| status(200).set_body_string(now.lock().unwrap().1));
+    let api = api.await;
+    let source = Test {
+        more: vec![api.clone()],
+        ..Test::of(&feed)
+    };
+    world.follow_working(&feed[0]);
+    let refresher = world.refresher(vec![source]);
+    for (answers, asked, known) in [((200, "7"), 1, 7), ((304, "8"), 1, 7), ((200, "8"), 2, 8)] {
+        *state.lock().unwrap() = answers;
+        run(&refresher, Which::All).await;
+        assert_eq!(world.asked(&api).len(), asked, "{answers:?}");
+        assert_eq!(points(&world), [Some(known)], "{answers:?}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1801,7 +1830,7 @@ async fn without_the_further_answers_the_items_are_saved() {
         let id = added.await.expect(case);
         assert_eq!(world.titles(), ["One"], "{case}");
         assert_eq!(world.state(id.unwrap()).last_error, None);
-        // A server that is silent is not asked 30 times.
+        // A server that is silent is not asked again.
         if case == "silent" {
             assert_eq!(world.asked(&more).len(), 1);
         }

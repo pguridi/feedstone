@@ -83,8 +83,8 @@ pub trait Source: Send + Sync {
     }
 }
 
-/// How many further requests a source may make for one feed.
-pub const MAX_MORE: usize = 30;
+/// How many further requests a source may make for one feed. No source needs more than one.
+pub const MAX_MORE: usize = 1;
 
 /// In the order in which they are asked. [`FeedSource`] is last and reads everything.
 pub struct Sources(Vec<Box<dyn Source>>);
