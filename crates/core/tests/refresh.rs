@@ -4227,6 +4227,56 @@ async fn a_feed_that_is_asked_as_a_witness_never_fails() {
     }
 }
 
+/// A site that is down for a minute must not make a good feed look like a failing one, only because it was
+/// asked for another.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_witness_without_an_answer_keeps_its_state() {
+    let mut world = World::new();
+    let dead = world.public("dead.example", |_| status(404)).await;
+    let mut silent = vec![];
+    for host in ["a.example", "b.example"] {
+        let feed = world.public(host, |_| broken()).await;
+        plan(&world, feed, 20);
+        silent.push((host, feed));
+    }
+    let states =
+        |world: &World| -> Vec<_> { silent.iter().map(|(_, feed)| world.state(*feed)).collect() };
+    let before = states(&world);
+    run(&world.refresher_of_all(), Which::Due).await;
+    assert_eq!(
+        silent.iter().map(|(host, _)| world.hits(host)).max(),
+        Some(1)
+    );
+    assert_eq!(states(&world), before);
+    assert_eq!(world.counted(dead), (0, 0));
+}
+
+/// The same for those that are asked to see whether this computer is offline, when one of them answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_probe_without_an_answer_keeps_its_state_when_another_has_one() {
+    let mut world = World::new();
+    // It gets no answer, so others are asked.
+    let dead = world.public("dead.example", |_| broken()).await;
+    let mut others = vec![];
+    for host in ["a.example", "b.example", "c.example"] {
+        let is_silent = host != "b.example";
+        let answer = move |_: &str| if is_silent { broken() } else { login_page() };
+        let feed = world.public(host, answer).await;
+        plan(&world, feed, 20);
+        others.push((host, feed));
+    }
+    let states =
+        |world: &World| -> Vec<_> { others.iter().map(|(_, feed)| world.state(*feed)).collect() };
+    let before = states(&world);
+    run(&world.refresher_of_all(), Which::Due).await;
+    for (host, _) in &others {
+        assert_eq!(world.hits(host), 1, "{host}");
+    }
+    assert_eq!(states(&world), before);
+    // It is not one of them that is offline.
+    assert_eq!(world.state(dead).failures, 1);
+}
+
 /// What a server asks for holds, whoever asked it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_witness_that_wants_a_pause_gets_it() {

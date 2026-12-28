@@ -1,16 +1,22 @@
 //! A look at a feed of the catalogue, and another feed in the place of one that stopped.
 
 use std::{
+    collections::HashMap,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
-use feedstone_core::{catalogue::feeds, pipeline::Refresher};
+use feedstone_core::{
+    catalogue::{CatalogueFeed, feeds},
+    pipeline::{Look, PipelineError},
+    store::Replaced,
+};
 use tokio::{sync::Semaphore, time::timeout};
 use url::Url;
+use uuid::Uuid;
 
 use crate::{
-    api::{ErrorCode, LookEntry, Replaced, Replacement},
+    api::{self, ErrorCode, LookEntry, Replacement},
     backend::{Backend, lock, parse_id},
 };
 
@@ -22,20 +28,20 @@ const FRESH: Duration = Duration::from_secs(10 * 60);
 /// For a look with its waits: for the looks before it, for its host, and for the answer.
 const TIME: Duration = Duration::from_secs(60);
 
-type Answer = Result<Vec<LookEntry>, ErrorCode>;
+type Answer<T> = Result<T, ErrorCode>;
 
-/// The last answer for a feed. Whoever asks for the feed holds the lock, and others wait for it.
-type Last = Arc<tokio::sync::Mutex<Option<(Instant, Answer)>>>;
+/// The last answer for a key. Whoever asks holds the lock, and others wait for it.
+type Last<T> = Arc<tokio::sync::Mutex<Option<(Instant, Answer<T>)>>>;
 
 /// The looks since the app started. Only in memory.
-pub(crate) struct Looks {
-    /// By the ID of the feed, the last used at the end.
-    last: Mutex<Vec<(&'static str, Last)>>,
+pub(crate) struct Looks<K, T> {
+    /// The last used at the end.
+    last: Mutex<Vec<(K, Last<T>)>>,
     places: Semaphore,
     time: Duration,
 }
 
-impl Default for Looks {
+impl<K, T> Default for Looks<K, T> {
     fn default() -> Self {
         Looks {
             last: Mutex::default(),
@@ -45,12 +51,12 @@ impl Default for Looks {
     }
 }
 
-impl Looks {
-    /// Asks a feed, unless it answered a short time ago. Several clicks while it is asked share the
+impl<K: Copy + PartialEq, T: Clone> Looks<K, T> {
+    /// Asks, unless there was an answer a short time ago. Several clicks while it is asked share the
     /// answer, also when it is an error. An error is not remembered for later ones.
-    async fn look(&self, refresher: &Refresher, id: &'static str, feed: &Url) -> Answer {
+    async fn look(&self, key: K, ask: impl Future<Output = Result<T, PipelineError>>) -> Answer<T> {
         let clicked = Instant::now();
-        let last = self.last(id);
+        let last = self.last(key);
         let mut last = last.lock().await;
         if let Some((at, answer)) = &*last
             && (*at >= clicked || answer.is_ok() && at.elapsed() < FRESH)
@@ -60,22 +66,21 @@ impl Looks {
         let ask = async {
             // It is never closed.
             let _place = self.places.acquire().await;
-            refresher.look(feed).await
+            ask.await
         };
         let answer = match timeout(self.time, ask).await {
-            Ok(Ok(look)) => Ok(look.entries.into_iter().map(LookEntry::from).collect()),
-            Ok(Err(error)) => Err(error.into()),
+            Ok(answer) => answer.map_err(ErrorCode::from),
             Err(_) => Err(ErrorCode::Timeout),
         };
         *last = Some((Instant::now(), answer.clone()));
         answer
     }
 
-    fn last(&self, id: &'static str) -> Last {
+    fn last(&self, key: K) -> Last<T> {
         let mut all = lock(&self.last);
-        let known = all.iter().position(|(other, _)| *other == id);
+        let known = all.iter().position(|(other, _)| *other == key);
         let last = known.map(|at| all.remove(at).1).unwrap_or_default();
-        all.push((id, last.clone()));
+        all.push((key, last.clone()));
         if all.len() > REMEMBERED {
             // Not one that is asked now, or a click on it would ask again.
             let idle = all
@@ -87,29 +92,99 @@ impl Looks {
     }
 }
 
+/// What happened with stopped feeds since the app started, by their IDs. Only in memory: after a restart
+/// the site is asked again, and nobody sees the message with Undo.
+#[derive(Default)]
+pub(crate) struct Replacing {
+    looks: Looks<Uuid, Option<Replacement>>,
+    /// What their sites named, for as long as the app runs: the UI still shows it.
+    found: Mutex<HashMap<Uuid, Url>>,
+    done: Mutex<HashMap<Uuid, Replaced>>,
+}
+
+impl From<&CatalogueFeed> for Replacement {
+    /// With the host that the catalogue shows too.
+    fn from(feed: &CatalogueFeed) -> Self {
+        Replacement {
+            title: feed.title.clone(),
+            host: feed.site.host_str().unwrap_or_default().to_owned(),
+            link: feed.url.to_string(),
+        }
+    }
+}
+
+impl From<Look> for Replacement {
+    fn from(look: Look) -> Self {
+        let host = look.url.host_str().unwrap_or_default().to_owned();
+        Replacement {
+            title: if look.title.is_empty() {
+                host.clone()
+            } else {
+                look.title
+            },
+            host,
+            link: look.url.into(),
+        }
+    }
+}
+
 impl Backend {
     /// The newest titles of a feed of the catalogue. Its site is asked.
-    pub async fn look_at_catalogue(&self, id: &str) -> Answer {
+    pub async fn look_at_catalogue(&self, id: &str) -> Answer<Vec<LookEntry>> {
         let feed = feeds().iter().find(|feed| feed.id == id);
         let feed = feed.ok_or(ErrorCode::NotFound)?;
-        self.looks.look(&self.refresher, &feed.id, &feed.url).await
+        let ask = async {
+            let look = self.refresher.look(&feed.url).await?;
+            Ok(look.entries.into_iter().map(LookEntry::from).collect())
+        };
+        self.looks.look(&feed.id, ask).await
     }
 
     /// Asks the site of a stopped feed for another one.
-    pub async fn find_replacement(&self, id: &str) -> Result<Option<Replacement>, ErrorCode> {
-        parse_id(id)?;
-        Err(ErrorCode::NotFound)
+    pub async fn find_replacement(&self, id: &str) -> Answer<Option<Replacement>> {
+        let id = parse_id(id)?;
+        // It may have been removed since the last answer, or work again.
+        self.feed(id)?.stopped.ok_or(ErrorCode::NotFound)?;
+        let ask = async {
+            let look = self.refresher.find_on_site(id).await?;
+            if let Some(look) = &look {
+                lock(&self.replacing.found).insert(id, look.url.clone());
+            }
+            Ok(look.map(Replacement::from))
+        };
+        self.replacing.looks.look(id, ask).await
     }
 
     /// Follows the feed at this link in the place of a stopped one. Only a link that was offered for it
     /// counts.
-    pub async fn replace_feed(
-        self: &Arc<Self>,
-        id: &str,
-        _link: &str,
-    ) -> Result<Replaced, ErrorCode> {
-        parse_id(id)?;
-        Err(ErrorCode::NotFound)
+    pub async fn replace_feed(self: &Arc<Self>, id: &str, link: &str) -> Answer<api::Replaced> {
+        let old = parse_id(id)?;
+        let known = self.store.replacements()?.remove(&old);
+        let found = lock(&self.replacing.found).get(&old).cloned();
+        let mut offered = known.map(|feed| feed.url.clone()).into_iter().chain(found);
+        let link = offered.find(|offered| offered.as_str() == link);
+        let link = link.ok_or(ErrorCode::NotFound)?;
+        let replaced = self.refresher.replace(old, &link).await?;
+        let (new, was_there) = (replaced.new, replaced.was_there);
+        lock(&self.replacing.done).insert(old, replaced);
+        self.wrote();
+        Ok(api::Replaced {
+            feed: self.feed(new)?,
+            was_there,
+        })
+    }
+
+    /// Takes back `replace_feed`, as long as the app runs. One that failed can be repeated, and one more
+    /// than needed changes nothing.
+    pub fn undo_replace(self: &Arc<Self>, id: &str) -> Answer<()> {
+        let old = parse_id(id)?;
+        let mut done = lock(&self.replacing.done);
+        let Some(replaced) = done.get(&old) else {
+            return self.feed(old).map(drop);
+        };
+        self.change(|store| store.undo_replacement(replaced))?;
+        done.remove(&old);
+        Ok(())
     }
 }
 
@@ -117,9 +192,13 @@ impl Backend {
 mod tests {
     use std::{collections::HashSet, path::PathBuf};
 
-    use feedstone_core::{fetch::Fetcher, pipeline::Pace, sources::Sources, store::Store};
+    use feedstone_core::{
+        fetch::Fetcher,
+        pipeline::{Pace, Refresher},
+        sources::Sources,
+        store::Store,
+    };
     use tokio::task::JoinSet;
-    use uuid::Uuid;
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
 
     use super::*;
@@ -137,7 +216,7 @@ mod tests {
     struct Site {
         server: MockServer,
         refresher: Refresher,
-        looks: Looks,
+        looks: Looks<&'static str, Vec<LookEntry>>,
         folder: PathBuf,
     }
 
@@ -162,9 +241,13 @@ mod tests {
             }
         }
 
-        async fn look(&self, id: &'static str) -> Answer {
+        async fn look(&self, id: &'static str) -> Answer<Vec<LookEntry>> {
             let feed = format!("{}/{id}", self.server.uri()).parse().unwrap();
-            self.looks.look(&self.refresher, id, &feed).await
+            let ask = async {
+                let look = self.refresher.look(&feed).await?;
+                Ok(look.entries.into_iter().map(LookEntry::from).collect())
+            };
+            self.looks.look(id, ask).await
         }
 
         async fn hits(&self) -> usize {
@@ -173,7 +256,7 @@ mod tests {
 
         /// Asks for the first feed twenty times at once. The tests run on one thread, so each click
         /// stands in line before the first gets its answer.
-        async fn click(self: &Arc<Self>) -> Vec<Answer> {
+        async fn click(self: &Arc<Self>) -> Vec<Answer<Vec<LookEntry>>> {
             let mut clicks = JoinSet::new();
             for _ in 0..20 {
                 let site = self.clone();

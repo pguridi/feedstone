@@ -179,6 +179,7 @@ pub fn build_as<R: Runtime>(
             commands::retry_feed,
             commands::find_replacement,
             commands::replace_feed,
+            commands::undo_replace,
         ])
         .build(context)?;
     #[cfg(target_os = "macos")]

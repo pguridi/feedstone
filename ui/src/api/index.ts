@@ -59,9 +59,14 @@ export interface Api {
   findReplacement(id: string): Promise<Replacement | null>;
   /**
    * Follows another feed in the place of a stopped one. `link` must be from `Stopped.replacement` or
-   * `findReplacement`. To take it back, remove the new one unless `wasThere`, and restore the old one.
+   * `findReplacement`.
    */
   replaceFeed(id: string, link: string): Promise<Replaced>;
+  /**
+   * Takes back `replaceFeed` for this old feed in one step, as long as the app runs. What the user did
+   * since then stays. Can be repeated when it fails.
+   */
+  undoReplace(id: string): Promise<void>;
   starterTopics(): Promise<StarterTopic[]>;
   /** Answers with how many feeds are new. */
   addStarter(topics: string[], languages: ReadingLanguage[]): Promise<number>;

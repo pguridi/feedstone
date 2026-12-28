@@ -244,7 +244,7 @@ pub struct Stopped {
 }
 
 /// A feed that can take the place of one that stopped.
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[cfg_attr(test, derive(TS))]
 pub struct Replacement {
     pub title: String,
@@ -258,7 +258,7 @@ pub struct Replacement {
 #[serde(rename_all = "camelCase")]
 pub struct Replaced {
     pub feed: FeedInfo,
-    /// Whether the user followed it already, so Undo must not remove it.
+    /// Whether the user followed it already. It then keeps its own folders and settings.
     pub was_there: bool,
 }
 

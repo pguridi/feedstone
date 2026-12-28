@@ -9,6 +9,7 @@ mod look;
 mod pace;
 mod page;
 mod refresh;
+mod replace;
 mod stopped;
 mod subscribe;
 
@@ -35,6 +36,7 @@ pub use page::{load_full, needs_page};
 pub use refresh::{
     Refresh, Refresher, Which, forgive_failure, is_due, is_paused, refresh, was_reached,
 };
+pub use replace::may_ask_site;
 pub use stopped::{Sign, sign_of};
 pub use subscribe::subscribe;
 

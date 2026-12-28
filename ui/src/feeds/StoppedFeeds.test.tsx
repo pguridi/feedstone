@@ -41,6 +41,10 @@ function library(...all: FeedInfo[]) {
       if (!wasThere) all.push(next);
       return { feed: next, wasThere };
     }),
+    undoReplace: vi.fn(async (id: string) => {
+      removed.delete(id);
+      if (changes.replaceFeed.mock.settledResults.some(({ value }) => !value?.wasThere)) removed.add("new");
+    }),
   };
   return { removed, find, wake, changes, show: () => showFeeds(changes, "one_list", base) };
 }
@@ -230,8 +234,9 @@ test.each([false, true])("Replace, then Undo, when the other feed was there: %s"
   expect(item("b")).toHaveFocus();
   await user.click(screen.getByRole("button", { name: "Undo" }));
   await shown(2);
-  expect(changes.removeFeed.mock.calls).toEqual(wasThere ? [] : [["new"]]);
-  expect(changes.restoreFeed.mock.calls).toEqual([["a"]]);
+  // In one step, because the app can be quit between two.
+  expect(changes.undoReplace.mock.calls).toEqual([["a"]]);
+  for (const other of [changes.removeFeed, changes.restoreFeed]) expect(other).not.toHaveBeenCalled();
   expect(within(screen.getByRole("tree")).queryAllByText("The B-Tree")).toHaveLength(wasThere ? 1 : 0);
 });
 
@@ -274,9 +279,9 @@ test("each button says of which feed it is", async () => {
     for (const one of within(item(id)).getAllByRole("button")) expect(one).toHaveAccessibleDescription(`Feed ${id}`);
 });
 
-test("an Undo of Replace that stopped halfway can go on", async () => {
+test("an Undo of Replace that failed can be repeated", async () => {
   const { show, changes } = library(stopped("a", { replacement: btree }), feed());
-  changes.restoreFeed.mockRejectedValueOnce("storage");
+  changes.undoReplace.mockRejectedValueOnce("storage");
   const { user } = await show();
   await shown(1);
   await user.click(button("a", "Replace"));

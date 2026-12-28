@@ -244,6 +244,11 @@ pub async fn replace_feed<R: Runtime>(
 }
 
 #[tauri::command(async)]
+pub fn undo_replace<R: Runtime>(app: AppHandle<R>, id: String) -> Answer<()> {
+    backend(&app)?.undo_replace(&id)
+}
+
+#[tauri::command(async)]
 pub fn starter_topics() -> Vec<StarterTopic> {
     moving::starter_topics()
 }

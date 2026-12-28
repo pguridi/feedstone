@@ -210,7 +210,8 @@ pub(super) enum Errand {
 impl Errand {
     /// Whether a failure is kept, as one of the feed. A click without a network must not hide why the feed
     /// stopped, nor put off its next try. Behind the login page of a hotel each feed that is asked out
-    /// of turn would look like a dead one. A probe without an answer is forgiven with the others.
+    /// of turn would look like a dead one. A probe without an answer is
+    /// forgiven with the others, or gets its state back when another one has an answer.
     fn may_fail(self, reached: bool) -> bool {
         match self {
             Errand::Turn => true,
@@ -515,7 +516,12 @@ impl Refresher {
                     let is_at_home = blocking(|| self.store.homes())?;
                     let outside = probes.iter().filter(|next| !is_at_home(&next.feed.url));
                     tries = tries.saturating_sub(outside.count());
+                    let mut before = HashMap::new();
                     for next in probes {
+                        let feed = next.feed.id;
+                        // One that cannot be read counts as none in a refresh, too.
+                        let state = blocking(|| self.store.fetch_state(feed)).unwrap_or_default();
+                        before.insert(feed, state);
                         self.start(next, &mut asks, &mut asking, run);
                     }
                     let mut probed = Vec::new();
@@ -525,7 +531,15 @@ impl Refresher {
                         is_online |= probe.reached;
                         probed.push((probe.feed, probe.start));
                     }
-                    if !is_online {
+                    if is_online {
+                        // Like a witness, they were asked only for others, and it was not the network.
+                        for (feed, _) in probed {
+                            asking.signs.remove(&feed);
+                            if let Some(before) = before.remove(&feed) {
+                                blocking(|| take_back(feed, before, &self.store));
+                            }
+                        }
+                    } else {
                         unreached.extend(probed);
                     }
                 } else {
@@ -1136,6 +1150,16 @@ pub fn forgive_failure(feed: Uuid, s: &Store) -> Result<(), StoreError> {
         })
     })?;
     Ok(())
+}
+
+/// Gives a feed the state from before a failure that `refresh` has just stored for it, unless something else
+/// changed it since then.
+fn take_back(feed: Uuid, before: FetchState, s: &Store) {
+    // If it cannot be saved, the feed shows an error until it is asked again.
+    let _ = s.change_fetch(feed, |now| {
+        let is_ours = now.failures == before.failures + 1 && is_unreached(now.last_error);
+        is_ours.then_some(before)
+    });
 }
 
 /// Plans the next try soon for a feed that worked before and failed for the first time, because the

@@ -46,7 +46,28 @@ impl Store {
     pub fn replacement(&self, dead: Uuid) -> Result<Option<&'static CatalogueFeed>, StoreError> {
         let known = self.known_feeds()?;
         let row = known.iter().find(|row| row.id == dead);
-        let row = row.ok_or(StoreError::NotFound)?;
+        self.best_other(row.ok_or(StoreError::NotFound)?, &known, &marks(&known))
+    }
+
+    /// The same for each feed that stopped and is followed, where there is one.
+    pub fn replacements(&self) -> Result<HashMap<Uuid, &'static CatalogueFeed>, StoreError> {
+        let known = self.known_feeds()?;
+        let marks = marks(&known);
+        let mut found = HashMap::new();
+        let mut stopped = known.iter();
+        while let Some(row) = stopped.find(|row| row.is_followed && row.stopped_at.is_some()) {
+            let other = self.best_other(row, &known, &marks)?;
+            found.extend(other.map(|other| (row.id, other)));
+        }
+        Ok(found)
+    }
+
+    fn best_other(
+        &self,
+        row: &KnownFeed,
+        known: &[KnownFeed],
+        marks: &HashMap<&'static str, Mark>,
+    ) -> Result<Option<&'static CatalogueFeed>, StoreError> {
         let own = at_address(&row.url);
         let site = row.site.as_ref().or(own.map(|feed| &feed.site));
         let mut others: Vec<_> = of_site(site.unwrap_or(&row.url))
@@ -59,9 +80,8 @@ impl Store {
         }
         let language = match own {
             Some(feed) => Some(feed.language),
-            None => self.language_of(dead)?,
+            None => self.language_of(row.id)?,
         };
-        let marks = marks(&known);
         let mark = |feed: &CatalogueFeed| marks.get(&*feed.id).copied();
         let works = |feed: &CatalogueFeed| match mark(feed) {
             Some(Mark::Hidden) => false,

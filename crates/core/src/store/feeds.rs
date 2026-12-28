@@ -170,36 +170,11 @@ impl Store {
     /// that was removed starts anew, but private if it was: only `restore_feed` keeps its places and
     /// all that was chosen for it.
     pub fn add_feed(&self, url: &Url, title: &str, site: Option<&Url>) -> Result<Uuid, StoreError> {
-        let site = site.and_then(|site| shown_site(site, url));
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let known: Option<Id> = tx
-            .query_row(
-                "SELECT id FROM feed WHERE url = ?1",
-                [url.as_str()],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let before = known.map(|feed| title_of(&tx, feed.0)).transpose()?;
-        let feed: Id = tx.query_row(
-            "INSERT INTO feed (id, url, title, site) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (url) DO UPDATE SET title = excluded.title, site = excluded.site
-             RETURNING id",
-            params![
-                Id(Uuid::now_v7()),
-                url.as_str(),
-                title,
-                site.as_ref().map(Url::as_str)
-            ],
-            |row| row.get(0),
-        )?;
-        start_subscription(&tx, feed.0)?;
-        // Otherwise all its articles would be indexed again for nothing.
-        if before.is_some() && before != Some(title_of(&tx, feed.0)?) {
-            search::renamed(&tx, feed.0)?;
-        }
+        let feed = add_feed(&tx, url, title, site)?;
         tx.commit()?;
-        Ok(feed.0)
+        Ok(feed)
     }
 
     /// Gives a feed its first title and site, when it was added without a title. Later ones change
@@ -235,14 +210,7 @@ impl Store {
     /// Undoes `remove_feed`. The feed has its importance again. One that is not removed stays as it
     /// is.
     pub fn restore_feed(&self, id: Uuid) -> Result<(), StoreError> {
-        self.change_subscription(
-            "UPDATE subscription SET
-                 updated_at = iif(deleted_at IS NULL, updated_at, ?2),
-                 device_id = iif(deleted_at IS NULL, device_id, (SELECT id FROM device)),
-                 deleted_at = NULL
-             WHERE feed_id = ?1",
-            params![Id(id), Time(Timestamp::now())],
-        )
+        restore_feed(&self.conn(), id)
     }
 
     /// The daily set is picked from important feeds. Picks made before stay.
@@ -490,6 +458,42 @@ impl Store {
     }
 }
 
+/// `Store::add_feed` in a transaction.
+pub(super) fn add_feed(
+    tx: &Transaction,
+    url: &Url,
+    title: &str,
+    site: Option<&Url>,
+) -> Result<Uuid, StoreError> {
+    let site = site.and_then(|site| shown_site(site, url));
+    let known: Option<Id> = tx
+        .query_row(
+            "SELECT id FROM feed WHERE url = ?1",
+            [url.as_str()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let before = known.map(|feed| title_of(tx, feed.0)).transpose()?;
+    let feed: Id = tx.query_row(
+        "INSERT INTO feed (id, url, title, site) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (url) DO UPDATE SET title = excluded.title, site = excluded.site
+         RETURNING id",
+        params![
+            Id(Uuid::now_v7()),
+            url.as_str(),
+            title,
+            site.as_ref().map(Url::as_str)
+        ],
+        |row| row.get(0),
+    )?;
+    start_subscription(tx, feed.0)?;
+    // Otherwise all its articles would be indexed again for nothing.
+    if before.is_some() && before != Some(title_of(tx, feed.0)?) {
+        search::renamed(tx, feed.0)?;
+    }
+    Ok(feed.0)
+}
+
 /// Subscribes to a stored feed. One that was removed starts anew, without its places and what was
 /// chosen for it. Only a private one stays private, or an export would show it to others without a
 /// word. One that is present stays as it is, and the answer is false. A stopped one counts as new for
@@ -545,6 +549,19 @@ fn removed_spellings(conn: &Connection, feed: Uuid) -> rusqlite::Result<Vec<Uuid
         Ok((page.is_some() && page == own).then_some(id))
     })?;
     Ok(collect_readable(removed)?.0.into_iter().flatten().collect())
+}
+
+/// `Store::restore_feed` for code that has the connection already.
+pub(super) fn restore_feed(conn: &Connection, id: Uuid) -> Result<(), StoreError> {
+    change_subscription(
+        conn,
+        "UPDATE subscription SET
+             updated_at = iif(deleted_at IS NULL, updated_at, ?2),
+             device_id = iif(deleted_at IS NULL, device_id, (SELECT id FROM device)),
+             deleted_at = NULL
+         WHERE feed_id = ?1",
+        params![Id(id), Time(Timestamp::now())],
+    )
 }
 
 /// `Store::change_subscription` for code that has the connection already.

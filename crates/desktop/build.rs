@@ -55,6 +55,7 @@ const COMMANDS: &[&str] = &[
     "retry_feed",
     "find_replacement",
     "replace_feed",
+    "undo_replace",
 ];
 
 fn main() {

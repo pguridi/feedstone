@@ -44,7 +44,7 @@ impl Refresher {
     }
 
     /// The same, but whatever answered instead of a feed comes with the error.
-    async fn look_at(&self, feed: &Url) -> Result<Look, NoFeed> {
+    pub(super) async fn look_at(&self, feed: &Url) -> Result<Look, NoFeed> {
         let failed = |error: PipelineError| (error, None);
         if is_closed_page(feed) {
             return Err(failed(PipelineError::PagesNotAllowed));
@@ -74,7 +74,7 @@ impl Refresher {
 
     /// Whether the feed is followed, in any spelling of its address, and its server asked for a pause,
     /// maybe before the app started.
-    fn wants_pause(&self, link: &Url) -> Result<bool, StoreError> {
+    pub(super) fn wants_pause(&self, link: &Url) -> Result<bool, StoreError> {
         let now = Timestamp::now();
         let feeds = self.store.feeds()?.into_iter();
         let mut same = feeds.filter(|feed| is_spelling_of(&feed.url, link));

@@ -26,18 +26,27 @@ const COMMON: [&str; 5] = ["/feed", "/rss", "/index.xml", "/feed.xml", "/atom.xm
 /// the same site. Only the first are certain to be meant as feeds, so try a few and stop at one that
 /// works. `base` is the page's address.
 pub fn discover(html: &str, base: &Url) -> Vec<Url> {
-    find_feeds(html, base).0
+    find_feeds(html, base).all
 }
 
 /// Only those that the page declares. The first one is what the user gets for the address of the page.
 pub fn declared(html: &str, base: &Url) -> Vec<Url> {
-    let (mut feeds, declared) = find_feeds(html, base);
-    feeds.truncate(declared);
-    feeds
+    let mut found = find_feeds(html, base);
+    found.all.truncate(found.declared);
+    found.all
 }
 
-/// The same as `discover`, with how many of the first ones the page declares.
-pub(crate) fn find_feeds(html: &str, base: &Url) -> (Vec<Url>, usize) {
+/// What `discover` gives, and where it is from.
+#[derive(Debug, Default)]
+pub(crate) struct Found {
+    pub all: Vec<Url>,
+    /// How many of the first ones the page declares.
+    pub declared: usize,
+    /// How many of the first ones the page names at all. The rest are guesses.
+    pub named: usize,
+}
+
+pub(crate) fn find_feeds(html: &str, base: &Url) -> Found {
     let mut feeds = Vec::new();
     let mut declared = 0;
     if let Ok(doc) = parse_page(html) {
@@ -61,11 +70,16 @@ pub(crate) fn find_feeds(html: &str, base: &Url) -> (Vec<Url>, usize) {
         );
         add("a[href]", looks_like_feed, MAX_LINKS);
     }
+    let named = feeds.len();
     for path in COMMON {
         let feed = web_link(base, path);
         feeds.extend(feed.filter(|feed| !feeds.contains(feed)));
     }
-    (feeds, declared)
+    Found {
+        all: feeds,
+        declared,
+        named,
+    }
 }
 
 fn is_declared(link: &NodeRef) -> bool {

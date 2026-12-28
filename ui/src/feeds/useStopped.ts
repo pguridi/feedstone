@@ -134,12 +134,9 @@ export function useStopped(
     replace: async ({ id }: FeedInfo, { title, link }: Replacement) => {
       const outcome = await run(id, "replace", () => api.replaceFeed(id, link));
       if (outcome.is !== "done") return;
-      const { feed, wasThere } = outcome.answer;
       offerUndo(t("feeds.stopped.replaced", { title: shorten(title) }), async () => {
         try {
-          // It may be gone, also from an Undo that ended halfway.
-          if (!wasThere) await api.removeFeed(feed.id).catch((error) => error === "not_found" || Promise.reject(error));
-          await api.restoreFeed(id);
+          await api.undoReplace(id);
         } finally {
           await onStored();
         }
