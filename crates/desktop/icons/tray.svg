@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 44">
+  <!-- The stones of icon.svg, for the menu bar: only black, so with gaps between them. After a change:
+       resvg -w 44 -h 44 tray.svg tray.png -->
+  <path transform="translate(-8.36 -10.99) scale(.0593)" d="M400 352c0-44 52-74 118-74s110 30 110 72-48 68-116 68-112-24-112-66z"/>
+  <path transform="translate(-8.36 -10.09) scale(.0593)" d="M318 524c0-52 84-84 200-84s188 32 188 82-78 78-194 78-194-26-194-76z"/>
+  <path transform="translate(-8.36 -8.35) scale(.0593)" d="M250 706c0-62 108-98 262-98s262 36 262 98-108 92-262 92-262-30-262-92z"/>
+</svg>

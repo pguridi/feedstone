@@ -47,6 +47,8 @@ mod macos {
                     // As right before it is shown, which could give the buttons other keys.
                     alert.layout();
                     let buttons = alert.buttons().to_vec();
+                    let holds_up = alert.window().preventsApplicationTerminationWhenModal();
+                    assert!(!holds_up, "{case}: the user could not log out");
                     let titles: Vec<_> = buttons.iter().map(|b| b.title().to_string()).collect();
                     assert_eq!(titles, [cancel[n], yes[n]], "{case}");
                     let pressed = pressed_by(&alert.window(), &buttons, key);

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 import { App } from "./App";
@@ -55,6 +55,24 @@ test("a reading change does not set the language again, which would render every
 test("an empty Home says so", async () => {
   show({ home: async () => home() });
   expect(await screen.findByText("Nothing to read yet")).toBeVisible();
+});
+
+test("when the settings take longer than a second, it says that the library is prepared", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: false });
+  try {
+    const settings = await createSampleApi().settings();
+    let arrive = () => {};
+    show({ settings: () => new Promise((resolve) => (arrive = () => resolve(settings))) });
+    act(() => vi.advanceTimersByTime(999));
+    expect(screen.queryByText("Preparing your library")).toBeNull();
+    act(() => vi.advanceTimersByTime(1));
+    expect(screen.getByText("Preparing your library")).toBeVisible();
+    await act(async () => arrive());
+    expect(screen.queryByText("Preparing your library")).toBeNull();
+    expect(screen.getByRole("heading", { level: 1, name: "Home" })).toBeVisible();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("a failure is announced", async () => {

@@ -6,10 +6,10 @@ use std::{
     env,
     fs::{self, File},
     path::Path,
-    process::{Child, Command},
+    process::Command,
 };
 
-use common::{Folder, Setup, item, rss, until};
+use common::{Folder, Killed, Setup, item, rss, until};
 use feedstone_core::store::Store;
 use rusqlite::{Connection, OpenFlags};
 
@@ -33,16 +33,6 @@ fn saves_until_it_is_killed() {
             })
             .collect();
         setup.add(&format!("/{feed}"), &rss("Pier", &items));
-    }
-}
-
-/// A process that ends with the test, also when the test fails.
-struct Killed(Child);
-
-impl Drop for Killed {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
     }
 }
 

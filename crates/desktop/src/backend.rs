@@ -34,6 +34,7 @@ use crate::{
     refresh::Clicks,
     updates::UpdateOptions,
     view::{Addresses, discussion, original},
+    window,
 };
 
 /// Opens an address outside the app.
@@ -83,16 +84,21 @@ impl Connection {
         }
     }
 
-    fn open<R: Runtime>(&self, app: &AppHandle<R>) -> Result<Arc<Backend>, ErrorCode> {
-        let mut backend = lock(&self.backend);
-        if let Some(backend) = &*backend {
-            return Ok(backend.clone());
-        }
+    fn folder<R: Runtime>(&self, app: &AppHandle<R>) -> Result<PathBuf, ErrorCode> {
         let folder = match &self.folder {
             Some(folder) => folder.clone(),
             None => app.path().app_data_dir().map_err(|_| ErrorCode::Storage)?,
         };
         create_private(&folder).map_err(|_| ErrorCode::Storage)?;
+        Ok(folder)
+    }
+
+    fn open<R: Runtime>(&self, app: &AppHandle<R>) -> Result<Arc<Backend>, ErrorCode> {
+        let mut backend = lock(&self.backend);
+        if let Some(backend) = &*backend {
+            return Ok(backend.clone());
+        }
+        let folder = self.folder(app)?;
         let store = Arc::new(Store::open(&folder.join("feedstone.db"))?);
         let dialogs = self.dialogs.clone();
         let dialogs = dialogs.unwrap_or_else(|| Arc::new(Native(app.clone())));
@@ -102,13 +108,49 @@ impl Connection {
             folder.join("images"),
             self.fetcher.clone(),
             self.browser.clone(),
-            dialogs,
+            Arc::new(OverWindow {
+                app: app.clone(),
+                dialogs,
+            }),
             Box::new(move || changes::tell(&app)),
             self.refresh_wait,
         ));
         *backend = Some(opened.clone());
         Ok(opened)
     }
+}
+
+/// The dialogs, each over a window that the user can see. They asked for it, and may have closed the
+/// window before it came.
+struct OverWindow<R: Runtime> {
+    app: AppHandle<R>,
+    dialogs: Arc<dyn Dialogs>,
+}
+
+impl<R: Runtime> OverWindow<R> {
+    fn ask<T>(&self, ask: impl FnOnce(&dyn Dialogs) -> T) -> T {
+        let _open = window::keep_for_dialog(&self.app);
+        ask(&*self.dialogs)
+    }
+}
+
+impl<R: Runtime> Dialogs for OverWindow<R> {
+    fn pick_opml(&self) -> Option<PathBuf> {
+        self.ask(|dialogs| dialogs.pick_opml())
+    }
+
+    fn save_opml(&self) -> Option<PathBuf> {
+        self.ask(|dialogs| dialogs.save_opml())
+    }
+
+    fn confirm(&self, question: Question) -> bool {
+        self.ask(|dialogs| dialogs.confirm(question))
+    }
+}
+
+/// The folder with the data of the app, which exists then.
+pub fn data_folder<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, ErrorCode> {
+    app.state::<Connection>().folder(app)
 }
 
 /// The backend of an app, or `storage` when its data cannot be opened.
@@ -438,4 +480,124 @@ pub fn local_day(now: Timestamp) -> Date {
 /// is, and never through a shell.
 pub fn open_in_browser(url: &Url) -> io::Result<()> {
     open::that_detached(url.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        collections::HashSet,
+        sync::mpsc::{self, Receiver, Sender},
+        thread,
+        time::{Duration, Instant},
+    };
+
+    use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
+
+    use super::*;
+    use crate::{dialogs::Nobody, on_event, window::MAIN};
+
+    const LONG: Duration = Duration::from_secs(20);
+
+    /// An app that runs on a thread of its own, and keeps its data in a new folder.
+    struct Running {
+        app: AppHandle<MockRuntime>,
+        go: Sender<()>,
+        ended: Receiver<()>,
+        folder: PathBuf,
+    }
+
+    impl Running {
+        /// It opens its window only after `open`.
+        fn new() -> Running {
+            let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
+            let options = Options {
+                folder: Some(folder.clone()),
+                fetcher: Fetcher::new(HashSet::new()),
+                browser: Arc::new(|_| Ok(())),
+                dialogs: Some(Arc::new(Nobody)),
+                updates: UpdateOptions::new(Fetcher::new(HashSet::new())),
+                refresh_wait: Duration::ZERO,
+            };
+            let (send, started) = mpsc::channel();
+            let (go, may_run) = mpsc::channel::<()>();
+            let (end, ended) = mpsc::channel();
+            thread::spawn(move || {
+                // Without the icon of the app: see `context_without_icon` in the tests.
+                let mut context = mock_context(noop_assets());
+                *context.config_mut() = crate::context::<MockRuntime>().config().clone();
+                let app = crate::build_as(mock_builder(), options, context).unwrap();
+                send.send(app.handle().clone()).unwrap();
+                may_run.recv_timeout(LONG).unwrap();
+                app.run(on_event);
+                let _ = end.send(());
+            });
+            let app = started.recv_timeout(LONG).unwrap();
+            crate::icon_is_there(&app);
+            Running {
+                app,
+                go,
+                ended,
+                folder,
+            }
+        }
+
+        fn open(&self) {
+            self.go.send(()).unwrap();
+            let start = Instant::now();
+            while self.app.get_webview_window(MAIN).is_none() {
+                assert!(start.elapsed() < LONG, "the window opens");
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        /// Waits until the main thread did what it had to do.
+        fn wait(&self) {
+            let (send, done) = mpsc::channel();
+            let answer = move || send.send(()).unwrap();
+            self.app.run_on_main_thread(answer).unwrap();
+            done.recv_timeout(LONG).expect("the main thread is free");
+        }
+    }
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.folder);
+        }
+    }
+
+    /// As when an update changes a large database.
+    #[test]
+    fn the_window_opens_while_the_store_is_busy() {
+        let running = Running::new();
+        let connection = running.app.state::<Connection>();
+        let busy = lock(&connection.backend);
+        running.open();
+        running.wait();
+        assert!(window::is_shown(&running.app));
+        assert!(!running.folder.exists());
+        drop(busy);
+        assert!(backend(&running.app).is_ok());
+    }
+
+    #[test]
+    fn a_window_closed_before_the_settings_are_known_ends_the_app_if_they_say_so() {
+        let running = Running::new();
+        std::fs::create_dir(&running.folder).unwrap();
+        let store = Store::open(&running.folder.join("feedstone.db")).unwrap();
+        let mut settings = store.settings().unwrap();
+        settings.keep_running = false;
+        store.save_settings(&settings).unwrap();
+        drop(store);
+
+        let connection = running.app.state::<Connection>();
+        let busy = lock(&connection.backend);
+        running.open();
+        let window = running.app.get_webview_window(MAIN).unwrap();
+        window.close().unwrap();
+        running.wait();
+        assert!(!window::is_shown(&running.app));
+        assert!(running.ended.try_recv().is_err(), "it is not known yet");
+        drop(busy);
+        running.ended.recv_timeout(LONG).expect("the app ends");
+    }
 }
