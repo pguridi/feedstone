@@ -319,7 +319,47 @@ impl Pace {
 
 #[cfg(test)]
 mod tests {
+    use std::task::{Context, Poll, Waker};
+
     use super::*;
+    use crate::sources::FeedSource;
+
+    /// Several slow hosts would otherwise fill the round with feeds that nobody asks, and all others
+    /// would stand behind them.
+    #[test]
+    fn whoever_waits_for_a_host_holds_no_place_of_the_round() {
+        let pace = Pace::new();
+        let mut seen = Context::from_waker(Waker::noop());
+        let hosts = ["slow", "late", "a", "b", "c"]
+            .map(|name| -> Url { format!("https://{name}.example/feed").parse().unwrap() });
+        let [slow, late, a, b, c] = &hosts;
+        // Four of each slow host come first, as many as a round has.
+        let mut turns: Vec<_> = [slow, slow, slow, slow, late, late, late, late, a, b, c]
+            .map(|host| Box::pin(pace.turn_in_round(host, &FeedSource)))
+            .into();
+        // Nothing here waits for time, so one look tells who may start.
+        let mut started = turns
+            .iter_mut()
+            .map(|turn| match turn.as_mut().poll(&mut seen) {
+                Poll::Ready(turn) => Some(turn),
+                Poll::Pending => None,
+            })
+            .collect::<Vec<_>>();
+        let who = |started: &[Option<Turn>]| -> Vec<usize> {
+            let all = started.iter().enumerate();
+            all.filter(|(_, turn)| turn.is_some())
+                .map(|(n, _)| n)
+                .collect()
+        };
+        assert_eq!(who(&started), [0, 1, 4, 5, 8, 9], "six, and two of a host");
+        // A place that is free goes to the first whose host is free too.
+        started[8] = None;
+        for n in [2, 3, 6, 7] {
+            assert!(turns[n].as_mut().poll(&mut seen).is_pending(), "{n}");
+        }
+        let last = turns[10].as_mut().poll(&mut seen);
+        assert!(last.is_ready());
+    }
 
     /// A link without `www.` leads to one with it. The next request goes to the first again.
     #[test]
