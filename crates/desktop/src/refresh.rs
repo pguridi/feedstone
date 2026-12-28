@@ -31,6 +31,9 @@ const SLEPT: SignedDuration = SignedDuration::from_secs(30);
 /// The least time between two refreshes that the user asks for. A script in the UI could ask without
 /// pause, and each time all feeds would be asked.
 pub const REFRESH_WAIT: Duration = Duration::from_secs(10);
+/// The same after one that found no network. Not none: a server that takes connections and hangs up
+/// looks the same, and a script in the UI could call without pause.
+const OFFLINE_REFRESH_WAIT: Duration = Duration::from_secs(2);
 /// How often to delete old images.
 const CLEAN: SignedDuration = SignedDuration::from_hours(24);
 
@@ -134,8 +137,8 @@ impl Waking {
 pub struct Clicks {
     /// The least time between two that start.
     wait: Duration,
-    /// When the last one started.
-    last: Option<Instant>,
+    /// When the last one started, and how long the next one waits after it.
+    last: Option<(Instant, Duration)>,
 }
 
 impl Clicks {
@@ -146,23 +149,27 @@ impl Clicks {
     /// Whether one may start now, which then counts as started.
     fn may_refresh(&mut self, now: Instant) -> bool {
         let last = self.last;
-        let may = last.is_none_or(|last| now.saturating_duration_since(last) >= self.wait);
+        let may = last.is_none_or(|(last, wait)| now.saturating_duration_since(last) >= wait);
         if may {
-            self.last = Some(now);
+            self.last = Some((now, self.wait));
         }
         may
     }
 
-    /// Lets the next one start at once, because the one from this moment brought nothing.
-    fn forget(&mut self, started: Instant) {
-        self.last = self.last.filter(|last| *last != started);
+    /// Lets the next one start sooner, because the one from this moment brought nothing.
+    fn shorten(&mut self, started: Instant, to: Duration) {
+        if let Some((last, wait)) = &mut self.last
+            && *last == started
+        {
+            *wait = to.min(*wait);
+        }
     }
 }
 
 impl Backend {
     /// Refreshes all feeds because the user asked, unless the last time was just now: see
-    /// [`Clicks`]. The answer is the same then. After an error and without a network the user may try
-    /// again at once.
+    /// [`Clicks`]. The answer is the same then. After an error the user may try again at once, and
+    /// without a network after [`OFFLINE_REFRESH_WAIT`].
     pub async fn refresh_asked(self: &Arc<Self>) -> Result<(), ErrorCode> {
         self.refresh_asked_at(Instant::now()).await
     }
@@ -172,8 +179,10 @@ impl Backend {
             return Ok(());
         }
         let refreshed = self.refresh(Which::All).await;
-        if refreshed.is_err() || self.refresher.was_offline() {
-            lock(&self.clicks).forget(now);
+        if refreshed.is_err() {
+            lock(&self.clicks).shorten(now, Duration::ZERO);
+        } else if self.refresher.was_offline() {
+            lock(&self.clicks).shorten(now, OFFLINE_REFRESH_WAIT);
         }
         refreshed
     }
@@ -251,17 +260,19 @@ mod tests {
         assert_eq!(waking.pause(), LOOK);
     }
 
-    /// With one feed, which is refused before anything is sent, and the folder, which the test removes.
-    fn with_feed() -> (Arc<Backend>, Uuid, PathBuf) {
+    /// Refused before anything is sent, and each time counts.
+    const REFUSED: &str = "http://127.0.0.1:1/feed";
+
+    /// With one feed, and the folder, which the test removes.
+    fn with_feed(link: &str, fetcher: Fetcher) -> (Arc<Backend>, Uuid, PathBuf) {
         let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
         std::fs::create_dir(&folder).unwrap();
         let store = Arc::new(Store::open(&folder.join("test.db")).unwrap());
-        let link = "http://127.0.0.1:1/feed".parse().unwrap();
-        let feed = store.add_feed(&link, "", None).unwrap();
+        let feed = store.add_feed(&link.parse().unwrap(), "", None).unwrap();
         let backend = Backend::new(
             store,
             folder.join("images"),
-            Arc::new(Fetcher::new(HashSet::new())),
+            Arc::new(fetcher),
             Arc::new(|_| Ok(())),
             Arc::new(Nobody),
             Box::new(|| ()),
@@ -292,7 +303,7 @@ mod tests {
     /// What joins the parts: the clock, the store and how often the loop looks.
     #[test]
     fn after_sleep_feeds_that_wait_for_the_network_are_due_at_each_look() {
-        let (backend, feed, folder) = with_feed();
+        let (backend, feed, folder) = with_feed(REFUSED, Fetcher::new(HashSet::new()));
         let clock = Fake {
             now: Mutex::new(Timestamp::now()),
             sleeps: Mutex::default(),
@@ -334,7 +345,7 @@ mod tests {
     /// A script in the UI could call it without pause.
     #[test]
     fn refresh_asked_starts_at_most_every_10_seconds() {
-        let (backend, feed, folder) = with_feed();
+        let (backend, feed, folder) = with_feed(REFUSED, Fetcher::new(HashSet::new()));
         let store = backend.store.clone();
         let start = Instant::now();
         for (after, count) in [
@@ -349,6 +360,34 @@ mod tests {
             let answer = tauri::async_runtime::block_on(backend.refresh_asked_at(at));
             assert!(answer.is_ok());
             assert_eq!(store.fetch_state(feed).unwrap().failures, count, "{after}");
+        }
+        drop((backend, store));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// The user may try again soon, but a script still cannot call it without pause.
+    #[test]
+    fn without_a_network_refresh_asked_starts_at_most_every_2_seconds() {
+        // Each request fails at once.
+        let fetcher = Fetcher::new(HashSet::new()).https_only(Duration::ZERO);
+        let (backend, feed, folder) = with_feed("https://a.example/feed", fetcher);
+        let store = backend.store.clone();
+        let start = Instant::now();
+        for (after, runs) in [
+            (0, true),
+            (0, false),
+            (1_999, false),
+            (2_000, true),
+            (3_999, false),
+            (4_000, true),
+        ] {
+            // Only a refresh that runs sets it again.
+            store.set_fetch_state(feed, &FetchState::default()).unwrap();
+            let at = start + Duration::from_millis(after);
+            let answer = tauri::async_runtime::block_on(backend.refresh_asked_at(at));
+            assert!(answer.is_ok());
+            let error = store.fetch_state(feed).unwrap().last_error;
+            assert_eq!(error.is_some(), runs, "{after}");
         }
         drop((backend, store));
         let _ = std::fs::remove_dir_all(&folder);
