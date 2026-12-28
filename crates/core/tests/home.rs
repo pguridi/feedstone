@@ -3,7 +3,8 @@
 mod common;
 
 use common::{TestStore, url};
-use feedstone_core::extract::metadata::{ArticleDate, Origin, Sourced};
+use feedstone_core::blocks::{Block, BlockKind};
+use feedstone_core::extract::metadata::{ArticleDate, Metadata, Origin, Sourced};
 use feedstone_core::extract::tags::clean_tags;
 use feedstone_core::home::{Cursor, Home, PAGE, Page, Reason};
 use feedstone_core::settings::{
@@ -38,6 +39,15 @@ impl TestStore {
         // Before the days of these tests, whatever the computer's clock says.
         self.first_seen("2026-12-01T00:00:00.000000000Z");
         ids
+    }
+
+    /// Saves a page with nothing but this, for the entry that is stored.
+    fn load_page(&self, id: Uuid, blocks: Vec<Block>, text: String) {
+        let entry = self.store.article(id).unwrap().unwrap().feed_version;
+        let saved = self
+            .store
+            .save_page(id, entry, Metadata::default(), vec![], blocks, text);
+        saved.unwrap();
     }
 
     fn first_seen(&self, at: &str) {
@@ -654,6 +664,7 @@ fn a_full_text_that_is_kept_does_not_become_an_excerpt() {
     let feed = t.feed("a");
     let mut full = item(feed, "a", 0);
     full.text = "word ".repeat(100);
+    full.lacks_pictures = true;
     let id = t.save(full);
     // The feed now sends only the start, and the store keeps the full text.
     let mut cut = item(feed, "a", 0);
@@ -661,7 +672,9 @@ fn a_full_text_that_is_kept_does_not_become_an_excerpt() {
     cut.blocks.clear();
     cut.text = "word ".repeat(5);
     assert_eq!(t.store.save_item(cut).unwrap(), Saved::Updated(id));
-    assert!(!t.store.article(id).unwrap().unwrap().is_excerpt);
+    let article = t.store.article(id).unwrap().unwrap();
+    assert!(!article.is_excerpt && !article.feed_is_excerpt);
+    assert!(article.feed_lacks_pictures);
 }
 
 #[test]
@@ -675,6 +688,166 @@ fn a_change_of_only_the_excerpt_mark_is_saved() {
     let full = item(feed, "a", 0);
     assert_eq!(t.store.save_item(full).unwrap(), Saved::Updated(id));
     assert!(!t.store.article(id).unwrap().unwrap().is_excerpt);
+}
+
+#[test]
+fn missing_pictures_are_remembered_and_are_no_excerpt() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let id = t.save(item(feed, "a", 0));
+    let article = || t.store.article(id).unwrap().unwrap();
+    assert!(!article().feed_lacks_pictures);
+    let mut lacking = item(feed, "a", 0);
+    lacking.lacks_pictures = true;
+    // An article from before the app noticed it.
+    assert_eq!(t.store.save_item(lacking).unwrap(), Saved::Updated(id));
+    assert!(article().feed_lacks_pictures && !article().is_excerpt);
+    assert_eq!(
+        t.store.save_item(item(feed, "a", 0)).unwrap(),
+        Saved::Updated(id)
+    );
+    assert!(!article().feed_lacks_pictures);
+}
+
+/// So many images, inside a quote.
+fn images(count: usize) -> Vec<Block> {
+    let src = url("https://a.example/a.png");
+    let (alt, caption) = (String::new(), vec![]);
+    let kind = BlockKind::Image { src, alt, caption };
+    let blocks = vec![Block { id: 1, kind }; count];
+    let kind = BlockKind::Quote { blocks };
+    vec![Block { id: 0, kind }]
+}
+
+/// Paragraphs of a long text, by their numbers.
+fn paragraphs(numbers: impl IntoIterator<Item = usize>) -> String {
+    let lines = numbers.into_iter();
+    lines
+        .map(|n| format!("Paragraph {n} here, end.\n"))
+        .collect()
+}
+
+/// Saves an entry and then its page, and returns the text that is shown.
+fn shown_text(new: NewItem, page: Vec<Block>, page_text: String) -> &'static str {
+    let t = TestStore::new();
+    let new = NewItem {
+        feed_id: t.feed("a"),
+        ..new
+    };
+    let feed = new.blocks.clone();
+    let id = t.save(new);
+    t.load_page(id, page.clone(), page_text);
+    let shown = t.store.article(id).unwrap().unwrap().blocks;
+    match shown {
+        shown if shown == feed => "feed",
+        shown if shown == page => "page",
+        _ => "neither",
+    }
+}
+
+#[test]
+fn a_page_with_the_missing_pictures_needs_the_text_of_the_feed() {
+    let shown = |images_in_feed, images_in_page, page_text: String| {
+        let mut new = item(Uuid::nil(), "a", 0);
+        new.text = paragraphs(0..60);
+        new.blocks.extend(images(images_in_feed));
+        new.lacks_pictures = true;
+        shown_text(new, images(images_in_page), page_text)
+    };
+    let all = || paragraphs(0..60);
+    assert_eq!(shown(0, 1, all()), "page");
+    // Spaces and marks change on the way, and the page adds captions.
+    let page = all().replace(", end.\n", ",\u{a0} “End” \nA caption\n");
+    assert_eq!(shown(0, 1, page), "page");
+
+    // Without one line or the end, in another order, or about something else.
+    let page = paragraphs((0..60).filter(|n| *n != 30));
+    assert_eq!(shown(0, 1, page), "feed");
+    assert_eq!(shown(0, 1, paragraphs(0..57)), "feed");
+    assert_eq!(shown(0, 1, paragraphs((30..60).chain(0..30))), "feed");
+    assert_eq!(shown(0, 1, paragraphs(100..200)), "feed");
+    // With fewer pictures than the feed, or none.
+    assert_eq!(shown(5, 1, all()), "feed");
+    assert_eq!(shown(5, 5, all()), "page");
+    assert_eq!(shown(0, 0, all() + "More."), "feed");
+}
+
+/// The page may be an old copy, from before a correction.
+#[test]
+fn a_page_with_one_other_word_does_not_replace_the_text() {
+    let shown = |feed: &str, page: &str| {
+        let text = |line: &str| paragraphs(0..100) + line + "\n" + &paragraphs(100..200);
+        let mut new = item(Uuid::nil(), "a", 0);
+        new.text = text(feed);
+        new.lacks_pictures = true;
+        shown_text(new, images(1), text(page))
+    };
+    for (feed, page) in [
+        ("Two people died.", "Twelve people died."),
+        ("2 people died", "12 people died"),
+        ("12 people died", "2 people died"),
+        ("2 people", "2,000 people"),
+        ("2 3 people", "23 people"),
+        ("1.5 million", "15 million"),
+        ("It fell by 3%", "It fell by 3"),
+        ("-3%", "3%"),
+        ("It cost $5", "It cost €5"),
+        ("Legal", "Illegal"),
+        ("Culpable", "Inculpable"),
+        ("Two people died.", "It is false that two people died."),
+        ("Correction: she was dismissed.", ""),
+    ] {
+        assert_eq!(shown(feed, page), "feed", "{feed} / {page}");
+        assert_eq!(shown(feed, feed), "page", "{feed}");
+    }
+    // Marks beside words, and the kind of a space, change on the way.
+    let feed = "“It’s 5\u{a0}% so far” – Ana";
+    assert_eq!(shown(feed, "\"It's 5 % so far\" - Ana"), "page");
+}
+
+#[test]
+fn an_excerpt_without_its_pictures_gives_way_to_a_longer_page() {
+    let mut new = item(Uuid::nil(), "a", 0);
+    new.text = paragraphs(0..2);
+    (new.lacks_pictures, new.is_excerpt) = (true, true);
+    assert_eq!(shown_text(new, images(0), paragraphs(5..20)), "page");
+}
+
+#[test]
+fn a_corrected_text_is_not_hidden_by_its_old_page() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let with_end = |end: &str, is_excerpt: bool| {
+        let mut new = item(feed, "a", 0);
+        new.blocks = common::paragraph(paragraphs(0..60) + end);
+        new.text = paragraphs(0..60) + end;
+        (new.lacks_pictures, new.is_excerpt) = (!is_excerpt, is_excerpt);
+        new
+    };
+    let id = t.save(with_end("Twelve people died.", false));
+    let article = || t.store.article(id).unwrap().unwrap();
+    let load = || {
+        let text = paragraphs(0..60) + "Twelve people died.\nTwo people died.\nMore.";
+        t.load_page(id, images(1), text);
+    };
+    load();
+    assert_eq!(article().blocks, images(1));
+
+    let corrected = with_end("Two people died.", false);
+    let blocks = corrected.blocks.clone();
+    t.save(corrected);
+    assert!(article().page_outdated);
+    assert_eq!(article().blocks, blocks);
+    assert_eq!(article().metadata.word_count, 60 * 4 + 3);
+    load();
+    assert_eq!(article().blocks, images(1));
+
+    // An excerpt has too little to replace the whole text of a page.
+    t.save(with_end("An excerpt.", true));
+    load();
+    t.save(with_end("An edited excerpt.", true));
+    assert!(article().page_outdated);
+    assert_eq!(article().blocks, images(1));
 }
 
 // Damage. One bad row must not empty a list or stop the app.

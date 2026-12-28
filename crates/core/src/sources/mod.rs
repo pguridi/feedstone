@@ -10,6 +10,7 @@ use crate::extract::metadata::Metadata;
 use crate::fetch::{Request, Response};
 
 pub mod discover;
+mod ending;
 mod excerpt;
 pub mod feed;
 mod json;
@@ -51,6 +52,8 @@ pub struct ParsedItem {
     pub blocks: Vec<Block>,
     /// Whether the feed probably has only part of the article.
     pub is_excerpt: bool,
+    /// Whether the feed says that it left out pictures of the article.
+    pub lacks_pictures: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

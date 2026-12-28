@@ -74,6 +74,8 @@ pub struct ArticleView {
     pub is_excerpt: bool,
     /// Why the page of the article could not be loaded. `null` while it loads and after it did.
     pub page_error: Option<PageError>,
+    /// Whether `page_error` leaves out only pictures: the feed has the whole text.
+    pub only_pictures: bool,
     pub blocks: Vec<Block>,
     /// Each distinct address once. The UI opens a link by its position here.
     pub links: Vec<String>,

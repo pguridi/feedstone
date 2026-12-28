@@ -150,6 +150,16 @@
       "not_a_page": "O link leva a um arquivo, como um PDF. Abra o original para vê-lo.",
       "other": "Não foi possível carregar o artigo completo."
     },
+    "picturesError": {
+      "offline": "Não foi possível carregar as imagens deste artigo: não foi possível acessar o site.",
+      "missing": "Não foi possível carregar as imagens deste artigo: a página dele não existe mais.",
+      "withheld": "Não foi possível carregar as imagens deste artigo: o site não forneceu a página dele.",
+      "too_large": "Não foi possível carregar as imagens deste artigo: a página dele é grande demais.",
+      "home_page": "Não foi possível carregar as imagens deste artigo: o site mostrou a página inicial no lugar dele.",
+      "other_page": "Não foi possível carregar as imagens deste artigo: o site mostrou outra página, talvez uma para entrar na conta.",
+      "not_a_page": "Não foi possível carregar as imagens deste artigo: o link leva a um arquivo, como um PDF.",
+      "other": "Não foi possível carregar as imagens deste artigo."
+    },
     "settings": {
       "title": "Ajustes de leitura",
       "failed": "Não foi possível salvar a mudança.",

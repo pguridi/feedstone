@@ -18,7 +18,7 @@ use super::{
     to_sql_error,
 };
 use crate::blocks::{BLOCK_FORMAT, Block};
-use crate::extract::choose::{Extracted, more_complete};
+use crate::extract::choose::{Extracted, more_complete, with_pictures};
 use crate::extract::metadata::{
     Metadata, count_words, merge, same_page, sort_date, value, without_tracking,
 };
@@ -48,6 +48,8 @@ pub struct NewItem {
     pub text: String,
     /// Whether the feed probably has only part of the article.
     pub is_excerpt: bool,
+    /// Whether the feed left out pictures of the article.
+    pub lacks_pictures: bool,
 }
 
 /// What happened to the article of a saved item, with the article's ID.
@@ -119,6 +121,8 @@ pub struct Article {
     pub is_excerpt: bool,
     /// Whether the feed probably has only part of the article, also when the page has all of it.
     pub feed_is_excerpt: bool,
+    /// Whether the feed left out pictures of the article, also when the page has them.
+    pub feed_lacks_pictures: bool,
     /// The name of its site or, without one, of its feed.
     pub site: String,
     pub saved: bool,
@@ -274,6 +278,7 @@ impl Store {
                     text: item.text,
                 },
                 is_excerpt: item.is_excerpt,
+                lacks_pictures: item.lacks_pictures,
             };
             if let Some(stored) = stored.filter(|_| is_same_story || is_unchanged) {
                 version.keep_longer_text(stored);
@@ -340,6 +345,7 @@ impl Store {
             block_format: BLOCK_FORMAT,
             content: Extracted { blocks, text },
             is_excerpt: false,
+            lacks_pictures: false,
         };
         save_version(&tx, article, ContentSource::Page, &version)?;
         tx.commit()?;
@@ -390,7 +396,12 @@ impl Store {
             Some(page) => {
                 let mut metadata = combined(&page.entry, page.metadata, &feed.entry, feed.metadata);
                 let page_text = page.content.text.clone();
-                let content = more_complete(page.content, feed.content);
+                let content = match (feed_is_excerpt, feed.lacks_pictures) {
+                    // The feed may have corrected what the page still says.
+                    (false, _) if page_outdated => feed.content,
+                    (false, true) => with_pictures(page.content, feed.content),
+                    _ => more_complete(page.content, feed.content),
+                };
                 is_excerpt &= content.text != page_text;
                 metadata.word_count = count_words(&content.text);
                 (ContentSource::Page, metadata, content)
@@ -410,6 +421,7 @@ impl Store {
             blocks: content.blocks,
             is_excerpt,
             feed_is_excerpt,
+            feed_lacks_pictures: feed.lacks_pictures,
             site,
             saved,
             done,
@@ -510,7 +522,11 @@ fn fingerprint(
         &item.blocks,
         item.is_excerpt,
     );
-    let json = serde_json::to_vec(&entry).map_err(to_sql_error)?;
+    let mut json = serde_json::to_vec(&entry).map_err(to_sql_error)?;
+    if item.lacks_pictures {
+        // Only then, so that all other stored entries keep the fingerprint that they have.
+        json.extend(b"lacks_pictures");
+    }
     Ok(fnv1a(&json).cast_signed())
 }
 
@@ -734,6 +750,8 @@ struct Version {
     content: Extracted,
     /// Whether `content` is probably only part of the article. Never for a page.
     is_excerpt: bool,
+    /// Whether the feed left out pictures of `content`. Never for a page.
+    lacks_pictures: bool,
 }
 
 impl Version {
@@ -744,6 +762,7 @@ impl Version {
             self.block_format = stored.block_format;
             self.content = stored.content;
             self.is_excerpt = stored.is_excerpt;
+            self.lacks_pictures = stored.lacks_pictures;
         }
     }
 }
@@ -758,8 +777,8 @@ fn save_version(
     tx.prepare_cached(
         "INSERT OR REPLACE INTO article_content (
              article_id, source, feed_version, metadata, block_format, blocks, text, is_excerpt,
-             entry
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             entry, lacks_pictures
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
     )?
     .execute(params![
         Id(id),
@@ -770,7 +789,8 @@ fn save_version(
         Json(&version.content.blocks),
         version.content.text,
         version.is_excerpt,
-        version.entry.story.as_ref().map(Json)
+        version.entry.story.as_ref().map(Json),
+        version.lacks_pictures
     ])
     .map_err(not_found)?;
 
@@ -888,7 +908,8 @@ fn version(
 ) -> rusqlite::Result<Option<Version>> {
     let tags = tags(conn, id, source)?;
     conn.prepare_cached(
-        "SELECT feed_version, entry, metadata, blocks, text, block_format, is_excerpt
+        "SELECT feed_version, entry, metadata, blocks, text, block_format, is_excerpt,
+             lacks_pictures
          FROM article_content
          WHERE article_id = ?1 AND source = ?2",
     )?
@@ -904,6 +925,7 @@ fn version(
                 text: row.get(4)?,
             },
             is_excerpt: row.get(6)?,
+            lacks_pictures: row.get(7)?,
         })
     })
     .optional()
@@ -1045,6 +1067,7 @@ mod tests {
             blocks: vec![],
             text: String::new(),
             is_excerpt: false,
+            lacks_pictures: false,
         };
         let of = |format| fingerprint(format, &item, None).unwrap();
         assert_ne!(of(1), of(2));

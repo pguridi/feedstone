@@ -3,6 +3,8 @@
 //! No feed says so. When nothing speaks for the whole text, an item counts as an excerpt, because
 //! then the reader loads its page.
 
+use url::Url;
+
 use crate::blocks::{Block, BlockKind, Inline, push_inlines};
 use crate::extract::metadata::count_words;
 
@@ -44,6 +46,9 @@ const MORE_OF: [&str; 9] = [
     "continue lendo",
     "continuar lendo",
 ];
+
+/// What a comment may call a picture that the feed left out.
+const PICTURES: [&str; 6] = ["image", "images", "picture", "photo", "figure", "gallery"];
 
 /// What an item says about its own text.
 #[derive(Clone, Copy, PartialEq)]
@@ -115,6 +120,24 @@ pub(super) fn are_excerpts(items: &[(Extent, bool)]) -> Vec<bool> {
     items.iter().map(is_excerpt).collect()
 }
 
+/// Whether a comment in the HTML says that the feed left out a picture. Cloudflare's feed has
+/// `<!-- unsupported block: image -->` in the place of each.
+///
+/// Nothing else is a sign: most long texts without pictures have none on their page either.
+pub(super) fn leaves_out_pictures(html: &str) -> bool {
+    let starts = html.split("<!--").skip(1);
+    let mut comments = starts.filter_map(|rest| rest.split_once("-->"));
+    comments.any(|(comment, _)| {
+        let words = comment.split(|c: char| !c.is_alphanumeric());
+        let mut words = words.filter(|word| !word.is_empty());
+        let is = |word: &str, known: &[&str]| known.iter().any(|k| word.eq_ignore_ascii_case(k));
+        words.next().is_some_and(|word| is(word, &["unsupported"]))
+            && words
+                .find(|word| !is(word, &["block", "type"]))
+                .is_some_and(|word| is(word, &PICTURES))
+    })
+}
+
 /// Whether the text ends with an ellipsis, or with one in brackets before the last lines.
 fn ends_open(text: &str) -> bool {
     let mut lines = text.trim_end().rsplit('\n').take(END).map(str::trim_end);
@@ -149,10 +172,14 @@ fn phrase(text: &str) -> String {
     text.chars().take(40).collect::<String>().to_lowercase()
 }
 
-/// Links are always outside other formatting.
 fn last_link(text: &[Inline]) -> Option<&[Inline]> {
-    text.iter().rev().find_map(|inline| match inline {
-        Inline::Link { text, .. } => Some(text.as_slice()),
+    links(text).next_back().map(|(_, text)| text)
+}
+
+/// The links of a paragraph, each with its text. They are always outside other formatting.
+pub(super) fn links(text: &[Inline]) -> impl DoubleEndedIterator<Item = (&Url, &[Inline])> {
+    text.iter().filter_map(|inline| match inline {
+        Inline::Link { url, text } => Some((url, text.as_slice())),
         _ => None,
     })
 }
@@ -162,8 +189,7 @@ fn words_beside_links(blocks: &[Block]) -> Option<u32> {
     let words = blocks.iter().filter_map(|block| match &block.kind {
         BlockKind::Paragraph { text } => {
             last_link(text)?;
-            let beside = text.iter().filter(|i| !matches!(i, Inline::Link { .. }));
-            Some(count_words(&inline_text(beside)))
+            Some(count_words(&beside_links(text)))
         }
         BlockKind::Quote { blocks } => words_beside_links(blocks),
         BlockKind::List { items, .. } => items.iter().filter_map(|i| words_beside_links(i)).max(),
@@ -172,7 +198,12 @@ fn words_beside_links(blocks: &[Block]) -> Option<u32> {
     words.max()
 }
 
-fn inline_text<'a>(text: impl IntoIterator<Item = &'a Inline>) -> String {
+/// The text of a paragraph beside its links.
+pub(super) fn beside_links(text: &[Inline]) -> String {
+    inline_text(text.iter().filter(|i| !matches!(i, Inline::Link { .. })))
+}
+
+pub(super) fn inline_text<'a>(text: impl IntoIterator<Item = &'a Inline>) -> String {
     let mut out = String::new();
     push_inlines(text, &mut out);
     out

@@ -8,7 +8,8 @@ use feed_rs::parser::Builder;
 use jiff::{ZonedDateTime, tz::TimeZone};
 use url::Url;
 
-use super::excerpt::{Extent, ItemText, are_excerpts};
+use super::ending::drop_repeats;
+use super::excerpt::{Extent, ItemText, are_excerpts, leaves_out_pictures};
 use super::json::trim_json;
 use super::trim::{MAX_AUTHORS_READ, NOT_AN_ADDRESS, Trimmed, join_surrogates, trim_xml};
 use super::{ParsedFeed, ParsedItem, Source, SourceError};
@@ -16,7 +17,7 @@ use crate::blocks::{Block, fit, plain_text};
 use crate::extract::convert::convert_html;
 use crate::extract::date::read_date;
 use crate::extract::metadata::{
-    ArticleDate, FeedValues, feed_metadata, start_of, web_link, without_tracking,
+    ArticleDate, FeedValues, count_words, feed_metadata, start_of, web_link, without_tracking,
 };
 use crate::fetch::{Request, Response};
 use crate::hash::fnv1a;
@@ -158,11 +159,15 @@ impl Channel<'_> {
         }
 
         let to_blocks = |html: Option<Cow<str>>| html.map_or(vec![], |html| blocks(&html, &base));
-        let mut summary = to_blocks(entry.summary.as_ref().map(|text| match self.is_rss() {
+        let summary_html = entry.summary.as_ref().map(|text| match self.is_rss() {
             true => Cow::from(&text.content),
             false => html(text),
-        }));
-        let content = to_blocks(self.content(&entry));
+        });
+        let content_html = self.content(&entry);
+        let shown_html = content_html.as_deref().or(summary_html.as_deref());
+        let lacks_pictures = shown_html.is_some_and(leaves_out_pictures);
+        let mut summary = to_blocks(summary_html);
+        let content = to_blocks(content_html);
         if summary.is_empty() && content.is_empty() {
             let mut media = entry.media.iter();
             let description = media.find_map(|media| media.description.as_ref());
@@ -179,7 +184,7 @@ impl Channel<'_> {
         if authors.is_empty() {
             authors.clone_from(&self.authors);
         }
-        let metadata = feed_metadata(
+        let mut metadata = feed_metadata(
             FeedValues {
                 title: entry
                     .title
@@ -207,6 +212,10 @@ impl Channel<'_> {
             description: has_content.then_some(&summary_text),
         };
         let mut extent = item_text.extent();
+        let raw_tags: Vec<_> = entry.categories.into_iter().map(|tag| tag.term).collect();
+        if drop_repeats(&mut blocks, &metadata, link.as_ref(), &raw_tags) {
+            metadata.word_count = count_words(&plain_text(&blocks));
+        }
         if fit(&mut blocks, room, FOR_TEXT) {
             extent = Extent::Cut;
         }
@@ -215,9 +224,10 @@ impl Channel<'_> {
             key: String::new(),
             link,
             metadata,
-            raw_tags: entry.categories.into_iter().map(|tag| tag.term).collect(),
+            raw_tags,
             blocks,
             is_excerpt: false,
+            lacks_pictures,
         };
         (item, key_parts, (extent, has_content))
     }

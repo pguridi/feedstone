@@ -4,11 +4,14 @@ mod common;
 
 use std::{
     env,
-    process::{Command, Stdio},
+    fs::{self, File},
+    path::Path,
+    process::{Child, Command},
 };
 
 use common::{Folder, Setup, item, rss, until};
 use feedstone_core::store::Store;
+use rusqlite::{Connection, OpenFlags};
 
 const FOLDER: &str = "FEEDSTONE_CRASH_TEST";
 
@@ -33,24 +36,50 @@ fn saves_until_it_is_killed() {
     }
 }
 
+/// A process that ends with the test, also when the test fails.
+struct Killed(Child);
+
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// How many articles there are. It never creates or changes the database, because the other process
+/// is doing that. `None` until there is a table.
+fn count_articles(file: &Path) -> Option<u32> {
+    let database = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    let count = "SELECT count(*) FROM article";
+    database.query_row(count, [], |row| row.get(0)).ok()
+}
+
 #[test]
 fn a_crash_leaves_only_complete_articles() {
     let folder = Folder::new();
-    let mut child = Command::new(env::current_exe().unwrap())
-        .args(["--exact", "saves_until_it_is_killed"])
+    // Apart, because the other process deletes its folder when it fails.
+    let logs = Folder::new();
+    let log = logs.0.join("output.txt");
+    let output = File::create(&log).unwrap();
+    let child = Command::new(env::current_exe().unwrap())
+        .args(["--exact", "saves_until_it_is_killed", "--nocapture"])
         .env(FOLDER, &folder.0)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(output.try_clone().unwrap())
+        .stderr(output)
         .spawn()
         .unwrap();
+    let mut child = Killed(child);
     let file = folder.0.join("feedstone.db");
     until("the first articles are saved", || {
-        file.exists() && Store::open(&file).is_ok_and(|s| s.latest(100).is_ok_and(|a| a.len() > 60))
+        if let Some(status) = child.0.try_wait().unwrap() {
+            let output = fs::read_to_string(&log).unwrap();
+            panic!("the other process ended early, with {status}:\n{output}");
+        }
+        count_articles(&file).is_some_and(|count| count > 60)
     });
-    child.kill().unwrap();
-    child.wait().unwrap();
+    drop(child);
 
-    let check = rusqlite::Connection::open(&file).unwrap();
+    let check = Connection::open(&file).unwrap();
     let state: String = check
         .query_row("PRAGMA integrity_check", [], |row| row.get(0))
         .unwrap();

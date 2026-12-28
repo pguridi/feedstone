@@ -11,7 +11,7 @@ use url::Url;
 
 use super::convert::{convert, convert_html};
 use super::{Document, ExtractError, NodeId, parse_page};
-use crate::blocks::{Block, BlockKind, Inline, number, plain_text};
+use crate::blocks::{Block, BlockKind, Inline, count_images, number, plain_text};
 
 /// Shorter articles may be a notice from a check for bots.
 const SHORT_ARTICLE: usize = 300;
@@ -137,6 +137,26 @@ pub fn more_complete(page: Extracted, feed: Extracted) -> Extracted {
     }
 }
 
+/// Like `more_complete`, for a feed that has the whole text without some pictures. The page has to
+/// have pictures, at least as many as the feed, and every line of the feed.
+pub(crate) fn with_pictures(page: Extracted, feed: Extracted) -> Extracted {
+    let pictures = count_images(&page.blocks);
+    if pictures > 0 && pictures >= count_images(&feed.blocks) && has_lines(&page.text, &feed.text) {
+        page
+    } else {
+        feed
+    }
+}
+
+/// Whether `page` has every line of `feed`, whole and in the same order. The page may be an old copy,
+/// so one other word or number counts.
+fn has_lines(page: &str, feed: &str) -> bool {
+    let mut page = page.lines().map(letters_and_numbers);
+    let feed = feed.lines().map(letters_and_numbers);
+    feed.filter(|line| !line.is_empty())
+        .all(|line| page.any(|other| other == line))
+}
+
 /// Whether a page has a notice and almost nothing else.
 fn is_bot_check(page: &[Block], url: &Url) -> bool {
     let text = plain_text(page);
@@ -167,9 +187,32 @@ fn matches(text: &str, pattern: &str) -> bool {
 }
 
 /// Letters and digits only, because spaces and marks change on the way.
-fn letters(text: &str) -> String {
+pub(crate) fn letters(text: &str) -> String {
     let letters = text.chars().filter(|c| c.is_alphanumeric());
     letters.flat_map(char::to_lowercase).collect()
+}
+
+/// Like `letters`, with the signs and spaces beside digits: `1.5` is not `15`, and `-3%` not `3`.
+fn letters_and_numbers(line: &str) -> String {
+    let words: Vec<_> = line.split_whitespace().collect();
+    let (mut out, mut between) = (String::new(), String::new());
+    let mut after_digit = false;
+    for c in words.join(" ").chars() {
+        if c.is_alphanumeric() {
+            if after_digit || c.is_numeric() {
+                out.push_str(&between);
+            }
+            between.clear();
+            out.extend(c.to_lowercase());
+            after_digit = c.is_numeric();
+        } else {
+            between.push(c);
+        }
+    }
+    if after_digit {
+        out.push_str(&between);
+    }
+    out
 }
 
 // The introduction

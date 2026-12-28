@@ -124,6 +124,7 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
         updated: item.updated ?? null,
         isExcerpt: item.isExcerpt ?? false,
         pageError: null,
+        onlyPictures: false,
         ...describe(blocks),
       };
     },
