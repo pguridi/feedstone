@@ -192,11 +192,8 @@ impl Backend {
         let link = offered.find(|offered| offered.as_str() == link);
         let link = link.ok_or(ErrorCode::NotFound)?;
         let replaced = self.refresher.replace(old, &link).await?;
-        let (new, was_there) = (replaced.new, replaced.was_there);
-        let mut done = lock(&self.replacing.done);
-        done.retain(|other| other.old != old);
-        done.push(replaced);
-        drop(done);
+        let (new, was_there) = (replaced.new, replaced.was_there());
+        lock(&self.replacing.done).push(replaced);
         self.wrote();
         Ok(api::Replaced {
             feed: self.feed(new)?,
@@ -209,7 +206,7 @@ impl Backend {
     pub fn undo_replace(self: &Arc<Self>, id: &str) -> Answer<()> {
         let old = parse_id(id)?;
         let mut done = lock(&self.replacing.done);
-        match done.iter().position(|one| one.old == old) {
+        match done.iter().rposition(|one| one.old == old) {
             Some(at) => self.change(|store| store.undo_one_of(&mut done, at)),
             None => self.feed(old).map(drop),
         }

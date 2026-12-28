@@ -512,12 +512,11 @@ async fn a_followed_feed_that_waits_for_an_answer_is_not_offered() {
     site.serve("/new", feed(&item("One", 1))).await;
     let new = site.dead(&site.url("/new"));
     assert_eq!(site.found(dead).await.as_deref(), Some("/new"));
-    let state = FetchState {
-        last_error: Some(FeedError::OtherFeed),
-        ..site.t.store.fetch_state(new).unwrap()
-    };
-    site.t.store.set_fetch_state(new, &state).unwrap();
+    site.t.stop_with(new, FeedError::OtherFeed);
     assert!(site.names_no_use(dead).await);
+    // Nor taken, when it was offered before.
+    let replaced = site.refresher.replace(dead, &site.url("/new")).await;
+    assert!(replaced.is_err());
     assert_eq!(site.asked().await, ["/", "/new", "/"]);
 }
 
@@ -531,7 +530,7 @@ async fn a_followed_feed_that_stopped_has_to_answer_first() {
     assert_eq!((site.hits().await, site.all()), (1, before));
     site.serve("/new", feed(&item("One", 1))).await;
     let replaced = site.refresher.replace(dead, &link).await.unwrap();
-    assert_eq!((replaced.new, replaced.was_there), (new, true));
+    assert_eq!((replaced.new, replaced.was_there()), (new, true));
     assert_eq!((site.hits().await, site.followed()), (2, vec![new]));
     assert_eq!(site.t.info(new).stopped, None);
 }
@@ -599,7 +598,7 @@ async fn a_feed_that_is_followed_takes_the_place_without_a_request() {
     let new = new.unwrap();
     let replaced = site.refresher.replace(dead, &site.url("/new/")).await;
     let replaced = replaced.unwrap();
-    assert_eq!((replaced.new, replaced.was_there), (new, true));
+    assert_eq!((replaced.new, replaced.was_there()), (new, true));
     assert_eq!((site.followed(), site.hits().await), (vec![new], 0));
 }
 
@@ -667,7 +666,7 @@ async fn a_refresh_of_both_feeds_meanwhile_changes_neither() {
         let (refreshed, replaced) = tokio::join!(refresh, replace);
         refreshed.unwrap();
         let replaced = replaced.unwrap();
-        assert_eq!(replaced.was_there, was_there);
+        assert_eq!(replaced.was_there(), was_there);
         assert_eq!(site.followed(), [replaced.new]);
         assert_eq!(site.t.info(replaced.new).last_error, None);
         site.t.store.undo_replacement(&replaced).unwrap();

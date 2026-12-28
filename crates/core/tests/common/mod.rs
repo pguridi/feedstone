@@ -11,7 +11,7 @@ use feedstone_core::catalogue::{CatalogueFeed, feeds};
 use feedstone_core::extract::metadata::{Metadata, Origin, Sourced};
 use feedstone_core::sources::Audio;
 use feedstone_core::store::{
-    FeedInfo, FeedVersion, FetchState, NewItem, NewPage, Saved, Store, StoreError,
+    FeedError, FeedInfo, FeedVersion, FetchState, NewItem, NewPage, Saved, Store, StoreError,
 };
 use rusqlite::Connection;
 use url::Url;
@@ -124,6 +124,16 @@ impl TestStore {
         let state = FetchState {
             stopped_at: Some(at),
             ..FetchState::default()
+        };
+        self.store.set_fetch_state(feed, &state).unwrap();
+    }
+
+    #[allow(dead_code, reason = "not every test uses it")]
+    pub fn stop_with(&self, feed: Uuid, error: FeedError) {
+        self.stop(feed, days_ago(1));
+        let state = FetchState {
+            last_error: Some(error),
+            ..self.store.fetch_state(feed).unwrap()
         };
         self.store.set_fetch_state(feed, &state).unwrap();
     }

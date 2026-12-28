@@ -9,7 +9,7 @@ use super::subscribe::{MAX_CANDIDATES, feeds_on};
 use super::{Asker, Look, PipelineError, Refresher, blocking};
 use crate::sources::discover::Found;
 use crate::sources::{SourceError, is_closed_page};
-use crate::store::{FeedError, Replaced, StoreError, is_spelling_of, own_title};
+use crate::store::{Replaced, StoreError, is_spelling_of, own_title};
 
 /// Whether `Refresher::find_on_site` may ask this site.
 pub fn may_ask_site(site: &Url) -> bool {
@@ -22,14 +22,14 @@ impl Refresher {
     /// be used, the error is `NotAFeed`, or that of one that may work later.
     pub async fn find_on_site(&self, dead: Uuid) -> Result<Option<Look>, PipelineError> {
         let feeds = blocking(|| self.store.feed_infos())?;
-        let stopped = || feeds.iter().filter(|feed| feed.stopped.is_some());
-        let dead = stopped().find(|feed| feed.feed.id == dead);
+        let mut stopped = feeds.iter().filter(|feed| feed.stopped.is_some());
+        let dead = stopped.find(|feed| feed.feed.id == dead);
         let dead = dead.ok_or(StoreError::NotFound)?;
         let site = dead.site.as_ref().filter(|site| may_ask_site(site));
         let site = site.ok_or(StoreError::NotFound)?;
         let is_other = |link: &Url| !is_spelling_of(link, &dead.feed.url);
         // One that is followed, but may belong to somebody else now, is no better than the dead one.
-        let waiting = stopped().filter(|feed| feed.last_error == Some(FeedError::OtherFeed));
+        let waiting = feeds.iter().filter(|feed| feed.waits_for_user());
         let waiting: Vec<_> = waiting.map(|feed| &feed.feed.url).collect();
         let can_be_used = |link: &Url| {
             let is_less_safe = dead.feed.url.scheme() == "https" && link.scheme() != "https";
@@ -75,6 +75,8 @@ impl Refresher {
                 let url = &there.feed.url;
                 return Ok(blocking(|| self.store.replace_feed(old, url, "", None))?);
             }
+            // The store checks it again.
+            Some(there) if there.waits_for_user() => return Err(StoreError::NotFound.into()),
             Some(there) => there.feed.url,
             None => link.clone(),
         };

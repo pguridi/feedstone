@@ -6,9 +6,7 @@ use std::thread;
 
 use common::{TestStore, days_ago, is_not_found, item, url};
 use feedstone_core::settings::Interval;
-use feedstone_core::store::{
-    FeedError, FeedInfo, FetchState, NewFeed, Node, Outline, Replaced, StoreError,
-};
+use feedstone_core::store::{FeedError, FeedInfo, NewFeed, Node, Outline, Replaced, StoreError};
 use url::Url;
 use uuid::Uuid;
 
@@ -100,7 +98,7 @@ fn a_replacement_takes_folders_name_and_choices() {
     let before = t.info(dead);
     let tree = t.store.tree().unwrap();
     let replaced = t.replace(dead).unwrap();
-    assert!(!replaced.was_there && !t.has(dead));
+    assert!(!replaced.was_there() && !t.has(dead));
     let new = t.info(replaced.new);
     assert_eq!(new.feed.url, new_link());
     assert_eq!((&*new.title, &*new.own_title), ("My name", "New"));
@@ -133,7 +131,7 @@ fn undo_brings_the_old_feed_back_to_its_folders() {
     assert_eq!(t.seen(), before);
     // And it can be done again.
     let again = t.replace(dead).unwrap();
-    assert_eq!((again.new, again.was_there), (replaced.new, false));
+    assert_eq!((again.new, again.was_there()), (replaced.new, false));
     assert!(t.info(again.new).important);
     t.store.undo_replacement(&again).unwrap();
     assert_eq!(t.seen(), before);
@@ -148,7 +146,7 @@ fn a_feed_that_is_there_already_keeps_its_choices() {
     t.store.move_node(new, Some(folder), None).unwrap();
     let (before, info) = (t.seen(), t.info(new));
     let replaced = t.replace(dead).unwrap();
-    assert_eq!((replaced.new, replaced.was_there), (new, true));
+    assert_eq!((replaced.new, replaced.was_there()), (new, true));
     assert!(!t.has(dead));
     assert_eq!(t.info(new), info);
     t.store.undo_replacement(&replaced).unwrap();
@@ -179,7 +177,7 @@ fn a_replacement_is_private_when_either_was() {
         }
         let before = t.seen();
         let replaced = t.replace(dead).unwrap();
-        assert_eq!(replaced.was_there, was_there, "{of}");
+        assert_eq!(replaced.was_there(), was_there, "{of}");
         assert_eq!(t.info(replaced.new).private, old || new, "{of}");
         t.store.undo_replacement(&replaced).unwrap();
         assert_eq!(t.seen(), before, "{of}");
@@ -490,14 +488,29 @@ fn a_removed_feed_that_took_the_place_comes_back_as_it_was() {
         };
         let own = of_music();
         t.store.remove_feed(music).unwrap();
+        // All columns, so that a new one is not forgotten.
+        let row = || -> String {
+            let sql = t.sql();
+            let mut row = sql
+                .prepare("SELECT * FROM subscription WHERE feed_id = ?1")
+                .unwrap();
+            let names: Vec<String> = row.column_names().map(String::from).collect();
+            let of = |row: &rusqlite::Row| {
+                let all = names.iter().filter(|name| *name != "updated_at");
+                let all = all.map(|name| format!("{name}: {:?}", row.get_ref(&**name).unwrap()));
+                Ok(all.collect::<Vec<_>>().join(", "))
+            };
+            row.query_row([music.as_bytes()], of).unwrap()
+        };
+        let removed = row();
         let replaced = t.replace(dead).unwrap();
-        assert_eq!((replaced.new, replaced.was_there), (music, false));
+        assert_eq!((replaced.new, replaced.was_there()), (music, false));
         assert_eq!(t.info(music).title, "My name");
         assert_eq!(t.store.feed_options(music).unwrap().allowed_host, None);
         // Articles are found by the name of their feed.
         t.created(item(music, "one"));
         t.store.undo_replacement(&replaced).unwrap();
-        assert!(!t.has(music));
+        assert_eq!(row(), removed);
         // Twice changes nothing.
         t.store.undo_replacement(&replaced).unwrap();
         t.store.restore_feed(music).unwrap();
@@ -564,6 +577,23 @@ fn two_feeds_with_the_same_replacement_are_undone_in_any_order() {
     }
 }
 
+/// The user followed the old one again by hand meanwhile, and it stopped again.
+#[test]
+fn a_feed_that_was_replaced_twice_is_undone_twice() {
+    let t = TestStore::new();
+    let dead = t.dead();
+    let first = t.replace(dead).unwrap();
+    t.store.restore_feed(dead).unwrap();
+    let before = t.seen();
+    let second = t.replace(dead).unwrap();
+    assert!(!first.was_there() && second.was_there());
+    let mut done = vec![first, second];
+    t.store.undo_one_of(&mut done, 1).unwrap();
+    assert_eq!(t.seen(), before);
+    t.store.undo_one_of(&mut done, 0).unwrap();
+    assert!(t.has(dead) && t.store.feeds().unwrap().len() == before.0.len() - 1);
+}
+
 #[test]
 fn an_undo_of_one_of_several_that_fails_can_be_repeated() {
     let t = TestStore::new();
@@ -584,24 +614,15 @@ fn an_undo_of_one_of_several_that_fails_can_be_repeated() {
 
 // A followed feed that has stopped
 
-fn stopped_with(t: &TestStore, feed: Uuid, error: FeedError) {
-    t.stop(feed, days_ago(1));
-    let state = FetchState {
-        last_error: Some(error),
-        ..t.store.fetch_state(feed).unwrap()
-    };
-    t.store.set_fetch_state(feed, &state).unwrap();
-}
-
 /// The caller has asked it before.
 #[test]
 fn a_followed_feed_that_stopped_works_again_when_it_takes_the_place() {
     let t = TestStore::new();
     let dead = t.dead();
     let new = t.new_feed("new");
-    stopped_with(&t, new, FeedError::Gone);
+    t.stop_with(new, FeedError::Gone);
     let replaced = t.replace(dead).unwrap();
-    assert_eq!((replaced.new, replaced.was_there), (new, true));
+    assert_eq!((replaced.new, replaced.was_there()), (new, true));
     assert_eq!(t.info(new).stopped, None);
 }
 
@@ -611,7 +632,7 @@ fn a_followed_feed_that_waits_for_an_answer_never_takes_the_place() {
     let t = TestStore::new();
     let dead = t.dead();
     let new = t.new_feed("new");
-    stopped_with(&t, new, FeedError::OtherFeed);
+    t.stop_with(new, FeedError::OtherFeed);
     let before = t.seen();
     is_not_found(t.replace(dead));
     assert_eq!(t.seen(), before);

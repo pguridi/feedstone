@@ -136,8 +136,6 @@ impl LookEntry {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-    use std::path::PathBuf;
     use std::time::Duration;
 
     use tokio::time::timeout;
@@ -145,26 +143,12 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
-    use crate::fetch::Fetcher;
-    use crate::pipeline::Pace;
-    use crate::sources::{FeedSource, Sources};
-    use crate::store::Store;
-
-    fn refresher(allowed: HashSet<(String, u16)>) -> (Refresher, PathBuf) {
-        let folder = std::env::temp_dir().join(format!("feedstone-{}", uuid::Uuid::now_v7()));
-        std::fs::create_dir(&folder).unwrap();
-        let refresher = Refresher::new(
-            Arc::new(Store::open(&folder.join("test.db")).unwrap()),
-            Arc::new(Fetcher::new(allowed)),
-            Arc::new(Sources::built_in()),
-            Arc::new(Pace::new()),
-        );
-        (refresher, folder)
-    }
+    use crate::pipeline::test::refresher;
+    use crate::sources::FeedSource;
 
     #[test]
     fn a_host_rests_for_five_minutes_and_a_longer_pause_stays() {
-        let (refresher, folder) = refresher(HashSet::new());
+        let (refresher, folder) = refresher([].into());
         let link: Url = "https://busy.example/feed".parse().unwrap();
         let busy = FetchError::Status(429);
         let minutes = || {
@@ -194,7 +178,7 @@ mod tests {
         let feed = ResponseTemplate::new(200).set_body_raw(feed, "application/rss+xml");
         Mock::given(any()).respond_with(feed).mount(&server).await;
         let place = ("127.0.0.1".to_owned(), server.address().port());
-        let (refresher, folder) = refresher(HashSet::from([place]));
+        let (refresher, folder) = refresher([place].into());
         let pace = refresher.pace.clone();
         let link: Url = server.uri().parse().unwrap();
 

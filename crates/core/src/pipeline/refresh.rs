@@ -1298,9 +1298,8 @@ fn failed(mut state: FetchState, error: &PipelineError, asked: Option<Duration>)
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use super::*;
+    use crate::pipeline::test::refresher;
 
     #[test]
     fn a_long_refresh_asks_a_feed_again_when_it_is_due_again() {
@@ -1335,7 +1334,7 @@ mod tests {
     /// Or a server that is down would be asked again and again after each sleep.
     #[test]
     fn failures_count_as_one_for_5_minutes_after_the_first() {
-        let (refresher, folder) = refresher();
+        let (refresher, folder) = refresher([].into());
         let store = refresher.store.clone();
         let feed = store.add_feed(&"https://a.example/".parse().unwrap(), "", None);
         let feed = feed.unwrap();
@@ -1367,7 +1366,7 @@ mod tests {
     /// Somebody else can change it while the other probes are asked.
     #[test]
     fn only_the_failure_of_a_probe_is_taken_back() {
-        let (refresher, folder) = refresher();
+        let (refresher, folder) = refresher([].into());
         let store = refresher.store.clone();
         let feed = store.add_feed(&"https://a.example/".parse().unwrap(), "", None);
         let feed = feed.unwrap();
@@ -1398,7 +1397,7 @@ mod tests {
 
     #[test]
     fn a_feed_is_a_witness_for_an_hour() {
-        let (refresher, folder) = refresher();
+        let (refresher, folder) = refresher([].into());
         let store = refresher.store.clone();
         let link = |name: &str| -> Url { format!("https://{name}.example/").parse().unwrap() };
         let (dead, now) = (link("dead"), Timestamp::now());
@@ -1434,7 +1433,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_witness_is_the_feed_that_was_asked_longest_ago() {
-        let (refresher, folder) = refresher();
+        let (refresher, folder) = refresher([].into());
         let store = refresher.store.clone();
         let add = |link: &str, state: FetchState| {
             let link: Url = link.parse().unwrap();
@@ -1494,7 +1493,7 @@ mod tests {
     /// anything is sent.
     #[tokio::test]
     async fn a_witness_from_before_does_not_count_a_failure_without_a_network() {
-        let (refresher, folder) = refresher();
+        let (refresher, folder) = refresher([].into());
         let fetcher = Fetcher::new([].into()).https_only(Duration::ZERO);
         let refresher = Refresher {
             fetcher: Arc::new(fetcher),
@@ -1519,7 +1518,7 @@ mod tests {
     /// No task begins, because the test never waits, so nothing is asked.
     #[tokio::test]
     async fn a_line_is_50_feeds_that_work_and_12_others_and_4_of_a_host() {
-        let (refresher, folder) = refresher();
+        let (refresher, folder) = refresher([].into());
         let feeds = |kind, count: usize, on_host: usize| {
             let feed = move |n| Next {
                 feed: Feed {
@@ -1562,24 +1561,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(folder);
     }
 
-    /// With the folder of its database, which the test removes.
-    fn refresher() -> (Refresher, PathBuf) {
-        let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
-        std::fs::create_dir_all(&folder).unwrap();
-        let refresher = Refresher::new(
-            Arc::new(Store::open(&folder.join("test.db")).unwrap()),
-            Arc::new(Fetcher::new([].into())),
-            Arc::new(Sources::built_in()),
-            Arc::default(),
-        );
-        (refresher, folder)
-    }
-
     /// Slow feeds that are due again before all had a turn: the refresh still gets to the others, and
     /// ends.
     #[test]
     fn feeds_that_are_due_again_keep_no_refresh_from_ending() {
-        let (refresher, folder) = refresher();
+        let (refresher, folder) = refresher([].into());
         let store = refresher.store.clone();
         let add = |link: &str| store.add_feed(&link.parse().unwrap(), "", None).unwrap();
         let (slow, new) = (add("https://slow.example/"), add("https://new.example/"));

@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::address::is_followed;
 use super::feeds::{
-    FetchState, add_feed, allow_host, fetch_state, forget_host, is_private, remove_places,
+    FetchState, add_feed, allow_host, fetch_state, forget_host, is_private, places, remove_places,
     restore_feed, set_fetch_state, set_private, start_subscription, title_of, unfollow,
 };
 use super::{Id, Link, Store, StoreError, Time, or_missing, search};
@@ -20,13 +20,17 @@ use super::{Id, Link, Store, StoreError, Time, or_missing, search};
 pub struct Replaced {
     pub old: Uuid,
     pub new: Uuid,
-    /// Whether the user followed the new one already.
-    pub was_there: bool,
-    /// Since when the new one is followed, as it is stored. Another time is from the user, who followed
-    /// it again.
-    added_at: Option<String>,
+    /// `None` when the user followed the new one already.
+    came: Option<Came>,
     made_private: Option<MadePrivate>,
-    /// What the new one had, when it was removed before.
+}
+
+/// That the replacement brought the new feed.
+#[derive(Clone, Debug)]
+struct Came {
+    /// Since when it is followed, as it is stored. Another time is from the user, who followed it again.
+    added_at: Option<String>,
+    /// What it had, when it was removed before.
     removed: Option<Removed>,
 }
 
@@ -86,8 +90,6 @@ impl Store {
         if known == Some(old) {
             return Err(StoreError::NotFound);
         }
-        let private_before = known.map(|new| privacy(&tx, new)).transpose()?;
-        let private_before = private_before.and_then(|(chosen, _)| chosen);
         let there = match known {
             Some(new) if is_followed(&tx, new)? => Some(new),
             _ => None,
@@ -112,7 +114,8 @@ impl Store {
             }
         };
         let now = Time(Timestamp::now());
-        let makes_private = privacy(&tx, old)?.1 && !privacy(&tx, new)?.1;
+        let (before, is_private) = privacy(&tx, new)?;
+        let makes_private = privacy(&tx, old)?.1 && !is_private;
         if makes_private {
             set_private(&tx, new, Some(true), &now)?;
         }
@@ -122,13 +125,8 @@ impl Store {
         Ok(Replaced {
             old,
             new,
-            was_there: there.is_some(),
-            added_at,
-            made_private: makes_private.then_some(MadePrivate {
-                before: private_before,
-                at,
-            }),
-            removed,
+            came: there.is_none().then_some(Came { added_at, removed }),
+            made_private: makes_private.then_some(MadePrivate { before, at }),
         })
     }
 
@@ -146,10 +144,10 @@ impl Store {
         {
             set_private(&tx, new, made.before, &now)?;
         }
-        if !replaced.was_there
-            && replaced.added_at == added_at
+        if let Some(came) = &replaced.came
+            && came.added_at == added_at
             && unfollow(&tx, new, &now)? > 0
-            && let Some(removed) = &replaced.removed
+            && let Some(removed) = &came.removed
         {
             give_back(&tx, new, removed, &now)?;
         }
@@ -161,38 +159,34 @@ impl Store {
     /// Takes back one of the replacements in `done`, which has the oldest first, and forgets it when that
     /// worked. A later one may need what this one brought, and then it stays until that one is undone.
     pub fn undo_one_of(&self, done: &mut Vec<Replaced>, at: usize) -> Result<(), StoreError> {
-        let heir = done[at + 1..]
-            .iter()
-            .position(|later| later.new == done[at].new);
-        match heir {
-            Some(_) => self.restore_feed(done[at].old)?,
-            None => self.undo_replacement(&done[at])?,
+        let one = &done[at];
+        match done[at + 1..].iter().any(|later| later.new == one.new) {
+            true => self.restore_feed(one.old)?,
+            false => self.undo_replacement(one)?,
         }
         let undone = done.remove(at);
         for later in &mut done[at..] {
             // It took another place, and now it is followed for itself.
             if later.new == undone.old
-                && let Some(removed) = &mut later.removed
+                && let Some(came) = &mut later.came
+                && let Some(removed) = &mut came.removed
             {
                 removed.deleted_at = None;
             }
         }
-        if let Some(heir) = heir {
-            done[at + heir].inherit(undone);
+        // It also takes back what this one did to the new feed.
+        if let Some(heir) = done[at..].iter_mut().find(|later| later.new == undone.new) {
+            heir.made_private = heir.made_private.take().or(undone.made_private);
+            heir.came = heir.came.take().or(undone.came);
         }
         Ok(())
     }
 }
 
 impl Replaced {
-    /// Also takes back what an earlier replacement did to the same new feed.
-    fn inherit(&mut self, earlier: Replaced) {
-        self.made_private = self.made_private.take().or(earlier.made_private);
-        if self.was_there {
-            self.was_there = earlier.was_there;
-            self.added_at = earlier.added_at;
-            self.removed = earlier.removed;
-        }
+    /// Whether the user followed the new one already.
+    pub fn was_there(&self) -> bool {
+        self.came.is_none()
     }
 }
 
@@ -238,6 +232,7 @@ fn removed(tx: &Transaction, feed: Uuid) -> Result<Option<Removed>, StoreError> 
 
 /// Gives a feed what it had when it was removed. One that the user made private since then stays private.
 fn give_back(tx: &Transaction, feed: Uuid, was: &Removed, now: &Time) -> Result<(), StoreError> {
+    let before = title_of(tx, feed)?;
     let [important, full_page, name, interval, added_at, private] = &was.choices;
     tx.execute(
         "UPDATE subscription SET
@@ -275,15 +270,10 @@ fn give_back(tx: &Transaction, feed: Uuid, was: &Removed, now: &Time) -> Result<
         allow_host(tx, feed, host, *port)?;
     }
     set_fetch_state(tx, feed, &was.state)?;
-    search::renamed(tx, feed)?;
+    if before != title_of(tx, feed)? {
+        search::renamed(tx, feed)?;
+    }
     Ok(())
-}
-
-/// Where a feed stands in the folders.
-fn places(tx: &Transaction, feed: Uuid) -> rusqlite::Result<Vec<Id>> {
-    tx.prepare("SELECT id FROM folder_feed WHERE feed_id = ?1 AND deleted_at IS NULL")?
-        .query_map([Id(feed)], |row| row.get(0))?
-        .collect()
 }
 
 /// What the user chose about "private", if anything, and whether the feed counts as private.

@@ -87,6 +87,13 @@ pub struct FeedInfo {
     pub stopped: Option<Stopped>,
 }
 
+impl FeedInfo {
+    /// As in `FetchState`.
+    pub(crate) fn waits_for_user(&self) -> bool {
+        self.stopped.is_some() && self.last_error == Some(FeedError::OtherFeed)
+    }
+}
+
 /// A feed that failed on so many days that it is asked only once a month.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stopped {
@@ -491,7 +498,7 @@ pub(super) fn add_feed(
 }
 
 /// Subscribes to a stored feed. One that was removed starts anew, without its places and what was
-/// chosen for it. Only a private one stays private, or an export would show it to others without a
+/// chosen for it: `Removed` keeps all that is lost here. Only a private one stays private, or an export would show it to others without a
 /// word. One that is present stays as it is, and the answer is false. A stopped one counts as new for
 /// its server either way: following it again is how the user says that it works.
 pub(super) fn start_subscription(tx: &Transaction, feed: Uuid) -> rusqlite::Result<bool> {
@@ -542,6 +549,13 @@ pub(super) fn allow_host(
 pub(super) fn forget_host(conn: &Connection, feed: Uuid) -> rusqlite::Result<usize> {
     conn.prepare_cached("DELETE FROM allowed_host WHERE feed_id = ?1")?
         .execute([Id(feed)])
+}
+
+/// Where a feed stands in the folders.
+pub(super) fn places(conn: &Connection, feed: Uuid) -> rusqlite::Result<Vec<Id>> {
+    conn.prepare("SELECT id FROM folder_feed WHERE feed_id = ?1 AND deleted_at IS NULL")?
+        .query_map([Id(feed)], |row| row.get(0))?
+        .collect()
 }
 
 /// Takes a feed out of all folders.
