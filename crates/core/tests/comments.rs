@@ -265,7 +265,8 @@ fn an_entry_that_stays_in_a_saved_story_does_not_speak_about_its_new_page() {
                     t.created(entry(t.feed(late), "late.example", OTHER));
                 }
                 if is_old {
-                    t.change("UPDATE article_content SET entry = NULL, origin = NULL WHERE source = 'page'");
+                    t.change("UPDATE article_content SET entry = NULL");
+                    t.change("UPDATE article_content SET origin = NULL WHERE source = 'page'");
                 }
                 t.store.set_saved(id, true).unwrap();
                 for text in [
