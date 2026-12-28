@@ -4,20 +4,20 @@
 //! does not tell where they are, so each of these articles is compared with the query here.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use rusqlite::{
-    Connection, ErrorCode, InterruptHandle, OptionalExtension, Row, Transaction,
-    TransactionBehavior, params,
+    Connection, ErrorCode, InterruptHandle, OptionalExtension, Transaction, TransactionBehavior,
+    params,
 };
 use uuid::Uuid;
 
 use super::articles::{Article, List, cards, feeds_of, is_saved, read, without_site_wide};
-use super::feeds::own_title;
+use super::feeds::{shown_title, title_of};
 use super::home::{start_date, start_id};
 use super::{
-    Id, Json, Link, Store, StoreError, Time, collect_readable, merge, or_missing, readable,
+    Id, Json, Store, StoreError, Time, collect_readable, lock, merge, or_missing, readable,
 };
 use crate::blocks::plain_text;
 use crate::extract::tags::PublisherTag;
@@ -54,11 +54,11 @@ impl Searches {
     }
 
     fn newest(&self) -> MutexGuard<'_, u64> {
-        self.newest.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.newest)
     }
 
     fn conn(&self) -> MutexGuard<'_, Connection> {
-        self.conn.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.conn)
     }
 }
 
@@ -120,48 +120,7 @@ fn find(
         feeds: feeds(&tx)?,
         site_wide: HashMap::new(),
     };
-    let mut found = Vec::new();
-    let mut next = None;
-    {
-        // The `+` keeps SQLite on the index by date. It would otherwise sort all matches of a common
-        // word, while a page is full after the first few.
-        let mut statement = tx.prepare_cached(
-            "SELECT sort_date, article.id
-             FROM article CROSS JOIN search_row ON article_id = article.id
-             WHERE (sort_date, article.id) < (coalesce(?1, x''), coalesce(?2, x''))
-                 AND (?3 IS NULL OR +search_row.id IN (
-                     SELECT rowid FROM search_index WHERE search_index MATCH ?3
-                 ))
-             ORDER BY sort_date DESC, article.id DESC",
-        )?;
-        let mut rows = statement.query(params![
-            start_date(cursor),
-            start_id(cursor),
-            index_query(query)
-        ])?;
-        let mut checked = None;
-        while let Some(row) = rows.next()? {
-            if !is_newest() {
-                return Err(StoreError::Superseded);
-            }
-            // At least one is checked, or the next page would start at the same place.
-            if found.len() == PAGE as usize || (checked.is_some() && Instant::now() >= end) {
-                next = checked;
-                break;
-            }
-            let place = row.get(0).and_then(|Time(sort_date)| {
-                let Id(id) = row.get(1)?;
-                Ok(Cursor { sort_date, id })
-            });
-            let Some(place) = readable(place)? else {
-                continue;
-            };
-            if matcher.is_match(place.id)? {
-                found.push(place.id.simple().to_string());
-            }
-            checked = Some(place);
-        }
-    }
+    let (found, next) = scan(&mut matcher, cursor, end, is_newest)?;
     let (items, _) = cards(
         &tx,
         "SELECT * FROM article_card
@@ -172,6 +131,53 @@ fn find(
         List::Other,
     )?;
     Ok(Page { items, next })
+}
+
+/// The IDs of the articles of one page, in hexadecimal, and where the next page starts.
+fn scan(
+    matcher: &mut Matcher,
+    cursor: Option<Cursor>,
+    end: Instant,
+    is_newest: &dyn Fn() -> bool,
+) -> Result<(Vec<String>, Option<Cursor>), StoreError> {
+    // The `+` keeps SQLite on the index by date. It would otherwise sort all matches of a common
+    // word, while a page is full after the first few.
+    let mut statement = matcher.conn.prepare_cached(
+        "SELECT sort_date, article.id
+         FROM article CROSS JOIN search_row ON article_id = article.id
+         WHERE (sort_date, article.id) < (coalesce(?1, x''), coalesce(?2, x''))
+             AND (?3 IS NULL OR +search_row.id IN (
+                 SELECT rowid FROM search_index WHERE search_index MATCH ?3
+             ))
+         ORDER BY sort_date DESC, article.id DESC",
+    )?;
+    let mut rows = statement.query(params![
+        start_date(cursor),
+        start_id(cursor),
+        index_query(matcher.query)
+    ])?;
+    let (mut found, mut checked) = (Vec::new(), None);
+    while let Some(row) = rows.next()? {
+        if !is_newest() {
+            return Err(StoreError::Superseded);
+        }
+        // At least one is checked, or the next page would start at the same place.
+        if found.len() == PAGE as usize || (checked.is_some() && Instant::now() >= end) {
+            return Ok((found, checked));
+        }
+        let place = row.get(0).and_then(|Time(sort_date)| {
+            let Id(id) = row.get(1)?;
+            Ok(Cursor { sort_date, id })
+        });
+        let Some(place) = readable(place)? else {
+            continue;
+        };
+        if matcher.is_match(place.id)? {
+            found.push(place.id.simple().to_string());
+        }
+        checked = Some(place);
+    }
+    Ok((found, None))
 }
 
 /// The query for the index, or `None` when it has only short terms. Each trigram is a string of
@@ -192,21 +198,6 @@ struct Feed {
     is_subscribed: bool,
 }
 
-impl Feed {
-    fn from_row(row: &Row) -> rusqlite::Result<Feed> {
-        let title: String = or_missing(row, "title")?.unwrap_or_default();
-        let name = match (or_missing(row, "name")?, or_missing(row, "url")?) {
-            (Some(name), _) => name,
-            (None, Some(Link(url))) => own_title(&title, &url),
-            (None, None) => title,
-        };
-        Ok(Feed {
-            name,
-            is_subscribed: row.get("is_subscribed")?,
-        })
-    }
-}
-
 /// All feeds, also those that were removed.
 fn feeds(conn: &Connection) -> rusqlite::Result<HashMap<Uuid, Feed>> {
     conn.prepare_cached(
@@ -215,20 +206,13 @@ fn feeds(conn: &Connection) -> rusqlite::Result<HashMap<Uuid, Feed>> {
          FROM feed LEFT JOIN subscription ON feed_id = feed.id",
     )?
     .query_map([], |row| {
-        Ok((row.get::<_, Id>("id")?.0, Feed::from_row(row)?))
+        let feed = Feed {
+            name: shown_title(row)?,
+            is_subscribed: row.get("is_subscribed")?,
+        };
+        Ok((row.get::<_, Id>("id")?.0, feed))
     })?
     .collect()
-}
-
-fn feed(conn: &Connection, id: Uuid) -> rusqlite::Result<Option<Feed>> {
-    conn.prepare_cached(
-        "SELECT url, title, name,
-             subscription.id IS NOT NULL AND deleted_at IS NULL AS is_subscribed
-         FROM feed LEFT JOIN subscription ON feed_id = feed.id
-         WHERE feed.id = ?1",
-    )?
-    .query_row([Id(id)], Feed::from_row)
-    .optional()
 }
 
 /// All that could be shown of a lead, from both the feed and its page.
@@ -242,7 +226,7 @@ struct Fields {
 }
 
 impl Fields {
-    fn of(conn: &Connection, lead: Uuid, feeds: &[&Feed]) -> rusqlite::Result<Fields> {
+    fn of(conn: &Connection, lead: Uuid, feeds: Vec<String>) -> rusqlite::Result<Fields> {
         let shown = merge::shown(conn, lead)?;
         let mut names = strings(
             conn,
@@ -250,7 +234,7 @@ impl Fields {
              UNION ALL SELECT name FROM article_author WHERE article_id = ?1",
             lead,
         )?;
-        names.extend(feeds.iter().map(|feed| feed.name.clone()));
+        names.extend(feeds);
         let mut tags =
             conn.prepare_cached("SELECT display, key FROM article_tag WHERE article_id = ?1")?;
         let tags = tags.query_map([Id(shown)], |row| {
@@ -295,9 +279,14 @@ struct Matcher<'a> {
 impl Matcher<'_> {
     /// Whether a lead matches as it is shown, and may be shown.
     fn is_match(&mut self, lead: Uuid) -> Result<bool, StoreError> {
+        // A row that stayed behind when its article joined another.
+        if merge::lead(self.conn, lead)? != lead {
+            return Ok(false);
+        }
         let ids = feeds_of(self.conn, lead)?;
         let feeds: Vec<_> = ids.iter().filter_map(|id| self.feeds.get(id)).collect();
-        let mut fields = Fields::of(self.conn, lead, &feeds)?;
+        let names = feeds.iter().map(|feed| feed.name.clone()).collect();
+        let mut fields = Fields::of(self.conn, lead, names)?;
         if !self.query.matches(&fields.folded()) {
             return Ok(false);
         }
@@ -367,7 +356,8 @@ pub(super) fn renamed(tx: &Transaction, feed: Uuid) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Indexes all that could be shown of an article. For one that is no lead, removes it from the index.
+/// Indexes all that could be shown of an article. For one that is no lead, removes it from the index
+/// and indexes its lead, which may show its text.
 /// It reads no more than it must, because a rename calls it for every article of a feed.
 pub(super) fn index(tx: &Transaction, article: Uuid) -> Result<(), StoreError> {
     let row = row_of(tx, article)?;
@@ -375,16 +365,16 @@ pub(super) fn index(tx: &Transaction, article: Uuid) -> Result<(), StoreError> {
         tx.prepare_cached("DELETE FROM search_index WHERE rowid = ?1")?
             .execute([row])?;
     }
-    if merge::lead(tx, article)? != article {
+    let lead = merge::lead(tx, article)?;
+    if lead != article {
         tx.prepare_cached("DELETE FROM search_row WHERE article_id = ?1")?
             .execute([Id(article)])?;
-        return Ok(());
+        return index(tx, lead);
     }
-    let mut names = Vec::new();
-    for id in feeds_of(tx, article)? {
-        names.extend(feed(tx, id)?);
-    }
-    let names: Vec<_> = names.iter().collect();
+    let names = feeds_of(tx, article)?
+        .into_iter()
+        .map(|feed| title_of(tx, feed))
+        .collect::<rusqlite::Result<_>>()?;
     let row = match row {
         Some(row) => row,
         None => tx
@@ -392,7 +382,7 @@ pub(super) fn index(tx: &Transaction, article: Uuid) -> Result<(), StoreError> {
             .query_row([Id(article)], |row| row.get(0))?,
     };
     tx.prepare_cached("INSERT INTO search_index (rowid, text) VALUES (?1, ?2)")?
-        .execute(params![row, Fields::of(tx, article, &names)?.folded()])?;
+        .execute(params![row, Fields::of(tx, article, names)?.folded()])?;
     Ok(())
 }
 
@@ -500,15 +490,10 @@ mod tests {
         let store = &library.store;
         let endless = Query::parse("zz").unwrap();
         let other = Query::parse("feed").unwrap();
-        let start = |query| {
-            let before = *store.searches.newest();
-            let run = move || store.search_for(Duration::from_secs(600), query, None);
-            (before, run)
-        };
+        let search = |query| store.search_for(Duration::from_secs(600), query, None);
         thread::scope(|scope| {
-            let (before, run) = start(&endless);
-            let first = scope.spawn(run);
-            while *store.searches.newest() == before || store.searches.conn.try_lock().is_ok() {
+            let first = scope.spawn(|| search(&endless));
+            while *store.searches.newest() == 0 || store.searches.conn.try_lock().is_ok() {
                 thread::yield_now();
             }
             assert!(store.article(library.articles[0]).unwrap().is_some());
@@ -516,8 +501,7 @@ mod tests {
             assert_eq!(store.unread().unwrap().feeds.values().sum::<u32>(), 99);
             assert!(!first.is_finished());
 
-            let (_, run) = start(&other);
-            assert_eq!(run().unwrap().items.len(), 100);
+            assert_eq!(search(&other).unwrap().items.len(), 100);
             assert!(matches!(first.join().unwrap(), Err(StoreError::Superseded)));
         });
     }

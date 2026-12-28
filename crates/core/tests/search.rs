@@ -161,11 +161,11 @@ fn site_wide_tags_are_not_found() {
     let feed = t.feed("a");
     for n in 0..12 {
         let mut new = story(feed, &format!("Story {n}"), "text");
-        let own = if n == 0 { "Volcano" } else { "Other" };
-        new.tags = clean_tags(["Everywhere".to_owned(), own.to_owned()]);
-        if n > 0 {
-            new.tags.truncate(1);
+        let mut tags = vec!["Everywhere".to_owned()];
+        if n == 0 {
+            tags.push("Volcano".to_owned());
         }
+        new.tags = clean_tags(tags);
         t.created(new);
     }
     assert_eq!(t.found("volcano").len(), 1);
@@ -225,6 +225,20 @@ fn an_article_is_found_by_the_text_of_its_page() {
 }
 
 #[test]
+fn the_metadata_of_a_page_is_searched() {
+    let t = TestStore::new();
+    let id = t.created(story(t.feed("a"), "Title", "text"));
+    let version = t.store.article(id).unwrap().unwrap().feed_version;
+    let mut loaded = page(version);
+    loaded.metadata = Metadata {
+        authors: sourced(vec!["Zoe".into()], Origin::JsonLd),
+        ..Metadata::default()
+    };
+    t.store.save_page(id, loaded).unwrap();
+    assert_eq!(t.found("zoe"), [id]);
+}
+
+#[test]
 fn older_articles_are_found_by_the_new_name_of_their_feed() {
     let t = TestStore::new();
     let feed = t.feed("Original");
@@ -252,6 +266,22 @@ fn older_articles_are_found_by_the_new_name_of_their_feed() {
     t.store.fill_feed(late, "Finally", None).unwrap();
     assert_eq!(t.found("finally"), [id]);
     assert!(!t.finds("late.example"));
+}
+
+/// It takes seconds for a large feed, and the reader would wait.
+#[test]
+fn a_feed_that_keeps_its_name_is_not_indexed_again() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    t.created(story(feed, "Title", "text"));
+    // Shows whether anything writes to the index.
+    t.sql().execute_batch("DELETE FROM search_index").unwrap();
+    t.feed("a");
+    t.store.set_feed_name(feed, None).unwrap();
+    t.store.set_feed_name(feed, Some("a")).unwrap();
+    assert!(!t.finds("text"));
+    t.store.set_feed_name(feed, Some("b")).unwrap();
+    assert!(t.finds("text"));
 }
 
 // Pages.
@@ -349,7 +379,9 @@ fn a_huge_article_is_indexed_fast() {
         let new = story(feed, letter, &text);
         t.created(new);
         let start = Instant::now();
-        t.store.set_feed_name(feed, Some(letter)).unwrap();
+        t.store
+            .set_feed_name(feed, Some(&format!("{letter}2")))
+            .unwrap();
         println!("{letter}: {:?}", start.elapsed());
         assert!(start.elapsed().as_millis() < 1000, "{:?}", start.elapsed());
         t.sql().execute_batch(NO_INDEX).unwrap();
@@ -566,15 +598,14 @@ fn a_search_is_fast_with_100_000_articles() {
         ("two letters", "qq", 2300),
         ("two letters that are common", "on", 300),
     ] {
-        let times = (0..3).map(|_| {
-            let start = Instant::now();
-            let page = search(&t.store, text);
-            (start.elapsed(), page.items.len(), page.next.is_some())
-        });
-        let (first, best) = times.fold((None, None), |(first, best), time| {
-            (first.or(Some(time)), best.min(Some(time)).or(Some(time)))
-        });
-        let (first, best) = (first.unwrap(), best.unwrap());
+        let times: Vec<_> = (0..3)
+            .map(|_| {
+                let start = Instant::now();
+                let page = search(&t.store, text);
+                (start.elapsed(), page.items.len(), page.next.is_some())
+            })
+            .collect();
+        let (first, best) = (times[0], times.iter().min().unwrap());
         println!("{what} ({text}): {best:?}, the first time {:?}", first.0);
         assert!(best.0.as_millis() < limit, "{what}: {best:?}");
     }
@@ -595,18 +626,4 @@ fn a_search_is_fast_with_100_000_articles() {
         .collect();
     times.sort();
     println!("saving: usually {:?}, slowest {:?}", times[500], times[999]);
-}
-
-#[test]
-fn the_metadata_of_a_page_is_searched() {
-    let t = TestStore::new();
-    let id = t.created(story(t.feed("a"), "Title", "text"));
-    let version = t.store.article(id).unwrap().unwrap().feed_version;
-    let mut loaded = page(version);
-    loaded.metadata = Metadata {
-        authors: sourced(vec!["Zoe".into()], Origin::JsonLd),
-        ..Metadata::default()
-    };
-    t.store.save_page(id, loaded).unwrap();
-    assert_eq!(t.found("zoe"), [id]);
 }
