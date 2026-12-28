@@ -650,7 +650,7 @@ fn a_source_without_rules_of_its_own_reads_a_feed() {
     let source: &dyn Source = &Test;
     let feed = url("https://feeds.test.example/1");
     let request = source.plan(&feed);
-    assert_eq!((request.url, request.max_bytes), (feed.clone(), 10_000_000));
+    assert_eq!((request.url, request.max_bytes), (feed.clone(), 30_000_000));
     let answer = response(&rss("<item><title>One</title></item>"));
     let mut parsed: ParsedFeed = source.parse(&answer).unwrap();
     assert_eq!(parsed.items.len(), 1);

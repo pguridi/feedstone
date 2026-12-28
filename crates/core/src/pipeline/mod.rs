@@ -220,8 +220,15 @@ impl<'a> Asker<'a> {
         Some(self.ask_in(turn, request).await)
     }
 
-    /// Reads a feed on another thread. The response is shared because it can be large.
-    async fn read(&self, feed: &Url, response: &Arc<Response>) -> Result<ParsedFeed, SourceError> {
+    /// Reads a feed on another thread, in the turn in which it was asked. The response is shared
+    /// because it can be large.
+    async fn read(
+        &self,
+        feed: &Url,
+        response: &Arc<Response>,
+        turn: &mut Turn<'_>,
+    ) -> Result<ParsedFeed, SourceError> {
+        turn.wait_to_read(response).await;
         let (sources, feed) = (Arc::clone(self.sources), feed.clone());
         let response = Arc::clone(response);
         // A parser that panics met a broken feed, which must wait like any other.

@@ -121,7 +121,7 @@ fn the_feed_source_plans_one_limited_request() {
 
     let plan = source.plan(&url(FEED));
     assert_eq!(plan.url, url(FEED));
-    assert_eq!(plan.max_bytes, 10_000_000);
+    assert_eq!(plan.max_bytes, 30_000_000);
 }
 
 // The three formats
