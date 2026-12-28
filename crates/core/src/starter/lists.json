@@ -31,7 +31,7 @@
   {"topic": "linux", "language": "pt", "title": "SempreUpdate", "url": "https://sempreupdate.com.br/feed/"},
   {"topic": "tech_news", "language": "en", "title": "The Verge", "url": "https://www.theverge.com/rss/index.xml"},
   {"topic": "tech_news", "language": "en", "title": "Ars Technica", "url": "https://feeds.arstechnica.com/arstechnica/index"},
-  {"topic": "tech_news", "language": "es", "title": "Xataka", "url": "https://www.xataka.com/feedburner.xml"},
+  {"topic": "tech_news", "language": "es", "title": "Xataka", "url": "https://www.xataka.com/index.xml"},
   {"topic": "tech_news", "language": "es", "title": "Hipertextual", "url": "https://hipertextual.com/feed/"},
   {"topic": "tech_news", "language": "pt", "title": "Tecnoblog", "url": "https://tecnoblog.net/feed/"},
   {"topic": "tech_news", "language": "pt", "title": "Manual do Usuário", "url": "https://manualdousuario.net/feed/"},

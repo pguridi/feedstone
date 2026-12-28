@@ -4,11 +4,11 @@
 use std::collections::{BTreeMap, HashSet};
 
 use feedstone_core::catalogue::{
-    CatalogueFeed, FEEDS, Rhythm, TOPICS, Texts, Topic, checked, feeds, topics,
+    CatalogueFeed, FEEDS, Rhythm, TOPICS, Texts, Topic, at_address, checked, feeds, of_site, topics,
 };
 use feedstone_core::settings::ReadingLanguage;
 use feedstone_core::sources::{Resolution, Sources, looks_private};
-use feedstone_core::starter;
+use feedstone_core::starter::{self, starter_feeds};
 use feedstone_core::store::normalize_link;
 use jiff::{SignedDuration, Timestamp};
 use url::Url;
@@ -283,4 +283,34 @@ fn the_last_check_was_on_a_day_that_has_come() {
         "{}",
         checked()
     );
+}
+
+/// The first one is the main one, and Discover and a replacement go by this order.
+#[test]
+fn the_feeds_of_a_site_keep_the_order_of_the_catalogue() {
+    for (link, expected) in [
+        (
+            "https://www.bbc.com/",
+            &["bbc_mundo", "bbc_brasil", "bbc_travel"][..],
+        ),
+        ("http://xataka.com/tag/moviles", &["xataka", "xataka_ia"]),
+        ("https://medium.com/", &[]),
+        ("https://unknown.example/", &[]),
+    ] {
+        let found = of_site(&link.parse().unwrap());
+        let ids: Vec<_> = found.iter().map(|feed| feed.id.as_str()).collect();
+        assert_eq!(ids, expected, "{link}");
+    }
+}
+
+/// Whoever chose it on the first run would otherwise be offered it again.
+#[test]
+fn a_feed_of_the_first_run_has_the_address_of_the_catalogue() {
+    let shared: Vec<_> = starter_feeds()
+        .iter()
+        .filter(|starter| at_address(&starter.url).is_none())
+        .filter(|starter| feeds().iter().any(|feed| feed.title == starter.title))
+        .map(|starter| starter.title)
+        .collect();
+    assert_eq!(shared, [""; 0]);
 }

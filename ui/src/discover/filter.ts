@@ -13,12 +13,14 @@ export type Entry = {
 /** Without case and accents, and with a space before each word, so that a word is found only at its start. */
 const marked = (text: string) => plain(text).toLowerCase().replace(/[\p{L}\p{N}]+/gu, " $&");
 
-export function indexCatalogue({ topics, feeds }: Catalogue): Entry[] {
+/** `podcast` is what the rows of podcasts say, in the user's language. */
+export function indexCatalogue({ topics, feeds }: Catalogue, podcast: string): Entry[] {
   const known = new Map(topics.map((topic) => [topic.id, topic]));
   return feeds.map((feed) => {
     const own = new Set(feed.topics.flatMap((id) => [id, known.get(id)?.parent ?? id]));
     const names = [...own].flatMap((id) => Object.values(known.get(id)?.name ?? {}));
-    return { feed, topics: own, text: marked([feed.title, feed.host, ...Object.values(feed.description), ...names].join("\n")) };
+    const kind = feed.kind === "podcast" ? [podcast] : [];
+    return { feed, topics: own, text: marked([feed.title, feed.host, ...Object.values(feed.description), ...names, ...kind].join("\n")) };
   });
 }
 

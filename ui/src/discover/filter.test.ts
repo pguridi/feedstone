@@ -3,7 +3,7 @@ import type { Catalogue, CatalogueFeed } from "../api";
 import { sampleCatalogue, sampleTopics } from "../api/sample-catalogue";
 import { find, indexCatalogue, inLanguages, inTopic, letterOf } from "./filter";
 
-const index = (feeds: CatalogueFeed[] = sampleCatalogue) => indexCatalogue({ topics: sampleTopics, feeds, suggestions: [] } satisfies Catalogue);
+const index = (feeds: CatalogueFeed[] = sampleCatalogue) => indexCatalogue({ topics: sampleTopics, feeds, suggestions: [] } satisfies Catalogue, "Pódcast");
 const ids = (entries: ReturnType<typeof index>) => entries.map(({ feed }) => feed.id);
 const like = (changes: Partial<CatalogueFeed>): CatalogueFeed => ({ ...sampleCatalogue[0]!, ...changes });
 
@@ -37,6 +37,11 @@ test("a search looks at the names of topics, also of the one above", () => {
   const feeds = [like({ id: "one", topics: ["space"], description: { en: "", es: "", pt: "" } })];
   for (const word of ["espacio", "ciência"]) expect(ids(find(index(feeds), word))).toEqual(["one"]);
   expect(find(index(feeds), "programming")).toEqual([]);
+});
+
+test("a search finds podcasts by the word that their rows show", () => {
+  const feeds = [like({ id: "heard", kind: "podcast" }), like({ id: "read", kind: "blog" })];
+  for (const word of ["podcast", "PÓDC"]) expect(ids(find(index(feeds), word))).toEqual(["heard"]);
 });
 
 test("signs in a search are only text", () => {

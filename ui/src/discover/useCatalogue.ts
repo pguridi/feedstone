@@ -39,16 +39,24 @@ export function useCatalogue(onStored: () => void) {
     failed,
     load,
     follow: (id: string) => change(withFollowed(id, UNKNOWN), async () => void (await api.followCatalogue([id]))),
-    /** Answers with the ID for `restore`. */
-    unfollow: async (id: string): Promise<string> => {
-      let followed: string | null | undefined;
+    /** Answers with the IDs for `restore`. */
+    unfollow: async (id: string): Promise<string[]> => {
+      const removed: string[] = [];
       await change(withFollowed(id, null), async () => {
-        // Asked for here, because following it may have ended only now.
-        followed = (await api.catalogue()).feeds.find((feed) => feed.id === id)?.followed;
-        if (followed) await api.removeFeed(followed);
+        // Asked for here, because following it may have ended only now. The user can have two spellings
+        // of one address, and Rust names one at a time.
+        for (;;) {
+          const followed = (await api.catalogue()).feeds.find((feed) => feed.id === id)?.followed;
+          if (!followed || removed.includes(followed)) return;
+          await api.removeFeed(followed);
+          removed.push(followed);
+        }
       });
-      return followed ?? UNKNOWN;
+      return removed;
     },
-    restore: (id: string, followed: string) => change(withFollowed(id, followed), () => api.restoreFeed(followed)),
+    restore: (id: string, removed: string[]) =>
+      change(withFollowed(id, removed.at(-1) ?? UNKNOWN), async () => {
+        for (const followed of removed) await api.restoreFeed(followed);
+      }),
   };
 }

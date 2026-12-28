@@ -4,15 +4,11 @@ mod common;
 
 use std::time::Duration;
 
-use common::{TestStore, url};
-use feedstone_core::catalogue::{CatalogueFeed, checked, feeds};
-use feedstone_core::store::{FetchState, Mark, NewFeed, Outline};
+use common::{TestStore, catalogue_feed, url};
+use feedstone_core::catalogue::{CatalogueFeed, checked, feeds, of_site};
+use feedstone_core::store::{Mark, NewFeed, Outline};
 use jiff::{SignedDuration, Timestamp};
 use uuid::Uuid;
-
-fn catalogue_feed(id: &str) -> &'static CatalogueFeed {
-    feeds().iter().find(|feed| feed.id == id).unwrap()
-}
 
 fn lwn() -> &'static CatalogueFeed {
     catalogue_feed("lwn")
@@ -31,14 +27,6 @@ impl TestStore {
     fn mark(&self, feed: &CatalogueFeed) -> Option<Mark> {
         let marks = self.store.catalogue_marks().unwrap();
         marks.get(feed.id.as_str()).copied()
-    }
-
-    fn stop(&self, feed: Uuid, at: Timestamp) {
-        let state = FetchState {
-            stopped_at: Some(at),
-            ..FetchState::default()
-        };
-        self.store.set_fetch_state(feed, &state).unwrap();
     }
 }
 
@@ -157,25 +145,51 @@ fn a_feed_belongs_to_the_site_that_it_names() {
     assert_eq!(t.mark(lwn()), Some(Mark::SameSite(feed)));
 }
 
+/// Nobody knows which of its feeds a section is like. The first one is often the main news, which would
+/// give somebody who reads about music suggestions on politics.
 #[test]
-fn a_site_with_several_feeds_is_marked_once() {
-    let of_xataka = |feed: &&CatalogueFeed| feed.site.as_str() == "https://www.xataka.com/";
-    assert!(feeds().iter().filter(of_xataka).count() > 1);
-    let t = TestStore::new();
-    let feed = t.follow("https://www.xataka.com/tag/moviles/rss2.xml");
-    let marks = t.store.catalogue_marks().unwrap();
-    assert_eq!(
-        marks.into_values().collect::<Vec<_>>(),
-        [Mark::SameSite(feed)]
-    );
-    // One of them is followed itself, so the other feed says nothing new.
-    let ai = catalogue_feed("xataka_ia");
-    let followed = t.follow(ai.url.as_str());
-    let marks = t.store.catalogue_marks().unwrap();
-    assert_eq!(
-        marks.into_values().collect::<Vec<_>>(),
-        [Mark::Followed(followed)]
-    );
+fn a_feed_of_a_site_with_many_subjects_stands_for_none() {
+    for (link, site) in [
+        (
+            "https://www.xataka.com/tag/moviles/rss2.xml",
+            "https://www.xataka.com/",
+        ),
+        (
+            "https://www.theguardian.com/music/rss",
+            "https://www.theguardian.com/music",
+        ),
+        (
+            "https://feeds.npr.org/510306/podcast.xml",
+            "https://www.npr.org/podcasts/510306/",
+        ),
+    ] {
+        assert!(of_site(&url(site)).len() > 1, "{site}");
+        let t = TestStore::new();
+        t.store
+            .add_feed(&url(link), "Section", Some(&url(site)))
+            .unwrap();
+        assert!(t.store.catalogue_marks().unwrap().is_empty(), "{link}");
+    }
+}
+
+/// The last one worked, so the old one says nothing about the feed.
+#[test]
+fn a_removed_feed_that_did_not_stop_hides_nothing() {
+    let links = [
+        "http://lwn.net/headlines/rss",
+        "https://lwn.net/headlines/rss",
+    ];
+    for (stopped, worked) in [(0, 1), (1, 0)] {
+        let t = TestStore::new();
+        let ids = links.map(|link| t.follow(link));
+        for id in ids {
+            t.store.remove_feed(id).unwrap();
+        }
+        t.stop(ids[stopped], from_check(1));
+        assert_eq!(t.mark(lwn()), None);
+        t.stop(ids[worked], from_check(1));
+        assert_eq!(t.mark(lwn()), Some(Mark::Hidden));
+    }
 }
 
 /// Another version of the app or a broken disk can leave anything there.

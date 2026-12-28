@@ -170,7 +170,7 @@ fn start_of(day: &str) -> Timestamp {
 }
 
 /// The feed with this address, in any spelling that `page_key` takes for the same.
-pub(crate) fn at_address(url: &Url) -> Option<&'static CatalogueFeed> {
+pub fn at_address(url: &Url) -> Option<&'static CatalogueFeed> {
     static BY_PAGE: LazyLock<HashMap<String, &CatalogueFeed>> = LazyLock::new(|| {
         feeds()
             .iter()

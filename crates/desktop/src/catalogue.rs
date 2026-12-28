@@ -20,7 +20,10 @@ use crate::{
     texts,
 };
 
-const WEEK: i64 = 7 * 24 * 60 * 60;
+/// The suggestions stay the same for a week.
+fn week_of(now: Timestamp) -> i64 {
+    now.as_second().div_euclid(7 * 24 * 60 * 60)
+}
 
 impl Backend {
     pub fn catalogue(&self) -> Result<Catalogue, ErrorCode> {
@@ -83,17 +86,14 @@ fn reading(settings: Settings) -> Vec<ReadingLanguage> {
     if !settings.reading.is_empty() {
         return settings.reading;
     }
-    vec![match texts::current(settings.language) {
-        "es" => ReadingLanguage::Es,
-        "pt" => ReadingLanguage::Pt,
-        _ => ReadingLanguage::En,
-    }]
+    let own = ReadingLanguage::of(texts::current(settings.language));
+    vec![own.unwrap_or(ReadingLanguage::En)]
 }
 
 fn suggestions(marks: &HashMap<&str, Mark>, reading: &[ReadingLanguage]) -> Vec<Suggestion> {
     let ids = marks.keys().copied();
     let (followed, hidden) = ids.partition(|id| marks[id].feed().is_some());
-    let week = Timestamp::now().as_second().div_euclid(WEEK);
+    let week = week_of(Timestamp::now());
     let found = suggest(feeds(), &followed, &hidden, reading, week);
     let because = |id| Some(marks.get(id)?.feed()?.to_string());
     found
@@ -103,4 +103,20 @@ fn suggestions(marks: &HashMap<&str, Mark>, reading: &[ReadingLanguage]) -> Vec<
             because: one.because.into_iter().filter_map(because).collect(),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_week_has_seven_days() {
+        let start = 2_973 * 7 * 24 * 60 * 60;
+        let week = |days: i64, seconds: i64| {
+            let at = start + days * 24 * 60 * 60 + seconds;
+            week_of(Timestamp::from_second(at).unwrap())
+        };
+        assert_eq!([week(0, 0), week(3, 0), week(7, -1)], [2_973; 3]);
+        assert_eq!([week(0, -1), week(7, 0)], [2_972, 2_974]);
+    }
 }

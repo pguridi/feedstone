@@ -32,6 +32,16 @@ fn store_feed(setup: &Setup, link: &str) -> String {
     feed.unwrap().to_string()
 }
 
+/// It stopped after the last check of the catalogue.
+fn stop(setup: &Setup, id: &str) {
+    let state = FetchState {
+        stopped_at: Some(catalogue::checked() + SignedDuration::from_secs(1)),
+        ..FetchState::default()
+    };
+    let id = id.parse().unwrap();
+    setup.store().set_fetch_state(id, &state).unwrap();
+}
+
 fn save(setup: &Setup, changes: Value) {
     let mut settings = setup.call("settings", json!({})).unwrap();
     for (name, value) in changes.as_object().unwrap() {
@@ -142,17 +152,12 @@ fn another_spelling_is_not_followed_twice() {
 fn a_feed_that_stopped_and_was_removed_is_left_out() {
     let setup = Setup::offline();
     let id = store_feed(&setup, "https://lwn.net/headlines/rss");
-    let state = FetchState {
-        stopped_at: Some(catalogue::checked() + SignedDuration::from_secs(1)),
-        ..FetchState::default()
-    };
-    let store = setup.store();
-    store.set_fetch_state(id.parse().unwrap(), &state).unwrap();
+    stop(&setup, &id);
     assert_eq!(
         feed(&catalogue_of(&setup), "lwn").unwrap()["followed"],
         json!(id)
     );
-    store.remove_feed(id.parse().unwrap()).unwrap();
+    setup.call("remove_feed", json!({ "id": id })).unwrap();
     let answer = catalogue_of(&setup);
     assert_eq!(feed(&answer, "lwn"), None);
     let others = answer["feeds"].as_array().unwrap().len();
@@ -196,4 +201,40 @@ fn a_private_feed_with_a_token_never_reaches_the_answer() {
     for secret in ["PASSWORD", "SECRET", "HASH", "://", "token="] {
         assert!(!text.contains(secret), "{secret}");
     }
+}
+
+/// Suggesting it again would send the user back to what they removed.
+#[test]
+fn a_hidden_feed_is_not_suggested() {
+    let setup = Setup::offline();
+    save(&setup, json!({ "reading": ["en"] }));
+    store_feed(&setup, "https://lwn.net/headlines/rss");
+    let first = suggestions(&catalogue_of(&setup))[0]["id"].clone();
+    let of = |feed: &&catalogue::CatalogueFeed| first == *feed.id;
+    let link = &catalogue::feeds().iter().find(of).unwrap().url;
+    let id = store_feed(&setup, link.as_str());
+    stop(&setup, &id);
+    setup.call("remove_feed", json!({ "id": id })).unwrap();
+    let answer = catalogue_of(&setup);
+    assert!(suggestions(&answer).iter().all(|one| one["id"] != first));
+    assert!(!suggestions(&answer).is_empty());
+}
+
+#[test]
+fn a_feed_can_be_followed_beside_another_of_its_site() {
+    let setup = Setup::offline();
+    let other = store_feed(&setup, "https://lwn.net/security/feed");
+    assert_eq!(follow(&setup, &["lwn"]), json!(1));
+    let answer = catalogue_of(&setup);
+    let followed = &feed(&answer, "lwn").unwrap()["followed"];
+    assert!(followed.is_string());
+    assert_ne!(followed, &json!(other));
+}
+
+/// The address of a feed is often that of a service, which says nothing to the user.
+#[test]
+fn the_host_is_that_of_the_site() {
+    let answer = catalogue_of(&Setup::offline());
+    let ars = feed(&answer, "ars_technica").unwrap();
+    assert_eq!(ars["host"], "arstechnica.com");
 }

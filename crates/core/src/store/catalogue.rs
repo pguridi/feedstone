@@ -1,14 +1,17 @@
 //! What the user did with the feeds of the catalogue.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use jiff::Timestamp;
+use rusqlite::OptionalExtension;
 use url::Url;
 use uuid::Uuid;
 
+use super::articles::metadata;
 use super::feeds::time;
-use super::{Id, Link, Store, StoreError, collect_readable, or_missing};
-use crate::catalogue::{at_address, checked, of_site};
+use super::{ContentSource, Id, Link, Store, StoreError, collect_readable, or_missing};
+use crate::catalogue::{CatalogueFeed, at_address, checked, of_site};
+use crate::settings::ReadingLanguage;
 
 /// What is known on this computer about a feed of the catalogue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,7 +21,7 @@ pub enum Mark {
     /// It was removed after it had stopped here, and the project has not checked the catalogue since.
     Hidden,
     /// The user follows no feed of the catalogue from this site, but this other one. Only the first
-    /// feed of the site has it.
+    /// feed of the site has it, and only when all of them have the same main topic.
     SameSite(Uuid),
 }
 
@@ -35,36 +38,65 @@ impl Mark {
 impl Store {
     /// The marks of the feeds of the catalogue, by their IDs. Most have none.
     pub fn catalogue_marks(&self) -> Result<HashMap<&'static str, Mark>, StoreError> {
-        let mut marks = HashMap::new();
-        let mut others = vec![];
-        for row in self.known_feeds()? {
-            match at_address(&row.url) {
-                // Several rows can have spellings of one address.
-                Some(feed) if row.is_followed => {
-                    marks.insert(feed.id.as_str(), Mark::Followed(row.id));
-                }
-                Some(feed) if row.stopped_at.is_some_and(|at| at > checked()) => {
-                    marks.entry(&feed.id).or_insert(Mark::Hidden);
-                }
-                None if row.is_followed => others.push((row.id, row.site.unwrap_or(row.url))),
-                _ => {}
-            }
-        }
-        for (id, site) in others {
-            let feeds = of_site(&site);
-            let is_marked = |id: &str| marks.contains_key(id);
-            let is_there = |id: &str| marks.get(id).is_some_and(|mark| *mark != Mark::Hidden);
-            if feeds.iter().any(|feed| is_there(&feed.id)) {
-                continue;
-            }
-            if let Some(feed) = feeds.iter().find(|feed| !is_marked(&feed.id)) {
-                marks.insert(&feed.id, Mark::SameSite(id));
-            }
-        }
-        Ok(marks)
+        Ok(marks(&self.known_feeds()?))
     }
 
-    /// The feeds that can give a mark. The database is free again before these are compared.
+    /// The feed of the catalogue that can best take the place of a dead one: another one of its site,
+    /// first in the same language, then one that the user does not follow yet. None that stopped here.
+    pub fn replacement(&self, dead: Uuid) -> Result<Option<&'static CatalogueFeed>, StoreError> {
+        let known = self.known_feeds()?;
+        let row = known.iter().find(|row| row.id == dead);
+        let row = row.ok_or(StoreError::NotFound)?;
+        let own = at_address(&row.url);
+        let site = row.site.as_ref().or(own.map(|feed| &feed.site));
+        let mut others: Vec<_> = of_site(site.unwrap_or(&row.url))
+            .iter()
+            .copied()
+            .filter(|feed| own.is_none_or(|own| own.id != feed.id))
+            .collect();
+        if others.is_empty() {
+            return Ok(None);
+        }
+        let language = match own {
+            Some(feed) => Some(feed.language),
+            None => self.language_of(dead)?,
+        };
+        let marks = marks(&known);
+        let mark = |feed: &CatalogueFeed| marks.get(&*feed.id).copied();
+        let works = |feed: &CatalogueFeed| match mark(feed) {
+            Some(Mark::Hidden) => false,
+            Some(Mark::Followed(id)) => known
+                .iter()
+                .any(|row| row.id == id && row.stopped_at.is_none()),
+            _ => true,
+        };
+        others.retain(|feed| works(feed));
+        // Of equal ones, the first.
+        Ok(others.into_iter().min_by_key(|feed| {
+            let is_followed = matches!(mark(feed), Some(Mark::Followed(_)));
+            (Some(feed.language) != language, is_followed)
+        }))
+    }
+
+    /// The language of the newest article of a feed, if it is one that the catalogue has.
+    fn language_of(&self, feed: Uuid) -> Result<Option<ReadingLanguage>, StoreError> {
+        let conn = self.conn();
+        let newest = conn
+            .query_row(
+                "SELECT article_id FROM item WHERE feed_id = ?1 ORDER BY id DESC LIMIT 1",
+                [Id(feed)],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(Id(article)) = newest else {
+            return Ok(None);
+        };
+        let facts = metadata(&conn, article, ContentSource::Feed)?;
+        let language = facts.and_then(|(_, facts)| facts.language);
+        Ok(language.and_then(|language| ReadingLanguage::of(&language.value)))
+    }
+
+    /// The feeds that the user follows or followed.
     fn known_feeds(&self) -> Result<Vec<KnownFeed>, StoreError> {
         let conn = self.conn();
         let mut statement = conn.prepare_cached(
@@ -72,7 +104,6 @@ impl Store {
              FROM feed
              JOIN subscription ON subscription.feed_id = feed.id
              LEFT JOIN fetch_state ON fetch_state.feed_id = feed.id
-             WHERE deleted_at IS NULL OR stopped_at IS NOT NULL
              ORDER BY feed.id",
         )?;
         let rows = statement.query_map([], |row| {
@@ -86,6 +117,44 @@ impl Store {
         })?;
         Ok(collect_readable(rows)?.0)
     }
+}
+
+fn marks(known: &[KnownFeed]) -> HashMap<&'static str, Mark> {
+    let mut marks = HashMap::new();
+    // Removed, but not because they had stopped.
+    let mut worked = HashSet::new();
+    let mut others = vec![];
+    for row in known {
+        match at_address(&row.url) {
+            // Several rows can have spellings of one address.
+            Some(feed) if row.is_followed => {
+                marks.insert(feed.id.as_str(), Mark::Followed(row.id));
+            }
+            Some(feed) => match row.stopped_at {
+                None => {
+                    worked.insert(feed.id.as_str());
+                }
+                Some(at) if at > checked() => {
+                    marks.entry(&feed.id).or_insert(Mark::Hidden);
+                }
+                Some(_) => {}
+            },
+            None if row.is_followed => others.push((row.id, row.site.as_ref().unwrap_or(&row.url))),
+            None => {}
+        }
+    }
+    marks.retain(|id, mark| *mark != Mark::Hidden || !worked.contains(id));
+    for (id, site) in others {
+        let feeds = of_site(site);
+        // With several subjects, nobody knows which of them this feed has.
+        if let Some(first) = feeds.first()
+            && feeds.iter().all(|feed| feed.topics[0] == first.topics[0])
+            && feeds.iter().all(|feed| !marks.contains_key(&*feed.id))
+        {
+            marks.insert(&first.id, Mark::SameSite(id));
+        }
+    }
+    marks
 }
 
 /// Its address may hold a private token.

@@ -40,7 +40,7 @@ export function DiscoverScreen({ place, tree, commands, onStored }: {
   const [suggestions, setSuggestions] = useState<Suggestion[] | null>(null);
   if (catalogue && !suggestions) setSuggestions(catalogue.suggestions);
 
-  const entries = useMemo(() => (catalogue ? indexCatalogue(catalogue) : none), [catalogue]);
+  const entries = useMemo(() => (catalogue ? indexCatalogue(catalogue, t("discover.podcast")) : none), [catalogue, t]);
   const readable = inLanguages(entries, languages);
   const isSearching = view.search.trim() !== "";
   const chosen = view.topic ?? FOR_YOU;
@@ -70,7 +70,12 @@ export function DiscoverScreen({ place, tree, commands, onStored }: {
   const because = (id: string): string | undefined => {
     const feeds = suggestions?.find((one) => one.id === id)?.because
       .flatMap((one) => tree.feeds.feeds?.find((feed) => feed.id === one) ?? []);
-    const [first, second] = feeds?.map((feed) => shortName(feed, t)) ?? [];
+    const [first, second] = feeds?.map((feed) => {
+      // Until it was read for the first time it is called by its host.
+      const isUnread = !feed.named && feed.title === feed.host;
+      const known = isUnread && catalogue?.feeds.find(({ followed }) => followed === feed.id);
+      return known ? shorten(known.title) : shortName(feed, t);
+    }) ?? [];
     if (!first) return undefined;
     return second ? t("discover.because_both", { first, second }) : t("discover.because", { first });
   };
@@ -82,6 +87,17 @@ export function DiscoverScreen({ place, tree, commands, onStored }: {
   useLayoutEffect(() => {
     if (isThere) scroller.current!.scrollTop = place.top();
   }, [isThere, place]);
+
+  /** The row that has the focus. */
+  const focused = useRef<{ row: Element; index: number } | null>(null);
+  // A feed that stopped is left out once it is unfollowed.
+  useLayoutEffect(() => {
+    const old = focused.current;
+    if (!old || old.row.isConnected || document.activeElement !== document.body) return;
+    focused.current = null;
+    const next = list.current?.children[old.index] ?? list.current;
+    (next as HTMLElement | null)?.focus({ preventScroll: true });
+  });
 
   /** Another list begins at its top, without moving the topics beside it. */
   const show = (next: Partial<View>) => {
@@ -104,7 +120,7 @@ export function DiscoverScreen({ place, tree, commands, onStored }: {
     follow: ({ id }) => tree.orSay(follow(id)),
     unfollow: ({ id, title }: CatalogueFeed) => {
       const removal = unfollow(id);
-      const undo = () => removal.then((followed) => restore(id, followed));
+      const undo = () => removal.then((removed) => restore(id, removed));
       void removal.catch(tree.offerUndo(t("feeds.removed", { title: shorten(title) }), undo));
     },
     open: (id, title) => tree.onOpen({ type: "feed", id }, title),
@@ -161,7 +177,17 @@ export function DiscoverScreen({ place, tree, commands, onStored }: {
                 {isForYou ? t("discover.suggestions_note") : t("discover.feeds", { count: found.length })}
               </p>
             </div>
-            <ul ref={list} data-feeds aria-labelledby="discover-list">
+            <ul
+              ref={list} data-feeds tabIndex={-1} aria-labelledby="discover-list"
+              onFocus={({ target }) => {
+                const index = [...list.current!.children].findIndex((row) => row.contains(target));
+                const row = list.current!.children[index];
+                focused.current = row ? { row, index } : null;
+              }}
+              onBlur={() => {
+                focused.current = null;
+              }}
+            >
               {found.slice(0, view.count).map(({ feed }) => (
                 <FeedRow key={feed.id} feed={feed} because={isForYou ? because(feed.id) : undefined} actions={actions} />
               ))}

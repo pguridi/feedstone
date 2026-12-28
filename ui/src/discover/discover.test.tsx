@@ -118,6 +118,27 @@ test("suggestions come first, with their reason", async () => {
   expect(row("Vacuum Full")).toHaveTextContent(`Because you follow ${query} and ${lowlevel}`);
 });
 
+test("a reason names a feed as the catalogue does until the feed says its own name", async () => {
+  const base = createSampleApi();
+  const [first, second] = (await base.feeds()).map((feed) => ({ ...feed, title: "feeds.one.example", ownTitle: "feeds.one.example", host: "feeds.one.example", named: false }));
+  const catalogue = withFeeds(
+    [like("one", { title: "The One", followed: first!.id }), like("two"), like("three")],
+    [{ id: "two", because: [first!.id] }, { id: "three", because: [second!.id] }],
+  );
+  await show({ ...catalogue, feeds: async () => [first!, second!] }, base);
+  await waitFor(() => expect(row("two")).toHaveTextContent("Because you follow The One"));
+  // The catalogue does not have this one.
+  expect(row("three")).toHaveTextContent("Because you follow feeds.one.example");
+});
+
+test("a name that the user gave a feed stays in the reason", async () => {
+  const base = createSampleApi();
+  const mine = { ...(await base.feeds())[0]!, title: "one.example", ownTitle: "One", host: "one.example", named: true };
+  const catalogue = withFeeds([like("one", { title: "The One", followed: mine.id }), like("two")], [{ id: "two", because: [mine.id] }]);
+  await show({ ...catalogue, feeds: async () => [mine] }, base);
+  await waitFor(() => expect(row("two")).toHaveTextContent("Because you follow one.example"));
+});
+
 test("without suggestions it opens on all feeds, and offers no empty list", async () => {
   await show(withFeeds([like("one"), like("two")]));
   expect(topics().queryByRole("button", { name: "For you" })).toBeNull();
@@ -387,6 +408,34 @@ test("a row keeps the focus when its feed is followed or removed elsewhere", asy
   await act(async () => void (await api.followCatalogue(["tide_tables"])));
   await waitFor(() => expect(inRow("Tide Tables", "Stop following Tide Tables")).toBeVisible());
   expect(field()).toHaveFocus();
+});
+
+test("the focus goes to the next row when an unfollowed feed goes away, or to the list", async () => {
+  // A stopped feed is left out once it is unfollowed.
+  const base = createSampleApi(undefined, { isSilent: true });
+  let feeds = ["one", "two", "three"].map((id) => like(id, { followed: `followed-${id}` }));
+  const removeFeed = async (followed: string) => {
+    feeds = feeds.filter((feed) => feed.followed !== followed);
+  };
+  const catalogue = async () => ({ topics: sampleTopics, feeds, suggestions: [] });
+  const { user } = await show({ catalogue, removeFeed }, base);
+  await user.click(inRow("two", "Stop following two"));
+  await waitFor(() => expect(names()).toEqual(["one", "three"]));
+  expect(row("three")).toHaveFocus();
+  await user.click(inRow("three", "Stop following three"));
+  await waitFor(() => expect(names()).toEqual(["one"]));
+  expect(row("one").parentElement).toHaveFocus();
+  // It stays where the user put it meanwhile.
+  await user.click(inRow("one", "Stop following one"));
+  act(() => field().focus());
+  await waitFor(() => expect(names()).toEqual([]));
+  expect(field()).toHaveFocus();
+});
+
+test("podcasts are found by the word in their rows", async () => {
+  const { user } = await show(withFeeds([like("heard", { kind: "podcast" }), like("read", { kind: "blog" })]));
+  await user.type(field(), i18n.t("discover.podcast"));
+  await waitFor(() => expect(names()).toEqual(["heard"]));
 });
 
 test("a look that failed says so in its place, and trying again keeps the focus in the row", async () => {

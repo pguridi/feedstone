@@ -7,9 +7,12 @@ use std::path::PathBuf;
 use std::sync::LazyLock;
 
 use feedstone_core::blocks::{Block, BlockKind, Inline, plain_text};
+use feedstone_core::catalogue::{CatalogueFeed, feeds};
 use feedstone_core::extract::metadata::{Metadata, Origin, Sourced};
 use feedstone_core::sources::Audio;
-use feedstone_core::store::{FeedInfo, FeedVersion, NewItem, NewPage, Saved, Store, StoreError};
+use feedstone_core::store::{
+    FeedInfo, FeedVersion, FetchState, NewItem, NewPage, Saved, Store, StoreError,
+};
 use rusqlite::Connection;
 use url::Url;
 use uuid::Uuid;
@@ -114,6 +117,15 @@ impl TestStore {
     #[allow(dead_code, reason = "not every test uses it")]
     pub fn change(&self, sql: &str) {
         assert!(self.sql().execute(sql, []).unwrap() > 0, "{sql}");
+    }
+
+    #[allow(dead_code, reason = "not every test uses it")]
+    pub fn stop(&self, feed: Uuid, at: Timestamp) {
+        let state = FetchState {
+            stopped_at: Some(at),
+            ..FetchState::default()
+        };
+        self.store.set_fetch_state(feed, &state).unwrap();
     }
 
     /// A feed from before the app stored when each was added, so that none of its articles is old.
@@ -320,4 +332,9 @@ pub fn episode(link: &str, seconds: u32) -> Option<Audio> {
         url: url(link),
         seconds: Some(seconds),
     })
+}
+
+#[allow(dead_code, reason = "not every test uses it")]
+pub fn catalogue_feed(id: &str) -> &'static CatalogueFeed {
+    feeds().iter().find(|feed| feed.id == id).unwrap()
 }
