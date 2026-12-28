@@ -722,7 +722,10 @@ impl Stored {
                 let (content, is_wanted) = match (feed_is_excerpt, feed_lacks_pictures) {
                     // The feed may have corrected what the page still says.
                     (false, _) if page_outdated => (feed.content, false),
-                    (false, _) if full_page => (with_cut_end(page.content, feed.content), true),
+                    (false, _) if full_page => (
+                        with_cut_end(page.content, feed.content, link.as_ref()),
+                        true,
+                    ),
                     (false, true) => (with_pictures(page.content, feed.content), true),
                     _ => (more_complete(page.content, feed.content), false),
                 };

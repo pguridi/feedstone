@@ -12,7 +12,7 @@ use url::Url;
 use super::around::{Found, around, heading};
 use super::convert::{convert, convert_html, is_separate};
 use super::edges::drop_heading_lines;
-use super::metadata::{page_metadata, value};
+use super::metadata::{page_metadata, same_page, value};
 use super::paywall::is_cut;
 use super::{Document, ExtractError, NodeId, parse_page};
 use crate::blocks::{Block, BlockKind, Inline, count_images, number, plain_text};
@@ -278,6 +278,12 @@ pub fn more_complete(page: Extracted, feed: Extracted) -> Extracted {
     }
 }
 
+/// How many lines of a page one line of a feed can be. Without a limit, a page of many equal lines
+/// would take long.
+const MAX_JOINED: usize = 50;
+/// How many marks and spaces may stand in a line where another one ends, for the same reason.
+const MAX_BREAK: usize = 16;
+
 /// Like `more_complete`, for a feed that has the whole text without some pictures. The page has to
 /// have pictures, at least as many as the feed, and every line of the feed.
 pub(crate) fn with_pictures(page: Extracted, feed: Extracted) -> Extracted {
@@ -290,17 +296,81 @@ pub(crate) fn with_pictures(page: Extracted, feed: Extracted) -> Extracted {
 }
 
 /// Like `more_complete`, for a feed whose full pages the user wants, because it may cut its text
-/// without a sign. The page has to have every line of the feed, of which the last may be cut off.
-pub(crate) fn with_cut_end(page: Extracted, feed: Extracted) -> Extracted {
-    let text = feed.text.trim_end();
+/// without a sign. The page has to have every line of the feed, in the same order. The last one may be
+/// cut off, and each may be several of the page, because some feeds write a text as one line. Links to
+/// the article itself at the end, which is at `own`, are nothing that the page lacks.
+pub(crate) fn with_cut_end(page: Extracted, feed: Extracted, own: Option<&Url>) -> Extracted {
+    let is_own = |block: &Block| own.is_some_and(|own| only_links_to(block, own));
+    let links = feed.blocks.iter().rev().take_while(|block| is_own(block));
+    let text = plain_text(&feed.blocks[..feed.blocks.len() - links.count()]);
+    let text = text.trim_end();
     let (whole, last) = text.rsplit_once('\n').unwrap_or(("", text));
     let last = letters_and_numbers(last.trim_end_matches(['.', '…', '[', ']', ' ']));
-    let rest = after_lines(&page.text, whole);
-    if rest.is_some_and(|mut rest| last.is_empty() || rest.any(|line| starts_cut(&line, &last))) {
+
+    let normal = |text: &str| -> Vec<String> {
+        let lines = text.lines().map(letters_and_numbers);
+        lines.filter(|line| !line.is_empty()).collect()
+    };
+    let lines = normal(&page.text);
+    let rest = normal(whole)
+        .iter()
+        .try_fold(lines.as_slice(), |rest, line| find_line(rest, line, false));
+    if rest.is_some_and(|rest| last.is_empty() || find_line(rest, &last, true).is_some()) {
         page
     } else {
         feed
     }
+}
+
+/// Whether a block is a paragraph with nothing but links to this page.
+fn only_links_to(block: &Block, page: &Url) -> bool {
+    let BlockKind::Paragraph { text } = &block.kind else {
+        return false;
+    };
+    text.iter().all(|inline| match inline {
+        Inline::Link { url, .. } => same_page(url, page),
+        Inline::Text(text) => text.trim().is_empty(),
+        _ => false,
+    })
+}
+
+/// What follows on `page` after the first place that has `line`: see `after_line`.
+fn find_line<'a>(page: &'a [String], line: &str, may_be_cut: bool) -> Option<&'a [String]> {
+    (0..page.len()).find_map(|n| after_line(&page[n..], line, may_be_cut))
+}
+
+/// What follows on `page` after `line`, which has to be its first lines joined. If it may be cut, it
+/// can end inside one.
+fn after_line<'a>(page: &'a [String], line: &str, may_be_cut: bool) -> Option<&'a [String]> {
+    let mut rest = line;
+    for (n, part) in page.iter().enumerate().take(MAX_JOINED) {
+        if rest == part || (may_be_cut && starts_cut(part, rest)) {
+            return Some(&page[n + 1..]);
+        }
+        rest = after_break(part, rest.strip_prefix(part.as_str())?)?;
+    }
+    None
+}
+
+/// What follows in a line after `part`, without what may stand between two lines. `None` when a line
+/// cannot end there, such as inside a number.
+fn after_break<'a>(part: &str, rest: &'a str) -> Option<&'a str> {
+    let mut start = rest.char_indices().take(MAX_BREAK);
+    let (end, _) = start.find(|(_, c)| c.is_alphanumeric())?;
+    match rest[..end].rfind(char::is_whitespace) {
+        // What stands right before a number belongs to it, such as `-`.
+        Some(space) => rest[..space]
+            .chars()
+            .all(is_mark)
+            .then(|| rest[space..].trim_start()),
+        // `letters_and_numbers` leaves out the spaces between words.
+        None => (end == 0 && part.ends_with(char::is_alphabetic)).then_some(rest),
+    }
+}
+
+/// Whether this can follow a number without belonging to it.
+fn is_mark(c: char) -> bool {
+    c.is_whitespace() || ".,;:!?)]\"'”’»…–—".contains(c)
 }
 
 /// Whether `cut` is the beginning of `line`, and not cut inside a number or before its unit.
@@ -314,24 +384,16 @@ fn starts_cut(line: &str, cut: &str) -> bool {
     // `letters_and_numbers` keeps what stands between a number and the next word.
     let end = rest.find(char::is_alphanumeric).unwrap_or(rest.len());
     let (between, next) = rest.split_at(end);
-    let is_mark = |c: char| c.is_whitespace() || ".,;:!?)]\"'”’»…–—".contains(c);
     !between.is_empty() && between.chars().all(is_mark) && !next.starts_with(char::is_numeric)
 }
 
 /// Whether `page` has every line of `feed`, whole and in the same order. The page may be an old copy,
 /// so one other word or number counts.
 fn has_lines(page: &str, feed: &str) -> bool {
-    after_lines(page, feed).is_some()
-}
-
-/// The lines of `page` after those of `feed`, or `None` when it does not have them all in this order.
-fn after_lines(page: &str, feed: &str) -> Option<impl Iterator<Item = String>> {
     let mut page = page.lines().map(letters_and_numbers);
     let feed = feed.lines().map(letters_and_numbers);
-    let has_all = feed
-        .filter(|line| !line.is_empty())
-        .all(|line| page.any(|other| other == line));
-    has_all.then_some(page)
+    feed.filter(|line| !line.is_empty())
+        .all(|line| page.any(|other| other == line))
 }
 
 /// Whether a page has a notice and almost nothing else.

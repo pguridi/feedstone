@@ -4,10 +4,10 @@ mod common;
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{TestStore, item, paragraph, url};
-use feedstone_core::blocks::plain_text;
+use feedstone_core::blocks::{Block, BlockKind, Inline, plain_text};
 use feedstone_core::fetch::{FetchError, Fetcher, Response};
 use feedstone_core::pipeline::{
     Pace, PipelineError, Refresher, load_full, needs_page, refresh, subscribe,
@@ -387,7 +387,8 @@ async fn a_page_waits_for_its_turn() {
 async fn a_feed_that_cuts_its_text_shows_the_whole_page_when_the_user_wants_it() {
     let two = format!("<p>{}</p><p>{}</p>", SENTENCES[0], SENTENCES[1]);
     let cut = format!("<p>{}</p><p>{}</p>", SENTENCES[0], &SENTENCES[1][..60]);
-    for (case, text) in [("whole", &two), ("cut", &cut)] {
+    let in_one_line = format!("{} {}", SENTENCES[0], &SENTENCES[1][..60]);
+    for (case, text) in [("whole", &two), ("cut", &cut), ("one line", &in_one_line)] {
         let site = Site::new().await;
         // Long enough beside a short description that nothing says that it is cut.
         let feed = format!(
@@ -438,6 +439,105 @@ async fn a_feed_that_cuts_its_text_shows_the_whole_page_when_the_user_wants_it()
         assert_eq!(site.requests().await, asked);
         refresh(feed, &site.fetcher, &site.t.store).await.unwrap();
         assert!(!site.t.needs_page(id));
+    }
+}
+
+/// Whether the page is shown for a feed whose full pages are wanted, with this text and then these
+/// links.
+fn is_page_shown(feed_text: &str, links: &[&str], page_text: &str) -> bool {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    t.store.set_feed_full_page(feed, true).unwrap();
+    let mut blocks: Vec<Block> = feed_text
+        .lines()
+        .flat_map(|line| paragraph(line.into()))
+        .collect();
+    blocks.extend(links.iter().map(|link| {
+        let text = vec![Inline::Text("Source".into())];
+        let url = url(link);
+        let text = vec![Inline::Link { url, text }, Inline::Text(" ".into())];
+        let kind = BlockKind::Paragraph { text };
+        Block { id: 0, kind }
+    }));
+    let id = t.created(NewItem {
+        text: plain_text(&blocks),
+        blocks,
+        ..item(feed, "one")
+    });
+    t.save_text(id, page_text);
+    let article = t.article(id);
+    let is_shown = t.text(id) == page_text;
+    assert_eq!(article.page_unused, !is_shown);
+    is_shown
+}
+
+/// Such as that of WordPress, which writes the start of an article as one line.
+#[test]
+fn a_line_of_the_feed_may_be_several_of_the_page() {
+    let page = "Teaser\nOne two.\n\nThree four.\nFive six.";
+    for (feed, page, expected) in [
+        ("One two. Three four.", page, true),
+        ("One two. Three four. Five s…", page, true),
+        ("One two. Three four.\nFive", page, true),
+        ("Teaser One two.\nThree four. Five six.", page, true),
+        // Something is missing, or in another place.
+        ("One two. Three ten", page, false),
+        ("One two. Five six.", page, false),
+        ("Three four. One two.", page, false),
+        ("One two. Three four. Five six. Seven", page, false),
+        // An earlier line is cut.
+        ("One two. Three\nFive six.", page, false),
+        // A number ends where the line does, and another one is not the same.
+        ("In 2026. Then it began", "In 2026.\nThen it began.", true),
+        ("In 2026 it began", "In 2026\nit began.", true),
+        ("It cost 120 euros", "It cost 12\n0 euros.", false),
+        ("It cost 12.5 euros", "It cost 12\n5 euros.", false),
+        ("It cost 12% more", "It cost 12\nmore.", false),
+        ("It was -3 there", "It was\n3 there.", false),
+        ("It was -3 there", "It was\n-3 there.", true),
+    ] {
+        assert_eq!(
+            is_page_shown(feed, &[], page),
+            expected,
+            "{feed:?} {page:?}"
+        );
+    }
+}
+
+#[test]
+fn a_last_line_that_only_links_to_the_article_is_not_missing_on_its_page() {
+    let (own, other) = (
+        "https://www.news.example/one/#more",
+        "https://news.example/two",
+    );
+    let page = "One two.\nThree four.";
+    for (feed, links, expected) in [
+        ("One two. Thr…", vec![own], true),
+        ("One two.\nThree four.", vec![own, own], true),
+        ("One two. Thr…", vec![other], false),
+        ("One two. Thr…", vec![other, own], false),
+        ("Something else.", vec![own], false),
+    ] {
+        assert_eq!(
+            is_page_shown(feed, &links, page),
+            expected,
+            "{feed:?} {links:?}"
+        );
+    }
+}
+
+#[test]
+fn a_hostile_page_of_many_short_lines_is_compared_quickly() {
+    let many = 50_000;
+    for (feed, page) in [
+        (format!("{}b", "a ".repeat(many)), "a\n".repeat(many)),
+        // The marks after a number count, so they are kept.
+        (format!("1{}b", ".".repeat(2 * many)), "1\n".repeat(many)),
+    ] {
+        let start = Instant::now();
+        assert!(!is_page_shown(&feed, &[], &page));
+        let took = start.elapsed();
+        assert!(took < Duration::from_secs(5), "{took:?}");
     }
 }
 
