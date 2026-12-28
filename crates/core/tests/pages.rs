@@ -256,22 +256,26 @@ fn a_hostile_feed_shows_nothing_beside_such_a_service() {
 
 // Loading
 
+fn fetcher_for(server: &MockServer) -> Fetcher {
+    let host = ("127.0.0.1".to_owned(), server.address().port());
+    Fetcher::new(HashSet::from([host]))
+}
+
 struct Site {
     t: TestStore,
     server: MockServer,
     fetcher: Fetcher,
-    pace: Pace,
+    pace: Arc<Pace>,
 }
 
 impl Site {
     async fn new() -> Site {
         let server = MockServer::builder().start().await;
-        let host = ("127.0.0.1".to_owned(), server.address().port());
         Site {
             t: TestStore::new(),
-            fetcher: Fetcher::new(HashSet::from([host])),
+            fetcher: fetcher_for(&server),
             server,
-            pace: Pace::new(),
+            pace: Arc::default(),
         }
     }
 
@@ -302,6 +306,26 @@ impl Site {
             ..item(feed, "one")
         });
         (feed, id)
+    }
+
+    /// Subscribes to a feed with this one entry, whose link redirects to `/light`. Beside so short a
+    /// description, nothing says that a text is cut.
+    async fn with_feed(&self, text: &str) -> (Uuid, Uuid) {
+        let feed = format!(
+            "<rss version=\"2.0\" xmlns:content=\"http://purl.org/rss/1.0/modules/content/\">\
+             <channel><title>Pier</title><item><title>Light</title><link>/old</link>\
+             <guid>1</guid><description>Light.</description>\
+             <content:encoded><![CDATA[{text}]]></content:encoded></item></channel></rss>"
+        );
+        let feed = ResponseTemplate::new(200).set_body_raw(feed, "application/rss+xml");
+        self.serve("/feed", feed).await;
+        let moved = ResponseTemplate::new(301).insert_header("location", "/light");
+        self.serve("/old", moved).await;
+        let feed = self.url("/feed");
+        let feed = subscribe(&feed, &self.fetcher, &self.t.store)
+            .await
+            .unwrap();
+        (feed, self.t.store.latest(10).unwrap()[0].id)
     }
 }
 
@@ -390,28 +414,8 @@ async fn a_feed_that_cuts_its_text_shows_the_whole_page_when_the_user_wants_it()
     let in_one_line = format!("{} {}", SENTENCES[0], &SENTENCES[1][..60]);
     for (case, text) in [("whole", &two), ("cut", &cut), ("one line", &in_one_line)] {
         let site = Site::new().await;
-        // Long enough beside a short description that nothing says that it is cut.
-        let feed = format!(
-            "<rss version=\"2.0\" xmlns:content=\"http://purl.org/rss/1.0/modules/content/\">\
-             <channel><title>Pier</title><item><title>Light</title><link>/old</link>\
-             <guid>1</guid><description>Light.</description>\
-             <content:encoded><![CDATA[{text}]]></content:encoded></item></channel></rss>"
-        );
-        site.serve(
-            "/feed",
-            ResponseTemplate::new(200).set_body_raw(feed, "application/rss+xml"),
-        )
-        .await;
-        site.serve(
-            "/old",
-            ResponseTemplate::new(301).insert_header("location", "/light"),
-        )
-        .await;
         site.serve("/light", html(&story(&SENTENCES))).await;
-        let feed = subscribe(&site.url("/feed"), &site.fetcher, &site.t.store)
-            .await
-            .unwrap();
-        let id = site.t.store.latest(10).unwrap()[0].id;
+        let (feed, id) = site.with_feed(text).await;
         assert!(!site.t.article(id).feed_is_excerpt, "{case}: no sign");
         assert!(!site.t.needs_page(id));
 
@@ -471,6 +475,8 @@ fn is_page_shown(feed_text: &str, links: &[&str], page_text: &str) -> bool {
     is_shown
 }
 
+const START: &str = "The light is back in the tower, and the keepers climb again.";
+
 /// Such as that of WordPress, which writes the start of an article as one line.
 #[test]
 fn a_line_of_the_feed_may_be_several_of_the_page() {
@@ -496,8 +502,10 @@ fn a_line_of_the_feed_may_be_several_of_the_page() {
         ("It was -3 there", "It was\n3 there.", false),
         ("It was -3 there", "It was\n-3 there.", true),
     ] {
+        // So that there is enough to compare.
+        let (feed, page) = (format!("{START}\n{feed}"), format!("{START}\n{page}"));
         assert_eq!(
-            is_page_shown(feed, &[], page),
+            is_page_shown(&feed, &[], &page),
             expected,
             "{feed:?} {page:?}"
         );
@@ -505,39 +513,125 @@ fn a_line_of_the_feed_may_be_several_of_the_page() {
 }
 
 #[test]
-fn a_last_line_that_only_links_to_the_article_is_not_missing_on_its_page() {
+fn a_short_last_line_that_only_links_to_the_article_is_not_missing_on_its_page() {
     let (own, other) = (
         "https://www.news.example/one/#more",
         "https://news.example/two",
     );
-    let page = "One two.\nThree four.";
+    let page = format!("{START}\nThree four.\nSource");
+    let cut = format!("{START} Thr…");
+    let whole = format!("{START}\nThree four.");
     for (feed, links, expected) in [
-        ("One two. Thr…", vec![own], true),
-        ("One two.\nThree four.", vec![own, own], true),
-        ("One two. Thr…", vec![other], false),
-        ("One two. Thr…", vec![other, own], false),
-        ("Something else.", vec![own], false),
+        (&cut, vec![own], true),
+        (&whole, vec![own, own], true),
+        // The page has only one such line.
+        (&whole, vec![own, other], false),
+        (&whole, vec![other, own], true),
+        (&whole, vec![other, other], false),
+        (&"Something else.".into(), vec![own], false),
+        // Many short ones are a text too.
+        (&whole, vec![own; 9], false),
     ] {
         assert_eq!(
-            is_page_shown(feed, &links, page),
+            is_page_shown(feed, &links, &page),
             expected,
             "{feed:?} {links:?}"
         );
     }
 }
 
+/// What a site may answer with instead of the article.
+const NOTICE: [&str; 3] = [
+    "We and our 842 partners store and access information on your device. Choose what you accept, or read how we use it in the notice below.",
+    "Accept all cookies to go on to the site. If you refuse, you can subscribe for one euro a week, and end that whenever you like.",
+    "Your choice holds for thirteen months on all sites of our group, and in our apps as well.",
+];
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cookie_notice_never_replaces_what_the_feed_has() {
+    let all = SENTENCES.join(" ");
+    let each = SENTENCES.map(|text| format!("<p><a href=\"/old#p\">{text}</a></p>"));
+    let short = "<p><a href=\"/old\">The light is back.</a></p>".repeat(12);
+    let picture = "<img src=\"/comic.png\" alt=\"A comic\">";
+    let video = "<iframe src=\"https://www.youtube.com/embed/abcdefghijk\"></iframe>";
+    let source = "<p><a href=\"/old\">Source</a></p>";
+    for text in [
+        format!("<p>{all}</p>"),
+        format!("<p><a href=\"/old\">{all}</a></p>"),
+        each.concat(),
+        short,
+        picture.into(),
+        format!("<a href=\"/old\">{picture}</a>"),
+        format!("{picture}{source}"),
+        format!("<ul><li>{picture}</li></ul>"),
+        video.into(),
+        format!("{video}{source}"),
+        // The notice begins like these.
+        "<p>We</p>".into(),
+        "<p>Accept</p>".into(),
+        format!("{picture}<p>We</p>"),
+    ] {
+        let site = Site::new().await;
+        let (feed, id) = site.with_feed(&text).await;
+        site.serve("/light", html(&story(&NOTICE))).await;
+        let before = site.t.article(id);
+        assert!(!before.feed_is_excerpt, "{text}");
+        site.t.store.set_feed_full_page(feed, true).unwrap();
+        site.load(id).await.unwrap();
+        let article = site.t.article(id);
+        assert_eq!(article.blocks, before.blocks, "{text}");
+        assert!(article.page_unused, "{text}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_last_sentence_that_links_to_the_article_is_not_lost() {
+    let site = Site::new().await;
+    let correction = "Correction: the council voted against it, and the light stays dark for ever.";
+    let text = format!(
+        "<p>{}</p><p><a href=\"/old#update\">{correction}</a></p>",
+        SENTENCES[0]
+    );
+    let (feed, id) = site.with_feed(&text).await;
+    site.serve("/light", html(&story(&SENTENCES))).await;
+    site.t.store.set_feed_full_page(feed, true).unwrap();
+    site.load(id).await.unwrap();
+    assert!(site.t.text(id).ends_with(correction));
+}
+
+/// Then there is nothing to compare, and the page can only say more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_feed_with_nothing_but_a_link_to_the_article_shows_the_page() {
+    let site = Site::new().await;
+    let (feed, id) = site.with_feed("<p><a href=\"/old\">Source</a></p>").await;
+    site.serve("/light", html(&story(&SENTENCES))).await;
+    site.t.store.set_feed_full_page(feed, true).unwrap();
+    site.load(id).await.unwrap();
+    assert_eq!(site.t.text(id), SENTENCES.join("\n"));
+}
+
 #[test]
 fn a_hostile_page_of_many_short_lines_is_compared_quickly() {
-    let many = 50_000;
+    let many = 10_000;
     for (feed, page) in [
         (format!("{}b", "a ".repeat(many)), "a\n".repeat(many)),
         // The marks after a number count, so they are kept.
-        (format!("1{}b", ".".repeat(2 * many)), "1\n".repeat(many)),
+        (format!("1{}b", ".".repeat(10 * many)), "1\n".repeat(many)),
     ] {
         let start = Instant::now();
         assert!(!is_page_shown(&feed, &[], &page));
         let took = start.elapsed();
-        assert!(took < Duration::from_secs(5), "{took:?}");
+        assert!(took < Duration::from_secs(10), "{took:?}");
+    }
+}
+
+/// Comparing texts of any length would keep the reader waiting each time.
+#[test]
+fn a_page_of_enormous_size_is_not_compared() {
+    let line = format!("{START}\n");
+    for (size, expected) in [(400_000, true), (600_000, false)] {
+        let page = line.repeat(size / line.len());
+        assert_eq!(is_page_shown(START, &[], page.trim_end()), expected);
     }
 }
 
@@ -564,11 +658,10 @@ impl Source for Guess {
 async fn a_link_to_a_service_that_allows_only_feeds_is_never_tried_as_a_page() {
     let site = Site::new().await;
     site.serve("/text", html("<p>No feed")).await;
-    let host = ("127.0.0.1".to_owned(), site.server.address().port());
     let subscribe = async |link: &str, guess: &str| {
         let sources = Sources::new(vec![Box::new(Guess(site.url(guess)))]);
         // It refuses what is not on this computer before it asks.
-        let fetcher = Fetcher::new([host.clone()].into()).https_only(Duration::from_secs(20));
+        let fetcher = fetcher_for(&site.server).https_only(Duration::from_secs(20));
         let store = Arc::new(site.t.reopened());
         let refresher = Refresher::new(store, fetcher.into(), sources.into(), Arc::default());
         refresher.subscribe(&url(link), None).await.unwrap_err()

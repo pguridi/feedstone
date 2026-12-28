@@ -1,5 +1,8 @@
 //! Counting words.
 
+/// Fewer words are hardly a sentence, but a caption, a button or a link.
+pub(crate) const MIN_SENTENCE: u32 = 8;
+
 /// Words are what stands between spaces. Japanese and Chinese have none, so there every two characters
 /// count as one word.
 pub(crate) fn count_words(text: &str) -> u32 {

@@ -14,8 +14,9 @@ use super::convert::{convert, convert_html, is_separate};
 use super::edges::drop_heading_lines;
 use super::metadata::{page_metadata, same_page, value};
 use super::paywall::is_cut;
+use super::words::{MIN_SENTENCE, count_words};
 use super::{Document, ExtractError, NodeId, parse_page};
-use crate::blocks::{Block, BlockKind, Inline, count_images, number, plain_text};
+use crate::blocks::{Block, BlockKind, Inline, count_images, has_media, number, plain_text};
 
 /// Shorter articles may be a notice from a check for bots.
 const SHORT_ARTICLE: usize = 300;
@@ -278,11 +279,16 @@ pub fn more_complete(page: Extracted, feed: Extracted) -> Extracted {
     }
 }
 
+/// Longer texts of a page and a feed together, in bytes, are not compared: it would take long each time
+/// the article is opened. That is about 80,000 words.
+const MAX_COMPARED: usize = 500_000;
 /// How many lines of a page one line of a feed can be. Without a limit, a page of many equal lines
 /// would take long.
 const MAX_JOINED: usize = 50;
 /// How many marks and spaces may stand in a line where another one ends, for the same reason.
 const MAX_BREAK: usize = 16;
+/// How many links and texts between them a paragraph can have that only links to the article.
+const MAX_LINKS: usize = 16;
 
 /// Like `more_complete`, for a feed that has the whole text without some pictures. The page has to
 /// have pictures, at least as many as the feed, and every line of the feed.
@@ -297,29 +303,48 @@ pub(crate) fn with_pictures(page: Extracted, feed: Extracted) -> Extracted {
 
 /// Like `more_complete`, for a feed whose full pages the user wants, because it may cut its text
 /// without a sign. The page has to have every line of the feed, in the same order. The last one may be
-/// cut off, and each may be several of the page, because some feeds write a text as one line. Links to
-/// the article itself at the end, which is at `own`, are nothing that the page lacks.
+/// cut off, and each may be several of the page, because some feeds write a text as one line. A short
+/// link to the article itself at the end, which is at `own`, is nothing that the page lacks.
 pub(crate) fn with_cut_end(page: Extracted, feed: Extracted, own: Option<&Url>) -> Extracted {
-    let is_own = |block: &Block| own.is_some_and(|own| only_links_to(block, own));
-    let links = feed.blocks.iter().rev().take_while(|block| is_own(block));
-    let text = plain_text(&feed.blocks[..feed.blocks.len() - links.count()]);
-    let text = text.trim_end();
-    let (whole, last) = text.rsplit_once('\n').unwrap_or(("", text));
-    let last = letters_and_numbers(last.trim_end_matches(['.', '…', '[', ']', ' ']));
-
+    if page.text.len() + feed.text.len() > MAX_COMPARED {
+        return feed;
+    }
+    let text = plain_text(without_own_links(&feed.blocks, own));
     let normal = |text: &str| -> Vec<String> {
         let lines = text.lines().map(letters_and_numbers);
         lines.filter(|line| !line.is_empty()).collect()
     };
+    let mut whole = normal(text.trim_end_matches(['.', '…', '[', ']', ' ', '\n']));
+    let Some(last) = whole.pop() else {
+        // Any page would have all of nothing, also one that only asks about cookies.
+        return match has_media(&feed.blocks) {
+            true => feed,
+            false => more_complete(page, feed),
+        };
+    };
     let lines = normal(&page.text);
-    let rest = normal(whole)
+    let rest = whole
         .iter()
         .try_fold(lines.as_slice(), |rest, line| find_line(rest, line, false));
-    if rest.is_some_and(|rest| last.is_empty() || find_line(rest, &last, true).is_some()) {
+    // Many pages have a line that begins with the same few words, when there is nothing else to compare.
+    let may_be_cut = !whole.is_empty() || count_words(&text) >= MIN_SENTENCE;
+    if rest.is_some_and(|rest| find_line(rest, &last, may_be_cut).is_some()) {
         page
     } else {
         feed
     }
+}
+
+/// The blocks without the last ones that only link to the article itself, as long as those are short
+/// together: a sentence in a link is part of the text.
+fn without_own_links<'a>(blocks: &'a [Block], own: Option<&Url>) -> &'a [Block] {
+    let mut words = 0;
+    let links = blocks.iter().rev().take_while(|block| {
+        // At least one for each, so that few are looked at.
+        words += count_words(&plain_text(from_ref(*block))).max(1);
+        words < MIN_SENTENCE && own.is_some_and(|own| only_links_to(block, own))
+    });
+    &blocks[..blocks.len() - links.count()]
 }
 
 /// Whether a block is a paragraph with nothing but links to this page.
@@ -327,11 +352,12 @@ fn only_links_to(block: &Block, page: &Url) -> bool {
     let BlockKind::Paragraph { text } = &block.kind else {
         return false;
     };
-    text.iter().all(|inline| match inline {
-        Inline::Link { url, .. } => same_page(url, page),
-        Inline::Text(text) => text.trim().is_empty(),
-        _ => false,
-    })
+    text.len() <= MAX_LINKS
+        && text.iter().all(|inline| match inline {
+            Inline::Link { url, .. } => same_page(url, page),
+            Inline::Text(text) => text.trim().is_empty(),
+            _ => false,
+        })
 }
 
 /// What follows on `page` after the first place that has `line`: see `after_line`.

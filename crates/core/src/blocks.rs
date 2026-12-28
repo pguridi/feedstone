@@ -316,11 +316,27 @@ fn inlines_size(text: &Vec<Inline>) -> usize {
 
 /// How many images there are, also inside other blocks.
 pub(crate) fn count_images(blocks: &[Block]) -> usize {
+    count(blocks, |kind| matches!(kind, BlockKind::Image { .. }))
+}
+
+/// Whether there is something to look at or listen to, also inside other blocks.
+pub(crate) fn has_media(blocks: &[Block]) -> bool {
+    let is_media = |kind: &BlockKind| {
+        matches!(
+            kind,
+            BlockKind::Image { .. } | BlockKind::Video { .. } | BlockKind::Audio { .. }
+        )
+    };
+    count(blocks, is_media) > 0
+}
+
+fn count(blocks: &[Block], is_wanted: fn(&BlockKind) -> bool) -> usize {
     let count = |block: &Block| match &block.kind {
-        BlockKind::Image { .. } => 1,
-        BlockKind::Quote { blocks } | BlockKind::Collapsible { blocks, .. } => count_images(blocks),
-        BlockKind::List { items, .. } => items.iter().map(|item| count_images(item)).sum(),
-        _ => 0,
+        BlockKind::Quote { blocks } | BlockKind::Collapsible { blocks, .. } => {
+            count(blocks, is_wanted)
+        }
+        BlockKind::List { items, .. } => items.iter().map(|item| count(item, is_wanted)).sum(),
+        kind => usize::from(is_wanted(kind)),
     };
     blocks.iter().map(count).sum()
 }
