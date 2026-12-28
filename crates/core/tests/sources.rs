@@ -373,7 +373,15 @@ fn a_feed_can_say_that_it_left_out_pictures() {
 /// The text of an article by Ana, titled "Two boats", in the feed "T", with this at the end.
 fn text_with_end(end: &str) -> String {
     let html = description(&format!("<p>They sailed.</p>{end}"));
-    let tags = ["sea", "old boats", "海", "ทะเล", "linux", "windows"];
+    let tags = [
+        "sea",
+        "old boats",
+        "海",
+        "ทะเล",
+        "linux",
+        "windows",
+        "Node.js",
+    ];
     let tags: String = tags
         .iter()
         .map(|tag| format!("<category>{tag}</category>"))
@@ -408,6 +416,7 @@ fn a_last_line_that_repeats_the_tags_or_the_title_is_left_out() {
         &format!("<p>Seguir leyendo: {title}</p>"),
         &format!("<p>{title}</p>"),
         "<p><a href='/tags/sea'>#sea</a> <a href='/tags/linux'>#linux</a></p>",
+        "<p><a href='/tag/node.js?utm_source=feed'>Node.js</a></p>",
         "<p><a href='/blog/etiquetas/sea/'>sea</a> · <a href='/category/linux'>Linux</a></p>",
     ] {
         assert_eq!(text_with_end(end), "They sailed.", "{end}");
@@ -447,6 +456,15 @@ fn a_last_line_that_says_more_stays() {
         "Download: <a href='/dl/linux'>Linux</a>, <a href='/dl/win'>Windows</a>",
         "<a href='/dl/linux'>Linux</a>, <a href='/dl/win'>Windows</a>",
         "Download: <a href='/tag/linux'>Linux</a>",
+        // What stands for a link in the known lines, as ordinary text.
+        "{title}",
+        "The post {title} appeared first on {site}.",
+        &format!("The post {title} appeared first on {{site}}"),
+        // A file or a story below a tag.
+        "<a href='/tags/v2/linux.zip'>Linux</a>",
+        "<a href='/tags/linux.zip'>Linux</a>",
+        "<a href='/topics/sea/2026/12/minister-quits'>Sea</a>",
+        "<a href='/topics/sea?story=5'>Sea</a>",
         // Sentences in languages without spaces.
         "彼らは昨日<a href='/tag/海'>海</a>で亡くなった。",
         "他们昨天在<a href='/tag/海'>海</a>上遇难。",
@@ -474,23 +492,33 @@ fn a_last_line_that_says_more_stays() {
     assert_eq!(plain_text(&item.blocks), "Two boats");
 }
 
+/// Compares times, because the computer may be slow. If each link looked at the whole tag, both
+/// together would take a thousand times as long as each alone.
 #[test]
-fn many_links_in_a_last_line_are_quick() {
-    let feed = |tag: &str, end: &str| {
-        rss(&format!(
-            "<item><title>Two boats</title><link>https://site.example/boats</link>
-             <category>{tag}</category><category>sea</category>{}</item>",
-            description(&format!("<p>They sailed.</p>{end}"))
-        ))
-    };
-    let long = "a".repeat(2_000_000);
+fn many_links_in_a_last_line_do_not_multiply_a_long_tag() {
     let link = "<a href='/tag/sea'>sea</a> ";
-    for end in [
-        format!("<p>{}</p>", link.repeat(20_000)),
-        format!("<p>{link}</p>").repeat(20_000),
-    ] {
-        let feed = feed(&long, &end);
-        assert_eq!(quickly(|| only(&feed)).blocks.len(), 1);
+    let line = |links: usize| format!("<p>{}</p>", link.repeat(links));
+    let lines = |links: usize| format!("<p>{link}</p>").repeat(links);
+    let time = |tag_length: usize, end: &str| {
+        let feed = rss(&format!(
+            "<item><title>Two boats</title><link>https://site.example/boats</link>
+             <category>{}</category><category>sea</category>{}</item>",
+            "a".repeat(tag_length),
+            description(&format!("<p>They sailed.</p>{end}"))
+        ));
+        let times = (0..3).map(|_| {
+            let start = Instant::now();
+            assert_eq!(only(&feed).blocks.len(), 1);
+            start.elapsed()
+        });
+        times.min().unwrap()
+    };
+    const LONG: usize = 200_000;
+    const MANY: usize = 5_000;
+    for (one, many) in [(line(1), line(MANY)), (lines(1), lines(MANY))] {
+        let apart = time(LONG, &one) + time(1, &many);
+        let together = time(LONG, &many);
+        assert!(together < apart * 10, "{together:?}, apart {apart:?}");
     }
 }
 

@@ -20,11 +20,6 @@ const MIN_INTRODUCTION: usize = 40;
 /// Credits of photos are shorter than this.
 const MAX_CREDIT: usize = 300;
 
-/// A page may lack one line of the feed in so many. Those that were tried lacked none.
-const LINES_PER_LOST: usize = 50;
-/// Lines that it may lack at most. Each is searched for in the whole page.
-const MAX_LOST: usize = 5;
-
 /// Sentences on pages that check for bots, block the reader or send them elsewhere. `*` stands
 /// for anything.
 const NOTICES: [&str; 32] = [
@@ -143,7 +138,7 @@ pub fn more_complete(page: Extracted, feed: Extracted) -> Extracted {
 }
 
 /// Like `more_complete`, for a feed that has the whole text without some pictures. The page has to
-/// have pictures, at least as many as the feed, and nearly all lines of the feed in their order.
+/// have pictures, at least as many as the feed, and every line of the feed.
 pub(crate) fn with_pictures(page: Extracted, feed: Extracted) -> Extracted {
     let pictures = count_images(&page.blocks);
     if pictures > 0 && pictures >= count_images(&feed.blocks) && has_lines(&page.text, &feed.text) {
@@ -153,21 +148,13 @@ pub(crate) fn with_pictures(page: Extracted, feed: Extracted) -> Extracted {
     }
 }
 
-/// Whether `page` has the lines of `feed` in the same order. One in `LINES_PER_LOST` may be missing.
+/// Whether `page` has every line of `feed`, whole and in the same order. The page may be an old copy,
+/// so one other word or number counts.
 fn has_lines(page: &str, feed: &str) -> bool {
-    let page = letters(page);
-    let mut rest = page.as_str();
-    let may_miss = (feed.lines().count() / LINES_PER_LOST).min(MAX_LOST);
-    let is_missing = |line: &String| match rest.split_once(line.as_str()) {
-        Some((_, after)) => {
-            rest = after;
-            false
-        }
-        None => true,
-    };
-    let missing = feed.lines().map(letters).filter(is_missing);
-    // Stops at the first one too many.
-    missing.take(may_miss + 1).count() <= may_miss
+    let mut page = page.lines().map(letters_and_numbers);
+    let feed = feed.lines().map(letters_and_numbers);
+    feed.filter(|line| !line.is_empty())
+        .all(|line| page.any(|other| other == line))
 }
 
 /// Whether a page has a notice and almost nothing else.
@@ -203,6 +190,30 @@ fn matches(text: &str, pattern: &str) -> bool {
 pub(crate) fn letters(text: &str) -> String {
     let letters = text.chars().filter(|c| c.is_alphanumeric());
     letters.flat_map(char::to_lowercase).collect()
+}
+
+/// Like `letters`, with the signs and spaces beside digits: `1.5` is not `15`, and `-3%` not `3`.
+fn letters_and_numbers(line: &str) -> String {
+    let (mut out, mut between) = (String::new(), String::new());
+    let mut after_digit = false;
+    for c in line.trim().chars() {
+        if c.is_alphanumeric() {
+            if after_digit || c.is_numeric() {
+                out.push_str(&between);
+            }
+            between.clear();
+            out.extend(c.to_lowercase());
+            after_digit = c.is_numeric();
+        } else if !c.is_whitespace() {
+            between.push(c);
+        } else if !between.ends_with(' ') {
+            between.push(' ');
+        }
+    }
+    if after_digit {
+        out.push_str(&between);
+    }
+    out
 }
 
 // The introduction

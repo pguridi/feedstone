@@ -87,7 +87,9 @@ impl<'a> Known<'a> {
     }
 
     fn is_origin(&self, paragraph: &[Inline]) -> bool {
-        if links(paragraph).nth(MAX_ORIGIN_LINKS).is_some() {
+        // Text with braces could pass for a placeholder.
+        if links(paragraph).nth(MAX_ORIGIN_LINKS).is_some() || beside_links(paragraph).contains('{')
+        {
             return false;
         }
         let mut line = String::new();
@@ -121,9 +123,8 @@ impl<'a> Known<'a> {
 
     fn is_tags(&self, paragraph: &[Inline]) -> bool {
         let is_tag = |(url, text): (&Url, &[Inline])| {
-            same_site(url, self.link)
-                && is_tag_page(url)
-                && self.tags.contains(&letters(&inline_text(text)))
+            let tag = letters(&inline_text(text));
+            same_site(url, self.link) && self.tags.contains(&tag) && is_page_of(&tag, url)
         };
         let is_separator = |c: char| c.is_whitespace() || [',', '·', '|', '/', ':'].contains(&c);
         let beside = beside_links(paragraph).to_lowercase();
@@ -133,8 +134,18 @@ impl<'a> Known<'a> {
     }
 }
 
-fn is_tag_page(url: &Url) -> bool {
+/// Whether an address ends at a tag, and not at a file or a story below it. `tag` is only letters.
+/// Its name there may be another, such as `ai`, but a dot could be that of a file.
+fn is_page_of(tag: &str, url: &Url) -> bool {
+    let url = without_tracking(url);
     let parts = url.path_segments().into_iter().flatten();
-    let mut parts = parts.skip_while(|part| !TAG_FOLDERS.contains(part)).skip(1);
-    parts.any(|part| !part.is_empty())
+    let parts: Vec<_> = parts.filter(|part| !part.is_empty()).collect();
+    match parts[..] {
+        [.., folder, name] => {
+            TAG_FOLDERS.contains(&folder)
+                && url.query().is_none()
+                && (!name.contains('.') || letters(name) == tag)
+        }
+        _ => false,
+    }
 }

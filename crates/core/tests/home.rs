@@ -722,7 +722,9 @@ fn images(count: usize) -> Vec<Block> {
 /// Paragraphs of a long text, by their numbers.
 fn paragraphs(numbers: impl IntoIterator<Item = usize>) -> String {
     let lines = numbers.into_iter();
-    lines.map(|n| format!("Paragraph {n}, end.\n")).collect()
+    lines
+        .map(|n| format!("Paragraph {n} here, end.\n"))
+        .collect()
 }
 
 /// Saves an entry and then its page, and returns the text that is shown.
@@ -754,15 +756,13 @@ fn a_page_with_the_missing_pictures_needs_the_text_of_the_feed() {
     };
     let all = || paragraphs(0..60);
     assert_eq!(shown(0, 1, all()), "page");
-    // Spaces, line breaks and marks change on the way, and the page adds captions.
-    let page = all().replace(", end.\n", " end ") + "A caption";
+    // Spaces and marks change on the way, and the page adds captions.
+    let page = all().replace(", end.\n", ",\u{a0} “End” \nA caption\n");
     assert_eq!(shown(0, 1, page), "page");
-    assert_eq!(
-        shown(0, 1, paragraphs((0..60).filter(|n| *n != 30))),
-        "page"
-    );
 
-    // Without the end, in another order, or about something else.
+    // Without one line or the end, in another order, or about something else.
+    let page = paragraphs((0..60).filter(|n| *n != 30));
+    assert_eq!(shown(0, 1, page), "feed");
     assert_eq!(shown(0, 1, paragraphs(0..57)), "feed");
     assert_eq!(shown(0, 1, paragraphs((30..60).chain(0..30))), "feed");
     assert_eq!(shown(0, 1, paragraphs(100..200)), "feed");
@@ -772,13 +772,37 @@ fn a_page_with_the_missing_pictures_needs_the_text_of_the_feed() {
     assert_eq!(shown(0, 0, all() + "More."), "feed");
 }
 
+/// The page may be an old copy, from before a correction.
 #[test]
-fn a_short_text_without_its_pictures_has_to_be_on_the_page_whole() {
-    let mut new = item(Uuid::nil(), "a", 0);
-    new.text = paragraphs(0..5);
-    new.lacks_pictures = true;
-    let page = paragraphs(0..4) + &paragraphs(10..20);
-    assert_eq!(shown_text(new, images(1), page), "feed");
+fn a_page_with_one_other_word_does_not_replace_the_text() {
+    let shown = |feed: &str, page: &str| {
+        let text = |line: &str| paragraphs(0..100) + line + "\n" + &paragraphs(100..200);
+        let mut new = item(Uuid::nil(), "a", 0);
+        new.text = text(feed);
+        new.lacks_pictures = true;
+        shown_text(new, images(1), text(page))
+    };
+    for (feed, page) in [
+        ("Two people died.", "Twelve people died."),
+        ("2 people died", "12 people died"),
+        ("12 people died", "2 people died"),
+        ("2 people", "2,000 people"),
+        ("2 3 people", "23 people"),
+        ("1.5 million", "15 million"),
+        ("It fell by 3%", "It fell by 3"),
+        ("-3%", "3%"),
+        ("It cost $5", "It cost €5"),
+        ("Legal", "Illegal"),
+        ("Culpable", "Inculpable"),
+        ("Two people died.", "It is false that two people died."),
+        ("Correction: she was dismissed.", ""),
+    ] {
+        assert_eq!(shown(feed, page), "feed", "{feed} / {page}");
+        assert_eq!(shown(feed, feed), "page", "{feed}");
+    }
+    // Marks beside words, and the kind of a space, change on the way.
+    let feed = "“It’s 5\u{a0}% so far” – Ana";
+    assert_eq!(shown(feed, "\"It's 5 % so far\" - Ana"), "page");
 }
 
 #[test]
@@ -803,7 +827,7 @@ fn a_corrected_text_is_not_hidden_by_its_old_page() {
     let id = t.save(with_end("Twelve people died.", false));
     let article = || t.store.article(id).unwrap().unwrap();
     let load = || {
-        let text = paragraphs(0..60) + "Twelve people died. Two people died. More.";
+        let text = paragraphs(0..60) + "Twelve people died.\nTwo people died.\nMore.";
         t.load_page(id, images(1), text);
     };
     load();
@@ -814,7 +838,7 @@ fn a_corrected_text_is_not_hidden_by_its_old_page() {
     t.save(corrected);
     assert!(article().page_outdated);
     assert_eq!(article().blocks, blocks);
-    assert_eq!(article().metadata.word_count, 60 * 3 + 3);
+    assert_eq!(article().metadata.word_count, 60 * 4 + 3);
     load();
     assert_eq!(article().blocks, images(1));
 
