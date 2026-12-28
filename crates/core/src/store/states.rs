@@ -1,10 +1,16 @@
 //! What the user did with each article.
 
-use jiff::Timestamp;
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use std::cmp::Reverse;
+
+use jiff::{SignedDuration, Timestamp};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use uuid::Uuid;
 
-use super::{Id, Store, StoreError, Time, readable};
+use super::{Id, Store, StoreError, Time, merge, or_missing, readable};
+use crate::extract::metadata::{Metadata, date_of};
+
+/// What was published longer than this before its feed was added is no news.
+const NEWS: SignedDuration = SignedDuration::from_hours(7 * 24);
 
 /// When the user did each thing with an article. `None` when they did not, or undid it.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -40,6 +46,8 @@ impl Store {
     ) -> Result<(), StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Those of a story belong to the article that stands for it.
+        let id = merge::lead(&tx, id)?;
         let now = Timestamp::now();
         let mut is_damaged = false;
         let before = tx
@@ -79,6 +87,7 @@ impl Store {
                  saved_at = excluded.saved_at,
                  updated_at = excluded.updated_at,
                  device_id = excluded.device_id,
+                 is_old = is_old AND deleted_at IS NULL,
                  deleted_at = NULL",
         )?
         .execute(params![
@@ -92,4 +101,133 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+}
+
+/// Tells for each article of a document whether it is no news. Only the first one with articles after
+/// the user added the feed has such: a feed may give a false date to each post, and would else never
+/// bring news. The newest one is news whatever its date is, or a feed that is rarely written would
+/// look empty.
+pub(super) fn old_ones(
+    conn: &Connection,
+    feed: Uuid,
+    articles: &[&Metadata],
+) -> rusqlite::Result<Vec<bool>> {
+    // Missing for a feed from before this was stored.
+    let added_at: Option<Time> = conn
+        .prepare_cached("SELECT added_at FROM subscription WHERE feed_id = ?1")?
+        .query_row([Id(feed)], |row| or_missing(row, 0))
+        .optional()?
+        .flatten();
+    let Some(added_at) = added_at else {
+        return Ok(vec![false; articles.len()]);
+    };
+    let is_first = !conn
+        .prepare_cached(
+            // The newest ones first, because a feed that is added again may have many old ones.
+            "SELECT 1 FROM item JOIN article ON article.id = article_id
+             WHERE feed_id = ?1 AND first_seen >= ?2
+             ORDER BY article_id DESC",
+        )?
+        .exists(params![Id(feed), added_at])?;
+    let dates: Vec<_> = articles.iter().map(|article| date_of(article)).collect();
+    // The first one of several with the same date, or when none has a date: feeds list the newest
+    // first.
+    let newest = (0..dates.len()).min_by_key(|n| Reverse(dates[*n]));
+    let is_late = |date: Option<Timestamp>| date.is_none_or(|date| date < added_at.0 - NEWS);
+    let old = dates.iter().enumerate();
+    let old = old.map(|(n, date)| is_first && Some(n) != newest && is_late(*date));
+    Ok(old.collect())
+}
+
+/// Marks a new article as old.
+pub(super) fn mark_old(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
+    tx.prepare_cached(
+        "INSERT INTO item_state (id, article_id, is_old, updated_at, device_id)
+         VALUES (?1, ?2, 1, ?3, (SELECT id FROM device))",
+    )?
+    .execute(params![
+        Id(Uuid::now_v7()),
+        Id(article),
+        Time(Timestamp::now())
+    ])?;
+    Ok(())
+}
+
+/// Takes back that an article was read and done, because it became part of a story that the user may
+/// not know. What the user saved stays saved.
+pub(super) fn reopen(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
+    tx.prepare_cached(
+        "UPDATE item_state SET
+             read_at = NULL, done_at = NULL, updated_at = ?2, device_id = (SELECT id FROM device)
+         WHERE article_id = ?1 AND deleted_at IS NULL",
+    )?
+    .execute(params![Id(article), Time(Timestamp::now())])?;
+    Ok(())
+}
+
+/// Makes an article news when another one, which it is about to replace, was that.
+pub(super) fn keep_news(tx: &Transaction, from: Uuid, to: Uuid) -> rusqlite::Result<()> {
+    tx.prepare_cached(
+        "UPDATE item_state SET is_old = 0
+         WHERE article_id = ?2 AND is_old AND NOT EXISTS (
+             SELECT 1 FROM item_state WHERE article_id = ?1 AND is_old AND deleted_at IS NULL
+         )",
+    )?
+    .execute([Id(from), Id(to)])?;
+    Ok(())
+}
+
+/// Moves what the user did with an article to the one that stands for it now. The older time of two is
+/// kept. That one is old when all that it stands for are by themselves, so the group has to be changed
+/// before. What is left of the first one is only whether it is old.
+pub(super) fn hand_over(tx: &Transaction, from: Uuid, to: Uuid) -> rusqlite::Result<()> {
+    tx.prepare_cached(
+        "INSERT INTO item_state (
+             id, article_id, read_at, done_at, saved_at, is_old, updated_at, device_id
+         )
+         SELECT ?1, ?3, min(read_at), min(done_at), min(saved_at),
+             NOT EXISTS (
+                 SELECT 1 FROM article
+                 LEFT JOIN item_state AS own
+                     ON own.article_id = article.id AND own.deleted_at IS NULL
+                 WHERE (article.id = ?3 OR article.lead_id = ?3) AND NOT ifnull(own.is_old, 0)
+             ),
+             ?4, (SELECT id FROM device)
+         FROM item_state WHERE article_id IN (?2, ?3) AND deleted_at IS NULL
+         HAVING count(*) > 0
+         ON CONFLICT (article_id) DO UPDATE SET
+             read_at = excluded.read_at,
+             done_at = excluded.done_at,
+             saved_at = excluded.saved_at,
+             is_old = excluded.is_old,
+             updated_at = excluded.updated_at,
+             device_id = excluded.device_id,
+             deleted_at = NULL",
+    )?
+    .execute(params![
+        Id(Uuid::now_v7()),
+        Id(from),
+        Id(to),
+        Time(Timestamp::now())
+    ])?;
+    // So that the images of a saved story stay.
+    tx.prepare_cached(
+        "INSERT INTO image_use (article_id, key)
+         SELECT ?2, key FROM image_use WHERE article_id = ?1
+         ON CONFLICT DO NOTHING",
+    )?
+    .execute([Id(from), Id(to)])?;
+    clear(tx, from)
+}
+
+/// Takes back all that the user did with an article, because it belongs to another one now.
+fn clear(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
+    tx.prepare_cached(
+        "UPDATE item_state SET
+             read_at = NULL, done_at = NULL, saved_at = NULL, updated_at = ?2,
+             device_id = (SELECT id FROM device)
+         WHERE article_id = ?1 AND deleted_at IS NULL",
+    )?
+    .execute(params![Id(article), Time(Timestamp::now())])?;
+    Ok(())
 }

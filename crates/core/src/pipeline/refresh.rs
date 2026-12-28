@@ -16,7 +16,7 @@ use super::pace::Host;
 use super::subscribe::Subscriber;
 use super::{Asker, Pace, PipelineError, Turn, after, blocking, fetcher_for, has_come, successful};
 use crate::blocks::plain_text;
-use crate::extract::metadata::{Metadata, same_site, value, web_link};
+use crate::extract::metadata::{date_of, same_site, site_of};
 use crate::extract::tags::clean_tags;
 use crate::fetch::{FetchError, Fetcher, Request, Response};
 use crate::settings::{NOT_MEASURED, automatic};
@@ -628,14 +628,9 @@ pub(super) fn save_feed(
     // They describe the copy of the site that answered, and only the feed's own gets them back.
     let mut can_skip = response.final_url.origin() == link.origin();
     let mut counts = Refresh::default();
-    // Only the site, because the rest of the address may be private.
-    let origin = web_link(&response.final_url, "/");
-    let dates = parsed.items.iter().filter_map(|item| {
-        let Metadata {
-            published, updated, ..
-        } = &item.metadata;
-        value(published).or(value(updated)).map(|date| date.at)
-    });
+    let origin = site_of(&response.final_url);
+    let dates = parsed.items.iter();
+    let dates = dates.filter_map(|item| date_of(&item.metadata));
     let measured = automatic(dates, Timestamp::now());
     // A feed that is empty for a day, as some are at weekends, still posts as often as before.
     let measured = measured.or(started.interval).unwrap_or(NOT_MEASURED);

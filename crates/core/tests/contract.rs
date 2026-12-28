@@ -119,10 +119,7 @@ fn from_version_7(t: &TestStore) -> TestStore {
 #[test]
 fn a_version_7_database_keeps_everything() {
     let t = TestStore::new();
-    let feeds = ["Zeta", "alpha", "Beta"].map(|name| {
-        let link = url(&format!("https://{name}.example/feed"));
-        t.store.add_feed(&link, name, None).unwrap()
-    });
+    let feeds = ["Zeta", "alpha", "Beta"].map(|name| t.feed(name));
     t.store.set_feed_important(feeds[0], true).unwrap();
     let articles: Vec<_> = (0..30)
         .map(|n| t.created(item(feeds[n % 3], &format!("a{n}"))))
@@ -223,17 +220,18 @@ fn the_fetch_state_keeps_the_interval() {
 #[test]
 fn the_moment_a_feed_was_added_is_kept() {
     let t = TestStore::new();
+    let add = || t.new_feed("a");
     let start = Timestamp::now();
-    let feed = t.feed("a");
+    let feed = add();
     let first = t.added_at(feed).unwrap();
     assert!((start..=Timestamp::now()).contains(&first));
     // It is there already.
-    t.feed("a");
+    add();
     t.store.remove_feed(feed).unwrap();
     t.store.restore_feed(feed).unwrap();
     assert_eq!(t.added_at(feed), Some(first));
     t.store.remove_feed(feed).unwrap();
-    t.feed("a");
+    add();
     assert!(t.added_at(feed).unwrap() > first);
 }
 
@@ -551,16 +549,6 @@ fn unread_articles_are_counted_for_each_feed() {
 }
 
 // What later tasks fill. Whoever fills it removes the test of their task.
-
-#[test]
-fn until_task_5_no_articles_are_merged() {
-    let t = TestStore::new();
-    for name in ["a", "b"] {
-        t.created(item(t.feed(name), "one"));
-    }
-    assert!(!t.store.catch_up(200).unwrap());
-    assert_eq!(t.store.latest(10).unwrap().len(), 2);
-}
 
 #[test]
 fn until_task_6_the_choice_of_full_pages_changes_nothing() {
@@ -1046,7 +1034,9 @@ async fn a_refresher_fetches_what_is_due() {
     }
     let feed = |at| {
         let link = url(&server.uri()).join(at).unwrap();
-        t.store.add_feed(&link, at, None).unwrap()
+        let feed = t.store.add_feed(&link, at, None).unwrap();
+        t.never_added(feed);
+        feed
     };
     let (due, later) = (feed("/a"), feed("/b"));
     let in_an_hour = |paused| FetchState {

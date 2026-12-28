@@ -456,10 +456,11 @@ fn episode(feed: Uuid, key: &str, title: Option<&str>, day: i8) -> NewItem {
     dated(episode, day)
 }
 
-/// What the user did to an article: read, done and saved.
+/// What the user did to an article or its story: read, done and saved.
 fn done_to(t: &TestStore, article: Uuid) -> [bool; 3] {
     let sql = "SELECT read_at IS NOT NULL, done_at IS NOT NULL, saved_at IS NOT NULL
-        FROM item_state WHERE article_id = ?1";
+        FROM item_state JOIN article ON article_id = ifnull(lead_id, article.id)
+        WHERE article.id = ?1";
     let conn = t.sql();
     let row = conn.query_row(sql, [article.as_bytes()], |row| {
         Ok([row.get(0)?, row.get(1)?, row.get(2)?])
@@ -579,7 +580,11 @@ fn a_merge_carries_nothing_over_when_an_id_and_a_date_fit_several() {
 fn a_merge_carries_nothing_over_when_two_claim_one_article() {
     let t = TestStore::new();
     let (old, new) = both(&t);
-    let add = |feed: Uuid, id: &str| t.created(dated(item(feed, id), 1));
+    // Without links, or two of them would be one story already.
+    let add = |feed: Uuid, id: &str| {
+        let one = item(feed, id);
+        t.created(dated(NewItem { link: None, ..one }, 1))
+    };
     let (read, done) = (add(old, "A"), add(old, "B"));
     t.store.mark_read(read).unwrap();
     t.store.set_done(done, true).unwrap();
@@ -1375,7 +1380,7 @@ async fn two_refreshes_never_run_at_once() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_day_on_which_a_refresh_began_is_closed() {
     let mut world = World::new();
-    let feed = world.feed(rss(&["One", "Two"]), 0).await;
+    let feed = world.feed(posts(&[60, 120]), 0).await;
     let id = world.follow_working(&feed);
     world.store.set_feed_important(id, true).unwrap();
     let days = AtomicUsize::new(0);

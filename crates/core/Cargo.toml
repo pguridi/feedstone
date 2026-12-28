@@ -40,6 +40,8 @@ whatlang = "0.18"
 [dev-dependencies]
 # Tells how long the processor worked for a test, on every system.
 cpu-time = "1.0"
+# Lets a test count the steps of SQLite, which do not depend on how busy the computer is.
+rusqlite = { version = "0.44", default-features = false, features = ["hooks"] }
 tokio = { version = "1", features = ["io-util"] }
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 wiremock = "0.6"
