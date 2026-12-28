@@ -1,6 +1,8 @@
 //! Choosing the article in a page. These pages are written by hand: the scores on real pages come
 //! from `examples/score.rs`.
 
+mod around;
+
 use std::thread;
 use std::time::{Duration, Instant};
 

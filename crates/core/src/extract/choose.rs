@@ -9,7 +9,10 @@ use dom_smoothie::Readability;
 use dom_smoothie::dom_query::NodeRef;
 use url::Url;
 
+use super::around::around;
 use super::convert::{convert, convert_html};
+use super::edges::clean_edges;
+use super::metadata::{page_metadata, value};
 use super::{Document, ExtractError, NodeId, parse_page};
 use crate::blocks::{Block, BlockKind, Inline, count_images, number, plain_text};
 
@@ -17,6 +20,8 @@ use crate::blocks::{Block, BlockKind, Inline, count_images, number, plain_text};
 const SHORT_ARTICLE: usize = 300;
 /// Introductions are longer than this. Shorter pieces are dates, names and buttons.
 const MIN_INTRODUCTION: usize = 40;
+/// How many authors are looked for in the text.
+const MAX_AUTHORS: usize = 5;
 /// Credits of photos are shorter than this.
 const MAX_CREDIT: usize = 300;
 
@@ -104,8 +109,16 @@ pub enum Mode {
 /// Finds the article in a page.
 pub fn extract(html: &str, url: &Url, mode: Mode) -> Result<Extracted, ExtractError> {
     let page = parse_page(html)?;
+    let about = page_metadata(&page, url, "");
+    let mut authors = value(&about.authors).cloned().unwrap_or_default();
+    authors.truncate(MAX_AUTHORS);
     let copy = page.clone();
+    let mut left_out = HashSet::new();
     if mode == Mode::Both {
+        left_out = around(&page, url, &mut authors);
+        for id in &left_out {
+            copy.tree.remove_from_parent(id);
+        }
         separate_breaks(&copy);
     }
     let found = Readability::with_document(copy, None, None)
@@ -113,12 +126,15 @@ pub fn extract(html: &str, url: &Url, mode: Mode) -> Result<Extracted, ExtractEr
     let mut blocks = found.map_or(vec![], |article| convert_html(&article.content, url));
     if mode == Mode::Both {
         let title = page.select("title").first().text();
-        let formulas = formulas_with_hidden_parts(&page);
+        left_out.extend(formulas_with_hidden_parts(&page));
         let shown = convert(&page, url, &|id| {
-            !formulas.contains(&id) && !page.tree.get(&id).is_some_and(|node| hides(&node))
+            !left_out.contains(&id) && !page.tree.get(&id).is_some_and(|node| hides(&node))
         });
-        add_introduction(&mut blocks, shown, &title);
+        let description = value(&about.description).map_or("", String::as_str);
+        add_introduction(&mut blocks, shown, &title, description);
         drop_junk(&mut blocks);
+        let title = value(&about.title).map_or("", String::as_str);
+        clean_edges(&mut blocks, url, title, &authors);
         number(&mut blocks);
     }
     let text = plain_text(&blocks);
@@ -259,8 +275,9 @@ fn letters_and_numbers(line: &str) -> String {
 // The introduction
 
 /// Adds the paragraphs and lists between the title and the start of `article`, which
-/// `dom_smoothie` often loses. `page` is what the page shows, and `title` is its `<title>`.
-fn add_introduction(article: &mut Vec<Block>, page: Vec<Block>, title: &str) {
+/// `dom_smoothie` often loses. `page` is what the page shows, and `title` is its `<title>`. A
+/// heading there is an introduction too. The `description` of the page may also stand above the title.
+fn add_introduction(article: &mut Vec<Block>, page: Vec<Block>, title: &str, description: &str) {
     let starts = |block: &Block, first: &str| text_of(block).lines().any(|l| letters(l) == first);
     let text = plain_text(article);
     let Some(first) = text.lines().map(letters).find(|line| is_long(line)) else {
@@ -270,9 +287,9 @@ fn add_introduction(article: &mut Vec<Block>, page: Vec<Block>, title: &str) {
         return;
     };
     let title = Title::new(title);
-    let Some(heading) = page[..end].iter().rposition(|block| title.is(block)) else {
-        return;
-    };
+    let heading = page[..end].iter().rposition(|block| title.is(block));
+    let description = letters(description);
+    let describes = |block: &Block| is_long(&description) && letters_of(block) == description;
 
     let start = article.iter().position(|block| starts(block, &first));
     let before = &article[..start.unwrap_or_default()];
@@ -281,7 +298,10 @@ fn add_introduction(article: &mut Vec<Block>, page: Vec<Block>, title: &str) {
     let mut after_image = false;
     let mut all = vec![];
     let mut rest = take(article).into_iter();
-    for (place, block) in page.into_iter().enumerate().take(end).skip(heading + 1) {
+    for (place, block) in page.into_iter().enumerate().take(end) {
+        if heading.is_none_or(|heading| place <= heading) && !describes(&block) {
+            continue;
+        }
         let is_credit = after_image && is_credit(&block);
         after_image = is_credit || matches!(block.kind, BlockKind::Image { .. });
         if is_credit || !is_introduction(&block, &mut known) {
@@ -290,7 +310,13 @@ fn add_introduction(article: &mut Vec<Block>, page: Vec<Block>, title: &str) {
         while places.next_if(|before| *before < place).is_some() {
             all.extend(rest.next());
         }
-        all.push(block);
+        all.push(match block.kind {
+            BlockKind::Heading { text, .. } => Block {
+                kind: BlockKind::Paragraph { text },
+                ..block
+            },
+            _ => block,
+        });
     }
     all.extend(rest);
     *article = all;
@@ -326,7 +352,7 @@ fn places(blocks: &[Block], page: &[Block]) -> Vec<usize> {
 fn is_introduction(block: &Block, known: &mut HashSet<String>) -> bool {
     if !matches!(
         block.kind,
-        BlockKind::Paragraph { .. } | BlockKind::List { .. }
+        BlockKind::Paragraph { .. } | BlockKind::List { .. } | BlockKind::Heading { .. }
     ) {
         return false;
     }

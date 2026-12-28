@@ -1,8 +1,10 @@
 //! Turns hostile pages into blocks, plain text, metadata and tags.
 
+mod around;
 pub mod choose;
 pub mod convert;
 pub(crate) mod date;
+mod edges;
 pub mod metadata;
 mod nesting;
 mod scan;
