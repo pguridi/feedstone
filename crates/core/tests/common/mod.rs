@@ -278,16 +278,19 @@ pub fn url(link: &str) -> Url {
     Url::parse(link).unwrap()
 }
 
+#[allow(dead_code, reason = "not every test uses it")]
 pub fn sourced<T>(value: T, origin: Origin) -> Option<Sourced<T>> {
     Some(Sourced { value, origin })
 }
 
+#[allow(dead_code, reason = "not every test uses it")]
 pub fn paragraph(text: String) -> Vec<Block> {
     let text = vec![Inline::Text(text)];
     let kind = BlockKind::Paragraph { text };
     vec![Block { id: 0, kind }]
 }
 
+#[allow(dead_code, reason = "not every test uses it")]
 /// An item with a title and a paragraph, whose link is made from its key.
 pub fn item(feed_id: Uuid, key: &str) -> NewItem {
     let blocks = paragraph(format!("Text of {key}"));

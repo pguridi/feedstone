@@ -1,7 +1,8 @@
 //! Checks the feeds of the catalogue, with the fetcher and the readers of the app.
 //!
 //! - `cargo run -p feedstone-core --example catalogue -- check [OPTIONS]`: asks each feed, and says
-//!   which died, moved or stopped.
+//!   which died, moved or stopped. Unless too many failed, it writes the day to `checked.txt`: the app
+//!   then shows again what had stopped there before.
 //!   - `--report FILE`: writes that as Markdown.
 //!   - `--history FILE`: remembers on which days a feed failed. Needed for the next one.
 //!   - `--remove-after DAYS`: takes a feed out of the catalogue once it failed on so many different
@@ -16,7 +17,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::error::Error;
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -32,6 +33,7 @@ use tokio::task::JoinSet;
 use url::Url;
 
 const CATALOGUE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/starter/catalogue.json");
+const CHECKED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/starter/checked.txt");
 /// How many hosts are asked at the same time.
 const AT_ONCE: usize = 32;
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -315,6 +317,8 @@ async fn check(options: Options) -> Result<(), Failure> {
         std::fs::write(file, serde_json::to_string_pretty(&history)? + "\n")?;
     }
 
+    note_day(Path::new(CHECKED), &today, counts)?;
+
     let report = report(&checked, &removed, &today, counts);
     match options.report {
         Some(file) => std::fs::write(file, report)?,
@@ -328,6 +332,14 @@ async fn check(options: Options) -> Result<(), Failure> {
     );
     if !counts {
         return Err("more than a quarter of the feeds failed".into());
+    }
+    Ok(())
+}
+
+/// Remembers the day of a check, unless it says more about our network than about the feeds.
+fn note_day(file: &Path, today: &str, counts: bool) -> std::io::Result<()> {
+    if counts {
+        std::fs::write(file, format!("{today}\n"))?;
     }
     Ok(())
 }
@@ -766,6 +778,19 @@ mod tests {
         for text in [feeds.clone(), feeds.replace('\n', "\r\n")] {
             assert_eq!(without(&text, &ids(&[])).unwrap(), feeds);
         }
+    }
+
+    #[test]
+    fn only_a_check_that_counts_is_noted() {
+        let file = std::env::temp_dir().join(format!("feedstone-checked-{}", std::process::id()));
+        std::fs::write(&file, "2026-12-01\n").unwrap();
+        note_day(&file, "2026-12-08", false).unwrap();
+        let after_a_bad_day = std::fs::read_to_string(&file).unwrap();
+        note_day(&file, "2026-12-15", true).unwrap();
+        let after_a_good_day = std::fs::read_to_string(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(after_a_bad_day, "2026-12-01\n");
+        assert_eq!(after_a_good_day, "2026-12-15\n");
     }
 
     #[test]

@@ -1,0 +1,199 @@
+//! The catalogue, through the commands. Its feeds are real, so nothing here may reach a network.
+
+mod common;
+
+use common::{Setup, item, rss, wait};
+use feedstone_core::{catalogue, store::FetchState};
+use jiff::SignedDuration;
+use serde_json::{Value, json};
+
+fn catalogue_of(setup: &Setup) -> Value {
+    setup.call("catalogue", json!({})).unwrap()
+}
+
+fn feed<'a>(catalogue: &'a Value, id: &str) -> Option<&'a Value> {
+    let mut feeds = catalogue["feeds"].as_array().unwrap().iter();
+    feeds.find(|feed| feed["id"] == id)
+}
+
+fn follow(setup: &Setup, ids: &[&str]) -> Value {
+    setup
+        .call("follow_catalogue", json!({ "ids": ids }))
+        .unwrap()
+}
+
+fn suggestions(catalogue: &Value) -> &Vec<Value> {
+    catalogue["suggestions"].as_array().unwrap()
+}
+
+/// Follows a feed without the app, so that nothing is asked.
+fn store_feed(setup: &Setup, link: &str) -> String {
+    let feed = setup.store().add_feed(&link.parse().unwrap(), "Mine", None);
+    feed.unwrap().to_string()
+}
+
+fn save(setup: &Setup, changes: Value) {
+    let mut settings = setup.call("settings", json!({})).unwrap();
+    for (name, value) in changes.as_object().unwrap() {
+        settings[name] = value.clone();
+    }
+    setup
+        .call("save_settings", json!({ "settings": settings }))
+        .unwrap();
+}
+
+#[test]
+fn it_has_every_topic_and_feed_without_an_address() {
+    let setup = Setup::offline();
+    let answer = catalogue_of(&setup);
+    let count = |list: &str| answer[list].as_array().unwrap().len();
+    assert_eq!(count("topics"), catalogue::topics().len());
+    assert_eq!(count("feeds"), catalogue::feeds().len());
+    assert_eq!(
+        feed(&answer, "lwn").unwrap(),
+        &json!({
+            "id": "lwn",
+            "title": "LWN.net",
+            "host": "lwn.net",
+            "description": {
+                "en": "Detailed reporting on the Linux kernel and free software",
+                "es": "Información detallada sobre el núcleo Linux y el software libre",
+                "pt": "Reportagem detalhada sobre o kernel Linux e o software livre",
+            },
+            "topics": ["linux", "open_source"],
+            "language": "en",
+            "country": "US",
+            "kind": "newspaper",
+            "rhythm": "many_daily",
+            "text": "whole",
+            "firstRun": true,
+            "followed": null,
+        })
+    );
+    assert_eq!(answer["topics"][1]["parent"], "news");
+    assert!(!answer.to_string().contains("://"));
+    // Nothing is followed yet.
+    assert!(suggestions(&answer).is_empty());
+}
+
+#[test]
+fn opening_the_catalogue_asks_nobody() {
+    let setup = Setup::new();
+    setup.add("/feed", &rss("Pier", &item("Light", "", "Text")));
+    let lwn = store_feed(&setup, "https://lwn.net/headlines/rss");
+    let requests = || wait(setup.server.received_requests()).unwrap().len();
+    let feeds = || setup.call("feeds", json!({})).unwrap();
+    let (asked, changes, before) = (requests(), setup.changes(), feeds());
+    for _ in 0..3 {
+        assert_eq!(
+            feed(&catalogue_of(&setup), "lwn").unwrap()["followed"],
+            json!(lwn)
+        );
+    }
+    // A feed that was asked would have an error by now, or another state.
+    assert_eq!(
+        (requests(), setup.changes(), feeds()),
+        (asked, changes, before)
+    );
+}
+
+#[test]
+fn follow_adds_at_the_top_level_and_answers_before_any_request() {
+    let setup = Setup::offline();
+    let unknown = ["nonsense", "", "../x", "https://lwn.net/headlines/rss"];
+    let before = setup.changes();
+    assert_eq!(follow(&setup, &unknown), json!(0));
+    assert_eq!(setup.changes(), before, "nothing is new");
+
+    let ids = [&["lwn", "xataka", "lwn"][..], &unknown].concat();
+    assert_eq!(follow(&setup, &ids), json!(2));
+    let tree = setup.call("folders", json!({})).unwrap();
+    let tree = tree.as_array().unwrap();
+    assert_eq!(tree.len(), 2);
+    assert!(tree.iter().all(|node| node["type"] == "feed"));
+    let answer = catalogue_of(&setup);
+    let known: Vec<_> = tree.iter().map(|node| &node["feedId"]).collect();
+    for id in ["lwn", "xataka"] {
+        assert!(
+            known.contains(&&feed(&answer, id).unwrap()["followed"]),
+            "{id}"
+        );
+    }
+    assert_eq!(follow(&setup, &["lwn"; 10_000]), json!(0));
+}
+
+#[test]
+fn another_spelling_is_not_followed_twice() {
+    let setup = Setup::offline();
+    store_feed(&setup, "http://www.lwn.net/headlines/rss/");
+    assert_eq!(follow(&setup, &["lwn"]), json!(0));
+    assert_eq!(
+        setup
+            .call("feeds", json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn a_feed_that_stopped_and_was_removed_is_left_out() {
+    let setup = Setup::offline();
+    let id = store_feed(&setup, "https://lwn.net/headlines/rss");
+    let state = FetchState {
+        stopped_at: Some(catalogue::checked() + SignedDuration::from_secs(1)),
+        ..FetchState::default()
+    };
+    let store = setup.store();
+    store.set_fetch_state(id.parse().unwrap(), &state).unwrap();
+    assert_eq!(
+        feed(&catalogue_of(&setup), "lwn").unwrap()["followed"],
+        json!(id)
+    );
+    store.remove_feed(id.parse().unwrap()).unwrap();
+    let answer = catalogue_of(&setup);
+    assert_eq!(feed(&answer, "lwn"), None);
+    let others = answer["feeds"].as_array().unwrap().len();
+    assert_eq!(others, catalogue::feeds().len() - 1);
+}
+
+#[test]
+fn suggestions_name_the_followed_feeds_and_keep_to_the_languages() {
+    let setup = Setup::offline();
+    let lwn = store_feed(&setup, "https://lwn.net/headlines/rss");
+    for (changes, language) in [
+        (json!({ "reading": ["pt"] }), "pt"),
+        // Until the user chooses, it is the language of the app.
+        (json!({ "reading": [], "language": "es" }), "es"),
+        (json!({ "reading": ["en"], "language": "es" }), "en"),
+    ] {
+        save(&setup, changes);
+        let answer = catalogue_of(&setup);
+        // With one feed followed, some languages have only two that fit, with its own main topic.
+        assert!(suggestions(&answer).len() >= 2, "{language}");
+        for one in suggestions(&answer) {
+            let suggested = feed(&answer, one["id"].as_str().unwrap()).unwrap();
+            assert_eq!(suggested["language"], language, "{one}");
+            assert_eq!(suggested["followed"], json!(null), "{one}");
+            assert_eq!(one["because"], json!([lwn]));
+        }
+    }
+}
+
+/// Its site tells what the user likes, and that is all that leaves Rust.
+#[test]
+fn a_private_feed_with_a_token_never_reaches_the_answer() {
+    let setup = Setup::offline();
+    save(&setup, json!({ "reading": ["en"] }));
+    let link = "https://me:PASSWORD@lwn.net/headlines/mine?token=SECRET#HASH";
+    let mine = store_feed(&setup, link);
+    let answer = catalogue_of(&setup);
+    assert_eq!(feed(&answer, "lwn").unwrap()["followed"], json!(null));
+    assert_eq!(suggestions(&answer)[0]["because"], json!([mine]));
+    let text = answer.to_string();
+    for secret in ["PASSWORD", "SECRET", "HASH", "://", "token="] {
+        assert!(!text.contains(secret), "{secret}");
+    }
+}

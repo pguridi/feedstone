@@ -42,6 +42,7 @@ pub use articles::{
     Article, ArticleSource, ArticleSummary, Comment, ContentSource, FeedVersion, NewItem, NewPage,
     Saved, normalize_link,
 };
+pub use catalogue::Mark;
 pub use counts::Unread;
 pub(crate) use feeds::shown_site;
 pub use feeds::{Failing, Feed, FeedError, FeedInfo, FeedOptions, FetchState, Stopped};

@@ -1,21 +1,28 @@
 //! The catalogue: feeds by topic, for browsing and for suggestions. `docs/catalogue.md` says how it
 //! is made, and `examples/catalogue.rs` checks that its feeds still answer.
 
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use jiff::SignedDuration;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+use crate::extract::metadata::{owner_key, page_key};
 use crate::settings::ReadingLanguage;
 
 /// The file with the feeds, one on each line, so that a line can be removed alone.
 pub const FEEDS: &str = include_str!("starter/catalogue.json");
 /// The file with the topics, in the order in which they are shown.
 pub const TOPICS: &str = include_str!("starter/topics.json");
+/// The file with the day of the last check of all feeds, which `examples/catalogue.rs` writes.
+const CHECKED: &str = include_str!("starter/checked.txt");
 
 /// A short text in each language of the app.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct Texts {
     pub en: String,
@@ -58,7 +65,8 @@ pub struct CatalogueFeed {
     pub origin: ListOrigin,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     /// Also news agencies, broadcasters and news sites that were never printed.
@@ -75,6 +83,7 @@ pub enum Kind {
 
 /// How often a feed posts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Rhythm {
     ManyDaily,
@@ -111,6 +120,7 @@ impl Rhythm {
 
 /// How much of an article the feed itself has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum TextLength {
     Whole,
@@ -141,4 +151,66 @@ pub fn feeds() -> &'static [CatalogueFeed] {
 /// All topics. Each one stands behind its parent.
 pub fn topics() -> &'static [Topic] {
     &PARSED_TOPICS
+}
+
+/// The start of the day on which the project last asked all feeds. Whatever is still in the
+/// catalogue then worked, or had not failed for long.
+pub fn checked() -> Timestamp {
+    static DAY: LazyLock<Timestamp> = LazyLock::new(|| start_of(CHECKED));
+    *DAY
+}
+
+fn start_of(day: &str) -> Timestamp {
+    // Git on Windows may end the line with \r\n.
+    let day: Date = day.trim().parse().expect("a test reads the file");
+    let start = day
+        .to_zoned_datetime(TimeZone::UTC)
+        .expect("a test reads the file");
+    start.timestamp()
+}
+
+/// The feed with this address, in any spelling that `page_key` takes for the same.
+pub(crate) fn at_address(url: &Url) -> Option<&'static CatalogueFeed> {
+    static BY_PAGE: LazyLock<HashMap<String, &CatalogueFeed>> = LazyLock::new(|| {
+        feeds()
+            .iter()
+            .map(|feed| (page_key(&feed.url), feed))
+            .collect()
+    });
+    BY_PAGE.get(&page_key(url)).copied()
+}
+
+/// The feeds of the site that a link is on, in their order.
+pub fn of_site(url: &Url) -> &'static [&'static CatalogueFeed] {
+    static BY_SITE: LazyLock<HashMap<String, Vec<&CatalogueFeed>>> = LazyLock::new(|| {
+        let mut sites: HashMap<_, Vec<_>> = HashMap::new();
+        for feed in feeds() {
+            if let Some(site) = owner_key(&feed.site) {
+                sites.entry(site).or_default().push(feed);
+            }
+        }
+        sites
+    });
+    let feeds = owner_key(url).and_then(|site| BY_SITE.get(&site));
+    feeds.map(Vec::as_slice).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_day_of_the_check_may_end_like_on_windows() {
+        let start = "2026-12-28T00:00:00Z".parse().unwrap();
+        for text in ["2026-12-28", "2026-12-28\n", "2026-12-28\r\n"] {
+            assert_eq!(start_of(text), start, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn no_two_feeds_have_the_same_page() {
+        for feed in feeds() {
+            assert_eq!(at_address(&feed.url), Some(feed));
+        }
+    }
 }

@@ -39,7 +39,7 @@ Only take a list under a licence that fits AGPL-3.0-or-later, and add it here. D
 cargo run -p feedstone-core --example catalogue -- check --report report.md
 ```
 
-It asks each feed once, one at a time for each host, and says which are dead, stopped or moved, which refused to answer, and which post differently from what the file says. It changes nothing. When more than a quarter fails, it ends with an error.
+It asks each feed once, one at a time for each host, and says which are dead, stopped or moved, which refused to answer, and which post differently from what the file says. Unless more than a quarter fails, which ends with an error, it writes the day to `crates/core/src/starter/checked.txt`. The app hides a feed that stopped on somebody's computer and was removed there until a version with a newer day comes. The check changes nothing else.
 
 One bad day proves nothing. With `--history days.json` it remembers on which days a feed failed, and with `--remove-after 3` it removes the feeds that failed on three different days with no good answer between them. When more than a quarter fails at once, the network is the likely reason, and nothing is remembered or removed. A refusal (401, 403, 429 or an error of the server) never counts: many sites refuse the computers of a data centre and answer everybody else. Somebody still reads the change: the tests fail when a topic runs out of feeds in a language.
 

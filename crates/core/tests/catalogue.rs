@@ -4,13 +4,13 @@
 use std::collections::{BTreeMap, HashSet};
 
 use feedstone_core::catalogue::{
-    CatalogueFeed, FEEDS, Rhythm, TOPICS, Texts, Topic, feeds, topics,
+    CatalogueFeed, FEEDS, Rhythm, TOPICS, Texts, Topic, checked, feeds, topics,
 };
 use feedstone_core::settings::ReadingLanguage;
 use feedstone_core::sources::{Resolution, Sources, looks_private};
 use feedstone_core::starter;
 use feedstone_core::store::normalize_link;
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 use url::Url;
 
 const LANGUAGES: [ReadingLanguage; 3] = [
@@ -134,7 +134,7 @@ fn each_feed_is_there_once_and_has_known_topics() {
     let topics = first_levels();
     let countries: HashSet<_> = COUNTRIES.split_whitespace().collect();
     let mut places = HashSet::new();
-    let (mut ids, mut titles, mut addresses) = (HashSet::new(), HashSet::new(), HashSet::new());
+    let (mut ids, mut titles) = (HashSet::new(), HashSet::new());
     for feed in feeds() {
         assert!(is_id(&feed.id), "{}", feed.id);
         assert_line(&feed.title, 60, &feed.id);
@@ -153,17 +153,10 @@ fn each_feed_is_there_once_and_has_known_topics() {
         if let Some(country) = &feed.country {
             assert!(countries.contains(&**country), "{}: {country}", feed.id);
         }
-        // Probably the same feed at another address of the site.
+        // Probably the same feed at another address of the site. A test of `catalogue.rs` finds one with
+        // the same address.
         let place = (&feed.site, feed.language, main);
         assert!(places.insert(place), "{} is there twice", feed.site);
-        // The same feed behind another way to write its address.
-        let address = feed.url.as_str().trim_start_matches("https://");
-        let address = address.trim_start_matches("www.").trim_end_matches('/');
-        assert!(
-            addresses.insert(address.to_owned()),
-            "{} is there twice",
-            feed.url
-        );
         assert!(
             titles.insert(feed.title.clone()),
             "{} is there twice",
@@ -279,4 +272,15 @@ fn each_feed_has_its_own_line() {
     let parse = |line: &str| serde_json::from_str::<CatalogueFeed>(line.trim_end_matches(','));
     let read: Vec<_> = lines.map(|line| parse(line).unwrap()).collect();
     assert_eq!(read, feeds());
+}
+
+/// `examples/catalogue.rs` writes it. With a day in the future, a feed that stops would never be hidden.
+#[test]
+fn the_last_check_was_on_a_day_that_has_come() {
+    let first: Timestamp = "2026-12-28T00:00:00Z".parse().unwrap();
+    assert!(
+        (first..=Timestamp::now()).contains(&checked()),
+        "{}",
+        checked()
+    );
 }

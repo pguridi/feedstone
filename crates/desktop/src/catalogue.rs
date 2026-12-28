@@ -1,19 +1,106 @@
-//! The catalogue as the UI gets it, and following its feeds.
+//! The catalogue as the UI gets it, and following its feeds. Only following asks a site.
 
-use std::sync::Arc;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
+
+use feedstone_core::{
+    catalogue::{feeds, topics},
+    settings::{ReadingLanguage, Settings},
+    store::Mark,
+    suggest::suggest,
+};
+use jiff::Timestamp;
 
 use crate::{
-    api::{Catalogue, ErrorCode},
+    api::{Catalogue, CatalogueFeed, CatalogueTopic, ErrorCode, Suggestion},
     backend::Backend,
+    moving::unnamed,
+    texts,
 };
+
+const WEEK: i64 = 7 * 24 * 60 * 60;
 
 impl Backend {
     pub fn catalogue(&self) -> Result<Catalogue, ErrorCode> {
-        Ok(Catalogue::default())
+        let marks = self.store.catalogue_marks()?;
+        let reading = reading(self.store.settings()?);
+        let topics = topics().iter().map(|topic| CatalogueTopic {
+            id: &topic.id,
+            parent: topic.parent.as_deref(),
+            name: &topic.name,
+        });
+        let shown = feeds()
+            .iter()
+            .map(|feed| (feed, marks.get(&*feed.id)))
+            .filter(|(_, mark)| !matches!(mark, Some(Mark::Hidden)));
+        let feeds = shown.map(|(feed, mark)| CatalogueFeed {
+            id: &feed.id,
+            title: &feed.title,
+            host: feed.site.host_str().unwrap_or_default(),
+            description: &feed.description,
+            topics: &feed.topics,
+            language: feed.language,
+            country: feed.country.as_deref(),
+            kind: feed.kind,
+            rhythm: feed.rhythm,
+            text: feed.text,
+            first_run: feed.first_run,
+            followed: match mark {
+                Some(Mark::Followed(id)) => Some(id.to_string()),
+                _ => None,
+            },
+        });
+        Ok(Catalogue {
+            topics: topics.collect(),
+            feeds: feeds.collect(),
+            suggestions: suggestions(&marks, &reading),
+        })
     }
 
     /// Follows these feeds at the top level, and tells how many are new. Unknown IDs are left out.
-    pub fn follow_catalogue(self: &Arc<Self>, _ids: &[String]) -> Result<u32, ErrorCode> {
-        Ok(0)
+    pub fn follow_catalogue(self: &Arc<Self>, ids: &[String]) -> Result<u32, ErrorCode> {
+        let ids: HashSet<_> = ids.iter().map(String::as_str).collect();
+        let marks = self.store.catalogue_marks()?;
+        let new: Vec<_> = feeds()
+            .iter()
+            .filter(|feed| ids.contains(&*feed.id))
+            // Its address may be stored in another spelling, which would make it a second feed.
+            .filter(|feed| !matches!(marks.get(&*feed.id), Some(Mark::Followed(_))))
+            .map(|feed| unnamed(&feed.url))
+            .collect();
+        if new.is_empty() {
+            return Ok(0);
+        }
+        Ok(self.add_all(&new)?.added)
     }
+}
+
+/// The languages that the user reads, or else that of the app, which is also what Discover shows at
+/// first.
+fn reading(settings: Settings) -> Vec<ReadingLanguage> {
+    if !settings.reading.is_empty() {
+        return settings.reading;
+    }
+    vec![match texts::current(settings.language) {
+        "es" => ReadingLanguage::Es,
+        "pt" => ReadingLanguage::Pt,
+        _ => ReadingLanguage::En,
+    }]
+}
+
+fn suggestions(marks: &HashMap<&str, Mark>, reading: &[ReadingLanguage]) -> Vec<Suggestion> {
+    let ids = marks.keys().copied();
+    let (followed, hidden) = ids.partition(|id| marks[id].feed().is_some());
+    let week = Timestamp::now().as_second().div_euclid(WEEK);
+    let found = suggest(feeds(), &followed, &hidden, reading, week);
+    let because = |id| Some(marks.get(id)?.feed()?.to_string());
+    found
+        .into_iter()
+        .map(|one| Suggestion {
+            id: one.id,
+            because: one.because.into_iter().filter_map(because).collect(),
+        })
+        .collect()
 }
