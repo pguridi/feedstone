@@ -156,7 +156,7 @@ ready: string | null, };
 
 export type UpdateError = "offline" | "unavailable" | "refused" | "not_installed";
 
-export type PageError = ErrorCode | "home_page" | "other_page" | "not_a_page" | "unusable";
+export type PageError = ErrorCode | "home_page" | "other_page" | "not_a_page" | "subscribers_only" | "unusable";
 
 export type Block = { 
 /**

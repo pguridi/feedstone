@@ -281,7 +281,7 @@ impl Store {
 
     fn save_one(&self, item: NewItem, has_twin: bool, own: &[&Url]) -> Result<Saved, StoreError> {
         let feed = Id(item.feed_id);
-        let is_own = |link: &Url| own.iter().any(|own| is_address_of(link, own));
+        let is_own = |link: &Url| own.iter().any(|own| super::is_spelling_of(link, own));
         let link = item.link.as_ref().filter(|link| !is_own(link));
         let link = link.map(Url::as_str);
         let story = Story::of(&item);

@@ -215,11 +215,15 @@ fn being_offline_is_no_failure_of_a_feed() {
 fn a_dead_feed_waits_longer_each_time_also_when_only_it_is_due() {
     let (setup, states) = feeds(&["/dead", "/alive"]);
     setup.serve("/dead", unreachable());
+    let late =
+        ResponseTemplate::new(200).set_body_string(rss("/alive", &item("/alive", "", "Text")));
+    setup.serve("/alive", late.set_delay(Duration::from_millis(500)));
     setup.call("refresh", json!({})).unwrap();
     // Feeds are in the order in which they were added.
     let dead = setup.store().feeds().unwrap()[0].id;
     assert_eq!(states(&setup)[0].failures, 1);
-    assert_eq!(minutes_left(&states(&setup)[0]), 30);
+    // It failed before any feed was reached, so it gets one early try.
+    assert_eq!(minutes_left(&states(&setup)[0]), 5);
 
     let state = FetchState {
         next_at: None,
@@ -232,8 +236,8 @@ fn a_dead_feed_waits_longer_each_time_also_when_only_it_is_due() {
     until("the refresh ends", || {
         minutes_left(&states(&setup)[0]) == 60
     });
-    // The other one was asked only to find out whether this computer is offline.
-    assert_eq!(setup.hits("/alive"), before + 1);
+    // The other one was reached a moment ago, so nobody has to ask it whether this computer is online.
+    assert_eq!(setup.hits("/alive"), before);
     assert_eq!(states(&setup)[1].failures, 0);
 }
 

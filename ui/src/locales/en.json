@@ -158,6 +158,7 @@
       "home_page": "The full article is missing: the site showed its home page instead.",
       "other_page": "The full article is missing: the site showed another page instead, perhaps one to sign in.",
       "not_a_page": "The link leads to a file, such as a PDF. Open the original to see it.",
+      "subscribers_only": "The full article is only for subscribers of the site.",
       "other": "The full article could not be loaded."
     },
     "picturesError": {
@@ -169,6 +170,7 @@
       "other_page": "The pictures of this article could not be loaded: the site showed another page instead, perhaps one to sign in.",
       "not_a_page": "The pictures of this article could not be loaded: the link leads to a file, such as a PDF.",
       "unusable": "The pictures of this article could not be loaded: its page has none that fit this text.",
+      "subscribers_only": "The pictures of this article could not be loaded: its page is only for subscribers of the site.",
       "other": "The pictures of this article could not be loaded."
     },
     "olderVersion": "This may be an older version: the newest one could not be loaded.",

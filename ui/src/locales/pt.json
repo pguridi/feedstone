@@ -162,6 +162,7 @@
       "home_page": "Falta o artigo completo: o site mostrou a página inicial no lugar dele.",
       "other_page": "Falta o artigo completo: o site mostrou outra página, talvez uma para entrar na conta.",
       "not_a_page": "O link leva a um arquivo, como um PDF. Abra o original para vê-lo.",
+      "subscribers_only": "O artigo completo é só para assinantes do site.",
       "other": "Não foi possível carregar o artigo completo."
     },
     "picturesError": {
@@ -173,6 +174,7 @@
       "other_page": "Não foi possível carregar as imagens deste artigo: o site mostrou outra página, talvez uma para entrar na conta.",
       "not_a_page": "Não foi possível carregar as imagens deste artigo: o link leva a um arquivo, como um PDF.",
       "unusable": "Não foi possível carregar as imagens deste artigo: a página dele não tem nenhuma que corresponda a este texto.",
+      "subscribers_only": "Não foi possível carregar as imagens deste artigo: a página dele é só para assinantes do site.",
       "other": "Não foi possível carregar as imagens deste artigo."
     },
     "olderVersion": "Esta pode ser uma versão anterior: não foi possível carregar a mais nova.",

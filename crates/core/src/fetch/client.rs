@@ -302,7 +302,7 @@ fn wait(value: &str) -> Option<Duration> {
 /// Turns bytes into text. A byte order mark wins, then the header, then an XML declaration, then
 /// a `meta` tag unless the content type is XML or JSON. Without any, XML and JSON are UTF-8, and
 /// other text is guessed.
-fn decode(body: &[u8], content_type: Option<&str>) -> String {
+pub(crate) fn decode(body: &[u8], content_type: Option<&str>) -> String {
     let content_type = content_type.unwrap_or_default().to_ascii_lowercase();
     let start = &body[..body.len().min(ENCODING_SEARCH_BYTES)];
     let start = String::from_utf8_lossy(start).to_ascii_lowercase();
