@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** proposed on 2026-12-28, waits for the owner. The owner decided only what "Decided by the owner" says. Work starts when the plan is approved and what "Order and ownership" names is in `develop`.
+**Status:** approved by the owner on 2026-12-28, with all six recommendations. The additions to `docs/security.md` are not approved yet. Work starts when what "Order and ownership" names is in `develop`.
 
 **Goal:** When a site changes or cuts an article, the text from before stays. The reader says that there was an update, shows what changed, and switches between the versions.
 
@@ -25,7 +25,7 @@
 
 On 2026-12-28: earlier versions of an article are kept when a newer one changes or removes text. One can see that there were updates, see the differences, and switch between the versions.
 
-## Questions for the owner
+## Questions for the owner, all answered as recommended
 
 1. **Should a saved article go on showing the text that you saved?** A quiet line says that there is a newer one, with "Show the newest". *Recommended: yes.* Today a correction of the site's own replaces a saved text, if it is at least half as long.
 2. **If the newest text of an article that is not saved has lost more than half, should the fuller one stay in place, with a line that says so?** *Recommended: yes.* Such a text is mostly a cut feed or a login page.
@@ -226,7 +226,7 @@ Variant A. Nothing is there for an article with one version.
 | Choice | Taken **[call]** | Otherwise |
 |---|---|---|
 | A change of only the author | No version | None was seen in the measurement. The old versions still have their authors |
-| Half of the length | As today's rule | The owner has not confirmed it yet: question 2 |
+| Half of the length | As today's rule | Confirmed by the owner: question 2 |
 | Pairing lines from a third of common words | One third | Task 3 looks at the real pairs of the measurement and may change it |
 | When the first text was seen, for articles from before | `article.first_seen` | For a text that was replaced before Part A, the first one is lost, and "First" means the first that is kept |
 
@@ -257,19 +257,19 @@ Variant A. Nothing is there for an article with one version.
 | Task | Owns | Together with Discover? |
 |---|---|---|
 | 1 What counts | new `crates/core/src/changes.rs` | Yes, at any time |
-| 2 Keep versions | new `store/versions.rs` and `store/sql/014_versions.sql`; `store/articles.rs`, `store/states.rs`, `store/migrations.rs` | Yes, except for the number of the migration. After 1d Task 1. **Not** beside Task 1 of images, which changes `store/articles.rs` too |
+| 2 Keep versions | new `store/versions.rs` and `store/sql/013_versions.sql`; `store/articles.rs`, `store/states.rs`, `store/migrations.rs` | Yes, except for the number of the migration. After 1d Task 1. **Not** beside Task 1 of images, which changes `store/articles.rs` too |
 | 3 Compare | `changes.rs` | Yes |
 | 4 What is shown | `store/{versions,articles,merge,states}.rs`, `pipeline/page.rs` | Yes. Not beside images Task 1 |
 | 5 Commands | `desktop/src/{backend,commands}.rs`, the generated types | One at a time with other tasks that add commands |
 | 6 Reader | `ui/src/reader/`, the translation files | After 1d Task 7. The translation files are shared: merge often |
 | 7 The whole app | docs, and what is found | Alone |
 
-**The migration** is 014, after Discover (012) and images (013). Migrations have no gaps, so if Part A lands first it takes the next free number, and the others move up. Recommended: land Part A right after 1d.
+**The migration** is 013, after Discover (012). Part A lands before Task 1 of images, whose migration becomes 014. Migrations have no gaps.
 
 ## Contracts
 
 ```sql
--- 014_versions.sql
+-- 013_versions.sql
 -- When this device first saw the text that is shown.
 ALTER TABLE article_content ADD COLUMN seen_at TEXT;
 UPDATE article_content SET seen_at = (SELECT first_seen FROM article WHERE id = article_id);
@@ -371,7 +371,7 @@ Each command takes the article **and** the version. A version that is not in the
 
 ### Task 2: Keep the text that is replaced
 
-**Files:** create `store/versions.rs`, `store/sql/014_versions.sql`; change `store/articles.rs` (`save_one`, `save_page`, `save_version`, `count_new_content`), `store/states.rs` (`mark_read`), `store/migrations.rs`, `Cargo.toml` (`flate2`).
+**Files:** create `store/versions.rs`, `store/sql/013_versions.sql`; change `store/articles.rs` (`save_one`, `save_page`, `save_version`, `count_new_content`), `store/states.rs` (`mark_read`), `store/migrations.rs`, `Cargo.toml` (`flate2`).
 
 All of today's rules for what is shown stay. Texts that they refuse today are kept too: the page that `keeps_saved_page` refuses, and the shorter one that `keep_longer_text` drops.
 
@@ -432,7 +432,7 @@ Waits for the answers to questions 1 and 2.
 
 **Files:** create `ui/src/reader/{Versions,Comparison}.tsx` with tests; change `Reader.tsx`, `Article.tsx`, the three translation files, the colours of the themes.
 
-Follow the mockup, variant A unless the owner chose B.
+Follow the mockup, variant A.
 
 - [ ] Failing tests: `nothing for one version`, `the line, the menu and its notes`, `an old version has a bar and no Save`, `a waiting version has a line with its reason`, `Show the newest`, `next and previous move the focus and stop at the ends`, `unchanged paragraphs fold and unfold`, `Escape closes one thing at a time`, `too little in common`, `the place in the text is kept`.
 - [ ] For screen readers: the names of the groups, the hidden words, and that `<del>` and `<ins>` have text on both sides.
