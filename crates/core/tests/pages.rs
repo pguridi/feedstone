@@ -560,9 +560,6 @@ async fn a_feed_that_cuts_its_text_shows_the_whole_page_when_the_user_wants_it()
 /// Whether the page is shown for a feed whose full pages are wanted, with this text and then these
 /// links.
 fn is_page_shown(feed_text: &str, links: &[&str], page_text: &str) -> bool {
-    let t = TestStore::new();
-    let feed = t.feed("a");
-    t.store.set_feed_full_page(feed, true).unwrap();
     let mut blocks: Vec<Block> = feed_text
         .lines()
         .flat_map(|line| paragraph(line.into()))
@@ -574,6 +571,13 @@ fn is_page_shown(feed_text: &str, links: &[&str], page_text: &str) -> bool {
         let kind = BlockKind::Paragraph { text };
         Block { id: 0, kind }
     }));
+    is_page_shown_for(blocks, page_text)
+}
+
+fn is_page_shown_for(blocks: Vec<Block>, page_text: &str) -> bool {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    t.store.set_feed_full_page(feed, true).unwrap();
     let id = t.created(NewItem {
         text: plain_text(&blocks),
         blocks,
@@ -648,6 +652,22 @@ fn a_short_last_line_that_only_links_to_the_article_is_not_missing_on_its_page()
             expected,
             "{feed:?} {links:?}"
         );
+    }
+}
+
+/// Each link takes a while to compare, and a hostile feed can have very many without a word.
+#[test]
+fn a_last_line_of_many_links_is_not_looked_through() {
+    for (count, expected) in [(16, true), (17, false)] {
+        let link = |n| Inline::Link {
+            url: url("https://news.example/one"),
+            text: vec![Inline::Text(if n == 0 { "Source" } else { "." }.into())],
+        };
+        let mut blocks = paragraph(START.into());
+        let text = (0..count).map(link).collect();
+        let kind = BlockKind::Paragraph { text };
+        blocks.push(Block { id: 0, kind });
+        assert_eq!(is_page_shown_for(blocks, START), expected, "{count}");
     }
 }
 
