@@ -119,8 +119,8 @@ struct Tree {
     folders: Vec<Folder>,
     /// For each outline that is open, whether it is the last of `folders`.
     open: Vec<bool>,
-    /// How many outlines are open from one that is left out with all that it holds.
-    dropped: usize,
+    /// The length of `open` where a folder began that is left out with all that it holds.
+    dropped_at: Option<usize>,
     /// What the file says about each feed.
     feeds: HashMap<Url, Known>,
     /// The feeds that were left out in some place.
@@ -152,7 +152,7 @@ impl Tree {
         Tree {
             folders: vec![Folder::default()],
             open: vec![],
-            dropped: 0,
+            dropped_at: None,
             feeds: HashMap::new(),
             lost: HashSet::new(),
             outlines: 0,
@@ -163,10 +163,7 @@ impl Tree {
 
     fn open(&mut self, tag: &BytesStart) {
         self.outlines += 1;
-        let is_dropped = self.dropped > 0;
-        if is_dropped {
-            self.dropped += 1;
-        }
+        let is_dropped = self.dropped_at.is_some();
         let mut is_folder = false;
         // Before its attributes are read, because a tag can have very many.
         if self.outlines > MAX_OUTLINES || tag.len() > MAX_TAG {
@@ -178,26 +175,23 @@ impl Tree {
                 Some(Some(url)) if !is_dropped => self.add_feed(url, &attributes),
                 Some(Some(url)) => self.leave_out(url),
                 Some(None) => self.skipped += 1,
-                None if is_dropped => self.skipped += 1,
+                // That is still so for each folder in it.
                 None if self.folders.len() > MAX_LEVELS => {
-                    self.dropped = 1;
+                    self.dropped_at.get_or_insert(self.open.len());
                     self.skipped += 1;
-                    return;
                 }
                 None => {
                     is_folder = true;
                     self.folders.push(Folder {
-                        name: attributes.name(None),
+                        name: attributes.name(None).unwrap_or_default(),
                         is_other: attributes.is_other,
                         ..Folder::default()
                     });
                 }
             }
         }
-        if !is_dropped {
-            // What is inside an outline that is no folder stands behind it.
-            self.open.push(is_folder);
-        }
+        // What is inside an outline that is no folder stands behind it.
+        self.open.push(is_folder);
     }
 
     fn leave_out(&mut self, feed: Url) {
@@ -207,9 +201,10 @@ impl Tree {
     }
 
     fn close(&mut self) {
-        if self.dropped > 0 {
-            self.dropped -= 1;
-        } else if self.open.pop() == Some(true) {
+        let is_folder = self.open.pop() == Some(true);
+        if self.dropped_at == Some(self.open.len()) {
+            self.dropped_at = None;
+        } else if is_folder {
             self.close_folder();
         }
     }
@@ -234,7 +229,7 @@ impl Tree {
         }
         let known = self.feeds.entry(url.clone()).or_default();
         if known.name.is_none() {
-            known.name = Some(attributes.name(Some(&url))).filter(|name| !name.is_empty());
+            known.name = attributes.name(Some(&url));
         }
         if known.site.is_none() {
             known.site = attributes.site(&url);
@@ -354,17 +349,18 @@ impl Attributes {
         found
     }
 
-    /// The first name that may be shown, or an empty one.
-    fn name(&self, feed: Option<&Url>) -> String {
-        let names = [&self.title, &self.text].into_iter().flatten();
-        let names = names.filter_map(|name| {
+    /// The first name that may be shown.
+    fn name(&self, feed: Option<&Url>) -> Option<String> {
+        let mut names = [&self.title, &self.text].into_iter().flatten();
+        names.find_map(|name| {
             let whole = one_line(name);
             let name = clean_name(&whole);
-            // Cutting can make it the address of the feed.
-            let is_shown = !name.is_empty() && !is_secret(&whole, feed) && !is_secret(&name, feed);
+            let is_shown = !name.is_empty()
+                && !is_secret(&whole, feed)
+                // Cutting can make it the address of the feed.
+                && (name == whole || !is_secret(&name, feed));
             is_shown.then_some(name)
-        });
-        names.take(1).collect()
+        })
     }
 
     /// The UI shows the site, so it must not hold the secrets of the feed.
@@ -377,9 +373,8 @@ impl Attributes {
 /// Whether a link is only the address of the feed itself, by http or https, and with or without a
 /// last slash. The login and the fragment do not matter.
 fn is_own_address(link: &Url, feed: &Url) -> bool {
-    let path = |url: &Url| url.path().trim_end_matches('/').to_string();
     (link.host(), link.port(), link.query()) == (feed.host(), feed.port(), feed.query())
-        && path(link) == path(feed)
+        && link.path().trim_end_matches('/') == feed.path().trim_end_matches('/')
 }
 
 /// Whether a name is an address that must not be seen: that of the feed itself, in any spelling, or
@@ -393,15 +388,17 @@ fn is_secret(name: &str, feed: Option<&Url>) -> bool {
         Some((scheme, rest)) if is(scheme, "feed:") => rest,
         _ => name,
     };
-    let is_own = |url: &Url| feed.is_some_and(|feed| is_own_address(url, feed));
-    if let Some(url) = Url::parse(name).ok().filter(is_web) {
-        return is_own(&url) || looks_private(&url);
-    }
-    // Without a scheme, most are ordinary names, such as "me@home".
-    let Ok(url) = Url::parse(&format!("https://{}", name.trim_start_matches('/'))) else {
-        return false;
+    let (url, is_link) = match Url::parse(name).ok().filter(is_web) {
+        Some(url) => (Some(url), true),
+        // Without a scheme, most are ordinary names, such as "me@home".
+        None => {
+            let link = format!("https://{}", name.trim_start_matches('/'));
+            (Url::parse(&link).ok(), name.starts_with("//"))
+        }
     };
-    is_own(&url) || (name.starts_with("//") && looks_private(&url))
+    url.is_some_and(|url| {
+        feed.is_some_and(|feed| is_own_address(&url, feed)) || (is_link && looks_private(&url))
+    })
 }
 
 fn is(name: &str, expected: &str) -> bool {
