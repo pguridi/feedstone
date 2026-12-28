@@ -2402,6 +2402,66 @@ fn a_merge_while_the_other_address_is_saved_closes_no_story() {
     }
 }
 
+/// The entry that stays behind is one of a removed feed. It joins no other story when its place is
+/// worked out, also not after a crash.
+#[test]
+fn an_entry_that_waits_when_its_address_goes_joins_no_other_story() {
+    let there = "https://other.example/1";
+    for (link, is_older) in [(there, true), (there, false), (STORY, true), (STORY, false)] {
+        let t = TestStore::new();
+        let (news, talk) = (t.feed("news"), t.feed("talk"));
+        let feeds = two_addresses(&t);
+        let mut items = [
+            post(feeds[0], "one", STORY),
+            entry(news, "news.example", STORY),
+        ];
+        items.rotate_left(usize::from(!is_older));
+        let mut ids = items.map(|item| t.created(item));
+        ids.rotate_left(usize::from(!is_older));
+        let [old, story] = ids;
+        let other = t.created(entry(talk, "talk.example", there));
+        finish(&t, story);
+        let new = t.created(post(feeds[1], "one", "https://a.example/one"));
+        if link == STORY {
+            let sql = "UPDATE article SET page_key = '?!' || page_key WHERE id = ?1";
+            t.sql().execute(sql, [old.as_bytes()]).unwrap();
+        } else {
+            t.crash_before_placing(post(feeds[0], "one", link));
+        }
+        settle(&t, feeds);
+        catch_up(&t.store, 200);
+
+        let case = format!("{link} {is_older}");
+        assert_eq!(t.article(other).sources.len(), 1, "{case}");
+        assert_eq!(t.article(new).sources.len(), 1, "{case}");
+        // Where the edit led nowhere else, it stays in its story, as one that does not wait.
+        let count = if link == STORY { 2 } else { 1 };
+        assert_eq!(t.article(story).sources.len(), count, "{case}");
+        assert_eq!(t.article(old).sources.len(), count, "{case}");
+        assert!(t.article(story).done, "{case}: what was done stays with it");
+        assert!(!t.article(other).done && !t.article(new).done, "{case}");
+        assert!(!t.place_of(old).starts_with('?'), "{case}");
+    }
+}
+
+/// The site moves its story to a page that others have too, and the entry of another feed goes along.
+#[test]
+fn an_entry_that_goes_along_with_one_that_waits_joins_the_story_there() {
+    let [here, there] = ["https://a.example/old", "https://a.example/new"];
+    let t = TestStore::new();
+    let (talk, news) = (t.feed("talk"), t.feed("news"));
+    let feeds = two_addresses(&t);
+    let old = t.created(post(feeds[0], "one", here));
+    let along = t.created(entry(talk, "talk.example", here));
+    let story = t.created(entry(news, "news.example", there));
+    t.created(post(feeds[1], "one", "https://a.example/one"));
+    assert_eq!(t.article(old).sources.len(), 2);
+    t.crash_before_placing(post(feeds[0], "one", there));
+    settle(&t, feeds);
+    catch_up(&t.store, 200);
+    assert_eq!(t.article(along).id, t.article(story).id);
+}
+
 /// Alone, it has no story to leave, and where it leads now counts.
 #[test]
 fn a_merge_asks_where_a_waiting_entry_leads_now() {
@@ -2989,6 +3049,137 @@ fn a_damaged_article_does_not_stop_the_merging() {
     assert_eq!(cards.iter().filter(|card| card.feeds.len() == 2).count(), 5);
 }
 
+/// Damage to one entry of a story is no reason to lose what the other feeds of the story say.
+#[test]
+fn a_damaged_entry_of_a_story_does_not_stop_the_others() {
+    let whole = TestStore::new();
+    let feeds = ["a", "b", "c"].map(|name| whole.feed(name));
+    let story = |n: usize, title: &str, link: &str| {
+        let site = ["a.example", "b.example", "c.example"][n];
+        named(entry(feeds[n], site, link), "one", title)
+    };
+    let link = "https://a.example/story";
+    for n in 0..3 {
+        whole.created(story(n, "Old", link));
+    }
+    for damage in [
+        "UPDATE item SET feed_id = x'00' WHERE feed_id = ?1",
+        "UPDATE item SET article_id = x'00' WHERE feed_id = ?1",
+        "UPDATE item SET article_id = zeroblob(16) WHERE feed_id = ?1",
+        "UPDATE article SET lead_id = x'00'
+         WHERE id = (SELECT article_id FROM item WHERE feed_id = ?1)",
+        "UPDATE article SET lead_id = zeroblob(16)
+         WHERE id = (SELECT article_id FROM item WHERE feed_id = ?1)",
+        "UPDATE article SET id = x'00'
+         WHERE id = (SELECT article_id FROM item WHERE feed_id = ?1)",
+    ] {
+        // Which of the three stands for the story, is damaged, and is saved.
+        for broken in 0..3 {
+            let t = whole.copy();
+            let sql = t.sql();
+            sql.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+            let count = sql.execute(damage, [feeds[broken].as_bytes()]).unwrap();
+            assert_eq!(count, 1, "{damage}");
+            let case = format!("{broken} {damage}");
+            let others = [[1, 2], [0, 2], [0, 1]][broken];
+            for n in others {
+                for (title, link) in [
+                    ("Old", link),
+                    ("New", link),
+                    ("New", "https://a.example/other"),
+                    ("New", link),
+                ] {
+                    let saved = t.store.save_items(vec![story(n, title, link)], None);
+                    let saved = saved.unwrap_or_else(|error| panic!("{case}: {n} {error:?}"));
+                    let id = id(&saved[0]);
+                    let titles = "SELECT count(*) FROM article_content
+                        WHERE article_id = ?1 AND metadata LIKE '%' || ?2 || '%'";
+                    let is_stored: bool = sql
+                        .query_row(titles, (id.as_bytes(), title), |row| row.get(0))
+                        .unwrap();
+                    assert!(is_stored, "{case}: {n} {title}");
+                }
+            }
+            catch_up(&t.store, 10);
+            // The two are still one story.
+            let leads = "SELECT count(DISTINCT ifnull(lead_id, article.id))
+                FROM article JOIN item ON article_id = article.id
+                WHERE feed_id IN (?1, ?2)";
+            let others = others.map(|n| *feeds[n].as_bytes());
+            let leads: u32 = sql.query_row(leads, others, |row| row.get(0)).unwrap();
+            assert_eq!(leads, 1, "{case}");
+        }
+    }
+}
+
+/// Nobody can say that the user finished what the others of the story say, but what they saved must not
+/// disappear.
+#[test]
+fn a_story_stays_saved_when_the_article_that_stands_for_it_is_damaged() {
+    for is_saved in [true, false] {
+        for count in [2, 3] {
+            let t = TestStore::new();
+            let feeds: Vec<_> = (0..count).map(|n| t.feed(&format!("f{n}"))).collect();
+            let story = |n: usize| entry(feeds[n], &format!("f{n}.example"), STORY);
+            let ids: Vec<_> = (0..count).map(|n| t.created(story(n))).collect();
+            finish(&t, ids[0]);
+            t.store.set_saved(ids[0], is_saved).unwrap();
+            let sql = t.sql();
+            sql.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+            let damage = "UPDATE article SET id = x'00' WHERE id = ?1";
+            assert_eq!(sql.execute(damage, [ids[0].as_bytes()]).unwrap(), 1);
+
+            let refresh = || {
+                for n in 1..count {
+                    t.store.save_items(vec![story(n)], None).unwrap();
+                }
+            };
+            refresh();
+            let case = format!("{count} {is_saved}");
+            let expected = HashSet::from_iter(is_saved.then_some(ids[1]));
+            assert_eq!(t.saved_ids(), expected, "{case}");
+            let left = t.article(ids[count - 1]);
+            assert_eq!((left.id, left.sources.len()), (ids[1], count - 1), "{case}");
+            assert!(!left.done && t.unread(feeds[1]) == 1, "{case}");
+            // It happens once.
+            t.store.set_saved(ids[1], false).unwrap();
+            refresh();
+            assert_eq!(t.saved_ids(), HashSet::new(), "{case}");
+        }
+    }
+}
+
+/// Its new link leads to no story, so there is no other entry that it could join.
+#[test]
+fn an_entry_that_leaves_a_damaged_story_for_no_other_is_in_the_lists() {
+    for is_damaged_first in [true, false] {
+        let t = TestStore::new();
+        let feeds = ["a", "b"].map(|name| t.feed(name));
+        let first = t.created(entry(feeds[0], "a.example", STORY));
+        let of_b = |link: &str| named(entry(feeds[1], "b.example", link), "one", "One");
+        let second = t.created(of_b(STORY));
+        t.store.set_saved(first, true).unwrap();
+        let damage = || {
+            let sql = t.sql();
+            sql.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+            let damage = "UPDATE article SET id = x'00' WHERE id = ?1";
+            assert_eq!(sql.execute(damage, [first.as_bytes()]).unwrap(), 1);
+        };
+        let moved = of_b("https://b.example/");
+        if is_damaged_first {
+            damage();
+            t.store.save_item(moved).unwrap();
+        } else {
+            t.crash_before_placing(moved);
+            damage();
+            catch_up(&t.store, 200);
+        }
+        let cards: Vec<_> = t.cards().iter().map(|card| card.id).collect();
+        assert_eq!(cards, [second], "{is_damaged_first}");
+        assert_eq!(t.saved_ids(), HashSet::from([second]), "{is_damaged_first}");
+    }
+}
+
 // Data from before
 
 /// A database of version 8 with 50 articles, 5 of them in two feeds. Few, because each is written
@@ -3129,8 +3320,8 @@ fn an_older_story_of_an_important_feed_is_picked() {
     let story = |feed, site| published(entry(feed, site, STORY), Timestamp::now() - days(30));
     let lead = t.created(story(b, "b.example"));
     t.created(story(a, "a.example"));
-    let others = (0..1_100).map(|n| entry(b, "b.example", &format!("https://b.example/{n}")));
-    t.store.save_items(others.collect(), None).unwrap();
+    let newer = published(item(b, "newer-0"), Timestamp::now() - days(1));
+    t.repeat(t.created(newer), "newer", 0..1_100);
     t.store.set_feed_important(a, true).unwrap();
     let home = t.home();
     let picked: Vec<_> = home.priority.iter().map(|card| card.id).collect();

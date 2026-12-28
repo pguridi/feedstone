@@ -2,6 +2,7 @@
 
 use std::time::{Duration, Instant};
 
+use cpu_time::ThreadTime;
 use feedstone_core::blocks::{Block, BlockKind, Inline, plain_text};
 use feedstone_core::extract::metadata::{ArticleDate, Origin, Sourced};
 use feedstone_core::extract::tags::clean_tags;
@@ -94,9 +95,10 @@ fn paragraph(id: u32, text: &str) -> Block {
     Block { id, kind }
 }
 
-/// Runs work that a hostile feed must not make slow.
+/// Runs work that a hostile feed must not make slow. The limit is one of processor time, because other
+/// programs may keep the computer busy.
 fn quickly<T>(work: impl FnOnce() -> T) -> T {
-    let start = Instant::now();
+    let start = ThreadTime::now();
     let result = work();
     let taken = start.elapsed();
     assert!(taken < Duration::from_secs(5), "{taken:?}");

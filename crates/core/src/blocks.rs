@@ -214,26 +214,78 @@ pub(crate) fn remove_links(blocks: &mut Vec<Block>, goes: &dyn Fn(&Url) -> bool)
 }
 
 fn unlink_blocks(blocks: &mut [Block], goes: &dyn Fn(&Url) -> bool) -> bool {
+    change_words(blocks, &mut |words| match words {
+        Words::Inlines(text) => unlink(text, goes),
+        Words::Plain(_) => false,
+    })
+}
+
+/// Takes away the two signs that force a direction on all that follows, whatever its letters are: a text
+/// can then read as something else, such as the name of a file. The other signs stay.
+///
+/// Arabic and Hebrew texts put U+202D around a phone number, whose parts would change places without
+/// it. U+202A does the same there and forces nothing. U+202E has no such stand-in: after U+202B,
+/// "123.exe" still reads "exe.123". Returns whether there were any.
+pub(crate) fn remove_forced_direction(blocks: &mut [Block]) -> bool {
+    fn clean(text: &mut String) -> bool {
+        let is_forced = |c| matches!(c, '\u{202d}' | '\u{202e}');
+        let has_any = text.contains(is_forced);
+        if has_any {
+            *text = text.replace('\u{202d}', "\u{202a}").replace('\u{202e}', "");
+        }
+        has_any
+    }
+    fn clean_inlines(text: &mut [Inline]) -> bool {
+        text.iter_mut().fold(false, |changed, inline| {
+            changed
+                | match inline {
+                    Inline::Text(text) | Inline::Code(text) => clean(text),
+                    Inline::Strong(text)
+                    | Inline::Emphasis(text)
+                    | Inline::Sub(text)
+                    | Inline::Sup(text)
+                    | Inline::Link { text, .. } => clean_inlines(text),
+                    Inline::LineBreak => false,
+                }
+        })
+    }
+    change_words(blocks, &mut |words| match words {
+        Words::Inlines(text) => clean_inlines(text),
+        Words::Plain(text) => clean(text),
+    })
+}
+
+/// What a block says.
+enum Words<'a> {
+    Inlines(&'a mut Vec<Inline>),
+    /// Code, or the description of an image.
+    Plain(&'a mut String),
+}
+
+/// Passes all words of the blocks to `change`, which tells whether it changed them. Returns whether it
+/// did so for any.
+fn change_words(blocks: &mut [Block], change: &mut dyn FnMut(Words) -> bool) -> bool {
     let mut is_changed = false;
     for block in blocks {
         is_changed |= match &mut block.kind {
-            BlockKind::Paragraph { text }
-            | BlockKind::Heading { text, .. }
-            | BlockKind::Image { caption: text, .. } => unlink(text, goes),
+            BlockKind::Paragraph { text } | BlockKind::Heading { text, .. } => {
+                change(Words::Inlines(text))
+            }
+            BlockKind::Image { alt, caption, .. } => {
+                change(Words::Plain(alt)) | change(Words::Inlines(caption))
+            }
             BlockKind::List { items, .. } => items
                 .iter_mut()
-                .fold(false, |changed, item| changed | unlink_blocks(item, goes)),
-            BlockKind::Quote { blocks } => unlink_blocks(blocks, goes),
+                .fold(false, |changed, item| changed | change_words(item, change)),
+            BlockKind::Quote { blocks } => change_words(blocks, change),
             BlockKind::Collapsible { summary, blocks } => {
-                unlink(summary, goes) | unlink_blocks(blocks, goes)
+                change(Words::Inlines(summary)) | change_words(blocks, change)
             }
             BlockKind::Table { rows } => rows.iter_mut().flatten().fold(false, |changed, cell| {
-                changed | unlink(&mut cell.text, goes)
+                changed | change(Words::Inlines(&mut cell.text))
             }),
-            BlockKind::Code { .. }
-            | BlockKind::Divider
-            | BlockKind::Video { .. }
-            | BlockKind::Audio { .. } => false,
+            BlockKind::Code { text, .. } => change(Words::Plain(text)),
+            BlockKind::Divider | BlockKind::Video { .. } | BlockKind::Audio { .. } => false,
         };
     }
     is_changed

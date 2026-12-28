@@ -578,6 +578,30 @@ fn a_login_without_a_mark_keeps_out_only_its_own_feed() {
     assert_eq!(t.store.export(false).unwrap(), (vec![], 2));
 }
 
+/// The same with a secret in a parameter that does not count when addresses are compared.
+#[test]
+fn a_tracking_parameter_without_a_mark_keeps_out_only_its_own_feed() {
+    let open = "https://open.example/feed";
+    for (query, parameter) in [
+        ("", "utm_token=x"),
+        ("", "utm_key=1"),
+        ("?a=1", "a=1&UTM_secret=x"),
+    ] {
+        let t = TestStore::new();
+        let own = format!("{open}{query}");
+        t.store.add_feed(&url(&own), "Open", None).unwrap();
+        let imported = format!("{open}?{parameter}").replace('&', "&amp;");
+        t.import(&format!("<outline text='X' xmlUrl='{imported}'/>"));
+        let (shared, left_out) = t.store.export(false).unwrap();
+        let file = opml::write(&shared);
+        assert!(file.contains(&own) && left_out == 1, "{parameter}: {file}");
+        assert!(!file.to_lowercase().contains("utm_"), "{file}");
+        // With a mark it is as with any other.
+        t.store.set_feed_private(t.feed_id("X"), true).unwrap();
+        assert_eq!(t.store.export(false).unwrap(), (vec![], 2), "{parameter}");
+    }
+}
+
 /// Not only as the address of a feed.
 #[test]
 fn a_private_address_does_not_leave_as_something_else() {
@@ -668,6 +692,67 @@ fn a_private_address_does_not_leave_as_something_else() {
         .filter(|address| address.starts_with("http"))
     {
         assert!(file.matches(address).count() > 1, "{address}");
+    }
+}
+
+/// Names without a scheme, such as those that an import gives. Most look like addresses only by chance.
+#[test]
+fn a_secret_does_not_leave_in_a_name_without_a_scheme() {
+    let open = "https://open.example/feed";
+    let secrets = [
+        "open.example/feed?utm_token=SEKRET",
+        "open.example/feed?utm_key=SEKRET",
+        "OPEN.example/feed/?UTM_Secret=SEKRET",
+        "www.open.example/feed?utm_source=x&utm_auth=SEKRET",
+        "feed:open.example/feed?utm_token=SEKRET#top",
+        "me:SEKRET@open.example/feed",
+        "SEKRET@open.example/feed",
+        "me:SEKRET@open.example/feed?utm_token=SEKRET",
+    ];
+    let shown = [
+        "open.example/feed",
+        "open.example/feed?utm_source=x",
+        "me@home",
+        "me@open.example",
+        "token=x",
+        "Private",
+    ];
+    for name in [&secrets[..], &shown[..]].concat() {
+        let is_secret = name.contains("SEKRET");
+        // The feed with the secret is there, was removed, or never was.
+        let states: &[&str] = match is_secret {
+            true => &["followed", "removed", "unknown"],
+            false => &["unknown"],
+        };
+        for &state in states {
+            let t = TestStore::new();
+            let add = |link: &str, title: &str| t.store.add_feed(&url(link), title, None).unwrap();
+            // The open feed has that name too: a spelling of its own address is never shown for it.
+            let feed = add(open, name);
+            let other = add("https://other.example/feed", "Other");
+            t.store.set_feed_name(other, Some(name)).unwrap();
+            let folder = t.folder(None, name);
+            t.store.move_node(other, Some(folder), None).unwrap();
+            if state != "unknown" {
+                let link = format!("https://{}", name.trim_start_matches("feed:"));
+                let private = add(&link, "Secret");
+                assert_ne!(private, feed);
+                if state == "removed" {
+                    t.store.remove_feed(private).unwrap();
+                }
+            }
+            let (shared, left_out) = t.store.export(false).unwrap();
+            let file = opml::write(&shared);
+            let case = format!("{name}, {state}: {file}");
+            assert_eq!(left_out, u32::from(state == "followed"), "{case}");
+            assert!(
+                file.contains(open) && file.contains("other.example"),
+                "{case}"
+            );
+            assert!(!file.contains("SEKRET"), "{case}");
+            let names = file.matches(&format!("\"{name}\"")).count();
+            assert_eq!(names > 0, !is_secret, "{case}");
+        }
     }
 }
 

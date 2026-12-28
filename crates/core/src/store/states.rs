@@ -48,7 +48,7 @@ impl Store {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // Those of a story belong to the article that stands for it.
         let id = merge::lead(&tx, id)?;
-        let now = Timestamp::now();
+        let now = by_hand(Timestamp::now());
         let mut is_damaged = false;
         let before = tx
             .prepare_cached(
@@ -101,6 +101,12 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+}
+
+/// The moment of something that the user does with one article: whole microseconds, which those of
+/// `done_all` never are. So `hand_over` can tell the two apart.
+fn by_hand(now: Timestamp) -> Timestamp {
+    now - SignedDuration::from_nanos((now.subsec_nanosecond() % 1_000).into())
 }
 
 /// Tells for each article of a document whether it is no news. Only the first one with articles after
@@ -178,14 +184,18 @@ pub(super) fn keep_news(tx: &Transaction, from: Uuid, to: Uuid) -> rusqlite::Res
 }
 
 /// Moves what the user did with an article to the one that stands for it now. The older time of two is
-/// kept. That one is old when all that it stands for are by themselves, so the group has to be changed
+/// kept, but one of `done_all` only when neither was finished by hand, or its Undo would take that back
+/// too. That one is old when all that it stands for are by themselves, so the group has to be changed
 /// before. What is left of the first one is only whether it is old.
 pub(super) fn hand_over(tx: &Transaction, from: Uuid, to: Uuid) -> rusqlite::Result<()> {
     tx.prepare_cached(
         "INSERT INTO item_state (
              id, article_id, read_at, done_at, saved_at, is_old, updated_at, device_id
          )
-         SELECT ?1, ?3, min(read_at), min(done_at), min(saved_at),
+         SELECT ?1, ?3, min(read_at),
+             -- Times have nine digits: see `by_hand`.
+             ifnull(min(iif(done_at LIKE '%000Z', done_at, NULL)), min(done_at)),
+             min(saved_at),
              NOT EXISTS (
                  SELECT 1 FROM article
                  LEFT JOIN item_state AS own
@@ -220,6 +230,33 @@ pub(super) fn hand_over(tx: &Transaction, from: Uuid, to: Uuid) -> rusqlite::Res
     clear(tx, from)
 }
 
+/// Saves an article whose lead does not exist, as after damage, when that one was saved. Does nothing
+/// for any other. What was read or done stays behind: nobody can tell any more whether it may pass to
+/// what is left of the story.
+pub(super) fn keep_saved(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
+    tx.prepare_cached(
+        "INSERT INTO item_state (id, article_id, saved_at, updated_at, device_id)
+         SELECT ?1, article.id, saved_at, ?3, (SELECT id FROM device)
+         FROM article JOIN item_state ON article_id = lead_id
+         WHERE article.id = ?2 AND saved_at IS NOT NULL AND deleted_at IS NULL
+             AND NOT EXISTS (SELECT 1 FROM article AS lead WHERE lead.id = article.lead_id)
+         ON CONFLICT (article_id) DO UPDATE SET
+             read_at = iif(deleted_at IS NULL, read_at, NULL),
+             done_at = iif(deleted_at IS NULL, done_at, NULL),
+             saved_at = excluded.saved_at,
+             updated_at = excluded.updated_at,
+             device_id = excluded.device_id,
+             is_old = is_old AND deleted_at IS NULL,
+             deleted_at = NULL",
+    )?
+    .execute(params![
+        Id(Uuid::now_v7()),
+        Id(article),
+        Time(Timestamp::now())
+    ])?;
+    Ok(())
+}
+
 /// Takes back all that the user did with an article, because it belongs to another one now.
 fn clear(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
     tx.prepare_cached(
@@ -230,4 +267,25 @@ fn clear(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
     )?
     .execute(params![Id(article), Time(Timestamp::now())])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The clock of a Mac gives no finer moments, so this one is fixed.
+    #[test]
+    fn what_is_done_by_hand_is_at_a_whole_microsecond() {
+        for (now, expected) in [
+            (
+                "2026-12-27T08:00:00.123456789Z",
+                "2026-12-27T08:00:00.123456Z",
+            ),
+            ("2026-12-27T08:00:00.000000001Z", "2026-12-27T08:00:00Z"),
+            ("2026-12-27T08:00:00.123456Z", "2026-12-27T08:00:00.123456Z"),
+        ] {
+            let at = by_hand(now.parse().unwrap());
+            assert_eq!(at, expected.parse::<Timestamp>().unwrap());
+        }
+    }
 }

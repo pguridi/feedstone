@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use common::{TestStore, item, paragraph, url};
 use feedstone_core::blocks::{Block, BlockKind, Inline, plain_text};
+use feedstone_core::extract::metadata::Origin;
 use feedstone_core::fetch::{FetchError, Fetcher, Response};
 use feedstone_core::pipeline::{
     Pace, PipelineError, Refresher, Which, load_full, needs_page, refresh, subscribe,
@@ -157,6 +158,43 @@ fn a_page_stays_when_only_the_count_of_words_changed() {
         .unwrap();
     assert!(t.article(id).page_outdated);
     assert_eq!(t.text(id), "Text of one, corrected");
+}
+
+/// Without the entry that a page was loaded for, as after damage, only the fingerprint tells that the
+/// page belongs to this one. The lists then show what the article does.
+#[test]
+fn a_page_without_its_entry_stays_in_the_lists_when_only_the_count_of_words_changed() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let entry = |words| {
+        let mut entry = NewItem {
+            is_excerpt: true,
+            ..item(feed, "one")
+        };
+        entry.metadata.word_count = words;
+        entry
+    };
+    let id = t.created(entry(1));
+    let mut page = NewPage {
+        blocks: paragraph("Text of one\nAnd the rest.".into()),
+        text: "Text of one\nAnd the rest.".into(),
+        ..common::page(t.article(id).feed_version)
+    };
+    page.metadata.title = common::sourced("Title of the page".into(), Origin::Markup);
+    page.metadata.authors = common::sourced(vec!["Eva".into()], Origin::Markup);
+    t.store.save_page(id, page).unwrap();
+    t.change("UPDATE article_content SET entry = NULL WHERE source = 'page'");
+    let shown = || {
+        let article = t.article(id);
+        assert_eq!(article.content_source, ContentSource::Page);
+        let card = t.store.latest(1).unwrap().remove(0);
+        assert_eq!(card.title, article.metadata.title.map(|title| title.value));
+        (card.title.unwrap(), card.author)
+    };
+    let before = shown();
+    assert_eq!(before.1.as_deref(), Some("Eva"));
+    t.store.save_item(entry(2)).unwrap();
+    assert_eq!(shown(), before);
 }
 
 #[test]
@@ -585,8 +623,12 @@ fn is_page_shown_for(blocks: Vec<Block>, page_text: &str) -> bool {
     });
     t.save_text(id, page_text);
     let article = t.article(id);
-    let is_shown = t.text(id) == page_text;
-    assert_eq!(article.page_unused, !is_shown);
+    let is_shown = article.blocks == paragraph(page_text.into());
+    // With the same text on both, nothing is missing.
+    assert_eq!(
+        article.page_unused,
+        plain_text(&article.blocks) != page_text
+    );
     is_shown
 }
 
@@ -712,6 +754,62 @@ async fn a_cookie_notice_never_replaces_what_the_feed_has() {
         let article = site.t.article(id);
         assert_eq!(article.blocks, before.blocks, "{text}");
         assert!(article.page_unused, "{text}");
+    }
+}
+
+/// The whole text of the feed also stands on the wall, so only what the wall adds tells it from an
+/// article.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_wall_that_repeats_the_text_does_not_cost_the_picture() {
+    let picture = "<img src=\"/light.png\" alt=\"The light\">";
+    let video = "<iframe src=\"https://www.youtube.com/embed/abcdefghijk\"></iframe>";
+    let each = SENTENCES.map(|text| format!("<p>{text}</p>")).concat();
+    let one_line = format!("<p>{}</p>", SENTENCES.join(" "));
+    for text in [
+        format!("{picture}{each}"),
+        format!("{picture}{one_line}"),
+        format!("<ul><li>{picture}</li></ul>{each}"),
+        format!("{each}{video}"),
+    ] {
+        let site = Site::new().await;
+        let (feed, id) = site.with_feed(&text).await;
+        let wall = [&SENTENCES[..], &NOTICE].concat();
+        site.serve("/light", html(&story(&wall))).await;
+        let before = site.t.article(id);
+        site.t.store.set_feed_full_page(feed, true).unwrap();
+        site.load(id).await.unwrap();
+        let article = site.t.article(id);
+        assert_eq!(article.blocks, before.blocks, "{text}");
+        assert!(article.page_unused, "{text}");
+    }
+}
+
+/// What the feed left out counts more than a picture that the page does not have.
+#[test]
+fn a_cut_feed_with_a_picture_still_shows_its_full_page() {
+    let picture = || Block {
+        id: 0,
+        kind: BlockKind::Image {
+            src: url("https://news.example/small.png"),
+            alt: String::new(),
+            caption: vec![],
+        },
+    };
+    let start = SENTENCES[..2].join("\n");
+    let long = format!("{start}\n{}", "More of it. ".repeat(40).trim_end());
+    let short = format!("{start}\nMore of it.");
+    for (feed, page, expected) in [
+        // Cut inside a line, so the page has the rest of it however short that is.
+        (&start[..start.len() - 20], &start, true),
+        (&start[..start.len() - 20], &long, true),
+        // Cut between two lines, which only the length of the rest tells.
+        (&start, &long, true),
+        (&start, &short, false),
+        (&start, &start, false),
+    ] {
+        let text = feed.lines().flat_map(|line| paragraph(line.into()));
+        let blocks: Vec<_> = [picture()].into_iter().chain(text).collect();
+        assert_eq!(is_page_shown_for(blocks, page), expected, "{feed:?}");
     }
 }
 
