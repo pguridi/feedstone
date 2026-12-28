@@ -24,7 +24,9 @@ impl Store {
             "SELECT feed_id, (
                  SELECT count(DISTINCT item.article_id)
                  FROM item
-                 LEFT JOIN item_state ON item_state.article_id = item.article_id
+                 JOIN article ON article.id = item.article_id
+                 LEFT JOIN item_state
+                     ON item_state.article_id = ifnull(article.lead_id, article.id)
                      AND item_state.deleted_at IS NULL
                  WHERE item.feed_id = subscription.feed_id
                      AND read_at IS NULL AND done_at IS NULL AND NOT ifnull(is_old, 0)

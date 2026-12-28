@@ -21,6 +21,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("sql/006_pauses.sql"),
     include_str!("sql/007_missing_pictures.sql"),
     include_str!("sql/008_sources.sql"),
+    include_str!("sql/009_merge.sql"),
 ];
 
 /// How many backups are kept.
@@ -203,7 +204,7 @@ mod tests {
     /// migration, and write a new one. A new migration adds its own line.
     #[test]
     fn a_released_migration_never_changes() {
-        let released: [u64; 8] = [
+        let released: [u64; 9] = [
             0x68f0_de12_69c5_940e,
             0x8818_3723_8495_ef9f,
             0x3013_80b5_d12a_35c8,
@@ -212,6 +213,7 @@ mod tests {
             0x49a8_7ff2_f1c3_f6c3,
             0x1394_8ec6_3a58_6d15,
             0x277b_521d_d284_2ae0,
+            0x9e8d_2cf0_16aa_3ea0,
         ];
         let hashes: Vec<_> = MIGRATIONS.iter().map(|sql| fingerprint(sql)).collect();
         assert_eq!(hashes, released);

@@ -586,9 +586,43 @@ pub(crate) fn same_page(a: &Url, b: &Url) -> bool {
 /// and tracking parameters.
 fn page_key(url: &Url) -> String {
     let url = without_tracking(url);
-    let (host, port) = site(&url);
     let path = url.path().trim_end_matches('/');
-    format!("{host}:{port:?}{path}?{}", url.query().unwrap_or_default())
+    // Medium's way to tell that a reader came from its feed, also on domains of its publications.
+    let query = url.query().unwrap_or_default().split('&');
+    let query: Vec<_> = query
+        .filter(|parameter| !parameter.starts_with("source=rss-"))
+        .collect();
+    format!("{}{path}?{}", site_key(&url), query.join("&"))
+}
+
+/// How the `page_key` of each page of this site begins.
+fn site_key(url: &Url) -> String {
+    let (host, port) = site(url);
+    format!("{host}:{port:?}")
+}
+
+/// The `page_key` by which articles of different feeds are one story. `None` for the first page of a
+/// site, to which many stories lead.
+pub(crate) fn story_key(url: &Url) -> Option<String> {
+    (!is_home(url)).then(|| page_key(url))
+}
+
+/// Whether the page with this `page_key` is on the same site as `url`.
+pub(crate) fn is_on_site(page_key: &str, url: &Url) -> bool {
+    let rest = page_key.strip_prefix(&site_key(url));
+    rest.is_some_and(|rest| rest.starts_with(['/', '?']))
+}
+
+/// What a page says about itself, without anything from a feed. Without a name of its site, that is
+/// the host of its address.
+pub(crate) fn page_alone(mut page: Metadata, address: Option<&Url>) -> Metadata {
+    if page.site_name.is_none() {
+        page.site_name = address.map(|address| Sourced {
+            value: site(address).0.to_owned(),
+            origin: Origin::Markup,
+        });
+    }
+    page
 }
 
 /// The page's `meta` tags, and lookups in its markup.

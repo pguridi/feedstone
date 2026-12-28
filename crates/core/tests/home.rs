@@ -1068,6 +1068,7 @@ fn a_feed_has_what_the_ui_shows() {
     let link = url("https://a.example/feed");
     let site = url("https://a.example/");
     let feed = t.store.add_feed(&link, "A", Some(&site)).unwrap();
+    t.never_added(feed);
     let articles = t.articles(feed, "a", 0..4);
     t.articles(t.feed("b"), "b", 0..9);
     t.store.mark_read(articles[0]).unwrap();
@@ -1281,16 +1282,21 @@ fn settings_that_are_not_text_are_the_defaults() {
 
 #[test]
 #[cfg_attr(debug_assertions, ignore = "measures a release build")]
-fn home_loads_fast_with_20_000_articles() {
+fn home_loads_fast_with_100_000_articles() {
     let t = TestStore::new();
-    let feeds: Vec<_> = (0..200).map(|n| t.feed(&format!("feed-{n}"))).collect();
-    let articles: Vec<_> = (0..20_000)
-        .map(|n| {
-            let mut new = item(feeds[n % 200], "a", n);
+    let feeds: Vec<_> = (0..1_000).map(|n| t.feed(&format!("feed-{n}"))).collect();
+    for (at, feed) in feeds.iter().enumerate() {
+        // 5,000 stories are in two feeds each.
+        let own = (0..95).map(|n| at + n * 1_000);
+        let shared = (0..5).map(|n| (at + 1) % 1_000 + n * 1_000);
+        let items = own.chain(shared).map(|n| {
+            let mut new = item(*feed, "a", n);
             new.tags = clean_tags((0..5).map(|tag| format!("Tag {}", (n + tag * 7) % 500)));
-            t.save(new)
-        })
-        .collect();
+            new
+        });
+        t.store.save_items(items.collect(), None).unwrap();
+    }
+    let oldest = t.store.latest(100_000).unwrap().pop().unwrap().id;
     let measure = |what: &str, load: &dyn Fn()| {
         // The best of three, because the computer may be busy.
         let times = (0..3).map(|_| {
@@ -1316,6 +1322,7 @@ fn home_loads_fast_with_20_000_articles() {
     t.sql().execute(picked, []).unwrap();
     measure("all picked before", &home);
     measure("nothing saved", &|| drop(t.store.saved(None).unwrap()));
+    measure("unread", &|| drop(t.store.unread().unwrap()));
     measure("feeds", &|| drop(t.store.feed_infos().unwrap()));
     measure("settings", &|| {
         t.store.save_settings(&changed_settings()).unwrap();
@@ -1323,7 +1330,8 @@ fn home_loads_fast_with_20_000_articles() {
     });
     let done = "INSERT INTO item_state (id, article_id, done_at, updated_at, device_id)
         SELECT randomblob(16), id, '', '', x'' FROM article WHERE id <> ?1";
-    let oldest = [articles[0].as_bytes().as_slice()];
-    t.sql().execute(done, oldest).unwrap();
+    t.sql().execute(done, [oldest.as_bytes()]).unwrap();
     measure("almost everything done", &home);
+    t.done(oldest);
+    measure("everything done", &home);
 }

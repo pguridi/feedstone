@@ -110,7 +110,9 @@ impl Store {
              ORDER BY sort_date DESC, id DESC",
             params![start_date(cursor), start_id(cursor), Day(today)],
         )?;
-        let can_show_more = !candidates(&tx, today, 1)?.is_empty();
+        // Without anything in Home there is nothing to pick, and looking takes long exactly then.
+        let is_empty = cursor.is_none() && rest.items.is_empty() && skipped_rest == 0;
+        let can_show_more = !is_empty && !candidates(&tx, today, 1)?.is_empty();
         tx.commit()?;
         self.skipped_articles
             .store(skipped + skipped_rest, Ordering::Relaxed);
@@ -199,6 +201,48 @@ fn add(
     Ok(())
 }
 
+/// Gives an article the picks of another one, for the same days.
+pub(super) fn copy_picks(tx: &Transaction, from: Uuid, to: Uuid) -> rusqlite::Result<()> {
+    let picks: Vec<(String, String)> = tx
+        .prepare_cached(
+            "SELECT day, first_day FROM daily_pick WHERE article_id = ?1 AND deleted_at IS NULL",
+        )?
+        .query_map([Id(from)], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (day, first_day) in picks {
+        tx.prepare_cached(
+            "INSERT INTO daily_pick (id, article_id, day, first_day, updated_at, device_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, (SELECT id FROM device))
+             ON CONFLICT (article_id, day) DO UPDATE SET
+                 first_day = iif(
+                     deleted_at IS NULL, min(first_day, excluded.first_day), excluded.first_day
+                 ),
+                 updated_at = excluded.updated_at,
+                 device_id = excluded.device_id,
+                 deleted_at = NULL",
+        )?
+        .execute(params![
+            Id(Uuid::now_v7()),
+            Id(to),
+            day,
+            first_day,
+            Time(Timestamp::now())
+        ])?;
+    }
+    Ok(())
+}
+
+/// Deletes the picks of an article that another one stands for now, or a story would count twice.
+pub(super) fn forget_picks(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
+    tx.prepare_cached(
+        "UPDATE daily_pick SET
+             deleted_at = ?2, updated_at = ?2, device_id = (SELECT id FROM device)
+         WHERE article_id = ?1 AND deleted_at IS NULL",
+    )?
+    .execute(params![Id(article), Time(Timestamp::now())])?;
+    Ok(())
+}
+
 /// The newest articles that could be picked: none that was picked before. A pick from more than a
 /// day before its article was first seen comes from a clock that was behind, and does not count. When
 /// it was first seen is not known if that is in the future.
@@ -206,25 +250,55 @@ fn candidates(conn: &Connection, today: Date, count: u32) -> rusqlite::Result<Ve
     if count == 0 {
         return Ok(vec![]);
     }
-    // Without this check, every article would be read to find none.
-    let any_important = conn
-        .prepare_cached("SELECT 1 FROM subscription WHERE important AND deleted_at IS NULL")?
-        .exists([])?;
-    if !any_important {
-        return Ok(vec![]);
-    }
-    conn.prepare_cached(
+    let find = |sql: &str| -> rusqlite::Result<Vec<Id>> {
+        conn.prepare_cached(sql)?
+            .query_map(params![Day(today), count], |row| row.get(0))?
+            .collect()
+    };
+    // Usually they are among the newest articles, and no other has to be read.
+    let newest = find(
         "SELECT id FROM article_card
-         WHERE NOT done AND important AND NOT EXISTS (
+         WHERE id IN (
+             SELECT id FROM article WHERE lead_id IS NULL
+             ORDER BY sort_date DESC, id DESC
+             LIMIT 1000
+         ) AND NOT done AND important AND NOT EXISTS (
              SELECT 1 FROM daily_pick
              WHERE article_id = article_card.id AND day <= ?1 AND deleted_at IS NULL
                  AND NOT ifnull(date(first_seen, '-1 day') BETWEEN date(day, '+1 day') AND ?1, 0)
          )
          ORDER BY sort_date DESC, id DESC
          LIMIT ?2",
-    )?
-    .query_map(params![Day(today), count], |row| row.get(0))?
-    .collect()
+    )?;
+    if newest.len() == count as usize {
+        return Ok(newest);
+    }
+    // From the important feeds, or every article would be read when none is left. `CROSS JOIN` keeps
+    // that order. The view would look for the important feeds of each article once more.
+    find(
+        "SELECT id FROM article
+         WHERE lead_id IS NULL AND id IN (
+             SELECT article_id
+             FROM subscription CROSS JOIN item USING (feed_id)
+             WHERE important AND deleted_at IS NULL
+             UNION ALL
+             SELECT lead_id FROM article AS member
+             WHERE lead_id IS NOT NULL AND EXISTS (
+                 SELECT 1 FROM item JOIN subscription USING (feed_id)
+                 WHERE article_id = member.id AND important AND deleted_at IS NULL
+             )
+         ) AND NOT EXISTS (
+             SELECT 1 FROM item_state
+             WHERE article_id = article.id AND deleted_at IS NULL
+                 AND (done_at IS NOT NULL OR is_old)
+         ) AND NOT EXISTS (
+             SELECT 1 FROM daily_pick
+             WHERE article_id = article.id AND day <= ?1 AND deleted_at IS NULL
+                 AND NOT ifnull(date(first_seen, '-1 day') BETWEEN date(day, '+1 day') AND ?1, 0)
+         )
+         ORDER BY sort_date DESC, id DESC
+         LIMIT ?2",
+    )
 }
 
 /// The first parameters of a paged query. Without a cursor they are `NULL`, for which the queries

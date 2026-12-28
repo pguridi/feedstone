@@ -4,7 +4,7 @@ use jiff::Timestamp;
 use rusqlite::{TransactionBehavior, params};
 use uuid::Uuid;
 
-use super::{Id, Store, StoreError, Time, not_found};
+use super::{Id, Store, StoreError, Time, merge, not_found};
 use crate::images::ImageKey;
 
 impl Store {
@@ -18,7 +18,7 @@ impl Store {
             conn.prepare_cached(
                 "INSERT INTO image_use (article_id, key) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
             )?
-            .execute(params![Id(article), key])
+            .execute(params![Id(merge::lead(&conn, article)?), key])
             .map_err(not_found)?;
         }
         Ok(stored)
@@ -35,15 +35,15 @@ impl Store {
     }
 
     /// Forgets the images fetched before a time, except those of saved articles, and returns all
-    /// that are left.
+    /// that are left. An article may have got some before it became part of a saved story.
     pub(crate) fn expire_images(&self, before: Timestamp) -> Result<Vec<ImageKey>, StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "DELETE FROM image_cache
              WHERE fetched_at < ?1 AND key NOT IN (
-                 SELECT key FROM image_use
-                 WHERE article_id IN (
+                 SELECT key FROM image_use JOIN article ON article.id = article_id
+                 WHERE ifnull(lead_id, article.id) IN (
                      SELECT article_id FROM item_state
                      WHERE saved_at IS NOT NULL AND deleted_at IS NULL
                  )

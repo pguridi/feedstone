@@ -180,8 +180,10 @@ The central rule: **facts about an article and facts about the user live in sepa
 
 - `label`, `summary` and `embedding` record the model, prompt version and time. Summaries are keyed by language. Translations will use the same pattern and stay private, because a full translation is a copy of someone's work.
 - **Merging:** items that link to the same page are shown as one article, listing every source. Hacker News items merge into the page they link to.
+  - Each feed keeps its own article. Those that lead to the same page form a group, and the oldest one stands for it. The first page of a site joins nothing, and neither do several articles of one feed with the same link, such as episodes of a podcast.
   - The match uses the item's link after redirects and removal of tracking parameters. A page's own canonical tag counts only within the same site, so nobody can claim another site's article. **[call]**
-  - Content comes from the page itself, or from a feed on the same site. Another site's feed text never replaces it. **[call]**
+  - Content comes from the page itself, or from a feed on the same site. Another site's feed text never replaces it, and is shown only as an excerpt while there is nothing better. What counts is the site that answered, never what a feed says about itself. **[call]**
+  - When the link of an article in a group changes, the others go with it only if the story's own site says so, or if they have the same link and its page was loaded. Otherwise it leaves alone, with a copy of the states: a feed could edit its link to join the stories of two other sites. **[call]**
   - Read, done, saved and feedback belong to the merged article. When two merge later, any "saved" or "done" is kept. Unsubscribing keeps saved articles. **[call]**
 - Sync readiness: user tables have UUIDv7 IDs, an update time, a device ID, and deletions kept as markers. Articles are identified across devices by their normalized link, or by a hash of feed and item ID when there is none. No sync code in v1. **[call]**
 - To sync later: subscriptions, folders, read and saved state, highlights once they exist, settings, AI results. Never API keys. One person per account.
@@ -237,7 +239,7 @@ The daily set is stored, not recalculated on every refresh. It is picked at the 
 
 **Folders** hold feeds and other folders. A feed is subscribed once and may stand in several. The tree of folders and feeds stands in the sidebar, under Home, Saved and Search, with its own scrolling, so that Settings is always visible. A window with only icons there has it on the Feeds screen. Choosing a folder or a feed opens its list, newest first and without what is done, in the chosen layout. Esc goes from an article to its list, and from there to Home. "Mark all as done" works on such a list, with Undo.
 
-**Old articles.** What was published more than 7 days before the user added its feed is no news: it does not count as unread and is not in Home, but stays in the list of its feed.
+**Old articles.** What was published more than 7 days before the user added its feed is no news: it does not count as unread and is not in Home, but stays in the list of its feed. Without a date, only what the first answer of a feed brings is old. A story in a group is old only when it is for all its feeds. Articles from before this was stored are all news.
 
 **Two layouts, chosen in settings:**
 - **One list** (default): opening an article takes over the main area.
