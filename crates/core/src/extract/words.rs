@@ -15,7 +15,7 @@ pub(crate) fn count_words(text: &str) -> u32 {
 }
 
 /// Whether this is a character of Japanese or Chinese, and no mark.
-pub(super) fn is_unspaced(c: char) -> bool {
+pub(crate) fn is_unspaced(c: char) -> bool {
     matches!(c,
         '\u{3005}'..='\u{3007}'     // Repeats the character before it, and zero
         | '\u{3040}'..='\u{30ff}'   // Hiragana and Katakana

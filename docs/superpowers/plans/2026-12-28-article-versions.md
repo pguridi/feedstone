@@ -89,6 +89,11 @@ Left out are:
 - plain paragraphs and captions with a digit and without the end of a sentence, such as dates, counters, reading times and "93 points",
 - addresses of links and pictures, dates, tags, and authors.
 
+Found while building Task 1:
+- Only a line of at most 100 characters can be a counter, and none in Thai or Lao, which end no sentence with a mark. Otherwise a long paragraph without a full stop would change without a trace.
+- When neither text has any other line, and no title, the lines left out are compared after all. "12 dead in the harbour" can be a whole post.
+- Code is compared with its marks and capitals, because `!a` is not `a`.
+
 A number in a title, a heading, a list or a sentence counts: "12 dead" and "15 dead" are two versions.
 
 When nothing that counts has changed, the new text takes the place of the old one and no version is made. The price: such a change leaves no trace. A saved article is not touched at all then.
@@ -364,10 +369,10 @@ Each command takes the article **and** the version. A version that is not in the
 
 **Files:** create `crates/core/src/changes.rs`; add it to `lib.rs`.
 
-- [ ] Failing tests, one for each rule: `spaces_and_quotes_are_no_change`, `a_counter_is_no_change`, `a_line_of_links_is_no_change`, `a_new_address_of_a_picture_is_no_change`, `a_number_in_the_title_is_a_change`, `a_number_in_a_sentence_is_a_change`, `a_removed_paragraph_is_a_change`, `another_order_of_paragraphs_is_a_change`, `text_without_spaces_between_words_is_compared` (Japanese, Chinese, Thai).
-- [ ] `a_huge_text_is_read_once`: 5 MB of one line and of 500,000 lines, each under a second in a debug build.
-- [ ] Write `is_new_version`. It compares line by line and builds no difference.
-- [ ] `simplify`, tests, commit: `feat: tell a changed article from a changed counter`
+- [x] Failing tests, one for each rule: `spaces_and_quotes_are_no_change`, `a_counter_is_no_change`, `a_line_of_links_is_no_change`, `a_new_address_of_a_picture_is_no_change`, `a_number_in_the_title_is_a_change`, `a_number_in_a_sentence_is_a_change`, `a_removed_paragraph_is_a_change`, `another_order_of_paragraphs_is_a_change`, `text_without_spaces_between_words_is_compared` (Japanese, Chinese, Thai).
+- [x] `a_huge_text_is_read_once`: 5 MB of one line and of 500,000 lines, each under a second in a debug build.
+- [x] Write `is_new_version`. It compares line by line and builds no difference.
+- [x] `simplify`, tests, commit: `feat: tell a changed article from a changed counter`
 
 ### Task 2: Keep the text that is replaced
 

@@ -19,7 +19,7 @@ const RUN: usize = 4;
 const MAX_COPIED: u32 = 4;
 
 /// How a sentence ends, also in Arabic, Urdu, Hindi, Japanese and Chinese.
-const ENDS: [char; 11] = ['.', '!', '?', '。', '！', '？', '؟', '۔', '।', '｡', '．'];
+pub(crate) const ENDS: [char; 11] = ['.', '!', '?', '。', '！', '？', '؟', '۔', '।', '｡', '．'];
 
 /// What can stand around an address.
 const BRACKETS: [(char, char); 4] = [('(', ')'), ('[', ']'), ('<', '>'), ('（', '）')];

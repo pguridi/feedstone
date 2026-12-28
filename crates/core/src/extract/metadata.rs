@@ -380,7 +380,7 @@ pub(crate) fn is_visible(c: char) -> bool {
 }
 
 /// Joins or separates letters. Persian and some emoji need these inside a word.
-pub(super) fn is_joiner(c: char) -> bool {
+pub(crate) fn is_joiner(c: char) -> bool {
     matches!(c, '\u{200c}' | '\u{200d}')
 }
 
