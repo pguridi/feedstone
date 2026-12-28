@@ -9,7 +9,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use unicode_normalization::char::is_combining_mark;
-use url::Url;
+use url::{Position, Url};
 use whatlang::Lang;
 
 use super::date::read_date;
@@ -237,7 +237,7 @@ pub(crate) fn feed_metadata(values: FeedValues, url: &Url, text: &str) -> Metada
         updated: best_update(date(values.updated), &published),
         published,
         description: short(values.description, MAX_DESCRIPTION),
-        image: sourced(values.image.and_then(|link| web_link(url, link))),
+        image: sourced(values.image.and_then(|link| feed_link(url, link))),
         language: choose_language(
             sourced(values.language.and_then(language_tag)),
             detect_language(text),
@@ -499,11 +499,23 @@ pub(crate) fn web_link(base: &Url, link: &str) -> Option<Url> {
         .filter(|url| matches!(url.scheme(), "http" | "https"))
 }
 
+/// A link that a feed gives. Never with a login: the user's is only for the feed.
+pub(crate) fn feed_link(base: &Url, link: &str) -> Option<Url> {
+    web_link(base, link).map(without_login)
+}
+
 pub(crate) fn without_login(mut url: Url) -> Url {
-    // These fail only for links without a host, which `web_link` never returns.
+    // These fail only for links without a host, which have no login.
     let _ = url.set_username("");
     let _ = url.set_password(None);
     url
+}
+
+/// Whether a link is only the address of the feed itself, which may hold a token. The login and the
+/// fragment do not matter.
+pub(crate) fn is_address_of(link: &Url, feed: &Url) -> bool {
+    let page = Position::BeforeHost..Position::AfterQuery;
+    link.scheme() == feed.scheme() && link[page.clone()] == feed[page]
 }
 
 fn site(url: &Url) -> (&str, Option<u16>) {

@@ -17,7 +17,8 @@ use crate::blocks::{Block, fit, plain_text};
 use crate::extract::convert::convert_html;
 use crate::extract::date::read_date;
 use crate::extract::metadata::{
-    ArticleDate, FeedValues, feed_metadata, start_of, web_link, without_login, without_tracking,
+    ArticleDate, FeedValues, feed_link, feed_metadata, is_address_of, start_of, without_login,
+    without_tracking,
 };
 use crate::extract::words::count_words;
 use crate::fetch::{Request, Response, is_web};
@@ -73,7 +74,7 @@ impl Source for FeedSource {
             let Trimmed { xml, has_items } = trim_xml(body, response.final_url.as_str().len())?;
             (xml, has_items, vec![])
         };
-        let url = &response.final_url;
+        let url = &without_login(response.final_url.clone());
         let mut feed = Builder::new()
             .base_uri(Some(url))
             // `convert_html` is the only path from HTML to blocks.
@@ -132,7 +133,7 @@ impl Source for FeedSource {
         Ok(ParsedFeed {
             items,
             // Some feeds give their own address as the site's.
-            site: main_link(&feed.links, url).filter(|site| site != url),
+            site: main_link(&feed.links, url).filter(|site| !is_address_of(site, url)),
             title: channel.title,
             no_pages: feed.generator.as_ref().is_some_and(|generator| {
                 let name = generator.content.trim();
@@ -163,7 +164,7 @@ impl Channel<'_> {
         let mut base = entry
             .base
             .as_deref()
-            .and_then(|base| web_link(page, base))
+            .and_then(|base| feed_link(page, base))
             .unwrap_or_else(|| page.clone());
         if base.as_str().len() > MAX_BASE
             && let Ok(root) = base.join("/")
@@ -228,7 +229,8 @@ impl Channel<'_> {
         let mut links = entry.links.iter();
         let discussion = links
             .find(|link| link.target == Some(LinkTarget::Comments))
-            .and_then(|link| self.discussion(&link.href));
+            .and_then(|link| feed_link(self.url, &link.href))
+            .filter(|link| !is_address_of(link, self.url));
         let raw_tags: Vec<_> = entry.categories.into_iter().map(|tag| tag.term).collect();
         if drop_repeats(&mut blocks, &metadata, link.as_ref(), &raw_tags) {
             metadata.word_count = count_words(&plain_text(&blocks));
@@ -251,23 +253,11 @@ impl Channel<'_> {
         (item, key_parts, (extent, has_content))
     }
 
-    /// Where readers discuss an item. The UI gets it, so never with a login, which a relative link
-    /// takes from the feed's address, and never that address itself, which may hold a token.
-    fn discussion(&self, link: &str) -> Option<Url> {
-        let page = |url: Url| {
-            let mut url = without_login(url);
-            url.set_fragment(None);
-            url
-        };
-        let link = web_link(self.url, link).map(without_login)?;
-        (page(link.clone()) != page(self.url.clone())).then_some(link)
-    }
-
     /// The address in an RSS item's `guid`, unless the feed says that it is none.
     fn link_in_id(&self, id: &str) -> Option<Url> {
         // Joined to the feed's address, any text would be a link.
         let is_address = self.is_rss() && !id.starts_with(NOT_AN_ADDRESS) && Url::parse(id).is_ok();
-        is_address.then(|| web_link(self.url, id))?
+        is_address.then(|| feed_link(self.url, id))?
     }
 
     /// What tells the item from others, in the order in which it is needed: its ID, its link, its
@@ -407,7 +397,7 @@ fn main_link(links: &[Link], base: &Url) -> Option<Url> {
                 && link.rel.as_deref().is_none_or(|rel| rel == "alternate")
                 && kind.is_none_or(|kind| kind.contains("html"))
         })
-        .find_map(|link| web_link(base, &link.href))
+        .find_map(|link| feed_link(base, &link.href))
 }
 
 fn names(people: &[Person], base: &Url) -> Vec<String> {

@@ -9,6 +9,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{TestStore, item, url};
+use feedstone_core::blocks::{Block, BlockKind, Inline, plain_text};
+use feedstone_core::extract::metadata::Origin;
 use feedstone_core::fetch::{Fetcher, Response};
 use feedstone_core::home::Page;
 use feedstone_core::pipeline::{Pace, Refresher, Which, load_full, needs_page, subscribe};
@@ -18,8 +20,8 @@ use feedstone_core::sources::{
     CONTRACT_VERSION, ParsedFeed, Resolution, Source, SourceError, Sources, looks_private,
 };
 use feedstone_core::store::{
-    Added, ArticleSource, FeedOptions, FetchState, ListId, NewFeed, Node, Outline, Saved, Store,
-    StoreError,
+    Added, ArticleSource, FeedOptions, FetchState, ListId, NewFeed, NewItem, Node, Outline, Saved,
+    Store, StoreError,
 };
 use jiff::civil::date;
 use jiff::{SignedDuration, Timestamp};
@@ -728,6 +730,158 @@ fn a_discussion_never_has_the_login_or_the_address_of_the_feed() {
     for own in ["#c", "?token=secret", "/feed?token=secret#c", feed.as_str()] {
         assert_eq!(of(own), None, "{own}");
     }
+}
+
+/// The user's login is only for the feed. One that the feed writes itself goes too.
+#[test]
+fn no_link_of_a_feed_has_a_login() {
+    let source: &dyn Source = &Test;
+    let items = "<link>/</link>\
+        <item><title>One</title><guid>1</guid><link>/1</link><comments>/talk</comments>\
+        <enclosure url='/one.jpg' type='image/jpeg' length='1'/>\
+        <description>&lt;p>&lt;a href='/a'>A&lt;/a> &lt;a href='https://x:pw@b.example/'>B&lt;/a>\
+        &lt;a href='mailto:ana@a.example'>C&lt;/a>&lt;/p>&lt;img src='/two.jpg'></description></item>\
+        <item><title>Two</title><guid isPermaLink='true'>https://x:pw@a.example/2</guid></item>";
+    let plain = "https://a.example/feed";
+    let with_login = "https://user:pw@a.example/feed";
+    for (address, base) in [
+        (with_login, ""),
+        (plain, "xml:base='https://user:pw@a.example/'"),
+        (with_login, "xml:base='/'"),
+    ] {
+        let body = rss(items).replace("<rss", &format!("<rss {base}"));
+        let mut answer = response(&body);
+        answer.final_url = url(address);
+        let mut parsed = source.parse(&answer).unwrap();
+        // The ID as the feed gives it, which nobody sees. Another one would be a new entry.
+        assert_eq!(parsed.items[1].key, "https://x:pw@a.example/2");
+        parsed.items[1].key.clear();
+        let shown = format!("{parsed:?}");
+        assert!(!shown.contains("pw"), "{address} {base}: {shown}");
+        let [one, two] = &parsed.items[..] else {
+            panic!("there are two");
+        };
+        assert_eq!(parsed.site, Some(url("https://a.example/")));
+        assert_eq!(one.link, Some(url("https://a.example/1")));
+        assert_eq!(two.link, Some(url("https://a.example/2")));
+        assert_eq!(one.discussion, Some(url("https://a.example/talk")));
+        let image = one.metadata.image.as_ref().unwrap();
+        assert_eq!(image.value, url("https://a.example/one.jpg"));
+        for kept in ["/a", "/two.jpg", "ana@a.example"] {
+            assert!(format!("{:?}", one.blocks).contains(kept), "{kept}");
+        }
+    }
+}
+
+/// An entry that is stored with the address of its feed loses it, and is not edited by that.
+#[test]
+fn the_address_of_the_feed_leaves_an_entry_without_an_edit() {
+    let t = TestStore::new();
+    let address = "https://a.example/feed?token=secret";
+    let feed = t.store.add_feed(&url(address), "A", None).unwrap();
+    let entry = || {
+        let mut answer = response(&rss(
+            "<item><title>One</title><guid>1</guid><link>#one</link>\
+             <enclosure url='#' type='image/jpeg' length='1'/>\
+             <description>&lt;p>See &lt;a href='#n'>the note&lt;/a> and \
+             &lt;a href='/b'>more&lt;/a>.&lt;/p>&lt;blockquote>&lt;img src='#i'>&lt;/blockquote>\
+             </description></item>",
+        ));
+        answer.final_url = url(address);
+        let source: &dyn Source = &Test;
+        let item = source.parse(&answer).unwrap().items.remove(0);
+        NewItem {
+            text: plain_text(&item.blocks),
+            item_key: item.key,
+            link: item.link,
+            metadata: item.metadata,
+            blocks: item.blocks,
+            ..common::item(feed, "")
+        }
+    };
+    let is_clean = |id| {
+        let article = t.store.article(id).unwrap().unwrap();
+        assert_eq!((article.link, article.metadata.image), (None, None));
+        assert!(!format!("{:?}", article.blocks).contains("secret"));
+        let text = "See the note and more.";
+        assert_eq!(plain_text(&article.blocks), text);
+        assert_eq!(article.blocks.len(), 1);
+        assert!(format!("{:?}", article.blocks).contains("/b"));
+    };
+    let old = entry();
+    let blocks = serde_json::to_string(&old.blocks).unwrap();
+    let metadata = serde_json::to_string(&old.metadata).unwrap();
+    let link = old.link.clone().unwrap();
+    for part in [&blocks, &metadata, link.as_str()] {
+        assert!(part.contains("secret"), "{part}");
+    }
+    let id = t.created(old);
+    is_clean(id);
+    // What the version before this rule gave, so that it takes the entry for the same.
+    let sql = "SELECT fingerprint FROM item";
+    let fingerprint: i64 = t.sql().query_row(sql, [], |row| row.get(0)).unwrap();
+    assert_eq!(fingerprint, 8_584_780_014_613_096_274);
+    // As that version stored it.
+    t.sql()
+        .execute(
+            "UPDATE article_content SET blocks = ?1, metadata = ?2",
+            [blocks, metadata],
+        )
+        .unwrap();
+    t.sql()
+        .execute("UPDATE item SET link = ?1", [link.as_str()])
+        .unwrap();
+    assert_eq!(t.store.save_item(entry()).unwrap(), Saved::Unchanged(id));
+    is_clean(id);
+}
+
+/// Whatever a source or an import gives: the store is the last place that every link passes.
+#[test]
+fn the_store_keeps_no_login_and_no_address_of_the_feed() {
+    let t = TestStore::new();
+    let own = url("https://a.example/feed?token=secret");
+    let feed = t.store.add_feed(&own, "", Some(&own)).unwrap();
+    assert_eq!(t.info(feed).site, None);
+    t.store.fill_feed(feed, "A", Some(&own)).unwrap();
+    let info = t.info(feed);
+    assert_eq!((info.own_title.as_str(), info.site), ("A", None));
+
+    let with_login = url("https://user:pw@a.example/1");
+    let clean = Some(url("https://a.example/1"));
+    let mut new = item(feed, "one");
+    new.link = Some(with_login.clone());
+    new.discussion = Some(with_login.clone());
+    new.metadata.image = common::sourced(with_login, Origin::Feed);
+    let id = t.created(new);
+    let article = t.store.article(id).unwrap().unwrap();
+    assert_eq!(
+        (&article.link, &article.sources[0].discussion),
+        (&clean, &clean)
+    );
+    assert_eq!(article.metadata.image.map(|image| image.value), clean);
+
+    let mut new = item(feed, "two");
+    new.discussion = Some(own.clone());
+    // The words below a picture leave with it, so they no longer count.
+    let kind = BlockKind::Image {
+        src: own,
+        alt: String::new(),
+        caption: vec![Inline::Text("Below it".into())],
+    };
+    new.blocks.push(Block { id: 1, kind });
+    new.text = plain_text(&new.blocks);
+    let words = plain_text(&new.blocks[..1]);
+    let id = t.created(new);
+    let article = t.store.article(id).unwrap().unwrap();
+    assert_eq!(article.sources[0].discussion, None);
+    let sql = "SELECT text FROM article_content WHERE article_id = ?1";
+    let text: String = t
+        .sql()
+        .query_row(sql, [id.as_bytes()], |row| row.get(0))
+        .unwrap();
+    assert_eq!(text, words);
+    let count = u32::try_from(words.split_whitespace().count()).unwrap();
+    assert_eq!(article.metadata.word_count, count);
 }
 
 #[test]

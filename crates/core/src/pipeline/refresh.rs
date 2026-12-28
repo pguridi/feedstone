@@ -232,7 +232,7 @@ pub(super) fn save_feed(
             points: item.points,
             origin: origin.clone(),
         });
-        for saved in s.save_items(items.collect())? {
+        for saved in s.save_items(items.collect(), Some(&response.final_url))? {
             match saved {
                 Saved::Created(_) => counts.created += 1,
                 Saved::Updated(_) => counts.updated += 1,

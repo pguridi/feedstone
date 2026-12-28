@@ -18,9 +18,11 @@ use super::{
     Id, Json, Link, Store, StoreError, Time, collect_readable, not_found, or_missing, readable,
     to_sql_error,
 };
-use crate::blocks::{BLOCK_FORMAT, Block};
+use crate::blocks::{BLOCK_FORMAT, Block, plain_text, remove_links};
 use crate::extract::choose::{Extracted, more_complete, with_pictures};
-use crate::extract::metadata::{Metadata, merge, same_page, sort_date, value, without_tracking};
+use crate::extract::metadata::{
+    Metadata, is_address_of, merge, same_page, sort_date, value, without_login, without_tracking,
+};
 use crate::extract::tags::{PublisherTag, clean_tags};
 use crate::extract::words::count_words;
 use crate::hash::fnv1a;
@@ -218,13 +220,38 @@ impl Store {
     /// outdated. Text of the same story that shrinks to less than half is kept, because the feed
     /// probably cut it.
     pub fn save_item(&self, item: NewItem) -> Result<Saved, StoreError> {
-        let mut saved = self.save_items(vec![item])?;
+        let mut saved = self.save_items(vec![item], None)?;
         Ok(saved.remove(0))
     }
 
     /// Saves the items of one document, which are of one feed, in turn. Two that differ only in the
     /// query of their link are two articles, because the document has both.
-    pub fn save_items(&self, items: Vec<NewItem>) -> Result<Vec<Saved>, StoreError> {
+    ///
+    /// `answered` is the address that answered, after redirects. A link that is only this address or
+    /// the feed's own is not stored for the reader, because it may hold a token. Such a link still
+    /// counts when entries are compared, so that no stored entry seems new or edited without it.
+    pub fn save_items(
+        &self,
+        mut items: Vec<NewItem>,
+        answered: Option<&Url>,
+    ) -> Result<Vec<Saved>, StoreError> {
+        let Some(feed) = items.first().map(|item| item.feed_id) else {
+            return Ok(vec![]);
+        };
+        // The login of the user is only for the feed.
+        for item in &mut items {
+            item.link = item.link.take().map(without_login);
+            item.discussion = item.discussion.take().map(without_login);
+            if let Some(image) = &mut item.metadata.image {
+                image.value = without_login(image.value.clone());
+            }
+        }
+        let address = super::feeds::address(&self.conn(), feed)?;
+        let answered = answered.filter(|url| {
+            let is_same = |address| is_address_of(url, address);
+            !address.as_ref().is_some_and(is_same)
+        });
+        let own: Vec<_> = address.iter().chain(answered).collect();
         let looks: Vec<_> = items
             .iter()
             .map(|item| {
@@ -237,25 +264,24 @@ impl Store {
         for look in &looks {
             *alike.entry(look).or_insert(0) += 1;
         }
-        let feed = items.first().map(|item| item.feed_id);
         let saved = items
             .into_iter()
             .zip(&looks)
-            .map(|(item, look)| self.save_one(item, alike[look] > 1))
+            .map(|(item, look)| self.save_one(item, alike[look] > 1, &own))
             .collect::<Result<Vec<_>, _>>()?;
-        if let Some(feed) = feed {
-            let stored: Vec<_> = saved.iter().filter_map(Saved::article).collect();
-            let mut conn = self.conn();
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            super::merge::place(&tx, feed, &stored)?;
-            tx.commit()?;
-        }
+        let stored: Vec<_> = saved.iter().filter_map(Saved::article).collect();
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        super::merge::place(&tx, feed, &stored)?;
+        tx.commit()?;
         Ok(saved)
     }
 
-    fn save_one(&self, item: NewItem, has_twin: bool) -> Result<Saved, StoreError> {
+    fn save_one(&self, item: NewItem, has_twin: bool, own: &[&Url]) -> Result<Saved, StoreError> {
         let feed = Id(item.feed_id);
-        let link = item.link.as_ref().map(Url::as_str);
+        let is_own = |link: &Url| own.iter().any(|own| is_address_of(link, own));
+        let link = item.link.as_ref().filter(|link| !is_own(link));
+        let link = link.map(Url::as_str);
         let story = Story::of(&item);
         let fingerprint = fingerprint(BLOCK_FORMAT, &item, story.link.as_deref())?;
 
@@ -318,13 +344,19 @@ impl Store {
             )?
             .execute(params![Id(id), Time(Timestamp::now())])?;
         }
-        let stored = match &known {
+        let mut stored = match &known {
             Some(_) => readable(version(&tx, id, ContentSource::Feed))?.flatten(),
             None => None,
         };
         let is_unchanged = matches!(saved, Saved::Unchanged(_));
+        // Older versions of the app stored them.
+        let had_own = is_unchanged
+            && stored
+                .as_mut()
+                .is_some_and(|stored| stored.remove_links(&is_own));
         // An article that is damaged is saved again.
-        let is_written = !is_unchanged || stored.is_none() || !lists_are_readable(&tx, id)?;
+        let is_written =
+            !is_unchanged || had_own || stored.is_none() || !lists_are_readable(&tx, id)?;
         if is_written {
             let mut version = Version {
                 entry: FeedVersion {
@@ -344,6 +376,7 @@ impl Store {
             if let Some(stored) = stored.filter(|_| is_same_story || is_unchanged) {
                 version.keep_longer_text(stored);
             }
+            version.remove_links(&is_own);
             save_version(&tx, id, ContentSource::Feed, &version)?;
         }
 
@@ -376,7 +409,10 @@ impl Store {
             story.title_key,
             story.published.map(Time),
             fingerprint,
-            item.discussion.as_ref().map(Url::as_str),
+            item.discussion
+                .as_ref()
+                .filter(|link| !is_own(link))
+                .map(Url::as_str),
             item.points
         ])
         .map_err(not_found)?;
@@ -910,6 +946,19 @@ struct Version {
 }
 
 impl Version {
+    /// Removes the links that `goes` picks. Returns whether there were any.
+    fn remove_links(&mut self, goes: &dyn Fn(&Url) -> bool) -> bool {
+        let image = &mut self.metadata.image;
+        let has_image = image.take_if(|image| goes(&image.value)).is_some();
+        let has_link = remove_links(&mut self.content.blocks, goes);
+        if has_link {
+            // The words below a picture leave with it.
+            self.content.text = plain_text(&self.content.blocks);
+            self.metadata.word_count = count_words(&self.content.text);
+        }
+        has_image | has_link
+    }
+
     /// Keeps the stored text when less than half of it is left: the feed probably cut it.
     fn keep_longer_text(&mut self, stored: Version) {
         if self.content.length() * 2 < stored.content.length() {

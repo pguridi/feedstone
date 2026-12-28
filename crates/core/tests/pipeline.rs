@@ -1002,6 +1002,23 @@ async fn where_a_feed_moved_is_stored_without_its_path() {
     assert_eq!(site.state(feed).moved_to, None);
 }
 
+/// Also when only the redirect has the token, which is then the address that links start from.
+#[tokio::test]
+async fn no_link_is_the_address_that_answered() {
+    let site = Site::new().await;
+    site.serve("/feed", redirect("/moved?token=secret")).await;
+    let entry = "<item><title>One</title><link>#one</link>\
+        <description>&lt;a href='#n'>Note&lt;/a></description></item>";
+    site.serve("/moved", feed_response(&rss(entry))).await;
+    let feed = site.subscribe("/feed").await.unwrap();
+    let article = site.article(site.store.latest(1).unwrap()[0].id);
+    assert_eq!(article.link, None);
+    assert_eq!(plain_text(&article.blocks), "Note");
+    assert!(!format!("{:?}", article.blocks).contains("secret"));
+    let counts = site.refresh(feed).await.unwrap();
+    assert_eq!((counts.unchanged, counts.updated), (1, 0));
+}
+
 // What is a page
 
 #[tokio::test]

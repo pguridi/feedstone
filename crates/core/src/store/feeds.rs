@@ -13,6 +13,7 @@ use url::Url;
 use uuid::Uuid;
 
 use super::{Id, Link, Store, StoreError, Time, collect_readable, not_found, or_missing};
+use crate::extract::metadata::is_address_of;
 use crate::settings::{Interval, in_use};
 use crate::sources::looks_private;
 
@@ -131,6 +132,7 @@ impl Store {
     /// Subscribes to a feed. One with the same address is kept, with the new title and site. One
     /// that was removed starts anew: only `restore_feed` keeps its places and what was chosen for it.
     pub fn add_feed(&self, url: &Url, title: &str, site: Option<&Url>) -> Result<Uuid, StoreError> {
+        let site = site.filter(|site| !is_address_of(site, url));
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let feed: Id = tx.query_row(
@@ -153,7 +155,11 @@ impl Store {
     /// Gives a feed its first title and site, when it was added without a title. Later ones change
     /// neither.
     pub fn fill_feed(&self, id: Uuid, title: &str, site: Option<&Url>) -> Result<(), StoreError> {
-        self.conn().execute(
+        let conn = self.conn();
+        let own = address(&conn, id)?;
+        let is_own = |site: &&Url| own.as_ref().is_some_and(|own| is_address_of(site, own));
+        let site = site.filter(|site| !is_own(site));
+        conn.execute(
             "UPDATE feed SET title = ?2, site = ?3 WHERE id = ?1 AND title = '' AND ?2 <> ''",
             params![Id(id), title, site.map(Url::as_str)],
         )?;
@@ -414,6 +420,15 @@ pub(super) fn start_subscription(tx: &Transaction, feed: Uuid) -> rusqlite::Resu
         )?;
     }
     Ok(starts > 0)
+}
+
+/// The address of a feed, or `None` when it is damaged or unknown.
+pub(super) fn address(conn: &Connection, feed: Uuid) -> rusqlite::Result<Option<Url>> {
+    let address = conn
+        .prepare_cached("SELECT url FROM feed WHERE id = ?1")?
+        .query_row([Id(feed)], |row| or_missing(row, 0))
+        .optional()?;
+    Ok(address.flatten().map(|Link(url)| url))
 }
 
 /// Never more of the address than its host, because the rest may hold a token.
