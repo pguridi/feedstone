@@ -153,6 +153,21 @@ fn may_be_feed(link: &Url, parts: &[&str]) -> bool {
             .any(|(name, _)| matches!(&*name, "feed" | "format"))
 }
 
+/// Whether an address is on this site or on a name below it.
+fn is_under(url: &Url, site: &str) -> bool {
+    // The same host can be written with a dot at the end.
+    let host = url.host_str().unwrap_or_default();
+    let host = host.strip_suffix('.').unwrap_or(host);
+    let name = host.strip_suffix(site);
+    name.is_some_and(|name| name.is_empty() || name.ends_with('.'))
+}
+
+/// Whether an address is on Substack or Medium, which allow reading their feeds but not their pages.
+/// Publications there that have a domain of their own are not known by it.
+pub(crate) fn allows_only_feeds(url: &Url) -> bool {
+    Substack.reads(url) || Medium.reads(url)
+}
+
 /// A word that ends in one of these names a secret, such as `apikey`.
 const SECRET_ENDS: [&str; 4] = ["key", "password", "secret", "token"];
 /// These do so only as a whole word: many others end in them.

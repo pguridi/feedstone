@@ -1,0 +1,358 @@
+//! When the page of an article is loaded, and what comes of it.
+
+mod common;
+
+use std::collections::HashSet;
+use std::time::Duration;
+
+use common::{TestStore, item, paragraph, url};
+use feedstone_core::blocks::plain_text;
+use feedstone_core::fetch::{Fetcher, Response};
+use feedstone_core::pipeline::{Pace, PipelineError, load_full, needs_page, refresh, subscribe};
+use feedstone_core::sources::{FeedSource, Source};
+use feedstone_core::store::{Article, ContentSource, NewItem, NewPage};
+use tokio::time::timeout;
+use url::Url;
+use uuid::Uuid;
+use wiremock::matchers::path;
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+impl TestStore {
+    fn article(&self, id: Uuid) -> Article {
+        self.store.article(id).unwrap().unwrap()
+    }
+
+    fn text(&self, id: Uuid) -> String {
+        plain_text(&self.article(id).blocks)
+    }
+
+    fn needs_page(&self, id: Uuid) -> bool {
+        needs_page(&self.article(id))
+    }
+
+    /// Saves this as the page of an article, from its own link.
+    fn save_text(&self, id: Uuid, text: &str) {
+        let article = self.article(id);
+        let page = NewPage {
+            final_url: article.link.unwrap(),
+            blocks: paragraph(text.into()),
+            text: text.into(),
+            ..common::page(article.feed_version)
+        };
+        self.store.save_page(id, page).unwrap();
+    }
+
+    /// Whether the page of an article with this link may be loaded, when the feed has only an excerpt.
+    fn may_load(&self, feed: Uuid, link: &str) -> bool {
+        let id = self.created(NewItem {
+            link: Some(url(link)),
+            is_excerpt: true,
+            ..item(feed, link)
+        });
+        self.needs_page(id)
+    }
+}
+
+/// These belong to services that allow only their feeds.
+const FEEDS_ONLY: [&str; 9] = [
+    "http://substack.com/@name/post/1",
+    "http://www.substack.com/p/one",
+    "http://name.substack.com/p/one",
+    "http://open.substack.com/pub/name/p/one",
+    "http://medium.com/@name/one-1a2b",
+    "http://www.medium.com/name/one-1a2b",
+    "http://name.medium.com/one-1a2b",
+    "http://NAME.Medium.com:8080/one-1a2b",
+    // The same host, written as the root of the DNS allows.
+    "http://name.medium.com./one-1a2b",
+];
+
+/// A fetcher that sends nothing to an ordinary site: the links above are http.
+fn silent() -> Fetcher {
+    Fetcher::new([].into()).https_only(Duration::from_secs(1))
+}
+
+// Whether a page is needed
+
+#[test]
+fn a_page_is_needed_when_the_feed_has_less_than_it_or_the_user_wants_it() {
+    for (is_excerpt, lacks_pictures, full_page, no_pages, expected) in [
+        (false, false, false, false, false),
+        (true, false, false, false, true),
+        (false, true, false, false, true),
+        (false, false, true, false, true),
+        // Whatever the user wants, the feed does not allow it.
+        (true, false, false, true, false),
+        (false, true, false, true, false),
+        (false, false, true, true, false),
+    ] {
+        let t = TestStore::new();
+        let feed = t.feed("a");
+        t.store.set_feed_full_page(feed, full_page).unwrap();
+        t.store.set_no_pages(feed, no_pages).unwrap();
+        let id = t.created(NewItem {
+            is_excerpt,
+            lacks_pictures,
+            ..item(feed, "one")
+        });
+        let case = (is_excerpt, lacks_pictures, full_page, no_pages);
+        assert_eq!(t.needs_page(id), expected, "{case:?}");
+    }
+}
+
+#[test]
+fn a_wanted_page_is_loaded_once_for_each_version_of_the_entry() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    t.store.set_feed_full_page(feed, true).unwrap();
+    let id = t.created(item(feed, "one"));
+    t.save_text(id, "Text of one\nMore.");
+    assert!(!t.article(id).page_unused && !t.needs_page(id));
+    // One that is of no use is not loaded each time the article is opened.
+    t.save_text(id, "Something else.");
+    assert!(t.article(id).page_unused && !t.needs_page(id));
+    let edited = NewItem {
+        blocks: paragraph("Text of one, corrected".into()),
+        text: "Text of one, corrected".into(),
+        ..item(feed, "one")
+    };
+    t.store.save_item(edited).unwrap();
+    assert!(t.needs_page(id));
+}
+
+#[test]
+fn no_page_of_a_service_that_allows_only_feeds_is_needed_from_any_feed() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    t.store.set_feed_full_page(feed, true).unwrap();
+    for link in FEEDS_ONLY {
+        assert!(!t.may_load(feed, link), "{link}");
+    }
+    for link in [
+        "https://notmedium.com/one",
+        "https://medium.com.example/one",
+        "https://medium.company/one",
+        "https://notsubstack.com/one",
+        "https://news.example/medium.com",
+        "https://news.example/?from=substack.com",
+    ] {
+        assert!(t.may_load(feed, link), "{link}");
+    }
+}
+
+// Loading
+
+struct Site {
+    t: TestStore,
+    server: MockServer,
+    fetcher: Fetcher,
+    pace: Pace,
+}
+
+impl Site {
+    async fn new() -> Site {
+        let server = MockServer::builder().start().await;
+        let host = ("127.0.0.1".to_owned(), server.address().port());
+        Site {
+            t: TestStore::new(),
+            fetcher: Fetcher::new(HashSet::from([host])),
+            server,
+            pace: Pace::new(),
+        }
+    }
+
+    async fn serve(&self, at: &str, answer: ResponseTemplate) {
+        let mock = Mock::given(path(at)).respond_with(answer);
+        mock.mount(&self.server).await;
+    }
+
+    fn url(&self, at: &str) -> Url {
+        url(&self.server.uri()).join(at).unwrap()
+    }
+
+    async fn requests(&self) -> usize {
+        self.server.received_requests().await.unwrap().len()
+    }
+
+    async fn load(&self, id: Uuid) -> Result<(), PipelineError> {
+        load_full(id, &self.fetcher, &self.pace, &self.t.store).await
+    }
+
+    /// An article whose page is at `/story`.
+    async fn with_story(&self) -> (Uuid, Uuid) {
+        self.serve("/story", html(&story(&SENTENCES))).await;
+        let feed = self.t.feed("a");
+        let id = self.t.created(NewItem {
+            link: Some(self.url("/story")),
+            is_excerpt: true,
+            ..item(feed, "one")
+        });
+        (feed, id)
+    }
+}
+
+const SENTENCES: [&str; 4] = [
+    "For ten years the keepers climbed the spiral stairs every evening, cleaned the glass, and filled the lamp with oil.",
+    "Before the storm nobody in the village believed that the light could fail, because it never had in living memory.",
+    "In the winter the harbour froze, and the boats that came home late had nothing but the bells to steer by.",
+    "Until last week the tower stood empty, and then the council said that the light will be back in May.",
+];
+
+fn html(body: &str) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_raw(body, "text/html; charset=utf-8")
+}
+
+/// A page with a paragraph for each of these.
+fn story(paragraphs: &[&str]) -> String {
+    let paragraphs: String = paragraphs
+        .iter()
+        .map(|text| format!("<p>{text}</p>"))
+        .collect();
+    format!(
+        "<html lang=en><head><title>Light</title></head>\
+         <body><nav><a href=/>Home</a></nav><article><h1>Light</h1>{paragraphs}</article></body></html>"
+    )
+}
+
+fn is_refused(loaded: &Result<(), PipelineError>) -> bool {
+    matches!(loaded, Err(PipelineError::PagesNotAllowed))
+}
+
+#[tokio::test]
+async fn a_page_that_is_not_allowed_is_not_asked_for() {
+    let site = Site::new().await;
+    let (feed, id) = site.with_story().await;
+    site.t.store.set_no_pages(feed, true).unwrap();
+    let loaded = site.load(id).await;
+    assert!(is_refused(&loaded), "{loaded:?}");
+    assert_eq!(site.requests().await, 0);
+    // The feed may change its mind.
+    site.t.store.set_no_pages(feed, false).unwrap();
+    site.load(id).await.unwrap();
+    assert_eq!(site.requests().await, 1);
+
+    let (pace, fetcher) = (Pace::new(), silent());
+    for link in FEEDS_ONLY {
+        let id = site.t.created(NewItem {
+            link: Some(url(link)),
+            ..item(feed, link)
+        });
+        let loaded = load_full(id, &fetcher, &pace, &site.t.store).await;
+        assert!(is_refused(&loaded), "{link}: {loaded:?}");
+    }
+}
+
+/// Somebody else may be asking the host as often as it is allowed.
+#[tokio::test]
+async fn a_page_waits_for_its_turn() {
+    let site = Site::new().await;
+    let (_, id) = site.with_story().await;
+    let link = site.url("/feed");
+    let held = [
+        site.pace.turn(&link, None).await,
+        site.pace.turn(&link, None).await,
+    ];
+    let mut loading = std::pin::pin!(site.load(id));
+    let waited = timeout(Duration::from_millis(300), &mut loading).await;
+    assert!(waited.is_err(), "it did not wait");
+    assert_eq!(site.requests().await, 0);
+    let [first, _second] = held;
+    drop(first);
+    loading.await.unwrap();
+    assert_eq!(site.requests().await, 1);
+    // Both places are free again, but for the one that is still held.
+    assert!(
+        timeout(Duration::from_secs(5), site.pace.turn(&link, None))
+            .await
+            .is_ok()
+    );
+}
+
+/// The switch is for feeds that cut their text and do not say so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_feed_that_cuts_its_text_shows_the_whole_page_when_the_user_wants_it() {
+    let two = format!("<p>{}</p><p>{}</p>", SENTENCES[0], SENTENCES[1]);
+    let cut = format!("<p>{}</p><p>{}</p>", SENTENCES[0], &SENTENCES[1][..60]);
+    for (case, text) in [("whole", &two), ("cut", &cut)] {
+        let site = Site::new().await;
+        // Long enough beside a short description that nothing says that it is cut.
+        let feed = format!(
+            "<rss version=\"2.0\" xmlns:content=\"http://purl.org/rss/1.0/modules/content/\">\
+             <channel><title>Pier</title><item><title>Light</title><link>/old</link>\
+             <guid>1</guid><description>Light.</description>\
+             <content:encoded><![CDATA[{text}]]></content:encoded></item></channel></rss>"
+        );
+        site.serve(
+            "/feed",
+            ResponseTemplate::new(200).set_body_raw(feed, "application/rss+xml"),
+        )
+        .await;
+        site.serve(
+            "/old",
+            ResponseTemplate::new(301).insert_header("location", "/light"),
+        )
+        .await;
+        site.serve("/light", html(&story(&SENTENCES))).await;
+        let feed = subscribe(&site.url("/feed"), &site.fetcher, &site.t.store)
+            .await
+            .unwrap();
+        let id = site.t.store.latest(10).unwrap()[0].id;
+        assert!(!site.t.article(id).feed_is_excerpt, "{case}: no sign");
+        assert!(!site.t.needs_page(id));
+
+        site.t.store.set_feed_full_page(feed, true).unwrap();
+        assert!(site.t.needs_page(id));
+        site.load(id).await.unwrap();
+        let article = site.t.article(id);
+        assert_eq!(article.content_source, ContentSource::Page);
+        assert!(!article.page_unused, "{case}");
+        assert_eq!(site.t.text(id), SENTENCES.join("\n"), "{case}");
+        let origin: String = site
+            .t
+            .sql()
+            .query_row(
+                "SELECT origin FROM article_content WHERE source = 'page'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(origin, site.url("/light").as_str());
+
+        // Not again, also after the feed was asked once more.
+        let asked = site.requests().await;
+        site.load(id).await.unwrap();
+        assert_eq!(site.requests().await, asked);
+        refresh(feed, &site.fetcher, &site.t.store).await.unwrap();
+        assert!(!site.t.needs_page(id));
+    }
+}
+
+// Words
+
+#[test]
+fn a_whole_text_in_japanese_or_chinese_is_no_excerpt_for_being_short() {
+    let is_excerpt = |text: &str| {
+        let body = format!(
+            "<rss version=\"2.0\"><channel><title>A</title><item><title>B</title>\
+             <guid>1</guid><description>{text}</description></item></channel></rss>"
+        );
+        let feed = FeedSource.parse(&Response {
+            final_url: url("https://a.example/feed"),
+            status: 200,
+            content_type: None,
+            body,
+            etag: None,
+            last_modified: None,
+            retry_after: None,
+        });
+        feed.unwrap().items[0].is_excerpt
+    };
+    for sentence in ["灯台の光が港に戻る。", "港口的灯塔重新亮了起来。"] {
+        let letters = sentence.chars().count() - 1;
+        assert!(
+            !is_excerpt(&sentence.repeat(400_usize.div_ceil(letters))),
+            "{sentence}"
+        );
+        assert!(is_excerpt(&sentence.repeat(200 / letters)), "{sentence}");
+    }
+}

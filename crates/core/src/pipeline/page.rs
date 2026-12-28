@@ -10,19 +10,31 @@ use crate::extract::metadata::{Metadata, page_metadata, same_site};
 use crate::extract::tags::{PublisherTag, page_tags};
 use crate::extract::{ExtractError, parse_page};
 use crate::fetch::{Fetcher, Request, Response};
+use crate::sources::allows_only_feeds;
 use crate::store::{Article, ContentSource, NewPage, Store, StoreError};
 
 const MAX_PAGE_BYTES: usize = 5_000_000;
 
-/// Whether the feed gave only an excerpt or left out pictures, and the page for it is missing or
-/// outdated. The text of a feed is cleaner than that of a page, so otherwise a full one is enough.
+/// Whether the page of an article has to be loaded: the feed gave only an excerpt, left out pictures,
+/// or the user always wants the full page of it. The text of a feed is cleaner than that of a page, so
+/// otherwise a full one is enough. Never for a page that is there and up to date, also when it is of
+/// no use, nor for one that must not be fetched.
 pub fn needs_page(article: &Article) -> bool {
-    let has_page = article.content_source == ContentSource::Page && !article.page_outdated;
-    (article.feed_is_excerpt || article.feed_lacks_pictures) && !has_page
+    let is_wanted = article.feed_is_excerpt || article.feed_lacks_pictures || article.full_page;
+    is_wanted && !has_page(article) && is_allowed(article)
+}
+
+fn has_page(article: &Article) -> bool {
+    article.content_source == ContentSource::Page && !article.page_outdated
+}
+
+/// Hacker News and others link to services that allow only their feeds, so the link counts too.
+fn is_allowed(article: &Article) -> bool {
+    !article.no_pages && !article.link.as_ref().is_some_and(allows_only_feeds)
 }
 
 /// Loads the page of an article, unless the article already holds it. After an error the article
-/// is as it was.
+/// is as it was. A page that must not be fetched gives `PagesNotAllowed`.
 ///
 /// The feed can change the entry in the meantime. Then the article has
 /// `page_outdated`, and the page has to be loaded again.
@@ -32,19 +44,21 @@ pub async fn load_full(
     pace: &Pace,
     s: &Store,
 ) -> Result<(), PipelineError> {
-    // Without the content, which would stay in memory during the download.
+    let stored = s.article(article)?.ok_or(StoreError::NotFound)?;
+    if has_page(&stored) {
+        return Ok(());
+    }
+    if !is_allowed(&stored) {
+        return Err(PipelineError::PagesNotAllowed);
+    }
+    // Without the content, which would stay in memory during the download: the braces drop the rest.
     let Article {
         feed_id,
         link,
-        content_source,
-        page_outdated,
         feed_version,
         metadata: entry,
         ..
-    } = s.article(article)?.ok_or(StoreError::NotFound)?;
-    if content_source == ContentSource::Page && !page_outdated {
-        return Ok(());
-    }
+    } = { stored };
     let link = link.ok_or(PipelineError::NoLink)?;
     let feed = s.feed(feed_id)?.ok_or(StoreError::NotFound)?;
     let moved_to = s.fetch_state(feed_id)?.moved_to;

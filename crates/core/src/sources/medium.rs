@@ -2,7 +2,9 @@
 
 use url::Url;
 
-use super::{FeedSource, ParsedFeed, Resolution, Source, SourceError, may_be_feed, parts};
+use super::{
+    FeedSource, ParsedFeed, Resolution, Source, SourceError, is_under, may_be_feed, parts,
+};
 use crate::fetch::Response;
 
 /// First parts of Medium's own pages, which are no publications. For one that is missing here, the
@@ -57,8 +59,7 @@ impl Source for Medium {
     }
 
     fn reads(&self, feed: &Url) -> bool {
-        let host = feed.host_str().unwrap_or_default();
-        host == "medium.com" || host.ends_with(".medium.com")
+        is_under(feed, "medium.com")
     }
 
     fn parse(&self, response: &Response) -> Result<ParsedFeed, SourceError> {
