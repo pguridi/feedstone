@@ -16,4 +16,4 @@ CREATE VIRTUAL TABLE search_index USING fts5 (
 -- The articles from before are compared without the index until it has them. The newest get the
 -- lowest numbers, because they are indexed first, and FTS5 is faster when the numbers go up.
 INSERT INTO search_row (article_id, outdated)
-SELECT id, 1 FROM article ORDER BY sort_date DESC, id DESC;
+SELECT id, 1 FROM article WHERE lead_id IS NULL ORDER BY sort_date DESC, id DESC;

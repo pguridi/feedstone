@@ -289,13 +289,49 @@ pub(crate) fn with_pictures(page: Extracted, feed: Extracted) -> Extracted {
     }
 }
 
+/// Like `more_complete`, for a feed whose full pages the user wants, because it may cut its text
+/// without a sign. The page has to have every line of the feed, of which the last may be cut off.
+pub(crate) fn with_cut_end(page: Extracted, feed: Extracted) -> Extracted {
+    let text = feed.text.trim_end();
+    let (whole, last) = text.rsplit_once('\n').unwrap_or(("", text));
+    let last = letters_and_numbers(last.trim_end_matches(['.', '…', '[', ']', ' ']));
+    let rest = after_lines(&page.text, whole);
+    if rest.is_some_and(|mut rest| last.is_empty() || rest.any(|line| starts_cut(&line, &last))) {
+        page
+    } else {
+        feed
+    }
+}
+
+/// Whether `cut` is the beginning of `line`, and not cut inside a number or before its unit.
+fn starts_cut(line: &str, cut: &str) -> bool {
+    let Some(rest) = line.strip_prefix(cut) else {
+        return false;
+    };
+    if !cut.ends_with(char::is_numeric) || rest.is_empty() {
+        return true;
+    }
+    // `letters_and_numbers` keeps what stands between a number and the next word.
+    let end = rest.find(char::is_alphanumeric).unwrap_or(rest.len());
+    let (between, next) = rest.split_at(end);
+    let is_mark = |c: char| c.is_whitespace() || ".,;:!?)]\"'”’»…–—".contains(c);
+    !between.is_empty() && between.chars().all(is_mark) && !next.starts_with(char::is_numeric)
+}
+
 /// Whether `page` has every line of `feed`, whole and in the same order. The page may be an old copy,
 /// so one other word or number counts.
 fn has_lines(page: &str, feed: &str) -> bool {
+    after_lines(page, feed).is_some()
+}
+
+/// The lines of `page` after those of `feed`, or `None` when it does not have them all in this order.
+fn after_lines(page: &str, feed: &str) -> Option<impl Iterator<Item = String>> {
     let mut page = page.lines().map(letters_and_numbers);
     let feed = feed.lines().map(letters_and_numbers);
-    feed.filter(|line| !line.is_empty())
-        .all(|line| page.any(|other| other == line))
+    let has_all = feed
+        .filter(|line| !line.is_empty())
+        .all(|line| page.any(|other| other == line));
+    has_all.then_some(page)
 }
 
 /// Whether a page has a notice and almost nothing else.

@@ -11,7 +11,8 @@ use std::{
 use feedstone_core::{
     fetch::{Fetcher, is_web},
     images::{Image, Images},
-    pipeline::{Pace, is_paused, load_full, needs_page, subscribe},
+    pipeline::{Pace, Refresher, load_full, needs_page},
+    sources::Sources,
     store::{Article, Store, StoreError},
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
@@ -26,7 +27,6 @@ use crate::{
     api::{ArticleView, ErrorCode, FeedInfo, PageError},
     changes,
     images::hash_of,
-    refresh::Refreshes,
     updates::UpdateOptions,
     view::{Addresses, original},
 };
@@ -109,9 +109,9 @@ pub fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct Backend {
     pub(crate) store: Arc<Store>,
     pub(crate) fetcher: Arc<Fetcher>,
-    pub(crate) refreshes: Refreshes,
+    pub(crate) refresher: Refresher,
     /// Shared by everything that asks for feeds or pages.
-    pace: Pace,
+    pace: Arc<Pace>,
     images: Images,
     browser: Browser,
     changed: Box<dyn Fn() + Send + Sync>,
@@ -128,12 +128,14 @@ impl Backend {
         browser: Browser,
         changed: Box<dyn Fn() + Send + Sync>,
     ) -> Self {
+        let pace = Arc::new(Pace::new());
+        let sources = Arc::new(Sources::built_in());
         Backend {
+            refresher: Refresher::new(store.clone(), fetcher.clone(), sources, pace.clone()),
             images: Images::new(images, store.clone(), fetcher.clone()),
             store,
             fetcher,
-            refreshes: Refreshes::default(),
-            pace: Pace::new(),
+            pace,
             browser,
             changed,
             pages: Mutex::default(),
@@ -156,23 +158,7 @@ impl Backend {
         if !is_web(&link) {
             return Err(ErrorCode::InvalidLink);
         }
-        // A refresh may be fetching a feed that is already there, and it can take long. The link of
-        // a page that leads to such a feed can still fetch it a second time, which does no harm.
-        let mut turn = None;
-        let present = self
-            .store
-            .feeds()?
-            .into_iter()
-            .find(|feed| feed.url == link);
-        if let Some(present) = present {
-            turn = self.refreshes.try_start();
-            let state = self.store.fetch_state(present.id)?;
-            if turn.is_none() || is_paused(&state, Timestamp::now()) {
-                return self.feed(present.id);
-            }
-        }
-        let feed = subscribe(&link, &self.fetcher, &self.store).await?;
-        drop(turn);
+        let feed = self.refresher.subscribe(&link, None).await?;
         self.changed();
         self.feed(feed)
     }

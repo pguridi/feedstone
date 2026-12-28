@@ -9,7 +9,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use unicode_normalization::char::is_combining_mark;
-use url::{Position, Url};
+use url::Url;
 use whatlang::Lang;
 
 use super::date::read_date;
@@ -279,8 +279,13 @@ pub fn merge(page: Metadata, feed: Metadata) -> Metadata {
 /// The date to order by: when it was published or, when only that is known, last changed. A missing
 /// or future date must not keep an article at the top.
 pub fn sort_date(m: &Metadata, first_seen: Timestamp) -> Timestamp {
+    date_of(m).map_or(first_seen, |date| date.min(first_seen))
+}
+
+/// When an article was published or, when only that is known, last changed.
+pub(crate) fn date_of(m: &Metadata) -> Option<Timestamp> {
     let date = m.published.as_ref().or(m.updated.as_ref());
-    date.map_or(first_seen, |date| date.value.at.min(first_seen))
+    date.map(|date| date.value.at)
 }
 
 /// The best value a page gives. Markup is searched only when nothing better was found.
@@ -515,13 +520,6 @@ pub(crate) fn without_login(mut url: Url) -> Url {
     url
 }
 
-/// Whether a link is only the address of the feed itself, which may hold a token. The login and the
-/// fragment do not matter.
-pub(crate) fn is_address_of(link: &Url, feed: &Url) -> bool {
-    let page = Position::BeforeHost..Position::AfterQuery;
-    link.scheme() == feed.scheme() && link[page.clone()] == feed[page]
-}
-
 fn site(url: &Url) -> (&str, Option<u16>) {
     let host = url.host_str().unwrap_or_default();
     (host.strip_prefix("www.").unwrap_or(host), url.port())
@@ -531,6 +529,74 @@ fn site(url: &Url) -> (&str, Option<u16>) {
 /// shared hosts they belong to other people.
 pub(crate) fn same_site(a: &Url, b: &Url) -> bool {
     site(a) == site(b)
+}
+
+/// Hosts where the path says whose pages they are, and where anybody can put a feed or a file. Each
+/// with what may stand before the name of the owner.
+const SHARED_HOSTS: &[(&str, &[&str])] = &[
+    ("bitbucket.org", &[]),
+    ("codeberg.org", &[]),
+    ("framagit.org", &[]),
+    ("gitea.com", &[]),
+    ("gitlab.com", &[]),
+    ("gitlab.freedesktop.org", &[]),
+    ("gitlab.gnome.org", &[]),
+    ("huggingface.co", &["datasets", "spaces"]),
+    ("invent.kde.org", &[]),
+    ("medium.com", &["feed"]),
+    ("notabug.org", &[]),
+    ("s3.amazonaws.com", &[]),
+    ("salsa.debian.org", &[]),
+    ("storage.googleapis.com", &[]),
+];
+
+/// The start of a path that says whose pages are there: `/` when the host is not shared. `None` when
+/// somebody shares it, but nobody knows who.
+fn owner(host: &str, path: &str) -> Option<String> {
+    let mut parts = path.split('/').filter(|part| !part.is_empty()).peekable();
+    let first = parts.peek().copied().unwrap_or_default();
+    let home = first.strip_prefix('~').or_else(|| {
+        let (sign, name) = first.split_at_checked(3)?;
+        sign.eq_ignore_ascii_case("%7e").then_some(name)
+    });
+    if let Some(name) = home {
+        return Some(format!("/~{name}"));
+    }
+    let Some((_, before)) = SHARED_HOSTS.iter().find(|(shared, _)| *shared == host) else {
+        return Some("/".into());
+    };
+    parts.next_if(|part| before.contains(part));
+    // GitLab has under `-` what belongs to nobody there.
+    let name = parts.next().filter(|name| *name != "-")?;
+    Some(format!("/{name}"))
+}
+
+/// Whether what is at two paths of a host is by the same people.
+fn is_same_owner(host: &str, a: &str, b: &str) -> bool {
+    let owner_of_a = owner(host, a);
+    owner_of_a.is_some() && owner_of_a == owner(host, b)
+}
+
+/// Whether two links are on the same site, and there in the pages of the same people.
+pub(crate) fn same_owner(a: &Url, b: &Url) -> bool {
+    same_site(a, b) && is_same_owner(site(a).0, a.path(), b.path())
+}
+
+/// The site that a link is on, without the rest of its address, which may be private. On a host that
+/// many people share, with the part of the path that names its owner.
+pub(crate) fn site_of(url: &Url) -> Option<Url> {
+    let owner = owner(site(url).0, url.path());
+    web_link(url, owner.as_deref().unwrap_or("/"))
+}
+
+/// Whether a link leads to a part of a page, such as one comment, or to a page that only a script
+/// shows, as `#!/page`. Some feeds only tell there where a reader came from.
+pub(crate) fn has_own_fragment(url: &Url) -> bool {
+    const SOURCES: &[&str] = &["atom-", "utm_", "xtor="];
+    let fragment = url.fragment().unwrap_or_default();
+    !fragment.is_empty()
+        && fragment != "rss"
+        && !SOURCES.iter().any(|start| fragment.starts_with(start))
 }
 
 /// A link without its fragment and the parameters that only tell a site where a reader came from.
@@ -560,6 +626,27 @@ pub(crate) fn without_tracking(url: &Url) -> Url {
     url
 }
 
+/// Whether this is the first page of a site, or of one of its languages. `/?p=5` is not.
+pub(crate) fn is_home(url: &Url) -> bool {
+    let url = without_tracking(url);
+    let segments = url.path_segments().into_iter().flatten();
+    let mut segments = segments.filter(|part| !part.is_empty()).peekable();
+    segments.next_if(|part| is_language(part));
+    segments.next_if(|part| stem(part).eq_ignore_ascii_case("index"));
+    segments.next().is_none() && url.query().is_none()
+}
+
+/// Such as `es` or `pt-br`.
+fn is_language(segment: &str) -> bool {
+    let is_code = |part: &str| part.len() == 2 && part.bytes().all(|c| c.is_ascii_alphabetic());
+    segment.len() <= 5 && segment.split(['-', '_']).all(is_code)
+}
+
+/// A file name without its extension.
+pub(crate) fn stem(segment: &str) -> &str {
+    segment.split('.').next().unwrap_or_default()
+}
+
 /// Whether two links lead to the same page. See `page_key`.
 pub(crate) fn same_page(a: &Url, b: &Url) -> bool {
     page_key(a) == page_key(b)
@@ -569,9 +656,46 @@ pub(crate) fn same_page(a: &Url, b: &Url) -> bool {
 /// and tracking parameters.
 fn page_key(url: &Url) -> String {
     let url = without_tracking(url);
-    let (host, port) = site(&url);
     let path = url.path().trim_end_matches('/');
-    format!("{host}:{port:?}{path}?{}", url.query().unwrap_or_default())
+    // Medium's way to tell that a reader came from its feed, also on domains of its publications.
+    let query = url.query().unwrap_or_default().split('&');
+    let query: Vec<_> = query
+        .filter(|parameter| !parameter.starts_with("source=rss-"))
+        .collect();
+    format!("{}{path}?{}", site_key(&url), query.join("&"))
+}
+
+/// How the `page_key` of each page of this site begins.
+fn site_key(url: &Url) -> String {
+    let (host, port) = site(url);
+    format!("{host}:{port:?}")
+}
+
+/// The `page_key` by which articles of different feeds are one story. `None` for the first page of a
+/// site, to which many stories lead, and for a part of a page, which is not the story.
+pub(crate) fn story_key(url: &Url) -> Option<String> {
+    (!is_home(url) && !has_own_fragment(url)).then(|| page_key(url))
+}
+
+/// Whether the page with this `page_key` is by the people of the site at `url`: see `same_owner`.
+pub(crate) fn is_on_site(page_key: &str, url: &Url) -> bool {
+    let Some(rest) = page_key.strip_prefix(&site_key(url)) else {
+        return false;
+    };
+    let path = rest.split('?').next().unwrap_or_default();
+    rest.starts_with(['/', '?']) && is_same_owner(site(url).0, path, url.path())
+}
+
+/// What a page says about itself, without anything from a feed. Without a name of its site, that is
+/// the host of its address.
+pub(crate) fn page_alone(mut page: Metadata, address: Option<&Url>) -> Metadata {
+    if page.site_name.is_none() {
+        page.site_name = address.map(|address| Sourced {
+            value: site(address).0.to_owned(),
+            origin: Origin::Markup,
+        });
+    }
+    page
 }
 
 /// The page's `meta` tags, and lookups in its markup.

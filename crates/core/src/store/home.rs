@@ -23,20 +23,19 @@ impl Store {
     ) -> Result<Home, StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if cursor.is_none() {
-            fill(&tx, now, local_day)?;
-        }
-        self.load_home(tx, local_day, cursor)
+        let is_exhausted = cursor.is_none() && fill(&tx, now, local_day)?.is_exhausted;
+        self.load_home(tx, local_day, cursor, is_exhausted)
     }
 
     /// Adds up to 10 picks to the daily set. As the first call of a day it only starts the day.
     pub fn more_priority(&self, now: Timestamp, local_day: Date) -> Result<Home, StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if fill(&tx, now, local_day)? {
-            pick(&tx, now, local_day, PICKS)?;
+        let mut filled = fill(&tx, now, local_day)?;
+        if filled.had_started && !filled.is_exhausted {
+            filled.is_exhausted = pick(&tx, now, local_day, PICKS)?;
         }
-        self.load_home(tx, local_day, None)
+        self.load_home(tx, local_day, None, filled.is_exhausted)
     }
 
     /// Tells that a refresh of all feeds has ended, also when some failed. `local_day` is the day
@@ -88,6 +87,7 @@ impl Store {
         tx: Transaction,
         today: Date,
         cursor: Option<Cursor>,
+        is_exhausted: bool,
     ) -> Result<Home, StoreError> {
         let (priority, skipped) = cards(
             &tx,
@@ -110,7 +110,9 @@ impl Store {
              ORDER BY sort_date DESC, id DESC",
             params![start_date(cursor), start_id(cursor), Day(today)],
         )?;
-        let can_show_more = !candidates(&tx, today, 1)?.is_empty();
+        // Looking takes longest when nothing is left. With nothing in Home, nothing is.
+        let is_empty = cursor.is_none() && rest.items.is_empty() && skipped_rest == 0;
+        let can_show_more = !is_exhausted && !is_empty && !candidates(&tx, today, 1)?.is_empty();
         tx.commit()?;
         self.skipped_articles
             .store(skipped + skipped_rest, Ordering::Relaxed);
@@ -129,19 +131,25 @@ fn set_size(tx: &Transaction, day: Date) -> rusqlite::Result<u32> {
         .query_row([Day(day)], |row| row.get(0))
 }
 
+struct Filled {
+    had_started: bool,
+    /// Whether nothing is left that could be picked. Known only after looking for it.
+    is_exhausted: bool,
+}
+
 /// Starts the set of `today` with what is unfinished, and fills it up. Does nothing once the day
-/// has started and is closed. Returns whether it had started before.
-fn fill(tx: &Transaction, now: Timestamp, today: Date) -> rusqlite::Result<bool> {
+/// has started and is closed.
+fn fill(tx: &Transaction, now: Timestamp, today: Date) -> rusqlite::Result<Filled> {
     let size = set_size(tx, today)?;
     let is_started = size > 0;
     if is_started {
         let is_closed = tx
             .prepare_cached("SELECT 1 FROM closed_day WHERE day = ?1 AND deleted_at IS NULL")?
             .exists([Day(today)])?;
-        if !is_closed {
-            pick(tx, now, today, PICKS.saturating_sub(size))?;
-        }
-        return Ok(true);
+        return Ok(Filled {
+            had_started: true,
+            is_exhausted: !is_closed && pick(tx, now, today, PICKS.saturating_sub(size))?,
+        });
     }
     // Sets of later days come from a wrong clock, and are left for their day.
     let mut unfinished = tx.prepare_cached(
@@ -156,21 +164,21 @@ fn fill(tx: &Transaction, now: Timestamp, today: Date) -> rusqlite::Result<bool>
     for (article, first_day) in &unfinished {
         add(tx, now, today, article, first_day)?;
     }
-    pick(
-        tx,
-        now,
-        today,
-        PICKS.saturating_sub(unfinished.len() as u32),
-    )?;
-    Ok(false)
+    let missing = PICKS.saturating_sub(unfinished.len() as u32);
+    Ok(Filled {
+        had_started: false,
+        is_exhausted: pick(tx, now, today, missing)?,
+    })
 }
 
-/// Adds up to `count` new picks to the set of `today`.
-fn pick(tx: &Transaction, now: Timestamp, today: Date, count: u32) -> rusqlite::Result<()> {
-    for article in candidates(tx, today, count)? {
-        add(tx, now, today, &article, &Day(today))?;
+/// Adds up to `count` new picks to the set of `today`. Returns whether there were fewer, so that
+/// nothing is left.
+fn pick(tx: &Transaction, now: Timestamp, today: Date, count: u32) -> rusqlite::Result<bool> {
+    let found = candidates(tx, today, count)?;
+    for article in &found {
+        add(tx, now, today, article, &Day(today))?;
     }
-    Ok(())
+    Ok(found.len() < count as usize)
 }
 
 fn add(
@@ -184,7 +192,9 @@ fn add(
         "INSERT INTO daily_pick (id, article_id, day, first_day, updated_at, device_id)
          VALUES (?1, ?2, ?3, ?4, ?5, (SELECT id FROM device))
          ON CONFLICT (article_id, day) DO UPDATE SET
-             first_day = excluded.first_day,
+             first_day = iif(
+                 deleted_at IS NULL, min(first_day, excluded.first_day), excluded.first_day
+             ),
              updated_at = excluded.updated_at,
              device_id = excluded.device_id,
              deleted_at = NULL",
@@ -199,6 +209,26 @@ fn add(
     Ok(())
 }
 
+/// Moves the picks of an article to the one that stands for it now, for the same days. If they stayed,
+/// a story would count twice.
+pub(super) fn move_picks(tx: &Transaction, from: Uuid, to: Uuid) -> rusqlite::Result<()> {
+    let mut picks = tx.prepare_cached(
+        "SELECT day, first_day FROM daily_pick WHERE article_id = ?1 AND deleted_at IS NULL",
+    )?;
+    let rows = picks.query_map([Id(from)], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let (picks, _) = collect_readable(rows)?;
+    for (Day(day), first_day) in &picks {
+        add(tx, Timestamp::now(), *day, &Id(to), first_day)?;
+    }
+    tx.prepare_cached(
+        "UPDATE daily_pick SET
+             deleted_at = ?2, updated_at = ?2, device_id = (SELECT id FROM device)
+         WHERE article_id = ?1 AND deleted_at IS NULL",
+    )?
+    .execute(params![Id(from), Time(Timestamp::now())])?;
+    Ok(())
+}
+
 /// The newest articles that could be picked: none that was picked before. A pick from more than a
 /// day before its article was first seen comes from a clock that was behind, and does not count. When
 /// it was first seen is not known if that is in the future.
@@ -206,25 +236,55 @@ fn candidates(conn: &Connection, today: Date, count: u32) -> rusqlite::Result<Ve
     if count == 0 {
         return Ok(vec![]);
     }
-    // Without this check, every article would be read to find none.
-    let any_important = conn
-        .prepare_cached("SELECT 1 FROM subscription WHERE important AND deleted_at IS NULL")?
-        .exists([])?;
-    if !any_important {
-        return Ok(vec![]);
-    }
-    conn.prepare_cached(
+    let find = |sql: &str| -> rusqlite::Result<Vec<Id>> {
+        conn.prepare_cached(sql)?
+            .query_map(params![Day(today), count], |row| row.get(0))?
+            .collect()
+    };
+    // Usually they are among the newest articles, and no other has to be read.
+    let newest = find(
         "SELECT id FROM article_card
-         WHERE NOT done AND important AND NOT EXISTS (
+         WHERE id IN (
+             SELECT id FROM article WHERE lead_id IS NULL
+             ORDER BY sort_date DESC, id DESC
+             LIMIT 1000
+         ) AND NOT done AND important AND NOT EXISTS (
              SELECT 1 FROM daily_pick
              WHERE article_id = article_card.id AND day <= ?1 AND deleted_at IS NULL
                  AND NOT ifnull(date(first_seen, '-1 day') BETWEEN date(day, '+1 day') AND ?1, 0)
          )
          ORDER BY sort_date DESC, id DESC
          LIMIT ?2",
-    )?
-    .query_map(params![Day(today), count], |row| row.get(0))?
-    .collect()
+    )?;
+    if newest.len() == count as usize {
+        return Ok(newest);
+    }
+    // From the important feeds, or every article would be read when none is left. `CROSS JOIN` keeps
+    // that order. The view would look for the important feeds of each article once more.
+    find(
+        "SELECT id FROM article
+         WHERE lead_id IS NULL AND id IN (
+             SELECT article_id
+             FROM subscription CROSS JOIN item USING (feed_id)
+             WHERE important AND deleted_at IS NULL
+             UNION ALL
+             SELECT lead_id FROM article AS member
+             WHERE lead_id IS NOT NULL AND EXISTS (
+                 SELECT 1 FROM item JOIN subscription USING (feed_id)
+                 WHERE article_id = member.id AND important AND deleted_at IS NULL
+             )
+         ) AND NOT EXISTS (
+             SELECT 1 FROM item_state
+             WHERE article_id = article.id AND deleted_at IS NULL
+                 AND (done_at IS NOT NULL OR is_old)
+         ) AND NOT EXISTS (
+             SELECT 1 FROM daily_pick
+             WHERE article_id = article.id AND day <= ?1 AND deleted_at IS NULL
+                 AND NOT ifnull(date(first_seen, '-1 day') BETWEEN date(day, '+1 day') AND ?1, 0)
+         )
+         ORDER BY sort_date DESC, id DESC
+         LIMIT ?2",
+    )
 }
 
 /// The first parameters of a paged query. Without a cursor they are `NULL`, for which the queries
@@ -263,5 +323,107 @@ impl ToSql for Day {
 impl FromSql for Day {
     fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
         parse(value).map(Day)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicU64;
+    use std::time::Instant;
+
+    use super::super::TestStore;
+    use super::*;
+    use crate::settings::{Interval, Settings};
+
+    /// How many steps of SQLite are counted at once.
+    const STEPS: u64 = 100;
+
+    /// 1,000 feeds with 100 articles each. 5,000 stories are in two feeds.
+    const LIBRARY: &str = "
+        CREATE TEMP TABLE entry AS
+            WITH RECURSIVE n (n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM n WHERE n < 94999)
+            SELECT n AS story, n AS number, n % 1000 AS feed FROM n
+            UNION ALL
+            SELECT n, 100000 + n, (n + 999) % 1000 FROM n WHERE n < 5000;
+        INSERT INTO article (id, first_seen, sort_date, title, page_key, lead_id)
+            SELECT CAST(printf('%016d', number) AS BLOB), '2026-01-01T00:00:00.000000000Z',
+                strftime('%Y-%m-%dT%H:%M:%S.000000000Z', '2026-01-01', story || ' minutes'),
+                'Story ' || story, 'https://news.example/' || story,
+                iif(number = story, NULL, CAST(printf('%016d', story) AS BLOB))
+            FROM entry;
+        INSERT INTO item (feed_id, item_key, article_id, fingerprint)
+            SELECT feed.id, number, CAST(printf('%016d', number) AS BLOB), 0
+            FROM entry JOIN feed ON feed.rowid = entry.feed + 1;
+        INSERT INTO article_tag (article_id, source, position, display, key)
+            SELECT CAST(printf('%016d', number) AS BLOB), 'feed', value,
+                'Tag ' || (story + value * 7) % 500, 'tag ' || (story + value * 7) % 500
+            FROM entry, json_each('[0,1,2,3,4]');
+        DROP TABLE entry;";
+
+    /// The limits are about a tenth above what it took when they were set. The count is always the
+    /// same, so more means that a query reads what it did not before. A new version of SQLite can
+    /// change it a little. A million steps took about 20 ms in a release build, and 60 ms here.
+    #[test]
+    fn home_reads_little_of_100_000_articles() {
+        static TAKEN: AtomicU64 = AtomicU64::new(0);
+        let store = TestStore::new();
+        let feeds: Vec<_> = (0..1_000)
+            .map(|n| {
+                let link = format!("https://feed-{n}.example/feed").parse().unwrap();
+                store.add_feed(&link, "Feed", None).unwrap()
+            })
+            .collect();
+        let change = |sql: &str| store.conn().execute_batch(sql).unwrap();
+        change(LIBRARY);
+        let counting = || {
+            TAKEN.fetch_add(STEPS, Ordering::Relaxed);
+            false
+        };
+        store
+            .conn()
+            .progress_handler(STEPS as i32, Some(counting))
+            .unwrap();
+        let measure = |what: &str, limit: u64, load: &dyn Fn()| {
+            let before = TAKEN.load(Ordering::Relaxed);
+            let start = Instant::now();
+            load();
+            let took = start.elapsed();
+            let taken = TAKEN.load(Ordering::Relaxed) - before;
+            println!("{what}: {taken} steps, {took:?}");
+            assert!(taken <= limit, "{what}: {taken} steps");
+        };
+        let now = "2026-12-27T12:00:00Z".parse().unwrap();
+        let day = "2026-12-27".parse().unwrap();
+        let home = || drop(store.home(now, day, None).unwrap());
+        measure("no important feed", 950_000, &home);
+        store.set_feed_important(feeds[0], true).unwrap();
+        measure("one important feed", 1_150_000, &home);
+        change("UPDATE subscription SET important = 1");
+        measure("all feeds important", 875_000, &home);
+        change(
+            "INSERT INTO daily_pick (id, article_id, day, first_day, updated_at, device_id)
+             SELECT randomblob(16), id, '2026-01-01', '2026-01-01', '', x'' FROM article",
+        );
+        measure("all picked before", 6_450_000, &home);
+        measure("nothing saved", 1_000, &|| drop(store.saved(None).unwrap()));
+        measure("unread", 3_300_000, &|| drop(store.unread().unwrap()));
+        measure("feeds", 33_000, &|| drop(store.feed_infos().unwrap()));
+        measure("settings", 1_000, &|| {
+            let changed = Settings {
+                interval: Interval::H24,
+                ..Settings::default()
+            };
+            store.save_settings(&changed).unwrap();
+        });
+        change(
+            "INSERT INTO item_state (id, article_id, done_at, updated_at, device_id)
+             SELECT randomblob(16), id, '', '', x'' FROM article WHERE rowid > 1",
+        );
+        measure("almost everything done", 6_450_000, &home);
+        change(
+            "INSERT INTO item_state (id, article_id, done_at, updated_at, device_id)
+             SELECT randomblob(16), id, '', '', x'' FROM article WHERE rowid = 1",
+        );
+        measure("everything done", 3_250_000, &home);
     }
 }

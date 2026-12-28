@@ -54,9 +54,22 @@ impl TestStore {
         assert!(self.sql().execute(sql, []).unwrap() > 0, "{sql}");
     }
 
+    /// A feed from before the app stored when each was added, so that none of its articles is old.
     pub fn feed(&self, name: &str) -> Uuid {
+        let feed = self.new_feed(name);
+        self.never_added(feed);
+        feed
+    }
+
+    /// A feed that the user adds now.
+    pub fn new_feed(&self, name: &str) -> Uuid {
         let link = url(&format!("https://{name}.example/feed"));
         self.store.add_feed(&link, name, None).unwrap()
+    }
+
+    pub fn never_added(&self, feed: Uuid) {
+        let sql = "UPDATE subscription SET added_at = NULL WHERE feed_id = ?1";
+        self.sql().execute(sql, [feed.as_bytes()]).unwrap();
     }
 }
 
@@ -73,11 +86,32 @@ pub fn page(loaded_for: FeedVersion) -> NewPage {
     }
 }
 
-/// Takes back migrations 5 and later, as a database of version 4 had none of them.
-#[allow(dead_code, reason = "not every test uses it")]
-pub const BACK_TO_VERSION_4: &str = "
+/// Takes back migrations 9 and later. The view is only there to be dropped again.
+macro_rules! take_back_9_and_later {
+    () => {
+        "
     DROP TABLE search_index;
     DROP TABLE search_row;
+    DROP VIEW article_card;
+    DROP INDEX article_by_page;
+    DROP INDEX article_by_lead;
+    DROP INDEX lead_by_date;
+    ALTER TABLE article DROP COLUMN page_key;
+    ALTER TABLE article DROP COLUMN lead_id;
+    ALTER TABLE article DROP COLUMN shown_id;
+    ALTER TABLE article_content DROP COLUMN origin;
+    CREATE VIEW article_card AS SELECT id FROM article;"
+    };
+}
+
+#[allow(dead_code, reason = "not every test uses it")]
+pub const BACK_TO_VERSION_8: &str = concat!(take_back_9_and_later!(), "PRAGMA user_version = 8;");
+
+/// Takes back migrations 5 and later, as a database of version 4 had none of them.
+#[allow(dead_code, reason = "not every test uses it")]
+pub const BACK_TO_VERSION_4: &str = concat!(
+    take_back_9_and_later!(),
+    "
     DROP TABLE allowed_host;
     DROP TABLE folder_feed;
     DROP TABLE folder;
@@ -94,7 +128,8 @@ pub const BACK_TO_VERSION_4: &str = "
     ALTER TABLE article_content DROP COLUMN entry;
     ALTER TABLE fetch_state DROP COLUMN paused_until;
     ALTER TABLE article_content DROP COLUMN lacks_pictures;
-    PRAGMA user_version = 4;";
+    PRAGMA user_version = 4;"
+);
 
 impl Drop for TestStore {
     fn drop(&mut self) {

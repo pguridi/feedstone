@@ -6,7 +6,7 @@ use std::{
     env, fs, io, mem,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU8, AtomicUsize, Ordering},
     },
     thread,
@@ -15,6 +15,7 @@ use std::{
 
 use feedstone_core::{fetch::Fetcher, store::Store};
 use feedstone_desktop::{Options, UpdateOptions};
+use jiff::{Timestamp, fmt::rfc2822, tz::TimeZone};
 use serde_json::{Value, json};
 use tauri::{
     App, Listener, WebviewWindow, WebviewWindowBuilder,
@@ -206,15 +207,21 @@ pub fn rss(title: &str, items: &str) -> String {
     format!("<rss version=\"2.0\"><channel><title>{title}</title>{items}</channel></rss>")
 }
 
-/// An entry of a feed. `link` is empty when it has none.
+/// An entry of a feed, from an hour before the tests: without a date, or an old one, it would be no
+/// news and not in Home. `link` is empty when it has none.
 pub fn item(title: &str, link: &str, text: &str) -> String {
+    static DATE: OnceLock<String> = OnceLock::new();
+    let date = DATE.get_or_init(|| {
+        let hour = Duration::from_secs(3600);
+        rfc2822::to_string(&(Timestamp::now() - hour).to_zoned_datetime(TimeZone::UTC)).unwrap()
+    });
     let link = if link.is_empty() {
         String::new()
     } else {
         format!("<link>{link}</link>")
     };
     format!(
-        "<item><guid isPermaLink=\"false\">{title}</guid><title>{title}</title>{link}\
+        "<item><guid isPermaLink=\"false\">{title}</guid><title>{title}</title>{link}<pubDate>{date}</pubDate>\
          <description><![CDATA[<p>{text}</p>]]></description></item>"
     )
 }

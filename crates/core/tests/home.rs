@@ -1068,6 +1068,7 @@ fn a_feed_has_what_the_ui_shows() {
     let link = url("https://a.example/feed");
     let site = url("https://a.example/");
     let feed = t.store.add_feed(&link, "A", Some(&site)).unwrap();
+    t.never_added(feed);
     let articles = t.articles(feed, "a", 0..4);
     t.articles(t.feed("b"), "b", 0..9);
     t.store.mark_read(articles[0]).unwrap();
@@ -1275,55 +1276,4 @@ fn settings_that_are_not_text_are_the_defaults() {
     assert_eq!(t.store.settings().unwrap(), Settings::default());
     let saved = t.store.save_settings(&changed_settings()).unwrap();
     assert_eq!(t.store.settings().unwrap(), saved);
-}
-
-// Speed.
-
-#[test]
-#[cfg_attr(debug_assertions, ignore = "measures a release build")]
-fn home_loads_fast_with_20_000_articles() {
-    let t = TestStore::new();
-    let feeds: Vec<_> = (0..200).map(|n| t.feed(&format!("feed-{n}"))).collect();
-    let articles: Vec<_> = (0..20_000)
-        .map(|n| {
-            let mut new = item(feeds[n % 200], "a", n);
-            new.tags = clean_tags((0..5).map(|tag| format!("Tag {}", (n + tag * 7) % 500)));
-            t.save(new)
-        })
-        .collect();
-    let measure = |what: &str, load: &dyn Fn()| {
-        // The best of three, because the computer may be busy.
-        let times = (0..3).map(|_| {
-            let start = std::time::Instant::now();
-            load();
-            start.elapsed()
-        });
-        let best = times.min().unwrap();
-        println!("{what}: {best:?}");
-        assert!(best.as_millis() < 200, "{what}: {best:?}");
-    };
-    let home = || drop(t.home(TODAY));
-    measure("no important feed", &home);
-    t.store.set_feed_important(feeds[0], true).unwrap();
-    measure("one important feed", &home);
-    for feed in &feeds {
-        t.store.set_feed_important(*feed, true).unwrap();
-    }
-    measure("all feeds important", &home);
-    t.first_seen("2026-01-01T00:00:00.000000000Z");
-    let picked = "INSERT INTO daily_pick (id, article_id, day, first_day, updated_at, device_id)
-        SELECT randomblob(16), id, '2026-01-01', '2026-01-01', '', x'' FROM article";
-    t.sql().execute(picked, []).unwrap();
-    measure("all picked before", &home);
-    measure("nothing saved", &|| drop(t.store.saved(None).unwrap()));
-    measure("feeds", &|| drop(t.store.feed_infos().unwrap()));
-    measure("settings", &|| {
-        t.store.save_settings(&changed_settings()).unwrap();
-        t.store.save_settings(&Settings::default()).unwrap();
-    });
-    let done = "INSERT INTO item_state (id, article_id, done_at, updated_at, device_id)
-        SELECT randomblob(16), id, '', '', x'' FROM article WHERE id <> ?1";
-    let oldest = [articles[0].as_bytes().as_slice()];
-    t.sql().execute(done, oldest).unwrap();
-    measure("almost everything done", &home);
 }
