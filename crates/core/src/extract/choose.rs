@@ -287,6 +287,9 @@ const MAX_COMPARED: usize = 500_000;
 const MAX_JOINED: usize = 50;
 /// How many marks and spaces may stand in a line where another one ends, for the same reason.
 const MAX_BREAK: usize = 16;
+/// How many words a page has to add to a text that may be whole, when it lacks the pictures, videos and
+/// audio of the feed. Login walls and cookie notices are shorter.
+const MIN_ADDED: u32 = 100;
 /// How many links and texts between them a paragraph can have that only links to the article.
 const MAX_LINKS: usize = 16;
 
@@ -304,7 +307,8 @@ pub(crate) fn with_pictures(page: Extracted, feed: Extracted) -> Extracted {
 /// Like `more_complete`, for a feed whose full pages the user wants, because it may cut its text
 /// without a sign. The page has to have every line of the feed, in the same order. The last one may be
 /// cut off, and each may be several of the page, because some feeds write a text as one line. A short
-/// link to the article itself at the end, which is at `own`, is nothing that the page lacks.
+/// link to the article itself at the end, which is at `own`, is nothing that the page lacks. A page that
+/// lacks what there is to see or hear has to add more than a few words.
 pub(crate) fn with_cut_end(page: Extracted, feed: Extracted, own: Option<&Url>) -> Extracted {
     if page.text.len() + feed.text.len() > MAX_COMPARED {
         return feed;
@@ -328,7 +332,13 @@ pub(crate) fn with_cut_end(page: Extracted, feed: Extracted, own: Option<&Url>) 
         .try_fold(lines.as_slice(), |rest, line| find_line(rest, line, false));
     // Many pages have a line that begins with the same few words, when there is nothing else to compare.
     let may_be_cut = !whole.is_empty() || count_words(&text) >= MIN_SENTENCE;
-    if rest.is_some_and(|rest| find_line(rest, &last, may_be_cut).is_some()) {
+    let has_all = rest.is_some_and(|rest| find_line(rest, &last, may_be_cut).is_some());
+    // A page that ends a line that the feed cut is the article. Otherwise it may be a login wall that
+    // begins with all that the feed has.
+    let is_whole = || rest.is_some_and(|rest| find_line(rest, &last, false).is_some());
+    let adds_little = || count_words(&page.text) < count_words(&text) + MIN_ADDED;
+    let loses_media = || has_media(&feed.blocks) && !has_media(&page.blocks);
+    if has_all && !(loses_media() && adds_little() && is_whole()) {
         page
     } else {
         feed
