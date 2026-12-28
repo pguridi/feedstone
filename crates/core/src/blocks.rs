@@ -402,6 +402,30 @@ pub fn plain_text(blocks: &[Block]) -> String {
     out
 }
 
+/// What the pictures show, in the words of whoever made the page.
+pub(crate) fn descriptions(blocks: &[Block]) -> Vec<&str> {
+    let mut found = vec![];
+    for block in blocks {
+        match &block.kind {
+            BlockKind::Image { alt, .. } => found.push(alt.as_str()),
+            BlockKind::List { items, .. } => {
+                found.extend(items.iter().flat_map(|item| descriptions(item)));
+            }
+            BlockKind::Quote { blocks } | BlockKind::Collapsible { blocks, .. } => {
+                found.extend(descriptions(blocks));
+            }
+            BlockKind::Paragraph { .. }
+            | BlockKind::Heading { .. }
+            | BlockKind::Code { .. }
+            | BlockKind::Table { .. }
+            | BlockKind::Divider
+            | BlockKind::Video { .. }
+            | BlockKind::Audio { .. } => {}
+        }
+    }
+    found
+}
+
 fn push_blocks(blocks: &[Block], out: &mut String) {
     for block in blocks {
         match &block.kind {

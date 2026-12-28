@@ -36,7 +36,15 @@ feeds: Array<string>, };
 
 export type Reason = { "code": "important_feed" };
 
-export type ArticleView = { id: string, title: string, authors: Array<string>, site: string, url: string | null, 
+export type ArticleView = { id: string, 
+/**
+ * Empty when it has none.
+ */
+title: string, 
+/**
+ * Its first words when it has no title, as in `Card`. Its blocks say them too.
+ */
+opening: string, authors: Array<string>, site: string, url: string | null, 
 /**
  * A time, or only a day such as `2026-12-27` when the source gave no exact time.
  */

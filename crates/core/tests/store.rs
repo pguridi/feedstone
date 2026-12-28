@@ -46,6 +46,8 @@ impl TestStore {
                     tags: tags(page_tags),
                     blocks,
                     text,
+                    // On the site of the feed.
+                    final_url: url("https://a.example/page"),
                     ..common::page(version)
                 },
             )

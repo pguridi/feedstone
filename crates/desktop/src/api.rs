@@ -87,7 +87,10 @@ pub enum Reason {
 #[serde(rename_all = "camelCase")]
 pub struct ArticleView {
     pub id: String,
+    /// Empty when it has none.
     pub title: String,
+    /// Its first words when it has no title, as in `Card`. Its blocks say them too.
+    pub opening: String,
     pub authors: Vec<String>,
     pub site: String,
     pub url: Option<String>,

@@ -840,6 +840,110 @@ fn without_the_newspaper_the_text_is_an_excerpt_until_its_page_is_loaded() {
     );
 }
 
+/// The name of a card and the site beside it. The article has the same two.
+fn name_and_site(t: &TestStore, id: Uuid) -> (String, String) {
+    let cards = t.cards();
+    let card = cards.iter().find(|card| card.id == id).unwrap();
+    let article = t.article(id);
+    let title = article.metadata.title.map(|title| title.value);
+    assert_eq!(
+        (&title, &article.opening, &article.site),
+        (&card.title, &card.opening, &card.site)
+    );
+    (title.or(article.opening).unwrap_or_default(), article.site)
+}
+
+/// Also when only one feed has the story, which is then not a group.
+#[test]
+fn a_name_and_its_site_come_from_the_same_place() {
+    let (of_feed, of_page) = (Some("False title"), Some("The story"));
+    let (paper, words) = (Some("The Newspaper"), "What happened.");
+    for (feed_title, title, site, text, expected) in [
+        // The page has a title. What a feed says counts more than markup only on its own site.
+        (
+            of_feed,
+            of_page,
+            paper,
+            words,
+            ("The story", "The Newspaper"),
+        ),
+        (of_feed, of_page, None, words, ("The story", "news.example")),
+        (of_feed, of_page, paper, "", ("The story", "The Newspaper")),
+        // It has only words.
+        (of_feed, None, paper, words, (words, "The Newspaper")),
+        (of_feed, None, None, words, (words, "news.example")),
+        (None, None, paper, words, (words, "The Newspaper")),
+        // It has neither.
+        (of_feed, None, paper, "", ("False title", "Evil")),
+        (None, None, paper, "", (FALSE_TEXT, "Evil")),
+    ] {
+        let t = TestStore::new();
+        let mut item = hostile(t.feed("evil"));
+        item.metadata.title = feed_title.and_then(|title| sourced(title.into(), Origin::Feed));
+        item.metadata.site_name = sourced("Evil".into(), Origin::Feed);
+        let id = t.created(item);
+        assert_eq!(name_and_site(&t, id).1, "Evil", "before the page is loaded");
+        let page = Metadata {
+            title: title.and_then(|title| sourced(title.into(), Origin::Markup)),
+            site_name: site.and_then(|site| sourced(site.into(), Origin::Meta)),
+            ..Metadata::default()
+        };
+        t.load_with(id, STORY, text, page);
+        let (name, site) = name_and_site(&t, id);
+        assert_eq!((&*name, &*site), expected);
+    }
+}
+
+#[test]
+fn a_feed_names_the_articles_of_its_own_site() {
+    let t = TestStore::new();
+    let mut item = genuine(t.feed("news"));
+    item.metadata.site_name = sourced("The news".into(), Origin::Feed);
+    let id = t.created(item);
+    let page = Metadata {
+        title: sourced("The story - The Newspaper".into(), Origin::Markup),
+        ..Metadata::default()
+    };
+    t.load_with(id, STORY, "What happened.", page);
+    let expected = ("The story".to_owned(), "The news".to_owned());
+    assert_eq!(name_and_site(&t, id), expected);
+}
+
+/// A page keeps its own name when a hostile entry changes after it was loaded.
+#[test]
+fn a_new_title_of_another_site_does_not_name_the_page() {
+    let t = TestStore::new();
+    let evil = t.feed("evil");
+    let id = t.created(hostile(evil));
+    let page = Metadata {
+        title: sourced("The story".into(), Origin::Meta),
+        ..Metadata::default()
+    };
+    t.load_with(id, STORY, "What happened.", page);
+    let mut edited = hostile(evil);
+    edited.metadata.title = sourced("Another false title".into(), Origin::Feed);
+    assert_eq!(t.store.save_item(edited).unwrap(), Saved::Updated(id));
+    let expected = ("The story".to_owned(), "news.example".to_owned());
+    assert_eq!(name_and_site(&t, id), expected);
+}
+
+#[test]
+fn the_newspaper_names_its_post_without_a_title() {
+    in_every_order(
+        &["news", "evil"],
+        |feeds| {
+            let (mut post, mut false_post) = (genuine(feeds[0]), hostile(feeds[1]));
+            post.metadata.title = None;
+            false_post.metadata.title = None;
+            vec![vec![post], vec![false_post]]
+        },
+        |t, _, _, order| {
+            let card = t.only_card();
+            assert_eq!(card.opening.as_deref(), Some("What happened."), "{order:?}");
+        },
+    );
+}
+
 #[test]
 fn an_excerpt_of_the_newspaper_is_better_than_a_false_text() {
     in_every_order(

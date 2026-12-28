@@ -33,6 +33,7 @@ thiserror = "2"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 ts-rs = { version = "12", optional = true, features = ["url-impl"] }
 unicode-normalization = "0.1"
+unicode-segmentation = "1"
 url = { version = "2", features = ["serde"] }
 uuid = { version = "1", features = ["serde", "v7"] }
 whatlang = "0.18"

@@ -56,14 +56,14 @@ const Body = memo(function Body({ article }: { article: ArticleView }) {
 /** Memoised for the same reason. */
 const Header = memo(function Header({ article, titleId }: { article: ArticleView; titleId: string }) {
   const { t, i18n } = useTranslation();
-  const { title, authors, site, published, updated, wordCount, isExcerpt, pageError, missing, sources, tags } = article;
+  const { title, opening, authors, site, published, updated, wordCount, isExcerpt, pageError, missing, sources, tags } = article;
   const day = new Intl.DateTimeFormat(i18n.language, { dateStyle: "long" });
   const publishedDay = published && day.format(new Date(published));
   const updatedDay = updated && day.format(new Date(updated));
   return (
     <header className="mb-[2em]">
-      <h1 id={titleId} dir={useDirection({ Text: title })} className={title ? "text-[1.75em] leading-[1.18] font-semibold text-balance" : "sr-only"}>
-        {articleName(title, t)}
+      <h1 id={titleId} dir={useDirection({ Text: title || opening })} className={title ? "text-[1.75em] leading-[1.18] font-semibold text-balance" : "sr-only"}>
+        {articleName(title || opening, t)}
       </h1>
       <div className="mt-4 space-y-1 font-sans text-[13px] leading-normal text-muted-foreground">
         <Facts>
