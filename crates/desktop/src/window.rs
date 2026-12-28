@@ -31,6 +31,9 @@ const NO_NETWORK: &str = "for (const name of ['RTCPeerConnection', 'webkitRTCPee
 /// when it is, but Tauri does not pass that on. The animation takes less than a second, and the size
 /// changes at its start and at its end.
 const STILL: Duration = Duration::from_secs(1);
+/// How long to wait for a window that stays in full screen. The system can refuse to leave it, such as
+/// during a gesture, and Tauri does not pass that on either.
+const LIMIT: Duration = Duration::from_secs(5);
 /// How often to look whether it is over.
 const LOOK: Duration = Duration::from_millis(100);
 
@@ -104,18 +107,30 @@ pub fn hide<R: Runtime>(app: &AppHandle<R>) {
     thread::spawn(move || {
         let life = app.state::<Life>();
         // It can still be entering full screen, and leaves it only after that.
-        while life.is_closed.load(Ordering::SeqCst)
-            && (is_full(&window) || !is_still(asked, *lock(&life.resized), Instant::now()))
-        {
-            thread::sleep(LOOK);
-        }
+        let then: fn(&AppHandle<R>) = loop {
+            if !life.is_closed.load(Ordering::SeqCst) {
+                return;
+            }
+            let resized = *lock(&life.resized);
+            match leaving(is_full(&window), asked, resized, Instant::now()) {
+                Leaving::Goes => thread::sleep(LOOK),
+                Leaving::Done => break hide_now,
+                Leaving::Failed => break stay,
+            }
+        };
         let handle = app.clone();
-        let _ = app.run_on_main_thread(move || hide_now(&handle));
+        let _ = app.run_on_main_thread(move || then(&handle));
     });
 }
 
 fn is_full<R: Runtime>(window: &WebviewWindow<R>) -> bool {
     window.is_fullscreen().unwrap_or(false)
+}
+
+/// The window was not closed after all.
+fn stay<R: Runtime>(app: &AppHandle<R>) {
+    app.state::<Life>().is_closed.store(false, Ordering::SeqCst);
+    changes::shown(app);
 }
 
 /// Unless the user wanted it back meanwhile.
@@ -129,10 +144,24 @@ fn hide_now<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// Whether the window has kept its size for long enough since it was asked to leave full screen.
-fn is_still(asked: Instant, resized: Option<Instant>, now: Instant) -> bool {
+/// How leaving full screen goes.
+#[derive(Debug, PartialEq)]
+enum Leaving {
+    Goes,
+    Done,
+    Failed,
+}
+
+/// It is over when the window has kept its size for long enough since it was asked to leave.
+fn leaving(is_full: bool, asked: Instant, resized: Option<Instant>, now: Instant) -> Leaving {
     let last = resized.map_or(asked, |resized| resized.max(asked));
-    now.saturating_duration_since(last) >= STILL
+    if !is_full && now.saturating_duration_since(last) >= STILL {
+        Leaving::Done
+    } else if is_full && now.saturating_duration_since(asked) >= LIMIT {
+        Leaving::Failed
+    } else {
+        Leaving::Goes
+    }
 }
 
 /// Keeps the window open while this lives.
@@ -156,10 +185,15 @@ impl<R: Runtime> Drop for Kept<R> {
 
 /// Whether closing the window leaves the app running, as in the settings.
 pub fn set_keep_running<R: Runtime>(app: &AppHandle<R>, keeps: bool) {
+    let ends_app = &app.state::<Life>().ends_app;
+    ends_app.store(!keeps, Ordering::SeqCst);
+}
+
+/// Ends the app if its window was closed before the settings were known, and they say so. Only for the
+/// start: a script in the UI can change the settings, and may not end the app.
+pub fn end_if_closed<R: Runtime>(app: &AppHandle<R>) {
     let life = app.state::<Life>();
-    life.ends_app.store(!keeps, Ordering::SeqCst);
-    // It was closed before the settings were known.
-    if !keeps
+    if life.ends_app.load(Ordering::SeqCst)
         && life.is_closed.load(Ordering::SeqCst)
         && let Some(window) = app.get_webview_window(MAIN)
     {
@@ -167,15 +201,31 @@ pub fn set_keep_running<R: Runtime>(app: &AppHandle<R>, keeps: bool) {
     }
 }
 
+/// A click in the Dock, or the app was opened again.
+#[cfg(target_os = "macos")]
+pub fn reopened<R: Runtime>(app: &AppHandle<R>) {
+    if !is_shown(app) {
+        let _ = show(app);
+    }
+}
+
 /// On the main thread, so nothing here may wait for the store.
 pub fn on_event<R: Runtime>(app: &AppHandle<R>, event: &WindowEvent) {
     let life = app.state::<Life>();
     match event {
-        WindowEvent::CloseRequested { api, .. } if !life.ends_app.load(Ordering::SeqCst) => {
+        // Without an icon nobody would find the app again, so closing ends it.
+        WindowEvent::CloseRequested { api, .. }
+            if !life.ends_app.load(Ordering::SeqCst) && tray::has_icon(app) =>
+        {
             api.prevent_close();
-            // A dialog would go away with the window, and with it the way to answer.
+            // Closed before looking for a dialog. One that opens just now is counted before it looks
+            // whether the window is closed, so at least one of the two sees the other.
+            life.is_closed.store(true, Ordering::SeqCst);
             if life.dialogs.load(Ordering::SeqCst) == 0 {
                 hide(app);
+            } else {
+                // The dialog would go away with it, and with it the way to answer.
+                stay(app);
             }
         }
         WindowEvent::Focused(true) if is_shown(app) => changes::shown(app),
@@ -205,8 +255,36 @@ fn is_own_address(url: &Url, dev_url: Option<&Url>) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use tauri::{
+        App,
+        test::{MockRuntime, mock_builder, mock_context, noop_assets},
+    };
+
     use super::*;
+
+    /// It does not run and has no icon.
+    pub(crate) fn app_with_window() -> App<MockRuntime> {
+        let app = mock_builder()
+            .manage(Life::default())
+            .manage(changes::Missed::default())
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        WebviewWindowBuilder::new(&app, MAIN, Default::default())
+            .build()
+            .unwrap();
+        app
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn opening_the_app_again_brings_the_window_back() {
+        let app = app_with_window();
+        hide(app.handle());
+        assert!(!is_shown(app.handle()));
+        reopened(app.handle());
+        assert!(is_shown(app.handle()));
+    }
 
     fn url(text: &str) -> Url {
         text.parse().unwrap()
@@ -222,16 +300,37 @@ mod tests {
     fn full_screen_is_left_when_the_window_keeps_its_size() {
         let asked = Instant::now();
         let at = |ms| asked + Duration::from_millis(ms);
+        let window = |resized, now| leaving(false, asked, resized, now);
         // A size from before says nothing.
         for before in [None, asked.checked_sub(STILL)] {
-            assert!(!is_still(asked, before, at(984)));
-            assert!(is_still(asked, before, at(1_000)));
+            assert_eq!(window(before, at(984)), Leaving::Goes);
+            assert_eq!(window(before, at(1_000)), Leaving::Done);
         }
         // The end of a slow animation.
-        assert!(!is_still(asked, Some(at(900)), at(1_884)));
-        assert!(is_still(asked, Some(at(900)), at(1_900)));
+        assert_eq!(window(Some(at(900)), at(1_884)), Leaving::Goes);
+        assert_eq!(window(Some(at(900)), at(1_900)), Leaving::Done);
         // It changed just now, on another thread.
-        assert!(!is_still(asked, Some(at(20)), at(4)));
+        assert_eq!(window(Some(at(20)), at(4)), Leaving::Goes);
+    }
+
+    /// The system can refuse to leave it, and says so to nobody.
+    #[test]
+    fn a_window_that_stays_in_full_screen_is_given_up() {
+        let asked = Instant::now();
+        let at = |ms| asked + Duration::from_millis(ms);
+        for resized in [None, Some(at(900))] {
+            assert_eq!(leaving(true, asked, resized, at(4_984)), Leaving::Goes);
+            assert_eq!(leaving(true, asked, resized, at(5_000)), Leaving::Failed);
+        }
+        // Late, but it left.
+        assert_eq!(
+            leaving(false, asked, Some(at(4_500)), at(5_100)),
+            Leaving::Goes
+        );
+        assert_eq!(
+            leaving(false, asked, Some(at(4_500)), at(5_500)),
+            Leaving::Done
+        );
     }
 
     #[test]

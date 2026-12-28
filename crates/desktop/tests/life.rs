@@ -16,10 +16,14 @@ use std::{
 
 use common::{Folder, Killed, Setup, call, context_without_icon, item, options, rss, until, xml};
 use feedstone_core::store::Store;
-use feedstone_desktop::{Dialogs, Options, Question, hide, is_shown, on_event, show, take_lock};
+use feedstone_desktop::{
+    Dialogs, Options, Question, hide, icon_chosen, icon_is_there, is_shown, on_event, run_one_copy,
+    show, take_lock,
+};
 use serde_json::{Value, json};
 use tauri::{
     App, AppHandle, Manager, WebviewWindow,
+    menu::MenuEvent,
     test::{MockRuntime, mock_builder},
 };
 
@@ -37,20 +41,45 @@ struct Running {
     ended: Receiver<()>,
 }
 
+/// Runs an app on a thread of its own. The receiver hears when it has ended.
+fn run(
+    options: Options,
+    run: impl FnOnce(App<MockRuntime>) + Send + 'static,
+) -> (AppHandle<MockRuntime>, Receiver<()>) {
+    let (send, started) = mpsc::channel();
+    let (end, ended) = mpsc::channel();
+    thread::spawn(move || {
+        let app = build(options);
+        send.send(app.handle().clone()).unwrap();
+        run(app);
+        let _ = end.send(());
+    });
+    (started.recv_timeout(LONG).unwrap(), ended)
+}
+
+fn window_opens(app: &AppHandle<MockRuntime>) {
+    until("the window opens", || {
+        app.get_webview_window("main").is_some()
+    });
+}
+
+/// A feed of articles.
+fn pier(count: usize) -> String {
+    let items = (0..count).map(|n| item(&format!("Article {n}"), "", "Text"));
+    rss("Pier", &items.collect::<String>())
+}
+
 impl Running {
+    /// As if it had its icon in the menu bar.
     fn start(options: Options) -> Running {
-        let (send, started) = mpsc::channel();
-        let (end, ended) = mpsc::channel();
-        thread::spawn(move || {
-            let app = build(options);
-            send.send(app.handle().clone()).unwrap();
-            app.run(on_event);
-            let _ = end.send(());
-        });
-        let app = started.recv_timeout(LONG).unwrap();
-        until("the window opens", || {
-            app.get_webview_window("main").is_some()
-        });
+        let running = Running::start_without_icon(options);
+        icon_is_there(&running.app);
+        running
+    }
+
+    fn start_without_icon(options: Options) -> Running {
+        let (app, ended) = run(options, |app| app.run(on_event));
+        window_opens(&app);
         let window = app.get_webview_window("main").unwrap();
         Running { app, window, ended }
     }
@@ -58,6 +87,10 @@ impl Running {
     /// Closes the window, and waits until the app has dealt with that.
     fn close(&self) {
         self.window.close().unwrap();
+        self.wait();
+    }
+
+    fn wait(&self) {
         let (send, done) = mpsc::channel();
         let look = move || {
             let _ = send.send(());
@@ -65,6 +98,14 @@ impl Running {
         // An error is that the app has ended.
         let _ = self.app.run_on_main_thread(look);
         let _ = done.recv_timeout(LONG);
+    }
+
+    /// What a script in the UI can do too.
+    fn turn_off_keep_running(&self) {
+        let mut settings = self.call("settings", json!({})).unwrap();
+        settings["keep_running"] = json!(false);
+        let args = json!({ "settings": settings });
+        self.call("save_settings", args).unwrap();
     }
 
     fn call(&self, command: &str, args: Value) -> Result<Value, Value> {
@@ -92,15 +133,33 @@ fn closing_hides_the_window_and_the_page_goes_on() {
 fn without_keep_running_closing_ends_the_app() {
     let folder = Folder::new();
     let running = Running::start(options(&folder.0));
-    let mut settings = running.call("settings", json!({})).unwrap();
-    settings["keep_running"] = json!(false);
-    let args = json!({ "settings": settings });
-    running.call("save_settings", args).unwrap();
+    running.turn_off_keep_running();
     running.close();
     running.ended.recv_timeout(LONG).expect("the app ends");
 }
 
-/// Closed before the settings are known, it ends as soon as they are.
+/// Nobody would find the app again.
+#[test]
+fn without_an_icon_closing_ends_the_app() {
+    let folder = Folder::new();
+    let running = Running::start_without_icon(options(&folder.0));
+    running.close();
+    running.ended.recv_timeout(LONG).expect("the app ends");
+}
+
+#[test]
+fn a_script_cannot_end_the_app() {
+    let folder = Folder::new();
+    let running = Running::start(options(&folder.0));
+    running.close();
+    running.turn_off_keep_running();
+    // A window that is destroyed is gone after the next thing that the main thread does.
+    running.wait();
+    assert!(running.app.get_webview_window("main").is_some());
+    assert!(running.ended.try_recv().is_err());
+}
+
+/// The next start reads the setting.
 #[test]
 fn without_keep_running_the_next_start_also_ends_with_its_window() {
     let folder = Folder::new();
@@ -117,21 +176,47 @@ fn without_keep_running_the_next_start_also_ends_with_its_window() {
 /// Home picks its articles when it is loaded, and the UI loads it when it hears of a change.
 #[test]
 fn articles_that_arrive_while_hidden_take_no_places_in_priority() {
-    let feed = |count: usize| {
-        let items = (0..count).map(|n| item(&format!("Article {n}"), "", "Text"));
-        rss("Pier", &items.collect::<String>())
-    };
     let setup = Setup::new();
-    setup.add("/feed", &feed(1));
+    setup.add("/feed", &pier(1));
     let app = setup.app.handle();
     hide(app);
     let before = setup.changes();
-    setup.serve("/feed", xml(&feed(3)));
+    setup.serve("/feed", xml(&pier(3)));
     setup.call("refresh", json!({})).unwrap();
     assert_eq!(setup.store().latest(10).unwrap().len(), 3, "they arrived");
     assert_eq!(setup.changes(), before, "the UI hears nothing");
     show(app).unwrap();
     assert!(setup.changes() > before, "now it does");
+}
+
+/// The user closed the window while the library was prepared, or the system loads the page again.
+#[test]
+fn home_gives_away_no_places_while_the_window_is_closed() {
+    let setup = Setup::new();
+    let feed = setup.add("/feed", &pier(3));
+    let args = json!({ "id": feed, "important": true });
+    setup.call("set_feed_important", args).unwrap();
+    let app = setup.app.handle();
+    hide(app);
+    let before = setup.changes();
+    let home = setup.home();
+    assert_eq!(home["priority"], json!([]));
+    assert_eq!(home["rest"].as_array().unwrap().len(), 3);
+    assert_eq!(setup.changes(), before);
+
+    show(app).unwrap();
+    assert_eq!(setup.changes(), before + 1, "the UI loads it again");
+    assert_eq!(setup.home()["priority"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn check_feeds_now_checks_them() {
+    let setup = Setup::new();
+    setup.add("/feed", &pier(1));
+    let asked = setup.hits("/feed");
+    let id = "icon-refresh".into();
+    icon_chosen(setup.app.handle(), MenuEvent { id });
+    until("the feed is asked", || setup.hits("/feed") > asked);
 }
 
 /// A dialog that stays until the test closes it, and notes whether the window was there.
@@ -219,17 +304,48 @@ fn a_second_copy_does_not_open_the_store() {
     let folder = Folder::new();
     let first = take_lock(&folder.0, Duration::ZERO).unwrap();
     assert!(first.is_some());
-    let app = build(options(&folder.0));
-    let handle = app.handle().clone();
-    let (end, ended) = mpsc::channel();
     // Without the lock it would run for good, and that ends with the tests.
-    thread::spawn(move || {
-        feedstone_desktop::run_one_copy(app, Duration::ZERO, on_event);
-        end.send(()).unwrap();
-    });
+    let run_it = |app| run_one_copy(app, Duration::ZERO, on_event);
+    let (handle, ended) = run(options(&folder.0), run_it);
     ended.recv_timeout(LONG).expect("the second copy ends");
     assert!(handle.get_webview_window("main").is_none());
     assert!(!folder.0.join("feedstone.db").exists());
+}
+
+/// Otherwise nobody learns why it ended, such as who develops it.
+#[test]
+fn a_second_copy_says_why_it_ends() {
+    let output = Command::new(env::current_exe().unwrap())
+        .args(["--exact", "a_second_copy_does_not_open_the_store"])
+        .arg("--nocapture")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let said = String::from_utf8_lossy(&output.stderr);
+    let lines = said.lines().filter(|line| line.contains("already runs"));
+    assert_eq!(lines.count(), 1, "{said}");
+}
+
+#[test]
+fn a_running_app_holds_the_lock() {
+    let folder = Folder::new();
+    let run_it = |app| run_one_copy(app, Duration::ZERO, on_event);
+    let (app, _) = run(options(&folder.0), run_it);
+    window_opens(&app);
+    assert!(take_lock(&folder.0, Duration::ZERO).unwrap().is_none());
+}
+
+#[test]
+fn an_app_waits_for_the_one_that_ends() {
+    let folder = Folder::new();
+    let old = take_lock(&folder.0, Duration::ZERO).unwrap().unwrap();
+    let run_it = |app| run_one_copy(app, LONG, on_event);
+    let (app, _) = run(options(&folder.0), run_it);
+    // Long enough to look at the lock. On a slow computer it finds it free, and the test says less.
+    thread::sleep(Duration::from_millis(300));
+    assert!(app.get_webview_window("main").is_none());
+    drop(old);
+    window_opens(&app);
 }
 
 /// After an update the new app starts while the old one still ends.

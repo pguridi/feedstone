@@ -92,6 +92,8 @@ mod macos {
         assert_eq!(ask(&window, place), home, "the page left the app");
         println!("test the_window_is_locked ... ok");
 
+        // This test puts no icon in the menu bar, and without one closing would end the app.
+        feedstone_desktop::icon_is_there(app);
         ask(&window, "globalThis.before = 7; 0");
         window.close().unwrap();
         until("the window is hidden", || !window.is_visible().unwrap());

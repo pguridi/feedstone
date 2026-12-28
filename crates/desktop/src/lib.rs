@@ -30,7 +30,7 @@ pub use dialogs::alert_of;
 pub use dialogs::{Dialogs, Question};
 pub use lock::take as take_lock;
 pub use menu::with_menu;
-pub use tray::menu as icon_menu;
+pub use tray::{chosen as icon_chosen, icon_is_there, menu as icon_menu};
 pub use updates::{Restart, UpdateOptions};
 pub use window::{hide, is_shown, show};
 
@@ -154,6 +154,7 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
     let settings = backend(app).and_then(|backend| Ok(backend.store.settings()?));
     if let Ok(settings) = settings {
         apply(app, &settings);
+        window::end_if_closed(app);
     }
     refresh::start(app);
     updates::start(app);
@@ -191,14 +192,12 @@ pub fn on_event<R: Runtime>(app: &AppHandle<R>, event: RunEvent) {
         }
         // A click in the Dock, or the app was opened again.
         #[cfg(target_os = "macos")]
-        RunEvent::Reopen { .. } if !window::is_shown(app) => {
-            let _ = window::show(app);
-        }
+        RunEvent::Reopen { .. } => window::reopened(app),
         _ => {}
     }
 }
 
-/// Runs the app, unless another copy uses the same data. Then it ends without a word.
+/// Runs the app, unless another copy uses the same data. Then it ends, and says so only on stderr.
 pub fn run_one_copy<R: Runtime>(
     app: App<R>,
     patience: Duration,
@@ -208,6 +207,7 @@ pub fn run_one_copy<R: Runtime>(
     // Where there are no locks the app works too, as it did without them.
     let lock = folder.and_then(|folder| lock::take(&folder, patience).ok());
     if matches!(lock, Some(None)) {
+        eprintln!("feedstone: it already runs with the same data, perhaps without a window");
         return;
     }
     app.run(on_event);

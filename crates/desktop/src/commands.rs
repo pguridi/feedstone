@@ -16,21 +16,27 @@ use crate::{
         UpdateInfo,
     },
     backend::{backend, local_day, parse_id, parse_list, parse_optional_id},
-    moving,
+    changes, moving,
     refresh::Which,
     tray,
     updates::Updates,
+    window,
 };
 
 type Answer<T> = Result<T, ErrorCode>;
 
 #[tauri::command(async)]
 pub fn home<R: Runtime>(app: AppHandle<R>, cursor: Option<String>) -> Answer<Home> {
+    let cursor = parse_cursor(cursor)?;
+    // It can take long, and the user may close the window meanwhile.
+    let backend = backend(&app)?;
     let now = Timestamp::now();
-    let home = backend(&app)?
-        .store
-        .home(now, local_day(now), parse_cursor(cursor)?)?;
-    Ok(home.into())
+    if cursor.is_none() && !window::is_shown(&app) {
+        // The UI loads it again when the window is shown.
+        changes::tell(&app);
+        return Ok(backend.store.look_at_home(local_day(now))?.into());
+    }
+    Ok(backend.store.home(now, local_day(now), cursor)?.into())
 }
 
 #[tauri::command(async)]
@@ -39,6 +45,7 @@ pub fn saved<R: Runtime>(app: AppHandle<R>, cursor: Option<String>) -> Answer<Pa
     Ok(saved.into())
 }
 
+/// Only a click asks for this, so somebody sees it.
 #[tauri::command(async)]
 pub fn more_priority<R: Runtime>(app: AppHandle<R>) -> Answer<Home> {
     let now = Timestamp::now();

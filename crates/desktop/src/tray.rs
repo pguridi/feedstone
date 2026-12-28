@@ -59,8 +59,8 @@ struct Entry {
     is_enabled: bool,
 }
 
-/// All items, in their order. "Restart" is shown only when an update is ready. The words are ours and never from a feed. `name` is that of the
-/// app, which tells feedstone and feedstone Dev apart.
+/// All items, in their order. "Restart" is shown only when an update is ready. The words are ours and
+/// never from a feed. `name` is that of the app, which tells feedstone and feedstone Dev apart.
 fn entries(state: State, name: &str) -> Vec<Entry> {
     let texts: Texts = texts::part(state.language, "tray");
     let with_name = |text: String| text.replace("{{name}}", name);
@@ -88,6 +88,8 @@ struct Shown<R: Runtime> {
 pub struct Tray<R: Runtime> {
     language: Mutex<&'static str>,
     is_playing: AtomicBool,
+    /// Whether the window may hide, because the icon is in the menu bar. Tests say so without one.
+    has_icon: AtomicBool,
     shown: Mutex<Option<Shown<R>>>,
 }
 
@@ -96,6 +98,7 @@ impl<R: Runtime> Default for Tray<R> {
         Tray {
             language: Mutex::new(texts::current(Language::Auto)),
             is_playing: AtomicBool::default(),
+            has_icon: AtomicBool::default(),
             shown: Mutex::default(),
         }
     }
@@ -111,9 +114,21 @@ pub fn start<R: Runtime>(app: &AppHandle<R>, language: Language) -> tauri::Resul
         .menu(&menu)
         .show_menu_on_left_click(true)
         .build(app)?;
+    icon_is_there(app);
     let handle = app.clone();
     app.listen("update-changed", move |_| update_soon(&handle));
     Ok(())
+}
+
+/// Notes that the icon is in the menu bar, so that the window may hide. Public for tests, which show
+/// no icon.
+pub fn icon_is_there<R: Runtime>(app: &AppHandle<R>) {
+    let tray = app.state::<Tray<R>>();
+    tray.has_icon.store(true, Ordering::SeqCst);
+}
+
+pub fn has_icon<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.state::<Tray<R>>().has_icon.load(Ordering::SeqCst)
 }
 
 /// Makes the menu of the icon. Public for its test, which shows no icon.
@@ -241,12 +256,10 @@ pub fn set_in_dock<R: Runtime>(app: &AppHandle<R>, is_there: bool) {
 mod tests {
     use std::sync::mpsc;
 
-    use tauri::{
-        App, WebviewWindowBuilder,
-        test::{MockRuntime, mock_builder, mock_context, noop_assets},
-    };
+    use tauri::{App, test::MockRuntime};
 
     use super::*;
+    use crate::window::tests::app_with_window;
 
     #[test]
     fn only_pause_waits_for_something_that_plays() {
@@ -293,22 +306,9 @@ mod tests {
         chosen(app.handle(), MenuEvent { id: id.into() });
     }
 
-    /// It has a window, but does not run and has no icon.
-    fn app() -> App<MockRuntime> {
-        let app = mock_builder()
-            .manage(window::Life::default())
-            .manage(crate::changes::Missed::default())
-            .build(mock_context(noop_assets()))
-            .unwrap();
-        WebviewWindowBuilder::new(&app, window::MAIN, Default::default())
-            .build()
-            .unwrap();
-        app
-    }
-
     #[test]
     fn pause_is_left_to_the_player() {
-        let app = app();
+        let app = app_with_window();
         let (send, heard) = mpsc::channel();
         app.listen("pause-chosen", move |event| {
             send.send(event.payload().to_owned()).unwrap();
@@ -321,7 +321,7 @@ mod tests {
 
     #[test]
     fn open_brings_the_window_back() {
-        let app = app();
+        let app = app_with_window();
         window::hide(app.handle());
         assert!(!window::is_shown(app.handle()));
         choose(&app, OPEN);

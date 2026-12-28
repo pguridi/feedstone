@@ -474,56 +474,117 @@ pub fn open_in_browser(url: &Url) -> io::Result<()> {
 mod tests {
     use std::{
         collections::HashSet,
-        sync::mpsc,
+        sync::mpsc::{self, Receiver, Sender},
         thread,
         time::{Duration, Instant},
     };
 
-    use tauri::test::{mock_builder, mock_context, noop_assets};
+    use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
 
     use super::*;
     use crate::{dialogs::Nobody, on_event, window::MAIN};
 
+    const LONG: Duration = Duration::from_secs(20);
+
+    /// An app that runs on a thread of its own, and keeps its data in a new folder.
+    struct Running {
+        app: AppHandle<MockRuntime>,
+        go: Sender<()>,
+        ended: Receiver<()>,
+        folder: PathBuf,
+    }
+
+    impl Running {
+        /// It opens its window only after `open`.
+        fn new() -> Running {
+            let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
+            let options = Options {
+                folder: Some(folder.clone()),
+                fetcher: Fetcher::new(HashSet::new()),
+                browser: Arc::new(|_| Ok(())),
+                dialogs: Some(Arc::new(Nobody)),
+                updates: UpdateOptions::new(Fetcher::new(HashSet::new())),
+            };
+            let (send, started) = mpsc::channel();
+            let (go, may_run) = mpsc::channel::<()>();
+            let (end, ended) = mpsc::channel();
+            thread::spawn(move || {
+                // Without the icon of the app: see `context_without_icon` in the tests.
+                let mut context = mock_context(noop_assets());
+                *context.config_mut() = crate::context::<MockRuntime>().config().clone();
+                let app = crate::build_as(mock_builder(), options, context).unwrap();
+                send.send(app.handle().clone()).unwrap();
+                may_run.recv_timeout(LONG).unwrap();
+                app.run(on_event);
+                let _ = end.send(());
+            });
+            let app = started.recv_timeout(LONG).unwrap();
+            crate::icon_is_there(&app);
+            Running {
+                app,
+                go,
+                ended,
+                folder,
+            }
+        }
+
+        fn open(&self) {
+            self.go.send(()).unwrap();
+            let start = Instant::now();
+            while self.app.get_webview_window(MAIN).is_none() {
+                assert!(start.elapsed() < LONG, "the window opens");
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        /// Waits until the main thread did what it had to do.
+        fn wait(&self) {
+            let (send, done) = mpsc::channel();
+            let answer = move || send.send(()).unwrap();
+            self.app.run_on_main_thread(answer).unwrap();
+            done.recv_timeout(LONG).expect("the main thread is free");
+        }
+    }
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.folder);
+        }
+    }
+
     /// As when an update changes a large database.
     #[test]
     fn the_window_opens_while_the_store_is_busy() {
-        const LONG: Duration = Duration::from_secs(20);
-        let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
-        let options = Options {
-            folder: Some(folder.clone()),
-            fetcher: Fetcher::new(HashSet::new()),
-            browser: Arc::new(|_| Ok(())),
-            dialogs: Some(Arc::new(Nobody)),
-            updates: UpdateOptions::new(Fetcher::new(HashSet::new())),
-        };
-        let (send, started) = mpsc::channel();
-        let (go, may_run) = mpsc::channel::<()>();
-        thread::spawn(move || {
-            // Without the icon of the app: see `context_without_icon` in the tests.
-            let mut context = mock_context(noop_assets());
-            *context.config_mut() = crate::context::<tauri::test::MockRuntime>()
-                .config()
-                .clone();
-            let app = crate::build_as(mock_builder(), options, context).unwrap();
-            send.send(app.handle().clone()).unwrap();
-            may_run.recv_timeout(LONG).unwrap();
-            app.run(on_event);
-        });
-        let app = started.recv_timeout(LONG).unwrap();
-        let connection = app.state::<Connection>();
+        let running = Running::new();
+        let connection = running.app.state::<Connection>();
         let busy = lock(&connection.backend);
-        go.send(()).unwrap();
-
-        let start = Instant::now();
-        while app.get_webview_window(MAIN).is_none() {
-            assert!(start.elapsed() < LONG, "the window opens");
-            thread::sleep(Duration::from_millis(20));
-        }
-        assert!(window::is_shown(&app));
-        assert!(!folder.exists());
-
+        running.open();
+        running.wait();
+        assert!(window::is_shown(&running.app));
+        assert!(!running.folder.exists());
         drop(busy);
-        assert!(backend(&app).is_ok());
-        let _ = std::fs::remove_dir_all(&folder);
+        assert!(backend(&running.app).is_ok());
+    }
+
+    #[test]
+    fn a_window_closed_before_the_settings_are_known_ends_the_app_if_they_say_so() {
+        let running = Running::new();
+        std::fs::create_dir(&running.folder).unwrap();
+        let store = Store::open(&running.folder.join("feedstone.db")).unwrap();
+        let mut settings = store.settings().unwrap();
+        settings.keep_running = false;
+        store.save_settings(&settings).unwrap();
+        drop(store);
+
+        let connection = running.app.state::<Connection>();
+        let busy = lock(&connection.backend);
+        running.open();
+        let window = running.app.get_webview_window(MAIN).unwrap();
+        window.close().unwrap();
+        running.wait();
+        assert!(!window::is_shown(&running.app));
+        assert!(running.ended.try_recv().is_err(), "it is not known yet");
+        drop(busy);
+        running.ended.recv_timeout(LONG).expect("the app ends");
     }
 }
