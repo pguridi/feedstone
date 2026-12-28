@@ -25,6 +25,8 @@ pub(super) const MAX_LEAD: usize = 30;
 const MIN_LINKED: usize = 25;
 /// Without this much text beside it, a box may be the article.
 const MIN_ARTICLE: usize = 300;
+/// With less text above it, a box may hold the introduction.
+const MIN_BEFORE: usize = 150;
 /// Shorter pieces of text are labels and buttons.
 const MIN_PIECE: usize = 40;
 /// Letters before the name of the author in a line such as "Written by ...".
@@ -419,9 +421,9 @@ impl Search<'_> {
 
     /// Whether the name of a box says that it is not part of the article. A name alone is not enough
     /// for real text: such boxes want something pressed. Above the text a box can hold the
-    /// introduction, whatever its name.
+    /// introduction, whatever its name, and a long line in a menu is no text yet.
     fn is_named(&self, part: &Part) -> bool {
-        part.before > 0
+        part.before >= MIN_BEFORE
             && (part.acts || part.letters() <= MAX_LABEL)
             && has_name(&part.node, &NAMES)
     }

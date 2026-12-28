@@ -264,6 +264,18 @@ fn small_boxes_named_as_no_part_of_the_article_are_left_out() {
 }
 
 #[test]
+fn an_introduction_in_a_box_with_such_a_name_stays() {
+    let introduction = "The harbour was closed for a week, and opens with two new ships.";
+    let html = format!(
+        "<body><p>{}</p><h1>The harbour</h1><div class='newsletter-page-intro'><div>{introduction}</div></div>\
+         <div class='text'>{}</div></body>",
+        NEWS[0],
+        long_text()
+    );
+    assert_text(&page(&html).unwrap().text, &[introduction], &[]);
+}
+
+#[test]
 fn a_short_article_is_not_taken_for_a_box() {
     let html = "<div class='promo'><p>The harbour opens again on Monday, says the city.</p></div>";
     assert!(article(html).text.contains("opens again on Monday"));
