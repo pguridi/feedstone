@@ -5,9 +5,7 @@ import { createSampleApi } from "../api/sample";
 import { feed, goHome, later, setUpBrowser } from "../home/testing";
 import i18n from "../i18n";
 import en from "../locales/en.json";
-import es from "../locales/es.json";
-import pt from "../locales/pt.json";
-import { feedRow, field, news, showFeeds } from "./testing";
+import { feedRow, field, languages, news, showFeeds } from "./testing";
 
 setUpBrowser();
 
@@ -109,7 +107,7 @@ describe("podcasts", () => {
     expect(findPodcasts).toHaveBeenCalledExactlyOnceWith(text);
   });
 
-  test.each([["en", en], ["es", es], ["pt", pt]] as const)("in %s, nothing found and a failure have their texts", async (language, texts) => {
+  test.each(languages)("in %s, nothing found and a failure have their texts", async (language, texts) => {
     await i18n.changeLanguage(language);
     let findPodcasts = async (): Promise<Podcast[]> => [];
     const { user } = await showFeeds({ findPodcasts: () => findPodcasts() });

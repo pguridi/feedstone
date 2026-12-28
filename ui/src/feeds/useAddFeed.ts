@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import type { ErrorCode, FeedInfo, Podcast } from "../api";
 import { useApi } from "../api/context";
 import { toErrorCode } from "../api/errors";
-import { domainOf, toLink, toName } from "./address";
+import { domainOf, readTyped } from "./address";
 import { shortName } from "./name";
 
 /** `search` is that the directory of podcasts did not answer. */
@@ -61,12 +61,12 @@ export function useAddFeed() {
     }
   };
 
-  /** `ask` gives `null` when the user refused. */
+  /** `ask` gives `null` when the user refused. `blocked` is what to say of an address on the own network. */
   async function subscribe(
     link: string,
     known: FeedInfo[] | null,
     ask: (link: string) => Promise<FeedInfo | null>,
-    explain: (error: ErrorCode) => Failure,
+    blocked: Failure,
   ) {
     if (state.is === "adding") return;
     const before = state;
@@ -83,8 +83,9 @@ export function useAddFeed() {
         setState(idle);
         toast.success(t(`feeds.${is}`, { title: shortName(feed, t) }));
       }
-    } catch (code) {
-      const failure = explain(toErrorCode(code));
+    } catch (error) {
+      const reason = toErrorCode(error);
+      const failure = reason === "blocked_address" ? blocked : { reason };
       setState({ is: "failed", ...failure });
       if (!isShown.current) {
         // Only the domain: the rest of an address can hold a secret.
@@ -119,26 +120,19 @@ export function useAddFeed() {
     /** Adds the address in the field, or searches for the podcast with that name. */
     submit: async (known: FeedInfo[] | null) => {
       if (state.is === "adding") return;
-      const link = toLink(text);
-      if (link !== null) {
-        return subscribe(link, known, api.addFeed, (reason) =>
-          reason === "blocked_address" ? { reason: "blocked", link } : { reason },
-        );
-      }
-      const name = toName(text);
-      if (name !== null) return search(name);
+      const typed = readTyped(text);
+      if (typed.is === "link") return subscribe(typed.link, known, api.addFeed, { reason: "blocked", link: typed.link });
+      if (typed.is === "name") return search(typed.name);
       setState({ is: "failed", reason: "invalid_link" });
     },
     addPodcast: ({ link }: Podcast, known: FeedInfo[] | null) =>
       // Its address comes from the directory, so the user is not asked to allow a private one.
-      subscribe(link, known, api.addFeed, (reason) => ({ reason })),
+      subscribe(link, known, api.addFeed, { reason: "blocked_address" }),
     /** Asks in a dialog of the system. */
     allow: async (known: FeedInfo[] | null) => {
       if (state.is !== "failed" || state.reason !== "blocked") return;
-      return subscribe(state.link, known, api.allowPrivateFeed, (reason) =>
-        // Only the address that was pasted can be allowed, and this one led to another.
-        reason === "blocked_address" ? { reason: "not_allowable" } : { reason },
-      );
+      // Only the address that was pasted can be allowed. Blocked again means that it leads to another.
+      return subscribe(state.link, known, api.allowPrivateFeed, { reason: "not_allowable" });
     },
   };
 }

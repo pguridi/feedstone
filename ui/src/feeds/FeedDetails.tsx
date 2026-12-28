@@ -7,11 +7,19 @@ import { domainOf } from "./address";
 import { intervalText } from "./interval";
 import { nameOf } from "./name";
 
+/** Making one is slow, and a list may need many. */
+const times = new Map<string, Intl.DateTimeFormat>();
+
 /** A server can ask for 24 hours at most, so the day of the week is enough. */
 function pauseEnd(until: string | null, language: string): string | null {
   const time = Date.parse(until ?? "");
   if (Number.isNaN(time)) return null;
-  return new Intl.DateTimeFormat(language, { weekday: "short", hour: "numeric", minute: "2-digit" }).format(time);
+  let format = times.get(language);
+  if (!format) {
+    format = new Intl.DateTimeFormat(language, { weekday: "short", hour: "numeric", minute: "2-digit" });
+    times.set(language, format);
+  }
+  return format.format(time);
 }
 
 /** What stands below the name of a feed: its site, how often it is checked, and what is wrong with it. */

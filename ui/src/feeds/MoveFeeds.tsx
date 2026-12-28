@@ -1,11 +1,14 @@
 import { type ReactNode, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { CheckRow } from "@/components/CheckRow";
 import { Button } from "@/components/ui/button";
 import type { ImportReport } from "../api";
 import { useApi } from "../api/context";
 import { toErrorCode } from "../api/errors";
 
 type State = { is: "idle" | "busy" } | { is: "done" | "failed"; text: string };
+
+const sentences = (...parts: (string | false)[]) => parts.filter(Boolean).join(" ");
 
 /** Brings feeds from a file, and writes them to one. The dialogs for the file are those of the system. */
 export function MoveFeeds({ hasFeeds }: { hasFeeds: boolean }) {
@@ -28,11 +31,11 @@ export function MoveFeeds({ hasFeeds }: { hasFeeds: boolean }) {
   }
 
   const describe = ({ added, present, skipped }: ImportReport) =>
-    [
+    sentences(
       added > 0 ? t("feeds.move.added", { count: added }) : t("feeds.move.added_none"),
       present > 0 && t("feeds.move.present", { count: present }),
       skipped > 0 && t("feeds.move.skipped", { count: skipped }),
-    ].filter(Boolean).join(" ");
+    );
 
   const onImport = () =>
     run(
@@ -51,10 +54,10 @@ export function MoveFeeds({ hasFeeds }: { hasFeeds: boolean }) {
     run(
       async () => {
         const report = await api.exportFeeds(includePrivate);
-        if (!report) return null;
-        const { leftOut } = report;
-        return [t("feeds.move.exported"), leftOut > 0 && t("feeds.move.left_out", { count: leftOut })]
-          .filter(Boolean).join(" ");
+        return report && sentences(
+          t("feeds.move.exported"),
+          report.leftOut > 0 && t("feeds.move.left_out", { count: report.leftOut }),
+        );
       },
       () => t("feeds.move.export_failed"),
     );
@@ -74,22 +77,14 @@ export function MoveFeeds({ hasFeeds }: { hasFeeds: boolean }) {
       <h2 id={`${id}-title`} className="text-[15px] font-semibold">{t("feeds.move.title")}</h2>
       <p className="mt-1 text-pretty text-muted-foreground">{t("feeds.move.text")}</p>
       {hasFeeds && (
-        <label className="-mx-3 mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-2.5 rounded-[7px] px-3 py-2 hover:bg-foreground/4 has-focus-visible:outline-2 has-focus-visible:-outline-offset-2 has-focus-visible:outline-ring">
-          <input
-            type="checkbox"
+        <div className="mt-2">
+          <CheckRow
+            name={t("feeds.move.private")}
+            text={t("feeds.move.private_text")}
             checked={includePrivate}
-            aria-labelledby={`${id}-private`}
-            aria-describedby={`${id}-private-text`}
-            onChange={(event) => setIncludePrivate(event.target.checked)}
-            className="mt-[3px] size-3.5 accent-primary outline-none"
+            onChange={setIncludePrivate}
           />
-          <span>
-            <span id={`${id}-private`} className="font-medium">{t("feeds.move.private")}</span>
-            <span id={`${id}-private-text`} className="block text-pretty text-muted-foreground">
-              {t("feeds.move.private_text")}
-            </span>
-          </span>
-        </label>
+        </div>
       )}
       <div className="mt-3 flex gap-2">
         {button(t("feeds.move.import"), onImport)}

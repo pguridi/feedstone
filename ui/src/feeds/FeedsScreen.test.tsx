@@ -6,13 +6,9 @@ import { createSampleApi } from "../api/sample";
 import { feed, goFeeds, goHome, goSaved, home, later, rows, setUpBrowser, showMain } from "../home/testing";
 import i18n from "../i18n";
 import en from "../locales/en.json";
-import es from "../locales/es.json";
-import pt from "../locales/pt.json";
-import { feedRow as row, field, news, showFeeds } from "./testing";
+import { feedRow as row, field, languages, news, showFeeds } from "./testing";
 
 setUpBrowser();
-
-const languages = [["en", en], ["es", es], ["pt", pt]] as const;
 
 test("pasting an address shows progress, then adds the feed", async () => {
   const answer = later<FeedInfo>();
@@ -461,4 +457,17 @@ test("the place for news is there before the news", async () => {
   await screen.findByText("Query Plan");
   // A screen reader can miss the text of a region that was not displayed.
   expect(news()).not.toHaveClass("empty:hidden");
+});
+
+test("a change to one feed does not render the others again", async () => {
+  const { user } = await showFeeds();
+  const mark = within(await row("Desk Software")).getByRole("button", { name: /important/ });
+  // Each row asks for the name of its feed once more when it renders.
+  const texts = vi.spyOn(i18n.services.interpolator, "interpolate");
+  await user.click(mark);
+  await waitFor(() => expect(mark).toHaveAccessibleName(/^Unmark/));
+  await user.type(field(), "new.example");
+  const asked = texts.mock.calls.map(([, data]) => (data as { title?: string }).title);
+  expect(asked).toContain("Desk Software");
+  expect(asked).not.toContain("Query Plan");
 });

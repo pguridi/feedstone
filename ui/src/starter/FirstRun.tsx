@@ -47,8 +47,7 @@ export function FirstRun({ onStarted }: { onStarted: () => void }) {
   const { t, i18n } = useTranslation();
   const api = useApi();
   const { settings, change } = useSettings();
-  const [topics, setTopics] = useState<Topic[] | null>(null);
-  const [hasFailed, setHasFailed] = useState(false);
+  const [topics, setTopics] = useState<Topic[] | "failed" | null>(null);
   const [chosen, setChosen] = useState<TopicId[]>([]);
   /** Null until the user changes them. */
   const [ownLanguages, setOwnLanguages] = useState<ReadingLanguage[] | null>(null);
@@ -57,11 +56,8 @@ export function FirstRun({ onStarted }: { onStarted: () => void }) {
   const load = useCallback(
     () =>
       api.starterTopics().then(
-        (all) => {
-          setTopics(all.filter(isKnown));
-          setHasFailed(false);
-        },
-        () => setHasFailed(true),
+        (all) => setTopics(all.filter(isKnown)),
+        () => setTopics("failed"),
       ),
     [api],
   );
@@ -70,7 +66,8 @@ export function FirstRun({ onStarted }: { onStarted: () => void }) {
   const reading = settings?.reading.length ? settings.reading : [i18n.language as Language];
   const languages = ownLanguages ?? reading;
   const countOf = ({ feeds }: Topic) => feeds.filter(({ language }) => languages.includes(language)).length;
-  const wanted = topics?.filter((topic) => chosen.includes(topic.id) && countOf(topic) > 0) ?? [];
+  const known = Array.isArray(topics) ? topics : [];
+  const wanted = known.filter((topic) => chosen.includes(topic.id) && countOf(topic) > 0);
 
   async function start() {
     if (state === "adding") return;
@@ -91,9 +88,9 @@ export function FirstRun({ onStarted }: { onStarted: () => void }) {
     <section aria-labelledby="starter">
       <h2 id="starter" className="text-[15px] font-semibold">{t("starter.title")}</h2>
       <p className="mt-1 text-pretty text-muted-foreground">{t("starter.text")}</p>
-      {hasFailed && <div className="mt-4"><LoadFailed text={t("starter.load_failed")} onRetry={load} /></div>}
-      {!hasFailed && !topics && <p role="status" className="mt-4 text-muted-foreground">{t("starter.loading")}</p>}
-      {!hasFailed && topics && (
+      {topics === "failed" && <div className="mt-4"><LoadFailed text={t("starter.load_failed")} onRetry={load} /></div>}
+      {topics === null && <p role="status" className="mt-4 text-muted-foreground">{t("starter.loading")}</p>}
+      {Array.isArray(topics) && (
         <form
           onSubmit={(event) => {
             event.preventDefault();

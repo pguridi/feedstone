@@ -1,23 +1,23 @@
 import type { TFunction } from "i18next";
 import type { Interval } from "../api";
+import { fixedIntervals, minutesOf } from "../settings/interval";
 
-const minutesOf = { m15: 15, m30: 30, h1: 60, h3: 180, h12: 720, h24: 1440 } as const satisfies Record<
-  Exclude<Interval, "automatic">,
-  number
->;
-type Fixed = keyof typeof minutesOf;
-const fixed = Object.keys(minutesOf) as Fixed[];
+/** Making one is slow, and a list needs one for every row. */
+const formats = new Map<string, Intl.NumberFormat>();
 
-/** Every choice, in the order in which they are offered. */
-export const intervals: Interval[] = ["automatic", ...fixed];
+function format(count: number, language: string): string {
+  let numbers = formats.get(language);
+  if (!numbers) formats.set(language, (numbers = new Intl.NumberFormat(language)));
+  return numbers.format(count);
+}
 
 /** Such as "Every 30 minutes". From an hour on, to the nearest half hour. */
 function every(minutes: number, t: TFunction, language: string): string {
   const rounded = minutes < 60 ? Math.round(minutes) : Math.round(minutes / 30) * 30;
-  const name = fixed.find((interval) => minutesOf[interval] === rounded);
+  const name = fixedIntervals.find((interval) => minutesOf[interval] === rounded);
   if (name) return t(`settings.interval.${name}`);
   const count = rounded < 60 ? rounded : rounded / 60;
-  const value = new Intl.NumberFormat(language).format(count);
+  const value = format(count, language);
   return t(rounded < 60 ? "feeds.every_minutes" : "feeds.every_hours", { count, value });
 }
 

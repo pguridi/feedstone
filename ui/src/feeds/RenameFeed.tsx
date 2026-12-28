@@ -26,8 +26,6 @@ export function RenameFeed({ feed, onRename, onClose, returnFocus }: {
       <DialogContent
         showCloseButton={false}
         className="sm:max-w-md"
-        // Without a way back there is nothing to describe.
-        {...(!feed.named && { "aria-describedby": undefined })}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
           returnFocus.current?.focus();

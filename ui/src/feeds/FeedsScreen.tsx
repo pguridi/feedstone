@@ -1,5 +1,5 @@
 import { StarIcon } from "lucide-react";
-import { type MouseEvent, useEffect, useMemo, useRef } from "react";
+import { type MouseEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { LoadFailed } from "@/components/LoadFailed";
@@ -16,6 +16,15 @@ import { MoveFeeds } from "./MoveFeeds";
 import { nameOf, shortName } from "./name";
 import type { AddingFeed } from "./useAddFeed";
 import { type FeedChange, useFeeds } from "./useFeeds";
+
+/** The same function for as long as the screen is there, which calls the newest `run`. */
+function useStable<Args extends unknown[], Result>(run: (...args: Args) => Result) {
+  const latest = useRef(run);
+  useLayoutEffect(() => {
+    latest.current = run;
+  });
+  return useCallback((...args: Args) => latest.current(...args), []);
+}
 
 /** Adds feeds, shows how each one does, and changes or removes them. */
 export function FeedsScreen({ adding, offerUndo, onStarted }: {
@@ -40,10 +49,10 @@ export function FeedsScreen({ adding, offerUndo, onStarted }: {
     return feeds?.toSorted((a, b) => compare(nameOf(a, t), nameOf(b, t)));
   }, [feeds, i18n.language, t]);
 
-  const onChange = (id: string, values: FeedChange) =>
-    void change(id, values).catch(() => toast.error(t("home.not_stored")));
-
-  function onRemove(event: MouseEvent<HTMLButtonElement>, feed: FeedInfo) {
+  const offer = useStable(offerUndo);
+  const onChange = useStable((id: string, values: FeedChange) =>
+    void change(id, values).catch(() => toast.error(t("home.not_stored"))));
+  const onRemove = useStable((event: MouseEvent<HTMLButtonElement>, feed: FeedInfo) => {
     // The button goes away. The next one takes the focus, or the field when there is none.
     const row = event.currentTarget.closest("li");
     const next = row?.nextElementSibling ?? row?.previousElementSibling;
@@ -51,7 +60,7 @@ export function FeedsScreen({ adding, offerUndo, onStarted }: {
     const removal = remove(feed.id);
     const undo = () => removal.then(() => api.restoreFeed(feed.id)).then(load);
     removal.catch(offerUndo(t("feeds.removed", { title: shortName(feed, t) }), undo));
-  }
+  });
 
   return (
     <ScreenBody title={t("home.views.feeds")}>
@@ -73,9 +82,9 @@ export function FeedsScreen({ adding, offerUndo, onStarted }: {
                 key={feed.id}
                 feed={feed}
                 unread={unread?.feeds[feed.id] ?? 0}
-                onChange={(values) => onChange(feed.id, values)}
-                onRemove={(event) => onRemove(event, feed)}
-                offerUndo={offerUndo}
+                onChange={onChange}
+                onRemove={onRemove}
+                offerUndo={offer}
               />
             ))}
           </ul>

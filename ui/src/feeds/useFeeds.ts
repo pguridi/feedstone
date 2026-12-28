@@ -23,6 +23,18 @@ const withChange = (feed: FeedInfo, change: FeedChange): FeedInfo =>
     ? { ...feed, title: change.name ?? feed.ownTitle, named: change.name !== null }
     : { ...feed, ...change };
 
+const isSame = (a: FeedInfo, b: FeedInfo) =>
+  (Object.keys(b) as (keyof FeedInfo)[]).every((key) => a[key] === b[key]);
+
+/** The new list, with the old object for each feed that did not change, so that its row does not render. */
+function keepSame(old: FeedInfo[] | null, next: FeedInfo[]): FeedInfo[] {
+  const known = new Map(old?.map((feed) => [feed.id, feed]));
+  return next.map((feed) => {
+    const before = known.get(feed.id);
+    return before && isSame(before, feed) ? before : feed;
+  });
+}
+
 type Update = (feeds: FeedInfo[]) => FeedInfo[];
 
 /** The feeds, with the user's changes shown before they are stored. */
@@ -42,7 +54,7 @@ export function useFeeds() {
     return api.feeds().then(
       (next) => {
         if (request !== newest.current) return;
-        setStored(next);
+        setStored((old) => keepSame(old, next));
         setFailed(false);
       },
       () => {

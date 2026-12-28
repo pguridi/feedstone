@@ -2,12 +2,12 @@ import { useTranslation } from "react-i18next";
 import { LoadFailed } from "@/components/LoadFailed";
 import { ScreenBody } from "@/components/ScreenBody";
 import type { Settings } from "../api";
-import { intervals } from "../feeds/interval";
 import { languageIds } from "../i18n";
 import { layouts } from "../layouts";
 import { UpdateSettings } from "../updates/UpdateSettings";
 import { Choices } from "./Choices";
 import { useSettings } from "./context";
+import { intervals } from "./interval";
 import { LayoutDrawing } from "./LayoutDrawing";
 
 const languages = ["auto", ...languageIds] as const;
