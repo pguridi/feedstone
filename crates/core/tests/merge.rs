@@ -4202,6 +4202,289 @@ fn an_older_story_of_an_important_feed_is_picked() {
     assert_eq!(picked, [lead]);
 }
 
+// What is saved stays
+
+/// The page of the story, much longer than what the feeds say.
+fn whole_story() -> String {
+    vec!["What happened, from the first hour to the last."; 20].join(" ")
+}
+
+/// What a site shows to those who have to log in, which core may not recognise.
+const LOGIN: &str = "Please log in to go on reading this story.";
+
+/// A saved story of two feeds, with the page that was loaded for the entry of `evil`, and the ID of that
+/// entry's article.
+fn saved_story(evil_first: bool) -> (TestStore, Uuid, [Uuid; 2]) {
+    let t = TestStore::new();
+    let (evil, talk) = (t.feed("evil"), t.feed("talk"));
+    let of_talk = || entry(talk, "talk.example", STORY);
+    // The page belongs to the entry that is shown when it is loaded, so that one is alone until then.
+    let mut link = STORY;
+    if !evil_first {
+        t.created(of_talk());
+        link = "https://evil.example/r";
+    }
+    let id = t.created(edition(evil, "False title", Some(link), 0));
+    t.load_with(id, STORY, &whole_story(), of_the_newspaper());
+    if evil_first {
+        t.created(of_talk());
+    }
+    assert_eq!(t.cards().len(), 1);
+    assert_eq!(t.text(id), whole_story());
+    t.store.set_saved(id, true).unwrap();
+    (t, id, [evil, talk])
+}
+
+/// Checks that the only saved article is the story with its page.
+fn assert_kept(t: &TestStore, what: &str) {
+    let saved = t.saved_ids();
+    assert_eq!(saved.len(), 1, "{what}");
+    let id = *saved.iter().next().unwrap();
+    assert_eq!(t.text(id), whole_story(), "{what}");
+    assert!(!needs_page(&t.article(id)), "{what}");
+    assert_nothing_false(t, id);
+}
+
+/// The page leaves with the entry that it was loaded for, so that one stays in the story.
+#[test]
+fn a_saved_story_keeps_the_page_when_its_entry_would_leave() {
+    for evil_first in [true, false] {
+        let part = format!("{STORY}#part");
+        for link in [&*part, "https://evil.example/2", "https://news.example/"] {
+            let (t, id, [evil, _]) = saved_story(evil_first);
+            let moved = edition(evil, "False title", Some(link), 0);
+            assert_eq!(self::id(&t.store.save_item(moved).unwrap()), id);
+            assert_kept(&t, link);
+            t.load(id, link, LOGIN);
+            assert_kept(&t, "a late page");
+            catch_up(&t.store, 10);
+            assert_kept(&t, "later");
+        }
+    }
+}
+
+/// Nobody knows which of the two is the story, but the user saved what one of them shows.
+#[test]
+fn a_saved_story_keeps_the_page_when_its_feed_lists_the_link_twice() {
+    for evil_first in [true, false] {
+        let (t, _, [evil, talk]) = saved_story(evil_first);
+        let twice = || {
+            let second = edition(evil, "False second title", Some(STORY), 5);
+            let second = NewItem {
+                item_key: "2".into(),
+                ..second
+            };
+            let first = edition(evil, "False title", Some(STORY), 0);
+            t.store.save_items(vec![first, second], None).unwrap();
+        };
+        twice();
+        assert_kept(&t, "listed twice");
+        let mut again = entry(talk, "talk.example", STORY);
+        again.text = "Another text".into();
+        t.store.save_item(again).unwrap();
+        assert_kept(&t, "the other feed changed");
+        t.created(entry(t.feed("third"), "third.example", STORY));
+        assert_kept(&t, "another feed joined");
+        twice();
+        assert_kept(&t, "again");
+    }
+}
+
+/// An excerpt of the newspaper itself, with more than half of the text.
+fn excerpt_of_news(feed: Uuid, title: &str, link: &str, hour: i64) -> NewItem {
+    let at = Timestamp::UNIX_EPOCH + today() + SignedDuration::from_hours(hour);
+    let excerpt = with_text(genuine(feed), &whole_story()[..700]);
+    NewItem {
+        link: Some(url(link)),
+        is_excerpt: true,
+        ..named(published(excerpt, at), "1", title)
+    }
+}
+
+/// Also on the site of the feed, where the two are combined, and in many small steps.
+#[test]
+fn a_saved_article_keeps_the_page_of_its_own_site() {
+    let other = "https://news.example/moved";
+    for joined in [false, true] {
+        for steps in [
+            vec![("The story", other, 1)],
+            vec![("A new title", STORY, 0)],
+            vec![("A new title", STORY, 0), ("A new title", STORY, 1)],
+            vec![("The story", other, 1), ("A new title", other, 1)],
+            vec![("The story", "https://other.example/story", 1)],
+        ] {
+            let what = format!("{joined} {steps:?}");
+            let t = TestStore::new();
+            let (news, talk) = (t.feed("news"), t.feed("talk"));
+            let id = t.created(excerpt_of_news(news, "The story", STORY, 0));
+            t.load(id, STORY, &whole_story());
+            if joined {
+                t.created(entry(talk, "talk.example", STORY));
+            }
+            t.created(entry(t.feed("third"), "third.example", other));
+            t.store.set_saved(id, true).unwrap();
+            for (title, link, hour) in steps {
+                let edited = excerpt_of_news(news, title, link, hour);
+                assert_eq!(t.store.save_item(edited).unwrap(), Saved::Updated(id));
+                assert_kept(&t, &what);
+                t.load(id, link, LOGIN);
+                assert_kept(&t, &what);
+            }
+        }
+    }
+}
+
+/// What the newspaper corrects is seen, but an excerpt that it does not mark as one corrects nothing.
+#[test]
+fn a_saved_article_shows_a_corrected_text_but_no_short_one() {
+    let corrected = whole_story().replace("last", "very last");
+    for (text, expected) in [
+        (&*corrected, &*corrected),
+        ("What happened, in short.", &whole_story()),
+    ] {
+        let t = TestStore::new();
+        let news = t.feed("news");
+        let id = t.created(excerpt_of_news(news, "The story", STORY, 0));
+        t.load(id, STORY, &whole_story());
+        t.store.set_saved(id, true).unwrap();
+        let mut whole = with_text(excerpt_of_news(news, "The story", STORY, 0), text);
+        whole.is_excerpt = false;
+        t.store.save_item(whole).unwrap();
+        assert_eq!(t.text(id), expected);
+    }
+}
+
+/// With the full page wanted, the page is loaded again. A much shorter one is no new version of it.
+#[test]
+fn a_saved_full_page_is_replaced_only_by_one_of_its_length() {
+    let newer = format!("{} And the day after.", whole_story());
+    for (text, expected) in [(LOGIN, whole_story()), (&newer, newer.clone())] {
+        let t = TestStore::new();
+        let news = t.feed("news");
+        t.store.set_feed_full_page(news, true).unwrap();
+        let version = |title: &str| {
+            // The feed cuts its text without a sign.
+            NewItem {
+                is_excerpt: false,
+                ..excerpt_of_news(news, title, STORY, 0)
+            }
+        };
+        let id = t.created(version("The story"));
+        t.load(id, STORY, &whole_story());
+        t.store.set_saved(id, true).unwrap();
+        assert_eq!(t.text(id), whole_story());
+        t.store.save_item(version("A new title")).unwrap();
+        assert!(needs_page(&t.article(id)));
+        t.load(id, STORY, text);
+        assert_eq!(t.text(id), expected);
+        assert!(!needs_page(&t.article(id)));
+    }
+}
+
+/// The newspaper's own feed comes first, but not with a few words in place of the page.
+#[test]
+fn the_newspaper_replaces_a_saved_page_only_with_a_text_of_its_length() {
+    let own = vec!["The newspaper tells it like this in its feed."; 15].join(" ");
+    for evil_first in [true, false] {
+        for (saved, text, expected) in [
+            (true, "What happened.", whole_story()),
+            (true, &own, own.clone()),
+            (false, "What happened.", "What happened.".to_owned()),
+        ] {
+            let (t, id, _) = saved_story(evil_first);
+            t.store.set_saved(id, saved).unwrap();
+            t.created(with_text(genuine(t.feed("news")), text));
+            assert_eq!(t.cards().len(), 1);
+            assert_eq!(t.text(id), expected, "{saved} {text}");
+            assert_nothing_false(&t, id);
+            catch_up(&t.store, 10);
+            assert_eq!(t.text(id), expected);
+        }
+    }
+}
+
+/// What a hostile feed says on its own site stays only there, under its own name.
+#[test]
+fn a_saved_false_page_never_stands_in_the_story_of_the_newspaper() {
+    let at = "https://evil.example/story";
+    for news_first in [true, false] {
+        for text in [FALSE_TEXT.repeat(9), "A false one.".to_owned()] {
+            let t = TestStore::new();
+            let (news, evil) = (t.feed("news"), t.feed("evil"));
+            let join = || t.created(genuine(news));
+            let early = news_first.then(join);
+            let version = |link: &str, hour| {
+                let mut item = edition(evil, "False title", Some(link), hour);
+                item.is_excerpt = true;
+                item
+            };
+            let id = t.created(version(at, 0));
+            t.load(id, at, &text);
+            t.store.set_saved(id, true).unwrap();
+            for (link, hour) in [(STORY, 0), (STORY, 1), (at, 1), (STORY, 2)] {
+                t.store.save_item(version(link, hour)).unwrap();
+            }
+            let story = early.unwrap_or_else(join);
+            catch_up(&t.store, 10);
+            assert_eq!(t.text(story), "What happened.");
+            assert_nothing_false(&t, story);
+            assert_eq!(t.article(story).site, "news");
+        }
+    }
+}
+
+// Details of a page that stays
+
+/// Such a service allows only its feeds, so the entry is not followed there.
+#[test]
+fn a_page_stays_when_the_entry_leads_where_no_page_may_be_loaded() {
+    let t = TestStore::new();
+    let evil = t.feed("evil");
+    let version = |link: &str| {
+        let mut item = edition(evil, "False title", Some(link), 0);
+        item.is_excerpt = true;
+        item
+    };
+    let id = t.created(version(STORY));
+    t.load_with(id, STORY, &whole_story(), of_the_newspaper());
+    t.store
+        .save_item(version("https://medium.com/@name/story"))
+        .unwrap();
+    assert!(t.article(id).page_outdated);
+    assert!(!needs_page(&t.article(id)));
+    assert_eq!(t.text(id), whole_story());
+}
+
+#[test]
+fn a_card_keeps_the_tags_of_a_page_that_stays() {
+    let t = TestStore::new();
+    let evil = t.feed("evil");
+    let id = t.created(edition(evil, "False title", Some(STORY), 0));
+    let page = NewPage {
+        final_url: url(STORY),
+        tags: clean_tags(["Harbour".to_owned()]),
+        ..common::page(t.article(id).feed_version)
+    };
+    t.store.save_page(id, page).unwrap();
+    let moved = edition(evil, "Another one", Some("https://evil.example/2"), 0);
+    t.store.save_item(moved).unwrap();
+    assert_eq!(t.only_card().tags, clean_tags(["Harbour".to_owned()]));
+}
+
+/// The date of a change is better than none.
+#[test]
+fn a_page_with_only_a_date_of_change_gives_the_place_when_the_feed_has_no_date() {
+    let t = TestStore::new();
+    let id = t.created(hostile(t.feed("evil")));
+    let at = Timestamp::now() - days(3);
+    let page = Metadata {
+        updated: sourced(ArticleDate { at, exact: true }, Origin::Markup),
+        ..of_the_newspaper()
+    };
+    t.load_with(id, STORY, "What happened.", page);
+    assert_eq!(t.only_card().sort_date, at);
+}
+
 // Speed
 
 /// Merges an older library, and gives the time of the longest call. The store is busy meanwhile.

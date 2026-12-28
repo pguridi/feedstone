@@ -434,7 +434,11 @@ impl Store {
         }
         if is_written {
             if known.is_some() {
-                keep_saved_page(&tx, id, fingerprint)?;
+                let replacement = match item.is_excerpt {
+                    true => "",
+                    false => &item.text,
+                };
+                keep_saved_page(&tx, id, fingerprint, replacement)?;
             }
             let mut version = Version {
                 entry: FeedVersion {
@@ -535,7 +539,7 @@ impl Store {
     }
 
     /// Saves what an article's page says, as it is: the feed's version is kept beside it. A saved
-    /// article that shows a page alone keeps that one.
+    /// article may keep the one that it has: see `keep_saved_page`.
     /// The article may move in the lists: see `Cursor`.
     ///
     /// In a group it is stored for the article whose entry it was loaded for.
@@ -547,7 +551,7 @@ impl Store {
         }
         let article = page.loaded_for.article.unwrap_or(article);
         // The user may have saved it meanwhile.
-        if keep_saved_page(&tx, article, page.loaded_for.fingerprint)? {
+        if keep_saved_page(&tx, article, page.loaded_for.fingerprint, &page.text)? {
             tx.commit()?;
             return Ok(());
         }
@@ -1336,12 +1340,27 @@ impl Version {
     }
 }
 
-/// Lets a saved article that shows a page alone keep it, whatever its entry says and wherever that leads:
-/// the page counts as loaded for the version with this fingerprint. A feed could otherwise replace what
-/// the user saved. The story that the page was loaded for stays, because it tells where the page is from.
-/// Returns whether that was so.
-fn keep_saved_page(tx: &Transaction, id: Uuid, fingerprint: i64) -> rusqlite::Result<bool> {
-    if Shown::alone(tx, id)?.how != Use::PageAlone {
+/// Lets a saved article keep the page that it shows, whatever its entry says and wherever that leads: the
+/// page counts as loaded for the version with this fingerprint. The story that it was loaded for stays,
+/// because it tells where the page is from. Returns whether that was so.
+///
+/// On the site of the feed, a `replacement` that is not much shorter takes its place, because the site
+/// may correct its text. Another feed corrects nothing.
+fn keep_saved_page(
+    tx: &Transaction,
+    id: Uuid,
+    fingerprint: i64,
+    replacement: &str,
+) -> rusqlite::Result<bool> {
+    let keeps = match Shown::alone(tx, id)?.how {
+        Use::PageAlone => true,
+        Use::Own => {
+            shows_page(tx, id)?
+                && is_much_shorter(replacement.len(), text_length(tx, id, ContentSource::Page)?)
+        }
+        Use::FeedAlone | Use::Excerpt => false,
+    };
+    if !keeps {
         return Ok(false);
     }
     // Only an article whose lead exists tells whether it is saved.
@@ -1354,6 +1373,26 @@ fn keep_saved_page(tx: &Transaction, id: Uuid, fingerprint: i64) -> rusqlite::Re
     )?
     .execute(params![Id(id), ContentSource::Page, fingerprint])?;
     Ok(true)
+}
+
+/// Whether a text of this length is no new version of the `saved` one, but an excerpt or a login page.
+pub(super) fn is_much_shorter(length: usize, saved: usize) -> bool {
+    length * 2 < saved
+}
+
+/// In bytes, without reading the text. 0 without one.
+pub(super) fn text_length(
+    conn: &Connection,
+    id: Uuid,
+    source: ContentSource,
+) -> rusqlite::Result<usize> {
+    let length: Option<i64> = conn
+        .prepare_cached(
+            "SELECT octet_length(text) FROM article_content WHERE article_id = ?1 AND source = ?2",
+        )?
+        .query_row(params![Id(id), source], |row| row.get(0))
+        .optional()?;
+    Ok(length.map_or(0, |length| length.unsigned_abs() as usize))
 }
 
 /// Saves one version of an article over the one of the same source. The signs that force a direction go

@@ -16,7 +16,8 @@ use uuid::Uuid;
 
 use super::address::is_followed;
 use super::articles::{
-    ContentSource, feed_of, leads_to_page, metadata, shows_page, update_lists, versions,
+    ContentSource, feed_of, is_much_shorter, is_saved, leads_to_page, metadata, shows_page,
+    text_length, update_lists, versions,
 };
 use super::feeds::address;
 use super::{Id, Link, StoreError, collect_readable, home, or_missing, readable, search, states};
@@ -128,24 +129,45 @@ const LEAD: u8 = 5;
 /// 4. one that a service such as Medium wrote, because no page may come, and the lead can be empty;
 /// 5. the lead.
 ///
+/// In a saved story, 2 comes before 1 when that one has a much shorter text, because what is saved stays.
+/// The page is of the site of the story too, so no other feed can use that.
+///
 /// An article without a group is shown as in `Shown::alone`. `members` are those of the lead.
 pub(super) fn choose(conn: &Connection, lead: Uuid, members: &[Uuid]) -> rusqlite::Result<Shown> {
     if members.len() < 2 {
         return Shown::alone(conn, lead);
     }
     let mut best = (LEAD, lead);
+    let mut page = None;
     if let Some(key) = key_of(conn, members)? {
         for member in members {
             let rank = rank(conn, *member, &key)?;
             if rank < best.0 {
                 best = (rank, *member);
             }
+            if rank == 2 && page.is_none() {
+                page = Some(*member);
+            }
         }
+    }
+    if let (1, Some(page)) = (best.0, page)
+        && is_much_shorter(
+            longest_text(conn, best.1)?,
+            text_length(conn, page, ContentSource::Page)?,
+        )
+        && is_saved(conn, lead)?
+    {
+        best = (2, page);
     }
     Ok(Shown {
         article: best.1,
         how: how(conn, best.1, best.0)?,
     })
+}
+
+fn longest_text(conn: &Connection, article: Uuid) -> rusqlite::Result<usize> {
+    let of_feed = text_length(conn, article, ContentSource::Feed)?;
+    Ok(of_feed.max(text_length(conn, article, ContentSource::Page)?))
 }
 
 /// What `choose` gave when the lists were last written, so that an article opens as its card shows
@@ -218,15 +240,26 @@ fn followed_page(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<(U
     // fragment is not the page that core loaded.
     let is_followed = match (loaded_for.link(), link(conn, article)?) {
         (Some(followed), Some(link)) if same_page(&followed, &link) => {
-            !has_own_fragment(&link) && (shows_page(conn, article)? || is_alone()?)
+            (!has_own_fragment(&link) || holds_saved_page(conn, article)?)
+                && (shows_page(conn, article)? || is_alone()?)
         }
-        (Some(_), _) => is_alone()?,
+        // The page of a saved article counts as loaded for each edit.
+        (Some(_), _) => is_alone()? || leads_to_page(conn, article)?,
         _ => false,
     };
     if !is_followed {
         return Ok(None);
     }
     Ok(page_origin(conn, article)?.map(|address| (address, page)))
+}
+
+/// Whether a saved story of several feeds shows the page of this article. The page would leave with it.
+fn holds_saved_page(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
+    let lead = lead(conn, article)?;
+    Ok(members(conn, lead)?.len() > 1
+        && shown(conn, lead)? == article
+        && text_length(conn, article, ContentSource::Page)? > 0
+        && is_saved(conn, article)?)
 }
 
 /// Whether an edit led an article away from the page that it is still shown with. Asks the links
@@ -671,7 +704,7 @@ fn has_another(conn: &Connection, feed: Uuid, key: &str) -> rusqlite::Result<boo
 
 /// Joins the article of a feed with this key with those of other feeds. A feed that has several does
 /// not know which one the page is, such as a podcast whose episodes all have one link, so all of them
-/// stand alone.
+/// stand alone, but for the one whose page a saved story shows.
 fn settle(
     tx: &Transaction,
     feed: Uuid,
@@ -725,7 +758,9 @@ fn settle(
             .rev()
             .filter(|one| one.feed == feed && one.is_grouped)
         {
-            leave(tx, one.article, changed)?;
+            if !holds_saved_page(tx, one.article)? {
+                leave(tx, one.article, changed)?;
+            }
         }
         return Ok(());
     }
