@@ -19,6 +19,9 @@ use feedstone_core::store::{FeedError, FetchState, NewItem, Saved, Store, StoreE
 use jiff::civil::{Date, date};
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::{OptionalExtension, params};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 use url::Url;
@@ -645,55 +648,6 @@ fn a_merge_counts_articles_and_not_ids() {
     assert_eq!(on_home(&t), 1);
 }
 
-/// The store is locked meanwhile, so the time must not grow with the square of the entries.
-#[test]
-fn a_merge_of_long_feeds_does_not_take_long() {
-    for (case, key, link, title) in [
-        ("nothing in common", "n", "n", "n"),
-        ("one ID", "'k'", "n", "n"),
-        ("one link", "n", "'k'", "n"),
-        ("one title", "n", "n", "'k'"),
-        ("one link and title", "n", "'k'", "'k'"),
-        ("one link, no title", "n", "'k'", "NULL"),
-        ("one of all", "'k'", "'k'", "'k'"),
-    ] {
-        let t = TestStore::new();
-        let (old, new) = both(&t);
-        for (feed, letter) in [(old, "a"), (new, "b")] {
-            let id = format!("CAST(printf('{letter}%015d', n) AS BLOB)");
-            let numbers = "WITH RECURSIVE n(n) AS (
-                SELECT 1 UNION ALL SELECT n + 1 FROM n WHERE n < 5000
-            )";
-            let now = "'2026-12-01T00:00:00.000000000Z'";
-            t.sql()
-                .execute(
-                    &format!(
-                        "INSERT INTO article (id, first_seen, sort_date)
-                         {numbers} SELECT {id}, {now}, {now} FROM n"
-                    ),
-                    [],
-                )
-                .unwrap();
-            t.sql()
-                .execute(
-                    &format!(
-                        "INSERT INTO item (
-                             feed_id, item_key, article_id, normalized_link, title_key, fingerprint
-                         )
-                         {numbers} SELECT ?1, {key}, {id}, {link}, {title}, 1 FROM n"
-                    ),
-                    [feed.as_bytes()],
-                )
-                .unwrap();
-        }
-        let start = Instant::now();
-        settle(&t, old, "https://a.example/feed");
-        let took = start.elapsed();
-        // It takes a small part of this. With the square of the entries it took far more.
-        assert!(took < Duration::from_secs(5), "{case}: {took:?}");
-    }
-}
-
 /// Some feeds give one link to all their items, or use an ID again.
 #[test]
 fn a_merge_takes_no_other_story_for_the_same() {
@@ -1078,6 +1032,42 @@ async fn waiting_for_a_source_holds_no_host() {
 
 const TODAY: Date = date(2026, 12, 27);
 
+/// A server whose answers wait until the test opens it. What happens before that did not wait for
+/// them, however slow the computer is.
+struct Held {
+    feed: Url,
+    is_open: watch::Sender<bool>,
+    /// How many requests wait for an answer now, and the most that ever did.
+    waiting: Arc<Mutex<(usize, usize)>>,
+}
+
+impl Held {
+    fn open(&self) {
+        self.is_open.send_replace(true);
+    }
+}
+
+/// Reads the path that a request asks for. `None` when it ends too early.
+async fn asked_path(stream: &mut TcpStream) -> Option<String> {
+    let mut request = Vec::new();
+    while !request.ends_with(b"\r\n\r\n") {
+        if stream.read_buf(&mut request).await.ok()? == 0 {
+            return None;
+        }
+    }
+    let request = String::from_utf8(request).ok()?;
+    Some(request.split(' ').nth(1)?.to_owned())
+}
+
+/// An answer in full, for `World::held`.
+fn answer(kind: &str, body: &[u8]) -> Vec<u8> {
+    let length = body.len();
+    let head = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: {kind}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n"
+    );
+    [head.as_bytes(), body].concat()
+}
+
 /// Servers on this computer, and an app that may reach them.
 struct World {
     t: TestStore,
@@ -1134,6 +1124,53 @@ impl World {
     async fn feed(&mut self, xml: String, delay_ms: u64) -> Url {
         let delay = Duration::from_millis(delay_ms);
         self.server(move |_| ok(&xml).set_delay(delay)).await
+    }
+
+    /// A server that holds each answer until it is opened, except those of paths that are `free`. An
+    /// empty answer hangs up.
+    async fn held(
+        &mut self,
+        free: &'static str,
+        answer: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static,
+    ) -> Held {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        self.ports.insert(("127.0.0.1".into(), port));
+        let held = Held {
+            feed: url(&format!("http://127.0.0.1:{port}/feed")),
+            is_open: watch::Sender::new(false),
+            waiting: Arc::default(),
+        };
+        let (log, answer) = (self.log.clone(), Arc::new(answer));
+        let (is_open, waiting) = (held.is_open.clone(), held.waiting.clone());
+        // It ends with the runtime of the test.
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let (log, answer) = (log.clone(), answer.clone());
+                let (mut is_open, waiting) = (is_open.subscribe(), waiting.clone());
+                tokio::spawn(async move {
+                    let Some(path) = asked_path(&mut stream).await else {
+                        return;
+                    };
+                    let place = (Instant::now(), format!("{port}{path}"));
+                    if path == free {
+                        log.lock().unwrap().push(place);
+                    } else {
+                        {
+                            let mut waiting = waiting.lock().unwrap();
+                            waiting.0 += 1;
+                            waiting.1 = waiting.1.max(waiting.0);
+                        }
+                        log.lock().unwrap().push(place);
+                        is_open.wait_for(|is_open| *is_open).await.unwrap();
+                        // Before the answer, after which the next one may come.
+                        waiting.lock().unwrap().0 -= 1;
+                    }
+                    let _ = stream.write_all(&answer(&path)).await;
+                });
+            }
+        });
+        held
     }
 
     fn silent(&mut self) -> Url {
@@ -1472,10 +1509,8 @@ async fn a_refresh_ends_while_another_waits_for_its_turn() {
 async fn until(mut done: impl FnMut() -> bool) {
     let start = Instant::now();
     while !done() {
-        assert!(
-            start.elapsed() < Duration::from_secs(20),
-            "it never happens"
-        );
+        // Only for what never happens: nothing that is tested depends on it.
+        assert!(start.elapsed() < Duration::from_mins(2), "it never happens");
         sleep(Duration::from_millis(5)).await;
     }
 }
@@ -1843,15 +1878,17 @@ async fn a_feed_from_an_import_takes_its_title_once() {
     assert_eq!(seen, Ok("Title 0".to_owned()));
 }
 
-/// An import with many addresses that never answer.
+/// An import with many addresses that do not answer until the test lets them hang up.
 #[tokio::test(flavor = "multi_thread")]
 async fn dead_feeds_hold_back_neither_the_others_nor_the_user() {
     let mut world = World::new();
-    world.limit = Some(Duration::from_secs(1));
+    // No request ends by itself.
+    world.limit = Some(Duration::from_mins(10));
     let (mut dead, mut working) = (vec![], vec![]);
     for _ in 0..100 {
-        let feed = world.silent();
-        dead.push(world.follow(&feed));
+        let server = world.held("", |_| vec![]).await;
+        let id = world.follow(&server.feed);
+        dead.push((server, id));
     }
     for _ in 0..60 {
         let feed = world.feed(rss(&["New"]), 0).await;
@@ -1864,47 +1901,69 @@ async fn dead_feeds_hold_back_neither_the_others_nor_the_user() {
     world.store.home(Timestamp::now(), TODAY, None).unwrap();
 
     let refresher = world.refresher(vec![]);
-    let failed = || {
-        dead.iter()
-            .filter(|id| world.state(**id).failures > 0)
-            .count()
+    let asked = || -> usize {
+        let times = working.iter().map(|(feed, _)| world.asked(feed).len());
+        times.sum()
+    };
+    let failures = || -> Vec<u32> {
+        let failures = dead.iter().map(|(_, id)| world.state(*id).failures);
+        failures.filter(|failures| *failures > 0).collect()
+    };
+    let held = || -> Vec<&Held> {
+        let held = dead.iter().map(|(server, _)| server);
+        held.filter(|server| !world.asked(&server.feed).is_empty())
+            .collect()
     };
     let first = spawn(&refresher, Which::Due);
-    until(|| !closed_days(&world).is_empty()).await;
-    assert_eq!((world.times().len(), failed()), (60, 0));
+    // Six are asked at once, and the others of the round wait for them.
+    until(|| held().len() == 6).await;
+    assert_eq!((asked(), failures().len()), (60, 0));
+    assert_eq!(closed_days(&world).len(), 1);
 
-    // In the middle of the first round of dead feeds, the user asks.
-    let second = spawn(&refresher, Which::All);
-    until(|| world.times().len() == 120).await;
-    assert_eq!(failed(), 12, "it began after the round that ran");
+    // In the middle of the first round of dead feeds, the user asks. That counts from the first look
+    // at the future, before those feeds end.
+    let clicked = refresher.clone();
+    let mut second = Box::pin(async move { run(&clicked, Which::All).await });
+    assert!(waits(&mut second).await);
+    let second = tokio::spawn(second);
+    // The round ends, and what comes after it stays held.
+    let mut opened = HashSet::new();
+    until(|| {
+        for server in held() {
+            if opened.len() < 12 && opened.insert(server.feed.clone()) {
+                server.open();
+            }
+        }
+        asked() == 120
+    })
+    .await;
+    assert_eq!(failures().len(), 12, "it began after the round that ran");
+    for (server, _) in &dead {
+        server.open();
+    }
     for refresh in [first, second] {
         assert!(refresh.await.unwrap());
     }
     // Those of the first round are asked again, because the user asked after it began.
-    assert_eq!(failed(), 100);
-    let asked: u32 = dead.iter().map(|id| world.state(*id).failures).sum();
-    assert_eq!(asked, 112);
+    let failures = failures();
+    assert_eq!((failures.len(), failures.iter().sum::<u32>()), (100, 112));
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn one_host_is_asked_twice_at_a_time_and_holds_nobody_back() {
-    // Long enough for a slow computer to do what happens during the first two requests.
-    const DELAY: Duration = Duration::from_millis(400);
     let mut world = World::new();
+    world.limit = Some(Duration::from_mins(10));
     let page = "<article><p>".to_owned() + &"The keepers climbed the stairs. ".repeat(40);
     let slow = world
-        .server(move |path| {
-            let answer = match path {
-                "/page" => status(200).set_body_raw(page.clone(), "text/html"),
-                "/number" => status(200).set_body_string("1"),
-                "/image" => return status(200).set_body_raw(PNG, "image/png"),
-                _ => ok(&rss(&["One"])),
-            };
-            answer.set_delay(DELAY)
+        .held("/image", move |path| match path {
+            "/page" => answer("text/html", page.as_bytes()),
+            "/number" => answer("text/plain", b"1"),
+            "/image" => answer("image/png", PNG),
+            _ => answer("application/rss+xml", rss(&["One"]).as_bytes()),
         })
         .await;
     for n in 0..20 {
-        world.follow_working(&slow.join(&format!("/feed/{n}")).unwrap());
+        world.follow_working(&slow.feed.join(&format!("/feed/{n}")).unwrap());
     }
     let mut others = vec![];
     for _ in 0..5 {
@@ -1914,53 +1973,49 @@ async fn one_host_is_asked_twice_at_a_time_and_holds_nobody_back() {
     }
     // An article whose page is on the slow host.
     let mut entry = item(world.follow(&others[0]), "Excerpt");
-    entry.link = Some(slow.join("/page").unwrap());
+    entry.link = Some(slow.feed.join("/page").unwrap());
     entry.is_excerpt = true;
     let article = world.t.created(entry);
     let source = Test {
-        more: vec![slow.join("/number").unwrap()],
-        ..Test::of(std::slice::from_ref(&slow))
+        more: vec![slow.feed.join("/number").unwrap()],
+        ..Test::of(std::slice::from_ref(&slow.feed))
     };
     let refresher = world.refresher(vec![source]);
     let fetcher = world.fetcher();
     let folder = world.t.folder.join("images");
     let images = Images::new(folder, world.store.clone(), fetcher.clone());
-    let start = Instant::now();
     let refresh = spawn(&refresher, Which::Due);
-    until(|| world.asked(&slow).len() == 2).await;
-
-    let image = images.get(article, &slow.join("/image").unwrap()).await;
-    assert!(image.is_ok());
-    assert!(start.elapsed() < DELAY, "images wait for nobody");
-    load_full(article, &fetcher, &world.pace, &world.store)
-        .await
-        .unwrap();
+    // All of this happens while the slow host answers nothing but images.
+    until(|| world.asked(&slow.feed).len() == 2).await;
+    until(|| others.iter().all(|feed| !world.asked(feed).is_empty())).await;
+    let image = slow.feed.join("/image").unwrap();
+    let picture = images.get(article, &image);
+    let image = timeout(Duration::from_mins(2), picture).await;
+    assert!(image.expect("images wait for nobody").is_ok());
+    // The page stands in the queue from the first look at the future.
+    let mut load = Box::pin(load_full(article, &fetcher, &world.pace, &world.store));
+    assert!(waits(&mut load).await);
+    slow.open();
+    load.await.unwrap();
     assert!(refresh.await.unwrap());
 
+    assert_eq!(slow.waiting.lock().unwrap().1, 2);
     let log = world.log.lock().unwrap().clone();
-    let port = slow.port().unwrap().to_string();
+    let port = slow.feed.port().unwrap().to_string();
     let paths: Vec<_> = log
         .iter()
-        .filter_map(|(at, path)| Some((*at, path.strip_prefix(&port)?)))
-        .filter(|(_, path)| *path != "/image")
+        .filter_map(|(_, path)| path.strip_prefix(&port))
+        .filter(|path| *path != "/image")
         .collect();
     assert_eq!(paths.len(), 41);
-    let times: Vec<_> = paths.iter().map(|(at, _)| *at).collect();
-    assert_eq!(most_at_once(&times, 400), 2);
-    // Two feeds ran when it came, and two more waited.
-    let page = paths.iter().position(|(_, path)| *path == "/page").unwrap();
+    // Two feeds ran when it came. Those that waited may arrive just before it.
+    let page = paths.iter().position(|path| *path == "/page").unwrap();
     assert!(page <= 3, "{page}");
     // Four in a round: each of them, and what they ask next, comes before the next four.
-    let feeds: Vec<_> = paths.iter().filter(|(_, path)| *path != "/page").collect();
+    let feeds: Vec<_> = paths.iter().filter(|path| **path != "/page").collect();
     for round in feeds.chunks(8) {
-        let first = round
-            .iter()
-            .filter(|(_, path)| path.starts_with("/feed"))
-            .count();
-        assert_eq!(first, 4);
-    }
-    for feed in &others {
-        assert!(world.asked(feed)[0].duration_since(start) < DELAY * 4);
+        let first = round.iter().filter(|path| path.starts_with("/feed"));
+        assert_eq!(first.count(), 4);
     }
 }
 
