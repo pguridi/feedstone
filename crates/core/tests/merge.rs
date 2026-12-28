@@ -2402,6 +2402,48 @@ fn a_merge_while_the_other_address_is_saved_closes_no_story() {
     }
 }
 
+/// The entry that stays behind is one of a removed feed. It joins no other story when its place is
+/// worked out, also not after a crash.
+#[test]
+fn an_entry_that_waits_when_its_address_goes_joins_no_other_story() {
+    let there = "https://other.example/1";
+    for (link, is_older) in [(there, true), (there, false), (STORY, true), (STORY, false)] {
+        let t = TestStore::new();
+        let (news, talk) = (t.feed("news"), t.feed("talk"));
+        let feeds = two_addresses(&t);
+        let mut items = [
+            post(feeds[0], "one", STORY),
+            entry(news, "news.example", STORY),
+        ];
+        items.rotate_left(usize::from(!is_older));
+        let mut ids = items.map(|item| t.created(item));
+        ids.rotate_left(usize::from(!is_older));
+        let [old, story] = ids;
+        let other = t.created(entry(talk, "talk.example", there));
+        finish(&t, story);
+        let new = t.created(post(feeds[1], "one", "https://a.example/one"));
+        if link == STORY {
+            let sql = "UPDATE article SET page_key = '?!' || page_key WHERE id = ?1";
+            t.sql().execute(sql, [old.as_bytes()]).unwrap();
+        } else {
+            t.crash_before_placing(post(feeds[0], "one", link));
+        }
+        settle(&t, feeds);
+        catch_up(&t.store, 200);
+
+        let case = format!("{link} {is_older}");
+        assert_eq!(t.article(other).sources.len(), 1, "{case}");
+        assert_eq!(t.article(new).sources.len(), 1, "{case}");
+        // Where the edit led nowhere else, it stays in its story, as one that does not wait.
+        let count = if link == STORY { 2 } else { 1 };
+        assert_eq!(t.article(story).sources.len(), count, "{case}");
+        assert_eq!(t.article(old).sources.len(), count, "{case}");
+        assert!(t.article(story).done, "{case}: what was done stays with it");
+        assert!(!t.article(other).done && !t.article(new).done, "{case}");
+        assert!(!t.place_of(old).starts_with('?'), "{case}");
+    }
+}
+
 /// Alone, it has no story to leave, and where it leads now counts.
 #[test]
 fn a_merge_asks_where_a_waiting_entry_leads_now() {

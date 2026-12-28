@@ -1,6 +1,6 @@
 //! Two addresses of one feed.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -164,11 +164,12 @@ fn merge_feeds(tx: &Transaction, feed: Uuid, other: Uuid) -> Result<(), StoreErr
 fn move_articles(tx: &Transaction, feed: Uuid, other: Uuid) -> Result<(), StoreError> {
     let (olds, news) = (entries(tx, feed)?, entries(tx, other)?);
     let known = same_stories(&olds, &news);
+    let mut changed = BTreeSet::new();
     for (old, new) in &known {
         if let Some(new) = new {
             merge::replace(tx, *old, *new)?;
         }
-        merge::stay_alone(tx, *old)?;
+        changed.extend(merge::stay_alone(tx, feed, *old)?);
     }
     let mut move_item = tx.prepare("UPDATE item SET feed_id = ?2 WHERE id = ?1")?;
     let mut moved = vec![];
@@ -176,7 +177,8 @@ fn move_articles(tx: &Transaction, feed: Uuid, other: Uuid) -> Result<(), StoreE
         move_item.execute(params![old.row, Id(other)])?;
         moved.push(old.article);
     }
-    search::mark(tx, &merge::place(tx, other, &moved)?)
+    changed.extend(merge::place(tx, other, &moved)?);
+    search::mark(tx, &changed)
 }
 
 /// What tells an item of a feed from the others. An article can have several, because feeds change

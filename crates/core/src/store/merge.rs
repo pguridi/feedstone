@@ -708,16 +708,34 @@ pub(super) fn replace(tx: &Transaction, article: Uuid, other: Uuid) -> rusqlite:
 /// Keeps an article without a group so. For one that stays at an address that goes: when the others of
 /// its feed have moved, it looks like the only one for its page. A page of it changes nothing: see
 /// `page_changed`. The mark of an edit stays, because the user can follow the address again.
-pub(super) fn stay_alone(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
-    if members(tx, lead(tx, article)?)?.len() < 2 {
-        let place = Place {
-            key: String::new(),
-            is_waiting: false,
-            ..place_of(tx, article)?
-        };
+///
+/// One that waits in a group is placed first, or it would join another story later. Gives what `place`
+/// does.
+#[must_use = "search must hear of it"]
+pub(super) fn stay_alone(
+    tx: &Transaction,
+    feed: Uuid,
+    article: Uuid,
+) -> Result<BTreeSet<Uuid>, StoreError> {
+    let is_grouped = || Ok::<_, StoreError>(members(tx, lead(tx, article)?)?.len() > 1);
+    let mut changed = BTreeSet::new();
+    let mut place = place_of(tx, article)?;
+    let mut others = vec![];
+    if place.is_waiting && is_grouped()? {
+        others = move_article(tx, article, feed, place, &mut changed)?;
+        place = place_of(tx, article)?;
+    }
+    if !is_grouped()? {
+        place.key.clear();
+        place.is_waiting = false;
         place.write(tx, article)?;
     }
-    Ok(())
+    // Those that went along join the story there. Not the feed that goes, which has its turn.
+    for (other, key) in others.iter().filter(|(other, _)| *other != feed) {
+        settle(tx, *other, key, &mut changed)?;
+    }
+    update_lists(tx, &changed)?;
+    Ok(changed)
 }
 
 /// Takes back what must not pass to a story of others. What the user saved stays saved.
