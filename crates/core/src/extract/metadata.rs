@@ -9,7 +9,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use unicode_normalization::char::is_combining_mark;
-use url::{Position, Url};
+use url::Url;
 use whatlang::Lang;
 
 use super::date::read_date;
@@ -20,7 +20,7 @@ const MAX_TITLE: usize = 500;
 const MAX_DESCRIPTION: usize = 2_000;
 const MAX_NAME: usize = 200;
 const MAX_KIND: usize = 40;
-const MAX_LINK: usize = 2_048;
+pub(super) const MAX_LINK: usize = 2_048;
 const MAX_AUTHORS: usize = 20;
 /// All JSON-LD read from one page, in bytes. Parsed JSON takes many times its size in memory.
 const MAX_JSON_LD: usize = 1_000_000;
@@ -370,9 +370,13 @@ pub(super) fn plain(text: &str, max: usize) -> Option<String> {
         length += 1;
     }
     line.truncate(line.trim_end_matches(|c| c == ' ' || is_joiner(c)).len());
-    // Marks need a letter to sit on. U+2800 is a blank braille cell.
-    let visible = |c| !(is_joiner(c) || is_combining_mark(c) || matches!(c, ' ' | '\u{2800}'));
-    line.contains(visible).then_some(line)
+    line.contains(is_visible).then_some(line)
+}
+
+/// Whether a character shows something by itself. Marks need a letter to sit on. U+2800 is a blank
+/// braille cell.
+pub(crate) fn is_visible(c: char) -> bool {
+    !(c.is_whitespace() || is_joiner(c) || is_combining_mark(c) || c == '\u{2800}')
 }
 
 /// Joins or separates letters. Persian and some emoji need these inside a word.
@@ -382,7 +386,7 @@ pub(super) fn is_joiner(c: char) -> bool {
 
 /// Characters that show nothing, or change the direction of the text around them. Some can carry a
 /// message that only a machine reads.
-fn is_hidden(c: char) -> bool {
+pub(crate) fn is_hidden(c: char) -> bool {
     matches!(
         c,
         '\u{ad}'
@@ -514,13 +518,6 @@ pub(crate) fn without_login(mut url: Url) -> Url {
     let _ = url.set_username("");
     let _ = url.set_password(None);
     url
-}
-
-/// Whether a link is only the address of the feed itself, which may hold a token. The login and the
-/// fragment do not matter.
-pub(crate) fn is_address_of(link: &Url, feed: &Url) -> bool {
-    let page = Position::BeforeHost..Position::AfterQuery;
-    link.scheme() == feed.scheme() && link[page.clone()] == feed[page]
 }
 
 fn site(url: &Url) -> (&str, Option<u16>) {

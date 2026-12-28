@@ -16,14 +16,14 @@ use uuid::Uuid;
 use super::feeds::own_title;
 use super::merge::{self, Shown, Use};
 use super::{
-    Id, Json, Link, Store, StoreError, Time, collect_readable, not_found, or_missing, readable,
-    search, states, to_sql_error,
+    Id, Json, Link, Store, StoreError, Time, collect_readable, is_spelling_of, not_found,
+    or_missing, readable, search, states, to_sql_error,
 };
 use crate::blocks::{BLOCK_FORMAT, Block, plain_text, remove_links};
 use crate::extract::choose::{Extracted, more_complete, with_cut_end, with_pictures};
 use crate::extract::metadata::{
-    Metadata, is_address_of, merge as merge_metadata, page_alone, same_owner, same_page, sort_date,
-    story_key, value, without_login, without_tracking,
+    Metadata, merge as merge_metadata, page_alone, same_owner, same_page, sort_date, story_key,
+    value, without_login, without_tracking,
 };
 use crate::extract::tags::{PublisherTag, clean_tags};
 use crate::extract::words::count_words;
@@ -264,7 +264,7 @@ impl Store {
         }
         let address = super::feeds::address(&self.conn(), feed)?;
         let answered = answered.filter(|url| {
-            let is_same = |address| is_address_of(url, address);
+            let is_same = |address| is_spelling_of(url, address);
             !address.as_ref().is_some_and(is_same)
         });
         let own: Vec<_> = address.iter().chain(answered).collect();
@@ -310,7 +310,7 @@ impl Store {
         document: &mut Document,
     ) -> Result<Saved, StoreError> {
         let feed = Id(item.feed_id);
-        let is_own = |link: &Url| document.own.iter().any(|own| is_address_of(link, own));
+        let is_own = |link: &Url| document.own.iter().any(|own| is_spelling_of(link, own));
         let link = item.link.as_ref().filter(|link| !is_own(link));
         let link = link.map(Url::as_str);
         let story = Story::of(&item);

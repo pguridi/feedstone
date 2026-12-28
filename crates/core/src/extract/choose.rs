@@ -9,7 +9,11 @@ use dom_smoothie::Readability;
 use dom_smoothie::dom_query::NodeRef;
 use url::Url;
 
-use super::convert::{convert, convert_html};
+use super::around::{Found, around, heading};
+use super::convert::{convert, convert_html, is_separate};
+use super::edges::drop_heading_lines;
+use super::metadata::{page_metadata, value};
+use super::paywall::is_cut;
 use super::{Document, ExtractError, NodeId, parse_page};
 use crate::blocks::{Block, BlockKind, Inline, count_images, number, plain_text};
 
@@ -17,6 +21,13 @@ use crate::blocks::{Block, BlockKind, Inline, count_images, number, plain_text};
 const SHORT_ARTICLE: usize = 300;
 /// Introductions are longer than this. Shorter pieces are dates, names and buttons.
 const MIN_INTRODUCTION: usize = 40;
+/// Stands on what may not be part of the article, while `dom_smoothie` chooses it. Its value is the
+/// place in what `around` found.
+const MARK: &str = "data-feedstone-around";
+/// All boxes together are at most one part in this many of the chosen text.
+const MAX_LOSS: usize = 4;
+/// How many authors are looked for in the text.
+const MAX_AUTHORS: usize = 5;
 /// Credits of photos are shorter than this.
 const MAX_CREDIT: usize = 300;
 
@@ -104,21 +115,50 @@ pub enum Mode {
 /// Finds the article in a page.
 pub fn extract(html: &str, url: &Url, mode: Mode) -> Result<Extracted, ExtractError> {
     let page = parse_page(html)?;
+    let about = page_metadata(&page, url, "");
+    let mut authors = value(&about.authors).cloned().unwrap_or_default();
+    authors.truncate(MAX_AUTHORS);
     let copy = page.clone();
+    let mut found_around = Vec::new();
     if mode == Mode::Both {
+        found_around = around(&page, url, &authors);
+        mark(&copy, &found_around);
         separate_breaks(&copy);
     }
     let found = Readability::with_document(copy, None, None)
         .and_then(|mut readability| readability.parse());
-    let mut blocks = found.map_or(vec![], |article| convert_html(&article.content, url));
+    let content = found.map_or(String::new(), |article| article.content.to_string());
+    let content = parse_page(&content).map_err(|_| content);
+    let mut blocks = match &content {
+        Ok(content) => convert(content, url, &|_| true),
+        Err(content) => convert_html(content, url),
+    };
     if mode == Mode::Both {
+        let mut boxes = HashSet::new();
+        if let Ok(content) = content {
+            let real = confirmed(&content, &found_around);
+            let cleaned = without_marked(&content, url, &real);
+            if loses_little(&blocks, &cleaned) {
+                blocks = cleaned;
+                boxes = real
+                    .iter()
+                    .flat_map(|place| &found_around[*place].nodes)
+                    .copied()
+                    .collect();
+            }
+        }
         let title = page.select("title").first().text();
-        let formulas = formulas_with_hidden_parts(&page);
+        boxes.extend(formulas_with_hidden_parts(&page));
         let shown = convert(&page, url, &|id| {
-            !formulas.contains(&id) && !page.tree.get(&id).is_some_and(|node| hides(&node))
+            !boxes.contains(&id) && is_shown(&page, id)
         });
-        add_introduction(&mut blocks, shown, &title);
+        let description = value(&about.description).map_or("", String::as_str);
+        add_introduction(&mut blocks, shown, &title, description);
         drop_junk(&mut blocks);
+        let title = value(&about.title).map_or("", String::as_str);
+        let dates = [value(&about.published), value(&about.updated)];
+        let dates: Vec<_> = dates.into_iter().flatten().map(|date| date.at).collect();
+        drop_heading_lines(&mut blocks, title, &dates, &authors);
         number(&mut blocks);
     }
     let text = plain_text(&blocks);
@@ -126,10 +166,70 @@ pub fn extract(html: &str, url: &Url, mode: Mode) -> Result<Extracted, ExtractEr
     if length < SHORT_ARTICLE && is_bot_check(&convert(&page, url, &|_| true), url) {
         return Err(ExtractError::BotCheck);
     }
+    if mode == Mode::Both && is_cut(&page, url, &text) {
+        return Err(ExtractError::Paywalled);
+    }
     if length == 0 {
         return Err(ExtractError::NoArticle);
     }
     Ok(Extracted { blocks, text })
+}
+
+/// Marks elements and the blocks inside, because `dom_smoothie` may replace the outer one. It chooses
+/// the same text with marks as without. A name or a link in a line has no mark: when the line has
+/// lost its own, they would be cut out of a sentence.
+fn mark(page: &Document, found: &[Found]) {
+    // A page has no say in this.
+    page.select(&format!("[{MARK}]")).remove_attr(MARK);
+    for (place, found) in found.iter().enumerate() {
+        let place = place.to_string();
+        for node in found.nodes.iter().filter_map(|id| page.tree.get(id)) {
+            node.set_attr(MARK, &place);
+            for inside in node.descendants() {
+                if inside.node_name().is_some_and(|name| is_separate(&name)) {
+                    inside.set_attr(MARK, &place);
+                }
+            }
+        }
+    }
+}
+
+/// The places of what does not belong to the chosen text. The page may have headings that the library
+/// left out, and then they stand only in the table of contents.
+fn confirmed(content: &Document, found: &[Found]) -> HashSet<usize> {
+    let mut headings = HashSet::new();
+    if found.iter().any(|found| !found.titles.is_empty()) {
+        let all = content.select("h1, h2, h3, h4, h5, h6");
+        let all = all.nodes().iter().filter(|node| !node.has_attr(MARK));
+        headings.extend(all.map(|node| heading(&node.text())));
+    }
+    let is_said = |title: &String| !title.is_empty() && headings.contains(title);
+    let found = found.iter().enumerate();
+    let confirmed = found.filter(|(_, found)| found.titles.iter().all(is_said));
+    confirmed.map(|(place, _)| place).collect()
+}
+
+/// Whether an element itself does not hide.
+pub(super) fn is_shown(page: &Document, id: NodeId) -> bool {
+    !page.tree.get(&id).is_some_and(|node| hides(&node))
+}
+
+/// The chosen text without what stands at these places.
+fn without_marked(content: &Document, url: &Url, places: &HashSet<usize>) -> Vec<Block> {
+    let is_left_out = |node: NodeRef| {
+        let place = node.attr(MARK).and_then(|place| place.parse().ok());
+        place.is_some_and(|place| places.contains(&place))
+    };
+    convert(content, url, &|id| {
+        !content.tree.get(&id).is_some_and(is_left_out)
+    })
+}
+
+/// Whether most of the text is still there. If not, the page is a list or an index, and the boxes
+/// are what it is about.
+fn loses_little(whole: &[Block], cleaned: &[Block]) -> bool {
+    let whole = count(&plain_text(whole));
+    whole.saturating_sub(count(&plain_text(cleaned))) * MAX_LOSS <= whole
 }
 
 /// Puts a `<wbr>`, which shows nothing, after each `<br>` in code, addresses and paragraphs outside
@@ -263,6 +363,11 @@ fn matches(text: &str, pattern: &str) -> bool {
     rest.is_some_and(|rest| rest.ends_with(&letters(end)))
 }
 
+/// How many letters and digits.
+pub(super) fn count(text: &str) -> usize {
+    text.chars().filter(|c| c.is_alphanumeric()).count()
+}
+
 /// Letters and digits only, because spaces and marks change on the way.
 pub(crate) fn letters(text: &str) -> String {
     let letters = text.chars().filter(|c| c.is_alphanumeric());
@@ -295,8 +400,9 @@ fn letters_and_numbers(line: &str) -> String {
 // The introduction
 
 /// Adds the paragraphs and lists between the title and the start of `article`, which
-/// `dom_smoothie` often loses. `page` is what the page shows, and `title` is its `<title>`.
-fn add_introduction(article: &mut Vec<Block>, page: Vec<Block>, title: &str) {
+/// `dom_smoothie` often loses. `page` is what the page shows, and `title` is its `<title>`. A
+/// heading there is an introduction too. The `description` of the page may also stand above the title.
+fn add_introduction(article: &mut Vec<Block>, page: Vec<Block>, title: &str, description: &str) {
     let starts = |block: &Block, first: &str| text_of(block).lines().any(|l| letters(l) == first);
     let text = plain_text(article);
     let Some(first) = text.lines().map(letters).find(|line| is_long(line)) else {
@@ -306,9 +412,9 @@ fn add_introduction(article: &mut Vec<Block>, page: Vec<Block>, title: &str) {
         return;
     };
     let title = Title::new(title);
-    let Some(heading) = page[..end].iter().rposition(|block| title.is(block)) else {
-        return;
-    };
+    let heading = page[..end].iter().rposition(|block| title.is(block));
+    let description = letters(description);
+    let describes = |block: &Block| is_long(&description) && letters_of(block) == description;
 
     let start = article.iter().position(|block| starts(block, &first));
     let before = &article[..start.unwrap_or_default()];
@@ -317,7 +423,10 @@ fn add_introduction(article: &mut Vec<Block>, page: Vec<Block>, title: &str) {
     let mut after_image = false;
     let mut all = vec![];
     let mut rest = take(article).into_iter();
-    for (place, block) in page.into_iter().enumerate().take(end).skip(heading + 1) {
+    for (place, block) in page.into_iter().enumerate().take(end) {
+        if heading.is_none_or(|heading| place <= heading) && !describes(&block) {
+            continue;
+        }
         let is_credit = after_image && is_credit(&block);
         after_image = is_credit || matches!(block.kind, BlockKind::Image { .. });
         if is_credit || !is_introduction(&block, &mut known) {
@@ -326,7 +435,13 @@ fn add_introduction(article: &mut Vec<Block>, page: Vec<Block>, title: &str) {
         while places.next_if(|before| *before < place).is_some() {
             all.extend(rest.next());
         }
-        all.push(block);
+        all.push(match block.kind {
+            BlockKind::Heading { text, .. } => Block {
+                kind: BlockKind::Paragraph { text },
+                ..block
+            },
+            _ => block,
+        });
     }
     all.extend(rest);
     *article = all;
@@ -362,7 +477,7 @@ fn places(blocks: &[Block], page: &[Block]) -> Vec<usize> {
 fn is_introduction(block: &Block, known: &mut HashSet<String>) -> bool {
     if !matches!(
         block.kind,
-        BlockKind::Paragraph { .. } | BlockKind::List { .. }
+        BlockKind::Paragraph { .. } | BlockKind::List { .. } | BlockKind::Heading { .. }
     ) {
         return false;
     }
@@ -405,15 +520,16 @@ fn formulas_with_hidden_parts(page: &Document) -> HashSet<NodeId> {
 }
 
 /// Whether an element is hidden with everything inside. Style sheets are not read.
-fn hides(node: &NodeRef) -> bool {
-    let is = |name: &str, wanted: &str| {
-        node.attr(name)
-            .is_some_and(|value| value.trim().eq_ignore_ascii_case(wanted))
-    };
+pub(super) fn hides(node: &NodeRef) -> bool {
     node.has_attr("hidden")
-        || is("aria-hidden", "true")
+        || attribute_is(node, "aria-hidden", "true")
         || node.has_name("dialog") && !node.has_attr("open")
         || node.attr("style").is_some_and(|style| style_hides(&style))
+}
+
+pub(super) fn attribute_is(node: &NodeRef, name: &str, wanted: &str) -> bool {
+    let value = node.attr(name);
+    value.is_some_and(|value| value.trim().eq_ignore_ascii_case(wanted))
 }
 
 fn style_hides(style: &str) -> bool {
@@ -435,11 +551,11 @@ fn style_hides(style: &str) -> bool {
     })
 }
 
-fn text_of(block: &Block) -> String {
+pub(super) fn text_of(block: &Block) -> String {
     plain_text(from_ref(block))
 }
 
-fn letters_of(block: &Block) -> String {
+pub(super) fn letters_of(block: &Block) -> String {
     letters(&text_of(block))
 }
 

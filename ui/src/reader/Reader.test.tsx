@@ -147,6 +147,7 @@ test.each<[PageError, RegExp]>([
   ["home_page", /its home page instead/],
   ["other_page", /another page instead/],
   ["not_a_page", /a file, such as a PDF/],
+  ["subscribers_only", /^The full article is only for subscribers of the site\.$/],
   ["storage", /^The full article could not be loaded\.$/],
   // From a newer version of Rust.
   ["something_new" as PageError, /^The full article could not be loaded\.$/],
@@ -182,6 +183,7 @@ test.each<[PageError, string]>([
   ["home_page", `${noPictures}: the site showed its home page instead.`],
   ["other_page", `${noPictures}: the site showed another page instead, perhaps one to sign in.`],
   ["not_a_page", `${noPictures}: the link leads to a file, such as a PDF.`],
+  ["subscribers_only", `${noPictures}: its page is only for subscribers of the site.`],
   ["server", `${noPictures}.`],
 ])("when only the pictures are missing because of %s, the line says that and offers the original", async (pageError, reason) => {
   const openOriginal = vi.fn(async () => {});

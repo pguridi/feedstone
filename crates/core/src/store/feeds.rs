@@ -12,8 +12,10 @@ use rusqlite::{
 use url::Url;
 use uuid::Uuid;
 
-use super::{Id, Link, Store, StoreError, Time, collect_readable, not_found, or_missing, search};
-use crate::extract::metadata::is_address_of;
+use super::{
+    Id, Link, Store, StoreError, Time, collect_readable, is_spelling_of, not_found, or_missing,
+    readable, search,
+};
 use crate::settings::{Interval, in_use};
 use crate::sources::looks_private;
 
@@ -132,7 +134,7 @@ impl Store {
     /// Subscribes to a feed. One with the same address is kept, with the new title and site. One
     /// that was removed starts anew: only `restore_feed` keeps its places and what was chosen for it.
     pub fn add_feed(&self, url: &Url, title: &str, site: Option<&Url>) -> Result<Uuid, StoreError> {
-        let site = site.filter(|site| !is_address_of(site, url));
+        let site = site.filter(|site| !is_spelling_of(site, url));
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let feed: Id = tx.query_row(
@@ -159,7 +161,7 @@ impl Store {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let own = address(&tx, id)?;
-        let is_own = |site: &&Url| own.as_ref().is_some_and(|own| is_address_of(site, own));
+        let is_own = |site: &&Url| own.as_ref().is_some_and(|own| is_spelling_of(site, own));
         let site = site.filter(|site| !is_own(site));
         let filled = tx.execute(
             "UPDATE feed SET title = ?2, site = ?3 WHERE id = ?1 AND title = '' AND ?2 <> ''",
@@ -432,7 +434,7 @@ pub(super) fn start_subscription(tx: &Transaction, feed: Uuid) -> rusqlite::Resu
 }
 
 /// `Store::change_subscription` for code that has the connection already.
-fn change_subscription(
+pub(super) fn change_subscription(
     conn: &Connection,
     sql: &str,
     params: impl Params,
@@ -467,32 +469,35 @@ fn is_private(row: &Row, url: &Url) -> rusqlite::Result<bool> {
 }
 
 /// From the column `interval_s`. A damaged one is measured again.
-fn measured(row: &Row) -> rusqlite::Result<Option<Duration>> {
+pub(super) fn measured(row: &Row) -> rusqlite::Result<Option<Duration>> {
     let seconds: Option<u32> = or_missing(row, "interval_s")?;
     Ok(seconds.map(|seconds| Duration::from_secs(seconds.into())))
 }
 
 fn fetch_state(conn: &Connection, feed: Uuid) -> Result<FetchState, StoreError> {
-    let state = conn.query_row(
+    let mut statement = conn.prepare_cached(
         "SELECT etag, last_modified, next_at, coalesce(failures, 0), moved_to, last_error,
              paused_until, interval_s
          FROM feed LEFT JOIN fetch_state ON feed_id = id
          WHERE id = ?1",
-        [Id(feed)],
-        |row| {
-            Ok(FetchState {
-                etag: row.get(0)?,
-                last_modified: row.get(1)?,
-                next_at: row.get::<_, Option<Time>>(2)?.map(|time| time.0),
-                failures: row.get(3)?,
-                moved_to: row.get::<_, Option<Link>>(4)?.map(|link| link.0),
-                last_error: row.get(5)?,
-                paused_until: row.get::<_, Option<Time>>(6)?.map(|time| time.0),
-                interval: measured(row)?,
-            })
-        },
-    );
-    state.optional()?.ok_or(StoreError::NotFound)
+    )?;
+    let state = statement.query_row([Id(feed)], |row| {
+        Ok(FetchState {
+            etag: row.get(0)?,
+            last_modified: row.get(1)?,
+            next_at: row.get::<_, Option<Time>>(2)?.map(|time| time.0),
+            failures: row.get(3)?,
+            moved_to: row.get::<_, Option<Link>>(4)?.map(|link| link.0),
+            last_error: row.get(5)?,
+            paused_until: row.get::<_, Option<Time>>(6)?.map(|time| time.0),
+            interval: measured(row)?,
+        })
+    });
+    // One that is damaged counts as none, so that the feed is asked and gets a new one.
+    let state = readable(state.optional())?;
+    state
+        .unwrap_or(Some(FetchState::default()))
+        .ok_or(StoreError::NotFound)
 }
 
 fn set_fetch_state(conn: &Connection, feed: Uuid, s: &FetchState) -> Result<(), StoreError> {

@@ -2,60 +2,200 @@
 
 use std::sync::Arc;
 
+use jiff::Timestamp;
+use tokio::sync::Mutex;
 use tokio::task::spawn_blocking;
 use url::Url;
 use uuid::Uuid;
 
-use super::refresh::save_feed;
-use super::{PipelineError, parse_feed, read_feed, successful};
-use crate::fetch::{Fetcher, Response};
+use super::refresh::{Asks, is_paused, save_feed};
+use super::{Asker, Pace, PipelineError, blocking, fetcher_for, successful};
+use crate::fetch::{FetchError, Fetcher, Response};
 use crate::sources::discover::find_feeds;
-use crate::sources::{FeedSource, ParsedFeed, Source};
-use crate::store::Store;
+use crate::sources::{FeedSource, ParsedFeed, Resolution, Source, Sources};
+use crate::store::{Store, StoreError};
 
 /// How many of the feeds that a page names are tried.
 const MAX_CANDIDATES: usize = 5;
 
-/// Subscribes to a feed, or to the first feed that a page names, and saves its items.
+/// Subscribes to a feed, or to the first feed that a page names, and saves its items. For a program
+/// that does this once: an app has a `Refresher`, whose requests wait for each other.
 pub async fn subscribe(link: &Url, f: &Fetcher, s: &Store) -> Result<Uuid, PipelineError> {
-    let response = Arc::new(successful(f.get(FeedSource.plan(link)).await?)?);
-    let error = match parse_feed(&response).await {
-        Ok(parsed) => return add_feed(link, parsed, &response, s),
-        Err(error) => error,
-    };
-
-    let found = spawn_blocking(move || find_feeds(&response.body, &response.final_url)).await;
-    let (candidates, declared) = found.unwrap_or_default();
-    let mut reason = None;
-    for (n, link) in candidates.iter().take(MAX_CANDIDATES).enumerate() {
-        let fetched = match f.get(FeedSource.plan(link)).await {
-            Ok(response) => read_feed(response).await,
-            Err(error) => Err(error.into()),
-        };
-        match fetched {
-            Ok((parsed, response)) => return add_feed(link, parsed, &response, s),
-            // The page says that this is its feed, so its failure is the reason. The others are
-            // guesses.
-            Err(error) if n < declared => reason = reason.or(Some(error)),
-            Err(_) => {}
-        }
-    }
-    Err(reason.unwrap_or(error.into()))
+    let (sources, pace) = (Arc::new(Sources::built_in()), Pace::new());
+    let asker = Asker::new(f, &sources, &pace, s);
+    Subscriber::new(asker, None, None).subscribe(link).await
 }
 
-fn add_feed(
-    link: &Url,
-    parsed: ParsedFeed,
-    response: &Response,
-    s: &Store,
-) -> Result<Uuid, PipelineError> {
-    // Never the whole link, which may hold a token.
-    let title = match parsed.title.as_str() {
-        "" => link.host_str().unwrap_or_default(),
-        title => title,
-    };
-    let feed = s.add_feed(link, title, parsed.site.as_ref())?;
-    let started = s.fetch_state(feed)?;
-    save_feed(feed, link, &started, parsed, response, s)?;
-    Ok(feed)
+/// The host and port on a private network that the user confirmed for a link, and what reaches it.
+struct Permission {
+    place: (String, u16),
+    fetcher: Fetcher,
+}
+
+pub(super) struct Subscriber<'a> {
+    asker: Asker<'a>,
+    permission: Option<Permission>,
+    /// What a refresh holds. Without it, a feed that is there already is asked in any case.
+    turns: Option<&'a Mutex<Asks>>,
+}
+
+/// Why an address gave no feed, and what it gave instead.
+type NoFeed = (PipelineError, Option<Arc<Response>>);
+
+impl<'a> Subscriber<'a> {
+    pub(super) fn new(
+        asker: Asker<'a>,
+        allowed: Option<(String, u16)>,
+        turns: Option<&'a Mutex<Asks>>,
+    ) -> Self {
+        let permission = allowed.map(|place| Permission {
+            fetcher: fetcher_for(place.clone()),
+            place,
+        });
+        Subscriber {
+            asker,
+            permission,
+            turns,
+        }
+    }
+
+    pub(super) async fn subscribe(&self, link: &Url) -> Result<Uuid, PipelineError> {
+        let resolved = self.asker.sources.resolve(link);
+        let (source, resolution) = resolved.ok_or(FetchError::BadScheme)?;
+        if source.id() != FeedSource.id() {
+            match self.resolved(link, source, resolution).await {
+                // The link only looked like one of this source.
+                Err(
+                    PipelineError::Fetch(FetchError::Status(404 | 410)) | PipelineError::Source(_),
+                ) => {}
+                result => return result,
+            }
+        }
+        self.ordinary(link).await
+    }
+
+    async fn resolved(
+        &self,
+        link: &Url,
+        source: &dyn Source,
+        resolution: Resolution,
+    ) -> Result<Uuid, PipelineError> {
+        let feed = match resolution {
+            Resolution::Feed(feed) => feed,
+            Resolution::Ask(request) => {
+                let (answer, _) = self.asker_for(&request.url).ask(source, request).await;
+                source.read_answer(link, &successful(answer?)?)?
+            }
+        };
+        self.add(&feed).await.map_err(|(error, _)| error)
+    }
+
+    /// A link to a feed, or to a page that names one.
+    async fn ordinary(&self, link: &Url) -> Result<Uuid, PipelineError> {
+        let (error, page) = match self.add(link).await {
+            Ok(feed) => return Ok(feed),
+            Err((error, Some(page))) => (error, page),
+            Err((error, None)) => return Err(error),
+        };
+        let found = spawn_blocking(move || find_feeds(&page.body, &page.final_url)).await;
+        let (candidates, declared) = found.unwrap_or_default();
+        let mut reason = None;
+        for (n, link) in candidates.iter().take(MAX_CANDIDATES).enumerate() {
+            match self.add(link).await {
+                Ok(feed) => return Ok(feed),
+                // The database failed, not the feed.
+                Err((error @ PipelineError::Store(_), _)) => return Err(error),
+                // The page says that this is its feed, so its failure is the reason. The others are
+                // guesses.
+                Err((error, _)) if n < declared => reason = reason.or(Some(error)),
+                Err(_) => {}
+            }
+        }
+        Err(reason.unwrap_or(error))
+    }
+
+    /// Asks for the feed at an address, and subscribes to it.
+    async fn add(&self, link: &Url) -> Result<Uuid, NoFeed> {
+        let failed = |error: PipelineError| (error, None);
+        let s = self.asker.store;
+        let feeds = blocking(|| s.feeds()).map_err(|error| failed(error.into()))?;
+        let present = feeds.into_iter().find(|feed| feed.url == *link);
+        let present = present.map(|feed| feed.id);
+        // A refresh may be asking for a feed that is already there, and it can take long. The link of
+        // a page that leads to such a feed can still ask a second time, which does no harm.
+        let held = self.turns.filter(|_| present.is_some());
+        let held = held.map(Mutex::try_lock);
+        if let Some(feed) = present {
+            self.allow(feed, link)
+                .map_err(|error| failed(error.into()))?;
+            if let Some(held) = &held {
+                let state = s.fetch_state(feed).map_err(|error| failed(error.into()))?;
+                if held.is_err() || is_paused(&state, Timestamp::now()) {
+                    return Ok(feed);
+                }
+            }
+        }
+
+        let asker = self.asker_for(link);
+        let source = asker.sources.of(link);
+        let (answer, turn) = asker.ask(source, source.plan(link)).await;
+        let answer = answer.and_then(successful);
+        let response = Arc::new(answer.map_err(|error| failed(error.into()))?);
+        let parsed = match asker.read(link, &response).await {
+            Ok(parsed) => asker.add_more(link, parsed, turn).await.0,
+            Err(error) => return Err((error.into(), Some(response))),
+        };
+        blocking(|| self.save(link, present, parsed, &response)).map_err(failed)
+    }
+
+    fn save(
+        &self,
+        link: &Url,
+        present: Option<Uuid>,
+        parsed: ParsedFeed,
+        response: &Response,
+    ) -> Result<Uuid, PipelineError> {
+        let s = self.asker.store;
+        let answered = &response.final_url;
+        if let Some(feed) = present {
+            s.settle_address(feed, answered)?;
+        }
+        // The other spelling may be a feed that is there, or was.
+        let link = &s.address_to_add(link, answered)?;
+        // Never the whole link, which may hold a token.
+        let title = match parsed.title.as_str() {
+            "" => link.host_str().unwrap_or_default(),
+            title => title,
+        };
+        let feed = s.add_feed(link, title, parsed.site.as_ref())?;
+        let feed = s.settle_address(feed, answered)?;
+        self.allow(feed, link)?;
+        let started = s.fetch_state(feed)?;
+        save_feed(feed, &started, parsed, response, s)?;
+        Ok(feed)
+    }
+
+    /// Only for a feed on the host that the user confirmed. A page there may name one elsewhere.
+    fn allow(&self, feed: Uuid, link: &Url) -> Result<(), StoreError> {
+        if let Some(Permission { place, .. }) = self.permission_for(link) {
+            let (host, port) = place;
+            self.asker.store.allow_host(feed, host, *port)?;
+        }
+        Ok(())
+    }
+
+    fn permission_for(&self, link: &Url) -> Option<&Permission> {
+        self.permission.as_ref().filter(|permission| {
+            let (host, port) = &permission.place;
+            link.host_str() == Some(host) && link.port_or_known_default() == Some(*port)
+        })
+    }
+
+    fn asker_for(&self, link: &Url) -> Asker<'_> {
+        let own = self.permission_for(link);
+        Asker {
+            fetcher: own.map_or(self.asker.fetcher, |permission| &permission.fetcher),
+            ..self.asker
+        }
+    }
 }
