@@ -353,7 +353,7 @@ fn a_shared_host_is_shown_with_the_owner_of_the_pages() {
             "https://storage.googleapis.com/a1b2c3d4e5f6a7b8c9d0e1",
             "storage.googleapis.com/a1b2c3d4e5f6a7b8c9d0e1",
         ),
-        ("https://gitlab.com/feed", &long, &cut),
+        (&long, &long, &cut),
     ] {
         let t = TestStore::new();
         let feed = t.store.add_feed(&url(followed), "Ana", None).unwrap();
@@ -362,14 +362,11 @@ fn a_shared_host_is_shown_with_the_owner_of_the_pages() {
         let id = t.loaded(item);
         let shown = || t.comment(id).unwrap().host;
         assert_eq!(shown().as_deref(), Some(expected));
+        // An older version stored only the whole address of the feed.
+        t.change("UPDATE article_content SET origin = NULL WHERE source = 'feed'");
+        assert_eq!(shown().as_deref(), Some(expected));
         t.store.set_feed_private(feed, true).unwrap();
         assert_eq!(shown(), None);
-        if followed.contains("secret") {
-            // An older version stored only the whole address of the feed.
-            t.store.set_feed_private(feed, false).unwrap();
-            t.change("UPDATE article_content SET origin = NULL WHERE source = 'feed'");
-            assert_eq!(shown().as_deref(), Some(expected));
-        }
     }
 }
 

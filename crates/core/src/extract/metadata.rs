@@ -582,8 +582,8 @@ pub(crate) fn same_owner(a: &Url, b: &Url) -> bool {
     same_site(a, b) && is_same_owner(site(a).0, a.path(), b.path())
 }
 
-/// The site that a link is on, without its login and the rest of its address, which may be private. On a host that
-/// many people share, with the part of the path that names its owner.
+/// The site that a link is on, without its login or the rest of its address: they may be secret.
+/// On a host that many people share, with the part of the path that names its owner.
 pub(crate) fn site_of(url: &Url) -> Option<Url> {
     let owner = owner(site(url).0, url.path());
     feed_link(url, owner.as_deref().unwrap_or("/"))
