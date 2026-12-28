@@ -220,12 +220,17 @@ pub(super) fn move_picks(tx: &Transaction, from: Uuid, to: Uuid) -> rusqlite::Re
     for (Day(day), first_day) in &picks {
         add(tx, Timestamp::now(), *day, &Id(to), first_day)?;
     }
+    drop_picks(tx, from)
+}
+
+/// Takes an article out of the daily sets, so that it can be picked again.
+pub(super) fn drop_picks(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
     tx.prepare_cached(
         "UPDATE daily_pick SET
              deleted_at = ?2, updated_at = ?2, device_id = (SELECT id FROM device)
          WHERE article_id = ?1 AND deleted_at IS NULL",
     )?
-    .execute(params![Id(from), Time(Timestamp::now())])?;
+    .execute(params![Id(article), Time(Timestamp::now())])?;
     Ok(())
 }
 
@@ -338,8 +343,16 @@ mod tests {
     /// How many steps of SQLite are counted at once.
     const STEPS: u64 = 100;
 
-    /// 1,000 feeds with 100 articles each. 5,000 stories are in two feeds.
+    /// 1,000 feeds with 100 articles each, the first of which is there already. 5,000 stories are in
+    /// two feeds. All in one write, because Windows is slow at each.
     const LIBRARY: &str = "
+        BEGIN;
+        INSERT INTO feed (id, url, title)
+            WITH RECURSIVE n (n) AS (SELECT 2 UNION ALL SELECT n + 1 FROM n WHERE n < 1000)
+            SELECT CAST(printf('%016d', n) AS BLOB), 'https://feed-' || n || '.example/', 'Feed'
+            FROM n;
+        INSERT INTO subscription (id, feed_id, updated_at, device_id)
+            SELECT id, id, '', x'' FROM feed WHERE rowid > 1;
         CREATE TEMP TABLE entry AS
             WITH RECURSIVE n (n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM n WHERE n < 94999)
             SELECT n AS story, n AS number, n % 1000 AS feed FROM n
@@ -358,7 +371,8 @@ mod tests {
             SELECT CAST(printf('%016d', number) AS BLOB), 'feed', value,
                 'Tag ' || (story + value * 7) % 500, 'tag ' || (story + value * 7) % 500
             FROM entry, json_each('[0,1,2,3,4]');
-        DROP TABLE entry;";
+        DROP TABLE entry;
+        COMMIT;";
 
     /// The limits are about a tenth above what it took when they were set. The count is always the
     /// same, so more means that a query reads what it did not before. A new version of SQLite can
@@ -367,12 +381,9 @@ mod tests {
     fn home_reads_little_of_100_000_articles() {
         static TAKEN: AtomicU64 = AtomicU64::new(0);
         let store = TestStore::new();
-        let feeds: Vec<_> = (0..1_000)
-            .map(|n| {
-                let link = format!("https://feed-{n}.example/feed").parse().unwrap();
-                store.add_feed(&link, "Feed", None).unwrap()
-            })
-            .collect();
+        let first = store
+            .add_feed(&"https://feed-1.example/".parse().unwrap(), "Feed", None)
+            .unwrap();
         let change = |sql: &str| store.conn().execute_batch(sql).unwrap();
         change(LIBRARY);
         let counting = || {
@@ -396,7 +407,7 @@ mod tests {
         let day = "2026-12-27".parse().unwrap();
         let home = || drop(store.home(now, day, None).unwrap());
         measure("no important feed", 950_000, &home);
-        store.set_feed_important(feeds[0], true).unwrap();
+        store.set_feed_important(first, true).unwrap();
         measure("one important feed", 1_150_000, &home);
         change("UPDATE subscription SET important = 1");
         measure("all feeds important", 875_000, &home);
