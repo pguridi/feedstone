@@ -68,3 +68,6 @@ What was decided and why. Add a row when the owner decides something; mark a rep
 | 2026-12-28 | The menu bar shows only an icon, without the number of unread articles | The owner's choice. A number would call for attention all day |
 | 2026-12-28 | An episode that was heard to the end stays in the lists until the user marks it as done | The owner's choice. Nothing leaves by itself |
 | 2026-12-28 | Sound goes on when the window is closed, with "Pause" in the menu of the icon | The owner's choice. A podcast is heard while doing something else |
+| 2026-12-28 | A catalogue of 400 to 600 feeds ships with the app, at least a third of them in Spanish and Portuguese, with its own taxonomy | The owner's choice. Quality before size, for browsing and suggestions |
+| 2026-12-28 | The taxonomy has 27 topics on the first level and 102 below, with English IDs that never change; `tech_news` of the starter lists is `technology` there. By the agent that built it, owner to confirm | It will also name the labels of phase 2, which are stored under these IDs |
+| 2026-12-28 | A feed leaves the catalogue only after failing on several different days, and never when more than a quarter fails at once. By the agent that built it, owner to confirm | One bad day of a site or of our network proves nothing |
