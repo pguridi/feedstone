@@ -59,6 +59,7 @@ pub struct SearchPage {
 #[cfg_attr(test, derive(TS))]
 pub struct Card {
     pub id: String,
+    /// Of an article without a title, its first words. Empty when it has none either.
     pub title: String,
     pub site: String,
     pub author: Option<String>,
@@ -86,7 +87,10 @@ pub enum Reason {
 #[serde(rename_all = "camelCase")]
 pub struct ArticleView {
     pub id: String,
+    /// Empty when it has none.
     pub title: String,
+    /// Its first words when it has no title, as in `Card`. Its blocks say them too.
+    pub opening: String,
     pub authors: Vec<String>,
     pub site: String,
     pub url: Option<String>,

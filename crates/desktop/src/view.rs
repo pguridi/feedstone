@@ -129,6 +129,7 @@ impl ArticleView {
         ArticleView {
             id: article.id.to_string(),
             title: value(metadata.title).unwrap_or_default(),
+            opening: article.opening.unwrap_or_default(),
             authors: value(metadata.authors).unwrap_or_default(),
             site: article.site,
             url,
@@ -167,7 +168,7 @@ impl From<ArticleSummary> for Card {
     fn from(article: ArticleSummary) -> Self {
         Card {
             id: article.id.to_string(),
-            title: article.title.unwrap_or_default(),
+            title: article.title.or(article.opening).unwrap_or_default(),
             site: article.site,
             author: article.author,
             date: article.sort_date.to_string(),
@@ -498,6 +499,7 @@ mod tests {
             is_excerpt: false,
             feed_is_excerpt: false,
             feed_lacks_pictures: false,
+            opening: None,
             site: "The feed".into(),
             saved: true,
             done: false,
@@ -535,6 +537,7 @@ mod tests {
         let expected = serde_json::json!({
             "id": "00000000-0000-0000-0000-000000000000",
             "title": "A title",
+            "opening": "",
             "authors": ["Ann", "Bo"],
             "site": "The feed",
             "url": "https://a.example/post",

@@ -2,7 +2,7 @@
 
 Work top to bottom. Each phase gets its own plan in `docs/superpowers/plans/`.
 
-**Now:** the v1 design is approved. Phase 0 is done; see `docs/research/`. Phase 1 is split into four parts, each with its own plan. Parts 1a, the core pipeline, and 1b, the app, are built; `docs/research/phase-1b-first-use.md` says how the first use went and what is left. Next is 1c; its plan is `docs/superpowers/plans/2026-12-27-phase-1c-sources.md`.
+**Now:** the v1 design is approved. Phase 0 is done; see `docs/research/`. Phase 1 is split into four parts, each with its own plan. Parts 1a, the core pipeline, 1b, the app, and 1c, all sources, are built; `docs/research/phase-1c-first-use.md` says how the first use went and what is left. Next is 1d, which has no plan yet.
 
 ## v1
 
@@ -18,7 +18,7 @@ Work top to bottom. Each phase gets its own plan in `docs/superpowers/plans/`.
 - [x] A signal for paywalled pages, so the reader shows an excerpt and a link instead of a cut article
 - [x] 1b, the app: Tauri shell, translation files, Home, both layouts, the reader
 - [ ] Original pages are kept: compressed, for 30 days, and permanently for saved articles
-- [ ] 1c, all sources: the remaining built-in sources, starter lists, merging across sources, OPML, search
+- [x] 1c, all sources: the remaining built-in sources, starter lists, merging across sources, OPML, search
 - [ ] 1d, daily use: audio, menu bar, background refresh
 
 **Phase 2: triage**

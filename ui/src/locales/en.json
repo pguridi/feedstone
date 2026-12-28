@@ -41,6 +41,7 @@
   },
   "home": {
     "title": "Home",
+    "untitled": "Untitled",
     "navigation": "Screens",
     "views": {
       "saved": "Saved",

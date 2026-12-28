@@ -989,6 +989,7 @@ dependencies = [
  "toml",
  "ts-rs",
  "unicode-normalization",
+ "unicode-segmentation",
  "url",
  "uuid",
  "whatlang",

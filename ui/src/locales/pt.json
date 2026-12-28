@@ -41,6 +41,7 @@
   },
   "home": {
     "title": "Início",
+    "untitled": "Sem título",
     "navigation": "Telas",
     "views": {
       "saved": "Salvos",

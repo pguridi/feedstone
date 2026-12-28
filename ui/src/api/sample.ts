@@ -224,6 +224,7 @@ export function createSampleApi(
       const { title, authors, language, tags, blocks, saved, done } = item;
       return {
         id, title, authors, language, tags, blocks, saved, done,
+        opening: "",
         site: feedOf(item).title,
         url: `${feedOf(item).site}${id}`,
         published: item.date,

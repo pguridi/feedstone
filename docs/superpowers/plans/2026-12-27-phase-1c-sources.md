@@ -935,13 +935,13 @@ pub enum Question { AllowAddress { host: String, port: u16 }, ExportPrivate { co
 
 ### Task 14: The whole app
 
-- [ ] **Step 1:** Run 008 to 010 together, from a copy of a real version 7 database, and compare feeds, articles and states before and after. Two backups are left.
-- [ ] **Step 2:** In a new data folder with the real network, follow one of each source from the table above, and read an article of each. Also paste the address of a YouTube feed, and check that it works as an ordinary feed and that a video opens the original page.
-- [ ] **Step 3:** Run `examples/starters.rs`. Give the owner the list of starter feeds to approve.
-- [ ] **Step 4:** Measure start, memory, the size of the database and the time of `catch_up`, and compare with `docs/research/phase-1b-first-use.md`. Do what that file left for an unlocked screen: scrolling, animations, messages that leave after Undo, the mark of a chosen setting, and the mockup at 1440 pixels.
-- [ ] **Step 5:** Spend a first evening with it: import a real file with hundreds of feeds, watch the progress, read a folder, mark one as done and undo it.
-- [ ] **Step 6:** Fix what breaks normal use. Write the rest in `docs/research/phase-1c-first-use.md`.
-- [ ] **Step 7:** Tick 1c in the roadmap, log the owner's answers in `docs/decisions.md`, add "Lead", "Discussion", "Folder", "Place", "Interval" and "Old article" to the glossary, update sections 6 to 8 of the design, and add the text that the owner approved to `docs/security.md`. Commit `docs: record phase 1c`.
+- [x] **Step 1:** Run 008 to 010 together, from a copy of a real version 7 database, and compare feeds, articles and states before and after. Two backups are left.
+- [ ] **Step 2:** In a new data folder with the real network, follow one of each source from the table above, and read an article of each. Also paste the address of a YouTube feed, and check that it works as an ordinary feed and that a video opens the original page. (Done, except that arXiv's feed was empty that day and YouTube was not asked, because it is paused.)
+- [x] **Step 3:** Run `examples/starters.rs`. Give the owner the list of starter feeds to approve.
+- [ ] **Step 4:** Measure start, memory, the size of the database and the time of `catch_up`, and compare with `docs/research/phase-1b-first-use.md`. Do what that file left for an unlocked screen: scrolling, animations, messages that leave after Undo, the mark of a chosen setting, and the mockup at 1440 pixels. (Measured without a window, because the screen was locked: the real window is left for the owner.)
+- [x] **Step 5:** Spend a first evening with it: import a real file with hundreds of feeds, watch the progress, read a folder, mark one as done and undo it.
+- [x] **Step 6:** Fix what breaks normal use. Write the rest in `docs/research/phase-1c-first-use.md`.
+- [ ] **Step 7:** Tick 1c in the roadmap, log the owner's answers in `docs/decisions.md`, add "Lead", "Discussion", "Folder", "Place", "Interval" and "Old article" to the glossary, update sections 6 to 8 of the design, and add the text that the owner approved to `docs/security.md`. Commit `docs: record phase 1c`. (Done, except two things that wait for the owner: the text of `docs/security.md`, and the answers for `docs/decisions.md`.)
 
 ## How it is tested without the network
 

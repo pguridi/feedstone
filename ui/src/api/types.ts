@@ -20,7 +20,11 @@ export type SearchPage = { items: Array<Card>, next: string | null,
  */
 indexing: boolean, };
 
-export type Card = { id: string, title: string, site: string, author: string | null, date: string, tags: Array<string>, read: boolean, saved: boolean, 
+export type Card = { id: string, 
+/**
+ * Of an article without a title, its first words. Empty when it has none either.
+ */
+title: string, site: string, author: string | null, date: string, tags: Array<string>, read: boolean, saved: boolean, 
 /**
  * Only in Saved and in a search: the other lists leave it out.
  */
@@ -32,7 +36,15 @@ feeds: Array<string>, };
 
 export type Reason = { "code": "important_feed" };
 
-export type ArticleView = { id: string, title: string, authors: Array<string>, site: string, url: string | null, 
+export type ArticleView = { id: string, 
+/**
+ * Empty when it has none.
+ */
+title: string, 
+/**
+ * Its first words when it has no title, as in `Card`. Its blocks say them too.
+ */
+opening: string, authors: Array<string>, site: string, url: string | null, 
 /**
  * A time, or only a day such as `2026-12-27` when the source gave no exact time.
  */

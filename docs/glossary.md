@@ -12,6 +12,10 @@ Use these words in code, docs and the interface.
 | Article | What the user sees. Several items linking to the same page merge into one article |
 | Block | One typed piece of an article, such as a paragraph or image |
 | Metadata | The structured facts about an article: authors, dates, language, site and so on |
+| Lead | The article that stands for a story when several feeds have it. The others keep their own data |
+| Discussion | Where people talk about an article, such as its page on Hacker News |
+| Interval | How often a feed is checked: automatic, or a fixed time chosen for the app or for one feed |
+| Old article | One that was older than 7 days, or had no date, when its feed was first read. It counts as read and is no news. The newest one of a new feed is never old |
 | Topic | A label from the fixed list that ships with the app |
 | Tag | A free-form label on an article, from AI or from the publisher |
 | Publisher tag | A tag the site or feed put on its own article |

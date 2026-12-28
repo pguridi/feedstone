@@ -50,6 +50,8 @@ impl TestStore {
             NewPage {
                 blocks,
                 text,
+                // On the site of the feed.
+                final_url: url("https://a.example/post"),
                 ..common::page(entry)
             },
         );
@@ -613,6 +615,119 @@ fn an_article_has_what_the_ui_shows() {
     assert_eq!(article(full).site, "The site");
     assert_eq!(article(bare).site, "the-feed");
     assert!(article(full).is_excerpt && !article(bare).is_excerpt);
+}
+
+/// Posts of Mastodon and Bluesky have none, and a list of them would show only dates.
+#[test]
+fn an_article_without_a_title_has_its_first_words() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let post = |n, title: Option<&str>, text: &str| {
+        let mut post = item(feed, "a", n);
+        post.metadata.title = title.and_then(|title| sourced(title.into()));
+        post.text = text.into();
+        t.save(post)
+    };
+    post(0, None, "");
+    post(1, Some("A title"), "Its text");
+    post(2, None, &"long ".repeat(100_000));
+    // Signs that hide or reorder text go, as in a title.
+    post(3, None, "\u{202e}First\u{200b} line\n\nSecond <b>line</b>");
+
+    let cards = t.home(TODAY).rest.items;
+    let openings: Vec<_> = cards.iter().map(|card| card.opening.as_deref()).collect();
+    assert_eq!(openings[0], Some("First line Second <b>line</b>"));
+    assert_eq!(openings[1], Some("long ".repeat(40).trim_end()));
+    assert_eq!(openings[2..], [None, None]);
+    assert_eq!(cards[2].title.as_deref(), Some("A title"));
+}
+
+#[test]
+fn the_first_words_are_found_wherever_they_are() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let post = |n, text: &str, blocks| {
+        let mut post = item(feed, "a", n);
+        post.metadata.title = None;
+        (post.text, post.blocks) = (text.into(), blocks);
+        t.save(post)
+    };
+    // What shows nothing does not hide the words after it.
+    let blank = format!("{}Late words", "\n\u{200b}".repeat(1_500));
+    post(0, &blank, common::paragraph(blank.clone()));
+    // A post that is only a picture has the description of that.
+    let picture = |alt: &str| Block {
+        id: 1,
+        kind: BlockKind::Image {
+            src: url("https://a.example/1.png"),
+            alt: alt.into(),
+            caption: vec![],
+        },
+    };
+    let pictures = BlockKind::Quote {
+        blocks: vec![picture(" "), picture("A boat\u{202e}\nat sea")],
+    };
+    post(
+        1,
+        "",
+        vec![Block {
+            id: 0,
+            kind: pictures,
+        }],
+    );
+    let bare = post(2, "", vec![picture("")]);
+    // One without words in the feed has those of its page.
+    let empty = post(3, "", vec![]);
+    t.load_page(
+        empty,
+        common::paragraph("On the page".into()),
+        "On the page".into(),
+    );
+
+    let cards = t.home(TODAY).rest.items;
+    let openings: Vec<_> = cards
+        .iter()
+        .rev()
+        .map(|card| card.opening.as_deref())
+        .collect();
+    let expected = [
+        Some("Late words"),
+        Some("A boat at sea"),
+        None,
+        Some("On the page"),
+    ];
+    assert_eq!(openings, expected);
+    assert_eq!(t.store.article(bare).unwrap().unwrap().opening, None);
+}
+
+/// An emoji can have several characters, and half of one is another.
+#[test]
+fn the_first_words_never_end_inside_an_emoji() {
+    let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+    for before in 194..=200 {
+        let t = TestStore::new();
+        let mut post = item(t.feed("a"), "a", 0);
+        post.metadata.title = None;
+        post.text = format!("{}{family}{family}", "a".repeat(before));
+        t.save(post);
+        let whole = if before <= 195 { family } else { "" };
+        let expected = format!("{}{whole}", "a".repeat(before));
+        let opening = t.home(TODAY).rest.items.remove(0).opening;
+        assert_eq!(opening, Some(expected), "{before}");
+    }
+}
+
+/// A post that was read keeps its name in the lists.
+#[test]
+fn the_first_words_stay_when_the_page_is_loaded() {
+    let t = TestStore::new();
+    let mut post = item(t.feed("a"), "a", 0);
+    post.metadata.title = None;
+    let post = t.save(post);
+    let blocks = common::paragraph("Menu. Text of a-0".into());
+    t.load_page(post, blocks, "Menu. Text of a-0".into());
+    let card = &t.home(TODAY).rest.items[0];
+    assert_eq!(card.opening.as_deref(), Some("Text of a-0"));
 }
 
 #[test]

@@ -54,6 +54,19 @@ fn an_important_feed_fills_priority() {
 }
 
 #[test]
+fn a_post_without_a_title_has_its_first_words_in_the_lists_and_in_the_reader() {
+    let setup = Setup::new();
+    setup.add("/feed", &rss("Pier", &item("", "", "The boats are back.")));
+    let card = &setup.home()["rest"][0];
+    assert_eq!(card["title"], "The boats are back.");
+    let args = json!({ "id": card["id"], "asked": true });
+    let article = setup.call("open_article", args).unwrap();
+    // Its text says them already, so they are no title.
+    assert_eq!(article["title"], "");
+    assert_eq!(article["opening"], "The boats are back.");
+}
+
+#[test]
 fn long_lists_come_in_pages() {
     let (setup, _) = with_articles(130);
     let first = setup.home();

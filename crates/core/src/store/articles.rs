@@ -10,6 +10,7 @@ use rusqlite::{
     Connection, OptionalExtension, Params, Row, Transaction, TransactionBehavior, params,
 };
 use serde::{Deserialize, Serialize};
+use unicode_segmentation::UnicodeSegmentation;
 use url::Url;
 use uuid::Uuid;
 
@@ -19,16 +20,21 @@ use super::{
     Id, Json, Link, Store, StoreError, Time, collect_readable, is_spelling_of, not_found,
     or_missing, readable, search, states, to_sql_error,
 };
-use crate::blocks::{BLOCK_FORMAT, Block, plain_text, remove_forced_direction, remove_links};
+use crate::blocks::{
+    BLOCK_FORMAT, Block, descriptions, plain_text, remove_forced_direction, remove_links,
+};
 use crate::extract::choose::{Extracted, more_complete, with_cut_end, with_pictures};
 use crate::extract::metadata::{
-    Metadata, merge as merge_metadata, page_alone, same_owner, same_page, sort_date, story_key,
-    value, without_login, without_tracking,
+    Metadata, is_hidden, is_visible, merge as merge_metadata, page_alone, plain, same_owner,
+    same_page, sort_date, story_key, value, without_login, without_tracking,
 };
 use crate::extract::tags::{PublisherTag, clean_tags};
 use crate::extract::words::count_words;
 use crate::hash::fnv1a;
 use crate::home::Reason;
+
+/// The longest name that an article without a title gets from its text.
+const MAX_OPENING: usize = 200;
 
 /// A tag is site-wide when more than half of a feed's latest items have it.
 const RECENT_ITEMS: u32 = 50;
@@ -167,6 +173,8 @@ pub struct Article {
     pub feed_is_excerpt: bool,
     /// Whether the feed left out pictures of the article, also when the page has them.
     pub feed_lacks_pictures: bool,
+    /// As in `ArticleSummary`.
+    pub opening: Option<String>,
     /// The name of its site or, without one, of its feed.
     pub site: String,
     pub saved: bool,
@@ -197,6 +205,8 @@ pub struct ArticleSource {
 pub struct ArticleSummary {
     pub id: Uuid,
     pub title: Option<String>,
+    /// The first words of its text, only for one without a title, such as a post.
+    pub opening: Option<String>,
     /// The name of its site or, without one, of its feed.
     pub site: String,
     /// The first one.
@@ -603,6 +613,9 @@ struct Stored {
     feed: Version,
     page: Option<Version>,
     page_outdated: bool,
+    /// Set when the page is on another site than the feed.
+    elsewhere: Option<Elsewhere>,
+    opening: Option<String>,
     tags: Vec<PublisherTag>,
     /// The newest item of each article of the group, and that of the one that is shown.
     items: Vec<Newest>,
@@ -635,6 +648,16 @@ fn stored_as(
         .is_some_and(|page| page.entry.fingerprint != feed.entry.fingerprint);
     // The page of what may be another story counts as not loaded.
     let page = page.filter(|page| feed.entry.shows_page_of(&page.entry));
+    let elsewhere = match &page {
+        Some(page) if shown.how != Use::PageAlone => Elsewhere::of(conn, id, &page.metadata)?,
+        _ => None,
+    };
+    // A list reads the same words, and most articles have a title.
+    let has_title = |version: &Version| version.metadata.title.is_some();
+    let opening = match has_title(&feed) && page.as_ref().is_none_or(has_title) {
+        true => None,
+        false => opening(conn, &shown, elsewhere.as_ref())?,
+    };
     let mut tags = std::mem::take(&mut feed.tags);
     if let Some(page) = &page {
         if shown.how == Use::PageAlone {
@@ -665,6 +688,8 @@ fn stored_as(
         feed,
         page,
         page_outdated,
+        elsewhere,
+        opening,
         tags,
         items,
         newest,
@@ -721,6 +746,8 @@ impl Stored {
             feed,
             page,
             page_outdated,
+            elsewhere,
+            opening,
             tags,
             items,
             newest,
@@ -750,7 +777,13 @@ impl Stored {
                 (ContentSource::Page, metadata, page.content)
             }
             Some(page) => {
-                let mut metadata = combined(&page.entry, page.metadata, &feed.entry, feed.metadata);
+                let mut metadata = combined(
+                    &page.entry,
+                    page.metadata,
+                    &feed.entry,
+                    feed.metadata,
+                    elsewhere.as_ref(),
+                );
                 let page_text = page.content.text.clone();
                 let (content, is_wanted) = match (feed_is_excerpt, feed_lacks_pictures) {
                     // The feed may have corrected what the page still says.
@@ -779,12 +812,12 @@ impl Stored {
             content_source,
             page_outdated,
             feed_version: feed.entry,
-            metadata,
             tags,
             blocks: content.blocks,
             is_excerpt,
             feed_is_excerpt,
             feed_lacks_pictures,
+            opening: opening.filter(|_| metadata.title.is_none()),
             site,
             saved,
             done,
@@ -792,6 +825,7 @@ impl Stored {
             page_unused,
             no_pages,
             full_page,
+            metadata,
         }
     }
 }
@@ -848,9 +882,14 @@ fn card(
     let id = row.get::<_, Id>("id")?.0;
     let members = merge::members(conn, id)?;
     let shown = merge::stored_choice(conn, id, &members)?;
+    let title: Option<String> = row.get("title")?;
     Ok(ArticleSummary {
         id,
-        title: row.get("title")?,
+        opening: match title {
+            Some(_) => None,
+            None => opening_in_list(conn, &shown)?,
+        },
+        title,
         site: row.get("site")?,
         author: row.get("author")?,
         sort_date: row.get::<_, Time>("sort_date")?.0,
@@ -862,6 +901,82 @@ fn card(
         tags: shown_tags(conn, &shown, site_wide)?,
         feeds: feeds_of(conn, id)?,
     })
+}
+
+fn opening_in_list(conn: &Connection, shown: &Shown) -> rusqlite::Result<Option<String>> {
+    let id = shown.article;
+    let elsewhere = match shows_page(conn, id)? {
+        // The page has no title either, or the card would have it.
+        true => Elsewhere::of(conn, id, &Metadata::default())?,
+        false => None,
+    };
+    opening(conn, shown, elsewhere.as_ref())
+}
+
+/// The first words of what is shown, for an article without a title. Those of the feed stay when its
+/// page was loaded too, so that a post keeps its name, unless the page is on another site: see
+/// `combined`.
+fn opening(
+    conn: &Connection,
+    shown: &Shown,
+    elsewhere: Option<&Elsewhere>,
+) -> rusqlite::Result<Option<String>> {
+    let id = shown.article;
+    if shown.how == Use::PageAlone {
+        return first_words(conn, id, ContentSource::Page);
+    }
+    if let Some(words) = elsewhere.and_then(|page| page.words.clone()) {
+        return Ok(Some(words));
+    }
+    match first_words(conn, id, ContentSource::Feed)? {
+        None if shows_page(conn, id)? => first_words(conn, id, ContentSource::Page),
+        words => Ok(words),
+    }
+}
+
+/// The first words of one version, or else what its first picture shows.
+fn first_words(
+    conn: &Connection,
+    article: Uuid,
+    source: ContentSource,
+) -> rusqlite::Result<Option<String>> {
+    let text: Option<String> = conn
+        .prepare_cached(
+            "SELECT substr(text, 1, 10000) FROM article_content
+             WHERE article_id = ?1 AND source = ?2",
+        )?
+        .query_row(params![Id(article), source], |row| row.get(0))
+        .optional()?;
+    if let Some(words) = text.and_then(|text| start_of_words(&text)) {
+        return Ok(Some(words));
+    }
+    // A list reads many of these, so none may be long.
+    let blocks = conn
+        .prepare_cached(
+            "SELECT blocks FROM article_content
+             WHERE article_id = ?1 AND source = ?2 AND octet_length(blocks) <= 100000",
+        )?
+        .query_row(params![Id(article), source], |row| row.get(0))
+        .optional();
+    let blocks: Option<Json<Vec<Block>>> = readable(blocks)?.flatten();
+    Ok(blocks.and_then(|Json(blocks)| {
+        let mut descriptions = descriptions(&blocks).into_iter();
+        descriptions.find_map(start_of_words)
+    }))
+}
+
+/// At most `MAX_OPENING` characters, and no half of an emoji.
+fn start_of_words(text: &str) -> Option<String> {
+    let text = text.trim_start_matches(|c| !is_visible(c) || is_hidden(c));
+    let mut words = plain(text, 2 * MAX_OPENING)?;
+    let mut length = 0;
+    let fitting = words.graphemes(true).take_while(|letter| {
+        length += letter.chars().count();
+        length <= MAX_OPENING
+    });
+    let end = fitting.map(str::len).sum();
+    words.truncate(end);
+    plain(&words, MAX_OPENING)
 }
 
 /// The tags in `Article`, without reading its texts. `site_wide` is as in `without_site_wide`.
@@ -1037,14 +1152,53 @@ impl FeedVersion {
     }
 }
 
+/// The page that an article is shown with, when it is on another site than the feed that led to it.
+struct Elsewhere {
+    address: Url,
+    /// Its first ones, which name it. `None` when it has a title.
+    words: Option<String>,
+}
+
+impl Elsewhere {
+    fn of(
+        conn: &Connection,
+        article: Uuid,
+        page: &Metadata,
+    ) -> rusqlite::Result<Option<Elsewhere>> {
+        let Some(address) = merge::page_elsewhere(conn, article)? else {
+            return Ok(None);
+        };
+        let words = match page.title {
+            Some(_) => None,
+            None => first_words(conn, article, ContentSource::Page)?,
+        };
+        Ok(Some(Elsewhere { address, words }))
+    }
+}
+
 /// Combines what a page and the feed say. The title of a page that was loaded for another title
 /// would hide the new one.
+///
+/// The name of an article and the site beside it come from the same place. A feed could otherwise put
+/// its own title beside the name of a newspaper.
 fn combined(
     loaded_for: &FeedVersion,
     mut page: Metadata,
     entry: &FeedVersion,
     feed: Metadata,
+    elsewhere: Option<&Elsewhere>,
 ) -> Metadata {
+    if let Some(Elsewhere { address, words }) = elsewhere {
+        let named = match page.title.is_some() || words.is_some() {
+            true => page_alone(page.clone(), Some(address)),
+            false => feed.clone(),
+        };
+        return Metadata {
+            title: named.title,
+            site_name: named.site_name,
+            ..merge_metadata(page, feed)
+        };
+    }
     let title = |version: &FeedVersion| version.story.as_ref()?.title_key.clone();
     // The same version has the same title, also when one of the two is damaged.
     if loaded_for.fingerprint != entry.fingerprint && title(loaded_for) != title(entry) {
@@ -1340,7 +1494,8 @@ pub(super) fn own_metadata(conn: &Connection, id: Uuid) -> rusqlite::Result<Meta
     let (entry, feed) = metadata(conn, id, ContentSource::Feed)?.unwrap_or_default();
     Ok(match metadata(conn, id, ContentSource::Page)? {
         Some((loaded_for, page)) if entry.shows_page_of(&loaded_for) => {
-            combined(&loaded_for, page, &entry, feed)
+            let elsewhere = Elsewhere::of(conn, id, &page)?;
+            combined(&loaded_for, page, &entry, feed, elsewhere.as_ref())
         }
         _ => feed,
     })
