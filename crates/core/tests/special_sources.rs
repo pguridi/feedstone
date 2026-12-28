@@ -219,6 +219,20 @@ fn versions_are_one_item_in_every_feed_of_arxiv() {
 }
 
 #[test]
+fn replaced_papers_take_no_place_of_new_ones() {
+    let many = |from: usize, kind| -> String {
+        let papers = (from..from + 450).map(|n| paper(&format!("2203.{n:05}v2"), kind));
+        papers.collect()
+    };
+    let feed = papers(&(many(0, "replace") + &many(1_000, "new")));
+    assert_eq!(feed.items.len(), 450);
+    assert_eq!(feed.items[0].key, "arxiv:2203.01000");
+    // Words of an abstract replace nothing.
+    let item = paper_with("T", "See arXiv:1 Announce Type: replace now", "A");
+    assert_eq!(text(&item), "See arXiv:1 Announce Type: replace now");
+}
+
+#[test]
 fn the_pages_of_papers_are_not_loaded() {
     let feed = papers(&paper("2203.01250v1", "new"));
     assert!(feed.no_pages && !feed.items[0].is_excerpt);
@@ -230,6 +244,11 @@ fn an_abstract_is_plain_text() {
     for (written, shown) in [
         ("If $a&lt;b$ then $b&gt;a$.", "If $a<b$ then $b>a$."),
         ("Where x &lt; y holds.", "Where x < y holds."),
+        ("If $a &#60;b$, x &#x3c;y &#38; z.", "If $a <b$, x <y & z."),
+        (
+            "A &quot;b&quot; &apos;c&apos; & d &amp;#60;.",
+            "A \"b\" 'c' & d &#60;.",
+        ),
         ("Models &amp; data \\&amp; more.", "Models & data \\& more."),
         (
             "The sign &amp;lt; and &amp;amp; too.",
@@ -265,6 +284,39 @@ fn each_author_of_a_paper_has_a_name() {
     // More letters than one name may have.
     let many: Vec<_> = (0..100).map(|n| format!("Somebody Number{n}")).collect();
     assert_eq!(of(&many.join(", ")), many[..20].join("|"));
+}
+
+#[test]
+fn accents_of_tex_in_names_become_letters() {
+    for (written, shown) in [
+        (r#"Tim Baumg\"artner"#, "Tim Baumgärtner"),
+        (r"Andr\'e F. T. Martins", "André F. T. Martins"),
+        (r"Osman \.Ince", "Osman İnce"),
+        (r"Pe\~nas \`a \^o \=u", "Peñas à ô ū"),
+        (r#"M{\"u}ller M\"{u}ller {\"U}"#, "Müller Müller Ü"),
+        (
+            r"Mi\v{s}i\'c \c{C} \c c \H{o} \u{g} \k{a} \r{u}",
+            "Mišić Ç ç ő ğ ą ů",
+        ),
+        (
+            r"S{\o}ren \O stergaard, \L{}ukasz, Gro\ss",
+            "Søren Østergaard|Łukasz|Groß",
+        ),
+        (r"Garc\'{\i}a D\'\i az", "García Díaz"),
+    ] {
+        let authors = paper_with("T", "W", written).metadata.authors.unwrap();
+        assert_eq!(authors.value.join("|"), shown, "{written}");
+    }
+    // Whatever is not known stays.
+    for written in [
+        r"\alpha \'x\ \'{ab} \v \\ {A} \cc \'",
+        r"A \'{e",
+        r"A \'ñ \é \",
+        r"A \'{} \c{}",
+    ] {
+        let authors = paper_with("T", "W", written).metadata.authors.unwrap();
+        assert_eq!(authors.value.join("|"), written);
+    }
 }
 
 #[test]
@@ -368,6 +420,9 @@ fn the_front_page_of_hacker_news_leads_to_its_feed() {
         assert_eq!(feed_of(&HackerNews, link), None, "{link}");
     }
     assert_eq!(Sources::built_in().of(&url(FRONT)).id(), "hacker_news");
+    let show = "https://news.ycombinator.com/showrss";
+    assert!(HackerNews.reads(&url(show)));
+    assert_eq!(feed_of(&HackerNews, show).as_deref(), Some(show));
     assert!(!HackerNews.reads(&url("https://hnrss.org/frontpage")));
     assert!(!HackerNews.reads(&url("https://site.example/rss")));
 }
@@ -520,6 +575,9 @@ fn the_page_of_a_podcast_leads_to_a_question() {
         "https://podcasts.apple.com/podcast/id527522523",
         "https://podcasts.apple.com/es/podcast/x/id527522523?i=1000&l=en",
         "https://itunes.apple.com/us/podcast/x/id527522523?mt=2",
+        "https://podcasts.apple.com/us/podcast/x/id527522523/",
+        "https://podcasts.apple.com/us/podcast/id527522523",
+        "https://podcasts.apple.com/podcast/x/id527522523",
     ] {
         let Some(Resolution::Ask(request)) = ApplePodcasts.resolve(&url(link)) else {
             panic!("{link} asks nothing");
@@ -529,6 +587,9 @@ fn the_page_of_a_podcast_leads_to_a_question() {
     }
     for link in [
         "https://podcasts.apple.com/us/artist/npr/id125443881",
+        "https://podcasts.apple.com/us/artist/podcast/id5",
+        "https://podcasts.apple.com/artist/podcast/id5",
+        "https://podcasts.apple.com/us/podcast/x/y/id5",
         "https://podcasts.apple.com/us/podcast/x",
         "https://podcasts.apple.com/us/podcast/x/id5&term=a",
         "https://podcasts.apple.com/us/podcast/x/id",
@@ -628,6 +689,20 @@ fn reads_the_podcasts_that_were_found() {
         ]
     );
     assert!(found("").is_empty());
+}
+
+#[test]
+fn a_damaged_podcast_hides_no_others() {
+    let nested = "[".repeat(1_000) + &"]".repeat(1_000);
+    for damage in ["1e999", r#""\ud800""#, &nested] {
+        let results = found(&format!(
+            r#"{{"collectionName": "A", "feedUrl": "https://a.example/rss"}},
+               {{"collectionName": "B", "feedUrl": "https://b.example/rss", "trackCount": {damage}}},
+               {{"collectionName": "C", "feedUrl": "https://c.example/rss"}}"#
+        ));
+        let titles: Vec<_> = results.iter().map(|show| &*show.title).collect();
+        assert!(titles.starts_with(&["A"]) && titles.ends_with(&["C"]));
+    }
 }
 
 #[test]

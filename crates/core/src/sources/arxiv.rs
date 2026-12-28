@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
+use unicode_normalization::char::compose;
 use url::Url;
 
 use super::trim::{MAX_AUTHORS_READ, MAX_ITEMS};
@@ -69,6 +70,14 @@ impl Source for Arxiv {
             }
             item.is_excerpt = item.blocks.is_empty();
             item.metadata.description = None;
+            for name in item
+                .metadata
+                .authors
+                .iter_mut()
+                .flat_map(|authors| &mut authors.value)
+            {
+                *name = with_accents(name);
+            }
             !is_replaced && seen.insert(item.key.clone())
         });
         Ok(feed)
@@ -89,14 +98,17 @@ fn is_arxiv(url: &Url) -> bool {
 }
 
 /// Abstracts are plain text, but the description of an RSS item is read as HTML: `$a<b$` would lose
-/// its end. This writes each as HTML, and gives each author an element, because arXiv writes all of
+/// its end. This writes each as HTML, leaves out replaced papers before they count for the limit of
+/// `FeedSource`, and gives each author an element, because arXiv writes all of
 /// them as one name.
 ///
 /// It knows only how arXiv writes its feed. Anything else stays as it is.
 fn papers_as_html(body: &str) -> String {
-    let html = change_each(body, "<description>", "</description>", |text| {
+    let papers = without_replaced(body);
+    let html = change_each(&papers, "<description>", "</description>", |text| {
         text.replace("&amp;", "&amp;amp;")
             .replace("&lt;", "&amp;lt;")
+            .replace("&#", "&amp;#")
     });
     // The separator is long. This limits how much it adds; `FeedSource` reads no more names.
     let mut creators = 0;
@@ -107,6 +119,25 @@ fn papers_as_html(body: &str) -> String {
             false => split_names(names).join("</dc:creator><dc:creator>"),
         }
     })
+}
+
+fn without_replaced(body: &str) -> String {
+    const END: &str = "</item>";
+    let mut kept = String::with_capacity(body.len());
+    let mut parts = body.split("<item>");
+    kept.push_str(parts.next().unwrap_or_default());
+    for part in parts {
+        let end = part.find(END).map_or(0, |end| end + END.len());
+        let (item, rest) = part.split_at(end);
+        let text = item.split_once("<description>");
+        if text.is_some_and(|(_, text)| matches!(split_heading(text), Some((true, _)))) {
+            kept.push_str(rest);
+        } else {
+            kept.push_str("<item>");
+            kept.push_str(part);
+        }
+    }
+    kept
 }
 
 /// Changes what stands between each `start` and the `end` after it.
@@ -146,6 +177,102 @@ fn split_names(names: &str) -> Vec<&str> {
         .collect()
 }
 
+/// The accents of TeX, each with the mark that Unicode puts behind a letter.
+const ACCENTS: [(&str, char); 14] = [
+    ("`", '\u{300}'),
+    ("'", '\u{301}'),
+    ("^", '\u{302}'),
+    ("~", '\u{303}'),
+    ("=", '\u{304}'),
+    ("u", '\u{306}'),
+    (".", '\u{307}'),
+    ("\"", '\u{308}'),
+    ("r", '\u{30a}'),
+    ("H", '\u{30b}'),
+    ("v", '\u{30c}'),
+    ("d", '\u{323}'),
+    ("c", '\u{327}'),
+    ("k", '\u{328}'),
+];
+/// Letters that have a name in TeX.
+const LETTERS: [(&str, char); 12] = [
+    ("aa", 'å'),
+    ("AA", 'Å'),
+    ("ae", 'æ'),
+    ("AE", 'Æ'),
+    ("i", 'ı'),
+    ("l", 'ł'),
+    ("L", 'Ł'),
+    ("o", 'ø'),
+    ("O", 'Ø'),
+    ("oe", 'œ'),
+    ("OE", 'Œ'),
+    ("ss", 'ß'),
+];
+
+/// A name with letters for the accents of TeX, as in `Andr\'e` and `M{\"u}ller`. Whatever is not
+/// known stays as it is.
+fn with_accents(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut rest = name;
+    while let Some(at) = rest.find('\\') {
+        out.push_str(&rest[..at]);
+        let command = &rest[at + 1..];
+        let Some((letter, after)) = accented(command) else {
+            out.push('\\');
+            rest = command;
+            continue;
+        };
+        rest = after;
+        if out.ends_with('{')
+            && let Some(after) = after.strip_prefix('}')
+        {
+            out.pop();
+            rest = after;
+        }
+        out.push(letter);
+    }
+    out + rest
+}
+
+/// The letter that a command gives, without its `\`, and what follows.
+fn accented(command: &str) -> Option<(char, &str)> {
+    let (name, after) = command_name(command)?;
+    let find = |table: &[(&str, char)]| Some(table.iter().find(|(known, _)| *known == name)?.1);
+    if let Some(letter) = find(&LETTERS) {
+        return Some((letter, after.strip_prefix("{}").unwrap_or(after)));
+    }
+    let mark = find(&ACCENTS)?;
+    let (base, after) = match after.strip_prefix('{') {
+        Some(inside) => {
+            let (base, after) = base(inside)?;
+            (base, after.strip_prefix('}')?)
+        }
+        None => base(after)?,
+    };
+    Some((compose(base, mark)?, after))
+}
+
+/// The name of a command: letters, with one space that ends them, or one sign.
+fn command_name(command: &str) -> Option<(&str, &str)> {
+    let letters = command.bytes().take_while(u8::is_ascii_alphabetic).count();
+    if letters == 0 {
+        return command.split_at_checked(command.chars().next()?.len_utf8());
+    }
+    let (name, after) = command.split_at(letters);
+    Some((name, after.strip_prefix(' ').unwrap_or(after)))
+}
+
+/// The letter under an accent. An `i` may be written without its dot.
+fn base(text: &str) -> Option<(char, &str)> {
+    if let Some(command) = text.strip_prefix('\\') {
+        let (name, after) = command_name(command)?;
+        return (name == "i").then_some(('i', after));
+    }
+    let letter = text.chars().next()?;
+    Some((letter, &text[letter.len_utf8()..]))
+}
+
 /// What stands before the number of a paper in the IDs of its feeds. Those of the API and of authors
 /// have its address.
 const BEFORE_NUMBER: [&str; 3] = [
@@ -177,8 +304,7 @@ fn take_heading(item: &mut ParsedItem) -> Option<bool> {
     let Some(Inline::Text(start)) = text.first_mut() else {
         return None;
     };
-    let (kind, rest) = split_heading(start)?;
-    let is_replaced = kind.starts_with("replace");
+    let (is_replaced, rest) = split_heading(start)?;
     *start = rest.to_string();
     drop_blank_start(text);
     if let Some(Inline::Text(start)) = text.first_mut()
@@ -204,14 +330,15 @@ fn drop_blank_start(text: &mut Vec<Inline>) {
     text.drain(..blank);
 }
 
-/// The type in the first line of a text, and what follows the line.
-fn split_heading(text: &str) -> Option<(&str, &str)> {
+/// Whether the first line of a text says that the paper replaces an older version, and what follows
+/// the line.
+fn split_heading(text: &str) -> Option<(bool, &str)> {
     let (id, rest) = text
         .strip_prefix("arXiv:")?
         .split_once(" Announce Type: ")?;
     let (kind, rest) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
     let is_id = !id.is_empty() && !id.contains(char::is_whitespace);
-    is_id.then(|| (kind, rest.trim_start()))
+    is_id.then(|| (kind.starts_with("replace"), rest.trim_start()))
 }
 
 #[cfg(test)]

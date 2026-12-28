@@ -32,7 +32,7 @@ impl Source for HackerNews {
     }
 
     fn reads(&self, feed: &Url) -> bool {
-        is_here(feed) && feed.path() == "/rss"
+        is_here(feed) && matches!(feed.path(), "/rss" | "/showrss")
     }
 
     fn parse(&self, response: &Response) -> Result<ParsedFeed, SourceError> {

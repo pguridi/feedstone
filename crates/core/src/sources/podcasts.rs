@@ -5,6 +5,7 @@
 
 use serde::Deserialize;
 use serde_json::Value;
+use serde_json::value::RawValue;
 use url::Url;
 
 use super::{Resolution, Source, SourceError};
@@ -33,9 +34,17 @@ impl Source for ApplePodcasts {
         if !is_apple {
             return None;
         }
-        let mut path = link.path_segments()?;
-        path.find(|part| *part == "podcast")?;
-        let id: u64 = path.next_back()?.strip_prefix("id")?.parse().ok()?;
+        let path: Vec<_> = link
+            .path_segments()?
+            .filter(|part| !part.is_empty())
+            .collect();
+        // The country and the name of the show may be missing.
+        let id = match path[..] {
+            ["podcast", id] | ["podcast", _, id] => id,
+            [country, "podcast", id] | [country, "podcast", _, id] if country.len() == 2 => id,
+            _ => return None,
+        };
+        let id: u64 = id.strip_prefix("id")?.parse().ok()?;
         let id = id.to_string();
         let lookup = request("lookup", &[("id", &id), ("entity", "podcast")]);
         lookup.map(Resolution::Ask)
@@ -117,16 +126,18 @@ fn request(path: &str, parameters: &[(&str, &str)]) -> Option<Request> {
 
 /// Each show is read by itself, so that a damaged one does not hide the others.
 #[derive(Deserialize)]
-struct Answer {
-    results: Vec<Value>,
+struct Answer<'a> {
+    #[serde(borrow)]
+    results: Vec<&'a RawValue>,
 }
 
 fn results(answer: &Response) -> Result<Vec<Value>, SourceError> {
     // The body of an error is empty, so it is malformed too.
     let answer: Answer = serde_json::from_str(&answer.body).map_err(|_| SourceError::Malformed)?;
-    let mut shows = answer.results;
-    shows.truncate(MAX_FOUND);
-    Ok(shows)
+    let shows = answer.results.into_iter().take(MAX_FOUND);
+    Ok(shows
+        .filter_map(|show| serde_json::from_str(show.get()).ok())
+        .collect())
 }
 
 fn feed_of(show: &Value) -> Option<Url> {
