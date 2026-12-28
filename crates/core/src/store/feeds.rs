@@ -12,7 +12,7 @@ use rusqlite::{
 use url::Url;
 use uuid::Uuid;
 
-use super::{Id, Link, Store, StoreError, Time, collect_readable, not_found, or_missing};
+use super::{Id, Link, Store, StoreError, Time, collect_readable, not_found, or_missing, search};
 use crate::extract::metadata::is_address_of;
 use crate::settings::{Interval, in_use};
 use crate::sources::looks_private;
@@ -148,21 +148,27 @@ impl Store {
             |row| row.get(0),
         )?;
         start_subscription(&tx, feed.0)?;
+        search::renamed(&tx, feed.0)?;
         tx.commit()?;
         Ok(feed.0)
     }
 
     /// Gives a feed its first title and site, when it was added without a title. Later ones change
-    /// neither.
+    /// neither. Comes before `save_items`, so that the first articles are indexed with the title.
     pub fn fill_feed(&self, id: Uuid, title: &str, site: Option<&Url>) -> Result<(), StoreError> {
-        let conn = self.conn();
-        let own = address(&conn, id)?;
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let own = address(&tx, id)?;
         let is_own = |site: &&Url| own.as_ref().is_some_and(|own| is_address_of(site, own));
         let site = site.filter(|site| !is_own(site));
-        conn.execute(
+        let filled = tx.execute(
             "UPDATE feed SET title = ?2, site = ?3 WHERE id = ?1 AND title = '' AND ?2 <> ''",
             params![Id(id), title, site.map(Url::as_str)],
         )?;
+        if filled > 0 {
+            search::renamed(&tx, id)?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -208,12 +214,18 @@ impl Store {
             .chars()
             .take(MAX_NAME)
             .collect();
-        self.change_subscription(
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        change_subscription(
+            &tx,
             "UPDATE subscription SET
                  name = nullif(?3, ''), updated_at = ?2, device_id = (SELECT id FROM device)
              WHERE feed_id = ?1 AND deleted_at IS NULL",
             params![Id(id), Time(Timestamp::now()), name],
-        )
+        )?;
+        search::renamed(&tx, id)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// A private feed is left out of exports.
@@ -290,10 +302,7 @@ impl Store {
         sql: &str,
         params: impl Params,
     ) -> Result<(), StoreError> {
-        match self.conn().execute(sql, params)? {
-            0 => Err(StoreError::NotFound),
-            _ => Ok(()),
-        }
+        change_subscription(&self.conn(), sql, params)
     }
 
     /// The feeds the user is subscribed to, in the order they were added. Damaged ones are left
@@ -420,6 +429,18 @@ pub(super) fn start_subscription(tx: &Transaction, feed: Uuid) -> rusqlite::Resu
         )?;
     }
     Ok(starts > 0)
+}
+
+/// `Store::change_subscription` for code that has the connection already.
+fn change_subscription(
+    conn: &Connection,
+    sql: &str,
+    params: impl Params,
+) -> Result<(), StoreError> {
+    match conn.execute(sql, params)? {
+        0 => Err(StoreError::NotFound),
+        _ => Ok(()),
+    }
 }
 
 /// The address of a feed, or `None` when it is damaged or unknown.
