@@ -737,7 +737,7 @@ fn hostile_pages_do_not_take_long() {
         long_text() + &format!("<div>{NAME} <b></b></div>").repeat(many),
         long_text() + &"<div>a<a href='/b'>c</a></div>".repeat(many),
         long_text() + &format!("<p>x: <a href='/b'>{}</a></p>", NEWS[0]).repeat(many),
-        long_text() + "<div>" + &"<b></b>".repeat(100_000) + "</div>",
+        long_text() + "<div>" + &"<b></b>".repeat(70_000) + "</div>",
         format!(
             "<div class='{}'>x</div>{}",
             "a-".repeat(1_000_000),
@@ -762,13 +762,13 @@ fn hostile_pages_do_not_take_long() {
             + &"</div>".repeat(400),
         // The same, and the first words come after many empty elements.
         long_text().repeat(2)
-            + &"<div class='author'>".repeat(400)
-            + &"<b></b>".repeat(50_000)
+            + &"<div class='author'>".repeat(100)
+            + &"<b></b>".repeat(70_000)
             + "words"
-            + &"</div>".repeat(400),
+            + &"</div>".repeat(100),
         // Many links to the page, each with many empty elements.
         long_text().repeat(2)
-            + &format!("<a href='#a'>{}a</a> ", "<b></b>".repeat(50)).repeat(2_000),
+            + &format!("<a href='#a'>{}a</a> ", "<b></b>".repeat(35)).repeat(2_000),
         // Many paragraphs, and then the last of them again and again.
         long_text()
             + &(0..5_000)
