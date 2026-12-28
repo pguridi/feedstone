@@ -30,6 +30,7 @@ use crate::{
     changes,
     dialogs::{Dialogs, Native, Patient, Question},
     images::hash_of,
+    login::Login,
     podcasts,
     refresh::Clicks,
     updates::UpdateOptions,
@@ -50,6 +51,10 @@ pub struct Options {
     /// `None` is those of the system. A test must have its own: nobody may be there to close them.
     pub dialogs: Option<Arc<dyn Dialogs>>,
     pub updates: UpdateOptions,
+    /// How the app opens at login. `None` where it cannot: only the real app has the one of the system.
+    pub login: Option<Arc<dyn Login>>,
+    /// Whether it starts without a window.
+    pub is_hidden: bool,
     /// The least time between two refreshes that the user asks for. Fixed in the real app: nothing
     /// that the user or the UI can change.
     pub refresh_wait: Duration,
@@ -516,6 +521,8 @@ mod tests {
                 browser: Arc::new(|_| Ok(())),
                 dialogs: Some(Arc::new(Nobody)),
                 updates: UpdateOptions::new(Fetcher::new(HashSet::new())),
+                login: None,
+                is_hidden: false,
                 refresh_wait: Duration::ZERO,
             };
             let (send, started) = mpsc::channel();

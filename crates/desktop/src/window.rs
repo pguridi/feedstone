@@ -76,8 +76,11 @@ pub fn show<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     app.state::<Life>().is_closed.store(false, Ordering::SeqCst);
     // First, or the window could not get the focus.
     tray::set_in_dock(app, true);
+    if app.get_webview_window(MAIN).is_none() {
+        open(app)?;
+    }
     let Some(window) = app.get_webview_window(MAIN) else {
-        return open(app);
+        return Ok(());
     };
     window.unminimize()?;
     window.show()?;
@@ -88,6 +91,14 @@ pub fn show<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     window.set_focus()?;
     changes::shown(app);
     Ok(())
+}
+
+/// For an app that started without a window. If its icon could not be made either, nobody would find
+/// it. Call it once the app runs and the icon had its chance.
+pub fn show_without_icon<R: Runtime>(app: &AppHandle<R>) {
+    if app.get_webview_window(MAIN).is_none() && !tray::has_icon(app) {
+        let _ = show(app);
+    }
 }
 
 /// Hides the window, and the app goes on. In full screen it leaves that first: otherwise an empty

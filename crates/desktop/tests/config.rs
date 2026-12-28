@@ -149,6 +149,11 @@ fn the_finished_app_uses_its_protections() {
     assert!(run.contains("run_one_copy(app, PATIENCE,"));
     assert!(run.contains("tray::start(app, Language::Auto)"));
     assert!(source("main.rs").contains("feedstone_desktop::run()"));
+    // Tauri's own restart would pass on `--hidden`, and end this test.
+    let updates = source("updates.rs");
+    assert!(updates.contains("None => restart_app(&handle),"));
+    assert!(updates.contains("login::to_be_seen(env.args_os)"));
+    assert!(!updates.contains("handle.restart()"));
 }
 
 /// A window made from this file alone would be free to leave the app: see `src/window.rs`.
