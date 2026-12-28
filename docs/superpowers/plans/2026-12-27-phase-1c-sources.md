@@ -149,7 +149,7 @@ A server that never answers takes 30 seconds, so 1,000 of them would block every
 
 A round takes at most 4 feeds of one host, and the others wait for the next. With 2 requests at a time for each host and 30 seconds for each, a slow host then holds a round for about a minute, not for three.
 
-After each round the list of what is due is made again, and a refresh that the user asked for goes next. The day is closed when all feeds of the first kind were asked, so an import does not hold it back. A feed that waits for its host or its source holds none of the 6 places.
+After each round the list of what is due is made again, and a refresh that the user asked for goes next. The one that ran before waits until it ends, because it asks for the same feeds. The day is closed when all feeds of the first kind were asked, so an import does not hold it back. A feed that waits for its host or its source holds none of the 6 places.
 
 ## Intervals
 
@@ -350,8 +350,9 @@ pub struct Refresher { /* store, sources, fetcher, when each feed was last fetch
 impl Refresher {
     pub fn new(store: Arc<Store>, fetcher: Arc<Fetcher>, sources: Arc<Sources>, pace: Arc<Pace>) -> Refresher;
     /// `day` gives the local day of the moment when the refresh begins. `news` is called at most
-    /// every 3 seconds while articles arrive, and not at the end: the caller tells the UI once more then.
-    pub async fn refresh(&self, which: Which, day: impl Fn(Timestamp) -> Date, news: impl Fn()) -> Result<(), StoreError>;
+    /// every 3 seconds while articles arrive, and not at the end: the caller tells the UI once more then,
+    /// unless the answer is false, because no feed was asked.
+    pub async fn refresh(&self, which: Which, day: impl Fn(Timestamp) -> Date, news: impl Fn()) -> Result<bool, StoreError>;
     /// The turn to refresh, or `None` while a round runs. Adding a feed holds it, as today.
     pub fn try_start(&self) -> Option<impl Drop + '_>;
     /// Waits for the round that runs. The restart of an update holds it.
@@ -378,7 +379,9 @@ pub async fn load_full(article: Uuid, fetcher: &Fetcher, pace: &Pace, store: &St
 pub fn needs_page(article: &Article) -> bool;   // moves from desktop
 ```
 
-Each request for a feed, for `more` or for a page takes a turn first and calls the fetcher only then, so that its 30 seconds begin after the wait. A page goes before the feeds that wait for the same host, because somebody is reading. The host is that of the address that is asked, not those that it redirects to. Images take no turn: a page with many pictures would be slow. Until Task 4, `turn` never waits. `load_full` takes its turn already; `refresh` and `subscribe` do not, so for them Task 4 adds it.
+Each request for a feed, for `more` or for a page takes a turn first and calls the fetcher only then, so that its 30 seconds begin after the wait. A page goes before the feeds that wait for the same host, because somebody is reading. The host is that of the address that is asked, not those that it redirects to. Images take no turn: a page with many pictures would be slow. The 6 places are those of a round: a page and a feed that is being added wait only for their host and their source, because somebody is waiting for them. The place of a feed is held until its articles are saved, except while it asks for `more`. The gap of a source is counted from the end of its last request.
+
+`refresh(feed, fetcher, store)` and `subscribe(link, fetcher, store)` stay as functions for a program that does this once, such as the examples and tests. They have the built-in sources and a `Pace` of their own, so an app uses `Refresher`.
 
 ### Rust and the UI
 
@@ -562,8 +565,8 @@ pub fn read_results(answer: &Response) -> Result<Vec<FoundPodcast>, SourceError>
 
 **Interfaces:** Consumes `Sources`, `FeedOptions`. Produces `Refresher`, `set_feed_interval` and `settle_address`. The desktop crate keeps only the timer, the local day and the event.
 
-- [ ] **Step 1:** Move the tests of `desktop/src/refresh.rs` that need no window to core, against `Refresher`: at most 6 at once; a panic stops no other feed; offline detection with 3 probes; a server's pause holds on request; two refreshes never run at once; the day on which it began is closed. Two things work already, but no test notices when they break: with an important feed, `Refresher::refresh` closes the day, and it calls `news` when articles arrive.
-- [ ] **Step 2:** Write failing tests, with a source of the test that points to `wiremock`:
+- [x] **Step 1:** Move the tests of `desktop/src/refresh.rs` that need no window to core, against `Refresher`: at most 6 at once; a panic stops no other feed; offline detection with 3 probes; a server's pause holds on request; two refreshes never run at once; the day on which it began is closed. Two things work already, but no test notices when they break: with an important feed, `Refresher::refresh` closes the day, and it calls `news` when articles arrive.
+- [x] **Step 2:** Write failing tests, with a source of the test that points to `wiremock`:
   - A source with a gap of 300 ms and seven feeds, each on a server of its own: its requests are at least 300 ms apart and never overlap, while six other feeds run at the same time. Subscribing waits its turn too.
   - The answers to `more` are used; when they fail, the items are saved without them.
   - A link resolved by a source other than `FeedSource` that gives 404 or no feed is tried again as an ordinary link. An address of a YouTube feed is read by `FeedSource`.
@@ -575,10 +578,10 @@ pub fn read_results(answer: &Response) -> Result<Vec<FoundPodcast>, SourceError>
   - 100 feeds whose servers never answer, with a time limit of 1 second, and 60 that work: those that work are asked first. A refresh that the user asks for in the middle begins after the round that runs, the day is closed before the 100 are through, and each is asked once.
   - 20 feeds on one host: never more than 2 requests at a time there, also for `more` and for `load_full` from another task, and at most 4 of them in a round. Feeds on other hosts do not wait for them. A page goes before the feeds that wait. With a time limit of 1 second and a host that never answers, each request fails 1 second after its turn, not after it began to wait. Images of that host load at once.
   - `settle_address`: `http` that redirects to `https` changes the address; when that is a feed already, it gets the places, the importance and a missing name, in both orders of fetching; the same for a last slash. Nothing happens for another host, another path, a port that is not the usual one, `https` to `http`, or two addresses without a redirect. Pasting the other spelling of a feed gives the feed that is there. It calls `search::renamed` for a feed that it gives a name.
-- [ ] **Step 3:** Write a failing test for memory: in a feed of 30 items, each `<li>a` repeated to 330 KB, the items after the 80 MB are used have no blocks, still have their title, link and date, and keep their keys when it is read again.
-- [ ] **Step 4:** Implement. `save_settings` and `set_feed_interval` set `next_at` to the earlier of what it is and now plus the interval in use, only for feeds without failures or a pause. `Pace` holds the gap for each source ID. An allowed host gets a `Fetcher` of its own, made for that one feed. In `Channel::item`, convert nothing when `*room` is under 1,000 bytes.
-- [ ] **Step 5:** Measure the peak memory of that feed in a release build, as in the memory report, and write it in the commit. Expected: about 220 MB instead of 632.
-- [ ] **Step 6:** Run every test of core and of the desktop crate. Expected: PASS. Commit `feat: refresh all feeds from core`.
+- [x] **Step 3:** Write a failing test for memory: in a feed of 30 items, each `<li>a` repeated to 330 KB, the items after the 80 MB are used have no blocks, still have their title, link and date, and keep their keys when it is read again.
+- [x] **Step 4:** Implement. `save_settings` and `set_feed_interval` set `next_at` to the earlier of what it is and now plus the interval in use, only for feeds without failures or a pause. `Pace` holds the gap for each source ID. An allowed host gets a `Fetcher` of its own, made for that one feed. In `Channel::item`, convert nothing when `*room` is under 1,000 bytes.
+- [x] **Step 5:** Measure the peak memory of that feed in a release build, as in the memory report, and write it in the commit. Expected: about 220 MB instead of 632.
+- [x] **Step 6:** Run every test of core and of the desktop crate. Expected: PASS. Commit `feat: refresh all feeds from core`.
 
 ### Task 5: Merging and old articles
 
