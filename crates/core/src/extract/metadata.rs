@@ -556,6 +556,27 @@ pub(crate) fn without_tracking(url: &Url) -> Url {
     url
 }
 
+/// Whether this is the first page of a site, or of one of its languages. `/?p=5` is not.
+pub(crate) fn is_home(url: &Url) -> bool {
+    let url = without_tracking(url);
+    let segments = url.path_segments().into_iter().flatten();
+    let mut segments = segments.filter(|part| !part.is_empty()).peekable();
+    segments.next_if(|part| is_language(part));
+    segments.next_if(|part| stem(part).eq_ignore_ascii_case("index"));
+    segments.next().is_none() && url.query().is_none()
+}
+
+/// Such as `es` or `pt-br`.
+fn is_language(segment: &str) -> bool {
+    let is_code = |part: &str| part.len() == 2 && part.bytes().all(|c| c.is_ascii_alphabetic());
+    segment.len() <= 5 && segment.split(['-', '_']).all(is_code)
+}
+
+/// A file name without its extension.
+pub(crate) fn stem(segment: &str) -> &str {
+    segment.split('.').next().unwrap_or_default()
+}
+
 /// Whether two links lead to the same page. See `page_key`.
 pub(crate) fn same_page(a: &Url, b: &Url) -> bool {
     page_key(a) == page_key(b)

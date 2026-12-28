@@ -10,7 +10,7 @@ use unicode_normalization::char::is_combining_mark;
 use url::{Url, form_urlencoded};
 
 use super::PipelineError;
-use crate::extract::metadata::{Metadata, same_page, same_site, value, without_tracking};
+use crate::extract::metadata::{Metadata, is_home, same_page, same_site, stem, value};
 
 /// Shorter words are in most texts, so they do not show that two have the same subject.
 const MIN_WORD: usize = 4;
@@ -21,27 +21,6 @@ const NEVER_ARTICLES: [&str; 13] = [
     "404", "app", "apps", "auth", "error", "login", "logon", "notfound", "register", "signin",
     "signup", "sso", "wplogin",
 ];
-
-/// Whether this is the first page of a site, or of one of its languages. `/?p=5` is not.
-fn is_home(url: &Url) -> bool {
-    let url = without_tracking(url);
-    let segments = url.path_segments().into_iter().flatten();
-    let mut segments = segments.filter(|part| !part.is_empty()).peekable();
-    segments.next_if(|part| is_language(part));
-    segments.next_if(|part| stem(part).eq_ignore_ascii_case("index"));
-    segments.next().is_none() && url.query().is_none()
-}
-
-/// Such as `es` or `pt-br`.
-fn is_language(segment: &str) -> bool {
-    let is_code = |part: &str| part.len() == 2 && part.bytes().all(|c| c.is_ascii_alphabetic());
-    segment.len() <= 5 && segment.split(['-', '_']).all(is_code)
-}
-
-/// A file name without its extension.
-fn stem(segment: &str) -> &str {
-    segment.split('.').next().unwrap_or_default()
-}
 
 /// Refuses an address that cannot be the article's. Otherwise tells whether the link was redirected
 /// within its site, so that the page itself has to be checked too. `is_own` tells the feed's site.
