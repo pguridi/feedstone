@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::pace::Host;
 use super::subscribe::Subscriber;
-use super::{Asker, Busy, Pace, PipelineError, Turn, blocking, fetcher_for, is_busy, successful};
+use super::{Asker, Pace, PipelineError, Turn, blocking, fetcher_for, successful};
 use crate::blocks::plain_text;
 use crate::extract::metadata::{Metadata, same_site, value, web_link};
 use crate::extract::tags::clean_tags;
@@ -178,7 +178,7 @@ impl Refresher {
             is_news: false,
             next: asked + TELL,
         };
-        let busy = (which == Which::Due).then(Arc::default);
+        let clicked = (which == Which::All).then_some(asked);
         let mut closed = None;
         // Until one feed is reached, this computer may be offline.
         let mut is_online = false;
@@ -193,8 +193,7 @@ impl Refresher {
         loop {
             let listed = Instant::now();
             let for_others = in_a_row >= IN_A_ROW;
-            let mut round =
-                blocking(|| self.next_round(which, asked, &asks, busy.as_deref(), for_others))?;
+            let mut round = blocking(|| self.next_round(which, asked, &asks, for_others))?;
             if round.is_day_over && closed.is_none() {
                 closed = Some(blocking(|| self.store.close_day(today)));
             }
@@ -213,7 +212,7 @@ impl Refresher {
                 }
             }
             let start = Instant::now();
-            let fetched = self.ask(round.feeds, start, &mut asks, &mut teller, busy.as_ref());
+            let fetched = self.ask(round.feeds, start, &mut asks, &mut teller, clicked);
             for Fetched { feed, reached } in fetched.await {
                 is_online |= reached;
                 if !is_online {
@@ -230,7 +229,9 @@ impl Refresher {
             if !is_online {
                 let start = Instant::now();
                 let probes = blocking(|| self.probes(asked, &asks))?;
-                let probed = self.ask(probes, start, &mut asks, &mut teller, None).await;
+                let probed = self
+                    .ask(probes, start, &mut asks, &mut teller, clicked)
+                    .await;
                 is_online = probed.iter().any(|probe| probe.reached);
                 if !is_online {
                     unreached.extend(probed.into_iter().map(|probe| (probe.feed, start)));
@@ -288,14 +289,14 @@ impl Refresher {
         which: Which,
         asked: Instant,
         asks: &Asks,
-        busy: Option<&Busy>,
         for_others: bool,
     ) -> Result<Round, StoreError> {
         let now = Timestamp::now();
+        let clicked = (which == Which::All).then_some(asked);
         let (mut first, mut again, mut others) = (Vec::new(), Vec::new(), Vec::new());
         for (feed, state) in self.unpaused(now)? {
             let (is_due, has_worked) = (is_due(&state, now), has_worked(&state));
-            if (which == Which::Due && !is_due) || is_busy(busy, &feed.url) {
+            if (which == Which::Due && !is_due) || self.pace.is_paused(&feed.url, clicked) {
                 continue;
             }
             let last = asks.last.get(&feed.id);
@@ -322,7 +323,13 @@ impl Refresher {
         let feeds = feeds.into_iter().filter(|feed| {
             let count = hosts.entry(Host::of(&feed.url)).or_insert(0);
             *count += 1;
-            *count <= FROM_HOST
+            // Of a host that wants a pause, a click asks one, to see whether it still does.
+            *count
+                <= if self.pace.is_paused(&feed.url, None) {
+                    1
+                } else {
+                    FROM_HOST
+                }
         });
         Ok(Round {
             feeds: feeds.take(size).map(|feed| feed.id).collect(),
@@ -356,19 +363,18 @@ impl Refresher {
         start: Instant,
         asks: &mut Asks,
         teller: &mut Teller<impl Fn()>,
-        busy: Option<&Arc<Busy>>,
+        clicked: Option<Instant>,
     ) -> Vec<Fetched> {
         let mut tasks = JoinSet::new();
         let time = Some(Timestamp::now());
         for feed in feeds {
             asks.last.insert(feed, Asked { at: start, time });
-            let busy = busy.cloned();
             let (store, fetcher) = (self.store.clone(), self.fetcher.clone());
             let (sources, pace) = (self.sources.clone(), self.pace.clone());
             tasks.spawn(async move {
                 let asker = Asker {
                     in_round: true,
-                    busy: busy.as_deref(),
+                    clicked,
                     ..Asker::new(&fetcher, &sources, &pace, &store)
                 };
                 // The store keeps the error.
@@ -473,12 +479,12 @@ pub struct Refresh {
 pub async fn refresh(feed: Uuid, f: &Fetcher, s: &Store) -> Result<Refresh, PipelineError> {
     let (sources, pace) = (Arc::new(Sources::built_in()), Pace::new());
     let asker = Asker::new(f, &sources, &pace, s);
-    // Only a refresh of all leaves one out.
+    // Nothing else asks here, so no host wants a pause.
     Ok(asker.refresh(feed).await?.unwrap_or_default())
 }
 
 impl Asker<'_> {
-    /// `None` when its host asked for a pause meanwhile, so that it was not asked.
+    /// `None` when its host wants a pause, so that it was not asked.
     async fn refresh(&self, feed: Uuid) -> Result<Option<Refresh>, PipelineError> {
         let s = self.store;
         let link = s.feed(feed)?.ok_or(StoreError::NotFound)?.url;
@@ -501,7 +507,7 @@ impl Asker<'_> {
             last_modified: state.last_modified.clone(),
             ..source.plan(&link)
         };
-        let Some((answer, turn)) = asker.ask_unless_busy(source, request).await else {
+        let Some((answer, turn)) = asker.ask_unless_paused(source, request).await else {
             return Ok(None);
         };
         let asked = answer.as_ref().ok().and_then(|answer| answer.retry_after);
@@ -567,7 +573,7 @@ pub fn is_paused(state: &FetchState, now: Timestamp) -> bool {
 }
 
 /// No wait is longer than a day, so a later time was set while the clock was wrong.
-fn has_come(time: Option<Timestamp>, now: Timestamp) -> bool {
+pub(super) fn has_come(time: Option<Timestamp>, now: Timestamp) -> bool {
     time.is_none_or(|time| time <= now || time > now + MAX_WAIT)
 }
 
@@ -695,7 +701,7 @@ fn failed(state: FetchState, error: FeedError, asked: Option<Duration>) -> Fetch
     }
 }
 
-fn after(wait: Duration) -> Timestamp {
+pub(super) fn after(wait: Duration) -> Timestamp {
     Timestamp::now() + wait.min(MAX_WAIT)
 }
 
@@ -756,7 +762,7 @@ mod tests {
         for which in [Which::Due, Which::All] {
             asks.last.clear();
             let next = |asks: &Asks, for_others| {
-                let round = refresher.next_round(which, asked, asks, None, for_others);
+                let round = refresher.next_round(which, asked, asks, for_others);
                 let round = round.unwrap();
                 (round.feeds, round.is_day_over)
             };

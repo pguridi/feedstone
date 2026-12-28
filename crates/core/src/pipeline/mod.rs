@@ -12,14 +12,14 @@ mod subscribe;
 
 use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::task::{block_in_place, spawn_blocking};
 use url::Url;
 
-use self::pace::Host;
+use self::refresh::after;
 use crate::extract::ExtractError;
 use crate::fetch::{FetchError, Fetcher, Request, Response};
 use crate::sources::{MAX_MORE, ParsedFeed, Source, SourceError, Sources};
@@ -104,18 +104,11 @@ fn blocking<T>(work: impl FnOnce() -> T) -> T {
     }
 }
 
-/// Whether the server has too much to do, and says for how long.
-fn wants_pause(answer: &Response) -> bool {
-    matches!(answer.status, 429 | 503) && answer.retry_after.is_some()
-}
-
-fn is_busy(busy: Option<&Busy>, url: &Url) -> bool {
-    busy.is_some_and(|busy| locked(busy).contains(&Host::of(url)))
-}
-
-fn locked(busy: &Busy) -> MutexGuard<'_, HashSet<Host>> {
-    // Nothing can panic while it is held.
-    busy.lock().unwrap_or_else(PoisonError::into_inner)
+/// For how long the server wants no more requests, because it has too much to do.
+fn wanted_pause(answer: &Response) -> Option<Duration> {
+    answer
+        .retry_after
+        .filter(|_| matches!(answer.status, 429 | 503))
 }
 
 fn successful(response: Response) -> Result<Response, FetchError> {
@@ -135,12 +128,9 @@ struct Asker<'a> {
     store: &'a Store,
     /// Whether this is part of a round, which has few places.
     in_round: bool,
-    /// What an automatic refresh leaves alone.
-    busy: Option<&'a Busy>,
+    /// When the user asked for this, or `None` when the app did by itself: see `Pace::is_paused`.
+    clicked: Option<Instant>,
 }
-
-/// The hosts that asked for a pause during a refresh.
-type Busy = Mutex<HashSet<Host>>;
 
 /// What reaches this host and port on a private network. Only the feed that the user allowed it for
 /// may use it.
@@ -149,7 +139,7 @@ fn fetcher_for(place: (String, u16)) -> Fetcher {
 }
 
 impl<'a> Asker<'a> {
-    /// Outside a round.
+    /// Outside a round, for the user.
     fn new(
         fetcher: &'a Fetcher,
         sources: &'a Arc<Sources>,
@@ -162,7 +152,7 @@ impl<'a> Asker<'a> {
             pace,
             store,
             in_round: false,
-            busy: None,
+            clicked: Some(Instant::now()),
         }
     }
 
@@ -189,26 +179,29 @@ impl<'a> Asker<'a> {
         mut turn: Turn<'a>,
         request: Request,
     ) -> (Result<Response, FetchError>, Turn<'a>) {
+        let start = Instant::now();
         let answer = self.fetcher.get(request).await;
-        if let (Some(busy), Ok(answer)) = (self.busy, &answer)
-            && wants_pause(answer)
-        {
-            // Before others get the turn.
-            locked(busy).insert(Host::of(&answer.final_url));
+        // Before others get the turn.
+        if let Ok(answer) = &answer {
+            if let Some(pause) = wanted_pause(answer) {
+                self.pace.pause(&answer.final_url, after(pause));
+            } else if answer.status < 400 {
+                self.pace.resume(&answer.final_url, start);
+            }
         }
         turn.answered();
         (answer, turn)
     }
 
-    /// Like `ask`, or `None` when the host asked for a pause during this automatic refresh. It may
-    /// have done so while this waited for its turn.
-    async fn ask_unless_busy(
+    /// Like `ask`, or `None` when the host wants a pause. It may have said so while this waited for its
+    /// turn.
+    async fn ask_unless_paused(
         &self,
         source: &dyn Source,
         request: Request,
     ) -> Option<(Result<Response, FetchError>, Turn<'a>)> {
         let turn = self.turn(source, &request.url).await;
-        if is_busy(self.busy, &request.url) {
+        if self.pace.is_paused(&request.url, self.clicked) {
             return None;
         }
         Some(self.ask_in(turn, request).await)
@@ -243,11 +236,11 @@ impl<'a> Asker<'a> {
         let start = Instant::now();
         let mut answers = Vec::new();
         for request in requests.into_iter().take(MAX_MORE) {
-            let Some((answer, _)) = self.ask_unless_busy(source, request).await else {
+            let Some((answer, _)) = self.ask_unless_paused(source, request).await else {
                 break;
             };
             match answer {
-                Ok(answer) if wants_pause(&answer) => break,
+                Ok(answer) if wanted_pause(&answer).is_some() => break,
                 Ok(answer) => answers.push(answer),
                 // It would not answer the others either.
                 Err(FetchError::Network | FetchError::Timeout) => break,

@@ -8,16 +8,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{TestStore, item, url};
+use common::{TestStore, item, sourced, url};
+use feedstone_core::extract::metadata::{ArticleDate, Origin};
 use feedstone_core::fetch::{FetchError, Fetcher, Request, Response};
 use feedstone_core::images::Images;
 use feedstone_core::pipeline::{Pace, PipelineError, Refresher, Which, load_full};
 use feedstone_core::settings::{Interval, Settings};
 use feedstone_core::sources::{FeedSource, ParsedFeed, Resolution, Source, SourceError, Sources};
-use feedstone_core::store::{FeedError, FetchState, Saved, Store, StoreError};
+use feedstone_core::store::{FeedError, FetchState, NewItem, Saved, Store, StoreError};
 use jiff::civil::{Date, date};
 use jiff::{SignedDuration, Timestamp};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 use url::Url;
@@ -391,7 +392,7 @@ fn a_merge_keeps_what_was_read_done_and_saved() {
     // The same story with another key in the other feed.
     let mut other_key = item(new, "by link");
     other_key.item_key = "another".into();
-    t.created(other_key);
+    t.created(dated(other_key, 1));
     for key in ["read", "done", "saved", "new"] {
         t.created(item(new, key));
     }
@@ -404,7 +405,11 @@ fn a_merge_keeps_what_was_read_done_and_saved() {
         "gone, unread",
         "gone, read",
     ] {
-        let article = t.created(item(old, key));
+        let mut story = item(old, key);
+        if key == "by link" {
+            story = dated(story, 1);
+        }
+        let article = t.created(story);
         match key {
             "read" | "by link" | "gone, read" => t.store.mark_read(article).unwrap(),
             "done" => t.store.set_done(article, true).unwrap(),
@@ -433,23 +438,203 @@ fn a_merge_keeps_what_was_read_done_and_saved() {
     assert!(matches!(again, Saved::Unchanged(_)), "{again:?}");
 }
 
-/// The store is locked meanwhile, and SQLite can read all of one feed for each item of the other.
+fn dated(mut item: NewItem, day: i8) -> NewItem {
+    let at = date(2026, 12, day).at(10, 0, 0, 0).in_tz("UTC").unwrap();
+    let published = ArticleDate {
+        at: at.timestamp(),
+        exact: true,
+    };
+    item.metadata.published = sourced(published, Origin::Feed);
+    item
+}
+
+/// An episode of a podcast that has one link, and one title or none, for all.
+fn episode(feed: Uuid, key: &str, title: Option<&str>, day: i8) -> NewItem {
+    let mut episode = item(feed, key);
+    episode.link = Some(url("https://a.example/show"));
+    episode.metadata.title = title.and_then(|title| sourced(title.into(), Origin::Feed));
+    dated(episode, day)
+}
+
+/// What the user did to an article: read, done and saved.
+fn done_to(t: &TestStore, article: Uuid) -> [bool; 3] {
+    let sql = "SELECT read_at IS NOT NULL, done_at IS NOT NULL, saved_at IS NOT NULL
+        FROM item_state WHERE article_id = ?1";
+    let conn = t.sql();
+    let row = conn.query_row(sql, [article.as_bytes()], |row| {
+        Ok([row.get(0)?, row.get(1)?, row.get(2)?])
+    });
+    row.optional().unwrap().unwrap_or_default()
+}
+
+fn on_home(t: &TestStore) -> usize {
+    let home = t.store.home(Timestamp::now(), TODAY, None).unwrap();
+    home.priority.len() + home.rest.items.len()
+}
+
+/// By ID, and without the same ID by the date.
 #[test]
-fn a_merge_of_long_feeds_does_not_take_long() {
+fn a_merge_tells_the_episodes_of_a_podcast_apart() {
+    for title in [Some("The Show"), None] {
+        for new_ids in ["ep", "other"] {
+            let t = TestStore::new();
+            let (old, new) = both(&t);
+            let add = |feed: Uuid, ids: &str| -> Vec<Uuid> {
+                let all = (1..=4).map(|n| episode(feed, &format!("{ids}{n}"), title, n));
+                all.map(|one| t.created(one)).collect()
+            };
+            let (olds, news) = (add(old, "ep"), add(new, new_ids));
+            t.store.set_done(olds[0], true).unwrap();
+            t.store.mark_read(olds[1]).unwrap();
+            settle(&t, old, "https://a.example/feed");
+            let states: Vec<_> = news.iter().map(|one| done_to(&t, *one)).collect();
+            let (done, read) = ([false, true, false], [true, false, false]);
+            let expected = [done, read, [false; 3], [false; 3]];
+            assert_eq!(states, expected, "{title:?} {new_ids}");
+            assert_eq!(on_home(&t), 3, "{title:?} {new_ids}");
+        }
+    }
+}
+
+/// The ID counts more than a link and a title that another entry has.
+#[test]
+fn a_merge_looks_at_the_id_first() {
     let t = TestStore::new();
     let (old, new) = both(&t);
-    let sql = "WITH RECURSIVE n(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM n WHERE n < 5000)
-        INSERT INTO item (feed_id, item_key, article_id, normalized_link, title_key, fingerprint)
-        SELECT ?1, n, ?2, 'https://a.example/' || n, 'title ' || n, 1 FROM n";
-    for feed in [old, new] {
-        let article = t.created(item(feed, "One"));
-        let values = params![feed.as_bytes(), article.as_bytes()];
-        t.sql().execute(sql, values).unwrap();
-    }
-    let start = Instant::now();
+    let read = t.created(episode(old, "1", Some("Show"), 1));
+    t.store.mark_read(read).unwrap();
+    let same_id = t.created(episode(new, "1", Some("Show"), 2));
+    let same_date = t.created(episode(new, "2", Some("Show"), 1));
     settle(&t, old, "https://a.example/feed");
-    let took = start.elapsed();
-    assert!(took < Duration::from_secs(5), "{took:?}");
+    assert!(done_to(&t, same_id)[0]);
+    assert!(!done_to(&t, same_date)[0]);
+}
+
+/// Several that fit, or no date: nothing is guessed, but what was saved is still there.
+#[test]
+fn a_merge_carries_nothing_over_in_doubt_and_loses_nothing_saved() {
+    // The IDs and days of the entries in the old and in the new feed. Day 0 is no date.
+    let cases: [(&[_], &[_]); 5] = [
+        (&[("a", 1), ("b", 1)], &[("c", 1)]),
+        (&[("a", 1)], &[("c", 1), ("d", 1)]),
+        (&[("a", 1), ("b", 1)], &[("c", 1), ("d", 1)]),
+        (&[("a", 0)], &[("c", 0)]),
+        (&[("a", 0)], &[("c", 1)]),
+    ];
+    for (olds, news) in cases {
+        let t = TestStore::new();
+        let (old, new) = both(&t);
+        let add = |feed: Uuid, all: &[(&str, i8)]| -> Vec<Uuid> {
+            let add_one = |(key, day): &(&str, i8)| {
+                let one = item(feed, key);
+                let article = t.created(if *day > 0 { dated(one, *day) } else { one });
+                // Only now, or entries that look the same would become one article.
+                let sql = "UPDATE item SET title_key = 'show', normalized_link = 'show'
+                    WHERE article_id = ?1";
+                t.sql().execute(sql, [article.as_bytes()]).unwrap();
+                article
+            };
+            all.iter().map(add_one).collect()
+        };
+        let (olds_ids, news_ids) = (add(old, olds), add(new, news));
+        for article in &olds_ids {
+            t.store.set_done(*article, true).unwrap();
+            t.store.mark_read(*article).unwrap();
+            t.store.set_saved(*article, true).unwrap();
+        }
+        settle(&t, old, "https://a.example/feed");
+        for article in &news_ids {
+            assert_eq!(done_to(&t, *article), [false; 3], "{olds:?} {news:?}");
+        }
+        assert_eq!(on_home(&t), news.len(), "{olds:?} {news:?}");
+        let saved = t.store.saved(None).unwrap().items;
+        let mut saved: Vec<_> = saved.iter().map(|one| one.id).collect();
+        saved.sort();
+        assert_eq!(saved, olds_ids, "{olds:?} {news:?}");
+    }
+}
+
+/// An entry that the other feed no longer has comes along, also when only its date tells it apart.
+#[test]
+fn a_merge_brings_an_old_episode_along() {
+    let t = TestStore::new();
+    let (old, new) = both(&t);
+    let gone = t.created(episode(old, "1", Some("Show"), 1));
+    t.created(episode(new, "2", Some("Show"), 2));
+    settle(&t, old, "https://a.example/feed");
+    assert_eq!(on_home(&t), 2);
+    assert_eq!(done_to(&t, gone), [false; 3]);
+}
+
+/// A feed that gives an entry a new ID has two rows for one article. That is not two that fit.
+#[test]
+fn a_merge_counts_articles_and_not_ids() {
+    let t = TestStore::new();
+    let (old, new) = both(&t);
+    let read = t.created(dated(item(old, "Story"), 1));
+    t.store.mark_read(read).unwrap();
+    let mut again = dated(item(old, "Story"), 1);
+    again.item_key = "second ID".into();
+    let again = t.store.save_item(again).unwrap();
+    assert!(
+        matches!(again, Saved::Unchanged(id) if id == read),
+        "{again:?}"
+    );
+    let mut other = dated(item(new, "Story"), 1);
+    other.item_key = "third ID".into();
+    let other = t.created(other);
+    settle(&t, old, "https://a.example/feed");
+    assert_eq!(done_to(&t, other), [true, false, false]);
+    assert_eq!(on_home(&t), 1);
+}
+
+/// The store is locked meanwhile, so the time must not grow with the square of the entries.
+#[test]
+fn a_merge_of_long_feeds_does_not_take_long() {
+    for (case, key, link, title) in [
+        ("nothing in common", "n", "n", "n"),
+        ("one ID", "'k'", "n", "n"),
+        ("one link", "n", "'k'", "n"),
+        ("one title", "n", "n", "'k'"),
+        ("one link and title", "n", "'k'", "'k'"),
+        ("one link, no title", "n", "'k'", "NULL"),
+        ("one of all", "'k'", "'k'", "'k'"),
+    ] {
+        let t = TestStore::new();
+        let (old, new) = both(&t);
+        for (feed, letter) in [(old, "a"), (new, "b")] {
+            let id = format!("CAST(printf('{letter}%015d', n) AS BLOB)");
+            let numbers = "WITH RECURSIVE n(n) AS (
+                SELECT 1 UNION ALL SELECT n + 1 FROM n WHERE n < 5000
+            )";
+            let now = "'2026-12-01T00:00:00.000000000Z'";
+            t.sql()
+                .execute(
+                    &format!(
+                        "INSERT INTO article (id, first_seen, sort_date)
+                         {numbers} SELECT {id}, {now}, {now} FROM n"
+                    ),
+                    [],
+                )
+                .unwrap();
+            t.sql()
+                .execute(
+                    &format!(
+                        "INSERT INTO item (
+                             feed_id, item_key, article_id, normalized_link, title_key, fingerprint
+                         )
+                         {numbers} SELECT ?1, {key}, {id}, {link}, {title}, 1 FROM n"
+                    ),
+                    [feed.as_bytes()],
+                )
+                .unwrap();
+        }
+        let start = Instant::now();
+        settle(&t, old, "https://a.example/feed");
+        let took = start.elapsed();
+        // It takes a small part of this. With the square of the entries it took far more.
+        assert!(took < Duration::from_secs(3), "{case}: {took:?}");
+    }
 }
 
 /// Some feeds give one link to all their items, or use an ID again.
@@ -1890,6 +2075,24 @@ async fn a_failure_before_the_first_answer_is_tried_again_soon_but_once() {
     );
 }
 
+/// Only the first failure gets the early try, or a dead feed would be asked every 5 minutes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dead_feed_that_is_due_alone_waits_longer_each_time() {
+    let mut world = World::new();
+    let dead = world.server(|_| broken()).await;
+    let dead = world.follow_working(&dead);
+    let healthy = world.feed(rss(&["One"]), 0).await;
+    let id = world.follow_working(&healthy);
+    plan(&world, id, 20);
+    let mut seen = vec![];
+    for _ in 0..3 {
+        plan(&world, dead, -1);
+        run(&world.refresher(vec![]), Which::Due).await;
+        seen.push((world.state(dead).failures, due_in(&world.t, dead)));
+    }
+    assert_eq!(seen, [(1, 5), (2, 60), (3, 120)]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_damaged_state_keeps_no_feed_from_being_asked() {
     for column in ["next_at", "paused_until"] {
@@ -1946,9 +2149,65 @@ async fn a_host_that_asks_for_a_pause_gets_no_more_automatic_requests() {
     assert_eq!(world.asked(&other).len(), 1);
     let failed = feeds.iter().filter(|id| world.state(**id).failures > 0);
     assert_eq!(failed.count(), 2, "those that were not asked did not fail");
-    // The user may ask for all that have no pause of their own.
-    run(&refresher, Which::All).await;
-    assert_eq!(world.asked(&host).len(), 20);
+    // Neither do the next ones: the app starts one each minute.
+    for refresher in [&refresher, &world.refresher(vec![])] {
+        for _ in 0..5 {
+            run(refresher, Which::Due).await;
+        }
+    }
+    assert_eq!(world.asked(&host).len(), 2);
+    // The user may ask, and is told once more.
+    for clicks in 1..=2 {
+        run(&refresher, Which::All).await;
+        assert_eq!(world.asked(&host).len(), 2 + clicks);
+    }
+    run(&refresher, Which::Due).await;
+    assert_eq!(world.asked(&host).len(), 4);
+}
+
+/// The pause ends at its time, or when the user asked and the host works again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_is_asked_again_after_its_pause() {
+    for by_click in [false, true] {
+        let mut world = World::new();
+        let count = AtomicUsize::new(0);
+        let host = world
+            .server(move |_| match count.fetch_add(1, Ordering::SeqCst) {
+                0 if by_click => busy(),
+                0 => status(503).insert_header("retry-after", "2"),
+                _ => ok(&rss(&["One"])),
+            })
+            .await;
+        let first = world.follow_working(&host);
+        let refresher = world.refresher(vec![]);
+        run(&refresher, Which::Due).await;
+        for n in 0..9 {
+            world.follow_working(&host.join(&format!("/{n}")).unwrap());
+        }
+        run(&refresher, Which::Due).await;
+        assert_eq!(world.asked(&host).len(), 1);
+        if !by_click {
+            sleep(Duration::from_millis(2100)).await;
+        }
+        let which = if by_click { Which::All } else { Which::Due };
+        run(&refresher, which).await;
+        assert_eq!(world.asked(&host).len(), 10, "all but the first one");
+        assert_eq!(world.state(first).failures, 1);
+    }
+}
+
+/// Adding a feed is a click too: it asks, and what the host says holds for the next refresh.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pause_that_a_new_feed_brings_holds_for_its_host() {
+    let mut world = World::new();
+    let host = world.server(|_| busy()).await;
+    world.follow_working(&host);
+    let refresher = world.refresher(vec![]);
+    let new = host.join("/new").unwrap();
+    assert!(refresher.subscribe(&new, None).await.is_err());
+    let asked = world.log.lock().unwrap().len();
+    run(&refresher, Which::Due).await;
+    assert_eq!(world.log.lock().unwrap().len(), asked);
 }
 
 #[tokio::test(flavor = "multi_thread")]

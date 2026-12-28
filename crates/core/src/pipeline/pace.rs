@@ -4,10 +4,12 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use jiff::Timestamp;
 use tokio::sync::Notify;
 use tokio::time::{Instant, sleep_until};
 use url::Url;
 
+use super::refresh::has_come;
 use crate::sources::Source;
 
 /// How many requests run at a time for each host.
@@ -33,6 +35,8 @@ struct State {
     sources: HashMap<&'static str, Asked>,
     /// How many places of the round are taken.
     places: usize,
+    /// The hosts that asked for a pause, also those whose pause has ended since the last one came.
+    pauses: HashMap<Host, Pause>,
     /// In the order in which they came.
     waiting: Vec<(u64, Wanted)>,
     /// The number of the next one that waits.
@@ -48,6 +52,13 @@ impl Host {
         let name = url.host_str().unwrap_or_default();
         Host(name.to_owned(), url.port_or_known_default())
     }
+}
+
+/// How long a host wants no automatic requests.
+struct Pause {
+    asked: std::time::Instant,
+    /// By the clock, which goes on while the computer sleeps.
+    end: Timestamp,
 }
 
 /// When a source was last asked.
@@ -165,6 +176,40 @@ impl Drop for InQueue<'_> {
 }
 
 impl Pace {
+    /// Keeps automatic requests from a host until then.
+    pub(super) fn pause(&self, url: &Url, end: Timestamp) {
+        let now = Timestamp::now();
+        let mut state = self.state();
+        state
+            .pauses
+            .retain(|_, pause| !has_come(Some(pause.end), now));
+        let asked = std::time::Instant::now();
+        state.pauses.insert(Host::of(url), Pause { asked, end });
+    }
+
+    /// Ends the pause of a host that answered well to a request from `start`, which the user made.
+    pub(super) fn resume(&self, url: &Url, start: std::time::Instant) {
+        let host = Host::of(url);
+        let mut state = self.state();
+        if state
+            .pauses
+            .get(&host)
+            .is_some_and(|pause| pause.asked < start)
+        {
+            state.pauses.remove(&host);
+        }
+    }
+
+    /// Whether a host wants a pause now. For a request of the user only what it said since then
+    /// counts: a click may ask once more.
+    pub(super) fn is_paused(&self, url: &Url, clicked: Option<std::time::Instant>) -> bool {
+        let state = self.state();
+        state.pauses.get(&Host::of(url)).is_some_and(|pause| {
+            !has_come(Some(pause.end), Timestamp::now())
+                && clicked.is_none_or(|clicked| pause.asked >= clicked)
+        })
+    }
+
     pub fn new() -> Pace {
         Pace::default()
     }
