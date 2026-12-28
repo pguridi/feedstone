@@ -32,7 +32,7 @@ test("Start stays in Home, which then waits for the articles", async () => {
   const { user } = await showStart();
   await user.click(await screen.findByRole("checkbox", { name: "Programming" }));
   await user.click(screen.getByRole("button", { name: en.starter.start }));
-  expect(await screen.findByText(/asking them for articles now/)).toBeVisible();
+  expect(await screen.findByText("2 feeds were added.")).toBeVisible();
   expect(await screen.findByText(en.home.empty.no_articles.title)).toBeVisible();
   expect(topics()).toBeNull();
 });

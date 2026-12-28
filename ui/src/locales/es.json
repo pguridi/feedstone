@@ -498,18 +498,24 @@
   },
   "starter": {
     "title": "O empieza con lo que te gusta leer",
-    "text": "feedstone agrega algunas buenas fuentes de cada tema, y les pide artículos solo después de que presionas Empezar. Puedes quitar cualquiera más adelante.",
+    "text": "feedstone agrega algunas buenas fuentes de cada tema, y les pide artículos solo después de que presiones Empezar. Puedes quitar cualquiera más adelante.",
     "languages": "Idiomas que lees",
+    "reads": {
+      "en": "English",
+      "es": "Español",
+      "pt": "Português"
+    },
     "topics_title": "Temas",
     "feeds_one": "{{count, number}} fuente",
     "feeds_many": "{{count, number}} de fuentes",
     "feeds_other": "{{count, number}} fuentes",
     "none": "Ninguna en estos idiomas",
+    "choose": "Elige un tema",
+    "chosen_one": "{{count, number}} fuente elegida",
+    "chosen_many": "{{count, number}} de fuentes elegidas",
+    "chosen_other": "{{count, number}} fuentes elegidas",
     "start": "Empezar",
     "see_all": "Ver todas las fuentes",
-    "started_one": "Se agregó {{count, number}} fuente. feedstone ya le está pidiendo artículos.",
-    "started_many": "Se agregaron {{count, number}} de fuentes. feedstone ya les está pidiendo artículos.",
-    "started_other": "Se agregaron {{count, number}} fuentes. feedstone ya les está pidiendo artículos.",
     "loading": "Cargando los temas",
     "load_failed": "No se pudieron cargar los temas. Reintenta, o pega una dirección aquí arriba.",
     "failed": "No se pudieron agregar las fuentes. Vuelve a intentarlo."

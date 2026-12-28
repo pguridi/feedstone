@@ -8,7 +8,7 @@ The feeds that come with the app, by topic, in English, Spanish and Portuguese, 
 
 - The description is one line in our own words, in the three languages. No text or picture is copied from a site.
 - The country is that of the publisher. It is empty when the feed belongs to none or it is not clear.
-- About two feeds for each first-level topic and language are offered on the first run.
+- About two feeds for each first-level topic and language are offered on the first run, at most four. One of them posts daily where the catalogue has such a feed: what is older than 7 days is no news, so Home would begin almost empty.
 
 ## How a feed gets in
 

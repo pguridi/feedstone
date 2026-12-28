@@ -224,10 +224,17 @@ fn each_first_level_has_feeds_in_each_language() {
                 feed.language == language && first_levels[&feed.topics[0]] == *topic
             });
             assert!(of_both.clone().count() >= 2, "{topic} in {language:?}");
-            let first_run = of_both.filter(|feed| feed.first_run).count();
+            let first_run = of_both.clone().filter(|feed| feed.first_run).count();
             assert!(
                 (1..=MAX_FIRST_RUN).contains(&first_run),
                 "{topic} in {language:?}: {first_run} on the first run"
+            );
+            // Otherwise Home would be almost empty: what is older than 7 days is no news.
+            let mut daily =
+                of_both.filter(|feed| matches!(feed.rhythm, Rhythm::ManyDaily | Rhythm::Daily));
+            assert!(
+                daily.clone().next().is_none() || daily.any(|feed| feed.first_run),
+                "{topic} in {language:?} begins without a feed that posts daily"
             );
         }
     }
@@ -358,10 +365,15 @@ const FIRST_LISTS: [(&str, &str); 38] = [
 #[test]
 fn the_feeds_of_the_first_lists_keep_their_addresses() {
     for (id, link) in FIRST_LISTS {
-        // One that died leaves the catalogue.
+        let link = link.parse().unwrap();
         if feeds().iter().any(|feed| feed.id == id) {
-            let found = at_address(&link.parse().unwrap());
+            let found = at_address(&link);
             assert_eq!(found.map(|feed| feed.id.as_str()), Some(id), "{link}");
+            continue;
         }
+        // One that died leaves the catalogue, but does not come back under another ID.
+        let is_known = |id: &str| FIRST_LISTS.iter().any(|(known, _)| *known == id);
+        let new = of_site(&link).iter().find(|feed| !is_known(&feed.id));
+        assert!(new.is_none(), "{id} seems to be {new:?} now");
     }
 }

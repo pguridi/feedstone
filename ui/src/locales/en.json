@@ -487,14 +487,20 @@
     "title": "Or start with what you like to read",
     "text": "feedstone adds a few good feeds for each topic, and asks them for articles only after you press Start. You can remove any of them later.",
     "languages": "Languages you read",
+    "reads": {
+      "en": "English",
+      "es": "Español",
+      "pt": "Português"
+    },
     "topics_title": "Topics",
     "feeds_one": "{{count, number}} feed",
     "feeds_other": "{{count, number}} feeds",
     "none": "None in these languages",
+    "choose": "Choose a topic",
+    "chosen_one": "{{count, number}} feed chosen",
+    "chosen_other": "{{count, number}} feeds chosen",
     "start": "Start",
     "see_all": "See all feeds",
-    "started_one": "{{count, number}} feed was added. feedstone is asking it for articles now.",
-    "started_other": "{{count, number}} feeds were added. feedstone is asking them for articles now.",
     "loading": "Loading the topics",
     "load_failed": "The topics could not be loaded. Try again, or paste an address above.",
     "failed": "The feeds could not be added. Try again."

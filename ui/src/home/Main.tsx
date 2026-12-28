@@ -96,18 +96,20 @@ export const Main = memo(function Main({ layout, interval, closedFolders, onClos
     player.close();
   };
   const adding = useAddFeed(() => void reload());
+  /** Opens a screen from a button that goes away with the focus. */
+  const leaveFor = (screen: "home" | "discover") => {
+    flushSync(commands[screen].run);
+    focusName();
+  };
   /** Feeds were added. Who still sees the form for the first ones goes to their articles. */
   const onAdded = (isLeaving: boolean) => {
-    if (isLeaving) commands.home.run();
+    if (isLeaving) leaveFor("home");
+    // The feeds can be there before the answer. Then the form is gone already, with the focus.
+    else if (document.activeElement === document.body) focusName();
     void reload();
   };
   const moving = useMoveFeeds(onAdded);
-  /** From the topics of the first start, whose button goes away with the focus. */
-  const seeAllFeeds = () => {
-    flushSync(commands.discover.run);
-    focusName();
-  };
-  const starting = useStart(onAdded, seeAllFeeds);
+  const starting = useStart(onAdded, () => leaveFor("discover"));
   const [discover] = useState(makePlace);
   const openMenu = () => setMenuOpen(true);
   useShortcuts(commands, openMenu);
@@ -135,7 +137,7 @@ export const Main = memo(function Main({ layout, interval, closedFolders, onClos
               ) : view ? (
                 createElement(layoutFor(layout), { list, selection, commands, Reader })
               ) : screen === "discover" ? (
-                <DiscoverScreen place={discover} tree={source} commands={commands} onStored={() => void reload()} />
+                <DiscoverScreen place={discover} startLanguages={starting.languages[0]} tree={source} commands={commands} onStored={() => void reload()} />
               ) : screen === "feeds" ? (
                 <FeedsScreen
                   tree={source}

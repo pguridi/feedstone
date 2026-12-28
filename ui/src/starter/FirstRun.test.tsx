@@ -15,8 +15,8 @@ import pt from "../locales/pt.json";
 
 setUpBrowser();
 
-async function showFirstRun(changes: Partial<Api> = {}) {
-  const shown = await showFeeds(changes, "one_list", await withoutFeeds());
+async function showFirstRun(changes: Partial<Api> = {}, base?: Api) {
+  const shown = await showFeeds(changes, "one_list", base ?? (await withoutFeeds()));
   await screen.findByRole("heading", { name: i18n.t("starter.title") });
   return shown;
 }
@@ -44,7 +44,7 @@ test("with feeds, there are no topics", async () => {
   expect(screen.queryByText(en.starter.title)).toBeNull();
 });
 
-describe.each([["en", en, "English"], ["es", es, "Español"], ["pt", pt, "Português (Brasil)"]] as const)("in %s", (language, texts, name) => {
+describe.each([["en", en, "English"], ["es", es, "Español"], ["pt", pt, "Português"]] as const)("in %s", (language, texts, name) => {
   test("the language of the app is chosen, and the topics have names", async () => {
     await i18n.changeLanguage(language);
     await showFirstRun();
@@ -87,9 +87,9 @@ test("Start needs a topic with a feed", async () => {
 });
 
 test("Start follows the feeds of the first run, and says how many were new", async () => {
-  const { followCatalogue: follow } = await withoutFeeds();
-  const followCatalogue = vi.fn(follow);
-  const { user } = await showFirstRun({ followCatalogue });
+  const base = await withoutFeeds();
+  const followCatalogue = vi.fn(base.followCatalogue);
+  const { user } = await showFirstRun({ followCatalogue }, base);
   await user.click(await box("Programming"));
   await user.click(await box("Science"));
   await user.click(await box("Español"));
@@ -97,8 +97,12 @@ test("Start follows the feeds of the first run, and says how many were new", asy
   expect(followCatalogue).toHaveBeenCalledOnce();
   expect(followCatalogue.mock.calls[0]![0].toSorted()).toEqual(
     ["cartas_laboratorio", "compiler_weekly", "lab_letters", "orbit_report", "query_plan", "semana_codigo"]);
-  expect(await screen.findByText("6 feeds were added. feedstone is asking them for articles now.")).toBeVisible();
-  expect(screen.getByRole("button", { name: "Home" })).toHaveAttribute("aria-current", "page");
+  expect(await screen.findByText("6 feeds were added.")).toBeVisible();
+  const home = screen.getByRole("button", { name: "Home" });
+  expect(home).toHaveAttribute("aria-current", "page");
+  // Start is gone.
+  await waitFor(() => expect(screen.queryByText(en.starter.title)).toBeNull());
+  expect(home).toHaveFocus();
 });
 
 test("no site is asked before Start", async () => {
@@ -117,11 +121,66 @@ test.each(["{Enter}", " "])("See all feeds opens Discover with the key %j, and t
   const { user } = await showFirstRun();
   await box("Programming");
   seeAll().focus();
+  expect(fireEvent.keyDown(seeAll(), { key: "Enter", repeat: true })).toBe(false);
   await user.keyboard(key);
   expect(await screen.findByRole("heading", { level: 1, name: en.discover.title })).toBeVisible();
   const discover = screen.getByRole("button", { name: en.discover.title });
   expect(discover).toHaveFocus();
   expect(discover).toHaveAttribute("aria-current", "page");
+});
+
+test("the languages and topics stay while somebody looks at all feeds, which are in those languages", async () => {
+  const { user } = await showFirstRun();
+  await user.click(await box("Español"));
+  await user.click(await box("Science"));
+  await user.click(seeAll());
+  const pressed = async (name: string) => (await screen.findByRole("button", { name })).getAttribute("aria-pressed");
+  expect(await pressed("English")).toBe("true");
+  expect(await pressed("Spanish")).toBe("true");
+  expect(await pressed("Portuguese")).toBe("false");
+  await user.click(screen.getByRole("button", { name: "Portuguese" }));
+  await user.click(screen.getByRole("button", { name: "Feeds" }));
+  expect(await box("Science")).toBeChecked();
+  expect(await box("Español")).toBeChecked();
+  // What is switched in Discover is for that visit only.
+  expect(await box("Português")).not.toBeChecked();
+});
+
+test("beside Start stands how many feeds were chosen in all", async () => {
+  const { user } = await showFirstRun();
+  await user.click(await box("Programming"));
+  const chosen = within(start().parentElement!).getByRole("status");
+  expect(chosen).toHaveTextContent("2 feeds chosen");
+  await user.click(await box("Español"));
+  await user.click(await box("Food"));
+  expect(chosen).toHaveTextContent("5 feeds chosen");
+  await user.click(await box("Programming"));
+  await user.click(await box("Food"));
+  expect(chosen).toHaveTextContent(en.starter.choose);
+});
+
+test("the focus goes to the name of the screen also when the feeds are there before Start has its answer", async () => {
+  const base = await withoutFeeds();
+  const followCatalogue = async (ids: string[]) => {
+    const count = await base.followCatalogue(ids);
+    await waitFor(() => expect(screen.queryByText(en.starter.title)).toBeNull());
+    return count;
+  };
+  const { user } = await showFirstRun({ followCatalogue }, base);
+  await user.click(await box("Science"));
+  await user.click(start());
+  expect(await screen.findByText("2 feeds were added.")).toBeVisible();
+  expect(screen.getByRole("button", { current: "page" })).toHaveFocus();
+});
+
+test("a second Start that finds nothing new says nothing", async () => {
+  const followCatalogue = vi.fn(async () => 0);
+  const { user } = await showFirstRun({ followCatalogue });
+  await user.click(await box("Science"));
+  await user.click(start());
+  await waitFor(() => expect(followCatalogue).toHaveBeenCalledOnce());
+  await screen.findByRole("heading", { level: 1, name: "Home" });
+  expect(screen.queryByText(/were added/)).toBeNull();
 });
 
 test("a held Enter does not try a failed Start again and again", async () => {
@@ -213,7 +272,7 @@ describe("a slow Start", () => {
 test("Start stores the languages that somebody reads", async () => {
   const api = await withoutFeeds();
   render(<ApiContext value={api}><App /></ApiContext>);
-  await userEvent.click(await box("Português (Brasil)"));
+  await userEvent.click(await box("Português"));
   await userEvent.click(await box("Programming"));
   await userEvent.click(start());
   await waitFor(async () => expect((await api.settings()).reading).toEqual(["en", "pt"]));

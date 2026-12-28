@@ -46,7 +46,8 @@ function Choice({ name, text, checked, disabled, onChange }: {
         aria-labelledby={id}
         aria-describedby={text && `${id}-text`}
         onChange={onChange}
-        className="size-3.5 shrink-0 translate-y-0.5 accent-primary outline-none"
+        // Not behind the bar with Start when it gets the focus.
+        className="size-3.5 shrink-0 translate-y-0.5 scroll-mt-4 scroll-mb-24 accent-primary outline-none"
       />
       <span id={id} className="font-medium">{name}</span>
       {text && <span id={`${id}-text`} className="ms-auto text-end text-xs text-muted-foreground">{text}</span>}
@@ -60,9 +61,8 @@ export function FirstRun({ starting }: { starting: Starting }) {
   const api = useApi();
   const { change } = useSettings();
   const [offer, setOffer] = useState<Offer | "failed" | null>(null);
-  const [chosen, setChosen] = useState<string[]>([]);
-  const { languages, toggle } = useReadingLanguages();
-  const { state, show, seeAll } = starting;
+  const { state, show, seeAll, topics: chosen, setTopics: setChosen } = starting;
+  const { languages, toggle } = useReadingLanguages(starting.languages);
   // There are feeds then, so this goes away.
   useEffect(() => show("leaves"), [show]);
 
@@ -104,7 +104,7 @@ export function FirstRun({ starting }: { starting: Starting }) {
               {languageIds.map((language) => (
                 <Choice
                   key={language}
-                  name={t(`settings.language.${language}`)}
+                  name={t(`starter.reads.${language}`)}
                   checked={languages.includes(language)}
                   onChange={() => toggle(language)}
                 />
@@ -129,18 +129,24 @@ export function FirstRun({ starting }: { starting: Starting }) {
               })}
             </div>
           </fieldset>
-          <div className="mt-4 flex flex-col items-start gap-3">
-            <Button
-              type="submit" disabled={wanted.length === 0} aria-disabled={state === "adding"}
-              className="aria-disabled:opacity-50" onKeyDown={ignoreHeldKey}
-            >
-              {t("starter.start")}
-            </Button>
-            <Button type="button" size="sm" variant="outline" onClick={seeAll} onKeyDown={ignoreHeldKey}>
-              {t("starter.see_all")}
-            </Button>
+          {/* In view beside the long list of topics. */}
+          <div className="sticky bottom-0 mt-3 border-t bg-background py-3">
+            <div className="flex items-center gap-3">
+              <Button
+                type="submit" disabled={wanted.length === 0} aria-disabled={state === "adding"}
+                className="aria-disabled:opacity-50" onKeyDown={ignoreHeldKey}
+              >
+                {t("starter.start")}
+              </Button>
+              <p role="status" className="text-muted-foreground tabular-nums">
+                {wanted.length > 0 ? t("starter.chosen", { count: wanted.length }) : t("starter.choose")}
+              </p>
+            </div>
+            {state === "failed" && <p role="alert" className="mt-2 text-destructive">{t("starter.failed")}</p>}
           </div>
-          {state === "failed" && <p role="alert" className="mt-3 text-destructive">{t("starter.failed")}</p>}
+          <Button type="button" size="sm" variant="outline" onClick={seeAll} onKeyDown={ignoreHeldKey}>
+            {t("starter.see_all")}
+          </Button>
         </form>
       )}
     </section>

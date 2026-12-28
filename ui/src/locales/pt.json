@@ -498,18 +498,24 @@
   },
   "starter": {
     "title": "Ou comece com o que você gosta de ler",
-    "text": "O feedstone adiciona algumas boas fontes de cada tema, e só pede artigos a elas depois que você pressiona Começar. Você pode remover qualquer uma depois.",
+    "text": "O feedstone adiciona algumas boas fontes de cada tema, e só pede artigos a elas depois que você pressionar Começar. Você pode remover qualquer uma depois.",
     "languages": "Idiomas que você lê",
+    "reads": {
+      "en": "English",
+      "es": "Español",
+      "pt": "Português"
+    },
     "topics_title": "Temas",
     "feeds_one": "{{count, number}} fonte",
     "feeds_many": "{{count, number}} de fontes",
     "feeds_other": "{{count, number}} fontes",
     "none": "Nenhuma nestes idiomas",
+    "choose": "Escolha um tema",
+    "chosen_one": "{{count, number}} fonte escolhida",
+    "chosen_many": "{{count, number}} de fontes escolhidas",
+    "chosen_other": "{{count, number}} fontes escolhidas",
     "start": "Começar",
     "see_all": "Ver todas as fontes",
-    "started_one": "{{count, number}} fonte foi adicionada. O feedstone já está pedindo artigos a ela.",
-    "started_many": "{{count, number}} de fontes foram adicionadas. O feedstone já está pedindo artigos a elas.",
-    "started_other": "{{count, number}} fontes foram adicionadas. O feedstone já está pedindo artigos a elas.",
     "loading": "Carregando os temas",
     "load_failed": "Não foi possível carregar os temas. Tente de novo, ou cole um endereço aqui em cima.",
     "failed": "Não foi possível adicionar as fontes. Tente de novo."
