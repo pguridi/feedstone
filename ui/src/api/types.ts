@@ -66,13 +66,28 @@ missing: Missing | null,
  */
 sources: Array<ArticleSource>, blocks: Array<Block>, 
 /**
- * Each distinct address once. The UI opens a link by its position here.
+ * What a feed says itself about this text of another site.
+ */
+comment: Comment | null, 
+/**
+ * Each distinct address once, also those of the comment. The UI opens a link by its position here.
  */
 links: Array<string>, 
 /**
- * Each distinct address once. The UI loads an image by its position here.
+ * The same for images. The UI loads one by its position here.
  */
 images: Array<string>, };
+
+export type Comment = { 
+/**
+ * The name of the feed, which can call itself anything.
+ */
+feed: string, 
+/**
+ * The host that answered with the feed, with the owner on a shared one, such as `medium.com/@ana`.
+ * `null` for a feed that the user marked as private, or one at home.
+ */
+host: string | null, language: string | null, blocks: Array<Block>, };
 
 export type Missing = "article" | "update" | "pictures" | "page";
 
