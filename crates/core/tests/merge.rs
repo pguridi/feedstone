@@ -4549,7 +4549,7 @@ fn a_saved_story_shows_the_same_page_with_another_lead() {
     for has_early in [true, false] {
         let t = TestStore::new();
         let (early, news, wall) = (t.feed("early"), t.feed("news"), t.feed("wall"));
-        let of_early = |link: &str| entry(early, "early.example", link);
+        let of_early = |link: &str| edition(early, "Early title", Some(link), 0);
         let short = |link: &str| whole_text_of_news(news, "What happened.", link);
         if has_early {
             t.created(of_early(STORY));
@@ -4572,9 +4572,11 @@ fn a_saved_story_shows_the_same_page_with_another_lead() {
         t.load_with(walled, STORY, LOGIN, of_the_newspaper());
         assert_kept(&t, "a login page joined");
         if has_early {
-            t.store
-                .save_item(of_early("https://early.example/2"))
-                .unwrap();
+            let left = of_early("https://early.example/2");
+            assert!(matches!(
+                t.store.save_item(left).unwrap(),
+                Saved::Updated(_)
+            ));
             assert_kept(&t, "the lead left");
         }
         catch_up(&t.store, 10);
