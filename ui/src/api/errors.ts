@@ -12,6 +12,8 @@ const codes: Record<ErrorCode, true> = {
   server: true,
   storage: true,
   too_new: true,
+  not_opml: true,
+  not_allowed: true,
   unknown: true,
 };
 

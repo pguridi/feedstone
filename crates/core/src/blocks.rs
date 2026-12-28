@@ -145,7 +145,7 @@ pub(crate) fn drop_spare_room(blocks: &mut Vec<Block>) {
 /// anything left. Spare room counts too, and `convert` leaves none.
 pub(crate) fn fit(blocks: &mut Vec<Block>, room: &mut usize, for_text: usize) -> bool {
     let is_full = blocks_size(blocks) + for_text > *room;
-    let mut is_cut = is_full && remove_media(blocks);
+    let mut is_cut = is_full && remove_media(blocks, &|_| true);
     let fitting = blocks.iter().map_while(|block| {
         *room = room.checked_sub(size_of::<Block>() + kind_size(&block.kind))?;
         Some(())
@@ -160,28 +160,32 @@ pub(crate) fn fit(blocks: &mut Vec<Block>, room: &mut usize, for_text: usize) ->
     is_cut
 }
 
-/// Removes images, videos and audio, and what is empty without them. Returns whether there were any.
-fn remove_media(blocks: &mut Vec<Block>) -> bool {
+/// Removes the images, videos and audio that `goes` picks, and what is empty without them. Returns
+/// whether there were any.
+fn remove_media(blocks: &mut Vec<Block>, goes: &dyn Fn(&BlockKind) -> bool) -> bool {
     let mut is_cut = false;
+    // Whether something is left. What was empty before stays as it is.
+    let mut keeps = |blocks: &mut Vec<Block>| {
+        let was_cut = remove_media(blocks, goes);
+        is_cut |= was_cut;
+        !was_cut || !blocks.is_empty()
+    };
+    let mut is_media_cut = false;
     blocks.retain_mut(|block| match &mut block.kind {
-        BlockKind::Image { .. } | BlockKind::Video { .. } | BlockKind::Audio { .. } => {
-            is_cut = true;
-            false
+        kind @ (BlockKind::Image { .. } | BlockKind::Video { .. } | BlockKind::Audio { .. }) => {
+            let goes = goes(kind);
+            is_media_cut |= goes;
+            !goes
         }
-        BlockKind::Quote { blocks } => {
-            is_cut |= remove_media(blocks);
-            !blocks.is_empty()
-        }
+        BlockKind::Quote { blocks } => keeps(blocks),
         BlockKind::Collapsible { blocks, .. } => {
-            is_cut |= remove_media(blocks);
+            keeps(blocks);
             true
         }
         BlockKind::List { items, .. } => {
-            items.retain_mut(|item| {
-                is_cut |= remove_media(item);
-                !item.is_empty()
-            });
-            !items.is_empty()
+            let count = items.len();
+            items.retain_mut(&mut keeps);
+            items.len() == count || !items.is_empty()
         }
         BlockKind::Paragraph { .. }
         | BlockKind::Heading { .. }
@@ -189,7 +193,75 @@ fn remove_media(blocks: &mut Vec<Block>) -> bool {
         | BlockKind::Table { .. }
         | BlockKind::Divider => true,
     });
-    is_cut
+    is_cut | is_media_cut
+}
+
+/// Removes the links that `goes` picks, and keeps their text. Media at such an address leave.
+/// Returns whether there were any.
+pub(crate) fn remove_links(blocks: &mut Vec<Block>, goes: &dyn Fn(&Url) -> bool) -> bool {
+    let has_media = remove_media(blocks, &|kind| match kind {
+        BlockKind::Image { src, .. } | BlockKind::Audio { src } => goes(src),
+        BlockKind::Video { src } => match src {
+            VideoRef::File { src: url } | VideoRef::Link { url } => goes(url),
+            VideoRef::YouTube { .. } => false,
+        },
+        _ => false,
+    });
+    if has_media {
+        number(blocks);
+    }
+    has_media | unlink_blocks(blocks, goes)
+}
+
+fn unlink_blocks(blocks: &mut [Block], goes: &dyn Fn(&Url) -> bool) -> bool {
+    let mut is_changed = false;
+    for block in blocks {
+        is_changed |= match &mut block.kind {
+            BlockKind::Paragraph { text }
+            | BlockKind::Heading { text, .. }
+            | BlockKind::Image { caption: text, .. } => unlink(text, goes),
+            BlockKind::List { items, .. } => items
+                .iter_mut()
+                .fold(false, |changed, item| changed | unlink_blocks(item, goes)),
+            BlockKind::Quote { blocks } => unlink_blocks(blocks, goes),
+            BlockKind::Collapsible { summary, blocks } => {
+                unlink(summary, goes) | unlink_blocks(blocks, goes)
+            }
+            BlockKind::Table { rows } => rows.iter_mut().flatten().fold(false, |changed, cell| {
+                changed | unlink(&mut cell.text, goes)
+            }),
+            BlockKind::Code { .. }
+            | BlockKind::Divider
+            | BlockKind::Video { .. }
+            | BlockKind::Audio { .. } => false,
+        };
+    }
+    is_changed
+}
+
+fn unlink(text: &mut Vec<Inline>, goes: &dyn Fn(&Url) -> bool) -> bool {
+    let mut is_changed = false;
+    for inline in &mut *text {
+        is_changed |= match inline {
+            Inline::Strong(text)
+            | Inline::Emphasis(text)
+            | Inline::Sub(text)
+            | Inline::Sup(text)
+            | Inline::Link { text, .. } => unlink(text, goes),
+            Inline::Text(_) | Inline::Code(_) | Inline::LineBreak => false,
+        };
+    }
+    let is_gone = |inline: &Inline| matches!(inline, Inline::Link { url, .. } if goes(url));
+    let Some(first) = text.iter().position(is_gone) else {
+        return is_changed;
+    };
+    for inline in text.split_off(first) {
+        match inline {
+            Inline::Link { url, text: words } if goes(&url) => text.extend(words),
+            inline => text.push(inline),
+        }
+    }
+    true
 }
 
 /// The memory that blocks take. Many are tiny, so their text says little about it.
@@ -368,6 +440,75 @@ mod tests {
         let rest = blocks.clone();
         assert!(!fit(&mut blocks, &mut room, 1_000_000));
         assert_eq!(blocks, rest);
+    }
+
+    #[test]
+    fn links_leave_from_every_kind_of_block_and_their_text_stays() {
+        let own = Url::parse("https://a.example/feed").unwrap();
+        let other = Url::parse("https://b.example/").unwrap();
+        let link = |url: &Url, text| Inline::Link {
+            url: url.clone(),
+            text: vec![Inline::Text(text)],
+        };
+        let text = || {
+            let inside = vec![link(&own, "a".into()), link(&other, "b".into())];
+            vec![Inline::Strong(inside), link(&own, "c".into())]
+        };
+        let block = |kind| Block { id: 0, kind };
+        let paragraph = || block(BlockKind::Paragraph { text: text() });
+        let media = |src: &Url| {
+            [
+                BlockKind::Image {
+                    src: src.clone(),
+                    alt: String::new(),
+                    caption: text(),
+                },
+                BlockKind::Audio { src: src.clone() },
+                BlockKind::Video {
+                    src: VideoRef::File { src: src.clone() },
+                },
+                BlockKind::Video {
+                    src: VideoRef::Link { url: src.clone() },
+                },
+            ]
+            .map(block)
+        };
+        let cell = Cell {
+            header: false,
+            text: text(),
+        };
+        let mut blocks = vec![
+            paragraph(),
+            block(BlockKind::Heading {
+                level: 2,
+                text: text(),
+            }),
+            block(BlockKind::List {
+                ordered: false,
+                items: vec![vec![paragraph()]],
+            }),
+            block(BlockKind::Quote {
+                blocks: vec![paragraph()],
+            }),
+            block(BlockKind::Table {
+                rows: vec![vec![cell]],
+            }),
+            block(BlockKind::Collapsible {
+                summary: text(),
+                blocks: vec![paragraph()],
+            }),
+        ];
+        blocks.extend(media(&own));
+        blocks.extend(media(&other));
+        number(&mut blocks);
+        assert!(remove_links(&mut blocks, &|url| *url == own));
+        let left = serde_json::to_string(&blocks).unwrap();
+        assert!(!left.contains(own.as_str()), "{left}");
+        // Eight in text and four media.
+        assert_eq!(left.matches(other.as_str()).count(), 12);
+        assert_eq!(plain_text(&blocks), ["abc"; 8].join("\n"));
+        assert_eq!(blocks.last().unwrap().id, 12);
+        assert!(!remove_links(&mut blocks, &|url| *url == own));
     }
 
     #[test]

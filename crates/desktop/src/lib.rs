@@ -24,7 +24,9 @@ use std::{collections::HashSet, panic, sync::Arc};
 use backend::{Connection, backend};
 use channel::Channel;
 use feedstone_core::fetch::Fetcher;
+// Not used yet: the import and export of feeds will ask for files with it.
 use tauri::{App, AppHandle, Builder, Config, Context, Manager, Runtime, WindowEvent};
+use tauri_plugin_dialog as _;
 
 /// Builds the app without starting it, so tests can use a runtime without a screen.
 pub fn build<R: Runtime>(builder: Builder<R>, options: Options) -> tauri::Result<App<R>> {
@@ -87,6 +89,29 @@ pub fn build_as<R: Runtime>(
             commands::update_info,
             commands::check_for_updates,
             commands::restart_to_update,
+            commands::search,
+            commands::find_podcasts,
+            commands::starter_topics,
+            commands::add_starter,
+            commands::import_feeds,
+            commands::export_feeds,
+            commands::open_discussion,
+            commands::allow_private_feed,
+            commands::set_feed_private,
+            commands::set_feed_full_page,
+            commands::set_feed_interval,
+            commands::folders,
+            commands::create_folder,
+            commands::rename_folder,
+            commands::move_node,
+            commands::remove_place,
+            commands::remove_folder,
+            commands::restore_folder,
+            commands::articles_in,
+            commands::done_all,
+            commands::undo_done_all,
+            commands::rename_feed,
+            commands::unread,
         ])
         .build(context)
 }

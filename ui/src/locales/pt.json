@@ -221,6 +221,8 @@
       "server": "O problema é do site, não da sua conexão. Tente de novo mais tarde.",
       "storage": "Não foi possível salvar a fonte neste computador. Veja se há espaço livre no disco e tente de novo.",
       "too_new": "Uma versão mais nova do feedstone os usou por último, então esta não mexe neles. Instale a versão mais recente para continuar.",
+      "not_opml": "Este arquivo não é uma lista de fontes. Exporte suas fontes do outro aplicativo como OPML e escolha esse arquivo.",
+      "not_allowed": "Esta mudança não é possível, então tudo fica como estava.",
       "unknown": "Algo inesperado aconteceu. Tente de novo, ou feche o feedstone e abra outra vez."
     },
     "failing_errors": {
@@ -235,6 +237,8 @@
       "server": "O problema é do site, não da sua conexão. O feedstone continua tentando, você não precisa fazer nada.",
       "storage": "Não foi possível salvar os artigos novos neste computador. Veja se há espaço livre no disco.",
       "too_new": "Uma versão mais nova do feedstone os usou por último, então esta não mexe neles. Instale a versão mais recente para continuar.",
+      "not_opml": "Este arquivo não é uma lista de fontes. Exporte suas fontes do outro aplicativo como OPML e escolha esse arquivo.",
+      "not_allowed": "Esta mudança não é possível, então tudo fica como estava.",
       "unknown": "A última verificação falhou por um motivo inesperado. O feedstone continua tentando."
     }
   },

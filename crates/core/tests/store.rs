@@ -3,27 +3,21 @@
 mod common;
 
 use std::fs;
+use std::time::Duration;
 
-use common::{TestStore, item, paragraph, sourced, url};
+use common::{BACK_TO_VERSION_4, TestStore, item, paragraph, sourced, url};
 use feedstone_core::blocks::{Block, plain_text};
 use feedstone_core::extract::convert::convert_html;
 use feedstone_core::extract::metadata::{ArticleDate, Metadata, Origin};
 use feedstone_core::extract::tags::{PublisherTag, clean_tags};
 use feedstone_core::store::{
-    Article, ContentSource, Feed, FeedError, FeedVersion, FetchState, NewItem, Saved, Skipped,
-    Store, StoreError, normalize_link,
+    Article, ContentSource, Feed, FeedError, FeedVersion, FetchState, NewItem, NewPage, Saved,
+    Skipped, Store, StoreError, normalize_link,
 };
 use jiff::{SignedDuration, Timestamp};
 use uuid::Uuid;
 
 impl TestStore {
-    fn created(&self, item: NewItem) -> Uuid {
-        match self.store.save_item(item).unwrap() {
-            Saved::Created(id) => id,
-            other => panic!("expected a new article, got {other:?}"),
-        }
-    }
-
     fn article(&self, id: Uuid) -> Article {
         self.store.article(id).unwrap().unwrap()
     }
@@ -44,7 +38,16 @@ impl TestStore {
     ) {
         let text = plain_text(&blocks);
         self.store
-            .save_page(id, version, metadata, tags(page_tags), blocks, text)
+            .save_page(
+                id,
+                NewPage {
+                    metadata,
+                    tags: tags(page_tags),
+                    blocks,
+                    text,
+                    ..common::page(version)
+                },
+            )
             .unwrap();
     }
 
@@ -342,7 +345,14 @@ fn saving_pages_never_changes_which_tags_are_site_wide() {
         let page_tags = [shown.tags, tags(page_tags)].concat();
         let (version, metadata) = (shown.feed_version, Metadata::default());
         t.store
-            .save_page(id, version, metadata, page_tags, vec![], String::new())
+            .save_page(
+                id,
+                NewPage {
+                    metadata,
+                    tags: page_tags,
+                    ..common::page(version)
+                },
+            )
             .unwrap();
     }
     assert_eq!(t.tags(id), ["own", "Page only"]);
@@ -1243,14 +1253,7 @@ fn a_page_from_an_older_version_of_the_app_is_kept() {
     let feed = t.feed("a");
     let link = "https://n.example/a";
     let id = with_page(&t, story(feed, "Story", link, MONDAY));
-    t.sql()
-        .execute_batch(
-            "ALTER TABLE article_content DROP COLUMN entry;
-             ALTER TABLE fetch_state DROP COLUMN paused_until;
-             ALTER TABLE article_content DROP COLUMN lacks_pictures;
-             PRAGMA user_version = 4",
-        )
-        .unwrap();
+    t.sql().execute_batch(BACK_TO_VERSION_4).unwrap();
     let store = t.reopened();
     let mut edited = story(feed, "Story", link, MONDAY);
     edited.tags = tags(&["edited"]);
@@ -1444,11 +1447,7 @@ fn damage_to_what_matches_entries_blocks_nothing() {
         "UPDATE article_content SET entry = CAST(x'ff' AS TEXT) WHERE source = 'page'",
         "UPDATE article_content SET entry = '{\"published\":\"zzz\"}' WHERE source = 'feed'",
         // As the migration copies a damaged date.
-        "UPDATE item SET published = 'zzz';
-         ALTER TABLE article_content DROP COLUMN entry;
-         ALTER TABLE fetch_state DROP COLUMN paused_until;
-         ALTER TABLE article_content DROP COLUMN lacks_pictures;
-         PRAGMA user_version = 4",
+        &format!("UPDATE item SET published = 'zzz'; {BACK_TO_VERSION_4}"),
     ] {
         let t = TestStore::new();
         let feed = t.feed("a");
@@ -1619,6 +1618,7 @@ fn fetch_state_reads_back_equal() {
         failures: 3,
         moved_to: Some(url("https://new.example/")),
         last_error: Some(FeedError::Timeout),
+        interval: Some(Duration::from_secs(1234)),
     };
     for state in [full, FetchState::default()] {
         t.store.set_fetch_state(feed, &state).unwrap();
@@ -1636,14 +1636,7 @@ fn unknown_ids_are_not_found() {
     let state = FetchState::default();
     for result in [
         t.store.mark_read(id),
-        t.store.save_page(
-            id,
-            version,
-            Metadata::default(),
-            vec![],
-            vec![],
-            String::new(),
-        ),
+        t.store.save_page(id, common::page(version)),
         t.store.save_item(item(id, "a")).map(|_| ()),
         t.store.fetch_state(id).map(|_| ()),
         t.store.set_fetch_state(id, &state),

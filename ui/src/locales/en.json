@@ -219,6 +219,8 @@
       "server": "The site has a problem of its own. Try again later.",
       "storage": "The feed could not be saved on this computer. Check that there is free disk space, then try again.",
       "too_new": "A newer version of feedstone used them last, so this one leaves them untouched. Install the newest version to go on.",
+      "not_opml": "This file is not a list of feeds. Export your feeds from the other app as OPML, then choose that file.",
+      "not_allowed": "This change is not possible, so everything stays as it was.",
       "unknown": "Something unexpected went wrong. Try again, or quit feedstone and open it again."
     },
     "failing_errors": {
@@ -233,6 +235,8 @@
       "server": "The site has a problem of its own. feedstone keeps trying, so there is nothing to do.",
       "storage": "New articles could not be saved on this computer. Check that there is free disk space.",
       "too_new": "A newer version of feedstone used them last, so this one leaves them untouched. Install the newest version to go on.",
+      "not_opml": "This file is not a list of feeds. Export your feeds from the other app as OPML, then choose that file.",
+      "not_allowed": "This change is not possible, so everything stays as it was.",
       "unknown": "The last check failed for an unexpected reason. feedstone keeps trying."
     }
   },

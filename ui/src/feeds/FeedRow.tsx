@@ -9,13 +9,14 @@ import { domainOf } from "./address";
 import { nameOf } from "./name";
 
 /** One feed, with what can be done to it. */
-export function FeedRow({ feed, onImportant, onRemove }: {
+export function FeedRow({ feed, unread, onImportant, onRemove }: {
   feed: FeedInfo;
+  unread: number;
   onImportant: () => void;
   onRemove: (event: MouseEvent<HTMLButtonElement>) => void;
 }) {
   const { t } = useTranslation();
-  const { important, unread, lastError } = feed;
+  const { important, lastError } = feed;
   const title = nameOf(feed, t);
   const domain = domainOf(feed.site);
   const mark = t(important ? "feeds.unmark_important" : "feeds.mark_important", { title });

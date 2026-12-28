@@ -42,6 +42,8 @@ serde_json = "1"
 sys-locale = "0.3"
 # Exact: newer versions on crates.io are 3.0 alphas.
 tauri = { version = "=2.13.1", features = [] }
+# Only Rust opens its dialogs: no capability names its commands.
+tauri-plugin-dialog = "2.9"
 tauri-plugin-updater = { version = "=2.14.1", default-features = false }
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 url = "2"

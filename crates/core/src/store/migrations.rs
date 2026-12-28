@@ -1,6 +1,7 @@
 //! Database migrations, each run in a transaction after a backup.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -19,7 +20,11 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("sql/005_page_entry.sql"),
     include_str!("sql/006_pauses.sql"),
     include_str!("sql/007_missing_pictures.sql"),
+    include_str!("sql/008_sources.sql"),
 ];
+
+/// How many backups are kept.
+const BACKUPS: usize = 2;
 
 /// Brings the database at `path` up to date. Either every missing migration runs or none does.
 pub(super) fn migrate(
@@ -53,6 +58,7 @@ pub(super) fn migrate(
     }
     tx.pragma_update(None, "user_version", migrations.len() as i64)?;
     tx.commit()?;
+    remove_old_backups(path, current);
     Ok(())
 }
 
@@ -92,6 +98,36 @@ fn backup_path(path: &Path, version: usize) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(format!(".v{version}.backup"));
     name.into()
+}
+
+/// Deletes the backups of the database at `path`, except `BACKUPS`: the one of the version that was
+/// just `made`, and the highest others. Higher ones may be older, when the user went back to an older
+/// copy. What is not certainly a backup stays, and so does one that cannot be deleted.
+fn remove_old_backups(path: &Path, made: usize) {
+    // `parent` of a file name alone is an empty path, which is no folder.
+    let folder = path.parent().filter(|folder| folder != &Path::new(""));
+    let Ok(entries) = fs::read_dir(folder.unwrap_or(Path::new("."))) else {
+        return;
+    };
+    let mut backups: Vec<_> = entries
+        .flatten()
+        // Not for a link to a file.
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .filter_map(|entry| Some((backup_version(path, &entry.file_name())?, entry.path())))
+        .collect();
+    backups.sort_by_key(|(version, _)| (*version == made, *version));
+    backups.truncate(backups.len().saturating_sub(BACKUPS));
+    for (_, backup) in backups {
+        let _ = fs::remove_file(backup);
+    }
+}
+
+/// The version in the name of a backup, if it is exactly the one that `backup_path` gives.
+fn backup_version(path: &Path, name: &OsStr) -> Option<usize> {
+    let rest = name.to_str()?.strip_suffix(".backup")?;
+    let version = rest.rsplit_once(".v")?.1.parse().ok()?;
+    let is_ours = version > 0 && backup_path(path, version).file_name() == Some(name);
+    is_ours.then_some(version)
 }
 
 #[cfg(test)]
@@ -167,7 +203,7 @@ mod tests {
     /// migration, and write a new one. A new migration adds its own line.
     #[test]
     fn a_released_migration_never_changes() {
-        let released: [u64; 7] = [
+        let released: [u64; 8] = [
             0x68f0_de12_69c5_940e,
             0x8818_3723_8495_ef9f,
             0x3013_80b5_d12a_35c8,
@@ -175,6 +211,7 @@ mod tests {
             0x220e_5269_17f2_7c5f,
             0x49a8_7ff2_f1c3_f6c3,
             0x1394_8ec6_3a58_6d15,
+            0x277b_521d_d284_2ae0,
         ];
         let hashes: Vec<_> = MIGRATIONS.iter().map(|sql| fingerprint(sql)).collect();
         assert_eq!(hashes, released);
@@ -311,6 +348,89 @@ mod tests {
         }
         let store = old.open_with(ADDS_COLUMN).unwrap();
         assert_eq!(version(&store.conn()).unwrap(), 2);
+    }
+
+    #[test]
+    fn the_backup_just_made_and_the_highest_other_one_are_kept() {
+        let old = Old::new();
+        let names = |old: &Old| {
+            let mut names: Vec<_> = fs::read_dir(&old.folder)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .filter(|name| name.contains("backup"))
+                .collect();
+            names.sort();
+            names
+        };
+        for version in [2, 9, 10] {
+            fs::write(backup_path(&old.path, version), "a backup").unwrap();
+        }
+        assert!(old.open_with(FAILS_LATE).is_err());
+        let all = [1, 10, 2, 9].map(|version| format!("test.db.v{version}.backup"));
+        assert_eq!(names(&old), all);
+        old.open_with(ADDS_COLUMN).unwrap();
+        // Also when higher ones are there, from before the user went back to an older copy.
+        assert_eq!(names(&old), ["test.db.v1.backup", "test.db.v10.backup"]);
+    }
+
+    #[test]
+    fn only_our_own_backups_are_deleted() {
+        let old = Old::new();
+        let others = [
+            "test.db.v5.backup.old",
+            "other.db.v5.backup",
+            "test.db.v05.backup",
+            "test.db.v0.backup",
+            "test.db.v+5.backup",
+            "test.db.v.backup",
+            "test.db.v5.backup.partial",
+            "test.db.v99999999999999999999999.backup",
+        ];
+        for name in others {
+            fs::write(old.folder.join(name), "not ours").unwrap();
+        }
+        fs::create_dir(old.folder.join("test.db.v6.backup")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            old.folder.join("other.db.v5.backup"),
+            old.folder.join("test.db.v7.backup"),
+        )
+        .unwrap();
+        for version in [20, 21] {
+            fs::write(backup_path(&old.path, version), "a backup").unwrap();
+        }
+        old.open_with(ADDS_COLUMN).unwrap();
+        for name in others {
+            assert!(old.folder.join(name).is_file(), "{name}");
+        }
+        assert!(old.folder.join("test.db.v6.backup").is_dir());
+        #[cfg(unix)]
+        assert!(old.folder.join("test.db.v7.backup").is_symlink());
+        assert!(!backup_path(&old.path, 20).exists());
+        assert!(backup_path(&old.path, 21).exists());
+    }
+
+    /// Where a backup cannot be deleted. The folder may not be read at all.
+    #[cfg(unix)]
+    #[test]
+    fn a_backup_that_stays_does_not_keep_the_app_from_opening() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let old = Old::new();
+        for version in [20, 21, 22] {
+            fs::write(backup_path(&old.path, version), "a backup").unwrap();
+        }
+        let set_mode = |mode| {
+            fs::set_permissions(&old.folder, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        for mode in [0o500, 0o300] {
+            set_mode(mode);
+            remove_old_backups(&old.path, 0);
+            set_mode(0o700);
+            assert!(backup_path(&old.path, 20).exists(), "{mode:o}");
+        }
+        old.open_with(ADDS_COLUMN).unwrap();
+        assert!(!backup_path(&old.path, 20).exists());
     }
 
     #[cfg(unix)]

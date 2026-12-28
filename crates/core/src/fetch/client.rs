@@ -93,6 +93,25 @@ impl Fetcher {
             .unwrap_or(Err(FetchError::Timeout))
     }
 
+    /// The host and port of an address on a private network, as `Store::allow_host` takes them. `None`
+    /// for a public address, and for a host that is not found. It asks only the DNS.
+    pub async fn private_host(&self, url: &Url) -> Option<(String, u16)> {
+        if !is_web(url) {
+            return None;
+        }
+        let is_private = match url.host()? {
+            Host::Domain(name) => {
+                let found = tokio::net::lookup_host((name, 0));
+                let found = tokio::time::timeout(self.timeout, found).await;
+                only_public(found.ok()?.ok()?).is_err()
+            }
+            Host::Ipv4(ip) => !is_public(ip.into()),
+            Host::Ipv6(ip) => !is_public(ip.into()),
+        };
+        let place = (url.host_str()?.to_owned(), url.port_or_known_default()?);
+        is_private.then_some(place)
+    }
+
     async fn follow(&self, req: Request) -> Result<Response<Vec<u8>>, FetchError> {
         let mut url = req.url.clone();
         for _ in 0..=MAX_REDIRECTS {

@@ -7,7 +7,7 @@ use feedstone_core::extract::metadata::{ArticleDate, Origin, Sourced};
 use feedstone_core::extract::tags::clean_tags;
 use feedstone_core::fetch::Response;
 use feedstone_core::sources::{
-    CONTRACT_VERSION, FeedSource, ParsedFeed, ParsedItem, Source, SourceError, discover,
+    CONTRACT_VERSION, FeedSource, ParsedFeed, ParsedItem, Resolution, Source, SourceError, discover,
 };
 use url::Url;
 
@@ -108,17 +108,18 @@ fn quickly<T>(work: impl FnOnce() -> T) -> T {
 #[test]
 fn the_feed_source_plans_one_limited_request() {
     let source: &dyn Source = &FeedSource;
-    assert_eq!(CONTRACT_VERSION, 1);
+    assert_eq!(CONTRACT_VERSION, 2);
     assert_eq!(source.id(), "feed");
-    assert!(source.recognises(&url("http://site.example/")));
-    assert!(source.recognises(&url(FEED)));
-    assert!(!source.recognises(&url("file:///etc/passwd")));
-    assert!(!source.recognises(&url("mailto:a@site.example")));
+    for link in ["http://site.example/", FEED] {
+        let resolution = source.resolve(&url(link));
+        assert!(matches!(resolution, Some(Resolution::Feed(feed)) if feed == url(link)));
+    }
+    assert!(source.resolve(&url("file:///etc/passwd")).is_none());
+    assert!(source.resolve(&url("mailto:a@site.example")).is_none());
 
     let plan = source.plan(&url(FEED));
-    assert_eq!(plan.len(), 1);
-    assert_eq!(plan[0].url, url(FEED));
-    assert_eq!(plan[0].max_bytes, 10_000_000);
+    assert_eq!(plan.url, url(FEED));
+    assert_eq!(plan.max_bytes, 10_000_000);
 }
 
 // The three formats

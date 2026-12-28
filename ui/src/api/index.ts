@@ -1,7 +1,10 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { sampleApi } from "./sample";
 import { tauriApi } from "./tauri";
-import type { ArticleView, FeedInfo, Home, Page, Settings, UpdateInfo } from "./types";
+import type {
+  ArticleView, DoneAll, ExportReport, FeedInfo, Home, ImportReport, Interval, ListId, Page, Podcast,
+  ReadingLanguage, SearchPage, Settings, StarterTopic, TreeNode, Unread, UpdateInfo,
+} from "./types";
 
 export type * from "./types";
 export { readerLimits } from "./types";
@@ -29,6 +32,43 @@ export interface Api {
   /** Brings back a removed feed as it was. Succeeds for one that is present. */
   restoreFeed(id: string): Promise<void>;
   setFeedImportant(id: string, important: boolean): Promise<void>;
+  setFeedPrivate(id: string, isPrivate: boolean): Promise<void>;
+  setFeedFullPage(id: string, fullPage: boolean): Promise<void>;
+  /** `null` is as the app does. */
+  setFeedInterval(id: string, interval: Interval | null): Promise<void>;
+  /** `null` is the feed's own title. */
+  renameFeed(id: string, name: string | null): Promise<void>;
+  /** Asks in a dialog of the system. `null` when the user refuses. */
+  allowPrivateFeed(link: string): Promise<FeedInfo | null>;
+  unread(): Promise<Unread>;
+  /** Also finds what is done. */
+  search(query: string, cursor: string | null): Promise<SearchPage>;
+  findPodcasts(text: string): Promise<Podcast[]>;
+  starterTopics(): Promise<StarterTopic[]>;
+  /** Answers with how many feeds are new. */
+  addStarter(topics: string[], languages: ReadingLanguage[]): Promise<number>;
+  /** This and the export ask for a file in a dialog of the system. `null` when it is cancelled. */
+  importFeeds(): Promise<ImportReport | null>;
+  exportFeeds(includePrivate: boolean): Promise<ExportReport | null>;
+  /** `source` is a position in `ArticleView.sources`, and `url` its discussion. Both must match. */
+  openDiscussion(articleId: string, source: number, url: string): Promise<void>;
+  /** All folders and feeds, in their order. */
+  folders(): Promise<TreeNode[]>;
+  /** `parent` is `null` for the top level. Answers with the ID. */
+  createFolder(parent: string | null, name: string): Promise<string>;
+  renameFolder(id: string, name: string): Promise<void>;
+  /** Moves a folder, or a feed by the `id` of its place, before another in `folder` or to its end. */
+  moveNode(id: string, folder: string | null, before: string | null): Promise<void>;
+  /** Takes a feed out of one folder. `not_allowed` for its last place. */
+  removePlace(id: string): Promise<void>;
+  /** What it held moves one level up. */
+  removeFolder(id: string): Promise<void>;
+  /** `not_found` after the app was closed. */
+  restoreFolder(id: string): Promise<void>;
+  articlesIn(list: ListId, cursor: string | null): Promise<Page>;
+  doneAll(list: ListId): Promise<DoneAll>;
+  /** `at` is what `doneAll` answered. */
+  undoDoneAll(at: string): Promise<void>;
   refresh(): Promise<void>;
   settings(): Promise<Settings>;
   /** Returns what was stored, with reader values brought within their limits. */

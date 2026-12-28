@@ -1,13 +1,16 @@
 //! The types the UI and Rust share. `ui/src/api/types.ts` is generated from them.
 
+use std::collections::HashMap;
+
 use feedstone_core::{
     blocks::Block,
     extract::ExtractError,
     home::InvalidCursor,
     pipeline::PipelineError,
+    settings::{Interval, ReadingLanguage},
     store::{FeedError, StoreError},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use ts_rs::TS;
 
@@ -31,6 +34,16 @@ pub struct Page {
     pub next: Option<String>,
 }
 
+/// Like `Page`, for a search.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct SearchPage {
+    pub items: Vec<Card>,
+    pub next: Option<String>,
+    /// Whether articles from before are still being indexed, so that some may be missing.
+    pub indexing: bool,
+}
+
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(TS))]
 pub struct Card {
@@ -43,6 +56,8 @@ pub struct Card {
     pub read: bool,
     pub saved: bool,
     pub reason: Option<Reason>,
+    /// The IDs of the feeds that have it.
+    pub feeds: Vec<String>,
 }
 
 /// Why an article is in Priority.
@@ -74,8 +89,10 @@ pub struct ArticleView {
     pub is_excerpt: bool,
     /// Why the page of the article could not be loaded. `null` while it loads and after it did.
     pub page_error: Option<PageError>,
-    /// Whether `page_error` leaves out only pictures: the feed has the whole text.
-    pub only_pictures: bool,
+    /// What is not shown because of `page_error`. `null` exactly when that is.
+    pub missing: Option<Missing>,
+    /// The feeds that have it. The UI opens a discussion by its position here.
+    pub sources: Vec<ArticleSource>,
     pub blocks: Vec<Block>,
     /// Each distinct address once. The UI opens a link by its position here.
     pub links: Vec<String>,
@@ -83,16 +100,143 @@ pub struct ArticleView {
     pub images: Vec<String>,
 }
 
+/// What the reader lacks without the page of the article.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum Missing {
+    /// All but an excerpt.
+    Article,
+    /// The newest version: an older one is shown whole.
+    Update,
+    /// The pictures that the feed left out. Its whole text is shown.
+    Pictures,
+    /// The page that the user always wants. The feed's whole text is shown.
+    Page,
+}
+
+/// What one feed adds to an article.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct ArticleSource {
+    pub title: String,
+    /// Where people talk about it.
+    pub discussion: Option<String>,
+    pub points: Option<u32>,
+}
+
+/// Without its address, which may hold a token.
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct FeedInfo {
     pub id: String,
+    /// The name that the user or a file gave it, or else `ownTitle`.
     pub title: String,
+    /// What the feed calls itself, or the host of its address.
+    pub own_title: String,
+    pub named: bool,
     pub site: Option<String>,
     pub important: bool,
-    pub unread: u32,
+    pub private: bool,
+    pub full_page: bool,
+    /// Whether the feed allows to load the pages of its articles.
+    pub can_load_pages: bool,
+    /// The choice of the user. `null` is as the app does.
+    pub interval: Option<Interval>,
+    /// In minutes: the interval in use.
+    pub checked_every: u32,
+    /// Until when its server asked for no more visits. `null` when there is no pause.
+    pub paused_until: Option<String>,
     pub last_error: Option<ErrorCode>,
+}
+
+/// How many articles are unread, by the ID of the feed or folder.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct Unread {
+    #[cfg_attr(test, ts(type = "Record<string, number>"))]
+    pub feeds: HashMap<String, u32>,
+    #[cfg_attr(test, ts(type = "Record<string, number>"))]
+    pub folders: HashMap<String, u32>,
+    /// Feeds that were never asked, whatever the answer.
+    pub unchecked: u32,
+}
+
+/// Which list to show.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[expect(dead_code, reason = "read once lists are built")]
+pub enum ListId {
+    Folder { id: String },
+    Feed { id: String },
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+#[expect(dead_code, reason = "made once folders are built")]
+pub enum TreeNode {
+    Folder {
+        id: String,
+        name: String,
+        children: Vec<TreeNode>,
+    },
+    /// `id` is that of this place: a feed has one for each.
+    Feed { id: String, feed_id: String },
+}
+
+/// What was marked as done, for Undo.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct DoneAll {
+    pub at: String,
+    pub count: u32,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct Podcast {
+    pub title: String,
+    pub author: String,
+    /// For `addFeed`.
+    pub link: String,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct StarterTopic {
+    pub id: String,
+    pub feeds: Vec<StarterFeed>,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct StarterFeed {
+    pub title: String,
+    pub language: ReadingLanguage,
+}
+
+/// How many feeds of a file are new, were there, or could not be read.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct ImportReport {
+    pub added: u32,
+    pub present: u32,
+    pub skipped: u32,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ExportReport {
+    /// Private feeds that are not in the file.
+    pub left_out: u32,
 }
 
 /// Why a command failed. The UI has a text for each.
@@ -112,6 +256,11 @@ pub enum ErrorCode {
     Storage,
     /// The data was used by a newer version of the app, so this one leaves it alone.
     TooNew,
+    /// The file is no list of feeds.
+    #[expect(dead_code, reason = "made once files can be imported")]
+    NotOpml,
+    /// A folder inside itself or too deep, an empty name, or the last place of a feed.
+    NotAllowed,
     /// Anything else, such as a call that Tauri itself refuses.
     Unknown,
 }
@@ -163,6 +312,8 @@ pub enum Instead {
     /// A file, such as a PDF.
     #[serde(rename = "not_a_page")]
     File,
+    /// The page, but the feed has more of the article.
+    Unusable,
 }
 
 impl From<PipelineError> for PageError {
@@ -224,6 +375,9 @@ impl From<StoreError> for ErrorCode {
             StoreError::NotFound => ErrorCode::NotFound,
             StoreError::Database(_) => ErrorCode::Storage,
             StoreError::TooNew => ErrorCode::TooNew,
+            StoreError::NotAllowed => ErrorCode::NotAllowed,
+            // Nobody waits for the answer.
+            StoreError::Superseded => ErrorCode::Unknown,
         }
     }
 }
@@ -247,11 +401,25 @@ mod tests {
         let types = [
             Home::decl(&config),
             Page::decl(&config),
+            SearchPage::decl(&config),
             Card::decl(&config),
             Reason::decl(&config),
             ArticleView::decl(&config),
+            Missing::decl(&config),
+            ArticleSource::decl(&config),
             FeedInfo::decl(&config),
+            Unread::decl(&config),
+            ListId::decl(&config),
+            TreeNode::decl(&config),
+            DoneAll::decl(&config),
+            Podcast::decl(&config),
+            StarterTopic::decl(&config),
+            StarterFeed::decl(&config),
+            ImportReport::decl(&config),
+            ExportReport::decl(&config),
             Settings::decl(&config),
+            Interval::decl(&config),
+            ReadingLanguage::decl(&config),
             ErrorCode::decl(&config),
             UpdateInfo::decl(&config),
             UpdateError::decl(&config),
@@ -324,6 +492,8 @@ mod tests {
             (SourceError::Malformed.into(), ErrorCode::NotAFeed),
             (StoreError::NotFound.into(), ErrorCode::NotFound),
             (StoreError::TooNew.into(), ErrorCode::TooNew),
+            (StoreError::NotAllowed.into(), ErrorCode::NotAllowed),
+            (StoreError::Superseded.into(), ErrorCode::Unknown),
         ] {
             let name = format!("{error:?}");
             assert_eq!(ErrorCode::from(error), code, "{name}");
@@ -341,6 +511,7 @@ mod tests {
             (PipelineError::HomePage, "home_page"),
             (PipelineError::OtherPage, "other_page"),
             (PipelineError::NotAPage, "not_a_page"),
+            (PipelineError::PagesNotAllowed, "refused"),
         ] {
             let name = format!("{error:?}");
             assert_eq!(serde_json::json!(PageError::from(error)), code, "{name}");

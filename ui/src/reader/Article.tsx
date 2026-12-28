@@ -52,7 +52,7 @@ const Body = memo(function Body({ article }: { article: ArticleView }) {
 /** Memoised for the same reason. */
 const Header = memo(function Header({ article, titleId }: { article: ArticleView; titleId: string }) {
   const { t, i18n } = useTranslation();
-  const { title, authors, site, published, updated, wordCount, isExcerpt, pageError, onlyPictures, tags } = article;
+  const { title, authors, site, published, updated, wordCount, isExcerpt, pageError, missing, tags } = article;
   const day = new Intl.DateTimeFormat(i18n.language, { dateStyle: "long" });
   const publishedDay = published && day.format(new Date(published));
   const updatedDay = updated && day.format(new Date(updated));
@@ -89,7 +89,7 @@ const Header = memo(function Header({ article, titleId }: { article: ArticleView
       </div>
       {pageError && (
         <OwnWords className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 font-sans text-[13px] leading-normal text-muted-foreground">
-          <p>{t(pageReasonKey(pageError, onlyPictures))}</p>
+          <p>{t(pageReasonKey(pageError, missing))}</p>
           <OpenOriginal />
         </OwnWords>
       )}

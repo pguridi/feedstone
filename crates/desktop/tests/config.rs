@@ -11,7 +11,7 @@ const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsa
     img-src 'self' feedstone-image:; font-src 'self'; connect-src ipc: http://ipc.localhost";
 
 /// The commands of the contract, as in `Api` in `ui/src/api/index.ts`.
-const COMMANDS: [&str; 19] = [
+const COMMANDS: [&str; 42] = [
     "home",
     "saved",
     "more_priority",
@@ -31,6 +31,29 @@ const COMMANDS: [&str; 19] = [
     "update_info",
     "check_for_updates",
     "restart_to_update",
+    "search",
+    "find_podcasts",
+    "starter_topics",
+    "add_starter",
+    "import_feeds",
+    "export_feeds",
+    "open_discussion",
+    "allow_private_feed",
+    "set_feed_private",
+    "set_feed_full_page",
+    "set_feed_interval",
+    "folders",
+    "create_folder",
+    "rename_folder",
+    "move_node",
+    "remove_place",
+    "remove_folder",
+    "restore_folder",
+    "articles_in",
+    "done_all",
+    "undo_done_all",
+    "rename_feed",
+    "unread",
 ];
 
 #[test]

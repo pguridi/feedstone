@@ -152,7 +152,7 @@ test.each<[PageError, RegExp]>([
   ["something_new" as PageError, /^The full article could not be loaded\.$/],
 ])("when the full page fails with %s, a line under the title says why, and the text stays", async (pageError, reason) => {
   const openOriginal = vi.fn(async () => {});
-  showReader({ isExcerpt: true, pageError, blocks: [p(text("the excerpt"))] }, { openOriginal });
+  showReader({ isExcerpt: true, missing: "article", pageError, blocks: [p(text("the excerpt"))] }, { openOriginal });
   const line = await screen.findByText(reason);
   expect(line.closest("header")).toContainElement(screen.getByRole("heading", { name: "The title" }));
   expect(screen.getByText("the excerpt")).toBeVisible();
@@ -168,7 +168,7 @@ test.each([
   ["pt", "Falta o artigo completo: a página dele não existe mais."],
 ])("the reason is in the language of the app: %s", async (language, reason) => {
   await i18n.changeLanguage(language);
-  showReader({ isExcerpt: true, pageError: "not_found" });
+  showReader({ isExcerpt: true, missing: "article", pageError: "not_found" });
   expect(await screen.findByText(reason)).toBeVisible();
 });
 
@@ -186,7 +186,7 @@ test.each<[PageError, string]>([
 ])("when only the pictures are missing because of %s, the line says that and offers the original", async (pageError, reason) => {
   const openOriginal = vi.fn(async () => {});
   const blocks = [p(text("the whole text"))];
-  showReader({ pageError, onlyPictures: true, wordCount: 1000, blocks }, { openOriginal });
+  showReader({ pageError, missing: "pictures", wordCount: 1000, blocks }, { openOriginal });
   expect((await screen.findByText(reason)).closest("header")).not.toBeNull();
   expect(screen.queryByText(/full article|excerpt/)).toBeNull();
   expect(screen.getByText("the whole text")).toBeVisible();
@@ -200,7 +200,7 @@ test.each([
   ["pt", "Não foi possível carregar as imagens deste artigo: a página dele não existe mais."],
 ])("missing pictures are told in the language of the app: %s", async (language, reason) => {
   await i18n.changeLanguage(language);
-  showReader({ pageError: "not_found", onlyPictures: true });
+  showReader({ pageError: "not_found", missing: "pictures" });
   expect(await screen.findByText(reason)).toBeVisible();
 });
 
