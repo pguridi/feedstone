@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import type { Settings } from "../api";
+import type { ErrorCode, Settings } from "../api";
 import { useApi } from "../api/context";
 import { defaultReading } from "../reader/appearance";
 import type { SettingsChange, SettingsState } from "./context";
@@ -13,11 +13,11 @@ const withChange = (settings: Settings, change: SettingsChange): Settings => ({
 });
 
 /** Loads the settings, and stores every change to them: those of the app and those of the reader. */
-export function useStoredSettings(): SettingsState & { failed: boolean } {
+export function useStoredSettings(): SettingsState & { failure?: ErrorCode } {
   const api = useApi();
   const { t } = useTranslation();
   const [stored, setStored] = useState<Settings>();
-  const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState<ErrorCode>();
   const [readingFailed, setReadingFailed] = useState(false);
   /** Shown over what is stored. */
   const [unsaved, setUnsaved] = useState<SettingsChange>({});
@@ -28,9 +28,9 @@ export function useStoredSettings(): SettingsState & { failed: boolean } {
       api.settings().then(
         (loaded) => {
           setStored(loaded);
-          setFailed(false);
+          setFailure(undefined);
         },
-        () => setFailed(true),
+        setFailure,
       ),
     [api],
   );
@@ -48,7 +48,7 @@ export function useStoredSettings(): SettingsState & { failed: boolean } {
         const next = await api.saveSettings(withChange(await api.settings(), change));
         if (!current.hasNew) current.unsaved = {};
         setStored(next);
-        setFailed(false);
+        setFailure(undefined);
         setReadingFailed(false);
       } catch {
         // What came meanwhile is saved together with this.
@@ -74,6 +74,6 @@ export function useStoredSettings(): SettingsState & { failed: boolean } {
   };
 
   const settings = useMemo(() => stored && withChange(stored, unsaved), [stored, unsaved]);
-  const reading = settings?.reader ?? (failed ? { ...defaultReading, ...unsaved.reader } : undefined);
-  return { settings, reading, readingFailed, failed, change, reload };
+  const reading = settings?.reader ?? (failure ? { ...defaultReading, ...unsaved.reader } : undefined);
+  return { settings, reading, readingFailed, failure, change, reload };
 }

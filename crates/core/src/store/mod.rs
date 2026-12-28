@@ -111,6 +111,12 @@ impl Store {
         }
     }
 
+    /// Waits for the call that runs now, and lets no other start while the result lives. For the
+    /// moment before the app ends.
+    pub fn hold(&self) -> impl Drop + '_ {
+        self.conn()
+    }
+
     fn conn(&self) -> MutexGuard<'_, Connection> {
         // A panic elsewhere left no half-made change: an open transaction rolls back.
         self.conn.lock().unwrap_or_else(PoisonError::into_inner)

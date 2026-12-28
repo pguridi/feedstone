@@ -14,7 +14,7 @@ use std::{
 };
 
 use feedstone_core::{fetch::Fetcher, store::Store};
-use feedstone_desktop::Options;
+use feedstone_desktop::{Options, UpdateOptions};
 use serde_json::{Value, json};
 use tauri::{
     App, Listener, WebviewWindow, WebviewWindowBuilder,
@@ -49,6 +49,7 @@ pub fn options(folder: &Path) -> Options {
         folder: Some(folder.to_owned()),
         fetcher: Fetcher::new(HashSet::new()),
         browser: Arc::new(|_: &Url| Ok(())),
+        updates: UpdateOptions::new(Fetcher::new(HashSet::new())),
     }
 }
 

@@ -3,27 +3,59 @@
 mod api;
 mod backend;
 mod changes;
+mod channel;
 mod commands;
 mod images;
 mod menu;
+mod package;
 mod refresh;
+#[cfg(feature = "update-trial")]
+mod trial;
+mod updates;
 mod view;
 mod window;
 
 pub use backend::{Browser, Options, open_in_browser};
 pub use menu::with_menu;
+pub use updates::{Restart, UpdateOptions};
 
 use std::{collections::HashSet, panic, sync::Arc};
 
 use backend::{Connection, backend};
+use channel::Channel;
 use feedstone_core::fetch::Fetcher;
-use tauri::{App, AppHandle, Builder, Manager, Runtime, WindowEvent};
+use tauri::{App, AppHandle, Builder, Config, Context, Manager, Runtime, WindowEvent};
 
 /// Builds the app without starting it, so tests can use a runtime without a screen.
 pub fn build<R: Runtime>(builder: Builder<R>, options: Options) -> tauri::Result<App<R>> {
+    build_as(builder, options, context())
+}
+
+/// The configuration and files that this app was built with.
+pub fn context<R: Runtime>() -> Context<R> {
+    tauri::generate_context!()
+}
+
+/// Like [`build`], for a test that needs the app of another channel or version.
+pub fn build_as<R: Runtime>(
+    mut builder: Builder<R>,
+    options: Options,
+    context: Context<R>,
+) -> tauri::Result<App<R>> {
+    if Channel::of(context.config()).has_updates() {
+        // For Rust only: no capability names its commands, so the UI cannot call them.
+        builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    }
+    let Options {
+        folder,
+        fetcher,
+        browser,
+        updates,
+    } = options;
     // A new command also goes in `build.rs` and `capabilities/main.json`.
     images::serve(builder)
-        .manage(Connection::new(options))
+        .manage(Connection::new(folder, fetcher, browser))
+        .manage(updates::Updates::new(updates))
         .manage(changes::Missed::default())
         .setup(|app| {
             start(app.handle());
@@ -34,6 +66,7 @@ pub fn build<R: Runtime>(builder: Builder<R>, options: Options) -> tauri::Result
                 changes::shown(window.app_handle());
             }
         })
+        .on_menu_event(menu::chosen)
         .invoke_handler(tauri::generate_handler![
             commands::home,
             commands::saved,
@@ -51,8 +84,11 @@ pub fn build<R: Runtime>(builder: Builder<R>, options: Options) -> tauri::Result
             commands::refresh,
             commands::settings,
             commands::save_settings,
+            commands::update_info,
+            commands::check_for_updates,
+            commands::restart_to_update,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
 }
 
 /// What the app does when it starts, besides opening its window. Call it on the main thread, because
@@ -64,13 +100,19 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
         let _ = menu::translate(app, settings.language);
     }
     refresh::start(app);
+    updates::start(app);
 }
 
 pub fn run() {
+    #[cfg(feature = "update-trial")]
+    trial::only_in_the_script();
     hide_panic_messages();
-    build(with_menu(Builder::default()), real_options())
-        .expect("the app starts")
-        .run(|_, _| {});
+    let context = context();
+    let options = real_options(context.config());
+    let app = build_as(with_menu(Builder::default()), options, context).expect("the app starts");
+    #[cfg(feature = "update-trial")]
+    trial::start(app.handle());
+    app.run(|_, _| {});
 }
 
 /// Prints only where a task panicked. The usual message could repeat part of an article or a link.
@@ -81,20 +123,32 @@ fn hide_panic_messages() {
     }));
 }
 
-fn real_options() -> Options {
+fn real_options(config: &Config) -> Options {
     Options {
         folder: None,
         // No private address is allowed.
         fetcher: Fetcher::new(HashSet::new()),
         browser: Arc::new(open_in_browser),
+        updates: UpdateOptions::new(Fetcher::new(update_hosts(config))),
     }
 }
+
+/// The private hosts that updates may come from: none in a real app.
+#[cfg(not(feature = "update-trial"))]
+fn update_hosts(_: &Config) -> HashSet<(String, u16)> {
+    HashSet::new()
+}
+
+#[cfg(feature = "update-trial")]
+use trial::update_hosts;
 
 #[cfg(test)]
 mod tests {
     use std::{env, net::TcpListener, process::Command};
 
     use feedstone_core::fetch::{FetchError, Request};
+    use serde_json::json;
+    use tauri::test::MockRuntime;
 
     use super::*;
 
@@ -108,8 +162,15 @@ mod tests {
             last_modified: None,
             max_bytes: 1000,
         };
-        let answer = real_options().fetcher.get(request).await;
+        let mut context = context::<MockRuntime>();
+        let updater = json!({ "pubkey": "", "endpoints": [url] });
+        let plugins = &mut context.config_mut().plugins.0;
+        plugins.insert("updater".into(), updater);
+        let options = real_options(context.config());
+        let answer = options.fetcher.get(request.clone()).await;
         assert_eq!(answer.map(|_| ()), Err(FetchError::BlockedAddress));
+        let answer = options.updates.fetcher.get(request).await;
+        assert_eq!(answer.map(|_| ()), Err(FetchError::BadScheme));
     }
 
     #[test]

@@ -699,3 +699,22 @@ async fn cookies_and_the_referring_page_are_never_sent() {
         assert!(!request.headers.contains_key("referer"));
     }
 }
+
+#[tokio::test]
+async fn a_fetcher_for_https_refuses_http_also_after_a_redirect() {
+    let server = serving(redirect_to("http://1.1.1.1/file")).await;
+    let fetcher = allowing_server(&server).https_only(Duration::from_secs(5));
+    for url in ["http://1.1.1.1/", &server.uri()] {
+        let error = error_for(&fetcher, url).await;
+        assert_eq!(error, Some(FetchError::BadScheme), "{url}");
+    }
+}
+
+#[tokio::test]
+async fn a_fetcher_for_https_has_its_own_time_limit() {
+    let slow = ResponseTemplate::new(200).set_delay(Duration::from_secs(5));
+    let server = serving(slow).await;
+    let fetcher = allowing_server(&server).https_only(Duration::from_millis(100));
+    let error = error_for(&fetcher, &server.uri()).await;
+    assert_eq!(error, Some(FetchError::Timeout));
+}

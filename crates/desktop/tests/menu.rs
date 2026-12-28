@@ -15,11 +15,14 @@ fn main() {
         return;
     }
     let folder = Folder::new();
-    let start = || {
+    let start = |identifier: &str| {
         let builder = feedstone_desktop::with_menu(mock_builder());
-        feedstone_desktop::build(builder, options(&folder.0)).unwrap()
+        let mut context = feedstone_desktop::context();
+        context.config_mut().identifier = identifier.into();
+        feedstone_desktop::build_as(builder, options(&folder.0), context).unwrap()
     };
-    let app = start();
+    let local = "dev.feedstone.app.local";
+    let app = start(local);
     assert!(app.menu().is_some(), "the app starts with a menu bar");
     let window = WebviewWindowBuilder::new(&app, "main", Default::default())
         .build()
@@ -33,9 +36,17 @@ fn main() {
     }
     settings["language"] = json!("pt");
     call(&window, "save_settings", json!({ "settings": settings })).unwrap();
-    let again = start();
+    let again = start(local);
     feedstone_desktop::start(again.handle());
     assert_eq!(shown(&again), expected("pt"), "at the next start");
+
+    // An app of a channel can also look for updates, right after "About".
+    let updating = start("dev.feedstone.app");
+    feedstone_desktop::start(updating.handle());
+    let mut texts = expected("pt");
+    let file = read("../../ui/src/locales/pt.json");
+    texts.insert(2, file["menu"]["checkUpdates"].as_str().unwrap().into());
+    assert_eq!(shown(&updating), texts);
     println!("test the_menu_follows_the_language_setting ... ok");
 }
 
@@ -47,10 +58,13 @@ fn shown(app: &App<MockRuntime>) -> Vec<String> {
         texts.push(menu.text().unwrap());
         for item in menu.items().unwrap() {
             // A standard item brings its own shortcut and action.
-            let MenuItemKind::Predefined(item) = item else {
-                panic!("not a standard item");
-            };
-            texts.push(item.text().unwrap());
+            texts.push(match item {
+                MenuItemKind::Predefined(item) => item.text().unwrap(),
+                MenuItemKind::MenuItem(item) if item.id() == "check-updates" => {
+                    item.text().unwrap()
+                }
+                _ => panic!("not a standard item"),
+            });
         }
     }
     texts.retain(|text| !text.is_empty());
@@ -81,5 +95,9 @@ fn expected(language: &str) -> Vec<String> {
         "closeWindow", // Window
     ];
     let texts = keys.map(|key| file["menu"][key].as_str().unwrap().to_owned());
-    ["feedstone".to_owned()].into_iter().chain(texts).collect()
+    let name = read("tauri.conf.json")["productName"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    [name].into_iter().chain(texts).collect()
 }

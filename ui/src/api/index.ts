@@ -1,7 +1,7 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { sampleApi } from "./sample";
 import { tauriApi } from "./tauri";
-import type { ArticleView, FeedInfo, Home, Page, Settings } from "./types";
+import type { ArticleView, FeedInfo, Home, Page, Settings, UpdateInfo } from "./types";
 
 export type * from "./types";
 export { readerLimits } from "./types";
@@ -33,8 +33,17 @@ export interface Api {
   settings(): Promise<Settings>;
   /** Returns what was stored, with reader values brought within their limits. */
   saveSettings(settings: Settings): Promise<Settings>;
-  /** Returns a function that stops listening. */
+  updateInfo(): Promise<UpdateInfo>;
+  /** Also downloads what it finds. This and the restart reject with an `UpdateError`. */
+  checkForUpdates(): Promise<UpdateInfo>;
+  /** Ends the app and starts the new version, so it answers only when it fails. */
+  restartToUpdate(): Promise<void>;
+  /** Each of these returns a function that stops listening. */
   onArticlesChanged(callback: () => void): () => void;
+  /** An update became ready, or is no longer offered. */
+  onUpdateChanged(callback: () => void): () => void;
+  /** The user chose "Check for updates" in the menu of the system. */
+  onCheckUpdatesChosen(callback: () => void): () => void;
 }
 
 /** The real one inside the app, sample data in a browser. */

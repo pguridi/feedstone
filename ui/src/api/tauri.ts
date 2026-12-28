@@ -1,13 +1,23 @@
 import { type InvokeArgs, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Api } from ".";
-import { toErrorCode } from "./errors";
+import { toErrorCode, toUpdateError } from "./errors";
 
 /** Rust answers with a code. Tauri itself answers with a sentence, for example to a refused call. */
 const call = <T>(command: string, args?: InvokeArgs): Promise<T> =>
   invoke<T>(command, args).catch((error: unknown) => {
     throw toErrorCode(error);
   });
+
+const callUpdates = <T>(command: string): Promise<T> =>
+  invoke<T>(command).catch((error: unknown) => {
+    throw toUpdateError(error);
+  });
+
+function hear(event: string, callback: () => void) {
+  const listening = listen(event, callback);
+  return () => void listening.then((stop) => stop());
+}
 
 /** Calls the commands in `crates/desktop`. */
 export const tauriApi: Api = {
@@ -27,8 +37,10 @@ export const tauriApi: Api = {
   refresh: () => call("refresh"),
   settings: () => call("settings"),
   saveSettings: (settings) => call("save_settings", { settings }),
-  onArticlesChanged: (callback) => {
-    const listening = listen("articles-changed", callback);
-    return () => void listening.then((stop) => stop());
-  },
+  updateInfo: () => call("update_info"),
+  checkForUpdates: () => callUpdates("check_for_updates"),
+  restartToUpdate: () => callUpdates("restart_to_update"),
+  onArticlesChanged: (callback) => hear("articles-changed", callback),
+  onUpdateChanged: (callback) => hear("update-changed", callback),
+  onCheckUpdatesChosen: (callback) => hear("check-updates-chosen", callback),
 };

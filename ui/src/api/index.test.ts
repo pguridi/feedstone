@@ -25,7 +25,7 @@ test("inside Tauri each method calls its own command, and no permission is left 
   insideTauri((command, args) => void calls.push([command, args]));
   const settings = { language: "auto" } as Settings;
   const api = getApi();
-  const methods: { [K in Exclude<keyof Api, "onArticlesChanged">]: () => Promise<unknown> } = {
+  const methods: { [K in Exclude<keyof Api, `on${string}`>]: () => Promise<unknown> } = {
     home: () => api.home(null),
     saved: () => api.saved("c"),
     morePriority: () => api.morePriority(),
@@ -42,6 +42,9 @@ test("inside Tauri each method calls its own command, and no permission is left 
     refresh: () => api.refresh(),
     settings: () => api.settings(),
     saveSettings: () => api.saveSettings(settings),
+    updateInfo: () => api.updateInfo(),
+    checkForUpdates: () => api.checkForUpdates(),
+    restartToUpdate: () => api.restartToUpdate(),
   };
   for (const call of Object.values(methods)) await call();
 
@@ -62,6 +65,9 @@ test("inside Tauri each method calls its own command, and no permission is left 
     ["refresh", {}],
     ["settings", {}],
     ["save_settings", { settings }],
+    ["update_info", {}],
+    ["check_for_updates", {}],
+    ["restart_to_update", {}],
   ]);
   const used = calls.map(([command]) => `allow-${command.replaceAll("_", "-")}`);
   const events = ["core:event:allow-listen", "core:event:allow-unlisten"];
@@ -83,16 +89,27 @@ test.each([
   await expect(getApi().feeds()).rejects.toBe("unknown");
 });
 
-test("changes are heard until the listener is removed", async () => {
+test("an update that fails rejects with its own code", async () => {
+  insideTauri(() => Promise.reject("not_installed"));
+  await expect(getApi().restartToUpdate()).rejects.toBe("not_installed");
+  insideTauri(() => Promise.reject("a sentence from Tauri"));
+  await expect(getApi().checkForUpdates()).rejects.toBe("unavailable");
+});
+
+test.each([
+  ["onArticlesChanged", "articles-changed"],
+  ["onUpdateChanged", "update-changed"],
+  ["onCheckUpdatesChosen", "check-updates-chosen"],
+] as const)("%s hears %s until the listener is removed", async (method, event) => {
   insideTauri(() => null);
   const callback = vi.fn();
-  const stop = getApi().onArticlesChanged(callback);
-  await emit("articles-changed");
+  const stop = getApi()[method](callback);
+  await emit(event);
   expect(callback).toHaveBeenCalledOnce();
   stop();
   await vi.waitFor(async () => {
     callback.mockClear();
-    await emit("articles-changed");
+    await emit(event);
     expect(callback).not.toHaveBeenCalled();
   });
 });

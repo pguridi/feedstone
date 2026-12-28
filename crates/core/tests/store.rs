@@ -1690,3 +1690,18 @@ fn a_new_database_can_be_opened_by_many_at_once() {
         });
     }
 }
+
+#[test]
+fn nothing_is_written_while_the_store_is_held() {
+    use std::{sync::Arc, sync::mpsc, thread, time::Duration};
+
+    let t = TestStore::new();
+    let store = Arc::new(Store::open(&t.folder.join("test.db")).unwrap());
+    let held = store.hold();
+    let (send, saved) = mpsc::channel();
+    let writer = store.clone();
+    thread::spawn(move || send.send(writer.save_settings(&Default::default()).is_ok()));
+    assert!(saved.recv_timeout(Duration::from_millis(200)).is_err());
+    drop(held);
+    assert_eq!(saved.recv_timeout(Duration::from_secs(10)), Ok(true));
+}

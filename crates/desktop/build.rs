@@ -16,6 +16,9 @@ const COMMANDS: &[&str] = &[
     "refresh",
     "settings",
     "save_settings",
+    "update_info",
+    "check_for_updates",
+    "restart_to_update",
 ];
 
 fn main() {

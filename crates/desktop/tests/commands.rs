@@ -35,6 +35,7 @@ fn the_main_window_reaches_every_command() {
         ("feeds", json!({})),
         ("refresh", json!({})),
         ("save_settings", json!({ "settings": settings })),
+        ("update_info", json!({})),
     ];
     for (command, args) in ok {
         let result = call(&window, command, args);
@@ -61,6 +62,9 @@ fn the_main_window_reaches_every_command() {
             "not_found",
         ),
         ("add_feed", json!({ "link": "nonsense" }), "invalid_link"),
+        // A local build takes no updates.
+        ("check_for_updates", json!({}), "unavailable"),
+        ("restart_to_update", json!({}), "unavailable"),
     ];
     for (command, args, code) in codes {
         assert_eq!(call(&window, command, args), Err(json!(code)), "{command}");
@@ -92,6 +96,7 @@ fn undeclared_and_built_in_commands_are_refused() {
         "plugin:shell|open",
         "plugin:opener|open_url",
         "plugin:http|fetch",
+        "plugin:updater|check",
     ];
     for command in commands {
         let result = call(&window, command, json!({}));

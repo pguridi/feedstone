@@ -11,6 +11,8 @@ use serde::Serialize;
 #[cfg(test)]
 use ts_rs::TS;
 
+use crate::channel::Channel;
+
 #[derive(Debug, Default, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -108,8 +110,36 @@ pub enum ErrorCode {
     Refused,
     Server,
     Storage,
+    /// The data was used by a newer version of the app, so this one leaves it alone.
+    TooNew,
     /// Anything else, such as a call that Tauri itself refuses.
     Unknown,
+}
+
+/// This app, and the update that waits for a restart.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct UpdateInfo {
+    pub version: String,
+    #[cfg_attr(test, ts(inline))]
+    pub channel: Channel,
+    /// The version that a restart brings. `null` when there is none.
+    pub ready: Option<String>,
+}
+
+/// Why there is no update, or why it was not installed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateError {
+    /// The server could not be reached.
+    Offline,
+    /// The server has no usable answer, or this app takes no updates.
+    Unavailable,
+    /// The update is not one that this app may install.
+    Refused,
+    /// It is good, but the app could not be replaced.
+    NotInstalled,
 }
 
 /// Why the page of an article could not be loaded: an error like any other, or what is there instead
@@ -192,7 +222,8 @@ impl From<StoreError> for ErrorCode {
     fn from(error: StoreError) -> Self {
         match error {
             StoreError::NotFound => ErrorCode::NotFound,
-            StoreError::Database(_) | StoreError::TooNew => ErrorCode::Storage,
+            StoreError::Database(_) => ErrorCode::Storage,
+            StoreError::TooNew => ErrorCode::TooNew,
         }
     }
 }
@@ -222,6 +253,8 @@ mod tests {
             FeedInfo::decl(&config),
             Settings::decl(&config),
             ErrorCode::decl(&config),
+            UpdateInfo::decl(&config),
+            UpdateError::decl(&config),
             PageError::decl(&config),
             Block::decl(&config),
             BlockKind::decl(&config),
@@ -290,7 +323,7 @@ mod tests {
             ),
             (SourceError::Malformed.into(), ErrorCode::NotAFeed),
             (StoreError::NotFound.into(), ErrorCode::NotFound),
-            (StoreError::TooNew.into(), ErrorCode::Storage),
+            (StoreError::TooNew.into(), ErrorCode::TooNew),
         ] {
             let name = format!("{error:?}");
             assert_eq!(ErrorCode::from(error), code, "{name}");

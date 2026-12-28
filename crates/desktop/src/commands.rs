@@ -2,13 +2,14 @@
 
 use feedstone_core::{home::Cursor, settings::Settings, store::Store};
 use jiff::Timestamp;
-use tauri::{AppHandle, Runtime};
+use tauri::{AppHandle, Runtime, State};
 
 use crate::{
-    api::{ArticleView, ErrorCode, FeedInfo, Home, Page},
+    api::{ArticleView, ErrorCode, FeedInfo, Home, Page, UpdateError, UpdateInfo},
     backend::{backend, local_day, parse_id},
     menu,
     refresh::Which,
+    updates::Updates,
 };
 
 type Answer<T> = Result<T, ErrorCode>;
@@ -120,4 +121,28 @@ pub fn save_settings<R: Runtime>(app: AppHandle<R>, settings: Settings) -> Answe
     // They are saved, whatever happens to the menu.
     let _ = menu::translate(&app, settings.language);
     Ok(settings)
+}
+
+#[tauri::command(async)]
+pub fn update_info<R: Runtime>(app: AppHandle<R>, updates: State<Updates>) -> UpdateInfo {
+    updates.info(&app)
+}
+
+/// The user asked, so it answers how that went.
+#[tauri::command]
+pub async fn check_for_updates<R: Runtime>(
+    app: AppHandle<R>,
+    updates: State<'_, Updates>,
+) -> Result<UpdateInfo, UpdateError> {
+    updates.check(&app).await?;
+    Ok(updates.info(&app))
+}
+
+/// Answers only when it fails.
+#[tauri::command]
+pub async fn restart_to_update<R: Runtime>(
+    app: AppHandle<R>,
+    updates: State<'_, Updates>,
+) -> Result<(), UpdateError> {
+    updates.restart(&app).await
 }
