@@ -320,7 +320,6 @@ fn a_second_episode_takes_the_first_one_out_of_its_group() {
         };
         let lead = t.only_card().id;
         t.store.mark_read(lead).unwrap();
-        t.store.set_saved(lead, true).unwrap();
         let second = t.created(episode(2));
 
         let cards = t.cards();
@@ -328,10 +327,7 @@ fn a_second_episode_takes_the_first_one_out_of_its_group() {
         assert_eq!(ids, [first, talked, second].into());
         for card in cards {
             // What the user did stays with the story.
-            assert_eq!(
-                (card.read, card.saved),
-                (card.id == talked, card.id == talked)
-            );
+            assert_eq!(card.read, card.id == talked);
             assert_eq!(card.feeds.len(), 1);
             assert_eq!(t.article(card.id).sources.len(), 1);
         }
@@ -4448,6 +4444,191 @@ fn a_saved_false_page_never_stands_in_the_story_of_the_newspaper() {
             assert_nothing_false(&t, story);
             assert_eq!(t.article(story).site, "news");
         }
+    }
+}
+
+/// A whole text that the newspaper gives in its feed.
+fn whole_text_of_news(feed: Uuid, text: &str, link: &str) -> NewItem {
+    NewItem {
+        is_excerpt: false,
+        ..with_text(excerpt_of_news(feed, "The story", link, 0), text)
+    }
+}
+
+/// The page then lacks a line of the feed, but it is still the text that the user saved.
+#[test]
+fn a_corrected_typo_does_not_hide_a_saved_full_page() {
+    let t = TestStore::new();
+    let news = t.feed("news");
+    t.store.set_feed_full_page(news, true).unwrap();
+    let version = |text: &str| whole_text_of_news(news, text, STORY);
+    let id = t.created(version("What happened, from the first hour to the last."));
+    t.load(id, STORY, &whole_story());
+    t.store.set_saved(id, true).unwrap();
+    for text in [
+        "What happened, from the frist hour to the last.",
+        "What happened, from the first hour to the end.",
+    ] {
+        t.store.save_item(version(text)).unwrap();
+        assert_kept(&t, text);
+    }
+    t.store.set_feed_full_page(news, false).unwrap();
+    assert_kept(&t, "without full pages");
+}
+
+/// Such as one that asks about cookies. It was loaded, but the user saved what the feed says.
+#[test]
+fn a_page_that_was_never_shown_does_not_replace_a_saved_text() {
+    let t = TestStore::new();
+    let news = t.feed("news");
+    t.store.set_feed_full_page(news, true).unwrap();
+    let version = |text: &str| whole_text_of_news(news, text, STORY);
+    let id = t.created(version("The council voted for the lamp."));
+    t.load(id, STORY, &whole_story());
+    for is_saved in [false, true] {
+        t.store.set_saved(id, is_saved).unwrap();
+        assert_eq!(t.text(id), "The council voted for the lamp.");
+    }
+    t.store
+        .save_item(version("The council voted for a lamp."))
+        .unwrap();
+    assert_eq!(t.text(id), "The council voted for a lamp.");
+}
+
+/// The page still has what the newspaper withdrew.
+#[test]
+fn a_second_correction_does_not_bring_a_saved_page_back() {
+    let part = |lines: usize| vec!["What happened, as we know now."; lines].join(" ");
+    for full_page in [false, true] {
+        let t = TestStore::new();
+        let news = t.feed("news");
+        t.store.set_feed_full_page(news, full_page).unwrap();
+        let id = t.created(excerpt_of_news(news, "The story", STORY, 0));
+        t.load(id, STORY, &whole_story());
+        t.store.set_saved(id, true).unwrap();
+        for lines in [20, 12] {
+            let text = part(lines);
+            t.store
+                .save_item(whole_text_of_news(news, &text, STORY))
+                .unwrap();
+            assert_eq!(t.text(id), text, "{full_page} {lines}");
+        }
+    }
+}
+
+/// The user saved what the newspaper says, and not the longer page that the other entry brought.
+#[test]
+fn another_feed_cannot_block_the_corrections_in_a_saved_story() {
+    for evil_first in [true, false] {
+        let (t, id, _) = saved_story(evil_first);
+        t.store.set_saved(id, false).unwrap();
+        let news = t.feed("news");
+        t.created(whole_text_of_news(news, "What happened.", STORY));
+        assert_eq!(t.text(id), "What happened.");
+        t.store.set_saved(id, true).unwrap();
+        for text in ["What happened, corrected.", "What really happened."] {
+            t.store
+                .save_item(whole_text_of_news(news, text, STORY))
+                .unwrap();
+            assert_eq!(t.text(id), text, "{evil_first}");
+            assert_nothing_false(&t, id);
+        }
+    }
+}
+
+/// Without a loaded page too: a saved text is a saved text.
+#[test]
+fn a_saved_story_keeps_the_whole_text_of_the_newspaper() {
+    let part = format!("{STORY}#part");
+    for news_first in [true, false] {
+        for link in [
+            Some(&*part),
+            Some("https://other.example/2"),
+            Some("https://news.example/"),
+            None,
+        ] {
+            let what = format!("{news_first} {link:?}");
+            let t = TestStore::new();
+            let (news, talk) = (t.feed("news"), t.feed("talk"));
+            let version = |link: &str| whole_text_of_news(news, &whole_story(), link);
+            let of_talk = || entry(talk, "talk.example", STORY);
+            let id = match news_first {
+                true => {
+                    let id = t.created(version(STORY));
+                    t.created(of_talk());
+                    id
+                }
+                false => {
+                    let id = t.created(of_talk());
+                    t.created(version(STORY));
+                    id
+                }
+            };
+            t.store.set_saved(id, true).unwrap();
+            let edit = || match link {
+                Some(link) => drop(t.store.save_item(version(link)).unwrap()),
+                None => {
+                    let second = named(
+                        whole_text_of_news(news, "Another one.", STORY),
+                        "2",
+                        "Another story",
+                    );
+                    t.store
+                        .save_items(vec![version(STORY), second], None)
+                        .unwrap();
+                }
+            };
+            for late in ["late", "later"] {
+                edit();
+                let saved = t.saved_ids();
+                assert_eq!(saved.len(), 1, "{what}");
+                assert_eq!(
+                    t.text(*saved.iter().next().unwrap()),
+                    whole_story(),
+                    "{what}"
+                );
+                catch_up(&t.store, 10);
+                t.created(entry(t.feed(late), &format!("{late}.example"), STORY));
+            }
+        }
+    }
+}
+
+/// Only an entry whose text is shown takes it along, so the others go as always.
+#[test]
+fn an_entry_whose_page_is_not_shown_may_leave_a_saved_story() {
+    let (t, id, [evil, _]) = saved_story(true);
+    let own = vec!["The newspaper tells it like this in its feed."; 25].join(" ");
+    t.created(whole_text_of_news(t.feed("news"), &own, STORY));
+    assert_eq!(t.text(id), own);
+    let part = format!("{STORY}#part");
+    t.store
+        .save_item(edition(evil, "False title", Some(&part), 0))
+        .unwrap();
+    assert_eq!(t.cards().len(), 2);
+    let saved = t.saved_ids();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(t.text(*saved.iter().next().unwrap()), own);
+}
+
+/// A page to accept cookies may be long, but it is on another site.
+#[test]
+fn a_long_page_of_another_site_does_not_replace_a_saved_one() {
+    let consent = "Accept that we follow you, or go on to the settings. ".repeat(40);
+    for is_excerpt in [true, false] {
+        let t = TestStore::new();
+        let news = t.feed("news");
+        t.store.set_feed_full_page(news, true).unwrap();
+        let version = |title: &str| NewItem {
+            is_excerpt,
+            ..excerpt_of_news(news, title, STORY, 0)
+        };
+        let id = t.created(version("The story"));
+        t.load(id, STORY, &whole_story());
+        t.store.set_saved(id, true).unwrap();
+        t.store.save_item(version("A new title")).unwrap();
+        t.load(id, "https://consent.example/", &consent);
+        assert_kept(&t, "consent");
     }
 }
 

@@ -25,7 +25,7 @@ use crate::blocks::{
 };
 use crate::extract::choose::{Extracted, more_complete, with_cut_end, with_pictures};
 use crate::extract::metadata::{
-    Metadata, date_of, is_hidden, is_visible, merge as merge_metadata, page_alone, plain,
+    Metadata, date_of, is_hidden, is_visible, merge as merge_metadata, page_alone, page_key, plain,
     same_owner, same_page, sort_date, value, without_login, without_tracking,
 };
 use crate::extract::own_words::Page;
@@ -448,13 +448,18 @@ impl Store {
             .execute(params![Id(id), ContentSource::Page, fingerprint, before])?;
         }
         if is_written {
-            if known.is_some() {
-                let replacement = match item.is_excerpt {
-                    true => "",
-                    false => &item.text,
-                };
-                keep_saved_page(&tx, id, fingerprint, replacement)?;
+            let replacement = match item.is_excerpt {
+                true => "",
+                false => &item.text,
+            };
+            // Not a page that the feed corrected before.
+            let keeps_page = known.is_some()
+                && may_keep_page(&tx, id, replacement)?
+                && reader_shows_page(&tx, id)?;
+            if keeps_page {
+                keep_page(&tx, id, fingerprint)?;
             }
+            let covers_feed = keeps_page && Shown::alone(&tx, id)?.how == Use::Own;
             let mut version = Version {
                 entry: FeedVersion {
                     fingerprint,
@@ -480,6 +485,8 @@ impl Store {
                     version.keep_longer_text(stored);
                 }
             }
+            // Or the reader would take it for a correction of the page.
+            version.is_excerpt |= covers_feed;
             version.remove_links(&is_own);
             save_version(&tx, id, ContentSource::Feed, &mut version)?;
         }
@@ -554,7 +561,7 @@ impl Store {
     }
 
     /// Saves what an article's page says, as it is: the feed's version is kept beside it. A saved
-    /// article may keep the one that it has: see `keep_saved_page`.
+    /// article may keep the one that it has: see `may_keep_page`.
     /// The article may move in the lists: see `Cursor`.
     ///
     /// In a group it is stored for the article whose entry it was loaded for.
@@ -566,7 +573,12 @@ impl Store {
         }
         let article = page.loaded_for.article.unwrap_or(article);
         // The user may have saved it meanwhile.
-        if keep_saved_page(&tx, article, page.loaded_for.fingerprint, &page.text)? {
+        let replacement = match merge::is_from_site(&tx, article, &page_key(&page.final_url))? {
+            true => &page.text,
+            false => "",
+        };
+        if may_keep_page(&tx, article, replacement)? {
+            keep_page(&tx, article, page.loaded_for.fingerprint)?;
             tx.commit()?;
             return Ok(());
         }
@@ -1415,18 +1427,11 @@ impl Version {
     }
 }
 
-/// Lets a saved article keep the page that it shows, whatever its entry says and wherever that leads: the
-/// page counts as loaded for the version with this fingerprint. The story that it was loaded for stays,
-/// because it tells where the page is from. Returns whether that was so.
+/// Whether a saved article keeps its page, whatever its entry says and wherever that leads.
 ///
 /// On the site of the feed, a `replacement` that is not much shorter takes its place, because the site
 /// may correct its text. Another feed corrects nothing.
-fn keep_saved_page(
-    tx: &Transaction,
-    id: Uuid,
-    fingerprint: i64,
-    replacement: &str,
-) -> rusqlite::Result<bool> {
+fn may_keep_page(tx: &Transaction, id: Uuid, replacement: &str) -> rusqlite::Result<bool> {
     let keeps = match Shown::alone(tx, id)?.how {
         Use::PageAlone => true,
         Use::Own => {
@@ -1440,9 +1445,12 @@ fn keep_saved_page(
     }
     // Only an article whose lead exists tells whether it is saved.
     merge::mend(tx, id)?;
-    if !is_saved(tx, id)? {
-        return Ok(false);
-    }
+    is_saved(tx, id)
+}
+
+/// Counts the page of an article as loaded for the version with this fingerprint. The story that it was
+/// loaded for stays, because it tells where the page is from.
+fn keep_page(tx: &Transaction, id: Uuid, fingerprint: i64) -> rusqlite::Result<()> {
     // An older version of the app may not have stored the entry. The link is still the old one, and after
     // this edit nobody could tell where the page is from.
     let loaded_for = Story {
@@ -1461,7 +1469,16 @@ fn keep_saved_page(
         fingerprint,
         Json(&loaded_for)
     ])?;
-    Ok(true)
+    Ok(())
+}
+
+/// Whether the reader shows the text of an article's page, and not a whole text of the feed. Reads both.
+fn reader_shows_page(conn: &Connection, id: Uuid) -> Result<bool, StoreError> {
+    let page = readable(version(conn, id, ContentSource::Page))?.flatten();
+    let article = read_alone(conn, id)?;
+    Ok(page.zip(article).is_some_and(|(page, article)| {
+        plain_text(&article.blocks) == plain_text(&page.content.blocks)
+    }))
 }
 
 /// Whether a text of this length is probably no new version of the `stored` one, but an excerpt or a

@@ -129,9 +129,8 @@ const LEAD: u8 = 5;
 /// 4. one that a service such as Medium wrote, because no page may come, and the lead can be empty;
 /// 5. the lead.
 ///
-/// In a saved story, 2 comes before 1 when that one has a much shorter text, because what is saved stays.
-/// The page is of the site of the story too, so no other feed can use that. Also when the short text was
-/// shown when the user saved it.
+/// What a saved story shows now stays, unless the text that would come first is not much shorter. It is of
+/// the site of the story too, so no other feed can use that.
 ///
 /// An article without a group is shown as in `Shown::alone`. `members` are those of the lead.
 pub(super) fn choose(conn: &Connection, lead: Uuid, members: &[Uuid]) -> rusqlite::Result<Shown> {
@@ -139,26 +138,25 @@ pub(super) fn choose(conn: &Connection, lead: Uuid, members: &[Uuid]) -> rusqlit
         return Shown::alone(conn, lead);
     }
     let mut best = (LEAD, lead);
-    let mut page = None;
     if let Some(key) = key_of(conn, members)? {
         for member in members {
             let rank = rank(conn, *member, &key)?;
             if rank < best.0 {
                 best = (rank, *member);
             }
-            if rank == 2 {
-                page.get_or_insert(*member);
+        }
+        let now = shown(conn, lead)?;
+        if best.0 == 1 && best.1 != now && members.contains(&now) && is_saved(conn, lead)? {
+            let rank = rank(conn, now, &key)?;
+            if rank <= 2
+                && is_much_shorter(
+                    shown_length(conn, best.1, 1)?,
+                    shown_length(conn, now, rank)?,
+                )
+            {
+                best = (rank, now);
             }
         }
-    }
-    if let (1, Some(page)) = (best.0, page)
-        && is_much_shorter(
-            shown_length(conn, best.1)?,
-            text_length(conn, page, ContentSource::Page)?,
-        )
-        && is_saved(conn, lead)?
-    {
-        best = (2, page);
     }
     Ok(Shown {
         article: best.1,
@@ -166,15 +164,18 @@ pub(super) fn choose(conn: &Connection, lead: Uuid, members: &[Uuid]) -> rusqlit
     })
 }
 
-/// How long the text of an article is that has the first place in the list of `choose`.
-fn shown_length(conn: &Connection, article: Uuid) -> rusqlite::Result<usize> {
+/// How long the text is that an article of this rank shows.
+fn shown_length(conn: &Connection, article: Uuid, rank: u8) -> rusqlite::Result<usize> {
+    let of_page = || text_length(conn, article, ContentSource::Page);
+    let how = how(conn, article, rank)?;
+    if how == Use::PageAlone {
+        return of_page();
+    }
     let of_feed = text_length(conn, article, ContentSource::Feed)?;
-    Ok(
-        match how(conn, article, 1)?.has_page() && shows_page(conn, article)? {
-            true => of_feed.max(text_length(conn, article, ContentSource::Page)?),
-            false => of_feed,
-        },
-    )
+    Ok(match how.has_page() && shows_page(conn, article)? {
+        true => of_feed.max(of_page()?),
+        false => of_feed,
+    })
 }
 
 /// What `choose` gave when the lists were last written, so that an article opens as its card shows
@@ -269,13 +270,7 @@ fn rank(conn: &Connection, article: Uuid, key: &str) -> rusqlite::Result<u8> {
         followed_page(conn, article)?.is_some_and(|(address, _)| is_on_site(key, &address));
     let origin = feed_origin(conn, article)?;
     let is_own = origin.as_ref().is_some_and(|site| is_on_site(key, site));
-    let is_excerpt = conn
-        .prepare_cached(
-            "SELECT is_excerpt FROM article_content WHERE article_id = ?1 AND source = ?2",
-        )?
-        .query_row(params![Id(article), ContentSource::Feed], |row| row.get(0))
-        .optional()?
-        .unwrap_or(true);
+    let is_excerpt = is_excerpt(conn, article)?;
     Ok(match (is_own, has_page) {
         (true, true) => 1,
         (true, false) if !is_excerpt => 1,
@@ -284,6 +279,17 @@ fn rank(conn: &Connection, article: Uuid, key: &str) -> rusqlite::Result<u8> {
         (false, _) if origin.is_some_and(|site| is_service(&site, key)) => 4,
         (false, _) => LEAD,
     })
+}
+
+/// Whether the feed of an article gives no whole text.
+fn is_excerpt(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
+    let is_excerpt = conn
+        .prepare_cached(
+            "SELECT is_excerpt FROM article_content WHERE article_id = ?1 AND source = ?2",
+        )?
+        .query_row(params![Id(article), ContentSource::Feed], |row| row.get(0))
+        .optional()?;
+    Ok(is_excerpt.unwrap_or(true))
 }
 
 /// The page that tells where an article leads, and its address. `None` when that was loaded for another
@@ -299,7 +305,7 @@ fn followed_page(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<(U
     // fragment is not the page that core loaded.
     let is_followed = match (loaded_for.link(), link(conn, article)?) {
         (Some(followed), Some(link)) if same_page(&followed, &link) => {
-            (!has_own_fragment(&link) || holds_saved_page(conn, article)?)
+            (!has_own_fragment(&link) || holds_saved_text(conn, article)?)
                 && (shows_page(conn, article)? || is_alone()?)
         }
         // The page of a saved article counts as loaded for each edit.
@@ -312,12 +318,15 @@ fn followed_page(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<(U
     Ok(page_origin(conn, article)?.map(|address| (address, page)))
 }
 
-/// Whether a saved story of several feeds shows the page of this article. The page would leave with it.
-fn holds_saved_page(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
+/// Whether a saved story of several feeds shows the text of this article: its page, or a whole text that the
+/// site of the story gave in its feed. It would leave with the article.
+fn holds_saved_text(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
     let lead = lead(conn, article)?;
     Ok(members(conn, lead)?.len() > 1
         && shown(conn, lead)? == article
-        && text_length(conn, article, ContentSource::Page)? > 0
+        && (text_length(conn, article, ContentSource::Page)? > 0
+            || !is_excerpt(conn, article)?
+                && is_from_site(conn, article, &place_of(conn, article)?.key)?)
         && is_saved(conn, article)?)
 }
 
@@ -375,7 +384,7 @@ pub(super) fn may_forbid_pages(
 }
 
 /// Whether the feed's text of an article came from the site of the page with this key.
-fn is_from_site(conn: &Connection, article: Uuid, key: &str) -> rusqlite::Result<bool> {
+pub(super) fn is_from_site(conn: &Connection, article: Uuid, key: &str) -> rusqlite::Result<bool> {
     let origin = feed_origin(conn, article)?;
     Ok(origin.is_some_and(|origin| is_on_site(key, &origin)))
 }
@@ -517,6 +526,9 @@ fn set_key(tx: &Transaction, article: Uuid, key: &str) -> rusqlite::Result<()> {
 pub(super) fn edited(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
     let before = place_of(tx, article)?;
     if !before.is_waiting && before.key == find_key(tx, article)? {
+        return Ok(());
+    }
+    if holds_saved_text(tx, article)? {
         return Ok(());
     }
     let place = Place {
@@ -763,7 +775,7 @@ fn has_another(conn: &Connection, feed: Uuid, key: &str) -> rusqlite::Result<boo
 
 /// Joins the article of a feed with this key with those of other feeds. A feed that has several does
 /// not know which one the page is, such as a podcast whose episodes all have one link, so all of them
-/// stand alone, but for the one whose page a saved story shows.
+/// stand alone, but for the one whose text a saved story shows.
 fn settle(
     tx: &Transaction,
     feed: Uuid,
@@ -817,7 +829,7 @@ fn settle(
             .rev()
             .filter(|one| one.feed == feed && one.is_grouped)
         {
-            if !holds_saved_page(tx, one.article)? {
+            if !holds_saved_text(tx, one.article)? {
                 leave(tx, one.article, changed)?;
             }
         }
