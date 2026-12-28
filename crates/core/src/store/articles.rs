@@ -755,7 +755,7 @@ fn possible_comments(conn: &Connection, stored: &Stored) -> rusqlite::Result<Vec
         return Ok(vec![]);
     }
     let mut comments = vec![];
-    for (article, site) in merge::commenters(conn, stored.lead, &stored.shown)? {
+    for (article, site) in merge::commenters(conn, stored.lead, &stored.shown, stored.saved)? {
         // Damage to one costs no more than its box.
         comments.extend(readable(comment(conn, article, &site))?.flatten());
     }

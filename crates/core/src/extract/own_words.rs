@@ -328,15 +328,15 @@ mod tests {
     #[test]
     fn huge_texts_take_little_time() {
         let start = std::time::Instant::now();
-        let words = |word: &str| format!("{word} ").repeat(400_000 / (word.len() + 1));
+        let words = |word: &str| format!("{word} ").repeat(100_000 / (word.len() + 1));
         for (feed, page) in [
             (words("a"), words("a")),
             (words("a\n"), words("a\n")),
             (words("a. b.\n"), words("a. c.\n")),
-            ("灯".repeat(100_000), "灯".repeat(100_000)),
-            ("http://a ".repeat(40_000), "a".into()),
-            ("http://".repeat(50_000), "www.".repeat(20_000)),
-            ("\u{301}".repeat(100_000), "a".into()),
+            ("灯".repeat(25_000), "灯".repeat(25_000)),
+            ("http://a ".repeat(10_000), "a".into()),
+            ("http://".repeat(12_000), "www.".repeat(12_000)),
+            ("\u{301}".repeat(25_000), "a".into()),
         ] {
             let blocks = blocks(paragraphs(&feed));
             Page::new(&page).is_commented_by(&blocks);

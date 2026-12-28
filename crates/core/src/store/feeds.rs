@@ -597,9 +597,11 @@ pub(super) fn public_site(
     if is_marked == Some(true) || addresses.iter().any(|url| is_at_home(url, &allowed)) {
         return Ok(None);
     }
-    let owner = site_of(site).filter(|_| !addresses.iter().any(|url| looks_private(url)));
-    let owner = owner.and_then(|site| plain(site.path().trim_end_matches('/'), MAX_OWNER));
     let host = site.host_str().unwrap_or_default();
+    if addresses.iter().any(|url| looks_private(url)) {
+        return Ok(Some(host.into()));
+    }
+    let owner = site_of(site).and_then(|site| plain(site.path().trim_end_matches('/'), MAX_OWNER));
     Ok(Some(format!("{host}{}", owner.unwrap_or_default())))
 }
 

@@ -31,7 +31,9 @@ export const Comment = memo(function Comment({ comment: { feed, host, language, 
   const box = useRef<HTMLElement>(null);
   const shown = useRef<HTMLDivElement>(null);
   const whole = useRef<HTMLDivElement>(null);
+  /** Not left to CSS, or the box would change its height before its place is kept. */
   const [short, setShort] = useState(shortHeight);
+  const text = useMemo(() => <Blocks blocks={blocks} />, [blocks]);
   const [isLong, setLong] = useState(false);
   const [isOpen, setOpen] = useState(false);
   const isCut = isLong && !isOpen;
@@ -107,7 +109,7 @@ export const Comment = memo(function Comment({ comment: { feed, host, language, 
         onClick={onClick}
       >
         <div ref={whole} className={cn(spaced, "py-4")}>
-          <ArticleContext value={context}><Blocks blocks={blocks} /></ArticleContext>
+          <ArticleContext value={context}>{text}</ArticleContext>
         </div>
       </div>
       {isLong && (

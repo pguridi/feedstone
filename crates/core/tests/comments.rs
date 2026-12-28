@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 const STORY: &str = "https://news.example/story";
 const TRUTH: &str = "On Monday the council voted to light the old lamp again, after a long argument about the price.";
+const OTHER: &str = "Nobody asked the birds, and they were there before all of us.";
 const COMMENT: &str = "I took that ferry as a child, and nobody told me that the light was gone.";
 
 impl TestStore {
@@ -232,8 +233,7 @@ fn a_feed_that_leads_elsewhere_is_silent_in_a_story_of_several() {
     let t = TestStore::new();
     let (blog, late) = (t.feed("blog"), t.feed("late"));
     let id = t.loaded(entry(blog, "blog.example", COMMENT));
-    let other = "Nobody asked the birds, and they were there before all of us.";
-    t.created(entry(late, "late.example", other));
+    t.created(entry(late, "late.example", OTHER));
     assert_eq!(t.says(id), said("blog", COMMENT));
 
     let mut item = entry(blog, "blog.example", COMMENT);
@@ -241,7 +241,7 @@ fn a_feed_that_leads_elsewhere_is_silent_in_a_story_of_several() {
     t.store.save_item(item).unwrap();
     assert_eq!(t.store.latest(10).unwrap().len(), 1);
     assert_eq!(plain_text(&t.article(id).blocks), TRUTH);
-    assert_eq!(t.says(id), said("late", other));
+    assert_eq!(t.says(id), said("late", OTHER));
 }
 
 #[test]
@@ -308,6 +308,7 @@ fn a_feed_with_any_address_at_home_shows_no_host() {
 #[test]
 fn a_shared_host_is_shown_with_the_owner_of_the_pages() {
     let long = format!("https://gitlab.com/{}", "a-".repeat(500));
+    let cut = format!("gitlab.com/{}a", "a-".repeat(31));
     for (followed, answered, expected) in [
         (
             "https://medium.com/feed/@evil",
@@ -347,40 +348,35 @@ fn a_shared_host_is_shown_with_the_owner_of_the_pages() {
             "https://storage.googleapis.com/a1b2c3d4e5f6a7b8c9d0e1",
             "storage.googleapis.com",
         ),
-        ("https://gitlab.com/feed", &long, ""),
+        ("https://gitlab.com/feed", &long, &cut),
     ] {
         let t = TestStore::new();
         let feed = t.store.add_feed(&url(followed), "Ana", None).unwrap();
         let mut item = entry(feed, "blog.example", COMMENT);
         item.origin = Some(url(answered));
         let id = t.loaded(item);
-        let host = t.comment(id).unwrap().host.unwrap();
-        if expected.is_empty() {
-            assert!(
-                host.starts_with("gitlab.com/a-a-") && host.len() < 100,
-                "{host}"
-            );
-        } else {
-            assert_eq!(host, expected);
-        }
+        assert_eq!(t.comment(id).unwrap().host.as_deref(), Some(expected));
         t.store.set_feed_private(feed, true).unwrap();
         assert_eq!(t.comment(id).unwrap().host, None);
     }
 }
 
+/// The feed is not the one whose article is shown, so nothing else needs it.
 #[test]
 fn damage_to_a_feed_costs_only_its_box() {
     for damage in [
-        "UPDATE feed SET url = 'no address'",
-        "UPDATE article_content SET blocks = 'x' WHERE source = 'feed'",
+        "UPDATE feed SET url = 'no address' WHERE url LIKE '%blog%'",
+        "UPDATE article_content SET blocks = 'x' WHERE blocks LIKE '%ferry%'",
+        "UPDATE article_content SET metadata = 'x' WHERE blocks LIKE '%ferry%'",
     ] {
         let t = TestStore::new();
-        let id = t.loaded(entry(t.feed("blog"), "blog.example", COMMENT));
+        let id = t.loaded(entry(t.feed("links"), "links.example", "The light returns"));
+        t.created(entry(t.feed("blog"), "blog.example", COMMENT));
+        assert_eq!(t.says(id), said("blog", COMMENT));
         t.change(damage);
-        let article = t
-            .store
-            .article(id)
-            .unwrap_or_else(|error| panic!("{damage}: {error}"));
+        let article = t.store.article(id);
+        let article = article.unwrap_or_else(|error| panic!("{damage}: {error}"));
+        assert_eq!(plain_text(&article.as_ref().unwrap().blocks), TRUTH);
         assert_eq!(article.unwrap().comment, None, "{damage}");
     }
 }
@@ -425,13 +421,12 @@ fn the_first_comment_of_a_followed_feed_is_shown() {
     let [links, blog, late] = ["links", "blog", "late"].map(|name| t.feed(name));
     let id = t.loaded(entry(links, "links.example", "The light returns"));
     t.created(entry(blog, "blog.example", COMMENT));
-    let other = "Nobody asked the birds, and they were there before all of us.";
-    t.created(entry(late, "late.example", other));
+    t.created(entry(late, "late.example", OTHER));
     assert_eq!(t.store.latest(10).unwrap().len(), 1);
     assert_eq!(t.says(id), said("blog", COMMENT));
 
     t.store.remove_feed(blog).unwrap();
-    assert_eq!(t.says(id), said("late", other), "a removed feed is silent");
+    assert_eq!(t.says(id), said("late", OTHER), "a removed feed is silent");
     t.store.restore_feed(blog).unwrap();
     assert_eq!(t.says(id), said("blog", COMMENT));
 }
@@ -459,9 +454,8 @@ fn a_removed_feed_speaks_only_in_a_saved_article_and_after_all_others() {
     t.store.set_saved(id, true).unwrap();
     assert_eq!(t.says(id), said("blog", COMMENT));
 
-    let other = "Nobody asked the birds, and they were there before all of us.";
-    t.created(entry(t.feed("late"), "late.example", other));
-    assert_eq!(t.says(id), said("late", other));
+    t.created(entry(t.feed("late"), "late.example", OTHER));
+    assert_eq!(t.says(id), said("late", OTHER));
 }
 
 /// The second feed of a newspaper is no commenter of its own story.
@@ -473,9 +467,8 @@ fn a_feed_of_the_site_of_the_story_gives_no_comment_in_a_story_of_several() {
     t.created(entry(t.feed("links"), "links.example", "The light returns"));
     assert_eq!(t.store.latest(10).unwrap().len(), 1);
     assert_eq!(t.comment(id), None);
-    let other = "Nobody asked the birds, and they were there before all of us.";
-    t.created(entry(t.feed("blog"), "blog.example", other));
-    assert_eq!(t.says(id), said("blog", other));
+    t.created(entry(t.feed("blog"), "blog.example", OTHER));
+    assert_eq!(t.says(id), said("blog", OTHER));
 }
 
 /// Each costs a comparison of two texts whenever the article is opened.

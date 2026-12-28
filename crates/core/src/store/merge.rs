@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::address::is_followed;
 use super::articles::{
-    ContentSource, feed_of, is_saved, leads_to_page, metadata, shows_page, update_lists, versions,
+    ContentSource, feed_of, leads_to_page, metadata, shows_page, update_lists, versions,
 };
 use super::feeds::address;
 use super::{Id, Link, StoreError, collect_readable, home, or_missing, readable, search, states};
@@ -193,6 +193,7 @@ pub(super) fn commenters(
     conn: &Connection,
     lead: Uuid,
     shown: &Shown,
+    is_saved: bool,
 ) -> rusqlite::Result<Vec<(Uuid, Url)>> {
     let members = members(conn, lead)?;
     let key = match members.len() {
@@ -210,10 +211,8 @@ pub(super) fn commenters(
             _ => removed.push(*member),
         }
     }
-    // Without its row for the lists, nobody knows whether it is saved.
-    let is_saved = readable(is_saved(conn, lead).optional())?.flatten();
-    if speaking.is_empty() || is_saved == Some(true) {
-        speaking.append(&mut removed);
+    if speaking.is_empty() || is_saved {
+        speaking.extend(removed);
     }
     let mut commenters = vec![];
     for member in speaking {
