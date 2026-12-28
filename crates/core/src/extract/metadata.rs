@@ -520,8 +520,14 @@ pub(crate) fn without_login(mut url: Url) -> Url {
     url
 }
 
-fn site(url: &Url) -> (&str, Option<u16>) {
+/// The host of a link. A dot at its end changes nothing.
+pub(crate) fn host_of(url: &Url) -> &str {
     let host = url.host_str().unwrap_or_default();
+    host.strip_suffix('.').unwrap_or(host)
+}
+
+fn site(url: &Url) -> (&str, Option<u16>) {
+    let host = host_of(url);
     (host.strip_prefix("www.").unwrap_or(host), url.port())
 }
 
@@ -582,11 +588,17 @@ pub(crate) fn same_owner(a: &Url, b: &Url) -> bool {
     same_site(a, b) && is_same_owner(site(a).0, a.path(), b.path())
 }
 
-/// The site that a link is on, without the rest of its address, which may be private. On a host that
-/// many people share, with the part of the path that names its owner.
+/// The site that a link is on, without its login or the rest of its address: they may be secret.
+/// On a host that many people share, with the part of the path that names its owner.
 pub(crate) fn site_of(url: &Url) -> Option<Url> {
     let owner = owner(site(url).0, url.path());
-    web_link(url, owner.as_deref().unwrap_or("/"))
+    feed_link(url, owner.as_deref().unwrap_or("/"))
+}
+
+/// Whether it is known whose pages are at a link: not on a host that many people share when the path does
+/// not say it, as for the snippets of GitLab.
+pub(crate) fn has_owner(url: &Url) -> bool {
+    owner(site(url).0, url.path()).is_some()
 }
 
 /// Whether a link leads to a part of a page, such as one comment, or to a page that only a script
@@ -1058,4 +1070,58 @@ fn disagree(declared: &str, detected: &str) -> bool {
     known
         .map(|lang| short_code(*lang))
         .is_some_and(|code| code != detected && !(close(code) && close(detected)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{same_site, site_of};
+
+    /// It is shown to the user, also for a feed whose address holds a secret.
+    #[test]
+    fn a_site_has_nothing_of_the_login_the_query_or_the_rest_of_the_path() {
+        for (address, expected) in [
+            ("https://medium.com/feed/@ana", "https://medium.com/@ana"),
+            ("https://gitlab.com/ana", "https://gitlab.com/ana"),
+            ("https://www.gitlab.com./ana", "https://www.gitlab.com./ana"),
+            (
+                "https://huggingface.co/datasets/ana",
+                "https://huggingface.co/ana",
+            ),
+            ("https://uni.example/~ana", "https://uni.example/~ana"),
+            ("https://uni.example/%7Eana", "https://uni.example/~ana"),
+            // Many people share this one, but the path does not say who.
+            ("https://gitlab.com/-", "https://gitlab.com/"),
+            // On any other host no part of the path is a name.
+            ("https://blog.example", "https://blog.example/"),
+            ("https://blog.example/secret", "https://blog.example/"),
+        ] {
+            let login = address.replace("https://", "https://secret:secret@");
+            for with_secret in [
+                address.to_owned(),
+                format!("{address}?token=secret"),
+                format!("{address}?secret"),
+                format!("{address}#secret"),
+                format!("{address}/secret/feed"),
+                format!("{address}//secret"),
+                login.clone(),
+                login.replace("secret:", ":"),
+                format!("{login}/secret?token=secret#secret"),
+            ] {
+                let site = site_of(&with_secret.parse().unwrap()).unwrap();
+                assert_eq!(site.as_str(), expected, "{with_secret}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_dot_at_the_end_of_a_host_changes_nothing() {
+        let [plain, dot, other] = [
+            "https://a.example/1",
+            "https://www.a.example./2",
+            "https://b.example./",
+        ]
+        .map(|url| url.parse().unwrap());
+        assert!(same_site(&plain, &dot));
+        assert!(!same_site(&dot, &other));
+    }
 }

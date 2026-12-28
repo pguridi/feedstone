@@ -351,7 +351,7 @@ impl Backend {
     /// article may have changed since the UI got it.
     pub fn open_link(&self, article: &str, number: usize, url: &str) -> Result<(), ErrorCode> {
         let article = self.article(article)?;
-        let links = Addresses::of(&article.blocks).links;
+        let links = Addresses::of(&article).links;
         self.open_same(links.get(number).copied(), url)
     }
 
@@ -394,7 +394,7 @@ impl Backend {
         // The store blocks.
         let src = spawn_blocking(move || {
             let article = store.article(article).ok()??;
-            let images = Addresses::of(&article.blocks).images;
+            let images = Addresses::of(&article).images;
             let src = images.get(number).copied();
             src.filter(|src| hash_of(src.as_str()) == hash).cloned()
         });

@@ -140,14 +140,14 @@ export function Reader({ articleId, actions, onBack }: Props) {
         shown?.(null);
         next?.(corner.current);
       },
-      keepPlace: (element, resize) => {
+      keepPlace: (element, resize, box = element) => {
         const scroller = surface.current!;
-        const before = element.getBoundingClientRect();
-        if (before.top >= edge()) return resize();
+        const before = box.getBoundingClientRect();
+        if (element.getBoundingClientRect().top >= edge() && before.bottom > edge()) return resize();
         // Read before: when the page gets shorter, the browser itself moves a place near its end.
         const place = scroller.scrollTop;
         flushSync(resize);
-        scroller.scrollTop = place + element.getBoundingClientRect().height - before.height;
+        scroller.scrollTop = place + box.getBoundingClientRect().height - before.height;
       },
     };
   }, [api, articleId, edge]);
