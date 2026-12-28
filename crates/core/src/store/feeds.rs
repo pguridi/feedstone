@@ -12,6 +12,7 @@ use rusqlite::{
 use url::Url;
 use uuid::Uuid;
 
+use super::address::is_followed;
 use super::{
     Id, Link, Store, StoreError, Time, collect_readable, is_spelling_of, not_found, or_missing,
     readable, search,
@@ -239,14 +240,30 @@ impl Store {
         Ok(())
     }
 
-    /// A private feed is left out of exports.
+    /// A private feed is left out of exports. That one is not private also holds for the removed
+    /// feeds with another spelling of its address: they would keep it out, and nobody sees them.
     pub fn set_feed_private(&self, id: Uuid, private: bool) -> Result<(), StoreError> {
-        self.change_subscription(
-            "UPDATE subscription SET
-                 private = ?3, updated_at = ?2, device_id = (SELECT id FROM device)
-             WHERE feed_id = ?1 AND deleted_at IS NULL",
-            params![Id(id), Time(Timestamp::now()), private],
-        )
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !is_followed(&tx, id)? {
+            return Err(StoreError::NotFound);
+        }
+        let mut feeds = match private {
+            true => vec![],
+            false => removed_spellings(&tx, id)?,
+        };
+        feeds.push(id);
+        let now = Time(Timestamp::now());
+        for feed in feeds {
+            tx.execute(
+                "UPDATE subscription SET
+                     private = ?3, updated_at = ?2, device_id = (SELECT id FROM device)
+                 WHERE feed_id = ?1",
+                params![Id(feed), now, private],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn set_feed_full_page(&self, id: Uuid, full_page: bool) -> Result<(), StoreError> {
@@ -441,6 +458,23 @@ pub(super) fn start_subscription(tx: &Transaction, feed: Uuid) -> rusqlite::Resu
         )?;
     }
     Ok(starts > 0)
+}
+
+/// The removed feeds whose address is another spelling of that of this feed, without those that are
+/// marked as not private already.
+fn removed_spellings(conn: &Connection, feed: Uuid) -> rusqlite::Result<Vec<Uuid>> {
+    let Some(own) = address(conn, feed)? else {
+        return Ok(vec![]);
+    };
+    let mut statement = conn.prepare_cached(
+        "SELECT feed.id, url FROM feed JOIN subscription ON feed_id = feed.id
+         WHERE deleted_at IS NOT NULL AND private IS NOT 0",
+    )?;
+    let removed = statement.query_map([], |row| {
+        let (Id(id), Link(url)) = (row.get(0)?, row.get(1)?);
+        Ok(is_spelling_of(&url, &own).then_some(id))
+    })?;
+    Ok(collect_readable(removed)?.0.into_iter().flatten().collect())
 }
 
 /// `Store::change_subscription` for code that has the connection already.

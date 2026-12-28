@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
-use url::Url;
+use url::{Host, Url};
 use uuid::Uuid;
 
 use super::feeds::{chosen_name, is_private, shown_site, start_subscription, title_of};
@@ -102,7 +102,7 @@ impl Store {
 
     /// All folders and feeds, and how many private feeds were left out: those that are private, those
     /// with another spelling of the address of a private one, though that one is removed, and those
-    /// at an IP address that is not public. After several imports it can
+    /// at home: see `is_at_home`. After several imports it can
     /// be more than fits into a file that `opml::read` takes. Nothing is left out for that, because
     /// other readers may take it: compare the length of what `opml::write` gives with
     /// `opml::MAX_FILE`.
@@ -115,7 +115,7 @@ impl Store {
         let mut private = PrivateAddresses::default();
         let feeds = statement.query_map([], |row| {
             let Link(url) = row.get("url")?;
-            if is_private(row, &url)? || url.host().is_some_and(|host| is_private_ip(&host)) {
+            if is_private(row, &url)? || is_at_home(&url) {
                 private.add(&url);
             }
             if !row.get::<_, bool>("is_followed")? {
@@ -408,6 +408,18 @@ fn where_it_went(
         place = parent.flatten().map(|Id(id)| id);
     }
     Ok(None)
+}
+
+/// Whether an address leads to this computer or the home network, as far as it tells without DNS: by
+/// an IP address that is not public, or by a name that never leads elsewhere.
+fn is_at_home(url: &Url) -> bool {
+    url.host().is_some_and(|host| match host {
+        Host::Domain(name) => {
+            let name = name.strip_suffix('.').unwrap_or(name);
+            name == "localhost" || name.ends_with(".localhost") || name.ends_with(".local")
+        }
+        ip => is_private_ip(&ip),
+    })
 }
 
 /// The addresses that an export must not have, by their `page_key`: that is equal for all spellings

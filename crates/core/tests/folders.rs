@@ -493,6 +493,71 @@ fn another_spelling_of_a_private_feed_is_private_in_an_export() {
     }
 }
 
+/// Only the user takes a mark away, and only from what nobody can see any more.
+#[test]
+fn a_feed_that_is_not_private_takes_the_mark_from_removed_spellings() {
+    let secret = "https://club.example/feed?token=x";
+    for (old, new) in [
+        ("http://club.example/feed", "https://club.example/feed"),
+        ("https://club.example/feed/", "https://club.example/feed"),
+        // These are private without a mark.
+        ("http://club.example/feed?token=x", secret),
+        (
+            "https://me:pw@club.example/feed",
+            "https://club.example/feed",
+        ),
+    ] {
+        let t = TestStore::new();
+        let add = |link: &str| t.store.add_feed(&url(link), "Club", None).unwrap();
+        let is_out = || t.store.export(false).unwrap() == (vec![], 1);
+        let removed = add(old);
+        t.store.set_feed_private(removed, true).unwrap();
+        let other = add("https://club.example/other");
+        t.store.set_feed_private(other, true).unwrap();
+        for feed in [removed, other] {
+            t.store.remove_feed(feed).unwrap();
+        }
+        let feed = add(new);
+        assert!(is_out());
+        // Neither an import nor a mark does it.
+        t.import(&format!("<outline text='Club' xmlUrl='{new}'/>"));
+        assert!(is_out());
+        t.store.set_feed_private(feed, true).unwrap();
+        assert!(is_out());
+        t.store.set_feed_private(feed, false).unwrap();
+        let (shared, left_out) = t.store.export(false).unwrap();
+        assert_eq!((shared.len(), left_out), (1, 0), "{old}");
+        // Another address keeps its mark.
+        add("https://club.example/other");
+        assert!(t.info(other).private);
+    }
+}
+
+#[test]
+fn a_followed_spelling_keeps_its_own_mark() {
+    let t = TestStore::new();
+    let (old, new) = ("http://club.example/feed", "https://club.example/feed");
+    let marked = t.store.add_feed(&url(old), "Old", None).unwrap();
+    t.store.set_feed_private(marked, true).unwrap();
+    let feed = t.store.add_feed(&url(new), "New", None).unwrap();
+    t.store.set_feed_private(feed, false).unwrap();
+    assert!(t.info(marked).private);
+    assert_eq!(t.store.export(false).unwrap(), (vec![], 2));
+    // The merge keeps it for the one that stays, whatever was chosen there.
+    t.store.settle_address(marked, &url(new)).unwrap();
+    assert!(t.info(feed).private);
+    assert_eq!(t.store.export(false).unwrap(), (vec![], 1));
+    // One word is then enough for both.
+    t.store.set_feed_private(feed, false).unwrap();
+    assert_eq!(t.store.export(false).unwrap().1, 0);
+    // A removed feed takes no word, and changes nothing elsewhere.
+    t.store.set_feed_private(feed, true).unwrap();
+    t.store.remove_feed(feed).unwrap();
+    is_not_found(t.store.set_feed_private(feed, false));
+    t.store.restore_feed(feed).unwrap();
+    assert!(t.info(feed).private);
+}
+
 #[test]
 fn a_private_feed_that_comes_back_is_private_still() {
     let link = url("https://a.example/feed");
@@ -539,7 +604,18 @@ fn an_address_at_home_is_in_no_export() {
         ("[::ffff:192.168.1.20]", false),
         ("1.1.1.1", true),
         ("[2606:4700::1111]", true),
+        ("localhost:3000", false),
+        ("LOCALHOST.", false),
+        ("app.localhost", false),
+        ("nas.local:8080", false),
+        ("nas.local.", false),
         ("home.example", true),
+        // Only DNS could tell.
+        ("nas.lan", true),
+        ("notlocalhost", true),
+        ("local", true),
+        ("local.example", true),
+        ("localhost.example", true),
     ] {
         let t = TestStore::new();
         let link = url(&format!("http://{host}/feed"));
