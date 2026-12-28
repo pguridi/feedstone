@@ -12,7 +12,7 @@ mod images;
 mod lists;
 mod merge;
 mod migrations;
-mod pictures;
+pub(crate) mod pictures;
 mod position;
 mod positions;
 mod replace;

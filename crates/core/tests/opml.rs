@@ -528,6 +528,7 @@ async fn a_private_address_is_added_but_not_fetched() {
         max_bytes: 1_000,
         etag: None,
         last_modified: None,
+        read: None,
     };
     let answer = Fetcher::new(Default::default()).get(request).await;
     assert_eq!(answer.err(), Some(FetchError::BlockedAddress));

@@ -30,6 +30,7 @@ use crate::store::{FeedError, FetchState, MONTH, Store, StoreError};
 use refresh::Errand;
 
 pub use look::{Look, LookEntry};
+pub(crate) use pace::Host;
 pub use pace::{Pace, Turn};
 pub use page::{load_full, needs_page};
 pub use refresh::{
@@ -105,7 +106,7 @@ async fn off_thread<T: Send + 'static, E: Send + 'static>(
 
 /// Runs work that blocks, after moving the other tasks of this thread to another one. A runtime
 /// with one thread has no other, so there they wait.
-fn blocking<T>(work: impl FnOnce() -> T) -> T {
+pub(crate) fn blocking<T>(work: impl FnOnce() -> T) -> T {
     match Handle::current().runtime_flavor() {
         RuntimeFlavor::MultiThread => block_in_place(work),
         _ => work(),
@@ -135,7 +136,7 @@ fn has_come(time: Option<Timestamp>, now: Timestamp, limit: Duration) -> bool {
 }
 
 /// For how long the server wants no more requests, because it has too much to do.
-fn wanted_pause(answer: &Response) -> Option<Duration> {
+fn wanted_pause<B>(answer: &Response<B>) -> Option<Duration> {
     answer
         .retry_after
         .filter(|_| matches!(answer.status, 429 | 503))

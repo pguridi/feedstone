@@ -128,6 +128,7 @@ fn request(path: &str, parameters: &[(&str, &str)]) -> Option<Request> {
         max_bytes: MAX_BYTES,
         etag: None,
         last_modified: None,
+        read: None,
     })
 }
 

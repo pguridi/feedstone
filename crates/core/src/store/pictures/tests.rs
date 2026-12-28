@@ -1072,6 +1072,29 @@ fn requests_that_start_together_do_not_pass_a_limit() {
     assert_eq!(started, 1);
 }
 
+/// So that a run need not try each job in vain.
+#[test]
+fn the_limit_that_is_full_has_a_name() {
+    let t = TestStore::new();
+    let feeds = feeds(30);
+    let is_full = |feed: Uuid, host| t.what_is_full(feed, host, MB).unwrap();
+    assert_eq!(is_full(feeds[0], Some("a.example")), None);
+    let start = |feed, host, most| t.start_request(feed, Some(host), most, now()).unwrap();
+    assert!(start(feeds[0], "a.example", 20 * MB).is_some());
+    assert_eq!(is_full(feeds[0], Some("b.example")), Some(Full::Feed));
+    assert_eq!(is_full(feeds[0], None), Some(Full::Feed));
+    for n in 0..999 {
+        assert!(start(feeds[1 + n % 17], "a.example", 0).is_some());
+    }
+    assert_eq!(is_full(feeds[20], Some("A.example.")), Some(Full::Host));
+    assert_eq!(is_full(feeds[20], Some("b.example")), None);
+    for feed in &feeds[18..27] {
+        assert!(start(*feed, "b.example", 20 * MB).is_some());
+    }
+    assert_eq!(is_full(feeds[29], Some("b.example")), Some(Full::Day));
+    assert_eq!(is_full(feeds[29], None), None, "an icon has room");
+}
+
 #[test]
 fn an_edited_entry_does_not_reset_the_limits() {
     let t = TestStore::new();

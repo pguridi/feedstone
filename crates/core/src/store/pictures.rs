@@ -1,9 +1,5 @@
 //! Icons of feeds and thumbnails of articles: whose they are, what is to be asked for, and the limits of a
 //! day. The small copies themselves are files: see `crate::pictures`.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the worker that uses it comes next")
-)]
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -109,6 +105,16 @@ pub(crate) enum Outcome {
     Nothing,
     /// A network error, a timeout, 429 or 5xx.
     Failed,
+}
+
+/// What had its share of a day.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Full {
+    Feed,
+    /// For all feeds.
+    Host,
+    /// All thumbnails together.
+    Day,
 }
 
 impl Store {
@@ -329,21 +335,7 @@ impl Store {
             .execute([Time(now)])?;
         let host = host.map(plain_host);
         let most = i64::try_from(most).unwrap_or(i64::MAX);
-        let (asked, loaded, all, of_host): (i64, i64, i64, i64) = tx
-            .prepare_cached(
-                "SELECT count(*) FILTER (WHERE feed_id = ?1),
-                     ifnull(sum(loaded) FILTER (WHERE feed_id = ?1), 0),
-                     ifnull(sum(loaded) FILTER (WHERE named IS NOT NULL), 0),
-                     count(*) FILTER (WHERE named = ?2 OR answered = ?2)
-                 FROM picture_request",
-            )?
-            .query_row(params![Id(feed), host], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-            })?;
-        let has_room = asked < FEED_REQUESTS
-            && loaded.saturating_add(most) <= FEED_BYTES
-            && (host.is_none()
-                || (all.saturating_add(most) <= ALL_BYTES && of_host < HOST_REQUESTS));
+        let has_room = full(&tx, feed, host.as_deref(), most)?.is_none();
         let request = match has_room {
             true => {
                 tx.prepare_cached(
@@ -357,6 +349,18 @@ impl Store {
         };
         tx.commit()?;
         Ok(request)
+    }
+
+    /// Which limit leaves no room for a request that `start_request` refused just now.
+    pub(crate) fn what_is_full(
+        &self,
+        feed: Uuid,
+        host: Option<&str>,
+        most: u64,
+    ) -> Result<Option<Full>, StoreError> {
+        let most = i64::try_from(most).unwrap_or(i64::MAX);
+        let host = host.map(plain_host);
+        Ok(full(&self.conn(), feed, host.as_deref(), most)?)
     }
 
     /// Writes down who answered and how much was read, also after a failure.
@@ -419,6 +423,40 @@ impl Store {
         tx.commit()?;
         Ok(left)
     }
+}
+
+/// The first limit of a day that leaves no room for a request that may load `most`. For an icon, without a
+/// `host`, only those of the feed count.
+fn full(
+    conn: &Connection,
+    feed: Uuid,
+    host: Option<&str>,
+    most: i64,
+) -> rusqlite::Result<Option<Full>> {
+    let (asked, loaded, all, of_host): (i64, i64, i64, i64) = conn
+        .prepare_cached(
+            "SELECT count(*) FILTER (WHERE feed_id = ?1),
+                 ifnull(sum(loaded) FILTER (WHERE feed_id = ?1), 0),
+                 ifnull(sum(loaded) FILTER (WHERE named IS NOT NULL), 0),
+                 count(*) FILTER (WHERE named = ?2 OR answered = ?2)
+             FROM picture_request",
+        )?
+        .query_row(params![Id(feed), host], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?;
+    Ok(
+        if asked >= FEED_REQUESTS || loaded.saturating_add(most) > FEED_BYTES {
+            Some(Full::Feed)
+        } else if host.is_none() {
+            None
+        } else if all.saturating_add(most) > ALL_BYTES {
+            Some(Full::Day)
+        } else if of_host >= HOST_REQUESTS {
+            Some(Full::Host)
+        } else {
+            None
+        },
+    )
 }
 
 /// All saved articles, with the others of their stories.

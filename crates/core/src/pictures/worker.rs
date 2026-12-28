@@ -1,1 +1,968 @@
 //! Fetches icons and pictures after a refresh, and keeps their small copies.
+//!
+//! One run does all that is due: icons first, then the pictures of articles. It asks each host with
+//! care, and a refresh goes first. A failure counts for a site only when somebody else answered
+//! meanwhile, because otherwise this computer may be offline.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs;
+use std::io;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use jiff::{SignedDuration, Timestamp};
+use sha2::{Digest, Sha256};
+use tokio::sync::Notify;
+use tokio::task::{JoinSet, spawn_blocking};
+use tokio::time::sleep_until;
+use url::Url;
+use uuid::Uuid;
+
+use super::find::{icon_links, picture_in_head};
+use super::small::{self, Small};
+use super::{FileKey, file_name};
+use crate::fetch::{FetchError, Fetcher, Request, Response};
+use crate::images::format::inspect;
+use crate::images::{Image, ImageError, remove_unknown, write};
+use crate::pipeline::{Host, Pace, blocking, is_paused};
+use crate::store::pictures::{From, Full, IconJob, Outcome, ThumbnailJob};
+use crate::store::{ContentSource, Store, StoreError};
+
+/// How many jobs run at a time, and how many while a refresh asks feeds. Each asks one after the other.
+const AT_ONCE: usize = 4;
+const IN_REFRESH: usize = 1;
+/// How many requests run at a time for each host.
+const FOR_HOST: usize = 2;
+/// For an icon, with the home page.
+const FOR_ICON: usize = 5;
+const MAX_PICTURE: usize = 1_000_000;
+const MAX_HEAD: usize = 512 * 1024;
+/// A usual one has 9 KB.
+const MAX_THUMBNAIL: usize = 40_000;
+/// About 450 MB.
+const MOST_THUMBNAILS: usize = 50_000;
+const KEPT_FOR: SignedDuration = SignedDuration::from_hours(30 * 24);
+/// The least time between two calls of `news`.
+const TELL: Duration = Duration::from_secs(10);
+
+/// When so many hosts in a row are silent, no other is asked until one answers.
+const SILENT: usize = 3;
+/// How long before a request an answer of somebody else may be to say that there was a network.
+const WITNESS: SignedDuration = SignedDuration::from_secs(60);
+/// No request takes so long, so the computer slept.
+const SLEPT: SignedDuration = SignedDuration::from_secs(90);
+
+/// The icons of feeds and the pictures of articles. An app has one.
+pub struct Pictures {
+    tools: Arc<Tools>,
+    calls: Mutex<Calls>,
+}
+
+struct Tools {
+    folder: PathBuf,
+    store: Arc<Store>,
+    /// Only for public addresses.
+    fetcher: Arc<Fetcher>,
+    pace: Arc<Pace>,
+    now: Box<dyn Fn() -> Timestamp + Send + Sync>,
+    /// `TELL`, but not in tests.
+    tell: Duration,
+}
+
+#[derive(Default)]
+struct Calls {
+    is_running: bool,
+    /// Whether there may be more to do since the jobs were listed.
+    is_called: bool,
+    last_news: Option<Instant>,
+    /// Hosts that were silent in the last run, when nobody could say whose fault it was.
+    doubted: HashSet<Host>,
+}
+
+impl Pictures {
+    /// `folder` is made when the first picture arrives. Nothing else may keep files there. `fetcher`
+    /// must reach no private address, because strangers choose what is asked.
+    pub fn new(
+        folder: PathBuf,
+        store: Arc<Store>,
+        fetcher: Arc<Fetcher>,
+        pace: Arc<Pace>,
+    ) -> Pictures {
+        Pictures {
+            tools: Arc::new(Tools {
+                folder,
+                store,
+                fetcher,
+                pace,
+                now: Box::new(Timestamp::now),
+                tell: TELL,
+            }),
+            calls: Mutex::default(),
+        }
+    }
+
+    /// Does all that waits, and looks for jobs again until a look starts no request. `news` is called
+    /// at most every 10 seconds when there are new pictures. A second call while one runs ends at once,
+    /// and the first one also does what came since. Nothing is asked while files cannot be written.
+    pub async fn work(&self, news: impl Fn()) -> Result<(), StoreError> {
+        let Some(mut running) = Running::start(self) else {
+            return Ok(());
+        };
+        let mut teller = Teller {
+            pictures: self,
+            news,
+            is_news: false,
+        };
+        loop {
+            let mut run = Run::new(self)?;
+            while run.look(&mut teller).await? {}
+            run.settle(true)?;
+            if teller.is_news {
+                sleep_until(teller.next().into()).await;
+                teller.tell();
+            }
+            match running.end() {
+                Some(again) => running = again,
+                None => return Ok(()),
+            }
+        }
+    }
+
+    /// A small copy. `None` when it is not there, or is not what we wrote. It blocks.
+    pub fn read(&self, file: FileKey) -> Option<Image> {
+        let bytes = fs::read(self.tools.path(file)).ok()?;
+        let is_whole = Sha256::digest(&bytes)[..] == file;
+        let (mime, _) = inspect(&bytes).filter(|_| is_whole)?;
+        let bytes = Arc::new(bytes);
+        Some(Image { mime, bytes })
+    }
+
+    /// Forgets what is too old or too much, and deletes the files that nobody names. Meant for once a
+    /// day. It blocks.
+    pub fn clean(&self, now: Timestamp) -> Result<(), ImageError> {
+        let store = &self.tools.store;
+        let left = store.expire_pictures(now - KEPT_FOR, MOST_THUMBNAILS)?;
+        Ok(remove_unknown(&self.tools.folder, left, now)?)
+    }
+
+    fn calls(&self) -> MutexGuard<'_, Calls> {
+        // Each change is whole before anything can panic.
+        self.calls.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Tools {
+    fn path(&self, file: FileKey) -> PathBuf {
+        self.folder.join(file_name(file))
+    }
+
+    /// Whether there is room on the disk for a few pictures. Otherwise others would be asked in vain,
+    /// after each refresh.
+    fn can_write(&self) -> bool {
+        let trial = self.folder.join(format!("{}.tmp", Uuid::now_v7()));
+        let write = || -> io::Result<()> {
+            fs::create_dir_all(&self.folder)?;
+            fs::write(&trial, [1; AT_ONCE * MAX_THUMBNAIL])
+        };
+        let can_write = write().is_ok();
+        let _ = fs::remove_file(&trial);
+        can_write
+    }
+}
+
+/// Lets the next call run when it ends, or is given up.
+struct Running<'a> {
+    pictures: &'a Pictures,
+    has_ended: bool,
+}
+
+impl<'a> Running<'a> {
+    /// `None` while another one runs, which is told.
+    fn start(pictures: &'a Pictures) -> Option<Self> {
+        let mut calls = pictures.calls();
+        calls.is_called = calls.is_running;
+        if calls.is_running {
+            return None;
+        }
+        calls.is_running = true;
+        let has_ended = false;
+        Some(Running {
+            pictures,
+            has_ended,
+        })
+    }
+
+    /// Ends, unless somebody called meanwhile. In one step, so that no call is lost.
+    fn end(mut self) -> Option<Self> {
+        let mut calls = self.pictures.calls();
+        if std::mem::take(&mut calls.is_called) {
+            drop(calls);
+            return Some(self);
+        }
+        calls.is_running = false;
+        drop(calls);
+        self.has_ended = true;
+        None
+    }
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        if !self.has_ended {
+            self.pictures.calls().is_running = false;
+        }
+    }
+}
+
+/// Tells the caller of new pictures, but not too often.
+struct Teller<'a, F> {
+    pictures: &'a Pictures,
+    news: F,
+    is_news: bool,
+}
+
+impl<F: Fn()> Teller<'_, F> {
+    /// When it may tell again.
+    fn next(&self) -> Instant {
+        let last = self.pictures.calls().last_news;
+        last.map_or_else(Instant::now, |last| last + self.pictures.tools.tell)
+    }
+
+    fn tell(&mut self) {
+        self.is_news = false;
+        self.pictures.calls().last_news = Some(Instant::now());
+        (self.news)();
+    }
+}
+
+#[derive(Clone)]
+enum Job {
+    Icon(IconJob),
+    Thumbnail(ThumbnailJob),
+}
+
+/// Tells one job from the others of a run.
+#[derive(PartialEq, Eq, Hash)]
+enum JobKey {
+    Icon(Uuid, Url),
+    Thumbnail {
+        article: Uuid,
+        of_page: bool,
+        asks_page: bool,
+        version: i64,
+    },
+}
+
+impl Job {
+    fn feed(&self) -> Uuid {
+        match self {
+            Job::Icon(job) => job.feed,
+            Job::Thumbnail(job) => job.feed,
+        }
+    }
+
+    fn key(&self) -> JobKey {
+        match self {
+            Job::Icon(job) => JobKey::Icon(job.feed, job.site.clone()),
+            Job::Thumbnail(job) => JobKey::Thumbnail {
+                article: job.article,
+                of_page: job.source == ContentSource::Page,
+                asks_page: matches!(job.from, From::Page(_)),
+                version: job.version,
+            },
+        }
+    }
+
+    /// The host that is asked first. `None` when there is nobody to ask.
+    fn first_host(&self) -> Option<Host> {
+        let first = match self {
+            Job::Icon(job) if job.offered.is_some() && (job.offered_first || job.no_pages) => {
+                job.offered.as_ref()
+            }
+            Job::Icon(job) => Some(&job.site).filter(|_| !job.no_pages),
+            Job::Thumbnail(job) => match &job.from {
+                From::Pictures(pictures) => pictures.first(),
+                From::Page(page) => Some(page),
+            },
+        };
+        first.map(Host::of)
+    }
+}
+
+/// How a job ended.
+enum Found {
+    Is(Outcome),
+    /// Somebody could not be asked now. The next run tries again.
+    PutOff,
+    Unreached(Unreached),
+}
+
+/// A host that did not answer, for which this computer may be the reason.
+#[derive(Clone)]
+struct Unreached {
+    host: Host,
+    start: Timestamp,
+    end: Timestamp,
+}
+
+/// Why a host did not answer.
+#[derive(Debug, PartialEq, Eq)]
+enum Fault {
+    Host,
+    /// There was a network a moment before.
+    Unclear,
+    /// This computer was offline, or slept.
+    Ours,
+}
+
+impl Unreached {
+    /// `last_answer` is when anybody outside answered.
+    fn fault(&self, last_answer: Option<Timestamp>) -> Fault {
+        let took = self.end.duration_since(self.start);
+        if took.is_negative() || took > SLEPT {
+            return Fault::Ours;
+        }
+        match last_answer.map(|at| at.duration_since(self.start)) {
+            Some(since) if !since.is_negative() => Fault::Host,
+            Some(since) if since >= -WITNESS => Fault::Unclear,
+            _ => Fault::Ours,
+        }
+    }
+}
+
+/// Does what is due, each job once.
+struct Run<'a> {
+    pictures: &'a Pictures,
+    room: Arc<Room>,
+    began: Timestamp,
+    tried: HashSet<JobKey>,
+    unreached: Vec<(Job, Unreached)>,
+    /// Whether the disk was found to have room.
+    can_write: bool,
+}
+
+impl<'a> Run<'a> {
+    fn new(pictures: &'a Pictures) -> Result<Self, StoreError> {
+        let (store, now) = (&pictures.tools.store, Timestamp::now());
+        // `Pace` forgets them when the app ends.
+        let paused = blocking(|| -> Result<HashSet<Host>, StoreError> {
+            let feeds = store.feeds()?.into_iter();
+            let paused = feeds.filter(|feed| {
+                let state = store.fetch_state(feed.id).unwrap_or_default();
+                is_paused(&state, now)
+            });
+            Ok(paused.map(|feed| Host::of(&feed.url)).collect())
+        })?;
+        Ok(Run {
+            room: Arc::new(Room {
+                pace: pictures.tools.pace.clone(),
+                paused,
+                asked: Mutex::default(),
+                changed: Notify::new(),
+            }),
+            began: pictures.tools.now(),
+            pictures,
+            tried: HashSet::new(),
+            unreached: vec![],
+            can_write: false,
+        })
+    }
+
+    /// Lists the jobs and does them. False when no request was started, or none may be.
+    async fn look(&mut self, teller: &mut Teller<'_, impl Fn()>) -> Result<bool, StoreError> {
+        let tools = self.pictures.tools.clone();
+        let before = self.room.asked().requests;
+        // From here on, a call may be about something that the lists do not have.
+        self.pictures.calls().is_called = false;
+        let icons = blocking(|| tools.store.icon_jobs(tools.now()))?;
+        self.do_all(icons.into_iter().map(Job::Icon), teller)
+            .await?;
+        if self.room.asked().is_over {
+            return Ok(false);
+        }
+        let thumbnails = blocking(|| tools.store.thumbnail_jobs(self.began, tools.now()))?;
+        let thumbnails = thumbnails.into_iter().map(Job::Thumbnail);
+        self.do_all(thumbnails, teller).await?;
+        let asked = self.room.asked();
+        Ok(!asked.is_over && asked.requests > before)
+    }
+
+    async fn do_all(
+        &mut self,
+        jobs: impl Iterator<Item = Job>,
+        teller: &mut Teller<'_, impl Fn()>,
+    ) -> Result<(), StoreError> {
+        let mut waiting: VecDeque<_> = jobs
+            .filter(|job| !self.tried.contains(&job.key()))
+            .map(|job| (job.first_host(), job))
+            .collect();
+        if waiting.is_empty() {
+            return Ok(());
+        }
+        if !self.can_write {
+            self.can_write = blocking(|| self.pictures.tools.can_write());
+            if !self.can_write {
+                self.room.stop();
+                return Ok(());
+            }
+        }
+        let mut running = JoinSet::new();
+        loop {
+            while running.len() < self.most()
+                && let Some((job, place)) = blocking(|| self.next(&mut waiting))?
+            {
+                let asker = Asker {
+                    tools: self.pictures.tools.clone(),
+                    room: self.room.clone(),
+                    feed: job.feed(),
+                    is_icon: matches!(job, Job::Icon(_)),
+                    place,
+                    tried: vec![],
+                };
+                running.spawn(async move {
+                    let found = asker.find(&job).await;
+                    (job, found)
+                });
+            }
+            if running.is_empty() {
+                // Nobody is left who could show that there is a network.
+                if self.is_silent() {
+                    self.room.stop();
+                }
+                return Ok(());
+            }
+            tokio::select! {
+                ended = running.join_next() => {
+                    // After a panic the job counts as tried, and the next run has it again.
+                    if let Some(Ok((job, found))) = ended {
+                        blocking(|| self.end(job, found, teller))?;
+                    }
+                }
+                () = sleep_until(teller.next().into()), if teller.is_news => teller.tell(),
+            }
+            if let Some(error) = self.room.asked().error.take() {
+                return Err(error);
+            }
+        }
+    }
+
+    /// How many jobs may run now.
+    fn most(&self) -> usize {
+        if self.is_silent() {
+            0
+        } else if self.pictures.tools.pace.is_refreshing() {
+            IN_REFRESH
+        } else {
+            AT_ONCE
+        }
+    }
+
+    /// Whether so many hosts are silent that this computer may be offline.
+    fn is_silent(&self) -> bool {
+        let hosts = self.unreached.iter().map(|(_, unreached)| &unreached.host);
+        hosts.collect::<HashSet<_>>().len() >= SILENT
+    }
+
+    /// The first job whose host is free, with its place there. Leaves out those that cannot be done in
+    /// this run.
+    fn next(
+        &mut self,
+        waiting: &mut VecDeque<(Option<Host>, Job)>,
+    ) -> Result<Option<(Job, Option<Place>)>, StoreError> {
+        let store = &self.pictures.tools.store;
+        // New feeds get their icon before that, and the user may turn off the pictures at any time.
+        let is_thumbnail = matches!(waiting.front(), Some((_, Job::Thumbnail(_))));
+        if self.room.asked().is_over
+            || is_thumbnail && (self.pictures.calls().is_called || !store.settings()?.list_pictures)
+        {
+            waiting.clear();
+        }
+        let mut at = 0;
+        while let Some((host, job)) = waiting.get(at) {
+            let is_icon = matches!(job, Job::Icon(_));
+            let place = match host {
+                None => None,
+                Some(host) => match self.room.place(host, job.feed(), is_icon) {
+                    Ok(place) => Some(place),
+                    Err(Closed::Now) => {
+                        at += 1;
+                        continue;
+                    }
+                    Err(Closed::ForRun) => {
+                        waiting.remove(at);
+                        continue;
+                    }
+                },
+            };
+            let Some((_, job)) = waiting.remove(at) else {
+                break;
+            };
+            // The user may have left the feed since the list was made.
+            if store.follows(job.feed())? {
+                self.tried.insert(job.key());
+                return Ok(Some((job, place)));
+            }
+        }
+        Ok(None)
+    }
+
+    fn end(
+        &mut self,
+        job: Job,
+        found: Found,
+        teller: &mut Teller<'_, impl Fn()>,
+    ) -> Result<(), StoreError> {
+        match found {
+            Found::Is(outcome) => {
+                self.save(&job, &outcome)?;
+                teller.is_news |= matches!(outcome, Outcome::Made { .. });
+            }
+            Found::PutOff => {}
+            Found::Unreached(unreached) => self.unreached.push((job, unreached)),
+        }
+        self.settle(false)
+    }
+
+    fn save(&self, job: &Job, outcome: &Outcome) -> Result<(), StoreError> {
+        let Tools { store, now, .. } = &*self.pictures.tools;
+        match job {
+            Job::Icon(job) => store.save_icon(job, outcome, now()),
+            Job::Thumbnail(job) => store.save_thumbnail(job, outcome, now()),
+        }
+    }
+
+    /// Counts the failures of hosts that did not answer while others did. At the end of the run, one that
+    /// nobody can explain counts when the last run had the same: a dead site may be all that is due.
+    fn settle(&mut self, is_end: bool) -> Result<(), StoreError> {
+        let last_answer = self.pictures.tools.pace.last_answer();
+        for (job, unreached) in std::mem::take(&mut self.unreached) {
+            let counts = match unreached.fault(last_answer) {
+                Fault::Host => true,
+                _ if !is_end => {
+                    self.unreached.push((job, unreached));
+                    continue;
+                }
+                Fault::Unclear => self.pictures.calls().doubted.contains(&unreached.host),
+                Fault::Ours => continue,
+            };
+            if counts {
+                self.pictures.calls().doubted.remove(&unreached.host);
+                self.save(&job, &Outcome::Failed)?;
+            } else {
+                self.pictures.calls().doubted.insert(unreached.host);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Tools {
+    fn now(&self) -> Timestamp {
+        (self.now)()
+    }
+}
+
+/// Who may be asked in a run.
+struct Room {
+    pace: Arc<Pace>,
+    /// The hosts of feeds whose servers wanted a pause, maybe before the app started.
+    paused: HashSet<Host>,
+    asked: Mutex<Asked>,
+    /// Told whenever somebody who waits may have a place now.
+    changed: Notify,
+}
+
+#[derive(Default)]
+struct Asked {
+    hosts: HashMap<Host, HostState>,
+    /// What has no room left for today.
+    full_feeds: HashSet<Uuid>,
+    full_hosts: HashSet<Host>,
+    is_day_full: bool,
+    /// How many requests were started.
+    requests: usize,
+    /// Whether no more may be started.
+    is_over: bool,
+    error: Option<StoreError>,
+}
+
+#[derive(Default)]
+struct HostState {
+    running: usize,
+    /// Until then one request must do, so that a broken server gets no more.
+    has_answered: bool,
+    is_broken: bool,
+}
+
+/// Why a host cannot be asked.
+enum Closed {
+    Now,
+    ForRun,
+}
+
+/// Holds one of the places of a host until it is dropped.
+struct Place {
+    room: Arc<Room>,
+    host: Host,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        if let Some(host) = self.room.asked().hosts.get_mut(&self.host) {
+            host.running -= 1;
+        }
+        self.room.changed.notify_waiters();
+    }
+}
+
+impl Room {
+    fn asked(&self) -> MutexGuard<'_, Asked> {
+        self.asked.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn stop(&self) {
+        self.asked().is_over = true;
+        self.changed.notify_waiters();
+    }
+
+    /// Ends the run with an error of the database.
+    fn fail(&self, error: StoreError) {
+        self.asked().error.get_or_insert(error);
+        self.stop();
+    }
+
+    fn place(self: &Arc<Self>, host: &Host, feed: Uuid, is_icon: bool) -> Result<Place, Closed> {
+        let mut asked = self.asked();
+        let is_full = asked.full_feeds.contains(&feed)
+            || !is_icon && (asked.is_day_full || asked.full_hosts.contains(host));
+        if asked.is_over
+            || is_full
+            || self.paused.contains(host)
+            || self.pace.is_host_paused(host, None)
+            || asked.hosts.get(host).is_some_and(|host| host.is_broken)
+        {
+            return Err(Closed::ForRun);
+        }
+        let state = asked.hosts.entry(host.clone()).or_default();
+        if state.running >= if state.has_answered { FOR_HOST } else { 1 } {
+            return Err(Closed::Now);
+        }
+        state.running += 1;
+        Ok(Place {
+            room: self.clone(),
+            host: host.clone(),
+        })
+    }
+
+    /// Waits for a place. `None` when there is none in this run.
+    async fn wait(self: &Arc<Self>, host: &Host, feed: Uuid, is_icon: bool) -> Option<Place> {
+        loop {
+            let mut changed = std::pin::pin!(self.changed.notified());
+            // Before looking, so that no change is missed.
+            changed.as_mut().enable();
+            match self.place(host, feed, is_icon) {
+                Ok(place) => return Some(place),
+                Err(Closed::ForRun) => return None,
+                Err(Closed::Now) => changed.await,
+            }
+        }
+    }
+
+    fn heard(&self, host: &Host, is_broken: bool) {
+        let mut asked = self.asked();
+        let state = asked.hosts.entry(host.clone()).or_default();
+        state.is_broken |= is_broken;
+        state.has_answered |= !is_broken;
+    }
+}
+
+/// Why an address gave nothing.
+enum Miss {
+    /// Whoever answered has nothing that can be used.
+    Nothing,
+    /// The server has a problem.
+    Failed,
+    Unreached(Unreached),
+    /// It was not asked, or its picture could not be kept.
+    PutOff,
+}
+
+/// What went wrong in a job.
+#[derive(Default)]
+struct Misses {
+    has_failed: bool,
+    unreached: Option<Unreached>,
+    is_put_off: bool,
+}
+
+impl Misses {
+    fn add(&mut self, miss: Miss) {
+        match miss {
+            Miss::Nothing => {}
+            Miss::Failed => self.has_failed = true,
+            Miss::Unreached(unreached) => self.unreached = Some(unreached),
+            Miss::PutOff => self.is_put_off = true,
+        }
+    }
+
+    fn end(self) -> Found {
+        match self.unreached {
+            _ if self.has_failed => Found::Is(Outcome::Failed),
+            Some(unreached) => Found::Unreached(unreached),
+            None if self.is_put_off => Found::PutOff,
+            None => Found::Is(Outcome::Nothing),
+        }
+    }
+}
+
+type Make = fn(&[u8]) -> Option<Small>;
+
+/// Does one job.
+struct Asker {
+    tools: Arc<Tools>,
+    room: Arc<Room>,
+    feed: Uuid,
+    is_icon: bool,
+    /// For the first request.
+    place: Option<Place>,
+    /// The pictures that were asked for.
+    tried: Vec<Url>,
+}
+
+impl Asker {
+    async fn find(mut self, job: &Job) -> Found {
+        let mut misses = Misses::default();
+        let made = match job {
+            Job::Icon(job) => self.icon(job, &mut misses).await,
+            Job::Thumbnail(job) => match &job.from {
+                From::Pictures(pictures) => {
+                    let pictures = pictures.iter();
+                    self.first(pictures, kept_thumbnail, &mut misses).await
+                }
+                From::Page(page) => match self.picture_of_page(job.article, page).await {
+                    Ok(picture) => {
+                        let pictures = picture.iter();
+                        self.first(pictures, kept_thumbnail, &mut misses).await
+                    }
+                    Err(miss) => {
+                        misses.add(miss);
+                        None
+                    }
+                },
+            },
+        };
+        made.map_or_else(|| misses.end(), Found::Is)
+    }
+
+    async fn icon(&mut self, job: &IconJob, misses: &mut Misses) -> Option<Outcome> {
+        let offered = job.offered.iter();
+        if job.offered_first
+            && let Some(made) = self.first(offered.clone(), small::icon, misses).await
+        {
+            return Some(made);
+        }
+        if !job.no_pages {
+            let links = match self.head(&job.site).await {
+                Ok(page) => off_thread(move || icon_links(&page.body, &page.final_url)).await,
+                Err(Miss::Nothing) => Some(icon_links("", &job.site)),
+                Err(miss) => {
+                    misses.add(miss);
+                    None
+                }
+            };
+            let links = links.unwrap_or_default();
+            let most = FOR_ICON - 1 - offered.len();
+            let links = links.iter().take(most);
+            if let Some(made) = self.first(links, small::icon, misses).await {
+                return Some(made);
+            }
+        }
+        self.first(offered, square_icon, misses).await
+    }
+
+    /// The picture that a page names in its head. An error when nobody may use it.
+    async fn picture_of_page(&mut self, article: Uuid, page: &Url) -> Result<Option<Url>, Miss> {
+        let page = self.head(page).await?;
+        let store = &self.tools.store;
+        let is_own = blocking(|| store.is_own_page(article, &page.final_url));
+        let is_own = is_own.map_err(|error| self.fail(error))?;
+        if !is_own || !page.is_html() {
+            return Err(Miss::Nothing);
+        }
+        let found = off_thread(move || picture_in_head(&page.body, &page.final_url));
+        Ok(found.await.flatten())
+    }
+
+    /// The small copy of the first of these that can be used.
+    async fn first(
+        &mut self,
+        pictures: impl Iterator<Item = &Url>,
+        make: Make,
+        misses: &mut Misses,
+    ) -> Option<Outcome> {
+        for address in pictures {
+            if self.tried.contains(address) {
+                continue;
+            }
+            self.tried.push(address.clone());
+            match self.picture(address, make).await {
+                Ok(file) => {
+                    let address = address.clone();
+                    return Some(Outcome::Made { address, file });
+                }
+                Err(miss) => misses.add(miss),
+            }
+        }
+        None
+    }
+
+    async fn picture(&mut self, address: &Url, make: Make) -> Result<FileKey, Miss> {
+        let fetcher = self.tools.fetcher.clone();
+        let answer = self.ask(address, false, MAX_PICTURE, |request| async move {
+            fetcher.get_bytes(request).await
+        });
+        let bytes = answer.await?.body;
+        let tools = self.tools.clone();
+        let made = off_thread(move || {
+            let Some(small) = make(&bytes) else {
+                return Ok(None);
+            };
+            // Also when it is there: `clean` may be about to delete an old file.
+            write(&tools.path(small.file), &small.bytes)?;
+            Ok::<_, io::Error>(Some(small.file))
+        });
+        // A decoder that panics met a broken picture.
+        match made.await.unwrap_or(Ok(None)) {
+            Ok(file) => file.ok_or(Miss::Nothing),
+            Err(_) => {
+                self.room.stop();
+                Err(Miss::PutOff)
+            }
+        }
+    }
+
+    async fn head(&mut self, page: &Url) -> Result<Response, Miss> {
+        let fetcher = self.tools.fetcher.clone();
+        let answer = self.ask(page, true, MAX_HEAD, |request| async move {
+            fetcher.get_head(request).await
+        });
+        answer.await
+    }
+
+    /// Asks once all limits allow it, and writes down what it cost.
+    async fn ask<B, F: Future<Output = Result<Response<B>, FetchError>>>(
+        &mut self,
+        url: &Url,
+        is_page: bool,
+        max_bytes: usize,
+        get: impl FnOnce(Request) -> F,
+    ) -> Result<Response<B>, Miss> {
+        let host = Host::of(url);
+        let place = match self.place.take().filter(|place| place.host == host) {
+            Some(place) => place,
+            None => {
+                let place = self.room.wait(&host, self.feed, self.is_icon).await;
+                place.ok_or(Miss::PutOff)?
+            }
+        };
+        let Tools { store, pace, .. } = &*self.tools;
+        let _turn = match is_page {
+            true => Some(pace.turn_in_background(url).await),
+            false => None,
+        };
+        // It may have said so while this waited.
+        if pace.is_paused(url, None) {
+            return Err(Miss::PutOff);
+        }
+        let counted = blocking(|| self.start(url, max_bytes as u64));
+        let counted = counted.map_err(|error| self.fail(error))?;
+        let Some(counted) = counted else {
+            return Err(Miss::PutOff);
+        };
+        self.room.asked().requests += 1;
+        let read = Arc::new(AtomicU64::new(0));
+        let request = Request {
+            url: url.clone(),
+            max_bytes,
+            etag: None,
+            last_modified: None,
+            read: Some(read.clone()),
+        };
+        let (began, start) = (Instant::now(), Timestamp::now());
+        let answer = get(request).await;
+        let answered = answer.as_ref().ok();
+        let answered = answered.and_then(|answer| answer.final_url.host_str());
+        blocking(|| store.end_request(counted, answered, read.load(Ordering::Relaxed)))
+            .map_err(|error| self.fail(error))?;
+        let answer = match answer {
+            Ok(answer) => {
+                pace.heard(url, &answer, began);
+                pace.heard_from_outside();
+                match answer.status {
+                    200..=299 => Ok(answer),
+                    429 | 500.. => Err(Miss::Failed),
+                    _ => Err(Miss::Nothing),
+                }
+            }
+            Err(FetchError::Network | FetchError::Timeout) => Err(Miss::Unreached(Unreached {
+                host: host.clone(),
+                start,
+                end: Timestamp::now(),
+            })),
+            Err(_) => Err(Miss::Nothing),
+        };
+        let is_broken = matches!(answer, Err(Miss::Failed | Miss::Unreached(_)));
+        self.room.heard(&host, is_broken);
+        drop(place);
+        answer
+    }
+
+    /// Writes the request down, or notes what is full.
+    fn start(&self, url: &Url, most: u64) -> Result<Option<i64>, StoreError> {
+        let (store, now) = (&self.tools.store, self.tools.now());
+        let host = url.host_str().filter(|_| !self.is_icon);
+        let request = store.start_request(self.feed, host, most, now)?;
+        if request.is_none() {
+            let full = store.what_is_full(self.feed, host, most)?;
+            let mut asked = self.room.asked();
+            match full {
+                Some(Full::Feed) => {
+                    asked.full_feeds.insert(self.feed);
+                }
+                Some(Full::Host) => {
+                    asked.full_hosts.insert(Host::of(url));
+                }
+                Some(Full::Day) => asked.is_day_full = true,
+                None => {}
+            }
+        }
+        Ok(request)
+    }
+
+    fn fail(&self, error: StoreError) -> Miss {
+        self.room.fail(error);
+        Miss::PutOff
+    }
+}
+
+/// Reads outside content on another thread. `None` when that panics.
+async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    spawn_blocking(work).await.ok()
+}
+
+fn kept_thumbnail(bytes: &[u8]) -> Option<Small> {
+    small::thumbnail(bytes).filter(|small| small.bytes.len() <= MAX_THUMBNAIL)
+}
+
+/// What a feed names is often a wide logo with letters, which nobody can read when it is small.
+fn square_icon(bytes: &[u8]) -> Option<Small> {
+    let (_, (width, height)) = inspect(bytes)?;
+    let (longer, shorter) = (u64::from(width.max(height)), u64::from(width.min(height)));
+    // The sides differ by at most a quarter.
+    (longer * 3 <= shorter * 4).then(|| small::icon(bytes))?
+}
+
+#[cfg(test)]
+mod tests;

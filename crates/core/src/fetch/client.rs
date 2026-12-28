@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::error::Error;
 use std::net::SocketAddr;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -98,6 +99,12 @@ impl Fetcher {
         }
     }
 
+    /// Whether it may contact a server on a private network, so that an answer does not show that there
+    /// is a network outside.
+    pub(crate) fn reaches_home(&self) -> bool {
+        !self.allowed_private_hosts.is_empty()
+    }
+
     /// Fetches text. It is always UTF-8, even when it still declares another encoding.
     ///
     /// It can be up to three times `max_bytes` long, because the limit is applied before
@@ -136,7 +143,7 @@ impl Fetcher {
             let (url, response) = self
                 .follow(&self.texts, &req.url, MAX_REDIRECTS, add)
                 .await?;
-            read(url, response, req.max_bytes, only_head).await
+            read(url, response, &req, only_head).await
         };
         tokio::time::timeout(self.timeout, fetch)
             .await
@@ -301,6 +308,29 @@ impl Fetcher {
     }
 }
 
+/// Leads every name to one server, whatever the scheme or the port, for tests of what only happens at
+/// public addresses. An address that is an IP is refused as ever.
+#[cfg(test)]
+impl Fetcher {
+    pub(crate) fn leading_to(server: SocketAddr, timeout: Duration) -> Fetcher {
+        struct To(SocketAddr);
+        impl Resolve for To {
+            fn resolve(&self, _: Name) -> Resolving {
+                let server = self.0;
+                Box::pin(async move { Ok(Box::new(std::iter::once(server)) as Addrs) })
+            }
+        }
+        Fetcher {
+            timeout,
+            texts: Clients {
+                public: client().dns_resolver(To(server)).build().unwrap(),
+                unrestricted: client().build().unwrap(),
+            },
+            ..Fetcher::new(HashSet::new())
+        }
+    }
+}
+
 /// The settings both clients share.
 fn client() -> ClientBuilder {
     Client::builder()
@@ -385,9 +415,10 @@ fn head_end(body: &[u8], from: usize) -> Option<usize> {
 async fn read(
     mut final_url: Url,
     mut response: reqwest::Response,
-    max_bytes: usize,
+    req: &Request,
     only_head: bool,
 ) -> Result<Response<Vec<u8>>, FetchError> {
+    let max_bytes = req.max_bytes;
     let mut body = Vec::new();
     if response.status().is_success() {
         // The client removes this header when it decompresses, so what is left was not decoded.
@@ -401,6 +432,9 @@ async fn read(
         }
         // Chunks arrive decompressed, so a small file that expands is stopped too.
         while let Some(chunk) = response.chunk().await.map_err(fetch_error)? {
+            if let Some(read) = &req.read {
+                read.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+            }
             let room = max_bytes - body.len();
             if !only_head && chunk.len() > room {
                 return Err(FetchError::TooLarge);
@@ -649,7 +683,7 @@ fn split_before(text: &str, matches: impl Fn(char) -> bool) -> (&str, &str) {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
@@ -761,6 +795,7 @@ mod tests {
             max_bytes: 10,
             etag: None,
             last_modified: None,
+            read: None,
         }
     }
 
