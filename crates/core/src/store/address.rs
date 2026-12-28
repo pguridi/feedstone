@@ -8,12 +8,12 @@ use url::Url;
 use uuid::Uuid;
 
 use super::feeds::address;
-use super::{Id, Store, StoreError, Time, collect_readable, or_missing, search};
+use super::{Id, Store, StoreError, Time, collect_readable, merge, or_missing, search};
 use crate::fetch::is_web;
 
 impl Store {
     /// The feed answered from another spelling of its address. Gives the feed that has it now: this
-    /// one, or one that the user follows too, which gets all that this one has: see `merge`.
+    /// one, or one that the user follows too, which gets all that this one has: see `merge_feeds`.
     pub fn settle_address(&self, id: Uuid, answered: &Url) -> Result<Uuid, StoreError> {
         let mut conn = self.conn();
         // Nearly every feed answers from its own address, so this is asked before a transaction.
@@ -34,7 +34,7 @@ impl Store {
             .optional()?;
         let settled = match other {
             Some(Id(other)) if is_followed(&tx, other)? => {
-                merge(&tx, id, other)?;
+                merge_feeds(&tx, id, other)?;
                 other
             }
             // A feed that was removed gives its address away: the articles, and what the user read,
@@ -121,7 +121,7 @@ fn swap_addresses(tx: &Transaction, feed: Uuid, other: Uuid) -> rusqlite::Result
 /// Gives `other` what `feed` has, and unsubscribes from `feed`. What was chosen for `other` stays.
 /// What never was comes from `feed`, and one of the two is enough for "important", "private" and
 /// "full page".
-fn merge(tx: &Transaction, feed: Uuid, other: Uuid) -> Result<(), StoreError> {
+fn merge_feeds(tx: &Transaction, feed: Uuid, other: Uuid) -> Result<(), StoreError> {
     let now = Time(Timestamp::now());
     // With two values, `max` and `min` are null when one of them is. Without `added_at`, a feed is
     // from before that was stored.
@@ -146,7 +146,7 @@ fn merge(tx: &Transaction, feed: Uuid, other: Uuid) -> Result<(), StoreError> {
         params![Id(feed), Id(other)],
     )?;
     move_places(tx, feed, other, &now)?;
-    move_articles(tx, feed, other, &now)?;
+    move_articles(tx, feed, other)?;
     tx.execute(
         "UPDATE subscription SET
              deleted_at = ?2, updated_at = ?2, device_id = (SELECT id FROM device)
@@ -160,33 +160,22 @@ fn merge(tx: &Transaction, feed: Uuid, other: Uuid) -> Result<(), StoreError> {
 /// Moves the articles, with what the user did to them. Where `other` has the same story, its article
 /// gets that instead. The old one stays behind then, and also in doubt, with nothing carried over:
 /// what was saved is still in Saved.
-fn move_articles(tx: &Transaction, feed: Uuid, other: Uuid, now: &Time) -> rusqlite::Result<()> {
+fn move_articles(tx: &Transaction, feed: Uuid, other: Uuid) -> Result<(), StoreError> {
     let (olds, news) = (entries(tx, feed)?, entries(tx, other)?);
     let known = same_stories(&olds, &news);
-    let mut copy_state = tx.prepare(
-        "INSERT INTO item_state (
-             id, article_id, read_at, done_at, saved_at, updated_at, device_id
-         )
-         SELECT ?1, ?3, read_at, done_at, saved_at, ?4, (SELECT id FROM device)
-         FROM item_state WHERE article_id = ?2 AND deleted_at IS NULL
-         ON CONFLICT (article_id) DO UPDATE SET
-             read_at = coalesce(read_at, excluded.read_at),
-             done_at = coalesce(done_at, excluded.done_at),
-             saved_at = coalesce(saved_at, excluded.saved_at),
-             updated_at = excluded.updated_at,
-             device_id = excluded.device_id,
-             deleted_at = NULL",
-    )?;
     for (old, new) in &known {
         if let Some(new) = new {
-            copy_state.execute(params![Id(Uuid::now_v7()), Id(*old), Id(*new), now])?;
+            merge::replace(tx, feed, *old, *new)?;
         }
+        merge::stay_alone(tx, *old)?;
     }
     let mut move_item = tx.prepare("UPDATE item SET feed_id = ?2 WHERE id = ?1")?;
+    let mut moved = vec![];
     for old in olds.iter().filter(|old| !known.contains_key(&old.article)) {
         move_item.execute(params![old.row, Id(other)])?;
+        moved.push(old.article);
     }
-    Ok(())
+    merge::place(tx, other, &moved)
 }
 
 /// What tells an item of a feed from the others. An article can have several, because feeds change

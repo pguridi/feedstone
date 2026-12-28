@@ -1911,6 +1911,242 @@ fn a_pick_stays_with_the_story() {
     assert_eq!(t.picks(), [(story, TODAY.to_string())]);
 }
 
+/// Or the edit would count again when the story grows, and take back what the user did with all of it.
+#[test]
+fn an_edit_that_ended_in_the_same_story_is_forgotten() {
+    for goes_back in [true, false] {
+        let t = TestStore::new();
+        let [evil, talk, late] = ["evil", "talk", "late"].map(|name| t.feed(name));
+        let id = t.created(moving(evil, STORY));
+        let other = t.created(named(entry(talk, "talk.example", STORY), "one", "Talk"));
+        let end = if goes_back {
+            t.crash_before_placing(moving(evil, &news_link(1)));
+            STORY.to_owned()
+        } else {
+            // Both feeds took the short link, and core followed it, so the two stay together.
+            let short = "https://short.example/1";
+            t.crash_before_placing(moving(evil, short));
+            t.crash_before_placing(named(entry(talk, "talk.example", short), "one", "Talk"));
+            t.load(id, &news_link(1), "The page");
+            news_link(1)
+        };
+        if goes_back {
+            t.store.save_item(moving(evil, STORY)).unwrap();
+        }
+        assert!(!t.store.catch_up(200).unwrap());
+        assert_eq!(t.article(other).id, id, "one story");
+        t.store.mark_read(id).unwrap();
+        t.store.set_done(id, true).unwrap();
+
+        t.created(entry(late, "late.example", &end));
+        let card = t.only_card();
+        assert_eq!(
+            (card.feeds.len(), card.read, card.done),
+            (3, true, true),
+            "{goes_back}"
+        );
+    }
+}
+
+// Two addresses of one feed
+
+/// The feed that goes, and the one that stays.
+fn two_addresses(t: &TestStore) -> [Uuid; 2] {
+    ["http", "https"].map(|scheme| {
+        let link = url(&format!("{scheme}://a.example/feed"));
+        t.store.add_feed(&link, "A", None).unwrap()
+    })
+}
+
+fn settle(t: &TestStore, [old, new]: [Uuid; 2]) {
+    let settled = t.store.settle_address(old, &url("https://a.example/feed"));
+    assert_eq!(settled.unwrap(), new);
+}
+
+/// An entry of either address, which the ID and the title tell apart from others.
+fn post(feed: Uuid, key: &str, link: &str) -> NewItem {
+    named(entry(feed, "a.example", link), key, key)
+}
+
+/// Read, done, saved or picked.
+fn is_untouched(t: &TestStore, article: Uuid) -> bool {
+    let sql = "SELECT 1 FROM item_state
+        WHERE article_id = ?1 AND coalesce(read_at, done_at, saved_at) IS NOT NULL";
+    let has_state = t.sql().prepare(sql).unwrap().exists([article.as_bytes()]);
+    !has_state.unwrap() && t.picks().iter().all(|(picked, _)| *picked != article)
+}
+
+#[test]
+fn what_moves_to_the_other_address_joins_its_story() {
+    let t = TestStore::new();
+    let feeds = two_addresses(&t);
+    // The first feed has two for one page, so neither joins the story.
+    t.created(post(feeds[0], "one", STORY));
+    let moved = t.created(post(feeds[0], "two", STORY));
+    let talk = t.created(entry(t.feed("talk"), "talk.example", STORY));
+    let one = t.created(post(feeds[1], "one", "https://a.example/one"));
+    assert_eq!(t.article(talk).sources.len(), 1);
+    settle(&t, feeds);
+    assert_eq!(t.article(talk).id, moved);
+    assert_eq!(t.article(talk).sources.len(), 2);
+    assert_eq!(t.on_home(), HashSet::from([moved, one]));
+}
+
+/// It looks like the only one for its page then, and a story with it would bring back what was read.
+#[test]
+fn what_stays_at_the_address_that_goes_joins_nothing() {
+    for is_in_doubt in [false, true] {
+        let t = TestStore::new();
+        let feeds = two_addresses(&t);
+        let first = t.created(post(feeds[0], "one", STORY));
+        t.created(post(feeds[0], "two", STORY));
+        t.store.mark_read(first).unwrap();
+        t.store.set_done(first, true).unwrap();
+        // With another ID and no date, it may or may not be the same.
+        let key = if is_in_doubt { "other" } else { "one" };
+        t.created(named(post(feeds[1], "one", STORY), key, "one"));
+        settle(&t, feeds);
+        let talk = t.created(entry(t.feed("talk"), "talk.example", STORY));
+        assert_eq!(t.article(talk).id, talk, "{is_in_doubt}");
+        assert_eq!(t.article(talk).sources.len(), 1, "{is_in_doubt}");
+    }
+}
+
+/// The feed that stays has two for the page then.
+#[test]
+fn what_moves_to_the_other_address_can_end_a_story() {
+    for has_third in [false, true] {
+        let t = TestStore::new();
+        let feeds = two_addresses(&t);
+        let first = t.created(post(feeds[0], "one", STORY));
+        let second = t.created(post(feeds[1], "two", STORY));
+        let third = has_third.then(|| t.created(entry(t.feed("talk"), "talk.example", STORY)));
+        assert_eq!(t.article(second).id, first);
+        t.store.set_saved(second, true).unwrap();
+        settle(&t, feeds);
+        for article in [first, second].into_iter().chain(third) {
+            assert_eq!(t.article(article).id, article);
+        }
+        // With the story, or with the article that stood for it.
+        assert_eq!(t.saved_ids(), HashSet::from([third.unwrap_or(first)]));
+    }
+}
+
+/// With a group, and without one as for the episodes of a podcast.
+#[test]
+fn a_story_saved_at_both_addresses_is_saved_once() {
+    for has_group in [true, false] {
+        for older_is_new in [false, true] {
+            let t = TestStore::new();
+            let feeds = two_addresses(&t);
+            let add = |feed| {
+                if !has_group {
+                    t.created(post(feed, "zero", STORY));
+                }
+                t.created(post(feed, "one", STORY))
+            };
+            let [old, new] = if older_is_new {
+                let new = add(feeds[1]);
+                [add(feeds[0]), new]
+            } else {
+                feeds.map(add)
+            };
+            for article in [old, new] {
+                t.store.set_saved(article, true).unwrap();
+            }
+            assert_eq!(t.saved_ids().len(), if has_group { 1 } else { 2 });
+            settle(&t, feeds);
+            let shown = t.article(new).id;
+            assert_eq!(t.saved_ids(), HashSet::from([shown]));
+            assert_eq!(shown == new, !has_group || older_is_new);
+        }
+    }
+}
+
+#[test]
+fn nothing_of_the_user_stays_with_the_address_that_goes() {
+    let t = TestStore::new();
+    let feeds = two_addresses(&t);
+    t.store.set_feed_important(feeds[0], true).unwrap();
+    let names = ["picked", "read", "done", "saved"];
+    let [olds, news] = feeds.map(|feed| names.map(|name| t.created(post(feed, name, STORY))));
+    t.home();
+    t.store.mark_read(olds[1]).unwrap();
+    t.store.set_done(olds[2], true).unwrap();
+    t.store.set_saved(olds[3], true).unwrap();
+    assert_eq!(t.picks().len(), 4);
+    settle(&t, feeds);
+    for old in olds {
+        assert!(is_untouched(&t, old));
+    }
+    let state = |id| {
+        let article = t.article(id);
+        (article.done, article.saved)
+    };
+    assert_eq!(
+        news.map(state),
+        [(false, false), (false, false), (true, false), (false, true)]
+    );
+    let read: Vec<_> = t
+        .cards()
+        .iter()
+        .filter(|card| card.read)
+        .map(|card| card.id)
+        .collect();
+    assert_eq!(read, [news[1]]);
+    let picked: HashSet<_> = t.picks().into_iter().map(|(id, _)| id).collect();
+    assert_eq!(picked, HashSet::from(news));
+}
+
+/// What the user did stays with a story that another feed still brings.
+#[test]
+fn a_story_of_a_third_feed_keeps_what_the_user_did() {
+    for is_followed in [true, false] {
+        let t = TestStore::new();
+        let feeds = two_addresses(&t);
+        let talk = t.feed("talk");
+        let old = t.created(post(feeds[0], "one", STORY));
+        let third = t.created(entry(talk, "talk.example", STORY));
+        let new = t.created(post(feeds[1], "one", "https://a.example/one"));
+        t.store.set_saved(third, true).unwrap();
+        if !is_followed {
+            t.store.remove_feed(talk).unwrap();
+        }
+        settle(&t, feeds);
+        assert_eq!(
+            t.saved_ids(),
+            HashSet::from([if is_followed { old } else { new }])
+        );
+        assert_eq!(t.article(third).id, old);
+    }
+}
+
+/// The address that was added later calls all but one of its entries old.
+#[test]
+fn news_at_the_address_that_goes_stays_news() {
+    let t = TestStore::new();
+    let feeds = two_addresses(&t);
+    let ages = [1, 20, 30];
+    let save = |feed: Uuid| {
+        let items = ages.map(|age| {
+            let at = Timestamp::UNIX_EPOCH + today() - days(age);
+            published(post(feed, &age.to_string(), "https://a.example/show"), at)
+        });
+        let saved = t.store.save_items(items.into(), None).unwrap();
+        saved.iter().map(id).collect::<Vec<_>>()
+    };
+    t.added(feeds[0], 15);
+    save(feeds[0]);
+    let news = save(feeds[1]);
+    assert_eq!(
+        t.on_home().len(),
+        3,
+        "two of the first and one of the second"
+    );
+    settle(&t, feeds);
+    assert_eq!(t.on_home(), HashSet::from([news[0], news[1]]));
+}
+
 // Who goes along when an article moves
 
 /// A blog's post and two other feeds that link to it, and what they are after the blog moved it.

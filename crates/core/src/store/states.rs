@@ -165,6 +165,18 @@ pub(super) fn reopen(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Makes an article news when another one, which it is about to replace, was that.
+pub(super) fn keep_news(tx: &Transaction, from: Uuid, to: Uuid) -> rusqlite::Result<()> {
+    tx.prepare_cached(
+        "UPDATE item_state SET is_old = 0
+         WHERE article_id = ?2 AND is_old AND NOT EXISTS (
+             SELECT 1 FROM item_state WHERE article_id = ?1 AND is_old AND deleted_at IS NULL
+         )",
+    )?
+    .execute([Id(from), Id(to)])?;
+    Ok(())
+}
+
 /// Moves what the user did with an article to the one that stands for it now. The older time of two is
 /// kept. That one is old when all that it stands for are by themselves, so the group has to be changed
 /// before. What is left of the first one is only whether it is old.

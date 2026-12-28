@@ -557,8 +557,10 @@ fn settle(
         *counts.entry(one.feed).or_insert(0) += 1;
     }
     if counts.get(&feed).is_some_and(|count| *count > 1) {
+        // The oldest one last: without others, what the user did stays with the article that they saw.
         for one in found
             .iter()
+            .rev()
             .filter(|one| one.feed == feed && one.is_grouped)
         {
             leave(tx, one.article, changed)?;
@@ -603,6 +605,41 @@ fn join(
         changed.insert(other);
     }
     changed.insert(lead);
+    Ok(())
+}
+
+/// Gives what the user did with an article of `feed`, which is about to be removed, to the same story
+/// of another feed. When a third feed still brings the article's story, that keeps it.
+pub(super) fn replace(
+    tx: &Transaction,
+    feed: Uuid,
+    article: Uuid,
+    other: Uuid,
+) -> rusqlite::Result<()> {
+    let (from, to) = (lead(tx, article)?, lead(tx, other)?);
+    let stays = tx
+        .prepare_cached(
+            "SELECT 1 FROM article AS member
+             JOIN item ON item.article_id = member.id
+             JOIN subscription USING (feed_id)
+             WHERE (member.id = ?1 OR member.lead_id = ?1)
+                 AND feed_id <> ?2 AND subscription.deleted_at IS NULL",
+        )?
+        .exists([Id(from), Id(feed)])?;
+    if from == to || stays {
+        return Ok(());
+    }
+    states::keep_news(tx, from, to)?;
+    states::hand_over(tx, from, to)?;
+    home::move_picks(tx, from, to)
+}
+
+/// Keeps an article without a group so. For one that stays at an address that goes: when the others of
+/// its feed have moved, it looks like the only one for its page.
+pub(super) fn stay_alone(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
+    if members(tx, lead(tx, article)?)?.len() < 2 {
+        set_key(tx, article, "")?;
+    }
     Ok(())
 }
 
