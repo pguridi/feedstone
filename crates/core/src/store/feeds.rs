@@ -18,7 +18,7 @@ use super::{
     Id, Link, Store, StoreError, Time, collect_readable, is_spelling_of, not_found, or_missing,
     readable, search,
 };
-use crate::extract::metadata::{page_key, without_login};
+use crate::extract::metadata::{page_key, without_login, without_tracking};
 use crate::fetch::is_private_ip;
 use crate::opml::clean_name;
 use crate::settings::{Interval, in_use};
@@ -575,10 +575,10 @@ pub(super) fn allowed_hosts(conn: &Connection) -> rusqlite::Result<HashSet<Strin
 }
 
 /// The `page_key` that a private feed keeps out of exports, whichever feed has it. `None` for one that
-/// is not private, and for one that is so only by the login in its address, without a mark: a file
-/// could otherwise keep out a feed that has the same address without it.
+/// is not private, and for one that is so without a mark, only by what `page_key` ignores, such as a
+/// login: a file could otherwise keep out a feed that has the same address without it.
 pub(super) fn private_page(row: &Row, url: &Url) -> rusqlite::Result<Option<String>> {
-    let is_private = is_private(row, &without_login(url.clone()))?;
+    let is_private = is_private(row, &without_login(without_tracking(url)))?;
     Ok(is_private.then(|| page_key(url)))
 }
 

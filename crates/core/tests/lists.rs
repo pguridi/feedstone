@@ -204,9 +204,39 @@ fn a_story_is_listed_and_counted_once() {
 }
 
 /// More than fit into what is read first, so that both ways of finding a page are used.
-fn many(t: &TestStore, feed: Uuid, name: &str, count: i64, start: i64) {
-    let items = (0..count).map(|n| dated(feed, &format!("{name}-{n}"), start + n));
-    t.store.save_items(items.collect(), None).unwrap();
+fn many(t: &TestStore, feed: Uuid, name: &str, count: usize, start: i64) {
+    let first = t.created(dated(feed, &format!("{name}-0"), start));
+    t.repeat(first, name, 0..count);
+}
+
+/// Many tests trust `repeat` to make what the app would save, but for what notices a change.
+#[test]
+fn a_repeated_entry_is_like_a_saved_one() {
+    let shown = |is_repeated: bool| {
+        let t = TestStore::new();
+        let feed = t.feed("a");
+        if is_repeated {
+            many(&t, feed, "a", 3, 0);
+        } else {
+            let items = (0..3).map(|n| dated(feed, &format!("a-{n}"), n));
+            t.store.save_items(items.collect(), None).unwrap();
+        }
+        while t.store.catch_up(10).unwrap() {}
+        let sql = "SELECT json_array(sort_date, title, site_name, page_key, lead_id, shown_id, source,
+                blocks, text, is_excerpt, json_remove(entry, '$.published'), lacks_pictures, origin, item_key, link,
+                normalized_link, title_key, outdated)
+            FROM article JOIN item ON item.article_id = article.id
+            JOIN article_content ON article_content.article_id = article.id
+            JOIN search_row ON search_row.article_id = article.id
+            ORDER BY sort_date";
+        let conn = t.sql();
+        let mut statement = conn.prepare(sql).unwrap();
+        let rows = statement.query_map([], |row| row.get(0)).unwrap();
+        rows.map(Result::unwrap).collect::<Vec<String>>()
+    };
+    let saved = shown(false);
+    assert_eq!(saved.len(), 3);
+    assert_eq!(shown(true), saved);
 }
 
 #[test]
@@ -242,7 +272,7 @@ fn every_page_gives_each_article_once_while_new_ones_arrive() {
 fn a_page_that_ends_exactly_has_no_next_one() {
     let t = TestStore::new();
     let feed = t.feed("a");
-    many(&t, feed, "a", PAGE.into(), 0);
+    many(&t, feed, "a", PAGE as usize, 0);
     let page = t.store.articles_in(ListId::Feed(feed), None).unwrap();
     assert_eq!((page.items.len(), page.next), (PAGE as usize, None));
 }
@@ -337,6 +367,65 @@ fn marking_all_as_done_marks_the_article_that_stands_for_a_story() {
     assert_eq!([a, b, c].map(|feed| t.unread_in(feed)), [1; 3]);
     assert_eq!(t.all(ListId::Feed(b)), t.all(ListId::Feed(c)));
     assert_eq!(done(), None);
+}
+
+/// The site of the first feed moves its entry to the story of the second, which the user finished by
+/// hand before or after all was marked. Whichever of the two is older stands for the story then.
+#[test]
+fn undo_leaves_what_was_finished_by_hand_when_two_stories_join() {
+    for (is_older, is_before) in [(true, true), (true, false), (false, true), (false, false)] {
+        let case = format!("older: {is_older}, before: {is_before}");
+        let t = TestStore::new();
+        let (a, b) = (t.feed("a"), t.feed("b"));
+        let save = |link: &str| {
+            let mut entry = dated(a, "moves", 1);
+            entry.link = Some(url(link));
+            t.store.save_items(vec![entry], None).unwrap();
+        };
+        let mut by_hand = dated(b, "by hand", 2);
+        by_hand.link = Some(url("https://a.example/new"));
+        if is_older {
+            save("https://a.example/old");
+        }
+        let by_hand = t.created(by_hand);
+        if !is_older {
+            save("https://a.example/old");
+        }
+        let finish = || t.store.set_done(by_hand, true).unwrap();
+        if is_before {
+            finish();
+        }
+        let (at, count) = t.store.done_all(ListId::Feed(a), None).unwrap();
+        assert_eq!(count, 1, "{case}");
+        if !is_before {
+            finish();
+        }
+        save("https://a.example/new");
+        let stories = "SELECT count(*) FROM article WHERE lead_id IS NULL";
+        let stories: u32 = t.sql().query_row(stories, [], |row| row.get(0)).unwrap();
+        assert_eq!(stories, 1, "{case}");
+        t.store.undo_done_all(at).unwrap();
+        assert_eq!([a, b].map(|feed| t.unread_in(feed)), [0, 0], "{case}");
+    }
+}
+
+/// Without anything by hand, Undo brings a story back whose articles were apart.
+#[test]
+fn undo_brings_back_a_story_that_joined_an_open_one() {
+    let t = TestStore::new();
+    let (a, b) = (t.feed("a"), t.feed("b"));
+    let entry = |feed, link: &str| {
+        let mut entry = dated(feed, "one", 1);
+        entry.link = Some(url(link));
+        t.store.save_items(vec![entry], None).unwrap();
+    };
+    entry(a, "https://a.example/old");
+    let (at, _) = t.store.done_all(ListId::Feed(a), None).unwrap();
+    entry(b, "https://a.example/new");
+    entry(a, "https://a.example/new");
+    assert_eq!([a, b].map(|feed| t.unread_in(feed)), [0, 0]);
+    t.store.undo_done_all(at).unwrap();
+    assert_eq!([a, b].map(|feed| t.unread_in(feed)), [1, 1]);
 }
 
 /// A hostile feed waits until all is marked, and then moves its entry to a story of somebody else.
@@ -624,6 +713,14 @@ fn feeds_in_very_many_folders_are_counted_quickly() {
     let feeds = [t.feed("a"), t.feed("b")];
     many(&t, feeds[0], "s", 2_000, 0);
     many(&t, feeds[1], "s", 1_000, 0);
+    // The stories of the second feed are also in the first one.
+    let join = "UPDATE article SET lead_id = lead.id FROM article AS lead
+        WHERE lead.page_key = article.page_key AND lead.rowid < article.rowid
+            AND article.lead_id IS NULL";
+    assert_eq!(t.sql().execute(join, []).unwrap(), 999, "all but the first");
+    t.change(
+        "DELETE FROM search_row WHERE article_id IN (SELECT id FROM article WHERE lead_id > '')",
+    );
     let sql = "WITH RECURSIVE n(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM n WHERE n < 5000)
         INSERT INTO folder (id, name, position, updated_at, device_id)
         SELECT unhex(printf('%032x', n)), 'F', 'V', '', x'' FROM n";

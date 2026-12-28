@@ -34,14 +34,17 @@ fn page_in(html: &str, mode: Mode) -> Result<Extracted, ExtractError> {
 }
 
 /// Reads hostile pages side by side. The limit is generous, because tests run without optimisation,
-/// and it is one of processor time, because other programs may keep the computer busy.
+/// and it is one of processor time, because other programs may keep the computer busy. A page that is
+/// refused before it is read would test nothing here.
 fn assert_fast<N: Display + Sync>(pages: &[(N, String)]) {
     thread::scope(|scope| {
         for (name, html) in pages {
             scope.spawn(move || {
                 let start = ThreadTime::now();
-                let _ = page(html);
+                let read = page(html);
                 let took = start.elapsed();
+                let is_read = !matches!(read, Err(ExtractError::TooDeep | ExtractError::TooLarge));
+                assert!(is_read, "{name} is refused");
                 assert!(took < Duration::from_secs(20), "{name} took {took:?}");
             });
         }
@@ -640,7 +643,7 @@ fn hostile_pages_do_not_take_long() {
         ("no letters", many(". ", 400_000)),
         (
             "nested formulas",
-            format!("<pre>{}{}", many("<math>", 400), many("<!---->", 400_000)),
+            format!("<pre>{}{}", many("<math>", 400), many("<!---->", 140_000)),
         ),
     ];
     let whole = |(name, html)| (name, format!("<body><h1>Title</h1>{html}</body>"));

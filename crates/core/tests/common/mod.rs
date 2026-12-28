@@ -1,7 +1,9 @@
 //! What the tests of the store share.
 
 use std::fs;
+use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::LazyLock;
 
 use feedstone_core::blocks::{Block, BlockKind, Inline, plain_text};
 use feedstone_core::extract::metadata::{Metadata, Origin, Sourced};
@@ -16,12 +18,69 @@ pub struct TestStore {
     pub store: Store,
 }
 
+/// The file of a store that was just made. Each test starts with a copy, because Windows is slow at
+/// what makes a database safe on the disk.
+static EMPTY: LazyLock<Vec<u8>> = LazyLock::new(|| TestStore::with(None).file());
+
 impl TestStore {
     pub fn new() -> Self {
+        Self::with(Some(&EMPTY))
+    }
+
+    /// Another store with all that is in this one, for tests that try many things with one library.
+    #[allow(dead_code, reason = "not every test uses it")]
+    pub fn copy(&self) -> Self {
+        Self::with(Some(&self.file()))
+    }
+
+    fn with(file: Option<&[u8]>) -> Self {
         let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
         fs::create_dir(&folder).unwrap();
-        let store = Store::open(&folder.join("test.db")).unwrap();
+        let path = folder.join("test.db");
+        if let Some(file) = file {
+            fs::write(&path, file).unwrap();
+        }
+        let store = Store::open(&path).unwrap();
         TestStore { folder, store }
+    }
+
+    /// The whole database, also what is only in its journal yet.
+    fn file(&self) -> Vec<u8> {
+        let is_busy: bool = self
+            .sql()
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+            .unwrap();
+        assert!(!is_busy);
+        fs::read(self.folder.join("test.db")).unwrap()
+    }
+
+    /// Adds entries like the one of this article, `<name>-<first number>`, for the other numbers, each a
+    /// minute newer. Gives the articles of all. The app would write each to the disk by itself, which
+    /// takes long on Windows.
+    #[allow(dead_code, reason = "not every test uses it")]
+    pub fn repeat(&self, article: Uuid, name: &str, numbers: Range<usize>) -> Vec<Uuid> {
+        let mut ids = vec![article];
+        let sql = self.sql();
+        let copy =
+            "CREATE TEMP TABLE copy (id BLOB, first BLOB, old TEXT, name TEXT, minutes INTEGER);
+            BEGIN;";
+        sql.execute_batch(copy).unwrap();
+        let old = format!("{name}-{}", numbers.start);
+        for (minutes, n) in numbers.enumerate().skip(1) {
+            let id = Uuid::now_v7();
+            let copy = (
+                id.as_bytes(),
+                article.as_bytes(),
+                &old,
+                format!("{name}-{n}"),
+                minutes as i64,
+            );
+            sql.execute("INSERT INTO copy VALUES (?1, ?2, ?3, ?4, ?5)", copy)
+                .unwrap();
+            ids.push(id);
+        }
+        sql.execute_batch(COPY).unwrap();
+        ids
     }
 
     /// Opens the same file again, as after a restart.
@@ -75,6 +134,28 @@ impl TestStore {
         self.sql().execute(sql, [feed.as_bytes()]).unwrap();
     }
 }
+
+/// Makes the articles of `copy` from the first one, whose name they replace wherever it stands. The
+/// index has not read them yet, and what tells whether the feed changed them is still that of the first.
+const COPY: &str = "
+    INSERT INTO article (id, first_seen, sort_date, title, site_name, page_key)
+        SELECT copy.id, first_seen,
+            strftime('%Y-%m-%dT%H:%M:%S.000000000Z', sort_date, minutes || ' minutes'),
+            replace(title, old, name), site_name, replace(page_key, old, name)
+        FROM copy JOIN article ON article.id = first;
+    INSERT INTO article_content (article_id, source, feed_version, metadata, block_format, blocks,
+            text, is_excerpt, entry, lacks_pictures, origin)
+        SELECT copy.id, source, feed_version, replace(metadata, old, name), block_format,
+            replace(blocks, old, name), replace(text, old, name), is_excerpt, replace(entry, old, name),
+            lacks_pictures, origin
+        FROM copy JOIN article_content ON article_id = first;
+    INSERT INTO item (feed_id, item_key, article_id, link, normalized_link, title_key, published,
+            fingerprint)
+        SELECT feed_id, name, copy.id, replace(link, old, name), replace(normalized_link, old, name),
+            replace(title_key, old, name), published, fingerprint
+        FROM copy JOIN item ON article_id = first;
+    INSERT INTO search_row (article_id, outdated) SELECT id, 1 FROM copy;
+    COMMIT;";
 
 /// The page of an article without anything in it.
 #[allow(dead_code, reason = "not every test uses it")]

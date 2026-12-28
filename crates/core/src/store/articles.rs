@@ -19,7 +19,7 @@ use super::{
     Id, Json, Link, Store, StoreError, Time, collect_readable, is_spelling_of, not_found,
     or_missing, readable, search, states, to_sql_error,
 };
-use crate::blocks::{BLOCK_FORMAT, Block, plain_text, remove_links};
+use crate::blocks::{BLOCK_FORMAT, Block, plain_text, remove_forced_direction, remove_links};
 use crate::extract::choose::{Extracted, more_complete, with_cut_end, with_pictures};
 use crate::extract::metadata::{
     Metadata, merge as merge_metadata, page_alone, same_owner, same_page, sort_date, story_key,
@@ -400,16 +400,25 @@ impl Store {
             }
             _ => None,
         };
-        // Older versions of the app stored them.
-        let had_own = is_unchanged
-            && stored
-                .as_mut()
-                .is_some_and(|stored| stored.remove_links(&is_own));
+        // Older versions of the app stored what is left out now.
+        let had_more = is_unchanged
+            && stored.as_mut().is_some_and(|stored| {
+                stored.remove_links(&is_own) | stored.remove_forced_direction()
+            });
         // An article that is damaged is saved again.
         let is_written =
-            !is_unchanged || had_own || stored.is_none() || !lists_are_readable(&tx, id)?;
+            !is_unchanged || had_more || stored.is_none() || !lists_are_readable(&tx, id)?;
         let old_link = merge::link(&tx, id)?;
         let showed_page = is_written && shows_page(&tx, id)?;
+        if let Some(before) = recounted {
+            // The feed changed nothing, so the page is as good as it was. Before the entry is
+            // saved, because that writes the lists, which show the page.
+            tx.prepare_cached(
+                "UPDATE article_content SET feed_version = ?3
+                 WHERE article_id = ?1 AND source = ?2 AND feed_version = ?4",
+            )?
+            .execute(params![Id(id), ContentSource::Page, fingerprint, before])?;
+        }
         if is_written {
             let mut version = Version {
                 entry: FeedVersion {
@@ -437,15 +446,7 @@ impl Store {
                 }
             }
             version.remove_links(&is_own);
-            save_version(&tx, id, ContentSource::Feed, &version)?;
-        }
-        if let Some(before) = recounted {
-            // The feed changed nothing, so the page is as good as it was.
-            tx.prepare_cached(
-                "UPDATE article_content SET feed_version = ?3
-                 WHERE article_id = ?1 AND source = ?2 AND feed_version = ?4",
-            )?
-            .execute(params![Id(id), ContentSource::Page, fingerprint, before])?;
+            save_version(&tx, id, ContentSource::Feed, &mut version)?;
         }
 
         // The link may differ even in an unchanged entry, in what `normalize_link` removes. The
@@ -528,7 +529,7 @@ impl Store {
             return Err(StoreError::NotFound);
         }
         let article = page.loaded_for.article.unwrap_or(article);
-        let version = Version {
+        let mut version = Version {
             entry: page.loaded_for,
             metadata: page.metadata,
             tags: page.tags,
@@ -541,7 +542,7 @@ impl Store {
             lacks_pictures: false,
             origin: Some(without_login(page.final_url)),
         };
-        save_version(&tx, article, ContentSource::Page, &version)?;
+        save_version(&tx, article, ContentSource::Page, &mut version)?;
         merge::page_changed(&tx, article)?;
         let mut changed = match feed_of(&tx, article)? {
             Some(feed) => merge::place(&tx, feed, &[article])?,
@@ -1177,6 +1178,15 @@ impl Version {
         has_image | has_link
     }
 
+    /// See `blocks::remove_forced_direction`.
+    fn remove_forced_direction(&mut self) -> bool {
+        let has_any = remove_forced_direction(&mut self.content.blocks);
+        if has_any {
+            self.content.text = plain_text(&self.content.blocks);
+        }
+        has_any
+    }
+
     /// Keeps the stored text when less than half of it is left: the feed probably cut it. Only for a
     /// text from the same host: see `is_same_host`.
     fn keep_longer_text(&mut self, stored: Version) {
@@ -1190,13 +1200,15 @@ impl Version {
     }
 }
 
-/// Saves one version of an article over the one of the same source.
+/// Saves one version of an article over the one of the same source. The signs that force a direction go
+/// only here, and not where an entry is parsed: its text can be all that tells it from others.
 fn save_version(
     tx: &Transaction,
     id: Uuid,
     source: ContentSource,
-    version: &Version,
+    version: &mut Version,
 ) -> Result<(), StoreError> {
+    version.remove_forced_direction();
     tx.prepare_cached(
         "INSERT OR REPLACE INTO article_content (
              article_id, source, feed_version, metadata, block_format, blocks, text, is_excerpt,
@@ -1347,6 +1359,8 @@ fn write_lists(
         .prepare_cached("SELECT first_seen FROM article WHERE id = ?1")?
         .query_row([Id(id)], |row| row.get(0));
     let first_seen = readable(first_seen)?.map_or_else(Timestamp::now, |Time(time)| time);
+    // SQLite would refuse to write a row whose lead does not exist.
+    merge::mend(tx, id)?;
     tx.prepare_cached(
         "UPDATE article SET
              first_seen = ?2,
@@ -1514,9 +1528,9 @@ fn without_site_wide(
 pub(super) fn feed_of(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<Uuid>> {
     let feed = conn
         .prepare_cached("SELECT feed_id FROM item WHERE article_id = ?1 LIMIT 1")?
-        .query_row([Id(article)], |row| row.get(0))
+        .query_row([Id(article)], |row| or_missing(row, 0))
         .optional()?;
-    Ok(feed.map(|Id(feed)| feed))
+    Ok(feed.flatten().map(|Id(feed)| feed))
 }
 
 /// The feeds that have the story of a lead, in the order in which they brought it.

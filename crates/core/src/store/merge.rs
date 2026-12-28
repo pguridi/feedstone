@@ -17,7 +17,7 @@ use uuid::Uuid;
 use super::address::is_followed;
 use super::articles::{ContentSource, feed_of, metadata, shows_page, update_lists};
 use super::feeds::address;
-use super::{Id, Link, StoreError, home, or_missing, readable, search, states};
+use super::{Id, Link, StoreError, collect_readable, home, or_missing, readable, search, states};
 use crate::extract::metadata::{
     Metadata, has_own_fragment, is_home, is_on_site, same_owner, same_page, story_key, value,
 };
@@ -53,10 +53,13 @@ impl Shown {
 }
 
 /// The article that stands for this one in lists, which has the states of the user. An unknown ID
-/// stands for itself.
+/// stands for itself, and so does an article whose lead does not exist, as after damage.
 pub(super) fn lead(conn: &Connection, article: Uuid) -> rusqlite::Result<Uuid> {
     let lead = conn
-        .prepare_cached("SELECT ifnull(lead_id, id) FROM article WHERE id = ?1")?
+        .prepare_cached(
+            "SELECT ifnull((SELECT id FROM article AS lead WHERE lead.id = article.lead_id), id)
+             FROM article WHERE id = ?1",
+        )?
         .query_row([Id(article)], |row| row.get(0))
         .optional()?;
     Ok(lead.map_or(article, |Id(lead)| lead))
@@ -70,12 +73,12 @@ pub(super) fn shown(conn: &Connection, lead: Uuid) -> rusqlite::Result<Uuid> {
 
 /// All articles of a group, oldest first, so the lead is the first one.
 pub(super) fn members(conn: &Connection, lead: Uuid) -> rusqlite::Result<Vec<Uuid>> {
-    conn.prepare_cached(
+    let mut statement = conn.prepare_cached(
         "SELECT id FROM article WHERE id = ?1 OR lead_id = ?1
          ORDER BY lead_id IS NOT NULL, first_seen, id",
-    )?
-    .query_map([Id(lead)], |row| Ok(row.get::<_, Id>(0)?.0))?
-    .collect()
+    )?;
+    let members = statement.query_map([Id(lead)], |row| Ok(row.get::<_, Id>(0)?.0))?;
+    Ok(collect_readable(members)?.0)
 }
 
 /// The last place in the list of `choose`.
@@ -434,7 +437,7 @@ pub(super) fn backlog(conn: &mut Connection, limit: u32) -> Result<bool, StoreEr
     let mut feeds = BTreeMap::<Uuid, Vec<Uuid>>::new();
     for (row, article) in waiting(limit)? {
         if let Some(Id(article)) = article
-            && let Some(feed) = readable(feed_of(&tx, article))?.flatten()
+            && let Some(feed) = feed_of(&tx, article)?
         {
             feeds.entry(feed).or_default().push(article);
         } else {
@@ -516,6 +519,9 @@ fn move_article(
     before: Place,
     changed: &mut BTreeSet<Uuid>,
 ) -> rusqlite::Result<Vec<(Uuid, String)>> {
+    if mend(tx, article)? {
+        changed.insert(article);
+    }
     let key = find_key(tx, article)?;
     let group = members(tx, lead(tx, article)?)?;
     let others: Vec<_> = group.iter().filter(|other| **other != article).collect();
@@ -600,28 +606,36 @@ fn settle(
         lead: Uuid,
         is_grouped: bool,
         is_edited: bool,
+        has_lost_lead: bool,
     }
-    // Oldest first.
-    let found: Vec<_> = tx
-        .prepare_cached(
-            "SELECT DISTINCT article.id, feed_id, ifnull(lead_id, article.id),
+    // Oldest first. A damaged entry stays where it is, and the others go on without it. The
+    // lead is read as in `lead`.
+    let mut statement = tx.prepare_cached(
+        "SELECT DISTINCT article.id, feed_id,
+                 ifnull((SELECT id FROM article AS lead WHERE lead.id = article.lead_id), article.id),
                  lead_id IS NOT NULL
                      OR EXISTS (SELECT 1 FROM article AS member WHERE member.lead_id = article.id),
-                 page_key <> ?1
+                 page_key <> ?1,
+                 lead_id IS NOT (SELECT id FROM article AS lead WHERE lead.id = article.lead_id)
              FROM article JOIN item ON article_id = article.id
              WHERE page_key IN (?1, '!' || ?1)
              ORDER BY first_seen, article.id",
-        )?
-        .query_map([key], |row| {
-            Ok(Found {
-                article: row.get::<_, Id>(0)?.0,
-                feed: row.get::<_, Id>(1)?.0,
-                lead: row.get::<_, Id>(2)?.0,
-                is_grouped: row.get(3)?,
-                is_edited: row.get(4)?,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
+    )?;
+    let found = statement.query_map([key], |row| {
+        Ok(Found {
+            article: row.get::<_, Id>(0)?.0,
+            feed: row.get::<_, Id>(1)?.0,
+            lead: row.get::<_, Id>(2)?.0,
+            is_grouped: row.get(3)?,
+            is_edited: row.get(4)?,
+            has_lost_lead: row.get(5)?,
+        })
+    })?;
+    let (found, _) = collect_readable(found)?;
+    for one in found.iter().filter(|one| one.has_lost_lead) {
+        mend(tx, one.article)?;
+        changed.insert(one.article);
+    }
     let mut counts = BTreeMap::new();
     for one in &found {
         *counts.entry(one.feed).or_insert(0) += 1;
@@ -656,6 +670,21 @@ fn settle(
     Ok(())
 }
 
+/// Lets an article stand for itself when its lead does not exist, as after damage. It stays saved then.
+/// Returns whether that was so.
+pub(super) fn mend(tx: &Transaction, article: Uuid) -> rusqlite::Result<bool> {
+    // This finds the old lead by the article, so it comes first.
+    states::keep_saved(tx, article)?;
+    let is_mended = tx
+        .prepare_cached(
+            "UPDATE article SET lead_id = NULL
+             WHERE id = ?1 AND lead_id IS NOT NULL
+                 AND NOT EXISTS (SELECT 1 FROM article AS lead WHERE lead.id = article.lead_id)",
+        )?
+        .execute([Id(article)])?;
+    Ok(is_mended > 0)
+}
+
 /// Makes one group of several, each named by its lead.
 fn join(
     tx: &Transaction,
@@ -684,7 +713,7 @@ fn join(
 /// another link there. The same while the other entry is in a group and waits for its place: it is then still in the story
 /// that it may be about to leave.
 pub(super) fn replace(tx: &Transaction, article: Uuid, other: Uuid) -> rusqlite::Result<()> {
-    if members(tx, lead(tx, article)?)?.len() > 1 {
+    if is_grouped(tx, article)? {
         return Ok(());
     }
     let place = current_place(tx, other)?;
@@ -705,16 +734,36 @@ pub(super) fn replace(tx: &Transaction, article: Uuid, other: Uuid) -> rusqlite:
 /// Keeps an article without a group so. For one that stays at an address that goes: when the others of
 /// its feed have moved, it looks like the only one for its page. A page of it changes nothing: see
 /// `page_changed`. The mark of an edit stays, because the user can follow the address again.
-pub(super) fn stay_alone(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
-    if members(tx, lead(tx, article)?)?.len() < 2 {
-        let place = Place {
-            key: String::new(),
-            is_waiting: false,
-            ..place_of(tx, article)?
-        };
+///
+/// One that waits in a group is placed first, or it would join another story later. The lists still
+/// have to hear of what changed.
+pub(super) fn stay_alone(
+    tx: &Transaction,
+    feed: Uuid,
+    article: Uuid,
+    changed: &mut BTreeSet<Uuid>,
+) -> rusqlite::Result<()> {
+    let mut place = place_of(tx, article)?;
+    let mut others = vec![];
+    if place.is_waiting && is_grouped(tx, article)? {
+        others = move_article(tx, article, feed, place, changed)?;
+        place = place_of(tx, article)?;
+    }
+    if !is_grouped(tx, article)? {
+        place.key.clear();
+        place.is_waiting = false;
         place.write(tx, article)?;
     }
+    // Those that went along join the story there. Not the feed that goes, which has its turn.
+    for (other, key) in others.iter().filter(|(other, _)| *other != feed) {
+        settle(tx, *other, key, changed)?;
+    }
     Ok(())
+}
+
+/// Whether another article is in the story of this one.
+fn is_grouped(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
+    Ok(members(conn, lead(conn, article)?)?.len() > 1)
 }
 
 /// Takes back what must not pass to a story of others. What the user saved stays saved.
