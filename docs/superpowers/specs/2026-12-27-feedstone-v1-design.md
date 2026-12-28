@@ -147,7 +147,7 @@ Fetching continues in the menu bar after the window closes, with optional launch
 6. Collect metadata (below) and the publisher's tags (section 9).
 7. Save blocks and plain text, update the search index, queue the embedding.
 
-The target is 80% of test pages rated good in each language. Phase 0 reached 58% overall with `dom_smoothie` alone. Phase 1a, measured more strictly, reached 70% on pages the rules were not tuned on. The cleaning of phase 1 keeps that number, and reaches 43% on 48 pages from new sites, from 31%. So the target is still missed, on purpose: losing no real text comes first. See `docs/research/phase-1-better-extraction.md`.
+The target is 80% of test pages rated good in each language. Phase 0 reached 58% overall with `dom_smoothie` alone. Phase 1a, measured more strictly, reached 70% on pages the rules were not tuned on. The cleaning of phase 1 keeps that number, and reaches 41% on 48 pages from new sites, from 31%. So the target is still missed, on purpose: losing no real text comes first. See `docs/research/phase-1-better-extraction.md`.
 
 Blocks: paragraph, heading, list, quote, code, image with caption, table, divider, collapsible section, video, audio. Formulas are kept as text. Inline: text, strong, emphasis, code, link, line break, subscript, superscript. Each block has a stable ID within its article version, for later translation. Block format has a version number. **[call]**
 
@@ -155,7 +155,7 @@ When a feed is set to always load the full page and gives a whole text, the page
 
 ammonia is not used: no HTML survives this step, so there is nothing to sanitize. **[call]**
 
-If extraction fails or a page is paywalled, show the excerpt and a link. A page counts as paywalled only if its text visibly stops and the page says why, with a known notice or by naming a locked part that it hides. Many sites say that an article is not free and send all of it. What the HTML of the page hides is never shown. Style sheets are not read, so text that only they hide is shown. For a paywalled page, the reader says that the full article is only for subscribers. When the feed has the whole text and only its pictures are missing, the reader says that instead, with the reason. "View original" always opens the default browser.
+If extraction fails or a page is paywalled, show the excerpt and a link. A page counts as paywalled only if its text visibly stops and the page says why, with a known notice or by naming a locked part that it hides. A text that ends in a whole sentence counts as complete, so some cut articles are missed. Many sites say that an article is not free and send all of it. What the HTML of the page hides is never shown. Style sheets are not read, so text that only they hide is shown. For a paywalled page, the reader says that the full article is only for subscribers. When the feed has the whole text and only its pictures are missing, the reader says that instead, with the reason. "View original" always opens the default browser.
 
 **Metadata.** Every article has one structured record: title, authors, published, updated, description, main image, language, site name, section, kind (such as article or video), canonical link, and word count. Tags are kept beside it.
 - Each value records where it came from. When several places give one, the order is: article data in JSON-LD, page `meta` tags, the feed, then visible markup. **[call]**

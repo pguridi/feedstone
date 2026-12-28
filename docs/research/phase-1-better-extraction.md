@@ -2,7 +2,7 @@
 
 Measured on 2026-12-28 with `cargo run --release -p feedstone-core --example score`.
 
-**Result: compared with the old rules, no real text is lost on the 423 pages whose changes were read, but there are fewer good pages than the first version had.** On 48 new pages from sites that are not in the set, good pages went from 15 (31%) to 21 (43%). On the old sets, 38 of 50 tuning pages (76%) and 17 of 24 holdout pages (70%) are good. The 80% mark is not reached.
+**Result: compared with the old rules, no real text is lost on the 423 pages whose changes were read, but there are fewer good pages than the first version had.** On 48 new pages from sites that are not in the set, good pages went from 15 (31%) to 20 (41%). On the old sets, 38 of 50 tuning pages (76%) and 17 of 24 holdout pages (70%) are good. The 80% mark is not reached.
 
 This is the second version. The first one had 27 (56%), 41 (82%) and 20 (83%), but a review with 247 other pages found that it lost real text on 10 of them, among it all the ingredients of a recipe and two whole reviews. The rules were made narrower or dropped, because losing nothing real matters more than the number of good pages.
 
@@ -25,10 +25,10 @@ This is the second version. The first one had 27 (56%), 41 (82%) and 20 (83%), b
 | **Holdout, all (24)** | 17 (70%) | 20 (83%) | **17 (70%)** | 1 → 1 | 6 → 6 |
 | Holdout, Spanish (12) | 8 (66%) | 10 (83%) | **8 (66%)** | 0 → 0 | 4 → 4 |
 | Holdout, Portuguese (12) | 9 (75%) | 10 (83%) | **9 (75%)** | 1 → 1 | 2 → 2 |
-| **New, all (48)** | 15 (31%) | 27 (56%) | **21 (43%)** | 16 → 5 | 28 → 24 |
+| **New, all (48)** | 15 (31%) | 27 (56%) | **20 (41%)** | 16 → 5 | 28 → 25 |
 | New, English (15) | 5 (33%) | 8 (53%) | **5 (33%)** | 4 → 1 | 10 → 10 |
 | New, Spanish (15) | 4 (26%) | 8 (53%) | **7 (46%)** | 8 → 2 | 7 → 6 |
-| New, Portuguese (17) | 5 (29%) | 10 (58%) | **8 (47%)** | 4 → 2 | 11 → 8 |
+| New, Portuguese (17) | 5 (29%) | 10 (58%) | **7 (41%)** | 4 → 2 | 11 → 9 |
 | New, Italian (1) | 1 | 1 | **1** | 0 → 0 | 0 → 0 |
 
 Percentages are rounded down. All sets keep the same code blocks and tables. The numbers of missing texts and junk count pages.
@@ -52,8 +52,8 @@ The first run on the 72 pages found losses that the review did not have: product
 ## What changed in the text
 
 - **The choice does not change.** `dom_smoothie` chooses on the whole page. The boxes that a rule names are taken out of its result, so text in no such box cannot get lost.
-- **Boxes around the text**, found by structure: titles of other pages of the site with headings or pictures; links to places on the same page that say the same as its headings; links with `rel=tag` or for sharing; a field for an address; rows of equal cards late on the page that say nothing but titles; a note late on the page that has the class of an author and starts with their name.
-- **Limits.** A box has at most 600 letters and a quarter of the page. A table of contents may be longer. If all boxes together are more than a quarter of the text, all of them stay, because the page is a list.
+- **Boxes around the text**, found by structure: titles of other pages of the site with headings or pictures; tables of contents, if every line is also a heading of the chosen text; links with `rel=tag` or for sharing; a field for an address; rows of equal cards late on the page that say nothing but titles; a note late on the page that has the class of an author and starts with their name.
+- **Limits.** A box has at most 600 letters and a quarter of the page. A table of contents may be longer. The library leaves out some headings, and then the whole table stays, because they stand only there. If all boxes together are more than a quarter of the text, all of them stay, because the page is a list.
 - **Names of classes** such as `newsletter` count only for a small box, after real text, that also has a button, or a link and very few words. IDs do not count.
 - **Lines that only lead to another article**, if they start with a known phrase such as "Read also:".
 - **The first lines:** a repeated title, and the date if it is the one in the data of the page.
@@ -63,7 +63,7 @@ Dropped since the first version: rules for the name of the author alone, for lis
 
 ## What got worse
 
-- More junk stays than in the first version, mostly notes about the author without a class that says so, and related links without headings.
+- More junk stays than in the first version: tables of contents with a line that is no heading of the text (3 of the 319 pages of the first two rows above), and mostly notes about the author without a class that says so, and related links without headings.
 - There are as many images as before on the tuning pages (192). There are 68 instead of 69 on the holdout and 101 instead of 108 on the new pages. Those were not looked at.
 - Pages take longer, because each is read once more. The slowest tuning page took 0.1 to 0.8 seconds in a release build, on a computer that was busy with other work.
 
@@ -73,13 +73,13 @@ Cloudflare: 8 pages and their feed were fetched once. Every line of the feed is 
 
 A page is marked only if its text visibly stops **and** the page says why:
 
-- it ends in "…", is short, and a known sentence such as "Subscribe to continue reading" stands right after that;
-- or it names a part as locked in its data (JSON-LD), and hides that part, which is longer than what it shows.
+- it ends in "…", is short, and a known sentence such as "Subscribe to continue reading" stands right after that, not in a quote;
+- or it ends in "…", names a part as locked in its data (JSON-LD), and hides that part, which is longer than what it shows. Without the "…", the hidden part may be a box of offers under a complete note.
 
 Saying "not free" is not enough: 19 of the pages here say so and send the whole text. Since the review, a short text or a number of words is no sign either. Sites count scripts and comments too, and Chinese has no spaces. The hidden part is only counted, never shown.
 
 - **False alarms: none** on all pages above, also not on the 247 of the review and the 72 of risky kinds.
-- **Marked:** `abc.es` among the new pages, which shows a teaser and hides the rest, and two of the 25 pages with a paywall.
+- **Marked: none.** No page here with a hidden part ends in "…". Before the last review, `abc.es`, `diariovasco.com` and `elcorreo.com` were marked. They stop after a whole sentence, so they are missed now. Asking for at least 1,000 or 2,000 hidden letters instead of the "…" would mark two of the three, with no false alarm on the 247 and 72 pages. But a longer box of offers would then mark a complete note.
 - **Missed:** `elespectador.com`, `haaretz.com`, `elnorte.com`, `reforma.com`, and also `slowboring.com` (two pages) and `repubblica.it`, which the first version marked.
 
 ## What is still wrong
@@ -87,7 +87,7 @@ Saying "not free" is not enough: 19 of the pages here say so and send the whole 
 Real text that the rules can still lose:
 
 - A short paragraph in the middle of an article, in the same small box as a field for an address. It looks the same as the text of a call to subscribe. No page that was read has one.
-- A line in a table of contents that is worded unlike its heading, if nearly all the others are the same. On the Spanish page of `gnu.org` these are two lines, and their sections stay.
+- By hand only, a paragraph of up to 250 letters with a button, in a class such as `newsletter` or `promo`. The names `tooltip` and `subscription` are out for this reason, and so are boxes with a field for text, such as exercises, and notes by the author.
 
 From the tuning pages, all junk but the first:
 

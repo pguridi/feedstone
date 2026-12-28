@@ -6,6 +6,9 @@ use crate::{FIRST, MIDDLE, assert_fast, long_text, page};
 
 const TEASER: &str = "The harbour opens again on Monday, says the city.";
 
+/// The same, visibly cut.
+const STOPS: &str = "The harbour opens again on Monday, says the city, but…";
+
 /// A page whose data has `fields` about its article.
 fn declared(fields: &str, body: &str) -> String {
     format!(
@@ -34,21 +37,26 @@ fn assert_paywalled(html: &str) {
 
 #[track_caller]
 fn assert_free(html: &str) {
+    assert_keeps(html, FIRST);
+}
+
+#[track_caller]
+fn assert_keeps(html: &str, text: &str) {
     let found = page(html).unwrap();
-    assert!(found.text.contains(FIRST), "{}", found.text);
+    assert!(found.text.contains(text), "{}", found.text);
 }
 
 #[test]
 fn a_page_that_hides_the_locked_part_is_paywalled_and_never_shows_it() {
     for hidden in ["hidden", "style='display: none'", "aria-hidden='true'"] {
         let body = format!(
-            "<p>{TEASER}</p><div class='text paywall' {hidden}>{}</div>",
+            "<p>{STOPS}</p><div class='text paywall' {hidden}>{}</div>",
             long_text()
         );
         assert_paywalled(&locked(".paywall", &body));
         // Also when a box around it is hidden, and when it is known by its ID.
         let body = format!(
-            "<p>{TEASER}</p><div {hidden}><div id='rest'>{}</div></div>",
+            "<p>{STOPS}</p><div {hidden}><div id='rest'>{}</div></div>",
             long_text()
         );
         assert_paywalled(&locked("#rest", &body));
@@ -73,7 +81,7 @@ fn a_short_text_alone_is_no_sign() {
         ),
         format!("<h1>The harbour</h1><p>{TEASER}</p><p>Subscribe to continue reading.</p>"),
     ] {
-        assert!(page(&html).unwrap().text.contains(TEASER));
+        assert_keeps(&html, TEASER);
     }
 }
 
@@ -89,7 +97,7 @@ fn a_number_of_words_is_no_sign() {
         "\"isAccessibleForFree\": false, \"wordCount\": 480",
         &format!("<p>{text}</p>").repeat(12),
     );
-    assert!(page(&html).unwrap().text.contains(text));
+    assert_keeps(&html, text);
 }
 
 #[test]
@@ -198,12 +206,17 @@ fn only_a_part_that_is_hidden_can_be_missing() {
     // The page shows the part that it names, or the part is not longer than what it shows.
     let part = |attribute: &str, times| {
         format!(
-            "<p>{TEASER}</p>{}<div class='paywall' {attribute}>{}</div>",
+            "{}<p>{STOPS}</p><div class='paywall' {attribute}>{}</div>",
             long_text(),
             long_text().repeat(times)
         )
     };
     assert_free(&locked(".paywall", &part("", 3)));
+    // This one is all there is, and has more letters only because of a script.
+    let shown = format!("{}<p>{STOPS}</p>", long_text());
+    let script = format!("<script>{}</script>", long_text().repeat(3));
+    let body = format!("<div class='paywall'>{shown}{script}</div>");
+    assert_free(&locked(".paywall", &body));
     assert_free(&locked(".paywall", &part("hidden", 1)));
     assert_paywalled(&locked(".paywall", &part("hidden", 3)));
     // It is a named part, but the page says that the article is free.
@@ -219,20 +232,49 @@ fn only_a_part_that_is_hidden_can_be_missing() {
 fn a_named_part_must_be_locked_and_long() {
     // The page names the part, but says that it is free.
     let part = format!(
-        "<p>{TEASER}</p><div class='paywall' hidden>{}</div>",
+        "<p>{STOPS}</p><div class='paywall' hidden>{}</div>",
         long_text()
     );
     let free = locked(".paywall", &part).replace("\"False\"", "\"True\"");
-    assert!(page(&free).unwrap().text.contains(TEASER));
+    assert_keeps(&free, STOPS);
     // More than the note, but no more than a box that asks to subscribe.
     let part =
-        format!("<p>{TEASER}</p><div class='paywall' hidden><p>{FIRST}</p><p>{MIDDLE}</p></div>");
-    assert!(
-        page(&locked(".paywall", &part))
-            .unwrap()
-            .text
-            .contains(TEASER)
-    );
+        format!("<p>{STOPS}</p><div class='paywall' hidden><p>{FIRST}</p><p>{MIDDLE}</p></div>");
+    assert_keeps(&locked(".paywall", &part), STOPS);
+}
+
+#[test]
+fn a_complete_note_with_a_hidden_box_of_offers_is_not_paywalled() {
+    let offers =
+        "<p>Read everything for one euro a month, stop when you want, on every screen.</p>"
+            .repeat(9);
+    let chinese = "港口在风暴后关闭了一个星期，现在又重新开放了。";
+    for note in [TEASER, chinese] {
+        let body = format!("<p>{note}</p><div class='paywall-locker' hidden>{offers}</div>");
+        assert_keeps(&locked(".paywall-locker", &body), note);
+    }
+}
+
+#[test]
+fn a_notice_is_a_whole_line_in_the_words_of_the_page() {
+    let notice = "Subscribe to continue reading";
+    let cut = |after: &str| {
+        format!(
+            "<h1>The harbour</h1>{}<p>And then it said…</p>{after}",
+            long_text()
+        )
+    };
+    assert_paywalled(&cut(&format!("<p>{notice}</p>")));
+    assert_paywalled(&cut(&format!(
+        "<p>{notice}</p><p>Already with us? Log in</p>"
+    )));
+    for after in [
+        format!("<blockquote><p>{notice}</p></blockquote>"),
+        format!("<p>“{notice}”</p>"),
+        format!("<p>{notice} the water levels of the harbour.</p>"),
+    ] {
+        assert_free(&cut(&after));
+    }
 }
 
 #[test]

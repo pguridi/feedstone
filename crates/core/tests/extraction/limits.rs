@@ -269,10 +269,13 @@ fn only_a_label_goes_with_its_box() {
 
 #[test]
 fn a_page_cannot_mark_its_own_text() {
-    assert_stays(
-        &late("<p data-feedstone-around>The page says so.</p>"),
-        &["The page says so."],
-    );
+    // The box is the first that is found, so its mark is this number.
+    let marked = "<p data-feedstone-around='0'>The page says so.</p>";
+    let html = late(&format!(
+        "{marked}<section class='upsell'>{}</section>",
+        links(3, 100)
+    ));
+    assert_stays(&html, &["The page says so."]);
 }
 
 #[test]
@@ -334,4 +337,99 @@ fn only_the_first_lines_of_a_long_text_are_above_it() {
     // A poem has no long line, so nothing says where its first lines end.
     let html = whole(&format!("<p>{TITLE}</p><p>{DAY}</p>{}", lines.repeat(6)));
     assert_stays(&html, &[TITLE, DAY]);
+}
+
+#[test]
+fn a_table_of_contents_has_three_links_and_only_headings_of_the_text() {
+    let titles = ["How it began", "What it cost", "Who pays for it"];
+    let html = |links: usize, class: &str| {
+        let link = |n: usize| format!("<li><a href='#p{n}'>{}</a></li>", titles[n]);
+        let links: String = (0..links).map(link).collect();
+        let part = |n: usize| {
+            format!(
+                "<h2 id='p{n}' class='{}'>{}</h2>{}",
+                if n == 1 { class } else { "" },
+                titles[n],
+                texts(3)
+            )
+        };
+        let parts: String = (0..3).map(part).collect();
+        whole(&format!(
+            "{}<section><p>In this story</p><ol>{links}</ol></section>{parts}",
+            texts(1)
+        ))
+    };
+    assert_gone(&html(3, ""), "In this story");
+    assert_stays(&html(2, ""), &["In this story"]);
+    // The library leaves this heading out, so only the table has it.
+    assert_stays(&html(3, "footer"), &["In this story", titles[1]]);
+}
+
+#[test]
+fn cards_are_boxes_of_one_kind() {
+    let row = |cards: [String; 3]| late(&format!("<section>{}</section>", cards.concat()));
+    let says = |n| {
+        format!(
+            "{} <a href='/news/{n}'>#{n}</a>",
+            words(&format!("card{n}x"), 30)
+        )
+    };
+    let same = [0, 1, 2].map(|n| format!("<div class='entry'><h3>{}</h3></div>", says(n)));
+    assert_gone(&row(same), "card0");
+    let kinds = ["first", "second", "third"];
+    let other = [0, 1, 2].map(|n| format!("<div class='{}'><h3>{}</h3></div>", kinds[n], says(n)));
+    assert_stays(&row(other), &["card0", "card2"]);
+    let lines = [0, 1, 2].map(|n| format!("<p class='entry'><img src='/{n}.jpg'> {}</p>", says(n)));
+    assert_stays(&row(lines), &["card0", "card2"]);
+}
+
+#[test]
+fn the_name_of_an_author_is_whole_and_has_two_words() {
+    let html = |start: &str| {
+        late(&format!(
+            "<section class='author'><p>{start} {}</p></section>",
+            words("lives", 90)
+        ))
+    };
+    assert_stays(&html(&format!("{NAME}relli")), &["lives"]);
+    // One word can be the start of any sentence.
+    assert_stays(&html("Storm").replace(NAME, "Storm"), &["lives"]);
+    for note in ["author-note", "nota-del-autor"] {
+        let note = html(NAME).replace("class='author'", &format!("class='{note}'"));
+        assert_stays(&note, &["lives"]);
+    }
+}
+
+#[test]
+fn a_short_title_can_be_a_line_of_the_text() {
+    let html = |title| whole(&format!("<p>{TITLE}</p>{}", texts(4))).replace(TITLE, title);
+    assert_gone(&html("Eleven storms"), "Eleven storms\n");
+    assert_stays(&html("Storms"), &["Storms\n"]);
+}
+
+#[test]
+fn boxes_that_stay_can_be_the_introduction_too() {
+    let introduction = "The harbour was closed for a week, and opens with two new ships.";
+    let top = format!("<div role='dialog'><p>{introduction}</p></div>");
+    let one = format!(
+        "<section class='upsell'>{}</section>{}",
+        links(3, 100),
+        texts(1)
+    );
+    let html =
+        |boxes| whole(&(texts(4) + &one.repeat(boxes))).replace("</h1>", &format!("</h1>{top}"));
+    assert_gone(&html(1), introduction);
+    assert!(page(&html(5)).unwrap().text.contains(introduction));
+}
+
+#[test]
+fn boxes_of_the_text_with_something_to_press_stay() {
+    let says = words("exercise", 200);
+    for html in [
+        format!("<section class='tooltip'><p>{says}</p><button>Copy</button></section>"),
+        format!("<section class='subscription'><p>{says}</p><button>Copy</button></section>"),
+        format!("<section><p>{says}</p><textarea></textarea></section>"),
+    ] {
+        assert_stays(&late(&html), &["exercise"]);
+    }
 }

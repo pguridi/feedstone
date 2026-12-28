@@ -9,7 +9,7 @@ use dom_smoothie::Readability;
 use dom_smoothie::dom_query::NodeRef;
 use url::Url;
 
-use super::around::around;
+use super::around::{Found, around, heading};
 use super::convert::{convert, convert_html, is_separate};
 use super::edges::drop_heading_lines;
 use super::metadata::{page_metadata, value};
@@ -21,7 +21,8 @@ use crate::blocks::{Block, BlockKind, Inline, count_images, number, plain_text};
 const SHORT_ARTICLE: usize = 300;
 /// Introductions are longer than this. Shorter pieces are dates, names and buttons.
 const MIN_INTRODUCTION: usize = 40;
-/// Stands on what is not part of the article, while `dom_smoothie` chooses it.
+/// Stands on what may not be part of the article, while `dom_smoothie` chooses it. Its value is the
+/// place in what `around` found.
 const MARK: &str = "data-feedstone-around";
 /// All boxes together are at most one part in this many of the chosen text.
 const MAX_LOSS: usize = 4;
@@ -118,10 +119,10 @@ pub fn extract(html: &str, url: &Url, mode: Mode) -> Result<Extracted, ExtractEr
     let mut authors = value(&about.authors).cloned().unwrap_or_default();
     authors.truncate(MAX_AUTHORS);
     let copy = page.clone();
-    let mut boxes = HashSet::new();
+    let mut found_around = Vec::new();
     if mode == Mode::Both {
-        boxes = around(&page, url, &authors);
-        mark(&copy, &boxes);
+        found_around = around(&page, url, &authors);
+        mark(&copy, &found_around);
         separate_breaks(&copy);
     }
     let found = Readability::with_document(copy, None, None)
@@ -133,10 +134,18 @@ pub fn extract(html: &str, url: &Url, mode: Mode) -> Result<Extracted, ExtractEr
         Err(content) => convert_html(content, url),
     };
     if mode == Mode::Both {
-        let cleaned = content.ok().map(|content| without_marked(&content, url));
-        match cleaned.filter(|cleaned| loses_little(&blocks, cleaned)) {
-            Some(cleaned) => blocks = cleaned,
-            None => boxes.clear(),
+        let mut boxes = HashSet::new();
+        if let Ok(content) = content {
+            let real = confirmed(&content, &found_around);
+            let cleaned = without_marked(&content, url, &real);
+            if loses_little(&blocks, &cleaned) {
+                blocks = cleaned;
+                boxes = real
+                    .iter()
+                    .flat_map(|place| &found_around[*place].nodes)
+                    .copied()
+                    .collect();
+            }
         }
         let title = page.select("title").first().text();
         boxes.extend(formulas_with_hidden_parts(&page));
@@ -169,17 +178,35 @@ pub fn extract(html: &str, url: &Url, mode: Mode) -> Result<Extracted, ExtractEr
 /// Marks elements and the blocks inside, because `dom_smoothie` may replace the outer one. It chooses
 /// the same text with marks as without. A name or a link in a line has no mark: when the line has
 /// lost its own, they would be cut out of a sentence.
-fn mark(page: &Document, boxes: &HashSet<NodeId>) {
+fn mark(page: &Document, found: &[Found]) {
     // A page has no say in this.
     page.select(&format!("[{MARK}]")).remove_attr(MARK);
-    for node in boxes.iter().filter_map(|id| page.tree.get(id)) {
-        node.set_attr(MARK, "");
-        for inside in node.descendants() {
-            if inside.node_name().is_some_and(|name| is_separate(&name)) {
-                inside.set_attr(MARK, "");
+    for (place, found) in found.iter().enumerate() {
+        let place = place.to_string();
+        for node in found.nodes.iter().filter_map(|id| page.tree.get(id)) {
+            node.set_attr(MARK, &place);
+            for inside in node.descendants() {
+                if inside.node_name().is_some_and(|name| is_separate(&name)) {
+                    inside.set_attr(MARK, &place);
+                }
             }
         }
     }
+}
+
+/// The places of what does not belong to the chosen text. The page may have headings that the library
+/// left out, and then they stand only in the table of contents.
+fn confirmed(content: &Document, found: &[Found]) -> HashSet<usize> {
+    let mut headings = HashSet::new();
+    if found.iter().any(|found| !found.titles.is_empty()) {
+        let all = content.select("h1, h2, h3, h4, h5, h6");
+        let all = all.nodes().iter().filter(|node| !node.has_attr(MARK));
+        headings.extend(all.map(|node| heading(&node.text())));
+    }
+    let is_said = |title: &String| !title.is_empty() && headings.contains(title);
+    let found = found.iter().enumerate();
+    let confirmed = found.filter(|(_, found)| found.titles.iter().all(is_said));
+    confirmed.map(|(place, _)| place).collect()
 }
 
 /// Whether an element itself does not hide.
@@ -187,11 +214,14 @@ pub(super) fn is_shown(page: &Document, id: NodeId) -> bool {
     !page.tree.get(&id).is_some_and(|node| hides(&node))
 }
 
-/// The chosen text without the boxes in it.
-fn without_marked(content: &Document, url: &Url) -> Vec<Block> {
-    let is_marked = |node: NodeRef| node.has_attr(MARK);
+/// The chosen text without what stands at these places.
+fn without_marked(content: &Document, url: &Url, places: &HashSet<usize>) -> Vec<Block> {
+    let is_left_out = |node: NodeRef| {
+        let place = node.attr(MARK).and_then(|place| place.parse().ok());
+        place.is_some_and(|place| places.contains(&place))
+    };
     convert(content, url, &|id| {
-        !content.tree.get(&id).is_some_and(is_marked)
+        !content.tree.get(&id).is_some_and(is_left_out)
     })
 }
 

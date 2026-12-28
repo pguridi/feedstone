@@ -6,10 +6,12 @@
 //!
 //! A box is known by its structure: where its links lead, and how little else it says. Losing a real
 //! sentence is worse than leaving junk, so no rule may take more than `MAX_BOX` letters or a quarter
-//! of the page at once. A table of contents may be longer, because its lines are also headings.
+//! of the page at once. A table of contents may be longer, because all its lines are also headings of
+//! the chosen text.
 //! `choose` limits what all of them take together.
 
 use std::collections::{HashMap, HashSet};
+use std::iter;
 use std::sync::LazyLock;
 
 use dom_smoothie::dom_query::NodeRef;
@@ -42,9 +44,6 @@ const MIN_PIECE: usize = 40;
 const MAX_BY: usize = 15;
 /// Bytes of a line that are read. Longer ones are no label and no title.
 const MAX_LINE: usize = 1_000;
-/// How far into an element its first words are looked for, and how often that is done on a page.
-const MAX_STEPS: usize = 200;
-const MAX_SEARCHES: usize = 20_000;
 /// Of a class. The rest is not read.
 pub(super) const MAX_CLASS: usize = 500;
 
@@ -66,7 +65,7 @@ static LEADS: LazyLock<HashSet<String>> = LazyLock::new(|| {
 });
 /// Words in names of classes that developers give to such boxes. They are in English on
 /// most sites, whatever the language of the text. IDs do not count: many are made from headings.
-const NAMES: [&str; 24] = [
+const NAMES: [&str; 22] = [
     "advert",
     "advertisement",
     "breadcrumb",
@@ -88,12 +87,12 @@ const NAMES: [&str; 24] = [
     "sharing",
     "signup",
     "subscribe",
-    "subscription",
-    "tooltip",
     "upsell",
 ];
 /// The same for a note about the author, which also has to name the author.
 const AUTHOR_NAMES: [&str; 6] = ["author", "autor", "autora", "bio", "contrib", "contributor"];
+/// Unless it is a note by the author, which is part of the text.
+const NOTE_NAMES: [&str; 4] = ["note", "notes", "nota", "notas"];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Link {
@@ -144,7 +143,7 @@ struct Part<'a> {
     here_links: usize,
     /// Has a heading or a picture.
     rich: bool,
-    /// Has a field for an address or for text.
+    /// Has a field for an email address.
     asks: bool,
     /// Has a button or a field. Links do not count.
     acts: bool,
@@ -160,70 +159,60 @@ impl Part<'_> {
     }
 }
 
-/// The elements around the article, each with everything inside.
-pub(super) fn around(page: &Document, url: &Url, authors: &[String]) -> HashSet<NodeId> {
+/// Something around the article.
+pub(super) struct Found {
+    /// The element and the line that announces it. They count with everything inside.
+    pub nodes: Vec<NodeId>,
+    /// What the links of a table of contents say, as `heading` writes it. It is only around the text
+    /// if the headings there say all of this too.
+    pub titles: Vec<String>,
+}
+
+pub(super) fn around(page: &Document, url: &Url, authors: &[String]) -> Vec<Found> {
     let (parts, article) = read(page, url);
-    let mut found = HashSet::new();
+    let mut found = Vec::new();
     if article < MIN_ARTICLE {
         return found;
     }
     let authors = authors.iter().map(|author| line(author));
-    let mut search = Search {
-        repeated: repeated_links(&parts),
+    let search = Search {
         parts: &parts,
         // A single word can be the start of any sentence.
         authors: authors.filter(|author| author.contains(' ')).collect(),
         article,
-        left: MAX_SEARCHES,
     };
     let mut next = 0;
     while let Some(part) = parts.get(next) {
-        if search.is_around(next) {
-            found.insert(part.node.id);
-            found.extend(label_before(&part.node));
-            next = part.end;
+        let titles = if search.is_around(next) {
+            Vec::new()
+        } else if search.is_contents(next) {
+            search.titles(next)
         } else {
             next += 1;
-        }
+            continue;
+        };
+        let nodes = iter::once(part.node.id).chain(label_before(&part.node));
+        found.push(Found {
+            nodes: nodes.collect(),
+            titles,
+        });
+        next = part.end;
     }
     found
 }
 
-/// For each place, how many links before it lead to a place on the page and say the same as one of
-/// its headings.
-fn repeated_links(parts: &[Part]) -> Vec<usize> {
-    if !parts.iter().any(|part| part.here_links >= MIN_CONTENTS) {
-        return vec![0; parts.len() + 1];
-    }
-    // Either may have a number in front.
-    let title = |place| {
-        let text = letters(&first_words(parts, place));
-        text.trim_start_matches(|c: char| c.is_ascii_digit())
-            .to_owned()
-    };
-    let headings = (0..parts.len()).filter(|place| parts[*place].role == Role::Heading);
-    let headings: HashSet<_> = headings.take(MAX_SEARCHES).map(title).collect();
-    let mut count = 0;
-    let mut before = Vec::with_capacity(parts.len() + 1);
-    for (place, part) in parts.iter().enumerate() {
-        before.push(count);
-        if part.here_links > 0 && part.node.has_name("a") {
-            let title = title(place);
-            count += usize::from(!title.is_empty() && headings.contains(&title));
-        }
-    }
-    before.push(count);
-    before
+/// The letters of a heading or of a link to it. Either may have a number in front.
+pub(super) fn heading(text: &str) -> String {
+    let text = letters(start_of(text, MAX_LINE));
+    let is_digit = |c: char| c.is_ascii_digit();
+    text.trim_start_matches(is_digit).to_owned()
 }
 
 /// The first pieces of text in an element, also those that are folded away.
 fn first_words(parts: &[Part], place: usize) -> String {
     let mut text = String::new();
     let inside = &parts[place + 1..parts[place].end];
-    let texts = inside
-        .iter()
-        .take(MAX_STEPS)
-        .filter(|part| part.role == Role::Text);
+    let texts = inside.iter().filter(|part| part.role == Role::Text);
     for part in texts {
         // Boxes in boxes read the same text again.
         text.push_str(start_of(&part.node.text(), MAX_LINE));
@@ -344,8 +333,8 @@ fn label_before(node: &NodeRef) -> Option<NodeId> {
     }
     let mut text = String::new();
     // Reading a long text takes time.
-    for (step, inside) in before.descendants_it().enumerate() {
-        if step >= MAX_STEPS || text.len() > MAX_LINE {
+    for inside in before.descendants_it() {
+        if text.len() > MAX_LINE {
             return None;
         }
         if inside.is_text() {
@@ -383,14 +372,11 @@ fn read_element(part: &mut Part, url: &Url) {
         }
         "img" => part.rich = true,
         "blockquote" | "pre" | "table" | "dl" | "math" => part.solid = true,
-        "script" | "style" | "noscript" | "template" | "svg" | "button" | "select" | "head" => {
+        "script" | "style" | "noscript" | "template" | "svg" | "button" | "select" | "textarea"
+        | "head" => {
             part.silent = true;
         }
         "input" => part.asks = attribute_is(&part.node, "type", "email"),
-        "textarea" => {
-            part.asks = true;
-            part.silent = true;
-        }
         "a" => {
             part.link = kind_of_link(&part.node, url);
             part.own_links = usize::from(part.link == Link::Own);
@@ -440,34 +426,21 @@ struct Search<'a> {
     parts: &'a [Part<'a>],
     /// As `line` writes them.
     authors: Vec<String>,
-    /// Of `repeated_links`.
-    repeated: Vec<usize>,
     /// Letters of all the real text of the page.
     article: usize,
-    /// How often first words may still be read.
-    left: usize,
 }
 
 impl Search<'_> {
-    /// Of `first_words`, as long as the page may still be searched.
-    fn first_words(&mut self, place: usize) -> Option<String> {
-        self.left = self.left.checked_sub(1)?;
-        Some(first_words(self.parts, place))
+    /// Whether an element may be taken out at all.
+    fn is_small(&self, part: &Part) -> bool {
+        // Something solid is only in articles, or is the title of the page.
+        let can_go = !part.silent && !part.solid && part.letters() > 0;
+        can_go && part.letters() * 4 <= self.article
     }
 
-    fn is_around(&mut self, place: usize) -> bool {
+    fn is_around(&self, place: usize) -> bool {
         let part = &self.parts[place];
-        // Something solid is only in articles, or is the title of the page.
-        if part.silent || part.solid || part.letters() == 0 {
-            return false;
-        }
-        if part.letters() * 4 > self.article {
-            return false;
-        }
-        if matches!(part.role, Role::Box | Role::List) && self.is_contents(place) {
-            return true;
-        }
-        if part.letters() > MAX_BOX {
+        if !self.is_small(part) || part.letters() > MAX_BOX {
             return false;
         }
         match part.role {
@@ -485,14 +458,24 @@ impl Search<'_> {
         }
     }
 
-    /// Whether nearly everything in an element leads to other places on the page, and says the same
-    /// as the headings there. So it holds nothing that is not also in the text.
+    /// Whether nearly everything in an element leads to other places on the page.
     fn is_contents(&self, place: usize) -> bool {
         let part = &self.parts[place];
-        let repeated = self.repeated[part.end] - self.repeated[place];
-        part.here_links >= MIN_CONTENTS
+        matches!(part.role, Role::Box | Role::List)
+            && self.is_small(part)
+            && part.here_links >= MIN_CONTENTS
             && part.plain + part.own + part.service <= MAX_LEAD
-            && repeated * 5 >= part.here_links * 4
+    }
+
+    /// What the links in an element say that lead to other places on the page.
+    fn titles(&self, place: usize) -> Vec<String> {
+        let links = (place..self.parts[place].end).filter(|place| {
+            let part = &self.parts[*place];
+            part.here_links > 0 && part.node.has_name("a")
+        });
+        links
+            .map(|link| heading(&first_words(self.parts, link)))
+            .collect()
     }
 
     /// Whether a box after the text is a row of equal boxes, each with a heading or a picture and a
@@ -526,30 +509,26 @@ impl Search<'_> {
     /// Whether an element starts with the name of the author, and has a class that says that it is
     /// about them. The name alone is no sign: it may say who speaks or who reviews. Above the text the
     /// introduction may stand beside the name.
-    fn is_about_author(&mut self, place: usize) -> bool {
+    fn is_about_author(&self, place: usize) -> bool {
         let part = &self.parts[place];
         let is_after_text = part.before * 2 >= self.article;
-        if !is_after_text || !has_name(&part.node, &AUTHOR_NAMES) {
+        let has_class = has_name(&part.node, &AUTHOR_NAMES) && !has_name(&part.node, &NOTE_NAMES);
+        if !is_after_text || !has_class {
             return false;
         }
-        let Some(text) = self.first_words(place) else {
-            return false;
-        };
-        let text = line(&text);
+        let text = line(&first_words(self.parts, place));
         self.authors.iter().any(|author| is_by(&text, author))
     }
 
     /// Whether a paragraph is only a known phrase and then a link to another article, such as "Read
     /// also: ...". The phrase may be in the link.
-    fn only_leads_elsewhere(&mut self, place: usize) -> bool {
+    fn only_leads_elsewhere(&self, place: usize) -> bool {
         let part = &self.parts[place];
         let has_link = part.own >= MIN_TITLE && part.own_links == 1;
         if !has_link || part.here + part.service > 0 || part.plain > MAX_LEAD {
             return false;
         }
-        let Some(text) = self.first_words(place) else {
-            return false;
-        };
+        let text = first_words(self.parts, place);
         let lead = text.split_once([':', '|']).map(|(lead, _)| letters(lead));
         // Outside the link is nothing else.
         lead.is_some_and(|lead| {

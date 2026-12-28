@@ -66,27 +66,42 @@ pub(super) fn is_cut(page: &Document, url: &Url, text: &str) -> bool {
     ends_at_notice(page, url, text) || hides_locked_part(page, url, text)
 }
 
-/// Whether the text breaks off with "…", and right after that stands a known notice. A notice
-/// elsewhere may be a quote.
+/// Whether a line breaks off.
+fn stops(line: &str) -> bool {
+    let line = line.trim_end();
+    line.ends_with('…') || line.ends_with("...")
+}
+
+/// Whether a short text breaks off, and right after that stands a known notice. A notice elsewhere,
+/// or in the words of somebody else, is no sign.
 fn ends_at_notice(page: &Document, url: &Url, text: &str) -> bool {
     // The notice may have been taken for the last lines.
     let mut lines = text.lines().rev().take(MAX_AFTER + 1);
-    let Some(end) = lines.find(|line| {
-        let line = line.trim_end();
-        line.ends_with('…') || line.ends_with("...")
-    }) else {
+    let Some(end) = lines.find(|line| stops(line)) else {
         return false;
     };
     if count(text) > MAX_TEASER {
         return false;
     }
-    let shown = plain_text(&convert(page, url, &|id| is_shown(page, id)));
+    let is_quote = |id| {
+        page.tree
+            .get(&id)
+            .is_some_and(|node| node.has_name("blockquote"))
+    };
+    let shown = convert(page, url, &|id| is_shown(page, id) && !is_quote(id));
+    let shown = plain_text(&shown);
     let after = shown.lines().skip_while(|line| *line != end).skip(1);
     after.take(MAX_AFTER).any(is_notice)
 }
 
-/// Whether the page names a part that is not free, and hides more in it than it shows.
+/// Whether the page names a part that is not free, and hides more in it than it shows. It may be a
+/// box of offers, so this counts only after a text that stops.
 fn hides_locked_part(page: &Document, url: &Url, text: &str) -> bool {
+    let end = text.lines().rev().find(|line| !is_notice(line));
+    // With nothing to read, it is no complete note.
+    if !end.is_none_or(stops) {
+        return false;
+    }
     let roots = json_ld(page);
     let data = LinkedData::new(&roots);
     let article = data.article(url, Page::new(page).canonical(url).as_ref());
@@ -120,6 +135,10 @@ fn is_notice(line: &str) -> bool {
         });
         notices.collect()
     });
+    // In quotation marks it is no notice.
+    if !line.trim_start().starts_with(char::is_alphabetic) {
+        return false;
+    }
     let line = letters(line);
     !line.is_empty()
         && KNOWN.iter().any(|(start, end)| match end {

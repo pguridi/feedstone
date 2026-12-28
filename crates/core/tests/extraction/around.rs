@@ -684,7 +684,7 @@ fn what_is_chosen_does_not_depend_on_the_boxes_around_it() {
 
 #[test]
 fn a_mark_of_the_page_is_not_ours() {
-    let html = format!("<div data-feedstone-around><p>{TEASER}</p></div>");
+    let html = format!("<div data-feedstone-around='0'><p>{TEASER}</p></div>");
     assert_stays(&between_page(&html), &[TEASER]);
 }
 
@@ -754,6 +754,21 @@ fn hostile_pages_do_not_take_long() {
                 "- ".repeat(1_000_000)
             ),
         long_text() + &format!("<a href='/{}'>x</a>", "a".repeat(200)).repeat(many),
+        // The first words of each box are read, however long its only line is.
+        long_text().repeat(2)
+            + &"<div class='author'>".repeat(400)
+            + "a "
+            + &"- ".repeat(250_000)
+            + &"</div>".repeat(400),
+        // The same, and the first words come after many empty elements.
+        long_text().repeat(2)
+            + &"<div class='author'>".repeat(400)
+            + &"<b></b>".repeat(50_000)
+            + "words"
+            + &"</div>".repeat(400),
+        // Many links to the page, each with many empty elements.
+        long_text().repeat(2)
+            + &format!("<a href='#a'>{}a</a> ", "<b></b>".repeat(50)).repeat(2_000),
         // Many paragraphs, and then the last of them again and again.
         long_text()
             + &(0..5_000)
