@@ -238,3 +238,16 @@ fn the_host_is_that_of_the_site() {
     let ars = feed(&answer, "ars_technica").unwrap();
     assert_eq!(ars["host"], "arstechnica.com");
 }
+
+#[test]
+fn a_look_asks_only_a_feed_of_the_catalogue_and_stores_nothing() {
+    let setup = Setup::offline();
+    for id in ["", "LWN", "https://lwn.net/", "' OR 1"] {
+        let answer = setup.call("look_at_catalogue", json!({ "id": id }));
+        assert_eq!(answer, Err(json!("not_found")), "{id}");
+    }
+    let answer = setup.call("look_at_catalogue", json!({ "id": "lwn" }));
+    assert_eq!(answer, Err(json!("timeout")));
+    assert_eq!(setup.call("feeds", json!({})), Ok(json!([])));
+    assert_eq!(setup.changes(), 0);
+}

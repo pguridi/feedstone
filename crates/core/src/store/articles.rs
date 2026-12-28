@@ -1144,14 +1144,16 @@ fn first_words(
         .query_row(params![Id(article), source], |row| row.get(0))
         .optional();
     let blocks: Option<Json<Vec<Block>>> = readable(blocks)?.flatten();
-    Ok(blocks.and_then(|Json(blocks)| {
-        let mut descriptions = descriptions(&blocks).into_iter();
-        descriptions.find_map(start_of_words)
-    }))
+    Ok(blocks.and_then(|Json(blocks)| start_of_descriptions(&blocks)))
+}
+
+/// What the first picture with a description shows, as in `start_of_words`.
+pub(crate) fn start_of_descriptions(blocks: &[Block]) -> Option<String> {
+    descriptions(blocks).into_iter().find_map(start_of_words)
 }
 
 /// At most `MAX_OPENING` characters, and no half of an emoji.
-fn start_of_words(text: &str) -> Option<String> {
+pub(crate) fn start_of_words(text: &str) -> Option<String> {
     let text = text.trim_start_matches(|c| !is_visible(c) || is_hidden(c));
     let mut words = plain(text, 2 * MAX_OPENING)?;
     let mut length = 0;

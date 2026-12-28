@@ -230,7 +230,11 @@ export type Suggestion = { id: string,
  */
 because: Array<string>, };
 
-export type LookEntry = { title: string, published: string | null, };
+export type LookEntry = { 
+/**
+ * Its first words when it has no title. Empty when it has neither.
+ */
+title: string, published: string | null, };
 
 export type Unread = { feeds: Record<string, number>, folders: Record<string, number>, 
 /**

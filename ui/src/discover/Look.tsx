@@ -1,12 +1,13 @@
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { LoadFailed } from "@/components/LoadFailed";
-import type { LookEntry } from "../api";
+import type { ErrorCode, LookEntry } from "../api";
 import { useApi } from "../api/context";
+import { toErrorCode } from "../api/errors";
 import { articleName } from "../home/name";
 import { timeAgo } from "../home/time";
 
-type State = { is: "new" | "asking" | "failed" } | { is: "there"; entries: LookEntry[]; at: number };
+type State = { is: "new" | "asking" } | { is: "failed"; error: ErrorCode } | { is: "there"; entries: LookEntry[]; at: number };
 
 /** The latest articles of a feed that is not followed. Its site is asked when they are opened, and once is enough. */
 export function useLook(id: string) {
@@ -22,7 +23,7 @@ export function useLook(id: string) {
     (running.current ??= api.lookAtCatalogue(id)
       .then(
         (entries) => setState({ is: "there", entries, at: Date.now() }),
-        () => setState({ is: "failed" }),
+        (error: unknown) => setState({ is: "failed", error: toErrorCode(error) }),
       )
       .finally(() => {
         running.current = null;
@@ -40,6 +41,15 @@ export function useLook(id: string) {
   };
 }
 
+/** Which text says why a look failed. It blames the site only for what the site did. */
+function reasonOf(error: ErrorCode) {
+  switch (error) {
+    case "network": case "timeout": case "refused": case "server": return error;
+    case "storage": case "too_new": case "unknown": return "own";
+    default: return "unexpected";
+  }
+}
+
 /** What the site answered, below the row of its feed. */
 export function Look({ id, host, state, onRetry }: {
   id: string;
@@ -52,7 +62,7 @@ export function Look({ id, host, state, onRetry }: {
   const hasEntries = answer !== null && answer.entries.length > 0;
   return (
     <div id={id} className="mt-2 mb-0.5 border-s-2 ps-3 text-xs">
-      {state.is === "failed" && <LoadFailed isQuiet text={t("discover.look_failed", { host })} onRetry={onRetry} />}
+      {state.is === "failed" && <LoadFailed isQuiet text={t(`discover.look_errors.${reasonOf(state.error)}`, { host })} onRetry={onRetry} />}
       {hasEntries && (
         <ul className="mb-2 flex flex-col gap-1">
           {answer.entries.map(({ title, published }, index) => (
