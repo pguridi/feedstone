@@ -4,9 +4,9 @@
 //! of one feed. The oldest one is the lead: lists show only leads, and the states of the user belong
 //! to them.
 //!
-//! What the user did stays with the story. An article that leaves it takes nothing along, and one that
-//! an edit led to a story of another site does not close that. Otherwise a hostile feed could move an
-//! entry from story to story, and each of them would be done or saved.
+//! What the user did stays with the story. An article that leaves it takes nothing along, and what it
+//! brings into another one is up to `may_finish`. Otherwise a hostile feed could move an entry from
+//! story to story, and each of them would be done.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -207,6 +207,34 @@ fn is_from_site(conn: &Connection, article: Uuid, key: &str) -> rusqlite::Result
     Ok(origin.is_some_and(|origin| is_on_site(key, &origin)))
 }
 
+/// The one rule for what "read" and "done" of an article mean for the story with this key: they pass to
+/// it only when what the user finished already belonged there. `before` is where that was. Either it is
+/// the same place, and no edit led there, or the feed itself lives on the site of the story. Who answers
+/// now is not enough, because any feed can redirect to that of a newspaper. In doubt the story stays
+/// open. "Saved" may always stay.
+///
+/// A page that was loaded later shows where the article led all along. Its redirect can have changed
+/// since the user finished it, which is accepted, because pages load only for what the user opens.
+fn may_finish(
+    conn: &Connection,
+    article: Uuid,
+    before: &Place,
+    key: &str,
+) -> rusqlite::Result<bool> {
+    Ok((before.key == key && !before.is_edited) || lives_on_site(conn, article, key)?)
+}
+
+/// Whether the address that the user follows is on the site of the page with this key, and the text
+/// came from there too.
+fn lives_on_site(conn: &Connection, article: Uuid, key: &str) -> rusqlite::Result<bool> {
+    let Some(feed) = feed_of(conn, article)? else {
+        return Ok(false);
+    };
+    let address = address(conn, feed)?;
+    Ok(address.is_some_and(|address| is_on_site(key, &address))
+        && is_from_site(conn, article, key)?)
+}
+
 fn origin(
     conn: &Connection,
     article: Uuid,
@@ -285,6 +313,15 @@ fn place_of(conn: &Connection, article: Uuid) -> rusqlite::Result<Place> {
         .query_row([Id(article)], |row| or_missing(row, 0))?;
     // Not worked out yet is the same as waiting without a former key.
     Ok(Place::read(stored.as_deref().unwrap_or("?")))
+}
+
+/// The same, worked out when it waits for that.
+fn current_place(conn: &Connection, article: Uuid) -> rusqlite::Result<Place> {
+    let mut place = place_of(conn, article)?;
+    if place.is_waiting {
+        place.key = find_key(conn, article)?;
+    }
+    Ok(place)
 }
 
 fn set_key(tx: &Transaction, article: Uuid, key: &str) -> rusqlite::Result<()> {
@@ -483,7 +520,7 @@ fn move_article(
 
     // The site of the story moved it.
     let has_moved = match &old {
-        Some(old) => is_from_site(tx, article, &key)? && is_from_site(tx, article, old)?,
+        Some(old) => lives_on_site(tx, article, &key)? && lives_on_site(tx, article, old)?,
         None => false,
     };
     let link = link(tx, article)?;
@@ -505,6 +542,14 @@ fn move_article(
     let is_whole = leaving.len() == group.len();
     write(!is_whole)?;
     if is_whole {
+        // Without an edit, it led there all along.
+        let before = Place {
+            key: key.clone(),
+            ..before
+        };
+        if !may_finish(tx, article, &before, &key)? {
+            take_back(tx, group[0])?;
+        }
         changed.insert(group[0]);
     } else {
         for article in leaving {
@@ -538,15 +583,13 @@ fn settle(
         feed: Uuid,
         lead: Uuid,
         is_grouped: bool,
-        is_edited: bool,
     }
     // Oldest first.
     let found: Vec<_> = tx
         .prepare_cached(
             "SELECT DISTINCT article.id, feed_id, ifnull(lead_id, article.id),
                  lead_id IS NOT NULL
-                     OR EXISTS (SELECT 1 FROM article AS member WHERE member.lead_id = article.id),
-                 page_key <> ?1
+                     OR EXISTS (SELECT 1 FROM article AS member WHERE member.lead_id = article.id)
              FROM article JOIN item ON article_id = article.id
              WHERE page_key IN (?1, '!' || ?1)
              ORDER BY first_seen, article.id",
@@ -557,7 +600,6 @@ fn settle(
                 feed: row.get::<_, Id>(1)?.0,
                 lead: row.get::<_, Id>(2)?.0,
                 is_grouped: row.get(3)?,
-                is_edited: row.get(4)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -582,12 +624,14 @@ fn settle(
     };
     let former: BTreeSet<_> = alike.iter().map(|one| one.lead).collect();
     if former.len() > 1 || !former.contains(&oldest) {
-        for one in alike.iter().filter(|one| one.is_edited) {
-            // Its own site may move a story, and the user is done with it wherever it is.
-            if !is_from_site(tx, one.article, key)? {
-                states::reopen(tx, one.article)?;
+        for one in &alike {
+            let before = place_of(tx, one.article)?;
+            if !may_finish(tx, one.article, &before, key)? {
+                take_back(tx, one.article)?;
             }
-            set_key(tx, one.article, key)?;
+            if before.is_edited {
+                set_key(tx, one.article, key)?;
+            }
         }
         join(tx, oldest, &former, changed)?;
     }
@@ -616,32 +660,24 @@ fn join(
     Ok(())
 }
 
-/// Gives what the user did with an article of `feed`, which is about to be removed, to the same story
-/// of another feed. When a third feed still brings the article's story, that keeps it.
-pub(super) fn replace(
-    tx: &Transaction,
-    feed: Uuid,
-    article: Uuid,
-    other: Uuid,
-) -> rusqlite::Result<()> {
-    let (from, to) = (lead(tx, article)?, lead(tx, other)?);
-    if from == to {
+/// Gives what the user did with an article, whose feed is about to be removed, to the same entry of the
+/// feed that stays. Nothing passes, and all stays where the user left it, when an article of another
+/// feed is in its story, also of a removed one, or when `may_finish` says no: one ID and title can have
+/// another link there.
+pub(super) fn replace(tx: &Transaction, article: Uuid, other: Uuid) -> rusqlite::Result<()> {
+    if members(tx, lead(tx, article)?)?.len() > 1 {
         return Ok(());
     }
-    let stays = tx
-        .prepare_cached(
-            "SELECT 1 FROM article AS member
-             JOIN item ON item.article_id = member.id
-             JOIN subscription USING (feed_id)
-             WHERE (member.id = ?1 OR member.lead_id = ?1)
-                 AND feed_id <> ?2 AND subscription.deleted_at IS NULL",
-        )?
-        .exists([Id(from), Id(feed)])?;
-    if stays {
+    let (before, after) = (current_place(tx, article)?, current_place(tx, other)?);
+    // Two places without a key can still differ.
+    let is_elsewhere =
+        after.key.is_empty() && !is_same_link(&link(tx, article)?, &link(tx, other)?);
+    if is_elsewhere || !may_finish(tx, article, &before, &after.key)? {
         return Ok(());
     }
-    states::keep_news(tx, from, to)?;
-    hand_over(tx, from, to)
+    let story = lead(tx, other)?;
+    states::keep_news(tx, article, story)?;
+    hand_over(tx, article, story)
 }
 
 /// Keeps an article without a group so. For one that stays at an address that goes: when the others of
@@ -652,6 +688,12 @@ pub(super) fn stay_alone(tx: &Transaction, article: Uuid) -> rusqlite::Result<()
         set_key(tx, article, "")?;
     }
     Ok(())
+}
+
+/// Takes back what must not pass to a story of others. What the user saved stays saved.
+fn take_back(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
+    states::reopen(tx, article)?;
+    home::drop_picks(tx, article)
 }
 
 /// Moves all that the user did with an article to the one that stands for it now.

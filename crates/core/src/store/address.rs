@@ -165,7 +165,7 @@ fn move_articles(tx: &Transaction, feed: Uuid, other: Uuid) -> Result<(), StoreE
     let known = same_stories(&olds, &news);
     for (old, new) in &known {
         if let Some(new) = new {
-            merge::replace(tx, feed, *old, *new)?;
+            merge::replace(tx, *old, *new)?;
         }
         merge::stay_alone(tx, *old)?;
     }
