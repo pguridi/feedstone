@@ -49,7 +49,15 @@ With three topics in two languages, the first articles were there after 2.3 s.
 
 Worth doing first:
 
-- **An import with dead sites is slow to check.** Ten feeds were done after 3 s, but then the count stood still for 30 s, because a round waits for sites that never answer. All 60 took about two minutes. The app stays usable. A round that does not wait for its slowest feed would solve it, which is a larger change.
+- **An import with dead sites was slow to check. Changed on 2026-12-28.** Ten feeds were done after 3 s, but then the count stood still for 30 s, because a round waited for sites that never answer. All 60 took about two minutes. There are no rounds any more: the next feed starts as soon as one ends. Measured with local servers at a tenth of the real times, and given here in real times:
+
+  | Feeds | Dead | All checked, before | Now | Longest standstill now |
+  |---|---|---|---|---|
+  | 60 | 6 | 152 s | 53 s | 10 s |
+  | 300 | 12 | 418 s | 106 s | 9 s |
+  | 300 | 60 | 768 s | 342 s | 22 s |
+
+  Before, the count stood still for up to 29 s. A feed that becomes due during an import of dead sites waited up to 57 s, and now 27 s. This was not tried again with the real feeds.
 - **Look at it on an unlocked screen:** the real window, scrolling, animations, the two native questions, and an export into Documents.
 - Read an article of arXiv on a weekday.
 
