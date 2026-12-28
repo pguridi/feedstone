@@ -995,6 +995,7 @@ dependencies = [
  "dom_smoothie",
  "encoding_rs",
  "feed-rs",
+ "flate2",
  "image",
  "jiff",
  "quick-xml",

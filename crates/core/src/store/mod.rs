@@ -20,6 +20,7 @@ mod search;
 mod settings;
 mod states;
 mod stopped;
+mod versions;
 
 use std::path::Path;
 use std::str::FromStr;
@@ -52,6 +53,7 @@ pub use lists::ListId;
 pub use replace::Replaced;
 pub(crate) use stopped::MONTH;
 pub use stopped::{Sign, Traits};
+pub use versions::KeptVersion;
 
 /// How long `open` waits for another process that is creating the database. The same as the wait
 /// of `rusqlite` for any other lock.

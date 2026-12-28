@@ -14,6 +14,7 @@ use url::{Host, Url};
 use uuid::Uuid;
 
 use super::address::is_followed;
+use super::stopped::note_new_owner;
 use super::{
     Id, Link, Store, StoreError, Time, collect_readable, is_spelling_of, not_found, or_missing,
     readable, search,
@@ -523,6 +524,12 @@ pub(super) fn start_subscription(tx: &Transaction, feed: Uuid) -> rusqlite::Resu
     if starts > 0 {
         forget_host(tx, feed)?;
         remove_places(tx, feed, &now)?;
+    }
+    let has_stopped = tx
+        .prepare_cached("SELECT 1 FROM fetch_state WHERE feed_id = ?1 AND stopped_at IS NOT NULL")?
+        .exists([Id(feed)])?;
+    if has_stopped {
+        note_new_owner(tx, feed)?;
     }
     // So that it is asked at once, as a new one. Also without the ETag of before, because its address
     // may have another owner by now.

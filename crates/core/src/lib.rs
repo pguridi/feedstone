@@ -2,6 +2,7 @@
 
 pub mod blocks;
 pub mod catalogue;
+pub mod changes;
 pub mod extract;
 pub mod fetch;
 mod hash;

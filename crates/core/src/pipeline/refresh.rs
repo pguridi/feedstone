@@ -1057,16 +1057,17 @@ impl Asker<'_> {
     }
 
     /// An error for a stopped feed whose answer has nothing that is known from before: somebody else may
-    /// have its address now.
+    /// have its address now. When the user takes that one too, the store notes it.
     fn check_known(
         &self,
         feed: Uuid,
         started: &FetchState,
         parsed: &ParsedFeed,
     ) -> Result<(), PipelineError> {
-        if started.stopped_at.is_none() || self.errand == (Errand::Retry { accept: true }) {
+        if started.stopped_at.is_none() {
             return Ok(());
         }
+        let is_accepted = self.errand == (Errand::Retry { accept: true });
         let entries = parsed.items.iter();
         let entries = entries.map(|item| Traits {
             key: &item.key,
@@ -1078,9 +1079,12 @@ impl Asker<'_> {
         blocking(|| {
             // The user may have followed the feed again meanwhile.
             let is_stopped = self.store.fetch_state(feed)?.stopped_at.is_some();
-            match is_stopped && !self.store.knows_any(feed, &entries)? {
-                true => Err(PipelineError::OtherFeed),
-                false => Ok(()),
+            if !is_stopped || self.store.knows_any(feed, &entries)? {
+                return Ok(());
+            }
+            match is_accepted {
+                true => Ok(self.store.note_new_owner(feed)?),
+                false => Err(PipelineError::OtherFeed),
             }
         })
     }

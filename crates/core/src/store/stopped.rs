@@ -152,11 +152,33 @@ impl Store {
         Ok(false)
     }
 
+    /// Notes that the user follows a feed that seems to be another one than before: see `has_new_owner`.
+    pub(crate) fn note_new_owner(&self, feed: Uuid) -> Result<(), StoreError> {
+        note_new_owner(&self.conn(), feed)?;
+        Ok(())
+    }
+
     /// Tells which addresses are at home, as in `FeedInfo`.
     pub(crate) fn homes(&self) -> Result<impl Fn(&Url) -> bool + use<>, StoreError> {
         let allowed = allowed_hosts(&self.conn())?;
         Ok(move |url: &Url| is_at_home(url, &allowed))
     }
+}
+
+/// `Store::note_new_owner` for code that has the connection already.
+pub(super) fn note_new_owner(conn: &Connection, feed: Uuid) -> rusqlite::Result<usize> {
+    conn.prepare_cached("UPDATE feed SET new_owner_at = ?2 WHERE id = ?1")?
+        .execute(params![Id(feed), Time(Timestamp::now())])
+}
+
+/// Whether the address of a feed may have got another owner after this moment.
+pub(super) fn has_new_owner(
+    conn: &Connection,
+    feed: Uuid,
+    since: Timestamp,
+) -> rusqlite::Result<bool> {
+    conn.prepare_cached("SELECT 1 FROM feed WHERE id = ?1 AND new_owner_at > ?2")?
+        .exists(params![Id(feed), Time(since)])
 }
 
 /// The state of a feed whose failures count: see `Store::count_failure`.
