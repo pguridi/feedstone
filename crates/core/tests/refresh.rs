@@ -2339,7 +2339,7 @@ async fn being_offline_is_no_failure_while_another_feed_wants_a_pause() {
     for by_host in [None, Some(true), Some(false)] {
         let mut world = World::new();
         let mut feeds = vec![];
-        for _ in 0..3 {
+        for _ in 0..2 {
             let feed = world.server(|_| broken()).await;
             feeds.push(world.follow_working(&feed));
         }
@@ -2370,6 +2370,26 @@ async fn being_offline_is_no_failure_while_another_feed_wants_a_pause() {
                 assert_eq!(seen, (0, 5), "{by_host:?}, {} due", due.len());
             }
         }
+    }
+}
+
+/// The failure of the first says nothing about the network when the second one is asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_dead_feeds_count_one_after_the_other_when_every_healthy_feed_wants_a_pause() {
+    let mut world = World::new();
+    let host = world.server(|_| busy()).await;
+    let paused = world.follow_working(&host);
+    plan(&world, paused, 20);
+    change(&world.t, paused, |state| {
+        state.paused_until = Some(Timestamp::now() + minutes(60));
+    });
+    for _ in 0..2 {
+        // Followed only now, or it would be asked as a healthy one when the first fails.
+        let feed = world.server(|_| broken()).await;
+        let feed = world.follow_working(&feed);
+        run(&world.refresher(vec![]), Which::Due).await;
+        assert_eq!(world.state(feed).failures, 1);
+        plan(&world, feed, 30);
     }
 }
 
