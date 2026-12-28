@@ -20,29 +20,37 @@ const WALK: usize = 2_000;
 
 /// Numbers each article that comes into a list: a new one, one that joins or leaves a story, one
 /// that an edit led elsewhere (see 009), one that another address of its feed had, and all of a feed
-/// that got a place in a folder. `came_back` adds those that a merge opened again. In memory, so only
-/// for as long as the store is open.
+/// that got a place in a folder, stands in a folder that was moved, or was removed and is back.
+/// `came_back` adds those that were done. Only the newest number is kept. In memory, so only for as
+/// long as the store is open.
 const WATCH: &str = "
-    CREATE TEMP TABLE arrival (number INTEGER PRIMARY KEY, article_id BLOB NOT NULL) STRICT;
-    CREATE INDEX temp.arrival_by_article ON arrival (article_id, number);
+    CREATE TEMP TABLE arrival (
+        number     INTEGER PRIMARY KEY,
+        article_id BLOB NOT NULL UNIQUE
+    ) STRICT;
     CREATE TEMP TRIGGER article_came AFTER INSERT ON main.article BEGIN
-        INSERT INTO arrival (article_id) VALUES (new.id);
+        INSERT INTO arrival (article_id) VALUES (new.id)
+            ON CONFLICT (article_id) DO UPDATE SET number = excluded.number;
     END;
     CREATE TEMP TRIGGER article_joined AFTER UPDATE OF lead_id ON main.article
     WHEN new.lead_id IS NOT old.lead_id BEGIN
-        INSERT INTO arrival (article_id) VALUES (new.id);
+        INSERT INTO arrival (article_id) VALUES (new.id)
+            ON CONFLICT (article_id) DO UPDATE SET number = excluded.number;
     END;
     CREATE TEMP TRIGGER article_edited AFTER UPDATE OF page_key ON main.article
     WHEN new.page_key IS NOT old.page_key AND ltrim(new.page_key, '?') LIKE '!%' BEGIN
-        INSERT INTO arrival (article_id) VALUES (new.id);
+        INSERT INTO arrival (article_id) VALUES (new.id)
+            ON CONFLICT (article_id) DO UPDATE SET number = excluded.number;
     END;
     CREATE TEMP TRIGGER article_moved AFTER UPDATE OF feed_id ON main.item
     WHEN new.feed_id IS NOT old.feed_id BEGIN
-        INSERT INTO arrival (article_id) VALUES (new.article_id);
+        INSERT INTO arrival (article_id) VALUES (new.article_id)
+            ON CONFLICT (article_id) DO UPDATE SET number = excluded.number;
     END;
     CREATE TEMP TRIGGER feed_placed AFTER INSERT ON main.folder_feed
     WHEN new.deleted_at IS NULL BEGIN
-        INSERT INTO arrival (article_id) SELECT article_id FROM item WHERE feed_id = new.feed_id;
+        INSERT INTO arrival (article_id) SELECT article_id FROM item WHERE feed_id = new.feed_id
+            ON CONFLICT (article_id) DO UPDATE SET number = excluded.number;
     END;
     CREATE TEMP TRIGGER feed_replaced
     AFTER UPDATE OF folder_id, feed_id, deleted_at ON main.folder_feed
@@ -50,7 +58,26 @@ const WATCH: &str = "
         old.deleted_at IS NOT NULL
         OR new.folder_id IS NOT old.folder_id OR new.feed_id IS NOT old.feed_id
     ) BEGIN
-        INSERT INTO arrival (article_id) SELECT article_id FROM item WHERE feed_id = new.feed_id;
+        INSERT INTO arrival (article_id) SELECT article_id FROM item WHERE feed_id = new.feed_id
+            ON CONFLICT (article_id) DO UPDATE SET number = excluded.number;
+    END;
+    CREATE TEMP TRIGGER feed_restored AFTER UPDATE OF deleted_at ON main.subscription
+    WHEN new.deleted_at IS NULL AND old.deleted_at IS NOT NULL BEGIN
+        INSERT INTO arrival (article_id) SELECT article_id FROM item WHERE feed_id = new.feed_id
+            ON CONFLICT (article_id) DO UPDATE SET number = excluded.number;
+    END;
+    CREATE TEMP TRIGGER folder_moved AFTER UPDATE OF parent_id ON main.folder
+    WHEN new.parent_id IS NOT old.parent_id BEGIN
+        INSERT INTO arrival (article_id)
+            WITH RECURSIVE inside (id) AS (
+                VALUES (new.id)
+                UNION
+                SELECT folder.id FROM folder JOIN inside ON folder.parent_id = inside.id
+            )
+            SELECT article_id FROM item WHERE feed_id IN (
+                SELECT feed_id FROM folder_feed WHERE folder_id IN inside AND deleted_at IS NULL
+            )
+            ON CONFLICT (article_id) DO UPDATE SET number = excluded.number;
     END;";
 
 /// Starts to number what comes into the lists through this connection, which is the one that writes.
@@ -59,14 +86,16 @@ pub(super) fn watch(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(WATCH)
 }
 
-/// Numbers a story that is done and about to be open again without the user. To be called before that.
+/// Numbers a story that is done and about to be open again, though the user did not open it in its
+/// list. To be called before that.
 pub(super) fn came_back(conn: &Connection, article: Uuid) -> rusqlite::Result<()> {
     conn.prepare_cached(
         "INSERT INTO arrival (article_id)
          SELECT id FROM article WHERE (id = ?1 OR lead_id = ?1) AND EXISTS (
              SELECT 1 FROM item_state
              WHERE article_id = ?1 AND done_at IS NOT NULL AND deleted_at IS NULL
-         )",
+         )
+         ON CONFLICT (article_id) DO UPDATE SET number = excluded.number",
     )?
     .execute([Id(article)])?;
     Ok(())
@@ -112,7 +141,8 @@ impl Store {
     /// how many articles that were. What came into the list after `seen` stays open, because the user
     /// did not see it. `None` is for a list that was not shown: all that it has now.
     ///
-    /// Known limit: a folder that was moved into the folder since counts as seen.
+    /// Known limit: `seen` only knows what came through this store, so not what a second copy of the
+    /// app wrote.
     pub fn done_all(
         &self,
         list: ListId,
@@ -146,12 +176,25 @@ impl Store {
 
     /// Takes back what `done_all` did at this moment, except where the user changed it since.
     pub fn undo_done_all(&self, at: Timestamp) -> Result<(), StoreError> {
-        self.conn().execute(
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Like `came_back`, for all of them at once.
+        tx.execute(
+            "INSERT INTO arrival (article_id)
+             SELECT article_id FROM item_state WHERE done_at = ?1 AND deleted_at IS NULL
+             UNION ALL
+             SELECT article.id FROM item_state JOIN article ON lead_id = article_id
+             WHERE done_at = ?1 AND deleted_at IS NULL
+             ON CONFLICT (article_id) DO UPDATE SET number = excluded.number",
+            [Time(at)],
+        )?;
+        tx.execute(
             "UPDATE item_state SET
                  done_at = NULL, updated_at = ?2, device_id = (SELECT id FROM device)
              WHERE done_at = ?1 AND deleted_at IS NULL",
             params![Time(at), Time(Timestamp::now())],
         )?;
+        tx.commit()?;
         Ok(())
     }
 }
@@ -278,12 +321,12 @@ fn place(row: &rusqlite::Row) -> rusqlite::Result<Option<Cursor>> {
 }
 
 /// About `now`, but no moment at which anything else was done or will be: clocks stand still for up to
-/// 16 ms, and count in steps of 100 ns or more on Windows and macOS.
+/// 16 ms, and count in steps of 100 ns or more on Windows and macOS. Never a whole microsecond.
 fn unused_moment(conn: &Connection, now: Timestamp) -> rusqlite::Result<Timestamp> {
     let step = SignedDuration::from_nanos(1);
     let mut at = now - SignedDuration::from_nanos((now.subsec_nanosecond() % 1_000).into()) + step;
     let mut statement = conn.prepare_cached("SELECT 1 FROM item_state WHERE done_at = ?1")?;
-    while statement.exists([Time(at)])? {
+    while at.subsec_nanosecond() % 1_000 == 0 || statement.exists([Time(at)])? {
         at += step;
     }
     Ok(at)
@@ -293,6 +336,46 @@ fn unused_moment(conn: &Connection, now: Timestamp) -> rusqlite::Result<Timestam
 mod tests {
     use super::super::TestStore;
     use super::*;
+
+    /// A feed that is moved many times must not fill the memory.
+    #[test]
+    fn an_article_has_one_number() {
+        let store = TestStore::new();
+        let link = "https://a.example/feed".parse().unwrap();
+        let feed = store.add_feed(&link, "A", None).unwrap();
+        let ids = [(); 2].map(|()| {
+            let (conn, id) = (store.conn(), Uuid::now_v7());
+            let sql = "INSERT INTO article (id, first_seen, sort_date) VALUES (?1, '', '')";
+            conn.execute(sql, [Id(id)]).unwrap();
+            let sql = "INSERT INTO item (feed_id, item_key, article_id, fingerprint)
+                VALUES (?1, hex(?2), ?2, 0)";
+            conn.execute(sql, [Id(feed), Id(id)]).unwrap();
+            id
+        });
+        let numbers = || {
+            let conn = store.conn();
+            let mut statement = conn
+                .prepare("SELECT article_id, number FROM arrival ORDER BY number")
+                .unwrap();
+            let rows = statement.query_map([], |row| Ok((row.get::<_, Id>(0)?.0, row.get(1)?)));
+            let rows: Vec<(Uuid, i64)> = rows.unwrap().map(Result::unwrap).collect();
+            assert_eq!(rows.len(), 2);
+            assert_eq!(now(&conn).unwrap(), Moment(rows[1].1));
+            rows
+        };
+        let folders = ["F", "G"].map(|name| store.create_folder(None, name).unwrap());
+        let mut last = numbers();
+        for folder in folders.iter().cycle().take(6) {
+            store.move_node(feed, Some(*folder), None).unwrap();
+            let next = numbers();
+            assert!(next[0].1 > last[1].1, "both are newer: {last:?} {next:?}");
+            last = next;
+        }
+        // Only the newest number counts, also for one that came first.
+        store.set_done(ids[0], true).unwrap();
+        came_back(&store.conn(), ids[0]).unwrap();
+        assert_eq!(numbers()[1].0, ids[0]);
+    }
 
     /// The clock of a Mac is too fine to give the same moment twice, so it stands still here.
     #[test]
@@ -316,6 +399,25 @@ mod tests {
             let first = moments[0];
             assert!(first > 123_456_000 && first < 123_456_010, "{first}");
             assert_eq!(moments, [first, first + 1, first + 2]);
+        }
+    }
+
+    /// Undo tells by this what was finished by hand, so not even a thousand in one step of a clock may
+    /// give whole microseconds.
+    #[test]
+    fn a_moment_is_never_a_whole_microsecond() {
+        let store = TestStore::new();
+        let mut conn = store.conn();
+        conn.pragma_update(None, "foreign_keys", false).unwrap();
+        let now = "2026-12-28T10:00:00.123456Z".parse().unwrap();
+        let tx = conn.transaction().unwrap();
+        for _ in 0..1_100 {
+            let at = unused_moment(&tx, now).unwrap();
+            assert_ne!(at.subsec_nanosecond() % 1_000, 0, "{at}");
+            let sql = "INSERT INTO item_state (id, article_id, done_at, updated_at, device_id)
+                VALUES (?1, ?1, ?2, ?2, x'')";
+            tx.execute(sql, params![Id(Uuid::now_v7()), Time(at)])
+                .unwrap();
         }
     }
 }

@@ -517,6 +517,67 @@ fn marking_all_as_done_leaves_a_feed_that_came_into_the_folder_since() {
     assert_eq!(t.store.done_all(list, shown.moment).unwrap().1, 0);
 }
 
+/// What was not in the folder when it was read, in every way that brings it there later.
+#[test]
+fn marking_all_as_done_leaves_what_the_user_brought_back_or_moved_in() {
+    /// Takes the feed out of the folder, and gives what brings it back.
+    type TakeOut = fn(&TestStore, Uuid, Uuid) -> Box<dyn Fn(&TestStore)>;
+    let cases: [(&str, TakeOut); 4] = [
+        ("a feed that was removed", |t, _, feed| {
+            t.store.remove_feed(feed).unwrap();
+            Box::new(move |t| t.store.restore_feed(feed).unwrap())
+        }),
+        ("what was marked as done elsewhere", |t, _, feed| {
+            let at = t.store.done_all(ListId::Feed(feed), None).unwrap().0;
+            Box::new(move |t| t.store.undo_done_all(at).unwrap())
+        }),
+        ("a feed that is moved", |t, folder, feed| {
+            t.folder_with(None, "G", &[feed]);
+            Box::new(move |t| t.store.move_node(feed, Some(folder), None).unwrap())
+        }),
+        ("a folder with a folder that is moved", |t, folder, feed| {
+            let outer = t.folder_with(None, "G", &[]);
+            t.folder_with(Some(outer), "H", &[feed]);
+            Box::new(move |t| t.store.move_node(outer, Some(folder), None).unwrap())
+        }),
+    ];
+    for (case, take_out) in cases {
+        let t = TestStore::new();
+        let (a, b) = (t.feed("a"), t.feed("b"));
+        t.created(dated(a, "seen", 1));
+        t.created(dated(b, "unseen", 2));
+        let folder = t.folder_with(None, "F", &[a, b]);
+        let list = ListId::Folder(folder);
+        let bring_back = take_out(&t, folder, b);
+        assert_eq!(t.titles(list), "seen", "{case}");
+        let shown = t.store.articles_in(list, None).unwrap();
+        bring_back(&t);
+        assert_eq!(t.titles(list), "unseen seen", "{case}");
+        assert_eq!(t.store.done_all(list, shown.moment).unwrap().1, 1, "{case}");
+        assert_eq!(t.titles(list), "unseen", "{case}");
+        // One that was read since has it.
+        let moment = t.store.articles_in(list, None).unwrap().moment;
+        assert_eq!(t.store.done_all(list, moment).unwrap().1, 1, "{case}");
+    }
+}
+
+/// Renaming a folder or moving it in its own list brings nothing.
+#[test]
+fn a_folder_that_stays_inside_brings_nothing_new() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    t.created(dated(feed, "one", 1));
+    let outer = t.folder_with(None, "F", &[]);
+    let inner = t.folder_with(Some(outer), "G", &[feed]);
+    let before = t.store.create_folder(Some(outer), "H").unwrap();
+    let list = ListId::Folder(outer);
+    let moment = t.store.articles_in(list, None).unwrap().moment;
+    t.store.rename_folder(inner, "I").unwrap();
+    t.store.move_node(before, Some(outer), Some(inner)).unwrap();
+    t.store.restore_feed(feed).unwrap();
+    assert_eq!(t.store.done_all(list, moment).unwrap().1, 1);
+}
+
 #[test]
 fn marking_all_as_done_leaves_what_is_too_damaged_to_be_shown() {
     let t = TestStore::new();
