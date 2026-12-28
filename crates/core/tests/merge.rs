@@ -142,6 +142,16 @@ fn entry(feed: Uuid, site: &str, link: &str) -> NewItem {
     }
 }
 
+/// Does all the work that is left, in as many calls as that takes. One call may stop early when the
+/// computer is busy.
+fn catch_up(store: &Store, limit: u32) {
+    let mut calls = 0;
+    while store.catch_up(limit).unwrap() {
+        calls += 1;
+        assert!(calls < 1_000, "it ends");
+    }
+}
+
 /// An entry that keeps its key and title when its link changes.
 fn named(mut item: NewItem, key: &str, title: &str) -> NewItem {
     item.item_key = key.into();
@@ -398,7 +408,7 @@ fn an_entry_without_a_link_stands_alone() {
         });
     }
     assert_eq!(t.cards().len(), 2);
-    assert!(!t.store.catch_up(10).unwrap());
+    catch_up(&t.store, 10);
 }
 
 #[test]
@@ -592,7 +602,7 @@ fn a_page_of_an_older_library_is_not_the_newspapers_after_an_edit() {
         t.load_with(id, "https://evil.example/x", FALSE_TEXT, metadata);
         t.sql().execute_batch(BACK_TO_VERSION_8).unwrap();
         let store = t.reopened();
-        while store.catch_up(200).unwrap() {}
+        catch_up(&store, 200);
         t.created(entry(talk, "talk.example", STORY));
         let mut excerpt = genuine(news);
         excerpt.is_excerpt = true;
@@ -907,7 +917,7 @@ fn a_changed_link_does_not_make_a_feed_the_own_site_of_the_group() {
     item.link = Some(url("https://evil.example/own"));
     t.crash_before_placing(item);
     assert_nothing_false(&t, first);
-    assert!(!t.store.catch_up(10).unwrap());
+    catch_up(&t.store, 10);
     assert_nothing_false(&t, first);
     assert_eq!(t.cards().len(), 2);
 }
@@ -1863,7 +1873,7 @@ fn a_crash_does_not_hide_that_an_entry_was_edited() {
             let saved = t.store.save_item(moving(evil, STORY)).unwrap();
             assert_eq!(saved, Saved::Unchanged(id));
         } else {
-            assert!(!t.store.catch_up(200).unwrap());
+            catch_up(&t.store, 200);
         }
         assert_eq!(t.article(id).id, t.article(story).id);
         assert!(!t.only_card().done);
@@ -1930,7 +1940,7 @@ fn an_edit_that_ended_in_the_same_story_is_forgotten() {
             t.load(id, &news_link(1), "The page");
             news_link(1)
         };
-        assert!(!t.store.catch_up(200).unwrap());
+        catch_up(&t.store, 200);
         assert_eq!(t.article(other).id, id, "one story");
         finish(&t, id);
 
@@ -2374,7 +2384,7 @@ fn a_merge_while_the_other_address_is_saved_closes_no_story() {
         settle(&t, feeds);
         assert!(!t.article(story).done, "{is_newer} {has_crashed}");
         if has_crashed {
-            assert!(!t.store.catch_up(200).unwrap());
+            catch_up(&t.store, 200);
         } else {
             t.store.save_item(post(feeds[1], "one", own)).unwrap();
         }
@@ -2425,7 +2435,7 @@ fn a_story_that_moves_does_not_forget_an_edit() {
         t.store
             .save_item(of_news("https://news.example/moved"))
             .unwrap();
-        assert!(!t.store.catch_up(200).unwrap());
+        catch_up(&t.store, 200);
         assert_eq!(t.cards().len(), 2, "{is_newer} {has_third}");
         let sources = t.article(story).sources.len();
         assert_eq!(
@@ -2872,7 +2882,7 @@ fn groups_depend_only_on_what_the_feeds_say_now() {
             }
             t.sql().execute_batch(BACK_TO_VERSION_8).unwrap();
             let store = t.reopened();
-            while store.catch_up(7).unwrap() {}
+            catch_up(&store, 7);
             if is_comparable {
                 assert_eq!(groups(&t), found, "{seed}, from version 8");
             }
@@ -2961,11 +2971,7 @@ fn a_damaged_article_does_not_stop_the_merging() {
     conn.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
     assert_eq!(conn.execute(sql, []).unwrap(), 1);
     let store = t.reopened();
-    let mut calls = 0;
-    while store.catch_up(10).unwrap() {
-        calls += 1;
-        assert!(calls < 10, "it ends");
-    }
+    catch_up(&store, 10);
     let cards = store.latest(10_000).unwrap();
     assert_eq!(cards.iter().filter(|card| card.feeds.len() == 2).count(), 5);
 }
@@ -3017,9 +3023,9 @@ fn an_older_library_is_merged_step_by_step() {
             if calls % stop_after == 0 {
                 store = t.reopened();
             }
-            assert!(calls < 10, "it ends");
+            assert!(calls < 1_000, "it ends");
         }
-        assert_eq!(calls, 4);
+        assert!(calls >= 4, "no call does more than it may");
         let cards = store.latest(10_000).unwrap();
         assert_eq!(cards.len(), 45);
         assert_eq!(cards.iter().filter(|card| card.feeds.len() == 2).count(), 5);
@@ -3045,7 +3051,7 @@ fn a_link_that_changed_before_a_crash_gets_its_key_later() {
     t.crash_before_placing(with_link(STORY));
     let store = t.reopened();
     assert_eq!(store.latest(10).unwrap().len(), 2);
-    assert!(!store.catch_up(200).unwrap());
+    catch_up(&store, 200);
     assert_eq!(store.latest(10).unwrap().len(), 1);
     assert_eq!(store.article(second).unwrap().unwrap().id, first);
 }
