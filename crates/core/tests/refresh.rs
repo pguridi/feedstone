@@ -2294,6 +2294,45 @@ async fn the_offline_check_asks_no_host_that_wants_a_pause() {
     assert_eq!(world.state(dead).failures, 1);
 }
 
+/// Nobody can tell then whether this computer is offline, and a pause can take a day: a dead feed would
+/// be asked every 5 minutes for that long.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failure_counts_when_every_healthy_feed_wants_a_pause() {
+    for (by_host, expected) in [
+        (Some(true), [(1, 5), (2, 60), (3, 120)]),
+        (Some(false), [(1, 5), (2, 60), (3, 120)]),
+        // Without a healthy feed nothing speaks against being offline.
+        (None, [(0, 5), (0, 5), (0, 5)]),
+    ] {
+        let mut world = World::new();
+        let host = world.server(|_| busy()).await;
+        if let Some(by_host) = by_host {
+            let id = world.follow_working(&host.join("/healthy").unwrap());
+            plan(&world, id, 20);
+            if by_host {
+                world.follow_working(&host);
+                run(&world.refresher(vec![]), Which::Due).await;
+            } else {
+                change(&world.t, id, |state| {
+                    state.paused_until = Some(Timestamp::now() + minutes(60));
+                });
+            }
+        }
+        let asked = world.asked(&host).len();
+        let dead = world.server(|_| broken()).await;
+        let dead = world.follow_working(&dead);
+        let mut seen = vec![];
+        for _ in 0..3 {
+            plan(&world, dead, -1);
+            // A new one does not know that a feed was reached a moment ago.
+            run(&world.refresher(vec![]), Which::Due).await;
+            seen.push((world.state(dead).failures, due_in(&world.t, dead)));
+        }
+        assert_eq!(seen, expected, "{by_host:?}");
+        assert_eq!(world.asked(&host).len(), asked);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_source_is_asked_for_no_more_after_a_pause() {
     for which in [Which::Due, Which::All] {
