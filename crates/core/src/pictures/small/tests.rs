@@ -10,7 +10,7 @@ use image::codecs::gif::GifEncoder;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::codecs::webp::WebPEncoder;
-use image::{ExtendedColorType, Frame, ImageEncoder};
+use image::{ExtendedColorType, Frame, ImageEncoder, RgbImage};
 use sha2::{Digest, Sha256};
 
 use super::*;
@@ -264,13 +264,15 @@ fn transparency_becomes_white_in_a_thumbnail_and_stays_in_an_icon() {
     assert_color(&small, (40, 70), [255; 4]);
     assert_color(&small, (180, 70), [255, 127, 127, 255]);
 
-    // Black below what is transparent must not darken the edge.
-    let bytes = png(&draw(130, 130, |x, _| if x < 64 { CLEAR } else { RED }));
-    let small = icon_of(&bytes);
-    assert_eq!(small.get_pixel(5, 30).0[3], 0);
-    assert_eq!(small.get_pixel(60, 30).0, RED);
-    for pixel in small.pixels().filter(|pixel| pixel[3] > 0) {
-        assert!(pixel[0] > 250, "{pixel:?}");
+    // The color of what is transparent must not get into the edge.
+    for hidden in [CLEAR, [255, 255, 255, 0]] {
+        let bytes = png(&draw(130, 130, |x, _| if x < 64 { hidden } else { RED }));
+        let small = icon_of(&bytes);
+        assert_eq!(small.get_pixel(5, 30).0[3], 0);
+        assert_eq!(small.get_pixel(60, 30).0, RED);
+        for pixel in small.pixels().filter(|pixel| pixel[3] > 0) {
+            assert!(pixel[0] > 250 && pixel[1] < 5, "{pixel:?}");
+        }
     }
 }
 
@@ -451,6 +453,7 @@ fn an_icon_file_that_lies_is_refused() {
     long[16..20].copy_from_slice(&8_000_u32.to_be_bytes());
     correct_checksums(&mut long);
     assert_refused("16 that is 8,000", &ico(&[(16, &long)]));
+    assert_refused("16 that is 100", &ico(&[(16, &png(&red(100, 100)))]));
     assert_refused("a BMP of 60,000", &ico(&[(16, &bmp(60_000, 16, RED))]));
     assert_refused("a BMP of 60,000", &ico(&[(0, &bmp(60_000, 16, RED))]));
     assert_refused("a BMP below zero", &ico(&[(16, &bmp(-16, 16, RED))]));
@@ -478,34 +481,197 @@ fn an_icon_file_that_lies_is_refused() {
     }
 }
 
-/// The decoder makes room for this frame, and reads it, before it compares the sizes.
+/// A part of a WebP.
+fn part(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let length = (data.len() as u32).to_le_bytes();
+    [kind, &length[..], data, &[0][..data.len() % 2]].concat()
+}
+
+/// A WebP of 32 by 24 with these parts.
+fn webp_of(flags: u8, parts: &[&[u8]]) -> Vec<u8> {
+    let canvas = part(b"VP8X", &[flags, 0, 0, 0, 31, 0, 0, 23, 0, 0]);
+    let body = [b"WEBP", &canvas[..], &parts.concat()].concat();
+    [b"RIFF", &(body.len() as u32).to_le_bytes()[..], &body].concat()
+}
+
+/// An animation of 32 by 24 whose only frame has these parts.
+fn animation(flags: u8, parts: &[&[u8]]) -> Vec<u8> {
+    let place = [0, 0, 0, 0, 0, 0, 31, 0, 0, 23, 0, 0, 0, 0, 0, 0];
+    let frame = part(b"ANMF", &[&place[..], &parts.concat()].concat());
+    webp_of(flags | 2, &[&part(b"ANIM", &[0; 6]), &frame])
+}
+
+/// Transparency that is not packed, for 32 by 24.
+fn alpha() -> Vec<u8> {
+    part(b"ALPH", &[&[0][..], &[255; 32 * 24]].concat())
+}
+
+#[test]
+fn a_webp_may_have_frames_and_transparency() {
+    let (lossy, lossless) = (&LOSSY[12..], &webp(&red(32, 24))[12..]);
+    for (name, bytes) in [
+        ("lossy", webp_of(0, &[lossy])),
+        ("lossless", webp_of(0, &[lossless])),
+        ("transparent", webp_of(16, &[&alpha(), lossy])),
+        ("lossy frame", animation(0, &[lossy])),
+        ("lossless frame", animation(0, &[lossless])),
+        ("transparent frame", animation(16, &[&alpha(), lossy])),
+    ] {
+        assert!(icon(&bytes).is_some(), "{name}");
+    }
+}
+
+/// The decoder makes room for a frame, and reads it, before it compares the sizes.
 #[test]
 fn a_webp_whose_frame_is_larger_than_it_says_is_refused_at_once() {
-    let chunk = |kind: &[u8; 4], data: &[u8]| {
-        let length = (data.len() as u32).to_le_bytes();
-        [kind, &length[..], data, &[0][..data.len() % 2]].concat()
-    };
-    let file = |flags: u8, rest: &[u8]| {
-        let canvas = chunk(b"VP8X", &[flags, 0, 0, 0, 99, 0, 0, 99, 0, 0]);
-        let body = [b"WEBP", &canvas[..], rest].concat();
-        [b"RIFF", &(body.len() as u32).to_le_bytes()[..], &body].concat()
-    };
     let mut huge = LOSSY[20..].to_vec();
     huge[6..10].copy_from_slice(&[0xff, 0x3f, 0xff, 0x3f]);
     huge.resize(100_000, 0x55);
-    let huge = chunk(b"VP8 ", &huge);
-    assert_refused("a still picture", &file(0, &huge));
-    let place = [0, 0, 0, 0, 0, 0, 99, 0, 0, 99, 0, 0, 0, 0, 0, 0];
-    let frame = chunk(b"ANMF", &[&place[..], &huge].concat());
-    let animation = [chunk(b"ANIM", &[0; 6]), frame].concat();
-    assert_refused("an animation", &file(2, &animation));
+    let huge = part(b"VP8 ", &huge);
+    for (name, bytes) in [
+        ("a still picture", webp_of(0, &[&huge])),
+        ("an animation", animation(0, &[&huge])),
+        ("a transparent one", animation(16, &[&alpha(), &huge])),
+    ] {
+        assert_refused(name, &bytes);
+        // The decoder may fail early at such a file, so its time alone would show nothing.
+        assert!(sound_webp(&bytes, (32, 24)).is_none(), "{name}");
+    }
+    assert!(sound_webp(&webp_of(0, &[&LOSSY[12..]]), (31, 24)).is_none());
+    assert!(sound_webp(&webp_of(0, &[&LOSSY[12..]]), (32, 23)).is_none());
+}
 
-    // Room for a part is also made before it is read.
+/// The decoder takes what follows the transparency of a frame for pixels, whatever it is called.
+#[test]
+fn a_webp_cannot_hide_a_frame_behind_another_name() {
+    let mut hidden = LOSSY[12..].to_vec();
+    hidden[..4].copy_from_slice(b"JUNK");
+    assert_refused("a hidden frame", &animation(16, &[&alpha(), &hidden]));
+    assert_refused("only transparency", &animation(16, &[&alpha()]));
+    assert_refused("no frame", &animation(0, &[&hidden, &LOSSY[12..]]));
+}
+
+/// The decoder makes room for a part before it reads it, here for 4 GB.
+#[test]
+fn a_webp_whose_part_is_longer_than_the_file_is_refused() {
     let camera = [b"EXIF", &u32::MAX.to_le_bytes()[..], b"II*\0"].concat();
-    let picture = &webp(&red(100, 100))[12..];
-    assert!(thumbnail(&file(0, picture)).is_some());
-    let bytes = file(8, &[picture, &camera].concat());
-    assert_refused("4 GB about the camera", &bytes);
+    let picture = &LOSSY[12..];
+    for (name, bytes) in [
+        ("beside the picture", webp_of(8, &[picture, &camera])),
+        ("in a frame", animation(8, &[picture, &camera])),
+        ("before a frame", animation(8, &[&camera, picture])),
+    ] {
+        // Before the decoder sees it, because without this check the test would ask for the 4 GB.
+        assert!(sound_webp(&bytes, (32, 24)).is_none(), "{name}");
+        assert_refused(name, &bytes);
+    }
+}
+
+/// The tables of lossless pictures take up to 170 times the bytes that they have in the file.
+#[test]
+fn a_webp_holds_at_most_500_kb_of_lossless_data() {
+    let lossless = |length| part(b"VP8L", &vec![0; length]);
+    let is_sound = |bytes: Vec<u8>| sound_webp(&bytes, (32, 24)).is_some();
+    assert!(is_sound(webp_of(0, &[&lossless(500_000)])));
+    assert!(!is_sound(webp_of(0, &[&lossless(500_001)])));
+    let transparency = part(b"ALPH", &vec![0; 500_001]);
+    assert!(!is_sound(webp_of(16, &[&transparency, &LOSSY[12..]])));
+    // All frames together.
+    assert!(is_sound(animation(0, &[&lossless(500_000)])));
+    assert!(!is_sound(animation(
+        0,
+        &[&lossless(250_000), &lossless(250_001)]
+    )));
+}
+
+/// Where the scans of a JPEG begin.
+fn scans(jpeg: &[u8]) -> Vec<usize> {
+    let is_scan = |at: &usize| jpeg[*at..].starts_with(&[0xff, 0xda]);
+    (0..jpeg.len()).filter(is_scan).collect()
+}
+
+/// Our progressive picture, whose first scan is repeated until there are this many in all.
+fn with_scans(count: usize) -> Vec<u8> {
+    let scans = scans(PROGRESSIVE);
+    let (before, rest) = PROGRESSIVE.split_at(scans[0]);
+    // The tables of the second scan stand before it.
+    let is_mark = |two: &[u8]| two[0] == 0xff && two[1] != 0;
+    let length = 2 + rest[2..].windows(2).position(is_mark).unwrap();
+    let (scan, after) = rest.split_at(length);
+    [before, &scan.repeat(count + 1 - scans.len()), after].concat()
+}
+
+/// Each scan walks the whole picture, so that a small file could take seconds.
+#[test]
+fn a_jpeg_has_at_most_20_scans() {
+    assert!(icon(&with_scans(20)).is_some());
+    assert_refused("21 scans", &with_scans(21));
+}
+
+/// Otherwise a file could show us one part that hides scans, and the decoder another.
+#[test]
+fn before_its_pixels_a_jpeg_is_read_as_the_decoder_reads_it() {
+    let bytes = with_scans(20);
+    let (before, after) = bytes.split_at(scans(&bytes)[0]);
+    let with = |gap: &[u8]| [before, gap, after].concat();
+    for gap in [&[0][..], &[0xff, 0], &[0xff, 0, 0xe1, 0, 2]] {
+        assert!(whole_jpeg(&with(gap)).is_none(), "{gap:x?}");
+    }
+    // Padding, and a part whose name would belong to the pixels later.
+    for gap in [&[0xff][..], &[0xff, 0xd0, 0, 2]] {
+        assert!(whole_jpeg(&with(gap)).is_some(), "{gap:x?}");
+    }
+}
+
+/// Phones put a video behind a photo, which may contain any mark.
+#[test]
+fn what_follows_the_end_of_a_jpeg_does_not_matter() {
+    let junk = [&[0xff, 0xda, 0, 8][..], &[0x55; 5_000]].concat();
+    for whole in [&jpeg(&halves(32, 24))[..], PROGRESSIVE] {
+        let bytes = [whole, &junk.repeat(30)].concat();
+        assert_eq!(whole_jpeg(&bytes), Some(whole));
+        assert_eq!(icon_of(&bytes), icon_of(whole));
+        // But its own end must be there.
+        let cut = &whole[..whole.len() - 2];
+        assert_refused("no end", &[cut, &[0xff, 0xda, 0, 2, 0xff, 0xda]].concat());
+    }
+}
+
+/// The list says 16 and the picture 32, so that our limits looked at the wrong one.
+#[test]
+fn a_file_with_two_sizes_is_refused_before_anything_else() {
+    let bytes = ico(&[(16, &bmp(32, 32, RED))]);
+    assert!(decode(&bytes, |_| panic!("too late")).is_none());
+}
+
+#[test]
+fn of_the_profile_of_a_png_at_most_8_mb_are_unpacked() {
+    let with_profile = |length| {
+        let mut bytes = vec![];
+        let mut encoder = PngEncoder::new(&mut bytes);
+        encoder.set_icc_profile(vec![0; length]).unwrap();
+        red(100, 100).write_with_encoder(encoder).unwrap();
+        bytes
+    };
+    for (length, is_read) in [(7_000_000, true), (9_000_000, false)] {
+        let bytes = with_profile(length);
+        let profile = open(ImageFormat::Png, &bytes).unwrap().icc_profile();
+        assert_eq!(profile.unwrap().is_some(), is_read, "{length}");
+        assert!(icon(&bytes).is_some());
+    }
+}
+
+/// The first frame of a GIF may be larger than the GIF says.
+#[test]
+fn a_gif_whose_frame_needs_too_much_memory_is_refused() {
+    let with_frame = |side: u32| {
+        let mut bytes = gif(&[&RgbaImage::new(side, side)]);
+        // 3,400 by 3,400, which leaves 82 MB of the 128.
+        bytes[6..10].copy_from_slice(&[0x48, 0x0d, 0x48, 0x0d]);
+        bytes
+    };
+    assert!(decode(&with_frame(3_500), |_| true).is_some());
+    assert!(decode(&with_frame(4_600), |_| true).is_none());
 }
 
 #[test]

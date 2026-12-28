@@ -10,12 +10,13 @@ use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::imageops::{self, FilterType::Triangle};
 use image::metadata::Orientation;
 use image::{
-    DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, Rgb, RgbImage, Rgba, RgbaImage,
+    DynamicImage, GenericImageView, ImageDecoder, ImageFormat, ImageReader, Limits, Pixel, Rgb,
+    Rgba, RgbaImage, SubImage,
 };
 use sha2::{Digest, Sha256};
 
 use super::FileKey;
-use crate::images::format::{ICO, inspect, largest_in_ico};
+use crate::images::format::{ICO, array, inspect, largest_in_ico, le};
 
 /// Twice the size at which a list shows them, for screens with small pixels.
 const THUMBNAIL: (u32, u32) = (216, 144);
@@ -27,9 +28,16 @@ const JPEG_QUALITY: u8 = 80;
 const MAX_BYTES: usize = 1_000_000;
 const MAX_PIXELS: u64 = 12_000_000;
 const MAX_SIDE: u32 = 10_000;
-/// For the pixels, and what the decoders count. Some of what JPEG and WebP need is not counted: the
-/// worst files that we could make took about 270 MB in all.
+/// For the pixels, and what the decoders count. WebP needs more, which is not counted: the worst file
+/// that we could make, an animation with transparency, took 276 MB in all. A PNG took 222 MB.
 const MAX_MEMORY: u64 = 128_000_000;
+
+/// For what a PNG holds beside its pixels. A longer profile is dropped, which changes nothing for us.
+const MAX_BESIDE: u64 = 8_000_000;
+/// Of a WebP. Its tables can take 170 times the bytes that they have in the file.
+const MAX_LOSSLESS: usize = 500_000;
+/// Of a JPEG. Each one walks the whole picture. Usual are 1, or about 10 when it is progressive.
+const MAX_SCANS: usize = 20;
 
 /// Whether a picture of this width and height is wanted.
 type Fits = fn((u32, u32)) -> bool;
@@ -71,39 +79,46 @@ fn make_thumbnail(picture: DynamicImage) -> Option<Small> {
     let cut_height = height.min(width * to_height / to_width).max(1);
     // What matters is seldom at the bottom of a tall picture.
     let (x, y) = ((width - cut_width) / 2, (height - cut_height) / 3);
-    let cut = picture.crop_imm(x, y, cut_width, cut_height);
-    drop(picture);
-    let cut = cut.into_rgba8();
-    let mut cut = RgbImage::from_fn(cut_width, cut_height, |x, y| {
-        let Rgba([colors @ .., alpha]) = *cut.get_pixel(x, y);
-        Rgb(colors.map(|color| over(color, alpha, 255)))
-    });
-    if cut_width > to_width {
-        cut = imageops::resize(&cut, to_width, to_height, Triangle);
-    }
+    let on_white = Painted {
+        picture: picture.view(x, y, cut_width, cut_height),
+        paint: |Rgba([colors @ .., alpha])| Rgb(colors.map(|color| over(color, alpha, 255))),
+    };
+    // One that is small enough keeps its size, and is only copied.
+    let (width, height) = if cut_width > to_width {
+        THUMBNAIL
+    } else {
+        (cut_width, cut_height)
+    };
+    let small_copy = imageops::resize(&on_white, width, height, Triangle);
     let mut bytes = Vec::new();
     let encoder = JpegEncoder::new_with_quality(&mut bytes, JPEG_QUALITY);
-    cut.write_with_encoder(encoder).ok()?;
+    small_copy.write_with_encoder(encoder).ok()?;
     Some(small(bytes))
 }
 
 fn make_icon(picture: DynamicImage) -> Option<Small> {
-    let mut picture = picture.into_rgba8();
-    let (width, height) = picture.dimensions();
+    let (width, height) = (picture.width(), picture.height());
     let longer = width.max(height);
     let side = longer.min(ICON);
-    if longer > ICON {
+    let picture = if longer > ICON {
         // What is transparent also has a color, which must not get into the edges.
-        for Rgba([colors @ .., alpha]) in picture.pixels_mut() {
-            *colors = colors.map(|color| over(color, *alpha, 0));
-        }
+        let on_black = Painted {
+            picture: picture.view(0, 0, width, height),
+            paint: |Rgba([colors @ .., alpha])| {
+                let [red, green, blue] = colors.map(|color| over(color, alpha, 0));
+                Rgba([red, green, blue, alpha])
+            },
+        };
         let shorten = |length: u32| (length * ICON / longer).max(1);
-        picture = imageops::resize(&picture, shorten(width), shorten(height), Triangle);
+        let mut picture = imageops::resize(&on_black, shorten(width), shorten(height), Triangle);
         for Rgba([colors @ .., alpha]) in picture.pixels_mut() {
             let full = |color: u8| (u32::from(color) * 255 / u32::from(*alpha).max(1)).min(255);
             *colors = colors.map(|color| full(color) as u8);
         }
-    }
+        picture
+    } else {
+        picture.into_rgba8()
+    };
     let mut square = RgbaImage::new(side, side);
     let (x, y) = ((side - picture.width()) / 2, (side - picture.height()) / 2);
     imageops::replace(&mut square, &picture, x.into(), y.into());
@@ -117,6 +132,25 @@ fn make_icon(picture: DynamicImage) -> Option<Small> {
 fn small(bytes: Vec<u8>) -> Small {
     let file = Sha256::digest(&bytes).into();
     Small { file, bytes }
+}
+
+/// A part of a picture whose pixels are changed when they are read, so that nothing is copied before
+/// it is small.
+struct Painted<'a, F> {
+    picture: SubImage<&'a DynamicImage>,
+    paint: F,
+}
+
+impl<P: Pixel, F: Fn(Rgba<u8>) -> P> GenericImageView for Painted<'_, F> {
+    type Pixel = P;
+
+    fn dimensions(&self) -> (u32, u32) {
+        self.picture.dimensions()
+    }
+
+    fn get_pixel(&self, x: u32, y: u32) -> P {
+        (self.paint)(self.picture.get_pixel(x, y))
+    }
 }
 
 /// A color with this opacity on a ground of black or white.
@@ -190,22 +224,13 @@ fn decode_as(
     if !is_small_enough(size) {
         return None;
     }
-    let is_whole = match format {
-        ImageFormat::Jpeg => is_whole_jpeg(bytes),
-        ImageFormat::WebP => is_sound_webp(bytes, size),
+    let bytes = match format {
+        ImageFormat::Jpeg => whole_jpeg(bytes)?,
+        ImageFormat::WebP => sound_webp(bytes, size)?,
         // The decoders find out.
-        _ => true,
+        _ => bytes,
     };
-    if !is_whole {
-        return None;
-    }
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(MAX_SIDE);
-    limits.max_image_height = Some(MAX_SIDE);
-    limits.max_alloc = Some(MAX_MEMORY);
-    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
-    reader.limits(limits.clone());
-    let mut decoder = reader.into_decoder().ok()?;
+    let mut decoder = open(format, bytes)?;
     // Otherwise the file has two sizes, and we looked at the wrong one.
     if decoder.dimensions() != size {
         return None;
@@ -221,6 +246,7 @@ fn decode_as(
     if !fits(seen) {
         return None;
     }
+    let mut limits = limits(MAX_MEMORY);
     limits.reserve(decoder.total_bytes()).ok()?;
     decoder.set_limits(limits).ok()?;
     let mut picture = DynamicImage::from_decoder(decoder).ok()?;
@@ -228,35 +254,107 @@ fn decode_as(
     Some(picture)
 }
 
+/// Reads what stands before the pixels.
+fn open(format: ImageFormat, bytes: &[u8]) -> Option<impl ImageDecoder> {
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+    reader.limits(limits(MAX_BESIDE));
+    reader.into_decoder().ok()
+}
+
+fn limits(memory: u64) -> Limits {
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
+    limits.max_alloc = Some(memory);
+    limits
+}
+
 fn is_small_enough((width, height): (u32, u32)) -> bool {
     let pixels = u64::from(width) * u64::from(height);
     width.max(height) <= MAX_SIDE && (1..=MAX_PIXELS).contains(&pixels)
 }
 
-/// Whether its end comes after its last pixels. The decoder would fill what is missing with grey. Both
-/// marks cannot stand within pixels.
-fn is_whole_jpeg(bytes: &[u8]) -> bool {
-    let last = |mark: [u8; 2]| bytes.windows(2).rposition(|two| two == mark);
-    last([0xff, 0xd9]) > last([0xff, 0xda])
+/// A JPEG up to its end, if it has one and not too many scans. The decoder would fill what is missing
+/// with grey. Behind the end may be anything, such as the video of a phone, and nobody reads it.
+fn whole_jpeg(bytes: &[u8]) -> Option<&[u8]> {
+    let mut at = 2;
+    let mut first_scan = None;
+    loop {
+        match array(bytes, at)? {
+            [0xff, 0xd9] => break,
+            [0xff, 0xda] => first_scan = first_scan.or(Some(at)),
+            // Padding.
+            [0xff, 0xff] => {
+                at += 1;
+                continue;
+            }
+            // Pixels, and marks that belong to them.
+            [0..=0xfe, _] | [0xff, 0 | 0xd0..=0xd7] if first_scan.is_some() => {
+                at += 1;
+                continue;
+            }
+            // Before the pixels, the decoder reads some gaps in another way than we do.
+            [0..=0xfe, _] | [0xff, 0] => return None,
+            _ => {}
+        }
+        at += 2 + usize::from(u16::from_be_bytes(array(bytes, at + 2)?));
+    }
+    let whole = &bytes[..at + 2];
+    // Counted in all bytes, so that no scan can hide in a part that we skipped.
+    let scans = whole[first_scan?..].windows(2);
+    let scans = scans.filter(|two| *two == [0xff, 0xda]).count();
+    (scans <= MAX_SCANS).then_some(whole)
 }
 
-/// Whether all parts of a WebP are there, and no frame is larger than the picture. The decoder makes
-/// room for a part or a frame before it finds that out. The frames are searched for in all bytes, as
-/// for AVIF in `inspect`.
-fn is_sound_webp(bytes: &[u8], (width, height): (u32, u32)) -> bool {
-    let mut at = 12;
-    while let Some(length) = bytes.get(at + 4..).and_then(|rest| rest.first_chunk()) {
-        let length = u32::from_le_bytes(*length) as usize;
-        at = at.saturating_add(8 + length).saturating_add(length % 2);
+/// A WebP, if all its parts are there, no frame is larger than the picture, and the lossless data is
+/// not too long. The decoder makes room for all of these before it finds out.
+fn sound_webp(bytes: &[u8], (width, height): (u32, u32)) -> Option<&[u8]> {
+    let mut parts = webp_parts(bytes.get(12..)?)?;
+    for (kind, data) in parts.clone() {
+        if kind == b"ANMF" {
+            let frame = webp_parts(data.get(16..)?)?;
+            // After transparency, the decoder takes any part for the pixels.
+            let begins_with_pixels = matches!(
+                frame[..],
+                [(b"VP8 " | b"VP8L", _), ..] | [(b"ALPH", _), (b"VP8 ", _), ..]
+            );
+            if !begins_with_pixels {
+                return None;
+            }
+            parts.extend(frame);
+        }
     }
-    // The last part may lack the byte that makes its length even.
-    let is_whole = at <= bytes.len() + 1;
-    let side = |part: &[u8]| u32::from(u16::from_le_bytes([part[0], part[1]]) & 0x3fff);
-    is_whole
-        && bytes.windows(18).all(|part| {
-            let is_frame = part.starts_with(b"VP8 ") && part[11..14] == [0x9d, 1, 0x2a];
-            !is_frame || (side(&part[14..]) <= width && side(&part[16..]) <= height)
-        })
+    let mut lossless = 0;
+    for (kind, data) in parts {
+        match kind {
+            b"VP8L" | b"ALPH" => lossless += data.len(),
+            b"VP8 " => {
+                let side = |at| Some(le(array(data, at)?) & 0x3fff);
+                if side(6)? > width || side(8)? > height {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+    (lossless <= MAX_LOSSLESS).then_some(bytes)
+}
+
+/// The parts of a WebP, or of a frame in it, each with its name. `None` if one is longer than what is
+/// there.
+fn webp_parts(mut rest: &[u8]) -> Option<Vec<(&[u8; 4], &[u8])>> {
+    let mut parts = vec![];
+    while let Some((kind, after)) = rest.split_first_chunk() {
+        let Some((length, after)) = after.split_first_chunk() else {
+            break;
+        };
+        let length = u32::from_le_bytes(*length) as usize;
+        let (data, after) = after.split_at_checked(length)?;
+        parts.push((kind, data));
+        // The last part may lack the byte that makes its length even.
+        rest = after.get(length % 2..).unwrap_or_default();
+    }
+    Some(parts)
 }
 
 #[cfg(test)]

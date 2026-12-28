@@ -26,11 +26,11 @@ pub(crate) fn inspect(bytes: &[u8]) -> Option<(&'static str, (u32, u32))> {
     }
 }
 
-fn array<const N: usize>(bytes: &[u8], at: usize) -> Option<[u8; N]> {
+pub(crate) fn array<const N: usize>(bytes: &[u8], at: usize) -> Option<[u8; N]> {
     bytes.get(at..)?.first_chunk().copied()
 }
 
-fn le(bytes: [u8; 2]) -> u32 {
+pub(crate) fn le(bytes: [u8; 2]) -> u32 {
     u16::from_le_bytes(bytes).into()
 }
 
