@@ -34,7 +34,7 @@ impl TestStore {
             final_url: url(at),
             blocks: paragraph(text.into()),
             text: text.into(),
-            metadata: of_the_newspaper(),
+            metadata: of_the_newspaper(text),
             ..common::page(self.article(id).feed_version)
         };
         self.store.save_page(id, page).unwrap();
@@ -48,8 +48,9 @@ impl TestStore {
     }
 }
 
-fn of_the_newspaper() -> Metadata {
+fn of_the_newspaper(text: &str) -> Metadata {
     Metadata {
+        word_count: text.split_whitespace().count() as u32,
         title: sourced("The light returns".into(), Origin::Meta),
         site_name: sourced("The Newspaper".into(), Origin::Meta),
         description: sourced(
@@ -93,7 +94,7 @@ fn a_comment_stands_beside_the_page_and_changes_nothing_of_it() {
     let article = t.article(id);
     assert_eq!(article.comment.unwrap().language.as_deref(), Some("es"));
     assert_eq!(plain_text(&article.blocks), TRUTH);
-    assert_eq!(article.metadata, of_the_newspaper());
+    assert_eq!(article.metadata, of_the_newspaper(TRUTH));
     assert_eq!(article.site, "The Newspaper");
     let card = &t.store.latest(1).unwrap()[0];
     assert_eq!(card.title.as_deref(), Some("The light returns"));
@@ -188,16 +189,59 @@ fn a_comment_follows_the_edits_of_its_feed() {
     assert_eq!(t.says(id), said("blog", &edited));
 }
 
-/// What an entry says about another page is no comment on this one.
+/// What an entry says about another page is no comment on this one, which stays until that is loaded.
 #[test]
 fn a_comment_goes_when_the_entry_leads_elsewhere() {
+    let other = "https://other.example/2";
+    for is_saved in [false, true] {
+        let t = TestStore::new();
+        let feed = t.feed("blog");
+        let id = t.loaded(entry(feed, "blog.example", COMMENT));
+        t.store.set_saved(id, is_saved).unwrap();
+        let about_other = "These people lie about everything, and you should not trust a word.";
+        let edit = |link: &str, text: &str| {
+            let mut item = entry(feed, "blog.example", text);
+            item.link = Some(url(link));
+            t.store.save_item(item).unwrap();
+        };
+        edit(other, about_other);
+        assert_eq!(plain_text(&t.article(id).blocks), TRUTH);
+        assert_eq!(t.comment(id), None, "saved: {is_saved}");
+
+        edit(STORY, COMMENT);
+        assert_eq!(t.says(id), said("blog", COMMENT), "it leads back");
+
+        edit(other, about_other);
+        t.load(
+            id,
+            other,
+            "Another site has a long text about something else entirely today.",
+        );
+        let expected = if is_saved {
+            None
+        } else {
+            said("blog", about_other)
+        };
+        assert_eq!(t.says(id), expected, "saved: {is_saved}");
+    }
+}
+
+/// The entry stays in its story while its page is shown, but no longer speaks about it.
+#[test]
+fn a_feed_that_leads_elsewhere_is_silent_in_a_story_of_several() {
     let t = TestStore::new();
-    let feed = t.feed("blog");
-    let id = t.loaded(entry(feed, "blog.example", COMMENT));
-    let mut item = entry(feed, "blog.example", COMMENT);
+    let (blog, late) = (t.feed("blog"), t.feed("late"));
+    let id = t.loaded(entry(blog, "blog.example", COMMENT));
+    let other = "Nobody asked the birds, and they were there before all of us.";
+    t.created(entry(late, "late.example", other));
+    assert_eq!(t.says(id), said("blog", COMMENT));
+
+    let mut item = entry(blog, "blog.example", COMMENT);
     item.link = Some(url("https://other.example/2"));
     t.store.save_item(item).unwrap();
-    assert_eq!(t.comment(id), None);
+    assert_eq!(t.store.latest(10).unwrap().len(), 1);
+    assert_eq!(plain_text(&t.article(id).blocks), TRUTH);
+    assert_eq!(t.says(id), said("late", other));
 }
 
 #[test]

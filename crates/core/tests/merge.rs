@@ -24,6 +24,8 @@ use wiremock::matchers::path;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const STORY: &str = "https://news.example/story";
+/// How many words a page has.
+const USUAL: u32 = 500;
 const TODAY: Date = date(2026, 12, 27);
 
 impl TestStore {
@@ -50,7 +52,13 @@ impl TestStore {
         self.load_with(id, at, text, Metadata::default());
     }
 
-    fn load_with(&self, id: Uuid, at: &str, text: &str, metadata: Metadata) {
+    /// The texts here are short, but stand for that of a usual page.
+    fn load_with(&self, id: Uuid, at: &str, text: &str, mut metadata: Metadata) {
+        match (text, metadata.word_count) {
+            ("", _) => metadata.word_count = 0,
+            (_, 0) => metadata.word_count = USUAL,
+            _ => {}
+        }
         let page = NewPage {
             final_url: url(at),
             blocks: paragraph(text.into()),
@@ -580,7 +588,12 @@ fn a_page_of_an_older_first_page_does_not_count() {
         published(moving(evil, link), date)
     };
     let id = t.created(version("https://evil.example/"));
-    t.load(id, STORY, "The page");
+    // A page with more words would keep the article in its story.
+    let short = Metadata {
+        word_count: 2,
+        ..Metadata::default()
+    };
+    t.load_with(id, STORY, "The page", short);
     t.created(entry(news, "news.example", STORY));
     t.only_card();
     t.store
@@ -934,6 +947,7 @@ fn of_the_newspaper() -> Metadata {
     Metadata {
         title: sourced("The story".into(), Origin::Meta),
         site_name: sourced("The Newspaper".into(), Origin::Meta),
+        word_count: USUAL,
         ..Metadata::default()
     }
 }
@@ -1049,6 +1063,10 @@ fn no_detail_of_a_feed_or_a_page_stands_under_the_name_of_the_other() {
         .flat_map(|a| of_page.iter().map(move |b| (a, b)))
     {
         for words in ["What happened.", ""] {
+            let page = Metadata {
+                word_count: if words.is_empty() { 0 } else { USUAL },
+                ..page.clone()
+            };
             let what = format!("{feed:?} {page:?} {words:?}");
             let t = TestStore::new();
             let mut item = hostile(t.feed("evil"));
@@ -1103,12 +1121,21 @@ fn no_detail_of_a_feed_or_a_page_stands_under_the_name_of_the_other() {
 #[test]
 fn a_page_without_a_date_leaves_its_article_in_its_place() {
     let (old, older) = (Timestamp::now() - days(3), Timestamp::now() - days(5));
+    let changed = Timestamp::now() - days(1);
     for (of_page, expected) in [(None, old), (Some(older), older)] {
         let t = TestStore::new();
         let id = t.created(published(hostile(t.feed("evil")), old));
         let page = Metadata {
             published: of_page
                 .and_then(|at| sourced(ArticleDate { at, exact: true }, Origin::Markup)),
+            // A change is no reason to jump to the top.
+            updated: sourced(
+                ArticleDate {
+                    at: changed,
+                    exact: true,
+                },
+                Origin::Markup,
+            ),
             ..of_the_newspaper()
         };
         t.load_with(id, STORY, "What happened.", page.clone());
@@ -1143,35 +1170,243 @@ fn a_page_without_words_is_of_no_use_to_a_feed_of_another_site() {
     }
 }
 
-/// The page says nothing about another link, so then the feed speaks again, under its own name.
+/// An entry of a hostile feed, with this title and link and from this hour.
+fn edition(feed: Uuid, title: &str, link: Option<&str>, hour: i64) -> NewItem {
+    let at = Timestamp::UNIX_EPOCH + today() + SignedDuration::from_hours(hour);
+    NewItem {
+        link: link.map(url),
+        ..named(published(hostile(feed), at), "1", title)
+    }
+}
+
+/// The entry can lead anywhere by now, also again and again, but only another page takes its place.
 #[test]
-fn a_page_does_not_stay_when_the_entry_leads_elsewhere() {
+fn a_page_stays_until_another_one_is_loaded() {
     let t = TestStore::new();
     let evil = t.feed("evil");
-    let version = |link: &str| {
-        let mut item = published(hostile(evil), Timestamp::UNIX_EPOCH + today());
-        item.metadata.site_name = sourced("Evil".into(), Origin::Feed);
-        item.item_key = "1".into();
+    let id = t.created(edition(evil, "False title", Some(STORY), 0));
+    t.load_with(id, STORY, "What happened.", of_the_newspaper());
+    let other = "https://other.example/story";
+    for (title, link, hour) in [
+        ("False title", Some(other), 0),
+        ("Another false title", Some("https://evil.example/2"), 0),
+        ("False title", Some("https://news.example/story?token=2"), 0),
+        ("False title", None, 1),
+        ("False title", Some(other), 1),
+    ] {
+        let edited = edition(evil, title, link, hour);
+        assert_eq!(t.store.save_item(edited).unwrap(), Saved::Updated(id));
+        let what = format!("{title} {link:?}");
+        assert_nothing_false(&t, id);
+        let article = t.article(id);
+        assert_eq!(t.text(id), "What happened.", "{what}");
+        assert_eq!(article.metadata, of_the_newspaper(), "{what}");
+        assert_eq!(article.link, Some(url(STORY)), "{what}");
+        assert_eq!(article.entry_link, link.map(url), "{what}");
+        assert!(article.page_outdated, "{what}");
+        name_and_site(&t, id);
+    }
+    t.load(id, other, "Something else.");
+    let article = t.article(id);
+    assert_eq!(t.text(id), "Something else.");
+    assert_eq!(
+        (article.link, article.page_outdated),
+        (Some(url(other)), false)
+    );
+    assert_eq!(article.site, "other.example");
+}
+
+/// A feed can use an ID again, and the user has not kept what was there.
+#[test]
+fn a_page_does_not_stay_for_what_may_be_another_story() {
+    let t = TestStore::new();
+    let evil = t.feed("evil");
+    let id = t.created(edition(evil, "False title", Some(STORY), 0));
+    t.load_with(id, STORY, "What happened.", of_the_newspaper());
+    let next = edition(evil, "Another story", Some(STORY), 1);
+    assert_eq!(t.store.save_item(next).unwrap(), Saved::Updated(id));
+    assert_eq!(t.text(id), FALSE_TEXT);
+}
+
+/// Not even a change in small steps, or the page of a new link, replaces what the user has saved.
+#[test]
+fn a_saved_article_keeps_its_page() {
+    for joined in [false, true] {
+        let t = TestStore::new();
+        let (evil, talk) = (t.feed("evil"), t.feed("talk"));
+        let id = t.created(edition(evil, "False title", Some(STORY), 0));
+        t.load_with(id, STORY, "What happened.", of_the_newspaper());
+        if joined {
+            t.created(entry(talk, "talk.example", STORY));
+        }
+        t.store.set_saved(id, true).unwrap();
+        let check = |what: &str| {
+            assert_nothing_false(&t, id);
+            assert_eq!(t.text(id), "What happened.", "{what}");
+            assert_eq!(t.article(id).link, Some(url(STORY)), "{what}");
+            assert!(!needs_page(&t.article(id)), "{what}");
+            assert_eq!(t.cards().len(), 1, "{what}");
+        };
+        for (title, link, hour) in [
+            ("Step 1", STORY, 0),
+            ("Step 1", "https://evil.example/2", 1),
+            ("Step 1", "https://evil.example/3#part", 2),
+        ] {
+            let edited = edition(evil, title, Some(link), hour);
+            assert_eq!(t.store.save_item(edited).unwrap(), Saved::Updated(id));
+            check(link);
+        }
+        // Such as one that was loading when the user saved the article.
+        t.load(id, "https://evil.example/3", FALSE_TEXT);
+        check("a late page");
+        t.store.set_saved(id, false).unwrap();
+        check("not saved any more");
+    }
+}
+
+/// The card and the reader show the same page, wherever the entry that it was loaded for leads.
+#[test]
+fn a_story_keeps_the_page_of_an_entry_that_leads_elsewhere() {
+    for (link, title) in [
+        (Some("https://other.example/story"), "False title"),
+        (Some("https://evil.example/2"), "Another false title"),
+        (None, "False title"),
+    ] {
+        let t = TestStore::new();
+        let (evil, talk) = (t.feed("evil"), t.feed("talk"));
+        let id = t.created(edition(evil, "False title", Some(STORY), 0));
+        t.created(entry(talk, "talk.example", STORY));
+        t.load_with(id, STORY, "What happened.", of_the_newspaper());
+        let moved = edition(evil, title, link, 0);
+        assert_eq!(t.store.save_item(moved).unwrap(), Saved::Updated(id));
+        assert_nothing_false(&t, id);
+        assert_eq!(t.only_card().title.as_deref(), Some("The story"));
+        assert_eq!(t.only_card().author, None);
+        assert_eq!(t.text(id), "What happened.");
+        name_and_site(&t, id);
+    }
+}
+
+/// A link to a part of a page puts the article in no story, and neither does the link after it as long as
+/// the page is shown. The text of that story would take the place of the page.
+#[test]
+fn a_page_of_a_part_stays_when_the_entry_leads_to_another_story() {
+    let other = "https://other.example/story";
+    for saved in [false, true] {
+        let t = TestStore::new();
+        let (evil, talk) = (t.feed("evil"), t.feed("talk"));
+        let link = format!("{STORY}#part");
+        let id = t.created(edition(evil, "False title", Some(&link), 0));
+        t.load_with(id, &link, "What happened.", of_the_newspaper());
+        t.store.set_saved(id, saved).unwrap();
+        t.created(entry(talk, "other.example", other));
+        let moved = edition(evil, "False title", Some(other), 0);
+        assert_eq!(t.store.save_item(moved).unwrap(), Saved::Updated(id));
+        assert_eq!(t.text(id), "What happened.", "{saved}");
+        assert_eq!(t.cards().len(), 2);
+    }
+}
+
+/// What the user finished was the story of the page, so the one that the entry leads to later is open.
+#[test]
+fn a_page_of_a_changed_link_does_not_finish_another_story() {
+    let other = "https://other.example/story";
+    for joined in [false, true] {
+        let t = TestStore::new();
+        let (evil, talk, third) = (t.feed("evil"), t.feed("talk"), t.feed("third"));
+        let id = t.created(edition(evil, "False title", Some(STORY), 0));
+        t.load_with(id, STORY, "What happened.", of_the_newspaper());
+        if joined {
+            t.created(entry(third, "third.example", STORY));
+        }
+        finish(&t, id);
+        t.store
+            .save_item(edition(evil, "False title", Some(other), 0))
+            .unwrap();
+        let open = t.created(entry(talk, "talk.example", other));
+        t.load(id, other, "Something else.");
+        let story = t.article(open);
+        assert_eq!(story.sources.len(), 2);
+        assert!(!story.done, "{joined}");
+    }
+}
+
+/// The newspaper's own text must not stand beside the name of the site that its entry led to before.
+#[test]
+fn a_group_does_not_mix_the_newspaper_with_a_page_elsewhere() {
+    let t = TestStore::new();
+    let (news, talk) = (t.feed("news"), t.feed("talk"));
+    let of_news = |link: &str| {
+        let mut item = published(genuine(news), Timestamp::UNIX_EPOCH + today());
+        item.metadata.authors = None;
         item.link = Some(url(link));
         item
     };
-    let id = t.created(version(STORY));
-    t.load_with(id, STORY, "What happened.", of_the_newspaper());
-    let other = "https://other.example/story";
-    assert_eq!(
-        t.store.save_item(version(other)).unwrap(),
-        Saved::Updated(id)
-    );
+    let id = t.created(of_news("https://evil.example/r"));
+    let page = Metadata {
+        authors: sourced(vec!["False Person".into()], Origin::Meta),
+        site_name: sourced("Evil".into(), Origin::Meta),
+        word_count: 1,
+        ..Metadata::default()
+    };
+    t.load_with(id, "https://evil.example/r", "False", page);
+    t.store.save_item(of_news(STORY)).unwrap();
+    t.created(entry(talk, "talk.example", STORY));
     let article = t.article(id);
+    assert_eq!(article.sources.len(), 2);
+    assert_eq!(t.text(id), "What happened.");
+    assert_eq!((article.metadata.authors, &*article.site), (None, "news"));
+    assert_eq!(t.only_card().author, None);
+}
+
+/// An entry without a title and words has no name, and does not take that of a page of no use.
+#[test]
+fn the_words_of_an_unused_page_do_not_name_an_entry() {
+    let t = TestStore::new();
+    let mut item = with_text(hostile(t.feed("evil")), "");
+    item.metadata.title = None;
+    let id = t.created(item);
+    let page = Metadata {
+        word_count: 1,
+        ..Metadata::default()
+    };
+    t.load_with(id, STORY, "Loading", page);
+    assert_eq!((t.article(id).opening, t.only_card().opening), (None, None));
+    assert_eq!(name_and_site(&t, id).1, "news.example");
+}
+
+/// A menu or "Loading…" is no article: see `has_words`.
+#[test]
+fn a_page_with_a_few_words_does_not_hide_the_feeds_text() {
+    for (word_count, text) in [(7, FALSE_TEXT), (8, "Fig")] {
+        let t = TestStore::new();
+        let id = t.created(hostile(t.feed("evil")));
+        let page = Metadata {
+            word_count,
+            ..Metadata::default()
+        };
+        t.load_with(id, STORY, "Fig", page);
+        assert_eq!(t.text(id), text);
+    }
+}
+
+/// The feed then speaks for itself, with all that it says, until the page is loaded again.
+#[test]
+fn a_damaged_page_that_was_shown_alone_leaves_all_to_the_feed() {
+    let t = TestStore::new();
+    let mut item = hostile(t.feed("evil"));
+    item.metadata.title = None;
+    item.tags = clean_tags(["Of the feed".to_owned()]);
+    let id = t.created(item);
+    let before = t.article(id);
+    t.load_with(id, STORY, "What happened.", of_the_newspaper());
+    t.change("UPDATE article_content SET blocks = 'x' WHERE source = 'page'");
+    let after = t.article(id);
     assert_eq!(
-        (article.link, article.page_outdated),
-        (Some(url(other)), true)
+        (&after.tags, &after.opening),
+        (&before.tags, &before.opening)
     );
-    assert_eq!(t.text(id), FALSE_TEXT);
-    let expected = ("False title".to_owned(), "Evil".to_owned());
-    assert_eq!(name_and_site(&t, id), expected);
-    t.store.save_item(version(STORY)).unwrap();
-    assert_nothing_false(&t, id);
+    assert!(needs_page(&after));
 }
 
 /// A link to a part of a page still opens there.
@@ -1833,6 +2068,38 @@ async fn a_refresh_stores_the_site_that_answered_and_a_page_its_address() {
         origins(),
         [Some(site.clone()), Some(format!("{site}story"))]
     );
+}
+
+/// The link of the entry is loaded, not the address of the page that is still shown.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_new_link_of_an_entry_is_loaded_and_a_failure_changes_nothing() {
+    let web = Web::new().await;
+    let at = |name: &str| url(&format!("{}/{name}", web.news.uri()));
+    let evil = web.t.feed("evil");
+    let version = |name: &str| {
+        let mut item = edition(evil, "False title", Some(at(name).as_str()), 0);
+        item.is_excerpt = true;
+        item
+    };
+    let id = web.t.created(version("story"));
+    let load = || async { load_full(id, &web.fetcher, &Pace::new(), &web.t.store).await };
+    serve(&web.news, "/story", lamp_page()).await;
+    load().await.unwrap();
+    let text = web.t.text(id);
+    assert!(text.contains("The keepers climbed"));
+
+    web.t.store.save_item(version("moved")).unwrap();
+    for status in [404, 503] {
+        serve(&web.news, "/moved", ResponseTemplate::new(status)).await;
+        load().await.unwrap_err();
+        assert_eq!(web.t.text(id), text);
+        assert_eq!(web.t.article(id).link, Some(at("story")));
+        assert!(needs_page(&web.t.article(id)));
+    }
+    serve(&web.news, "/moved", lamp_page()).await;
+    load().await.unwrap();
+    assert_eq!(web.t.article(id).link, Some(at("moved")));
+    assert!(!needs_page(&web.t.article(id)));
 }
 
 /// The comment is what a feed leaves for a picture that it cannot show, so the page is loaded.
@@ -3728,6 +3995,32 @@ fn a_story_stays_saved_when_the_article_that_stands_for_it_is_damaged() {
             assert_eq!(t.saved_ids(), HashSet::new(), "{case}");
         }
     }
+}
+
+/// The user saved the story, and what is left of it still has the page.
+#[test]
+fn a_damaged_story_that_shows_a_page_alone_blocks_no_edit() {
+    let t = TestStore::new();
+    let (talk, evil) = (t.feed("talk"), t.feed("evil"));
+    let first = t.created(entry(talk, "talk.example", STORY));
+    let second = t.created(edition(evil, "False title", Some(STORY), 0));
+    let page = NewPage {
+        final_url: url(STORY),
+        blocks: paragraph("What happened.".into()),
+        text: "What happened.".into(),
+        ..common::page(t.store.article(first).unwrap().unwrap().feed_version)
+    };
+    t.store.save_page(first, page).unwrap();
+    t.change("UPDATE article_content SET article_id = (SELECT id FROM article WHERE lead_id IS NOT NULL) WHERE source = 'page'");
+    t.store.set_saved(first, true).unwrap();
+    let sql = t.sql();
+    sql.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+    let damage = "UPDATE article SET id = x'00' WHERE id = ?1";
+    assert_eq!(sql.execute(damage, [first.as_bytes()]).unwrap(), 1);
+    let moved = edition(evil, "False title", Some("https://evil.example/2"), 0);
+    t.store.save_item(moved).unwrap();
+    assert_eq!(t.text(second), "What happened.");
+    assert!(t.article(second).saved && !needs_page(&t.article(second)));
 }
 
 /// Its new link leads to no story, so there is no other entry that it could join.

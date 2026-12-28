@@ -393,7 +393,10 @@ fn a_comment_stands_beside_the_page_and_its_links_open() {
     let page = NewPage {
         loaded_for: store.article(id).unwrap().unwrap().feed_version,
         final_url: link.parse().unwrap(),
-        metadata: Metadata::default(),
+        metadata: Metadata {
+            word_count: 11,
+            ..Metadata::default()
+        },
         tags: vec![],
         blocks: vec![Block {
             id: 0,

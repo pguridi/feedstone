@@ -1123,6 +1123,7 @@ fn with_page(t: &TestStore, entry: NewItem) -> Uuid {
 fn save_long_page(t: &TestStore, id: Uuid, loaded_for: FeedVersion) {
     let page = Metadata {
         title: sourced("Title of the page".into(), Origin::Meta),
+        word_count: 600,
         ..Metadata::default()
     };
     t.save_page_as(id, loaded_for, page, &["page tag"], long_page());

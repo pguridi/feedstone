@@ -403,6 +403,11 @@ impl Store {
         Ok(feeds)
     }
 
+    /// Whether the user is subscribed to a feed.
+    pub(crate) fn follows(&self, feed: Uuid) -> Result<bool, StoreError> {
+        Ok(is_followed(&self.conn(), feed)?)
+    }
+
     /// The feed's fetch state, which is the default until one is set.
     pub fn fetch_state(&self, feed: Uuid) -> Result<FetchState, StoreError> {
         fetch_state(&self.conn(), feed)

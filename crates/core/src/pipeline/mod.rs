@@ -150,8 +150,8 @@ struct Asker<'a> {
     sources: &'a Arc<Sources>,
     pace: &'a Pace,
     store: &'a Store,
-    /// Whether this is part of a round, which has few places.
-    in_round: bool,
+    /// Whether this is part of a refresh, which has few places.
+    in_refresh: bool,
     /// When the user asked for this, or `None` when the app did by itself: see `Pace::is_paused`.
     clicked: Option<Instant>,
 }
@@ -163,7 +163,7 @@ fn fetcher_for(place: (String, u16)) -> Fetcher {
 }
 
 impl<'a> Asker<'a> {
-    /// Outside a round, for the user.
+    /// Outside a refresh, for the user.
     fn new(
         fetcher: &'a Fetcher,
         sources: &'a Arc<Sources>,
@@ -175,13 +175,13 @@ impl<'a> Asker<'a> {
             sources,
             pace,
             store,
-            in_round: false,
+            in_refresh: false,
             clicked: Some(Instant::now()),
         }
     }
 
     /// Waits for the turn of a source and asks. The turn that is given back holds only the place in
-    /// the round, for as long as the answer is read.
+    /// the refresh, for as long as the answer is read.
     async fn ask(
         &self,
         source: &dyn Source,
@@ -192,8 +192,8 @@ impl<'a> Asker<'a> {
     }
 
     async fn turn(&self, source: &dyn Source, url: &Url) -> Turn<'a> {
-        match self.in_round {
-            true => self.pace.turn_in_round(url, source).await,
+        match self.in_refresh {
+            true => self.pace.turn_in_refresh(url, source).await,
             false => self.pace.turn(url, Some(source)).await,
         }
     }
@@ -207,14 +207,13 @@ impl<'a> Asker<'a> {
         (answer, turn)
     }
 
-    /// Like `ask`, or `None` when the host wants a pause. It may have said so while this waited for its
-    /// turn.
+    /// Asks in this turn, or `None` when the host wants a pause. It may have said so while this waited
+    /// for the turn.
     async fn ask_unless_paused(
         &self,
-        source: &dyn Source,
+        turn: Turn<'a>,
         request: Request,
     ) -> Option<(Result<Response, FetchError>, Turn<'a>)> {
-        let turn = self.turn(source, &request.url).await;
         if self.pace.is_paused(&request.url, self.clicked) {
             return None;
         }
@@ -250,7 +249,8 @@ impl<'a> Asker<'a> {
         let start = Instant::now();
         let mut answers = Vec::new();
         for request in requests.into_iter().take(MAX_MORE) {
-            let Some((answer, _)) = self.ask_unless_paused(source, request).await else {
+            let turn = self.turn(source, &request.url).await;
+            let Some((answer, _)) = self.ask_unless_paused(turn, request).await else {
                 break;
             };
             match answer {
