@@ -88,7 +88,7 @@ Checked on 2026-12-27. "Answered" means that a request with the user agent `feed
 - User agent `feedstone/0.1`. No personal details in any request.
 - `pnpm tauri dev` uses the data of the installed app. Never run a branch there whose migration is not in `develop` yet: it can still change. Give `Options::folder` another folder.
 - Disk space is short. Look at the free space before starting a Rust workspace, run at most three at a time, and remove `target/` of a workspace after its merge.
-- Speed is measured in release builds with 100,000 articles and 1,000 feeds, 10,000 of the articles in groups. 20,000 hide a wrong index.
+- Speed is measured in release builds with 100,000 articles and 1,000 feeds, 10,000 of the articles in groups. 20,000 hide a wrong index. For Home and the lists, a test in `store/home.rs` counts the steps of SQLite instead, which are the same on a busy computer and in a debug build.
 - After each task: `simplify`, the tests again, then review.
 
 ## Review Focus
@@ -148,7 +148,7 @@ After a fetch, the final address may differ from the feed's only by `http` and `
 
 Adding a removed feed again by its old link takes that feed when the final address has none, and settles its address.
 
-**With the groups of Task 5:** the states and the picks are those of the lead, so two articles in one group need nothing. For two that are not, such as the episodes of a podcast with one link, `merge::replace` moves them with `states::hand_over`, the one rule for joining states, and leaves nothing with the removed feed. The story is news when it was that at either address. When a third feed still brings the old story, what the user did stays with that. `merge::place` then groups the articles that moved. When the feed has two for one page after that, its articles leave the group, and what the user did stays with the rest of it or, without any, with the lead. An article that stays at the removed address without a group gets an empty `page_key`: with the others gone it would look like the only one for its page, and could join a story again.
+**With the groups of Task 5:** the states and the picks are those of the lead, so two articles in one group need nothing. For two that are not, such as the episodes of a podcast with one link, `merge::replace` moves them with `states::hand_over`, the one rule for joining states, and leaves nothing with the removed feed. The story is news when it was that at either address. When a third feed still brings the old story, what the user did stays with that. `merge::place` then groups the articles that moved. When the feed has two for one page after that, its articles leave the group, and what the user did stays with the rest of it or, without any, with the lead. An article that stays at the removed address without a group gets an empty `page_key`: with the others gone it would look like the only one for its page, and could join a story again. Loading its page does not change that.
 
 ## Refreshing many feeds
 

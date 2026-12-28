@@ -1921,6 +1921,7 @@ fn an_edit_that_ended_in_the_same_story_is_forgotten() {
         let other = t.created(named(entry(talk, "talk.example", STORY), "one", "Talk"));
         let end = if goes_back {
             t.crash_before_placing(moving(evil, &news_link(1)));
+            t.store.save_item(moving(evil, STORY)).unwrap();
             STORY.to_owned()
         } else {
             // Both feeds took the short link, and core followed it, so the two stay together.
@@ -1930,9 +1931,6 @@ fn an_edit_that_ended_in_the_same_story_is_forgotten() {
             t.load(id, &news_link(1), "The page");
             news_link(1)
         };
-        if goes_back {
-            t.store.save_item(moving(evil, STORY)).unwrap();
-        }
         assert!(!t.store.catch_up(200).unwrap());
         assert_eq!(t.article(other).id, id, "one story");
         t.store.mark_read(id).unwrap();
@@ -1968,14 +1966,6 @@ fn post(feed: Uuid, key: &str, link: &str) -> NewItem {
     named(entry(feed, "a.example", link), key, key)
 }
 
-/// Read, done, saved or picked.
-fn is_untouched(t: &TestStore, article: Uuid) -> bool {
-    let sql = "SELECT 1 FROM item_state
-        WHERE article_id = ?1 AND coalesce(read_at, done_at, saved_at) IS NOT NULL";
-    let has_state = t.sql().prepare(sql).unwrap().exists([article.as_bytes()]);
-    !has_state.unwrap() && t.picks().iter().all(|(picked, _)| *picked != article)
-}
-
 #[test]
 fn what_moves_to_the_other_address_joins_its_story() {
     let t = TestStore::new();
@@ -1995,7 +1985,7 @@ fn what_moves_to_the_other_address_joins_its_story() {
 /// It looks like the only one for its page then, and a story with it would bring back what was read.
 #[test]
 fn what_stays_at_the_address_that_goes_joins_nothing() {
-    for is_in_doubt in [false, true] {
+    for (is_in_doubt, loads_page) in [(false, false), (true, false), (false, true), (true, true)] {
         let t = TestStore::new();
         let feeds = two_addresses(&t);
         let first = t.created(post(feeds[0], "one", STORY));
@@ -2006,9 +1996,16 @@ fn what_stays_at_the_address_that_goes_joins_nothing() {
         let key = if is_in_doubt { "other" } else { "one" };
         t.created(named(post(feeds[1], "one", STORY), key, "one"));
         settle(&t, feeds);
+        if loads_page {
+            t.load(first, STORY, "The page");
+        }
         let talk = t.created(entry(t.feed("talk"), "talk.example", STORY));
-        assert_eq!(t.article(talk).id, talk, "{is_in_doubt}");
-        assert_eq!(t.article(talk).sources.len(), 1, "{is_in_doubt}");
+        assert_eq!(t.article(talk).id, talk, "{is_in_doubt} {loads_page}");
+        assert_eq!(
+            t.article(talk).sources.len(),
+            1,
+            "{is_in_doubt} {loads_page}"
+        );
     }
 }
 
@@ -2076,8 +2073,17 @@ fn nothing_of_the_user_stays_with_the_address_that_goes() {
     t.store.set_saved(olds[3], true).unwrap();
     assert_eq!(t.picks().len(), 4);
     settle(&t, feeds);
+    let left = "SELECT 1 FROM item_state
+        WHERE article_id = ?1 AND coalesce(read_at, done_at, saved_at) IS NOT NULL";
     for old in olds {
-        assert!(is_untouched(&t, old));
+        let conn = t.sql();
+        assert!(
+            !conn
+                .prepare(left)
+                .unwrap()
+                .exists([old.as_bytes()])
+                .unwrap()
+        );
     }
     let state = |id| {
         let article = t.article(id);

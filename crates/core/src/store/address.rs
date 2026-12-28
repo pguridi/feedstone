@@ -95,7 +95,7 @@ pub(crate) fn is_spelling_of(link: &Url, feed: &Url) -> bool {
     same_server && same_path(link, feed) && link.query() == feed.query()
 }
 
-fn is_followed(tx: &Transaction, feed: Uuid) -> rusqlite::Result<bool> {
+pub(super) fn is_followed(tx: &Transaction, feed: Uuid) -> rusqlite::Result<bool> {
     let sql = "SELECT 1 FROM subscription WHERE feed_id = ?1 AND deleted_at IS NULL";
     tx.prepare_cached(sql)?.exists([Id(feed)])
 }

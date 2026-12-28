@@ -14,6 +14,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use url::Url;
 use uuid::Uuid;
 
+use super::address::is_followed;
 use super::articles::{ContentSource, feed_of, metadata, shows_page, update_lists};
 use super::feeds::address;
 use super::{Id, Link, StoreError, home, or_missing, readable, search, states};
@@ -307,9 +308,17 @@ pub(super) fn edited(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
     place.write(tx, article)
 }
 
-/// The same for a new page. That is no edit, so an entry that was never edited stays so.
+/// The same for a new page. That is no edit, so an entry that was never edited stays so. One without a
+/// key whose feed was removed gets none any more: see `stay_alone`.
 pub(super) fn page_changed(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
     let mut place = place_of(tx, article)?;
+    if !place.is_waiting
+        && place.key.is_empty()
+        && let Some(feed) = feed_of(tx, article)?
+        && !is_followed(tx, feed)?
+    {
+        return Ok(());
+    }
     place.is_waiting = true;
     place.write(tx, article)
 }
@@ -600,8 +609,7 @@ fn join(
              WHERE (id = ?2 OR lead_id = ?2) AND id <> ?1",
         )?
         .execute([Id(lead), Id(other)])?;
-        states::hand_over(tx, other, lead)?;
-        home::move_picks(tx, other, lead)?;
+        hand_over(tx, other, lead)?;
         changed.insert(other);
     }
     changed.insert(lead);
@@ -617,6 +625,9 @@ pub(super) fn replace(
     other: Uuid,
 ) -> rusqlite::Result<()> {
     let (from, to) = (lead(tx, article)?, lead(tx, other)?);
+    if from == to {
+        return Ok(());
+    }
     let stays = tx
         .prepare_cached(
             "SELECT 1 FROM article AS member
@@ -626,21 +637,27 @@ pub(super) fn replace(
                  AND feed_id <> ?2 AND subscription.deleted_at IS NULL",
         )?
         .exists([Id(from), Id(feed)])?;
-    if from == to || stays {
+    if stays {
         return Ok(());
     }
     states::keep_news(tx, from, to)?;
-    states::hand_over(tx, from, to)?;
-    home::move_picks(tx, from, to)
+    hand_over(tx, from, to)
 }
 
 /// Keeps an article without a group so. For one that stays at an address that goes: when the others of
-/// its feed have moved, it looks like the only one for its page.
+/// its feed have moved, it looks like the only one for its page. A page of it changes nothing: see
+/// `page_changed`.
 pub(super) fn stay_alone(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
     if members(tx, lead(tx, article)?)?.len() < 2 {
         set_key(tx, article, "")?;
     }
     Ok(())
+}
+
+/// Moves all that the user did with an article to the one that stands for it now.
+fn hand_over(tx: &Transaction, from: Uuid, to: Uuid) -> rusqlite::Result<()> {
+    states::hand_over(tx, from, to)?;
+    home::move_picks(tx, from, to)
 }
 
 /// Takes an article out of its group. What the user did stays with the group: when the lead leaves, the
@@ -660,8 +677,7 @@ fn leave(tx: &Transaction, article: Uuid, changed: &mut BTreeSet<Uuid>) -> rusql
     };
     tx.prepare_cached("UPDATE article SET lead_id = iif(id = ?2, NULL, ?2) WHERE lead_id = ?1")?
         .execute([Id(old), Id(next)])?;
-    states::hand_over(tx, old, next)?;
-    home::move_picks(tx, old, next)?;
+    hand_over(tx, old, next)?;
     changed.insert(next);
     Ok(())
 }
@@ -669,7 +685,7 @@ fn leave(tx: &Transaction, article: Uuid, changed: &mut BTreeSet<Uuid>) -> rusql
 #[cfg(test)]
 mod tests {
     use super::super::articles::feeds_of;
-    use super::super::{Store, Time};
+    use super::super::{TestStore, Time};
     use super::*;
 
     /// Adds an article with one item, both with this number as their ID.
@@ -694,9 +710,7 @@ mod tests {
     /// Search indexes these again, and finds a story by the names of all its feeds.
     #[test]
     fn whatever_changes_with_a_group_is_told() {
-        let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
-        std::fs::create_dir(&folder).unwrap();
-        let store = Store::open(&folder.join("test.db")).unwrap();
+        let store = TestStore::new();
         let feeds = ["a", "b", "c"].map(|name| {
             let link = Url::parse(&format!("https://{name}.example/feed")).unwrap();
             store.add_feed(&link, name, None).unwrap()
@@ -725,7 +739,5 @@ mod tests {
             assert_eq!(feeds_of(&tx, first).unwrap(), [feeds[0]]);
             assert_eq!(feeds_of(&tx, second).unwrap(), [feeds[1], feeds[2]]);
         }
-        drop(store);
-        std::fs::remove_dir_all(folder).unwrap();
     }
 }

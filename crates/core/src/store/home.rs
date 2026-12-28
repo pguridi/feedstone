@@ -328,10 +328,10 @@ impl FromSql for Day {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
     use std::sync::atomic::AtomicU64;
     use std::time::Instant;
 
+    use super::super::TestStore;
     use super::*;
     use crate::settings::{Interval, Settings};
 
@@ -365,9 +365,8 @@ mod tests {
     /// change it a little. A million steps took about 20 ms in a release build, and 60 ms here.
     #[test]
     fn home_reads_little_of_100_000_articles() {
-        let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
-        std::fs::create_dir(&folder).unwrap();
-        let store = Store::open(&folder.join("test.db")).unwrap();
+        static TAKEN: AtomicU64 = AtomicU64::new(0);
+        let store = TestStore::new();
         let feeds: Vec<_> = (0..1_000)
             .map(|n| {
                 let link = format!("https://feed-{n}.example/feed").parse().unwrap();
@@ -376,10 +375,8 @@ mod tests {
             .collect();
         let change = |sql: &str| store.conn().execute_batch(sql).unwrap();
         change(LIBRARY);
-        let steps = Arc::new(AtomicU64::new(0));
-        let count = steps.clone();
-        let counting = move || {
-            count.fetch_add(STEPS, Ordering::Relaxed);
+        let counting = || {
+            TAKEN.fetch_add(STEPS, Ordering::Relaxed);
             false
         };
         store
@@ -387,22 +384,17 @@ mod tests {
             .progress_handler(STEPS as i32, Some(counting))
             .unwrap();
         let measure = |what: &str, limit: u64, load: &dyn Fn()| {
-            let before = steps.load(Ordering::Relaxed);
+            let before = TAKEN.load(Ordering::Relaxed);
             let start = Instant::now();
             load();
             let took = start.elapsed();
-            let taken = steps.load(Ordering::Relaxed) - before;
+            let taken = TAKEN.load(Ordering::Relaxed) - before;
             println!("{what}: {taken} steps, {took:?}");
             assert!(taken <= limit, "{what}: {taken} steps");
         };
+        let now = "2026-12-27T12:00:00Z".parse().unwrap();
         let day = "2026-12-27".parse().unwrap();
-        let home = || {
-            drop(
-                store
-                    .home("2026-12-27T12:00:00Z".parse().unwrap(), day, None)
-                    .unwrap(),
-            )
-        };
+        let home = || drop(store.home(now, day, None).unwrap());
         measure("no important feed", 950_000, &home);
         store.set_feed_important(feeds[0], true).unwrap();
         measure("one important feed", 1_150_000, &home);
@@ -417,13 +409,11 @@ mod tests {
         measure("unread", 3_300_000, &|| drop(store.unread().unwrap()));
         measure("feeds", 33_000, &|| drop(store.feed_infos().unwrap()));
         measure("settings", 1_000, &|| {
-            let interval = Interval::H24;
-            store
-                .save_settings(&Settings {
-                    interval,
-                    ..Settings::default()
-                })
-                .unwrap();
+            let changed = Settings {
+                interval: Interval::H24,
+                ..Settings::default()
+            };
+            store.save_settings(&changed).unwrap();
         });
         change(
             "INSERT INTO item_state (id, article_id, done_at, updated_at, device_id)
@@ -435,7 +425,5 @@ mod tests {
              SELECT randomblob(16), id, '', '', x'' FROM article WHERE rowid = 1",
         );
         measure("everything done", 3_250_000, &home);
-        drop(store);
-        std::fs::remove_dir_all(folder).unwrap();
     }
 }

@@ -277,3 +277,42 @@ fn parse<T: FromStr>(value: ValueRef<'_>) -> FromSqlResult<T> {
         .parse()
         .map_err(|_| FromSqlError::InvalidType)
 }
+
+/// A store in a folder of its own, for the tests inside this module.
+#[cfg(test)]
+struct TestStore {
+    // Before the folder, because Windows removes no open file.
+    store: Store,
+    _folder: TestFolder,
+}
+
+#[cfg(test)]
+impl TestStore {
+    fn new() -> TestStore {
+        let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
+        std::fs::create_dir(&folder).unwrap();
+        TestStore {
+            store: Store::open(&folder.join("test.db")).unwrap(),
+            _folder: TestFolder(folder),
+        }
+    }
+}
+
+#[cfg(test)]
+impl std::ops::Deref for TestStore {
+    type Target = Store;
+
+    fn deref(&self) -> &Store {
+        &self.store
+    }
+}
+
+#[cfg(test)]
+struct TestFolder(std::path::PathBuf);
+
+#[cfg(test)]
+impl Drop for TestFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
