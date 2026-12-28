@@ -21,8 +21,6 @@ const COMMANDS: &[&str] = &[
     "restart_to_update",
     "search",
     "find_podcasts",
-    "starter_topics",
-    "add_starter",
     "import_feeds",
     "export_feeds",
     "open_discussion",

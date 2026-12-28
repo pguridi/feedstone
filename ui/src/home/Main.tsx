@@ -1,4 +1,5 @@
 import { createElement, memo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { Interval, ListId } from "@/api";
 import { Toaster } from "@/components/ui/sonner";
@@ -83,11 +84,14 @@ export const Main = memo(function Main({ layout, interval, closedFolders, onClos
     selection.openCard(track.card);
   };
   const sidebar = useRef<HTMLElement>(null);
-  const closePlayer = () => {
-    // The name of the screen, or the first one when the open folder or feed is not shown there. A list
-    // or an article then takes the focus from it.
+  /** The name of the screen, or the first one when the open folder or feed is not shown there. */
+  const focusName = () => {
     const names = sidebar.current!;
     (names.querySelector<HTMLElement>("[aria-current=page]") ?? names.querySelector("button")!).focus();
+  };
+  const closePlayer = () => {
+    // A list or an article then takes the focus from it.
+    focusName();
     if (view) selection.refocus();
     player.close();
   };
@@ -98,7 +102,12 @@ export const Main = memo(function Main({ layout, interval, closedFolders, onClos
     void reload();
   };
   const moving = useMoveFeeds(onAdded);
-  const starting = useStart(onAdded);
+  /** From the topics of the first start, whose button goes away with the focus. */
+  const seeAllFeeds = () => {
+    flushSync(commands.discover.run);
+    focusName();
+  };
+  const starting = useStart(onAdded, seeAllFeeds);
   const [discover] = useState(makePlace);
   const openMenu = () => setMenuOpen(true);
   useShortcuts(commands, openMenu);

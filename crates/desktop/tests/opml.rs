@@ -186,20 +186,3 @@ fn an_export_that_is_too_large_to_be_read_again_is_whole_and_says_so() {
     assert!(written.len() > opml::MAX_FILE && written.trim_end().ends_with("</opml>"));
     assert_eq!(written.matches("xmlUrl").count(), feeds.len());
 }
-
-#[test]
-fn starter_feeds_stand_at_the_top_level() {
-    let setup = Setup::offline();
-    let topics = setup.call("starter_topics", json!({})).unwrap();
-    let topic = &topics[0];
-    let language = &topic["feeds"][0]["language"];
-    let wanted = topic["feeds"].as_array().unwrap().iter();
-    let wanted = wanted.filter(|feed| feed["language"] == *language).count();
-    let args = json!({ "topics": [topic["id"], "nonsense"], "languages": [language] });
-    assert_eq!(setup.call("add_starter", args.clone()), Ok(json!(wanted)));
-    let tree = setup.call("folders", json!({})).unwrap();
-    let tree = tree.as_array().unwrap();
-    assert_eq!(tree.len(), wanted);
-    assert!(tree.iter().all(|node| node["type"] == "feed"));
-    assert_eq!(setup.call("add_starter", args), Ok(json!(0)));
-}

@@ -2,19 +2,30 @@ import { useCallback, useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { LoadFailed } from "@/components/LoadFailed";
 import { Button } from "@/components/ui/button";
-import type { StarterTopic } from "../api";
+import type { Catalogue, CatalogueTopic, ReadingLanguage } from "../api";
 import { useApi } from "../api/context";
-import { languageIds } from "../i18n";
-import en from "../locales/en.json";
+import { type Language, languageIds } from "../i18n";
+import { ignoreHeldKey } from "../keyboard/ignoreHeldKey";
 import { useSettings } from "../settings/context";
 import { useReadingLanguages } from "../settings/useReadingLanguages";
 import type { Starting } from "./useStart";
 
-type TopicId = keyof typeof en.starter.topics;
-type Topic = StarterTopic & { id: TopicId };
+/** What somebody without feeds can choose. */
+type Offer = {
+  topics: CatalogueTopic[];
+  /** `topic` is the main one, or the one above it. */
+  feeds: { id: string; topic: string; language: ReadingLanguage }[];
+};
 
-/** A newer list can have topics without a name here. */
-const isKnown = (topic: StarterTopic): topic is Topic => Object.hasOwn(en.starter.topics, topic.id);
+function offerOf({ topics, feeds }: Catalogue): Offer {
+  const above = new Map(topics.map(({ id, parent }) => [id, parent ?? id]));
+  return {
+    topics: topics.filter(({ parent }) => parent === null),
+    feeds: feeds
+      .filter(({ firstRun }) => firstRun)
+      .map(({ id, topics: [main = ""], language }) => ({ id, topic: above.get(main) ?? main, language })),
+  };
+}
 
 const toggled = <T,>(all: T[], one: T) => (all.includes(one) ? all.filter((other) => other !== one) : [...all, one]);
 
@@ -43,45 +54,44 @@ function Choice({ name, text, checked, disabled, onChange }: {
   );
 }
 
-/** Offers topics to somebody without feeds, and adds the bundled feeds of those that they choose. */
+/** Offers topics to somebody without feeds, and follows the feeds of the catalogue for those that they choose. */
 export function FirstRun({ starting }: { starting: Starting }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const api = useApi();
   const { change } = useSettings();
-  const [topics, setTopics] = useState<Topic[] | "failed" | null>(null);
-  const [chosen, setChosen] = useState<TopicId[]>([]);
+  const [offer, setOffer] = useState<Offer | "failed" | null>(null);
+  const [chosen, setChosen] = useState<string[]>([]);
   const { languages, toggle } = useReadingLanguages();
-  const { state, show } = starting;
+  const { state, show, seeAll } = starting;
   // There are feeds then, so this goes away.
   useEffect(() => show("leaves"), [show]);
 
   const load = useCallback(
     () =>
-      api.starterTopics().then(
-        (all) => setTopics(all.filter(isKnown)),
-        () => setTopics("failed"),
+      api.catalogue().then(
+        (all) => setOffer(offerOf(all)),
+        () => setOffer("failed"),
       ),
     [api],
   );
   useEffect(() => void load(), [load]);
 
-  const countOf = ({ feeds }: Topic) => feeds.filter(({ language }) => languages.includes(language)).length;
-  const known = Array.isArray(topics) ? topics : [];
-  const wanted = known.filter((topic) => chosen.includes(topic.id) && countOf(topic) > 0);
+  const readable = offer === null || offer === "failed" ? [] : offer.feeds.filter(({ language }) => languages.includes(language));
+  const wanted = readable.filter(({ topic }) => chosen.includes(topic));
 
   async function start() {
     // In the order of the screen, not in that of the clicks.
-    const inOrder = languageIds.filter((language) => languages.includes(language));
-    if (await starting.start(wanted.map(({ id }) => id), inOrder)) change({ reading: inOrder });
+    const reading = languageIds.filter((language) => languages.includes(language));
+    if (await starting.start(wanted.map(({ id }) => id))) change({ reading });
   }
 
   return (
     <section aria-labelledby="starter">
       <h2 id="starter" className="text-[15px] font-semibold">{t("starter.title")}</h2>
       <p className="mt-1 text-pretty text-muted-foreground">{t("starter.text")}</p>
-      {topics === "failed" && <div className="mt-4"><LoadFailed text={t("starter.load_failed")} onRetry={load} /></div>}
-      {topics === null && <p role="status" className="mt-4 text-muted-foreground">{t("starter.loading")}</p>}
-      {Array.isArray(topics) && (
+      {offer === "failed" && <div className="mt-4"><LoadFailed text={t("starter.load_failed")} onRetry={load} /></div>}
+      {offer === null && <p role="status" className="mt-4 text-muted-foreground">{t("starter.loading")}</p>}
+      {offer !== null && offer !== "failed" && (
         <form
           onSubmit={(event) => {
             event.preventDefault();
@@ -104,27 +114,32 @@ export function FirstRun({ starting }: { starting: Starting }) {
           <fieldset className="mt-4">
             <legend className="font-medium">{t("starter.topics_title")}</legend>
             <div className="-mx-3 mt-1 grid grid-cols-2 gap-x-4">
-              {topics.map((topic) => {
-                const count = countOf(topic);
+              {offer.topics.map(({ id, name }) => {
+                const count = readable.filter(({ topic }) => topic === id).length;
                 return (
                   <Choice
-                    key={topic.id}
-                    name={t(`starter.topics.${topic.id}`)}
+                    key={id}
+                    name={name[i18n.language as Language]}
                     text={count > 0 ? t("starter.feeds", { count }) : t("starter.none")}
-                    checked={count > 0 && chosen.includes(topic.id)}
+                    checked={count > 0 && chosen.includes(id)}
                     disabled={count === 0}
-                    onChange={() => setChosen(toggled(chosen, topic.id))}
+                    onChange={() => setChosen(toggled(chosen, id))}
                   />
                 );
               })}
             </div>
           </fieldset>
-          <Button
-            type="submit" disabled={wanted.length === 0} aria-disabled={state === "adding"}
-            className="mt-4 aria-disabled:opacity-50"
-          >
-            {t("starter.start")}
-          </Button>
+          <div className="mt-4 flex flex-col items-start gap-3">
+            <Button
+              type="submit" disabled={wanted.length === 0} aria-disabled={state === "adding"}
+              className="aria-disabled:opacity-50" onKeyDown={ignoreHeldKey}
+            >
+              {t("starter.start")}
+            </Button>
+            <Button type="button" size="sm" variant="outline" onClick={seeAll} onKeyDown={ignoreHeldKey}>
+              {t("starter.see_all")}
+            </Button>
+          </div>
           {state === "failed" && <p role="alert" className="mt-3 text-destructive">{t("starter.failed")}</p>}
         </form>
       )}

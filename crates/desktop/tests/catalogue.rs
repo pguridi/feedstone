@@ -148,6 +148,55 @@ fn another_spelling_is_not_followed_twice() {
     );
 }
 
+fn first_run() -> Vec<&'static str> {
+    let feeds = catalogue::feeds().iter().filter(|feed| feed.first_run);
+    feeds.map(|feed| feed.id.as_str()).collect()
+}
+
+fn count(setup: &Setup) -> usize {
+    let feeds = setup.call("feeds", json!({})).unwrap();
+    feeds.as_array().unwrap().len()
+}
+
+#[test]
+fn all_feeds_of_the_first_run_can_be_followed_at_once() {
+    let setup = Setup::offline();
+    let ids = first_run();
+    assert_eq!(follow(&setup, &ids), json!(ids.len()));
+    assert_eq!(count(&setup), ids.len());
+    assert_eq!(follow(&setup, &ids), json!(0));
+}
+
+/// Versions before the catalogue had a short list of their own. Not all of its feeds are in the
+/// catalogue, and the user may have renamed or removed some.
+#[test]
+fn whoever_began_with_the_old_lists_loses_and_doubles_nothing() {
+    let setup = Setup::offline();
+    let old = [
+        "https://blog.rust-lang.org/feed.xml",
+        "https://www.xataka.com/feedburner.xml",
+        "https://feed.itsfoss.com/",
+        // Not on the first run.
+        "https://www.microsiervos.com/index.xml",
+        // Not in the catalogue.
+        "https://web.dev/static/blog/feed.xml",
+        "https://jornal.unicamp.br/feed/",
+    ];
+    let ids = old.map(|link| store_feed(&setup, link));
+    let removed = store_feed(&setup, "https://martinfowler.com/feed.atom");
+    setup.call("remove_feed", json!({ "id": removed })).unwrap();
+
+    let wanted = first_run();
+    assert_eq!(follow(&setup, &wanted), json!(wanted.len() - 3));
+    assert_eq!(count(&setup), wanted.len() + 3);
+    let feeds = setup.call("feeds", json!({})).unwrap();
+    for id in &ids {
+        let mut same = feeds.as_array().unwrap().iter();
+        let kept = same.find(|feed| feed["id"] == json!(id)).unwrap();
+        assert_eq!(kept["title"], "Mine");
+    }
+}
+
 #[test]
 fn a_feed_that_stopped_and_was_removed_is_left_out() {
     let setup = Setup::offline();

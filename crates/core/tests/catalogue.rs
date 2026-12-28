@@ -8,7 +8,6 @@ use feedstone_core::catalogue::{
 };
 use feedstone_core::settings::ReadingLanguage;
 use feedstone_core::sources::{Resolution, Sources, looks_private};
-use feedstone_core::starter::{self, starter_feeds};
 use feedstone_core::store::normalize_link;
 use jiff::{SignedDuration, Timestamp};
 use url::Url;
@@ -113,20 +112,6 @@ fn the_document_has_each_topic() {
         rows.remove(at.unwrap_or_else(|| panic!("docs/taxonomy.md lacks: {row}")));
     }
     assert!(rows.is_empty(), "docs/taxonomy.md has more: {rows:?}");
-}
-
-#[test]
-fn the_topics_of_the_starter_lists_are_there() {
-    let topics = first_levels();
-    for topic in starter::TOPICS {
-        // docs/taxonomy.md says so.
-        let topic = if topic == "tech_news" {
-            "technology"
-        } else {
-            topic
-        };
-        assert!(topics.contains_key(topic), "{topic}");
-    }
 }
 
 #[test]
@@ -303,14 +288,80 @@ fn the_feeds_of_a_site_keep_the_order_of_the_catalogue() {
     }
 }
 
-/// Whoever chose it on the first run would otherwise be offered it again.
+/// Those that came with the app before the catalogue, for whoever chose their topic on the first run.
+const FIRST_LISTS: [(&str, &str); 38] = [
+    ("rust_blog", "https://blog.rust-lang.org/feed.xml"),
+    ("martin_fowler", "https://martinfowler.com/feed.atom"),
+    ("returngis", "https://www.returngis.net/feed/"),
+    ("akita_on_rails", "https://akitaonrails.com/index.xml"),
+    ("elton_minetto", "https://eltonminetto.dev/index.xml"),
+    (
+        "smashing_magazine",
+        "https://www.smashingmagazine.com/feed/",
+    ),
+    (
+        "olga_carreras",
+        "https://olgacarreras.blogspot.com/feeds/posts/default",
+    ),
+    ("wordpress_br", "https://br.wordpress.org/news/feed/"),
+    ("felipe_fialho", "https://felipefialho.com/feed.xml"),
+    (
+        "simon_willison",
+        "https://simonwillison.net/atom/everything/",
+    ),
+    ("hugging_face_blog", "https://huggingface.co/blog/feed.xml"),
+    (
+        "xataka_ia",
+        "https://www.xataka.com/tag/inteligencia-artificial/rss2.xml",
+    ),
+    (
+        "tecnoblog_ia",
+        "https://tecnoblog.net/tema/inteligencia-artificial/feed/",
+    ),
+    ("krebs_on_security", "https://krebsonsecurity.com/feed/"),
+    (
+        "schneier_on_security",
+        "https://www.schneier.com/feed/atom/",
+    ),
+    ("elladodelmal", "https://feeds.feedburner.com/ElLadoDelMal"),
+    (
+        "segu_info",
+        "https://blog.segu-info.com.ar/feeds/posts/default",
+    ),
+    ("boletimsec", "https://boletimsec.com/feed/"),
+    ("lwn", "https://lwn.net/headlines/rss"),
+    ("its_foss", "https://feed.itsfoss.com/"),
+    ("muylinux", "https://www.muylinux.com/feed/"),
+    ("victorhck", "https://victorhckinthefreeworld.com/feed/"),
+    ("diolinux", "https://diolinux.com.br/feed"),
+    ("sempre_update", "https://sempreupdate.com.br/feed/"),
+    ("the_verge", "https://www.theverge.com/rss/index.xml"),
+    (
+        "ars_technica",
+        "https://feeds.arstechnica.com/arstechnica/index",
+    ),
+    ("xataka", "https://www.xataka.com/feedburner.xml"),
+    ("hipertextual", "https://hipertextual.com/feed/"),
+    ("tecnoblog", "https://tecnoblog.net/feed/"),
+    ("manual_do_usuario", "https://manualdousuario.net/feed/"),
+    ("quanta_magazine", "https://www.quantamagazine.org/feed/"),
+    ("microsiervos", "https://www.microsiervos.com/index.xml"),
+    ("cultura_cientifica", "https://culturacientifica.com/feed/"),
+    ("nasa", "https://www.nasa.gov/feed/"),
+    ("esa", "https://www.esa.int/rss/latest-news-homepage.rss"),
+    ("eureka", "https://feeds.feedburner.com/naukas/danielmarin"),
+    ("astrobitacora", "https://www.astrobitacora.com/feed/"),
+    ("space_today", "https://spacetoday.com.br/feed/"),
+];
+
+/// Whoever follows them would otherwise be offered them again, and have them twice.
 #[test]
-fn a_feed_of_the_first_run_has_the_address_of_the_catalogue() {
-    let shared: Vec<_> = starter_feeds()
-        .iter()
-        .filter(|starter| at_address(&starter.url).is_none())
-        .filter(|starter| feeds().iter().any(|feed| feed.title == starter.title))
-        .map(|starter| starter.title)
-        .collect();
-    assert_eq!(shared, [""; 0]);
+fn the_feeds_of_the_first_lists_keep_their_addresses() {
+    for (id, link) in FIRST_LISTS {
+        // One that died leaves the catalogue.
+        if feeds().iter().any(|feed| feed.id == id) {
+            let found = at_address(&link.parse().unwrap());
+            assert_eq!(found.map(|feed| feed.id.as_str()), Some(id), "{link}");
+        }
+    }
 }
