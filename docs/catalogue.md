@@ -27,6 +27,8 @@ Nearly all feeds were found by hand. Two public lists helped, and `origin` marks
 | [awesome-rss-feeds](https://github.com/plenaryapp/awesome-rss-feeds) | CC0-1.0 |
 | [awesome-tech-rss](https://github.com/tuan3w/awesome-tech-rss) | CC0-1.0 |
 
+Hacker News is read through hnrss.org, a service of others, although the app has a source of its own for `news.ycombinator.com/rss`. Whoever follows both has two feeds.
+
 Only take a list under a licence that fits AGPL-3.0-or-later, and add it here. Directories without such a licence may give ideas, but no list is copied from them. The source and data of Chaski and Folo stay unopened.
 
 ## Checking it
@@ -37,8 +39,8 @@ Only take a list under a licence that fits AGPL-3.0-or-later, and add it here. D
 cargo run -p feedstone-core --example catalogue -- check --report report.md
 ```
 
-It asks each feed once, one at a time for each host, and says which are dead, stopped or moved, and which post differently from what the file says. It changes nothing.
+It asks each feed once, one at a time for each host, and says which are dead, stopped or moved, which refused to answer, and which post differently from what the file says. It changes nothing. When more than a quarter fails, it ends with an error.
 
-One bad day proves nothing. With `--history days.json` it remembers on which days a feed failed, and with `--remove-after 3` it removes the feeds that failed on three different days with no good answer between them. When more than a quarter fails at once, the network is the likely reason, and nothing is remembered or removed. Somebody still reads the change: the tests fail when a topic runs out of feeds in a language.
+One bad day proves nothing. With `--history days.json` it remembers on which days a feed failed, and with `--remove-after 3` it removes the feeds that failed on three different days with no good answer between them. When more than a quarter fails at once, the network is the likely reason, and nothing is remembered or removed. A refusal (401, 403, 429 or an error of the server) never counts: many sites refuse the computers of a data centre and answer everybody else. Somebody still reads the change: the tests fail when a topic runs out of feeds in a language.
 
 `probe ADDRESSES OUTPUT` reads candidates for new feeds. What it writes is outside content.
