@@ -39,7 +39,7 @@
   {"topic": "science", "language": "en", "title": "Science News", "url": "https://www.sciencenews.org/feed"},
   {"topic": "science", "language": "es", "title": "Microsiervos", "url": "https://www.microsiervos.com/index.xml"},
   {"topic": "science", "language": "es", "title": "Cuaderno de Cultura Científica", "url": "https://culturacientifica.com/feed/"},
-  {"topic": "science", "language": "pt", "title": "Pesquisa FAPESP", "url": "https://revistapesquisa.fapesp.br/feed/"},
+  {"topic": "science", "language": "pt", "title": "Jornal da Unicamp", "url": "https://jornal.unicamp.br/feed/"},
   {"topic": "science", "language": "pt", "title": "Inovação Tecnológica", "url": "https://www.inovacaotecnologica.com.br/boletim/rss.xml"},
   {"topic": "space", "language": "en", "title": "NASA", "url": "https://www.nasa.gov/feed/"},
   {"topic": "space", "language": "en", "title": "ESA", "url": "https://www.esa.int/rss/latest-news-homepage.rss"},
