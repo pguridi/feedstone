@@ -79,7 +79,8 @@ impl Source for Arxiv {
     }
 }
 
-/// The hosts with papers. Others, such as the blog, are ordinary sites.
+/// The hosts with papers. Others, such as the blog, are ordinary sites. A feed on a host that is
+/// missing here has no gap.
 fn is_arxiv(url: &Url) -> bool {
     matches!(
         url.host_str(),
@@ -97,11 +98,11 @@ fn papers_as_html(body: &str) -> String {
         text.replace("&amp;", "&amp;amp;")
             .replace("&lt;", "&amp;lt;")
     });
-    // The separator is long, so no more are written than `FeedSource` reads.
-    let mut items = 0;
+    // The separator is long. This limits how much it adds; `FeedSource` reads no more names.
+    let mut creators = 0;
     change_each(&html, "<dc:creator>", "</dc:creator>", |names| {
-        items += 1;
-        match items > MAX_ITEMS || names.contains('<') {
+        creators += 1;
+        match creators > MAX_ITEMS || names.contains('<') {
             true => names.to_string(),
             false => split_names(names).join("</dc:creator><dc:creator>"),
         }
@@ -138,7 +139,11 @@ fn split_names(names: &str) -> Vec<&str> {
         }
         c == ',' && depth <= 0
     });
-    names.map(str::trim).take(MAX_AUTHORS_READ).collect()
+    names
+        .map(str::trim)
+        .filter(|name| name.contains(char::is_alphanumeric))
+        .take(MAX_AUTHORS_READ)
+        .collect()
 }
 
 /// The number of a paper without its version, from `oai:arXiv.org:2203.01250v1`.
@@ -186,4 +191,17 @@ fn split_heading(text: &str) -> Option<(&str, &str)> {
     let (kind, rest) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
     let is_id = !id.is_empty() && !id.contains(char::is_whitespace);
     is_id.then(|| (kind, rest.trim_start()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn separate_authors_add_little_to_a_hostile_feed() {
+        let creator = |names| format!("<dc:creator>{}</dc:creator>", "a, ".repeat(names));
+        for body in [creator(1_000_000), creator(30).repeat(50_000)] {
+            assert!(papers_as_html(&body).len() < body.len() + 500_000);
+        }
+    }
 }
