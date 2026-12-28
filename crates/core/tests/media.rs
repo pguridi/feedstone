@@ -903,25 +903,31 @@ async fn what_did_not_come_is_not_counted() {
     file.served(more_than_most).await;
 }
 
-/// Nobody knows how much came before a failure, such as headers without end.
+/// Nobody knows how much came before a failure, such as headers without end or a part that
+/// does not fit.
 #[tokio::test]
 async fn a_request_that_fails_counts_as_a_whole_part() {
-    let requests = Arc::new(AtomicUsize::new(0));
-    let count = requests.clone();
-    let url = raw(move |_, _| {
-        count.fetch_add(1, Ordering::SeqCst);
-        (vec![], Then::Close)
-    })
-    .await;
-    let (media, key) = opened(&url);
+    let wrong = answer(206, "Content-Range: bytes 5-14/100\r\n", &sound(10));
+    let lost = MediaError::Fetch(FetchError::Network);
     let most = 64 * MB / CHUNK;
-    for _ in 0..most / 2 {
+    // Each read asks once more after a connection that was lost.
+    for (sent, expected, asks) in [(vec![], lost, 2), (wrong, MediaError::NoRanges, 1)] {
+        let requests = Arc::new(AtomicUsize::new(0));
+        let count = requests.clone();
+        let url = raw(move |_, _| {
+            count.fetch_add(1, Ordering::SeqCst);
+            (sent.clone(), Then::Close)
+        })
+        .await;
+        let (media, key) = opened(&url);
+        for _ in 0..most / asks {
+            let read = media.read(1, &key, 0, None).await;
+            assert_eq!(read.err(), Some(expected));
+        }
         let read = media.read(1, &key, 0, None).await;
-        assert_eq!(read.err(), Some(MediaError::Fetch(FetchError::Network)));
+        assert_eq!(read.err(), Some(MediaError::TooMuchTraffic));
+        assert_eq!(requests.load(Ordering::SeqCst), most);
     }
-    let read = media.read(1, &key, 0, None).await;
-    assert_eq!(read.err(), Some(MediaError::TooMuchTraffic));
-    assert_eq!(requests.load(Ordering::SeqCst), most);
 }
 
 #[tokio::test(flavor = "multi_thread")]

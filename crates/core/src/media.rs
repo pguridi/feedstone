@@ -438,22 +438,24 @@ impl File {
         // At most `MAX_ANSWER`.
         let length = (last - start + 1) as usize;
         let _memory = self.shared.turns.memory(read, length as u64).await;
-        let mut bytes = Vec::new();
+        // Shared, and copied only when all are there: very many reads may wait for the same ones.
+        let mut chunks = Vec::new();
         for number in start / CHUNK..=last / CHUNK {
             if number < last / CHUNK {
                 self.read_ahead(number + 1, load);
             }
-            let chunk = self.chunk(number, load, read).await?;
-            // Only now, because many may wait for their first chunk.
-            bytes.reserve_exact(length - bytes.len());
-            // Below `CHUNK`, so they fit.
-            let from = start.saturating_sub(number * CHUNK) as usize;
-            let to = (last - number * CHUNK).min(CHUNK - 1) as usize;
-            bytes.extend_from_slice(&chunk[from..=to]);
+            chunks.push(self.chunk(number, load, read).await?);
         }
         let next = last / CHUNK + 1;
         if next * CHUNK < total {
             self.read_ahead(next, load);
+        }
+        let mut bytes = Vec::with_capacity(length);
+        for (number, chunk) in (start / CHUNK..).zip(chunks) {
+            // Below `CHUNK`, so they fit.
+            let from = start.saturating_sub(number * CHUNK) as usize;
+            let to = (last - number * CHUNK).min(CHUNK - 1) as usize;
+            bytes.extend_from_slice(&chunk[from..=to]);
         }
         Ok(Part {
             mime,
@@ -656,4 +658,63 @@ fn is_same(a: &str, b: &str) -> bool {
 fn lock<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {
     // Each change is whole before anything can panic.
     state.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use wiremock::matchers::any;
+    use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+    use super::*;
+
+    /// A script can start very many reads that wait for a slow server.
+    #[tokio::test]
+    async fn reads_that_wait_share_what_they_have() {
+        const READS: usize = 1_500;
+        let server = MockServer::start().await;
+        let answer = |request: &Request| {
+            // The second chunk does not come while the test runs.
+            let (start, end, delay) = match request.headers["range"].to_str().unwrap() {
+                "bytes=0-524287" => (0, CHUNK - 1, 0),
+                _ => (CHUNK, 2 * CHUNK - 1, 3_600),
+            };
+            let range = format!("bytes {start}-{end}/{}", 2 * CHUNK);
+            let mut bytes = b"ID3\x04".to_vec();
+            bytes.resize(CHUNK as usize, 0);
+            ResponseTemplate::new(206)
+                .insert_header("content-range", range)
+                .set_body_bytes(bytes)
+                .set_delay(Duration::from_secs(delay))
+        };
+        Mock::given(any()).respond_with(answer).mount(&server).await;
+        let place = ("127.0.0.1".to_owned(), server.address().port());
+        let fetcher = Fetcher::new(HashSet::from([place]));
+        let media = Arc::new(Media::new(Arc::new(fetcher)));
+        let key = Key {
+            article: Uuid::nil(),
+            item: Item::Episode,
+            hash: 0,
+        };
+        let load = media.next_load();
+        let url = server.uri().parse().unwrap();
+        media.open(load, key.clone(), url, None).unwrap();
+        media.read(load, &key, 0, Some(9)).await.unwrap();
+
+        for _ in 0..READS {
+            let (media, key) = (media.clone(), key.clone());
+            tokio::spawn(async move { media.read(load, &key, 0, None).await });
+        }
+        // Each goes on until it waits for the second chunk. At least one does so in each round.
+        for _ in 0..READS {
+            tokio::task::yield_now().await;
+        }
+        let file = lock(&media.opened).file.clone().unwrap();
+        let state = lock(&file.state);
+        let [(0, chunk)] = &state.content.kept[..] else {
+            panic!("only the first chunk came");
+        };
+        assert_eq!(Arc::strong_count(chunk), 1 + READS);
+    }
 }

@@ -11,7 +11,8 @@ use super::lock;
 
 /// How many requests run at a time, also while a file takes the place of another.
 const MAX_REQUESTS: usize = 2;
-/// How much memory all longer answers together may take while they are made.
+/// How long all longer answers together may be while they are made. The chunks that they wait with are
+/// shared, and not counted.
 const MAX_ANSWERS: u64 = 64 << 20;
 /// Up to this length an answer does not wait for memory. The player reads so little after a jump, and must
 /// not wait for long reads that it gave up.
