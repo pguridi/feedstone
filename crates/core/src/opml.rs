@@ -352,21 +352,25 @@ impl Attributes {
     /// The first name that may be shown.
     fn name(&self, feed: Option<&Url>) -> Option<String> {
         let mut names = [&self.title, &self.text].into_iter().flatten();
-        names.find_map(|name| {
-            let whole = one_line(name);
-            let name = clean_name(&whole);
-            let is_shown = !name.is_empty()
-                && !is_secret(&whole, feed)
-                // Cutting can make it the address of the feed.
-                && (name == whole || !is_secret(&name, feed));
-            is_shown.then_some(name)
-        })
+        names.find_map(|name| shown_name(name, feed))
     }
 
     /// The UI shows the site, so it must not hold the secrets of the feed.
     fn site(&self, feed: &Url) -> Option<Url> {
         shown_site(&web_address(self.site.as_deref()?)?, feed)
     }
+}
+
+/// A name as it can stand in a file, or `None` when it shows nothing or must not be seen. `feed` is
+/// the address of the feed that has it.
+pub(crate) fn shown_name(name: &str, feed: Option<&Url>) -> Option<String> {
+    let whole = one_line(name);
+    let name = clean_name(&whole);
+    let is_shown = !name.is_empty()
+        && !is_secret(&whole, feed)
+        // Cutting can make it the address of the feed.
+        && (name == whole || !is_secret(&name, feed));
+    is_shown.then_some(name)
 }
 
 /// Whether a name is an address that must not be seen: that of the feed itself, in any spelling, or
