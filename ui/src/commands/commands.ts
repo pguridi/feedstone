@@ -1,7 +1,7 @@
 import type { LucideIcon } from "lucide-react";
 import {
-  ArrowDownIcon, ArrowLeftIcon, ArrowUpIcon, BookmarkIcon, CheckCheckIcon, CheckIcon, DownloadIcon, ExternalLinkIcon, HouseIcon,
-  ListPlusIcon, PlayIcon, RefreshCwIcon, RotateCcwIcon, RotateCwIcon, RssIcon, SearchIcon, SettingsIcon, TextIcon, Undo2Icon,
+  ArrowDownIcon, ArrowLeftIcon, ArrowUpIcon, BookmarkIcon, CheckCheckIcon, CheckIcon, CompassIcon, DownloadIcon, ExternalLinkIcon,
+  HouseIcon, ListPlusIcon, PlayIcon, RefreshCwIcon, RotateCcwIcon, RotateCwIcon, RssIcon, SearchIcon, SettingsIcon, TextIcon, Undo2Icon,
 } from "lucide-react";
 import type { Shortcut } from "../keyboard/shortcuts";
 import type en from "../locales/en.json";
@@ -46,6 +46,7 @@ const fixed: Record<CommandId, Fixed> = {
   home: { icon: HouseIcon, keys: [] },
   saved: { icon: BookmarkIcon, keys: [] },
   search: { icon: SearchIcon, keys: ["/"] },
+  discover: { icon: CompassIcon, keys: [] },
   feeds: { icon: RssIcon, keys: [] },
   settings: { icon: SettingsIcon, keys: ["mod+,"] },
   check_updates: { icon: DownloadIcon, keys: [] },

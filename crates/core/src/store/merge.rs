@@ -495,6 +495,16 @@ pub(super) fn is_from_site(conn: &Connection, article: Uuid, key: &str) -> rusql
     Ok(origin.is_some_and(|origin| is_on_site(key, &origin)))
 }
 
+/// Whether this address is surely on another site than the one that the feed's text came from.
+pub(super) fn is_from_elsewhere(
+    conn: &Connection,
+    article: Uuid,
+    address: &Url,
+) -> rusqlite::Result<bool> {
+    let origin = feed_origin(conn, article)?;
+    Ok(origin.is_some_and(|origin| !is_on_site(&page_key(address), &origin)))
+}
+
 /// The site that the feed's text of an article came from, if that is known.
 fn feed_origin(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<Url>> {
     let stored = origin(conn, article, ContentSource::Feed)?;

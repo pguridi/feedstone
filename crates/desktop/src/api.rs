@@ -4,12 +4,12 @@ use std::collections::HashMap;
 
 use feedstone_core::{
     blocks::Block,
-    catalogue::{self, TextLength},
+    catalogue::{Kind, Rhythm, TextLength, Texts},
     extract::ExtractError,
     fetch::FetchError,
     home::InvalidCursor,
     opml::OpmlError,
-    pipeline::PipelineError,
+    pipeline::{self, PipelineError},
     settings::{Interval, ReadingLanguage},
     store::{FeedError, StoreError},
 };
@@ -274,7 +274,7 @@ pub struct Replaced {
 }
 
 /// The feeds that come with the app.
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(TS))]
 pub struct Catalogue {
     /// Each one stands behind its parent.
@@ -283,41 +283,32 @@ pub struct Catalogue {
     pub suggestions: Vec<Suggestion>,
 }
 
-/// A text of the catalogue in each language of the app.
-#[derive(Debug, Serialize)]
-#[cfg_attr(test, derive(TS))]
-pub struct Texts {
-    pub en: String,
-    pub es: String,
-    pub pt: String,
-}
-
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(TS))]
 pub struct CatalogueTopic {
-    pub id: String,
+    pub id: &'static str,
     /// `null` on the first of the two levels.
-    pub parent: Option<String>,
-    pub name: Texts,
+    pub parent: Option<&'static str>,
+    pub name: &'static Texts,
 }
 
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogueFeed {
-    pub id: String,
-    pub title: String,
+    pub id: &'static str,
+    pub title: &'static str,
     /// That of its site. The UI never gets the address.
-    pub host: String,
-    pub description: Texts,
+    pub host: &'static str,
+    pub description: &'static Texts,
     /// The main one first.
-    pub topics: Vec<String>,
+    pub topics: &'static [String],
     pub language: ReadingLanguage,
     /// As in ISO 3166-1, when it matters to a reader.
-    pub country: Option<String>,
+    pub country: Option<&'static str>,
     pub kind: Kind,
     pub rhythm: Rhythm,
-    #[cfg_attr(test, ts(type = "\"whole\" | \"excerpts\""))]
+    #[cfg_attr(test, ts(inline))]
     pub text: TextLength,
     /// Whether it is offered on the first run.
     pub first_run: bool,
@@ -325,46 +316,31 @@ pub struct CatalogueFeed {
     pub followed: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
-#[cfg_attr(test, derive(TS))]
-#[serde(rename_all = "snake_case")]
-pub enum Kind {
-    Newspaper,
-    Magazine,
-    Blog,
-    Podcast,
-    Institution,
-    Newsletter,
-    Community,
-}
-
-/// How often a feed posts.
-#[derive(Clone, Copy, Debug, Serialize)]
-#[cfg_attr(test, derive(TS))]
-#[serde(rename_all = "snake_case")]
-pub enum Rhythm {
-    ManyDaily,
-    Daily,
-    Weekly,
-    Monthly,
-    Rarely,
-}
-
 /// A feed of the catalogue that may please the user.
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(TS))]
 pub struct Suggestion {
-    pub id: String,
+    pub id: &'static str,
     /// One or two feeds that the user follows, by the ID of the feed.
     pub because: Vec<String>,
 }
 
 /// An article that a feed has now, as plain text and without its link.
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[cfg_attr(test, derive(TS))]
 pub struct LookEntry {
+    /// Its first words when it has no title. Empty when it has neither.
     pub title: String,
     pub published: Option<String>,
+}
+
+impl From<pipeline::LookEntry> for LookEntry {
+    fn from(entry: pipeline::LookEntry) -> Self {
+        LookEntry {
+            title: entry.title,
+            published: entry.published.map(|at| at.to_string()),
+        }
+    }
 }
 
 /// How many articles are unread, by the ID of the feed or folder.
@@ -568,32 +544,6 @@ impl From<PipelineError> for PageError {
     }
 }
 
-impl From<catalogue::Kind> for Kind {
-    fn from(of_core: catalogue::Kind) -> Self {
-        match of_core {
-            catalogue::Kind::Newspaper => Kind::Newspaper,
-            catalogue::Kind::Magazine => Kind::Magazine,
-            catalogue::Kind::Blog => Kind::Blog,
-            catalogue::Kind::Podcast => Kind::Podcast,
-            catalogue::Kind::Institution => Kind::Institution,
-            catalogue::Kind::Newsletter => Kind::Newsletter,
-            catalogue::Kind::Community => Kind::Community,
-        }
-    }
-}
-
-impl From<catalogue::Rhythm> for Rhythm {
-    fn from(of_core: catalogue::Rhythm) -> Self {
-        match of_core {
-            catalogue::Rhythm::ManyDaily => Rhythm::ManyDaily,
-            catalogue::Rhythm::Daily => Rhythm::Daily,
-            catalogue::Rhythm::Weekly => Rhythm::Weekly,
-            catalogue::Rhythm::Monthly => Rhythm::Monthly,
-            catalogue::Rhythm::Rarely => Rhythm::Rarely,
-        }
-    }
-}
-
 impl From<FeedError> for ErrorCode {
     fn from(error: FeedError) -> Self {
         match error {
@@ -661,7 +611,6 @@ mod tests {
         settings::{SIZE, SPACING, SPEED, Settings, WIDTH},
         sources::SourceError,
     };
-    use serde::de::DeserializeOwned;
     use ts_rs::{Config, TS};
 
     use super::*;
@@ -785,20 +734,6 @@ mod tests {
             let name = format!("{error:?}");
             assert_eq!(ErrorCode::from(error), code, "{name}");
         }
-    }
-
-    /// The UI has the same words for a feed of the catalogue as its file.
-    #[test]
-    fn each_kind_and_rhythm_of_core_keeps_its_name() {
-        fn check<Core: DeserializeOwned, Ui: From<Core> + Serialize + TS>() {
-            // Every name that the UI knows, such as `"blog" | "podcast"`.
-            for name in Ui::inline(&Config::default()).split(" | ") {
-                let of_core: Core = serde_json::from_str(name).unwrap();
-                assert_eq!(serde_json::to_string(&Ui::from(of_core)).unwrap(), name);
-            }
-        }
-        check::<catalogue::Kind, Kind>();
-        check::<catalogue::Rhythm, Rhythm>();
     }
 
     #[test]

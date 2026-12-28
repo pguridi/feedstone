@@ -30,7 +30,7 @@ mod trim;
 
 pub use arxiv::Arxiv;
 pub use bluesky::Bluesky;
-pub use discover::discover;
+pub use discover::{declared, discover};
 pub use feed::FeedSource;
 pub use github::GitHub;
 pub use hacker_news::HackerNews;

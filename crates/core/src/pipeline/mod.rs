@@ -29,6 +29,7 @@ use crate::sources::{ApplePodcasts, ParsedFeed, Source, SourceError, Sources};
 use crate::store::{FeedError, FetchState, MONTH, Store, StoreError};
 use refresh::Errand;
 
+pub use look::{Look, LookEntry};
 pub use pace::{Pace, Turn};
 pub use page::{load_full, needs_page};
 pub use refresh::{
@@ -168,7 +169,8 @@ struct Asker<'a> {
     store: &'a Store,
     /// Whether this is part of a refresh, which has few places.
     in_refresh: bool,
-    /// When the user asked for this, or `None` when the app did by itself: see `Pace::is_paused`.
+    /// When the user asked for this, or `None` when a pause that a host wants holds in any case, as for
+    /// what the app does by itself: see `Pace::is_paused`.
     clicked: Option<Instant>,
     /// Why it asks.
     errand: Errand,

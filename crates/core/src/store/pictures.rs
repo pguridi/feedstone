@@ -15,12 +15,12 @@ use sha2::{Digest, Sha256};
 use url::Url;
 use uuid::Uuid;
 
-use super::articles::ContentSource;
+use super::articles::{ContentSource, is_from_old_owner};
 use super::feeds::{FeedError, allowed_hosts, is_at_home, shown_site};
-use super::stopped::{MONTH, has_new_owner};
+use super::stopped::MONTH;
 use super::{
     Id, Json, Link, Store, StoreError, Time, collect_readable, merge, not_found, or_missing,
-    readable, settings, versions,
+    readable, settings,
 };
 use crate::blocks::{Block, first_images};
 use crate::extract::metadata::{Sourced, is_home, is_shared_host, page_key, without_login};
@@ -784,7 +784,7 @@ fn jobs_of(
             continue;
         };
         // The addresses may be those of the new owner.
-        if pages.has_owners && is_of_old_owner(tx, pages.feed, one.article)? {
+        if pages.has_owners && is_from_old_owner(tx, one.article)? {
             continue;
         }
         let job = |source, version, from| {
@@ -1093,15 +1093,6 @@ fn page_to_ask(
     Ok(may_ask.then_some(link))
 }
 
-/// Whether the words of an article are from before the address of its feed may have got another owner.
-fn is_of_old_owner(conn: &Connection, feed: Uuid, article: Uuid) -> rusqlite::Result<bool> {
-    has_new_owner(
-        conn,
-        feed,
-        versions::seen_at(conn, article, ContentSource::Feed)?,
-    )
-}
-
 /// Whether a job is still for what its article says and shows.
 fn is_current(conn: &Connection, job: &ThumbnailJob) -> rusqlite::Result<bool> {
     let found = conn
@@ -1138,7 +1129,7 @@ fn is_current(conn: &Connection, job: &ThumbnailJob) -> rusqlite::Result<bool> {
                 && picture_of_page(conn, job.article)?.as_ref() == named.first()
         }
     };
-    Ok(is_same && !pictures_of.is_empty() && !is_of_old_owner(conn, job.feed, job.article)?)
+    Ok(is_same && !pictures_of.is_empty() && !is_from_old_owner(conn, job.article)?)
 }
 
 #[cfg(test)]

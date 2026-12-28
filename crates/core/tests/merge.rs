@@ -6347,14 +6347,6 @@ fn a_library_from_before_014_shows_no_wrong_icon_while_the_backlog_runs() {
 }
 
 impl TestStore {
-    /// As after the feed failed for a month.
-    fn stop(&self, feed: Uuid) {
-        let sql = "INSERT INTO fetch_state (feed_id, failures, stopped_at) VALUES (?1, 40, ?2)
-            ON CONFLICT DO UPDATE SET stopped_at = excluded.stopped_at";
-        let now = format!("{:.9}", Timestamp::now());
-        self.sql().execute(sql, (feed.as_bytes(), now)).unwrap();
-    }
-
     fn icon_of(&self, feed: Uuid) -> Option<u8> {
         self.info(feed).icon.map(|file| file[0])
     }
@@ -6369,7 +6361,7 @@ fn the_icon_of_a_new_owner_does_not_stand_beside_what_the_old_one_wrote() {
     t.store.set_saved(old, true).unwrap();
     t.has_icon(feed, ICON);
     t.has_picture(old, "feed", OF_FEED, "https://news.example/a.png");
-    t.stop(feed);
+    t.stop(feed, Timestamp::now());
     assert_eq!((t.icon_of(feed), t.beside(old).0), (Some(ICON), Some(ICON)));
     // The user follows the address again.
     t.new_feed("news");
@@ -6399,7 +6391,7 @@ fn a_new_owner_of_an_address_takes_no_picture_over() {
     let feed = t.feed("news");
     let id = t.created(genuine(feed));
     t.has_both_pictures(id);
-    t.stop(feed);
+    t.stop(feed, Timestamp::now());
     t.new_feed("news");
     t.has_icon(feed, 7);
     assert_eq!(t.beside(id).0, None);

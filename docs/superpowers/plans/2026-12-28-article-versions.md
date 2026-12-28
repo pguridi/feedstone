@@ -281,6 +281,7 @@ The tables are in `crates/core/src/store/sql/013_versions.sql`. Building Task 2 
 - `article_version.last_seen_at`: when a text came back. The newest one has the latest, and **one that waits is one with a later time than `seen_at` of the shown text**. `stood` is the longest time that a text stood, for "Which go".
 - `article_content.is_covered`: whether a text is whole and only called an excerpt because a saved page stays before it (`covers_feed`). `article_version.is_excerpt` has what the feed said.
 - `recent_content.kept_bytes` and `loose_bytes`: what the versions of a day take, protected and not.
+- `article_version.was_shown`: whether the text was once the one that the reader could show. Otherwise it only waited: it was refused, much shorter, or behind a saved page. An excerpt beside its page counts as shown. A version is marked when another text takes its place, so one that is shown now can still say "only waited".
 - `feed.new_owner_at`: when the user chose "Follow it anyway", or added the address of a stopped feed again.
 - `article_content.text_of`: today's rule for a cut text shows the longer one under the title of the new one. That mixture is never kept. Both texts are kept whole instead, and this names the one whose words are shown. Task 4 ends the mixture, and no longer needs it.
 
@@ -368,15 +369,18 @@ All of today's rules for what is shown stay. Texts that they refuse today are ke
   - Measured without the network, with made-up entries in a release build: 48 feeds of 30 entries, about 7 KB of text each. The best of the last three runs, on a busy Mac. Nothing changed: 0.11 s before and after. Every entry changed, which no real refresh does: 1.65 s before, 1.83 s after.
   - Migration 13 took 1.7 s for 100,000 articles in a file of 1 GB, with the backup, and 4.4 s on a busy Mac.
   - 4,503 random histories against the code before: no text and no mark was lost, and all that one sees was the same. They have no address with a new owner.
+  - 1,674 more after the second review, with clocks that jump, feeds that moved (433) and new owners (418). No text and no mark was lost, and in the 1,256 without new owners all that one sees was the same as before. In two with new owners a saved article showed the text of one: once through the second feed of a site (see "For Task 4"), once through an address that was added again (see "Known, and left as it is").
 - [x] `simplify`, tests, commit: `feat: keep the text that a new version replaces`
 
 **For Task 4:**
-- `Store::kept_versions` gives all texts of an article, also those of other sites. The history must leave these out by their `origin`. That is stored with each version, also when it had to be worked out, because the feed and the link can lead elsewhere later.
+- `Store::kept_versions` gives all texts of an article, also those of other sites. The history must leave these out by their `origin`, but not those with `was_shown`: a blog that moved to its own domain keeps its texts from before. The origin is stored with each version, also when it had to be worked out, because the feed and the link can lead elsewhere later.
 - `covers_feed` stores a whole text of the feed as an excerpt while a saved page is shown. `is_covered` tells that, and versions have the true value. Only of a text that was stored before migration 13 nobody knows it.
 - The shown text has no hash in its row. To leave its version out of the history, work the hash out, once for each article that is opened.
-- An entry from another site, or from a new owner of the address, no longer takes the place of the words that a saved article shows. It is kept as a version. `place` has to keep that. The sound of such an entry still takes the place of the old one, and a saved excerpt that was never opened still loads its page from the new owner.
+- An entry from a new owner of the address no longer takes the place of the words that a saved article shows. It is kept as a version, and its link, discussion, points and sound do not count either. No page is loaded from the site of the feed for such an article, and one that was on its way waits. A page on another site is not of the new owner, and is loaded. `place` has to keep all that. A feed that only answers from another site has no new owner, and goes on correcting.
+- **A second feed of the same site can bring in the text of the new owner**, when a saved story is in both and only one was followed anyway. Develop chose the same text. "A saved one goes on showing the saved text" has to cover this: test `a_second_feed_brings_no_text_of_a_new_owner`.
 - **One site is not enough for the history.** A new owner answers from the same address, so `origin` is the same. A version that was first seen before `feed.new_owner_at` is from the old owner, and a later one from the new one.
 - A text whose row is damaged cannot be read, so it is replaced without a version, as before.
+- **After "saved" is taken away, a refused text does not show by itself** until the feed changes the entry again. It is there as a version, so `a_story_no_longer_saved_shows_its_newest_text` has to cover a text that was refused before Part B, but never show one of a new owner without a word.
 - When a text comes back, its version stays, so the shown text can also be a row of `article_version`. The history must not list it twice.
 - A saved text is kept also when only a counter changed, once. Today's rules replace it then. In Task 4 it is not touched any more.
 
@@ -456,6 +460,12 @@ Follow the mockup, variant A.
 ## What docs/security.md would need
 
 Proposed to the coordinator as a separate text, not approved yet: one row for the threat (a site changes its text to hide something, to fill the disk, or to put a text under another name), the accepted risks (lines that do not count, quick versions that thin out, texts that a site took back), and a line under "Privacy" (versions stay on this computer and are in no export).
+
+## Known, and left as it is
+
+- **A wrong clock can mix up the old and the new owner**, because `new_owner_at` is a time. With a clock that was ahead, a saved text is not corrected until that date has passed, or a new owner is not noticed. The saved text then stays as a version.
+- **`stood` is too short when the clock was set back** while a text was shown. It can then go before others. Only for texts that nobody read or saved.
+- **An address that is added again has a new owner only if its feed had stopped.** One that was removed while it worked, or that became another spelling of a feed that is followed, counts as the same blog, and its texts take the place of saved ones.
 
 ## Later
 

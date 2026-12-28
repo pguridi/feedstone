@@ -159,6 +159,11 @@ test("it goes on when the screen changes and when the article is loaded again", 
   await announce(api);
   await user.click(screen.getByRole("button", { name: "Settings" }));
   expect(opened()).toBeNull();
+  const player = bar();
+  await user.click(screen.getByRole("button", { name: "Discover" }));
+  await user.click(await screen.findByRole("button", { name: /^Science/ }));
+  expect(media.isPlaying()).toBe(true);
+  expect(bar()).toBe(player);
   await user.click(screen.getByRole("button", { name: "Saved" }));
   expect(media.isPlaying()).toBe(true);
   expect(media.sources).toHaveLength(1);

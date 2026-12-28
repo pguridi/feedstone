@@ -592,6 +592,12 @@ pub(crate) fn same_owner(a: &Url, b: &Url) -> bool {
     same_site(a, b) && is_same_owner(site(a).0, a.path(), b.path())
 }
 
+/// Equal for two links that have the same owner: see `same_owner`. `None` when nobody knows whose it is.
+pub(crate) fn owner_key(url: &Url) -> Option<String> {
+    let owner = owner(site(url).0, url.path())?;
+    Some(format!("{}{owner}", site_key(url)))
+}
+
 /// The site that a link is on, without its login or the rest of its address: they may be secret.
 /// On a host that many people share, with the part of the path that names its owner.
 pub(crate) fn site_of(url: &Url) -> Option<Url> {
@@ -1089,7 +1095,9 @@ fn disagree(declared: &str, detected: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{same_site, site_of};
+    use url::Url;
+
+    use super::{owner_key, same_owner, same_site, site_of};
 
     /// It is shown to the user, also for a feed whose address holds a secret.
     #[test]
@@ -1138,5 +1146,29 @@ mod tests {
         .map(|url| url.parse().unwrap());
         assert!(same_site(&plain, &dot));
         assert!(!same_site(&dot, &other));
+    }
+
+    #[test]
+    fn an_owner_has_one_key_for_all_links() {
+        let links = [
+            "https://a.example/",
+            "http://www.a.example/blog/?p=1#top",
+            "https://me:secret@a.example/feed",
+            "https://a.example:8443/",
+            "https://a.example/~ana/feed",
+            "https://a.example/~ben/",
+            "https://b.a.example/",
+            "https://medium.com/@ana",
+            "https://medium.com/feed/@ana",
+            "https://medium.com/@ben/post",
+            "https://medium.com/",
+        ];
+        let links = links.map(|link| Url::parse(link).unwrap());
+        for a in &links {
+            for b in &links {
+                let is_same = owner_key(a).is_some() && owner_key(a) == owner_key(b);
+                assert_eq!(is_same, same_owner(a, b), "{a} {b}");
+            }
+        }
     }
 }

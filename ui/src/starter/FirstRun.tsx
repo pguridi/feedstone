@@ -2,11 +2,12 @@ import { useCallback, useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { LoadFailed } from "@/components/LoadFailed";
 import { Button } from "@/components/ui/button";
-import type { ReadingLanguage, StarterTopic } from "../api";
+import type { StarterTopic } from "../api";
 import { useApi } from "../api/context";
-import { type Language, languageIds } from "../i18n";
+import { languageIds } from "../i18n";
 import en from "../locales/en.json";
 import { useSettings } from "../settings/context";
+import { useReadingLanguages } from "../settings/useReadingLanguages";
 import type { Starting } from "./useStart";
 
 type TopicId = keyof typeof en.starter.topics;
@@ -44,13 +45,12 @@ function Choice({ name, text, checked, disabled, onChange }: {
 
 /** Offers topics to somebody without feeds, and adds the bundled feeds of those that they choose. */
 export function FirstRun({ starting }: { starting: Starting }) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const api = useApi();
-  const { settings, change } = useSettings();
+  const { change } = useSettings();
   const [topics, setTopics] = useState<Topic[] | "failed" | null>(null);
   const [chosen, setChosen] = useState<TopicId[]>([]);
-  /** Null until the user changes them. */
-  const [ownLanguages, setOwnLanguages] = useState<ReadingLanguage[] | null>(null);
+  const { languages, toggle } = useReadingLanguages();
   const { state, show } = starting;
   // There are feeds then, so this goes away.
   useEffect(() => show("leaves"), [show]);
@@ -65,8 +65,6 @@ export function FirstRun({ starting }: { starting: Starting }) {
   );
   useEffect(() => void load(), [load]);
 
-  const reading = settings?.reading.length ? settings.reading : [i18n.language as Language];
-  const languages = ownLanguages ?? reading;
   const countOf = ({ feeds }: Topic) => feeds.filter(({ language }) => languages.includes(language)).length;
   const known = Array.isArray(topics) ? topics : [];
   const wanted = known.filter((topic) => chosen.includes(topic.id) && countOf(topic) > 0);
@@ -98,7 +96,7 @@ export function FirstRun({ starting }: { starting: Starting }) {
                   key={language}
                   name={t(`settings.language.${language}`)}
                   checked={languages.includes(language)}
-                  onChange={() => setOwnLanguages(toggled(languages, language))}
+                  onChange={() => toggle(language)}
                 />
               ))}
             </div>

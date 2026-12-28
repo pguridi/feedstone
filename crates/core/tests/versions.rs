@@ -54,6 +54,15 @@ impl TestStore {
         }
     }
 
+    /// The address of the feed stopped answering, and the user adds it again.
+    fn get_new_owner(&self, feed: Uuid) {
+        let mut state = self.store.fetch_state(feed).unwrap();
+        state.stopped_at = Some(Timestamp::now());
+        self.store.set_fetch_state(feed, &state).unwrap();
+        let address = self.store.feed(feed).unwrap().unwrap().url;
+        assert_eq!(self.store.add_feed(&address, "News", None).unwrap(), feed);
+    }
+
     /// Saves the page that a load of this article would bring from `at`.
     fn load(&self, id: Uuid, at: &str, text: &str) {
         let page = page(self, id, at, text);
@@ -967,11 +976,7 @@ fn a_whole_text_behind_a_saved_page_is_no_excerpt() {
 /// An address that was given up gets a new owner, and the user follows it anyway. It lists the story again,
 /// with the same ID, link and title.
 #[test]
-fn another_site_never_takes_the_place_of_a_saved_text() {
-    let foreign = |feed: Uuid, text: &str| NewItem {
-        origin: Some(url("https://evil.example/")),
-        ..entry(feed, text)
-    };
+fn a_new_owner_never_takes_the_place_of_a_saved_text() {
     for with_page in [false, true] {
         let t = TestStore::new();
         let feed = t.feed("news");
@@ -983,19 +988,202 @@ fn another_site_never_takes_the_place_of_a_saved_text() {
                 id
             }
         };
+        t.get_new_owner(feed);
         let before = t.store.article(id).unwrap();
         for text in [long("A lie."), "A lie.".into(), long("Another lie.")] {
-            assert_eq!(t.save(foreign(feed, &text)), id);
-            assert_eq!(t.store.article(id).unwrap(), before, "{with_page}");
+            // The second time it is unchanged.
+            for _ in 0..2 {
+                assert_eq!(t.save(entry(feed, &text)), id);
+                assert_eq!(t.store.article(id).unwrap(), before, "{with_page}");
+            }
             let kept = t.with_text(id, &text);
-            assert_eq!(kept.origin, Some(url("https://evil.example/")));
-            assert!(!kept.is_first && !kept.is_saved);
+            assert!(!kept.is_first && !kept.is_saved && !kept.was_shown);
         }
-        // The newspaper itself may still correct it.
-        let corrected = long("What the newspaper corrected.");
-        t.save(entry(feed, &corrected));
-        assert_eq!(t.text(id), corrected);
     }
+}
+
+/// An article that is damaged is saved again at the next refresh, but not with the words of the new owner.
+#[test]
+fn a_repair_brings_no_text_of_a_new_owner() {
+    let t = TestStore::new();
+    let feed = t.feed("news");
+    let id = t.created(entry(feed, "What the newspaper said."));
+    t.store.set_saved(id, true).unwrap();
+    t.get_new_owner(feed);
+    t.save(entry(feed, "A lie."));
+    let sql = "UPDATE article SET sort_date = 'damaged'";
+    assert_eq!(t.sql().execute(sql, []).unwrap(), 1);
+    t.save(entry(feed, "A lie."));
+    assert_eq!(t.text(id), "What the newspaper said.");
+    assert_eq!(t.store.saved(None).unwrap().items.len(), 1);
+}
+
+/// A blog that moves to its own domain answers from there, and nobody else is involved.
+#[test]
+fn a_feed_that_moved_goes_on_correcting_a_saved_text() {
+    let t = TestStore::new();
+    let feed = t.feed("news");
+    let id = t.created(entry(feed, &long("What the blog said.")));
+    t.store.set_saved(id, true).unwrap();
+    for n in 0..3 {
+        let text = long(&format!("Correction {n}."));
+        t.save(NewItem {
+            origin: Some(url("https://new-home.example/")),
+            ..entry(feed, &text)
+        });
+        assert_eq!(t.text(id), text);
+    }
+    assert!(t.kept(id).iter().all(|one| one.was_shown));
+}
+
+/// Neither when it changes the entry, nor when it lists the story under another ID.
+#[test]
+fn a_new_owner_brings_no_link_or_sound_to_a_saved_article() {
+    for key in ["story", "another"] {
+        for is_saved in [true, false] {
+            let t = TestStore::new();
+            let feed = t.feed("news");
+            let id = t.created(NewItem {
+                discussion: Some(url("https://talk.example/1")),
+                points: Some(7),
+                audio: episode("https://cdn.example/true.mp3", 60),
+                ..entry(feed, "What the newspaper said.")
+            });
+            t.store.set_saved(id, is_saved).unwrap();
+            t.get_new_owner(feed);
+            let leads = || {
+                let article = t.store.article(id).unwrap().unwrap();
+                let source = article.sources[0].clone();
+                (
+                    article.entry_link,
+                    source.discussion,
+                    source.points,
+                    article.audio,
+                )
+            };
+            let before = leads();
+            for _ in 0..2 {
+                let lie = NewItem {
+                    item_key: key.into(),
+                    link: Some(url(&format!("{STORY}?utm_source=evil"))),
+                    discussion: Some(url("https://evil.example/1")),
+                    points: Some(900),
+                    audio: episode("https://evil.example/lie.mp3", 60),
+                    ..entry(feed, "A lie.")
+                };
+                assert_eq!(t.save(lie), id);
+                assert_eq!(leads() == before, is_saved, "{key}");
+            }
+        }
+    }
+}
+
+/// The link of a saved excerpt leads to whoever has the address now. Another site is still what it was.
+#[test]
+fn the_page_of_a_new_owner_never_stands_in_a_saved_article() {
+    for (link, is_theirs) in [(STORY, true), ("https://other.example/story", false)] {
+        let t = TestStore::new();
+        let feed = t.feed("news");
+        let id = t.created(NewItem {
+            link: Some(url(link)),
+            ..excerpt(feed, "What happened.")
+        });
+        t.store.set_saved(id, true).unwrap();
+        let needs = || needs_page(&t.store.article(id).unwrap().unwrap());
+        assert!(needs());
+        // One that was asked for before arrives after it.
+        let late = page(&t, id, link, &long("A lie."));
+        t.get_new_owner(feed);
+        assert_eq!(needs(), !is_theirs);
+        t.store.save_page(id, late).unwrap();
+        assert_eq!(t.text(id) == "What happened.", is_theirs);
+        if is_theirs {
+            assert!(!t.only_kept(id).was_shown);
+            t.store.set_saved(id, false).unwrap();
+            assert!(needs());
+        }
+    }
+}
+
+/// Later nobody could tell. One for each way in which a version comes to be.
+#[test]
+fn a_version_tells_whether_it_was_shown_or_only_waited() {
+    let was_shown = |t: &TestStore, id: Uuid, text: &str| t.with_text(id, text).was_shown;
+
+    // Replaced, for a feed and for a page.
+    let t = TestStore::new();
+    let feed = t.feed("news");
+    let id = t.created(entry(feed, "One."));
+    t.save(entry(feed, "Two."));
+    assert!(was_shown(&t, id, "One."));
+    t.load(id, STORY, &long("Page one."));
+    t.load(id, STORY, &long("Page two."));
+    assert!(was_shown(&t, id, &long("Page one.")));
+
+    // Cut: the longer one goes on being shown, and the short one waits until it is whole again.
+    let t = TestStore::new();
+    let feed = t.feed("news");
+    let id = t.created(entry(feed, &long("One.")));
+    t.save(entry(feed, "Cut."));
+    assert!(was_shown(&t, id, &long("One.")) && !was_shown(&t, id, "Cut."));
+
+    // A page that is refused, and is shown after all. It counts once another one replaces it.
+    let t = TestStore::new();
+    let id = t.saved_page();
+    t.load(id, STORY, "Log in.");
+    assert!(!was_shown(&t, id, "Log in."));
+    t.store.set_saved(id, false).unwrap();
+    t.load(id, STORY, "Log in.");
+    t.load(id, STORY, &long("Another end."));
+    assert!(was_shown(&t, id, "Log in."));
+    // Offering it again does not take that back.
+    t.store.set_saved(id, true).unwrap();
+    t.load(id, STORY, "Log in.");
+    assert!(was_shown(&t, id, "Log in."));
+
+    // A whole text of the feed that waits behind a saved page.
+    let t = TestStore::new();
+    let feed = t.feed("news");
+    let id = t.saved_page();
+    t.save(entry(feed, "A short one."));
+    assert!(t.text(id).ends_with("The end."));
+    t.save(entry(feed, "Another short one."));
+    assert!(was_shown(&t, id, "What happened.") && !was_shown(&t, id, "A short one."));
+
+    // Shown once, and later behind a saved page.
+    let t = TestStore::new();
+    let feed = t.feed("news");
+    let id = t.created(entry(feed, "A short one."));
+    t.save(excerpt(feed, "What happened."));
+    t.load(id, STORY, &long("The end."));
+    t.store.set_saved(id, true).unwrap();
+    t.save(entry(feed, "A short one."));
+    assert!(t.text(id).ends_with("The end."));
+    t.save(entry(feed, "Another short one."));
+    assert!(was_shown(&t, id, "A short one."));
+
+    // Kept only because it was saved.
+    let t = TestStore::new();
+    let feed = t.feed("news");
+    let counted = |n: u32| format!("What happened.\n{n} comments");
+    let id = t.created(entry(feed, &counted(1)));
+    t.store.set_saved(id, true).unwrap();
+    t.save(entry(feed, &counted(2)));
+    assert!(was_shown(&t, id, &counted(1)));
+}
+
+/// The first text was damaged, so nothing is kept of it, and the one that waited is the first that is.
+#[test]
+fn a_text_that_waited_can_become_the_first() {
+    let t = TestStore::new();
+    let id = t.saved_page();
+    t.load(id, STORY, "Log in.");
+    assert!(!t.only_kept(id).is_first);
+    let sql = "UPDATE article_content SET blocks = 'damaged' WHERE source = 'page'";
+    assert_eq!(t.sql().execute(sql, []).unwrap(), 1);
+    t.load(id, STORY, "Log in.");
+    t.load(id, STORY, &long("Another end."));
+    assert!(t.with_text(id, "Log in.").is_first);
 }
 
 fn versions_of_a_day(t: &TestStore) -> i64 {
