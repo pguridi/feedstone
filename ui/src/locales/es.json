@@ -129,6 +129,11 @@
     "excerpt": "Esto es solo un extracto.",
     "openOriginal": "Abrir la página original",
     "openFailed": "No se pudo abrir el enlace.",
+    "sources": "Fuentes",
+    "points_one": "<source/>, {{points}} punto",
+    "points_other": "<source/>, {{points}} puntos",
+    "discussion": "<source/>, conversación",
+    "points_many": "<source/>, {{points}} de puntos",
     "code": "Código",
     "table": "Tabla",
     "imageMissing": "Imagen no disponible",
@@ -158,8 +163,11 @@
       "home_page": "No se pudieron cargar las imágenes de este artículo: el sitio mostró su página principal en su lugar.",
       "other_page": "No se pudieron cargar las imágenes de este artículo: el sitio mostró otra página, quizás una para iniciar sesión.",
       "not_a_page": "No se pudieron cargar las imágenes de este artículo: el enlace lleva a un archivo, por ejemplo un PDF.",
+      "unusable": "No se pudieron cargar las imágenes de este artículo: su página no tiene ninguna que corresponda a este texto.",
       "other": "No se pudieron cargar las imágenes de este artículo."
     },
+    "olderVersion": "Quizás esta sea una versión anterior: no se pudo cargar la más nueva.",
+    "feedText": "Este es el texto de la fuente, porque no se pudo usar la página completa.",
     "settings": {
       "title": "Ajustes de lectura",
       "failed": "No se pudo guardar el cambio.",

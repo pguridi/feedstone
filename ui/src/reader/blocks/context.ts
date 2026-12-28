@@ -24,6 +24,8 @@ export type ArticleActions = {
   /** `url` is the address that the link shows. */
   openLink(link: number, url: string): void;
   openOriginal(): void;
+  /** Like `openLink`, by the position of its source. */
+  openDiscussion(source: number, url: string): void;
   /**
    * Tells that the mouse or the focus is on a link, or has left it. The latest link shows its address.
    * `still` when the mouse did not move, but the page moved under it.
