@@ -24,7 +24,11 @@ updated: string | null, language: string | null, tags: Array<string>, wordCount:
 /**
  * Why the page of the article could not be loaded. `null` while it loads and after it did.
  */
-pageError: PageError | null, blocks: Array<Block>, 
+pageError: PageError | null, 
+/**
+ * Whether `page_error` leaves out only pictures: the feed has the whole text.
+ */
+onlyPictures: boolean, blocks: Array<Block>, 
 /**
  * Each distinct address once. The UI opens a link by its position here.
  */

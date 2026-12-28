@@ -344,6 +344,7 @@ fn save_feed(
             text: plain_text(&item.blocks),
             blocks: item.blocks,
             is_excerpt: item.is_excerpt,
+            lacks_pictures: item.lacks_pictures,
         });
         for saved in s.save_items(items.collect())? {
             match saved {

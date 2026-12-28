@@ -1276,6 +1276,7 @@ fn large_item(feed: Uuid, key: &str, size: usize) -> NewItem {
         blocks: vec![Block { id: 0, kind }],
         text,
         is_excerpt: false,
+        lacks_pictures: false,
     }
 }
 

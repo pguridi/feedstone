@@ -178,8 +178,9 @@ impl Backend {
         feed.map(FeedInfo::from).ok_or(ErrorCode::NotFound)
     }
 
-    /// Answers with what is stored and marks it read. When that is an excerpt, its page is loaded
-    /// meanwhile, and the UI hears when that ends. Only an article with nothing to show waits.
+    /// Answers with what is stored and marks it read. When that is an excerpt, or lacks
+    /// pictures, its page is loaded meanwhile, and the UI hears when that ends. Only an article
+    /// with nothing to show waits.
     /// `asked` is whether the user opened it. Otherwise the UI only heard of a change, and a page
     /// that failed is not loaded again, or a site that refuses would be asked again and again.
     pub async fn open_article(
@@ -306,11 +307,11 @@ pub fn parse_id(id: &str) -> Result<Uuid, ErrorCode> {
     id.parse().map_err(|_| ErrorCode::NotFound)
 }
 
-/// Whether the feed gave only an excerpt, and the page for it is missing or outdated. The text of a
-/// feed is cleaner than that of a page, so a full one is enough.
+/// Whether the feed gave only an excerpt or left out pictures, and the page for it is missing or
+/// outdated. The text of a feed is cleaner than that of a page, so otherwise a full one is enough.
 fn needs_page(article: &Article) -> bool {
     let has_page = article.content_source == ContentSource::Page && !article.page_outdated;
-    article.feed_is_excerpt && !has_page
+    (article.feed_is_excerpt || article.feed_lacks_pictures) && !has_page
 }
 
 /// The day where the user is.

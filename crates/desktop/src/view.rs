@@ -119,6 +119,7 @@ impl ArticleView {
             saved: article.saved,
             done: article.done,
             is_excerpt: article.is_excerpt,
+            only_pictures: page_error.is_some() && !article.feed_is_excerpt,
             page_error,
             blocks: article.blocks,
             links,
@@ -337,6 +338,7 @@ mod tests {
             )],
             is_excerpt: false,
             feed_is_excerpt: false,
+            feed_lacks_pictures: false,
             site: "The feed".into(),
             saved: true,
             done: false,
@@ -378,6 +380,7 @@ mod tests {
             "done": false,
             "isExcerpt": false,
             "pageError": "timeout",
+            "onlyPictures": true,
             "blocks": [{ "id": 0, "kind": { "Image": {
                 "src": "https://i.example/1",
                 "alt": "",

@@ -81,5 +81,6 @@ pub fn item(feed_id: Uuid, key: &str) -> NewItem {
         text: plain_text(&blocks),
         blocks,
         is_excerpt: false,
+        lacks_pictures: false,
     }
 }

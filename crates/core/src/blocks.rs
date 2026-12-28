@@ -242,6 +242,17 @@ fn inlines_size(text: &Vec<Inline>) -> usize {
     text.capacity() * size_of::<Inline>() + inside.sum::<usize>()
 }
 
+/// How many images there are, also inside other blocks.
+pub(crate) fn count_images(blocks: &[Block]) -> usize {
+    let count = |block: &Block| match &block.kind {
+        BlockKind::Image { .. } => 1,
+        BlockKind::Quote { blocks } | BlockKind::Collapsible { blocks, .. } => count_images(blocks),
+        BlockKind::List { items, .. } => items.iter().map(|item| count_images(item)).sum(),
+        _ => 0,
+    };
+    blocks.iter().map(count).sum()
+}
+
 /// The readable text: one line per block, list item, table row or line break, and a tab between
 /// cells. Captions are included; image descriptions and links are not.
 pub fn plain_text(blocks: &[Block]) -> String {

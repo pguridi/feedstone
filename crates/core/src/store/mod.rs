@@ -12,11 +12,13 @@ use std::path::Path;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use rusqlite::config::DbConfig;
 use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef};
-use rusqlite::{Connection, Row, RowIndex, ffi};
+use rusqlite::{Connection, ErrorCode, Row, RowIndex, ffi};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use url::Url;
@@ -26,6 +28,10 @@ pub use articles::{
     Article, ArticleSummary, ContentSource, FeedVersion, NewItem, Saved, normalize_link,
 };
 pub use feeds::{Feed, FeedError, FeedInfo, FetchState};
+
+/// How long `open` waits for another process that is creating the database. The same as the wait
+/// of `rusqlite` for any other lock.
+const MAX_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -81,7 +87,7 @@ impl Store {
         conn.set_prepared_statement_cache_capacity(64);
         conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
         conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+        use_wal(&conn)?;
         // Off while migrating, because rebuilding a table would delete the rows that refer to it.
         conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_FKEY, false)?;
         migrations::migrate(&mut conn, path, migrations)?;
@@ -108,6 +114,23 @@ impl Store {
     fn conn(&self) -> MutexGuard<'_, Connection> {
         // A panic elsewhere left no half-made change: an open transaction rolls back.
         self.conn.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Turns on the journal that lets others read during a write. Another process may be creating the
+/// database at the same moment. SQLite then fails at once, without its usual wait.
+fn use_wal(conn: &Connection) -> rusqlite::Result<()> {
+    let start = Instant::now();
+    loop {
+        match conn.pragma_update(None, "journal_mode", "WAL") {
+            Err(error)
+                if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+                    && start.elapsed() < MAX_WAIT =>
+            {
+                thread::sleep(Duration::from_millis(10));
+            }
+            result => return result,
+        }
     }
 }
 

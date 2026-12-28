@@ -230,6 +230,7 @@ fn an_edit_is_seen_at_once_and_makes_the_page_outdated() {
     let feed = t.feed("a");
     let mut first = published(item(feed, "Tpyo title"), "2024-01-01T00:00:00Z");
     first.tags = tags(&["first"]);
+    first.is_excerpt = true;
     let id = t.created(first);
     let version = t.article(id).feed_version;
     // The page itself says neither a title nor a date.
@@ -245,6 +246,7 @@ fn an_edit_is_seen_at_once_and_makes_the_page_outdated() {
         edited.metadata.title = sourced("Correct title".into(), Origin::Feed);
         edited.metadata.authors = sourced(vec!["Eva".into()], Origin::Feed);
         edited.tags = tags(&["second"]);
+        edited.is_excerpt = true;
         edited
     };
     let edited = || edited_at("2024-01-01T00:00:00Z");
@@ -278,10 +280,14 @@ fn an_edit_is_seen_at_once_and_makes_the_page_outdated() {
 fn a_page_loaded_before_an_edit_is_kept_but_outdated() {
     let t = TestStore::new();
     let feed = t.feed("a");
-    let id = t.created(item(feed, "a"));
+    let id = t.created(NewItem {
+        is_excerpt: true,
+        ..item(feed, "a")
+    });
     let version = t.article(id).feed_version;
     let edited = NewItem {
         tags: tags(&["edited"]),
+        is_excerpt: true,
         ..item(feed, "a")
     };
     t.store.save_item(edited).unwrap();
@@ -956,11 +962,12 @@ fn a_feed_that_switches_to_excerpts_keeps_the_full_text() {
 const MONDAY: Option<&str> = Some("2026-12-21T08:00:00Z");
 const TUESDAY: Option<&str> = Some("2026-12-22T08:00:00Z");
 
-/// An entry with the same ID as every other one of these.
+/// An excerpt with the same ID as every other one of these.
 fn story(feed: Uuid, title: &str, link: &str, date: Option<&str>) -> NewItem {
     let mut story = item(feed, title);
     story.item_key = "same".into();
     story.link = Some(url(link));
+    story.is_excerpt = true;
     match date {
         Some(date) => published(story, date),
         None => story,
@@ -1240,6 +1247,7 @@ fn a_page_from_an_older_version_of_the_app_is_kept() {
         .execute_batch(
             "ALTER TABLE article_content DROP COLUMN entry;
              ALTER TABLE fetch_state DROP COLUMN paused_until;
+             ALTER TABLE article_content DROP COLUMN lacks_pictures;
              PRAGMA user_version = 4",
         )
         .unwrap();
@@ -1439,6 +1447,7 @@ fn damage_to_what_matches_entries_blocks_nothing() {
         "UPDATE item SET published = 'zzz';
          ALTER TABLE article_content DROP COLUMN entry;
          ALTER TABLE fetch_state DROP COLUMN paused_until;
+         ALTER TABLE article_content DROP COLUMN lacks_pictures;
          PRAGMA user_version = 4",
     ] {
         let t = TestStore::new();
@@ -1659,4 +1668,25 @@ fn a_file_that_is_not_a_database_is_refused_and_kept() {
     fs::write(&path, &text).unwrap();
     assert!(matches!(Store::open(&path), Err(StoreError::Database(_))));
     assert_eq!(fs::read_to_string(&path).unwrap(), text);
+}
+
+/// As when the app starts twice. SQLite does not wait by itself when it creates the files.
+#[test]
+fn a_new_database_can_be_opened_by_many_at_once() {
+    const MANY: usize = 8;
+    let t = TestStore::new();
+    for round in 0..10 {
+        let path = t.folder.join(format!("{round}.db"));
+        let start = std::sync::Barrier::new(MANY);
+        let open = || {
+            start.wait();
+            Store::open(&path).map(|store| store.feeds().unwrap().len())
+        };
+        std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..MANY).map(|_| scope.spawn(open)).collect();
+            for thread in threads {
+                assert_eq!(thread.join().unwrap().unwrap(), 0, "round {round}");
+            }
+        });
+    }
 }
