@@ -358,6 +358,14 @@ fn characters_that_hide_or_reorder_text_are_removed() {
     assert!(written.contains(r#"text="ab""#), "{written}");
 }
 
+/// Anybody can see the ID of a channel, though it looks like a token.
+#[test]
+fn the_page_of_a_channel_is_a_site() {
+    let channel = "https://www.youtube.com/channel/UCfVoYvY8BfTDeF63JQmQJvg";
+    let feed = "https://www.youtube.com/feeds/videos.xml?channel_id=UCfVoYvY8BfTDeF63JQmQJvg";
+    assert_eq!(site_of(feed, &[channel]).as_deref(), Some(channel));
+}
+
 /// The site that a feed gets when the file names these, in this order.
 fn site_of(link: &str, sites: &[&str]) -> Option<String> {
     let line = |site: &&str| format!(r#"<outline xmlUrl="{link}" htmlUrl="{site}"/>"#);
@@ -686,6 +694,10 @@ fn long_addresses_are_not_even_parsed() {
     // It would be short once it is parsed.
     let link = format!("https://a.example/{}", "x/../".repeat(500));
     let import = import(&format!(r#"<outline text="A" xmlUrl="{link}"/>"#));
+    assert_eq!(import.skipped, 1);
+    // This one is short until then: each letter becomes six.
+    let link = format!("https://a.example/{}", "é".repeat(400));
+    let import = self::import(&format!(r#"<outline text="A" xmlUrl="{link}"/>"#));
     assert_eq!(import.skipped, 1);
     // Escapes do not count, and neither do spaces around it.
     let link = format!("https://a.example/?{}", "&amp;".repeat(2_000));

@@ -38,6 +38,7 @@ pub use articles::{
     normalize_link,
 };
 pub use counts::Unread;
+pub(crate) use feeds::shown_site;
 pub use feeds::{Feed, FeedError, FeedInfo, FeedOptions, FetchState};
 pub use folders::{Added, NewFeed, Node, Outline, RemovedFolder};
 pub use lists::ListId;

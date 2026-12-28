@@ -11,14 +11,14 @@ use quick_xml::escape::{escape, resolve_xml_entity};
 use quick_xml::events::{BytesRef, BytesStart, Event};
 use url::Url;
 
-use crate::extract::metadata::{is_hidden, is_visible, without_login};
+use crate::extract::metadata::{is_hidden, is_visible};
 use crate::fetch::{decode, is_web};
 use crate::sources::looks_private;
-use crate::store::{NewFeed, Outline, is_spelling_of};
+use crate::store::{NewFeed, Outline, is_spelling_of, shown_site};
 
 /// The largest file, in bytes. Whoever reads one from disk stops there.
 pub const MAX_FILE: usize = 5_000_000;
-/// How deep folders may be inside each other. The store needs the same limit.
+/// How deep folders may be inside each other, also in the store.
 pub(crate) const MAX_LEVELS: usize = 32;
 const MAX_OUTLINES: usize = 20_000;
 /// Different feeds. One in several folders counts once.
@@ -365,8 +365,7 @@ impl Attributes {
 
     /// The UI shows the site, so it must not hold the secrets of the feed.
     fn site(&self, feed: &Url) -> Option<Url> {
-        let site = without_login(web_address(self.site.as_deref()?)?);
-        (!is_spelling_of(&site, feed) && !looks_private(&site)).then_some(site)
+        shown_site(&web_address(self.site.as_deref()?)?, feed)
     }
 }
 

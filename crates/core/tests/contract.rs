@@ -962,6 +962,10 @@ fn an_address_that_holds_a_secret_looks_private() {
         "https://a.example/feed/private/x",
         "https://a.example/feed/a1b2c3d4e5f6a7b8c9d0",
         "https://a.example/a1b2c3d4e5f6a7b8c9d0.rss",
+        "https://a.example/channel/UCabcdefghij1234567890ab",
+        "https://www.youtube.com/channel/a1b2c3d4e5f6a7b8c9d0a1b2",
+        "https://www.youtube.com/other/UCabcdefghij1234567890ab",
+        "https://www.youtube.com/channel/UCabcdefghij1234567890ab?token=x",
     ] {
         assert!(looks_private(&url(link)), "{link}");
     }
@@ -970,6 +974,8 @@ fn an_address_that_holds_a_secret_looks_private() {
         "https://blog.example/2026/12/a-long-title-with-many-words",
         "https://blog.example/2026/12/a-long-title-with-2026-and-more-words",
         "https://www.youtube.com/feeds/videos.xml?channel_id=UCabcdefghij1234567890ab",
+        "https://www.youtube.com/channel/UCabcdefghij1234567890ab",
+        "https://youtube.com/channel/UCabcdefghij1234567890ab/videos",
         "https://blog.example/feed?token=",
         "https://blog.example/feed?author=5&keyword=x",
         "https://blog.example/averyveryverylongwordindeed",
