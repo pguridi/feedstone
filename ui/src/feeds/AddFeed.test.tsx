@@ -169,14 +169,14 @@ describe("an address on the own network", () => {
   });
 
   test("says that it is too soon to ask again after a refusal", async () => {
-    const answers = [null, Promise.reject("too_soon"), Promise.reject("too_soon"), null];
-    answers.forEach((answer) => answer?.catch(() => {}));
-    const { user } = await showFeeds({ allowPrivateFeed: async () => answers.shift()! });
+    const allowPrivateFeed = vi.fn(async (): Promise<FeedInfo | null> => null);
+    const { user } = await showFeeds({ allowPrivateFeed });
     const press = async () => user.click(await screen.findByRole("button", { name: en.feeds.allow }));
     await user.type(field(), "http://localhost/{Enter}");
     await press();
     expect(await screen.findByRole("alert")).toHaveTextContent(en.feeds.blocked);
     for (let time = 0; time < 2; time++) {
+      allowPrivateFeed.mockRejectedValueOnce("too_soon");
       const before = screen.getByRole("alert");
       await press();
       expect(await screen.findByRole("alert")).toHaveTextContent(en.feeds.adding_errors.too_soon);
@@ -185,7 +185,7 @@ describe("an address on the own network", () => {
     }
     await press();
     expect(await screen.findByRole("alert")).toHaveTextContent(en.feeds.blocked);
-    expect(answers).toHaveLength(0);
+    expect(allowPrivateFeed).toHaveBeenCalledTimes(4);
   });
 
   test("cannot be allowed when a public address leads to it", async () => {

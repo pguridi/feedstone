@@ -82,7 +82,7 @@ export function AddFeed({ feeds, adding, field, isLeaving = false }: {
           )}
         </p>
         {failure && <p role="alert" className="text-pretty text-destructive">{failure}</p>}
-        {state.is === "failed" && state.reason === "blocked" && (
+        {state.is === "failed" && "link" in state && (
           <Button type="button" size="sm" variant="outline" className="mt-2" onClick={() => run(allow(feeds))}>
             {t("feeds.allow")}
           </Button>

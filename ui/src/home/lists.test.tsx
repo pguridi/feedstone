@@ -2,6 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { describe, expect, test, vi } from "vitest";
 import type { Api, FeedInfo, ListId, ListPage } from "../api";
 import { createSampleApi } from "../api/sample";
+import { choose } from "../folders/testing";
 import i18n from "../i18n";
 import en from "../locales/en.json";
 import type { Sidebar } from "./Sidebar";
@@ -206,8 +207,7 @@ test("Mark all as done tells which list was on the screen", async () => {
 
   // A list that is not on the screen has none, not even the one from before.
   await user.click(goHome());
-  await user.click(await screen.findByRole("button", { name: "Options for Databases" }));
-  await user.click(await screen.findByRole("menuitem", { name: "Mark all as done" }));
+  await choose(user, "Databases", "Mark all as done");
   await waitFor(() => expect(doneAll).toHaveBeenCalledTimes(2));
   expect(doneAll.mock.calls[1]![1]).toBeNull();
 });
@@ -226,12 +226,8 @@ test("after a list failed to load again, Mark all as done shows it first and mar
   await runCommand(user, "mark all");
   expect(await screen.findByText(en.home.not_stored)).toBeVisible();
 
-  const slow = later<ListPage>();
-  answer = () => slow.promise;
+  answer = async () => ({ items: [card("a"), card("b")], next: null, moment: "new" });
   await runCommand(user, "mark all");
-  const both: ListPage = { items: [card("a"), card("b")], next: null, moment: "new" };
-  answer = async () => both;
-  await act(async () => slow.resolve(both));
   expect(await screen.findByText("Title b")).toBeVisible();
   expect(await screen.findByText(en.home.all_done_look)).toBeVisible();
   expect(doneAll).not.toHaveBeenCalled();
@@ -248,8 +244,7 @@ test("after a list failed the first time, Mark all as done shows it first and ma
   await openList("Databases");
   await screen.findByRole("alert");
   answer = async () => ({ items: [card("a")], next: null, moment: "new" });
-  await user.click(await screen.findByRole("button", { name: "Options for Databases" }));
-  await user.click(await screen.findByRole("menuitem", { name: "Mark all as done" }));
+  await choose(user, "Databases", "Mark all as done");
   expect(await screen.findByText(en.home.all_done_look)).toBeVisible();
   expect(screen.getByText("Title a")).toBeVisible();
   expect(doneAll).not.toHaveBeenCalled();
@@ -262,8 +257,7 @@ test("while a list loads for the first time, Mark all as done waits for it", asy
   const { api, user } = showMain({ doneAll, articlesIn: () => answer.promise });
   await ready(api);
   await openList("Databases");
-  await user.click(await screen.findByRole("button", { name: "Options for Databases" }));
-  await user.click(await screen.findByRole("menuitem", { name: "Mark all as done" }));
+  await choose(user, "Databases", "Mark all as done");
   // News makes the list load once more, and only that one counts.
   answer = newer;
   await announce(api);

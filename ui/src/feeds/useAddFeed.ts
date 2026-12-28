@@ -9,11 +9,11 @@ import { domainOf, readTyped } from "./address";
 import { shortName } from "./name";
 
 type Failure =
-  | { reason: "not_allowable" | ErrorCode }
+  | { reason: "not_allowable" | Exclude<ErrorCode, "too_soon"> }
   /** The search for podcasts failed. */
   | { reason: "search"; code: ErrorCode }
   /** The user can allow this address, though not right after a refusal. */
-  | { reason: "blocked"; link: string; isTooSoon?: boolean };
+  | { reason: "blocked" | "too_soon"; link: string };
 
 type State =
   | { is: "idle" | "adding" | "searching" }
@@ -49,7 +49,7 @@ export function useAddFeed(onAdded: () => void) {
 
   const messageOf = (failure: Failure): string => {
     switch (failure.reason) {
-      case "blocked": return t(failure.isTooSoon ? "feeds.adding_errors.too_soon" : "feeds.blocked");
+      case "blocked": return t("feeds.blocked");
       case "not_allowable": return t("feeds.not_allowable");
       case "search": {
         const { code } = failure;
@@ -86,7 +86,7 @@ export function useAddFeed(onAdded: () => void) {
       const reason = toErrorCode(error);
       const failure: Failure =
         reason === "blocked_address" ? blocked
-        : reason === "too_soon" ? { reason: "blocked", link, isTooSoon: true }
+        : reason === "too_soon" ? { reason, link }
         : { reason };
       setState({ is: "failed", ...failure });
       if (shown() === null) {
@@ -132,7 +132,7 @@ export function useAddFeed(onAdded: () => void) {
       subscribe(link, known, api.addFeed, { reason: "blocked_address" }),
     /** Asks in a dialog of the system. */
     allow: async (known: FeedInfo[] | null) => {
-      if (state.is !== "failed" || state.reason !== "blocked") return;
+      if (state.is !== "failed" || !("link" in state)) return;
       // Only the address that was pasted can be allowed. Blocked again means that it leads to another.
       return subscribe(state.link, known, api.allowPrivateFeed, { reason: "not_allowable" });
     },
