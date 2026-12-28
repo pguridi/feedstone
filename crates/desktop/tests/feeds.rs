@@ -203,7 +203,7 @@ fn being_offline_is_no_failure_of_a_feed() {
         setup.serve(at, unreachable());
     }
     for _ in 0..3 {
-        setup.call("refresh", json!({})).unwrap();
+        setup.refresh();
         for state in states(&setup) {
             assert_eq!(state.last_error, Some(FeedError::Network));
             assert_eq!((state.failures, minutes_left(&state)), (0, 5));
@@ -247,12 +247,11 @@ fn a_feed_that_asked_for_a_pause_gets_it_also_on_request() {
     let busy = ResponseTemplate::new(429).insert_header("retry-after", "3600");
     setup.serve("/busy", busy);
     let before = setup.hits("/busy");
-    let refresh = || assert_eq!(setup.call("refresh", json!({})), Ok(json!(null)));
     // Both are on one host, so the pause can come before the other one had its turn.
-    refresh();
+    setup.refresh();
     let other = setup.hits("/other");
-    refresh();
-    refresh();
+    setup.refresh();
+    setup.refresh();
     let added = setup.call("add_feed", json!({ "link": setup.url("/busy") }));
     assert_eq!(added.unwrap()["title"], "/busy");
     assert_eq!(setup.hits("/busy"), before + 1);

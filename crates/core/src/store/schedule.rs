@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::feeds::{change_subscription, measured};
 use super::settings::stored;
-use super::{Id, Store, StoreError, Time, collect_readable, or_missing, to_sql_error};
+use super::{FeedError, Id, Store, StoreError, Time, collect_readable, or_missing, to_sql_error};
 use crate::settings::{Interval, in_use};
 
 impl Store {
@@ -45,6 +45,24 @@ impl Store {
         hasten(&tx, stored(&tx)?.interval, None)?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Makes feeds due that only failed because this computer was offline, for when it may be back.
+    /// Answers how many, with those that were due already. A failure that counts and a pause stay as
+    /// they are.
+    pub fn hasten_offline(&self) -> Result<usize, StoreError> {
+        let hastened = self.conn().execute(
+            "UPDATE fetch_state SET next_at = ?1
+             WHERE failures = 0 AND last_error IN (?2, ?3)
+                 AND (paused_until IS NULL OR paused_until <= ?1)
+                 AND feed_id IN (SELECT feed_id FROM subscription WHERE deleted_at IS NULL)",
+            params![
+                Time(Timestamp::now()),
+                FeedError::Network,
+                FeedError::Timeout
+            ],
+        )?;
+        Ok(hastened)
     }
 
     /// The interval in use for a feed, whose posts ask for this one.

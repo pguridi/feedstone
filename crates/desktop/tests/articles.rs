@@ -103,7 +103,7 @@ fn a_page_that_failed_is_loaded_again_only_when_the_user_asks() {
     setup.serve("/post", ResponseTemplate::new(403));
     open_and_wait(&setup, &article);
     for _ in 0..3 {
-        setup.call("refresh", json!({})).unwrap();
+        setup.refresh();
         assert_eq!(look_again(&setup, &article)["pageError"], "refused");
     }
     assert_eq!(setup.hits("/post"), 1);
@@ -321,7 +321,7 @@ fn lack(view: &Value) -> [Value; 2] {
 
 fn refresh_with(setup: &Setup, text: &str) {
     setup.serve("/feed", xml(&feed(setup, text)));
-    setup.call("refresh", json!({})).unwrap();
+    setup.refresh();
 }
 
 #[test]

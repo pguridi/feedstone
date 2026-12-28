@@ -17,7 +17,6 @@ use crate::{
     },
     backend::{backend, local_day, parse_id, parse_list, parse_optional_id},
     menu, moving,
-    refresh::Which,
     updates::Updates,
 };
 
@@ -114,7 +113,7 @@ pub fn set_feed_important<R: Runtime>(
 
 #[tauri::command]
 pub async fn refresh<R: Runtime>(app: AppHandle<R>) -> Answer<()> {
-    backend(&app)?.refresh(Which::All).await
+    backend(&app)?.refresh_asked().await
 }
 
 #[tauri::command(async)]

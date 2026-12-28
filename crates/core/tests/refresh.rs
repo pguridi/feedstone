@@ -3,7 +3,7 @@
 mod common;
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -2961,6 +2961,102 @@ async fn a_failure_is_taken_back_by_the_refresh_that_asked_last() {
     let failures: Vec<_> = feeds.iter().map(|id| world.state(*id).failures).collect();
     // The first one asked six of them.
     assert_eq!(failures.iter().sum::<u32>(), 6, "{failures:?}");
+}
+
+// After sleep
+
+/// Right after waking there is often no network, and a refresh would leave all feeds for 5 minutes.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_waking_offline_feeds_are_asked_again_soon() {
+    let mut world = World::new();
+    let is_online = Arc::new(AtomicBool::new(false));
+    let mut links = vec![];
+    for _ in 0..3 {
+        let is_online = is_online.clone();
+        let answer = move |_: &str| match is_online.load(Ordering::SeqCst) {
+            true => ok(&rss(&["One"])),
+            false => broken(),
+        };
+        links.push(world.server(answer).await);
+    }
+    // One was never asked before.
+    let feeds = [
+        world.follow_working(&links[0]),
+        world.follow_working(&links[1]),
+        world.follow(&links[2]),
+    ];
+    // The same one all the time, which knows that it asked them a moment ago.
+    let refresher = world.refresher(vec![]);
+    run(&refresher, Which::Due).await;
+    for asked in 2..=3 {
+        assert_eq!(feeds.map(|feed| due_in(&world.t, feed)), [5; 3]);
+        assert_eq!(world.store.hasten_offline().unwrap(), 3);
+        // Also those that are due already still wait for the network.
+        assert_eq!(world.store.hasten_offline().unwrap(), 3);
+        is_online.store(asked == 3, Ordering::SeqCst);
+        run(&refresher, Which::Due).await;
+        assert!(links.iter().all(|link| world.asked(link).len() == asked));
+    }
+    for feed in feeds {
+        let state = world.state(feed);
+        assert_eq!((state.failures, state.last_error), (0, None));
+    }
+    assert_eq!(world.store.hasten_offline().unwrap(), 0);
+}
+
+/// Its failures count, so a server that never answers gains nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dead_server_is_not_asked_more_often_after_sleep() {
+    let mut world = World::new();
+    let healthy = world.feed(rss(&["One"]), 0).await;
+    world.follow_working(&healthy);
+    let dead = world.server(|_| broken()).await;
+    let feed = world.follow_working(&dead);
+    let refresher = world.refresher(vec![]);
+    run(&refresher, Which::Due).await;
+    assert_eq!(world.state(feed).failures, 1);
+    for (failures, error, wait) in [
+        (1, FeedError::Network, 5),
+        (1, FeedError::Timeout, 30),
+        (4, FeedError::Network, 240),
+        // Not for want of a network.
+        (0, FeedError::Server, 30),
+    ] {
+        change(&world.t, feed, |state| {
+            state.failures = failures;
+            state.last_error = Some(error);
+        });
+        plan(&world, feed, wait);
+        assert_eq!(world.store.hasten_offline().unwrap(), 0, "{error:?}");
+        assert_eq!(due_in(&world.t, feed), wait);
+        run(&refresher, Which::Due).await;
+        assert_eq!(world.asked(&dead).len(), 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pause_holds_after_sleep() {
+    let mut world = World::new();
+    let link = world.feed(rss(&["One"]), 0).await;
+    let [paused, was_paused, removed] = ["/a", "/b", "/c"].map(|path| {
+        let feed = world.follow_working(&link.join(path).unwrap());
+        change(&world.t, feed, |state| {
+            state.last_error = Some(FeedError::Timeout);
+        });
+        plan(&world, feed, 60);
+        feed
+    });
+    for (feed, end) in [(paused, 60), (was_paused, -1)] {
+        change(&world.t, feed, |state| {
+            state.paused_until = Some(Timestamp::now() + minutes(end));
+        });
+    }
+    world.store.remove_feed(removed).unwrap();
+    assert_eq!(world.store.hasten_offline().unwrap(), 1);
+    assert_eq!(due_in(&world.t, paused), 60);
+    run(&world.refresher(vec![]), Which::Due).await;
+    assert_eq!(world.asked(&link).len(), 1);
+    assert_eq!(world.state(was_paused).last_error, None);
 }
 
 /// Whoever is next may give up before it learns that it is.
