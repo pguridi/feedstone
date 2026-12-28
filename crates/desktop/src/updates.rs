@@ -195,15 +195,15 @@ impl Updates {
         }
     }
 
-    /// Installs the update that is ready, and starts the app again. It waits for a refresh and for
-    /// a write to end. Returns only when it fails.
+    /// Installs the update that is ready, and starts the app again. It waits for the round of
+    /// a refresh that runs, and for a write to end. Returns only when it fails.
     pub async fn restart<R: Runtime>(&self, app: &AppHandle<R>) -> Result<(), UpdateError> {
         let _turn = self.restarting.lock().await;
         let ready = self.ready().ok_or(UpdateError::Unavailable)?;
         // Without a store there is nothing to wait for.
         let backend = backend(app).ok();
         let _no_refresh = match &backend {
-            Some(backend) => Some(backend.refreshes.wait().await),
+            Some(backend) => Some(backend.refresher.wait().await),
             None => None,
         };
         let program = self.options.program.clone();
