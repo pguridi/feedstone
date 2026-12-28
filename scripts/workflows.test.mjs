@@ -2,10 +2,12 @@
 // reads the file by its indentation, so it also fails when the file is written in another way.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 const text = read(".github/workflows/release.yml").replace(/^\s*#.*\n/gm, "");
@@ -67,7 +69,32 @@ test("each artifact is taken by its name, and is what was built", () => {
   const downloads = text.split("actions/download-artifact@").slice(1);
   assert.equal(downloads.length, 3);
   for (const download of downloads) assert.match(download, /^.*\n {8}with:\n {10}name: (app|signature)\n/);
-  for (const name of ["sign", "publish"]) assert.match(jobs[name].steps, /sha256sum --check --strict/, name);
+  // After the last download, and before anything uses the files.
+  const next = (name) => jobs[name].steps.split("actions/download-artifact@").at(-1).split(/\n {6}- /)[1].trim();
+  assert.equal(next("sign"), "run: bash scripts/check-files.sh out");
+  assert.equal(next("publish"), "run: bash scripts/check-files.sh out 1");
+});
+
+test("a file that is changed, missing or too many stops the run", () => {
+  const sum = (content) => createHash("sha256").update(content).digest("hex");
+  const sums = `${sum("one")}  ./a.dmg\n${sum("two")}  ./a.app.tar.gz`;
+  const built = { "a.dmg": "one", "a.app.tar.gz": "two" };
+  const check = (files, more = [], known = sums) => {
+    const folder = mkdtempSync(join(tmpdir(), "feedstone-files-"));
+    for (const [name, content] of Object.entries(files)) writeFileSync(join(folder, name), content);
+    const script = fileURLToPath(new URL("check-files.sh", import.meta.url));
+    return spawnSync("bash", [script, folder, ...more], { env: { ...process.env, SUMS: known } }).status === 0;
+  };
+  assert.ok(check(built));
+  assert.ok(check({ ...built, "a.sig": "s" }, ["1"]));
+  assert.ok(!check({ ...built, "a.dmg": "other" }), "changed");
+  assert.ok(!check({ "a.dmg": "one" }), "missing");
+  assert.ok(!check({}), "none");
+  assert.ok(!check(built, [], ""), "no hashes");
+  assert.ok(!check({ ...built, "b.dmg": "x" }), "one more");
+  assert.ok(!check({ ...built, ".hidden": "x" }), "one more, hidden");
+  assert.ok(!check({ ...built, "a.sig": "s", "b.dmg": "x" }, ["1"]), "one more beside the signature");
+  assert.ok(!check(built, ["1"]), "no signature");
 });
 
 test("a refusal of plan ends the run", () => {

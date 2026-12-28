@@ -20,6 +20,8 @@ Each channel has its own key and its own environment, so that a push to `develop
 
 The commands follow GitHub's documentation, but were not run before. Run them in the folder of the repo, with `gh` logged in as the owner. They print no private key and no password, and leave neither in the history of the shell: passwords are only typed when asked.
 
+**Use zsh, and paste one block at a time.** Wait until a block has ended before you paste the next one. A command that asks for a password can take the next pasted line as its answer, and what you type after that would be on the screen and in the history. So each command that asks for something has a block of its own.
+
 **1. Merge the workflows without a key**, into `develop` and then from `develop` into `main`. "Release" turns red at `plan` both times. That is right: nothing is published, no version is used up, and both branches now have the same workflow files.
 
 **2. Protect the branches and the tags.** Whoever can push to a branch can publish to the installed apps of its channel. Nobody may move or delete a version tag; the workflow must still be able to make one.
@@ -65,12 +67,20 @@ JSON
 
 Leave "immutable releases" off: the files of `dev-feed` are replaced with every dev build.
 
-**3. Make the two keys**, outside the repo. Each asks for a password, twice. Take two long, different ones from a password manager.
+**3. Make the two keys**, outside the repo.
 
 ```sh
 npm ci --ignore-scripts --prefix scripts/signer
 mkdir -m 700 ~/feedstone-keys
+```
+
+Each of these asks for a password, twice. Take two long, different ones from a password manager.
+
+```sh
 scripts/signer/node_modules/.bin/tauri signer generate -w ~/feedstone-keys/dev.key
+```
+
+```sh
 scripts/signer/node_modules/.bin/tauri signer generate -w ~/feedstone-keys/stable.key
 ```
 
@@ -80,10 +90,13 @@ scripts/signer/node_modules/.bin/tauri signer generate -w ~/feedstone-keys/stabl
 mkdir -m 700 ~/feedstone-keys/restored
 ```
 
-Save both files from the password manager into it, with the same names. Then run this, and copy the passwords from the password manager when asked:
+Save both files from the password manager into it, with the same names. Then run these, and copy the passwords from the password manager when asked:
 
 ```sh
 scripts/prove-key.sh ~/feedstone-keys/restored/dev.key ~/feedstone-keys/dev.key.pub
+```
+
+```sh
 scripts/prove-key.sh ~/feedstone-keys/restored/stable.key ~/feedstone-keys/stable.key.pub
 ```
 
@@ -109,17 +122,30 @@ gh api repos/pguridi/feedstone/environments/release-dev/deployment-branch-polici
 gh api repos/pguridi/feedstone/environments/release-stable/deployment-branch-policies --jq '.branch_policies[] | "\(.type) \(.name)"'
 ```
 
-**6. Only then add the secrets**, from the restored files. The commands for the passwords ask for them, and do not show them.
+**6. Only then add the secrets**, from the restored files.
 
 ```sh
 gh secret set TAURI_SIGNING_PRIVATE_KEY --repo pguridi/feedstone --env release-dev < ~/feedstone-keys/restored/dev.key
-gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD --repo pguridi/feedstone --env release-dev
 gh secret set TAURI_SIGNING_PRIVATE_KEY --repo pguridi/feedstone --env release-stable < ~/feedstone-keys/restored/stable.key
+```
+
+These two ask for the password of the key, and do not show it. First dev, then stable:
+
+```sh
+gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD --repo pguridi/feedstone --env release-dev
+```
+
+```sh
 gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD --repo pguridi/feedstone --env release-stable
+```
+
+Check that the repo itself has no secret, because every branch could use it:
+
+```sh
 gh secret list --repo pguridi/feedstone
 ```
 
-The last command must print nothing: a secret of the whole repo would be open to every branch.
+It must say `no secrets found`. Into a file or a pipe it prints nothing.
 
 **7. Put the public keys into the app**, in a pull request to `develop` that changes no workflow file. `set-key` refuses a private key. Both keys can go in together: stable is only released by a merge into `main`.
 
@@ -134,6 +160,9 @@ Only the two files in `crates/desktop/channels/` may show up. Before the commit,
 
 ```sh
 scripts/prove-key.sh ~/feedstone-keys/restored/dev.key dev
+```
+
+```sh
 scripts/prove-key.sh ~/feedstone-keys/restored/stable.key stable
 ```
 
@@ -187,7 +216,7 @@ After a release, dev builds count towards the next patch version until `Cargo.to
 4. `sign`: the only job with a key, that of its own channel. It installs only the signer (`scripts/signer/`), signs the package together with its version, and checks the result against the public key in the app.
 5. `publish`: the only job that may write to the repo (`scripts/publish.sh`). For dev it then moves the feed, and deletes all but the newest 5 dev builds.
 
-`sign` and `publish` only take the files that `build` made, by their hash.
+`sign` and `publish` only take the files that `build` made, by their hash, and stop when there is any other file.
 
 If a job fails, use "Re-run failed jobs". It finishes what was left, unless something newer of the channel is out by then: `publish` then stops before it changes anything, and there is nothing to do, because the newer one has these changes too. "Re-run all jobs" of a version that is already out stops at `plan`.
 
@@ -224,7 +253,7 @@ It looks at the start and every 4 hours, unless that is turned off in Settings, 
 - a package whose signature is missing, or is not by the key of its channel;
 - a version that is not newer, or is not the one that was signed;
 - a package with another app inside, such as that of the other channel, or with another version;
-- a package that could be unpacked as something else: a repeated file, or a path or link that leads out of the app.
+- a package that could be unpacked as something else: a repeated file, a path or link that leads out of the app, or a path that goes through a link.
 
 Nothing is installed until the user restarts. The restart waits for a refresh and for a write to end, but not for a download. If another copy of the app has already installed a newer version, that one starts.
 

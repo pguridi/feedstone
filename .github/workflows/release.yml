@@ -95,8 +95,7 @@ jobs:
         with:
           name: app
           path: out
-      - run: sha256sum --check --strict <<< "$SUMS"
-        working-directory: out
+      - run: bash scripts/check-files.sh out
       - run: scripts/signer/node_modules/.bin/tauri signer sign --app-version "$VERSION" out/*.app.tar.gz
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -136,7 +135,7 @@ jobs:
         with:
           name: signature
           path: out
-      - run: sha256sum --check --strict <<< "$SUMS"
-        working-directory: out
+      # The other file is the signature.
+      - run: bash scripts/check-files.sh out 1
       - run: node scripts/release.mjs feed "$CHANNEL" "$VERSION" out/*.sig > out/latest.json
       - run: bash scripts/publish.sh

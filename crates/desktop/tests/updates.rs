@@ -16,7 +16,7 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use common::{Folder, call, options, rss, until, wait, xml};
+use common::{Folder, call, new_server, options, rss, until, wait, xml};
 use feedstone_core::{fetch::Fetcher, settings::Settings, store::Store};
 use feedstone_desktop::{Options, UpdateOptions};
 use flate2::{Compression, write::GzEncoder};
@@ -148,7 +148,7 @@ impl Installed {
         prepare: impl FnOnce(&MockServer, &KeyPair),
         change: impl FnOnce(&mut UpdateOptions),
     ) -> Installed {
-        let server = wait(MockServer::start());
+        let server = new_server();
         let keys = new_keys();
         prepare(&server, &keys);
         let bundle = folder.0.join("feedstone.app");
@@ -509,6 +509,29 @@ fn a_package_that_could_mislead_the_installer_is_refused() {
     for (what, kind, name, link, content) in cases {
         let answer = try_with(&|archive| add(archive, kind, name, link, content));
         assert_eq!(answer, Err(json!("refused")), "{what}");
+    }
+    // Each name is new, but the file lands on one that was read, or on one that comes later.
+    for (name, link) in [
+        ("l", "Contents"),
+        ("L", "Contents"),
+        ("a", "Contents/MacOS"),
+    ] {
+        let link_name = format!("feedstone.app/{name}");
+        let file = format!("feedstone.app/{}/Info.plist", name.to_lowercase());
+        let through = |archive: &mut Archive| add(archive, Kind::Regular, &file, "", &dev);
+        let before = try_with(&|archive| {
+            add(archive, Kind::Symlink, &link_name, link, "");
+            through(archive);
+        });
+        let after = try_with(&|archive| {
+            through(archive);
+            add(archive, Kind::Symlink, &link_name, link, "");
+        });
+        assert_eq!(
+            (before, after),
+            (Err(json!("refused")), Err(json!("refused"))),
+            "{name}"
+        );
     }
     // What a framework inside an app has.
     let answer = try_with(&|archive| {

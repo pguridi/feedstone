@@ -66,6 +66,7 @@ mod macos {
         let mut archive = Archive::new(GzDecoder::new(package));
         let mut info = None;
         let mut seen = HashSet::new();
+        let mut links = Vec::new();
         for entry in archive.entries().ok()? {
             let entry = entry.ok()?;
             let path = entry.path().ok()?;
@@ -82,7 +83,11 @@ mod macos {
                 _ => false,
             };
             // macOS takes `INFO.plist` for `Info.plist`.
-            if !is_fine || !seen.insert(inside.to_ascii_lowercase()) {
+            let name = inside.to_ascii_lowercase();
+            if kind == EntryType::Symlink {
+                links.push(format!("{name}/"));
+            }
+            if !is_fine || !seen.insert(name) {
                 return None;
             }
             if inside == "Contents/Info.plist" {
@@ -92,6 +97,11 @@ mod macos {
                     .ok()?
                     .into_dictionary();
             }
+        }
+        // A path through a link would land on another file than its name says.
+        let is_through_a_link = |name: &String| links.iter().any(|link| name.starts_with(link));
+        if seen.iter().any(is_through_a_link) {
+            return None;
         }
         info
     }
