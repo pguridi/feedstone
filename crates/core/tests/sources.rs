@@ -1168,6 +1168,33 @@ fn an_enclosure_becomes_the_audio_of_an_item() {
     assert_eq!(json_audio(r#"{"url": "/1.mp3"}"#), at_home);
 }
 
+/// As Omny writes it, which hosts many podcasts. The player is a web page, and `feed-rs` would take its
+/// address for that of the file around it.
+#[test]
+fn the_player_of_a_file_does_not_take_its_place() {
+    let player = r#"<media:player url="https://a.example/embed"/>"#;
+    let nested = r#"<media:player url="https://a.example/embed"><b/></media:player>"#;
+    let found = Some((EPISODE.to_string(), None));
+    for player in [player, nested] {
+        let file =
+            format!(r#"<media:content url="{EPISODE}" type="audio/mpeg">{player}</media:content>"#);
+        for item in [
+            file.clone(),
+            format!("<media:group>{file}</media:group>"),
+            format!(r#"{file}<enclosure url="{EPISODE}" type="audio/mpeg"/>"#),
+        ] {
+            assert_eq!(audio(rss_item(&item)), found, "{item}");
+        }
+        let alone = format!(r#"<media:content type="audio/mpeg">{player}</media:content>"#);
+        assert_eq!(audio(rss_item(&alone)), None);
+        let picture = format!(
+            r#"<media:content url="https://a.example/a.png" type="image/png">{player}</media:content>"#
+        );
+        let image = rss_item(&picture).metadata.image.unwrap().value;
+        assert_eq!(image, url("https://a.example/a.png"));
+    }
+}
+
 #[test]
 fn only_audio_is_taken() {
     let taken = |files: &[(&str, &str)]| {
