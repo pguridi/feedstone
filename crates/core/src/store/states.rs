@@ -1,11 +1,13 @@
 //! What the user did with each article.
 
+use std::cmp::Reverse;
+
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use uuid::Uuid;
 
 use super::{Id, Store, StoreError, Time, merge, or_missing, readable};
-use crate::extract::metadata::Metadata;
+use crate::extract::metadata::{Metadata, date_of};
 
 /// What was published longer than this before its feed was added is no news.
 const NEWS: SignedDuration = SignedDuration::from_hours(7 * 24);
@@ -101,56 +103,40 @@ impl Store {
     }
 }
 
-/// What tells whether the new articles of a feed are news.
-pub(super) struct Arrival {
-    /// When the user added the feed. `None` for one from before this was stored: all of it is news.
-    added_at: Option<Timestamp>,
-    /// Whether the feed brought no article since then.
-    is_first: bool,
-}
-
-impl Arrival {
-    pub fn of(conn: &Connection, feed: Uuid) -> rusqlite::Result<Arrival> {
-        let added_at: Option<Time> = conn
-            .prepare_cached("SELECT added_at FROM subscription WHERE feed_id = ?1")?
-            .query_row([Id(feed)], |row| or_missing(row, 0))
-            .optional()?
-            .flatten();
-        let has_brought = match &added_at {
-            Some(added_at) => conn
-                .prepare_cached(
-                    "SELECT 1 FROM item JOIN article ON article.id = article_id
-                     WHERE feed_id = ?1 AND first_seen >= ?2",
-                )?
-                .exists(params![Id(feed), added_at])?,
-            None => true,
-        };
-        Ok(Arrival {
-            added_at: added_at.map(|Time(at)| at),
-            is_first: !has_brought,
-        })
-    }
-
-    /// Only the first answer with articles brings old ones. A feed may give a false date to each
-    /// post, and would else never bring news. The newest one is news whatever its date is, or a feed
-    /// that is rarely written would look empty.
-    pub fn is_old(&self, article: &Metadata, is_newest: bool) -> bool {
-        let is_late = |added_at| date_of(article).is_none_or(|date| date < added_at - NEWS);
-        self.is_first && !is_newest && self.added_at.is_some_and(is_late)
-    }
-}
-
-fn date_of(article: &Metadata) -> Option<Timestamp> {
-    let date = article.published.as_ref().or(article.updated.as_ref());
-    date.map(|date| date.value.at)
-}
-
-/// The place of the newest article in a document. The first one of several with the same date, or
-/// when none has a date, because feeds list the newest first.
-pub(super) fn newest<'a>(articles: impl Iterator<Item = &'a Metadata>) -> Option<usize> {
-    let dates = articles.map(date_of).enumerate();
-    let newest = dates.min_by_key(|(_, date)| std::cmp::Reverse(*date));
-    newest.map(|(place, _)| place)
+/// Tells for each article of a document whether it is no news. Only the first one with articles after
+/// the user added the feed has such: a feed may give a false date to each post, and would else never
+/// bring news. The newest one is news whatever its date is, or a feed that is rarely written would
+/// look empty.
+pub(super) fn old_ones(
+    conn: &Connection,
+    feed: Uuid,
+    articles: &[&Metadata],
+) -> rusqlite::Result<Vec<bool>> {
+    // Missing for a feed from before this was stored.
+    let added_at: Option<Time> = conn
+        .prepare_cached("SELECT added_at FROM subscription WHERE feed_id = ?1")?
+        .query_row([Id(feed)], |row| or_missing(row, 0))
+        .optional()?
+        .flatten();
+    let Some(added_at) = added_at else {
+        return Ok(vec![false; articles.len()]);
+    };
+    let is_first = !conn
+        .prepare_cached(
+            // The newest ones first, because a feed that is added again may have many old ones.
+            "SELECT 1 FROM item JOIN article ON article.id = article_id
+             WHERE feed_id = ?1 AND first_seen >= ?2
+             ORDER BY article_id DESC",
+        )?
+        .exists(params![Id(feed), added_at])?;
+    let dates: Vec<_> = articles.iter().map(|article| date_of(article)).collect();
+    // The first one of several with the same date, or when none has a date: feeds list the newest
+    // first.
+    let newest = (0..dates.len()).min_by_key(|n| Reverse(dates[*n]));
+    let is_late = |date: Option<Timestamp>| date.is_none_or(|date| date < added_at.0 - NEWS);
+    let old = dates.iter().enumerate();
+    let old = old.map(|(n, date)| is_first && Some(n) != newest && is_late(*date));
+    Ok(old.collect())
 }
 
 /// Marks a new article as old.
@@ -179,16 +165,22 @@ pub(super) fn reopen(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Adds the states of an article to those of another one, which now stands for both. The older time
-/// of two is kept, and the story is old only when both are. What is left is only whether the first
-/// one is old by itself.
-pub(super) fn give(tx: &Transaction, from: Uuid, to: Uuid) -> rusqlite::Result<()> {
+/// Moves what the user did with an article to the one that stands for it now. The older time of two is
+/// kept. That one is old when all that it stands for are by themselves, so the group has to be changed
+/// before. What is left of the first one is only whether it is old.
+pub(super) fn hand_over(tx: &Transaction, from: Uuid, to: Uuid) -> rusqlite::Result<()> {
     tx.prepare_cached(
         "INSERT INTO item_state (
              id, article_id, read_at, done_at, saved_at, is_old, updated_at, device_id
          )
          SELECT ?1, ?3, min(read_at), min(done_at), min(saved_at),
-             count(*) = 2 AND min(is_old), ?4, (SELECT id FROM device)
+             NOT EXISTS (
+                 SELECT 1 FROM article
+                 LEFT JOIN item_state AS own
+                     ON own.article_id = article.id AND own.deleted_at IS NULL
+                 WHERE (article.id = ?3 OR article.lead_id = ?3) AND NOT ifnull(own.is_old, 0)
+             ),
+             ?4, (SELECT id FROM device)
          FROM item_state WHERE article_id IN (?2, ?3) AND deleted_at IS NULL
          HAVING count(*) > 0
          ON CONFLICT (article_id) DO UPDATE SET
@@ -206,6 +198,13 @@ pub(super) fn give(tx: &Transaction, from: Uuid, to: Uuid) -> rusqlite::Result<(
         Id(to),
         Time(Timestamp::now())
     ])?;
+    // So that the images of a saved story stay.
+    tx.prepare_cached(
+        "INSERT INTO image_use (article_id, key)
+         SELECT ?2, key FROM image_use WHERE article_id = ?1
+         ON CONFLICT DO NOTHING",
+    )?
+    .execute([Id(from), Id(to)])?;
     clear(tx, from)
 }
 
@@ -219,45 +218,4 @@ fn clear(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
     )?
     .execute(params![Id(article), Time(Timestamp::now())])?;
     Ok(())
-}
-
-/// Moves the states of a lead that leaves its story to the next one. That is old when all that it
-/// stands for now are by themselves, so the group has to be changed before.
-pub(super) fn hand_over(tx: &Transaction, lead: Uuid, to: Uuid) -> rusqlite::Result<()> {
-    tx.prepare_cached(
-        "INSERT INTO item_state (
-             id, article_id, read_at, done_at, saved_at, is_old, updated_at, device_id
-         )
-         SELECT ?1, ?3, read_at, done_at, saved_at,
-             NOT EXISTS (
-                 SELECT 1 FROM article
-                 LEFT JOIN item_state AS own
-                     ON own.article_id = article.id AND own.deleted_at IS NULL
-                 WHERE (article.id = ?3 OR article.lead_id = ?3) AND NOT ifnull(own.is_old, 0)
-             ),
-             ?4, (SELECT id FROM device)
-         FROM item_state WHERE article_id = ?2 AND deleted_at IS NULL
-         ON CONFLICT (article_id) DO UPDATE SET
-             read_at = excluded.read_at,
-             done_at = excluded.done_at,
-             saved_at = excluded.saved_at,
-             is_old = excluded.is_old,
-             updated_at = excluded.updated_at,
-             device_id = excluded.device_id,
-             deleted_at = NULL",
-    )?
-    .execute(params![
-        Id(Uuid::now_v7()),
-        Id(lead),
-        Id(to),
-        Time(Timestamp::now())
-    ])?;
-    // So that the images of a saved story stay.
-    tx.prepare_cached(
-        "INSERT INTO image_use (article_id, key)
-         SELECT ?2, key FROM image_use WHERE article_id = ?1
-         ON CONFLICT DO NOTHING",
-    )?
-    .execute([Id(lead), Id(to)])?;
-    clear(tx, lead)
 }

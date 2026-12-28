@@ -279,8 +279,13 @@ pub fn merge(page: Metadata, feed: Metadata) -> Metadata {
 /// The date to order by: when it was published or, when only that is known, last changed. A missing
 /// or future date must not keep an article at the top.
 pub fn sort_date(m: &Metadata, first_seen: Timestamp) -> Timestamp {
+    date_of(m).map_or(first_seen, |date| date.min(first_seen))
+}
+
+/// When an article was published or, when only that is known, last changed.
+pub(crate) fn date_of(m: &Metadata) -> Option<Timestamp> {
     let date = m.published.as_ref().or(m.updated.as_ref());
-    date.map_or(first_seen, |date| date.value.at.min(first_seen))
+    date.map(|date| date.value.at)
 }
 
 /// The best value a page gives. Markup is searched only when nothing better was found.
@@ -548,17 +553,9 @@ const SHARED_HOSTS: &[(&str, &[&str])] = &[
     ("storage.googleapis.com", &[]),
 ];
 
-/// Who has the pages at a path of a host.
-#[derive(PartialEq)]
-enum Owner<'a> {
-    Host,
-    /// The first part of the path, and whether it was written as `~name`.
-    Path(&'a str, bool),
-    /// Somebody who shares the host.
-    Unknown,
-}
-
-fn owner<'a>(host: &str, path: &'a str) -> Owner<'a> {
+/// The start of a path that says whose pages are there: `/` when the host is not shared. `None` when
+/// somebody shares it, but nobody knows who.
+fn owner(host: &str, path: &str) -> Option<String> {
     let mut parts = path.split('/').filter(|part| !part.is_empty()).peekable();
     let first = parts.peek().copied().unwrap_or_default();
     let home = first.strip_prefix('~').or_else(|| {
@@ -566,23 +563,21 @@ fn owner<'a>(host: &str, path: &'a str) -> Owner<'a> {
         sign.eq_ignore_ascii_case("%7e").then_some(name)
     });
     if let Some(name) = home {
-        return Owner::Path(name, true);
+        return Some(format!("/~{name}"));
     }
     let Some((_, before)) = SHARED_HOSTS.iter().find(|(shared, _)| *shared == host) else {
-        return Owner::Host;
+        return Some("/".into());
     };
     parts.next_if(|part| before.contains(part));
-    match parts.next() {
-        // GitLab has what belongs to nobody there.
-        None | Some("-") => Owner::Unknown,
-        Some(name) => Owner::Path(name, false),
-    }
+    // GitLab has under `-` what belongs to nobody there.
+    let name = parts.next().filter(|name| *name != "-")?;
+    Some(format!("/{name}"))
 }
 
 /// Whether what is at two paths of a host is by the same people.
 fn is_same_owner(host: &str, a: &str, b: &str) -> bool {
     let owner_of_a = owner(host, a);
-    owner_of_a != Owner::Unknown && owner_of_a == owner(host, b)
+    owner_of_a.is_some() && owner_of_a == owner(host, b)
 }
 
 /// Whether two links are on the same site, and there in the pages of the same people.
@@ -593,11 +588,8 @@ pub(crate) fn same_owner(a: &Url, b: &Url) -> bool {
 /// The site that a link is on, without the rest of its address, which may be private. On a host that
 /// many people share, with the part of the path that names its owner.
 pub(crate) fn site_of(url: &Url) -> Option<Url> {
-    match owner(site(url).0, url.path()) {
-        Owner::Path(name, true) => web_link(url, &format!("/~{name}")),
-        Owner::Path(name, false) => web_link(url, &format!("/{name}")),
-        Owner::Host | Owner::Unknown => web_link(url, "/"),
-    }
+    let owner = owner(site(url).0, url.path());
+    web_link(url, owner.as_deref().unwrap_or("/"))
 }
 
 /// Whether a link leads to a part of a page, such as one comment, or to a page that only a script

@@ -282,16 +282,16 @@ impl Store {
         }
         let mut document = Document {
             own: &own,
-            arrival: states::Arrival::of(&self.conn(), feed)?,
             others: None,
         };
-        let newest = states::newest(items.iter().map(|item| &item.metadata));
+        let articles: Vec<_> = items.iter().map(|item| &item.metadata).collect();
+        let old = states::old_ones(&self.conn(), feed, &articles)?;
         let saved = items
             .into_iter()
             .zip(&looks)
-            .enumerate()
-            .map(|(n, (item, look))| {
-                self.save_one(item, alike[look] > 1, newest == Some(n), &mut document)
+            .zip(old)
+            .map(|((item, look), is_old)| {
+                self.save_one(item, alike[look] > 1, is_old, &mut document)
             })
             .collect::<Result<Vec<_>, _>>()?;
         let stored: Vec<_> = saved.iter().filter_map(Saved::article).collect();
@@ -306,7 +306,7 @@ impl Store {
         &self,
         item: NewItem,
         has_twin: bool,
-        is_newest: bool,
+        is_old: bool,
         document: &mut Document,
     ) -> Result<Saved, StoreError> {
         let feed = Id(item.feed_id);
@@ -374,7 +374,7 @@ impl Store {
                 "INSERT INTO article (id, first_seen, sort_date) VALUES (?1, ?2, ?2)",
             )?
             .execute(params![Id(id), Time(Timestamp::now())])?;
-            if document.arrival.is_old(&item.metadata, is_newest) {
+            if is_old {
                 states::mark_old(&tx, id)?;
             }
         }
@@ -391,7 +391,7 @@ impl Store {
         // An article that is damaged is saved again.
         let is_written =
             !is_unchanged || had_own || stored.is_none() || !lists_are_readable(&tx, id)?;
-        let led_to = merge::link(&tx, id)?;
+        let old_link = merge::link(&tx, id)?;
         let showed_page = is_written && shows_page(&tx, id)?;
         if is_written {
             let mut version = Version {
@@ -478,7 +478,8 @@ impl Store {
             }
         }
         // `place` works the key out again, or `catch_up` when the app is closed before that.
-        let leads_elsewhere = written > 0 && merge::link(&tx, id)? != led_to;
+        let leads_elsewhere =
+            written > 0 && !merge::is_same_link(&old_link, &merge::link(&tx, id)?);
         let may_have_moved = leads_elsewhere || (is_written && showed_page != shows_page(&tx, id)?);
         if known.is_some() && may_have_moved {
             merge::edited(&tx, id)?;
@@ -566,7 +567,6 @@ fn index(tx: &Transaction, id: Uuid) -> Result<(), StoreError> {
 struct Document<'a> {
     /// The addresses of the feed itself.
     own: &'a [&'a Url],
-    arrival: states::Arrival,
     /// What the other feeds added in the last day. Read once, when something is new.
     others: Option<u64>,
 }
@@ -617,11 +617,10 @@ fn stored(conn: &Connection, id: Uuid) -> Result<Option<Stored>, StoreError> {
     )?;
     let items = members.iter().map(|member| newest_item(conn, *member));
     let items = items.collect::<rusqlite::Result<Vec<_>>>()?;
-    let no_pages = members.iter().zip(&items).filter(|(_, item)| item.no_pages);
-    let no_pages = no_pages.map(|(member, _)| merge::may_forbid_pages(conn, *member, &members));
-    let no_pages = no_pages
-        .collect::<rusqlite::Result<Vec<_>>>()?
-        .contains(&true);
+    let mut no_pages = false;
+    for (member, item) in members.iter().zip(&items) {
+        no_pages |= item.no_pages && merge::may_forbid_pages(conn, *member, &members)?;
+    }
     let place = members.iter().position(|member| *member == id);
     let newest = items[place.unwrap_or_default()].clone();
     let (saved, done) = conn
@@ -645,9 +644,9 @@ fn stored(conn: &Connection, id: Uuid) -> Result<Option<Stored>, StoreError> {
 /// The newest item has the ID that the feed uses now.
 fn newest_item(conn: &Connection, article: Uuid) -> rusqlite::Result<Newest> {
     conn.prepare_cached(
-        "SELECT feed_id, item_key, link, discussion, points, url, title, name, no_pages,
-             ifnull(full_page AND deleted_at IS NULL, 0) AS full_page,
-             subscription.id IS NULL OR deleted_at IS NOT NULL AS is_removed
+        "SELECT feed_id, item_key, link, discussion, points, url, title, name,
+             no_pages AND subscription.id IS NOT NULL AND deleted_at IS NULL AS no_pages,
+             ifnull(full_page AND deleted_at IS NULL, 0) AS full_page
          FROM item
          JOIN feed ON feed.id = feed_id
          LEFT JOIN subscription USING (feed_id)
@@ -675,7 +674,7 @@ fn newest_item(conn: &Connection, article: Uuid) -> rusqlite::Result<Newest> {
             item_key: row.get("item_key")?,
             link: row.get::<_, Option<Link>>("link")?.map(|Link(link)| link),
             feed_title,
-            no_pages: row.get("no_pages")? && !row.get::<_, bool>("is_removed")?,
+            no_pages: row.get("no_pages")?,
             full_page: row.get("full_page")?,
         })
     })

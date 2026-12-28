@@ -61,6 +61,15 @@ impl TestStore {
         self.store.save_page(id, page).unwrap();
     }
 
+    /// Saves an item, but the app is closed before the article is put in its group.
+    fn crash_before_placing(&self, item: NewItem) {
+        let stop = "CREATE TRIGGER stop BEFORE UPDATE OF page_key ON article
+            WHEN NEW.page_key NOT LIKE '?%' BEGIN SELECT RAISE(ABORT, 'stop'); END;";
+        self.sql().execute_batch(stop).unwrap();
+        assert!(self.store.save_item(item).is_err());
+        self.sql().execute_batch("DROP TRIGGER stop").unwrap();
+    }
+
     fn home(&self) -> Home {
         self.store.home(Timestamp::now(), TODAY, None).unwrap()
     }
@@ -131,6 +140,13 @@ fn entry(feed: Uuid, site: &str, link: &str) -> NewItem {
         origin: Some(url(&format!("https://{site}/"))),
         ..item(feed, link)
     }
+}
+
+/// An entry that keeps its key and title when its link changes.
+fn named(mut item: NewItem, key: &str, title: &str) -> NewItem {
+    item.item_key = key.into();
+    item.metadata.title = sourced(title.into(), Origin::Feed);
+    item
 }
 
 fn with_text(mut item: NewItem, text: &str) -> NewItem {
@@ -298,14 +314,7 @@ fn a_feed_that_lists_a_story_twice_keeps_only_itself_out() {
     in_every_order(
         &["news", "talk", "evil"],
         |feeds| {
-            let evil = |key: &str| NewItem {
-                item_key: key.into(),
-                metadata: Metadata {
-                    title: sourced(key.into(), Origin::Feed),
-                    ..Metadata::default()
-                },
-                ..entry(feeds[2], "evil.example", STORY)
-            };
+            let evil = |key: &str| named(entry(feeds[2], "evil.example", STORY), key, key);
             vec![
                 vec![entry(feeds[0], "news.example", STORY)],
                 vec![entry(feeds[1], "talk.example", STORY)],
@@ -537,6 +546,25 @@ fn a_page_of_an_older_link_does_not_take_a_story_along() {
         assert!(card(story).unwrap().feeds.contains(&news));
         assert_ne!(card(story).unwrap().title.unwrap(), "False title");
     }
+}
+
+/// First pages have no key, so the links themselves have to be compared.
+#[test]
+fn a_page_of_an_older_first_page_does_not_count() {
+    let t = TestStore::new();
+    let (news, evil) = (t.feed("news"), t.feed("evil"));
+    let version = |link: &str| {
+        let date = Timestamp::UNIX_EPOCH + days(20_000);
+        published(moving(evil, link), date)
+    };
+    let id = t.created(version("https://evil.example/"));
+    t.load(id, STORY, "The page");
+    t.created(entry(news, "news.example", STORY));
+    t.only_card();
+    t.store
+        .save_item(version("https://other.example/"))
+        .unwrap();
+    assert_eq!(t.cards().len(), 2);
 }
 
 /// Nobody noted where a page of an older version came from. The link may lead elsewhere since.
@@ -872,17 +900,9 @@ fn a_changed_link_does_not_make_a_feed_the_own_site_of_the_group() {
     let first = t.created(excerpt);
     let mut item = hostile(evil);
     t.created(hostile(evil));
-    t.sql()
-        .execute_batch(
-            "CREATE TRIGGER stop BEFORE UPDATE OF page_key ON article
-             WHEN NEW.page_key NOT LIKE '?%'
-             BEGIN SELECT RAISE(ABORT, 'stop'); END;",
-        )
-        .unwrap();
     item.link = Some(url("https://evil.example/own"));
-    assert!(t.store.save_item(item).is_err());
+    t.crash_before_placing(item);
     assert_nothing_false(&t, first);
-    t.sql().execute_batch("DROP TRIGGER stop").unwrap();
     assert!(!t.store.catch_up(10).unwrap());
     assert_nothing_false(&t, first);
     assert_eq!(t.cards().len(), 2);
@@ -1812,16 +1832,16 @@ fn a_page_load_brings_the_states_only_of_an_entry_that_was_never_edited() {
 fn an_entry_with_another_title_still_brings_its_states() {
     let t = TestStore::new();
     let (news, talk) = (t.feed("news"), t.feed("talk"));
-    let named = |title: &str, day: i64| {
+    let version = |title: &str, day: i64| {
         let mut item = entry(talk, "talk.example", STORY);
         item.metadata.title = sourced(title.into(), Origin::Feed);
         published(item, Timestamp::UNIX_EPOCH + days(20_000 + day))
     };
-    let id = t.created(named("One story", 0));
+    let id = t.created(version("One story", 0));
     t.load(id, STORY, "The page");
     t.store.mark_read(id).unwrap();
     t.store.set_done(id, true).unwrap();
-    let saved = t.store.save_item(named("Quite another", 3)).unwrap();
+    let saved = t.store.save_item(version("Quite another", 3)).unwrap();
     assert_eq!(saved, Saved::Updated(id));
     assert_eq!(t.article(id).content_source, ContentSource::Feed);
     t.created(entry(news, "news.example", STORY));
@@ -1837,11 +1857,7 @@ fn a_crash_does_not_hide_that_an_entry_was_edited() {
         let story = t.created(entry(news, "news.example", STORY));
         let id = t.created(moving(evil, "https://evil.example/x"));
         t.store.set_done(id, true).unwrap();
-        let stop = "CREATE TRIGGER stop BEFORE UPDATE OF page_key ON article
-            WHEN NEW.page_key NOT LIKE '?%' BEGIN SELECT RAISE(ABORT, 'stop'); END;";
-        t.sql().execute_batch(stop).unwrap();
-        assert!(t.store.save_item(moving(evil, STORY)).is_err());
-        t.sql().execute_batch("DROP TRIGGER stop").unwrap();
+        t.crash_before_placing(moving(evil, STORY));
         assert_eq!(t.article(id).link, Some(url(STORY)), "it was saved");
         if by_refresh {
             let saved = t.store.save_item(moving(evil, STORY)).unwrap();
@@ -1860,14 +1876,7 @@ fn an_entry_that_its_own_site_moves_stays_done() {
     for story_is_first in [true, false] {
         let t = TestStore::new();
         let (blog, talk) = (t.feed("blog"), t.feed("talk"));
-        let post = |link: &str| NewItem {
-            item_key: "post".into(),
-            metadata: Metadata {
-                title: sourced("Post".into(), Origin::Feed),
-                ..Metadata::default()
-            },
-            ..entry(blog, "blog.example", link)
-        };
+        let post = |link: &str| named(entry(blog, "blog.example", link), "post", "Post");
         let new = "https://blog.example/2026/post";
         let save_talk = || t.created(entry(talk, "talk.example", new));
         let id = t.created(post("https://blog.example/draft"));
@@ -1909,14 +1918,7 @@ fn after_a_move(new: &str, prepare: impl Fn(&TestStore, Uuid, &[Uuid])) -> (Test
     let old = "https://blog.example/post";
     let t = TestStore::new();
     let feeds = ["blog", "talk", "chat"].map(|name| t.feed(name));
-    let post = |link: &str| NewItem {
-        item_key: "post".into(),
-        metadata: Metadata {
-            title: sourced("Post".into(), Origin::Feed),
-            ..Metadata::default()
-        },
-        ..entry(feeds[0], "blog.example", link)
-    };
+    let post = |link: &str| named(entry(feeds[0], "blog.example", link), "post", "Post");
     let mut ids = vec![t.created(post(old))];
     for (feed, site) in [(feeds[1], "talk.example"), (feeds[2], "chat.example")] {
         ids.push(t.created(entry(feed, site, old)));
@@ -1974,16 +1976,9 @@ fn an_article_with_a_page_of_its_own_does_not_follow_another_page() {
 fn an_entry_joins_when_its_twin_moves_away() {
     let t = TestStore::new();
     let (news, talk) = (t.feed("news"), t.feed("talk"));
-    let named = |key: &str, link: &str| NewItem {
-        item_key: key.into(),
-        metadata: Metadata {
-            title: sourced(key.into(), Origin::Feed),
-            ..Metadata::default()
-        },
-        ..entry(talk, "talk.example", link)
-    };
+    let of_talk = |key: &str, link: &str| named(entry(talk, "talk.example", link), key, key);
     let story = t.created(entry(news, "news.example", STORY));
-    let pair = vec![named("one", STORY), named("two", STORY)];
+    let pair = vec![of_talk("one", STORY), of_talk("two", STORY)];
     let ids: Vec<_> = t
         .store
         .save_items(pair, None)
@@ -1993,7 +1988,7 @@ fn an_entry_joins_when_its_twin_moves_away() {
         .collect();
     assert_eq!(t.cards().len(), 3);
     t.store
-        .save_item(named("two", "https://talk.example/two"))
+        .save_item(of_talk("two", "https://talk.example/two"))
         .unwrap();
     assert_eq!(t.cards().len(), 2);
     assert_eq!(t.article(ids[0]).id, story);
@@ -2239,6 +2234,19 @@ fn groups(t: &TestStore) -> BTreeSet<Vec<(String, String)>> {
     groups.into_values().collect()
 }
 
+/// The articles of each story that is saved.
+fn saved_stories(t: &TestStore) -> Vec<Vec<Uuid>> {
+    let sql = t.sql();
+    let mut members = sql
+        .prepare("SELECT id FROM article WHERE id = ?1 OR lead_id = ?1")
+        .unwrap();
+    let mut members = |lead: Uuid| {
+        let ids = members.query_map([lead.as_bytes()], |row| Ok(Uuid::from_bytes(row.get(0)?)));
+        ids.unwrap().map(Result::unwrap).collect()
+    };
+    t.saved_ids().into_iter().map(&mut members).collect()
+}
+
 /// Whatever the feeds said before and in which order they are read, the same documents give the same
 /// groups, and each story that the user saved is still there. Only a site that moves its own story
 /// takes the others along, which then depends on what it said before.
@@ -2250,14 +2258,11 @@ fn groups_depend_only_on_what_the_feeds_say_now() {
             let site = format!("{}.example", SITES[n]);
             let host = if is_own { SITES[link % 2] } else { "other" };
             let link = format!("https://{host}.example/{link}");
-            NewItem {
-                item_key: format!("key {key}"),
-                metadata: Metadata {
-                    title: sourced(format!("{site} {key}"), Origin::Feed),
-                    ..Metadata::default()
-                },
-                ..entry(feeds[n], &site, &link)
-            }
+            named(
+                entry(feeds[n], &site, &link),
+                &format!("key {key}"),
+                &format!("{site} {key}"),
+            )
         });
         t.store.save_items(items.collect(), None).unwrap();
     };
@@ -2276,19 +2281,23 @@ fn groups_depend_only_on_what_the_feeds_say_now() {
         ] {
             let t = TestStore::new();
             let feeds = SITES.map(|name| t.feed(name));
-            let mut saved = HashSet::new();
-            for (n, document) in before.iter().filter(|_| has_history) {
-                save(&t, &feeds, *n, document, is_own);
-                if saved.is_empty() {
-                    saved = t.cards().iter().step_by(2).map(|card| card.id).collect();
-                    for id in &saved {
-                        t.store.set_saved(*id, true).unwrap();
+            let history = before.iter().filter(|_| has_history);
+            let history = history.map(|(n, document)| (*n, document));
+            let now = order.iter().map(|n| (*n, &last[*n]));
+            let mut has_saved = false;
+            for (n, document) in history.chain(now) {
+                let stories = saved_stories(&t);
+                save(&t, &feeds, n, document, is_own);
+                let after: HashSet<_> = saved_stories(&t).into_iter().flatten().collect();
+                for story in stories {
+                    let is_kept = story.iter().any(|id| after.contains(id));
+                    assert!(is_kept, "a saved story is lost: {seed} {order:?}");
+                }
+                if !std::mem::replace(&mut has_saved, true) {
+                    for card in t.cards().iter().step_by(2) {
+                        t.store.set_saved(card.id, true).unwrap();
                     }
                 }
-            }
-            let count = t.saved_ids().len();
-            for n in order {
-                save(&t, &feeds, n, &last[n], is_own);
             }
             let found = groups(&t);
             let is_comparable = !(has_history && is_own);
@@ -2296,13 +2305,6 @@ fn groups_depend_only_on_what_the_feeds_say_now() {
                 let expected = expected.get_or_insert(found.clone());
                 assert_eq!(*expected, found, "{seed} {order:?}");
             }
-            // Two saved stories may become one, and none becomes two.
-            let after = t.saved_ids().len();
-            assert!(
-                after <= count && (after > 0 || count == 0),
-                "{seed} {count} {after}"
-            );
-
             t.sql().execute_batch(BACK_TO_VERSION_8).unwrap();
             let store = t.reopened();
             while store.catch_up(7).unwrap() {}
@@ -2408,11 +2410,7 @@ fn a_link_that_changed_before_a_crash_gets_its_key_later() {
         item
     };
     let second = t.created(with_link("https://b.example/draft"));
-    let stop = "CREATE TRIGGER stop BEFORE UPDATE OF page_key ON article
-        WHEN NEW.page_key NOT LIKE '?%' BEGIN SELECT RAISE(ABORT, 'stop'); END;";
-    t.sql().execute_batch(stop).unwrap();
-    assert!(t.store.save_item(with_link(STORY)).is_err());
-    t.sql().execute_batch("DROP TRIGGER stop").unwrap();
+    t.crash_before_placing(with_link(STORY));
     let store = t.reopened();
     assert_eq!(store.latest(10).unwrap().len(), 2);
     assert!(!store.catch_up(200).unwrap());
@@ -2537,13 +2535,12 @@ fn an_older_library_of_100_000_articles_is_merged_in_the_background() {
 fn an_older_library_with_8_000_entries_of_one_link_is_merged_quickly() {
     let t = TestStore::new();
     let feed = t.feed("show");
-    let episodes = (0..8_000).map(|n| NewItem {
-        item_key: format!("episode {n}"),
-        metadata: Metadata {
-            title: sourced(format!("Episode {n}"), Origin::Feed),
-            ..Metadata::default()
-        },
-        ..entry(feed, "show.example", "https://show.example/listen")
+    let episodes = (0..8_000).map(|n| {
+        named(
+            entry(feed, "show.example", "https://show.example/listen"),
+            &format!("episode {n}"),
+            &format!("Episode {n}"),
+        )
     });
     t.store.save_items(episodes.collect(), None).unwrap();
     t.sql().execute_batch(BACK_TO_VERSION_8).unwrap();

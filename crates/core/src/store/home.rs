@@ -209,8 +209,9 @@ fn add(
     Ok(())
 }
 
-/// Gives an article the picks of another one, for the same days.
-pub(super) fn copy_picks(tx: &Transaction, from: Uuid, to: Uuid) -> rusqlite::Result<()> {
+/// Moves the picks of an article to the one that stands for it now, for the same days. If they stayed,
+/// a story would count twice.
+pub(super) fn move_picks(tx: &Transaction, from: Uuid, to: Uuid) -> rusqlite::Result<()> {
     let mut picks = tx.prepare_cached(
         "SELECT day, first_day FROM daily_pick WHERE article_id = ?1 AND deleted_at IS NULL",
     )?;
@@ -219,17 +220,12 @@ pub(super) fn copy_picks(tx: &Transaction, from: Uuid, to: Uuid) -> rusqlite::Re
     for (Day(day), first_day) in &picks {
         add(tx, Timestamp::now(), *day, &Id(to), first_day)?;
     }
-    Ok(())
-}
-
-/// Deletes the picks of an article that another one stands for now, or a story would count twice.
-pub(super) fn forget_picks(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
     tx.prepare_cached(
         "UPDATE daily_pick SET
              deleted_at = ?2, updated_at = ?2, device_id = (SELECT id FROM device)
          WHERE article_id = ?1 AND deleted_at IS NULL",
     )?
-    .execute(params![Id(article), Time(Timestamp::now())])?;
+    .execute(params![Id(from), Time(Timestamp::now())])?;
     Ok(())
 }
 
