@@ -24,7 +24,7 @@ function pauseEnd(until: string | null, language: string): string | null {
 export function FeedDetails({ feed }: { feed: FeedInfo }) {
   const { t, i18n } = useTranslation();
   const { interval, pausedUntil, lastError } = feed;
-  const domain = domainOf(feed.site) ?? feed.host;
+  const domain = domainOf(feed.site) ?? (lastError && feed.host);
   const site = domain !== nameOf(feed, t) && domain;
   // What is usual or holds for all feeds says nothing here.
   const every = interval && interval !== "automatic" && t(`settings.interval.${interval}`);

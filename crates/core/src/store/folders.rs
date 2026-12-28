@@ -4,16 +4,16 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 
 use rusqlite::{OptionalExtension, Row, Transaction, TransactionBehavior, params};
-use url::{Host, Url};
+use url::Url;
 use uuid::Uuid;
 
 use super::feeds::{
-    chosen_name, is_private, private_page, shown_site, start_subscription, title_of,
+    allowed_hosts, chosen_name, is_at_home, is_private, private_page, shown_site,
+    start_subscription, title_of,
 };
 use super::forest::{Forest, What};
 use super::{Id, Link, Store, StoreError, collect_readable, is_spelling_of, or_missing, search};
 use crate::extract::metadata::page_key;
-use crate::fetch::is_private_ip;
 use crate::opml::{MAX_LEVELS, clean_name, shown_name};
 
 /// A feed to subscribe to, which is not fetched yet.
@@ -110,13 +110,15 @@ impl Store {
     pub fn export(&self, include_private: bool) -> Result<(Vec<Outline>, u32), StoreError> {
         let conn = self.conn();
         let mut statement = conn.prepare_cached(
-            "SELECT feed.id, url, title, site, name, private, host,
+            "SELECT feed.id, url, title, site, name, private,
                  deleted_at IS NULL AS is_followed
              FROM feed
-             JOIN subscription ON subscription.feed_id = feed.id
-             LEFT JOIN allowed_host ON allowed_host.feed_id = feed.id",
+             JOIN subscription ON subscription.feed_id = feed.id",
         )?;
-        let mut private = PrivateAddresses::default();
+        let mut private = PrivateAddresses {
+            hosts: allowed_hosts(&conn)?,
+            ..PrivateAddresses::default()
+        };
         let feeds = statement.query_map([], |row| {
             let Link(url) = row.get("url")?;
             private.add(row, &url)?;
@@ -429,7 +431,6 @@ struct PrivateAddresses {
 
 impl PrivateAddresses {
     fn add(&mut self, row: &Row, url: &Url) -> rusqlite::Result<()> {
-        self.hosts.extend(or_missing::<String>(row, "host")?);
         self.pages.extend(private_page(row, url)?);
         Ok(())
     }
@@ -438,22 +439,6 @@ impl PrivateAddresses {
     fn has(&self, url: &Url, is_link: bool) -> bool {
         (is_link && is_at_home(url, &self.hosts)) || self.pages.contains(&page_key(url))
     }
-}
-
-/// Whether an address is on this computer or the home network, as far as it can be told without DNS: by
-/// an IP address that is not public, by a name that never leads elsewhere, or because the user allowed
-/// the host for a feed.
-pub(super) fn is_at_home(url: &Url, allowed: &HashSet<String>) -> bool {
-    url.host().is_some_and(|host| match host {
-        Host::Domain(name) => {
-            let bare = name.strip_suffix('.').unwrap_or(name);
-            allowed.contains(name)
-                || bare == "localhost"
-                || bare.ends_with(".localhost")
-                || bare.ends_with(".local")
-        }
-        ip => is_private_ip(&ip),
-    })
 }
 
 /// The tree without the feeds that `feeds` has not.

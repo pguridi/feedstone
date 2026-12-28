@@ -26,31 +26,30 @@ const WALK: usize = 2_000;
 const WATCH: &str = "
     CREATE TEMP TABLE arrival (
         number     INTEGER PRIMARY KEY,
-        article_id BLOB NOT NULL UNIQUE
+        article_id BLOB NOT NULL
     ) STRICT;
+    CREATE INDEX temp.arrival_by_article ON arrival (article_id, number);
+    CREATE TEMP TRIGGER only_the_newest AFTER INSERT ON arrival BEGIN
+        DELETE FROM arrival WHERE article_id = new.article_id AND number < new.number;
+    END;
     CREATE TEMP TRIGGER article_came AFTER INSERT ON main.article BEGIN
-        INSERT INTO arrival (article_id) VALUES (new.id)
-            ON CONFLICT (article_id) DO UPDATE SET number = excluded.number;
+        INSERT INTO arrival (article_id) VALUES (new.id);
     END;
     CREATE TEMP TRIGGER article_joined AFTER UPDATE OF lead_id ON main.article
     WHEN new.lead_id IS NOT old.lead_id BEGIN
-        INSERT INTO arrival (article_id) VALUES (new.id)
-            ON CONFLICT (article_id) DO UPDATE SET number = excluded.number;
+        INSERT INTO arrival (article_id) VALUES (new.id);
     END;
     CREATE TEMP TRIGGER article_edited AFTER UPDATE OF page_key ON main.article
     WHEN new.page_key IS NOT old.page_key AND ltrim(new.page_key, '?') LIKE '!%' BEGIN
-        INSERT INTO arrival (article_id) VALUES (new.id)
-            ON CONFLICT (article_id) DO UPDATE SET number = excluded.number;
+        INSERT INTO arrival (article_id) VALUES (new.id);
     END;
     CREATE TEMP TRIGGER article_moved AFTER UPDATE OF feed_id ON main.item
     WHEN new.feed_id IS NOT old.feed_id BEGIN
-        INSERT INTO arrival (article_id) VALUES (new.article_id)
-            ON CONFLICT (article_id) DO UPDATE SET number = excluded.number;
+        INSERT INTO arrival (article_id) VALUES (new.article_id);
     END;
     CREATE TEMP TRIGGER feed_placed AFTER INSERT ON main.folder_feed
     WHEN new.deleted_at IS NULL BEGIN
-        INSERT INTO arrival (article_id) SELECT article_id FROM item WHERE feed_id = new.feed_id
-            ON CONFLICT (article_id) DO UPDATE SET number = excluded.number;
+        INSERT INTO arrival (article_id) SELECT article_id FROM item WHERE feed_id = new.feed_id;
     END;
     CREATE TEMP TRIGGER feed_replaced
     AFTER UPDATE OF folder_id, feed_id, deleted_at ON main.folder_feed
@@ -58,13 +57,11 @@ const WATCH: &str = "
         old.deleted_at IS NOT NULL
         OR new.folder_id IS NOT old.folder_id OR new.feed_id IS NOT old.feed_id
     ) BEGIN
-        INSERT INTO arrival (article_id) SELECT article_id FROM item WHERE feed_id = new.feed_id
-            ON CONFLICT (article_id) DO UPDATE SET number = excluded.number;
+        INSERT INTO arrival (article_id) SELECT article_id FROM item WHERE feed_id = new.feed_id;
     END;
     CREATE TEMP TRIGGER feed_restored AFTER UPDATE OF deleted_at ON main.subscription
     WHEN new.deleted_at IS NULL AND old.deleted_at IS NOT NULL BEGIN
-        INSERT INTO arrival (article_id) SELECT article_id FROM item WHERE feed_id = new.feed_id
-            ON CONFLICT (article_id) DO UPDATE SET number = excluded.number;
+        INSERT INTO arrival (article_id) SELECT article_id FROM item WHERE feed_id = new.feed_id;
     END;
     CREATE TEMP TRIGGER folder_moved AFTER UPDATE OF parent_id ON main.folder
     WHEN new.parent_id IS NOT old.parent_id BEGIN
@@ -76,8 +73,7 @@ const WATCH: &str = "
             )
             SELECT article_id FROM item WHERE feed_id IN (
                 SELECT feed_id FROM folder_feed WHERE folder_id IN inside AND deleted_at IS NULL
-            )
-            ON CONFLICT (article_id) DO UPDATE SET number = excluded.number;
+            );
     END;";
 
 /// Starts to number what comes into the lists through this connection, which is the one that writes.
@@ -94,8 +90,7 @@ pub(super) fn came_back(conn: &Connection, article: Uuid) -> rusqlite::Result<()
          SELECT id FROM article WHERE (id = ?1 OR lead_id = ?1) AND EXISTS (
              SELECT 1 FROM item_state
              WHERE article_id = ?1 AND done_at IS NOT NULL AND deleted_at IS NULL
-         )
-         ON CONFLICT (article_id) DO UPDATE SET number = excluded.number",
+         )",
     )?
     .execute([Id(article)])?;
     Ok(())
@@ -184,8 +179,7 @@ impl Store {
              SELECT article_id FROM item_state WHERE done_at = ?1 AND deleted_at IS NULL
              UNION ALL
              SELECT article.id FROM item_state JOIN article ON lead_id = article_id
-             WHERE done_at = ?1 AND deleted_at IS NULL
-             ON CONFLICT (article_id) DO UPDATE SET number = excluded.number",
+             WHERE done_at = ?1 AND deleted_at IS NULL",
             [Time(at)],
         )?;
         tx.execute(

@@ -890,7 +890,7 @@ pub enum Question { AllowAddress { host: String, port: u16 }, ExportPrivate { co
 - A podcast search takes its turn in `Pace`, like the lookup of a pasted Apple link, so the two share the gap of 3 seconds and a pause that Apple asks for. It ends after 20 seconds, its wait included. The country is that of the system.
 - `texts.rs` reads the language files for the menu and the dialogs.
 - `save_settings` does not run on the main thread, because it may wait for a long write. The UI sends one at a time, which keeps their order.
-- `FeedInfo` has `atHome`, for a feed on this computer or the home network, which exports leave out too, and `host`, only for a feed that fails and has no site, and never for one that is private or at home.
+- `FeedInfo` has `atHome`, for a feed on this computer or the home network, which exports leave out too, and `host`, which is `null` for a feed that is private or at home. The UI shows it for a feed that fails and has no site.
 - Starter feeds get no name, so they show the host of their address until they were fetched.
 - An excerpt that follows a full text has at least half of its length in the test of Step 4: core keeps the full text otherwise.
 

@@ -85,12 +85,13 @@ export function useArticles(view: View, query: string) {
   const writes = useRef(new Map<string, Writes>());
   /** Only the newest request for a list may replace it. A page belongs to the list of its number. */
   const newest = useRef<Record<Slot, number>>({ home: 0, saved: 0, search: 0, list: 0 });
-  /** How many articles to load again, so that a list does not shrink under the reader. */
-  const shown = useRef<{ [slot in Slot]?: { key: string; count: number } }>({});
+  /**
+   * How many articles to load again, so that a list does not shrink under the reader, and what the list
+   * stands for. No `moment` when it could not be loaded again: it may be another one by now.
+   */
+  const shown = useRef<{ [slot in Slot]?: { key: string; count: number; moment: string | null } }>({});
   /** The lists that are known to be wrong. Each goes when it cannot be loaded again. */
   const stale = useRef(new Set<Slot>());
-  /** What the list of a slot stands for. None when it could not be loaded again: it may be another one by now. */
-  const moments = useRef<{ [slot in Slot]?: { key: string; moment: string | null } }>({});
   /** Whether the search on the screen is asked for, from its first page on. */
   const isSearchLoading = useRef(false);
   /** The list on the screen, for work that ends after it changed. */
@@ -115,8 +116,7 @@ export function useArticles(view: View, query: string) {
         if (request !== newest.current[of]) return false;
         // A page that was asked for meanwhile belongs to the list that goes now.
         newest.current[of]++;
-        shown.current[of] = { key, count: countOf(lists) };
-        moments.current[of] = { key, moment: lists.moment ?? null };
+        shown.current[of] = { key, count: countOf(lists), moment: lists.moment ?? null };
         stale.current.delete(of);
         if (of === "search") isSearchLoading.current = false;
         patch(of, { ...empty, lists, key });
@@ -126,7 +126,7 @@ export function useArticles(view: View, query: string) {
         // A page that was loading before was dropped for this request, so all of them are.
         newest.current[of]++;
         if (of === "search") isSearchLoading.current = false;
-        delete moments.current[of];
+        if (shown.current[of]) shown.current[of].moment = null;
         patch(of, { more: "idle" });
         throw error;
       }
@@ -152,7 +152,7 @@ export function useArticles(view: View, query: string) {
    */
   const momentOfList = useCallback(async () => {
     const { slot: of, key } = visible.current;
-    const known = () => (moments.current[of]?.key === key ? moments.current[of].moment : null);
+    const known = () => (shown.current[of]?.key === key ? shown.current[of].moment : null);
     let isOver = false;
     while (known() === null && !isOver && visible.current.key === key) isOver = await load();
     return known();
@@ -237,7 +237,7 @@ export function useArticles(view: View, query: string) {
       // A newer list has its own pages.
       if (request !== newest.current[slot]) return;
       const longer = append(lists, page);
-      shown.current[slot] = { key: source.key, count: countOf(longer) };
+      shown.current[slot] = { key: source.key, count: countOf(longer), moment: shown.current[slot]?.moment ?? null };
       patch(slot, { lists: longer, more: "idle" });
     } catch {
       if (request === newest.current[slot]) patch(slot, { more: "failed" });

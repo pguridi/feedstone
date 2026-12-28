@@ -241,8 +241,8 @@ impl From<store::FeedInfo> for FeedInfo {
         };
         let is_paused = is_paused(&pause, Timestamp::now());
         let site = info.site.filter(is_web).map(String::from);
-        let has_host =
-            info.last_error.is_some() && site.is_none() && !info.private && !info.at_home;
+        let is_hidden = info.private || info.at_home;
+        let host = info.feed.url.host_str().filter(|_| !is_hidden);
         FeedInfo {
             id: info.feed.id.to_string(),
             title: info.title,
@@ -252,12 +252,7 @@ impl From<store::FeedInfo> for FeedInfo {
             important: info.important,
             private: info.private,
             at_home: info.at_home,
-            host: info
-                .feed
-                .url
-                .host_str()
-                .filter(|_| has_host)
-                .map(String::from),
+            host: host.map(String::from),
             full_page: info.full_page,
             can_load_pages: !info.no_pages,
             interval: info.interval,
@@ -356,9 +351,9 @@ mod tests {
         }
     }
 
-    /// Two feeds that failed and have the same name can be told apart.
+    /// So two that fail and have the same name can be told apart.
     #[test]
-    fn a_feed_that_fails_tells_its_host_unless_it_is_private() {
+    fn a_feed_tells_its_host_unless_it_is_private() {
         let address = "https://user:secret@a.example/secret/feed?token=secret";
         let host = |change: fn(&mut store::FeedInfo)| {
             let mut info = feed(address);
@@ -370,11 +365,6 @@ mod tests {
         assert_eq!(host(|_| {}).as_deref(), Some("a.example"));
         assert_eq!(host(|info| info.private = true), None);
         assert_eq!(host(|info| info.at_home = true), None);
-        assert_eq!(host(|info| info.last_error = None), None);
-        assert_eq!(
-            host(|info| info.site = Some(url("https://b.example/"))),
-            None
-        );
     }
 
     fn block(kind: BlockKind) -> Block {

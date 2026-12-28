@@ -8,6 +8,8 @@ import { type Change, type Changes, isUnread } from "./useArticles";
 const GAP = 5000;
 /** The same while feeds wait for their first check, as after "Start": then the counts follow the list. */
 const SHORT_GAP = 1000;
+/** Then at most one part of the time in so many goes into counting, which takes long in a large library. */
+const SHARE = 20;
 
 /** An answer of the store, with what the user had changed when it was asked. */
 type Answer = { unread: Unread; changes: Changes };
@@ -52,11 +54,12 @@ export function useUnreadCounts(changes: Changes, inFolders: FeedsInFolders | nu
   const ask = useCallback(() => {
     const request = ++newest.current;
     const changes = latest.current;
-    asked.current = Date.now();
+    const start = (asked.current = Date.now());
     api.unread().then(
       (unread) => {
         if (request !== newest.current) return;
-        gap.current = unread.unchecked > 0 ? SHORT_GAP : GAP;
+        const short = Math.max(SHORT_GAP, (Date.now() - start) * SHARE);
+        gap.current = unread.unchecked > 0 ? Math.min(short, GAP) : GAP;
         setAnswer({ unread, changes });
       },
       // The last counts stay.
@@ -102,9 +105,9 @@ export function useUnreadCounts(changes: Changes, inFolders: FeedsInFolders | nu
 
   const unread = useMemo(() => answer && withChanges(answer, changes, inFolders), [answer, changes, inFolders]);
   const reload = useCallback(() => {
+    // What was changed may bring news soon, as new feeds do.
+    gap.current = SHORT_GAP;
     ask();
-    // What was changed may bring news at once, as new feeds do.
-    asked.current = 0;
   }, [ask]);
   return { unread, reload };
 }

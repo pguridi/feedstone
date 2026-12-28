@@ -329,14 +329,13 @@ mod tests {
             (agrees, person.asked.load(Ordering::SeqCst))
         };
         assert_eq!(ask(1), (false, 1));
-        // The clock of the refusal is set, so that a slow computer changes nothing.
-        let ago = |time: Duration| *lock(&dialogs.refused) = Instant::now().checked_sub(time);
         person.agrees.store(true, Ordering::SeqCst);
+        // A refusal that is never over while this runs, however slow the computer is.
         *lock(&dialogs.refused) = Some(Instant::now() + REST);
         assert_eq!((ask(1), ask(2)), ((false, 1), (false, 1)));
         // Files are no questions.
         assert!(dialogs.pick_opml().is_some() && dialogs.save_opml().is_some());
-        ago(REST);
+        *lock(&dialogs.refused) = Instant::now().checked_sub(REST);
         assert_eq!(ask(1), (true, 2));
         // After a yes the next one is asked at once.
         assert_eq!(ask(1), (true, 3));

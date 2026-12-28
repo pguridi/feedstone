@@ -63,5 +63,6 @@ test.each([
 
 test("a feed that fails and has no site shows its host, unless that is its name", async () => {
   expect(await show({ title: "News", host: "a.example", lastError: "timeout" })).toHaveTextContent(/^a\.example.*took too long/);
+  expect(await show({ title: "News", host: "a.example" })).toBeEmptyDOMElement();
   expect(await show({ title: "b.example", host: "b.example", lastError: "timeout" })).not.toHaveTextContent("b.example");
 });

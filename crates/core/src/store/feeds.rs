@@ -10,16 +10,16 @@ use rusqlite::types::{Assign, FromSql, FromSqlResult, ToSql, ValueRef};
 use rusqlite::{
     Connection, OptionalExtension, Params, Row, Transaction, TransactionBehavior, params,
 };
-use url::Url;
+use url::{Host, Url};
 use uuid::Uuid;
 
 use super::address::is_followed;
-use super::folders::is_at_home;
 use super::{
     Id, Link, Store, StoreError, Time, collect_readable, is_spelling_of, not_found, or_missing,
     readable, search,
 };
 use crate::extract::metadata::{page_key, without_login};
+use crate::fetch::is_private_ip;
 use crate::opml::clean_name;
 use crate::settings::{Interval, in_use};
 use crate::sources::looks_private;
@@ -342,9 +342,7 @@ impl Store {
     pub fn feed_infos(&self) -> Result<Vec<FeedInfo>, StoreError> {
         let app = self.settings()?.interval;
         let conn = self.conn();
-        let mut statement = conn.prepare_cached("SELECT DISTINCT host FROM allowed_host")?;
-        let allowed = collect_readable(statement.query_map([], |row| row.get(0))?)?.0;
-        let allowed: HashSet<String> = allowed.into_iter().collect();
+        let allowed = allowed_hosts(&conn)?;
         let mut statement = conn.prepare_cached(
             "SELECT feed.id, url, title, site, no_pages, important, private, full_page, name,
                  check_interval, interval_s, paused_until, last_error
@@ -551,6 +549,29 @@ pub(super) fn title_of(conn: &Connection, id: Uuid) -> rusqlite::Result<String> 
 /// From the column `private`, which is null until the user decides.
 pub(super) fn is_private(row: &Row, url: &Url) -> rusqlite::Result<bool> {
     Ok(or_missing(row, "private")?.unwrap_or_else(|| looks_private(url)))
+}
+
+/// Whether an address is on this computer or the home network, as far as it can be told without DNS: by
+/// an IP address that is not public, by a name that never leads elsewhere, or because the user allowed
+/// the host for a feed.
+pub(super) fn is_at_home(url: &Url, allowed: &HashSet<String>) -> bool {
+    url.host().is_some_and(|host| match host {
+        Host::Domain(name) => {
+            let bare = name.strip_suffix('.').unwrap_or(name);
+            allowed.contains(name)
+                || bare == "localhost"
+                || bare.ends_with(".localhost")
+                || bare.ends_with(".local")
+        }
+        ip => is_private_ip(&ip),
+    })
+}
+
+/// The hosts that the user allowed for any feed, for `is_at_home`.
+pub(super) fn allowed_hosts(conn: &Connection) -> rusqlite::Result<HashSet<String>> {
+    let mut statement = conn.prepare_cached("SELECT DISTINCT host FROM allowed_host")?;
+    let hosts = collect_readable(statement.query_map([], |row| row.get(0))?)?.0;
+    Ok(hosts.into_iter().collect())
 }
 
 /// The `page_key` that a private feed keeps out of exports, whichever feed has it. `None` for one that

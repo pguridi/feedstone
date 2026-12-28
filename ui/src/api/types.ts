@@ -84,8 +84,7 @@ ownTitle: string, named: boolean, site: string | null, important: boolean, priva
  */
 atHome: boolean, 
 /**
- * The host of its address, only for a feed that fails and has no site to tell it from others. `null`
- * for one that is private or at home.
+ * The host of its address. `null` for a feed that is private or at home.
  */
 host: string | null, fullPage: boolean, 
 /**
