@@ -13,7 +13,7 @@ use feedstone_core::extract::metadata::{ArticleDate, Metadata, Origin};
 use feedstone_core::extract::tags::clean_tags;
 use feedstone_core::home::Page;
 use feedstone_core::search::{Query, fold};
-use feedstone_core::store::{NewItem, NewPage, Store, StoreError};
+use feedstone_core::store::{NewFeed, NewItem, NewPage, Outline, Store, StoreError};
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, ErrorCode, ToSql};
 use uuid::Uuid;
@@ -766,6 +766,52 @@ fn a_new_name_of_any_feed_finds_the_story() {
             while catches_up(&t, &t.store) {}
         }
         assert!(found_both_ways(&t, "\"talk\"").is_empty());
+    }
+}
+
+/// The feed that comes back is not the one that stands for the story.
+#[test]
+fn an_import_finds_a_story_by_the_new_name_and_moves_change_nothing() {
+    for is_talk_first in [true, false] {
+        let Group {
+            t,
+            news,
+            talk,
+            lead,
+            ..
+        } = group(is_talk_first);
+        while catches_up(&t, &t.store) {}
+        let link = t.store.feed(talk).unwrap().unwrap().url;
+        let outline = |name: &str| {
+            [Outline::Feed(NewFeed {
+                name: Some(name.to_owned()),
+                url: link.clone(),
+                site: None,
+            })]
+        };
+        // It is followed, so it keeps its name.
+        t.store.add_outlines(&outline("lighthouse")).unwrap();
+        assert_eq!(t.outdated(), 0);
+        t.store.remove_feed(talk).unwrap();
+        t.store.add_outlines(&outline("lighthouse")).unwrap();
+        assert_eq!(t.outdated(), 1);
+        for _ in 0..2 {
+            assert_eq!(found_both_ways(&t, "lighthouse giraffe"), [lead]);
+            assert!(!t.finds("talk giraffe"));
+            while catches_up(&t, &t.store) {}
+        }
+
+        // Nothing is found by the name of a folder, so none of this is work for the index.
+        let folder = t.store.create_folder(None, "windmill").unwrap();
+        for feed in [news, talk] {
+            t.store.move_node(feed, Some(folder), None).unwrap();
+        }
+        t.store.rename_folder(folder, "waterwheel").unwrap();
+        let removed = t.store.remove_folder(folder).unwrap();
+        t.store.restore_folder(&removed).unwrap();
+        assert_eq!(t.outdated(), 0);
+        assert_eq!(found_both_ways(&t, "lighthouse giraffe"), [lead]);
+        assert!(!t.finds("windmill") && !t.finds("waterwheel"));
     }
 }
 

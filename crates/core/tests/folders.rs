@@ -717,6 +717,38 @@ fn a_followed_spelling_keeps_its_own_mark() {
     assert!(t.info(feed).private);
 }
 
+/// The site answered from the other address, about which the user said nothing.
+#[test]
+fn a_private_feed_stays_out_of_exports_when_its_addresses_merge() {
+    let (old, new) = ("http://club.example/feed", "https://club.example/feed/");
+    for is_followed in [true, false] {
+        let t = TestStore::new();
+        let marked = t.store.add_feed(&url(old), "Club", None).unwrap();
+        t.store.set_feed_private(marked, true).unwrap();
+        // Its old address is the name of a folder, and does not leave as that either.
+        t.folder(None, old);
+        if is_followed {
+            t.store.add_feed(&url(new), "Club", None).unwrap();
+        }
+        t.created(item(marked, "one"));
+        let stays = t.store.settle_address(marked, &url(new)).unwrap();
+        assert_eq!(stays != marked, is_followed);
+        assert_eq!(t.store.feed(stays).unwrap().unwrap().url, url(new));
+        assert!(t.info(stays).private);
+        let is_out = |left_out| {
+            let (shared, count) = t.store.export(false).unwrap();
+            assert!(!opml::write(&shared).contains("club.example"));
+            assert_eq!(count, left_out);
+        };
+        is_out(1);
+        // Followed again at the old address, it is the same feed.
+        t.store.add_feed(&url(old), "Club", None).unwrap();
+        is_out(2);
+        t.store.remove_feed(stays).unwrap();
+        is_out(1);
+    }
+}
+
 #[test]
 fn a_private_feed_that_comes_back_is_private_still() {
     let link = url("https://a.example/feed");

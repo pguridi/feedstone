@@ -849,6 +849,7 @@ pub(super) fn run_between(after: Option<&str>, before: Option<&str>, count: usiz
 - What stands in a folder that sync deleted keeps its position, now among those of the top level.
 - The lists: a feed that is not followed, and an unknown folder, are `NotFound`.
 - `done_all` uses a moment that no clock of Windows or macOS gives, because `undo_done_all` knows its articles only by that.
+- `done_all` leaves out what is too damaged for the list to show, and does not tell it in its number. `unread` still counts it, because looking at each card would take too long there.
 - An export leaves nothing out because of its size, because other readers may take it. It can be larger than `opml::MAX_FILE`, which the app sees by the length of the text.
 - An export has no name for a feed without one and without a title, instead of the host: importing it would make that its name for ever.
 

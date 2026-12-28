@@ -310,6 +310,78 @@ fn marking_all_as_done_marks_all_pages_and_can_be_undone() {
     );
 }
 
+/// The list is that of a feed whose article does not stand for the story.
+#[test]
+fn marking_all_as_done_marks_the_article_that_stands_for_a_story() {
+    let t = TestStore::new();
+    let (a, b, c) = (t.feed("a"), t.feed("b"), t.feed("c"));
+    let lead = story(&t, &[a, b, c], "one", 1);
+    let done = || -> Option<String> {
+        let sql = "SELECT group_concat(lower(hex(article_id))) FROM item_state
+            WHERE done_at IS NOT NULL";
+        t.sql().query_row(sql, [], |row| row.get(0)).unwrap()
+    };
+    let (at, count) = t.store.done_all(ListId::Feed(b)).unwrap();
+    assert_eq!((count, done()), (1, Some(lead.simple().to_string())));
+    assert_eq!([a, b, c].map(|feed| t.unread_in(feed)), [0; 3]);
+
+    // It leaves, and the next one stands for the story: what was done, and its Undo, stay with that.
+    let mut edited = dated(a, "one", 1);
+    edited.link = Some(url("https://elsewhere.example/story"));
+    t.store.save_item(edited).unwrap();
+    assert_eq!([a, b, c].map(|feed| t.unread_in(feed)), [1, 0, 0]);
+    assert_eq!(t.all(ListId::Feed(a)), [lead]);
+    assert!(t.all(ListId::Feed(b)).is_empty());
+    assert_eq!(done().unwrap().len(), 32, "one article");
+    t.store.undo_done_all(at).unwrap();
+    assert_eq!([a, b, c].map(|feed| t.unread_in(feed)), [1; 3]);
+    assert_eq!(t.all(ListId::Feed(b)), t.all(ListId::Feed(c)));
+    assert_eq!(done(), None);
+}
+
+/// A hostile feed waits until all is marked, and then moves its entry to a story of somebody else.
+#[test]
+fn marking_all_as_done_closes_no_story_that_the_list_did_not_show() {
+    for is_there_before in [true, false] {
+        let t = TestStore::new();
+        let (evil, news) = (t.feed("evil"), t.feed("news"));
+        let save_news = || t.store.save_item(dated(news, "story", 2)).unwrap();
+        t.created(dated(evil, "bait", 1));
+        if is_there_before {
+            save_news();
+        }
+        let (at, count) = t.store.done_all(ListId::Feed(evil)).unwrap();
+        assert_eq!(count, 1);
+        let mut moved = dated(evil, "bait", 1);
+        moved.link = Some(url("https://news.example/story"));
+        t.store.save_item(moved).unwrap();
+        save_news();
+        let shown = t.all(ListId::Feed(news));
+        assert_eq!((shown.len(), &shown), (1, &t.all(ListId::Feed(evil))));
+        assert_eq!([evil, news].map(|feed| t.unread_in(feed)), [1, 1]);
+        // Undo then finds nothing of it, also after the user finished the story.
+        t.store.set_done(shown[0], true).unwrap();
+        t.store.undo_done_all(at).unwrap();
+        assert_eq!([evil, news].map(|feed| t.unread_in(feed)), [0, 0]);
+    }
+}
+
+#[test]
+fn marking_all_as_done_leaves_what_is_too_damaged_to_be_shown() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let ids = ["whole", "title", "date"].map(|key| t.created(dated(feed, key, 1)));
+    t.change("UPDATE article SET title = CAST(x'ff' AS TEXT) WHERE title = 'title'");
+    t.change("UPDATE article SET sort_date = 'x' WHERE title = 'date'");
+    let list = ListId::Feed(feed);
+    assert_eq!(t.all(list), [ids[0]]);
+    assert_eq!(t.store.done_all(list).unwrap().1, 1);
+    // They still count as unread. Whatever repairs them later brings them back.
+    assert_eq!(t.unread_in(feed), 2);
+    t.change("UPDATE article SET title = 'title' WHERE title = CAST(x'ff' AS TEXT)");
+    assert_eq!(t.all(list), [ids[1]]);
+}
+
 /// Also when the clock gives the same moment again, as that of Windows does for 16 ms.
 #[test]
 fn two_that_follow_each_other_are_undone_by_themselves() {

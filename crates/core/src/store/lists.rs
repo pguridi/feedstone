@@ -8,7 +8,7 @@ use rusqlite::{Connection, TransactionBehavior, params};
 use uuid::Uuid;
 
 use super::address::is_followed;
-use super::articles::{List, cards, feeds_of};
+use super::articles::{ArticleSummary, List, cards, feeds_of};
 use super::forest::Forest;
 use super::home::{start_date, start_id};
 use super::{Id, Json, Store, StoreError, Time, readable};
@@ -41,19 +41,7 @@ impl Store {
         let has_next = found.len() == most;
         found.truncate(PAGE as usize);
         let next = found.last().filter(|_| has_next).copied();
-        let ids: Vec<_> = found
-            .iter()
-            .map(|place| place.id.simple().to_string())
-            .collect();
-        let (items, skipped) = cards(
-            &conn,
-            "SELECT * FROM article_card
-             WHERE id IN (SELECT unhex(value) FROM json_each(?1))
-             ORDER BY sort_date DESC, id DESC",
-            [Json(ids)],
-            PAGE,
-            List::Other,
-        )?;
+        let (items, skipped) = cards_of(&conn, &found)?;
         self.skipped_articles.store(skipped, Ordering::Relaxed);
         Ok(Page { items, next })
     }
@@ -64,6 +52,8 @@ impl Store {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let found = from_feeds(&tx, &feeds_in(&tx, list)?, None, usize::MAX)?;
+        // Not what is too damaged to be shown: nobody finished that.
+        let found = cards_of(&tx, &found)?.0;
         let at = unused_moment(&tx, Timestamp::now())?;
         for article in &found {
             // As in `change_state`: a state that was deleted starts empty.
@@ -176,6 +166,21 @@ fn from_feeds(
         found.extend(place(row)?);
     }
     Ok(found)
+}
+
+/// What a list shows of these articles, and how many are too damaged for that. Without the columns of
+/// the view that only Home needs, which take long for many.
+fn cards_of(conn: &Connection, found: &[Cursor]) -> rusqlite::Result<(Vec<ArticleSummary>, usize)> {
+    let ids = found.iter().map(|place| place.id.simple().to_string());
+    cards(
+        conn,
+        "SELECT id, title, site, author, sort_date, read, saved, done FROM article_card
+         WHERE id IN (SELECT unhex(value) FROM json_each(?1))
+         ORDER BY sort_date DESC, id DESC",
+        [Json(ids.collect::<Vec<_>>())],
+        u32::MAX,
+        List::Other,
+    )
 }
 
 /// The place of an article in a list. One with a damaged date has none.
