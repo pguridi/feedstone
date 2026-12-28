@@ -9,6 +9,7 @@ use std::fmt::Display;
 use std::thread;
 use std::time::Duration;
 
+use cpu_time::ThreadTime;
 use feedstone_core::blocks::{Block, BlockKind};
 use feedstone_core::extract::ExtractError;
 use feedstone_core::extract::choose::{Extracted, Mode, extract, more_complete};
@@ -38,28 +39,13 @@ fn assert_fast<N: Display + Sync>(pages: &[(N, String)]) {
     thread::scope(|scope| {
         for (name, html) in pages {
             scope.spawn(move || {
-                let start = own_time();
+                let start = ThreadTime::now();
                 let _ = page(html);
-                let took = own_time().saturating_sub(start);
+                let took = start.elapsed();
                 assert!(took < Duration::from_secs(20), "{name} took {took:?}");
             });
         }
     });
-}
-
-/// How long the processor has worked for this thread.
-#[cfg(unix)]
-fn own_time() -> Duration {
-    let time = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
-    Duration::try_from(time).unwrap()
-}
-
-/// Other systems count the time on the clock.
-#[cfg(not(unix))]
-fn own_time() -> Duration {
-    static START: std::sync::LazyLock<std::time::Instant> =
-        std::sync::LazyLock::new(std::time::Instant::now);
-    START.elapsed()
 }
 
 fn address() -> Url {

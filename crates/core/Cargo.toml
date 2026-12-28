@@ -38,10 +38,8 @@ uuid = { version = "1", features = ["serde", "v7"] }
 whatlang = "0.18"
 
 [dev-dependencies]
+# Tells how long the processor worked for a test, on every system.
+cpu-time = "1.0"
 tokio = { version = "1", features = ["io-util"] }
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 wiremock = "0.6"
-
-[target.'cfg(unix)'.dev-dependencies]
-# Tells how long the processor worked for one test. Already comes with `tempfile` and others.
-rustix = { version = "1.1", features = ["time"] }
