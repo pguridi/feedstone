@@ -2,7 +2,7 @@
 
 Work top to bottom. Each phase gets its own plan in `docs/superpowers/plans/`.
 
-**Now:** the v1 design is approved. Phase 0 is done; see `docs/research/`. Phase 1 is split into four parts, each with its own plan. Parts 1a, the core pipeline, and 1b, the app, are built; `docs/research/phase-1b-first-use.md` says how the first use went and what is left. Next is the plan of 1c.
+**Now:** the v1 design is approved. Phase 0 is done; see `docs/research/`. Phase 1 is split into four parts, each with its own plan. Parts 1a, the core pipeline, and 1b, the app, are built; `docs/research/phase-1b-first-use.md` says how the first use went and what is left. Next is 1c; its plan is `docs/superpowers/plans/2026-12-27-phase-1c-sources.md`.
 
 ## v1
 
@@ -19,7 +19,7 @@ Work top to bottom. Each phase gets its own plan in `docs/superpowers/plans/`.
 - [x] 1b, the app: Tauri shell, translation files, Home, both layouts, the reader
 - [ ] Original pages are kept: compressed, for 30 days, and permanently for saved articles
 - [ ] 1c, all sources: the remaining built-in sources, starter lists, merging across sources, OPML, search
-- [ ] 1d, daily use: audio, YouTube player, menu bar, background refresh
+- [ ] 1d, daily use: audio, menu bar, background refresh
 
 **Phase 2: triage**
 - [ ] Embeddings and labels
@@ -42,7 +42,9 @@ Apple signing, and automatic updates with an "Apply and restart" button. The mat
 5. Server, self-hosted or cloud: cross-device sync and 24x7 fetching. Logging in uploads existing local data
 6. Community: Mastodon sharing and a list directory first, then shared labels, then evaluating BitTorrent
 
-Not yet placed: signed-in YouTube player test, YouTube subscription import, outside plugins (sources first), auto-translation, Windows and Linux versions, highlights, more languages, X (opt-in, with the user's own key and a spending cap).
+Paused by the owner: YouTube. That is channels as a source, the player, the signed-in player test, and subscription import. A YouTube feed that somebody pastes still works as an ordinary feed, and videos open the original page.
+
+Not yet placed: outside plugins (sources first), auto-translation, Windows and Linux versions, highlights, more languages, X (opt-in, with the user's own key and a spending cap).
 
 ## Excluded sources
 

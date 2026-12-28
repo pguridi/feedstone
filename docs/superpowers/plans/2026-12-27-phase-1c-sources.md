@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. Each task may run in its own Orca workspace; "Order and ownership" says which can run side by side.
 
-**Status:** a proposal. The owner has not read it, and no work has started.
+**Status:** the owner answered the first questions; see "Decided". No work has started. Before Task 1, `pguridi/feed-without-pictures` must be in `develop`, because it brings migration 007.
 
-**Goal:** Follow YouTube, podcasts, Bluesky, Mastodon, GitHub, arXiv, Substack, Medium and Hacker News by pasting a link, start from bundled lists, see a story once even when several sources have it, move feeds in and out with OPML, and search everything.
+**Goal:** Follow podcasts, Bluesky, Mastodon, GitHub, arXiv, Substack, Medium and Hacker News by pasting a link, start from bundled lists, see a story once even when several sources have it, move feeds in and out with OPML, and search everything.
 
 **Architecture:** Each source is one file behind version 2 of the source contract: it resolves a link to a feed address and reads the answers that core fetches. Merging groups articles under a lead article and never moves or deletes what a feed said. Search keeps a small trigram index of folded text and checks each match in Rust. A whole refresh becomes one type in core, so a server can use it too.
 
@@ -12,34 +12,39 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-27-feedstone-v1-design.md` sections 5 to 9, 11, 12, 15 and 16, and `docs/security.md`.
 
-**Not in 1c:** audio, the YouTube player, the menu bar icon, fetching while closed (1d); ranking by points, labels (phase 2); better extraction and the paywall signal (their own roadmap items). See "Open items of 1a and 1b".
+**Not in 1c:** YouTube as a source and its player (paused, see the roadmap); audio, the menu bar icon, fetching while closed (1d); ranking by points, labels (phase 2); better extraction and the paywall signal (their own roadmap items). See "Open items of 1a and 1b".
 
-## Choices for the owner
+## Decided
 
-The design leaves these open. Each is the simplest that works. **The first three need an answer before the work starts.**
+| Question | Answer |
+|---|---|
+| YouTube | Paused by the owner. It is in neither 1c nor 1d; see "Later" in the roadmap. A YouTube feed that somebody pastes works as an ordinary feed, and videos open the original page, as today |
+| GitHub releases | Through `releases.atom`, which each releases page advertises but no GitHub document that we found describes, and which `robots.txt` closes to crawlers. **By the coordinator, owner to confirm.** The alternative is GitHub's documented REST API, also without a key, but limited per hour and address |
+| Merging | Articles are grouped under a lead, and nothing is moved. Decided by the owner |
+
+## Open choices
+
+The design leaves these open. Each is the simplest that works. None stops Task 1, but 9, 12 and 13 have a column in migration 008, which is frozen once it reaches `develop`. Changing one of them after that takes another migration.
 
 | # | **[call]** | The alternative |
 |---|---|---|
-| 1 | YouTube through its public feed, although its terms forbid automated access in general and its `robots.txt` lists the feed address: YouTube Help itself tells people to paste a channel into an RSS reader | The YouTube Data API, which needs a Google key from each user |
-| 2 | GitHub releases through `releases.atom`, which each releases page advertises but no GitHub document describes, and which `robots.txt` closes to crawlers | GitHub's documented REST API, also without a key, but limited per hour and address, so many repositories would not fit |
-| 3 | Merging groups articles under a lead; nothing is moved, so it can be undone | One article with the text of every feed in it: fewer rows, but it rewrites the matching rules of 1a and existing data |
-| 4 | Medium, like Substack, is read from its feed only, never its pages | Load Medium pages too; ours got a 403, and Medium's terms could not be read |
-| 5 | A merged article sorts by the newest date among its sources | The date of the original, which would hide an old story that Hacker News brings up today |
-| 6 | An address that two articles of one feed share never merges, so podcast episodes stay apart | Compare titles as well, which splits stories that Hacker News renames |
-| 7 | "Read" is also kept when two articles merge, like "saved" and "done" | Show it as unread again |
-| 8 | The index holds trigrams without positions, 0.46 times the size of the text, and Rust checks each match | An index with positions: 3.5 times the text, about 1.7 GB for 100,000 articles |
-| 9 | Search results are newest first, without excerpts of the text | Best match first, which has no stable paging while articles arrive |
-| 10 | Search leaves out articles of removed feeds, unless saved | Find them too |
-| 11 | Terms of one or two letters match whole words, and stop after 2 seconds | Match inside words, where "AI" finds "said" |
-| 12 | OPML folders are kept and exported, but not shown | Folders on the Feeds screen, with editing |
-| 13 | Original pages are stored compressed in the database | Files, as for images, which need their own cleanup |
-| 14 | Hostile list feeds: once a feed used its 80 MB, its other items are not converted (632 to 221 MB in the trial). They lose text and description | Parse in a helper process, which returns all memory but is a new moving part |
-| 15 | A feed's interval is a quarter of the usual gap between its last posts, within 15 minutes and 24 hours | A fixed 30 minutes |
-| 16 | "Always load the full page" is a switch per feed. It fixes Cloudflare's missing pictures | Detect feeds without pictures, and load pages nobody asked for |
-| 17 | Images on a private address stay blocked, also for an allowed feed | A second image cache with its own permission |
-| 18 | arXiv papers are one article for all revisions, and replacements of papers we do not have are skipped | Each revision as news |
-| 19 | YouTube playlists, single videos and `substack.com/@name` links are not recognised | Resolve them by reading undocumented pages |
-| 20 | Eight starter topics; the owner approves the list of feeds in Task 12 | More topics with fewer checked feeds |
+| 1 | Medium, like Substack, is read from its feed only, never its pages | Load Medium pages too; ours got a 403, and Medium's terms could not be read |
+| 2 | A merged article sorts by the newest date among its sources | The date of the original, which would hide an old story that Hacker News brings up today |
+| 3 | An address that two articles of one feed share never merges, so podcast episodes stay apart | Compare titles as well, which splits stories that Hacker News renames |
+| 4 | "Read" is also kept when two articles merge, like "saved" and "done" | Show it as unread again |
+| 5 | The index holds trigrams without positions, 0.46 times the size of the text, and Rust checks each match | An index with positions: 3.5 times the text, about 1.7 GB for 100,000 articles |
+| 6 | Search results are newest first, without excerpts of the text | Best match first, which has no stable paging while articles arrive |
+| 7 | Search leaves out articles of removed feeds, unless saved | Find them too |
+| 8 | Terms of one or two letters match whole words, and stop after 2 seconds | Match inside words, where "AI" finds "said" |
+| 9 | OPML folders are kept and exported, but not shown | Folders on the Feeds screen, with editing |
+| 10 | Original pages are stored compressed in the database | Files, as for images, which need their own cleanup |
+| 11 | Hostile list feeds: once a feed used its 80 MB, its other items are not converted (632 to 221 MB in the trial). They lose text and description | Parse in a helper process, which returns all memory but is a new moving part |
+| 12 | A feed's interval is a quarter of the usual gap between its last posts, within 15 minutes and 24 hours | A fixed 30 minutes |
+| 13 | "Always load the full page" is a switch per feed, as the design asks, for feeds that cut their text without a sign. Migration 007 already loads the page when a feed says that it left out pictures | Leave the switch out until a feed needs it |
+| 14 | Images on a private address stay blocked, also for an allowed feed | A second image cache with its own permission |
+| 15 | arXiv papers are one article for all revisions, and replacements of papers we do not have are skipped | Each revision as news |
+| 16 | Links to `substack.com/@name` are not recognised | Resolve them by reading undocumented pages |
+| 17 | Eight starter topics; the owner approves the list of feeds in Task 12 | More topics with fewer checked feeds |
 
 ## Sources: is access allowed, free and without a key?
 
@@ -47,28 +52,30 @@ Checked on 2026-12-27. "Answered" means that a request with the user agent `feed
 
 | Source | Address | What its documentation says | Result |
 |---|---|---|---|
-| YouTube | `youtube.com/feeds/videos.xml?channel_id=UC…` | [Help](https://support.google.com/youtube/answer/6224202?hl=es-419), seen only through a search: paste a channel's address into your RSS reader. [Developer guide](https://developers.google.com/youtube/v3/guides/push_notifications) gives the feed as `/xml/feeds/videos.xml`. Against it: the [terms](https://www.youtube.com/t/terms) on automated access, and `Disallow: /feeds/videos.xml` in [robots.txt](https://www.youtube.com/robots.txt) | In, choice 1. Answered |
 | Podcasts | The show's own feed | Published for podcast apps | In |
 | Podcast search | `itunes.apple.com/search`, `/lookup` | [Search API](https://performance-partners.apple.com/search-api): about 20 calls per minute, and no key is mentioned. Artwork and previews only to promote, beside a store badge, so we show neither. The page does not document `feedUrl`, but the answer has it. robots.txt closes `/search` to crawlers, but this is a documented API and runs only when the user asks | In. Answered |
 | Bluesky | `bsky.app/profile/<name>/rss` | Shipped in December 2023, [discussion in its repository](https://github.com/bluesky-social/atproto/discussions/1662). Profiles advertise it with `rel="alternate"`, and robots.txt allows it. A profile hidden from visitors is reported to answer 403 | In. Answered |
 | Mastodon | `<server>/@<name>.rss` | [Documentation](https://docs.joinmastodon.org/user/network/): "Every account and tag page provide an RSS feed". [300 requests in 5 minutes](https://docs.joinmastodon.org/api/rate-limits/) | In. Answered |
-| GitHub releases | `github.com/<owner>/<repo>/releases.atom` | Not in its documents. Advertised with `rel="alternate"` on each releases page. The [terms](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service), D.8, do not restrict use of public repositories. robots.txt has `Disallow: /*.atom$` | In, choice 2. Answered |
+| GitHub releases | `github.com/<owner>/<repo>/releases.atom` | Not in its documents. Advertised with `rel="alternate"` on each releases page. The [terms](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service), D.8, do not restrict use of public repositories. robots.txt has `Disallow: /*.atom$` | In, see "Decided". Answered |
 | arXiv | `rss.arxiv.org/rss/<category>` | [RSS help](https://info.arxiv.org/help/rss.html), [terms](https://info.arxiv.org/help/api/tou.html): one request every 3 seconds, one connection. Empty at weekends | In. Answered |
 | Substack | `<name>.substack.com/feed` | [Help](https://support.substack.com/hc/en-us/articles/360038239391-Is-there-an-RSS-feed-for-my-publication), seen only through a search. The [terms](https://substack.com/tos) forbid crawling and scraping | In, feed only. Answered |
 | Medium | `medium.com/feed/@<name>`, `/feed/<publication>`, `/feed/tag/<tag>` | [Help](https://help.medium.com/hc/en-us/articles/214874118-Using-RSS-feeds-of-profiles-publications-and-topics), seen only through a search: member stories are never complete. The terms answered 403 and are unread | In, feed only. Answered |
 | Hacker News | `news.ycombinator.com/rss`, `hacker-news.firebaseio.com/v0/item/<id>.json` | [API](https://github.com/HackerNews/API): "There is currently no rate limit", no key is mentioned. None of its pages that we read names the feed | In. Answered |
 
-**Left out:** YouTube playlists, YouTube videos by link, Bluesky custom feeds (no public feed), Substack profiles, and hnrss.org as a built-in source, because it is not from Hacker News. Its address still works as an ordinary feed.
+**YouTube is paused.** What was found, for when it returns: [Help](https://support.google.com/youtube/answer/6224202?hl=es-419), seen only through a search, tells people to paste a channel's address into an RSS reader, and the [developer guide](https://developers.google.com/youtube/v3/guides/push_notifications) gives the address of the feed. Against it, the [terms](https://www.youtube.com/t/terms), read in Spanish, forbid automated access in general, and [robots.txt](https://www.youtube.com/robots.txt) has `Disallow: /feeds/videos.xml`.
+
+**Left out:** Bluesky custom feeds (no public feed), Substack profiles, and hnrss.org as a built-in source, because it is not from Hacker News. Its address still works as an ordinary feed.
 
 ## Global Constraints
 
 - Everything under "Global Constraints" of the plans of 1a and 1b still holds: no HTML in the UI, SQL only in `store`, codes instead of sentences, text in three languages, permissive licences, no source of Chaski or Folo.
-- Migrations 001 to 006 are released and never change.
+- Work branches from `develop` and goes back there.
+- A migration is frozen from the moment it reaches `develop`, because dev builds have users too. 001 to 006 are frozen, and 007 is taken by `pguridi/feed-without-pictures`. A mistake found later gets a new migration.
 - A source gets no fetcher, store or key. It names requests, and core makes them under the usual limits.
 - Limits of the design: 50 MB per feed in 24 hours; default refresh 30 minutes, adaptive between 15 minutes and 24 hours; arXiv one request per 3 seconds.
 - Hacker News points are looked up only for items that came from Hacker News.
 - User agent `feedstone/0.1`. No personal details in any request.
-- `pnpm tauri dev` uses the data of the installed app. Until Task 12, never run the app on that folder: the migrations are not final. Give `Options::folder` another one.
+- `pnpm tauri dev` uses the data of the installed app. Never run a branch there whose migration is not in `develop` yet: it can still change. Give `Options::folder` another folder.
 - Disk space is short. Run at most two Rust workspaces at a time, and remove `target/` of a workspace after its merge.
 - After each task: `simplify`, the tests again, then review.
 
@@ -78,25 +85,28 @@ Checked on 2026-12-27. "Answered" means that a request with the user agent `feed
 2. An existing library of 20,000 articles meets merging and search for the first time: the app opens at once, and the work is done in the background, also after quitting halfway. (Tasks 5, 7, 9)
 3. An OPML file from another reader with 2,000 feeds, half of them dead: the import ends at once, reading stays smooth, and each dead feed shows a quiet marker. (Tasks 4, 8)
 4. The article on the screen merges into another one while it is read: the reader stays open, and done and saved act on the merged article. (Tasks 5, 10)
-5. A channel page answers with a consent page instead of a channel, as Google does in Europe: a clear message, and no feed of the consent page. (Task 2)
+5. A link looks like a Mastodon profile on a site that is none, such as `youtube.com/@name`: it is treated as an ordinary link, as today. (Tasks 2, 4)
 
 ## Order and ownership
 
 ```
-Task 1 ──> 2, 3, 4, 5, 6, 7, 8, 10, 11 ──> 9 ──> 12
+007 (feed-without-pictures) ──> Task 1 ──> 2, 3, 4, 5, 6, 7, 8 ──> 9 ──> 10, 11 ──> 12
+                                 008       5 (009), then 7 (010), then 6 (011)
 ```
 
-Tasks 2 to 8, 10 and 11 need only Task 1, and can run side by side. Suggested pairs of Rust tasks: 5 and 2, then 7 and 3, then 4 and 8, then 6. The tests of 6 and 7 about merged articles are written once 5 is merged. A file has one owner after Task 1. Whoever needs a change in another's file asks for it.
+This is the order in which work reaches `develop`. Tasks 10 and 11 can be built as soon as Task 1 is there, against the sample API, but they wait for Task 9: otherwise a dev build would show buttons that do nothing.
+
+Tasks 2 to 8 need only Task 1, and can run side by side. Suggested pairs of Rust tasks: 5 and 2, then 7 and 3, then 4 and 8, then 6. The tests of 6 and 7 about merged articles are written once 5 is merged. A file has one owner after Task 1. Whoever needs a change in another's file asks for it.
 
 | Task | Owns | Migration |
 |---|---|---|
-| 1 Contracts | Everything it changes, until it is merged | **007** |
-| 2 Link sources | `sources/{youtube,bluesky,mastodon,github,substack,medium}.rs`, `tests/link_sources.rs` | |
+| 1 Contracts | Everything it changes, until it is merged | **008** |
+| 2 Link sources | `sources/{bluesky,mastodon,github,substack,medium}.rs`, `tests/link_sources.rs` | |
 | 3 arXiv, Hacker News, podcasts | `sources/{arxiv,hacker_news,podcasts}.rs`, `tests/special_sources.rs` | |
 | 4 Refresh | `pipeline/{refresh,subscribe,pace}.rs`, `sources/feed.rs`, `desktop/src/refresh.rs`, `tests/refresh.rs` | |
-| 5 Merging | `store/{articles,merge,states,home,feeds}.rs`, `store/images.rs`, `tests/merge.rs` | **008** |
-| 6 Pages | `pipeline/page.rs`, `store/pages.rs`, `extract/metadata.rs`, `tests/pages.rs` | **010** |
-| 7 Search | `search.rs`, `store/search.rs`, `tests/search.rs` | **009** |
+| 5 Merging | `store/{articles,merge,states,home,feeds}.rs`, `store/images.rs`, `tests/merge.rs` | **009** |
+| 6 Pages | `pipeline/page.rs`, `store/pages.rs`, `extract/metadata.rs`, `tests/pages.rs` | **011** |
+| 7 Search | `search.rs`, `store/search.rs`, `tests/search.rs` | **010** |
 | 8 OPML and starter lists | `opml.rs`, `starter.rs`, `starter/lists.json`, `examples/starters.rs`, `tests/{opml,starter}.rs` | |
 | 9 Desktop | The rest of `crates/desktop` | |
 | 10 UI: search and reader | `ui/src/{search,reader,home,commands}/`, locale keys `search`, `reader`, `commands`, `home` | |
@@ -105,11 +115,20 @@ Tasks 2 to 8, 10 and 11 need only Task 1, and can run side by side. Suggested pa
 
 Paths without a crate are in `crates/core/src/` or `crates/core/tests/`.
 
-**Migrations.** The database counts how many have run, so their order matters. Task 1 adds 007 complete, and 008, 009 and 010 as files with only a comment, all four in `MIGRATIONS`. Tasks 5, 7 and 6 each fill in their own file and never touch the list. None is released before Task 12, which adds their fingerprints to the test of released migrations.
+**Migrations.** The database counts how many have run, so they must reach `develop` in the order of their numbers, each complete. Nobody adds an empty file for later, because it would be frozen empty. Tasks 1, 5, 7 and 6 each add their file, its line in `MIGRATIONS` and its fingerprint in `a_released_migration_never_changes`: these lines of `store/migrations.rs` are the only ones that they share. Before its change goes to `develop`, each task that has a migration runs it on a copy of a real database, never on the original. If another branch takes a number first, the ones that are not in `develop` yet move up.
+
+**Other work on the same files.** Checked on 2026-12-27.
+
+| Branch | Same files as 1c | What to do |
+|---|---|---|
+| `pguridi/feed-without-pictures`, 2 commits | `pipeline.rs`, `sources/{mod,feed,excerpt}.rs`, `extract/choose.rs`, `store/{articles,migrations}.rs`, `desktop/src/{backend,view,images}.rs`, section 7 of the design | It goes first. Tasks 1, 4, 5 and 6 build on its `lacks_pictures` and `with_pictures` |
+| `pguridi/release-channels`, release channels and automatic updates. It had no changes yet, so this is what it will probably touch | `Cargo.lock`, `crates/desktop/{Cargo.toml,build.rs,capabilities/main.json,src/{lib,commands,api,menu}.rs}`, `ui/src/{api,settings}/`, the locale files, `deny.toml` | Tasks 1, 9 and 11 meet it. Whoever reaches `develop` second merges it and runs the tests again. Task 1 should be short-lived for this reason. The test that the window has no permission of a plugin must name the dialog and file system plugins, not all plugins |
+
+1c does not touch `.github` or `tauri.conf.json`. One point for that branch: a database that a dev build has migrated cannot be opened by an older stable build, so the two channels need separate data folders, or a clear message.
 
 ## Contracts
 
-Task 1 creates all of this, with working defaults, so that the others compile from the start.
+Task 1 creates all of this, with working defaults, so that the others compile from the start. Until its table exists, `search` finds nothing, `raw_page` gives `None`, and `save_raw_page`, `clean_pages` and `catch_up` do nothing.
 
 ### The source contract, version 2 (`sources/mod.rs`)
 
@@ -121,10 +140,6 @@ pub enum Resolution {
     /// The feed's address is in the answer to this request. See `read_answer`.
     Ask(Request),
 }
-/// `gap` is the least time between two requests of this source, which then uses one connection.
-/// `retries` is how often a 404 or 5xx is asked again before it counts.
-#[derive(Default)]
-pub struct Habits { pub gap: Duration, pub retries: u8 }
 
 pub trait Source: Send + Sync {
     fn id(&self) -> &'static str;
@@ -136,7 +151,8 @@ pub trait Source: Send + Sync {
     fn parse(&self, response: &Response) -> Result<ParsedFeed, SourceError>;
     fn more(&self, feed: &ParsedFeed) -> Vec<Request>;                 // default: none. At most 30 are made
     fn parse_more(&self, feed: &mut ParsedFeed, answers: &[Response]); // default: nothing
-    fn habits(&self) -> Habits;                                        // default: Habits::default()
+    /// The least time between two requests of this source, which then uses one connection.
+    fn gap(&self) -> Duration;                                         // default: zero
 }
 
 /// In the order in which they are asked. `FeedSource` is last and reads everything.
@@ -220,11 +236,11 @@ openDiscussion(articleId: string, source: number, url: string): Promise<void>; /
 
 ### Task 1: Contracts, schema and split
 
-**Files:** Create `store/sql/{007_sources,008_merge,009_search,010_pages}.sql`, `store/{merge,search,pages}.rs`, `search.rs`, `opml.rs`, `starter.rs`, the nine source files, `pipeline/{mod,subscribe,refresh,page,pace}.rs`; modify `sources/{mod,feed}.rs`, `store/{mod,feeds,articles,migrations}.rs`, `settings.rs`, both `Cargo.toml`, `Cargo.lock`, `crates/desktop/{build.rs,capabilities/main.json,src/{api,commands,lib,view}.rs}`, `ui/src/api/`, the three locale files. Test: `tests/contract.rs`.
+**Files:** Create `store/sql/008_sources.sql`, `store/{merge,search,pages}.rs`, `search.rs`, `opml.rs`, `starter.rs`, the eight source files, `pipeline/{mod,subscribe,refresh,page,pace}.rs`; modify `sources/{mod,feed}.rs`, `store/{mod,feeds,articles,migrations}.rs`, `settings.rs`, both `Cargo.toml`, `Cargo.lock`, `crates/desktop/{build.rs,capabilities/main.json,src/{api,commands,lib,view}.rs}`, `ui/src/api/`, the three locale files. Test: `tests/contract.rs`.
 
 **Interfaces:** Produces everything under "Contracts". A source file starts as a type whose `resolve` gives `None` and `reads` gives `false`. A new command answers `unknown`. The sample API gives plausible data for each new call, so Tasks 10 and 11 need no Rust.
 
-Migration 007:
+Migration 008:
 
 ```sql
 ALTER TABLE feed ADD COLUMN no_pages INTEGER NOT NULL DEFAULT 0;
@@ -239,8 +255,8 @@ ALTER TABLE subscription ADD COLUMN folder TEXT;
 ALTER TABLE fetch_state ADD COLUMN interval_s INTEGER;
 ```
 
-- [ ] **Step 1:** Write failing tests: a version 6 database with feeds, articles, picks and states opens, and all of them read back the same; `add_feeds` with two new feeds, one present and one removed gives `Added { added: 3, present: 1 }`, and no feed keeps a `next_at`; new points on an unchanged entry are stored and the answer is still `Unchanged`; `Sources::built_in().of(url)` gives `feed` for an unknown address; a feed with `<generator>Substack</generator>` has `no_pages`.
-- [ ] **Step 2:** Write failing tests for `looks_private`. True: `https://u:p@a.example/feed`, `?token=x`, `?auth=x`, `?key=x`, `/feed/private/x`, and a path segment of 20 or more characters that mixes letters and digits without a hyphen. False: `https://blog.example/feed.xml`, `/2026/12/a-long-title-with-many-words`, and a YouTube `channel_id`.
+- [ ] **Step 1:** Write failing tests: a version 7 database with feeds, articles, picks and states opens, and all of them read back the same; `add_feeds` with two new feeds, one present and one removed gives `Added { added: 3, present: 1 }`, and no feed keeps a `next_at`; new points on an unchanged entry are stored and the answer is still `Unchanged`; `Sources::built_in().of(url)` gives `feed` for an unknown address; a feed with `<generator>Substack</generator>` has `no_pages`.
+- [ ] **Step 2:** Write failing tests for `looks_private`. True: `https://u:p@a.example/feed`, `?token=x`, `?auth=x`, `?key=x`, `/feed/private/x`, and a path segment of 20 or more characters that mixes letters and digits without a hyphen. False: `https://blog.example/feed.xml`, `/2026/12/a-long-title-with-many-words`, and `https://www.youtube.com/feeds/videos.xml?channel_id=…`, which stays an ordinary feed.
 - [ ] **Step 3:** Run `cargo test -p feedstone-core --test contract`. Expected: FAIL to compile.
 - [ ] **Step 4:** Implement. Points and the discussion stay out of the fingerprint. For the feed's comments link, `feed-rs` gives `LinkTarget::Comments`. An item without one has no discussion.
 - [ ] **Step 5:** Split `pipeline.rs` in a commit of its own that only moves code.
@@ -249,17 +265,14 @@ ALTER TABLE fetch_state ADD COLUMN interval_s INTEGER;
 
 ### Task 2: Sources made from a link
 
-**Files:** `sources/{youtube,bluesky,mastodon,github,substack,medium}.rs`; test `tests/link_sources.rs`, with small handwritten answers in the shape of the real ones.
+**Files:** `sources/{bluesky,mastodon,github,substack,medium}.rs`; test `tests/link_sources.rs`, with small handwritten answers in the shape of the real ones.
 
-**Interfaces:** Consumes `Source`, `FeedSource::parse`, `find_feeds`. Produces the types `YouTube`, `Bluesky`, `Mastodon`, `GitHub`, `Substack`, `Medium`.
+**Interfaces:** Consumes `Source`, `FeedSource::parse`. Produces the types `Bluesky`, `Mastodon`, `GitHub`, `Substack`, `Medium`.
 
 - [ ] **Step 1:** Write failing tests for `resolve`:
 
 | Link | Result |
 |---|---|
-| `youtube.com/channel/UC` and 22 more characters | `Feed(https://www.youtube.com/feeds/videos.xml?channel_id=…)` |
-| `youtube.com/@Google`, `/c/x`, `/user/x`, also `m.youtube.com` | `Ask`, at most 5 MB |
-| `youtube.com/watch?v=…`, `/playlist?list=…`, `youtube.com.evil.example/@x` | `None` |
 | `bsky.app/profile/bsky.app`, also with `/post/x`, or a `did:plc:…` | `Feed(…/profile/<name>/rss)` |
 | `any.example/@name` | `Feed(https://any.example/@name.rss)` |
 | `any.example/@name@other.example` | `Feed(https://other.example/@name.rss)` |
@@ -267,13 +280,15 @@ ALTER TABLE fetch_state ADD COLUMN interval_s INTEGER;
 | `github.com/rust-lang`, `/topics/rust`, `/settings/x` | `None` |
 | `name.substack.com`, also with `/p/post` | `Feed(https://name.substack.com/feed)` |
 | `substack.com/@name` | `None`, and not taken for Mastodon |
+| `youtube.com/@name`, also with `www.` or `m.` | `None`, and not taken for Mastodon: it stays an ordinary link |
+| `github.com.evil.example/a/b`, `evilsubstack.com` | `None` |
 | `medium.com/@ev`, `/tag/rust`, `/some-publication/post-1a2b` | `Feed` at `/feed/@ev`, `/feed/tag/rust`, `/feed/some-publication` |
 | `ev.medium.com` | `Feed(https://ev.medium.com/feed)` |
 
-- [ ] **Step 2:** Write failing tests for the answers: a channel page gives the feed that it declares; a consent page, a page whose declared feed is on another host, and one without a feed give `NotAFeed`; a YouTube entry starts with a `Video { YouTube { id } }` block, then its description, and is no excerpt; an ID that is not 11 characters of `A-Za-z0-9_-` gives no video block; Substack, Medium and YouTube set `no_pages`; a cut Substack post is an excerpt; a GitHub release named `1.101.0` gets the title `rust 1.101.0`, and one that already names the project stays; Bluesky's date `18 Dec 2026 18:27 +0000` is exact; script in any title or description comes out as text.
+- [ ] **Step 2:** Write failing tests for the answers: Substack and Medium set `no_pages`; a cut Substack post is an excerpt; a GitHub release named `1.101.0` gets the title `rust 1.101.0`, and one that already names the project stays; Bluesky's date `18 Dec 2026 18:27 +0000` is exact; script in any title or description comes out as text.
 - [ ] **Step 3:** Run `cargo test -p feedstone-core --test link_sources`. Expected: FAIL.
-- [ ] **Step 4:** Implement. Hosts are compared whole, never by their end, except for `.substack.com` and `.medium.com` with the dot. YouTube has `Habits { retries: 2, .. }`.
-- [ ] **Step 5:** Run again. Expected: PASS. Commit `feat: follow channels, profiles and releases by link`.
+- [ ] **Step 4:** Implement. Hosts are compared whole, never by their end, except for `.substack.com` and `.medium.com` with the dot.
+- [ ] **Step 5:** Run again. Expected: PASS. Commit `feat: follow profiles, publications and releases by link`.
 
 ### Task 3: arXiv, Hacker News and podcasts
 
@@ -287,7 +302,7 @@ pub fn search_request(text: &str, country: &str) -> Option<Request>;   // None f
 pub fn read_results(answer: &Response) -> Result<Vec<FoundPodcast>, SourceError>;
 ```
 
-- [ ] **Step 1: arXiv.** Write failing tests: `arxiv.org/list/cs.CL/recent` and `/list/cs.CL/new` resolve to `https://rss.arxiv.org/rss/cs.CL`; `arxiv.org/abs/2203.01250` gives `None`; `oai:arXiv.org:2203.01250v1` and `…v3` give the key `arxiv:2203.01250`; an entry whose description says `Announce Type: replace` or `replace-cross` is left out; `new` and `cross` stay, without that first line in their text; a feed without entries, as at weekends, is a feed; `habits().gap` is 3 seconds.
+- [ ] **Step 1: arXiv.** Write failing tests: `arxiv.org/list/cs.CL/recent` and `/list/cs.CL/new` resolve to `https://rss.arxiv.org/rss/cs.CL`; `arxiv.org/abs/2203.01250` gives `None`; `oai:arXiv.org:2203.01250v1` and `…v3` give the key `arxiv:2203.01250`; an entry whose description says `Announce Type: replace` or `replace-cross` is left out; `new` and `cross` stay, without that first line in their text; a feed without entries, as at weekends, is a feed; `gap()` is 3 seconds.
 - [ ] **Step 2: Hacker News.** Write failing tests: `news.ycombinator.com/`, `/news` and `/rss` resolve to `https://news.ycombinator.com/rss`; `/item?id=1` gives `None`; the key is the number in the comments link, and that link is the `discussion`; the text "Comments" is dropped, so the item is an empty excerpt; `more` asks `https://hacker-news.firebaseio.com/v0/item/<n>.json` for at most 30 items, 100 KB each; the answers are matched by their `id`, in any order; an answer that is `null`, has `"score": "x"`, −5 or 10^12, or an ID that was not asked for, changes nothing; a comments link on another host gives no request.
 - [ ] **Step 3: podcasts.** Write failing tests: `podcasts.apple.com/us/podcast/x/id527522523` resolves to `Ask(https://itunes.apple.com/lookup?id=527522523&entity=podcast)`; a result without `feedUrl`, or with one that is not http or https, is left out; no results give `NotAFeed`; a search keeps 100 characters of text, asks for `media=podcast&entity=podcast&limit=25`, takes a country of two letters or else `US`, and reads at most 1 MB; `&limit=200` inside the text is escaped; titles are plain text of at most 500 characters; artwork addresses are never read.
 - [ ] **Step 4:** Run `cargo test -p feedstone-core --test special_sources`. Expected: FAIL. Implement, run again. Expected: PASS.
@@ -302,9 +317,8 @@ pub fn read_results(answer: &Response) -> Result<Vec<FoundPodcast>, SourceError>
 - [ ] **Step 1:** Move the tests of `desktop/src/refresh.rs` that need no window to core, against `Refresher`: at most 6 at once; a panic stops no other feed; offline detection with 3 probes; a server's pause holds on request; two refreshes never run at once; the day on which it began is closed.
 - [ ] **Step 2:** Write failing tests, with a source of the test that points to `wiremock`:
   - A source with a gap of 300 ms and three feeds: its requests are at least 300 ms apart and never overlap, while other feeds go on. Subscribing waits its turn too.
-  - With `retries: 2`, two 404 and then a feed is a success; three 404 store `NotFound`.
   - The answers to `more` are used; when they fail, the items are saved without them.
-  - A link resolved by a source other than `FeedSource` that gives 404 or no feed is tried again as an ordinary link.
+  - A link resolved by a source other than `FeedSource` that gives 404 or no feed is tried again as an ordinary link. An address of a YouTube feed is read by `FeedSource`.
   - A feed with `allowed_host` reaches that host and port. Another feed that redirects there gets `BlockedAddress`. The permission covers no second private host.
   - Intervals: posts 2 hours apart give 30 minutes; 10 minutes apart 15 minutes; a week apart 24 hours; fewer than 3 dates 30 minutes; dates in the future do not count; a 304 keeps the last interval.
   - 2,000 due feeds that answer 500 are all asked once, and the store stays usable meanwhile.
@@ -315,7 +329,7 @@ pub fn read_results(answer: &Response) -> Result<Vec<FoundPodcast>, SourceError>
 
 ### Task 5: Merging
 
-**Files:** `store/{merge,articles,states,home,feeds,images}.rs`, `store/sql/008_merge.sql`; test `tests/merge.rs`.
+**Files:** `store/{merge,articles,states,home,feeds,images}.rs`, `store/sql/009_merge.sql`; test `tests/merge.rs`.
 
 **Interfaces:** Produces `merge::place`, `merge::lead`, `merge::shown` and `merge::backlog(conn, limit) -> bool`. Every method of `Store` that takes an article's ID accepts that of any member and acts on its lead.
 
@@ -338,7 +352,7 @@ CREATE INDEX article_by_lead ON article (lead_id);
 
 **Joining.** `place` works out the key and joins the group with that key, unless a feed has two or more articles with the key, or a member of the group comes from the same feed. An edit of an entry never leaves a group. Two groups that turn out to be one join under the older lead.
 
-**Content.** The first that exists: a member whose feed's address (also `moved_to`) is on the site of the key, with full text or a loaded page; any member with a loaded page, showing the page alone; such an own-site member with an excerpt; the lead, marked as an excerpt whatever its feed says. The site that a feed claims for itself never counts.
+**Content.** Each member's own content is chosen between its feed and its page as today, including `with_pictures`. Among the members, the first that exists: a member whose feed's address (also `moved_to`) is on the site of the key, with full text or a loaded page; any member with a loaded page, showing the page alone; such an own-site member with an excerpt; the lead, marked as an excerpt whatever its feed says. The site that a feed claims for itself never counts.
 
 - [ ] **Step 1:** Write failing tests for grouping:
 
@@ -354,14 +368,14 @@ CREATE INDEX article_by_lead ON article (lead_id);
 
 - [ ] **Step 2:** Write failing tests for content: with the newspaper's feed and a hostile feed with a longer, false text, title, text, image, authors and tags are the newspaper's, whichever arrived first; with only the hostile feed and Hacker News, the article is an excerpt, and after the page is loaded nothing of the hostile text is left; a hostile feed that names `news.example` as its site gains nothing; removing the newspaper's feed keeps its text.
 - [ ] **Step 3:** Write failing tests for states: read in one, saved in the other, done in a third give all three; the older time is kept; a pick of the day follows to the lead, once; images of a saved article stay after cleaning; a call with the ID of a member changes the lead; reading it lowers the unread count of both feeds; an article from an important feed and another is important; `KnownItem::kinship` sees that a member is saved when its lead is.
-- [ ] **Step 4:** Write failing tests for old data: a version 7 database with 1,000 articles, 100 of them twice, is merged by repeated `catch_up(200)`; stopping after any call and opening again continues; running it twice changes nothing.
+- [ ] **Step 4:** Write failing tests for old data: a version 8 database with 1,000 articles, 100 of them twice, is merged by repeated `catch_up(200)`; stopping after any call and opening again continues; running it twice changes nothing.
 - [ ] **Step 5:** Run `cargo test -p feedstone-core --test merge`. Expected: FAIL. Implement. `update_lists` writes a lead's row from the member that is shown, with the newest `sort_date` of all members.
 - [ ] **Step 6:** Run `cargo test -p feedstone-core`, and the release test of Home with 20,000 articles, now with 2,000 merged. Expected: PASS within 200 ms.
 - [ ] **Step 7:** Commit `feat: show a story once, with all its sources`.
 
 ### Task 6: Original pages and full pages
 
-**Files:** `pipeline/page.rs`, `store/pages.rs`, `store/sql/010_pages.sql`, `extract/metadata.rs`; test `tests/pages.rs`.
+**Files:** `pipeline/page.rs`, `store/pages.rs`, `store/sql/011_pages.sql`, `extract/metadata.rs`; test `tests/pages.rs`.
 
 ```sql
 -- Local only: never synced. The page as it arrived, compressed with gzip.
@@ -374,7 +388,7 @@ CREATE TABLE raw_page (
 ```
 
 - [ ] **Step 1:** Write failing tests: after `load_full`, `raw_page` gives the same text and address; a failed extraction or a refused redirect keeps none; loading again replaces it; `clean_pages(now)` removes those older than 30 days, except of saved articles, also when the saved state belongs to the lead; a stored page that expands beyond 15 MB, or is damaged, gives `None` without filling memory; 5 MB of random text is stored and read.
-- [ ] **Step 2:** Write failing tests for `needs_page` and `load_full`: never for a feed with `no_pages`, nor for a link on `substack.com`, `*.substack.com`, `medium.com` or `*.medium.com` from any other feed, which answers `PagesNotAllowed`; always for a feed with `full_page`, where the page is then shown even when the feed's text is longer, but not when extraction failed.
+- [ ] **Step 2:** Write failing tests for `needs_page` and `load_full`: never for a feed with `no_pages`, nor for a link on `substack.com`, `*.substack.com`, `medium.com` or `*.medium.com` from any other feed, which answers `PagesNotAllowed`; as today when the feed gave an excerpt or left out pictures; always for a feed with `full_page`, where the page is then shown even when the feed's text is longer, but not when extraction failed.
 - [ ] **Step 3:** Write a failing test for `count_words`: Japanese and Chinese count one word for every two characters, so that a feed with 400 characters is not an excerpt for being short. English, Spanish and Portuguese give the same number as before.
 - [ ] **Step 4:** Implement, and compress in `spawn_blocking`. Reading uses `GzDecoder` with `take`.
 - [ ] **Step 5:** Run `cargo test -p feedstone-core`. Expected: PASS. Commit `feat: keep original pages for 30 days`.
@@ -383,7 +397,7 @@ A Substack or Medium publication on its own domain can only be recognised from i
 
 ### Task 7: Search
 
-**Files:** `search.rs`, `store/search.rs`, `store/sql/009_search.sql`; test `tests/search.rs`.
+**Files:** `search.rs`, `store/search.rs`, `store/sql/010_search.sql`; test `tests/search.rs`.
 
 **Interfaces:** Produces `Query::parse(text: &str) -> Option<Query>` (`None` when nothing is left to search), `search::fold(&str) -> String`, `Store::search`, `search::index(tx, lead)`, and `search::backlog(conn, limit) -> bool`.
 
@@ -423,7 +437,7 @@ pub fn starter_feeds() -> &'static [StarterFeed];
 
 Limits of a file: 5 MB, 32 levels, 10,000 outlines, 2,000 feeds, 20 KB for one tag, 2,048 bytes for an address, 500 characters for a title, 100 for a folder. More than 5 MB is `TooLarge`. What exceeds another limit is counted as skipped.
 
-- [ ] **Step 1:** Write failing tests for reading: exports in the shape of other readers, with `title` or only `text`, `xmlUrl` in any case, and folders in folders, where the outermost is kept; Windows-1252 and UTF-16; the same feed twice counts once; a YouTube channel page as `xmlUrl` becomes its feed only when that needs no request.
+- [ ] **Step 1:** Write failing tests for reading: exports in the shape of other readers, with `title` or only `text`, `xmlUrl` in any case, and folders in folders, where the outermost is kept; Windows-1252 and UTF-16; the same feed twice counts once; a Bluesky profile as `xmlUrl` becomes its feed, because that needs no request, and a YouTube feed is added as it is.
 - [ ] **Step 2:** Write failing tests with hostile files: ten levels of entities that would expand to gigabytes, and an external entity `file:///etc/passwd`, give no text from either; 100,000 nested outlines, one tag with 100,000 attributes, and a file cut in the middle end within a second, with the feeds that came before; `javascript:`, `file:`, `feed:` and `data:` addresses are skipped; `http://192.168.1.1/feed` is added but its refresh is refused like that of any feed; a title `<img src=x onerror=alert(1)>` stays text; HTML and JSON are `NotOpml`.
 - [ ] **Step 3:** Write failing tests for writing: what was written is read back equal, also with `"`, `&`, `<`, a line break and Arabic in titles; private feeds are missing unless included, both those marked and those that only look private; no error or log contains an address.
 - [ ] **Step 4:** Implement with `quick-xml` events. Skip `Event::DocType`, and resolve only the five entities of XML and numeric ones. Check the length of a tag before reading its attributes, because `quick-xml` compares each with all before it.
@@ -473,8 +487,8 @@ pub enum Question { AllowAddress { host: String, port: u16 }, ExportPrivate { co
 
 ### Task 12: The whole app
 
-- [ ] **Step 1:** Add the fingerprints of 007 to 010 to `a_released_migration_never_changes`. Test the migration from a copy of a real version 6 database, never on the original.
-- [ ] **Step 2:** In a new data folder with the real network, follow one of each source from the table above, and read an article of each. From a country with Google's consent page, or with its answer simulated, check the message for a YouTube channel.
+- [ ] **Step 1:** Run 008 to 011 together, from a copy of a real version 7 database, and compare feeds, articles and states before and after.
+- [ ] **Step 2:** In a new data folder with the real network, follow one of each source from the table above, and read an article of each. Also paste the address of a YouTube feed, and check that it works as an ordinary feed and that a video opens the original page.
 - [ ] **Step 3:** Run `examples/starters.rs`. Give the owner the list of starter feeds to approve.
 - [ ] **Step 4:** Measure start, memory, the size of the database and the time of `catch_up`, and compare with `docs/research/phase-1b-first-use.md`. Do what that file left for an unlocked screen: scrolling, animations, messages that leave after Undo, the mark of a chosen setting, and the mockup at 1440 pixels.
 - [ ] **Step 5:** Fix what breaks normal use. Write the rest in `docs/research/phase-1c-first-use.md`.
@@ -484,7 +498,7 @@ pub enum Question { AllowAddress { host: String, port: u16 }, ExportPrivate { co
 
 - A source is a function from a link or an answer to data, so its tests build a `Response` by hand. Samples are handwritten in the shape of the real answers, with invented content.
 - `Refresher` takes its sources as a value. Tests give it one that points to `wiremock` on this computer, with that port allowed.
-- The store is tested on real SQLite files, including databases of versions 6 and 7 made by SQL in the test.
+- The store is tested on real SQLite files, including databases of versions 7 and 8 made by SQL in the test.
 - Dialogs sit behind a trait, and the UI runs on `sampleApi`.
 - Only `examples/read.rs`, `examples/starters.rs` and Task 12 use the network, by hand.
 
@@ -500,6 +514,7 @@ Its text is the owner's to approve. This plan does not change it.
 - **Search:** terms are quoted and passed as parameters; limits on length, terms and time.
 - **Original pages:** untrusted HTML at rest, never sent to the UI, with a limit when it is decompressed.
 - **The dialog plugin:** used by Rust only, no permission for the window, and the file system plugin that it depends on is not registered.
+- **YouTube:** the player, its frame and its accepted risk are described there but paused.
 - **Privacy:** Apple learns podcast searches; Google learns which items of Hacker News's front page were looked up, which are the same for everyone.
 
 ## Open items of 1a and 1b
@@ -508,14 +523,14 @@ Its text is the owner's to approve. This plan does not change it.
 |---|---|
 | Original pages kept for 30 days (1b, Task 5, step 3b) | Task 6 |
 | One function in core for a whole refresh | Task 4 |
-| Memory of hostile list feeds | Task 4, choice 14 |
+| Memory of hostile list feeds | Task 4, choice 11 |
 | Feeds on private addresses, with a native confirmation | Tasks 4, 9, 11 |
 | Adaptive refresh | Task 4 |
-| Articles from Cloudflare without pictures | Task 6, choice 16 |
+| Articles from Cloudflare without pictures | Not here: done by `pguridi/feed-without-pictures`, migration 007 |
 | arXiv IDs of each revision; a canonical link to the home page; words in Japanese and Chinese | Tasks 3, 5, 6 |
 | Checks on an unlocked screen, and the mockup at 1440 pixels | Task 12 |
 | Repeated titles and tags in link posts, related links in Xataka, `<br><br>` paragraphs, `base href` | Not here: "Better extraction" in the roadmap |
-| Boxes for YouTube without a title; Vimeo and other players | Not here: 1d |
+| Boxes for YouTube without a title; Vimeo and other players | Not here: later, with the YouTube player |
 | One copy of the app at a time, a locked database at the start, 0.5 % of the processor when idle | Not here: 1d, with the menu bar. Until then two copies could ask arXiv at once |
 | Focus ring of Undo, cut titles in three panes at 900 pixels | Not here: small, for any UI task that touches them |
 | The rare cases of entries without a stable ID, at the end of the plan of 1a | Not here: still open, and merging does not make them worse |
@@ -523,8 +538,8 @@ Its text is the owner's to approve. This plan does not change it.
 ## What the owner can try at the end
 
 1. Start with an empty data folder, choose three topics and two languages, and have articles within a minute.
-2. Paste a YouTube channel, a GitHub repository, a Bluesky profile and `news.ycombinator.com`. Search for a podcast by name.
+2. Paste a GitHub repository, a Bluesky profile and `news.ycombinator.com`. Search for a podcast by name.
 3. Find a story that a blog and Hacker News both have: one card, both sources, the points, and a link to the discussion.
 4. Import the OPML file of another reader, export it again, and compare.
 5. Search for a word with and without its accent, and for something marked as done last week.
-6. Turn on "Always load the full page" for Cloudflare's blog, and see the pictures.
+6. Turn on "Always load the full page" for a feed that shows too little, and read the whole article.
