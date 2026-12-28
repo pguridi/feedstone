@@ -30,7 +30,7 @@ fn has_page(article: &Article) -> bool {
 
 /// Hacker News and others link to services that allow only their feeds, so the link counts too.
 fn is_allowed(article: &Article) -> bool {
-    !article.no_pages && !article.link.as_ref().is_some_and(allows_only_feeds)
+    !article.no_pages && !article.entry_link.as_ref().is_some_and(allows_only_feeds)
 }
 
 /// Loads the page of an article, unless the article already holds it. After an error the article
@@ -55,12 +55,12 @@ pub async fn load_full(
     // Without the content, which would stay in memory during the download: the braces drop the rest.
     let Article {
         feed_id,
-        link,
+        entry_link,
         feed_version,
         metadata: entry,
         ..
     } = { stored };
-    let link = link.ok_or(PipelineError::NoLink)?;
+    let link = entry_link.ok_or(PipelineError::NoLink)?;
     let feed = s.feed(feed_id)?.ok_or(StoreError::NotFound)?;
     let moved_to = s.fetch_state(feed_id)?.moved_to;
     let request = Request {

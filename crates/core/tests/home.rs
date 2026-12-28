@@ -730,6 +730,7 @@ fn the_first_words_stay_when_the_page_is_loaded() {
     assert_eq!(card.opening.as_deref(), Some("Text of a-0"));
 }
 
+/// The page is on the site of the feed. That of another site is shown alone: see `merge.rs`.
 #[test]
 fn an_article_is_an_excerpt_only_while_it_shows_one() {
     let t = TestStore::new();
@@ -747,6 +748,7 @@ fn an_article_is_an_excerpt_only_while_it_shows_one() {
         let saved = t.store.save_page(
             id,
             NewPage {
+                final_url: url("https://a.example/0"),
                 metadata: page.metadata,
                 tags: page.tags,
                 blocks: page.blocks,

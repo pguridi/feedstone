@@ -259,7 +259,7 @@ impl Backend {
 
     /// Whether to load the page of an article now. If so, the load counts as started.
     fn starts_loading(&self, article: &Article, asked: bool) -> bool {
-        if !needs_page(article) || article.link.is_none() {
+        if !needs_page(article) || article.entry_link.is_none() {
             return false;
         }
         let mut pages = lock(&self.pages);
