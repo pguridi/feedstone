@@ -1,7 +1,14 @@
-//! What tells a new version of an article from the same one with another counter.
+//! What tells a new version of an article from the same one with another counter, and what changed in it.
+
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
+use std::ops::Range;
+
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::blocks::{Block, BlockKind, Inline, push_inlines};
-use crate::extract::metadata::{is_hidden, is_joiner};
+use crate::extract::metadata::{is_hidden, is_joiner, is_visible};
 use crate::extract::own_words::ENDS;
 use crate::extract::words::is_unspaced;
 
@@ -28,8 +35,8 @@ pub fn is_new_version(old: Words, new: Words) -> bool {
     let same = old.iter().zip(&new).take_while(|(old, new)| old == new);
     let same = same.count();
     let (old_rest, new_rest) = (&old[same..], &new[same..]);
-    let counting = |lines| <[Line]>::iter(lines).filter_map(Line::counting_words);
-    let every = |lines| <[Line]>::iter(lines).filter_map(Line::words);
+    let counting = |lines| <[Source]>::iter(lines).filter_map(Source::counting_words);
+    let every = |lines| <[Source]>::iter(lines).filter_map(Source::words);
     if counting(old_rest).ne(counting(new_rest)) {
         return true;
     }
@@ -37,10 +44,764 @@ pub fn is_new_version(old: Words, new: Words) -> bool {
     is_all_left_out && every(old_rest).ne(every(new_rest))
 }
 
+/// The most work of a comparison. A count and not a time, so that every computer gives the same answer.
+pub const MAX_STEPS: u64 = 20_000_000;
+/// The most pieces of a comparison.
+pub const MAX_PIECES: usize = 20_000;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Comparison {
+    Lines(Vec<Line>),
+    /// One can only read each of the two by itself.
+    TooDifferent,
+}
+
+/// One line of the two texts. A changed one has the words of both.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    pub kind: LineKind,
+    pub pieces: Vec<Piece>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LineKind {
+    Title,
+    Heading(u8),
+    Paragraph,
+    Item,
+    Quote,
+    /// One row of it.
+    Code,
+    Cell,
+    Caption,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Piece {
+    pub how: How,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum How {
+    Same,
+    Removed,
+    Added,
+}
+
+/// What changed between two texts, by lines, and by words in the lines that are alike.
+pub fn compare(old: Words, new: Words) -> Comparison {
+    compare_within(old, new, &mut Steps(MAX_STEPS))
+}
+
+fn compare_within(old: Words, new: Words, steps: &mut Steps) -> Comparison {
+    let (old, new) = (shown_lines(old), shown_lines(new));
+    if old.len().max(new.len()) > MAX_PIECES {
+        return Comparison::TooDifferent;
+    }
+    let Some(hunks) = changed_lines(&old, &new, steps) else {
+        return Comparison::TooDifferent;
+    };
+    let added: usize = hunks.iter().map(|hunk| hunk.new.len()).sum();
+    // What is left when each changed line is one piece.
+    let Some(mut spare) = MAX_PIECES.checked_sub(old.len() + added) else {
+        return Comparison::TooDifferent;
+    };
+
+    let mut lines = vec![];
+    let mut same = 0;
+    let mut next = 0;
+    let mut ids = WordIds::new();
+    for hunk in hunks.iter().chain([&Hunk::end(old.len(), new.len())]) {
+        let unchanged = &new[next..hunk.new.start];
+        same += weight_of_lines(unchanged);
+        lines.extend(whole(unchanged, How::Same));
+        next = hunk.new.end;
+        let (old, new) = (&old[hunk.old.clone()], &new[hunk.new.clone()]);
+        let (mut old_next, mut new_next) = (0, 0);
+        for pair in pairs(old, new, &mut ids, steps) {
+            // Two lines of one piece become a line of several.
+            let Some(left) = (spare + 2).checked_sub(pair.pieces.len()) else {
+                continue;
+            };
+            spare = left;
+            same += pair.same;
+            lines.extend(whole(&old[old_next..pair.old], How::Removed));
+            lines.extend(whole(&new[new_next..pair.new], How::Added));
+            lines.push(Line {
+                kind: new[pair.new].kind,
+                pieces: pair.pieces,
+            });
+            (old_next, new_next) = (pair.old + 1, pair.new + 1);
+        }
+        lines.extend(whole(&old[old_next..], How::Removed));
+        lines.extend(whole(&new[new_next..], How::Added));
+    }
+
+    // Of the shorter one, because a text that was cut or continued is still the same.
+    match same * 10 < weight_of_lines(&old).min(weight_of_lines(&new)) {
+        true => Comparison::TooDifferent,
+        false => Comparison::Lines(lines),
+    }
+}
+
+/// The places where the lines differ. `None` without enough steps.
+fn changed_lines(old: &[Shown], new: &[Shown], steps: &mut Steps) -> Option<Vec<Hunk>> {
+    let mut ids = HashMap::new();
+    let [old, new] = [old, new].map(|lines| {
+        let ids = lines.iter().map(|line| id_of(&mut ids, line.key()));
+        ids.collect::<Vec<_>>()
+    });
+    hunks(&old, &new, steps)
+}
+
+/// How many steps are left.
+struct Steps(u64);
+
+impl Steps {
+    /// `None` when there are not so many, and then none are taken.
+    fn take(&mut self, steps: u64) -> Option<()> {
+        self.0 = self.0.checked_sub(steps)?;
+        Some(())
+    }
+}
+
+/// The steps for each byte of a line that is compared by words: to find them, to look them up, and
+/// for the memory that they need.
+const STEPS_FOR_BYTE: u64 = 8;
+
+/// The longest text between two changes that can become part of them, in characters.
+const MAX_BETWEEN: u64 = 12;
+
+/// A line as it is shown: in plain text, without signs that nobody sees.
+struct Shown {
+    kind: LineKind,
+    text: String,
+}
+
+/// The lines of a text that show something, up to one more than can be compared.
+fn shown_lines(words: Words) -> Vec<Shown> {
+    let shown = |line: &Source| {
+        let text = match line.text {
+            Text::Title(title) => clean(title, false),
+            Text::Inlines(text) => clean(&readable(text), false),
+            Text::Code(row) => clean(row, true),
+        };
+        let kind = line.kind;
+        text.contains(is_visible).then_some(Shown { kind, text })
+    };
+    let lines = lines(words);
+    lines
+        .iter()
+        .filter_map(shown)
+        .take(MAX_PIECES + 1)
+        .collect()
+}
+
+/// Leaves out control characters and those that show nothing or set a direction. Only code keeps its
+/// spaces.
+fn clean(text: &str, is_code: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c == '\t' && is_code {
+            out.push_str("    ");
+        } else if c.is_whitespace() {
+            if is_code || !(out.is_empty() || out.ends_with(' ')) {
+                out.push(' ');
+            }
+        } else if !(c.is_control() || is_hidden(c)) {
+            out.push(c);
+        }
+    }
+    out.truncate(out.trim_end().len());
+    out
+}
+
+impl Shown {
+    /// Two lines with the same key are the same. A heading that became a paragraph is no change. Capitals
+    /// and marks are one, unlike in [`is_new_version`]: they are no reason to keep a text, but one can see them.
+    fn key(&self) -> Cow<'_, str> {
+        match self.kind {
+            LineKind::Code => spaced_once(&self.text).into(),
+            _ => plain_quotes(&self.text),
+        }
+    }
+}
+
+fn whole(lines: &[Shown], how: How) -> impl Iterator<Item = Line> {
+    lines.iter().map(move |line| {
+        let text = line.text.clone();
+        Line {
+            kind: line.kind,
+            pieces: vec![Piece { how, text }],
+        }
+    })
+}
+
+/// A row of code with one space where it has any.
+fn spaced_once(row: &str) -> String {
+    row.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A text with one kind of quotes, and without joiners.
+fn plain_quotes(text: &str) -> Cow<'_, str> {
+    if text.contains(|c| is_joiner(c) || quote(c) != c) {
+        let seen = text.chars().filter(|c| !is_joiner(*c));
+        seen.map(quote).collect::<String>().into()
+    } else {
+        text.into()
+    }
+}
+
+/// How much a text says. By characters, or "the" would say as much as "harbour".
+fn weight(text: &str) -> u64 {
+    text.chars().map(|c| u64::from(!c.is_whitespace())).sum()
+}
+
+fn weight_of_lines(lines: &[Shown]) -> u64 {
+    lines.iter().map(|line| weight(&line.text)).sum()
+}
+
+/// A number for each text. In the order in which they come, so nothing depends on the table.
+fn id_of<K: Eq + Hash>(ids: &mut HashMap<K, u32>, key: K) -> u32 {
+    let next = u32::try_from(ids.len()).unwrap_or(u32::MAX);
+    *ids.entry(key).or_insert(next)
+}
+
+/// The words of a line, each with whether a space before it counts.
+type WordIds<'a> = HashMap<(bool, Cow<'a, str>), u32>;
+
+/// A word, number or mark of a line.
+struct Word<'a> {
+    /// With the space before it.
+    text: &'a str,
+    id: u32,
+    weight: u64,
+    /// Whether a space belongs before it when it does not begin the line.
+    is_spaced: bool,
+    /// Whether it is only a sign of a language that puts no spaces between words.
+    is_sign: bool,
+}
+
+/// The words of a line. Languages without spaces have no known words, so there it is each character with
+/// its marks.
+fn words<'a>(line: &'a Shown, ids: &mut WordIds<'a>) -> Vec<Word<'a>> {
+    let mut words = vec![];
+    let (mut start, mut end) = (0, 0);
+    for word in line.text.split_word_bounds() {
+        end += word.len();
+        let Some(first) = word.chars().next().filter(|c| !c.is_whitespace()) else {
+            continue;
+        };
+        let spaces = spaces(first);
+        let is_spaced = match words.is_empty() {
+            // It would have one if something stood before it.
+            true => spaces == Spaces::BetweenWords,
+            false => spaces != Spaces::None && end - word.len() > start,
+        };
+        let key = match line.kind {
+            LineKind::Code => word.into(),
+            _ => plain_quotes(word),
+        };
+        words.push(Word {
+            text: &line.text[start..end],
+            id: id_of(ids, (is_spaced, key)),
+            weight: weight(word),
+            is_spaced,
+            is_sign: spaces != Spaces::BetweenWords,
+        });
+        start = end;
+    }
+    words
+}
+
+/// Where the language of a character puts spaces.
+#[derive(Clone, Copy, PartialEq)]
+enum Spaces {
+    BetweenWords,
+    /// Thai, Lao, Burmese and Khmer: between sentences and around numbers.
+    BetweenSentences,
+    /// Japanese and Chinese, with their marks.
+    None,
+}
+
+fn spaces(c: char) -> Spaces {
+    match c {
+        '\u{e00}'..='\u{eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}' => {
+            Spaces::BetweenSentences
+        }
+        '\u{3000}'..='\u{303f}' | '\u{ff00}'..='\u{ffef}' => Spaces::None,
+        c if is_unspaced(c) => Spaces::None,
+        _ => Spaces::BetweenWords,
+    }
+}
+
+impl Word<'_> {
+    /// The space that is missing when this word began its line and now follows another one.
+    fn missing_space(&self) -> &'static str {
+        if self.is_spaced && !self.text.starts_with(' ') {
+            " "
+        } else {
+            ""
+        }
+    }
+}
+
+fn weight_of(words: &[Word]) -> u64 {
+    words.iter().map(|word| word.weight).sum()
+}
+
+/// Whether at least a third is common, of the weight of both together.
+fn is_alike(same: u64, both: u64) -> bool {
+    same * 6 >= both
+}
+
+/// A removed and an added line that are one line which changed.
+struct Pair {
+    old: usize,
+    new: usize,
+    pieces: Vec<Piece>,
+    /// The weight of what stayed.
+    same: u64,
+}
+
+/// Finds the lines that only changed, in their order, so that they have the most in common. None when
+/// that would take too many steps. One after the other, because most can be too much to keep.
+fn pairs<'a>(
+    old: &'a [Shown],
+    new: &'a [Shown],
+    ids: &mut WordIds<'a>,
+    steps: &mut Steps,
+) -> impl Iterator<Item = Pair> {
+    let bytes: usize = old.iter().chain(new).map(|line| line.text.len()).sum();
+    let is_possible =
+        !old.is_empty() && !new.is_empty() && steps.take(count(bytes) * STEPS_FOR_BYTE).is_some();
+    let [old_words, new_words] = [old, new].map(|lines| {
+        let lines = if is_possible { lines } else { &[] };
+        let words = lines.iter().map(|line| words(line, ids));
+        words.collect::<Vec<_>>()
+    });
+    let matches = match is_possible {
+        true => matches((old, &old_words), (new, &new_words), steps).unwrap_or_default(),
+        false => vec![],
+    };
+    matches.into_iter().filter_map(move |(old_at, new_at)| {
+        let (old, new) = (&old_words[old_at], &new_words[new_at]);
+        let (pieces, same) = pieces(old, new, steps)?;
+        // Otherwise only some small words here and there are common.
+        is_alike(same, weight_of(old) + weight_of(new)).then_some(Pair {
+            old: old_at,
+            new: new_at,
+            pieces,
+            same,
+        })
+    })
+}
+
+/// Lines and the words of each.
+type Texts<'a> = (&'a [Shown], &'a [Vec<Word<'a>>]);
+
+/// Which lines have the most in common, both in their order. `None` without enough steps.
+fn matches(
+    (old, old_words): Texts,
+    (new, new_words): Texts,
+    steps: &mut Steps,
+) -> Option<Vec<(usize, usize)>> {
+    let [old_bags, new_bags] = [old_words, new_words].map(|lines| {
+        let bags = lines.iter().map(|words| bag(words));
+        bags.collect::<Vec<_>>()
+    });
+    // Known before, so that nothing is spent on what cannot be finished.
+    let size = |bags: &[Vec<_>]| bags.iter().map(|bag| count(bag.len()) + 1).sum::<u64>();
+    let by_old = size(&old_bags).saturating_mul(count(new.len()));
+    let by_new = size(&new_bags).saturating_mul(count(old.len()));
+    steps.take(by_old.saturating_add(by_new))?;
+
+    // The most that the lines before two places can have in common, and how it came to that.
+    let mut best = vec![0; new.len() + 1];
+    let mut ways = Vec::with_capacity(old.len() * new.len());
+    for (line, bag) in old.iter().zip(&old_bags) {
+        let mut before = 0;
+        for (at, (other, other_bag)) in new.iter().zip(&new_bags).enumerate() {
+            let is_same_kind = line.kind == other.kind;
+            let common = if is_same_kind {
+                common(bag, other_bag)
+            } else {
+                0
+            };
+            let above = best[at + 1];
+            let paired = before + common;
+            before = above;
+            let (way, most) = if common > 0 && paired >= above.max(best[at]) {
+                (Way::Paired, paired)
+            } else if above >= best[at] {
+                (Way::OldAlone, above)
+            } else {
+                (Way::NewAlone, best[at])
+            };
+            best[at + 1] = most;
+            ways.push(way);
+        }
+    }
+    let (mut old_at, mut new_at) = (old.len(), new.len());
+    let mut matches = vec![];
+    while old_at > 0 && new_at > 0 {
+        let way = ways[(old_at - 1) * new.len() + new_at - 1];
+        old_at -= usize::from(way != Way::NewAlone);
+        new_at -= usize::from(way != Way::OldAlone);
+        if way == Way::Paired {
+            matches.push((old_at, new_at));
+        }
+    }
+    matches.reverse();
+    Some(matches)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    Paired,
+    OldAlone,
+    NewAlone,
+}
+
+fn count(length: usize) -> u64 {
+    u64::try_from(length).unwrap_or(u64::MAX)
+}
+
+/// The words of a line without their order, each with its weight. Signs count in twos, because any two
+/// texts share most of them.
+fn bag(words: &[Word]) -> Vec<(u64, u64)> {
+    let mut before = None;
+    let mut bag: Vec<_> = words
+        .iter()
+        .map(|word| {
+            let id = u64::from(word.id);
+            let sign = word.is_sign.then_some(id + 1);
+            let pair = sign.and(before).unwrap_or(0);
+            before = sign;
+            (pair << 32 | id, word.weight)
+        })
+        .collect();
+    bag.sort_unstable();
+    bag
+}
+
+/// The weight of what two bags share, or 0 when that is less than a third.
+fn common(old: &[(u64, u64)], new: &[(u64, u64)]) -> u64 {
+    let all: u64 = old.iter().chain(new).map(|(_, weight)| weight).sum();
+    let (mut old_at, mut new_at, mut same) = (0, 0, 0);
+    while let (Some(old), Some(new)) = (old.get(old_at), new.get(new_at)) {
+        let order = old.cmp(new);
+        old_at += usize::from(order.is_le());
+        new_at += usize::from(order.is_ge());
+        if order.is_eq() {
+            same += old.1;
+        }
+    }
+    if is_alike(same, all) { same } else { 0 }
+}
+
+/// A line with the words of both, and the weight of what they share. `None` without enough steps.
+fn pieces(old: &[Word], new: &[Word], steps: &mut Steps) -> Option<(Vec<Piece>, u64)> {
+    let [old_ids, new_ids] =
+        [old, new].map(|words| words.iter().map(|word| word.id).collect::<Vec<_>>());
+    let mut hunks = hunks(&old_ids, &new_ids, steps)?;
+    begin_at_sentences(&mut hunks, old, new);
+    let hunks = join_phrases(hunks, old, new);
+
+    let mut pieces: Vec<Piece> = vec![];
+    let mut push = |how, words: &[Word]| {
+        for word in words {
+            match pieces.last_mut() {
+                Some(last) if last.how == how => last.text.push_str(word.text),
+                last => {
+                    let space = if last.is_some() {
+                        word.missing_space()
+                    } else {
+                        ""
+                    };
+                    let text = [space, word.text].concat();
+                    pieces.push(Piece { how, text });
+                }
+            }
+        }
+    };
+    let mut same = 0;
+    let mut next = 0;
+    for hunk in hunks.iter().chain([&Hunk::end(old.len(), new.len())]) {
+        let unchanged = &new[next..hunk.new.start];
+        same += weight_of(unchanged);
+        push(How::Same, unchanged);
+        push(How::Removed, &old[hunk.old.clone()]);
+        push(How::Added, &new[hunk.new.clone()]);
+        next = hunk.new.end;
+    }
+    Some((pieces, same))
+}
+
+/// A new sentence often begins as the next one does. Then "The mayor left. The" could be shown as new just
+/// as well as the whole sentence, so this moves such a change to where a sentence begins.
+fn begin_at_sentences(hunks: &mut [Hunk], old: &[Word], new: &[Word]) {
+    let mut old_before = 0;
+    for at in 0..hunks.len() {
+        let after = hunks.get(at + 1).map_or(old.len(), |next| next.old.start);
+        let hunk = &mut hunks[at];
+        let is_added = hunk.old.is_empty();
+        if is_added || hunk.new.is_empty() {
+            let (words, range) = if is_added {
+                (new, &hunk.new)
+            } else {
+                (old, &hunk.old)
+            };
+            let (start, end) = (range.start, range.end);
+            let most_back = hunk.old.start - old_before;
+            let most_on = after - hunk.old.end;
+            let back =
+                (0..most_back).take_while(|by| words[start - 1 - by].id == words[end - 1 - by].id);
+            let on = (0..most_on).take_while(|by| words[start + by].id == words[end + by].id);
+            let (first, last) = (start - back.count(), start + on.count());
+            let is_begin = |at: &usize| *at == 0 || ends_sentence(&words[..*at]);
+            if let Some(to) = (first..=last).find(is_begin) {
+                let shift = |at: usize| at + to - start;
+                *hunk = Hunk {
+                    old: shift(hunk.old.start)..shift(hunk.old.end),
+                    new: shift(hunk.new.start)..shift(hunk.new.end),
+                };
+            }
+        }
+        old_before = hunk.old.end;
+    }
+}
+
+/// Whether a sentence ends after these words, also with a quote or a bracket behind its last mark. Only
+/// a few marks are looked at, because a text can have a million of them.
+fn ends_sentence(words: &[Word]) -> bool {
+    let marks = words.iter().rev().take(3);
+    let mut marks = marks.take_while(|word| !word.text.contains(char::is_alphanumeric));
+    marks.any(|word| word.text.ends_with(is_end))
+}
+
+/// Makes one change of two in a sentence with only a small word between them, so that a phrase reads as one.
+fn join_phrases(hunks: Vec<Hunk>, old: &[Word], new: &[Word]) -> Vec<Hunk> {
+    let size =
+        |hunk: &Hunk| weight_of(&old[hunk.old.clone()]).max(weight_of(&new[hunk.new.clone()]));
+    let mut joined: Vec<(Hunk, u64)> = vec![];
+    for hunk in hunks {
+        let hunk_size = size(&hunk);
+        if let Some((last, last_size)) = joined.last_mut() {
+            let between = &new[last.new.end..hunk.new.start];
+            let is_phrase = !between.iter().any(|word| word.text.ends_with(is_end));
+            let between = weight_of(between);
+            if is_phrase && between <= hunk_size.min(*last_size).min(MAX_BETWEEN) {
+                last.old.end = hunk.old.end;
+                last.new.end = hunk.new.end;
+                *last_size += between + hunk_size;
+                continue;
+            }
+        }
+        joined.push((hunk, hunk_size));
+    }
+    joined.into_iter().map(|(hunk, _)| hunk).collect()
+}
+
+/// A place where two rows differ. Between two of them, both are the same.
+struct Hunk {
+    old: Range<usize>,
+    new: Range<usize>,
+}
+
+impl Hunk {
+    /// An empty one after two rows of these lengths.
+    fn end(old: usize, new: usize) -> Self {
+        Self {
+            old: old..old,
+            new: new..new,
+        }
+    }
+}
+
+/// Where two rows differ, with as much in common as possible. `None` without enough steps.
+fn hunks(old: &[u32], new: &[u32], steps: &mut Steps) -> Option<Vec<Hunk>> {
+    // What only one of them has cannot be common.
+    let known = |row: &[u32], other: &[u32]| {
+        let other: HashSet<_> = other.iter().copied().collect();
+        let known = (0..row.len()).filter(|at| other.contains(&row[*at]));
+        known.collect::<Vec<_>>()
+    };
+    let (old_known, new_known) = (known(old, new), known(new, old));
+    let pick = |row: &[u32], known: &[usize]| known.iter().map(|at| row[*at]).collect::<Vec<_>>();
+    let (old_ids, new_ids) = (pick(old, &old_known), pick(new, &new_known));
+    let mut search = Search {
+        old: &old_ids,
+        new: &new_ids,
+        steps,
+        forward: Reached::default(),
+        backward: Reached::default(),
+        common: vec![],
+    };
+    search.run(0..old_ids.len(), 0..new_ids.len())?;
+
+    let mut hunks = vec![];
+    let (mut old_next, mut new_next) = (0, 0);
+    let places = search
+        .common
+        .iter()
+        .map(|(at, other)| (old_known[*at], new_known[*other]));
+    for (old_at, new_at) in places.chain([(old.len(), new.len())]) {
+        if old_at > old_next || new_at > new_next {
+            hunks.push(Hunk {
+                old: old_next..old_at,
+                new: new_next..new_at,
+            });
+        }
+        (old_next, new_next) = (old_at + 1, new_at + 1);
+    }
+    Some(hunks)
+}
+
+/// The method of Myers, "An O(ND) Difference Algorithm and Its Variations" (1986), in the form that needs
+/// little memory: it searches from both ends, and does the same with the two parts around the middle.
+struct Search<'a> {
+    old: &'a [u32],
+    new: &'a [u32],
+    steps: &'a mut Steps,
+    forward: Reached,
+    backward: Reached,
+    /// The places in both rows that are common, in order.
+    common: Vec<(usize, usize)>,
+}
+
+/// How far in the old row one gets with a number of changes, for each difference between the places in the
+/// new and the old one. As large as the search went, which the steps limit.
+#[derive(Default)]
+struct Reached {
+    /// For 0, 1, 2 and so on.
+    up: Vec<Option<usize>>,
+    /// For -1, -2 and so on.
+    down: Vec<Option<usize>>,
+}
+
+impl Reached {
+    fn at(&mut self, diagonal: isize) -> &mut Option<usize> {
+        let (row, at) = match usize::try_from(diagonal) {
+            Ok(at) => (&mut self.up, at),
+            Err(_) => (&mut self.down, diagonal.unsigned_abs() - 1),
+        };
+        if row.len() <= at {
+            row.resize(at + 1, None);
+        }
+        &mut row[at]
+    }
+
+    fn clear(&mut self) {
+        self.up.clear();
+        self.down.clear();
+    }
+}
+
+impl Search<'_> {
+    /// Finds what is common to two parts. It calls itself for halves of the changes, so never deeply.
+    fn run(&mut self, mut old: Range<usize>, mut new: Range<usize>) -> Option<()> {
+        while !old.is_empty() && !new.is_empty() && self.old[old.start] == self.new[new.start] {
+            self.common.push((old.start, new.start));
+            (old.start, new.start) = (old.start + 1, new.start + 1);
+        }
+        let mut end = 0;
+        while end < old.len().min(new.len())
+            && self.old[old.end - 1 - end] == self.new[new.end - 1 - end]
+        {
+            end += 1;
+        }
+        self.steps.take(count(end) + 1)?;
+        (old.end, new.end) = (old.end - end, new.end - end);
+        if !old.is_empty() && !new.is_empty() {
+            let (middle_old, middle_new) = self.middle(&old, &new)?;
+            self.run(old.start..middle_old.start, new.start..middle_new.start)?;
+            self.common
+                .extend(middle_old.clone().zip(middle_new.clone()));
+            self.run(middle_old.end..old.end, middle_new.end..new.end)?;
+        }
+        self.common.extend((old.end..old.end + end).zip(new.end..));
+        Some(())
+    }
+
+    /// The common part, perhaps an empty one, in the middle of a shortest way through both.
+    fn middle(
+        &mut self,
+        old: &Range<usize>,
+        new: &Range<usize>,
+    ) -> Option<(Range<usize>, Range<usize>)> {
+        let (old_len, new_len) = (old.len().cast_signed(), new.len().cast_signed());
+        let delta = old_len - new_len;
+        let is_odd = delta % 2 != 0;
+        self.forward.clear();
+        self.backward.clear();
+        *self.forward.at(1) = Some(0);
+        *self.backward.at(1) = Some(0);
+        for changes in 0.. {
+            // Beyond these, one of the rows has ended.
+            let lowest = -changes + 2 * (changes - new_len).max(0);
+            let highest = changes - 2 * (changes - old_len).max(0);
+            for is_forward in [true, false] {
+                for diagonal in (lowest..=highest).step_by(2) {
+                    self.steps.take(1)?;
+                    let (this, other) = match is_forward {
+                        true => (&mut self.forward, &mut self.backward),
+                        false => (&mut self.backward, &mut self.forward),
+                    };
+                    let place = |at: usize| usize::try_from(at.cast_signed() - diagonal).ok();
+                    let removed = this
+                        .at(diagonal - 1)
+                        .map(|at| at + 1)
+                        .filter(|at| *at <= old.len());
+                    let added = this
+                        .at(diagonal + 1)
+                        .filter(|at| place(*at).is_some_and(|at| at <= new.len()));
+                    let Some(start) = removed.max(added) else {
+                        *this.at(diagonal) = None;
+                        continue;
+                    };
+                    let new_start = place(start)?;
+                    let is_same = |by: &usize| match is_forward {
+                        true => {
+                            self.old[old.start + start + by] == self.new[new.start + new_start + by]
+                        }
+                        false => {
+                            self.old[old.end - 1 - start - by]
+                                == self.new[new.end - 1 - new_start - by]
+                        }
+                    };
+                    let room = (old.len() - start).min(new.len() - new_start);
+                    let same = (0..room).take_while(is_same).count();
+                    self.steps.take(count(same))?;
+                    *this.at(diagonal) = Some(start + same);
+
+                    let across = delta - diagonal;
+                    let reach = changes - isize::from(is_forward);
+                    let meets = is_odd == is_forward
+                        && across.abs() <= reach
+                        && other
+                            .at(across)
+                            .is_some_and(|at| at + start + same >= old.len());
+                    if meets {
+                        let part = |row: &Range<usize>, start: usize| match is_forward {
+                            true => row.start + start..row.start + start + same,
+                            false => row.end - start - same..row.end - start,
+                        };
+                        return Some((part(old, start), part(new, new_start)));
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
 /// One line of an article: a title, paragraph, heading, list item, caption, cell or row of code.
 #[derive(PartialEq)]
-struct Line<'a> {
+struct Source<'a> {
     text: Text<'a>,
+    kind: LineKind,
     /// Whether it is a paragraph or caption by itself, which a site also uses for dates and counters.
     can_count: bool,
 }
@@ -52,56 +813,65 @@ enum Text<'a> {
     Code(&'a str),
 }
 
-fn lines<'a>(words: Words<'a>) -> Vec<Line<'a>> {
+fn lines<'a>(words: Words<'a>) -> Vec<Source<'a>> {
     let mut lines = vec![];
-    lines.extend(words.title.map(|title| Line {
+    lines.extend(words.title.map(|title| Source {
         text: Text::Title(title),
+        kind: LineKind::Title,
         can_count: false,
     }));
-    push_lines(words.blocks, false, &mut lines);
+    push_lines(words.blocks, LineKind::Paragraph, &mut lines);
     lines
 }
 
-fn push_lines<'a>(blocks: &'a [Block], is_inside: bool, lines: &mut Vec<Line<'a>>) {
+/// `kind` is that of the paragraphs, which a list or a quote around them gives.
+fn push_lines<'a>(blocks: &'a [Block], kind: LineKind, lines: &mut Vec<Source<'a>>) {
     for block in blocks {
-        let mut push = |text, can_count| {
+        let mut push = |text, kind, can_count| {
             let text = Text::Inlines(text);
-            lines.push(Line { text, can_count });
+            lines.push(Source {
+                text,
+                kind,
+                can_count,
+            });
         };
         match &block.kind {
-            BlockKind::Paragraph { text } => push(text, !is_inside),
-            BlockKind::Image { caption, .. } => push(caption, true),
-            BlockKind::Heading { text, .. } => push(text, false),
+            BlockKind::Paragraph { text } => push(text, kind, kind == LineKind::Paragraph),
+            BlockKind::Image { caption, .. } => push(caption, LineKind::Caption, true),
+            BlockKind::Heading { level, text } => push(text, LineKind::Heading(*level), false),
             BlockKind::Table { rows } => {
                 rows.iter()
                     .flatten()
-                    .for_each(|cell| push(&cell.text, false));
+                    .for_each(|cell| push(&cell.text, LineKind::Cell, false));
             }
-            BlockKind::Code { text, .. } => lines.extend(text.lines().map(|row| Line {
+            BlockKind::Code { text, .. } => lines.extend(text.lines().map(|row| Source {
                 text: Text::Code(row),
+                kind: LineKind::Code,
                 can_count: false,
             })),
             BlockKind::List { items, .. } => {
-                items.iter().for_each(|item| push_lines(item, true, lines));
+                items
+                    .iter()
+                    .for_each(|item| push_lines(item, LineKind::Item, lines));
             }
-            BlockKind::Quote { blocks } => push_lines(blocks, true, lines),
+            BlockKind::Quote { blocks } => push_lines(blocks, LineKind::Quote, lines),
             BlockKind::Collapsible { summary, blocks } => {
-                push(summary, false);
-                push_lines(blocks, is_inside, lines);
+                push(summary, kind, false);
+                push_lines(blocks, kind, lines);
             }
             BlockKind::Divider | BlockKind::Video { .. } | BlockKind::Audio { .. } => {}
         }
     }
 }
 
-impl Line<'_> {
+impl Source<'_> {
     /// Its words as they are compared, with a space between them. `None` without any.
     fn words(&self) -> Option<String> {
         let words = match self.text {
             Text::Title(title) => normal(title),
             Text::Inlines(text) => normal(&readable(text)),
             // Each mark can matter there.
-            Text::Code(row) => row.split_whitespace().collect::<Vec<_>>().join(" "),
+            Text::Code(row) => spaced_once(row),
         };
         (!words.is_empty()).then_some(words)
     }
@@ -142,13 +912,16 @@ fn is_only_links(text: &[Inline]) -> bool {
 fn is_counter(line: &str) -> bool {
     // Thai and Lao end no sentence with a mark.
     let has_no_ends = |c| matches!(c, '\u{e00}'..='\u{eff}');
-    // Also of Armenian, Ethiopic, Khmer and Burmese.
-    let is_end = |c| ENDS.contains(&c) || matches!(c, '…' | '։' | '።' | '។' | '။');
     let end = line.trim_end_matches(|c: char| !c.is_alphanumeric()).len();
     line.trim().chars().nth(MAX_COUNTER).is_none()
         && line.contains(char::is_numeric)
         && !line.contains(has_no_ends)
         && !line[end..].contains(is_end)
+}
+
+/// Whether a character ends a sentence, also in Armenian, Ethiopic, Khmer and Burmese.
+fn is_end(c: char) -> bool {
+    ENDS.contains(&c) || matches!(c, '…' | '։' | '።' | '។' | '။')
 }
 
 /// The words of a text in small letters, with one space between them. Japanese and Chinese have no
@@ -562,5 +1335,668 @@ mod tests {
             // Less than a second here. Reading it again for each word or line would take hours.
             assert!(took < Duration::from_secs(10), "{took:?}");
         }
+    }
+
+    fn untitled(blocks: &[Block]) -> Words<'_> {
+        Words {
+            title: None,
+            blocks,
+        }
+    }
+
+    fn compared(old: &[Block], new: &[Block]) -> Comparison {
+        compare(untitled(old), untitled(new))
+    }
+
+    /// A comparison as one can read it: `[-removed-]`, `{+added+}`, and a sign for the kind of line.
+    fn read(comparison: &Comparison) -> Vec<String> {
+        let Comparison::Lines(lines) = comparison else {
+            return vec!["too different".into()];
+        };
+        let line = |line: &Line| {
+            let mut text = match line.kind {
+                LineKind::Title => "= ".to_string(),
+                LineKind::Heading(level) => "#".repeat(level.into()) + " ",
+                LineKind::Paragraph => String::new(),
+                LineKind::Item => "* ".into(),
+                LineKind::Quote => "> ".into(),
+                LineKind::Code => "` ".into(),
+                LineKind::Cell => "| ".into(),
+                LineKind::Caption => "~ ".into(),
+            };
+            for piece in &line.pieces {
+                text += &match piece.how {
+                    How::Same => piece.text.clone(),
+                    How::Removed => format!("[-{}-]", piece.text),
+                    How::Added => format!("{{+{}+}}", piece.text),
+                };
+            }
+            text
+        };
+        lines.iter().map(line).collect()
+    }
+
+    #[track_caller]
+    fn check_read(old: &[Block], new: &[Block], expected: &[&str]) {
+        assert_eq!(read(&compared(old, new)), expected);
+    }
+
+    /// The text of one side: of all pieces but those that are `without`.
+    fn side(comparison: &Comparison, without: How) -> Vec<String> {
+        let Comparison::Lines(lines) = comparison else {
+            panic!("too different");
+        };
+        let text = |line: &Line| {
+            let pieces = line.pieces.iter().filter(|piece| piece.how != without);
+            let text: String = pieces.map(|piece| piece.text.as_str()).collect();
+            text.trim_start().to_string()
+        };
+        lines
+            .iter()
+            .map(text)
+            .filter(|text| !text.is_empty())
+            .collect()
+    }
+
+    /// Numbers that look random and are the same on each run.
+    struct Dice(u64);
+
+    impl Dice {
+        fn roll(&mut self, sides: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            usize::try_from(self.0 >> 33).unwrap() % sides
+        }
+
+        fn shuffle<T>(&mut self, all: &mut [T]) {
+            for at in (1..all.len()).rev() {
+                all.swap(at, self.roll(at + 1));
+            }
+        }
+    }
+
+    /// The most that two rows have in common, in the slow way that is surely right.
+    fn longest_common(a: &[u32], b: &[u32]) -> usize {
+        let mut row = vec![0; b.len() + 1];
+        for x in a {
+            let mut before = 0;
+            for (at, y) in b.iter().enumerate() {
+                let above = row[at + 1];
+                row[at + 1] = if x == y {
+                    before + 1
+                } else {
+                    above.max(row[at])
+                };
+                before = above;
+            }
+        }
+        row[b.len()]
+    }
+
+    #[test]
+    fn equals_the_exact_method() {
+        let mut dice = Dice(7);
+        for _ in 0..3_000 {
+            let letters = 1 + dice.roll(12);
+            let [a, b] = [(); 2].map(|()| {
+                let length = dice.roll(40);
+                let row = (0..length).map(|_| u32::try_from(dice.roll(letters)).unwrap());
+                row.collect::<Vec<_>>()
+            });
+            let hunks = hunks(&a, &b, &mut Steps(MAX_STEPS)).expect("enough steps");
+            let (mut old, mut new, mut common) = (0, 0, 0);
+            for hunk in hunks.iter().chain([&Hunk {
+                old: a.len()..a.len(),
+                new: b.len()..b.len(),
+            }]) {
+                assert_eq!(
+                    a[old..hunk.old.start],
+                    b[new..hunk.new.start],
+                    "{a:?} {b:?}"
+                );
+                common += hunk.old.start - old;
+                (old, new) = (hunk.old.end, hunk.new.end);
+            }
+            assert_eq!(common, longest_common(&a, &b), "{a:?} {b:?}");
+        }
+    }
+
+    #[test]
+    fn a_changed_word_is_found_in_its_paragraph() {
+        let same = || paragraph("The keeper was not asked.");
+        check_read(
+            &[
+                same(),
+                paragraph("The fire killed 12 people in Valparaíso, officials said."),
+                same(),
+            ],
+            &[
+                same(),
+                paragraph("The fire killed 15 people in Valparaíso, officials said."),
+                same(),
+            ],
+            &[
+                "The keeper was not asked.",
+                "The fire killed[- 12-]{+ 15+} people in Valparaíso, officials said.",
+                "The keeper was not asked.",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_softened_sentence_shows_the_new_words() {
+        for (old, new, expected) in [
+            (
+                "El ministro mintió al Congreso sobre el contrato.",
+                "El ministro habría dado datos inexactos al Congreso sobre el contrato.",
+                "El ministro[- mintió-]{+ habría dado datos inexactos+} al Congreso sobre el contrato.",
+            ),
+            (
+                "O governo vai fechar a escola da vila em março.",
+                "O governo pode fechar a escola da vila em abril, segundo fontes.",
+                "O governo[- vai-]{+ pode+} fechar a escola da vila em[- março-]{+ abril, segundo fontes+}.",
+            ),
+            (
+                "¿Volverá la luz al faro? ¡Nadie lo sabe!",
+                "¿Volverá la luz al puerto? ¡Nadie lo sabe!",
+                "¿Volverá la luz al[- faro-]{+ puerto+}? ¡Nadie lo sabe!",
+            ),
+            // Without its first word, the rest keeps its space.
+            (
+                "At least 12 people died there.",
+                "12 people died there.",
+                "[-At least-] 12 people died there.",
+            ),
+            (
+                "Two people died there.",
+                "Ten people died there.",
+                "[-Two-]{+ Ten+} people died there.",
+            ),
+        ] {
+            check_read(&[paragraph(old)], &[paragraph(new)], &[expected]);
+        }
+    }
+
+    /// The new sentence begins as the next one does.
+    #[test]
+    fn a_new_sentence_is_shown_as_one() {
+        check_read(
+            &[paragraph("The council voted. The keeper was not asked.")],
+            &[paragraph(
+                "The council voted. The mayor stayed away. The keeper was not asked.",
+            )],
+            &["The council voted.{+ The mayor stayed away.+} The keeper was not asked."],
+        );
+    }
+
+    #[test]
+    fn a_sentence_can_end_in_quotes() {
+        check_read(
+            &[paragraph("The mayor said “no.” The keeper was not asked.")],
+            &[paragraph(
+                "The mayor said “no.” The council left. The keeper was not asked.",
+            )],
+            &["The mayor said “no.”{+ The council left.+} The keeper was not asked."],
+        );
+    }
+
+    #[test]
+    fn a_changed_phrase_reads_as_one() {
+        check_read(
+            &[paragraph(
+                "The mayor praised the big lamp of the old harbour on Monday.",
+            )],
+            &[paragraph(
+                "The mayor praised the red boat of the new bridge on Monday.",
+            )],
+            &[
+                "The mayor praised the[- big lamp of the old harbour-]{+ red boat of the new bridge+} on Monday.",
+            ],
+        );
+    }
+
+    /// Two sentences that changed stay two changes.
+    #[test]
+    fn a_phrase_ends_with_its_sentence() {
+        check_read(
+            &[paragraph(
+                "Vão fechar a escola da vila em março. Os pais não foram ouvidos.",
+            )],
+            &[paragraph(
+                "Vão fechar a escola da vila até abril. Os pais serão ouvidos em janeiro.",
+            )],
+            &[
+                "Vão fechar a escola da vila[- em março-]{+ até abril+}. Os pais[- não foram ouvidos-]{+ serão ouvidos em janeiro+}.",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_removed_paragraph_and_a_renamed_heading_are_shown_whole() {
+        let [one, two, three] = [
+            "The council voted.",
+            "The mayor owns shares in the firm.",
+            "The keeper was not asked.",
+        ]
+        .map(paragraph);
+        check_read(
+            &[heading("Who is to blame"), one.clone(), two, three.clone()],
+            &[heading("What we know"), one, three],
+            &[
+                "## [-Who is to blame-]",
+                "## {+What we know+}",
+                "The council voted.",
+                "[-The mayor owns shares in the firm.-]",
+                "The keeper was not asked.",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_moved_paragraph_is_removed_and_added() {
+        let [one, two, three] = ["Flour, 500 g", "Water, 350 ml", "Salt, 10 g"];
+        check_read(
+            &[list(&[one, two, three])],
+            &[list(&[three, one, two])],
+            &[
+                "* {+Salt, 10 g+}",
+                "* Flour, 500 g",
+                "* Water, 350 ml",
+                "* [-Salt, 10 g-]",
+            ],
+        );
+    }
+
+    #[test]
+    fn lines_of_other_kinds_are_not_paired() {
+        let same = || paragraph("The keeper was not asked.");
+        check_read(
+            &[same(), quote("The lamp of the harbour is old.")],
+            &[same(), paragraph("The lamp of the harbour is new.")],
+            &[
+                "The keeper was not asked.",
+                "> [-The lamp of the harbour is old.-]",
+                "{+The lamp of the harbour is new.+}",
+            ],
+        );
+        // Without a change of words, only the look changed.
+        check_read(
+            &[heading("The vote")],
+            &[paragraph("The vote")],
+            &["The vote"],
+        );
+    }
+
+    #[test]
+    fn each_line_has_its_kind() {
+        let blocks = [
+            heading("Heading"),
+            paragraph("Paragraph"),
+            list(&["Item"]),
+            quote("Quote"),
+            code("if a {\n\tb();\n}"),
+            table(&["Cell"]),
+            image("https://a.example/x.png", "Caption"),
+        ];
+        let words = Words {
+            title: Some("Title"),
+            blocks: &blocks,
+        };
+        assert_eq!(
+            read(&compare(words, words)),
+            [
+                "= Title",
+                "## Heading",
+                "Paragraph",
+                "* Item",
+                "> Quote",
+                "` if a {",
+                "`     b();",
+                "` }",
+                "| Cell",
+                "~ Caption",
+            ]
+        );
+    }
+
+    #[test]
+    fn code_shows_each_sign() {
+        check_read(
+            &[code("let limit = 10;\nif ready {\n    go(limit);\n}")],
+            &[code("let limit = 100;\nif !ready {\n\tgo(limit);\n}")],
+            &[
+                "` let limit =[- 10-]{+ 100+};",
+                "` if[- ready-]{+ !ready+} {",
+                "`     go(limit);",
+                "` }",
+            ],
+        );
+    }
+
+    #[test]
+    fn languages_without_spaces_and_from_the_right_can_be_read() {
+        for (old, new, expected) in [
+            (
+                "地震による死者は12人です。",
+                "地震による死者は15人です。",
+                "地震による死者は[-12-]{+15+}人です。",
+            ),
+            (
+                "市长昨天承认收了钱。",
+                "市长昨天否认收了钱。",
+                "市长昨天[-承-]{+否+}认收了钱。",
+            ),
+            (
+                "死者は12人です。",
+                "昨日、死者は12人です。",
+                "{+昨日、+}死者は12人です。",
+            ),
+            (
+                "قال الوزير إن 12 شخصا قتلوا في الحريق.",
+                "قال الوزير إن 15 شخصا قتلوا في الحريق.",
+                "قال الوزير إن[- 12-]{+ 15+} شخصا قتلوا في الحريق.",
+            ),
+            (
+                "มีผู้เสียชีวิต 12 คนในเหตุไฟไหม้",
+                "มีผู้เสียชีวิต 15 คนในเหตุไฟไหม้",
+                "มีผู้เสียชีวิต[- 12-]{+ 15+} คนในเหตุไฟไหม้",
+            ),
+        ] {
+            check_read(&[paragraph(old)], &[paragraph(new)], &[expected]);
+        }
+        // Texts about something else share many letters. They are not cut into them.
+        for (old, new) in [
+            (
+                "ประภาคารกลับมาส่องแสงอีกครั้ง",
+                "นายกเทศมนตรีไม่ยอมตอบคำถามของนักข่าว",
+            ),
+            (
+                "灯台の光が港に戻ると市は言った。",
+                "この本は子供のために書かれたものです。",
+            ),
+        ] {
+            let same = || paragraph("The keeper was not asked.");
+            check_read(
+                &[same(), paragraph(old)],
+                &[same(), paragraph(new)],
+                &[
+                    "The keeper was not asked.",
+                    &format!("[-{old}-]"),
+                    &format!("{{+{new}+}}"),
+                ],
+            );
+        }
+    }
+
+    /// As for `is_new_version`: they would hide what the site really changed.
+    #[test]
+    fn other_quotes_and_spaces_are_no_change_of_words() {
+        check_read(
+            &[paragraph("The \"keeper's\"  lamp cost $5.")],
+            &[paragraph("The “keeper’s” lamp cost\n$7.")],
+            &["The “keeper’s” lamp cost $[-5-]{+7+}."],
+        );
+    }
+
+    #[test]
+    fn both_texts_can_be_put_together_again() {
+        let words = [
+            "The",
+            "keeper",
+            "said",
+            "no",
+            "lamp",
+            "12",
+            "¿qué?",
+            "灯台",
+            "ไฟ",
+            "well-known",
+            "(old)",
+            "a.b",
+            "é",
+            "🙂",
+        ];
+        let mut dice = Dice(11);
+        for _ in 0..500 {
+            let old: Vec<Vec<&str>> = (0..1 + dice.roll(6))
+                .map(|_| {
+                    (0..1 + dice.roll(12))
+                        .map(|_| words[dice.roll(words.len())])
+                        .collect()
+                })
+                .collect();
+            let mut new = old.clone();
+            for _ in 0..dice.roll(4) {
+                let line = dice.roll(new.len());
+                let at = dice.roll(new[line].len());
+                match dice.roll(4) {
+                    0 => new[line][at] = words[dice.roll(words.len())],
+                    1 => new[line].insert(at, words[dice.roll(words.len())]),
+                    2 if new[line].len() > 1 => drop(new[line].remove(at)),
+                    _ => new.push(vec!["Another", "line"]),
+                }
+            }
+            let [old, new] =
+                [old, new].map(|lines| lines.iter().map(|line| line.join(" ")).collect::<Vec<_>>());
+            let blocks =
+                |lines: &[String]| lines.iter().map(|line| paragraph(line)).collect::<Vec<_>>();
+            let (before, after) = (blocks(&old), blocks(&new));
+            let comparison = compared(&before, &after);
+            if comparison == Comparison::TooDifferent {
+                continue;
+            }
+            let is_shown = !side(&comparison, How::Same).is_empty();
+            let is_new = is_new_version(untitled(&before), untitled(&after));
+            assert!(is_shown || !is_new, "{old:?} {new:?}");
+            // A space between Chinese or Japanese signs says nothing.
+            let plain = |lines: Vec<String>| {
+                lines
+                    .iter()
+                    .map(|line| line.replace(" 灯台", "灯台"))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(plain(side(&comparison, How::Added)), plain(old));
+            assert_eq!(plain(side(&comparison, How::Removed)), plain(new));
+        }
+    }
+
+    #[test]
+    fn little_in_common_is_said() {
+        let story = |words: &str| {
+            let line = |at| paragraph(&format!("{words} {at} {words}."));
+            let mut lines = vec![paragraph("Read more")];
+            lines.extend((0..20).map(line));
+            lines
+        };
+        let (old, new) = (story("harbour lamp keeper"), story("recipe bread oven"));
+        assert_eq!(compared(&old, &new), Comparison::TooDifferent);
+        // A cut or longer text is not another one.
+        for (old, new) in [
+            (&old[..], &old[..2]),
+            (&old[..2], &old[..]),
+            (&old[..], &[][..]),
+        ] {
+            assert_ne!(compared(old, new), Comparison::TooDifferent);
+        }
+    }
+
+    #[test]
+    fn pieces_are_plain_text() {
+        let old =
+            "<b>The</b> \u{202e}lamp\u{0} of\u{7} the \u{2066}harbour\u{2069} cost\u{1b}[31m $5.";
+        let new =
+            "<b>The</b> \u{202d}lamp\u{0} of\u{7} the \u{200f}harbour cost\u{1b}[31m $7\u{202e}.";
+        let rows = |sign: &str| code(&format!("a\t=\u{202e} 1{sign}\r\n\u{2067}\n"));
+        let title = |words| Words {
+            title: Some(words),
+            blocks: &[],
+        };
+        let texts = [
+            compared(&[paragraph(old), rows("")], &[paragraph(new), rows("0")]),
+            compare(title(old), title(new)),
+        ];
+        assert_eq!(
+            read(&texts[0]),
+            [
+                "<b>The</b> lamp of the harbour cost[31m $[-5-]{+7+}.",
+                "` a    =[- 1-]{+ 10+}"
+            ]
+        );
+        for text in texts.iter().flat_map(read) {
+            assert!(
+                !text.contains(|c: char| c.is_control() || is_hidden(c)),
+                "{text:?}"
+            );
+        }
+        // Persian and some emoji need this one.
+        check_read(
+            &[paragraph("می\u{200c}خواهم")],
+            &[paragraph("می\u{200c}خواهم")],
+            &["می\u{200c}خواهم"],
+        );
+    }
+
+    /// Compares, and gives the steps that it took. Fails when it takes far too long.
+    fn measured(old: &[Block], new: &[Block]) -> (Comparison, u64) {
+        let mut steps = Steps(MAX_STEPS);
+        let start = ThreadTime::now();
+        let comparison = compare_within(untitled(old), untitled(new), &mut steps);
+        let took = start.elapsed();
+        // About a second here. Without a limit, some of these would take minutes.
+        assert!(took < Duration::from_secs(30), "{took:?}");
+        (comparison, MAX_STEPS - steps.0)
+    }
+
+    /// Lines of words from `from` on, each of them another one.
+    fn numbered(lines: usize, words: usize, from: usize) -> Vec<Block> {
+        let line = |line| {
+            let words = (0..words).map(|word| format!("w{}", from + line * words + word));
+            paragraph(&words.collect::<Vec<_>>().join(" "))
+        };
+        (0..lines).map(line).collect()
+    }
+
+    /// The four pairs of the plan.
+    #[test]
+    fn hostile_pairs_with_other_words_take_few_steps() {
+        for (lines, words) in [(2_000, 400), (50_000, 12), (400, 2_000), (1, 800_000)] {
+            let (old, new) = (
+                numbered(lines, words, 0),
+                numbered(lines, words, 10_000_000),
+            );
+            let (comparison, steps) = measured(&old, &new);
+            assert_eq!(comparison, Comparison::TooDifferent, "{lines} of {words}");
+            // To compare any two of them is seen to be too much before it begins.
+            assert!(steps < 100_000, "{lines} of {words}: {steps}");
+        }
+    }
+
+    /// The words are the same, so each line looks like the others.
+    #[test]
+    fn hostile_pairs_with_the_same_words_end() {
+        let mut dice = Dice(3);
+        for (lines, words) in [(19_999, 12), (40, 2_000), (1, 100_000)] {
+            let mut shuffled = |lines, words| {
+                let line = |_| {
+                    let mut line: Vec<_> = (0..words).map(|word| format!("w{word}")).collect();
+                    dice.shuffle(&mut line);
+                    paragraph(&line.join(" "))
+                };
+                (0..lines).map(line).collect::<Vec<_>>()
+            };
+            let (old, new) = (shuffled(lines, words), shuffled(lines, words));
+            measured(&old, &new);
+        }
+        // Lines in another order.
+        let old = numbered(19_999, 3, 0);
+        let mut new = old.clone();
+        dice.shuffle(&mut new);
+        let (comparison, _) = measured(&old, &new);
+        assert_eq!(comparison, Comparison::TooDifferent);
+    }
+
+    #[test]
+    fn without_steps_the_rest_is_shown_whole() {
+        let mut dice = Dice(5);
+        let mut words: Vec<_> = (0..20_000).map(|word| format!("w{word}")).collect();
+        let before = paragraph(&words.join(" "));
+        dice.shuffle(&mut words);
+        let after = paragraph(&words.join(" "));
+        let same = paragraph("The council voted. ".repeat(20_000).trim_end());
+        let (old, new) = (
+            paragraph("It cost 5 pesos then."),
+            paragraph("It cost 7 pesos then."),
+        );
+        let (comparison, _) = measured(&[before, same.clone(), old], &[after, same, new]);
+        let lines = read(&comparison);
+        assert_eq!(lines.len(), 5);
+        assert!(lines[0].starts_with("[-w0 w1 ") && lines[1].starts_with("{+w"));
+        assert_eq!(
+            lines[3..],
+            ["[-It cost 5 pesos then.-]", "{+It cost 7 pesos then.+}"]
+        );
+    }
+
+    #[test]
+    fn a_real_article_takes_few_steps() {
+        let article = |changed: bool| {
+            let line = |line: usize| {
+                let word = |word: usize| match changed && word == 20 {
+                    true => "changed".to_string(),
+                    false => format!("word{}", (line * 31 + word * 7) % 900),
+                };
+                paragraph(&(0..50).map(word).collect::<Vec<_>>().join(" "))
+            };
+            (0..40).map(line).collect::<Vec<_>>()
+        };
+        let (comparison, steps) = measured(&article(false), &article(true));
+        let lines = read(&comparison);
+        assert_eq!(lines.len(), 40);
+        assert!(lines.iter().all(|line| line.contains("{+ changed+}")));
+        assert!(steps < MAX_STEPS / 10, "{steps}");
+    }
+
+    #[test]
+    fn at_most_20000_pieces() {
+        let count = |comparison: &Comparison| match comparison {
+            Comparison::Lines(lines) => lines.iter().map(|line| line.pieces.len()).sum::<usize>(),
+            Comparison::TooDifferent => 0,
+        };
+        // Each line has four pieces and more, until there is no more room.
+        let line = |line: usize, change: &str| {
+            let words = (0..8).map(|word| format!("keeper{line}of{word} {change}{word}"));
+            paragraph(&words.collect::<Vec<_>>().join(" "))
+        };
+        let text = |change| {
+            (0..1_500)
+                .flat_map(|at| [line(at, change), paragraph(&format!("Same {at}."))])
+                .collect::<Vec<_>>()
+        };
+        let comparison = compared(&text("a"), &text("b"));
+        let pieces = count(&comparison);
+        assert!((MAX_PIECES - 30..=MAX_PIECES).contains(&pieces), "{pieces}");
+        let lines = read(&comparison);
+        assert!(lines[0].contains("[-") && lines[0].contains("{+"));
+        assert!(
+            lines[lines.len() - 3].starts_with("[-keeper1499of0 a0 keeper1499of1"),
+            "{}",
+            lines[lines.len() - 3]
+        );
+        // More lines than that cannot be shown at all.
+        let rows = |rows: usize| [code(&"row\n".repeat(rows))];
+        assert_eq!(
+            count(&compared(&rows(MAX_PIECES), &rows(MAX_PIECES))),
+            MAX_PIECES
+        );
+        assert_eq!(
+            compared(&rows(MAX_PIECES + 1), &rows(1)),
+            Comparison::TooDifferent
+        );
+        assert_eq!(
+            compared(&rows(1), &rows(MAX_PIECES + 1)),
+            Comparison::TooDifferent
+        );
     }
 }
