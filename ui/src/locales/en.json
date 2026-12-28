@@ -485,25 +485,22 @@
   },
   "starter": {
     "title": "Or start with what you like to read",
-    "text": "feedstone adds a few good feeds for each topic. You can remove any of them later.",
+    "text": "feedstone adds a few good feeds for each topic, and asks them for articles only after you press Start. You can remove any of them later.",
     "languages": "Languages you read",
-    "topics_title": "Topics",
-    "topics": {
-      "programming": "Programming",
-      "web": "Web development",
-      "ai": "Artificial intelligence",
-      "security": "Security",
-      "linux": "Linux",
-      "tech_news": "Technology news",
-      "science": "Science",
-      "space": "Space"
+    "reads": {
+      "en": "English",
+      "es": "Español",
+      "pt": "Português"
     },
+    "topics_title": "Topics",
     "feeds_one": "{{count, number}} feed",
     "feeds_other": "{{count, number}} feeds",
     "none": "None in these languages",
+    "choose": "Choose a topic",
+    "chosen_one": "{{count, number}} feed chosen",
+    "chosen_other": "{{count, number}} feeds chosen",
     "start": "Start",
-    "started_one": "{{count, number}} feed was added. Its articles are on their way.",
-    "started_other": "{{count, number}} feeds were added. Their articles are on their way.",
+    "see_all": "See all feeds",
     "loading": "Loading the topics",
     "load_failed": "The topics could not be loaded. Try again, or paste an address above.",
     "failed": "The feeds could not be added. Try again."

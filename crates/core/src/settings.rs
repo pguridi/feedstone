@@ -92,7 +92,7 @@ pub enum Language {
     Pt,
 }
 
-/// A language in which the starter lists have feeds.
+/// A language in which the catalogue has feeds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]

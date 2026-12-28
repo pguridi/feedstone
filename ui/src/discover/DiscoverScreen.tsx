@@ -6,7 +6,7 @@ import { LoadFailed } from "@/components/LoadFailed";
 import { ScreenBody } from "@/components/ScreenBody";
 import { SearchInput } from "@/components/SearchInput";
 import { Button } from "@/components/ui/button";
-import type { CatalogueFeed, Suggestion } from "../api";
+import type { CatalogueFeed, ReadingLanguage, Suggestion } from "../api";
 import type { Commands } from "../commands/commands";
 import { shorten, shortName } from "../feeds/name";
 import type { TreeSource } from "../folders/Tree";
@@ -23,8 +23,10 @@ import { useCatalogue } from "./useCatalogue";
 const none: Entry[] = [];
 
 /** The feeds that come with the app, by topic. Only "Latest articles" and following ask a site. */
-export function DiscoverScreen({ place, tree, commands, onStored }: {
+export function DiscoverScreen({ place, startLanguages, tree, commands, onStored }: {
   place: Place;
+  /** The languages that were chosen at the first start and are not stored yet. */
+  startLanguages: ReadingLanguage[] | null;
   tree: TreeSource;
   commands: Commands;
   /** Feeds were followed or removed. */
@@ -35,7 +37,7 @@ export function DiscoverScreen({ place, tree, commands, onStored }: {
   const [view, setView] = useState(place.view);
   useEffect(() => place.keepView(view), [place, view]);
   /** For this visit only. */
-  const { languages, toggle } = useReadingLanguages();
+  const { languages, toggle } = useReadingLanguages(useState(startLanguages?.length ? startLanguages : null));
   /** Those of when the list was opened, so that one that is followed stays in its place. */
   const [suggestions, setSuggestions] = useState<Suggestion[] | null>(null);
   if (catalogue && !suggestions) setSuggestions(catalogue.suggestions);
