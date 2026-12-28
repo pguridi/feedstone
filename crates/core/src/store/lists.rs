@@ -407,17 +407,19 @@ mod tests {
     #[test]
     fn a_moment_is_never_a_whole_microsecond() {
         let store = TestStore::new();
-        let mut conn = store.conn();
+        let conn = store.conn();
         conn.pragma_update(None, "foreign_keys", false).unwrap();
         let now = "2026-12-28T10:00:00.123456Z".parse().unwrap();
-        let tx = conn.transaction().unwrap();
-        for _ in 0..1_100 {
-            let at = unused_moment(&tx, now).unwrap();
-            assert_ne!(at.subsec_nanosecond() % 1_000, 0, "{at}");
-            let sql = "INSERT INTO item_state (id, article_id, done_at, updated_at, device_id)
-                VALUES (?1, ?1, ?2, ?2, x'')";
-            tx.execute(sql, params![Id(Uuid::now_v7()), Time(at)])
-                .unwrap();
-        }
+        // All that are left before the next one.
+        conn.execute_batch(
+            "INSERT INTO item_state (id, article_id, done_at, updated_at, device_id)
+             WITH RECURSIVE n (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM n WHERE n < 999)
+             SELECT CAST(printf('%016d', n) AS BLOB), CAST(printf('%016d', n) AS BLOB),
+                 printf('2026-12-28T10:00:00.123456%03dZ', n), '', x''
+             FROM n;",
+        )
+        .unwrap();
+        let at = unused_moment(&conn, now).unwrap();
+        assert_eq!(at.subsec_nanosecond(), 123_457_001);
     }
 }
