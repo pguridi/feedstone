@@ -15,6 +15,7 @@ pub(crate) mod words;
 
 pub use dom_smoothie::dom_query::{Document, NodeId};
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 pub enum ExtractError {
@@ -53,4 +54,11 @@ pub fn parse_page(html: &str) -> Result<Document, ExtractError> {
         deleted.rename("span");
     }
     Ok(doc)
+}
+
+/// What the relative links of a page start from. `url` is the page's address.
+pub(crate) fn link_base(doc: &Document, url: &Url) -> Url {
+    let written = doc.select_single("base[href]").attr("href");
+    let written = written.and_then(|link| metadata::web_link(url, &link));
+    written.unwrap_or_else(|| url.clone())
 }

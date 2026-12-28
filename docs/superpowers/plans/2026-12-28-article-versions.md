@@ -1,0 +1,476 @@
+# Earlier Versions of an Article: Design and Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Status:** approved by the owner on 2026-12-28, with all six recommendations. The additions to `docs/security.md` are not approved yet. Work starts when what "Order and ownership" names is in `develop`.
+
+**Goal:** When a site changes or cuts an article, the text from before stays. The reader says that there was an update, shows what changed, and switches between the versions.
+
+**Architecture:** `article_content` goes on holding the one text that is shown. Every other text of the article, earlier or newer, is a row in a new table, whole and compressed. So lists, search, merging and pictures read what they read today. A new text either takes the place of the shown one or waits beside it. Two texts are compared in core, as plain words, with a fixed number of steps.
+
+**Tech Stack:** as in 1d. New in core: `flate2` (MIT or Apache-2.0), which `desktop` uses already. No crate for the comparison: see "Comparing".
+
+**Spec:** `docs/superpowers/specs/2026-12-27-feedstone-v1-design.md` sections 6, 7, 8 and 11, and `docs/security.md`.
+
+**Mockup:** one HTML page with two variants and 16 screenshots, with the coordinator, who gives them to Task 6. They are not in the repository.
+
+**Parts:** A, Tasks 1 and 2, only keeps the texts. It is small and should land soon, because a text that is replaced before it is lost for good. B, Tasks 3 to 7, shows them.
+
+**Not here:**
+- Looking for new versions. feedstone notices a change only in what it fetches anyway: the feed at each refresh, and a page when the article is opened and its entry has changed. A site that corrects a page and not its feed goes unnoticed.
+- Comparing pictures, links, authors and dates. Old versions show them, the comparison has only words.
+- Versions in the search, in exports, and in lists of their own.
+
+## Decided by the owner
+
+On 2026-12-28: earlier versions of an article are kept when a newer one changes or removes text. One can see that there were updates, see the differences, and switch between the versions.
+
+## Questions for the owner, all answered as recommended
+
+1. **Should a saved article go on showing the text that you saved?** A quiet line says that there is a newer one, with "Show the newest". *Recommended: yes.* Today a correction of the site's own replaces a saved text, if it is at least half as long.
+2. **If the newest text of an article that is not saved has lost more than half, should the fuller one stay in place, with a line that says so?** *Recommended: yes.* Such a text is mostly a cut feed or a login page.
+3. **Where are the versions?** A: one line under the date, "Text updated 28 December, 14:10. See what changed. 3 versions". B: a button "3 versions" at the top, always in the same place. *Recommended: A.* It says when, it stands where one starts to read, and it is not there for the many articles that never changed.
+4. **How much is kept?** *Recommended:* for each article the first text, all that you read or saved, and up to 30 others or 3 MB. Above that, those that followed each other fastest go first.
+5. **Do versions stay as long as the article, also when the site took a text back on purpose?** *Recommended: yes*, on this computer only.
+6. **Should an article that changed come back to Home, or get a mark in the lists?** *Recommended: no.* Done stays done and read stays read. The line in the reader is enough.
+
+## What was measured
+
+On 2026-12-28, with feedstone's own parser and blocks: 48 starter feeds and 32 others, mostly news. 78 could be read. Pairs a day and a week apart are copies from the Wayback Machine, which has only some feeds. The rule is that of "What counts as a change".
+
+**How often texts change**
+
+| Between two copies | Entries in both | Any difference | A new version |
+|---|---|---|---|
+| 2 minutes, 78 feeds | 3,373 | 5 | 4 |
+| about 10 minutes, 78 feeds | 3,311 | 33 | 12 (0.4%) |
+| a day, 18 starter feeds | 153 | 7 | 1 |
+| a day, 12 news feeds | 126 | 10 | 4 (3%) |
+| a week, 17 starter feeds | 116 | 0 | 0 |
+| under a day, 72 pages of the test set | 72 | 10 | 6 (8%) |
+
+- Blogs hardly change. News do, in the first hours. Most changes are small: a median of 2 to 3% of the words, and often only the title.
+- **No text lost half of its words** in any pair. Cut texts are rare, so what happens to them is tested with made-up ones.
+- 18 of 20 entries of Hacker News "changed" in 7 minutes, only in points and comments. Without the rule they would be the most frequent versions.
+- 198 entries give a date of publishing and one of changing. 97 were changed more than 2 minutes later, half of those after more than 8 hours. That comes from only 10 feeds.
+
+**Size and time**
+
+| | |
+|---|---|
+| 100,000 articles today | 1,093 MB |
+| One earlier version for **every** article, whole | + 757 MB |
+| The same, compressed | **+ 275 MB** |
+| For 3 to 50 changed articles of 100 | + 8 to 140 MB |
+| Six changed pages: whole / compressed / only the paragraphs that differ | 26.4 / 8.5 / 0.6 KB each |
+| Reading both texts and deciding whether it is a version | 0.4 ms for each changed entry |
+| Saving a changed entry with and without keeping the old one | 0.2 ms more in one run, no difference in the other |
+
+Unchanged entries cost nothing, because their fingerprint ends the work before. With 300 feeds and 1,000 changed entries, a refresh takes well under a second more.
+
+**Not measured:** how often articles of all feeds change over weeks (the archive has few feeds, and old entries leave a feed), how pages change over weeks, and a whole refresh in the app with 300 feeds. Task 7 counts versions in the owner's daily use.
+
+## What a version is
+
+**The text of one article from one source of one site, as it was from a certain moment on.** It has its title, authors, dates, tags, blocks, the entry that it came with, the address that it came from, and when feedstone first saw it. That time is ours: sites often give none, or a wrong one.
+
+- **Never mixed.** A version is stored whole. No title of one goes with the text of another.
+- **Whole and compressed, not as differences.** Differences are 14 times smaller, but each needs its neighbours: one that is dropped or damaged takes others along. 275 MB in the worst case does not justify that.
+- **One site.** The history has only texts of the same article from the same site as the shown one: `is_same_host` for the feed's own text, `same_page` for a page of another site that is shown alone. A text of another feed in the same story, or of another site, stays stored and out of sight.
+- **Feed and page.** Both are in the history when they are of one site, with "From the feed" and "From the page" only if both occur. An excerpt is left out when there is a whole text. "Text updated" compares only texts of the same source.
+- **An entry that becomes another story** under the same ID keeps its old text as a version too. The comparison then says that the two have too little in common.
+
+### What counts as a change
+
+Compared are the title and the lines of text (paragraphs, headings, list items, cells, captions, code), as words, without capitals, spaces, soft hyphens, kinds of quotes, and punctuation around words.
+
+Left out are:
+- lines that are only links, such as "related" and "read more",
+- plain paragraphs and captions with a digit and without the end of a sentence, such as dates, counters, reading times and "93 points",
+- addresses of links and pictures, dates, tags, and authors.
+
+A number in a title, a heading, a list or a sentence counts: "12 dead" and "15 dead" are two versions.
+
+When nothing that counts has changed, the new text takes the place of the old one and no version is made. The price: such a change leaves no trace. A saved article is not touched at all then.
+
+### Takes the place, or waits
+
+One function decides, for feeds and pages alike:
+
+| The shown text | The new text of the same source and site | |
+|---|---|---|
+| is an excerpt | is whole | takes the place |
+| belongs to a saved article | has a counted change | **waits**, the reader says so |
+| belongs to a saved article | has none | is not kept |
+| not saved | has less than half of the length | **waits**, the reader says so |
+| not saved | anything else | takes the place, the old one becomes a version |
+
+- "Show the newest" swaps the two. The text that was saved stays as a version, marked as saved. Of a saved article, the new one is then the saved one.
+- When an article is no longer saved, its newest text takes the place, unless it is much shorter.
+- Several texts can wait. The line names the newest.
+- Texts of another site follow the rules of merging, as today.
+
+**This makes the rules for saved stories simpler.** They exist because a replaced text was lost. In Task 4:
+
+| Goes | Stays |
+|---|---|
+| `keeps_saved_page` with its lengths, `replacement` and `is_same_text` | `Use`, `is_same_host`, `leads_to_page`: whose text may stand under whose name |
+| `covers_feed`, which calls a whole text an excerpt | Counting the page as loaded for the newest entry (`keep_page`), now for each text that waits |
+| `keep_longer_text`, which gives an old text a new title | `is_much_shorter`, now asked in one place |
+| The lengths in `choose` and `shown_length`: a saved story simply keeps the member that it shows, as long as that is in the story | `holds_saved_text` and `has_left_its_page`: an article that leaves takes its text along, with or without history |
+
+It also ends a price that `docs/decisions.md` names: a saved article whose feed gives only excerpts can load the changed page again, because the new one waits.
+
+### Limits
+
+**[call]** For each article and source: 30 versions and 3 MB compressed, not counting protected ones.
+
+- **Protected:** the first one, each one that the user read, and each one that was saved. "Read" means that the user opened the article while it was shown. A text that changes under an open article is not read by that, or a feed could make protected versions all night.
+- **Which go:** above a limit, the unprotected one with the shortest time to the one before it, until it fits. A feed that changes at each refresh thins out itself, and a text that stood for a week stays.
+- **The same text again** (a feed that switches between two) is kept once, by its hash.
+- **Bytes of versions count** in the 50 MB of a feed in 24 hours and in the 2 GB of all, with their compressed size. What goes over is left out as today.
+- **Old articles:** there is no clean-up of articles, the design says "blocks and text forever". Versions live as long as their article (`ON DELETE CASCADE`). A later clean-up has to leave articles with protected versions alone, beyond the first.
+- Pictures of earlier versions follow the usual 30 days, and are fetched only when somebody opens that version.
+
+## Comparing
+
+In core, on a blocking thread, after the lock of the store is given back.
+
+1. **Lines:** unchanged ones are found first, with Myers' method.
+2. **Words:** between two unchanged lines, removed and added lines of the same kind are paired in order when they share at least a third of their words. Those are compared by words. The others are removed or added as a whole.
+3. **A limit of steps for the whole comparison: 20 million.** Not a time, so that the result is the same on each computer and can be tested. When it is used up, the lines that are left are shown whole. If not even the lines can be compared, or if less than a tenth is common, the answer is "too little in common", and one reads each version.
+
+| Hostile pair | Without a limit for the whole | With 20 million steps |
+|---|---|---|
+| 2,000 lines of 400 words, all different | 7.8 s | 0.21 s |
+| 50,000 lines of 12 words | 0.6 s | 0.26 s |
+| 400 lines of 2,000 words | not measured | 0.22 s |
+| One line of 800,000 words | 0.06 s | under 0.01 s |
+
+A real article of 2,000 words with 5% changed takes 0.5 ms.
+
+**No crate.** `similar` 3.3.0 (Apache-2.0, no dependencies) would be allowed, but it is limited only by a clock, and then gives another result on a slow computer. What is needed is about 60 lines. The version for the measurement was equal to the exact method in 3,000 random cases, and Task 3 keeps that test.
+
+The answer has words and kinds of lines, never HTML, links or pictures. At most 20,000 pieces go to the UI; after that, changed lines are whole.
+
+## In the reader
+
+Variant A. Nothing is there for an article with one version.
+
+| When | What one sees |
+|---|---|
+| The text was updated | Under the date: "Text updated 28 December, 14:10", "See what changed", "3 versions" |
+| "3 versions" | A menu with the newest first: time, and "Newest", "First", "You read this one", "You saved this one" |
+| An old version is open | A bar: "This is the version of 27 December, 09:12.", "Compare with the newest", "Back to the newest" |
+| Comparing | A bar with both times, what removed and added look like, "1 of 5", previous, next, "Close comparison" |
+| A newer one waits | A line with a thin rule above it, "See what changed" and "Show the newest" |
+
+- **"See what changed" compares the shown text with the last one that the user read,** or else with the one before it. When one waits, it compares the shown one with that.
+- Removed words are struck out, added ones underlined, and at the side stand −, + or ±. Colour comes third. Contrast in the mockup is at least 6.6 to 1 for both in all themes.
+- For screen readers: `<del>` and `<ins>`, with "Removed:", "Added:" and "end" in hidden text, because many do not say these elements. Each change is a group named "Change 1 of 5". Next and previous move the focus there. Opening an old version is announced once.
+- Three or more unchanged paragraphs in a row fold into a button, "3 paragraphs without changes", except for one beside each change.
+- Escape closes the menu, then the comparison or the old version, then the article. The place in the text is kept when one comes back.
+- An old version has no "Save", "Done" or full page: these belong to the article. Its links open, and its pictures load.
+- At 640 by 480 the bar takes two rows. Nothing scrolls sideways but code and tables.
+- Times are local, with the year when it is not this one.
+
+### Texts
+
+| Key | en | es | pt |
+|---|---|---|---|
+| `versions.updated` | Text updated {{date}} | Texto actualizado el {{date}} | Texto atualizado em {{date}} |
+| `versions.see` | See what changed | Ver qué cambió | Ver o que mudou |
+| `versions.count_one` / `_other` | {{count, number}} version / versions | versión / versiones | versão / versões |
+| `versions.title` | Versions of this article | Versiones de este artículo | Versões deste artigo |
+| `versions.newest` | Newest | La más nueva | A mais nova |
+| `versions.first` | First | La primera | A primeira |
+| `versions.read` | You read this one | Leíste esta | Você leu esta |
+| `versions.saved` | You saved this one | Guardaste esta | Você salvou esta |
+| `versions.from_feed` | From the feed | De la fuente | Da fonte |
+| `versions.from_page` | From the page | De la página | Da página |
+| `versions.old` | This is the version of {{date}}. | Esta es la versión del {{date}}. | Esta é a versão de {{date}}. |
+| `versions.compare` | Compare with the newest | Comparar con la más nueva | Comparar com a mais nova |
+| `versions.back` | Back to the newest | Volver a la más nueva | Voltar à mais nova |
+| `versions.back_to_shown` | Back to the article | Volver al artículo | Voltar ao artigo |
+| `versions.comparing` | What changed from {{from}} to {{to}} | Qué cambió del {{from}} al {{to}} | O que mudou de {{from}} para {{to}} |
+| `versions.removed` | Removed | Quitado | Removido |
+| `versions.added` | Added | Agregado | Adicionado |
+| `versions.end` | end | fin | fim |
+| `versions.change` | Change {{at}} of {{count}} | Cambio {{at}} de {{count}} | Mudança {{at}} de {{count}} |
+| `versions.next` | Next change | Cambio siguiente | Próxima mudança |
+| `versions.previous` | Previous change | Cambio anterior | Mudança anterior |
+| `versions.same_one` / `_other` | {{count, number}} paragraph / paragraphs without changes | párrafo / párrafos sin cambios | parágrafo / parágrafos sem mudanças |
+| `versions.close` | Close comparison | Cerrar la comparación | Fechar a comparação |
+| `versions.newer_than_saved` | There is a newer version, from {{date}}. You see the one you saved. | Hay una versión más nueva, del {{date}}. Ves la que guardaste. | Há uma versão mais nova, de {{date}}. Você vê a que salvou. |
+| `versions.newer_is_short` | The newest version, from {{date}}, has much less text. You see the fuller one before it. | La versión más nueva, del {{date}}, tiene mucho menos texto. Ves la anterior, que es más completa. | A versão mais nova, de {{date}}, tem muito menos texto. Você vê a anterior, que é mais completa. |
+| `versions.show_newest` | Show the newest | Mostrar la más nueva | Mostrar a mais nova |
+| `versions.too_different` | These two versions have too little in common to compare them word by word. You can read each of them. | Estas dos versiones tienen muy poco en común para compararlas palabra por palabra. Puedes leer cada una. | Estas duas versões têm muito pouco em comum para comparar palavra por palavra. Você pode ler cada uma. |
+
+"Compare with the newest" and "Back to the newest" are for an article that shows its newest text. When one waits, the bar says "Back to the article".
+
+## The rest of the app
+
+| | |
+|---|---|
+| **Stories of several feeds** | The history is that of the article that is shown. Each member keeps its own, and it goes along when a story splits or gets another lead. The marks for read and saved belong to a version, so they need no move |
+| **Podcasts** | Notes are text like any other. A new address of the sound is no version, and a sound that is saved keeps the file that it has |
+| **Search and lists** | Only the shown text, so also the saved one of a saved article. A word that was removed no longer finds the article |
+| **Read and done** | Stay as they are after an update. No return to Home, no change of place in lists |
+| **Private feeds** | The same. Addresses of versions go through the same function as today, without the login. Texts and addresses are never logged |
+| **Removing a feed** | Its articles stay as today, and so do their versions |
+| **Sync, later** | Versions are facts about articles, so each device keeps its own. The marks are facts about the user. IDs differ between devices, the hash does not, so a mark can travel as address of the article and hash |
+| **AI, later** | Labels, summaries and translations are made for one text and name its hash. After an update the old result stays, marked as older, and a new one counts in the monthly cap. An article that changes all the time must not spend: at most one automatic run a day for each |
+
+## Open choices
+
+| Choice | Taken **[call]** | Otherwise |
+|---|---|---|
+| A change of only the author | No version | None was seen in the measurement. The old versions still have their authors |
+| Half of the length | As today's rule | Confirmed by the owner: question 2 |
+| Pairing lines from a third of common words | One third | Task 3 looks at the real pairs of the measurement and may change it |
+| When the first text was seen, for articles from before | `article.first_seen` | For a text that was replaced before Part A, the first one is lost, and "First" means the first that is kept |
+
+## Global constraints
+
+- Those of `AGENTS.md`. SQL only in `store`, with parameters. Core knows nothing about Tauri.
+- Part A changes nothing that one can see.
+- Facts about the user are in `article_version_state`, apart from the text.
+- No version is ever shown under a site that it did not come from.
+- No error in a version may hide the article. A damaged one is left out of the list and logged without its text.
+- A released migration never changes.
+
+## Review focus
+
+1. Can a text of one site get into the history of another, also after a merge, a split, a new link, or a page that redirects?
+2. Is there a way in which a text that the user saved or read is dropped or replaced?
+3. What can a feed fill, spend or slow down with a new text at each refresh?
+4. Do Tasks 2 and 4 keep the tests of saved stories in `crates/core/tests/merge.rs`? A test changes only where the owner's answers change the behaviour, and the commit says which.
+
+## Order and ownership
+
+```
+1d Task 1 ──────────> 2 ──> 4 ──> 5 ──┐
+              1 ──┬──/                ├──> 6 ──> 7
+                  └──> 3 ─────────────┘
+```
+
+| Task | Owns | Together with Discover? |
+|---|---|---|
+| 1 What counts | new `crates/core/src/changes.rs` | Yes, at any time |
+| 2 Keep versions | new `store/versions.rs` and `store/sql/013_versions.sql`; `store/articles.rs`, `store/states.rs`, `store/migrations.rs` | Yes, except for the number of the migration. After 1d Task 1. **Not** beside Task 1 of images, which changes `store/articles.rs` too |
+| 3 Compare | `changes.rs` | Yes |
+| 4 What is shown | `store/{versions,articles,merge,states}.rs`, `pipeline/page.rs` | Yes. Not beside images Task 1 |
+| 5 Commands | `desktop/src/{backend,commands}.rs`, the generated types | One at a time with other tasks that add commands |
+| 6 Reader | `ui/src/reader/`, the translation files | After 1d Task 7. The translation files are shared: merge often |
+| 7 The whole app | docs, and what is found | Alone |
+
+**The migration** is 013, after Discover (012). Part A lands before Task 1 of images, whose migration becomes 014. Migrations have no gaps.
+
+## Contracts
+
+```sql
+-- 013_versions.sql
+-- When this device first saw the text that is shown.
+ALTER TABLE article_content ADD COLUMN seen_at TEXT;
+UPDATE article_content SET seen_at = (SELECT first_seen FROM article WHERE id = article_id);
+
+-- The texts of an article that are not shown: earlier ones, and newer ones that wait.
+CREATE TABLE article_version (
+    id           BLOB PRIMARY KEY,
+    article_id   BLOB NOT NULL REFERENCES article (id) ON DELETE CASCADE,
+    source       TEXT NOT NULL,
+    -- As in article_content.
+    feed_version INTEGER NOT NULL,
+    entry        TEXT,
+    origin       TEXT,
+    metadata     TEXT NOT NULL,
+    block_format INTEGER NOT NULL,
+    is_excerpt   INTEGER NOT NULL,
+    lacks_pictures INTEGER NOT NULL,
+    -- {"blocks": [...], "tags": [...]} as JSON, deflated, and its size before that.
+    content      BLOB NOT NULL,
+    size         INTEGER NOT NULL,
+    -- Of the plain text, in bytes, for the rule of the half.
+    text_length  INTEGER NOT NULL,
+    -- SHA-256 of title, authors and blocks.
+    hash         BLOB NOT NULL,
+    seen_at      TEXT NOT NULL,
+    is_first     INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (article_id, source, hash)
+) STRICT;
+
+CREATE TABLE article_version_state (
+    id         BLOB PRIMARY KEY,
+    version_id BLOB NOT NULL UNIQUE REFERENCES article_version (id) ON DELETE CASCADE,
+    read_at    TEXT,
+    saved_at   TEXT,
+    updated_at TEXT NOT NULL,
+    device_id  BLOB NOT NULL,
+    deleted_at TEXT
+) STRICT;
+```
+
+```rust
+// changes.rs: pure, no store, no clock.
+pub struct Words<'a> { pub title: Option<&'a str>, pub blocks: &'a [Block] }
+pub fn is_new_version(old: Words, new: Words) -> bool;
+pub fn compare(old: Words, new: Words) -> Comparison;
+
+pub const MAX_STEPS: u64 = 20_000_000;
+pub const MAX_PIECES: usize = 20_000;
+
+pub enum Comparison { Lines(Vec<Line>), TooDifferent }
+pub struct Line { pub kind: LineKind, pub pieces: Vec<Piece> }
+pub enum LineKind { Title, Heading(u8), Paragraph, Item, Quote, Code, Cell, Caption }
+pub struct Piece { pub how: How, pub text: String }
+pub enum How { Same, Removed, Added }
+
+// store/versions.rs
+pub struct VersionInfo {
+    pub id: Option<Uuid>,           // None: the one that is shown
+    pub seen_at: DateTime<Utc>,
+    pub source: ContentSource,
+    pub is_newest: bool, pub is_first: bool, pub is_read: bool, pub is_saved: bool,
+}
+pub struct History {                // in Article
+    pub count: usize,
+    pub updated_at: Option<DateTime<Utc>>,
+    pub compare_with: Option<Uuid>, // what "See what changed" takes
+    pub waiting: Option<Waiting>,
+}
+pub struct Waiting { pub id: Uuid, pub seen_at: DateTime<Utc>, pub why: Why }
+pub enum Why { Saved, Short }
+
+impl Store {
+    pub fn versions(&self, article: Uuid) -> Result<Vec<VersionInfo>, StoreError>;
+    pub fn version(&self, article: Uuid, version: Uuid) -> Result<Article, StoreError>;
+    pub fn show_newest(&self, article: Uuid) -> Result<(), StoreError>;
+}
+```
+
+```ts
+articleVersions(article: string): VersionInfo[]
+openVersion(article: string, version: string): Article
+compareVersions(article: string, from: string | null, to: string | null): Comparison // null: the shown one
+showNewest(article: string): void
+// openLink and the address of a picture get an optional version.
+```
+
+Each command takes the article **and** the version. A version that is not in the history of this article is `not_found`, whether or not it exists.
+
+## Part A: keep
+
+### Task 1: What counts as a change
+
+**Files:** create `crates/core/src/changes.rs`; add it to `lib.rs`.
+
+- [ ] Failing tests, one for each rule: `spaces_and_quotes_are_no_change`, `a_counter_is_no_change`, `a_line_of_links_is_no_change`, `a_new_address_of_a_picture_is_no_change`, `a_number_in_the_title_is_a_change`, `a_number_in_a_sentence_is_a_change`, `a_removed_paragraph_is_a_change`, `another_order_of_paragraphs_is_a_change`, `text_without_spaces_between_words_is_compared` (Japanese, Chinese, Thai).
+- [ ] `a_huge_text_is_read_once`: 5 MB of one line and of 500,000 lines, each under a second in a debug build.
+- [ ] Write `is_new_version`. It compares line by line and builds no difference.
+- [ ] `simplify`, tests, commit: `feat: tell a changed article from a changed counter`
+
+### Task 2: Keep the text that is replaced
+
+**Files:** create `store/versions.rs`, `store/sql/013_versions.sql`; change `store/articles.rs` (`save_one`, `save_page`, `save_version`, `count_new_content`), `store/states.rs` (`mark_read`), `store/migrations.rs`, `Cargo.toml` (`flate2`).
+
+All of today's rules for what is shown stay. Texts that they refuse today are kept too: the page that `keeps_saved_page` refuses, and the shorter one that `keep_longer_text` drops.
+
+- [ ] Failing tests in `crates/core/tests/versions.rs`:
+  - `a_replaced_text_is_kept_whole`: title, authors, tags, blocks, origin and time, for a feed and for a page
+  - `an_unchanged_entry_writes_nothing`, `a_changed_counter_keeps_nothing`
+  - `a_refused_page_is_kept`, `a_cut_text_is_kept`
+  - `the_same_text_again_is_kept_once`
+  - `a_text_that_was_read_is_marked`, `a_change_under_an_open_article_is_not_read`
+  - `a_saved_text_is_marked_when_it_is_replaced`
+  - `the_first_the_read_and_the_saved_stay`, `the_fastest_changes_go_first`
+  - `a_feed_that_changes_each_time_stays_within_its_limits`: 10,000 saves, then the size of the table
+  - `versions_count_in_the_limit_of_a_feed`
+  - `an_error_keeps_the_old_state`: the text and its version are written in one transaction or not at all
+  - `an_old_database_gets_versions`: from each released migration
+- [ ] Migration, and the hash in `a_released_migration_never_changes`.
+- [ ] `versions::keep(tx, outgoing)`, called by `save_version` before its `INSERT OR REPLACE`. The row goes in, then `thin(tx, article, source)`.
+- [ ] Unpacking stops at `size` and at the most that a text may have, so a damaged row cannot fill the memory.
+- [ ] Measure a refresh of the 48 starter feeds before and after with the example `read` or a test, and write both times here.
+- [ ] `simplify`, tests, commit: `feat: keep the text that a new version replaces`
+
+## Part B: show
+
+### Task 3: Compare two versions
+
+**Files:** `changes.rs`.
+
+- [ ] Failing tests: `equals_the_exact_method` (3,000 random pairs), `a_changed_word_is_found_in_its_paragraph`, `a_moved_paragraph_is_removed_and_added`, `lines_of_other_kinds_are_not_paired`, `both_texts_can_be_put_together_again` (Same and Removed give the old one, Same and Added the new one), `little_in_common_is_said`.
+- [ ] Hostile: the four pairs of the table in "Comparing", each checked by its **count of steps**, and `at_most_20000_pieces`.
+- [ ] `pieces_are_plain_text`: tags, control characters and forced direction in the text come out as in the reader.
+- [ ] Write `compare`. A lone space between two changes belongs to them, so that a phrase reads as one.
+- [ ] `simplify`, tests, commit: `feat: compare two versions of an article by words`
+
+### Task 4: What is shown, and what waits
+
+**Files:** `store/{versions,articles,merge,states}.rs`, `pipeline/page.rs`, `docs/decisions.md`.
+
+Waits for the answers to questions 1 and 2.
+
+- [ ] Before changing anything, run all tests with "saved" in their name in `tests/merge.rs`, and list in the pull request which of them the answers change.
+- [ ] Failing tests: `a_saved_text_never_changes`, `a_newer_text_waits_beside_a_saved_one`, `an_excerpt_that_was_saved_becomes_whole`, `a_text_of_less_than_half_waits`, `show_newest_swaps_both`, `a_story_no_longer_saved_shows_its_newest_text`, `a_short_text_waits_also_after_saving_ends`, `the_changed_page_of_a_saved_article_is_loaded_and_waits`, `the_search_finds_the_shown_text`, `the_pictures_of_a_saved_text_stay`.
+- [ ] Failing tests for one site: `another_site_is_never_in_the_history`, for a merge, a split, a new link, a redirect to another host, and two blogs on a known shared host.
+- [ ] One function `place(shown, incoming, is_saved) -> Takes | Waits | Drops` with the table of "Takes the place, or waits".
+- [ ] Remove what "Goes" lists, one commit each, with the tests green after each. If one of them turns out to be needed, it stays, and this plan says why.
+- [ ] `History` in `Article`, in the same read as today, with one query on an index.
+- [ ] `simplify`, tests, commit: `feat: a newer text waits beside a saved one`
+
+### Task 5: Commands
+
+**Files:** `crates/desktop/src/{backend,commands}.rs`, the generated types.
+
+- [ ] Failing tests: `a_version_of_another_article_is_not_found`, `a_version_of_another_site_is_not_found`, `links_of_an_old_version_open`, `pictures_of_an_old_version_load_only_when_it_is_open`, `a_link_that_is_in_no_version_is_refused`, `comparing_does_not_hold_the_store`.
+- [ ] The four commands. `compareVersions` reads under the lock and compares on a blocking thread. A second call stops waiting for the first one.
+- [ ] `openVersion` marks the version as read. It does not mark the article.
+- [ ] `UPDATE_TYPES=1`, `simplify`, tests, commit: `feat: commands for the versions of an article`
+
+### Task 6: The reader
+
+**Files:** create `ui/src/reader/{Versions,Comparison}.tsx` with tests; change `Reader.tsx`, `Article.tsx`, the three translation files, the colours of the themes.
+
+Follow the mockup, variant A.
+
+- [ ] Failing tests: `nothing for one version`, `the line, the menu and its notes`, `an old version has a bar and no Save`, `a waiting version has a line with its reason`, `Show the newest`, `next and previous move the focus and stop at the ends`, `unchanged paragraphs fold and unfold`, `Escape closes one thing at a time`, `too little in common`, `the place in the text is kept`.
+- [ ] For screen readers: the names of the groups, the hidden words, and that `<del>` and `<ins>` have text on both sides.
+- [ ] `a text with tags in a comparison is shown as text`.
+- [ ] An article that changes while a comparison is open does not move it. The line appears after closing.
+- [ ] Contrast of at least 4.5 to 1 for removed, added and quiet text in each theme, as a test on the colours.
+- [ ] Look at 640 by 480 in Spanish, and with the largest letters.
+- [ ] `simplify`, tests, commit: `feat: see what changed in an article`
+
+### Task 7: The whole app
+
+- [ ] A test in the desktop crate with a local server: a feed gives a text, then a corrected one, then a cut one. Not saved: the corrected one is shown, and a line tells of the cut one. Saved after the first: the first is shown, and the newest waits.
+- [ ] Design: sections 6, 7, 8 and 11. `docs/glossary.md`: "Version", "Newer text that waits". `docs/roadmap.md`: tick it.
+- [ ] `docs/security.md`, once the owner has approved the text: see below.
+- [ ] After a week of the owner's use, count versions for each article and their size, without texts or names, and correct the limits if they are far off.
+- [ ] **Five minutes for the owner:** open an article of a news site that says "Text updated". See what changed, go through the changes with the keyboard. Open the first version, follow a link, go back. Save an article, wait for an update, look at the line, choose "Show the newest". Do one of these in the dark theme and in a small window.
+
+## What an attacker could try
+
+| Attempt | What happens |
+|---|---|
+| A new text at each refresh, forever | At most 30 and 3 MB for an article and source, and 50 MB a day for the feed |
+| Many quick changes, to push out an honest text | The fastest go first. The first one, and all that were read or saved, stay |
+| Changes while an article is open overnight | They are not "read", so they are not protected |
+| Emptying or cutting an article | The fuller text stays in place, and the reader says so |
+| Shortening in small steps, each above half | Each step is shown, and each earlier one is a version, within the limits |
+| Text that is slow to compare | 20 million steps, then lines are shown whole |
+| HTML, scripts or direction marks in a text | The comparison has only words, cleaned as in the reader |
+| A text of another site in a story | It is in the history of its own article only |
+| A UI under foreign control asks for any version | Only those in the history of the article it names |
+| Hiding a change in a line that does not count | Possible for articles that are not saved. Accepted: only links, or a short line with a number |
+
+## What docs/security.md would need
+
+Proposed to the coordinator as a separate text, not approved yet: one row for the threat (a site changes its text to hide something, to fill the disk, or to put a text under another name), the accepted risks (lines that do not count, quick versions that thin out, texts that a site took back), and a line under "Privacy" (versions stay on this computer and are in no export).
+
+## Later
+
+- Look at pages of saved articles for changes now and then. That asks the site without the user, so it needs its own decision.
+- Compare two versions of one's choice, not only with the shown one.
+- Marks for versions in sync.

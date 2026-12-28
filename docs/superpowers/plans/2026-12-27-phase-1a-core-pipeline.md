@@ -23,7 +23,7 @@
 - Dependencies: permissive, or MPL-2.0 unmodified. No GPL or AGPL.
 - Never open the source of Chaski or Folo. No code is copied from `spikes/`; it may be read for ideas.
 - Saved web pages are other people's work: keep them in the git-ignored `testset/`. Only links and short expected quotes are committed.
-- Limits: feed 10 MB, page 5 MB (both after decompression), 30 seconds, 5 redirects, 500 items per feed, 100 levels of nesting, 50,000 blocks and 200,000 parts per article, 150,000 tags and 150,000 attributes per page.
+- Limits: feed 10 MB (30 MB since 2026-12-28), page 5 MB (both after decompression), 30 seconds, 5 redirects, 500 items per feed, 100 levels of nesting, 50,000 blocks and 200,000 parts per article, 150,000 tags and 150,000 attributes per page.
 - Tags: at most 10 per article, 40 characters each. Site-wide: on more than half of a feed's recent items, with at least 10 items.
 - User agent: `feedstone/0.1`. No personal details in any request.
 

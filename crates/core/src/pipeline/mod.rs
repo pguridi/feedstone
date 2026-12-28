@@ -25,14 +25,16 @@ use url::Url;
 use crate::extract::ExtractError;
 use crate::fetch::{FetchError, Fetcher, Request, Response};
 use crate::sources::podcasts::{FoundPodcast, read_results};
-use crate::sources::{ApplePodcasts, MAX_MORE, ParsedFeed, Source, SourceError, Sources};
-use crate::store::{FeedError, Store, StoreError};
+use crate::sources::{ApplePodcasts, ParsedFeed, Source, SourceError, Sources};
+use crate::store::{FeedError, FetchState, MONTH, Store, StoreError};
+use refresh::Errand;
 
 pub use pace::{Pace, Turn};
 pub use page::{load_full, needs_page};
 pub use refresh::{
     Refresh, Refresher, Which, forgive_failure, is_due, is_paused, refresh, was_reached,
 };
+pub use stopped::{Sign, sign_of};
 pub use subscribe::subscribe;
 
 #[derive(Debug, thiserror::Error)]
@@ -92,9 +94,6 @@ impl From<&PipelineError> for FeedError {
     }
 }
 
-/// After this time no more is asked for one feed. See `Source::more`.
-const MORE_TIME: Duration = Duration::from_secs(30);
-
 /// Parses on another thread. `crashed` is the error when the parser panics.
 async fn off_thread<T: Send + 'static, E: Send + 'static>(
     parse: impl FnOnce() -> Result<T, E> + Send + 'static,
@@ -114,14 +113,24 @@ fn blocking<T>(work: impl FnOnce() -> T) -> T {
 
 /// The longest wait, whatever a server asks for.
 const MAX_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
+/// The same for the next try of a stopped feed: a month, and a day more.
+const MAX_WAIT_STOPPED: Duration = MONTH.unsigned_abs().saturating_add(MAX_WAIT);
 
-fn after(wait: Duration) -> Timestamp {
-    Timestamp::now() + wait.min(MAX_WAIT)
+/// The longest wait for the next try of a feed.
+fn longest_wait(state: &FetchState) -> Duration {
+    match state.stopped_at {
+        Some(_) => MAX_WAIT_STOPPED,
+        None => MAX_WAIT,
+    }
 }
 
-/// No wait is longer than a day, so a later time was set while the clock was wrong.
-fn has_come(time: Option<Timestamp>, now: Timestamp) -> bool {
-    time.is_none_or(|time| time <= now || time > now + MAX_WAIT)
+fn after(wait: Duration, limit: Duration) -> Timestamp {
+    Timestamp::now() + wait.min(limit)
+}
+
+/// No wait is longer than `limit`, so a later time was set while the clock was wrong.
+fn has_come(time: Option<Timestamp>, now: Timestamp, limit: Duration) -> bool {
+    time.is_none_or(|time| time <= now || time > now + limit)
 }
 
 /// For how long the server wants no more requests, because it has too much to do.
@@ -161,6 +170,8 @@ struct Asker<'a> {
     in_refresh: bool,
     /// When the user asked for this, or `None` when the app did by itself: see `Pace::is_paused`.
     clicked: Option<Instant>,
+    /// Why it asks.
+    errand: Errand,
 }
 
 /// What reaches this host and port on a private network. Only the feed that the user allowed it for
@@ -184,6 +195,7 @@ impl<'a> Asker<'a> {
             store,
             in_refresh: false,
             clicked: Some(Instant::now()),
+            errand: Errand::Turn,
         }
     }
 
@@ -227,8 +239,15 @@ impl<'a> Asker<'a> {
         Some(self.ask_in(turn, request).await)
     }
 
-    /// Reads a feed on another thread. The response is shared because it can be large.
-    async fn read(&self, feed: &Url, response: &Arc<Response>) -> Result<ParsedFeed, SourceError> {
+    /// Reads a feed on another thread, in the turn in which it was asked. The response is shared
+    /// because it can be large.
+    async fn read(
+        &self,
+        feed: &Url,
+        response: &Arc<Response>,
+        turn: &mut Turn<'_>,
+    ) -> Result<ParsedFeed, SourceError> {
+        turn.wait_to_read(response).await;
         let (sources, feed) = (Arc::clone(self.sources), feed.clone());
         let response = Arc::clone(response);
         // A parser that panics met a broken feed, which must wait like any other.
@@ -249,28 +268,16 @@ impl<'a> Asker<'a> {
         // It reads what the feed says, so it can panic like a parser. Then there is no more to ask.
         let more = AssertUnwindSafe(|| source.more(&parsed));
         let requests = blocking(|| catch_unwind(more)).unwrap_or_default();
-        if requests.is_empty() {
+        let Some(request) = requests.into_iter().next() else {
             return (parsed, Some(turn));
-        }
+        };
         drop(turn);
-        let start = Instant::now();
-        let mut answers = Vec::new();
-        for request in requests.into_iter().take(MAX_MORE) {
-            let turn = self.turn(source, &request.url).await;
-            let Some((answer, _)) = self.ask_unless_paused(turn, request).await else {
-                break;
-            };
-            match answer {
-                Ok(answer) if wanted_pause(&answer).is_some() => break,
-                Ok(answer) => answers.push(answer),
-                // It would not answer the others either.
-                Err(FetchError::Network | FetchError::Timeout) => break,
-                Err(_) => {}
-            }
-            if start.elapsed() > MORE_TIME {
-                break;
-            }
-        }
+        let turn = self.turn(source, &request.url).await;
+        let answer = self.ask_unless_paused(turn, request).await;
+        let answers: Vec<_> = answer
+            .and_then(|(answer, _)| answer.ok())
+            .into_iter()
+            .collect();
         // Whatever was added before a panic is as good as what comes without one.
         let add = AssertUnwindSafe(|| source.parse_more(&mut parsed, &answers));
         let _ = blocking(|| catch_unwind(add));

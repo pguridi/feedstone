@@ -213,7 +213,7 @@ async fn the_five_kinds_of_image_are_recognised_by_their_bytes() {
 async fn everything_else_is_refused_whatever_its_name() {
     let cache = Cache::new().await;
     let article = cache.article("a");
-    let files: [&[u8]; 14] = [
+    let files: [&[u8]; 15] = [
         b"",
         b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>",
         b"<?xml version='1.0'?><svg/>",
@@ -221,6 +221,8 @@ async fn everything_else_is_refused_whatever_its_name() {
         b"BM\x46\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0",
         b"II*\0\x08\0\0\0",
         b"\0\0\x01\0\x01\0\x10\x10\0\0",
+        // A whole icon file, which only the lists of feeds take.
+        b"\0\0\x01\0\x01\0\x10\x10\0\0\x01\0\x20\0\x01\0\0\0\x16\0\0\0a",
         b"%PDF-1.7",
         // Cut off before the size.
         b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0",

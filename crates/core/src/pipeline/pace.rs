@@ -6,11 +6,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use jiff::Timestamp;
-use tokio::sync::Notify;
+use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard, Notify};
 use tokio::time::{Instant, sleep_until};
 use url::Url;
 
-use super::{after, has_come, wanted_pause};
+use super::{MAX_WAIT, after, has_come, wanted_pause};
 use crate::extract::metadata::same_site;
 use crate::fetch::{FetchError, Fetcher, Request, Response};
 use crate::sources::Source;
@@ -19,6 +19,9 @@ use crate::sources::Source;
 const FOR_HOST: usize = 2;
 /// How many feeds of a refresh are asked and read at a time.
 const FOR_REFRESH: usize = 6;
+/// From this size on, in bytes, a feed is read alone. A hostile one can take 16 times its size, and
+/// ordinary feeds are smaller.
+const LARGE: usize = 5_000_000;
 
 /// Keeps requests from being too many for one host, or too close for one source. The app makes one,
 /// and everything that asks for feeds or pages shares it. Images take no turn: a page with many
@@ -28,6 +31,8 @@ pub struct Pace {
     state: Mutex<State>,
     /// Told whenever somebody who waits may have a turn now.
     changed: Notify,
+    /// Held while a large feed is read.
+    large: AsyncMutex<()>,
 }
 
 #[derive(Default)]
@@ -66,7 +71,7 @@ struct Pause {
 
 impl Pause {
     fn holds(&self, now: Timestamp) -> bool {
-        !has_come(Some(self.end), now)
+        !has_come(Some(self.end), now, MAX_WAIT)
     }
 }
 
@@ -158,9 +163,20 @@ pub struct Turn<'a> {
     /// `None` once the host and the source are free again.
     asks: Option<(Host, Option<(&'static str, Duration)>)>,
     in_refresh: bool,
+    /// Keeps other large feeds from being read. It ends with the turn: whoever waits for another turn
+    /// must not hold it, because those who wait for it may have all places.
+    alone: Option<AsyncMutexGuard<'a, ()>>,
 }
 
 impl Turn<'_> {
+    /// Waits until no other large feed is read, if this answer is large. Until the turn ends, no other
+    /// one is.
+    pub(super) async fn wait_to_read(&mut self, answer: &Response) {
+        if answer.body.len() > LARGE {
+            self.alone = Some(self.pace.large.lock().await);
+        }
+    }
+
     /// Asks, and lets others ask the host and the source once it is known whether it wants a pause.
     pub(super) async fn ask(
         &mut self,
@@ -256,10 +272,10 @@ impl Pace {
     }
 
     /// Keeps automatic requests from a host for this long, but no longer than a day.
-    fn pause(&self, url: &Url, wait: Duration) {
+    pub(super) fn pause(&self, url: &Url, wait: Duration) {
         let pause = Pause {
             asked: std::time::Instant::now(),
-            end: after(wait),
+            end: after(wait, MAX_WAIT),
         };
         let now = Timestamp::now();
         let mut state = self.state();
@@ -345,6 +361,7 @@ impl Pace {
             pace: self,
             asks: Some((wanted.host, wanted.source)),
             in_refresh: wanted.in_refresh,
+            alone: None,
         }
     }
 

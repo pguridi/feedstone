@@ -4,7 +4,7 @@ use dom_smoothie::dom_query::NodeRef;
 use url::Url;
 
 use crate::extract::metadata::web_link;
-use crate::extract::parse_page;
+use crate::extract::{link_base, parse_page};
 
 const MAX_DECLARED: usize = 20;
 /// Few, because a list of posts may have `feed` in each link and leave no try for common addresses.
@@ -41,10 +41,7 @@ pub(crate) fn find_feeds(html: &str, base: &Url) -> (Vec<Url>, usize) {
     let mut feeds = Vec::new();
     let mut declared = 0;
     if let Ok(doc) = parse_page(html) {
-        let written_base = doc.select_single("base[href]").attr("href");
-        let link_base = written_base
-            .and_then(|link| web_link(base, &link))
-            .unwrap_or_else(|| base.clone());
+        let link_base = link_base(&doc, base);
         let mut add = |selector: &str, is_feed: fn(&NodeRef) -> bool, max: usize| {
             let limit = feeds.len() + max;
             let links = doc.select(selector);
