@@ -23,7 +23,7 @@ use crate::extract::tags::clean_tags;
 use crate::fetch::{FetchError, Fetcher, Request, Response};
 use crate::settings::{NOT_MEASURED, automatic};
 use crate::sources::{ParsedFeed, Sources};
-use crate::store::{Feed, FeedError, FetchState, NewItem, Saved, Store, StoreError};
+use crate::store::{Failing, Feed, FeedError, FetchState, NewItem, Saved, Store, StoreError};
 
 /// After the first failure of a feed.
 const FAILURE_WAIT: Duration = Duration::from_secs(30 * 60);
@@ -86,18 +86,18 @@ impl Run {
 /// takes 30 seconds, and there can be hundreds. When somebody else needs its turn, it starts no more
 /// feeds, and lets go of the turn once those that are asked have ended.
 pub struct Refresher {
-    store: Arc<Store>,
-    fetcher: Arc<Fetcher>,
-    sources: Arc<Sources>,
-    pace: Arc<Pace>,
+    pub(super) store: Arc<Store>,
+    pub(super) fetcher: Arc<Fetcher>,
+    pub(super) sources: Arc<Sources>,
+    pub(super) pace: Arc<Pace>,
     /// A refresh holds it while it asks, so one runs at a time.
-    asks: Mutex<Asks>,
+    pub(super) asks: Mutex<Asks>,
     /// When the user asked for each refresh that has not ended, and when each `wait` began that has no
     /// turn yet.
-    requested: watch::Sender<Vec<Instant>>,
+    pub(super) requested: watch::Sender<Vec<Instant>>,
     /// Told when there may be new feeds, for the refresh that runs.
-    added: Notify,
-    was_offline: AtomicBool,
+    pub(super) added: Notify,
+    pub(super) was_offline: AtomicBool,
 }
 
 /// What was asked since the app started.
@@ -811,8 +811,7 @@ impl Asker<'_> {
             Err(error) => Err(error.into()),
         };
         if let Err(error) = &refreshed {
-            let failed = failed(state.clone(), error.into(), asked);
-            s.finish_fetch(feed, &state, failed)?;
+            s.fail_fetch(feed, &state, |now| failed(now, error.into(), asked))?;
         }
         refreshed.map(Some)
     }
@@ -989,6 +988,8 @@ fn worked(state: FetchState, wait: Duration, asked: Option<Duration>) -> FetchSt
     FetchState {
         last_error: None,
         failures: 0,
+        failing: Failing::default(),
+        stopped_at: None,
         next_at: Some(after(wait.max(asked.unwrap_or_default()))),
         paused_until: asked.map(after),
         ..state
@@ -996,14 +997,17 @@ fn worked(state: FetchState, wait: Duration, asked: Option<Duration>) -> FetchSt
 }
 
 /// The state after a fetch that failed: how often in a row, why, and when to try again. That is in 30
-/// minutes, doubled for each failure after the first. A server can ask for more.
+/// minutes, doubled for each failure after the first. A server can ask for more. The days on which it
+/// failed are counted elsewhere.
 fn failed(state: FetchState, error: FeedError, asked: Option<Duration>) -> FetchState {
     let doublings = state.failures.min(10);
     let wait = FAILURE_WAIT * 2_u32.pow(doublings);
     FetchState {
         failures: state.failures.saturating_add(1),
         last_error: Some(error),
-        ..worked(state, wait, asked)
+        next_at: Some(after(wait.max(asked.unwrap_or_default()))),
+        paused_until: asked.map(after),
+        ..state
     }
 }
 

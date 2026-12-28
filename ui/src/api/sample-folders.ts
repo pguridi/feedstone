@@ -45,17 +45,20 @@ export function createSampleFolders() {
     return nodes.flatMap((node) => (node.type === "feed" ? [node.feedId] : feedsIn(node.children)));
   }
 
+  /** A copy of the tree with only these feeds. */
+  function only(nodes: TreeNode[], keeps: (feedId: string) => boolean): TreeNode[] {
+    return nodes.flatMap((node): TreeNode[] => {
+      if (node.type === "folder") return [{ ...node, children: only(node.children, keeps) }];
+      return keeps(node.feedId) ? [{ ...node }] : [];
+    });
+  }
+
   return {
     /** The feeds without a place come last. A feed that is not `present` keeps its places. */
     list(present: string[]): TreeNode[] {
       const placed = feedsIn(roots);
       roots.push(...present.filter((id) => !placed.includes(id)).map((id) => place(id)));
-      const shown = (nodes: TreeNode[]): TreeNode[] =>
-        nodes.flatMap((node): TreeNode[] => {
-          if (node.type === "folder") return [{ ...node, children: shown(node.children) }];
-          return present.includes(node.feedId) ? [{ ...node }] : [];
-        });
-      return shown(roots);
+      return only(roots, (id) => present.includes(id));
     },
     feedsOf: (id: string) => new Set(feedsIn(folder(id).children)),
     create(parent: string | null, name: string) {
@@ -78,6 +81,19 @@ export function createSampleFolders() {
       if (node.type === "feed" && holds(target, node.feedId)) return;
       const end = before === null ? target.length : target.findIndex((other) => other.id === before);
       target.splice(end, 0, node);
+    },
+    /** Takes a feed out of all folders, so that it stands at the end of the top level. */
+    forgetPlaces(feedId: string) {
+      roots = only(roots, (id) => id !== feedId);
+    },
+    /** Gives a feed the places of another, which keeps them for when it comes back. */
+    copyPlaces(from: string, to: string) {
+      const copy = (nodes: TreeNode[]) => {
+        for (const node of nodes) if (node.type === "folder") copy(node.children);
+        const index = nodes.findIndex((node) => node.type === "feed" && node.feedId === from);
+        if (index >= 0 && !holds(nodes, to)) nodes.splice(index + 1, 0, place(`place-${++made}`, to));
+      };
+      copy(roots);
     },
     removePlace(id: string) {
       const { siblings, index, node } = locate(id);

@@ -19,6 +19,7 @@ setUpBrowser();
 const all = [
   "Programming", "-Query Plan", "-Lowlevel Notes", "-En español", "--Cuaderno de Código", "--El Faro Técnico",
   "Databases", "-Query Plan", "Desk Software", "Café com Bytes", "Oficina Digital", "دفتر البرمجة",
+  "Old Tree", "Paper Boats", "El Molino",
 ];
 
 describe("the places", () => {
@@ -65,7 +66,7 @@ describe("the places", () => {
 
   test("when the folders cannot be loaded, the feeds are there without them", async () => {
     await show({ folders: () => Promise.reject("storage") });
-    expect(outline()).toHaveLength(8);
+    expect(outline()).toHaveLength(11);
   });
 
   test("the progress of checks stands above Home, also when it is empty, and on the Feeds screen", async () => {
@@ -215,7 +216,7 @@ describe("the keys", () => {
     await user.keyboard("{ArrowUp}");
     expect(focused()).toBe("Programming");
     await user.keyboard("{ArrowLeft}");
-    expect(outline()).toHaveLength(7);
+    expect(outline()).toHaveLength(10);
     await user.keyboard("{ArrowDown}");
     expect(focused()).toBe("Databases");
     await user.keyboard("{ArrowUp}{ArrowRight}");
@@ -229,7 +230,7 @@ describe("the keys", () => {
     await user.keyboard("{ArrowLeft}");
     expect(focused()).toBe("Programming");
     await user.keyboard("{End}{ArrowDown}");
-    expect(focused()).toBe("دفتر البرمجة");
+    expect(focused()).toBe("El Molino");
     await user.keyboard("{Home}");
     expect(focused()).toBe("Programming");
   });

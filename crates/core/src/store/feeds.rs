@@ -83,6 +83,16 @@ pub struct FeedInfo {
     pub paused_until: Option<Timestamp>,
     /// Why the last refresh failed. `None` when it worked.
     pub last_error: Option<FeedError>,
+    /// `None` for one that works, or has not failed for long enough.
+    pub stopped: Option<Stopped>,
+}
+
+/// A feed that failed on so many days that it is asked only once a month.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stopped {
+    pub at: Timestamp,
+    /// When it began to fail.
+    pub since: Timestamp,
 }
 
 /// What was chosen for a feed, and what it asks for.
@@ -104,6 +114,10 @@ pub enum FeedError {
     InvalidLink,
     BlockedAddress,
     NotFound,
+    /// The site says that the feed is gone for good.
+    Gone,
+    /// A feed that stopped answers again, but with nothing that is known from before.
+    OtherFeed,
     Network,
     Timeout,
     TooLarge,
@@ -134,6 +148,21 @@ pub struct FetchState {
     pub last_error: Option<FeedError>,
     /// The automatic interval, measured from the dates of the last posts. In whole seconds.
     pub interval: Option<Duration>,
+    pub failing: Failing,
+    /// Since when it is asked only once a month, because it seems to be dead.
+    pub stopped_at: Option<Timestamp>,
+}
+
+/// The days on which a feed failed in a row, as far as they were counted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Failing {
+    /// The first of these days.
+    pub since: Option<Timestamp>,
+    pub days: u32,
+    /// How many of them, the last ones in a row, said that the feed is gone for good.
+    pub gone_days: u32,
+    /// When a day was last counted.
+    pub counted_at: Option<Timestamp>,
 }
 
 impl Store {
@@ -347,7 +376,7 @@ impl Store {
         let allowed = allowed_hosts(&conn)?;
         let mut statement = conn.prepare_cached(
             "SELECT feed.id, url, title, site, no_pages, important, private, full_page, name,
-                 check_interval, interval_s, paused_until, last_error
+                 check_interval, interval_s, paused_until, last_error, stopped_at, failing_since
              FROM feed
              JOIN subscription ON subscription.feed_id = feed.id
              LEFT JOIN fetch_state ON fetch_state.feed_id = feed.id
@@ -372,8 +401,9 @@ impl Store {
                 no_pages: row.get("no_pages")?,
                 interval,
                 checked_every: in_use(interval, app, measured(row)?),
-                paused_until: or_missing(row, "paused_until")?.map(|Time(time)| time),
+                paused_until: time(row, "paused_until")?,
                 last_error: row.get("last_error")?,
+                stopped: stopped(row)?,
                 feed,
             })
         })?;
@@ -438,38 +468,67 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+
+    /// The same after a fetch that failed. `end` makes the new state from the one that is stored now:
+    /// the user may have followed the feed again meanwhile, and then nothing from before counts.
+    pub(crate) fn fail_fetch(
+        &self,
+        feed: Uuid,
+        started: &FetchState,
+        end: impl FnOnce(FetchState) -> FetchState,
+    ) -> Result<(), StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut now = fetch_state(&tx, feed)?;
+        if now != *started {
+            now.etag = None;
+            now.last_modified = None;
+        }
+        set_fetch_state(&tx, feed, &end(now))?;
+        tx.commit()?;
+        Ok(())
+    }
 }
 
 /// Subscribes to a stored feed. One that was removed starts anew, without its places and what was
 /// chosen for it. Only a private one stays private, or an export would show it to others without a
-/// word. One that is present stays as it is, and the answer is false.
+/// word. One that is present stays as it is, and the answer is false. A stopped one counts as new for
+/// its server either way: following it again is how the user says that it works.
 pub(super) fn start_subscription(tx: &Transaction, feed: Uuid) -> rusqlite::Result<bool> {
     let now = Time(Timestamp::now());
-    let starts = tx.execute(
-        "INSERT INTO subscription (id, feed_id, updated_at, added_at, device_id)
-         VALUES (?1, ?2, ?3, ?3, (SELECT id FROM device))
-         ON CONFLICT (feed_id) DO UPDATE SET
-             updated_at = excluded.updated_at,
-             added_at = excluded.added_at,
-             device_id = excluded.device_id,
-             deleted_at = NULL,
-             important = 0,
-             private = nullif(private, 0),
-             full_page = 0,
-             name = NULL,
-             check_interval = NULL
-         WHERE deleted_at IS NOT NULL",
-        params![Id(Uuid::now_v7()), Id(feed), now],
-    )?;
+    let starts = tx
+        .prepare_cached(
+            "INSERT INTO subscription (id, feed_id, updated_at, added_at, device_id)
+             VALUES (?1, ?2, ?3, ?3, (SELECT id FROM device))
+             ON CONFLICT (feed_id) DO UPDATE SET
+                 updated_at = excluded.updated_at,
+                 added_at = excluded.added_at,
+                 device_id = excluded.device_id,
+                 deleted_at = NULL,
+                 important = 0,
+                 private = nullif(private, 0),
+                 full_page = 0,
+                 name = NULL,
+                 check_interval = NULL
+             WHERE deleted_at IS NOT NULL",
+        )?
+        .execute(params![Id(Uuid::now_v7()), Id(feed), now])?;
     if starts > 0 {
-        tx.execute("DELETE FROM allowed_host WHERE feed_id = ?1", [Id(feed)])?;
-        tx.execute(
+        tx.prepare_cached("DELETE FROM allowed_host WHERE feed_id = ?1")?
+            .execute([Id(feed)])?;
+        tx.prepare_cached(
             "UPDATE folder_feed SET
                  deleted_at = ?2, updated_at = ?2, device_id = (SELECT id FROM device)
              WHERE feed_id = ?1 AND deleted_at IS NULL",
-            params![Id(feed), now],
-        )?;
+        )?
+        .execute(params![Id(feed), now])?;
     }
+    // So that it is asked at once, as a new one. Also without the ETag of before, because its address
+    // may have another owner by now.
+    tx.prepare_cached(
+        "DELETE FROM fetch_state WHERE feed_id = ?1 AND (?2 OR stopped_at IS NOT NULL)",
+    )?
+    .execute(params![Id(feed), starts > 0])?;
     Ok(starts > 0)
 }
 
@@ -624,10 +683,26 @@ pub(super) fn measured(row: &Row) -> rusqlite::Result<Option<Duration>> {
     Ok(seconds.map(|seconds| Duration::from_secs(seconds.into())))
 }
 
-fn fetch_state(conn: &Connection, feed: Uuid) -> Result<FetchState, StoreError> {
+/// A time that the rest of its row can do without.
+pub(super) fn time(row: &Row, column: &str) -> rusqlite::Result<Option<Timestamp>> {
+    Ok(or_missing(row, column)?.map(|Time(time)| time))
+}
+
+/// Without a first day, a feed has not worked since it stopped at the latest.
+fn stopped(row: &Row) -> rusqlite::Result<Option<Stopped>> {
+    let since = time(row, "failing_since")?;
+    let at = time(row, "stopped_at")?;
+    Ok(at.map(|at| Stopped {
+        at,
+        since: since.unwrap_or(at),
+    }))
+}
+
+pub(super) fn fetch_state(conn: &Connection, feed: Uuid) -> Result<FetchState, StoreError> {
     let mut statement = conn.prepare_cached(
         "SELECT etag, last_modified, next_at, coalesce(failures, 0), moved_to, last_error,
-             paused_until, interval_s
+             paused_until, interval_s,
+             failing_since, failing_days, gone_days, counted_at, stopped_at
          FROM feed LEFT JOIN fetch_state ON feed_id = id
          WHERE id = ?1",
     )?;
@@ -641,6 +716,13 @@ fn fetch_state(conn: &Connection, feed: Uuid) -> Result<FetchState, StoreError> 
             last_error: row.get(5)?,
             paused_until: row.get::<_, Option<Time>>(6)?.map(|time| time.0),
             interval: measured(row)?,
+            failing: Failing {
+                since: time(row, "failing_since")?,
+                days: or_missing(row, "failing_days")?.unwrap_or_default(),
+                gone_days: or_missing(row, "gone_days")?.unwrap_or_default(),
+                counted_at: time(row, "counted_at")?,
+            },
+            stopped_at: time(row, "stopped_at")?,
         })
     });
     // One that is damaged counts as none, so that the feed is asked and gets a new one.
@@ -650,25 +732,50 @@ fn fetch_state(conn: &Connection, feed: Uuid) -> Result<FetchState, StoreError> 
         .ok_or(StoreError::NotFound)
 }
 
-fn set_fetch_state(conn: &Connection, feed: Uuid, s: &FetchState) -> Result<(), StoreError> {
-    let saved = conn.execute(
-        "INSERT OR REPLACE INTO fetch_state (
+/// Leaves alone what a `FetchState` does not hold.
+pub(super) fn set_fetch_state(
+    conn: &Connection,
+    feed: Uuid,
+    s: &FetchState,
+) -> Result<(), StoreError> {
+    let mut statement = conn.prepare_cached(
+        "INSERT INTO fetch_state (
              feed_id, etag, last_modified, next_at, failures, moved_to, last_error,
-             paused_until, interval_s
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        params![
-            Id(feed),
-            s.etag,
-            s.last_modified,
-            s.next_at.map(Time),
-            s.failures,
-            s.moved_to.as_ref().map(Url::as_str),
-            s.last_error,
-            s.paused_until.map(Time),
-            s.interval
-                .map(|interval| u32::try_from(interval.as_secs()).unwrap_or(u32::MAX))
-        ],
-    );
+             paused_until, interval_s,
+             failing_since, failing_days, gone_days, counted_at, stopped_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+         ON CONFLICT (feed_id) DO UPDATE SET
+             etag = excluded.etag,
+             last_modified = excluded.last_modified,
+             next_at = excluded.next_at,
+             failures = excluded.failures,
+             moved_to = excluded.moved_to,
+             last_error = excluded.last_error,
+             paused_until = excluded.paused_until,
+             interval_s = excluded.interval_s,
+             failing_since = excluded.failing_since,
+             failing_days = excluded.failing_days,
+             gone_days = excluded.gone_days,
+             counted_at = excluded.counted_at,
+             stopped_at = excluded.stopped_at",
+    )?;
+    let saved = statement.execute(params![
+        Id(feed),
+        s.etag,
+        s.last_modified,
+        s.next_at.map(Time),
+        s.failures,
+        s.moved_to.as_ref().map(Url::as_str),
+        s.last_error,
+        s.paused_until.map(Time),
+        s.interval
+            .map(|interval| u32::try_from(interval.as_secs()).unwrap_or(u32::MAX)),
+        s.failing.since.map(Time),
+        s.failing.days,
+        s.failing.gone_days,
+        s.failing.counted_at.map(Time),
+        s.stopped_at.map(Time),
+    ]);
     saved.map_err(not_found)?;
     Ok(())
 }
@@ -680,6 +787,8 @@ impl ToSql for FeedError {
             FeedError::InvalidLink => "invalid_link",
             FeedError::BlockedAddress => "blocked_address",
             FeedError::NotFound => "not_found",
+            FeedError::Gone => "gone",
+            FeedError::OtherFeed => "other_feed",
             FeedError::Network => "network",
             FeedError::Timeout => "timeout",
             FeedError::TooLarge => "too_large",
@@ -699,6 +808,8 @@ impl FromSql for FeedError {
             "invalid_link" => FeedError::InvalidLink,
             "blocked_address" => FeedError::BlockedAddress,
             "not_found" => FeedError::NotFound,
+            "gone" => FeedError::Gone,
+            "other_feed" => FeedError::OtherFeed,
             "network" => FeedError::Network,
             "timeout" => FeedError::Timeout,
             "too_large" => FeedError::TooLarge,
