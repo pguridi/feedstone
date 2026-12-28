@@ -12,7 +12,8 @@ use std::sync::mpsc;
 use block2::RcBlock;
 use objc2::{MainThreadMarker, rc::Retained, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSAlert, NSAlertSecondButtonReturn, NSAlertStyle, NSButton, NSWindow,
+    NSAccessibility, NSAlert, NSAlertSecondButtonReturn, NSAlertStyle, NSButton, NSModalResponse,
+    NSWindow,
 };
 use objc2_foundation::NSString;
 use tauri::{Runtime, WebviewWindow};
@@ -44,12 +45,17 @@ pub fn ask<R: Runtime>(window: &WebviewWindow<R>, shown: Shown) -> bool {
         let answered = RcBlock::new(move |response| {
             // The alert has to stay until its answer is here.
             let _ = &shown;
-            let _ = send.send(response == NSAlertSecondButtonReturn);
+            let _ = send.send(is_yes(response));
         });
         alert.beginSheetModalForWindow_completionHandler(&window, Some(&answered));
     });
     // An error is that nobody can answer any more.
     begun.is_ok() && answer.recv().unwrap_or(false)
+}
+
+/// Only the second button, which `alert` adds as the one that says yes.
+fn is_yes(response: NSModalResponse) -> bool {
+    response == NSAlertSecondButtonReturn
 }
 
 /// The alert of a question, not shown yet.
@@ -83,4 +89,32 @@ pub fn alert(shown: &Shown, main: MainThreadMarker) -> Retained<NSAlert> {
     }
     window.setInitialFirstResponder(Some(&no));
     alert
+}
+
+#[cfg(test)]
+mod tests {
+    use objc2_app_kit::{
+        NSAlertFirstButtonReturn, NSAlertThirdButtonReturn, NSModalResponseAbort,
+        NSModalResponseCancel, NSModalResponseContinue, NSModalResponseOK, NSModalResponseStop,
+    };
+
+    use super::*;
+
+    #[test]
+    fn only_the_second_button_is_a_yes() {
+        assert!(is_yes(NSAlertSecondButtonReturn));
+        for (no, what) in [
+            (NSAlertFirstButtonReturn, "the button that says no"),
+            (NSAlertThirdButtonReturn, "a button that is not there"),
+            (NSModalResponseCancel, "closed"),
+            (NSModalResponseStop, "ended by the system"),
+            (NSModalResponseAbort, "ended with the app"),
+            (NSModalResponseContinue, "still open"),
+            (NSModalResponseOK, "the yes of other dialogs"),
+            (NSModalResponse::MAX, "unknown"),
+            (-1, "unknown"),
+        ] {
+            assert!(!is_yes(no), "{what}: {no}");
+        }
+    }
 }
