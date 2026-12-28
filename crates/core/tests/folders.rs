@@ -578,6 +578,29 @@ fn a_login_without_a_mark_keeps_out_only_its_own_feed() {
     assert_eq!(t.store.export(false).unwrap(), (vec![], 2));
 }
 
+/// The same with a secret in a parameter that does not count when addresses are compared.
+#[test]
+fn a_tracking_parameter_without_a_mark_keeps_out_only_its_own_feed() {
+    let open = "https://open.example/feed";
+    for parameter in ["utm_token=x", "utm_key=1", "a=1&UTM_secret=x"] {
+        let t = TestStore::new();
+        let own = match parameter.starts_with("a=1") {
+            true => format!("{open}?a=1"),
+            false => open.to_owned(),
+        };
+        t.store.add_feed(&url(&own), "Open", None).unwrap();
+        let imported = format!("{open}?{parameter}").replace('&', "&amp;");
+        t.import(&format!("<outline text='X' xmlUrl='{imported}'/>"));
+        let (shared, left_out) = t.store.export(false).unwrap();
+        let file = opml::write(&shared);
+        assert!(file.contains(&own) && left_out == 1, "{parameter}: {file}");
+        assert!(!file.to_lowercase().contains("utm_"), "{file}");
+        // With a mark it is as with any other.
+        t.store.set_feed_private(t.feed_id("X"), true).unwrap();
+        assert_eq!(t.store.export(false).unwrap(), (vec![], 2), "{parameter}");
+    }
+}
+
 /// Not only as the address of a feed.
 #[test]
 fn a_private_address_does_not_leave_as_something_else() {
