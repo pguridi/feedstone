@@ -486,7 +486,7 @@ impl Store {
         }
         // Last, because the names and the site-wide tags of its feeds come through its items.
         if is_written {
-            index(&tx, id)?;
+            search::index(&tx, id)?;
         }
         tx.commit()?;
         Ok(saved)
@@ -521,7 +521,7 @@ impl Store {
         if let Some(feed) = feed_of(&tx, article)? {
             merge::place(&tx, feed, &[article])?;
         }
-        index(&tx, article)?;
+        search::index(&tx, article)?;
         tx.commit()?;
         Ok(())
     }
@@ -551,15 +551,6 @@ impl Store {
 /// `Store::article` for code that has the connection already, such as inside a transaction.
 pub(super) fn read(conn: &Connection, id: Uuid) -> Result<Option<Article>, StoreError> {
     Ok(stored(conn, id)?.map(Stored::combine))
-}
-
-/// Indexes an article whose content changed, and the lead that shows it.
-fn index(tx: &Transaction, id: Uuid) -> Result<(), StoreError> {
-    let lead = merge::lead(tx, id)?;
-    if lead != id {
-        search::index(tx, lead)?;
-    }
-    search::index(tx, id)
 }
 
 /// What all items of one document share while they are saved.
@@ -1271,7 +1262,7 @@ pub(super) fn update_lists(tx: &Transaction, articles: &BTreeSet<Uuid>) -> Resul
 }
 
 /// What an article says by itself, without the others of its group.
-fn own_metadata(conn: &Connection, id: Uuid) -> rusqlite::Result<Metadata> {
+pub(super) fn own_metadata(conn: &Connection, id: Uuid) -> rusqlite::Result<Metadata> {
     let (entry, feed) = metadata(conn, id, ContentSource::Feed)?.unwrap_or_default();
     Ok(match metadata(conn, id, ContentSource::Page)? {
         Some((loaded_for, page)) if entry.shows_page_of(&loaded_for) => {

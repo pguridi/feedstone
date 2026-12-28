@@ -403,10 +403,7 @@ pub(super) fn backlog(conn: &mut Connection, limit: u32) -> Result<bool, StoreEr
 pub(super) fn place(tx: &Transaction, feed: Uuid, articles: &[Uuid]) -> Result<(), StoreError> {
     let changed = group(tx, feed, articles)?;
     update_lists(tx, &changed)?;
-    for article in changed {
-        search::index(tx, article)?;
-    }
-    Ok(())
+    search::index_all(tx, &changed)
 }
 
 /// `place` without what follows from it. Gives each article that joined or left a group, and each

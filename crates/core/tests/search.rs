@@ -13,7 +13,7 @@ use feedstone_core::extract::metadata::{ArticleDate, Metadata, Origin};
 use feedstone_core::extract::tags::clean_tags;
 use feedstone_core::home::Page;
 use feedstone_core::search::{Query, fold};
-use feedstone_core::store::{NewItem, Store, StoreError};
+use feedstone_core::store::{NewItem, NewPage, Store, StoreError};
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, ErrorCode, ToSql};
 use uuid::Uuid;
@@ -48,6 +48,11 @@ impl TestStore {
     /// How many articles the index does not have as they are now.
     fn outdated(&self) -> i64 {
         self.count("SELECT count(*) FROM search_row WHERE outdated")
+    }
+
+    /// The same, with those that wait for their group first.
+    fn waiting(&self) -> i64 {
+        self.outdated() + self.count("SELECT count(*) FROM article WHERE page_key IS NULL")
     }
 }
 
@@ -85,13 +90,14 @@ fn is_match(query: &str, text: &str) -> bool {
     found
 }
 
-/// One step of at most 10 articles. How many it gets done depends on the computer. False at the end.
+/// One step of at most 10 articles, which may be both the last to be put in groups and the first to be
+/// indexed. How many it gets done depends on the computer. False at the end.
 fn catches_up(t: &TestStore, store: &Store) -> bool {
-    let before = t.outdated();
+    let before = t.waiting();
     let is_left = store.catch_up(10).unwrap();
-    let after = t.outdated();
+    let after = t.waiting();
     assert_eq!(is_left, after > 0);
-    assert!(before == 0 || (after < before && before - after <= 10));
+    assert!(before == 0 || (after < before && before - after <= 20));
     is_left
 }
 
@@ -512,6 +518,374 @@ fn a_huge_article_is_indexed_fast() {
     }
 }
 
+// Groups.
+
+const STORY: &str = "https://news.example/story";
+
+/// What the feed of `site` says about the page at `link`.
+fn entry(feed: Uuid, site: &str, link: &str, title: &str, text: &str) -> NewItem {
+    let mut new = story(feed, title, text);
+    new.link = Some(common::url(link));
+    new.origin = Some(common::url(&format!("https://{site}/")));
+    new
+}
+
+/// A newspaper, and somebody who links to its story, in the order of `is_talk_first`.
+struct Group {
+    t: TestStore,
+    news: Uuid,
+    talk: Uuid,
+    /// Their articles.
+    genuine: Uuid,
+    linking: Uuid,
+    lead: Uuid,
+}
+
+fn group(is_talk_first: bool) -> Group {
+    let t = TestStore::new();
+    let (news, talk) = (t.feed("news"), t.feed("talk"));
+    let mut genuine = entry(news, "news.example", STORY, "Morning", "a giraffe walks");
+    genuine.tags = clean_tags(["Savanna".to_owned()]);
+    let linking = entry(talk, "talk.example", STORY, "Seen today", "a zebra speaks");
+    let [genuine, linking] = if is_talk_first {
+        let linking = t.created(linking);
+        [t.created(genuine), linking]
+    } else {
+        [t.created(genuine), t.created(linking)]
+    };
+    Group {
+        t,
+        news,
+        talk,
+        genuine,
+        linking,
+        lead: if is_talk_first { linking } else { genuine },
+    }
+}
+
+/// What is found with the index, which must be the same without it. Each article that lists show has
+/// one place in it, and no other article has one.
+fn found_both_ways(t: &TestStore, text: &str) -> Vec<Uuid> {
+    let with = t.found(text);
+    let sql = t.sql();
+    sql.execute_batch(
+        "CREATE TEMP TABLE before AS SELECT id FROM search_row WHERE outdated;
+         UPDATE search_row SET outdated = 1;",
+    )
+    .unwrap();
+    let without = t.found(text);
+    sql.execute_batch(
+        "UPDATE search_row SET outdated = id IN (SELECT id FROM temp.before);
+         DROP TABLE temp.before;",
+    )
+    .unwrap();
+    assert_eq!(with, without, "{text}");
+    let strays = "SELECT count(*) FROM article LEFT JOIN search_row ON article_id = article.id
+        WHERE (lead_id IS NULL) <> (search_row.id IS NOT NULL)";
+    assert_eq!(t.count(strays), 0);
+    with
+}
+
+#[test]
+fn a_story_is_found_once_by_the_words_of_each_of_its_feeds() {
+    for is_talk_first in [false, true] {
+        let Group {
+            t,
+            lead,
+            linking,
+            genuine,
+            ..
+        } = group(is_talk_first);
+        for text in [
+            "giraffe",
+            "zebra",
+            "giraffe zebra",
+            "morning",
+            "seen",
+            "news",
+            "talk",
+            "savanna",
+            "morning talk",
+            "a",
+        ] {
+            assert_eq!(found_both_ways(&t, text), [lead], "{text} {is_talk_first}");
+        }
+        assert!(!t.finds("\"walks a zebra\""));
+
+        // The card is that of the story, with what the user did to any of them.
+        t.store.mark_read(linking).unwrap();
+        t.store.set_saved(genuine, true).unwrap();
+        t.store.set_done(linking, true).unwrap();
+        let card = search(&t.store, "zebra").items.remove(0);
+        assert_eq!(card.title.as_deref(), Some("Morning"));
+        assert_eq!(card.feeds.len(), 2);
+        assert!(card.read && card.saved && card.done);
+    }
+}
+
+#[test]
+fn a_story_is_found_by_the_page_of_any_of_its_feeds() {
+    for is_talk_first in [false, true] {
+        let t = TestStore::new();
+        let news = ("news", "news.example", "a giraffe walks");
+        let talk = ("talk", "talk.example", "a zebra speaks");
+        let [first, second] = if is_talk_first {
+            [talk, news]
+        } else {
+            [news, talk]
+        };
+        let new = |(feed, site, text)| entry(t.feed(feed), site, STORY, feed, text);
+        let lead = t.created(new(first));
+        let loaded = NewPage {
+            final_url: common::url(STORY),
+            blocks: paragraph("the page has an elephant".into()),
+            text: "the page has an elephant".into(),
+            ..page(t.store.article(lead).unwrap().unwrap().feed_version)
+        };
+        t.store.save_page(lead, loaded).unwrap();
+        t.created(new(second));
+        for text in ["elephant", "giraffe", "zebra"] {
+            assert_eq!(found_both_ways(&t, text), [lead], "{text} {is_talk_first}");
+        }
+    }
+}
+
+#[test]
+fn an_edit_of_any_feed_is_found_by_its_new_words_only() {
+    for is_talk_first in [false, true] {
+        let Group {
+            t,
+            lead,
+            news,
+            talk,
+            ..
+        } = group(is_talk_first);
+        for (feed, site, title, old) in [
+            (news, "news.example", "Morning", "giraffe"),
+            (talk, "talk.example", "Seen today", "zebra"),
+        ] {
+            let edited = entry(feed, site, STORY, title, &format!("a badger, says {title}"));
+            t.store.save_item(edited).unwrap();
+            assert_eq!(
+                found_both_ways(&t, &format!("\"badger, says {title}\"")),
+                [lead]
+            );
+            assert!(found_both_ways(&t, old).is_empty(), "{old}");
+        }
+    }
+}
+
+#[test]
+fn an_article_that_leaves_a_story_is_found_by_itself() {
+    for is_talk_first in [false, true] {
+        for news_leaves in [false, true] {
+            let Group {
+                t,
+                news,
+                talk,
+                genuine,
+                linking,
+                ..
+            } = group(is_talk_first);
+            let other = "https://other.example/story";
+            let left = if news_leaves {
+                entry(news, "news.example", other, "Morning", "a giraffe walks")
+            } else {
+                entry(talk, "talk.example", other, "Seen today", "a zebra speaks")
+            };
+            t.store.save_item(left).unwrap();
+            for (text, id) in [
+                ("giraffe", genuine),
+                ("morning", genuine),
+                ("news", genuine),
+                ("zebra", linking),
+                ("seen", linking),
+                ("talk", linking),
+            ] {
+                assert_eq!(found_both_ways(&t, text), [id], "{text}");
+            }
+            assert!(found_both_ways(&t, "giraffe zebra").is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_new_name_of_any_feed_finds_the_story() {
+    for is_talk_first in [false, true] {
+        let Group {
+            t,
+            lead,
+            talk,
+            news,
+            ..
+        } = group(is_talk_first);
+        t.store.set_feed_name(talk, Some("Gossip")).unwrap();
+        t.store.set_feed_name(news, Some("Gazette")).unwrap();
+        for _ in 0..2 {
+            assert_eq!(t.found("gossip gazette"), [lead]);
+            while catches_up(&t, &t.store) {}
+        }
+        assert!(found_both_ways(&t, "\"talk\"").is_empty());
+    }
+}
+
+#[test]
+fn a_story_is_found_while_one_of_its_feeds_is_followed_or_it_is_saved() {
+    for is_talk_first in [false, true] {
+        let Group {
+            t,
+            lead,
+            talk,
+            news,
+            linking,
+            ..
+        } = group(is_talk_first);
+        for (first, second) in [(news, talk), (talk, news)] {
+            t.store.remove_feed(first).unwrap();
+            for text in ["giraffe", "zebra"] {
+                assert_eq!(found_both_ways(&t, text), [lead], "{text}");
+            }
+            t.store.remove_feed(second).unwrap();
+            assert!(found_both_ways(&t, "zebra").is_empty());
+            t.store.set_saved(linking, true).unwrap();
+            assert_eq!(found_both_ways(&t, "giraffe"), [lead]);
+            t.store.set_saved(linking, false).unwrap();
+            t.store.restore_feed(first).unwrap();
+            t.store.restore_feed(second).unwrap();
+        }
+    }
+}
+
+#[test]
+fn after_a_merge_of_two_addresses_each_story_is_found_once() {
+    let t = TestStore::new();
+    let [old, new] = ["http", "https"].map(|scheme| {
+        let link = common::url(&format!("{scheme}://news.example/feed"));
+        t.store.add_feed(&link, scheme, None).unwrap()
+    });
+    let talk = t.feed("talk");
+    let link = |name: &str| format!("https://news.example/{name}");
+    let own = |feed, name: &str, text: &str| entry(feed, "news.example", &link(name), name, text);
+    // In both, and with a third feed; only in the one that goes, and joining that of a third.
+    let both = t.created(own(old, "both", "an apple"));
+    t.created(own(new, "both", "an apple"));
+    t.created(entry(
+        talk,
+        "talk.example",
+        &link("both"),
+        "One",
+        "a cherry",
+    ));
+    let moved = t.created(own(old, "moved", "a banana"));
+    t.created(entry(talk, "talk.example", &link("moved"), "Two", "a plum"));
+    t.store.set_saved(moved, true).unwrap();
+    let settled = t
+        .store
+        .settle_address(old, &common::url("https://news.example/feed"));
+    assert_eq!(settled.unwrap(), new);
+    for _ in 0..2 {
+        for (text, id) in [
+            ("apple", both),
+            ("cherry", both),
+            ("banana", moved),
+            ("plum", moved),
+        ] {
+            assert_eq!(found_both_ways(&t, text), [id], "{text}");
+        }
+        assert_eq!(found_both_ways(&t, "https").len(), 2);
+        assert!(search(&t.store, "plum").items[0].saved);
+        while catches_up(&t, &t.store) {}
+    }
+}
+
+/// From before groups and from before search.
+#[test]
+fn the_stories_of_an_old_library_are_found_all_the_time() {
+    let Group {
+        t,
+        lead,
+        linking,
+        genuine,
+        ..
+    } = group(false);
+    t.sql().execute_batch(common::BACK_TO_VERSION_8).unwrap();
+    let store = t.reopened();
+    assert_eq!(found(&store, "giraffe"), [genuine]);
+    assert_eq!(found(&store, "zebra"), [linking]);
+    while catches_up(&t, &store) {}
+    drop(store);
+    assert_eq!(found_both_ways(&t, "giraffe zebra"), [lead]);
+
+    // With groups already, and without search.
+    t.sql()
+        .execute_batch("DROP TABLE search_index; DROP TABLE search_row; PRAGMA user_version = 9;")
+        .unwrap();
+    drop(t.reopened());
+    assert_eq!(t.outdated(), 1);
+    assert_eq!(found_both_ways(&t, "giraffe zebra"), [lead]);
+}
+
+#[test]
+fn the_index_follows_whatever_changes_with_groups() {
+    const WORDS: [&str; 8] = ["ape", "bee", "cat", "dog", "elk", "fox", "gnu", "hen"];
+    let sites = ["news", "talk", "blog", "wire"];
+    for seed in 1..=3 {
+        let mut words = Words {
+            words: vec![],
+            state: seed * 7919,
+        };
+        let mut random = |count: u64| (words.random() % count) as usize;
+        let t = TestStore::new();
+        let feeds = sites.map(|name| t.feed(name));
+        for step in 0..60 {
+            let of = random(4);
+            let feed = feeds[of];
+            let site = format!("{}.example", sites[of]);
+            let link = format!("https://{}.example/{}", sites[random(2)], random(3));
+            let word = WORDS[random(8)];
+            match random(10) {
+                0..=5 => {
+                    let title = format!("Entry {}", random(4));
+                    let mut new = entry(feed, &site, &link, &title, &format!("one {word}"));
+                    new.is_excerpt = random(2) == 0;
+                    new.tags = clean_tags([format!("tag {}", WORDS[random(8)])]);
+                    t.store.save_item(new).unwrap();
+                }
+                6 => {
+                    // Not when it was removed.
+                    let _ = t.store.set_feed_name(feed, Some(&format!("name {word}")));
+                }
+                7 if random(2) == 0 => drop(t.store.remove_feed(feed)),
+                7 => drop(t.store.restore_feed(feed)),
+                _ => {
+                    let cards = t.store.latest(100).unwrap();
+                    if cards.is_empty() {
+                        continue;
+                    }
+                    let id = cards[random(cards.len() as u64)].id;
+                    let article = t.store.article(id).unwrap().unwrap();
+                    let loaded = NewPage {
+                        final_url: common::url(&link),
+                        blocks: paragraph(format!("page {word}")),
+                        text: format!("page {word}"),
+                        tags: clean_tags([format!("tag {}", WORDS[random(8)])]),
+                        ..page(article.feed_version)
+                    };
+                    t.store.save_page(id, loaded).unwrap();
+                }
+            }
+            if step % 4 == 3 {
+                t.store.catch_up(3).unwrap();
+            }
+            for word in WORDS {
+                let found = found_both_ways(&t, word);
+                let distinct: HashSet<_> = found.iter().collect();
+                assert_eq!(distinct.len(), found.len());
+            }
+        }
+    }
+}
+
 // Libraries from before.
 
 #[test]
@@ -533,7 +907,9 @@ fn an_old_library_is_searched_at_once_and_indexed_in_steps() {
     let store = t.reopened();
     assert_eq!(t.outdated(), 25);
     assert_eq!(found(&store, "common"), newest);
-    assert!(catches_up(&t, &store));
+    while t.outdated() == 25 {
+        assert!(catches_up(&t, &store));
+    }
     assert_eq!(found(&store, "common"), newest);
     // The newest come first.
     let dates = |state: &str| -> (String, String) {
@@ -567,17 +943,20 @@ fn a_damaged_article_stops_neither_the_search_nor_the_index() {
         "UPDATE article SET sort_date = 'x' WHERE id = ?1",
         "UPDATE item SET link = 'x' WHERE article_id = ?1",
         "DELETE FROM article_content WHERE article_id = ?1",
+        "UPDATE search_row SET article_id = x'00' WHERE article_id = ?1",
     ] {
         let t = TestStore::new();
         let feed = t.feed("a");
         let broken = t.created(story(feed, "one", "common"));
         let whole = t.created(story(feed, "two", "common"));
-        t.sql().execute(damage, [broken.as_bytes()]).unwrap();
+        let sql = t.sql();
+        sql.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+        sql.execute(damage, [broken.as_bytes()]).unwrap();
         assert!(t.found("common").contains(&whole), "{damage}");
         t.sql().execute_batch(NOT_INDEXED).unwrap();
         while t.store.catch_up(10).unwrap() {}
         assert!(t.found("common").contains(&whole), "{damage}");
-        if damage.contains("link") {
+        if damage.contains("link") || damage.contains("search_row") {
             continue; // the entry is unchanged, so only an edit indexes it again
         }
         // The feed says it again, and the article is whole again.

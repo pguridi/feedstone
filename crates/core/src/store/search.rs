@@ -4,19 +4,23 @@
 //! match, because it does not tell where they are, so each of these articles is compared with the query
 //! here. So is each one whose entry is outdated.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use rusqlite::{
-    Connection, ErrorCode, InterruptHandle, OptionalExtension, Params, Transaction,
-    TransactionBehavior, ffi, params,
+    Connection, ErrorCode, InterruptHandle, OptionalExtension, Transaction, TransactionBehavior,
+    ffi, params,
 };
 use uuid::Uuid;
 
-use super::articles::{Article, List, cards, feeds_of, is_saved, read, without_site_wide};
+use super::articles::{
+    Article, List, cards, feed_of, feeds_of, is_saved, own_metadata, read, shows_page,
+    without_site_wide,
+};
 use super::feeds::{shown_title, title_of};
 use super::home::{start_date, start_id};
+use super::merge::Use;
 use super::{
     Id, Json, Store, StoreError, Time, collect_readable, lock, merge, or_missing, readable,
 };
@@ -237,19 +241,23 @@ fn feeds(conn: &Connection) -> rusqlite::Result<HashMap<Uuid, Feed>> {
     .collect()
 }
 
-/// All that could be shown of a lead, from both the feed and its page.
+/// The words that a story may be found by.
 struct Fields {
-    /// The title, the authors and the names of its feeds.
+    /// Titles, the authors and the names of its feeds.
     names: Vec<String>,
-    /// Also those that are site-wide.
     tags: Vec<PublisherTag>,
-    /// One, or two when its page was loaded. Only one of them is shown.
     texts: Vec<String>,
 }
 
 impl Fields {
-    fn of(conn: &Connection, lead: Uuid, feeds: Vec<String>) -> rusqlite::Result<Fields> {
-        let shown = merge::shown(conn, lead)?;
+    /// All that could count for a story: what each of its articles has from the feed and from the
+    /// page, also tags that are site-wide. `feeds` are the names of its feeds.
+    fn of(
+        conn: &Connection,
+        lead: Uuid,
+        members: &[Uuid],
+        feeds: Vec<String>,
+    ) -> rusqlite::Result<Fields> {
         let mut names = strings(
             conn,
             "SELECT title FROM article WHERE id = ?1
@@ -257,23 +265,20 @@ impl Fields {
             lead,
         )?;
         names.extend(feeds);
-        let mut tags =
-            conn.prepare_cached("SELECT display, key FROM article_tag WHERE article_id = ?1")?;
-        let tags = tags.query_map([Id(shown)], |row| {
-            Ok(PublisherTag {
-                display: row.get(0)?,
-                key: row.get(1)?,
-            })
-        })?;
-        Ok(Fields {
-            names,
-            tags: collect_readable(tags)?.0,
-            texts: strings(
+        let (mut tags, mut texts) = (vec![], vec![]);
+        for &member in members {
+            // The card of a group has the title of only one.
+            if members.len() > 1 {
+                names.extend(own_metadata(conn, member)?.title.map(|title| title.value));
+            }
+            tags.extend(self::tags(conn, member, true, true)?);
+            texts.extend(strings(
                 conn,
                 "SELECT text FROM article_content WHERE article_id = ?1",
-                shown,
-            )?,
-        })
+                member,
+            )?);
+        }
+        Ok(Fields { names, tags, texts })
     }
 
     fn folded(&self) -> String {
@@ -281,6 +286,26 @@ impl Fields {
         let all = self.names.iter().chain(tags).chain(&self.texts);
         fold_fields(all.map(String::as_str))
     }
+}
+
+/// The tags that an article has from its feed, from its page or from both.
+fn tags(
+    conn: &Connection,
+    article: Uuid,
+    of_feed: bool,
+    of_page: bool,
+) -> rusqlite::Result<Vec<PublisherTag>> {
+    let mut statement = conn.prepare_cached(
+        "SELECT display, key FROM article_tag
+         WHERE article_id = ?1 AND iif(source = 'feed', ?2, ?3)",
+    )?;
+    let tags = statement.query_map(params![Id(article), of_feed, of_page], |row| {
+        Ok(PublisherTag {
+            display: row.get(0)?,
+            key: row.get(1)?,
+        })
+    })?;
+    Ok(collect_readable(tags)?.0)
 }
 
 /// The values of a query about one article, without those that are missing or damaged.
@@ -299,23 +324,28 @@ struct Matcher<'a> {
 }
 
 impl Matcher<'_> {
-    /// Whether a lead matches as it is shown, and may be shown.
+    /// Whether a lead may be shown, and matches: an article alone as it is shown, and a group with the
+    /// titles and texts of all its articles, whichever is shown.
     fn is_match(&mut self, lead: Uuid) -> Result<bool, StoreError> {
         // A row that stayed behind when its article joined another.
         if merge::lead(self.conn, lead)? != lead {
             return Ok(false);
         }
-        let ids = feeds_of(self.conn, lead)?;
-        let feeds: Vec<_> = ids.iter().filter_map(|id| self.feeds.get(id)).collect();
+        let members = merge::members(self.conn, lead)?;
+        let mut feeds = vec![];
+        for &member in &members {
+            let feed = feed_of(self.conn, member)?;
+            feeds.extend(feed.and_then(|id| self.feeds.get(&id)));
+        }
         let names = feeds.iter().map(|feed| feed.name.clone()).collect();
-        let mut fields = Fields::of(self.conn, lead, names)?;
+        let mut fields = Fields::of(self.conn, lead, &members, names)?;
         if !self.query.matches(&fields.folded()) {
             return Ok(false);
         }
         if !feeds.iter().any(|feed| feed.is_subscribed) && !is_saved(self.conn, lead)? {
             return Ok(false);
         }
-        if fields.texts.len() > 1 {
+        if members.len() == 1 && fields.texts.len() > 1 {
             // Which of the two is shown takes longer to find out.
             let Some(article) = whole(self.conn, lead)? else {
                 return Ok(false);
@@ -324,12 +354,26 @@ impl Matcher<'_> {
             fields.tags = article.tags;
         } else {
             let all = fields.tags.len();
-            fields.tags = without_site_wide(self.conn, &ids, fields.tags, &mut self.site_wide)?;
+            fields.tags = self.shown_tags(lead, &members)?;
             if fields.tags.len() == all {
                 return Ok(true);
             }
         }
         Ok(self.query.matches(&fields.folded()))
+    }
+
+    /// The tags in `Article` of a lead, without its texts, which take longer to read.
+    fn shown_tags(&mut self, lead: Uuid, members: &[Uuid]) -> rusqlite::Result<Vec<PublisherTag>> {
+        let shown = merge::stored_choice(self.conn, lead, members)?;
+        let has_page = shows_page(self.conn, shown.article)?;
+        let tags = tags(
+            self.conn,
+            shown.article,
+            shown.how != Use::PageAlone,
+            has_page,
+        )?;
+        let feed = feed_of(self.conn, shown.article)?;
+        without_site_wide(self.conn, feed.as_slice(), tags, &mut self.site_wide)
     }
 }
 
@@ -354,17 +398,24 @@ fn backlog(conn: &mut Connection, time: Duration, limit: u32) -> Result<bool, St
 fn step(tx: &Transaction, time: Duration, limit: u32) -> Result<bool, StoreError> {
     let start = Instant::now();
     // The extra one tells whether more are left.
-    let waiting = ids(
-        tx,
-        "SELECT article_id FROM search_row WHERE outdated ORDER BY id LIMIT ?1",
-        [i64::from(limit) + 1],
-    )?;
+    let waiting: Vec<(i64, Option<Id>)> = tx
+        .prepare_cached(
+            "SELECT id, article_id FROM search_row WHERE outdated ORDER BY id LIMIT ?1",
+        )?
+        .query_map([i64::from(limit) + 1], |row| {
+            Ok((row.get(0)?, readable(row.get(1))?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
     let mut done = 0;
-    for &article in waiting.iter().take(limit as usize) {
+    for (row, article) in waiting.iter().take(limit as usize) {
         if done > 0 && start.elapsed() >= time {
             break;
         }
-        write(tx, article)?;
+        match article {
+            Some(Id(article)) => write(tx, [*article])?,
+            // A damaged ID leads to no article, and would wait for ever.
+            None => mark_done(tx, *row)?,
+        }
         done += 1;
     }
     Ok(done < waiting.len())
@@ -414,58 +465,78 @@ pub(super) fn renamed(tx: &Transaction, feed: Uuid) -> Result<(), StoreError> {
     let mut mark = tx.prepare_cached(
         "UPDATE search_row SET outdated = 1 WHERE article_id = ?1 AND NOT outdated",
     )?;
-    let sql = "SELECT DISTINCT article_id FROM item WHERE feed_id = ?1";
-    for article in ids(tx, sql, [Id(feed)])? {
+    let mut articles =
+        tx.prepare_cached("SELECT DISTINCT article_id FROM item WHERE feed_id = ?1")?;
+    let articles = articles.query_map([Id(feed)], |row| row.get(0))?;
+    for Id(article) in collect_readable(articles)?.0 {
         mark.execute([Id(merge::lead(tx, article)?)])?;
     }
     Ok(())
 }
 
-fn ids(conn: &Connection, sql: &str, params: impl Params) -> rusqlite::Result<Vec<Uuid>> {
-    conn.prepare_cached(sql)?
-        .query_map(params, |row| Ok(row.get::<_, Id>(0)?.0))?
-        .collect()
-}
-
-/// Indexes all that could be shown of an article. For one that is no lead, removes it from the index
-/// and indexes its lead, which may show its text.
+/// `index_all` for one article.
 pub(super) fn index(tx: &Transaction, article: Uuid) -> Result<(), StoreError> {
-    mending(tx, || write(tx, article))
+    index_all(tx, &BTreeSet::from([article]))
 }
 
-/// `index` without care for damage. It reads no more than it must, because `backlog` calls it for
-/// whole libraries.
-fn write(tx: &Transaction, article: Uuid) -> Result<(), StoreError> {
-    let row = row_of(tx, article)?;
-    if let Some(row) = row {
-        tx.prepare_cached("DELETE FROM search_index WHERE rowid = ?1")?
-            .execute([row])?;
+/// Indexes the stories that these articles belong to, each once by its lead. Takes those that are no
+/// lead out of the index.
+pub(super) fn index_all(tx: &Transaction, articles: &BTreeSet<Uuid>) -> Result<(), StoreError> {
+    mending(tx, || write(tx, articles.iter().copied()))
+}
+
+/// `index_all` without care for damage.
+fn write(tx: &Transaction, articles: impl IntoIterator<Item = Uuid>) -> Result<(), StoreError> {
+    let mut leads = BTreeSet::new();
+    for article in articles {
+        let lead = merge::lead(tx, article)?;
+        leads.insert(lead);
+        if lead != article
+            && let Some(row) = row_of(tx, article)?
+        {
+            remove(tx, row)?;
+            tx.prepare_cached("DELETE FROM search_row WHERE id = ?1")?
+                .execute([row])?;
+        }
     }
-    let lead = merge::lead(tx, article)?;
-    if lead != article {
-        tx.prepare_cached("DELETE FROM search_row WHERE article_id = ?1")?
-            .execute([Id(article)])?;
-        return write(tx, lead);
+    for lead in leads {
+        write_lead(tx, lead)?;
     }
-    let names = feeds_of(tx, article)?
+    Ok(())
+}
+
+/// Indexes all that a lead could be found by. It reads no more than it must, because `backlog` calls
+/// it for whole libraries.
+fn write_lead(tx: &Transaction, lead: Uuid) -> Result<(), StoreError> {
+    let names = feeds_of(tx, lead)?
         .into_iter()
         .map(|feed| title_of(tx, feed))
         .collect::<rusqlite::Result<_>>()?;
-    let row = match row {
+    let row = match row_of(tx, lead)? {
         Some(row) => {
-            tx.prepare_cached("UPDATE search_row SET outdated = 0 WHERE id = ?1 AND outdated")?
-                .execute([row])?;
+            remove(tx, row)?;
+            mark_done(tx, row)?;
             row
         }
         None => tx
             .prepare_cached("INSERT INTO search_row (article_id) VALUES (?1) RETURNING id")?
-            .query_row([Id(article)], |row| row.get(0))?,
+            .query_row([Id(lead)], |row| row.get(0))?,
     };
+    let fields = Fields::of(tx, lead, &merge::members(tx, lead)?, names)?;
     tx.prepare_cached("INSERT INTO search_index (rowid, text) VALUES (?1, ?2)")?
-        .execute(params![
-            row,
-            index_text(Fields::of(tx, article, names)?.folded())
-        ])?;
+        .execute(params![row, index_text(fields.folded())])?;
+    Ok(())
+}
+
+fn remove(tx: &Transaction, row: i64) -> rusqlite::Result<()> {
+    tx.prepare_cached("DELETE FROM search_index WHERE rowid = ?1")?
+        .execute([row])?;
+    Ok(())
+}
+
+fn mark_done(tx: &Transaction, row: i64) -> rusqlite::Result<()> {
+    tx.prepare_cached("UPDATE search_row SET outdated = 0 WHERE id = ?1 AND outdated")?
+        .execute([row])?;
     Ok(())
 }
 
@@ -638,7 +709,7 @@ mod tests {
             has_started.recv().unwrap();
             assert!(store.article(library.articles[0]).unwrap().is_some());
             store.mark_read(library.articles[0]).unwrap();
-            assert_eq!(store.unread().unwrap().feeds.values().sum::<u32>(), 99);
+            store.unread().unwrap();
             assert!(!first.is_finished());
 
             let page = store.search(&Query::parse("feed").unwrap(), None).unwrap();

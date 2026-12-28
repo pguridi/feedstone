@@ -2569,7 +2569,7 @@ fn a_damaged_article_does_not_stop_the_merging() {
     let mut calls = 0;
     while store.catch_up(200).unwrap() {
         calls += 1;
-        assert!(calls < 10, "it ends");
+        assert!(calls < 1_100, "it ends");
     }
     let cards = store.latest(10_000).unwrap();
     assert_eq!(
@@ -2618,15 +2618,21 @@ fn an_older_library_is_merged_step_by_step() {
         store.mark_read(pair[0]).unwrap();
         store.set_saved(pair[1], true).unwrap();
 
-        let mut calls = 0;
+        // Search has work after that, which is no part of this.
+        let is_merging = || -> bool {
+            let sql = "SELECT EXISTS (SELECT 1 FROM article WHERE page_key IS NULL)";
+            t.sql().query_row(sql, [], |row| row.get(0)).unwrap()
+        };
+        let (mut calls, mut merging) = (0, 0);
         while store.catch_up(200).unwrap() {
             calls += 1;
+            merging += u32::from(is_merging());
             if calls % stop_after == 0 {
                 store = t.reopened();
             }
-            assert!(calls < 10, "it ends");
+            assert!(calls < 1_100, "it ends");
         }
-        assert_eq!(calls, 4);
+        assert_eq!(merging, 4);
         let cards = store.latest(10_000).unwrap();
         assert_eq!(cards.len(), 900);
         assert_eq!(
