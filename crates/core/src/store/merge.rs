@@ -212,12 +212,10 @@ pub(super) fn commenters(
     }
     let mut commenters = vec![];
     for member in speaking {
-        // One that waits may lead elsewhere by now.
-        let is_there = members.len() == 1 || !place_of(conn, member)?.is_waiting;
         if let Some(site) = feed_origin(conn, member)?
-            && is_there
             && !is_on_site(&key, &site)
-            // Its words are then about another page than the one that is still shown.
+            // One that leads elsewhere, or may by now, speaks about another page than the one shown.
+            && (members.len() == 1 || !place_of(conn, member)?.is_waiting)
             && !has_left_its_page(conn, member)?
         {
             commenters.push((member, site));
