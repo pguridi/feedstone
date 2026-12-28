@@ -677,6 +677,25 @@ fn a_change_of_only_the_excerpt_mark_is_saved() {
     assert!(!t.store.article(id).unwrap().unwrap().is_excerpt);
 }
 
+#[test]
+fn missing_pictures_are_remembered_and_are_no_excerpt() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let id = t.save(item(feed, "a", 0));
+    let article = || t.store.article(id).unwrap().unwrap();
+    assert!(!article().feed_lacks_pictures);
+    let mut lacking = item(feed, "a", 0);
+    lacking.lacks_pictures = true;
+    // An article from before the app noticed it.
+    assert_eq!(t.store.save_item(lacking).unwrap(), Saved::Updated(id));
+    assert!(article().feed_lacks_pictures && !article().is_excerpt);
+    assert_eq!(
+        t.store.save_item(item(feed, "a", 0)).unwrap(),
+        Saved::Updated(id)
+    );
+    assert!(!article().feed_lacks_pictures);
+}
+
 // Damage. One bad row must not empty a list or stop the app.
 
 #[test]

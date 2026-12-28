@@ -3,6 +3,8 @@
 //! No feed says so. When nothing speaks for the whole text, an item counts as an excerpt, because
 //! then the reader loads its page.
 
+use url::Url;
+
 use crate::blocks::{Block, BlockKind, Inline, push_inlines};
 use crate::extract::metadata::count_words;
 
@@ -115,6 +117,21 @@ pub(super) fn are_excerpts(items: &[(Extent, bool)]) -> Vec<bool> {
     items.iter().map(is_excerpt).collect()
 }
 
+/// Whether a comment in the HTML says that the feed left out a picture. Cloudflare's feed has
+/// `<!-- unsupported block: image -->` in the place of each.
+///
+/// Nothing else is a sign: most long texts without pictures have none on their page either.
+pub(super) fn leaves_out_pictures(html: &str) -> bool {
+    html.split("<!--").skip(1).any(|rest| {
+        let comment = rest.split_once("-->").map_or("", |(comment, _)| comment);
+        let comment = comment.to_ascii_lowercase();
+        comment.contains("unsupported")
+            && ["image", "picture", "photo"]
+                .iter()
+                .any(|word| comment.contains(word))
+    })
+}
+
 /// Whether the text ends with an ellipsis, or with one in brackets before the last lines.
 fn ends_open(text: &str) -> bool {
     let mut lines = text.trim_end().rsplit('\n').take(END).map(str::trim_end);
@@ -149,10 +166,14 @@ fn phrase(text: &str) -> String {
     text.chars().take(40).collect::<String>().to_lowercase()
 }
 
-/// Links are always outside other formatting.
 fn last_link(text: &[Inline]) -> Option<&[Inline]> {
-    text.iter().rev().find_map(|inline| match inline {
-        Inline::Link { text, .. } => Some(text.as_slice()),
+    links(text).next_back().map(|(_, text)| text)
+}
+
+/// The links of a paragraph, each with its text. They are always outside other formatting.
+pub(super) fn links(text: &[Inline]) -> impl DoubleEndedIterator<Item = (&Url, &[Inline])> + Clone {
+    text.iter().filter_map(|inline| match inline {
+        Inline::Link { url, text } => Some((url, text.as_slice())),
         _ => None,
     })
 }
@@ -172,7 +193,7 @@ fn words_beside_links(blocks: &[Block]) -> Option<u32> {
     words.max()
 }
 
-fn inline_text<'a>(text: impl IntoIterator<Item = &'a Inline>) -> String {
+pub(super) fn inline_text<'a>(text: impl IntoIterator<Item = &'a Inline>) -> String {
     let mut out = String::new();
     push_inlines(text, &mut out);
     out

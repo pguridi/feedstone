@@ -337,6 +337,7 @@ mod tests {
             )],
             is_excerpt: false,
             feed_is_excerpt: false,
+            feed_lacks_pictures: false,
             site: "The feed".into(),
             saved: true,
             done: false,

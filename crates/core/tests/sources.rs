@@ -331,6 +331,82 @@ fn plain_text_is_complete_when_that_of_most_others_is() {
 }
 
 #[test]
+fn a_feed_can_say_that_it_left_out_pictures() {
+    let long = "palabra ".repeat(300);
+    let lacks = |html: &str| {
+        let item = rss_item(&format!("<title>A</title>{}", content(html)));
+        assert!(!item.is_excerpt);
+        item.lacks_pictures
+    };
+    let marked = format!("<p>{long}</p><p></p><!-- unsupported block: image --><p>{long}</p>");
+    assert!(lacks(&marked));
+    assert!(lacks(&format!("<p>{long}</p><!--Unsupported Picture-->")));
+    // Most texts without pictures have none on their page either.
+    for other in [
+        "",
+        "<p>The figure below shows an unsupported image.</p>",
+        "<!-- wp:image --><img src='/a.png'><!-- /wp:image -->",
+        "<!-- unsupported block: html --><p>image</p>",
+        "<!-- unsupported <p>image</p>",
+    ] {
+        assert!(
+            !lacks(&format!("<p>{long}</p>{other}<p>{long}</p>")),
+            "{other}"
+        );
+    }
+    let item = rss_item(&description(&marked));
+    assert!(item.lacks_pictures);
+    // Many comments that never end stay cheap.
+    let open = format!("<p>{long}</p>{}", "<!-- ".repeat(1_000_000));
+    assert!(!quickly(|| lacks(&open)));
+}
+
+/// The text of the only item, titled "Two boats" and tagged `sea` and `old boats`.
+fn text_with_end(end: &str) -> String {
+    let html = description(&format!("<p>They sailed.</p>{end}"));
+    let item = rss_item(&format!(
+        "<title>Two boats</title><link>https://site.example/boats</link>
+         <category>sea</category><category>old boats</category>{html}"
+    ));
+    plain_text(&item.blocks)
+}
+
+#[test]
+fn a_last_line_that_repeats_the_tags_or_the_title_is_left_out() {
+    let tags = "<p>Tags: <a href='/t/sea'>sea</a>, <a href='/t/old'>Old Boats</a></p>";
+    let origin = "<p>-<br>La noticia <a href='/boats?utm_source=feed'><em>Two boats</em></a> fue \
+        publicada originalmente en <a href='/'>Site</a> por <a href='/ana'>Ana</a>.</p>";
+    for end in [
+        tags,
+        origin,
+        &format!("{tags}{origin}"),
+        &format!("{origin}{tags}"),
+    ] {
+        assert_eq!(text_with_end(end), "They sailed.", "{end}");
+    }
+}
+
+#[test]
+fn a_last_line_that_says_more_stays() {
+    for end in [
+        "<p>Tags: <a href='/t/sea'>sea</a>, <a href='/t/sun'>sun</a></p>",
+        "<p><a href='https://other.example/'>sea</a></p>",
+        "<p>We went to <a href='/t/sea'>sea</a> again</p>",
+        "<p>From <a href='https://other.example/boats'>Two boats</a></p>",
+        "<p><a href='/boats'>Another title</a></p>",
+        "<p>sea, old boats</p>",
+    ] {
+        assert_ne!(text_with_end(end), "They sailed.", "{end}");
+    }
+    // It is all there is.
+    let item = rss_item(
+        "<title>Two boats</title><link>https://site.example/boats</link>
+         <description><![CDATA[<p><a href='/boats'>Two boats</a></p>]]></description>",
+    );
+    assert_eq!(plain_text(&item.blocks), "Two boats");
+}
+
+#[test]
 fn an_item_without_text_is_an_excerpt() {
     let item = rss_item("<title>Hi</title>");
     assert!(item.is_excerpt);

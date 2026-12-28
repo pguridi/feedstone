@@ -224,3 +224,45 @@ fn a_page_that_moves_while_it_loads_is_loaded_once_more() {
     });
     assert_eq!((setup.hits("/post"), setup.hits("/moved")), (1, 1));
 }
+
+/// A whole text whose feed left out a picture.
+fn without_picture() -> String {
+    let text = "Every evening they climbed the stairs and cleaned the glass. ".repeat(20);
+    format!("{text}</p><!-- unsupported block: image --><p>")
+}
+
+#[test]
+fn a_page_is_loaded_for_the_pictures_that_the_feed_left_out() {
+    let (setup, article) = setup(&without_picture());
+    let picture =
+        "<p>The end.</p><figure><img src=/lamp.png width=800 height=600></figure></article>";
+    let text = "Every evening they climbed the stairs and cleaned the glass. ".repeat(20);
+    let page = page("spiral").replace("</article>", &format!("<p>{text}</p>{picture}"));
+    setup.serve("/post", html(&page));
+    let before = setup.changes();
+    let view = open(&setup, &article);
+    assert!(has(&view, "Every evening"));
+    assert_eq!(
+        (&view["isExcerpt"], &view["images"]),
+        (&json!(false), &json!([]))
+    );
+    until("the page arrives", || setup.changes() > before);
+    let view = open(&setup, &article);
+    assert_eq!(view["images"].as_array().unwrap().len(), 1);
+    assert_eq!(setup.hits("/post"), 1);
+}
+
+#[test]
+fn a_whole_text_does_not_complain_when_its_pictures_cannot_be_loaded() {
+    let (setup, article) = setup(&without_picture());
+    setup.serve("/post", ResponseTemplate::new(503));
+    open_and_wait(&setup, &article);
+    let view = look_again(&setup, &article);
+    assert!(has(&view, "Every evening"));
+    // The UI would say that the article is missing.
+    assert_eq!(
+        (&view["isExcerpt"], &view["pageError"]),
+        (&json!(false), &json!(null))
+    );
+    assert_eq!(setup.hits("/post"), 1);
+}
