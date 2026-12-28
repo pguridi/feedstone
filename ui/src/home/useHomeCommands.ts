@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { Card } from "../api";
+import type { Card, ListId } from "../api";
 import { useApi } from "../api/context";
 import { type Commands, makeCommands } from "../commands/commands";
 import { useUpdates } from "../updates/useUpdates";
-import { type Screen, viewOf } from "./screens";
+import { type OpenList, type Screen, viewOf } from "./screens";
 import type { Articles } from "./useArticles";
 import type { Selection } from "./useSelection";
 import { type OfferUndo, useUndo } from "./useUndo";
@@ -22,33 +22,49 @@ function useLatest<T>(value: T): () => T {
 export function useHomeCommands(
   articles: Articles,
   selection: Selection,
-  screen: Screen,
+  screen: Screen | OpenList,
   setScreen: (screen: Screen) => void,
 ): { commands: Commands; offerUndo: OfferUndo } {
   const api = useApi();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const updates = useUpdates();
   const { offerUndo, canUndo, undoLast, fail } = useUndo();
   const [refreshing, setRefreshing] = useState(false);
   /** An undo can run long after it was offered, when another article or list is shown. */
   const latest = useLatest(selection);
 
-  const hasList = viewOf(screen) !== null;
+  const view = viewOf(screen);
+  const hasList = view !== null;
+  /** The folder or feed whose list is shown. */
+  const openList = typeof view === "object" ? view : null;
   const target = hasList ? selection.current : null;
   const isOpen = selection.openId !== null;
 
-  async function markDone({ id, title }: Card) {
+  async function markDone(card: Card) {
+    const { id, title } = card;
     const next = selection.leave();
     const undo = () => {
       latest().returnTo(id);
-      return articles.setDone(id, false);
+      return articles.setDone(card, false);
     };
     const withdraw = offerUndo(t("home.marked_done"), undo, id, title);
     try {
-      await articles.setDone(id, true);
+      await articles.setDone(card, true);
     } catch {
       if (latest().current?.id === next) latest().returnTo(id);
       withdraw();
+    }
+  }
+
+  async function markAllDone(list: ListId) {
+    selection.close();
+    try {
+      const { at, count } = await api.doneAll(list);
+      const number = new Intl.NumberFormat(i18n.language).format(count);
+      offerUndo(t("home.all_done", { count, number }), () => api.undoDoneAll(at).then(articles.reload));
+      await articles.reload();
+    } catch {
+      fail(t("home.not_stored"));
     }
   }
 
@@ -67,11 +83,12 @@ export function useHomeCommands(
   const go = (to: Screen) => ({
     run: () => {
       // It also gives the focus to the list, when the sidebar was used to get there.
-      selection.close();
+      selection.close(to === "search" ? "field" : "list");
       setScreen(to);
     },
   });
 
+  const home = go("home");
   const settings = go("settings");
   // The menu of the system has the same command, and Settings shows how it goes.
   const showSettings = useLatest(settings.run);
@@ -81,13 +98,24 @@ export function useHomeCommands(
     next: { enabled: hasList && selection.canMove(1), run: () => selection.move(1) },
     previous: { enabled: hasList && selection.canMove(-1), run: () => selection.move(-1) },
     open: { enabled: target !== null, run: () => target && selection.open(target.id) },
-    back: { enabled: isOpen, run: selection.close },
+    back: {
+      enabled: isOpen || openList !== null || view === "search",
+      run: () => {
+        if (isOpen) selection.close();
+        else if (openList) home.run();
+        else selection.close("field");
+      },
+    },
     done: { enabled: target !== null, run: () => target && void markDone(target) },
+    done_all: {
+      enabled: openList !== null && (selection.current !== null || articles.hasNext),
+      run: () => openList && void markAllDone(openList),
+    },
     undo: { enabled: canUndo, run: undoLast },
     save: {
       enabled: target !== null,
       pressed: target?.saved ?? false,
-      run: () => target && articles.setSaved(target.id, !target.saved).catch(() => fail(t("home.not_stored"))),
+      run: () => target && articles.setSaved(target, !target.saved).catch(() => fail(t("home.not_stored"))),
     },
     original: {
       enabled: target !== null,
@@ -98,8 +126,9 @@ export function useHomeCommands(
       run: () => articles.showMore().catch(() => fail(t("home.more_failed"))),
     },
     refresh: { enabled: !refreshing, run: () => void refresh() },
-    home: go("home"),
+    home,
     saved: go("saved"),
+    search: go("search"),
     feeds: go("feeds"),
     settings,
     check_updates: {

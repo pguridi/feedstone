@@ -29,13 +29,15 @@
     "navigation": "Telas",
     "views": {
       "saved": "Salvos",
+      "search": "Busca",
       "feeds": "Fontes",
       "settings": "Configurações"
     },
     "sections": {
       "priority": "Prioridade",
       "everything_else": "Todo o resto",
-      "saved": "Salvos"
+      "saved": "Salvos",
+      "results": "Resultados"
     },
     "left_one": "falta {{count}}",
     "left_many": "faltam {{count}}",
@@ -78,9 +80,13 @@
         "text": "Pressione {{key}} em um artigo para guardá-lo aqui."
       }
     },
+    "nothing_here": "Não há mais nada para ler aqui. Os artigos novos aparecem assim que houver.",
     "add_feed": "Adicionar uma fonte",
     "see_feeds": "Ver suas fontes",
     "marked_done": "Marcado como concluído",
+    "all_done_one": "{{number}} artigo marcado como concluído",
+    "all_done_other": "{{number}} artigos marcados como concluídos",
+    "all_done_many": "{{number}} de artigos marcados como concluídos",
     "not_stored": "Não foi possível salvar a alteração. Tente de novo.",
     "undo_lost": "Isto não pode mais ser desfeito.",
     "refresh_failed": "Não foi possível buscar artigos novos. Tente de novo. Se continuar falhando, feche o feedstone e abra de novo.",
@@ -105,8 +111,9 @@
       "next": "Próximo artigo",
       "previous": "Artigo anterior",
       "open": "Abrir artigo",
-      "back": "Voltar para a lista",
+      "back": "Voltar",
       "done": "Marcar como concluído",
+      "done_all": "Marcar tudo como concluído",
       "undo": "Desfazer",
       "save": "Salvar ou remover dos salvos",
       "original": "Abrir página original",
@@ -114,6 +121,7 @@
       "refresh": "Buscar artigos novos",
       "home": "Ir para Início",
       "saved": "Ir para Salvos",
+      "search": "Buscar",
       "feeds": "Ir para Fontes",
       "settings": "Ir para Configurações",
       "check_updates": "Buscar atualizações"
@@ -302,5 +310,19 @@
   "too_new": {
     "title": "Esta versão é antiga demais para seus artigos",
     "text": "Uma versão mais nova do feedstone os usou por último, então esta não mexe neles. Instale a versão mais recente para continuar."
+  },
+  "search": {
+    "label": "Buscar artigos",
+    "searching": "Buscando",
+    "indexing": "Artigos mais antigos ainda estão sendo preparados, então alguns podem faltar.",
+    "failed": "A busca não funcionou. Tente de novo, ou feche o feedstone e abra-o outra vez.",
+    "start": {
+      "title": "Busque nos seus artigos",
+      "text": "Encontra palavras em títulos e textos, e nomes de autores, fontes e etiquetas. O que está concluído também aparece."
+    },
+    "none": {
+      "title": "Nenhum artigo encontrado",
+      "text": "Tente menos palavras, ou outras."
+    }
   }
 }

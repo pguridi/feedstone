@@ -1,7 +1,7 @@
 import type { LucideIcon } from "lucide-react";
 import {
-  ArrowDownIcon, ArrowLeftIcon, ArrowUpIcon, BookmarkIcon, CheckIcon, DownloadIcon, ExternalLinkIcon, HouseIcon,
-  ListPlusIcon, RefreshCwIcon, RssIcon, SettingsIcon, TextIcon, Undo2Icon,
+  ArrowDownIcon, ArrowLeftIcon, ArrowUpIcon, BookmarkIcon, CheckCheckIcon, CheckIcon, DownloadIcon, ExternalLinkIcon, HouseIcon,
+  ListPlusIcon, RefreshCwIcon, RssIcon, SearchIcon, SettingsIcon, TextIcon, Undo2Icon,
 } from "lucide-react";
 import type { Shortcut } from "../keyboard/shortcuts";
 import type en from "../locales/en.json";
@@ -32,6 +32,7 @@ const fixed: Record<CommandId, Fixed> = {
   open: { icon: TextIcon, keys: ["enter"] },
   back: { icon: ArrowLeftIcon, keys: ["escape"] },
   done: { icon: CheckIcon, keys: ["e"] },
+  done_all: { icon: CheckCheckIcon, keys: [] },
   undo: { icon: Undo2Icon, keys: ["z", "mod+z"] },
   save: { icon: BookmarkIcon, keys: ["s"] },
   original: { icon: ExternalLinkIcon, keys: ["o"] },
@@ -39,6 +40,7 @@ const fixed: Record<CommandId, Fixed> = {
   refresh: { icon: RefreshCwIcon, keys: ["r"] },
   home: { icon: HouseIcon, keys: [] },
   saved: { icon: BookmarkIcon, keys: [] },
+  search: { icon: SearchIcon, keys: ["/"] },
   feeds: { icon: RssIcon, keys: [] },
   settings: { icon: SettingsIcon, keys: ["mod+,"] },
   check_updates: { icon: DownloadIcon, keys: [] },

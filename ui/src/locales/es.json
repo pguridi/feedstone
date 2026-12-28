@@ -29,13 +29,15 @@
     "navigation": "Pantallas",
     "views": {
       "saved": "Guardados",
+      "search": "Buscar",
       "feeds": "Fuentes",
       "settings": "Ajustes"
     },
     "sections": {
       "priority": "Prioridad",
       "everything_else": "Todo lo demás",
-      "saved": "Guardados"
+      "saved": "Guardados",
+      "results": "Resultados"
     },
     "left_one": "queda {{count}}",
     "left_many": "quedan {{count}}",
@@ -78,9 +80,13 @@
         "text": "Presiona {{key}} en un artículo para guardarlo aquí."
       }
     },
+    "nothing_here": "No queda nada por leer aquí. Los artículos nuevos aparecen en cuanto los haya.",
     "add_feed": "Agregar una fuente",
     "see_feeds": "Ver tus fuentes",
     "marked_done": "Marcado como hecho",
+    "all_done_one": "{{number}} artículo marcado como hecho",
+    "all_done_other": "{{number}} artículos marcados como hechos",
+    "all_done_many": "{{number}} de artículos marcados como hechos",
     "not_stored": "No se pudo guardar el cambio. Vuelve a intentarlo.",
     "undo_lost": "Esto ya no se puede deshacer.",
     "refresh_failed": "No se pudo buscar artículos nuevos. Vuelve a intentarlo. Si sigue fallando, cierra feedstone y ábrelo de nuevo.",
@@ -105,8 +111,9 @@
       "next": "Artículo siguiente",
       "previous": "Artículo anterior",
       "open": "Abrir artículo",
-      "back": "Volver a la lista",
+      "back": "Volver",
       "done": "Marcar como hecho",
+      "done_all": "Marcar todo como hecho",
       "undo": "Deshacer",
       "save": "Guardar o quitar de guardados",
       "original": "Abrir página original",
@@ -114,6 +121,7 @@
       "refresh": "Buscar artículos nuevos",
       "home": "Ir a Inicio",
       "saved": "Ir a Guardados",
+      "search": "Buscar",
       "feeds": "Ir a Fuentes",
       "settings": "Ir a Ajustes",
       "check_updates": "Buscar actualizaciones"
@@ -302,5 +310,19 @@
   "too_new": {
     "title": "Esta versión es demasiado antigua para tus artículos",
     "text": "Los usó por última vez una versión más nueva de feedstone, así que esta no los toca. Instala la versión más reciente para continuar."
+  },
+  "search": {
+    "label": "Buscar artículos",
+    "searching": "Buscando",
+    "indexing": "Todavía se están preparando artículos anteriores, así que pueden faltar algunos.",
+    "failed": "La búsqueda no funcionó. Reintenta, o cierra feedstone y vuelve a abrirlo.",
+    "start": {
+      "title": "Busca en tus artículos",
+      "text": "Encuentra palabras en títulos y textos, y nombres de autores, fuentes y etiquetas. También encuentra lo que está hecho."
+    },
+    "none": {
+      "title": "No se encontraron artículos",
+      "text": "Prueba con menos palabras, o con otras."
+    }
   }
 }

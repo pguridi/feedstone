@@ -5,7 +5,8 @@ import type { Commands } from "../commands/commands";
 import { shortcutLabel } from "../keyboard/shortcuts";
 import { MENU_KEY } from "../keyboard/useShortcuts";
 import { useUpdates } from "../updates/useUpdates";
-import { type Screen, screenNames } from "./screens";
+import type { ListId } from "../api";
+import { type OpenList, type Screen, screenNames } from "./screens";
 
 const screens = Object.keys(screenNames) as Screen[];
 
@@ -36,8 +37,10 @@ function Item({ icon: Icon, name, hint, isCurrent, onClick }: {
 
 /** Moves between the screens. In a narrow window only the icons stay. */
 export function Sidebar({ screen, commands, onOpenMenu }: {
-  screen: Screen;
+  screen: Screen | OpenList;
   commands: Commands;
+  /** Shows the list of a folder or feed. For the tree. */
+  openList: (list: ListId, name: string) => void;
   onOpenMenu: () => void;
 }) {
   const { t } = useTranslation();

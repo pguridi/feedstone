@@ -1,5 +1,5 @@
 import type {
-  Api, ArticleView, Block, Card, ErrorCode, FeedInfo, Interval, ListId, Podcast, Settings, StarterTopic, UpdateInfo,
+  Api, ArticleSource, ArticleView, Block, Card, ErrorCode, FeedInfo, Interval, ListId, Podcast, Settings, StarterTopic, UpdateInfo,
 } from ".";
 import { type SampleArticle, sampleArticles, sampleFeed, sampleFeeds, walk } from "./sample-articles";
 import { createSampleFolders } from "./sample-folders";
@@ -97,7 +97,13 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
   };
 
   const feedOf = (item: Item) => feeds.find((feed) => feed.id === item.feed)!;
-  const isListed = (item: Item) => !item.done && !removed.has(item.feed);
+  const feedIds = (item: Item) => (item.also ? [item.feed, item.also.feed] : [item.feed]);
+  const isFollowed = (item: Item) => feedIds(item).some((id) => !removed.has(id));
+  const isListed = (item: Item) => !item.done && isFollowed(item);
+  const sourcesOf = (item: Item): ArticleSource[] =>
+    [item, ...(item.also ? [item.also] : [])].map(({ feed, discussion, points }) => ({
+      title: feeds.find(({ id }) => id === feed)!.title, discussion: discussion ?? null, points: points ?? null,
+    }));
   const candidates = () =>
     items.filter((item) => isListed(item) && feedOf(item).important && !picks.has(item.id));
   const pick = () => candidates().slice(0, PICKS).forEach((item) => picks.add(item.id));
@@ -113,7 +119,7 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
     read: item.read,
     saved: item.saved,
     reason: picks.has(item.id) ? { code: "important_feed" } : null,
-    feeds: [item.feed],
+    feeds: feedIds(item),
   });
 
   /** The cursor is the last item of the page before, which may have left the list since then. */
@@ -184,7 +190,9 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
     if (!present().some(({ id }) => id === list.id)) throw "not_found" satisfies ErrorCode;
     return new Set([list.id]);
   }
-  const listedIn = (inside: Set<string>) => items.filter((item) => isListed(item) && inside.has(item.feed));
+  const isListedIn = (item: Item, inside: Set<string>) =>
+    !item.done && feedIds(item).some((id) => inside.has(id) && !removed.has(id));
+  const listedIn = (inside: Set<string>) => items.filter((item) => isListedIn(item, inside));
   const countUnread = (inside: Set<string>) => listedIn(inside).filter((item) => !item.read).length;
 
   return {
@@ -206,9 +214,9 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
         published: item.date,
         updated: item.updated ?? null,
         isExcerpt: item.isExcerpt ?? false,
-        pageError: null,
-        missing: null,
-        sources: [{ title: feedOf(item).title, discussion: item.discussion ?? null, points: item.points ?? null }],
+        pageError: item.without?.pageError ?? null,
+        missing: item.without?.missing ?? null,
+        sources: sourcesOf(item),
         ...describe(blocks),
       };
     },
@@ -264,7 +272,7 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
       return { feeds: Object.fromEntries(own), folders: counts, unchecked: 0 };
     },
     search: async (query, cursor) => ({
-      ...page(cursor, (item) => (item.saved || !removed.has(item.feed)) && matches(item, query)),
+      ...page(cursor, (item) => (item.saved || isFollowed(item)) && matches(item, query)),
       indexing: false,
     }),
     findPodcasts: async (text) => {
@@ -291,7 +299,7 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
     }),
     openDiscussion: async (articleId, source, url) => {
       const item = items.find((entry) => entry.id === articleId);
-      if (source !== 0 || !item?.discussion || item.discussion !== url) return fail("not_found");
+      if (!item || sourcesOf(item)[source]?.discussion !== url) return fail("not_found");
     },
     folders: async () => listFolders(),
     createFolder: (parent, name) => changeFolders(() => folders.create(parent, name)),
@@ -302,7 +310,7 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
     restoreFolder: (id) => changeFolders(() => folders.restoreFolder(id)),
     articlesIn: async (list, cursor) => {
       const inside = feedsIn(list);
-      return page(cursor, (item) => isListed(item) && inside.has(item.feed));
+      return page(cursor, (item) => isListedIn(item, inside));
     },
     doneAll: async (list) => {
       const done = listedIn(feedsIn(list));

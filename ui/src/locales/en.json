@@ -29,13 +29,15 @@
     "navigation": "Screens",
     "views": {
       "saved": "Saved",
+      "search": "Search",
       "feeds": "Feeds",
       "settings": "Settings"
     },
     "sections": {
       "priority": "Priority",
       "everything_else": "Everything else",
-      "saved": "Saved"
+      "saved": "Saved",
+      "results": "Results"
     },
     "left_one": "{{count}} left",
     "left_other": "{{count}} left",
@@ -77,9 +79,12 @@
         "text": "Press {{key}} on an article to keep it here."
       }
     },
+    "nothing_here": "Nothing left to read here. New articles appear as soon as there are any.",
     "add_feed": "Add a feed",
     "see_feeds": "See your feeds",
     "marked_done": "Marked as done",
+    "all_done_one": "{{number}} article marked as done",
+    "all_done_other": "{{number}} articles marked as done",
     "not_stored": "This could not be saved. Try again.",
     "undo_lost": "This can no longer be undone.",
     "refresh_failed": "Could not check for new articles. Try again. If it keeps failing, quit feedstone and open it again.",
@@ -104,8 +109,9 @@
       "next": "Next article",
       "previous": "Previous article",
       "open": "Open article",
-      "back": "Back to the list",
+      "back": "Go back",
       "done": "Mark as done",
+      "done_all": "Mark all as done",
       "undo": "Undo",
       "save": "Save or remove from saved",
       "original": "Open original page",
@@ -113,6 +119,7 @@
       "refresh": "Check for new articles",
       "home": "Go to Home",
       "saved": "Go to Saved",
+      "search": "Search",
       "feeds": "Go to Feeds",
       "settings": "Go to Settings",
       "check_updates": "Check for updates"
@@ -299,5 +306,19 @@
   "too_new": {
     "title": "This version is too old for your articles",
     "text": "A newer version of feedstone used them last, so this one leaves them untouched. Install the newest version to go on."
+  },
+  "search": {
+    "label": "Search articles",
+    "searching": "Searching",
+    "indexing": "Older articles are still being prepared, so some may be missing.",
+    "failed": "The search did not work. Try again, or quit feedstone and open it again.",
+    "start": {
+      "title": "Search your articles",
+      "text": "Finds words in titles and texts, and the names of authors, feeds and tags. What is done is found too."
+    },
+    "none": {
+      "title": "No articles found",
+      "text": "Try fewer words, or other ones."
+    }
   }
 }
