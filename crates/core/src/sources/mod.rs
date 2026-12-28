@@ -3,33 +3,163 @@
 //! A source says what to fetch and reads the response. It gets no fetcher, store or key, so plugins
 //! can use the same contract later.
 
+use std::time::Duration;
+
 use url::Url;
 
 use crate::blocks::Block;
 use crate::extract::metadata::Metadata;
-use crate::fetch::{Request, Response};
+use crate::fetch::{Request, Response, is_web};
 
+pub mod arxiv;
+pub mod bluesky;
 pub mod discover;
 mod ending;
 mod excerpt;
 pub mod feed;
+pub mod github;
+pub mod hacker_news;
 mod json;
+pub mod mastodon;
+pub mod medium;
+pub mod podcasts;
+pub mod substack;
 mod trim;
 
+pub use arxiv::Arxiv;
+pub use bluesky::Bluesky;
 pub use discover::discover;
 pub use feed::FeedSource;
+pub use github::GitHub;
+pub use hacker_news::HackerNews;
+pub use mastodon::Mastodon;
+pub use medium::Medium;
+pub use podcasts::ApplePodcasts;
+pub use substack::Substack;
 
 /// Version of [`Source`] and its types. Raise it when a source written for the old one would break.
-pub const CONTRACT_VERSION: u32 = 1;
+pub const CONTRACT_VERSION: u32 = 2;
 
+/// Where the feed behind a link is. It has no `Debug`, because the address may be a secret.
+pub enum Resolution {
+    Feed(Url),
+    /// The feed's address is in the answer to this request. See [`Source::read_answer`].
+    Ask(Request),
+}
+
+/// Most sources are feeds at an address that is made from a link. They need only the first three
+/// methods.
 pub trait Source: Send + Sync {
     fn id(&self) -> &'static str;
-    /// Whether this source can read what is behind a link.
-    fn recognises(&self, link: &Url) -> bool;
+    /// The feed behind a link. `None` when the link is of no use to this source, and also for an
+    /// address that is a feed already: it is never changed.
+    fn resolve(&self, link: &Url) -> Option<Resolution>;
+    /// Whether this source reads the feed at this address. Worked out from the address each time.
+    fn reads(&self, feed: &Url) -> bool;
+    /// Reads the address of the feed from the answer to [`Resolution::Ask`]. Check its status first:
+    /// the body of an error is empty.
+    fn read_answer(&self, _link: &Url, _answer: &Response) -> Result<Url, SourceError> {
+        Err(SourceError::NotAFeed)
+    }
     /// What core must fetch.
-    fn plan(&self, link: &Url) -> Vec<Request>;
-    /// Reads one response. Check its status first: the body of an error is empty.
-    fn parse(&self, response: &Response) -> Result<ParsedFeed, SourceError>;
+    fn plan(&self, feed: &Url) -> Request {
+        FeedSource.plan(feed)
+    }
+    /// Reads what [`Source::plan`] asked for. Core has checked the status.
+    fn parse(&self, response: &Response) -> Result<ParsedFeed, SourceError> {
+        FeedSource.parse(response)
+    }
+    /// What else to fetch for a feed. Core makes at most [`MAX_MORE`] of these requests.
+    fn more(&self, _feed: &ParsedFeed) -> Vec<Request> {
+        vec![]
+    }
+    /// Adds what the answers to [`Source::more`] say. Some may be missing, and any may be an error.
+    fn parse_more(&self, _feed: &mut ParsedFeed, _answers: &[Response]) {}
+    /// The least time between two requests of this source, which then uses one connection.
+    fn gap(&self) -> Duration {
+        Duration::ZERO
+    }
+}
+
+/// How many further requests a source may make for one feed.
+pub const MAX_MORE: usize = 30;
+
+/// In the order in which they are asked. [`FeedSource`] is last and reads everything.
+pub struct Sources(Vec<Box<dyn Source>>);
+
+impl Sources {
+    pub fn built_in() -> Sources {
+        Sources::new(vec![
+            Box::new(Bluesky),
+            Box::new(GitHub),
+            Box::new(Substack),
+            Box::new(Medium),
+            Box::new(Arxiv),
+            Box::new(HackerNews),
+            Box::new(ApplePodcasts),
+            // A profile can be on any host, so the sources that know theirs come first.
+            Box::new(Mastodon),
+        ])
+    }
+
+    /// Adds `FeedSource` to these.
+    pub fn new(mut sources: Vec<Box<dyn Source>>) -> Sources {
+        sources.push(Box::new(FeedSource));
+        Sources(sources)
+    }
+
+    /// The first source that knows a link. An ordinary link is `FeedSource`'s, and stays as it is:
+    /// it may be a feed, or a page that names one. `None` for a link that is not of the web.
+    pub fn resolve(&self, link: &Url) -> Option<(&dyn Source, Resolution)> {
+        if !is_web(link) {
+            return None;
+        }
+        self.all()
+            .find_map(|source| Some((source, source.resolve(link)?)))
+    }
+
+    /// The source that reads the feed at an address.
+    pub fn of(&self, feed: &Url) -> &dyn Source {
+        self.all()
+            .find(|source| source.reads(feed))
+            .unwrap_or(&FeedSource)
+    }
+
+    fn all(&self) -> impl Iterator<Item = &dyn Source> {
+        self.0.iter().map(Box::as_ref)
+    }
+}
+
+/// A word that ends in one of these names a secret, such as `apikey`.
+const SECRET_ENDS: [&str; 4] = ["key", "password", "secret", "token"];
+/// These do so only as a whole word: many others end in them.
+const SECRETS: [&str; 3] = ["auth", "sig", "signature"];
+/// From this length on, a part of a path that mixes letters and digits is a token.
+const TOKEN: usize = 20;
+
+/// Whether an address probably holds a secret. It can miss some.
+pub fn looks_private(url: &Url) -> bool {
+    let is_secret = |name: &str| {
+        let name = name.to_ascii_lowercase();
+        let mut words = name.split(|c: char| !c.is_ascii_alphanumeric());
+        words.any(|word| {
+            SECRETS.contains(&word) || SECRET_ENDS.iter().any(|end| word.ends_with(end))
+        })
+    };
+    // The titles in addresses have hyphens between their words.
+    let is_token = |part: &str| {
+        part.len() >= TOKEN
+            && !part.contains('-')
+            && part.contains(|c: char| c.is_ascii_alphabetic())
+            && part.contains(|c: char| c.is_ascii_digit())
+    };
+    let mut parts = url.path_segments().into_iter().flatten();
+    !url.username().is_empty()
+        || url.password().is_some()
+        || url
+            .query_pairs()
+            .any(|(name, value)| !value.is_empty() && is_secret(&name))
+        || parts.any(|part| part.eq_ignore_ascii_case("private") || is_token(part))
 }
 
 /// What a source read. All of it is outside content.
@@ -38,6 +168,8 @@ pub struct ParsedFeed {
     /// Plain text. Empty when the feed has no title.
     pub title: String,
     pub site: Option<Url>,
+    /// Whether the pages of its articles must not be fetched.
+    pub no_pages: bool,
     pub items: Vec<ParsedItem>,
 }
 
@@ -54,6 +186,10 @@ pub struct ParsedItem {
     pub is_excerpt: bool,
     /// Whether the feed says that it left out pictures of the article.
     pub lacks_pictures: bool,
+    /// Where people talk about it.
+    pub discussion: Option<Url>,
+    /// What readers gave it there. `None` when it is not known.
+    pub points: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

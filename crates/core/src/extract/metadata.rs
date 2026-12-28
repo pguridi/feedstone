@@ -13,6 +13,7 @@ use url::Url;
 use whatlang::Lang;
 
 use super::date::read_date;
+use super::words::count_words;
 
 /// Longest text kept for each field, in characters.
 const MAX_TITLE: usize = 500;
@@ -443,13 +444,6 @@ fn is_line(node: &NodeRef) -> bool {
 /// At most `max` bytes from the start of a text.
 pub(crate) fn start_of(text: &str, max: usize) -> &str {
     &text[..text.floor_char_boundary(max)]
-}
-
-pub(crate) fn count_words(text: &str) -> u32 {
-    let words = text
-        .split_whitespace()
-        .filter(|word| word.contains(char::is_alphanumeric));
-    u32::try_from(words.count()).unwrap_or(u32::MAX)
 }
 
 /// Names in order, without repeats and links. `None` when no name is left.

@@ -137,7 +137,7 @@ export function manyArticles(count: number): SampleArticle[] {
 export function card(id: string, changes: Partial<Card> = {}): Card {
   return {
     id, title: `Title ${id}`, site: "A site", author: null, date: "2026-01-01T00:00:00Z", tags: [],
-    read: false, saved: false, reason: null, ...changes,
+    read: false, saved: false, reason: null, feeds: ["f"], ...changes,
   };
 }
 
@@ -159,5 +159,9 @@ export function pagedHome(count: number, size: number): Api["home"] {
 }
 
 export function feed(changes: Partial<FeedInfo> = {}): FeedInfo {
-  return { id: "f", title: "A feed", site: null, important: true, unread: 0, lastError: null, ...changes };
+  return {
+    id: "f", title: "A feed", ownTitle: "A feed", named: false, site: null, important: true, private: false,
+    fullPage: false, canLoadPages: true, interval: null, checkedEvery: 30, pausedUntil: null, lastError: null,
+    ...changes,
+  };
 }

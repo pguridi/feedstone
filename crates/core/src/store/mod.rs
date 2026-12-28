@@ -1,10 +1,18 @@
 //! SQLite storage, and the only module that contains SQL.
 
+mod address;
 mod articles;
+mod counts;
 mod feeds;
+mod folders;
 mod home;
 mod images;
+mod lists;
+mod merge;
 mod migrations;
+mod position;
+mod schedule;
+mod search;
 mod settings;
 mod states;
 
@@ -25,9 +33,13 @@ use url::Url;
 use uuid::Uuid;
 
 pub use articles::{
-    Article, ArticleSummary, ContentSource, FeedVersion, NewItem, Saved, normalize_link,
+    Article, ArticleSource, ArticleSummary, ContentSource, FeedVersion, NewItem, NewPage, Saved,
+    normalize_link,
 };
-pub use feeds::{Feed, FeedError, FeedInfo, FetchState};
+pub use counts::Unread;
+pub use feeds::{Feed, FeedError, FeedInfo, FeedOptions, FetchState};
+pub use folders::{Added, NewFeed, Node, Outline, RemovedFolder};
+pub use lists::ListId;
 
 /// How long `open` waits for another process that is creating the database. The same as the wait
 /// of `rusqlite` for any other lock.
@@ -37,8 +49,14 @@ const MAX_WAIT: Duration = Duration::from_secs(5);
 pub enum StoreError {
     #[error("the database failed")]
     Database(#[from] rusqlite::Error),
-    #[error("there is no such feed or article")]
+    #[error("there is no such feed, article or folder")]
     NotFound,
+    /// A folder inside itself or too deep, an empty name, or the last place of a feed.
+    #[error("the change is not allowed")]
+    NotAllowed,
+    /// For a search, which nobody waits for any more.
+    #[error("a newer search took its place")]
+    Superseded,
     #[error("the database was made by a newer version of the app")]
     TooNew,
 }

@@ -1,17 +1,21 @@
 //! Fetching a feed again, and when.
 
-use std::time::Duration;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
+use jiff::civil::Date;
+use tokio::sync::Mutex;
 use url::Url;
 use uuid::Uuid;
 
-use super::{PipelineError, blocking, feed_request, read_feed};
+use super::{Pace, PipelineError, blocking, feed_request, read_feed, subscribe};
 use crate::blocks::plain_text;
 use crate::extract::metadata::{same_site, web_link};
 use crate::extract::tags::clean_tags;
 use crate::fetch::{FetchError, Fetcher, Request, Response};
-use crate::sources::ParsedFeed;
+use crate::sources::{ParsedFeed, Sources};
 use crate::store::{FeedError, FetchState, NewItem, Saved, Store, StoreError};
 
 /// Between two fetches of a feed that works, and after its first failure.
@@ -20,6 +24,101 @@ const INTERVAL: Duration = Duration::from_secs(30 * 60);
 const OFFLINE_WAIT: Duration = Duration::from_secs(5 * 60);
 /// The longest wait, whatever the server asks for.
 const MAX_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The least time between two calls of `news` during a refresh.
+const TELL: Duration = Duration::from_secs(3);
+
+/// Which feeds to refresh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Which {
+    Due,
+    /// The user asked. Only a pause that a server asked for still holds.
+    All,
+}
+
+/// Keeps all feeds up to date. An app has one.
+pub struct Refresher {
+    store: Arc<Store>,
+    fetcher: Arc<Fetcher>,
+    sources: Arc<Sources>,
+    pace: Arc<Pace>,
+    /// When each feed was last fetched. A refresh holds it, so one runs at a time.
+    last: Mutex<HashMap<Uuid, Instant>>,
+}
+
+impl Refresher {
+    pub fn new(
+        store: Arc<Store>,
+        fetcher: Arc<Fetcher>,
+        sources: Arc<Sources>,
+        pace: Arc<Pace>,
+    ) -> Refresher {
+        Refresher {
+            store,
+            fetcher,
+            sources,
+            pace,
+            last: Mutex::default(),
+        }
+    }
+
+    /// Refreshes feeds and closes the day. A feed that fails keeps its error for the list of feeds.
+    /// `day` gives the local day of the moment when the refresh begins. `news` is called at most
+    /// every 3 seconds while articles arrive.
+    ///
+    /// For now it fetches one feed after another, and the app has its own loop.
+    pub async fn refresh(
+        &self,
+        which: Which,
+        day: impl Fn(Timestamp) -> Date,
+        news: impl Fn(),
+    ) -> Result<(), StoreError> {
+        let asked = Instant::now();
+        let mut last = self.last.lock().await;
+        let now = Timestamp::now();
+        let day = day(now);
+        let mut told = Instant::now();
+        for feed in self.store.feeds()? {
+            let state = self.store.fetch_state(feed.id).unwrap_or_default();
+            // Another refresh may have fetched it while this one waited.
+            let is_fresh = last.get(&feed.id).is_some_and(|at| *at >= asked);
+            let is_wanted = which == Which::All || is_due(&state, now);
+            if is_fresh || is_paused(&state, now) || !is_wanted {
+                continue;
+            }
+            let turn = self
+                .pace
+                .turn(&feed.url, Some(self.sources.of(&feed.url)))
+                .await;
+            last.insert(feed.id, Instant::now());
+            // The store keeps the error.
+            let refreshed = refresh(feed.id, &self.fetcher, &self.store).await;
+            drop(turn);
+            let is_news = refreshed.is_ok_and(|new| new.created + new.updated > 0);
+            if is_news && told.elapsed() >= TELL {
+                told = Instant::now();
+                news();
+            }
+        }
+        self.store.close_day(day)
+    }
+
+    /// The turn to refresh, or `None` while a refresh runs. Adding a feed that is already there holds
+    /// it.
+    pub fn try_start(&self) -> Option<impl Drop + '_> {
+        self.last.try_lock().ok()
+    }
+
+    /// Subscribes to the feed behind a link. `allowed` is the host and port on a private network that
+    /// the user confirmed for it. For now nothing makes use of it, so such a feed is still refused.
+    pub async fn subscribe(
+        &self,
+        link: &Url,
+        _allowed: Option<(String, u16)>,
+    ) -> Result<Uuid, PipelineError> {
+        subscribe(link, &self.fetcher, &self.store).await
+    }
+}
 
 /// How many entries of a feed were new, changed or the same. All are zero when the server says
 /// that nothing changed.
@@ -34,17 +133,12 @@ pub struct Refresh {
 pub async fn refresh(feed: Uuid, f: &Fetcher, s: &Store) -> Result<Refresh, PipelineError> {
     let link = s.feed(feed)?.ok_or(StoreError::NotFound)?.url;
     let state = s.fetch_state(feed)?;
-    let answer = match feed_request(&link) {
-        Ok(request) => {
-            let request = Request {
-                etag: state.etag.clone(),
-                last_modified: state.last_modified.clone(),
-                ..request
-            };
-            f.get(request).await.map_err(PipelineError::from)
-        }
-        Err(error) => Err(error.into()),
+    let request = Request {
+        etag: state.etag.clone(),
+        last_modified: state.last_modified.clone(),
+        ..feed_request(&link)
     };
+    let answer = f.get(request).await.map_err(PipelineError::from);
     let asked = answer.as_ref().ok().and_then(|answer| answer.retry_after);
     let refreshed = match answer {
         Ok(response) if response.status == 304 => {
@@ -114,7 +208,11 @@ pub(super) fn save_feed(
     // They describe the copy of the site that answered, and only the feed's own gets them back.
     let mut can_skip = response.final_url.origin() == link.origin();
     let mut counts = Refresh::default();
+    // Only the site, because the rest of the address may be private.
+    let origin = web_link(&response.final_url, "/");
     blocking(|| {
+        // First, so that no page is fetched in between.
+        s.set_no_pages(feed, parsed.no_pages)?;
         let items = parsed.items.into_iter().map(|item| NewItem {
             feed_id: feed,
             item_key: item.key,
@@ -125,6 +223,9 @@ pub(super) fn save_feed(
             blocks: item.blocks,
             is_excerpt: item.is_excerpt,
             lacks_pictures: item.lacks_pictures,
+            discussion: item.discussion,
+            points: item.points,
+            origin: origin.clone(),
         });
         for saved in s.save_items(items.collect())? {
             match saved {
@@ -139,8 +240,8 @@ pub(super) fn save_feed(
         let state = FetchState {
             etag: own(&response.etag),
             last_modified: own(&response.last_modified),
-            // Only the site, because the rest of the address may be private.
-            moved_to: web_link(&response.final_url, "/").filter(|site| !same_site(link, site)),
+            moved_to: origin.clone().filter(|site| !same_site(link, site)),
+            interval: started.interval,
             ..FetchState::default()
         };
         // Last, so that a failure above does not hide the items behind a 304.

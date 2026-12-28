@@ -4,22 +4,34 @@ use url::Url;
 use uuid::Uuid;
 
 use super::landing::{check_address, is_other_page};
-use super::{PipelineError, blocking, off_thread, successful};
+use super::{Pace, PipelineError, blocking, off_thread, successful};
 use crate::extract::choose::{Extracted, Mode, extract};
 use crate::extract::metadata::{Metadata, page_metadata, same_site};
 use crate::extract::tags::{PublisherTag, page_tags};
 use crate::extract::{ExtractError, parse_page};
 use crate::fetch::{Fetcher, Request, Response};
-use crate::store::{Article, ContentSource, Store, StoreError};
+use crate::store::{Article, ContentSource, NewPage, Store, StoreError};
 
 const MAX_PAGE_BYTES: usize = 5_000_000;
+
+/// Whether the feed gave only an excerpt or left out pictures, and the page for it is missing or
+/// outdated. The text of a feed is cleaner than that of a page, so otherwise a full one is enough.
+pub fn needs_page(article: &Article) -> bool {
+    let has_page = article.content_source == ContentSource::Page && !article.page_outdated;
+    (article.feed_is_excerpt || article.feed_lacks_pictures) && !has_page
+}
 
 /// Loads the page of an article, unless the article already holds it. After an error the article
 /// is as it was.
 ///
 /// The feed can change the entry in the meantime. Then the article has
 /// `page_outdated`, and the page has to be loaded again.
-pub async fn load_full(article: Uuid, f: &Fetcher, s: &Store) -> Result<(), PipelineError> {
+pub async fn load_full(
+    article: Uuid,
+    f: &Fetcher,
+    pace: &Pace,
+    s: &Store,
+) -> Result<(), PipelineError> {
     // Without the content, which would stay in memory during the download.
     let Article {
         feed_id,
@@ -42,7 +54,10 @@ pub async fn load_full(article: Uuid, f: &Fetcher, s: &Store) -> Result<(), Pipe
         etag: None,
         last_modified: None,
     };
-    let response = successful(f.get(request).await?)?;
+    let turn = pace.turn(&link, None).await;
+    let answer = f.get(request).await;
+    drop(turn);
+    let response = successful(answer?)?;
     let url = response.final_url.clone();
     // The feed's own site has two addresses after it moved.
     let is_own = |link: &Url| {
@@ -58,16 +73,15 @@ pub async fn load_full(article: Uuid, f: &Fetcher, s: &Store) -> Result<(), Pipe
     if redirected && is_other_page(&link, &entry, &feed.title, &url, &metadata) {
         return Err(PipelineError::OtherPage);
     }
-    blocking(|| {
-        s.save_page(
-            article,
-            feed_version,
-            metadata,
-            tags,
-            found.blocks,
-            found.text,
-        )
-    })?;
+    let page = NewPage {
+        loaded_for: feed_version,
+        final_url: url,
+        metadata,
+        tags,
+        blocks: found.blocks,
+        text: found.text,
+    };
+    blocking(|| s.save_page(article, page))?;
     Ok(())
 }
 

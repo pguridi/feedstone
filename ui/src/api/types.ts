@@ -8,7 +8,11 @@ next: string | null, canShowMore: boolean, };
 
 export type Page = { items: Array<Card>, next: string | null, };
 
-export type Card = { id: string, title: string, site: string, author: string | null, date: string, tags: Array<string>, read: boolean, saved: boolean, reason: Reason | null, };
+export type Card = { id: string, title: string, site: string, author: string | null, date: string, tags: Array<string>, read: boolean, saved: boolean, reason: Reason | null, 
+/**
+ * The IDs of the feeds that have it.
+ */
+feeds: Array<string>, };
 
 export type Reason = { "code": "important_feed" };
 
@@ -26,9 +30,13 @@ updated: string | null, language: string | null, tags: Array<string>, wordCount:
  */
 pageError: PageError | null, 
 /**
- * Whether `page_error` leaves out only pictures: the feed has the whole text.
+ * What is not shown because of `page_error`. `null` exactly when that is.
  */
-onlyPictures: boolean, blocks: Array<Block>, 
+missing: Missing | null, 
+/**
+ * The feeds that have it. The UI opens a discussion by its position here.
+ */
+sources: Array<ArticleSource>, blocks: Array<Block>, 
 /**
  * Each distinct address once. The UI opens a link by its position here.
  */
@@ -38,7 +46,69 @@ links: Array<string>,
  */
 images: Array<string>, };
 
-export type FeedInfo = { id: string, title: string, site: string | null, important: boolean, unread: number, lastError: ErrorCode | null, };
+export type Missing = "article" | "update" | "pictures" | "page";
+
+export type ArticleSource = { title: string, 
+/**
+ * Where people talk about it.
+ */
+discussion: string | null, points: number | null, };
+
+export type FeedInfo = { id: string, 
+/**
+ * The name that the user or a file gave it, or else `ownTitle`.
+ */
+title: string, 
+/**
+ * What the feed calls itself, or the host of its address.
+ */
+ownTitle: string, named: boolean, site: string | null, important: boolean, private: boolean, fullPage: boolean, 
+/**
+ * Whether the feed allows to load the pages of its articles.
+ */
+canLoadPages: boolean, 
+/**
+ * The choice of the user. `null` is as the app does.
+ */
+interval: Interval | null, 
+/**
+ * In minutes: the interval in use.
+ */
+checkedEvery: number, 
+/**
+ * Until when its server asked for no more visits. `null` when there is no pause.
+ */
+pausedUntil: string | null, lastError: ErrorCode | null, };
+
+export type Unread = { feeds: Record<string, number>, folders: Record<string, number>, 
+/**
+ * Feeds that were never asked, whatever the answer.
+ */
+unchecked: number, };
+
+export type ListId = { "type": "folder", id: string, } | { "type": "feed", id: string, };
+
+export type TreeNode = { "type": "folder", id: string, name: string, children: Array<TreeNode>, } | { "type": "feed", id: string, feedId: string, };
+
+export type DoneAll = { at: string, count: number, };
+
+export type Podcast = { title: string, author: string, 
+/**
+ * For `addFeed`.
+ */
+link: string, };
+
+export type StarterTopic = { id: string, feeds: Array<StarterFeed>, };
+
+export type StarterFeed = { title: string, language: ReadingLanguage, };
+
+export type ImportReport = { added: number, present: number, skipped: number, };
+
+export type ExportReport = { 
+/**
+ * Private feeds that are not in the file.
+ */
+leftOut: number, };
 
 export type Settings = { language: "auto" | "en" | "es" | "pt", theme: "auto" | "light" | "dark", layout: "one_list" | "three_panes", reader: { font: "serif" | "serif_alt" | "sans" | "mono", 
 /**
@@ -56,9 +126,21 @@ spacing: number, background: "auto" | "white" | "sepia" | "night", },
 /**
  * Whether the app looks for updates by itself.
  */
-check_updates: boolean, };
+check_updates: boolean, 
+/**
+ * The languages that the user reads, each once. Empty until they choose.
+ */
+reading: Array<ReadingLanguage>, 
+/**
+ * How often feeds are checked that have no choice of their own.
+ */
+interval: Interval, };
 
-export type ErrorCode = "not_a_feed" | "invalid_link" | "blocked_address" | "not_found" | "network" | "timeout" | "too_large" | "refused" | "server" | "storage" | "too_new" | "unknown";
+export type Interval = "automatic" | "m15" | "m30" | "h1" | "h3" | "h12" | "h24";
+
+export type ReadingLanguage = "en" | "es" | "pt";
+
+export type ErrorCode = "not_a_feed" | "invalid_link" | "blocked_address" | "not_found" | "network" | "timeout" | "too_large" | "refused" | "server" | "storage" | "too_new" | "not_opml" | "not_allowed" | "unknown";
 
 export type UpdateInfo = { version: string, channel: "stable" | "dev" | "local", 
 /**
@@ -68,7 +150,7 @@ ready: string | null, };
 
 export type UpdateError = "offline" | "unavailable" | "refused" | "not_installed";
 
-export type PageError = ErrorCode | "home_page" | "other_page" | "not_a_page";
+export type PageError = ErrorCode | "home_page" | "other_page" | "not_a_page" | "unusable";
 
 export type Block = { 
 /**

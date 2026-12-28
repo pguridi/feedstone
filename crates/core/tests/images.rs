@@ -63,6 +63,9 @@ impl Cache {
             text: String::new(),
             is_excerpt: false,
             lacks_pictures: false,
+            discussion: None,
+            points: None,
+            origin: None,
         };
         let Saved::Created(id) = self.store.save_item(item).unwrap() else {
             panic!("expected a new article");

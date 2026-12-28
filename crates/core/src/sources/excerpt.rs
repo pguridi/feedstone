@@ -6,7 +6,7 @@
 use url::Url;
 
 use crate::blocks::{Block, BlockKind, Inline, push_inlines};
-use crate::extract::metadata::count_words;
+use crate::extract::words::count_words;
 
 /// A text with as many words is whole, unless it says that it is cut.
 const MIN_WORDS: u32 = 150;

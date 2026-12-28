@@ -18,7 +18,7 @@ const MAX_CANDIDATES: usize = 5;
 
 /// Subscribes to a feed, or to the first feed that a page names, and saves its items.
 pub async fn subscribe(link: &Url, f: &Fetcher, s: &Store) -> Result<Uuid, PipelineError> {
-    let response = Arc::new(successful(f.get(feed_request(link)?).await?)?);
+    let response = Arc::new(successful(f.get(feed_request(link)).await?)?);
     let error = match parse_feed(&response).await {
         Ok(parsed) => return add_feed(link, parsed, &response, s),
         Err(error) => error,
@@ -28,7 +28,7 @@ pub async fn subscribe(link: &Url, f: &Fetcher, s: &Store) -> Result<Uuid, Pipel
     let (candidates, declared) = found.unwrap_or_default();
     let mut reason = None;
     for (n, link) in candidates.iter().take(MAX_CANDIDATES).enumerate() {
-        let fetched = match f.get(feed_request(link)?).await {
+        let fetched = match f.get(feed_request(link)).await {
             Ok(response) => read_feed(response).await,
             Err(error) => Err(error.into()),
         };

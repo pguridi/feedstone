@@ -1,11 +1,18 @@
 //! The commands of the contract. They check what the UI sends, and answer with data or a code.
 
-use feedstone_core::{home::Cursor, settings::Settings, store::Store};
+use feedstone_core::{
+    home::Cursor,
+    settings::{Interval, ReadingLanguage, Settings},
+    store::Store,
+};
 use jiff::Timestamp;
 use tauri::{AppHandle, Runtime, State};
 
 use crate::{
-    api::{ArticleView, ErrorCode, FeedInfo, Home, Page, UpdateError, UpdateInfo},
+    api::{
+        ArticleView, DoneAll, ErrorCode, ExportReport, FeedInfo, Home, ImportReport, ListId, Page,
+        Podcast, StarterTopic, TreeNode, Unread, UpdateError, UpdateInfo,
+    },
     backend::{backend, local_day, parse_id},
     menu,
     refresh::Which,
@@ -145,4 +152,126 @@ pub async fn restart_to_update<R: Runtime>(
     updates: State<'_, Updates>,
 ) -> Result<(), UpdateError> {
     updates.restart(&app).await
+}
+
+#[tauri::command(async)]
+pub fn unread<R: Runtime>(app: AppHandle<R>) -> Answer<Unread> {
+    Ok(backend(&app)?.store.unread()?.into())
+}
+
+// These are part of the contract, but not built yet.
+
+/// Takes the arguments of such a command, so that their names and types hold already.
+fn not_yet<T>(_arguments: impl Sized) -> Answer<T> {
+    Err(ErrorCode::Unknown)
+}
+
+#[tauri::command(async)]
+pub fn search(query: String, cursor: Option<String>) -> Answer<Page> {
+    not_yet((query, cursor))
+}
+
+#[tauri::command(async)]
+pub fn find_podcasts(text: String) -> Answer<Vec<Podcast>> {
+    not_yet(text)
+}
+
+#[tauri::command(async)]
+pub fn starter_topics() -> Answer<Vec<StarterTopic>> {
+    not_yet(())
+}
+
+#[tauri::command(async)]
+pub fn add_starter(topics: Vec<String>, languages: Vec<ReadingLanguage>) -> Answer<u32> {
+    not_yet((topics, languages))
+}
+
+#[tauri::command(async)]
+pub fn import_feeds() -> Answer<Option<ImportReport>> {
+    not_yet(())
+}
+
+#[tauri::command(async)]
+pub fn export_feeds(include_private: bool) -> Answer<Option<ExportReport>> {
+    not_yet(include_private)
+}
+
+#[tauri::command(async)]
+pub fn open_discussion(article_id: String, source: usize, url: String) -> Answer<()> {
+    not_yet((article_id, source, url))
+}
+
+#[tauri::command(async)]
+pub fn allow_private_feed(link: String) -> Answer<Option<FeedInfo>> {
+    not_yet(link)
+}
+
+#[tauri::command(async)]
+pub fn set_feed_private(id: String, is_private: bool) -> Answer<()> {
+    not_yet((id, is_private))
+}
+
+#[tauri::command(async)]
+pub fn set_feed_full_page(id: String, full_page: bool) -> Answer<()> {
+    not_yet((id, full_page))
+}
+
+#[tauri::command(async)]
+pub fn set_feed_interval(id: String, interval: Option<Interval>) -> Answer<()> {
+    not_yet((id, interval))
+}
+
+#[tauri::command(async)]
+pub fn folders() -> Answer<Vec<TreeNode>> {
+    not_yet(())
+}
+
+#[tauri::command(async)]
+pub fn create_folder(parent: Option<String>, name: String) -> Answer<String> {
+    not_yet((parent, name))
+}
+
+#[tauri::command(async)]
+pub fn rename_folder(id: String, name: String) -> Answer<()> {
+    not_yet((id, name))
+}
+
+#[tauri::command(async)]
+pub fn move_node(id: String, folder: Option<String>, before: Option<String>) -> Answer<()> {
+    not_yet((id, folder, before))
+}
+
+#[tauri::command(async)]
+pub fn remove_place(id: String) -> Answer<()> {
+    not_yet(id)
+}
+
+#[tauri::command(async)]
+pub fn remove_folder(id: String) -> Answer<()> {
+    not_yet(id)
+}
+
+#[tauri::command(async)]
+pub fn restore_folder(id: String) -> Answer<()> {
+    not_yet(id)
+}
+
+#[tauri::command(async)]
+pub fn articles_in(list: ListId, cursor: Option<String>) -> Answer<Page> {
+    not_yet((list, cursor))
+}
+
+#[tauri::command(async)]
+pub fn done_all(list: ListId) -> Answer<DoneAll> {
+    not_yet(list)
+}
+
+#[tauri::command(async)]
+pub fn undo_done_all(at: String) -> Answer<()> {
+    not_yet(at)
+}
+
+#[tauri::command(async)]
+pub fn rename_feed(id: String, name: Option<String>) -> Answer<()> {
+    not_yet((id, name))
 }

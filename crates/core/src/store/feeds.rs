@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use jiff::Timestamp;
 use rusqlite::types::{Assign, FromSql, FromSqlResult, ToSql, ValueRef};
@@ -10,12 +11,18 @@ use url::Url;
 use uuid::Uuid;
 
 use super::{Id, Link, Store, StoreError, Time, collect_readable, not_found, or_missing};
+use crate::settings::{Interval, in_use};
+use crate::sources::looks_private;
+
+/// The longest name of a feed, in characters.
+const MAX_NAME: usize = 500;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Feed {
     pub id: Uuid,
     /// May hold a private token: never log it.
     pub url: Url,
+    /// What the feed calls itself. It can be empty. See `FeedInfo::title`.
     pub title: String,
 }
 
@@ -42,13 +49,41 @@ impl Feed {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FeedInfo {
     pub feed: Feed,
+    /// The name that the user or a file gave it, or else `own_title`.
+    pub title: String,
+    /// The feed's own title or, without one, the host of its address.
+    pub own_title: String,
+    /// Whether the user or a file gave it a name.
+    pub named: bool,
     /// The site the feed belongs to, as the feed says.
     pub site: Option<Url>,
     pub important: bool,
-    /// Articles that are neither read nor done.
-    pub unread: u32,
+    /// As the user chose or, until then, whether its address looks like it.
+    pub private: bool,
+    /// Whether the user always wants the full page.
+    pub full_page: bool,
+    /// Whether the pages of its articles must not be fetched.
+    pub no_pages: bool,
+    /// The user's choice. `None` is as the app does.
+    pub interval: Option<Interval>,
+    /// The interval in use. A pause and the wait after a failure are not part of it.
+    pub checked_every: Duration,
+    /// As in `FetchState`, so it may be over.
+    pub paused_until: Option<Timestamp>,
     /// Why the last refresh failed. `None` when it worked.
     pub last_error: Option<FeedError>,
+}
+
+/// What was chosen for a feed, and what it asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FeedOptions {
+    /// As in `FeedInfo`.
+    pub private: bool,
+    pub full_page: bool,
+    pub no_pages: bool,
+    /// The host and port on a private network that the user allowed for this feed.
+    pub allowed_host: Option<(String, u16)>,
+    pub interval: Option<Interval>,
 }
 
 /// Why a feed could not be refreshed. The UI has a text for each.
@@ -86,11 +121,13 @@ pub struct FetchState {
     pub moved_to: Option<Url>,
     /// Why the last fetch failed. `None` after a success.
     pub last_error: Option<FeedError>,
+    /// The automatic interval, measured from the dates of the last posts. In whole seconds.
+    pub interval: Option<Duration>,
 }
 
 impl Store {
     /// Subscribes to a feed. One with the same address is kept, with the new title and site. One
-    /// that was removed comes back without its importance: only `restore_feed` keeps that.
+    /// that was removed starts anew: only `restore_feed` keeps its places and what was chosen for it.
     pub fn add_feed(&self, url: &Url, title: &str, site: Option<&Url>) -> Result<Uuid, StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -106,17 +143,32 @@ impl Store {
             ],
             |row| row.get(0),
         )?;
-        tx.execute(
-            "INSERT INTO subscription (id, feed_id, updated_at, device_id)
-             VALUES (?1, ?2, ?3, (SELECT id FROM device))
+        let now = Time(Timestamp::now());
+        let starts = tx.execute(
+            "INSERT INTO subscription (id, feed_id, updated_at, added_at, device_id)
+             VALUES (?1, ?2, ?3, ?3, (SELECT id FROM device))
              ON CONFLICT (feed_id) DO UPDATE SET
                  updated_at = excluded.updated_at,
+                 added_at = excluded.added_at,
                  device_id = excluded.device_id,
                  deleted_at = NULL,
-                 important = 0
+                 important = 0,
+                 private = NULL,
+                 full_page = 0,
+                 name = NULL,
+                 check_interval = NULL
              WHERE deleted_at IS NOT NULL",
-            params![Id(Uuid::now_v7()), feed, Time(Timestamp::now())],
+            params![Id(Uuid::now_v7()), feed, now],
         )?;
+        if starts > 0 {
+            tx.execute("DELETE FROM allowed_host WHERE feed_id = ?1", [&feed])?;
+            tx.execute(
+                "UPDATE folder_feed SET
+                     deleted_at = ?2, updated_at = ?2, device_id = (SELECT id FROM device)
+                 WHERE feed_id = ?1 AND deleted_at IS NULL",
+                params![feed, now],
+            )?;
+        }
         tx.commit()?;
         Ok(feed.0)
     }
@@ -155,8 +207,89 @@ impl Store {
         )
     }
 
-    /// Runs an update of one subscription, which must exist.
-    fn change_subscription(&self, sql: &str, params: impl Params) -> Result<(), StoreError> {
+    /// Calls a feed by a name. `None` or an empty one is the feed's own title.
+    pub fn set_feed_name(&self, id: Uuid, name: Option<&str>) -> Result<(), StoreError> {
+        let name: String = name
+            .unwrap_or_default()
+            .trim()
+            .chars()
+            .take(MAX_NAME)
+            .collect();
+        self.change_subscription(
+            "UPDATE subscription SET
+                 name = nullif(?3, ''), updated_at = ?2, device_id = (SELECT id FROM device)
+             WHERE feed_id = ?1 AND deleted_at IS NULL",
+            params![Id(id), Time(Timestamp::now()), name],
+        )
+    }
+
+    /// A private feed is left out of exports.
+    pub fn set_feed_private(&self, id: Uuid, private: bool) -> Result<(), StoreError> {
+        self.change_subscription(
+            "UPDATE subscription SET
+                 private = ?3, updated_at = ?2, device_id = (SELECT id FROM device)
+             WHERE feed_id = ?1 AND deleted_at IS NULL",
+            params![Id(id), Time(Timestamp::now()), private],
+        )
+    }
+
+    pub fn set_feed_full_page(&self, id: Uuid, full_page: bool) -> Result<(), StoreError> {
+        self.change_subscription(
+            "UPDATE subscription SET
+                 full_page = ?3, updated_at = ?2, device_id = (SELECT id FROM device)
+             WHERE feed_id = ?1 AND deleted_at IS NULL",
+            params![Id(id), Time(Timestamp::now()), full_page],
+        )
+    }
+
+    /// Stores what a feed says about the pages of its articles: see `ParsedFeed::no_pages`.
+    pub fn set_no_pages(&self, id: Uuid, no_pages: bool) -> Result<(), StoreError> {
+        self.change_subscription(
+            "UPDATE feed SET no_pages = ?2 WHERE id = ?1",
+            params![Id(id), no_pages],
+        )
+    }
+
+    /// Lets a feed reach one host and port on a private network, in place of the one before. Only
+    /// after the user confirmed it.
+    pub fn allow_host(&self, id: Uuid, host: &str, port: u16) -> Result<(), StoreError> {
+        let allowed = self.conn().execute(
+            "INSERT OR REPLACE INTO allowed_host (feed_id, host, port) VALUES (?1, ?2, ?3)",
+            params![Id(id), host, port],
+        );
+        allowed.map_err(not_found)?;
+        Ok(())
+    }
+
+    pub fn feed_options(&self, id: Uuid) -> Result<FeedOptions, StoreError> {
+        let conn = self.conn();
+        let options = conn
+            .prepare_cached(
+                "SELECT url, private, full_page, no_pages, check_interval, host, port
+                 FROM feed
+                 JOIN subscription ON subscription.feed_id = feed.id
+                 LEFT JOIN allowed_host ON allowed_host.feed_id = feed.id
+                 WHERE feed.id = ?1",
+            )?
+            .query_row([Id(id)], |row| {
+                let allowed: (Option<String>, Option<u16>) = (row.get("host")?, row.get("port")?);
+                Ok(FeedOptions {
+                    private: is_private(row, &row.get::<_, Link>("url")?.0)?,
+                    full_page: row.get("full_page")?,
+                    no_pages: row.get("no_pages")?,
+                    allowed_host: allowed.0.zip(allowed.1),
+                    interval: or_missing(row, "check_interval")?,
+                })
+            });
+        options.optional()?.ok_or(StoreError::NotFound)
+    }
+
+    /// Runs an update of one subscription or feed, which must exist.
+    pub(super) fn change_subscription(
+        &self,
+        sql: &str,
+        params: impl Params,
+    ) -> Result<(), StoreError> {
         match self.conn().execute(sql, params)? {
             0 => Err(StoreError::NotFound),
             _ => Ok(()),
@@ -166,15 +299,11 @@ impl Store {
     /// The feeds the user is subscribed to, in the order they were added. Damaged ones are left
     /// out: see `skipped`.
     pub fn feed_infos(&self) -> Result<Vec<FeedInfo>, StoreError> {
+        let app = self.settings()?.interval;
         let conn = self.conn();
         let mut statement = conn.prepare_cached(
-            "SELECT feed.id, url, title, site, important, last_error, (
-                 SELECT count(DISTINCT item.article_id)
-                 FROM item
-                 LEFT JOIN item_state ON item_state.article_id = item.article_id
-                     AND item_state.deleted_at IS NULL
-                 WHERE item.feed_id = feed.id AND read_at IS NULL AND done_at IS NULL
-             ) AS unread
+            "SELECT feed.id, url, title, site, no_pages, important, private, full_page, name,
+                 check_interval, interval_s, paused_until, last_error
              FROM feed
              JOIN subscription ON subscription.feed_id = feed.id
              LEFT JOIN fetch_state ON fetch_state.feed_id = feed.id
@@ -182,13 +311,25 @@ impl Store {
              ORDER BY feed.id",
         )?;
         let infos = statement.query_map([], |row| {
+            let feed = Feed::from_row(row)?;
+            let name: Option<String> = or_missing(row, "name")?;
+            let own_title = own_title(&feed.title, &feed.url);
+            let interval = or_missing(row, "check_interval")?;
             Ok(FeedInfo {
-                feed: Feed::from_row(row)?,
+                named: name.is_some(),
+                title: name.unwrap_or_else(|| own_title.clone()),
+                own_title,
                 // Not needed to show the feed, so a damaged one counts as none.
                 site: or_missing(row, "site")?.map(|Link(link)| link),
                 important: row.get("important")?,
-                unread: row.get("unread")?,
+                private: is_private(row, &feed.url)?,
+                full_page: row.get("full_page")?,
+                no_pages: row.get("no_pages")?,
+                interval,
+                checked_every: in_use(interval, app, measured(row)?),
+                paused_until: or_missing(row, "paused_until")?.map(|Time(time)| time),
                 last_error: row.get("last_error")?,
+                feed,
             })
         })?;
         let (infos, skipped) = collect_readable(infos)?;
@@ -249,10 +390,30 @@ impl Store {
     }
 }
 
+/// Never more of the address than its host, because the rest may hold a token.
+pub(super) fn own_title(title: &str, url: &Url) -> String {
+    match title {
+        "" => url.host_str().unwrap_or_default(),
+        title => title,
+    }
+    .to_owned()
+}
+
+/// From the column `private`, which is null until the user decides.
+fn is_private(row: &Row, url: &Url) -> rusqlite::Result<bool> {
+    Ok(or_missing(row, "private")?.unwrap_or_else(|| looks_private(url)))
+}
+
+/// From the column `interval_s`. A damaged one is measured again.
+fn measured(row: &Row) -> rusqlite::Result<Option<Duration>> {
+    let seconds: Option<u32> = or_missing(row, "interval_s")?;
+    Ok(seconds.map(|seconds| Duration::from_secs(seconds.into())))
+}
+
 fn fetch_state(conn: &Connection, feed: Uuid) -> Result<FetchState, StoreError> {
     let state = conn.query_row(
         "SELECT etag, last_modified, next_at, coalesce(failures, 0), moved_to, last_error,
-             paused_until
+             paused_until, interval_s
          FROM feed LEFT JOIN fetch_state ON feed_id = id
          WHERE id = ?1",
         [Id(feed)],
@@ -265,6 +426,7 @@ fn fetch_state(conn: &Connection, feed: Uuid) -> Result<FetchState, StoreError> 
                 moved_to: row.get::<_, Option<Link>>(4)?.map(|link| link.0),
                 last_error: row.get(5)?,
                 paused_until: row.get::<_, Option<Time>>(6)?.map(|time| time.0),
+                interval: measured(row)?,
             })
         },
     );
@@ -275,8 +437,8 @@ fn set_fetch_state(conn: &Connection, feed: Uuid, s: &FetchState) -> Result<(), 
     let saved = conn.execute(
         "INSERT OR REPLACE INTO fetch_state (
              feed_id, etag, last_modified, next_at, failures, moved_to, last_error,
-             paused_until
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             paused_until, interval_s
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             Id(feed),
             s.etag,
@@ -285,7 +447,9 @@ fn set_fetch_state(conn: &Connection, feed: Uuid, s: &FetchState) -> Result<(), 
             s.failures,
             s.moved_to.as_ref().map(Url::as_str),
             s.last_error,
-            s.paused_until.map(Time)
+            s.paused_until.map(Time),
+            s.interval
+                .map(|interval| u32::try_from(interval.as_secs()).unwrap_or(u32::MAX))
         ],
     );
     saved.map_err(not_found)?;

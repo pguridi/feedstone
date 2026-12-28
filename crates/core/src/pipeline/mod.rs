@@ -5,6 +5,7 @@
 //! an app should use a runtime with several threads: other tasks then move to another one.
 
 mod landing;
+mod pace;
 mod page;
 mod refresh;
 mod subscribe;
@@ -20,8 +21,11 @@ use crate::fetch::{FetchError, Request, Response};
 use crate::sources::{FeedSource, ParsedFeed, Source, SourceError};
 use crate::store::{FeedError, StoreError};
 
-pub use page::load_full;
-pub use refresh::{Refresh, forgive_failure, is_due, is_paused, refresh, was_reached};
+pub use pace::{Pace, Turn};
+pub use page::{load_full, needs_page};
+pub use refresh::{
+    Refresh, Refresher, Which, forgive_failure, is_due, is_paused, refresh, was_reached,
+};
 pub use subscribe::subscribe;
 
 #[derive(Debug, thiserror::Error)]
@@ -45,6 +49,8 @@ pub enum PipelineError {
     OtherPage,
     #[error("the link leads to a file, not to a web page")]
     NotAPage,
+    #[error("the pages of this feed must not be fetched")]
+    PagesNotAllowed,
 }
 
 impl From<&PipelineError> for FeedError {
@@ -62,7 +68,8 @@ impl From<&PipelineError> for FeedError {
             },
             PipelineError::Source(_) => FeedError::NotAFeed,
             PipelineError::Store(_) => FeedError::Storage,
-            // Only for the page of an article.
+            // The next ones are only for the page of an article.
+            PipelineError::PagesNotAllowed => FeedError::Refused,
             PipelineError::Extract(_)
             | PipelineError::NoLink
             | PipelineError::OtherSite
@@ -90,9 +97,8 @@ fn blocking<T>(work: impl FnOnce() -> T) -> T {
     }
 }
 
-fn feed_request(link: &Url) -> Result<Request, SourceError> {
-    let request = FeedSource.plan(link).into_iter().next();
-    request.ok_or(SourceError::NotAFeed)
+fn feed_request(link: &Url) -> Request {
+    FeedSource.plan(link)
 }
 
 fn successful(response: Response) -> Result<Response, FetchError> {

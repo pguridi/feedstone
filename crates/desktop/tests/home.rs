@@ -42,8 +42,14 @@ fn an_important_feed_fills_priority() {
     assert_eq!(ids(&more["priority"]).len(), 20);
     let feeds = setup.call("feeds", json!({})).unwrap();
     assert_eq!(
-        (&feeds[0]["important"], &feeds[0]["unread"]),
-        (&json!(true), &json!(25))
+        (&feeds[0]["important"], &feeds[0]["checkedEvery"]),
+        (&json!(true), &json!(30))
+    );
+    let unread = setup.call("unread", json!({})).unwrap();
+    let id = feeds[0]["id"].as_str().unwrap();
+    assert_eq!(
+        unread,
+        json!({ "feeds": { id: 25 }, "folders": {}, "unchecked": 0 })
     );
 }
 

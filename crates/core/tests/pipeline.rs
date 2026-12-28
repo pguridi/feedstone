@@ -10,8 +10,8 @@ use feedstone_core::extract::ExtractError;
 use feedstone_core::extract::metadata::{Metadata, Origin};
 use feedstone_core::fetch::{FetchError, Fetcher};
 use feedstone_core::pipeline::{
-    PipelineError, Refresh, forgive_failure, is_due, is_paused, load_full, refresh, subscribe,
-    was_reached,
+    Pace, PipelineError, Refresh, forgive_failure, is_due, is_paused, load_full, refresh,
+    subscribe, was_reached,
 };
 use feedstone_core::sources::SourceError;
 use feedstone_core::store::{
@@ -86,7 +86,7 @@ impl Site {
     }
 
     async fn load(&self, article: Uuid) -> Result<(), PipelineError> {
-        load_full(article, &self.fetcher, &self.store).await
+        load_full(article, &self.fetcher, &Pace::new(), &self.store).await
     }
 
     fn article(&self, id: Uuid) -> Article {
@@ -753,7 +753,9 @@ fn the_futures_can_move_between_threads() {
     fn check<T: Send>(_: impl Fn(Uuid, &'static Fetcher, &'static Store) -> T) {}
     fn check_link<T: Send>(_: impl Fn(&'static Url, &'static Fetcher, &'static Store) -> T) {}
     check(refresh);
-    check(load_full);
+    fn check_page<T: Send>(_: impl Fn(Uuid, &'static Fetcher, &'static Pace, &'static Store) -> T) {
+    }
+    check_page(load_full);
     check_link(subscribe);
 }
 
@@ -1277,6 +1279,9 @@ fn large_item(feed: Uuid, key: &str, size: usize) -> NewItem {
         text,
         is_excerpt: false,
         lacks_pictures: false,
+        discussion: None,
+        points: None,
+        origin: None,
     }
 }
 

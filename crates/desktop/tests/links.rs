@@ -49,6 +49,9 @@ impl Setup {
         let item = NewItem {
             is_excerpt: false,
             lacks_pictures: false,
+            discussion: None,
+            points: None,
+            origin: None,
             feed_id: self.feed,
             item_key: "a".into(),
             link: link.map(|link| link.parse().unwrap()),

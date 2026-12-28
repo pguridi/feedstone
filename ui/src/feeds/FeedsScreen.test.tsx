@@ -42,6 +42,21 @@ test("pasting an address shows progress, then adds the feed", async () => {
   expect(field()).toHaveFocus();
 });
 
+test("each feed shows how many articles are unread, also after a change", async () => {
+  let count = 3;
+  const unread = vi.fn(async () => ({ feeds: { f: count }, folders: {}, unchecked: 0 }));
+  const feeds = async () => [feed(), feed({ id: "g", title: "Another" })];
+  const { api } = await showFeeds({ feeds, unread });
+  expect(await screen.findByText("3 unread")).toBeVisible();
+  expect(within(await row("Another")).queryByText(/unread/)).toBeNull();
+  count = 2;
+  await act(() => api.refresh());
+  expect(await screen.findByText("2 unread")).toBeVisible();
+  unread.mockRejectedValue("storage");
+  await act(() => api.refresh());
+  expect(screen.getByText("2 unread")).toBeVisible();
+});
+
 test("a site address without https:// is accepted", async () => {
   const addFeed = vi.fn(createSampleApi().addFeed);
   const { user } = await showFeeds({ addFeed });

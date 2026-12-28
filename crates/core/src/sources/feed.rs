@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use feed_rs::model::{Entry, Feed, FeedType, Link, MediaObject, Person, Text};
+use feed_rs::model::{Entry, Feed, FeedType, Link, LinkTarget, MediaObject, Person, Text};
 use feed_rs::parser::Builder;
 use jiff::{ZonedDateTime, tz::TimeZone};
 use url::Url;
@@ -12,14 +12,15 @@ use super::ending::drop_repeats;
 use super::excerpt::{Extent, ItemText, are_excerpts, leaves_out_pictures};
 use super::json::trim_json;
 use super::trim::{MAX_AUTHORS_READ, NOT_AN_ADDRESS, Trimmed, join_surrogates, trim_xml};
-use super::{ParsedFeed, ParsedItem, Source, SourceError};
+use super::{ParsedFeed, ParsedItem, Resolution, Source, SourceError};
 use crate::blocks::{Block, fit, plain_text};
 use crate::extract::convert::convert_html;
 use crate::extract::date::read_date;
 use crate::extract::metadata::{
-    ArticleDate, FeedValues, count_words, feed_metadata, start_of, web_link, without_tracking,
+    ArticleDate, FeedValues, feed_metadata, start_of, web_link, without_tracking,
 };
-use crate::fetch::{Request, Response};
+use crate::extract::words::count_words;
+use crate::fetch::{Request, Response, is_web};
 use crate::hash::fnv1a;
 
 const MAX_BYTES: usize = 10_000_000;
@@ -34,6 +35,10 @@ const MAX_CONTENT: usize = 80_000_000;
 /// The part of it that images and other media leave free, so that every item can have its text.
 const FOR_TEXT: usize = MAX_CONTENT / 2;
 
+/// The services whose terms allow reading the feed but not the pages. Their publications can have a
+/// domain of their own, where only the feed tells who made it.
+const FEED_ONLY: [&str; 2] = ["Substack", "Medium"];
+
 /// Any address that answers with a feed.
 pub struct FeedSource;
 
@@ -42,17 +47,21 @@ impl Source for FeedSource {
         "feed"
     }
 
-    fn recognises(&self, link: &Url) -> bool {
-        matches!(link.scheme(), "http" | "https")
+    fn resolve(&self, link: &Url) -> Option<Resolution> {
+        is_web(link).then(|| Resolution::Feed(link.clone()))
     }
 
-    fn plan(&self, link: &Url) -> Vec<Request> {
-        vec![Request {
-            url: link.clone(),
+    fn reads(&self, _feed: &Url) -> bool {
+        true
+    }
+
+    fn plan(&self, feed: &Url) -> Request {
+        Request {
+            url: feed.clone(),
             max_bytes: MAX_BYTES,
             etag: None,
             last_modified: None,
-        }]
+        }
     }
 
     fn parse(&self, response: &Response) -> Result<ParsedFeed, SourceError> {
@@ -125,6 +134,10 @@ impl Source for FeedSource {
             // Some feeds give their own address as the site's.
             site: main_link(&feed.links, url).filter(|site| site != url),
             title: channel.title,
+            no_pages: feed.generator.as_ref().is_some_and(|generator| {
+                let name = generator.content.trim();
+                FEED_ONLY.iter().any(|only| name.eq_ignore_ascii_case(only))
+            }),
         })
     }
 }
@@ -212,6 +225,10 @@ impl Channel<'_> {
             description: has_content.then_some(&summary_text),
         };
         let mut extent = item_text.extent();
+        let mut links = entry.links.iter();
+        let discussion = links
+            .find(|link| link.target == Some(LinkTarget::Comments))
+            .and_then(|link| web_link(self.url, &link.href));
         let raw_tags: Vec<_> = entry.categories.into_iter().map(|tag| tag.term).collect();
         if drop_repeats(&mut blocks, &metadata, link.as_ref(), &raw_tags) {
             metadata.word_count = count_words(&plain_text(&blocks));
@@ -228,6 +245,8 @@ impl Channel<'_> {
             blocks,
             is_excerpt: false,
             lacks_pictures,
+            discussion,
+            points: None,
         };
         (item, key_parts, (extent, has_content))
     }

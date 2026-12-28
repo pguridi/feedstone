@@ -45,6 +45,27 @@ impl TestStore {
     }
 }
 
+/// Takes back migrations 5 and later, as a database of version 4 had none of them.
+#[allow(dead_code, reason = "not every test uses it")]
+pub const BACK_TO_VERSION_4: &str = "
+    DROP TABLE allowed_host;
+    DROP TABLE folder_feed;
+    DROP TABLE folder;
+    ALTER TABLE feed DROP COLUMN no_pages;
+    ALTER TABLE item DROP COLUMN discussion;
+    ALTER TABLE item DROP COLUMN points;
+    ALTER TABLE subscription DROP COLUMN added_at;
+    ALTER TABLE subscription DROP COLUMN private;
+    ALTER TABLE subscription DROP COLUMN full_page;
+    ALTER TABLE subscription DROP COLUMN name;
+    ALTER TABLE subscription DROP COLUMN check_interval;
+    ALTER TABLE item_state DROP COLUMN is_old;
+    ALTER TABLE fetch_state DROP COLUMN interval_s;
+    ALTER TABLE article_content DROP COLUMN entry;
+    ALTER TABLE fetch_state DROP COLUMN paused_until;
+    ALTER TABLE article_content DROP COLUMN lacks_pictures;
+    PRAGMA user_version = 4;";
+
 impl Drop for TestStore {
     fn drop(&mut self) {
         // Windows refuses while the database is open; the system cleans up its temporary folder.
@@ -82,5 +103,8 @@ pub fn item(feed_id: Uuid, key: &str) -> NewItem {
         blocks,
         is_excerpt: false,
         lacks_pictures: false,
+        discussion: None,
+        points: None,
+        origin: None,
     }
 }

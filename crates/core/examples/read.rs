@@ -12,7 +12,7 @@ use std::fmt::Debug;
 use feedstone_core::blocks::plain_text;
 use feedstone_core::extract::metadata::Sourced;
 use feedstone_core::fetch::Fetcher;
-use feedstone_core::pipeline::{load_full, subscribe};
+use feedstone_core::pipeline::{Pace, load_full, subscribe};
 use feedstone_core::store::Store;
 use url::Url;
 use uuid::Uuid;
@@ -29,11 +29,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
 async fn read(link: &Url, store: &Store) -> Result<(), Box<dyn Error>> {
     let fetcher = Fetcher::new(HashSet::new());
+    let pace = Pace::new();
     let feed = subscribe(link, &fetcher, store).await?;
     println!("{:?}\n", store.feed(feed)?);
 
     for summary in store.latest(3)? {
-        let loaded = load_full(summary.id, &fetcher, store).await;
+        let loaded = load_full(summary.id, &fetcher, &pace, store).await;
         let Some(article) = store.article(summary.id)? else {
             continue;
         };
