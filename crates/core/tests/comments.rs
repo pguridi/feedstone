@@ -244,6 +244,49 @@ fn a_feed_that_leads_elsewhere_is_silent_in_a_story_of_several() {
     assert_eq!(t.says(id), said("late", OTHER));
 }
 
+/// Its page counts as loaded for each edit, but its new words are still about something else.
+#[test]
+fn an_entry_that_stays_in_a_saved_story_does_not_speak_about_its_new_page() {
+    let about_other = "These people lie about everything, and you should not trust a word.";
+    for others in [None, Some("late")] {
+        // Stored before the app knew for which link and from where.
+        for is_old in [false, true] {
+            for link in [
+                "https://other.example/2",
+                "https://news.example/",
+                "https://news.example/other",
+                "https://blog.example/2",
+            ] {
+                let what = format!("{others:?} {is_old} {link}");
+                let t = TestStore::new();
+                let blog = t.feed("blog");
+                let id = t.loaded(entry(blog, "blog.example", COMMENT));
+                if let Some(late) = others {
+                    t.created(entry(t.feed(late), "late.example", OTHER));
+                }
+                if is_old {
+                    t.change("UPDATE article_content SET entry = NULL");
+                    t.change("UPDATE article_content SET origin = NULL WHERE source = 'page'");
+                }
+                t.store.set_saved(id, true).unwrap();
+                for text in [
+                    about_other,
+                    "They also lie about the birds, as everybody in town knows.",
+                ] {
+                    let mut item = entry(blog, "blog.example", text);
+                    item.link = Some(url(link));
+                    t.store.save_item(item).unwrap();
+                    let article = t.article(id);
+                    assert_eq!(plain_text(&article.blocks), TRUTH, "{what}");
+                    assert_eq!(article.link, Some(url(STORY)), "{what}");
+                    let expected = others.and_then(|late| said(late, OTHER));
+                    assert_eq!(t.says(id), expected, "{what}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_private_feed_and_one_at_home_show_no_host() {
     for (address, is_private) in [

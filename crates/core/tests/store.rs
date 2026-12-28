@@ -1202,7 +1202,7 @@ fn a_new_spelling_of_a_link_keeps_the_page() {
             let article = t.article(id);
             assert_eq!(article.blocks, long_page(), "{link}");
             assert_eq!(article.link, Some(url(link)));
-            assert!(article.page_outdated && article.saved, "{link}");
+            assert!(!article.page_outdated && article.saved, "{link}");
             assert_eq!(article.tags, tags(&["page tag"]));
         }
     }
