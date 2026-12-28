@@ -20,23 +20,25 @@ function pauseEnd(until: string | null, language: string): string | null {
   return format.format(time);
 }
 
-/** What stands below the name of a feed: its site, how often it is checked when that was chosen for it, and what is wrong with it. */
+/** What stands below the name of a feed: its site or, when it fails without one, its host, how often it is checked when that was chosen for it, and what is wrong with it. */
 export function FeedDetails({ feed }: { feed: FeedInfo }) {
   const { t, i18n } = useTranslation();
   const { interval, pausedUntil, lastError } = feed;
-  const domain = domainOf(feed.site);
+  const domain = domainOf(feed.site) ?? feed.host;
   const site = domain !== nameOf(feed, t) && domain;
   // What is usual or holds for all feeds says nothing here.
   const every = interval && interval !== "automatic" && t(`settings.interval.${interval}`);
   const time = pauseEnd(pausedUntil, i18n.language);
+  // Exports leave both out.
+  const isPrivate = feed.atHome ? t("feeds.at_home") : feed.private && t("feeds.menu.private");
   return (
     <>
-      {(site || every || feed.private || time) && (
+      {(site || every || isPrivate || time) && (
         <p className="flex flex-wrap gap-x-2.5 text-xs text-muted-foreground">
           {site && <bdi className="max-w-full truncate">{site}</bdi>}
           {every && <bdi>{every}</bdi>}
-          {feed.private && (
-            <bdi className="flex items-center gap-1"><LockIcon aria-hidden className="size-3" />{t("feeds.menu.private")}</bdi>
+          {isPrivate && (
+            <bdi className="flex items-center gap-1"><LockIcon aria-hidden className="size-3" />{isPrivate}</bdi>
           )}
           {time && <bdi>{t("feeds.paused", { time })}</bdi>}
         </p>

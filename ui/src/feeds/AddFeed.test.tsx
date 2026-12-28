@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, act, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, test, vi } from "vitest";
 import type { FeedInfo, Podcast } from "../api";
 import { createSampleApi } from "../api/sample";
@@ -115,7 +115,19 @@ describe("podcasts", () => {
     expect(await screen.findByText(texts.feeds.podcasts.none)).toBeVisible();
     findPodcasts = () => Promise.reject("network");
     await user.type(field(), "z{Enter}");
-    expect(await screen.findByRole("alert")).toHaveTextContent(texts.feeds.podcasts.failed);
+    expect(await screen.findByRole("alert")).toHaveTextContent(texts.feeds.podcasts.errors.network);
+  });
+
+  test.each([
+    ["timeout", "timeout"], ["server", "server"], ["not_a_feed", "server"], ["too_large", "server"], ["refused", "server"], ["unknown", "server"],
+  ] as const)("a search that fails with %s does not blame the connection", async (code, text) => {
+    for (const [language, texts] of languages) {
+      await i18n.changeLanguage(language);
+      const { user } = await showFeeds({ findPodcasts: () => Promise.reject(code) });
+      await user.type(field(), "z{Enter}");
+      expect(await screen.findByRole("alert")).toHaveTextContent(texts.feeds.podcasts.errors[text]);
+      cleanup();
+    }
   });
 
   test("hostile results are ordinary text", async () => {

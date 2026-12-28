@@ -89,6 +89,8 @@ export function useArticles(view: View, query: string) {
   const shown = useRef<{ [slot in Slot]?: { key: string; count: number } }>({});
   /** The lists that are known to be wrong. Each goes when it cannot be loaded again. */
   const stale = useRef(new Set<Slot>());
+  /** What the list of a slot stands for. None when it could not be loaded again: it may be another one by now. */
+  const moments = useRef<{ [slot in Slot]?: { key: string; moment: string | null } }>({});
   /** Whether the search on the screen is asked for, from its first page on. */
   const isSearchLoading = useRef(false);
   /** The list on the screen, for work that ends after it changed. */
@@ -99,7 +101,7 @@ export function useArticles(view: View, query: string) {
     [],
   );
 
-  /** Replaces a list, starting with the page that `first` gives. Rejects only when it is the newest request. */
+  /** Replaces a list, starting with the page that `first` gives. Tells whether it was the newest request, and rejects only then. */
   const replace = useCallback(
     async ({ slot: of, key, page }: Source, first: Promise<Loaded>) => {
       const request = ++newest.current[of];
@@ -110,18 +112,21 @@ export function useArticles(view: View, query: string) {
         while (request === newest.current[of] && lists.next && lists.rest.length < wanted()) {
           lists = append(lists, await page(lists.next));
         }
-        if (request !== newest.current[of]) return;
+        if (request !== newest.current[of]) return false;
         // A page that was asked for meanwhile belongs to the list that goes now.
         newest.current[of]++;
         shown.current[of] = { key, count: countOf(lists) };
+        moments.current[of] = { key, moment: lists.moment ?? null };
         stale.current.delete(of);
         if (of === "search") isSearchLoading.current = false;
         patch(of, { ...empty, lists, key });
+        return true;
       } catch (error) {
-        if (request !== newest.current[of]) return;
+        if (request !== newest.current[of]) return false;
         // A page that was loading before was dropped for this request, so all of them are.
         newest.current[of]++;
         if (of === "search") isSearchLoading.current = false;
+        delete moments.current[of];
         patch(of, { more: "idle" });
         throw error;
       }
@@ -129,15 +134,29 @@ export function useArticles(view: View, query: string) {
     [patch],
   );
 
+  /** Tells whether that is over: otherwise a newer request is on its way. */
   const load = useCallback(async () => {
     const from = visible.current;
     isSearchLoading.current = from.slot === "search";
-    await replace(from, from.page(null)).catch((error: unknown) => {
+    return replace(from, from.page(null)).catch((error: unknown) => {
       const isGone = from.slot === "list" && error === "not_found";
-      if (isGone) return patch(from.slot, { gone: from });
-      patch(from.slot, { ...(stale.current.has(from.slot) && empty), failed: from.key });
+      if (isGone) patch(from.slot, { gone: from });
+      else patch(from.slot, { ...(stale.current.has(from.slot) && empty), failed: from.key });
+      return true;
     });
   }, [patch, replace]);
+
+  /**
+   * What the list on the screen stands for, when it is that of a folder or feed. Without a list that
+   * loaded, this loads it first. Null when that fails.
+   */
+  const momentOfList = useCallback(async () => {
+    const { slot: of, key } = visible.current;
+    const known = () => (moments.current[of]?.key === key ? moments.current[of].moment : null);
+    let isOver = false;
+    while (known() === null && !isOver && visible.current.key === key) isOver = await load();
+    return known();
+  }, [load]);
 
   const state = states[slot];
   const { more } = state;
@@ -248,8 +267,7 @@ export function useArticles(view: View, query: string) {
     canShowMore: lists?.canShowMore ?? false,
     hasNext: Boolean(lists?.next),
     more,
-    /** What the list stands for, when it is that of a folder or feed. */
-    moment: (isOwn && lists?.moment) || null,
+    momentOfList,
     loadMore,
     /** Never rejects. After `isStale`, no list stays as it is, not even when this fails. */
     reload: ({ isStale = false }: { isStale?: boolean } = {}) => {

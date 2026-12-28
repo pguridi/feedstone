@@ -314,7 +314,7 @@ export function createSampleApi(
       return { added: added.length, present: 3 - added.length, skipped: 1 };
     },
     exportFeeds: async (includePrivate) => ({
-      leftOut: includePrivate ? 0 : present().filter((feed) => feed.private).length,
+      leftOut: includePrivate ? 0 : present().filter((feed) => feed.private || feed.atHome).length,
       tooLarge: false,
     }),
     openDiscussion: async (articleId, source, url) => {

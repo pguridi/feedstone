@@ -211,6 +211,52 @@ test("Mark all as done tells which list was on the screen", async () => {
   expect(doneAll.mock.calls[1]![1]).toBeNull();
 });
 
+test("after a list failed to load again, Mark all as done waits for one that loads", async () => {
+  let loads = 0;
+  let answer: () => Promise<ListPage> = async () => ({ items: [card("a")], next: null, moment: `load ${++loads}` });
+  const doneAll = vi.fn<Api["doneAll"]>(async () => ({ at: "x", count: 1 }));
+  const { api, user } = showMain({ doneAll, articlesIn: () => answer() });
+  await ready(api);
+  await openList("Databases");
+  await screen.findByText("Title a");
+  const works = answer;
+  answer = () => Promise.reject("storage");
+  await announce(api);
+  // What is on the screen may not be what the list has by now.
+  expect(screen.getByText("Title a")).toBeVisible();
+  await runCommand(user, "mark all");
+  expect(await screen.findByText("This could not be saved. Try again.")).toBeVisible();
+  expect(doneAll).not.toHaveBeenCalled();
+
+  const slow = later<ListPage>();
+  answer = () => slow.promise;
+  await runCommand(user, "mark all");
+  await act(async () => {});
+  expect(doneAll).not.toHaveBeenCalled();
+  answer = works;
+  await act(async () => slow.resolve({ items: [card("a"), card("b")], next: null, moment: "again" }));
+  await waitFor(() => expect(doneAll).toHaveBeenCalledExactlyOnceWith({ type: "folder", id: "databases" }, "again"));
+});
+
+test("while a list loads for the first time, Mark all as done waits for it", async () => {
+  const [slow, newer] = [later<ListPage>(), later<ListPage>()];
+  let answer = slow;
+  const doneAll = vi.fn<Api["doneAll"]>(async () => ({ at: "x", count: 1 }));
+  const { api, user } = showMain({ doneAll, articlesIn: () => answer.promise });
+  await ready(api);
+  await openList("Databases");
+  await user.click(await screen.findByRole("button", { name: "Options for Databases" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Mark all as done" }));
+  // News makes the list load once more, and only that one counts.
+  answer = newer;
+  await announce(api);
+  await act(async () => slow.resolve({ items: [card("a")], next: null, moment: "old" }));
+  expect(doneAll).not.toHaveBeenCalled();
+  await act(async () => newer.resolve({ items: [card("a")], next: null, moment: "new" }));
+  await waitFor(() => expect(doneAll).toHaveBeenCalledOnce());
+  expect(doneAll.mock.calls[0]![1]).toBe("new");
+});
+
 test("Mark all as done is only possible in a list with articles, and has no key", async () => {
   const { api, user } = showMain({ articlesIn: async (list) => ({ items: list.id === "code" ? [card("a")] : [], next: null, moment: null }) });
   await ready(api);
@@ -489,6 +535,34 @@ test("the store is asked for the counts at most every 5 seconds", async () => {
   await announce(api);
   await pass(0);
   expect(unread).toHaveBeenCalledTimes(3);
+});
+
+test("while feeds were never checked, the counts follow the list", async () => {
+  vi.useFakeTimers();
+  const base = createSampleApi();
+  let unchecked = 0;
+  const unread = vi.fn(async () => ({ feeds: { query: 1 }, folders: {}, unchecked }));
+  const { api } = showMain({ unread }, "one_list", base);
+  await pass(10);
+  unchecked = 8;
+  // As after new feeds were added: the change is asked about at once.
+  await act(() => base.setFeedImportant("query", false));
+  await pass(5_000);
+  const before = unread.mock.calls.length;
+  for (let left = 7; left >= 0; left--) {
+    unchecked = left;
+    await announce(api);
+    await pass(1_000);
+    expect(counts().unchecked).toBe(left);
+  }
+  expect(unread.mock.calls.length - before).toBeLessThanOrEqual(9);
+  // From then on it has time again.
+  const after = unread.mock.calls.length;
+  for (let i = 0; i < 4; i++) {
+    await announce(api);
+    await pass(1_000);
+  }
+  expect(unread.mock.calls.length - after).toBeLessThanOrEqual(1);
 });
 
 test("the store has the last word a little after the last change, and a failure keeps the counts", async () => {

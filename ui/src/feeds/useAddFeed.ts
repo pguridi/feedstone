@@ -8,9 +8,10 @@ import { useShown } from "../hooks/useShown";
 import { domainOf, readTyped } from "./address";
 import { shortName } from "./name";
 
-/** `search` is that the directory of podcasts did not answer. */
 type Failure =
-  | { reason: "search" | "not_allowable" | ErrorCode }
+  | { reason: "not_allowable" | ErrorCode }
+  /** The search for podcasts failed. */
+  | { reason: "search"; code: ErrorCode }
   /** The user can allow this address. */
   | { reason: "blocked"; link: string };
 
@@ -50,7 +51,11 @@ export function useAddFeed(onAdded: () => void) {
     switch (failure.reason) {
       case "blocked": return t("feeds.blocked");
       case "not_allowable": return t("feeds.not_allowable");
-      case "search": return t("feeds.podcasts.failed");
+      case "search": {
+        const { code } = failure;
+        // Whatever else its directory answered is nothing that the user can change.
+        return t(`feeds.podcasts.errors.${code === "network" || code === "timeout" ? code : "server"}`);
+      }
       default: return t(`feeds.adding_errors.${failure.reason}`);
     }
   };
@@ -99,8 +104,8 @@ export function useAddFeed(onAdded: () => void) {
       if (request !== newestSearch.current) return;
       setPodcasts(found);
       setState(idle);
-    } catch {
-      if (request === newestSearch.current) setState({ is: "failed", reason: "search" });
+    } catch (error) {
+      if (request === newestSearch.current) setState({ is: "failed", reason: "search", code: toErrorCode(error) });
     }
   }
 

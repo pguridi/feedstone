@@ -48,3 +48,20 @@ test("it has the domain and the failure, and never the full address", async () =
   expect(container).toHaveTextContent(/took too long/);
   expect(container).not.toHaveTextContent("secret");
 });
+
+test.each([
+  ["en", "Private: on your own network", "Private feed"],
+  ["es", "Privada: está en tu propia red", "Fuente privada"],
+  ["pt", "Privada: está na sua própria rede", "Fonte privada"],
+])("in %s, each feed that exports leave out says so", async (language, atHome, isPrivate) => {
+  await i18n.changeLanguage(language);
+  expect(await show({ atHome: true })).toHaveTextContent(new RegExp(`^${atHome}$`));
+  expect(await show({ private: true })).toHaveTextContent(new RegExp(`^${isPrivate}$`));
+  // It stays out also when it is not marked as private any more.
+  expect(await show({ private: true, atHome: true })).toHaveTextContent(new RegExp(`^${atHome}$`));
+});
+
+test("a feed that fails and has no site shows its host, unless that is its name", async () => {
+  expect(await show({ title: "News", host: "a.example", lastError: "timeout" })).toHaveTextContent(/^a\.example.*took too long/);
+  expect(await show({ title: "b.example", host: "b.example", lastError: "timeout" })).not.toHaveTextContent("b.example");
+});

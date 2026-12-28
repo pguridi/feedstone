@@ -6,6 +6,8 @@ import { type Change, type Changes, isUnread } from "./useArticles";
 
 /** The store is asked at most this often. */
 const GAP = 5000;
+/** The same while feeds wait for their first check, as after "Start": then the counts follow the list. */
+const SHORT_GAP = 1000;
 
 /** An answer of the store, with what the user had changed when it was asked. */
 type Answer = { unread: Unread; changes: Changes };
@@ -43,6 +45,7 @@ export function useUnreadCounts(changes: Changes, inFolders: FeedsInFolders | nu
   const latest = useRef(changes);
   const onChange = useRef(() => {});
   const asked = useRef(0);
+  const gap = useRef(GAP);
   /** Only the newest request may replace the counts. */
   const newest = useRef(0);
 
@@ -52,7 +55,9 @@ export function useUnreadCounts(changes: Changes, inFolders: FeedsInFolders | nu
     asked.current = Date.now();
     api.unread().then(
       (unread) => {
-        if (request === newest.current) setAnswer({ unread, changes });
+        if (request !== newest.current) return;
+        gap.current = unread.unchecked > 0 ? SHORT_GAP : GAP;
+        setAnswer({ unread, changes });
       },
       // The last counts stay.
       () => {},
@@ -74,7 +79,7 @@ export function useUnreadCounts(changes: Changes, inFolders: FeedsInFolders | nu
 
     ask();
     const stop = api.onArticlesChanged(() => {
-      if (timer === undefined) askIn(Math.max(0, asked.current + GAP - Date.now()));
+      if (timer === undefined) askIn(Math.max(0, asked.current + gap.current - Date.now()));
     });
     onChange.current = () => {
       // Later, because the change is still on its way to the store.
@@ -96,7 +101,12 @@ export function useUnreadCounts(changes: Changes, inFolders: FeedsInFolders | nu
   }, [changes]);
 
   const unread = useMemo(() => answer && withChanges(answer, changes, inFolders), [answer, changes, inFolders]);
-  return { unread, reload: ask };
+  const reload = useCallback(() => {
+    ask();
+    // What was changed may bring news at once, as new feeds do.
+    asked.current = 0;
+  }, [ask]);
+  return { unread, reload };
 }
 
 export const UnreadContext = createContext<Unread | null>(null);

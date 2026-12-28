@@ -76,7 +76,10 @@ export function useHomeCommands(
     if (isShown) selection.close();
     setMarking((all) => [...all, key]);
     try {
-      const { at, count } = await api.doneAll(list, isShown ? articles.moment : null);
+      const moment = isShown ? await articles.momentOfList() : null;
+      // Without it, what the user never saw would be marked too.
+      if (isShown && moment === null) return fail(t("home.not_stored"));
+      const { at, count } = await api.doneAll(list, moment);
       if (count === 0) tell(t("home.all_done_none"));
       else offerUndo(t("home.all_done", { count }), () => api.undoDoneAll(at).then(() => reload({ isStale: true })));
       await reload({ isStale: true });
