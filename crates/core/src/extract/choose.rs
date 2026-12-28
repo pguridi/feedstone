@@ -9,7 +9,7 @@ use dom_smoothie::Readability;
 use dom_smoothie::dom_query::NodeRef;
 use url::Url;
 
-use super::around::around;
+use super::around::{around, drop_subjects};
 use super::convert::{convert, convert_html};
 use super::edges::clean_edges;
 use super::metadata::{page_metadata, value};
@@ -116,7 +116,8 @@ pub fn extract(html: &str, url: &Url, mode: Mode) -> Result<Extracted, ExtractEr
     let copy = page.clone();
     let mut left_out = HashSet::new();
     if mode == Mode::Both {
-        left_out = around(&page, url, &mut authors);
+        drop_subjects(&page, &mut authors);
+        left_out = around(&page, url, &authors);
         for id in &left_out {
             copy.tree.remove_from_parent(id);
         }
@@ -239,12 +240,17 @@ fn is_bot_check(page: &[Block], url: &Url) -> bool {
 }
 
 /// Compares `text`, which is only letters and digits. One `*` in `pattern` stands for anything.
-pub(super) fn matches(text: &str, pattern: &str) -> bool {
+fn matches(text: &str, pattern: &str) -> bool {
     let Some((start, end)) = pattern.split_once('*') else {
         return text == letters(pattern);
     };
     let rest = text.strip_prefix(&letters(start));
     rest.is_some_and(|rest| rest.ends_with(&letters(end)))
+}
+
+/// How many letters and digits.
+pub(super) fn count(text: &str) -> usize {
+    text.chars().filter(|c| c.is_alphanumeric()).count()
 }
 
 /// Letters and digits only, because spaces and marks change on the way.
@@ -400,14 +406,15 @@ fn formulas_with_hidden_parts(page: &Document) -> HashSet<NodeId> {
 
 /// Whether an element is hidden with everything inside. Style sheets are not read.
 pub(super) fn hides(node: &NodeRef) -> bool {
-    let is = |name: &str, wanted: &str| {
-        node.attr(name)
-            .is_some_and(|value| value.trim().eq_ignore_ascii_case(wanted))
-    };
     node.has_attr("hidden")
-        || is("aria-hidden", "true")
+        || attribute_is(node, "aria-hidden", "true")
         || node.has_name("dialog") && !node.has_attr("open")
         || node.attr("style").is_some_and(|style| style_hides(&style))
+}
+
+pub(super) fn attribute_is(node: &NodeRef, name: &str, wanted: &str) -> bool {
+    let value = node.attr(name);
+    value.is_some_and(|value| value.trim().eq_ignore_ascii_case(wanted))
 }
 
 fn style_hides(style: &str) -> bool {
@@ -429,7 +436,7 @@ fn style_hides(style: &str) -> bool {
     })
 }
 
-fn text_of(block: &Block) -> String {
+pub(super) fn text_of(block: &Block) -> String {
     plain_text(from_ref(block))
 }
 

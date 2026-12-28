@@ -4,6 +4,8 @@
 mod around;
 mod paywall;
 
+use std::fmt::Display;
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -28,6 +30,23 @@ fn page(html: &str) -> Result<Extracted, ExtractError> {
 
 fn page_in(html: &str, mode: Mode) -> Result<Extracted, ExtractError> {
     extract(html, &address(), mode)
+}
+
+/// Reads hostile pages side by side. The limit is generous, because tests run without optimisation.
+fn assert_fast<N: Display + Sync>(pages: &[(N, String)]) {
+    // One test at a time, so that they do not slow each other down.
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    thread::scope(|scope| {
+        for (name, html) in pages {
+            scope.spawn(move || {
+                let start = Instant::now();
+                let _ = page(html);
+                let took = start.elapsed();
+                assert!(took < Duration::from_secs(20), "{name} took {took:?}");
+            });
+        }
+    });
 }
 
 fn address() -> Url {
@@ -621,14 +640,6 @@ fn hostile_pages_do_not_take_long() {
             format!("<pre>{}{}", many("<math>", 400), many("<!---->", 400_000)),
         ),
     ];
-    thread::scope(|scope| {
-        for (name, html) in &pages {
-            scope.spawn(move || {
-                let start = Instant::now();
-                let _ = page(&format!("<body><h1>Title</h1>{html}</body>"));
-                let took = start.elapsed();
-                assert!(took < Duration::from_secs(20), "{name} took {took:?}");
-            });
-        }
-    });
+    let whole = |(name, html)| (name, format!("<body><h1>Title</h1>{html}</body>"));
+    assert_fast(&pages.map(whole));
 }

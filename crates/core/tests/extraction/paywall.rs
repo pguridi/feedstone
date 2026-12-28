@@ -1,11 +1,8 @@
 //! A page that says it is for subscribers and is cut is known as such. A complete article never is.
 
-use std::thread;
-use std::time::{Duration, Instant};
-
 use feedstone_core::extract::ExtractError;
 
-use crate::{FIRST, LAST, MIDDLE, long_text, page, paragraphs};
+use crate::{FIRST, LAST, MIDDLE, assert_fast, long_text, page, paragraphs};
 
 const TEASER: &str = "The harbour opens again on Monday, says the city.";
 
@@ -232,19 +229,20 @@ fn hostile_pages_about_access_do_not_take_long() {
             ".p",
             &format!("<div class='{}'>x</div>{text}", "a ".repeat(1_000_000)),
         ),
+        format!("<pre>a{}b</pre>", "\n".repeat(3_000_000)),
+        locked(
+            ".p",
+            &format!(
+                "<div hidden>{}{}{}</div>",
+                "<div class='p'>".repeat(100),
+                "word ".repeat(400_000),
+                "</div>".repeat(100)
+            ),
+        ),
         format!(
             "<h1>x</h1>{text}{}<p>…</p>",
             "<p>Subscribe. </p>".repeat(20_000)
         ),
     ];
-    thread::scope(|scope| {
-        for (number, html) in pages.iter().enumerate() {
-            scope.spawn(move || {
-                let start = Instant::now();
-                let _ = page(html);
-                let took = start.elapsed();
-                assert!(took < Duration::from_secs(20), "page {number}: {took:?}");
-            });
-        }
-    });
+    assert_fast(&pages.into_iter().enumerate().collect::<Vec<_>>());
 }

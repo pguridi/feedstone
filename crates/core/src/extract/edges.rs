@@ -1,23 +1,18 @@
 //! Cleans the first and last blocks of an article, which often are not part of it.
 
-use std::slice::from_ref;
-
 use url::Url;
 
-use super::around::is_by;
-use super::choose::letters;
+use super::around::{MAX_BOX, MAX_LEAD, is_by};
+use super::choose::{count, letters, text_of};
 use super::metadata::same_site;
-use crate::blocks::{Block, BlockKind, Inline, plain_text};
+use crate::blocks::{Block, BlockKind, Inline};
 
 /// Paragraphs with at least this many letters are real text.
 const MIN_TEXT: usize = 80;
-/// Notes about the author are shorter.
-const MAX_NOTE: usize = 600;
 /// Shorter titles can be the start of a real line.
 const MIN_TITLE: usize = 10;
-/// Shorter lines can only announce something, or ask for a letter.
+/// A line with a name and a date is shorter.
 const MAX_LINE: usize = 100;
-const MAX_LABEL: usize = 30;
 
 pub(super) fn clean_edges(blocks: &mut Vec<Block>, url: &Url, title: &str, authors: &[String]) {
     let mut texts = (0..blocks.len()).filter(|place| is_text(&blocks[*place]));
@@ -67,15 +62,16 @@ fn is_repeated(blocks: &[Block]) -> bool {
 fn is_heading_line(block: &Block, title: &str, authors: &[String]) -> bool {
     let text = text_of(block);
     let all = letters(&text);
+    let is_title = all.len() >= MIN_TITLE && all == title;
     match block.kind {
-        BlockKind::Heading { .. } => all.len() >= MIN_TITLE && all == title,
+        BlockKind::Heading { .. } => is_title,
         BlockKind::Paragraph { .. } => {
             let by = |author: &String| {
                 let rest = all.len().saturating_sub(letters(author).len());
                 let is_short = rest <= 10 || all.len() <= MAX_LINE && has_year(&text);
                 is_short && is_by(&text, author)
             };
-            all.len() >= MIN_TITLE && all == title || is_date_line(&text) || authors.iter().any(by)
+            is_title || is_date_line(&text) || authors.iter().any(by)
         }
         _ => false,
     }
@@ -102,24 +98,14 @@ fn is_leftover(block: &Block, url: &Url, authors: &[String]) -> bool {
         BlockKind::Paragraph { text } => {
             let all = text_of(block);
             only_links(text, url)
-                || count(&all) <= MAX_LABEL && all.trim_end().ends_with(':')
-                || count(&all) <= MAX_LINE && asks_for_mail(text)
-                || count(&all) <= MAX_NOTE && authors.iter().any(|author| is_by(&all, author))
+                || count(&all) <= MAX_LEAD && all.trim_end().ends_with(':')
+                || count(&all) <= MAX_BOX && authors.iter().any(|author| is_by(&all, author))
         }
         BlockKind::List { items, .. } => items.iter().flatten().all(
             |block| matches!(&block.kind, BlockKind::Paragraph { text } if only_links(text, url)),
         ),
         _ => false,
     }
-}
-
-/// Whether a line has a link to write to somebody.
-fn asks_for_mail(text: &[Inline]) -> bool {
-    text.iter().any(|inline| match inline {
-        Inline::Link { url, .. } => url.scheme() == "mailto",
-        Inline::Strong(text) | Inline::Emphasis(text) => asks_for_mail(text),
-        _ => false,
-    })
 }
 
 /// Whether all letters are in links to other pages of the site.
@@ -139,12 +125,4 @@ fn only_links(text: &[Inline], url: &Url) -> bool {
 
 fn is_text(block: &Block) -> bool {
     count(&text_of(block)) >= MIN_TEXT
-}
-
-fn text_of(block: &Block) -> String {
-    plain_text(from_ref(block))
-}
-
-fn count(text: &str) -> usize {
-    text.chars().filter(|c| c.is_alphanumeric()).count()
 }

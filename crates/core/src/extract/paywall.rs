@@ -4,13 +4,18 @@
 //! Many sites say that every article is for subscribers and still send some of them whole. So what
 //! a page says is not enough: something also has to be missing. A miss is better than a false alarm.
 
+use std::collections::HashSet;
+use std::sync::LazyLock;
+
+use dom_smoothie::dom_query::NodeRef;
 use serde_json::Value;
 use url::Url;
 
-use super::choose::{hides, letters, matches};
+use super::Document;
+use super::around::MAX_CLASS;
+use super::choose::{count, hides, letters};
 use super::convert::convert;
-use super::metadata::{LinkedData, Page, count_words, json_ld, values};
-use super::{Document, NodeId};
+use super::metadata::{LinkedData, Page, count_words, json_ld, start_of, values};
 use crate::blocks::plain_text;
 
 /// An article with fewer letters may be only its first lines.
@@ -23,8 +28,6 @@ const MORE_WORDS: usize = 100;
 /// Of the parts of a page that are only for subscribers, and of the elements that each one names.
 const MAX_PARTS: usize = 5;
 const MAX_ELEMENTS: usize = 20;
-/// Of a class. The rest is not read.
-const MAX_CLASS: usize = 500;
 
 /// Whole sentences that say why the text ends. Shorter ones, such as "Only for subscribers", also
 /// stand next to buttons and links.
@@ -77,13 +80,14 @@ pub(super) fn is_cut(page: &Document, url: &Url, text: &str) -> bool {
         let said = word_count(article);
         return said.is_none_or(|said| said > count_words(text) as usize * TIMES_MORE);
     }
-    let ends_open = text.trim_end().ends_with(['…']) || text.trim_end().ends_with("...");
-    if !declared && !is_short && !ends_open {
+    let end = text.trim_end();
+    let looks_cut = is_short || end.ends_with('…') || end.ends_with("...");
+    if !declared && !looks_cut {
         return false;
     }
-    let is_hidden = |id: NodeId| page.tree.get(&id).is_some_and(|node| hides(&node));
-    let shown = plain_text(&convert(page, url, &|id| !is_hidden(id)));
-    if (is_short || ends_open) && shown.lines().any(is_notice) {
+    let is_shown = |id| !page.tree.get(&id).is_some_and(|node| hides(&node));
+    let shown = plain_text(&convert(page, url, &is_shown));
+    if looks_cut && shown.lines().any(is_notice) {
         return true;
     }
     if !declared {
@@ -94,11 +98,11 @@ pub(super) fn is_cut(page: &Document, url: &Url, text: &str) -> bool {
         .filter(|line| letters(line).len() >= MIN_LINE)
         .collect();
     let words = count_words(&shown.join("\n")) as usize;
-    let mut names = locked()
-        .filter_map(|part| part.get("cssSelector")?.as_str())
-        .take(MAX_PARTS);
+    let names = locked().filter_map(|part| part.get("cssSelector")?.as_str());
+    let names: HashSet<_> = names.take(MAX_PARTS).collect();
+    let found = letters(text).len().max(SHORT);
     said_words(article) > words * TIMES_MORE + MORE_WORDS
-        || names.any(|name| hidden_letters(page, name) > letters(text).len().max(SHORT))
+        || names.iter().any(|name| hidden_letters(page, name) > found)
 }
 
 /// What a page says about access. Some write the value as text or as an address.
@@ -127,8 +131,22 @@ fn word_count(article: &Value) -> Option<usize> {
 }
 
 fn is_notice(line: &str) -> bool {
+    // Read once, because a page can have millions of lines.
+    static KNOWN: LazyLock<Vec<(String, Option<String>)>> = LazyLock::new(|| {
+        let notices = NOTICES.iter().map(|notice| match notice.split_once('*') {
+            Some((start, end)) => (letters(start), Some(letters(end))),
+            None => (letters(notice), None),
+        });
+        notices.collect()
+    });
     let line = letters(line);
-    NOTICES.iter().any(|notice| matches(&line, notice))
+    !line.is_empty()
+        && KNOWN.iter().any(|(start, end)| match end {
+            Some(end) => line
+                .strip_prefix(start)
+                .is_some_and(|rest| rest.ends_with(end)),
+            None => line == *start,
+        })
 }
 
 /// Letters that the page has in the elements with this class or ID, but hides. Only reads names as
@@ -145,14 +163,24 @@ fn hidden_letters(page: &Document, selector: &str) -> usize {
     }
     let root = page.root();
     let has_name = |value: &str| {
-        let value = value.get(..MAX_CLASS).unwrap_or(value);
+        let value = start_of(value, MAX_CLASS);
         value.split_ascii_whitespace().any(|word| word == name)
     };
-    root.descendants_it()
-        .filter(|node| node.attr(attribute).is_some_and(|value| has_name(&value)))
-        .take(MAX_ELEMENTS)
-        .filter(|node| hides(node) || node.ancestors_it(None).any(|parent| hides(&parent)))
-        .map(|node| letters(&node.text()).len())
-        .max()
-        .unwrap_or(0)
+    let mut known = HashSet::new();
+    let mut most = 0;
+    let named = |node: &NodeRef| node.attr(attribute).is_some_and(|value| has_name(&value));
+    for node in root.descendants_it().filter(named).take(MAX_ELEMENTS) {
+        known.insert(node.id);
+        // One inside another has no more letters than that.
+        if node
+            .ancestors_it(None)
+            .any(|parent| known.contains(&parent.id))
+        {
+            continue;
+        }
+        if hides(&node) || node.ancestors_it(None).any(|parent| hides(&parent)) {
+            most = most.max(count(&node.text()));
+        }
+    }
+    most
 }

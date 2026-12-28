@@ -19,7 +19,7 @@ const MAX_TITLE: usize = 500;
 const MAX_DESCRIPTION: usize = 2_000;
 const MAX_NAME: usize = 200;
 const MAX_KIND: usize = 40;
-const MAX_LINK: usize = 2_048;
+pub(super) const MAX_LINK: usize = 2_048;
 const MAX_AUTHORS: usize = 20;
 /// All JSON-LD read from one page, in bytes. Parsed JSON takes many times its size in memory.
 const MAX_JSON_LD: usize = 1_000_000;

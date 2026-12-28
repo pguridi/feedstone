@@ -10,17 +10,18 @@ use std::collections::{HashMap, HashSet};
 use dom_smoothie::dom_query::NodeRef;
 use url::Url;
 
-use super::metadata::{same_page, same_site};
+use super::choose::{attribute_is, count, hides};
+use super::metadata::{MAX_LINK, same_page, same_site, start_of};
 use super::{Document, NodeId};
 
 /// Boxes with more letters than this may be part of the article.
-const MAX_BOX: usize = 600;
+pub(super) const MAX_BOX: usize = 600;
 /// Letters outside links in a box of links, such as "Recommended for you".
 const MAX_LABEL: usize = 80;
 /// Titles of articles are longer than this, and names of sections shorter.
 const MIN_TITLE: usize = 15;
 /// Letters before a link in a line such as "Read also: ...", and in the link itself.
-const MAX_LEAD: usize = 30;
+pub(super) const MAX_LEAD: usize = 30;
 const MIN_LINKED: usize = 25;
 /// Without this much text beside it, a box may be the article.
 const MIN_ARTICLE: usize = 300;
@@ -30,12 +31,13 @@ const MIN_PIECE: usize = 40;
 const MAX_BY: usize = 15;
 /// Some pages have the note about an author more than once, such as above and below the text.
 const MAX_NOTES: usize = 3;
+/// Bytes in a line that only leads to another article. Longer ones are not read.
+const MAX_LINE: usize = 1_000;
 /// How far into a box its first words are looked for, and how often that is done on a page.
 const MAX_STEPS: usize = 200;
 const MAX_SEARCHES: usize = 20_000;
-const MAX_HREF: usize = 2_048;
 /// Of a class or an ID. The rest is not read.
-const MAX_CLASS: usize = 500;
+pub(super) const MAX_CLASS: usize = 500;
 
 /// Words in names of classes and IDs that developers give to such boxes. They are in English on
 /// most sites, whatever the language of the text.
@@ -119,6 +121,8 @@ struct Part<'a> {
     here_links: usize,
     /// Has a field for an address or for text.
     asks: bool,
+    /// Has something to press, such as a link or a button.
+    acts: bool,
     /// Has something that only articles have.
     solid: bool,
     /// Letters of real text before this place.
@@ -131,18 +135,35 @@ impl Part<'_> {
     }
 }
 
-/// The elements around the article, each with everything inside. Drops the authors that the text
-/// itself is about, such as a company, because then a line with the name is no note.
-pub(super) fn around(page: &Document, url: &Url, authors: &mut Vec<String>) -> HashSet<NodeId> {
+/// Drops the authors that the text itself is about, such as a company, because then a line with the
+/// name is no note.
+pub(super) fn drop_subjects(page: &Document, authors: &mut Vec<String>) {
+    let mut left: Vec<_> = authors
+        .iter()
+        .map(|author| (author.to_lowercase(), MAX_NOTES))
+        .collect();
+    let root = page.root();
+    // Scripts name the author many times.
+    let is_code = |node: &NodeRef| node.has_name("script") || node.has_name("style");
+    let texts = root.descendants_it().filter(NodeRef::is_text);
+    let texts = texts.filter(|text| !text.parent().is_some_and(|parent| is_code(&parent)));
+    for text in texts.map(|node| node.text()) {
+        if left.is_empty() {
+            break;
+        }
+        if count(&text) >= MIN_PIECE {
+            let text = text.to_lowercase();
+            left.retain_mut(|(author, left)| {
+                !text.contains(author.as_str()) || left.checked_sub(1).map(|n| *left = n).is_some()
+            });
+        }
+    }
+    authors.retain(|author| left.iter().any(|(name, _)| *name == author.to_lowercase()));
+}
+
+/// The elements around the article, each with everything inside.
+pub(super) fn around(page: &Document, url: &Url, authors: &[String]) -> HashSet<NodeId> {
     let (parts, article) = read(page, url);
-    authors.retain(|author| {
-        let author = author.to_lowercase();
-        let texts = parts
-            .iter()
-            .filter(|part| part.plain >= MIN_PIECE && part.role == Role::Text);
-        let about = texts.filter(|part| part.node.text().to_lowercase().contains(&author));
-        about.take(MAX_NOTES + 1).count() <= MAX_NOTES
-    });
     let mut found = HashSet::new();
     if article < MIN_ARTICLE {
         return found;
@@ -192,12 +213,14 @@ fn read<'a>(page: &'a Document, url: &Url) -> (Vec<Part<'a>>, usize) {
             own_links: 0,
             here_links: 0,
             asks: false,
+            acts: false,
             solid: false,
             before: article,
         };
         if node.is_text() {
             part.role = Role::Text;
-            if !silent {
+            // The links of a folded table of contents are hidden, but they say what it is.
+            if !silent || link == Link::Here {
                 let count = count(&node.text());
                 match link {
                     Link::None => part.plain = count,
@@ -228,6 +251,7 @@ fn read<'a>(page: &'a Document, url: &Url) -> (Vec<Part<'a>>, usize) {
             parent.own_links += part.own_links;
             parent.here_links += part.here_links;
             parent.asks |= part.asks;
+            parent.acts |= part.acts;
             parent.solid |= part.solid;
         }
     }
@@ -237,12 +261,21 @@ fn read<'a>(page: &'a Document, url: &Url) -> (Vec<Part<'a>>, usize) {
 /// The line before a box when it only announces it, such as "Read also:".
 fn label_before(node: &NodeRef) -> Option<NodeId> {
     let before = node.prev_element_sibling()?;
+    if !before.has_name("p") && !before.has_name("div") {
+        return None;
+    }
+    let mut text = String::new();
     // Reading a long text takes time.
-    let few = before.descendants_it().take(MAX_STEPS).count() < MAX_STEPS;
-    let text = few.then(|| before.text())?;
-    let is_label = (before.has_name("p") || before.has_name("div"))
-        && count(&text) <= MAX_LEAD
-        && text.trim_end().ends_with(':');
+    for (step, inside) in before.descendants_it().enumerate() {
+        if step >= MAX_STEPS || text.len() > MAX_LINE {
+            return None;
+        }
+        if inside.is_text() {
+            text.push_str(start_of(&inside.text(), MAX_LINE + 1));
+        }
+    }
+    let is_label =
+        text.len() <= MAX_LINE && count(&text) <= MAX_LEAD && text.trim_end().ends_with(':');
     is_label.then_some(before.id)
 }
 
@@ -250,10 +283,8 @@ fn read_element(part: &mut Part, url: &Url) {
     let Some(name) = part.node.node_name() else {
         return;
     };
-    let is = |attribute: &str, wanted: &str| {
-        let value = part.node.attr(attribute);
-        value.is_some_and(|value| value.trim().eq_ignore_ascii_case(wanted))
-    };
+    part.silent |= hides(&part.node);
+    part.acts = matches!(&*name, "a" | "button" | "input");
     match &*name {
         "div" | "section" | "article" | "aside" | "nav" | "footer" | "form" | "header"
         | "address" | "dialog" => part.role = Role::Box,
@@ -263,7 +294,7 @@ fn read_element(part: &mut Part, url: &Url) {
         "script" | "style" | "noscript" | "template" | "svg" | "button" | "select" | "head" => {
             part.silent = true;
         }
-        "input" => part.asks = is("type", "email"),
+        "input" => part.asks = attribute_is(&part.node, "type", "email"),
         "textarea" => {
             part.asks = true;
             part.silent = true;
@@ -278,7 +309,7 @@ fn read_element(part: &mut Part, url: &Url) {
 }
 
 fn kind_of_link(link: &NodeRef, url: &Url) -> Link {
-    let Some(href) = link.attr("href").filter(|href| href.len() <= MAX_HREF) else {
+    let Some(href) = link.attr("href").filter(|href| href.len() <= MAX_LINK) else {
         return Link::None;
     };
     let href = href.trim();
@@ -322,16 +353,18 @@ impl Search<'_> {
         if part.silent || part.letters() == 0 {
             return false;
         }
-        let small = part.letters() <= MAX_BOX && part.letters() * 4 <= self.article;
+        let minor = part.letters() * 4 <= self.article;
+        let small = minor && part.letters() <= MAX_BOX;
         match part.role {
             Role::Box => {
                 is_contents(part)
                     || is_box_of_links(part)
                     || self.has_cards(place)
-                    || small && self.has_short_links(part)
-                    || small && !part.solid && (part.asks || self.is_named(part))
-                    || is_dialog(&part.node) && part.letters() * 4 <= self.article
-                    || small && self.is_about_author(place)
+                    || minor && is_dialog(&part.node)
+                    || small
+                        && (self.has_short_links(part)
+                            || !part.solid && (part.asks || self.is_named(part))
+                            || self.is_about_author(place))
             }
             Role::List => is_contents(part) || small && self.has_short_links(part),
             Role::Paragraph => {
@@ -373,8 +406,10 @@ impl Search<'_> {
             if child.own_links == 0 || !(1..=MAX_BOX).contains(&child.letters()) {
                 continue;
             }
-            let class = child.node.class().and_then(|class| first_word(&class));
-            if class.is_some() && *first.get_or_insert_with(|| class.clone()) == class {
+            let Some(class) = child.node.class().and_then(|class| first_word(&class)) else {
+                continue;
+            };
+            if *first.get_or_insert_with(|| class.clone()) == class {
                 cards += 1;
                 inside += child.letters();
             }
@@ -382,19 +417,24 @@ impl Search<'_> {
         cards >= 2 && inside * 5 >= part.letters() * 4
     }
 
-    /// Whether the name of a box says that it is not part of the article. Above the text it can hold
-    /// the introduction, whatever its name.
+    /// Whether the name of a box says that it is not part of the article. A name alone is not enough
+    /// for real text: such boxes want something pressed. Above the text a box can hold the
+    /// introduction, whatever its name.
     fn is_named(&self, part: &Part) -> bool {
-        part.before > 0 && has_name(&part.node, &NAMES)
+        part.before > 0
+            && (part.acts || part.letters() <= MAX_LABEL)
+            && has_name(&part.node, &NAMES)
     }
 
     /// Whether a box starts with the name of the author. One before most of the text can be an
     /// introduction, so it also needs a class that says what it is, as a paragraph always does.
     fn is_about_author(&mut self, place: usize) -> bool {
         let part = &self.parts[place];
-        let named = has_name(&part.node, &AUTHOR_NAMES);
+        if part.solid || self.authors.is_empty() {
+            return false;
+        }
         let late = part.role == Role::Box && part.before * 2 > self.article;
-        if part.solid || self.authors.is_empty() || !(named || late) {
+        if !late && !has_name(&part.node, &AUTHOR_NAMES) {
             return false;
         }
         let text = self.first_words(place);
@@ -411,7 +451,8 @@ impl Search<'_> {
         let inside = &self.parts[place + 1..self.parts[place].end];
         for part in inside.iter().take(MAX_STEPS) {
             if part.role == Role::Text && !part.silent {
-                text.push_str(&part.node.text());
+                // Boxes in boxes read the same text again.
+                text.push_str(start_of(part.node.text().trim_start(), MAX_BOX));
                 text.push(' ');
                 if text.len() > MAX_BOX {
                     break;
@@ -436,6 +477,10 @@ impl Search<'_> {
         let Some(last) = inside.iter().rposition(|part| part.node.has_name("a")) else {
             return false;
         };
+        let mut texts = inside.iter().filter(|part| part.role == Role::Text);
+        if texts.any(|part| part.node.text().len() > MAX_LINE) {
+            return false;
+        }
         let texts = |parts: &[Part]| -> String {
             let texts = parts.iter().filter(|part| part.role == Role::Text);
             texts.map(|part| part.node.text().to_string()).collect()
@@ -457,10 +502,6 @@ impl Search<'_> {
     }
 }
 
-fn count(text: &str) -> usize {
-    text.chars().filter(|c| c.is_alphanumeric()).count()
-}
-
 /// Whether nearly everything in an element leads to other places on the page.
 fn is_contents(part: &Part) -> bool {
     part.here_links >= 3
@@ -480,11 +521,9 @@ fn is_box_of_links(part: &Part) -> bool {
 }
 
 fn is_dialog(node: &NodeRef) -> bool {
-    let is = |attribute: &str, wanted: &str| {
-        let value = node.attr(attribute);
-        value.is_some_and(|value| value.trim().eq_ignore_ascii_case(wanted))
-    };
-    node.has_name("dialog") || is("role", "dialog") || is("aria-modal", "true")
+    node.has_name("dialog")
+        || attribute_is(node, "role", "dialog")
+        || attribute_is(node, "aria-modal", "true")
 }
 
 /// Whether one of these is a whole word in the class or the ID of an element.
@@ -527,7 +566,7 @@ pub(super) fn is_by(text: &str, author: &str) -> bool {
     let Some((before, after)) = text.split_once(&author) else {
         return false;
     };
-    before.chars().filter(|c| c.is_alphanumeric()).count() <= MAX_BY
+    count(before) <= MAX_BY
         && !after.trim_start().starts_with(':')
         && !after.starts_with(char::is_alphanumeric)
 }

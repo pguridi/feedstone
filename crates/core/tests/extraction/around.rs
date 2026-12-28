@@ -1,16 +1,20 @@
 //! What stands around an article is left out, and real text that looks like it stays.
 
-use std::thread;
-use std::time::{Duration, Instant};
-
-use crate::{FIRST, LAST, MIDDLE, article, long_text, page, paragraphs};
+use crate::{FIRST, LAST, MIDDLE, article, assert_fast, long_text, page, paragraphs};
 
 const NAME: &str = "Ana María Souza";
+const TEASER: &str = "The harbour opens again on Monday, says the city.";
 const NEWS: [&str; 3] = [
     "Storm damage in the harbour is worse than the city thought",
     "The new ferry will not arrive before the summer of next year",
     "Fishermen ask for help after the third storm of the winter",
 ];
+
+/// The text of an article with something in the middle.
+fn between(html: &str) -> String {
+    let (start, end) = (paragraphs(&[FIRST, MIDDLE]), paragraphs(&[LAST, MIDDLE]));
+    article(&format!("{start}{html}{end}")).text
+}
 
 /// A page that names its author, with `before` between the title and the text and `after` behind it.
 fn signed(before: &str, after: &str) -> String {
@@ -90,6 +94,19 @@ fn a_note_about_the_author_is_left_out() {
 }
 
 #[test]
+fn an_author_named_in_scripts_is_still_an_author() {
+    let script = format!(
+        "<script>var post = {{author: '{NAME}', site: 'The paper of the harbour'}}</script>"
+    );
+    let note = format!("<div><p>{NAME} writes about the sea.</p></div>");
+    assert_text(
+        &signed(&script.repeat(9), &note),
+        &[],
+        &["writes about the sea"],
+    );
+}
+
+#[test]
 fn sentences_about_or_by_the_author_stay() {
     // An introduction may name the author.
     let introduction =
@@ -124,13 +141,8 @@ fn boxes_of_links_to_other_articles_are_left_out() {
     let several = format!("<div><h3>Recommended</h3>{}</div>", cards(0..3));
     let one = format!("<div><p>More on this</p>{}</div>", cards(0..1));
     for html in [several, one] {
-        let middle = format!(
-            "{}{html}{}",
-            paragraphs(&[FIRST, MIDDLE]),
-            paragraphs(&[LAST, MIDDLE])
-        );
         let drops = [NEWS[0], "Recommended", "More on this"];
-        assert_text(&article(&middle).text, &[], &drops);
+        assert_text(&between(&html), &[], &drops);
         assert_text(&signed("", &html), &[], &drops);
     }
 }
@@ -153,12 +165,7 @@ fn links_that_the_author_wrote_stay() {
         NEWS[0]
     );
     for html in [list, told, other] {
-        let middle = format!(
-            "{}{html}{}",
-            paragraphs(&[FIRST, MIDDLE]),
-            paragraphs(&[LAST, MIDDLE])
-        );
-        assert_text(&article(&middle).text, &[NEWS[0]], &[]);
+        assert_text(&between(&html), &[NEWS[0]], &[]);
     }
 }
 
@@ -172,12 +179,7 @@ fn a_line_that_only_leads_to_another_article_is_left_out() {
         link("<strong>Leia também:</strong> ", ""),
         link("", "Leia também: "),
     ] {
-        let middle = format!(
-            "{}{html}{}",
-            paragraphs(&[FIRST, MIDDLE]),
-            paragraphs(&[LAST, MIDDLE])
-        );
-        assert_text(&article(&middle).text, &[], &[NEWS[0]]);
+        assert_text(&between(&html), &[], &[NEWS[0]]);
     }
     let elsewhere = format!(
         "<p>The report: <a href='https://city.example/r'>{}</a></p>",
@@ -188,12 +190,7 @@ fn a_line_that_only_leads_to_another_article_is_left_out() {
         NEWS[0]
     );
     for html in [elsewhere, sentence] {
-        let middle = format!(
-            "{}{html}{}",
-            paragraphs(&[FIRST, MIDDLE]),
-            paragraphs(&[LAST, MIDDLE])
-        );
-        assert_text(&article(&middle).text, &[NEWS[0]], &[]);
+        assert_text(&between(&html), &[NEWS[0]], &[]);
     }
 }
 
@@ -210,6 +207,9 @@ fn a_table_of_contents_is_left_out_but_notes_stay() {
     assert_text(&text, &["How it began"], &["Contents", "Who pays for it"]);
     assert_eq!(text.matches("What it cost").count(), 1, "{text}");
 
+    let folded = sections.replace("<ul>", "<ul style='display:none'>");
+    assert_text(&article(&folded).text, &["How it began"], &["Contents"]);
+
     let note = "The city never published the number, so this is what two of its workers said.";
     let notes = format!(
         "<ol><li>{note} <a href='#r1'>↩</a></li><li>In May. <a href='#r2'>↩</a></li>\
@@ -225,12 +225,7 @@ fn a_box_that_asks_for_an_address_is_left_out() {
     let html = format!(
         "<div><h4>Do not miss anything</h4><p>{ask}</p><form><input type='email'><button>Go</button></form></div>"
     );
-    let middle = format!(
-        "{}{html}{}",
-        paragraphs(&[FIRST, MIDDLE]),
-        paragraphs(&[LAST, MIDDLE])
-    );
-    assert_text(&article(&middle).text, &[], &[ask, "Do not miss"]);
+    assert_text(&between(&html), &[], &[ask, "Do not miss"]);
 }
 
 #[test]
@@ -253,24 +248,17 @@ fn small_boxes_named_as_no_part_of_the_article_are_left_out() {
         "share_tools",
         "modal",
     ] {
-        let html = format!("<div class='{name}'><p>{words}</p></div>");
-        let middle = format!(
-            "{}{html}{}",
-            paragraphs(&[FIRST, MIDDLE]),
-            paragraphs(&[LAST, MIDDLE])
-        );
-        assert_text(&article(&middle).text, &[], &[words]);
+        let html = format!("<div class='{name}'><p>{words}</p><button>Give</button></div>");
+        assert_text(&between(&html), &[], &[words]);
     }
     // Only whole words count, and never the box that holds the article or somebody's words.
     let quote = format!("<div class='cta-quote'><blockquote><p>{words}</p></blockquote></div>");
     for html in [format!("<div class='modality'><p>{words}</p></div>"), quote] {
-        let middle = format!(
-            "{}{html}{}",
-            paragraphs(&[FIRST, MIDDLE]),
-            paragraphs(&[LAST, MIDDLE])
-        );
-        assert_text(&article(&middle).text, &[words], &[]);
+        assert_text(&between(&html), &[words], &[]);
     }
+    // Real text with such a name, and nothing to press.
+    let told = format!("<section class='related-context'><p>{MIDDLE}</p></section>");
+    assert_text(&between(&told), &[], &[]);
     let whole = format!("<div class='related modal'>{}</div>", long_text());
     assert_text(&article(&whole).text, &[], &[]);
 }
@@ -346,15 +334,10 @@ fn tags_and_a_line_that_announces_nothing_are_left_out() {
 }
 
 #[test]
-fn the_last_line_does_not_ask_for_letters() {
-    let ask = "<p>For comments, please <a href='mailto:a@b.example'>write to me</a>.</p>";
-    assert_text(&article(&(long_text() + ask)).text, &[], &["For comments"]);
-    let middle = format!(
-        "{}{ask}{}",
-        paragraphs(&[FIRST, MIDDLE]),
-        paragraphs(&[LAST])
-    );
-    assert_text(&article(&middle).text, &["For comments"], &[]);
+fn a_last_line_with_an_address_to_write_to_stays() {
+    let ask = "<p>Send your photos of the storm to <a href='mailto:a@b.example'>the city</a>.</p>";
+    let text = article(&(long_text() + ask)).text;
+    assert_text(&text, &["Send your photos of the storm to the city."], &[]);
 }
 
 #[test]
@@ -362,6 +345,16 @@ fn a_summary_that_repeats_a_paragraph_at_the_end_is_left_out() {
     let text = article(&paragraphs(&[FIRST, MIDDLE, LAST, FIRST])).text;
     assert_text(&text, &[], &[]);
     assert_eq!(text.matches(FIRST).count(), 1, "{text}");
+}
+
+#[test]
+fn hidden_text_does_not_make_the_article_look_long() {
+    let html = format!(
+        "<div class='promo'><p>{TEASER} <a href='/more'>More</a></p></div><div hidden>{}</div>",
+        long_text().repeat(3)
+    );
+    let found = page(&format!("<h1>The harbour</h1>{html}")).unwrap();
+    assert!(found.text.contains(TEASER), "{}", found.text);
 }
 
 #[test]
@@ -386,6 +379,16 @@ fn hostile_pages_do_not_take_long() {
             "a-".repeat(1_000_000),
             long_text()
         ),
+        // Boxes in boxes around one long text with few letters.
+        long_text()
+            + &"<div class='author'>".repeat(deep)
+            + &"- ".repeat(100_000)
+            + &"</div>".repeat(deep),
+        long_text()
+            + &format!(
+                "<p>{}:</p><div><form><input type='email'>a</form></div>",
+                "- ".repeat(1_000_000)
+            ),
         long_text() + &format!("<a href='/{}'>x</a>", "a".repeat(200)).repeat(many),
         // Many paragraphs, and then the last of them again and again.
         long_text()
@@ -394,19 +397,11 @@ fn hostile_pages_do_not_take_long() {
                 .collect::<String>()
             + &format!("<p>4999 {LAST}</p><h2>x</h2>").repeat(5_000),
     ];
-    let check = &|number: usize, body: &str| {
-        let start = Instant::now();
-        let html = format!(
-            "<html><head><meta name='author' content='{NAME}'></head><body><h1>T</h1>{body}</body></html>"
-        );
-        let _ = page(&html);
-        let took = start.elapsed();
-        // Generous, because tests run without optimisation.
-        assert!(took < Duration::from_secs(20), "page {number}: {took:?}");
-    };
-    thread::scope(|scope| {
-        for (number, body) in pages.iter().enumerate() {
-            scope.spawn(move || check(number, body));
-        }
+    let names: String = (0..5)
+        .map(|n| format!("<meta name='author' content='Bo {n}'>"))
+        .collect();
+    let pages = pages.iter().map(|body| {
+        format!("<html><head><meta name='author' content='{NAME}'>{names}</head><body><h1>T</h1>{body}</body></html>")
     });
+    assert_fast(&pages.enumerate().collect::<Vec<_>>());
 }
