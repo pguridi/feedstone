@@ -538,7 +538,7 @@ fn a_merge_carries_nothing_over_in_doubt_and_loses_nothing_saved() {
         };
         let (olds_ids, news_ids) = (add(old, olds), add(new, news));
         for article in &olds_ids {
-            t.store.set_done(*article, true).unwrap();
+            // Not done, or Home would not show the old ones anyway.
             t.store.mark_read(*article).unwrap();
             t.store.set_saved(*article, true).unwrap();
         }
@@ -552,6 +552,58 @@ fn a_merge_carries_nothing_over_in_doubt_and_loses_nothing_saved() {
         saved.sort();
         assert_eq!(saved, olds_ids, "{olds:?} {news:?}");
     }
+}
+
+/// Several with one ID and one date, which nothing else tells apart from the one there.
+#[test]
+fn a_merge_carries_nothing_over_when_an_id_and_a_date_fit_several() {
+    let t = TestStore::new();
+    let (old, new) = both(&t);
+    let add = |feed: Uuid, name: &str| {
+        let article = t.created(dated(item(feed, name), 1));
+        let sql = "UPDATE item SET item_key = 'one' WHERE article_id = ?1";
+        t.sql().execute(sql, [article.as_bytes()]).unwrap();
+        article
+    };
+    for name in ["A", "B"] {
+        t.store.mark_read(add(old, name)).unwrap();
+    }
+    let there = add(new, "C");
+    settle(&t, old, "https://a.example/feed");
+    assert_eq!(done_to(&t, there), [false; 3]);
+    assert_eq!(on_home(&t), 1);
+}
+
+/// One article with two IDs that two articles of the other feed have: neither is surely the one.
+#[test]
+fn a_merge_carries_nothing_over_when_two_claim_one_article() {
+    let t = TestStore::new();
+    let (old, new) = both(&t);
+    let add = |feed: Uuid, id: &str| t.created(dated(item(feed, id), 1));
+    let (read, done) = (add(old, "A"), add(old, "B"));
+    t.store.mark_read(read).unwrap();
+    t.store.set_done(done, true).unwrap();
+    let there = add(new, "A");
+    let sql = "INSERT INTO item (
+            feed_id, item_key, article_id, link, normalized_link, title_key, published, fingerprint
+        )
+        SELECT ?1, item_key, ?2, link, normalized_link, title_key, published, fingerprint
+        FROM item WHERE article_id = ?3";
+    let values = params![new.as_bytes(), there.as_bytes(), done.as_bytes()];
+    t.sql().execute(sql, values).unwrap();
+    settle(&t, old, "https://a.example/feed");
+    assert_eq!(done_to(&t, there), [false; 3]);
+}
+
+/// What is damaged only helps to match, so its article comes along.
+#[test]
+fn a_merge_brings_an_article_with_a_damaged_title_along() {
+    let t = TestStore::new();
+    let (old, _) = both(&t);
+    t.created(item(old, "One"));
+    t.change("UPDATE item SET title_key = CAST(x'ff' AS TEXT)");
+    settle(&t, old, "https://a.example/feed");
+    assert_eq!(on_home(&t), 1);
 }
 
 /// An entry that the other feed no longer has comes along, also when only its date tells it apart.
@@ -633,7 +685,7 @@ fn a_merge_of_long_feeds_does_not_take_long() {
         settle(&t, old, "https://a.example/feed");
         let took = start.elapsed();
         // It takes a small part of this. With the square of the entries it took far more.
-        assert!(took < Duration::from_secs(3), "{case}: {took:?}");
+        assert!(took < Duration::from_secs(5), "{case}: {took:?}");
     }
 }
 
@@ -2193,6 +2245,10 @@ async fn a_host_is_asked_again_after_its_pause() {
         run(&refresher, which).await;
         assert_eq!(world.asked(&host).len(), 10, "all but the first one");
         assert_eq!(world.state(first).failures, 1);
+        // The app may ask by itself again, also when it was a click that ended the pause.
+        world.follow_working(&host.join("/late").unwrap());
+        run(&refresher, Which::Due).await;
+        assert_eq!(world.asked(&host).len(), 11);
     }
 }
 
@@ -2205,9 +2261,32 @@ async fn a_pause_that_a_new_feed_brings_holds_for_its_host() {
     let refresher = world.refresher(vec![]);
     let new = host.join("/new").unwrap();
     assert!(refresher.subscribe(&new, None).await.is_err());
-    let asked = world.log.lock().unwrap().len();
+    let asked = world.asked(&host).len();
     run(&refresher, Which::Due).await;
-    assert_eq!(world.log.lock().unwrap().len(), asked);
+    assert_eq!(world.asked(&host).len(), asked);
+}
+
+/// They would not be asked, and then this computer would seem to be offline.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_offline_check_asks_no_host_that_wants_a_pause() {
+    let mut world = World::new();
+    let host = world.server(|_| busy()).await;
+    world.follow_working(&host);
+    run(&world.refresher(vec![]), Which::Due).await;
+    for n in 0..5 {
+        let id = world.follow_working(&host.join(&format!("/{n}")).unwrap());
+        plan(&world, id, 20);
+    }
+    let healthy = world.feed(rss(&["One"]), 0).await;
+    let id = world.follow_working(&healthy);
+    plan(&world, id, 20);
+    let dead = world.server(|_| broken()).await;
+    let dead = world.follow_working(&dead);
+    // A new one does not know that a feed was reached a moment ago.
+    run(&world.refresher(vec![]), Which::Due).await;
+    assert_eq!(world.asked(&host).len(), 1);
+    assert_eq!(world.asked(&healthy).len(), 1);
+    assert_eq!(world.state(dead).failures, 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -15,11 +15,11 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use jiff::Timestamp;
 use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::task::{block_in_place, spawn_blocking};
 use url::Url;
 
-use self::refresh::after;
 use crate::extract::ExtractError;
 use crate::fetch::{FetchError, Fetcher, Request, Response};
 use crate::sources::{MAX_MORE, ParsedFeed, Source, SourceError, Sources};
@@ -104,6 +104,18 @@ fn blocking<T>(work: impl FnOnce() -> T) -> T {
     }
 }
 
+/// The longest wait, whatever a server asks for.
+const MAX_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
+
+fn after(wait: Duration) -> Timestamp {
+    Timestamp::now() + wait.min(MAX_WAIT)
+}
+
+/// No wait is longer than a day, so a later time was set while the clock was wrong.
+fn has_come(time: Option<Timestamp>, now: Timestamp) -> bool {
+    time.is_none_or(|time| time <= now || time > now + MAX_WAIT)
+}
+
 /// For how long the server wants no more requests, because it has too much to do.
 fn wanted_pause(answer: &Response) -> Option<Duration> {
     answer
@@ -184,8 +196,8 @@ impl<'a> Asker<'a> {
         // Before others get the turn.
         if let Ok(answer) = &answer {
             if let Some(pause) = wanted_pause(answer) {
-                self.pace.pause(&answer.final_url, after(pause));
-            } else if answer.status < 400 {
+                self.pace.pause(&answer.final_url, pause);
+            } else if !matches!(answer.status, 429 | 503) {
                 self.pace.resume(&answer.final_url, start);
             }
         }

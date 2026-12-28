@@ -8,7 +8,7 @@ use url::Url;
 use uuid::Uuid;
 
 use super::feeds::address;
-use super::{Id, Store, StoreError, Time, collect_readable, search};
+use super::{Id, Store, StoreError, Time, collect_readable, or_missing, search};
 use crate::fetch::is_web;
 
 impl Store {
@@ -162,7 +162,7 @@ fn merge(tx: &Transaction, feed: Uuid, other: Uuid) -> Result<(), StoreError> {
 /// what was saved is still in Saved.
 fn move_articles(tx: &Transaction, feed: Uuid, other: Uuid, now: &Time) -> rusqlite::Result<()> {
     let (olds, news) = (entries(tx, feed)?, entries(tx, other)?);
-    let same = same_stories(&olds, &news);
+    let known = same_stories(&olds, &news);
     let mut copy_state = tx.prepare(
         "INSERT INTO item_state (
              id, article_id, read_at, done_at, saved_at, updated_at, device_id
@@ -177,24 +177,14 @@ fn move_articles(tx: &Transaction, feed: Uuid, other: Uuid, now: &Time) -> rusql
              device_id = excluded.device_id,
              deleted_at = NULL",
     )?;
-    for (old, new) in &same {
-        copy_state.execute(params![Id(Uuid::now_v7()), Id(*old), Id(*new), now])?;
-    }
-    let maybe_known: HashSet<_> = news.iter().flat_map(Entry::traces).collect();
-    let is_in_doubt = |old: &&Entry| {
-        old.wanted_traces()
-            .any(|trace| maybe_known.contains(&trace))
-    };
-    let in_doubt: HashSet<_> = olds
-        .iter()
-        .filter(is_in_doubt)
-        .map(|old| old.article)
-        .collect();
-    let mut move_item = tx.prepare("UPDATE item SET feed_id = ?2 WHERE id = ?1")?;
-    for old in &olds {
-        if !same.contains_key(&old.article) && !in_doubt.contains(&old.article) {
-            move_item.execute(params![old.row, Id(other)])?;
+    for (old, new) in &known {
+        if let Some(new) = new {
+            copy_state.execute(params![Id(Uuid::now_v7()), Id(*old), Id(*new), now])?;
         }
+    }
+    let mut move_item = tx.prepare("UPDATE item SET feed_id = ?2 WHERE id = ?1")?;
+    for old in olds.iter().filter(|old| !known.contains_key(&old.article)) {
+        move_item.execute(params![old.row, Id(other)])?;
     }
     Ok(())
 }
@@ -213,18 +203,14 @@ struct Entry {
 /// Some of the ID, the link, the title and the date of an entry.
 type Look<'a> = [Option<&'a str>; 4];
 
-/// A look, and the date with it: `None` for an entry without one, and `ANY_DATE` for whatever it is.
-type Trace<'a> = (Look<'a>, Option<&'a str>);
-
-const ANY_DATE: &str = "";
+/// How many kinds of look there are: see `Entry::looks`.
+const LOOKS: usize = 5;
 
 impl Entry {
     /// The looks by which two entries can be the same story, the surest first. By the ID, a second
     /// thing has to agree, because a feed can use an ID again. Without it all others have to.
-    fn looks(&self) -> [Option<Look<'_>>; 5] {
-        let key = Some(self.key.as_str());
-        let [link, title, date] =
-            [&self.link, &self.title, &self.published].map(|value| value.as_deref());
+    fn looks(&self) -> [Option<Look<'_>>; LOOKS] {
+        let [key, link, title, date] = self.look();
         [
             Some([key, link, title, date]),
             title.map(|_| [key, None, title, None]),
@@ -235,33 +221,21 @@ impl Entry {
         ]
     }
 
-    /// What two entries that may be the same story have in common, besides the date.
-    fn hints(&self) -> impl Iterator<Item = Look<'_>> {
-        let key = Some(self.key.as_str());
-        let (link, title) = (self.link.as_deref(), self.title.as_deref());
-        let by_title = title.map(|_| [key, None, title, None]);
-        let by_link = link.map(|_| [[key, link, None, None], [None, link, title, None]]);
-        by_title.into_iter().chain(by_link.into_iter().flatten())
+    /// What may still be the same story when one of the two has no date.
+    fn looks_without_date(&self) -> impl Iterator<Item = Look<'_>> {
+        let [key, link, title, _] = self.look();
+        let looks = link.map(|_| [[key, link, None, None], [None, link, title, None]]);
+        looks.into_iter().flatten()
     }
 
-    fn traces(&self) -> impl Iterator<Item = Trace<'_>> {
-        let dates = [self.published.as_deref(), Some(ANY_DATE)];
-        self.hints()
-            .flat_map(move |hint| dates.map(|date| (hint, date)))
-    }
-
-    /// The traces of entries that may be this one: those with its date, or when one has none.
-    fn wanted_traces(&self) -> impl Iterator<Item = Trace<'_>> {
-        let dates = match self.published.as_deref() {
-            Some(date) => [Some(date), None],
-            None => [Some(ANY_DATE); 2],
-        };
-        self.hints()
-            .flat_map(move |hint| dates.map(|date| (hint, date)))
+    fn look(&self) -> Look<'_> {
+        let [link, title, date] =
+            [&self.link, &self.title, &self.published].map(|value| value.as_deref());
+        [Some(&self.key), link, title, date]
     }
 }
 
-/// Those that cannot be read are left out.
+/// Those whose ID cannot be read are left out. The rest only helps to match.
 fn entries(tx: &Transaction, feed: Uuid) -> rusqlite::Result<Vec<Entry>> {
     let mut statement = tx.prepare(
         "SELECT id, article_id, item_key, normalized_link, title_key, published
@@ -272,37 +246,67 @@ fn entries(tx: &Transaction, feed: Uuid) -> rusqlite::Result<Vec<Entry>> {
             row: row.get(0)?,
             article: row.get::<_, Id>(1)?.0,
             key: row.get(2)?,
-            link: row.get(3)?,
-            title: row.get(4)?,
-            published: row.get(5)?,
+            link: or_missing(row, 3)?,
+            title: or_missing(row, 4)?,
+            published: or_missing(row, 5)?,
         })
     })?;
     Ok(collect_readable(rows)?.0)
 }
 
-/// The articles of the first feed that the second one has too, each with that one. Only where exactly
-/// one article of each has a look. All are held in memory, because a feed can give thousands of
-/// entries one link or one ID, and a search for each would read them all each time.
-fn same_stories(olds: &[Entry], news: &[Entry]) -> HashMap<Uuid, Uuid> {
-    let mut same = HashMap::new();
+/// The articles of the first feed that the second one has too, each with that one, or with `None` in
+/// doubt. Only what exactly one article of each feed has makes them the same.
+///
+/// All are held in memory, because a feed can give thousands of entries one link or one ID, and a
+/// search for each would read them all each time.
+fn same_stories(olds: &[Entry], news: &[Entry]) -> HashMap<Uuid, Option<Uuid>> {
+    let (old_looks, new_looks) = (by_look(olds), by_look(news));
+    let mut known = HashMap::new();
     let mut taken = HashSet::new();
-    let (olds, news) = (by_look(olds), by_look(news));
-    for (olds, news) in olds.iter().zip(&news) {
-        for (look, old) in olds {
-            if let (Some(old), Some(Some(new))) = (old, news.get(look))
-                && !same.contains_key(old)
-                && taken.insert(*new)
-            {
-                same.insert(*old, *new);
-            }
+    for (olds, news) in old_looks.iter().zip(&new_looks) {
+        let pairs = olds
+            .iter()
+            .filter_map(|(look, old)| Some(((*old)?, (*news.get(look)?)?)));
+        let is_free = |(old, new): &(Uuid, Uuid)| !known.contains_key(old) && !taken.contains(new);
+        let pairs: HashSet<_> = pairs.filter(is_free).collect();
+        // An article with several IDs can have several partners.
+        let mut partners = HashMap::new();
+        for (old, new) in &pairs {
+            *partners.entry(*old).or_insert(0) += 1;
+            *partners.entry(*new).or_insert(0) += 1;
+        }
+        for (old, new) in pairs {
+            let is_sure = partners[&old] == 1 && partners[&new] == 1;
+            known.insert(old, is_sure.then_some(new));
+            taken.insert(new);
         }
     }
-    same
+    // Whether one of those with this look has no date.
+    let mut undated = HashMap::new();
+    for new in news {
+        for look in new.looks_without_date() {
+            *undated.entry(look).or_insert(false) |= new.published.is_none();
+        }
+    }
+    for old in olds {
+        let looks = old.looks();
+        let mut looks = looks.iter().zip(&new_looks);
+        let fits = looks.any(|(look, news)| look.is_some_and(|look| news.contains_key(&look)));
+        let may_fit = |look| {
+            undated
+                .get(&look)
+                .is_some_and(|new| *new || old.published.is_none())
+        };
+        if fits || old.looks_without_date().any(may_fit) {
+            known.entry(old.article).or_insert(None);
+        }
+    }
+    known
 }
 
 /// For each kind of look, the article that has it, or `None` when several have.
-fn by_look(entries: &[Entry]) -> [HashMap<Look<'_>, Option<Uuid>>; 5] {
-    let mut found: [HashMap<_, _>; 5] = Default::default();
+fn by_look(entries: &[Entry]) -> [HashMap<Look<'_>, Option<Uuid>>; LOOKS] {
+    let mut found: [HashMap<_, _>; LOOKS] = Default::default();
     for entry in entries {
         for (found, look) in found.iter_mut().zip(entry.looks()) {
             let Some(look) = look else { continue };

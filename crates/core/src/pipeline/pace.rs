@@ -9,7 +9,7 @@ use tokio::sync::Notify;
 use tokio::time::{Instant, sleep_until};
 use url::Url;
 
-use super::refresh::has_come;
+use super::{after, has_come};
 use crate::sources::Source;
 
 /// How many requests run at a time for each host.
@@ -59,6 +59,12 @@ struct Pause {
     asked: std::time::Instant,
     /// By the clock, which goes on while the computer sleeps.
     end: Timestamp,
+}
+
+impl Pause {
+    fn holds(&self, now: Timestamp) -> bool {
+        !has_come(Some(self.end), now)
+    }
 }
 
 /// When a source was last asked.
@@ -176,28 +182,25 @@ impl Drop for InQueue<'_> {
 }
 
 impl Pace {
-    /// Keeps automatic requests from a host until then.
-    pub(super) fn pause(&self, url: &Url, end: Timestamp) {
+    /// Keeps automatic requests from a host for this long, but no longer than a day.
+    pub(super) fn pause(&self, url: &Url, wait: Duration) {
+        let pause = Pause {
+            asked: std::time::Instant::now(),
+            end: after(wait),
+        };
         let now = Timestamp::now();
         let mut state = self.state();
-        state
-            .pauses
-            .retain(|_, pause| !has_come(Some(pause.end), now));
-        let asked = std::time::Instant::now();
-        state.pauses.insert(Host::of(url), Pause { asked, end });
+        state.pauses.retain(|_, pause| pause.holds(now));
+        state.pauses.insert(Host::of(url), pause);
     }
 
-    /// Ends the pause of a host that answered well to a request from `start`, which the user made.
+    /// Ends the pause of a host that asked for none in its answer to a later request, from `start`.
     pub(super) fn resume(&self, url: &Url, start: std::time::Instant) {
         let host = Host::of(url);
         let mut state = self.state();
-        if state
+        state
             .pauses
-            .get(&host)
-            .is_some_and(|pause| pause.asked < start)
-        {
-            state.pauses.remove(&host);
-        }
+            .retain(|other, pause| *other != host || pause.asked >= start);
     }
 
     /// Whether a host wants a pause now. For a request of the user only what it said since then
@@ -205,8 +208,7 @@ impl Pace {
     pub(super) fn is_paused(&self, url: &Url, clicked: Option<std::time::Instant>) -> bool {
         let state = self.state();
         state.pauses.get(&Host::of(url)).is_some_and(|pause| {
-            !has_come(Some(pause.end), Timestamp::now())
-                && clicked.is_none_or(|clicked| pause.asked >= clicked)
+            pause.holds(Timestamp::now()) && clicked.is_none_or(|clicked| pause.asked >= clicked)
         })
     }
 

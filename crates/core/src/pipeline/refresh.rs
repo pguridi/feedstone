@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::pace::Host;
 use super::subscribe::Subscriber;
-use super::{Asker, Pace, PipelineError, Turn, blocking, fetcher_for, successful};
+use super::{Asker, Pace, PipelineError, Turn, after, blocking, fetcher_for, has_come, successful};
 use crate::blocks::plain_text;
 use crate::extract::metadata::{Metadata, same_site, value, web_link};
 use crate::extract::tags::clean_tags;
@@ -27,8 +27,6 @@ use crate::store::{Feed, FeedError, FetchState, NewItem, Saved, Store, StoreErro
 const FAILURE_WAIT: Duration = Duration::from_secs(30 * 60);
 /// Before trying again when no feed could be reached.
 const OFFLINE_WAIT: Duration = Duration::from_secs(5 * 60);
-/// The longest wait, whatever the server asks for.
-const MAX_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The least time between two calls of `news` during a refresh.
 const TELL: Duration = Duration::from_secs(3);
@@ -53,6 +51,13 @@ pub enum Which {
     Due,
     /// The user asked. Only a pause that a server asked for still holds.
     All,
+}
+
+impl Which {
+    /// When the user asked, or `None` when the app refreshes by itself.
+    fn clicked(self, asked: Instant) -> Option<Instant> {
+        (self == Which::All).then_some(asked)
+    }
 }
 
 /// Keeps all feeds up to date. An app has one.
@@ -172,13 +177,13 @@ impl Refresher {
         news: impl Fn(),
     ) -> Result<bool, StoreError> {
         let asked = Instant::now();
-        let _requested = (which == Which::All).then(|| self.request(asked));
+        let clicked = which.clicked(asked);
+        let _requested = clicked.map(|at| self.request(at));
         let mut teller = Teller {
             news,
             is_news: false,
             next: asked + TELL,
         };
-        let clicked = (which == Which::All).then_some(asked);
         let mut closed = None;
         // Until one feed is reached, this computer may be offline.
         let mut is_online = false;
@@ -292,11 +297,10 @@ impl Refresher {
         for_others: bool,
     ) -> Result<Round, StoreError> {
         let now = Timestamp::now();
-        let clicked = (which == Which::All).then_some(asked);
         let (mut first, mut again, mut others) = (Vec::new(), Vec::new(), Vec::new());
-        for (feed, state) in self.unpaused(now)? {
+        for (feed, state) in self.unpaused(now, which.clicked(asked))? {
             let (is_due, has_worked) = (is_due(&state, now), has_worked(&state));
-            if (which == Which::Due && !is_due) || self.pace.is_paused(&feed.url, clicked) {
+            if which == Which::Due && !is_due {
                 continue;
             }
             let last = asks.last.get(&feed.id);
@@ -321,15 +325,15 @@ impl Refresher {
         };
         let mut hosts = HashMap::new();
         let feeds = feeds.into_iter().filter(|feed| {
+            // Of a host that wants a pause, a click asks one, to see whether it still does.
+            let most = if self.pace.is_paused(&feed.url, None) {
+                1
+            } else {
+                FROM_HOST
+            };
             let count = hosts.entry(Host::of(&feed.url)).or_insert(0);
             *count += 1;
-            // Of a host that wants a pause, a click asks one, to see whether it still does.
-            *count
-                <= if self.pace.is_paused(&feed.url, None) {
-                    1
-                } else {
-                    FROM_HOST
-                }
+            *count <= most
         });
         Ok(Round {
             feeds: feeds.take(size).map(|feed| feed.id).collect(),
@@ -340,20 +344,27 @@ impl Refresher {
 
     /// Some feeds that worked and are not due.
     fn probes(&self, asked: Instant, asks: &Asks) -> Result<Vec<Uuid>, StoreError> {
-        let feeds = self.unpaused(Timestamp::now())?.into_iter();
+        let feeds = self.unpaused(Timestamp::now(), None)?.into_iter();
         let feeds = feeds.filter(|(feed, _)| asks.is_left(feed.id, asked));
         let worked = feeds.filter(|(_, state)| state.last_error.is_none());
         Ok(worked.take(PROBES).map(|(feed, _)| feed.id).collect())
     }
 
-    /// The feeds whose server wants no pause.
-    fn unpaused(&self, now: Timestamp) -> Result<Vec<(Feed, FetchState)>, StoreError> {
+    /// The feeds that want no pause, and whose host wants none: see `Pace::is_paused`.
+    fn unpaused(
+        &self,
+        now: Timestamp,
+        clicked: Option<Instant>,
+    ) -> Result<Vec<(Feed, FetchState)>, StoreError> {
         let feeds = self.store.feeds()?.into_iter().map(|feed| {
             // A state that cannot be read must not keep a feed from being asked.
             let state = self.store.fetch_state(feed.id).unwrap_or_default();
             (feed, state)
         });
-        Ok(feeds.filter(|(_, state)| !is_paused(state, now)).collect())
+        let is_free = |(feed, state): &(Feed, FetchState)| {
+            !is_paused(state, now) && !self.pace.is_paused(&feed.url, clicked)
+        };
+        Ok(feeds.filter(is_free).collect())
     }
 
     /// Asks for these feeds, a few at once. One that panics stops no other, and is left out.
@@ -572,11 +583,6 @@ pub fn is_paused(state: &FetchState, now: Timestamp) -> bool {
     !has_come(state.paused_until, now)
 }
 
-/// No wait is longer than a day, so a later time was set while the clock was wrong.
-pub(super) fn has_come(time: Option<Timestamp>, now: Timestamp) -> bool {
-    time.is_none_or(|time| time <= now || time > now + MAX_WAIT)
-}
-
 /// Whether a refresh got any answer from the feed's server. Without one, either the server or this
 /// computer is offline.
 pub fn was_reached(refreshed: &Result<Refresh, PipelineError>) -> bool {
@@ -699,10 +705,6 @@ fn failed(state: FetchState, error: FeedError, asked: Option<Duration>) -> Fetch
         last_error: Some(error),
         ..worked(state, wait, asked)
     }
-}
-
-pub(super) fn after(wait: Duration) -> Timestamp {
-    Timestamp::now() + wait.min(MAX_WAIT)
 }
 
 #[cfg(test)]
