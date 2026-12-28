@@ -102,6 +102,25 @@ fn a_comment_stands_beside_the_page_and_changes_nothing_of_it() {
     assert_eq!(card.site, "The Newspaper");
 }
 
+/// Its own words are the article then, so a box would say them twice. In a story of several feeds the
+/// page is shown, with the words of the episode in the box and without its sound.
+#[test]
+fn an_episode_comments_only_on_a_story_of_several() {
+    let t = TestStore::new();
+    let id = t.loaded(NewItem {
+        audio: common::episode("https://cdn.example/1.mp3", 60),
+        ..entry(t.feed("show"), "show.example", COMMENT)
+    });
+    let article = t.article(id);
+    assert_eq!(plain_text(&article.blocks), COMMENT);
+    assert!(article.audio.is_some() && article.comment.is_none());
+    t.created(entry(t.feed("talk"), "talk.example", OTHER));
+    let article = t.article(id);
+    assert_eq!(plain_text(&article.blocks), TRUTH);
+    assert_eq!(article.audio, None);
+    assert_eq!(t.says(id), said("show", COMMENT));
+}
+
 #[test]
 fn a_text_that_the_page_has_too_is_no_comment() {
     for text in [

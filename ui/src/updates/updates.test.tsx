@@ -42,7 +42,11 @@ async function show(changes: Partial<Api> = {}) {
     api,
     user: userEvent.setup(),
     change: () => tell(heard.changed),
-    choose: () => tell(heard.chosen),
+    choose: async () => {
+      // The updates and the main window listen, a moment after the window is there.
+      await waitFor(() => expect(heard.chosen.size).toBe(2));
+      await tell(heard.chosen);
+    },
   };
 }
 

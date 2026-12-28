@@ -68,6 +68,12 @@ test("inside Tauri each method calls its own command, and no permission is left 
     updateInfo: () => api.updateInfo(),
     checkForUpdates: () => api.checkForUpdates(),
     restartToUpdate: () => api.restartToUpdate(),
+    savePosition: () => api.savePosition("1", 754.9),
+    mediaProblem: () => api.mediaProblem("1", "episode", "0a1b2c3d"),
+    setPlaying: () => api.setPlaying(true),
+    launchAtLogin: () => api.launchAtLogin(),
+    setLaunchAtLogin: () => api.setLaunchAtLogin(true),
+    closeMedia: () => api.closeMedia(3),
   };
   for (const call of Object.values(methods)) await call();
 
@@ -114,6 +120,12 @@ test("inside Tauri each method calls its own command, and no permission is left 
     ["update_info", {}],
     ["check_for_updates", {}],
     ["restart_to_update", {}],
+    ["save_position", { articleId: "1", seconds: 754.9 }],
+    ["media_problem", { articleId: "1", item: "episode", hash: "0a1b2c3d" }],
+    ["set_playing", { playing: true }],
+    ["launch_at_login", {}],
+    ["set_launch_at_login", { on: true }],
+    ["close_media", { load: 3 }],
   ]);
   const used = calls.map(([command]) => `allow-${command.replaceAll("_", "-")}`);
   const events = ["core:event:allow-listen", "core:event:allow-unlisten"];
@@ -146,6 +158,7 @@ test.each([
   ["onArticlesChanged", "articles-changed"],
   ["onUpdateChanged", "update-changed"],
   ["onCheckUpdatesChosen", "check-updates-chosen"],
+  ["onPauseChosen", "pause-chosen"],
 ] as const)("%s hears %s until the listener is removed", async (method, event) => {
   insideTauri(() => null);
   const callback = vi.fn();

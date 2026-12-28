@@ -383,7 +383,8 @@ fn a_failure_is_told_only_while_the_page_is_needed() {
 fn a_comment_stands_beside_the_page_and_its_links_open() {
     let setup = Setup::new();
     let comment = "I took that ferry as a child, and nobody told me that the light was gone. \
-        <a href='https://blog.example/ferry'>More about it</a>.";
+        <a href='https://blog.example/ferry'>More about it</a>. \
+        <audio src='https://cdn.example/1.mp3?token=secret'></audio>";
     let link = "https://news.example/post";
     setup.add("/feed", &rss("Blog", &item("Light", link, comment)));
     let article = setup.article("Light");
@@ -413,6 +414,10 @@ fn a_comment_stands_beside_the_page_and_its_links_open() {
     assert_eq!(view["site"], "news.example");
     let comment = &view["comment"];
     assert_eq!(comment["feed"], "Blog");
+    // Its sound can be an episode, so its address stays in Rust as well.
+    assert!(has(comment, r#"{"Audio":{}}"#));
+    assert!(!view.to_string().contains("secret"), "{view}");
+    assert_eq!(view["media"].as_array().unwrap().len(), 1);
     // The feed is on this computer.
     assert_eq!(comment["host"], json!(null));
     assert!(has(comment, "ferry") && !has(comment, "council"));
@@ -425,4 +430,88 @@ fn a_comment_stands_beside_the_page_and_its_links_open() {
     open("https://blog.example/ferry").unwrap();
     let opened = setup.opened.lock().unwrap().clone();
     assert_eq!(opened, ["https://blog.example/ferry"]);
+}
+
+/// An item with an episode at this address.
+fn episode(title: &str, link: &str, text: &str, address: &str) -> String {
+    let enclosure = format!(r#"<enclosure url="{address}" type="audio/mpeg"/></item>"#);
+    item(title, link, text).replace("</item>", &enclosure)
+}
+
+/// The address may hold the token of somebody who pays, so not even the UI sees it.
+#[test]
+fn the_ui_never_gets_the_address_of_an_episode() {
+    let setup = Setup::new();
+    let address = "https://cdn.example/1.mp3?token=secret";
+    let of = |title: &str, link: &str, text: &str| episode(title, link, text, address);
+    setup.add("/feed", &rss("Pier", &of("Light", "", "The notes.")));
+    let article = setup.article("Light");
+    let shown = open(&setup, &article);
+    let hash = shown["episode"]["hash"].as_str().unwrap();
+    assert_eq!(hash.len(), 8);
+    let expected = json!({ "hash": hash, "seconds": null, "position": 0 });
+    assert_eq!(shown["episode"], expected);
+    assert!(!shown.to_string().contains("cdn.example"), "{shown}");
+    assert!(!shown.to_string().contains("secret"), "{shown}");
+
+    // Feeds give it in other places too.
+    let guid = format!("<guid>{address}</guid></item>");
+    let notes = format!("The notes. <audio src='{address}'></audio>");
+    let items = [
+        of("Link", address, "The notes."),
+        of("Guid", "", "The notes.").replace("</item>", &guid),
+        of("Player", "", &notes),
+    ];
+    setup.add("/others", &rss("Others", &items.concat()));
+    for title in ["Link", "Guid", "Player"] {
+        let article = setup.article(title);
+        let shown = open(&setup, &article);
+        assert!(shown["episode"]["hash"].is_string(), "{shown}");
+        assert_eq!(shown["url"], json!(null), "{title}");
+        assert!(!shown.to_string().contains("secret"), "{shown}");
+        let opened = setup.call("open_original", json!({ "id": article }));
+        assert_eq!(opened, Err(json!("not_found")), "{title}");
+        if title == "Player" {
+            assert_eq!(shown["media"], json!([hash]));
+            assert!(
+                shown["blocks"].to_string().contains(r#"{"Audio":{}}"#),
+                "{shown}"
+            );
+        }
+    }
+    // What the feed writes into its text is for the reader.
+    let link = format!("<a href='{address}'>Download</a>");
+    setup.add("/link", &rss("Text", &of("Text", "", &link)));
+    let shown = open(&setup, &setup.article("Text"));
+    assert_eq!(shown["links"], json!([address]));
+}
+
+#[test]
+fn an_episode_goes_on_where_it_was_left() {
+    let setup = Setup::new();
+    let feed = rss(
+        "Pier",
+        &episode("Light", "", "The notes.", "https://cdn.example/1.mp3"),
+    );
+    setup.add("/feed", &feed);
+    let article = setup.article("Light");
+    let before = setup.changes();
+    // The player gives fractions, and may be wrong about an episode without an end.
+    for (seconds, kept) in [
+        (json!(754.9), 754),
+        (json!(12), 12),
+        (json!(-3.5), 0),
+        (json!(1e300), u32::MAX),
+        (json!(7), 7),
+    ] {
+        let args = json!({ "articleId": article, "seconds": seconds });
+        assert_eq!(setup.call("save_position", args), Ok(json!(null)));
+        assert_eq!(open(&setup, &article)["episode"]["position"], kept);
+    }
+    let nonsense = json!({ "articleId": article, "seconds": "x" });
+    assert!(setup.call("save_position", nonsense).is_err());
+    // It is saved every few seconds, and nothing in a list depends on it.
+    assert_eq!(setup.changes(), before);
+    let setup = setup.restart();
+    assert_eq!(open(&setup, &article)["episode"]["position"], 7);
 }

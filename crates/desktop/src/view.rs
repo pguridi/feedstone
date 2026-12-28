@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use feedstone_core::{
-    blocks::{Block, BlockKind, Inline},
+    blocks::{Block, BlockKind, Inline, VideoRef},
     extract::metadata::{ArticleDate, Sourced},
     fetch::is_web,
     home,
@@ -15,16 +15,22 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::api::{
-    ArticleSource, ArticleView, Card, Comment, ErrorCode, FeedInfo, Home, Instead, ListPage,
-    Missing, Page, PageError, Reason, TreeNode, Unread,
+    ArticleSource, ArticleView, Card, Comment, Episode, ErrorCode, FeedInfo, Home, Instead,
+    ListPage, Missing, Page, PageError, Reason, TreeNode, Unread,
 };
+use crate::images::hash_of;
 
-/// The addresses in an article, each once and in reading order. The UI names one by its position,
-/// so it never chooses an address itself.
+/// The addresses in an article, in reading order. The UI names one by its position, so it never chooses
+/// an address itself.
 #[derive(Default)]
 pub struct Addresses<'a> {
+    /// Each once.
     pub links: Vec<&'a Url>,
+    /// Each once.
     pub images: Vec<&'a Url>,
+    /// One for each block with a file of sound or video, whatever its scheme, because the UI counts
+    /// the blocks.
+    pub media: Vec<&'a Url>,
 }
 
 impl<'a> Addresses<'a> {
@@ -73,11 +79,12 @@ impl<'a> Addresses<'a> {
                     self.add_text(summary);
                     self.add_blocks(blocks);
                 }
-                // Video and audio open the original page.
-                BlockKind::Code { .. }
-                | BlockKind::Divider
-                | BlockKind::Video { .. }
-                | BlockKind::Audio { .. } => {}
+                BlockKind::Audio { src }
+                | BlockKind::Video {
+                    src: VideoRef::File { src },
+                } => self.media.push(src),
+                // Other videos open the original page.
+                BlockKind::Code { .. } | BlockKind::Divider | BlockKind::Video { .. } => {}
             }
         }
     }
@@ -102,7 +109,8 @@ impl<'a> Addresses<'a> {
 }
 
 /// The page of an article. The feed's own link comes first, because a page could name any other as
-/// its canonical one.
+/// its canonical one. Never the address of the episode, which some feeds give as that of its page: it may
+/// hold a token.
 pub fn original(article: &Article) -> Option<&Url> {
     let canonical = article
         .metadata
@@ -110,7 +118,9 @@ pub fn original(article: &Article) -> Option<&Url> {
         .as_ref()
         .map(|found| &found.value);
     let links = [article.link.as_ref(), canonical];
-    links.into_iter().flatten().find(|url| is_web(url))
+    let is_sound = |url: &Url| article.audio.as_ref().is_some_and(|audio| audio.is_at(url));
+    let mut links = links.into_iter().flatten();
+    links.find(|url| is_web(url) && !is_sound(url))
 }
 
 /// What is not shown because the page could not be loaded or used.
@@ -127,11 +137,19 @@ fn missing(article: &Article) -> Missing {
 }
 
 impl ArticleView {
-    /// A missing title stays empty: the UI has the words for it.
-    pub fn new(article: Article, page_error: Option<PageError>) -> Self {
+    /// A missing title stays empty: the UI has the words for it. `position` is how far the user heard
+    /// the episode.
+    pub fn new(article: Article, position: u32, page_error: Option<PageError>) -> Self {
         let texts = |urls: Vec<&Url>| urls.into_iter().map(Url::to_string).collect();
         let addresses = Addresses::of(&article);
         let (links, images) = (texts(addresses.links), texts(addresses.images));
+        let hash = |url: &Url| format!("{:08x}", hash_of(url.as_str()));
+        let media = addresses.media.into_iter().map(hash).collect();
+        let episode = article.audio.as_ref().map(|audio| Episode {
+            hash: hash(&audio.url),
+            seconds: audio.seconds,
+            position,
+        });
         let url = original(&article).map(Url::to_string);
         let unusable = PageError::Instead(Instead::Unusable);
         let page_error = page_error.or(article.page_unused.then_some(unusable));
@@ -159,6 +177,8 @@ impl ArticleView {
             comment: article.comment.map(comment),
             links,
             images,
+            episode,
+            media,
         }
     }
 }
@@ -319,10 +339,11 @@ fn date(date: ArticleDate) -> String {
 mod tests {
     use std::time::Duration;
 
-    use feedstone_core::blocks::{Cell, VideoRef};
+    use feedstone_core::blocks::Cell;
     use feedstone_core::extract::metadata::{Metadata, Origin};
     use feedstone_core::extract::tags::clean_tags;
     use feedstone_core::settings::Interval;
+    use feedstone_core::sources::Audio;
     use feedstone_core::store::{ContentSource, Feed, FeedError, FeedVersion};
     use jiff::SignedDuration;
 
@@ -465,7 +486,7 @@ mod tests {
     }
 
     #[test]
-    fn other_schemes_and_media_are_left_out() {
+    fn other_schemes_and_videos_of_others_are_left_out() {
         let blocks = [
             paragraph(
                 [
@@ -483,18 +504,69 @@ mod tests {
             image("data:image/png;base64,AA", vec![]),
             image("file:///etc/passwd", vec![]),
             image("mailto:a@a.example", vec![]),
-            // These open the original page.
+            // This opens the original page.
             block(BlockKind::Video {
                 src: VideoRef::Link {
                     url: url("https://v.example/"),
                 },
             }),
-            block(BlockKind::Audio {
-                src: url("https://v.example/a.mp3"),
-            }),
         ];
         let addresses = Addresses::in_texts(&[&blocks]);
         assert!(addresses.links.is_empty() && addresses.images.is_empty());
+        assert!(addresses.media.is_empty());
+    }
+
+    /// The UI counts the blocks that it shows, so none is left out here, not even a second one or one
+    /// that cannot be played.
+    #[test]
+    fn each_block_with_a_file_has_its_place() {
+        let audio = |address: &str| block(BlockKind::Audio { src: url(address) });
+        let video = |src| block(BlockKind::Video { src });
+        let file = |address: &str| {
+            let src = url(address);
+            video(VideoRef::File { src })
+        };
+        let blocks = [
+            audio("https://m.example/1.mp3"),
+            video(VideoRef::YouTube {
+                id: "aaaaaaaaaaa".into(),
+            }),
+            block(BlockKind::Quote {
+                blocks: vec![file("https://m.example/2.mp4")],
+            }),
+            block(BlockKind::List {
+                ordered: false,
+                items: vec![vec![audio("https://m.example/1.mp3")]],
+            }),
+            block(BlockKind::Collapsible {
+                summary: vec![],
+                blocks: vec![audio("file:///etc/passwd")],
+            }),
+            file("https://m.example/3.mp4"),
+        ];
+        let expected = [
+            "https://m.example/1.mp3",
+            "https://m.example/2.mp4",
+            "https://m.example/1.mp3",
+            "file:///etc/passwd",
+            "https://m.example/3.mp4",
+        ];
+        assert_eq!(
+            Addresses::in_texts(&[&blocks]).media,
+            expected.map(url).each_ref()
+        );
+        let view = ArticleView::new(
+            Article {
+                blocks: blocks.into(),
+                audio: None,
+                ..article(Metadata::default())
+            },
+            0,
+            None,
+        );
+        let hashes = expected.map(|address| format!("{:08x}", hash_of(address)));
+        assert_eq!(view.media, hashes);
+        assert!(view.episode.is_none());
     }
 
     fn sourced<T>(value: T) -> Option<Sourced<T>> {
@@ -531,6 +603,10 @@ mod tests {
                 discussion: Some(url("https://talk.example/1")),
                 points: Some(7),
             }],
+            audio: Some(Audio {
+                url: url("https://cdn.example/1.mp3?token=secret"),
+                seconds: Some(3_723),
+            }),
             page_unused: false,
             no_pages: false,
             full_page: false,
@@ -554,6 +630,7 @@ mod tests {
                 word_count: 12,
                 ..Metadata::default()
             }),
+            754,
             Some(PageError::Error(ErrorCode::Timeout)),
         );
         let shown = serde_json::to_value(view).unwrap();
@@ -586,6 +663,9 @@ mod tests {
             "comment": null,
             "links": ["https://a.example/1"],
             "images": ["https://i.example/1"],
+            // Never its address.
+            "episode": { "hash": "d68f8312", "seconds": 3723, "position": 754 },
+            "media": [],
         });
         assert_eq!(shown, expected);
     }
@@ -607,7 +687,7 @@ mod tests {
                 ],
             )],
         });
-        let view = ArticleView::new(article, None);
+        let view = ArticleView::new(article, 0, None);
         assert_eq!(
             view.links,
             ["https://a.example/1", "https://blog.example/1"]
@@ -642,7 +722,7 @@ mod tests {
                 ..article(Metadata::default())
             };
             let of = |article, error| {
-                let view = ArticleView::new(article, error);
+                let view = ArticleView::new(article, 0, error);
                 (view.page_error, view.missing)
             };
             assert_eq!(of(article(false), None), (None, None));
@@ -657,7 +737,10 @@ mod tests {
     fn a_discussion_is_always_a_web_page() {
         let mut article = article(Metadata::default());
         article.sources[0].discussion = Some(url("file:///etc/passwd"));
-        assert_eq!(ArticleView::new(article, None).sources[0].discussion, None);
+        assert_eq!(
+            ArticleView::new(article, 0, None).sources[0].discussion,
+            None
+        );
     }
 
     #[test]
@@ -705,7 +788,7 @@ mod tests {
 
     #[test]
     fn an_article_without_metadata_still_has_a_view() {
-        let view = ArticleView::new(article(Metadata::default()), None);
+        let view = ArticleView::new(article(Metadata::default()), 0, None);
         assert_eq!((view.title.as_str(), view.site.as_str()), ("", "The feed"));
         assert_eq!((view.published, view.language), (None, None));
     }
@@ -723,6 +806,6 @@ mod tests {
             Some(&url("https://a.example/canonical"))
         );
         article.metadata.canonical = sourced(url("file:///etc/passwd"));
-        assert_eq!(ArticleView::new(article, None).url, None);
+        assert_eq!(ArticleView::new(article, 0, None).url, None);
     }
 }

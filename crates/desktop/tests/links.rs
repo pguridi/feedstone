@@ -51,6 +51,7 @@ impl Setup {
             lacks_pictures: false,
             discussion: None,
             points: None,
+            audio: None,
             origin: None,
             feed_id: self.feed,
             item_key: "a".into(),

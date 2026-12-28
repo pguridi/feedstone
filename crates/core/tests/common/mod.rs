@@ -7,6 +7,7 @@ use std::sync::LazyLock;
 
 use feedstone_core::blocks::{Block, BlockKind, Inline, plain_text};
 use feedstone_core::extract::metadata::{Metadata, Origin, Sourced};
+use feedstone_core::sources::Audio;
 use feedstone_core::store::{FeedInfo, FeedVersion, NewItem, NewPage, Saved, Store, StoreError};
 use rusqlite::Connection;
 use url::Url;
@@ -174,10 +175,26 @@ pub fn page(loaded_for: FeedVersion) -> NewPage {
     }
 }
 
+/// Takes back migration 11. The view reads `item`, but none of its new columns.
+macro_rules! take_back_11 {
+    () => {
+        "
+    DROP TABLE listening;
+    ALTER TABLE item DROP COLUMN audio;
+    ALTER TABLE item DROP COLUMN audio_seconds;
+    ALTER TABLE article DROP COLUMN shows_sound;"
+    };
+}
+
+#[allow(dead_code, reason = "not every test uses it")]
+pub const BACK_TO_VERSION_10: &str = concat!(take_back_11!(), "PRAGMA user_version = 10;");
+
 /// Takes back migrations 9 and later. The view is only there to be dropped again.
 macro_rules! take_back_9_and_later {
     () => {
-        "
+        concat!(
+            take_back_11!(),
+            "
     DROP TABLE search_index;
     DROP TABLE search_row;
     DROP VIEW article_card;
@@ -189,6 +206,7 @@ macro_rules! take_back_9_and_later {
     ALTER TABLE article DROP COLUMN shown_id;
     ALTER TABLE article_content DROP COLUMN origin;
     CREATE VIEW article_card AS SELECT id FROM article;"
+        )
     };
 }
 
@@ -263,6 +281,15 @@ pub fn item(feed_id: Uuid, key: &str) -> NewItem {
         lacks_pictures: false,
         discussion: None,
         points: None,
+        audio: None,
         origin: None,
     }
+}
+
+#[allow(dead_code, reason = "not every test uses it")]
+pub fn episode(link: &str, seconds: u32) -> Option<Audio> {
+    Some(Audio {
+        url: url(link),
+        seconds: Some(seconds),
+    })
 }

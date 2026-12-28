@@ -63,7 +63,7 @@ function blockKind(value: unknown): BlockKind | undefined {
     const src = fields(Video).src;
     return typeof src === "object" && src ? { Video: { src: src as VideoRef } } : undefined;
   }
-  if (Audio) return { Audio: { src: string(fields(Audio).src) } };
+  if (Audio) return { Audio: {} };
 }
 
 function source(value: unknown): ArticleSource {

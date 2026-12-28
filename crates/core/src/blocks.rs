@@ -51,6 +51,8 @@ pub enum BlockKind {
     Video {
         src: VideoRef,
     },
+    /// The UI does not get its address, which can be that of an episode.
+    #[cfg_attr(feature = "ts", ts(type = "Record<string, never>"))]
     Audio {
         src: Url,
     },

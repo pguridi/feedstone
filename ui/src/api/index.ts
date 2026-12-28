@@ -2,12 +2,12 @@ import { isTauri } from "@tauri-apps/api/core";
 import { sampleApi } from "./sample";
 import { tauriApi } from "./tauri";
 import type {
-  ArticleView, DoneAll, ExportReport, FeedInfo, Home, ImportReport, Interval, ListId, ListPage, Page, Podcast,
+  ArticleView, DoneAll, ErrorCode, ExportReport, FeedInfo, Home, ImportReport, Interval, ListId, ListPage, Page, Podcast,
   ReadingLanguage, SearchPage, Settings, StarterTopic, TreeNode, Unread, UpdateInfo,
 } from "./types";
 
 export type * from "./types";
-export { readerLimits } from "./types";
+export { readerLimits, speedLimits } from "./types";
 
 /** Everything the UI can ask for. A call that fails rejects with an `ErrorCode`. */
 export interface Api {
@@ -82,12 +82,28 @@ export interface Api {
   checkForUpdates(): Promise<UpdateInfo>;
   /** Ends the app and starts the new version, so it answers only when it fails. */
   restartToUpdate(): Promise<void>;
+  /** How far the episode of an article was heard. Of a fraction, only the whole seconds count. */
+  savePosition(articleId: string, seconds: number): Promise<void>;
+  /** `item` is "episode" or a position in `ArticleView.media`. `null` when nothing is wrong. */
+  mediaProblem(articleId: string, item: string, hash: string): Promise<ErrorCode | null>;
+  /** For "Pause" in the menu of the icon. */
+  setPlaying(playing: boolean): Promise<void>;
+  launchAtLogin(): Promise<boolean>;
+  /** Answers with what is true now. */
+  setLaunchAtLogin(on: boolean): Promise<boolean>;
+  /**
+   * Ends the load with this number and all before it, and frees what the player loaded. Does nothing
+   * when there is a newer one. The number is whole, from 0, and higher for each source.
+   */
+  closeMedia(load: number): Promise<void>;
   /** Each of these returns a function that stops listening. */
   onArticlesChanged(callback: () => void): () => void;
   /** An update became ready, or is no longer offered. */
   onUpdateChanged(callback: () => void): () => void;
   /** The user chose "Check for updates" in the menu of the system. */
   onCheckUpdatesChosen(callback: () => void): () => void;
+  /** The user chose "Pause" in the menu of the icon. */
+  onPauseChosen(callback: () => void): () => void;
 }
 
 /** The real one inside the app, sample data in a browser. */

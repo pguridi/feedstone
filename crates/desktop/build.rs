@@ -42,6 +42,12 @@ const COMMANDS: &[&str] = &[
     "undo_done_all",
     "rename_feed",
     "unread",
+    "save_position",
+    "media_problem",
+    "set_playing",
+    "launch_at_login",
+    "set_launch_at_login",
+    "close_media",
 ];
 
 fn main() {

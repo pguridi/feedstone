@@ -18,6 +18,8 @@ export type SampleArticle = {
   also?: { feed: string; discussion?: string; points?: number };
   /** What that feed says itself about it. */
   comment?: Comment;
+  /** The sound of an episode, and how many seconds it has. */
+  episode?: { seconds: number };
   /** Why its page is not shown, and what is missing without it. */
   without?: { pageError: PageError; missing: Missing };
   blocks: Block[];
@@ -84,7 +86,7 @@ const START = Date.UTC(2026, 11, 27, 9, 30);
 const hoursAgo = (hours: number) => new Date(START - hours * 3_600_000).toISOString();
 
 type Seed = Pick<SampleArticle, "feed" | "title" | "tags" | "blocks"> &
-  Partial<Pick<SampleArticle, "authors" | "isExcerpt" | "also" | "comment" | "without">> & { updatedHoursAgo?: number };
+  Partial<Pick<SampleArticle, "authors" | "isExcerpt" | "also" | "comment" | "without" | "episode">> & { updatedHoursAgo?: number };
 
 const english: Seed[] = [
   {
@@ -137,7 +139,7 @@ const english: Seed[] = [
   { feed: "desk", title: "Tauri plugins from scratch: a menu bar timer", tags: ["Rust", "macOS"], blocks: [
     p("A timer is the smallest useful thing that lives in the menu bar."), block({ Video: { src: { YouTube: { id: "aaaaaaaaaaa" } } } }), block({ Video: { src: { File: { src: "https://media.example/timer.mp4" } } } }),
   ] },
-  { feed: "desk", title: "Episode 112: why local-first is hard to sync", tags: ["Local-first", "Podcast"], blocks: [p("An hour about clocks, conflicts and patience."), block({ Audio: { src: "https://media.example/112.mp3" } })] },
+  { feed: "desk", title: "Episode 112: why local-first is hard to sync", tags: ["Local-first", "Podcast"], episode: { seconds: 3723 }, blocks: [p("An hour about clocks, conflicts and patience."), block({ Audio: {} })] },
   { feed: "query", title: "Small models are good enough for classification", tags: ["AI"], isExcerpt: true, without: { pageError: "network", missing: "article" }, blocks: [p("We compared five models on ten thousand titles. The smallest was right almost as often as the largest…")] },
   { feed: "lowlevel", title: "Reading a flame graph without guessing", tags: ["Performance"], without: { pageError: "timeout", missing: "update" }, blocks: [p("Width is time, height is depth, and colour means nothing."), p("Start from the widest box that is yours.")] },
   { feed: "lowlevel", title: "The cache line you share by accident", tags: ["Performance", "CPU"], blocks: [p("Two counters, two threads, one cache line: eight times slower."), pre("c", "struct {\n  _Alignas(64) long a;\n  _Alignas(64) long b;\n};")] },

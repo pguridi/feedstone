@@ -102,7 +102,7 @@ test("its links and pictures use the numbers of the article", async () => {
 });
 
 test("a video in it does not offer the page of the other site", async () => {
-  showReader({ comment: comment({ blocks: [block({ Audio: { src: "https://blog.example/a.mp3" } })] }) });
+  showReader({ comment: comment({ blocks: [block({ Audio: {} })] }) });
   expect(within(await box()).getByText("Audio")).toBeVisible();
   expect(within(await box()).queryByRole("button")).toBeNull();
 });

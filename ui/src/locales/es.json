@@ -345,6 +345,9 @@
       "not_opml": "Este archivo no es una lista de fuentes. Exporta tus fuentes desde la otra aplicación como OPML y elige ese archivo.",
       "not_allowed": "Este cambio no es posible, así que todo queda como estaba.",
       "too_soon": "Después de un no, feedstone espera unos segundos antes de volver a preguntar. Inténtalo de nuevo en un momento.",
+      "no_ranges": "El sitio no envía partes de un archivo, así que esto no se puede reproducir aquí. Ábrelo en tu navegador.",
+      "not_media": "Este no es un archivo de audio o video que feedstone pueda reproducir.",
+      "changed": "Esto cambió en el sitio mientras tanto. Abre el artículo de nuevo.",
       "unknown": "Ocurrió algo inesperado. Vuelve a intentarlo, o cierra feedstone y ábrelo de nuevo."
     },
     "failing_errors": {
@@ -362,6 +365,9 @@
       "not_opml": "Este archivo no es una lista de fuentes. Exporta tus fuentes desde la otra aplicación como OPML y elige ese archivo.",
       "not_allowed": "Este cambio no es posible, así que todo queda como estaba.",
       "too_soon": "Después de un no, feedstone espera unos segundos antes de volver a preguntar. Inténtalo de nuevo en un momento.",
+      "no_ranges": "El sitio no envía partes de un archivo, así que esto no se puede reproducir aquí. Ábrelo en tu navegador.",
+      "not_media": "Este no es un archivo de audio o video que feedstone pueda reproducir.",
+      "changed": "Esto cambió en el sitio mientras tanto. Abre el artículo de nuevo.",
       "unknown": "La última revisión falló por un motivo inesperado. feedstone lo sigue intentando."
     }
   },

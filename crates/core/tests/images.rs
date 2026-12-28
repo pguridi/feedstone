@@ -65,6 +65,7 @@ impl Cache {
             lacks_pictures: false,
             discussion: None,
             points: None,
+            audio: None,
             origin: None,
         };
         let Saved::Created(id) = self.store.save_item(item).unwrap() else {

@@ -7,9 +7,13 @@ use std::marker::PhantomData;
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{Deserializer, Error, IgnoredAny, IntoDeserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 
 use super::SourceError;
 use super::trim::{MAX_AUTHORS_READ, MAX_ITEMS};
+
+/// Files read of one item, as many as of one in XML.
+const MAX_FILES: usize = 100;
 
 /// The fields of a JSON Feed that are used. Reading only these, with their types, limits the memory
 /// that a hostile feed can take. `feed_url` is not here because `feed-rs` would give it as a link
@@ -48,8 +52,67 @@ struct JsonItem {
     tags: FirstOf<JsonText>,
 }
 
-/// A JSON Feed within the limits, and the names of the feed's authors, which are taken out of it.
-pub(super) fn trim_json(json: &str) -> Result<(String, Vec<String>), SourceError> {
+/// A file of an item. The type and the length are as they are written.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub(super) struct JsonFile {
+    pub url: JsonText,
+    pub mime_type: JsonText,
+    pub duration_in_seconds: JsonText,
+}
+
+/// The files of each item. They are read by themselves, so that a mistake in them costs no text.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct JsonFiles {
+    items: FirstOf<ItemFiles>,
+}
+
+/// The first files of an item. When one is no object, the item has none. The last of several lists
+/// counts, as for most readers of JSON.
+#[derive(Default)]
+struct ItemFiles(Vec<JsonFile>);
+
+impl<'de> Deserialize<'de> for ItemFiles {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(ItemFilesVisitor)
+    }
+}
+
+struct ItemFilesVisitor;
+
+impl<'de> Visitor<'de> for ItemFilesVisitor {
+    type Value = ItemFiles;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("an item")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<Self::Value, A::Error> {
+        let mut files = FirstOf::<JsonFile>::default();
+        while let Some(name) = fields.next_key::<String>()? {
+            if name == "attachments" {
+                let written: &RawValue = fields.next_value()?;
+                files = serde_json::from_str(written.get()).unwrap_or_default();
+                files.values.truncate(MAX_FILES);
+            } else {
+                fields.next_value::<IgnoredAny>()?;
+            }
+        }
+        Ok(ItemFiles(files.values))
+    }
+}
+
+/// A JSON Feed within the limits, and what `feed-rs` would lose or mix up.
+pub(super) struct TrimmedJson {
+    pub json: String,
+    /// The names of the feed's authors.
+    pub authors: Vec<String>,
+    /// The files of each item.
+    pub files: Vec<Vec<JsonFile>>,
+}
+
+pub(super) fn trim_json(json: &str) -> Result<TrimmedJson, SourceError> {
     const VERSION: &str = "https://jsonfeed.org/version/";
     let mut feed: JsonFeed =
         serde_json::from_str(json).map_err(|_| match json.contains(VERSION) {
@@ -77,12 +140,17 @@ pub(super) fn trim_json(json: &str) -> Result<(String, Vec<String>), SourceError
     }
     let trimmed = serde_json::to_string(&feed).map_err(|_| SourceError::Malformed)?;
     let names = feed.author.values.into_iter().chain(feed.authors.values);
-    Ok((trimmed, names.filter_map(|author| author.name.0).collect()))
+    let files: JsonFiles = serde_json::from_str(json).unwrap_or_default();
+    Ok(TrimmedJson {
+        json: trimmed,
+        authors: names.filter_map(|author| author.name.0).collect(),
+        files: files.items.values.into_iter().map(|item| item.0).collect(),
+    })
 }
 
 /// Text, or a number as text. Anything else counts as missing.
 #[derive(Default, Serialize)]
-struct JsonText(Option<String>);
+pub(super) struct JsonText(pub Option<String>);
 
 impl<'de> Deserialize<'de> for JsonText {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {

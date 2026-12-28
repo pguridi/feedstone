@@ -266,7 +266,12 @@ impl Backend {
         // The feed may give the full text by now.
         let error = lock(&self.pages).get(&id).copied().flatten();
         let error = error.filter(|_| needs_page(&article));
-        Ok(ArticleView::new(article, error))
+        let position = match article.audio {
+            // Reading matters more than hearing on where it was left.
+            Some(_) => self.store.position(id).unwrap_or(0),
+            None => 0,
+        };
+        Ok(ArticleView::new(article, position, error))
     }
 
     /// Whether to load the page of an article now. If so, the load counts as started.

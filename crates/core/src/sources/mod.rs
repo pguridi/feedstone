@@ -3,13 +3,15 @@
 //! A source says what to fetch and reads the response. It gets no fetcher, store or key, so plugins
 //! can use the same contract later.
 
+use std::fmt;
 use std::time::Duration;
 
 use url::Url;
 
 use crate::blocks::Block;
-use crate::extract::metadata::{Metadata, host_of};
+use crate::extract::metadata::{Metadata, host_of, without_login};
 use crate::fetch::{Request, Response, is_web};
+use crate::store::is_spelling_of;
 
 pub mod arxiv;
 pub mod bluesky;
@@ -258,6 +260,43 @@ pub struct ParsedItem {
     pub discussion: Option<Url>,
     /// What readers gave it there. `None` when it is not known.
     pub points: Option<u32>,
+    /// The episode, when it is one of a podcast.
+    pub audio: Option<Audio>,
+}
+
+/// The sound of an episode.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Audio {
+    /// It may hold a secret, such as the token of somebody who pays for a podcast.
+    pub url: Url,
+    /// How long the feed says that it is.
+    pub seconds: Option<u32>,
+}
+
+/// The longest address of an episode, in bytes.
+const MAX_AUDIO: usize = 8_192;
+
+impl Audio {
+    /// As it may be stored: at an address of the web that is not too long, and without a login.
+    pub(crate) fn checked(self) -> Option<Audio> {
+        let url = without_login(self.url);
+        let is_kept = is_web(&url) && url.as_str().len() <= MAX_AUDIO;
+        is_kept.then_some(Audio { url, ..self })
+    }
+
+    /// Whether a link is only the address of the episode, in any spelling.
+    pub fn is_at(&self, link: &Url) -> bool {
+        is_spelling_of(link, &self.url)
+    }
+}
+
+/// Without the address: see `url`.
+impl fmt::Debug for Audio {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_struct("Audio")
+            .field("seconds", &self.seconds)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

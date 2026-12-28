@@ -623,6 +623,7 @@ mod tests {
                 lacks_pictures: false,
                 discussion: None,
                 points: None,
+                audio: None,
                 origin: None,
             });
             let saved = store.save_items(items.collect(), None).unwrap();
