@@ -12,7 +12,6 @@ use common::{TestStore, item, url};
 use feedstone_core::blocks::{Block, BlockKind, Inline, plain_text};
 use feedstone_core::extract::metadata::Origin;
 use feedstone_core::fetch::{Fetcher, Response};
-use feedstone_core::home::Page;
 use feedstone_core::pipeline::{Pace, Refresher, Which, load_full, subscribe};
 use feedstone_core::search::Query;
 use feedstone_core::settings::{Interval, ReadingLanguage, Settings, in_use};
@@ -20,8 +19,8 @@ use feedstone_core::sources::{
     CONTRACT_VERSION, ParsedFeed, Resolution, Source, SourceError, Sources, looks_private,
 };
 use feedstone_core::store::{
-    Added, ArticleSource, FeedOptions, FetchState, ListId, NewFeed, NewItem, Node, Outline, Saved,
-    Store, StoreError,
+    ArticleSource, FeedOptions, FetchState, NewFeed, NewItem, Node, Outline, Saved, Store,
+    StoreError,
 };
 use jiff::civil::date;
 use jiff::{SignedDuration, Timestamp};
@@ -298,14 +297,15 @@ fn a_restored_feed_has_its_choices_and_one_added_again_starts_anew() {
     t.store.remove_feed(feed).unwrap();
     assert_eq!(t.store.tree().unwrap(), []);
     t.feed("a");
-    let nothing = FeedOptions {
-        private: false,
+    // Only this stays, or an export would show its address to others.
+    let only_private = FeedOptions {
+        private: true,
         full_page: false,
         no_pages: false,
         allowed_host: None,
         interval: None,
     };
-    assert_eq!(t.options(feed), nothing);
+    assert_eq!(t.options(feed), only_private);
     let info = t.info(feed);
     assert_eq!((&*info.title, info.named), ("a", false));
     // Its old places are gone. Without one, it is shown with its own ID.
@@ -549,35 +549,6 @@ fn unread_articles_are_counted_for_each_feed() {
 }
 
 // What later tasks fill. Whoever fills it removes the test of their task.
-
-#[test]
-fn until_task_9_there_are_no_folders_and_lists() {
-    let t = TestStore::new();
-    let (first, second) = (t.feed("b"), t.feed("a"));
-    t.created(item(first, "one"));
-    let node = |feed_id| Node::Feed {
-        id: feed_id,
-        feed_id,
-    };
-    assert_eq!(t.store.tree().unwrap(), [node(first), node(second)]);
-    let not_found = |result: Result<(), StoreError>| {
-        assert!(matches!(result, Err(StoreError::NotFound)), "{result:?}");
-    };
-    not_found(t.store.add_outlines(&[]).map(|_: Added| ()));
-    not_found(t.store.create_folder(None, "F").map(|_| ()));
-    not_found(t.store.rename_folder(first, "F"));
-    not_found(t.store.move_node(first, None, None));
-    not_found(t.store.remove_place(first));
-    not_found(t.store.remove_folder(first).map(|_| ()));
-    assert_eq!(t.store.export(true).unwrap(), (vec![], 0));
-    let list = ListId::Feed(first);
-    assert_eq!(t.store.articles_in(list, None).unwrap(), Page::default());
-    let (at, count) = t.store.done_all(list).unwrap();
-    assert_eq!(count, 0);
-    t.store.undo_done_all(at).unwrap();
-    let unread = t.store.unread().unwrap();
-    assert_eq!((unread.folders.len(), unread.unchecked), (0, 0));
-}
 
 #[test]
 fn an_outline_never_prints_an_address() {
@@ -953,6 +924,10 @@ fn an_address_that_holds_a_secret_looks_private() {
         "https://a.example/feed/private/x",
         "https://a.example/feed/a1b2c3d4e5f6a7b8c9d0",
         "https://a.example/a1b2c3d4e5f6a7b8c9d0.rss",
+        "https://a.example/channel/UCabcdefghij1234567890ab",
+        "https://www.youtube.com/channel/a1b2c3d4e5f6a7b8c9d0a1b2",
+        "https://www.youtube.com/other/UCabcdefghij1234567890ab",
+        "https://www.youtube.com/channel/UCabcdefghij1234567890ab?token=x",
     ] {
         assert!(looks_private(&url(link)), "{link}");
     }
@@ -961,6 +936,8 @@ fn an_address_that_holds_a_secret_looks_private() {
         "https://blog.example/2026/12/a-long-title-with-many-words",
         "https://blog.example/2026/12/a-long-title-with-2026-and-more-words",
         "https://www.youtube.com/feeds/videos.xml?channel_id=UCabcdefghij1234567890ab",
+        "https://www.youtube.com/channel/UCabcdefghij1234567890ab",
+        "https://youtube.com/channel/UCabcdefghij1234567890ab/videos",
         "https://blog.example/feed?token=",
         "https://blog.example/feed?author=5&keyword=x",
         "https://blog.example/averyveryverylongwordindeed",

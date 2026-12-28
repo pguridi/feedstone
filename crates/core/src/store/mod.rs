@@ -5,6 +5,7 @@ mod articles;
 mod counts;
 mod feeds;
 mod folders;
+mod forest;
 mod home;
 mod images;
 mod lists;
@@ -38,6 +39,7 @@ pub use articles::{
     normalize_link,
 };
 pub use counts::Unread;
+pub(crate) use feeds::shown_site;
 pub use feeds::{Feed, FeedError, FeedInfo, FeedOptions, FetchState};
 pub use folders::{Added, NewFeed, Node, Outline, RemovedFolder};
 pub use lists::ListId;
@@ -83,7 +85,7 @@ fn to_sql_error(error: serde_json::Error) -> rusqlite::Error {
 /// How many rows a list left out because they are damaged.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Skipped {
-    /// By the last call of `latest`, `home`, `more_priority` or `saved`.
+    /// By the last call of `latest`, `home`, `more_priority`, `saved` or `articles_in`.
     pub articles: usize,
     /// By the last call of `feeds` or `feed_infos`.
     pub feeds: usize,

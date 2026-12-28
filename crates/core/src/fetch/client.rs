@@ -16,7 +16,7 @@ use reqwest::header::{
 use reqwest::{Client, ClientBuilder, redirect};
 use url::{Host, Url};
 
-use super::{FetchError, Request, Response, is_public, is_web};
+use super::{FetchError, Request, Response, is_private_ip, is_public, is_web};
 
 const USER_AGENT: &str = "feedstone/0.1";
 /// For the whole fetch: every redirect, and reading the body.
@@ -105,8 +105,7 @@ impl Fetcher {
                 let found = tokio::time::timeout(self.timeout, found).await;
                 only_public(found.ok()?.ok()?).is_err()
             }
-            Host::Ipv4(ip) => !is_public(ip.into()),
-            Host::Ipv6(ip) => !is_public(ip.into()),
+            ip => is_private_ip(&ip),
         };
         let place = (url.host_str()?.to_owned(), url.port_or_known_default()?);
         is_private.then_some(place)
@@ -159,9 +158,8 @@ impl Fetcher {
             return Err(FetchError::BadScheme);
         }
         match url.host() {
-            Some(Host::Domain(_)) => Ok(&self.public), // checked by PublicOnly
-            Some(Host::Ipv4(ip)) if is_public(ip.into()) => Ok(&self.public),
-            Some(Host::Ipv6(ip)) if is_public(ip.into()) => Ok(&self.public),
+            // What a name leads to is checked by PublicOnly.
+            Some(host) if !is_private_ip(&host) => Ok(&self.public),
             _ => Err(FetchError::BlockedAddress),
         }
     }

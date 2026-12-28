@@ -6,6 +6,8 @@ Use these words in code, docs and the interface.
 |---|---|
 | Source | Where items come from: a feed, channel, podcast or account |
 | Plugin | An add-on written by someone else that uses the same contract as built-in sources |
+| Folder | Holds feeds and other folders, up to 32 levels |
+| Place | Where a feed stands: in a folder or at the top level. A feed can have several |
 | Item | One entry in one source |
 | Article | What the user sees. Several items linking to the same page merge into one article |
 | Block | One typed piece of an article, such as a paragraph or image |

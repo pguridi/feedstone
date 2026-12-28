@@ -12,15 +12,15 @@ use rusqlite::{
 use url::Url;
 use uuid::Uuid;
 
+use super::address::is_followed;
 use super::{
     Id, Link, Store, StoreError, Time, collect_readable, is_spelling_of, not_found, or_missing,
     readable, search,
 };
+use crate::extract::metadata::{page_key, without_login};
+use crate::opml::clean_name;
 use crate::settings::{Interval, in_use};
 use crate::sources::looks_private;
-
-/// The longest name of a feed, in characters.
-const MAX_NAME: usize = 500;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Feed {
@@ -132,9 +132,10 @@ pub struct FetchState {
 
 impl Store {
     /// Subscribes to a feed. One with the same address is kept, with the new title and site. One
-    /// that was removed starts anew: only `restore_feed` keeps its places and what was chosen for it.
+    /// that was removed starts anew, but private if it was: only `restore_feed` keeps its places and
+    /// all that was chosen for it.
     pub fn add_feed(&self, url: &Url, title: &str, site: Option<&Url>) -> Result<Uuid, StoreError> {
-        let site = site.filter(|site| !is_spelling_of(site, url));
+        let site = site.and_then(|site| shown_site(site, url));
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let known: Option<Id> = tx
@@ -153,7 +154,7 @@ impl Store {
                 Id(Uuid::now_v7()),
                 url.as_str(),
                 title,
-                site.map(Url::as_str)
+                site.as_ref().map(Url::as_str)
             ],
             |row| row.get(0),
         )?;
@@ -172,11 +173,11 @@ impl Store {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let own = address(&tx, id)?;
-        let is_own = |site: &&Url| own.as_ref().is_some_and(|own| is_spelling_of(site, own));
-        let site = site.filter(|site| !is_own(site));
+        let site = site.zip(own);
+        let site = site.and_then(|(site, own)| shown_site(site, &own));
         let filled = tx.execute(
             "UPDATE feed SET title = ?2, site = ?3 WHERE id = ?1 AND title = '' AND ?2 <> ''",
-            params![Id(id), title, site.map(Url::as_str)],
+            params![Id(id), title, site.as_ref().map(Url::as_str)],
         )?;
         if filled > 0 {
             search::renamed(&tx, id)?;
@@ -221,12 +222,7 @@ impl Store {
 
     /// Calls a feed by a name. `None` or an empty one is the feed's own title.
     pub fn set_feed_name(&self, id: Uuid, name: Option<&str>) -> Result<(), StoreError> {
-        let name: String = name
-            .unwrap_or_default()
-            .trim()
-            .chars()
-            .take(MAX_NAME)
-            .collect();
+        let name = chosen_name(name.unwrap_or_default());
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let before = title_of(&tx, id).optional()?;
@@ -244,14 +240,30 @@ impl Store {
         Ok(())
     }
 
-    /// A private feed is left out of exports.
+    /// A private feed is left out of exports. That one is not private also holds for the removed
+    /// feeds with another spelling of its address: they would keep it out, and nobody sees them.
     pub fn set_feed_private(&self, id: Uuid, private: bool) -> Result<(), StoreError> {
-        self.change_subscription(
-            "UPDATE subscription SET
-                 private = ?3, updated_at = ?2, device_id = (SELECT id FROM device)
-             WHERE feed_id = ?1 AND deleted_at IS NULL",
-            params![Id(id), Time(Timestamp::now()), private],
-        )
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !is_followed(&tx, id)? {
+            return Err(StoreError::NotFound);
+        }
+        let mut feeds = match private {
+            true => vec![],
+            false => removed_spellings(&tx, id)?,
+        };
+        feeds.push(id);
+        let now = Time(Timestamp::now());
+        for feed in feeds {
+            tx.execute(
+                "UPDATE subscription SET
+                     private = ?3, updated_at = ?2, device_id = (SELECT id FROM device)
+                 WHERE feed_id = ?1",
+                params![Id(feed), now, private],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn set_feed_full_page(&self, id: Uuid, full_page: bool) -> Result<(), StoreError> {
@@ -345,7 +357,7 @@ impl Store {
                 title: name.unwrap_or_else(|| own_title.clone()),
                 own_title,
                 // Not needed to show the feed, so a damaged one counts as none.
-                site: or_missing(row, "site")?.map(|Link(link)| link),
+                site: or_missing(row, "site")?.and_then(|Link(site)| shown_site(&site, &feed.url)),
                 important: row.get("important")?,
                 private: is_private(row, &feed.url)?,
                 full_page: row.get("full_page")?,
@@ -416,7 +428,8 @@ impl Store {
 }
 
 /// Subscribes to a stored feed. One that was removed starts anew, without its places and what was
-/// chosen for it. One that is present stays as it is, and the answer is false.
+/// chosen for it. Only a private one stays private, or an export would show it to others without a
+/// word. One that is present stays as it is, and the answer is false.
 pub(super) fn start_subscription(tx: &Transaction, feed: Uuid) -> rusqlite::Result<bool> {
     let now = Time(Timestamp::now());
     let starts = tx.execute(
@@ -428,7 +441,7 @@ pub(super) fn start_subscription(tx: &Transaction, feed: Uuid) -> rusqlite::Resu
              device_id = excluded.device_id,
              deleted_at = NULL,
              important = 0,
-             private = NULL,
+             private = nullif(private, 0),
              full_page = 0,
              name = NULL,
              check_interval = NULL
@@ -447,6 +460,21 @@ pub(super) fn start_subscription(tx: &Transaction, feed: Uuid) -> rusqlite::Resu
     Ok(starts > 0)
 }
 
+/// The removed feeds that keep this one out of an export: see `private_page`.
+fn removed_spellings(conn: &Connection, feed: Uuid) -> rusqlite::Result<Vec<Uuid>> {
+    let own = address(conn, feed)?.map(|url| page_key(&url));
+    let mut statement = conn.prepare_cached(
+        "SELECT feed.id, url, private FROM feed JOIN subscription ON feed_id = feed.id
+         WHERE deleted_at IS NOT NULL",
+    )?;
+    let removed = statement.query_map([], |row| {
+        let (Id(id), Link(url)) = (row.get(0)?, row.get(1)?);
+        let page = private_page(row, &url)?;
+        Ok((page.is_some() && page == own).then_some(id))
+    })?;
+    Ok(collect_readable(removed)?.0.into_iter().flatten().collect())
+}
+
 /// `Store::change_subscription` for code that has the connection already.
 pub(super) fn change_subscription(
     conn: &Connection,
@@ -457,6 +485,20 @@ pub(super) fn change_subscription(
         0 => Err(StoreError::NotFound),
         _ => Ok(()),
     }
+}
+
+/// The site of a feed as it is stored and shown, without its login and the part after `#`, which can
+/// be a token. Also for one that is stored, because older versions of the app kept all. `None` for one that is only an
+/// address of the feed itself, or may hold a secret.
+pub(crate) fn shown_site(site: &Url, feed: &Url) -> Option<Url> {
+    let mut site = without_login(site.clone());
+    site.set_fragment(None);
+    (!is_spelling_of(&site, feed) && !looks_private(&site)).then_some(site)
+}
+
+/// A name that the user gives a feed or a folder, as it can stand in a file. It can be empty.
+pub(super) fn chosen_name(name: &str) -> String {
+    clean_name(name.trim()).trim().to_owned()
 }
 
 /// The address of a feed, or `None` when it is damaged or unknown.
@@ -499,8 +541,16 @@ pub(super) fn title_of(conn: &Connection, id: Uuid) -> rusqlite::Result<String> 
 }
 
 /// From the column `private`, which is null until the user decides.
-fn is_private(row: &Row, url: &Url) -> rusqlite::Result<bool> {
+pub(super) fn is_private(row: &Row, url: &Url) -> rusqlite::Result<bool> {
     Ok(or_missing(row, "private")?.unwrap_or_else(|| looks_private(url)))
+}
+
+/// The `page_key` that a private feed keeps out of exports, whichever feed has it. `None` for one that
+/// is not private, and for one that is so only by the login in its address, without a mark: a file
+/// could otherwise keep out a feed that has the same address without it.
+pub(super) fn private_page(row: &Row, url: &Url) -> rusqlite::Result<Option<String>> {
+    let is_private = is_private(row, &without_login(url.clone()))?;
+    Ok(is_private.then(|| page_key(url)))
 }
 
 /// From the column `interval_s`. A damaged one is measured again.

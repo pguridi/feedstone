@@ -3,11 +3,12 @@
 use std::collections::{HashMap, HashSet};
 
 use jiff::Timestamp;
-use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use url::Url;
 use uuid::Uuid;
 
 use super::feeds::address;
+use super::position::between;
 use super::{Id, Store, StoreError, Time, collect_readable, merge, or_missing, search};
 use crate::fetch::is_web;
 
@@ -95,9 +96,9 @@ pub(crate) fn is_spelling_of(link: &Url, feed: &Url) -> bool {
     same_server && same_path(link, feed) && link.query() == feed.query()
 }
 
-pub(super) fn is_followed(tx: &Transaction, feed: Uuid) -> rusqlite::Result<bool> {
+pub(super) fn is_followed(conn: &Connection, feed: Uuid) -> rusqlite::Result<bool> {
     let sql = "SELECT 1 FROM subscription WHERE feed_id = ?1 AND deleted_at IS NULL";
-    tx.prepare_cached(sql)?.exists([Id(feed)])
+    conn.prepare_cached(sql)?.exists([Id(feed)])
 }
 
 fn set_address(tx: &Transaction, feed: Uuid, url: &str) -> rusqlite::Result<usize> {
@@ -335,19 +336,22 @@ fn move_places(tx: &Transaction, feed: Uuid, other: Uuid, now: &Time) -> rusqlit
         WHERE feed_id = ?1 AND folder_id IS NULL AND deleted_at IS NULL";
     if is_one_implicit && !tx.prepare_cached(sql)?.exists([Id(other)])? {
         // Its ID is that of the feed, as the list of folders shows such a place, unless that one was
-        // moved elsewhere. A longer text comes after its start, so this is after the last one. SQLite
-        // needs the `WHERE` to read what follows it. Task 9 brings `position::between` for this.
-        tx.execute(
-            "INSERT INTO folder_feed (id, folder_id, feed_id, position, updated_at, device_id)
-             SELECT
-                 iif(EXISTS (SELECT 1 FROM folder_feed WHERE id = ?2 AND deleted_at IS NULL), ?1, ?2),
-                 NULL, ?2, ifnull(max(position), '') || 'V', ?3, (SELECT id FROM device)
-             FROM (
+        // moved elsewhere.
+        let last: Option<String> = tx.query_row(
+            "SELECT max(position) FROM (
                  SELECT position FROM folder_feed WHERE folder_id IS NULL AND deleted_at IS NULL
                  UNION ALL
                  SELECT position FROM folder WHERE parent_id IS NULL AND deleted_at IS NULL
+             )",
+            [],
+            |row| or_missing(row, 0),
+        )?;
+        tx.execute(
+            "INSERT INTO folder_feed (id, folder_id, feed_id, position, updated_at, device_id)
+             VALUES (
+                 iif(EXISTS (SELECT 1 FROM folder_feed WHERE id = ?2 AND deleted_at IS NULL), ?1, ?2),
+                 NULL, ?2, ?4, ?3, (SELECT id FROM device)
              )
-             WHERE true
              ON CONFLICT (id) DO UPDATE SET
                  folder_id = NULL,
                  feed_id = excluded.feed_id,
@@ -355,7 +359,7 @@ fn move_places(tx: &Transaction, feed: Uuid, other: Uuid, now: &Time) -> rusqlit
                  updated_at = excluded.updated_at,
                  device_id = excluded.device_id,
                  deleted_at = NULL",
-            params![Id(Uuid::now_v7()), Id(other), now],
+            params![Id(Uuid::now_v7()), Id(other), now, between(last.as_deref(), None)],
         )?;
     }
     Ok(())

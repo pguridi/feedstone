@@ -2,12 +2,24 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+use url::Host;
+
 /// Whether an address belongs to the public internet, and not to this computer, the home network
 /// or a range with a special purpose.
 pub fn is_public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => is_public_v4(ip),
         IpAddr::V6(ip) => is_public_v6(ip),
+    }
+}
+
+/// Whether an address in a link is an IP address that is not public. A name can still lead to one,
+/// which only DNS can tell.
+pub(crate) fn is_private_ip(host: &Host<&str>) -> bool {
+    match *host {
+        Host::Domain(_) => false,
+        Host::Ipv4(ip) => !is_public(ip.into()),
+        Host::Ipv6(ip) => !is_public(ip.into()),
     }
 }
 

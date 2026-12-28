@@ -339,6 +339,7 @@ mod tests {
     use super::super::TestStore;
     use super::*;
     use crate::settings::{Interval, Settings};
+    use crate::store::ListId;
 
     /// How many steps of SQLite are counted at once.
     const STEPS: u64 = 100;
@@ -390,10 +391,10 @@ mod tests {
             TAKEN.fetch_add(STEPS, Ordering::Relaxed);
             false
         };
-        store
-            .conn()
-            .progress_handler(STEPS as i32, Some(counting))
-            .unwrap();
+        // `unread` has a connection of its own.
+        for mut conn in [store.conn(), store.counts()] {
+            conn.progress_handler(STEPS as i32, Some(counting)).unwrap();
+        }
         let measure = |what: &str, limit: u64, load: &dyn Fn()| {
             let before = TAKEN.load(Ordering::Relaxed);
             let start = Instant::now();
@@ -417,7 +418,25 @@ mod tests {
         );
         measure("all picked before", 6_450_000, &home);
         measure("nothing saved", 1_000, &|| drop(store.saved(None).unwrap()));
-        measure("unread", 3_300_000, &|| drop(store.unread().unwrap()));
+        let list = |what: &str, limit: u64, list: ListId| {
+            measure(what, limit, &|| {
+                drop(store.articles_in(list, None).unwrap())
+            });
+        };
+        let folder_with = |count: u32| {
+            let folder = store.create_folder(None, "Folder").unwrap();
+            let places = "INSERT INTO folder_feed
+                    (id, folder_id, feed_id, position, updated_at, device_id)
+                SELECT randomblob(16), ?1, id, 'V', '', x'' FROM feed WHERE rowid <= ?2";
+            let conn = store.conn();
+            conn.execute(places, params![Id(folder), count]).unwrap();
+            ListId::Folder(folder)
+        };
+        let (some, all) = (folder_with(50), folder_with(1_000));
+        list("list of one feed", 200_000, ListId::Feed(first));
+        list("list of 50 feeds", 745_000, some);
+        list("list of all feeds", 790_000, all);
+        measure("unread", 2_350_000, &|| drop(store.unread().unwrap()));
         measure("feeds", 33_000, &|| drop(store.feed_infos().unwrap()));
         measure("settings", 1_000, &|| {
             let changed = Settings {
@@ -436,5 +455,6 @@ mod tests {
              SELECT randomblob(16), id, '', '', x'' FROM article WHERE rowid = 1",
         );
         measure("everything done", 3_250_000, &home);
+        list("list with everything done", 2_325_000, all);
     }
 }

@@ -213,6 +213,8 @@ pub fn looks_private(url: &Url) -> bool {
             && part.contains(|c: char| c.is_ascii_alphabetic())
             && part.contains(|c: char| c.is_ascii_digit())
     };
+    let channel = youtube_channel(url);
+    let is_token = |part: &str| is_token(part) && Some(part) != channel;
     let mut parts = url.path_segments().into_iter().flatten();
     !url.username().is_empty()
         || url.password().is_some()
@@ -220,6 +222,15 @@ pub fn looks_private(url: &Url) -> bool {
             .query_pairs()
             .any(|(name, value)| !value.is_empty() && is_secret(&name))
         || parts.any(|part| part.eq_ignore_ascii_case("private") || is_token(part))
+}
+
+/// The ID in the address of a channel, which anybody may see though it looks like a token.
+fn youtube_channel(url: &Url) -> Option<&str> {
+    let is_youtube = matches!(url.host_str()?, "youtube.com" | "www.youtube.com");
+    let mut parts = url.path_segments()?;
+    let id = parts.next().filter(|part| *part == "channel" && is_youtube);
+    let id = id.and_then(|_| parts.next())?;
+    (id.len() == 24 && id.starts_with("UC")).then_some(id)
 }
 
 /// What a source read. All of it is outside content.

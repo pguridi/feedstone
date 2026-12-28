@@ -654,7 +654,7 @@ pub(crate) fn same_page(a: &Url, b: &Url) -> bool {
 
 /// Equal for two links to the same page, ignoring the scheme, `www.`, a last slash, the fragment
 /// and tracking parameters.
-fn page_key(url: &Url) -> String {
+pub(crate) fn page_key(url: &Url) -> String {
     let url = without_tracking(url);
     let path = url.path().trim_end_matches('/');
     // Medium's way to tell that a reader came from its feed, also on domains of its publications.

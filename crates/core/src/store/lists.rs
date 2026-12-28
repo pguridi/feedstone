@@ -1,10 +1,22 @@
 //! The list of a folder or a feed.
 
-use jiff::Timestamp;
+use std::collections::HashSet;
+use std::sync::atomic::Ordering;
+
+use jiff::{SignedDuration, Timestamp};
+use rusqlite::{Connection, TransactionBehavior, params};
 use uuid::Uuid;
 
-use super::{Store, StoreError};
-use crate::home::{Cursor, Page};
+use super::address::is_followed;
+use super::articles::{ArticleSummary, List, cards, feeds_of};
+use super::forest::Forest;
+use super::home::{start_date, start_id};
+use super::{Id, Json, Store, StoreError, Time, readable};
+use crate::home::{Cursor, PAGE, Page};
+
+/// How many articles that are not done are looked at before the feeds are. Nearly every list fills its
+/// page from these.
+const WALK: usize = 2_000;
 
 /// What a list shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -15,18 +27,209 @@ pub enum ListId {
 }
 
 impl Store {
-    /// One page of a list, newest first and without what is done.
-    pub fn articles_in(&self, _list: ListId, _cursor: Option<Cursor>) -> Result<Page, StoreError> {
-        Ok(Page::default())
+    /// One page of a list, newest first and without what is done. Damaged articles are left out, so it
+    /// may have fewer than `PAGE` and still a next page: see `skipped`.
+    pub fn articles_in(&self, list: ListId, cursor: Option<Cursor>) -> Result<Page, StoreError> {
+        let conn = self.conn();
+        let feeds = feeds_in(&conn, list)?;
+        // The extra one tells that there is a next page.
+        let most = PAGE as usize + 1;
+        let mut found = match walk(&conn, &feeds, cursor, most)? {
+            Some(found) => found,
+            None => from_feeds(&conn, &feeds, cursor, most)?,
+        };
+        let has_next = found.len() == most;
+        found.truncate(PAGE as usize);
+        let next = found.last().filter(|_| has_next).copied();
+        let (items, skipped) = cards_of(&conn, &found)?;
+        self.skipped_articles.store(skipped, Ordering::Relaxed);
+        Ok(Page { items, next })
     }
 
     /// Marks all that is in a list as done at one moment, which `undo_done_all` takes back. Also tells
     /// how many articles that were.
-    pub fn done_all(&self, _list: ListId) -> Result<(Timestamp, u32), StoreError> {
-        Ok((Timestamp::now(), 0))
+    pub fn done_all(&self, list: ListId) -> Result<(Timestamp, u32), StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let found = from_feeds(&tx, &feeds_in(&tx, list)?, None, usize::MAX)?;
+        // Not what is too damaged to be shown: nobody finished that.
+        let found = cards_of(&tx, &found)?.0;
+        let at = unused_moment(&tx, Timestamp::now())?;
+        for article in &found {
+            // As in `change_state`: a state that was deleted starts empty.
+            tx.prepare_cached(
+                "INSERT INTO item_state (id, article_id, done_at, updated_at, device_id)
+                 VALUES (?1, ?2, ?3, ?3, (SELECT id FROM device))
+                 ON CONFLICT (article_id) DO UPDATE SET
+                     read_at = iif(deleted_at IS NULL, read_at, NULL),
+                     saved_at = iif(deleted_at IS NULL, saved_at, NULL),
+                     is_old = is_old AND deleted_at IS NULL,
+                     done_at = excluded.done_at,
+                     updated_at = excluded.updated_at,
+                     device_id = excluded.device_id,
+                     deleted_at = NULL",
+            )?
+            .execute(params![Id(Uuid::now_v7()), Id(article.id), Time(at)])?;
+        }
+        tx.commit()?;
+        Ok((at, found.len() as u32))
     }
 
-    pub fn undo_done_all(&self, _at: Timestamp) -> Result<(), StoreError> {
+    /// Takes back what `done_all` did at this moment, except where the user changed it since.
+    pub fn undo_done_all(&self, at: Timestamp) -> Result<(), StoreError> {
+        self.conn().execute(
+            "UPDATE item_state SET
+                 done_at = NULL, updated_at = ?2, device_id = (SELECT id FROM device)
+             WHERE done_at = ?1 AND deleted_at IS NULL",
+            params![Time(at), Time(Timestamp::now())],
+        )?;
         Ok(())
+    }
+}
+
+/// The feeds of a list. A feed that was removed has none.
+fn feeds_in(conn: &Connection, list: ListId) -> Result<HashSet<Uuid>, StoreError> {
+    match list {
+        ListId::Folder(id) => Forest::load(conn)?.feeds_in(id),
+        ListId::Feed(id) if is_followed(conn, id)? => Ok(HashSet::from([id])),
+        ListId::Feed(_) => Err(StoreError::NotFound),
+    }
+}
+
+/// The next articles of these feeds, from the newest ones of all feeds. `None` when those were not
+/// enough to know.
+fn walk(
+    conn: &Connection,
+    feeds: &HashSet<Uuid>,
+    cursor: Option<Cursor>,
+    most: usize,
+) -> rusqlite::Result<Option<Vec<Cursor>>> {
+    let mut statement = conn.prepare_cached(
+        "SELECT sort_date, id FROM article
+         WHERE lead_id IS NULL AND (sort_date, id) < (coalesce(?1, x''), coalesce(?2, x''))
+             AND NOT EXISTS (
+                 SELECT 1 FROM item_state
+                 WHERE article_id = article.id AND done_at IS NOT NULL AND deleted_at IS NULL
+             )
+         ORDER BY sort_date DESC, id DESC",
+    )?;
+    let mut rows = statement.query(params![start_date(cursor), start_id(cursor)])?;
+    let mut found = vec![];
+    for _ in 0..WALK {
+        let Some(row) = rows.next()? else {
+            return Ok(Some(found));
+        };
+        let Some(place) = place(row)? else { continue };
+        if feeds_of(conn, place.id)?
+            .iter()
+            .any(|feed| feeds.contains(feed))
+        {
+            found.push(place);
+            if found.len() == most {
+                return Ok(Some(found));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The next articles of these feeds, from all that the feeds have. One query together with the cards
+/// would take many times as long.
+fn from_feeds(
+    conn: &Connection,
+    feeds: &HashSet<Uuid>,
+    cursor: Option<Cursor>,
+    most: usize,
+) -> rusqlite::Result<Vec<Cursor>> {
+    // `CROSS JOIN` keeps SQLite from reading every article there is.
+    let mut statement = conn.prepare_cached(
+        "SELECT sort_date, id FROM article
+         WHERE id IN (
+                 SELECT ifnull(member.lead_id, member.id)
+                 FROM json_each(?3) AS feed
+                 CROSS JOIN item ON item.feed_id = unhex(feed.value)
+                 CROSS JOIN article AS member ON member.id = item.article_id
+             )
+             AND (sort_date, id) < (coalesce(?1, x''), coalesce(?2, x''))
+             AND NOT EXISTS (
+                 SELECT 1 FROM item_state
+                 WHERE article_id = article.id AND done_at IS NOT NULL AND deleted_at IS NULL
+             )
+         ORDER BY sort_date DESC, id DESC",
+    )?;
+    let feeds: Vec<_> = feeds.iter().map(|feed| feed.simple().to_string()).collect();
+    let mut rows = statement.query(params![start_date(cursor), start_id(cursor), Json(feeds)])?;
+    let mut found = vec![];
+    while found.len() < most
+        && let Some(row) = rows.next()?
+    {
+        found.extend(place(row)?);
+    }
+    Ok(found)
+}
+
+/// What a list shows of these articles, and how many are too damaged for that. Without the columns of
+/// the view that only Home needs, which take long for many.
+fn cards_of(conn: &Connection, found: &[Cursor]) -> rusqlite::Result<(Vec<ArticleSummary>, usize)> {
+    let ids = found.iter().map(|place| place.id.simple().to_string());
+    cards(
+        conn,
+        "SELECT id, title, site, author, sort_date, read, saved, done FROM article_card
+         WHERE id IN (SELECT unhex(value) FROM json_each(?1))
+         ORDER BY sort_date DESC, id DESC",
+        [Json(ids.collect::<Vec<_>>())],
+        u32::MAX,
+        List::Other,
+    )
+}
+
+/// The place of an article in a list. One with a damaged date has none.
+fn place(row: &rusqlite::Row) -> rusqlite::Result<Option<Cursor>> {
+    readable(row.get(0).and_then(|Time(sort_date)| {
+        let Id(id) = row.get(1)?;
+        Ok(Cursor { sort_date, id })
+    }))
+}
+
+/// About `now`, but no moment at which anything else was done or will be: clocks stand still for up to
+/// 16 ms, and count in steps of 100 ns or more on Windows and macOS.
+fn unused_moment(conn: &Connection, now: Timestamp) -> rusqlite::Result<Timestamp> {
+    let step = SignedDuration::from_nanos(1);
+    let mut at = now - SignedDuration::from_nanos((now.subsec_nanosecond() % 1_000).into()) + step;
+    let mut statement = conn.prepare_cached("SELECT 1 FROM item_state WHERE done_at = ?1")?;
+    while statement.exists([Time(at)])? {
+        at += step;
+    }
+    Ok(at)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::TestStore;
+    use super::*;
+
+    /// The clock of a Mac is too fine to give the same moment twice, so it stands still here.
+    #[test]
+    fn a_moment_is_used_once() {
+        let store = TestStore::new();
+        let conn = store.conn();
+        conn.pragma_update(None, "foreign_keys", false).unwrap();
+        for now in [
+            "2026-12-28T10:00:00.1234567Z",
+            "2026-12-28T10:00:00.123456Z",
+        ] {
+            let now = now.parse().unwrap();
+            let moments = [(); 3].map(|()| {
+                let at = unused_moment(&conn, now).unwrap();
+                let sql = "INSERT INTO item_state (id, article_id, done_at, updated_at, device_id)
+                    VALUES (?1, ?1, ?2, ?2, x'')";
+                conn.execute(sql, params![Id(Uuid::now_v7()), Time(at)])
+                    .unwrap();
+                at.subsec_nanosecond()
+            });
+            let first = moments[0];
+            assert!(first > 123_456_000 && first < 123_456_010, "{first}");
+            assert_eq!(moments, [first, first + 1, first + 2]);
+        }
     }
 }

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use feedstone_core::blocks::{Block, BlockKind, Inline, plain_text};
 use feedstone_core::extract::metadata::{Metadata, Origin, Sourced};
-use feedstone_core::store::{FeedInfo, FeedVersion, NewItem, NewPage, Saved, Store};
+use feedstone_core::store::{FeedInfo, FeedVersion, NewItem, NewPage, Saved, Store, StoreError};
 use rusqlite::Connection;
 use url::Url;
 use uuid::Uuid;
@@ -25,6 +25,7 @@ impl TestStore {
     }
 
     /// Opens the same file again, as after a restart.
+    #[allow(dead_code, reason = "not every test uses it")]
     pub fn reopened(&self) -> Store {
         Store::open(&self.folder.join("test.db")).unwrap()
     }
@@ -55,6 +56,7 @@ impl TestStore {
     }
 
     /// A feed from before the app stored when each was added, so that none of its articles is old.
+    #[allow(dead_code, reason = "not every test uses it")]
     pub fn feed(&self, name: &str) -> Uuid {
         let feed = self.new_feed(name);
         self.never_added(feed);
@@ -67,6 +69,7 @@ impl TestStore {
         self.store.add_feed(&link, name, None).unwrap()
     }
 
+    #[allow(dead_code, reason = "not every test uses it")]
     pub fn never_added(&self, feed: Uuid) {
         let sql = "UPDATE subscription SET added_at = NULL WHERE feed_id = ?1";
         self.sql().execute(sql, [feed.as_bytes()]).unwrap();
@@ -136,6 +139,11 @@ impl Drop for TestStore {
         // Windows refuses while the database is open; the system cleans up its temporary folder.
         let _ = fs::remove_dir_all(&self.folder);
     }
+}
+
+#[allow(dead_code, reason = "not every test uses it")]
+pub fn is_not_found<T: std::fmt::Debug>(result: Result<T, StoreError>) {
+    assert!(matches!(result, Err(StoreError::NotFound)), "{result:?}");
 }
 
 pub fn url(link: &str) -> Url {
