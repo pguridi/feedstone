@@ -1,4 +1,4 @@
-//! Brings many feeds at once, from a file or the starter lists, and writes them to a file.
+//! Brings many feeds at once, from a file or the catalogue, and writes them to a file.
 
 use std::{
     fs::{self, File, OpenOptions},
@@ -9,8 +9,6 @@ use std::{
 
 use feedstone_core::{
     opml::{self, MAX_FILE},
-    settings::ReadingLanguage,
-    starter::{TOPICS, starter_feeds},
     store::{Added, NewFeed, Outline},
 };
 use tauri::async_runtime::{spawn, spawn_blocking};
@@ -18,7 +16,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::{
-    api::{ErrorCode, ExportReport, ImportReport, StarterFeed, StarterTopic},
+    api::{ErrorCode, ExportReport, ImportReport},
     backend::Backend,
     dialogs::{Patient, Question},
     refresh::Which,
@@ -86,16 +84,6 @@ impl Backend {
         .await
     }
 
-    /// Adds the starter feeds of these topics and languages at the top level, and tells how many are
-    /// new.
-    pub fn add_starter(
-        self: &Arc<Self>,
-        topics: &[String],
-        languages: &[ReadingLanguage],
-    ) -> Result<u32, ErrorCode> {
-        Ok(self.add_all(&chosen(topics, languages))?.added)
-    }
-
     /// Follows all of these at once, and fetches the new ones in the background.
     pub fn add_all(self: &Arc<Self>, outlines: &[Outline]) -> Result<Added, ErrorCode> {
         let added = self.change(|store| store.add_outlines(outlines))?;
@@ -104,34 +92,6 @@ impl Backend {
         spawn(async move { this.refresh(Which::Due).await });
         Ok(added)
     }
-}
-
-/// The topics that have feeds, in their order.
-pub fn starter_topics() -> Vec<StarterTopic> {
-    let feeds_of = |topic| {
-        let feeds = starter_feeds()
-            .iter()
-            .filter(move |feed| feed.topic == topic);
-        feeds.map(|feed| StarterFeed {
-            title: feed.title.into(),
-            language: feed.language,
-        })
-    };
-    let topics = TOPICS.map(|topic| StarterTopic {
-        id: topic.into(),
-        feeds: feeds_of(topic).collect(),
-    });
-    let topics = topics.into_iter();
-    topics.filter(|topic| !topic.feeds.is_empty()).collect()
-}
-
-fn chosen(topics: &[String], languages: &[ReadingLanguage]) -> Vec<Outline> {
-    starter_feeds()
-        .iter()
-        .filter(|feed| topics.iter().any(|topic| topic == feed.topic))
-        .filter(|feed| languages.contains(&feed.language))
-        .map(|feed| unnamed(&feed.url))
-        .collect()
 }
 
 /// A feed to follow, which has its own title as soon as it was fetched.
@@ -179,29 +139,6 @@ fn write(path: &Path, text: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_starter_lists_are_grouped_by_topic() {
-        let topics = starter_topics();
-        let count: usize = topics.iter().map(|topic| topic.feeds.len()).sum();
-        assert_eq!(count, starter_feeds().len());
-        let ids: Vec<_> = topics.iter().map(|topic| topic.id.as_str()).collect();
-        let known: Vec<_> = TOPICS.into_iter().filter(|id| ids.contains(id)).collect();
-        assert_eq!(ids, known);
-    }
-
-    #[test]
-    fn only_the_chosen_topics_and_languages_are_added() {
-        let first = &starter_feeds()[0];
-        let topics = [first.topic.to_owned(), "nonsense".into()];
-        let expected = starter_feeds()
-            .iter()
-            .filter(|feed| feed.topic == first.topic && feed.language == first.language)
-            .count();
-        assert_eq!(chosen(&topics, &[first.language]).len(), expected);
-        assert!(chosen(&topics, &[]).is_empty());
-        assert!(chosen(&[], &[first.language]).is_empty());
-    }
 
     /// It would wait for ever, and no other dialog could open.
     #[cfg(unix)]

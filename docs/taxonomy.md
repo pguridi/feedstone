@@ -44,15 +44,6 @@ Doubtful cases:
 | Football | `football` is the one with the round ball. The American one is `sports` |
 | Essays on many subjects | `culture` |
 
-## The starter lists
-
-The 8 topics of `starter.rs` keep working. In this list they are:
-
-- `programming`, `ai`, `security`, `linux` and `science`: the same ID, on the first level.
-- `web`: the same ID, below `programming`.
-- `space`: the same ID, below `science`.
-- `tech_news`: `technology`.
-
 ## The topics
 
 In the order in which they are shown. The definitions are in English because the AI and the embedding read them, whatever the language of the article.
