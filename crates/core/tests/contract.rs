@@ -553,14 +553,6 @@ fn unread_articles_are_counted_for_each_feed() {
 // What later tasks fill. Whoever fills it removes the test of their task.
 
 #[test]
-fn until_task_4_an_address_stays() {
-    let t = TestStore::new();
-    let feed = t.feed("a");
-    let other = url("https://a.example/feed/");
-    assert_eq!(t.store.settle_address(feed, &other).unwrap(), feed);
-}
-
-#[test]
 fn until_task_5_no_articles_are_merged() {
     let t = TestStore::new();
     for name in ["a", "b"] {

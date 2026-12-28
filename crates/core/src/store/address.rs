@@ -1,13 +1,154 @@
 //! Two addresses of one feed.
 
+use jiff::Timestamp;
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use url::Url;
 use uuid::Uuid;
 
-use super::{Store, StoreError};
+use super::feeds::{address, start_subscription};
+use super::{Id, Store, StoreError, Time, search};
 
 impl Store {
-    /// The feed answered from another spelling of its address. Gives the feed that has it now.
-    pub fn settle_address(&self, id: Uuid, _answered: &Url) -> Result<Uuid, StoreError> {
-        Ok(id)
+    /// The feed answered from another spelling of its address. Gives the feed that has it now: this
+    /// one, or one that was there already and gets the places of this one, its importance, and its
+    /// name when it has none. That one keeps its own choices, unless the user had removed it.
+    pub fn settle_address(&self, id: Uuid, answered: &Url) -> Result<Uuid, StoreError> {
+        let mut conn = self.conn();
+        // Nearly every feed answers from its own address, so this is asked before a transaction.
+        let Some(url) = spelling(&conn, id, answered)? else {
+            return Ok(id);
+        };
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !is_followed(&tx, id)? {
+            return Ok(id);
+        }
+        let other = tx
+            .query_row(
+                "SELECT id FROM feed WHERE url = ?1",
+                [url.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let settled = match other {
+            Some(Id(other)) => {
+                merge(&tx, id, other)?;
+                other
+            }
+            None => {
+                let sql = "UPDATE feed SET url = ?2 WHERE id = ?1";
+                tx.execute(sql, params![Id(id), url.as_str()])?;
+                id
+            }
+        };
+        tx.commit()?;
+        Ok(settled)
     }
+}
+
+/// The address that a feed should have after this answer, when that is another one.
+fn spelling(conn: &Connection, feed: Uuid, answered: &Url) -> Result<Option<Url>, StoreError> {
+    let url = address(conn, feed)?.ok_or(StoreError::NotFound)?;
+    Ok(other_spelling(&url, answered))
+}
+
+/// The address that answered, with the login of the feed's own, when it is another spelling of it:
+/// they may differ in one last slash, and by https in place of http, with their usual ports. The
+/// site itself redirected from one to the other, so both are the same feed.
+pub(crate) fn other_spelling(feed: &Url, answered: &Url) -> Option<Url> {
+    let is_safer = (feed.scheme(), answered.scheme()) == ("http", "https");
+    // `Url` leaves out a port that is the usual one.
+    let same_server = feed.host() == answered.host()
+        && feed.port() == answered.port()
+        && (feed.scheme() == answered.scheme() || (is_safer && feed.port().is_none()));
+    let (old, new) = (feed.path(), answered.path());
+    let same_path =
+        old == new || old.strip_suffix('/') == Some(new) || new.strip_suffix('/') == Some(old);
+    let same_rest = feed.query() == answered.query() && feed.fragment() == answered.fragment();
+    if !(same_server && same_path && same_rest) {
+        return None;
+    }
+    let mut url = answered.clone();
+    // These fail only for links without a host.
+    let _ = url.set_username(feed.username());
+    let _ = url.set_password(feed.password());
+    (url != *feed).then_some(url)
+}
+
+fn is_followed(tx: &Transaction, feed: Uuid) -> rusqlite::Result<bool> {
+    let sql = "SELECT 1 FROM subscription WHERE feed_id = ?1 AND deleted_at IS NULL";
+    tx.prepare_cached(sql)?.exists([Id(feed)])
+}
+
+/// Gives `other` what `feed` has, and unsubscribes from `feed`. Its articles stay, as after a
+/// removal.
+fn merge(tx: &Transaction, feed: Uuid, other: Uuid) -> Result<(), StoreError> {
+    let now = Time(Timestamp::now());
+    let is_new = start_subscription(tx, other)?;
+    if is_new {
+        tx.execute(
+            "UPDATE subscription SET
+                 (private, full_page, check_interval, added_at) = (
+                     SELECT private, full_page, check_interval, added_at
+                     FROM subscription WHERE feed_id = ?1
+                 )
+             WHERE feed_id = ?2",
+            params![Id(feed), Id(other)],
+        )?;
+    }
+    let is_named = tx.execute(
+        "UPDATE subscription SET
+             name = old.name, updated_at = ?3, device_id = (SELECT id FROM device)
+         FROM (SELECT name FROM subscription WHERE feed_id = ?1) AS old
+         WHERE feed_id = ?2 AND subscription.name IS NULL AND old.name IS NOT NULL",
+        params![Id(feed), Id(other), now],
+    )? > 0;
+    tx.execute(
+        "UPDATE subscription SET
+             important = 1, updated_at = ?3, device_id = (SELECT id FROM device)
+         WHERE feed_id = ?2 AND NOT important
+             AND (SELECT important FROM subscription WHERE feed_id = ?1)",
+        params![Id(feed), Id(other), now],
+    )?;
+    // It is on the same host, so without the permission it could not be reached at all.
+    tx.execute(
+        "INSERT OR IGNORE INTO allowed_host (feed_id, host, port)
+         SELECT ?2, host, port FROM allowed_host WHERE feed_id = ?1",
+        params![Id(feed), Id(other)],
+    )?;
+    move_places(tx, feed, other)?;
+    tx.execute(
+        "UPDATE subscription SET
+             deleted_at = ?2, updated_at = ?2, device_id = (SELECT id FROM device)
+         WHERE feed_id = ?1",
+        params![Id(feed), now],
+    )?;
+    if is_new || is_named {
+        search::renamed(tx, other)?;
+    }
+    Ok(())
+}
+
+/// The new places have IDs of their own, because the old rows stay as deleted ones.
+fn move_places(tx: &Transaction, feed: Uuid, other: Uuid) -> rusqlite::Result<()> {
+    let now = Timestamp::now();
+    let places: Vec<Id> = tx
+        .prepare(
+            "UPDATE folder_feed SET
+                 deleted_at = ?2, updated_at = ?2, device_id = (SELECT id FROM device)
+             WHERE feed_id = ?1 AND deleted_at IS NULL
+             RETURNING id",
+        )?
+        .query_map(params![Id(feed), Time(now)], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    for place in places {
+        // Nothing where it stands already.
+        tx.execute(
+            "INSERT INTO folder_feed (id, folder_id, feed_id, position, updated_at, device_id)
+             SELECT ?1, folder_id, ?2, position, updated_at, device_id
+             FROM folder_feed WHERE id = ?3
+             ON CONFLICT DO NOTHING",
+            params![Id(Uuid::now_v7()), Id(other), place],
+        )?;
+    }
+    Ok(())
 }
