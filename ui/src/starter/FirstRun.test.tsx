@@ -128,12 +128,13 @@ test("the first feed that is added by its address takes the place of the topics"
 describe("a slow Start", () => {
   async function leave() {
     const answer = later<number>();
-    const { user } = await showFirstRun({ addStarter: () => answer.promise });
+    const addStarter = vi.fn(() => answer.promise);
+    const { user } = await showFirstRun({ addStarter });
     await user.click(await box("Español"));
     await user.click(await box("Programming"));
     await user.click(start());
     await user.click(goSearch());
-    return { answer, user };
+    return { answer, user, addStarter };
   }
 
   test("leaves people where they went, and says that it is done", async () => {
@@ -142,6 +143,14 @@ describe("a slow Start", () => {
     expect(await screen.findByText(/2 feeds were added/)).toBeVisible();
     await user.keyboard("rust");
     expect(screen.getByRole("searchbox")).toHaveValue("rust");
+  });
+
+  test("cannot run twice", async () => {
+    const { user, addStarter } = await leave();
+    await user.click(screen.getByRole("button", { name: "Feeds" }));
+    await user.click(await box("Programming"));
+    await user.click(start());
+    expect(addStarter).toHaveBeenCalledOnce();
   });
 
   test("says that it failed", async () => {

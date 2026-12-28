@@ -95,6 +95,15 @@ test("cancelling shows nothing, and takes the last report away", async () => {
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
+test("the result of an import is gone when people come back to the screen", async () => {
+  const { user } = await showFeeds({ importFeeds: async () => ({ added: 1, present: 0, skipped: 0 }) });
+  await user.click(button(move.import));
+  await waitFor(() => expect(report()).toHaveTextContent("1 feed was added."));
+  await user.click(goHome());
+  await user.click(goFeeds());
+  expect(report()).not.toHaveTextContent("was added");
+});
+
 test("only one dialog opens at a time", async () => {
   const answer = later<ImportReport | null>();
   const importFeeds = vi.fn(() => answer.promise);
