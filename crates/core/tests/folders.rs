@@ -468,6 +468,10 @@ fn another_spelling_of_a_private_feed_is_private_in_an_export() {
         ("http://club.example/feed", false),
         ("https://club.example/feed/", false),
         ("https://club.example/feed#x", false),
+        ("https://club.example/feed?", false),
+        ("https://club.example/feed//", false),
+        ("https://club.example/feed?utm_source=rss", false),
+        ("https://www.club.example/feed", false),
         ("https://club.example/feed?a=1", true),
         ("https://club.example/other", true),
         ("https://club.example:8443/feed", true),
@@ -500,6 +504,10 @@ fn a_feed_that_is_not_private_takes_the_mark_from_removed_spellings() {
     for (old, new) in [
         ("http://club.example/feed", "https://club.example/feed"),
         ("https://club.example/feed/", "https://club.example/feed"),
+        (
+            "https://www.club.example/feed?utm_source=rss",
+            "https://club.example/feed",
+        ),
         // These are private without a mark.
         ("http://club.example/feed?token=x", secret),
         (
@@ -531,6 +539,157 @@ fn a_feed_that_is_not_private_takes_the_mark_from_removed_spellings() {
         add("https://club.example/other");
         assert!(t.info(other).private);
     }
+}
+
+/// Or a file could keep a feed of the user out of every export, without a word.
+#[test]
+fn a_login_without_a_mark_keeps_out_only_its_own_feed() {
+    let (open, login) = ("https://open.example/feed", "https://x:y@open.example/feed");
+    let t = TestStore::new();
+    let feed = t.store.add_feed(&url(open), "Open", None).unwrap();
+    t.import(&format!("<outline text='X' xmlUrl='{login}'/>"));
+    let only_open = || {
+        let (shared, left_out) = t.store.export(false).unwrap();
+        let file = opml::write(&shared);
+        assert!(file.contains(open) && !file.contains("x:y"), "{file}");
+        left_out
+    };
+    assert_eq!(only_open(), 1);
+    let imported = t.feed_id("X");
+    t.store.remove_feed(imported).unwrap();
+    assert_eq!(only_open(), 0);
+    t.store.set_feed_private(feed, false).unwrap();
+    t.store.restore_feed(imported).unwrap();
+    assert!(t.info(imported).private, "nobody spoke about this one");
+    // With a mark, or with a secret that is not in the login, it is as with any other.
+    t.store.set_feed_private(imported, true).unwrap();
+    assert_eq!(t.store.export(false).unwrap(), (vec![], 2));
+    t.store.remove_feed(imported).unwrap();
+    assert_eq!(t.store.export(false).unwrap(), (vec![], 1));
+    t.store.set_feed_private(feed, false).unwrap();
+    assert_eq!(only_open(), 0);
+
+    let t = TestStore::new();
+    let open = t
+        .store
+        .add_feed(&url("https://a.example/feed?token=x"), "A", None);
+    t.store.set_feed_private(open.unwrap(), false).unwrap();
+    t.import("<outline text='B' xmlUrl='https://x:y@a.example/feed?token=x'/>");
+    assert_eq!(t.store.export(false).unwrap(), (vec![], 2));
+}
+
+/// Not only as the address of a feed.
+#[test]
+fn a_private_address_does_not_leave_as_something_else() {
+    let marked = "https://club.example/feed";
+    let hidden = [
+        marked,
+        "http://www.club.example/feed/?utm_source=rss",
+        "feed:https://club.example/feed",
+        "club.example/feed",
+        "http://192.168.1.20/x",
+        "http://[::1]:8080/",
+        "http://nas.local:8080/",
+        "//localhost/x",
+        // The user allowed this one for a feed.
+        "http://nas.lan:8080/other",
+        // Private by itself, and removed.
+        "https://gone.example/feed",
+    ];
+    // Ordinary names, though some could be read as an address at home.
+    let shown = [
+        "Club",
+        "club.example",
+        "10",
+        "2026",
+        "127.1",
+        "localhost",
+        "https://club.example/",
+        "nas.lan",
+    ];
+    let t = TestStore::new();
+    let club = t.store.add_feed(&url(marked), "Club", None).unwrap();
+    let gone = t
+        .store
+        .add_feed(&url("https://gone.example/feed"), "Gone", None)
+        .unwrap();
+    for feed in [club, gone] {
+        t.store.set_feed_private(feed, true).unwrap();
+    }
+    t.store.remove_feed(gone).unwrap();
+    let nas = t
+        .store
+        .add_feed(&url("http://nas.lan:8080/feed"), "Nas", None)
+        .unwrap();
+    t.store.allow_host(nas, "nas.lan", 8080).unwrap();
+    let names = [&hidden[..], &shown[..]].concat();
+    for (n, name) in names.iter().enumerate() {
+        let site = ::url::Url::parse(name).ok().filter(|site| site.has_host());
+        let link = url(&format!("https://open{n}.example/feed"));
+        let feed = t.store.add_feed(&link, name, site.as_ref()).unwrap();
+        let folder = t.folder(None, name);
+        t.store.move_node(feed, Some(folder), None).unwrap();
+        // The next name is used, when the first one must not be seen.
+        let link = url(&format!("https://named{n}.example/feed"));
+        let feed = t.store.add_feed(&link, "Its title", None).unwrap();
+        t.store.set_feed_name(feed, Some(name)).unwrap();
+        t.store.move_node(feed, Some(folder), None).unwrap();
+    }
+
+    let (outlines, left_out) = t.store.export(false).unwrap();
+    assert_eq!((outlines.len(), left_out), (names.len(), 2));
+    for (n, (own, outline)) in names.iter().zip(&outlines).enumerate() {
+        let Outline::Folder { name, children } = outline else {
+            panic!("{outline:?}");
+        };
+        let [Outline::Feed(open), Outline::Feed(named)] = &children[..] else {
+            panic!("{children:?}");
+        };
+        if n < hidden.len() {
+            assert_eq!(
+                (&**name, &open.name, &open.site),
+                ("", &None, &None),
+                "{own}"
+            );
+            assert_eq!(named.name.as_deref(), Some("Its title"), "{own}");
+        } else {
+            assert_eq!(
+                (name, &open.name),
+                (&(*own).to_owned(), &Some((*own).into()))
+            );
+            assert_eq!(open.site.is_some(), own.contains("//"), "{own}");
+            assert_eq!(&named.name, &open.name);
+        }
+    }
+    // With the private feeds in it, there is nothing to hide any more.
+    let file = opml::write(&t.export());
+    for address in hidden
+        .into_iter()
+        .filter(|address| address.starts_with("http"))
+    {
+        assert!(file.matches(address).count() > 1, "{address}");
+    }
+}
+
+/// The user allowed that host because it is on the home network.
+#[test]
+fn a_feed_on_an_allowed_host_is_in_no_export() {
+    let t = TestStore::new();
+    let feed = t
+        .store
+        .add_feed(&url("http://nas.lan/feed"), "Nas", None)
+        .unwrap();
+    assert_eq!(t.store.export(false).unwrap().1, 0);
+    t.store.allow_host(feed, "nas.lan", 80).unwrap();
+    assert_eq!(t.store.export(false).unwrap(), (vec![], 1));
+    t.store.set_feed_private(feed, false).unwrap();
+    assert_eq!(t.store.export(false).unwrap(), (vec![], 1));
+    assert_eq!(t.store.export(true).unwrap().0.len(), 1);
+    // It is the same machine for another feed.
+    t.store
+        .add_feed(&url("http://nas.lan/other"), "Other", None)
+        .unwrap();
+    assert_eq!(t.store.export(false).unwrap(), (vec![], 2));
 }
 
 #[test]

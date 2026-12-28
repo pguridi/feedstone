@@ -3,11 +3,13 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 
-use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use url::{Host, Url};
 use uuid::Uuid;
 
-use super::feeds::{chosen_name, is_private, shown_site, start_subscription, title_of};
+use super::feeds::{
+    chosen_name, is_private, private_page, shown_site, start_subscription, title_of,
+};
 use super::forest::{Forest, What};
 use super::{Id, Link, Store, StoreError, collect_readable, is_spelling_of, or_missing, search};
 use crate::extract::metadata::page_key;
@@ -100,47 +102,52 @@ impl Store {
         })
     }
 
-    /// All folders and feeds, and how many private feeds were left out: those that are private, those
-    /// with another spelling of the address of a private one, though that one is removed, and those
-    /// at home: see `is_at_home`. After several imports it can
+    /// All folders and feeds, and how many private feeds were left out: see `PrivateAddresses`. The
+    /// address of such a feed is not in it as a name or a site either. After several imports it can
     /// be more than fits into a file that `opml::read` takes. Nothing is left out for that, because
     /// other readers may take it: compare the length of what `opml::write` gives with
     /// `opml::MAX_FILE`.
     pub fn export(&self, include_private: bool) -> Result<(Vec<Outline>, u32), StoreError> {
         let conn = self.conn();
         let mut statement = conn.prepare_cached(
-            "SELECT feed.id, url, title, site, name, private, deleted_at IS NULL AS is_followed
-             FROM feed JOIN subscription ON feed_id = feed.id",
+            "SELECT feed.id, url, title, site, name, private, host,
+                 deleted_at IS NULL AS is_followed
+             FROM feed
+             JOIN subscription ON subscription.feed_id = feed.id
+             LEFT JOIN allowed_host ON allowed_host.feed_id = feed.id",
         )?;
         let mut private = PrivateAddresses::default();
         let feeds = statement.query_map([], |row| {
             let Link(url) = row.get("url")?;
-            if is_private(row, &url)? || is_at_home(&url) {
-                private.add(&url);
-            }
+            private.add(row, &url)?;
             if !row.get::<_, bool>("is_followed")? {
                 return Ok(None);
             }
+            let is_out = !include_private && is_private(row, &url)?;
             // Not the host of a feed without a title, which would be its name for ever.
             let names: [Option<String>; 2] = [or_missing(row, "name")?, or_missing(row, "title")?];
-            let mut names = names.iter().flatten();
             let site: Option<Link> = or_missing(row, "site")?;
+            Ok(Some((row.get::<_, Id>("id")?.0, url, names, site, is_out)))
+        })?;
+        let mut feeds: Vec<_> = collect_readable(feeds)?.0.into_iter().flatten().collect();
+        let is_hidden = |url: &Url, is_link| !include_private && private.has(url, is_link);
+
+        let all = feeds.len();
+        feeds.retain(|(_, url, _, _, is_out)| !is_out && !is_hidden(url, true));
+        let left_out = all - feeds.len();
+        let feeds = feeds.into_iter().map(|(id, url, names, site, _)| {
+            let mut names = names.iter().flatten();
+            let site = site.and_then(|Link(site)| shown_site(&site, &url));
             let feed = NewFeed {
-                name: names.find_map(|name| shown_name(name, Some(&url))),
-                site: site.and_then(|Link(site)| shown_site(&site, &url)),
+                name: names.find_map(|name| shown_name(name, Some(&url), is_hidden)),
+                site: site.filter(|site| !is_hidden(site, true)),
                 url,
             };
-            Ok(Some((row.get::<_, Id>("id")?.0, feed)))
-        })?;
-        let feeds = collect_readable(feeds)?.0.into_iter();
-        let mut feeds: HashMap<_, _> = feeds.flatten().collect();
-        let all = feeds.len();
-        if !include_private {
-            feeds.retain(|_, feed| !private.has(&feed.url));
-        }
-        let left_out = all - feeds.len();
+            (id, feed)
+        });
+        let feeds: HashMap<_, _> = feeds.collect();
         let tree = Forest::load(&conn)?.shown(None);
-        Ok((to_outlines(tree, &feeds), left_out as u32))
+        Ok((to_outlines(tree, &feeds, &is_hidden), left_out as u32))
     }
 
     pub fn tree(&self) -> Result<Vec<Node>, StoreError> {
@@ -410,40 +417,54 @@ fn where_it_went(
     Ok(None)
 }
 
-/// Whether an address leads to this computer or the home network, as far as it tells without DNS: by
-/// an IP address that is not public, or by a name that never leads elsewhere.
-fn is_at_home(url: &Url) -> bool {
-    url.host().is_some_and(|host| match host {
-        Host::Domain(name) => {
-            let name = name.strip_suffix('.').unwrap_or(name);
-            name == "localhost" || name.ends_with(".localhost") || name.ends_with(".local")
-        }
-        ip => is_private_ip(&ip),
-    })
+/// The addresses that an export must not have: those of private feeds in any spelling, also when the
+/// feed was removed, and those on this computer or the home network.
+#[derive(Default)]
+struct PrivateAddresses {
+    /// By their `page_key`.
+    pages: HashSet<String>,
+    /// Those that the user allowed for a feed, because they are on the home network.
+    hosts: HashSet<String>,
 }
 
-/// The addresses that an export must not have, by their `page_key`: that is equal for all spellings
-/// of one, so each is compared with few others.
-#[derive(Default)]
-struct PrivateAddresses(HashMap<String, Vec<Url>>);
-
 impl PrivateAddresses {
-    fn add(&mut self, url: &Url) {
-        self.0.entry(page_key(url)).or_default().push(url.clone());
+    fn add(&mut self, row: &Row, url: &Url) -> rusqlite::Result<()> {
+        self.hosts.extend(or_missing::<String>(row, "host")?);
+        self.pages.extend(private_page(row, url)?);
+        Ok(())
     }
 
-    fn has(&self, url: &Url) -> bool {
-        let near = self.0.get(&page_key(url));
-        near.is_some_and(|near| near.iter().any(|private| is_spelling_of(private, url)))
+    /// Those at home count only as a whole link, because "10" and "localhost" are ordinary names too.
+    fn has(&self, url: &Url, is_link: bool) -> bool {
+        (is_link && self.is_at_home(url)) || self.pages.contains(&page_key(url))
+    }
+
+    /// As far as it can be told without DNS: by an IP address that is not public, by a name that
+    /// never leads elsewhere, or because the user allowed the host.
+    fn is_at_home(&self, url: &Url) -> bool {
+        url.host().is_some_and(|host| match host {
+            Host::Domain(name) => {
+                let bare = name.strip_suffix('.').unwrap_or(name);
+                self.hosts.contains(name)
+                    || bare == "localhost"
+                    || bare.ends_with(".localhost")
+                    || bare.ends_with(".local")
+            }
+            ip => is_private_ip(&ip),
+        })
     }
 }
 
 /// The tree without the feeds that `feeds` has not.
-fn to_outlines(tree: Vec<Node>, feeds: &HashMap<Uuid, NewFeed>) -> Vec<Outline> {
+fn to_outlines(
+    tree: Vec<Node>,
+    feeds: &HashMap<Uuid, NewFeed>,
+    is_hidden: &impl Fn(&Url, bool) -> bool,
+) -> Vec<Outline> {
     let outlines = tree.into_iter().filter_map(|node| match node {
         Node::Folder { name, children, .. } => Some(Outline::Folder {
-            name: shown_name(&name, None).unwrap_or_default(),
-            children: to_outlines(children, feeds),
+            name: shown_name(&name, None, is_hidden).unwrap_or_default(),
+            children: to_outlines(children, feeds, is_hidden),
         }),
         Node::Feed { feed_id, .. } => feeds.get(&feed_id).cloned().map(Outline::Feed),
     });

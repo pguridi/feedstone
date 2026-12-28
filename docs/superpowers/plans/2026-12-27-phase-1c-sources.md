@@ -115,7 +115,13 @@ Checked on 2026-12-27. "Answered" means that a request with the user agent `feed
 
 **OPML.** Reading a file into an empty app and writing it again gives the same tree, order and names. This is not kept:
 
-- Private feeds, unless the user includes them, as the design asks. The app says how many were left out. Their folder stays, also when it is then empty. Two more kinds count as private here, whatever the user chose for them: a feed whose address is another spelling of that of a private feed (see "Two addresses"), also when that one was removed, and a feed on the home network or this computer. That is an IP address by the check that the fetcher makes for a link, or the names `localhost`, `*.localhost` and `*.local`. No DNS is asked, so another name, such as `nas.lan`, does not count. When the user marks a feed as not private, removed feeds with another spelling of its address lose that mark too, and it is exported again. One that is followed keeps its own mark, and both stay out. An import or a merge never takes a mark away.
+- Private feeds, unless the user includes them, as the design asks. The app says how many were left out. Their folder stays, also when it is then empty. Two more kinds count as private here, whatever the user chose for them:
+  - A feed whose address is that of a private feed in another spelling, also when that one was removed. Here the scheme, `www.`, last slashes, the fragment and parameters that only track a reader make no difference. A feed that is private only because of the login in its address, without a mark, keeps out only itself, or a file could keep a feed of the user out of every export.
+  - A feed on the home network or this computer: at an IP address, by the check that the fetcher makes for a link, at `localhost`, `*.localhost` or `*.local`, or at a host that the user allowed for a feed. No DNS is asked, so another name, such as `nas.lan`, counts only when it was allowed.
+
+  These addresses do not leave as the site or the name of another feed or as the name of a folder either. For those at home, a name counts only as a whole link, because `10` and `localhost` are ordinary names too. An export with private feeds hides none of this.
+
+  When the user marks a feed as not private, removed feeds with another spelling of its address lose that mark too, and it is exported again. One that is followed keeps its own mark, and both stay out. An import or a merge never takes a mark away.
 - That a feed is marked as private, when its address does not look like it.
 - The head of the file, comments, and attributes other than `text`, `title`, `type`, `xmlUrl` and `htmlUrl`, such as categories and the settings of other readers. When `text` and `title` differ, `title` wins.
 - Characters in names that hide or reorder text, as in all other titles; those that join letters stay. A name that then shows nothing counts as none.

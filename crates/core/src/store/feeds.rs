@@ -17,7 +17,7 @@ use super::{
     Id, Link, Store, StoreError, Time, collect_readable, is_spelling_of, not_found, or_missing,
     readable, search,
 };
-use crate::extract::metadata::without_login;
+use crate::extract::metadata::{page_key, without_login};
 use crate::opml::clean_name;
 use crate::settings::{Interval, in_use};
 use crate::sources::looks_private;
@@ -460,19 +460,17 @@ pub(super) fn start_subscription(tx: &Transaction, feed: Uuid) -> rusqlite::Resu
     Ok(starts > 0)
 }
 
-/// The removed feeds whose address is another spelling of that of this feed, without those that are
-/// marked as not private already.
+/// The removed feeds that keep this one out of an export: see `private_page`.
 fn removed_spellings(conn: &Connection, feed: Uuid) -> rusqlite::Result<Vec<Uuid>> {
-    let Some(own) = address(conn, feed)? else {
-        return Ok(vec![]);
-    };
+    let own = address(conn, feed)?.map(|url| page_key(&url));
     let mut statement = conn.prepare_cached(
-        "SELECT feed.id, url FROM feed JOIN subscription ON feed_id = feed.id
-         WHERE deleted_at IS NOT NULL AND private IS NOT 0",
+        "SELECT feed.id, url, private FROM feed JOIN subscription ON feed_id = feed.id
+         WHERE deleted_at IS NOT NULL",
     )?;
     let removed = statement.query_map([], |row| {
         let (Id(id), Link(url)) = (row.get(0)?, row.get(1)?);
-        Ok(is_spelling_of(&url, &own).then_some(id))
+        let page = private_page(row, &url)?;
+        Ok((page.is_some() && page == own).then_some(id))
     })?;
     Ok(collect_readable(removed)?.0.into_iter().flatten().collect())
 }
@@ -545,6 +543,14 @@ pub(super) fn title_of(conn: &Connection, id: Uuid) -> rusqlite::Result<String> 
 /// From the column `private`, which is null until the user decides.
 pub(super) fn is_private(row: &Row, url: &Url) -> rusqlite::Result<bool> {
     Ok(or_missing(row, "private")?.unwrap_or_else(|| looks_private(url)))
+}
+
+/// The `page_key` that a private feed keeps out of exports, whichever feed has it. `None` for one that
+/// is not private, and for one that is so only by the login in its address, without a mark: a file
+/// could otherwise keep out a feed that has the same address without it.
+pub(super) fn private_page(row: &Row, url: &Url) -> rusqlite::Result<Option<String>> {
+    let is_private = is_private(row, &without_login(url.clone()))?;
+    Ok(is_private.then(|| page_key(url)))
 }
 
 /// From the column `interval_s`. A damaged one is measured again.

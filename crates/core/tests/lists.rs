@@ -527,6 +527,7 @@ fn lists_of_100_000_articles_are_quick() {
     }
     measure("unread", 500, &|| drop(t.store.unread().unwrap()));
     measure("tree", 200, &|| drop(t.store.tree().unwrap()));
+    measure("export", 200, &|| drop(t.store.export(false).unwrap()));
     let start = Instant::now();
     let (at, count) = t.store.done_all(ListId::Folder(outer)).unwrap();
     println!("done_all: {:?} for {count}", start.elapsed());

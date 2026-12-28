@@ -352,7 +352,7 @@ impl Attributes {
     /// The first name that may be shown.
     fn name(&self, feed: Option<&Url>) -> Option<String> {
         let mut names = [&self.title, &self.text].into_iter().flatten();
-        names.find_map(|name| shown_name(name, feed))
+        names.find_map(|name| shown_name(name, feed, |_, _| false))
     }
 
     /// The UI shows the site, so it must not hold the secrets of the feed.
@@ -361,21 +361,31 @@ impl Attributes {
     }
 }
 
-/// A name as it can stand in a file, or `None` when it shows nothing or must not be seen. `feed` is
-/// the address of the feed that has it.
-pub(crate) fn shown_name(name: &str, feed: Option<&Url>) -> Option<String> {
+/// A name as it can stand in a file, or `None` when it shows nothing or must not be seen: the address
+/// of `feed`, which has it, in any spelling, an address with a login or a token, or one that
+/// `is_private`. That also hears whether the name is a whole link: without a scheme, most are
+/// ordinary names, such as "me@home" or "2026".
+pub(crate) fn shown_name(
+    name: &str,
+    feed: Option<&Url>,
+    is_private: impl Fn(&Url, bool) -> bool,
+) -> Option<String> {
+    let is_hidden = |url: &Url, is_link| {
+        feed.is_some_and(|feed| is_spelling_of(url, feed))
+            || (is_link && looks_private(url))
+            || is_private(url, is_link)
+    };
     let whole = one_line(name);
     let name = clean_name(&whole);
     let is_shown = !name.is_empty()
-        && !is_secret(&whole, feed)
+        && !is_hidden_address(&whole, is_hidden)
         // Cutting can make it the address of the feed.
-        && (name == whole || !is_secret(&name, feed));
+        && (name == whole || !is_hidden_address(&name, is_hidden));
     is_shown.then_some(name)
 }
 
-/// Whether a name is an address that must not be seen: that of the feed itself, in any spelling, or
-/// another one with a login or a token.
-fn is_secret(name: &str, feed: Option<&Url>) -> bool {
+/// Whether a name is an address that must not be seen: see `shown_name`.
+fn is_hidden_address(name: &str, is_hidden: impl Fn(&Url, bool) -> bool) -> bool {
     let name = name.trim();
     if name.len() > MAX_ADDRESS {
         return name.contains("://");
@@ -384,17 +394,11 @@ fn is_secret(name: &str, feed: Option<&Url>) -> bool {
         Some((scheme, rest)) if is(scheme, "feed:") => rest,
         _ => name,
     };
-    let (url, is_link) = match Url::parse(name).ok().filter(is_web) {
-        Some(url) => (Some(url), true),
-        // Without a scheme, most are ordinary names, such as "me@home".
-        None => {
-            let link = format!("https://{}", name.trim_start_matches('/'));
-            (Url::parse(&link).ok(), name.starts_with("//"))
-        }
-    };
-    url.is_some_and(|url| {
-        feed.is_some_and(|feed| is_spelling_of(&url, feed)) || (is_link && looks_private(&url))
-    })
+    if let Some(url) = Url::parse(name).ok().filter(is_web) {
+        return is_hidden(&url, true);
+    }
+    let link = format!("https://{}", name.trim_start_matches('/'));
+    Url::parse(&link).is_ok_and(|url| is_hidden(&url, name.starts_with("//")))
 }
 
 fn is(name: &str, expected: &str) -> bool {
