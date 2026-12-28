@@ -2,6 +2,7 @@ import { expect, test, vi } from "vitest";
 import { createSampleApi } from "../api/sample";
 import { createDeck, type Deck } from "./deck";
 import { createPlayer } from "./player";
+import { fakeMedia } from "./testing";
 
 vi.mock("./deck", async (load) => {
   const real = await load<typeof import("./deck")>();
@@ -9,8 +10,7 @@ vi.mock("./deck", async (load) => {
 });
 
 test("a video that is gone is not kept", () => {
-  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
-  vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+  fakeMedia();
   const player = createPlayer(createSampleApi([]));
   const media = { articleId: "clip", item: 0, hash: "00000000" };
   const [first, second] = [1, 2].map(() => player.openVideo(document.createElement("video"), media, () => {}));

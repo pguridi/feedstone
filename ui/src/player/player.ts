@@ -6,7 +6,7 @@ import type { Media, Track } from "./tracks";
 /** `track` is null while there is no bar. */
 export type PlayerState = DeckState & {
   track: Track | null;
-  /** Whether the last thing that played was this, and not a video that is still there. */
+  /** Whether the last thing that played was this, and not a video that is still there. Without a track it says nothing. */
   isNewest: boolean;
 };
 
@@ -66,14 +66,18 @@ export function createPlayer(api: Api) {
   /** How far each episode was heard since the app started. The article on the screen may be older. */
   const heard = createStore<ReadonlyMap<string, number>>(new Map());
   const decks = new Set<Deck>();
-  /** The one that started last. */
+  /** The one that started last. The media keys belong to it. */
   let newest: Deck | null = null;
+  const setNewest = (next: Deck) => {
+    newest = next;
+    change({ isNewest: next === deck });
+  };
   const tell = createReport(api);
   /** Tells whether anything plays. At the start this also replaces what was true before the page was loaded anew. */
   const report = () => void tell([...decks].some((deck) => deck.isOn()));
 
-  function addDeck(element: HTMLMediaElement, options: Omit<DeckOptions, "api">) {
-    const deck: Deck = createDeck(element, {
+  function addDeck(element: HTMLMediaElement, options: Omit<DeckOptions, "api" | "onStart">) {
+    const added: Deck = createDeck(element, {
       ...options,
       api,
       onChange: (next) => {
@@ -81,13 +85,12 @@ export function createPlayer(api: Api) {
         report();
       },
       onStart: () => {
-        for (const other of decks) if (other !== deck) other.giveWay();
-        newest = deck;
-        options.onStart();
+        for (const other of decks) if (other !== added) other.giveWay();
+        setNewest(added);
       },
     });
-    decks.add(deck);
-    return deck;
+    decks.add(added);
+    return added;
   }
 
   const change = (values: Partial<PlayerState>) => {
@@ -95,7 +98,6 @@ export function createPlayer(api: Api) {
   };
   const deck = addDeck(audio, {
     onChange: change,
-    onStart: () => change({ isNewest: true }),
     onTime: (second, length) => {
       const next = { second: Math.floor(second), length: length && Number.isFinite(length) ? Math.floor(length) : null };
       if (!isSame(time.get(), next)) time.set(next);
@@ -140,7 +142,7 @@ export function createPlayer(api: Api) {
     keep: deck.keep,
     close() {
       deck.close();
-      change({ track: null, isNewest: false });
+      change({ track: null });
     },
     setSpeed(speed: number) {
       // A new source starts with the default one.
@@ -150,7 +152,7 @@ export function createPlayer(api: Api) {
     report,
     /** Plays a video in its own element, until `leave`. */
     openVideo(element: HTMLVideoElement, media: Media, onChange: (state: DeckState) => void) {
-      const video = addDeck(element, { onChange, onStart: () => change({ isNewest: false }) });
+      const video = addDeck(element, { onChange });
       video.open(media, 0);
       return {
         retry: video.play,
@@ -158,7 +160,7 @@ export function createPlayer(api: Api) {
           video.leave();
           decks.delete(video);
           // The media keys go back to the bar. Nothing starts by itself.
-          if (newest === video) change({ isNewest: state.get().track !== null });
+          if (newest === video) setNewest(deck);
         },
       };
     },

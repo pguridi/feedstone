@@ -29,8 +29,9 @@ export function usePlayer() {
     const show = () => {
       const { track, isOn, isNewest } = player.state.get();
       // While a video plays, the keys belong to it.
-      const site = track && [soundName(track, t), track.site].filter(Boolean).join(" · ");
-      showInSession(player, track && isNewest ? { title: articleName(track.title, t), site: site!, isOn } : null);
+      if (!track || !isNewest) return showInSession(player, null);
+      const site = [soundName(track, t), track.site].filter(Boolean).join(" · ");
+      showInSession(player, { title: articleName(track.title, t), site, isOn });
     };
     show();
     const stop = player.state.subscribe(show);

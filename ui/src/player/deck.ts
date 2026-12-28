@@ -146,11 +146,12 @@ export function createDeck(element: HTMLMediaElement, { api, onChange, onStart, 
     },
     // The controls of a video, the system and headphones can also do these two.
     play() {
-      // It can come late, after another deck took over.
-      if (stage === "replaced" && media && !element.paused) {
+      // It can come late, when it is paused again or another deck took over.
+      if (element.paused) return;
+      if (stage === "replaced" && media) {
         mayRepeat = true;
         void start(media, true);
-      } else if (isLive() && !element.paused) set({ isOn: true });
+      } else if (isLive()) set({ isOn: true });
     },
     pause() {
       if (!isLive() || !element.paused) return;

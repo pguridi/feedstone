@@ -82,8 +82,10 @@ export const Main = memo(function Main({ layout, interval, closedFolders, onClos
   };
   const sidebar = useRef<HTMLElement>(null);
   const closePlayer = () => {
-    // Every screen has its name there. A list or an article then takes the focus from it.
-    sidebar.current!.querySelector<HTMLElement>("[aria-current=page]")?.focus();
+    // The name of the screen, or the first one when the open folder or feed is not shown there. A list
+    // or an article then takes the focus from it.
+    const names = sidebar.current!;
+    (names.querySelector<HTMLElement>("[aria-current=page]") ?? names.querySelector("button")!).focus();
     if (view) selection.refocus();
     player.close();
   };
@@ -114,30 +116,24 @@ export const Main = memo(function Main({ layout, interval, closedFolders, onClos
       <PlayerContext value={player}>
         <div className="flex h-screen overflow-hidden">
           <Sidebar ref={sidebar} screen={screen} commands={commands} tree={source} onOpenMenu={openMenu} />
-          <div className="flex min-w-0 flex-1 flex-col">
-            <div className="relative flex min-h-0 flex-1">
-              <main className="flex min-w-0 flex-1">
-                {needsFeeds ? (
-                  <StartScreen adding={adding} moving={moving} starting={starting} />
-                ) : view ? (
-                  createElement(layoutFor(layout), { list, selection, commands, Reader })
-                ) : screen === "feeds" ? (
-                  <FeedsScreen
-                    tree={source}
-                    adding={adding}
-                    moving={moving}
-                    starting={starting}
-                    checkTotal={checkTotal}
-                  />
-                ) : (
-                  <SettingsScreen />
-                )}
-              </main>
-              {/* `contain` keeps the messages in here, so that they do not cover the player. */}
-              <div className="pointer-events-none absolute inset-0 z-60 contain-layout [&_[data-sonner-toast]]:pointer-events-auto">
-                <Toaster />
-              </div>
-            </div>
+          <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto]">
+            <main className="col-start-1 row-start-1 flex min-h-0 min-w-0">
+              {needsFeeds ? (
+                <StartScreen adding={adding} moving={moving} starting={starting} />
+              ) : view ? (
+                createElement(layoutFor(layout), { list, selection, commands, Reader })
+              ) : screen === "feeds" ? (
+                <FeedsScreen
+                  tree={source}
+                  adding={adding}
+                  moving={moving}
+                  starting={starting}
+                  checkTotal={checkTotal}
+                />
+              ) : (
+                <SettingsScreen />
+              )}
+            </main>
             {track && (
               <PlayerBar
                 player={player}
@@ -148,6 +144,11 @@ export const Main = memo(function Main({ layout, interval, closedFolders, onClos
                 onOpenOriginal={() => openOriginal(track.articleId)}
               />
             )}
+            {/* The messages stand over `main`, where `contain` keeps them, so that they do not cover the player.
+                They come after it, because Tab goes back from a message to where it came from. */}
+            <div className="pointer-events-none z-60 col-start-1 row-start-1 contain-layout [&_[data-sonner-toast]]:pointer-events-auto">
+              <Toaster />
+            </div>
           </div>
           <CommandMenu commands={commands} open={isMenuOpen} onOpenChange={setMenuOpen} />
         </div>

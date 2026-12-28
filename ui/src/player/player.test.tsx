@@ -6,7 +6,9 @@ import { ApiContext } from "../api/context";
 import { createSampleApi } from "../api/sample";
 import { type SampleArticle, sampleArticles } from "../api/sample-articles";
 import { App } from "../App";
-import { announce, later, opened, openMenu, openReader, press, selectedRow, setUpBrowser } from "../home/testing";
+import {
+  announce, goHome, goSaved, later, opened, openMenu, openReader, press, rows, selectedRow, setUpBrowser, setWide, treeRows,
+} from "../home/testing";
 import en from "../locales/en.json";
 import { fakeMedia } from "./testing";
 
@@ -75,7 +77,7 @@ async function listen(user: User, title = "First episode", length = 3600) {
 /** Opens "A clip" and plays its video. */
 async function watch(user: User) {
   await open(user, "A clip");
-  await user.click((await screen.findAllByRole("button", { name: "Play" })).at(-1)!);
+  await user.click(await inArticle("Play"));
   await waitFor(() => expect(media.newest().tagName).toBe("VIDEO"));
   await media.arrives(60);
   return media.newest();
@@ -83,8 +85,9 @@ async function watch(user: User) {
 
 /** Goes to a button as somebody without a mouse does. */
 async function tabTo(user: User, button: () => HTMLElement) {
-  for (let i = 0; i < 80 && document.activeElement !== button(); i++) await user.tab();
-  expect(button()).toHaveFocus();
+  const target = button();
+  for (let i = 0; i < 80 && document.activeElement !== target; i++) await user.tab();
+  expect(target).toHaveFocus();
 }
 
 test("nothing plays or loads before the user presses Play", async () => {
@@ -881,10 +884,25 @@ describe("the focus", () => {
   test("goes to the name of the screen when its list is empty", async () => {
     const { user } = await show();
     await listen(user);
-    await user.click(screen.getByRole("button", { name: "Saved" }));
-    await waitFor(() => expect(screen.queryAllByRole("listitem")).toEqual([]));
+    await user.click(goSaved());
+    await waitFor(() => expect(rows()).toEqual([]));
     await closing(user);
-    expect(screen.getByRole("button", { name: "Saved" })).toHaveFocus();
+    expect(goSaved()).toHaveFocus();
+  });
+
+  test("goes to the first screen when an empty feed is open and the window has no room for the feeds", async () => {
+    const { user } = await show();
+    await listen(user);
+    await user.click((await treeRows("Desk Software"))[0]!);
+    await user.keyboard("{Escape}");
+    for (let left = rows().length; left > 0; left--) {
+      await user.keyboard("e");
+      await waitFor(() => expect(rows()).toHaveLength(left - 1));
+    }
+    setWide(false);
+    await closing(user);
+    expect(goHome()).toHaveFocus();
+    setWide(true);
   });
 
   test("goes the same way after a click", async () => {
@@ -892,6 +910,14 @@ describe("the focus", () => {
     await listen(user);
     await user.click(inBar("Close the player"));
     expect(await openReader()).toHaveFocus();
+  });
+
+  test("reaches the bar with Tab while a message is shown", async () => {
+    const { user } = await show();
+    await listen(user);
+    await user.keyboard("e");
+    expect(await screen.findByRole("button", { name: "Undo" })).toBeVisible();
+    await tabTo(user, () => inBar("Close the player"));
   });
 
   test("goes to Play and Pause after Try again", async () => {

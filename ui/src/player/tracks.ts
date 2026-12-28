@@ -30,18 +30,17 @@ const trackOf = (article: ArticleView, media: Pick<Media, "item" | "hash">, seco
 export const episodeOf = (article: ArticleView): Track | null =>
   article.episode && trackOf(article, { item: "episode", hash: article.episode.hash }, article.episode.seconds);
 
+const isSound = ({ kind }: Block) => typeof kind !== "string" && "Audio" in kind;
+
 /** The blocks with a file, also inside other blocks, in the order in which Rust counts them. */
 function mediaIn(blocks: Block[]): Block[] {
   const found: Block[] = [];
   visitBlocks(blocks, (block) => {
     const { kind } = block;
-    if (typeof kind === "string") return;
-    if ("Audio" in kind || ("Video" in kind && "File" in kind.Video.src)) found.push(block);
+    if (isSound(block) || (typeof kind !== "string" && "Video" in kind && "File" in kind.Video.src)) found.push(block);
   });
   return found;
 }
-
-const isSound = ({ kind }: Block) => typeof kind !== "string" && "Audio" in kind;
 
 /**
  * What the blocks of an article play. Empty when it is not sure which file belongs to which block. One
@@ -52,17 +51,16 @@ export function tracksOf(article: ArticleView): Map<Block, Track> {
   const own = mediaIn(blocks);
   const all = [...own, ...mediaIn(comment?.blocks ?? [])];
   if (all.length !== media.length) return new Map();
-  const sounds = all.filter(isSound);
+  const isOnly = all.filter(isSound).length === 1;
+  let sounds = 0;
   const tracks = new Map<Block, Track>();
   all.forEach((block, item) => {
+    const place = !isSound(block) ? null : isOnly ? "only" : ++sounds;
     const hash = media[item]!;
     if (!hash) return;
-    const place: Track["place"] = !isSound(block) ? null : sounds.length === 1 ? "only" : sounds.indexOf(block) + 1;
-    const track: Track = { ...trackOf(article, { item, hash }), place };
     // The words of a feed never stand under the name of the other site, and neither does its sound.
-    tracks.set(block, item < own.length || !comment
-      ? track
-      : { ...track, title: comment.feed, site: comment.host ?? "", hasOriginal: false });
+    const words = item >= own.length && comment && { title: comment.feed, site: comment.host ?? "", hasOriginal: false };
+    tracks.set(block, { ...trackOf(article, { item, hash }), place, ...words });
   });
   return tracks;
 }
