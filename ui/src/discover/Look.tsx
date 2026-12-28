@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { LoadFailed } from "@/components/LoadFailed";
 import type { LookEntry } from "../api";
@@ -14,15 +14,19 @@ export function useLook(id: string) {
   const [isOpen, setOpen] = useState(false);
   const [state, setState] = useState<State>({ is: "new" });
 
+  /** The request on its way. The site gets no second one meanwhile. */
+  const running = useRef<Promise<void> | null>(null);
+
   /** A failure stays until the new answer is there, because its button has the focus. */
-  const ask = async () => {
-    try {
-      const entries = await api.lookAtCatalogue(id);
-      setState({ is: "there", entries, at: Date.now() });
-    } catch {
-      setState({ is: "failed" });
-    }
-  };
+  const ask = () =>
+    (running.current ??= api.lookAtCatalogue(id)
+      .then(
+        (entries) => setState({ is: "there", entries, at: Date.now() }),
+        () => setState({ is: "failed" }),
+      )
+      .finally(() => {
+        running.current = null;
+      }));
   return {
     isOpen,
     state,
@@ -53,7 +57,7 @@ export function Look({ id, host, state, onRetry }: {
         <ul className="mb-2 flex flex-col gap-1">
           {answer.entries.map(({ title, published }, index) => (
             <li key={index} className="flex gap-3">
-              <span dir="auto" title={title} className="min-w-0 flex-1 truncate">{articleName(title, t)}</span>
+              <span dir="auto" title={title} className="min-w-0 flex-1 truncate">{articleName(title.trim(), t)}</span>
               {published && (
                 <span className="shrink-0 text-muted-foreground">{timeAgo(published, answer.at, i18n.language)}</span>
               )}

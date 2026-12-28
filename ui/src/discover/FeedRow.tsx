@@ -1,11 +1,12 @@
 import { cn } from "cn";
 import { CheckIcon, ChevronDownIcon, RssIcon } from "lucide-react";
-import { type KeyboardEvent, memo, type MouseEvent, useId, useRef } from "react";
+import { memo, type MouseEvent, useId, useLayoutEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import type { CatalogueFeed } from "../api";
 import { shorten } from "../feeds/name";
 import type { Language } from "../i18n";
+import { ignoreHeldKey } from "../keyboard/ignoreHeldKey";
 import { letterOf } from "./filter";
 import { Look, useLook } from "./Look";
 
@@ -27,6 +28,9 @@ export const FeedRow = memo(function FeedRow({ feed, because, actions }: {
   const uid = useId();
   const { isOpen, state, ask, toggle } = useLook(feed.id);
   const latest = useRef<HTMLButtonElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  /** Whether the focus is on something that can go away: the name, "Latest articles" or "Try again". */
+  const hasFocus = useRef(false);
   const { title, host, followed } = feed;
   const isFollowed = followed !== null;
   const hasLook = isOpen && !isFollowed;
@@ -39,17 +43,12 @@ export const FeedRow = memo(function FeedRow({ feed, because, actions }: {
     if (isFollowed) actions.unfollow(feed);
     else actions.follow(feed);
   };
-  /** A key that is held would follow and unfollow in turns. */
-  const onFollowKey = (event: KeyboardEvent) => {
-    if (event.repeat) event.preventDefault();
-  };
-  const onRetry = async () => {
-    await ask();
-    // The button that was pressed goes away when it worked.
-    requestAnimationFrame(() => {
-      if (document.activeElement === document.body) latest.current?.focus({ preventScroll: true });
-    });
-  };
+  // The feed was followed or removed elsewhere, or trying again worked.
+  useLayoutEffect(() => {
+    if (!hasFocus.current || document.activeElement !== document.body) return;
+    hasFocus.current = false;
+    (latest.current ?? button.current)!.focus({ preventScroll: true });
+  }, [isFollowed, state]);
 
   const label = <span id={`${uid}-name`} data-name dir="auto" className="line-clamp-2 break-words">{title}</span>;
   return (
@@ -65,7 +64,15 @@ export const FeedRow = memo(function FeedRow({ feed, because, actions }: {
       >
         {letter ?? <RssIcon className="size-3" />}
       </span>
-      <div className="min-w-0 flex-1">
+      <div
+        className="min-w-0 flex-1"
+        onFocus={() => {
+          hasFocus.current = true;
+        }}
+        onBlur={() => {
+          hasFocus.current = false;
+        }}
+      >
         <div className="flex flex-wrap items-baseline gap-x-2.5">
           {followed ? (
             <button
@@ -86,7 +93,7 @@ export const FeedRow = memo(function FeedRow({ feed, because, actions }: {
           <span>{t(feed.kind === "podcast" ? "discover.podcast" : `discover.${feed.text}`)}</span>
           {!isFollowed && (
             <button
-              ref={latest} type="button" onClick={toggle}
+              ref={latest} type="button" onClick={toggle} onKeyDown={ignoreHeldKey}
               aria-expanded={isOpen} aria-controls={isOpen ? `${uid}-look` : undefined} aria-describedby={`${uid}-name`}
               className="inline-flex cursor-default items-center gap-1 rounded-sm text-primary hover:underline"
             >
@@ -95,14 +102,14 @@ export const FeedRow = memo(function FeedRow({ feed, because, actions }: {
             </button>
           )}
         </div>
-        {hasLook && <Look id={`${uid}-look`} host={host} state={state} onRetry={onRetry} />}
+        {hasLook && <Look id={`${uid}-look`} host={host} state={state} onRetry={ask} />}
         {because && <p dir="auto" className="mt-0.5 text-xs text-pretty break-words text-muted-foreground">{because}</p>}
       </div>
       {/* One button for both, so that it keeps the focus. */}
       <Button
-        size="sm" variant={isFollowed ? "ghost" : "outline"}
+        ref={button} size="sm" variant={isFollowed ? "ghost" : "outline"}
         aria-label={t(isFollowed ? "discover.unfollow_named" : "discover.follow_named", { title: name })}
-        onClick={onFollow} onKeyDown={onFollowKey}
+        onClick={onFollow} onKeyDown={ignoreHeldKey}
         className={cn("h-7 text-[13px] shadow-none", isFollowed && "font-normal text-muted-foreground")}
       >
         {isFollowed && <CheckIcon aria-hidden className="size-3.5" />}

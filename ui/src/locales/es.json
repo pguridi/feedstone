@@ -446,7 +446,7 @@
   },
   "discover": {
     "title": "Descubrir",
-    "text": "Fuentes elegidas para feedstone. Mirar aquí no consulta ningún sitio ni le cuenta nada a nadie.",
+    "text": "Fuentes elegidas para feedstone. Explorar aquí no consulta ningún sitio ni le cuenta nada a nadie.",
     "search": "Buscar por nombre, sitio o tema",
     "loading": "Cargando el catálogo",
     "load_failed": "No se pudo cargar el catálogo. Reintenta, o sal de feedstone y vuelve a abrirlo.",
@@ -480,9 +480,9 @@
     "more_in_other_languages": "Hay más en otros idiomas.",
     "rhythm": {
       "many_daily": "Varias veces al día",
-      "daily": "Cerca de una vez al día",
-      "weekly": "Cerca de una vez por semana",
-      "monthly": "Cerca de una vez al mes",
+      "daily": "Más o menos una vez al día",
+      "weekly": "Más o menos una vez por semana",
+      "monthly": "Más o menos una vez al mes",
       "rarely": "Algunas veces al año"
     },
     "whole": "Texto completo",

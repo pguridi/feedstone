@@ -8,9 +8,11 @@ import { ALL } from "./place";
 export type TopicChoice = { id: string; name: string; count?: number; isBelow?: boolean };
 
 /** The lists beside the feeds, or in a narrow window a select above them. */
-export function TopicList({ choices, current, onChoose }: {
+export function TopicList({ choices, current, isSearching, onChoose }: {
   choices: TopicChoice[];
   current: string;
+  /** The feeds are results. Any choice ends the search, also that of `current`. */
+  isSearching: boolean;
   onChoose: (id: string) => void;
 }) {
   const { t, i18n } = useTranslation();
@@ -27,9 +29,9 @@ export function TopicList({ choices, current, onChoose }: {
 
   if (!isWide) {
     return (
-      <Select value={current} onValueChange={onChoose}>
-        <SelectTrigger aria-label={t("discover.topics")} className="w-full max-w-72">
-          <SelectValue />
+      <Select value={isSearching ? "" : current} onValueChange={onChoose}>
+        <SelectTrigger aria-label={t("discover.topics")} className="w-full max-w-72 data-[placeholder]:text-foreground">
+          <SelectValue placeholder={t("discover.results")} />
         </SelectTrigger>
         <SelectContent position="popper" className="max-h-80">
           {choices.map((choice) => (
@@ -53,7 +55,8 @@ export function TopicList({ choices, current, onChoose }: {
             <button
               type="button"
               aria-current={choice.id === current ? "true" : undefined}
-              onClick={() => onChoose(choice.id)}
+              // After the first click the topics may have moved, and the second of two quick ones hits another.
+              onClick={(event) => event.detail > 1 || onChoose(choice.id)}
               className={cn(
                 "flex min-h-7 w-full cursor-default items-baseline gap-2 rounded-md px-2.5 py-1 text-start text-[13px]",
                 choice.isBelow && "ps-6",

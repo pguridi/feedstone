@@ -6,24 +6,25 @@ export type Entry = {
   feed: CatalogueFeed;
   /** Its topics and those above them. */
   topics: ReadonlySet<string>;
-  /** Everything that a search looks through. */
+  /** Everything that a search looks through, `marked`. */
   text: string;
 };
 
-const simple = (text: string) => plain(text).toLowerCase();
+/** Without case and accents, and with a space before each word, so that a word is found only at its start. */
+const marked = (text: string) => plain(text).toLowerCase().replace(/[\p{L}\p{N}]+/gu, " $&");
 
 export function indexCatalogue({ topics, feeds }: Catalogue): Entry[] {
   const known = new Map(topics.map((topic) => [topic.id, topic]));
   return feeds.map((feed) => {
     const own = new Set(feed.topics.flatMap((id) => [id, known.get(id)?.parent ?? id]));
     const names = [...own].flatMap((id) => Object.values(known.get(id)?.name ?? {}));
-    return { feed, topics: own, text: simple([feed.title, feed.host, ...Object.values(feed.description), ...names].join("\n")) };
+    return { feed, topics: own, text: marked([feed.title, feed.host, ...Object.values(feed.description), ...names].join("\n")) };
   });
 }
 
-/** Those that have every word somewhere. */
+/** Those that have every word, or words that begin with it. */
 export function find(entries: Entry[], text: string): Entry[] {
-  const words = simple(text).split(/\s+/).filter(Boolean);
+  const words = text.split(/\s+/).filter(Boolean).map(marked);
   return entries.filter((entry) => words.every((word) => entry.text.includes(word)));
 }
 

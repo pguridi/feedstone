@@ -446,7 +446,7 @@
   },
   "discover": {
     "title": "Descobrir",
-    "text": "Fontes escolhidas para o feedstone. Olhar aqui não consulta nenhum site nem conta nada a ninguém.",
+    "text": "Fontes escolhidas para o feedstone. Explorar aqui não consulta nenhum site nem conta nada a ninguém.",
     "search": "Buscar por nome, site ou assunto",
     "loading": "Carregando o catálogo",
     "load_failed": "Não foi possível carregar o catálogo. Tente de novo, ou encerre o feedstone e abra outra vez.",
@@ -473,7 +473,7 @@
     "unfollow_named": "Deixar de seguir {{title}}",
     "latest": "Últimos artigos",
     "asking": "Consultando {{host}}",
-    "asked": "O feedstone pediu estes a {{host}}. Nada foi salvo.",
+    "asked": "O feedstone pediu estes artigos a {{host}}. Nada foi salvo.",
     "asked_none": "O feedstone consultou {{host}}. Ainda não há artigos.",
     "look_failed": "{{host}} não respondeu como esperado.",
     "none": "Nenhuma fonte foi encontrada. Tente outra palavra.",

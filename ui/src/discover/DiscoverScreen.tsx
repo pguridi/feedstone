@@ -122,7 +122,7 @@ export function DiscoverScreen({ place, tree, commands, onStored }: {
     >
       <div role="search" className="flex flex-wrap items-center gap-3">
         <SearchInput
-          label={t("discover.search")} className="min-w-64 flex-1"
+          label={t("discover.search")} className="min-w-[min(16rem,100%)] flex-1"
           value={view.search} onChange={(event) => show({ search: event.target.value })} onKeyDown={onKeyDown}
         />
         <div role="group" aria-label={t("discover.languages.title")} className="flex gap-1">
@@ -150,7 +150,7 @@ export function DiscoverScreen({ place, tree, commands, onStored }: {
       {!failed && !catalogue && <p role="status" className="text-muted-foreground">{t("discover.loading")}</p>}
       {catalogue && (
         <div ref={body} className="mt-2 grid grid-cols-[200px_minmax(0,1fr)] gap-x-8 gap-y-5 max-[1000px]:grid-cols-[minmax(0,1fr)]">
-          <TopicList choices={choices} current={topic} onChoose={choose} />
+          <TopicList choices={choices} current={topic} isSearching={isSearching} onChoose={choose} />
           <section aria-labelledby="discover-list">
             <div className="mb-1.5 flex items-baseline gap-2.5">
               <h2 id="discover-list" className="text-[15px] font-semibold">

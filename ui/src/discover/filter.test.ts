@@ -19,6 +19,16 @@ test("every word has to be somewhere, in any order and place", () => {
   expect(find(index(), "indice rockets")).toEqual([]);
 });
 
+test("a word is found only at the start of a word", () => {
+  const feeds = [
+    like({ id: "news", title: "Noticias de Historia", description: { en: "", es: "", pt: "" } }),
+    like({ id: "ai", title: "IA-hoje: self-hosting", host: "www.ia.example", description: { en: "", es: "", pt: "" } }),
+  ];
+  expect(ids(find(index(feeds), "ia"))).toEqual(["ai"]);
+  for (const word of ["hoje", "hosting", "self-hosting", "ia.example", "-host", "ho"]) expect(ids(find(index(feeds), word))).toEqual(["ai"]);
+  for (const word of ["osting", "elf-hosting", "a.example"]) expect(find(index(feeds), word)).toEqual([]);
+});
+
 test("a search looks at the descriptions in all languages", () => {
   for (const word of ["rockets", "cohetes", "foguetes"]) expect(ids(find(index(), word))).toContain("orbit_report");
 });

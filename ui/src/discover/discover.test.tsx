@@ -75,6 +75,35 @@ test("the catalogue is asked for when the screen opens, and no site for anything
   expect(lookAtCatalogue.mock.calls).toEqual([["lab_letters"]]);
 });
 
+test("going through long lists, also with followed feeds, asks no site and loads no picture", async () => {
+  const base = createSampleApi();
+  const asked: string[] = [];
+  const watched = Object.fromEntries(Object.entries(base).map(([name, ask]) => [name, (...args: unknown[]) => {
+    asked.push(name);
+    return (ask as (...args: unknown[]) => unknown)(...args);
+  }])) as unknown as Api;
+  const feeds = Array.from({ length: 120 }, (_, i) => like(`feed-${i}`, { followed: i % 3 ? null : `followed-${i}` }));
+  const { user } = showMain({ ...watched, ...withFeeds(feeds) }, "one_list", base);
+  await screen.findAllByRole("listitem");
+  const fetched = vi.spyOn(globalThis, "fetch");
+  const pictures = vi.spyOn(HTMLImageElement.prototype, "src", "set");
+  asked.length = 0;
+  await user.click(goDiscover());
+  await waitFor(() => expect(feedRows()).toHaveLength(50));
+  for (const length of [100, 120]) {
+    await user.click(main().getByRole("button", { name: "Show more" }));
+    expect(feedRows()).toHaveLength(length);
+    act(() => scroller().scrollTo({ top: length * 50 }));
+    for (let i = 0; i < 5; i++) await user.tab();
+  }
+  expect(inRow("feed-117", "Stop following feed-117")).toBeVisible();
+  // It only listens for changes of the feeds.
+  expect(asked.filter((name) => name !== "onArticlesChanged")).toEqual([]);
+  expect(fetched).not.toHaveBeenCalled();
+  expect(pictures).not.toHaveBeenCalled();
+  expect(screen.getByRole("main").querySelector("img, picture, image, iframe, [style*='url']")).toBeNull();
+});
+
 test("suggestions come first, with their reason", async () => {
   await show();
   expect(topic("For you")).toHaveAttribute("aria-current", "true");
@@ -124,6 +153,7 @@ test("a topic shows its feeds and those below it, with numbers in the chosen lan
   expect(names()).not.toContain("El Microscopio");
   expect(topic("Science")).toHaveTextContent(`Science ${count}`);
   expect(main().getByText(`${count} feeds`)).toBeVisible();
+  expect(main().queryByText("There are more in other languages.")).toBeNull();
   await user.click(topic("Space"));
   expect(names()).toContain("Orbit Report");
   expect(names()).not.toContain("Lab Letters");
@@ -156,6 +186,22 @@ test.each([[["pt"], "en", ["Portuguese"]], [[], "es", ["Español"]]] as [Reading
     // Otherwise it would bring its language back after the test.
     unmount();
   });
+
+test("another list begins at its top", async () => {
+  const { user } = await showAll();
+  for (const change of [() => user.click(topic("Science")), () => user.type(field(), "a"), () => user.click(screen.getByRole("button", { name: "Spanish" }))]) {
+    act(() => scroller().scrollTo({ top: 500 }));
+    await change();
+    expect(scroller().scrollTop).toBe(0);
+  }
+});
+
+test("the second of two quick clicks on a topic does nothing, because the topics may have moved", async () => {
+  const { user } = await show();
+  await user.click(topic("Science"));
+  fireEvent.click(topic("Food"), { detail: 2 });
+  expect(topic("Science")).toHaveAttribute("aria-current", "true");
+});
 
 test("a search looks through all topics, and says when other languages have more", async () => {
   const { user } = await show();
@@ -226,6 +272,8 @@ test("a feed can be unfollowed before following it has ended", async () => {
   const followCatalogue = (ids: string[]) => gate.promise.then(() => base.followCatalogue(ids));
   const { api, user } = await showAll({ followCatalogue }, base);
   await user.click(inRow("Tide Tables", "Follow Tide Tables"));
+  // Its list cannot be opened yet.
+  expect(within(row("Tide Tables")).queryByRole("button", { name: "Tide Tables" })).toBeNull();
   fireEvent.click(inRow("Tide Tables", "Stop following Tide Tables"));
   expect(inRow("Tide Tables", "Follow Tide Tables")).toBeVisible();
   await act(async () => gate.resolve());
@@ -267,6 +315,68 @@ test("a look that arrives after it was closed stays closed, and is not asked for
   await user.click(inRow("Tide Tables", "Latest articles"));
   expect(screen.getByText("It came late")).toBeVisible();
   expect(lookAtCatalogue).toHaveBeenCalledOnce();
+});
+
+test("an open look belongs to its feed, and goes away when that is followed", async () => {
+  const lookAtCatalogue = async (): Promise<LookEntry[]> => [{ title: "مرحبا", published: null }, { title: " \u00a0 ", published: null }];
+  const { user } = await show({ lookAtCatalogue, followCatalogue: async () => 1, ...withFeeds([like("one"), like("two")]) });
+  await user.click(inRow("one", "Latest articles"));
+  expect(await within(row("one")).findByText("مرحبا")).toHaveAttribute("dir", "auto");
+  expect(within(row("one")).getByText("Untitled")).toBeVisible();
+  await user.type(field(), "two");
+  expect(names()).toEqual(["two"]);
+  expect(inRow("two", "Latest articles")).toHaveAttribute("aria-expanded", "false");
+  await user.clear(field());
+  await user.click(inRow("one", "Latest articles"));
+  await within(row("one")).findByText("مرحبا");
+  fireEvent.click(inRow("one", "Follow one"));
+  expect(inRow("one", "Stop following one")).toBeVisible();
+  expect(screen.queryByText("مرحبا")).toBeNull();
+});
+
+test("a key that is held asks a site once, also when it refuses at once", async () => {
+  const lookAtCatalogue = vi.fn(() => Promise.reject("offline"));
+  const { user } = await showAll({ lookAtCatalogue });
+  act(() => inRow("Tide Tables", "Latest articles").focus());
+  await user.keyboard("{Enter>9/}");
+  expect(await within(row("Tide Tables")).findByRole("alert")).toBeVisible();
+  expect(lookAtCatalogue).toHaveBeenCalledTimes(1);
+  act(() => inRow("Tide Tables", "Try again").focus());
+  await user.keyboard("{Enter>9/}");
+  expect(await screen.findByText("It failed again.")).toBeVisible();
+  expect(lookAtCatalogue).toHaveBeenCalledTimes(2);
+});
+
+test("closing and opening a look while it is tried again does not ask a second time", async () => {
+  const answers = [later<LookEntry[]>(), later<LookEntry[]>()];
+  const lookAtCatalogue = vi.fn(() => answers[lookAtCatalogue.mock.calls.length - 1]!.promise);
+  const { user } = await showAll({ lookAtCatalogue });
+  await user.click(inRow("Tide Tables", "Latest articles"));
+  await act(async () => answers[0]!.reject("timeout"));
+  await user.click(inRow("Tide Tables", "Try again"));
+  await user.click(inRow("Tide Tables", "Latest articles"));
+  await user.click(inRow("Tide Tables", "Latest articles"));
+  expect(lookAtCatalogue).toHaveBeenCalledTimes(2);
+  await act(async () => answers[1]!.resolve([{ title: "It worked", published: null }]));
+  expect(screen.getByText("It worked")).toBeVisible();
+  expect(lookAtCatalogue).toHaveBeenCalledTimes(2);
+});
+
+test("a row keeps the focus when its feed is followed or removed elsewhere", async () => {
+  const { api, user } = await showAll();
+  await user.click(inRow("Tide Tables", "Latest articles"));
+  await act(async () => void (await api.followCatalogue(["tide_tables"])));
+  await waitFor(() => expect(inRow("Tide Tables", "Stop following Tide Tables")).toHaveFocus());
+  const name = await within(row("Tide Tables")).findByRole("button", { name: "Tide Tables" });
+  act(() => name.focus());
+  const { followed } = (await api.catalogue()).feeds.find(({ id }) => id === "tide_tables")!;
+  await act(() => api.removeFeed(followed!));
+  await waitFor(() => expect(inRow("Tide Tables", "Latest articles")).toHaveFocus());
+  // It stays where the user puts it.
+  await user.click(field());
+  await act(async () => void (await api.followCatalogue(["tide_tables"])));
+  await waitFor(() => expect(inRow("Tide Tables", "Stop following Tide Tables")).toBeVisible());
+  expect(field()).toHaveFocus();
 });
 
 test("a look that failed says so in its place, and trying again keeps the focus in the row", async () => {
@@ -361,6 +471,22 @@ test("in a narrow window a select above the list takes the place of the topics",
   await user.click(await screen.findByRole("option", { name: /^Science/ }));
   expect(names()).toContain("Lab Letters");
   await waitFor(() => expect(main().getByRole("combobox", { name: "Topics" })).toHaveTextContent("Science"));
+});
+
+test("in a narrow window the select says that these are results, and choosing all ends the search", async () => {
+  Object.assign(Element.prototype, { hasPointerCapture: () => false, releasePointerCapture: () => {} });
+  const { user } = await showAll();
+  const all = names();
+  setWide(false);
+  await user.type(field(), "tide");
+  expect(names()).toEqual(["Tide Tables"]);
+  const select = main().getByRole("combobox", { name: "Topics" });
+  expect(select).toHaveTextContent("Results");
+  act(() => select.focus());
+  await user.keyboard("{Enter}");
+  await user.click(await screen.findByRole("option", { name: /^All/ }));
+  expect(field()).toHaveValue("");
+  expect(names()).toEqual(all);
 });
 
 test("a catalogue that cannot be loaded says so, and can be tried again", async () => {
