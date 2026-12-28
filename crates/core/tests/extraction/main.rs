@@ -1,9 +1,15 @@
 //! Choosing the article in a page. These pages are written by hand: the scores on real pages come
 //! from `examples/score.rs`.
 
-use std::thread;
-use std::time::{Duration, Instant};
+mod around;
+mod limits;
+mod paywall;
 
+use std::fmt::Display;
+use std::thread;
+use std::time::Duration;
+
+use cpu_time::ThreadTime;
 use feedstone_core::blocks::{Block, BlockKind};
 use feedstone_core::extract::ExtractError;
 use feedstone_core::extract::choose::{Extracted, Mode, extract, more_complete};
@@ -27,19 +33,38 @@ fn page_in(html: &str, mode: Mode) -> Result<Extracted, ExtractError> {
     extract(html, &address(), mode)
 }
 
+/// Reads hostile pages side by side. The limit is generous, because tests run without optimisation,
+/// and it is one of processor time, because other programs may keep the computer busy.
+fn assert_fast<N: Display + Sync>(pages: &[(N, String)]) {
+    thread::scope(|scope| {
+        for (name, html) in pages {
+            scope.spawn(move || {
+                let start = ThreadTime::now();
+                let _ = page(html);
+                let took = start.elapsed();
+                assert!(took < Duration::from_secs(20), "{name} took {took:?}");
+            });
+        }
+    });
+}
+
 fn address() -> Url {
     Url::parse("https://example.com/news/harbour").unwrap()
 }
 
 /// Extracts a page with a menu, a title, `body` and a footer.
 fn article(body: &str) -> Extracted {
-    page(&format!(
+    page(&article_page(body)).unwrap()
+}
+
+/// The page of `article`.
+fn article_page(body: &str) -> String {
+    format!(
         "<html><head><title>The harbour</title></head><body>\
          <nav><ul><li><a href='/'>Home</a></li><li><a href='/news'>News</a></li></ul></nav>\
          <main><article><h1>The harbour</h1>{body}</article></main>\
          <footer><p>Copyright of the example newspaper</p></footer></body></html>"
-    ))
-    .unwrap()
+    )
 }
 
 fn paragraphs(texts: &[&str]) -> String {
@@ -618,14 +643,6 @@ fn hostile_pages_do_not_take_long() {
             format!("<pre>{}{}", many("<math>", 400), many("<!---->", 400_000)),
         ),
     ];
-    thread::scope(|scope| {
-        for (name, html) in &pages {
-            scope.spawn(move || {
-                let start = Instant::now();
-                let _ = page(&format!("<body><h1>Title</h1>{html}</body>"));
-                let took = start.elapsed();
-                assert!(took < Duration::from_secs(20), "{name} took {took:?}");
-            });
-        }
-    });
+    let whole = |(name, html)| (name, format!("<body><h1>Title</h1>{html}</body>"));
+    assert_fast(&pages.map(whole));
 }
