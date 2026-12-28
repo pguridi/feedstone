@@ -3,12 +3,12 @@
 use url::Url;
 
 use super::{
-    FeedSource, ParsedFeed, Resolution, Source, SourceError, is_under, may_be_feed, parts,
+    FeedSource, ParsedFeed, Resolution, Source, SourceError, is_closed_page, is_under, parts,
 };
 use crate::fetch::Response;
 
 /// First parts of Medium's own pages, which are no publications. For one that is missing here, the
-/// feed is not found, and the link is tried as an ordinary one.
+/// feed is not found.
 const PAGES: [&str; 11] = [
     "about",
     "m",
@@ -37,11 +37,7 @@ impl Source for Medium {
     fn resolve(&self, link: &Url) -> Option<Resolution> {
         let host = link.host_str()?;
         let parts = parts(link);
-        // `/feed/@name` and `/@name/feed` are both feeds.
-        if parts.first() == Some(&"feed")
-            || parts.last() == Some(&"feed")
-            || may_be_feed(link, &parts)
-        {
+        if !is_closed_page(link) {
             return None;
         }
         let feed = if matches!(host, "medium.com" | "www.medium.com") {

@@ -12,7 +12,7 @@ use super::refresh::{Asks, is_paused, save_feed};
 use super::{Asker, Pace, PipelineError, blocking, fetcher_for, successful};
 use crate::fetch::{FetchError, Fetcher, Response};
 use crate::sources::discover::find_feeds;
-use crate::sources::{FeedSource, ParsedFeed, Resolution, Source, Sources};
+use crate::sources::{FeedSource, ParsedFeed, Resolution, Source, Sources, is_closed_page};
 use crate::store::{Store, StoreError};
 
 /// How many of the feeds that a page names are tried.
@@ -64,10 +64,11 @@ impl<'a> Subscriber<'a> {
         let (source, resolution) = resolved.ok_or(FetchError::BadScheme)?;
         if source.id() != FeedSource.id() {
             match self.resolved(link, source, resolution).await {
-                // The link only looked like one of this source.
+                // The link only looked like one of this source. A page that must not be fetched is no
+                // way out, so there the reason stays.
                 Err(
                     PipelineError::Fetch(FetchError::Status(404 | 410)) | PipelineError::Source(_),
-                ) => {}
+                ) if !is_closed_page(link) => {}
                 result => return result,
             }
         }
@@ -117,6 +118,9 @@ impl<'a> Subscriber<'a> {
     /// Asks for the feed at an address, and subscribes to it.
     async fn add(&self, link: &Url) -> Result<Uuid, NoFeed> {
         let failed = |error: PipelineError| (error, None);
+        if is_closed_page(link) {
+            return Err(failed(PipelineError::PagesNotAllowed));
+        }
         let s = self.asker.store;
         let feeds = blocking(|| s.feeds()).map_err(|error| failed(error.into()))?;
         let present = feeds.into_iter().find(|feed| feed.url == *link);

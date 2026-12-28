@@ -168,6 +168,15 @@ pub(crate) fn allows_only_feeds(url: &Url) -> bool {
     Substack.reads(url) || Medium.reads(url)
 }
 
+/// Whether a link leads to a page there, and not to a feed.
+pub(crate) fn is_closed_page(link: &Url) -> bool {
+    let parts = parts(link);
+    // `/feed/@name` and `/@name/feed` are both feeds of Medium.
+    allows_only_feeds(link)
+        && ![parts.first(), parts.last()].contains(&Some(&"feed"))
+        && !may_be_feed(link, &parts)
+}
+
 /// Whether what answered from this site was written by a service for others: Substack, Medium and
 /// arXiv. Whoever publishes there chooses neither where the links of the feed lead nor what it says
 /// about its pages.

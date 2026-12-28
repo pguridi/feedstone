@@ -3,13 +3,16 @@
 mod common;
 
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 use common::{TestStore, item, paragraph, url};
 use feedstone_core::blocks::plain_text;
-use feedstone_core::fetch::{Fetcher, Response};
-use feedstone_core::pipeline::{Pace, PipelineError, load_full, needs_page, refresh, subscribe};
-use feedstone_core::sources::{FeedSource, Source};
+use feedstone_core::fetch::{FetchError, Fetcher, Response};
+use feedstone_core::pipeline::{
+    Pace, PipelineError, Refresher, load_full, needs_page, refresh, subscribe,
+};
+use feedstone_core::sources::{FeedSource, Resolution, Source, Sources};
 use feedstone_core::store::{Article, ContentSource, NewItem, NewPage};
 use tokio::time::timeout;
 use url::Url;
@@ -435,6 +438,73 @@ async fn a_feed_that_cuts_its_text_shows_the_whole_page_when_the_user_wants_it()
         assert_eq!(site.requests().await, asked);
         refresh(feed, &site.fetcher, &site.t.store).await.unwrap();
         assert!(!site.t.needs_page(id));
+    }
+}
+
+// Adding a link
+
+/// Guesses the feed of any link that ends in `/post`, and says that it is here.
+struct Guess(Url);
+
+impl Source for Guess {
+    fn id(&self) -> &'static str {
+        "guess"
+    }
+    fn resolve(&self, link: &Url) -> Option<Resolution> {
+        let feed = Resolution::Feed(self.0.clone());
+        link.path().ends_with("/post").then_some(feed)
+    }
+    fn reads(&self, _feed: &Url) -> bool {
+        false
+    }
+}
+
+/// When a guess was wrong, the link is tried as an ordinary page, but not there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_to_a_service_that_allows_only_feeds_is_never_tried_as_a_page() {
+    let site = Site::new().await;
+    site.serve("/text", html("<p>No feed")).await;
+    let host = ("127.0.0.1".to_owned(), site.server.address().port());
+    let subscribe = async |link: &str, guess: &str| {
+        let sources = Sources::new(vec![Box::new(Guess(site.url(guess)))]);
+        // It refuses what is not on this computer before it asks.
+        let fetcher = Fetcher::new([host.clone()].into()).https_only(Duration::from_secs(20));
+        let store = Arc::new(site.t.reopened());
+        let refresher = Refresher::new(store, fetcher.into(), sources.into(), Arc::default());
+        refresher.subscribe(&url(link), None).await.unwrap_err()
+    };
+    for host in ["name.substack.com", "medium.com", "name.medium.com"] {
+        let link = format!("http://{host}/post");
+        // The reason is that of the guess.
+        let error = subscribe(&link, "/none").await;
+        let is_missing = matches!(error, PipelineError::Fetch(FetchError::Status(404)));
+        assert!(is_missing, "{link}: {error:?}");
+        let error = subscribe(&link, "/text").await;
+        assert!(
+            matches!(error, PipelineError::Source(_)),
+            "{link}: {error:?}"
+        );
+    }
+    // No source knows these, and they are no feeds.
+    for link in ["http://substack.com/@name", "http://medium.com/about"] {
+        let error = subscribe(link, "/none").await;
+        assert!(
+            matches!(error, PipelineError::PagesNotAllowed),
+            "{link}: {error:?}"
+        );
+    }
+    // A feed there is asked, which this fetcher refuses, and so is a page elsewhere.
+    for link in [
+        "http://name.substack.com/feed",
+        "http://api.substack.com/feed/podcast/1.rss",
+        "http://medium.com/feed/@name",
+        "http://medium.com/@name/feed",
+        "http://medium.com/some.xml",
+        "http://news.example/post",
+    ] {
+        let error = subscribe(link, "/none").await;
+        let is_asked = matches!(error, PipelineError::Fetch(FetchError::BadScheme));
+        assert!(is_asked, "{link}: {error:?}");
     }
 }
 
