@@ -91,7 +91,8 @@ test("feeds are checked automatically until another interval is chosen", async (
   await waitFor(async () => expect(await api.settings()).toMatchObject({ interval: "h3" }));
   // The feeds without a choice of their own follow it.
   await user.click(screen.getByRole("button", { name: "Feeds" }));
-  expect((await screen.findByText("Query Plan")).closest("li")).toHaveTextContent(/Every 3 hours/);
+  const list = within(await screen.findByRole("tree", { name: en.feeds.yours }));
+  expect(list.getAllByRole("treeitem", { name: /^Query Plan/ })[0]).toHaveTextContent(/Every 3 hours/);
   expect(screen.queryByText(/automatic/)).toBeNull();
 });
 
