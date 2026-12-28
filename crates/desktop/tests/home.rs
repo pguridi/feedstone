@@ -149,7 +149,7 @@ fn a_removed_feed_is_not_fetched() {
 fn a_feed_says_why_it_failed_until_it_works_again() {
     let (setup, _) = with_articles(1);
     let error = || {
-        setup.refresh();
+        setup.call("refresh", json!({})).unwrap();
         setup.call("feeds", json!({})).unwrap()[0]["lastError"].clone()
     };
     let good = rss("Pier", &item("Article 0", "", "Text"));
@@ -200,9 +200,9 @@ fn the_first_refresh_of_a_day_closes_its_set_also_when_feeds_fail() {
         setup.call("set_feed_important", important).unwrap();
         assert_eq!(ids(&setup.home()["priority"]).len(), 2);
         setup.serve("/feed", first);
-        setup.refresh();
+        setup.call("refresh", json!({})).unwrap();
         setup.serve("/feed", feed_of(5));
-        setup.refresh();
+        setup.call("refresh", json!({})).unwrap();
         let home = setup.home();
         let lists = (ids(&home["priority"]).len(), ids(&home["rest"]).len());
         assert_eq!(lists, (2, 3));

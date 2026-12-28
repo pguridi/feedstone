@@ -15,7 +15,7 @@ use tokio::time::sleep;
 
 use crate::{
     api::ErrorCode,
-    backend::{Backend, backend, local_day},
+    backend::{Backend, backend, local_day, lock},
 };
 
 /// How often to look for feeds that are due. Each says when, and 15 minutes is the shortest wait.
@@ -28,6 +28,9 @@ const SOON: Duration = Duration::from_secs(10);
 const LOOKS_SOON: u32 = 12;
 /// How much longer than planned a pause takes when the computer slept, and not only was busy.
 const SLEPT: SignedDuration = SignedDuration::from_secs(30);
+/// The least time between two refreshes that the user asks for. A script in the UI could ask without
+/// pause, and each time all feeds would be asked.
+pub const REFRESH_WAIT: Duration = Duration::from_secs(10);
 /// How often to delete old images.
 const CLEAN: SignedDuration = SignedDuration::from_hours(24);
 
@@ -105,15 +108,39 @@ impl Waking {
     }
 }
 
+/// When the user may ask for a refresh.
+pub struct Clicks {
+    /// The least time between two that start.
+    wait: Duration,
+    /// When the last one started.
+    last: Option<Instant>,
+}
+
+impl Clicks {
+    pub fn new(wait: Duration) -> Clicks {
+        Clicks { wait, last: None }
+    }
+
+    /// Whether one may start now, which then counts as started.
+    fn may_refresh(&mut self, now: Instant) -> bool {
+        let last = self.last;
+        let may = last.is_none_or(|last| now.saturating_duration_since(last) >= self.wait);
+        if may {
+            self.last = Some(now);
+        }
+        may
+    }
+}
+
 impl Backend {
-    /// Refreshes all feeds because the user asked, at most every 10 seconds. A sooner call answers as
-    /// if it had run.
+    /// Refreshes all feeds because the user asked, unless the last time was just now: see
+    /// [`Clicks`]. The answer is the same then.
     pub async fn refresh_asked(self: &Arc<Self>) -> Result<(), ErrorCode> {
         self.refresh_asked_at(Instant::now()).await
     }
 
     async fn refresh_asked_at(self: &Arc<Self>, now: Instant) -> Result<(), ErrorCode> {
-        if !self.refresher.may_click(now).await {
+        if !lock(&self.clicks).may_refresh(now) {
             return Ok(());
         }
         self.refresh(Which::All).await
@@ -205,6 +232,7 @@ mod tests {
             Arc::new(|_| Ok(())),
             Arc::new(Nobody),
             Box::new(|| ()),
+            REFRESH_WAIT,
         ));
         let start = Instant::now();
         for (after, count) in [

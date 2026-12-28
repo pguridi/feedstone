@@ -105,6 +105,7 @@ mod tests {
             Box::new(move || {
                 count.fetch_add(1, Ordering::SeqCst);
             }),
+            std::time::Duration::ZERO,
         ));
         // As in the middle of a step.
         lock(&backend.catch_up).is_running = true;

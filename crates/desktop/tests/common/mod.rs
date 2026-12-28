@@ -96,7 +96,8 @@ impl Dialogs for Answers {
     }
 }
 
-/// An app that keeps its data in this folder, reaches no private address and opens no browser.
+/// An app that keeps its data in this folder, reaches no private address and opens no browser. It
+/// refreshes on each click, however soon.
 pub fn options(folder: &Path) -> Options {
     Options {
         folder: Some(folder.to_owned()),
@@ -104,6 +105,7 @@ pub fn options(folder: &Path) -> Options {
         browser: Arc::new(|_: &Url| Ok(())),
         dialogs: Some(Arc::new(Answers::default())),
         updates: UpdateOptions::new(Fetcher::new(HashSet::new())),
+        refresh_wait: Duration::ZERO,
     }
 }
 
@@ -115,8 +117,6 @@ pub struct Setup {
     pub dialogs: Arc<Answers>,
     changes: Arc<AtomicUsize>,
     mocks: AtomicU8,
-    /// When `refresh` last asked.
-    refreshed: Mutex<Option<Instant>>,
     pub server: MockServer,
     pub folder: Folder,
 }
@@ -182,7 +182,6 @@ impl Setup {
             dialogs,
             changes,
             mocks: AtomicU8::new(0),
-            refreshed: Mutex::default(),
             server,
             folder,
         }
@@ -197,17 +196,6 @@ impl Setup {
 
     pub fn call(&self, command: &str, args: Value) -> Result<Value, Value> {
         call(&self.window, command, args)
-    }
-
-    /// Refreshes as on a click. The app takes one every 10 seconds, so another one waits until then.
-    pub fn refresh(&self) {
-        let mut last = self.refreshed.lock().unwrap();
-        if let Some(last) = *last {
-            thread::sleep(Duration::from_millis(10_100).saturating_sub(last.elapsed()));
-        }
-        assert_eq!(self.call("refresh", json!({})), Ok(json!(null)));
-        // Later than the app, so that the wait is never too short.
-        *last = Some(Instant::now());
     }
 
     pub fn url(&self, at: &str) -> String {

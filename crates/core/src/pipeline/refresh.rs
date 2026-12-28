@@ -47,8 +47,6 @@ const LISTED: (SignedDuration, SignedDuration) =
 /// How long an automatic refresh leaves a feed alone that was asked: the shortest interval. It holds
 /// whatever the state of the feed says, which cannot be saved on a full disk.
 const AGAIN: SignedDuration = SignedDuration::from_mins(15);
-/// The least time between two refreshes that the user asks for.
-const CLICKS: Duration = Duration::from_secs(10);
 /// How many feeds that are not due are asked when no other could be reached, to find out whether this
 /// computer is offline.
 const PROBES: usize = 3;
@@ -98,8 +96,6 @@ pub struct Refresher {
     requested: watch::Sender<Vec<Instant>>,
     /// Told when there may be new feeds, for the refresh that runs.
     added: Notify,
-    /// When `may_click` last agreed.
-    clicked: Mutex<Option<Instant>>,
 }
 
 /// What was asked since the app started.
@@ -314,19 +310,7 @@ impl Refresher {
             asks: Mutex::default(),
             requested: watch::Sender::default(),
             added: Notify::new(),
-            clicked: Mutex::default(),
         }
-    }
-
-    /// Whether the user may ask for a refresh at this moment, which then counts as asked. A script in
-    /// the UI could ask without pause, and each time all feeds would be asked.
-    pub async fn may_click(&self, now: Instant) -> bool {
-        let mut clicked = self.clicked.lock().await;
-        let may = clicked.is_none_or(|last| now.saturating_duration_since(last) >= CLICKS);
-        if may {
-            *clicked = Some(now);
-        }
-        may
     }
 
     /// Refreshes feeds, and closes the day as soon as those that worked the last time had their first

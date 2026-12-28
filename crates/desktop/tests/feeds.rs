@@ -7,10 +7,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use common::{Folder, Setup, call, html, item, rss, until, xml};
-use feedstone_core::store::{FeedError, FetchState};
+use common::{Folder, Setup, call, html, item, options, rss, until, xml};
+use feedstone_core::store::{FeedError, FetchState, Store};
+use feedstone_desktop::Options;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::json;
+use tauri::{WebviewWindowBuilder, test::mock_builder};
 use wiremock::ResponseTemplate;
 
 #[test]
@@ -101,6 +103,31 @@ fn refreshes_asked_for_together_fetch_a_feed_once_at_a_time() {
     // The first one fetches. The others waited for it, and one of them may have asked too late.
     let fetched = setup.hits("/slow") - before;
     assert!((1..=2).contains(&fetched), "{fetched}");
+}
+
+/// A script in the UI could ask without pause.
+#[test]
+fn a_second_click_at_once_starts_nothing() {
+    // So long that a slow computer changes nothing.
+    for (refresh_wait, count) in [(Duration::from_secs(3600), 1), (Duration::ZERO, 2)] {
+        let folder = Folder::new();
+        let options = Options {
+            refresh_wait,
+            ..options(&folder.0)
+        };
+        let app = feedstone_desktop::build(mock_builder(), options).unwrap();
+        let window = WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let store = Store::open(&folder.0.join("feedstone.db")).unwrap();
+        // It is refused before anything is sent, and each time counts.
+        let link = "http://127.0.0.1:1/feed".parse().unwrap();
+        let feed = store.add_feed(&link, "", None).unwrap();
+        for _ in 0..2 {
+            assert_eq!(call(&window, "refresh", json!({})), Ok(json!(null)));
+        }
+        assert_eq!(store.fetch_state(feed).unwrap().failures, count);
+    }
 }
 
 #[test]
@@ -203,7 +230,7 @@ fn being_offline_is_no_failure_of_a_feed() {
         setup.serve(at, unreachable());
     }
     for _ in 0..3 {
-        setup.refresh();
+        setup.call("refresh", json!({})).unwrap();
         for state in states(&setup) {
             assert_eq!(state.last_error, Some(FeedError::Network));
             assert_eq!((state.failures, minutes_left(&state)), (0, 5));
@@ -247,11 +274,12 @@ fn a_feed_that_asked_for_a_pause_gets_it_also_on_request() {
     let busy = ResponseTemplate::new(429).insert_header("retry-after", "3600");
     setup.serve("/busy", busy);
     let before = setup.hits("/busy");
+    let refresh = || assert_eq!(setup.call("refresh", json!({})), Ok(json!(null)));
     // Both are on one host, so the pause can come before the other one had its turn.
-    setup.refresh();
+    refresh();
     let other = setup.hits("/other");
-    setup.refresh();
-    setup.refresh();
+    refresh();
+    refresh();
     let added = setup.call("add_feed", json!({ "link": setup.url("/busy") }));
     assert_eq!(added.unwrap()["title"], "/busy");
     assert_eq!(setup.hits("/busy"), before + 1);
