@@ -27,6 +27,9 @@ const USER_AGENT: &str = "feedstone/0.1";
 /// For the whole fetch: every redirect, and reading the body.
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REDIRECTS: usize = 5;
+/// Nearly all pages name their picture in the first 20 KB, and one of 13 at 285 KB.
+const MAX_HEAD: usize = 512 * 1024;
+const HEAD_END: &[u8] = b"</head";
 /// Podcasts often go through several counters.
 const MAX_PART_REDIRECTS: usize = 10;
 /// How long a connection may be silent before the server is asked whether it is there, and how long it
@@ -100,20 +103,22 @@ impl Fetcher {
     /// It can be up to three times `max_bytes` long, because the limit is applied before
     /// conversion and one byte of an older encoding can take three in UTF-8.
     pub async fn get(&self, req: Request) -> Result<Response, FetchError> {
-        let response = self.get_bytes(req).await?;
-        Ok(Response {
-            body: decode(&response.body, response.content_type.as_deref()),
-            final_url: response.final_url,
-            status: response.status,
-            content_type: response.content_type,
-            etag: response.etag,
-            last_modified: response.last_modified,
-            retry_after: response.retry_after,
-        })
+        Ok(as_text(self.get_bytes(req).await?))
+    }
+
+    /// Like `get`, but the body ends after `</head>`, or after `max_bytes` or 512 KB, without an
+    /// error. The rest is not loaded.
+    pub async fn get_head(&self, mut req: Request) -> Result<Response, FetchError> {
+        req.max_bytes = req.max_bytes.min(MAX_HEAD);
+        Ok(as_text(self.load(req, true).await?))
     }
 
     /// Fetches anything, as the bytes that arrived, under the same rules.
     pub async fn get_bytes(&self, req: Request) -> Result<Response<Vec<u8>>, FetchError> {
+        self.load(req, false).await
+    }
+
+    async fn load(&self, req: Request, only_head: bool) -> Result<Response<Vec<u8>>, FetchError> {
         let add = |url: &Url, mut request: RequestBuilder| {
             // They describe the copy of the site that was asked. Another site must not learn
             // them, and could wrongly answer that nothing changed.
@@ -131,7 +136,7 @@ impl Fetcher {
             let (url, response) = self
                 .follow(&self.texts, &req.url, MAX_REDIRECTS, add)
                 .await?;
-            read(url, response, req.max_bytes).await
+            read(url, response, req.max_bytes, only_head).await
         };
         tokio::time::timeout(self.timeout, fetch)
             .await
@@ -353,10 +358,35 @@ fn fetch_error(error: reqwest::Error) -> FetchError {
     }
 }
 
+fn as_text(response: Response<Vec<u8>>) -> Response {
+    Response {
+        body: decode(&response.body, response.content_type.as_deref()),
+        final_url: response.final_url,
+        status: response.status,
+        content_type: response.content_type,
+        etag: response.etag,
+        last_modified: response.last_modified,
+        retry_after: response.retry_after,
+    }
+}
+
+/// Where the head of a page ends, looking only from `from` on. `</header>` is another tag.
+fn head_end(body: &[u8], from: usize) -> Option<usize> {
+    let ends = |part: &[u8]| {
+        let (name, after) = part.split_at(HEAD_END.len());
+        name.eq_ignore_ascii_case(HEAD_END)
+            && (after[0].is_ascii_whitespace() || matches!(after[0], b'>' | b'/'))
+    };
+    let length = HEAD_END.len() + 1;
+    let start = body[from..].windows(length).position(ends)?;
+    Some(from + start + length)
+}
+
 async fn read(
     mut final_url: Url,
     mut response: reqwest::Response,
     max_bytes: usize,
+    only_head: bool,
 ) -> Result<Response<Vec<u8>>, FetchError> {
     let mut body = Vec::new();
     if response.status().is_success() {
@@ -365,15 +395,27 @@ async fn read(
             return Err(FetchError::Network);
         }
         // Saves a download when the server admits the size. The count below is the real limit.
-        if response
-            .content_length()
-            .is_some_and(|length| length > max_bytes as u64)
-        {
+        let is_too_large = |length| length > max_bytes as u64;
+        if !only_head && response.content_length().is_some_and(is_too_large) {
             return Err(FetchError::TooLarge);
         }
         // Chunks arrive decompressed, so a small file that expands is stopped too.
         while let Some(chunk) = response.chunk().await.map_err(fetch_error)? {
-            if chunk.len() > max_bytes - body.len() {
+            let room = max_bytes - body.len();
+            if only_head {
+                // The mark may have begun in the chunk before.
+                let from = body.len().saturating_sub(HEAD_END.len());
+                body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+                if let Some(end) = head_end(&body, from) {
+                    body.truncate(end);
+                    break;
+                }
+                if body.len() == max_bytes {
+                    break;
+                }
+                continue;
+            }
+            if chunk.len() > room {
                 return Err(FetchError::TooLarge);
             }
             body.extend_from_slice(&chunk);
