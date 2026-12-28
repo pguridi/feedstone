@@ -11,6 +11,7 @@ import { useAddFeed } from "../feeds/useAddFeed";
 import { useCheckTotal } from "../feeds/useCheckTotal";
 import { useFeeds } from "../feeds/useFeeds";
 import { useMoveFeeds } from "../feeds/useMoveFeeds";
+import { useStopped } from "../feeds/useStopped";
 import { findNode, folderTitle } from "../folders/nodes";
 import type { TreeSource } from "../folders/Tree";
 import { useTree } from "../folders/useTree";
@@ -74,7 +75,7 @@ export const Main = memo(function Main({ layout, interval, closedFolders, onClos
   const checkTotal = useCheckTotal(unread?.unchecked);
   const list = useListData({ ...articles, reload }, search, typeof screen === "object" ? nameNow(screen) : null, feeds, inFolders, checkTotal);
   const { player, track } = usePlayer();
-  const { commands, offerUndo, orSay, markAllDone, openOriginal } =
+  const { commands, offerUndo, fail, orSay, markAllDone, openOriginal } =
     useHomeCommands(articles, selection, screen, setScreen, reload, track && player);
   /** The other screens have no reader. They keep Home ready, so it is there. */
   const openPlaying = () => {
@@ -99,6 +100,7 @@ export const Main = memo(function Main({ layout, interval, closedFolders, onClos
   };
   const moving = useMoveFeeds(onAdded);
   const starting = useStart(onAdded);
+  const stopped = useStopped(feeds, { offerUndo, fail }, reload);
   const [discover] = useState(makePlace);
   const openMenu = () => setMenuOpen(true);
   useShortcuts(commands, openMenu);
@@ -133,6 +135,7 @@ export const Main = memo(function Main({ layout, interval, closedFolders, onClos
                   adding={adding}
                   moving={moving}
                   starting={starting}
+                  stopped={stopped}
                   checkTotal={checkTotal}
                 />
               ) : (
