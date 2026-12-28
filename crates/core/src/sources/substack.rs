@@ -2,11 +2,11 @@
 
 use url::Url;
 
-use super::{FeedSource, ParsedFeed, Resolution, Source, SourceError};
+use super::{FeedSource, ParsedFeed, Resolution, Source, SourceError, may_be_feed, parts};
 use crate::fetch::Response;
 
 /// Names under `substack.com` that are no publications.
-const PAGES: [&str; 3] = ["api", "open", "www"];
+const PAGES: [&str; 4] = ["api", "open", "support", "www"];
 
 pub struct Substack;
 
@@ -18,9 +18,17 @@ impl Source for Substack {
     /// The feed of a publication, from any of its pages. A person's profile does not tell what they
     /// publish.
     fn resolve(&self, link: &Url) -> Option<Resolution> {
-        let name = link.host_str()?.strip_suffix(".substack.com")?;
-        let is_feed = link.path_segments()?.next() == Some("feed");
-        if is_feed || name.contains('.') || PAGES.contains(&name) {
+        let parts = parts(link);
+        let name = match (link.host_str()?.strip_suffix(".substack.com")?, &parts[..]) {
+            // What the app shares. The name can have any case here.
+            ("open", ["pub", name, ..]) => name.to_ascii_lowercase(),
+            (_, ["feed", ..]) => return None,
+            (name, _) => name.to_string(),
+        };
+        // It becomes part of a host, so it must be one plain label.
+        let is_allowed = |c: char| c.is_ascii_alphanumeric() || c == '-';
+        let is_label = !name.is_empty() && name.chars().all(is_allowed);
+        if !is_label || PAGES.contains(&&*name) || may_be_feed(link, &parts) {
             return None;
         }
         let feed = format!("https://{name}.substack.com/feed");

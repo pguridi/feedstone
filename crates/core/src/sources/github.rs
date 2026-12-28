@@ -2,7 +2,7 @@
 
 use url::Url;
 
-use super::{FeedSource, ParsedFeed, Resolution, Source, SourceError};
+use super::{FeedSource, ParsedFeed, Resolution, Source, SourceError, is_name, may_be_feed, parts};
 use crate::fetch::Response;
 
 /// First parts of GitHub's own pages, which are no owners. For one that is missing here, the feed
@@ -38,15 +38,17 @@ impl Source for GitHub {
         "github"
     }
 
-    /// The releases of a repository, from any of its pages.
+    /// The releases of a repository, from any of its pages, but not from a file in it.
     fn resolve(&self, link: &Url) -> Option<Resolution> {
-        let parts = parts(link)?;
-        let [owner, repo, ..] = parts[..] else {
+        let parts = site_parts(link)?;
+        let [owner, repo, rest @ ..] = &parts[..] else {
             return None;
         };
+        if repo.ends_with(".atom") || may_be_feed(link, rest) || is_file(link, rest) {
+            return None;
+        }
         let repo = repo.strip_suffix(".git").unwrap_or(repo);
-        let is_feed = parts.last()?.ends_with(".atom");
-        if is_feed || PAGES.contains(&owner) || !is_name(owner) || !is_name(repo) {
+        if PAGES.contains(owner) || !is_name(owner) || !is_name(repo) {
             return None;
         }
         let feed = format!("https://github.com/{owner}/{repo}/releases.atom");
@@ -74,23 +76,29 @@ impl Source for GitHub {
 }
 
 /// The parts of a path on GitHub's site.
-fn parts(link: &Url) -> Option<Vec<&str>> {
-    let parts = link.path_segments()?.filter(|part| !part.is_empty());
-    matches!(link.host_str()?, "github.com" | "www.github.com").then(|| parts.collect())
+fn site_parts(link: &Url) -> Option<Vec<&str>> {
+    matches!(link.host_str()?, "github.com" | "www.github.com").then(|| parts(link))
+}
+
+/// Whether a link gives a file and not a page. `rest` is what follows the repository. The file may
+/// be a feed, whatever its name.
+fn is_file(link: &Url, rest: &[&str]) -> bool {
+    matches!(
+        rest,
+        [
+            "archive" | "assets" | "files" | "raw" | "tarball" | "zipball",
+            ..
+        ] | ["releases", "download", ..]
+            | ["releases", "latest", "download", ..]
+    ) || link.query_pairs().any(|(name, _)| name == "raw")
 }
 
 /// The repository whose releases are at an address.
 fn project(feed: &Url) -> Option<&str> {
-    match parts(feed)?[..] {
+    match site_parts(feed)?[..] {
         [_, repo, "releases.atom"] if is_name(repo) => Some(repo),
         _ => None,
     }
-}
-
-/// Whether this can be the name of an owner or a repository.
-fn is_name(name: &str) -> bool {
-    let is_allowed = |c: char| c.is_ascii_alphanumeric() || "_.-".contains(c);
-    !name.is_empty() && name.chars().all(is_allowed)
 }
 
 /// Whether a title has the name of the project as a word of its own, in any case.

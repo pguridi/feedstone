@@ -2,7 +2,7 @@
 
 use url::Url;
 
-use super::{FeedSource, ParsedFeed, Resolution, Source, SourceError};
+use super::{FeedSource, ParsedFeed, Resolution, Source, SourceError, parts};
 use crate::fetch::Response;
 
 pub struct Bluesky;
@@ -15,7 +15,7 @@ impl Source for Bluesky {
     /// The feed of a person, from their profile or one of their posts. Lists and feeds that they
     /// made have none.
     fn resolve(&self, link: &Url) -> Option<Resolution> {
-        match parts(link)?[..] {
+        match site_parts(link)?[..] {
             ["profile", name] | ["profile", name, "post", _] => {
                 let feed = format!("https://bsky.app/profile/{name}/rss");
                 Url::parse(&feed).ok().map(Resolution::Feed)
@@ -25,12 +25,12 @@ impl Source for Bluesky {
     }
 
     fn reads(&self, feed: &Url) -> bool {
-        parts(feed).is_some_and(|parts| matches!(parts[..], ["profile", _, "rss"]))
+        site_parts(feed).is_some_and(|parts| matches!(parts[..], ["profile", _, "rss"]))
     }
 
     fn parse(&self, response: &Response) -> Result<ParsedFeed, SourceError> {
         // Not `..response.clone()`, which would copy the old body too.
-        FeedSource.parse(&Response {
+        let mut feed = FeedSource.parse(&Response {
             final_url: response.final_url.clone(),
             status: response.status,
             content_type: response.content_type.clone(),
@@ -38,14 +38,20 @@ impl Source for Bluesky {
             etag: response.etag.clone(),
             last_modified: response.last_modified.clone(),
             retry_after: response.retry_after,
-        })
+        })?;
+        // A post is whole, also when it ends in "…". The user can still open its page.
+        feed.no_pages = true;
+        for item in &mut feed.items {
+            item.is_excerpt = false;
+            item.metadata.description = None;
+        }
+        Ok(feed)
     }
 }
 
 /// The parts of a path on Bluesky's site.
-fn parts(link: &Url) -> Option<Vec<&str>> {
-    let parts = link.path_segments()?.filter(|part| !part.is_empty());
-    (link.host_str() == Some("bsky.app")).then(|| parts.collect())
+fn site_parts(link: &Url) -> Option<Vec<&str>> {
+    (link.host_str() == Some("bsky.app")).then(|| parts(link))
 }
 
 /// What stands for a sign of a post, and what it becomes so that HTML shows the same. The first

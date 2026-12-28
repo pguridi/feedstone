@@ -141,6 +141,10 @@ fn a_mastodon_profile_or_tag_has_a_feed() {
             "https://any.example/",
             "https://any.example/@",
             "https://any.example/@name/more",
+            "https://any.example/@name/with_replies",
+            "https://any.example/@name/1a",
+            "https://any.example/@name/113/more",
+            "https://any.example/users/name",
             "https://any.example/tags",
             "https://any.example/tags/rust/more",
             "https://any.example/about",
@@ -160,6 +164,11 @@ fn sites_with_other_profiles_are_not_mastodon() {
             "https://www.substack.com/@name",
             "https://medium.com/@name",
             "https://any.example/@name@www.youtube.com",
+            "https://any.example/@name@www.youtube.com/113",
+            "https://www.youtube.com./@name",
+            "https://www.threads.com/@name",
+            "https://www.threads.net/@name",
+            "https://www.tiktok.com/@name",
         ],
     );
     // Only the whole name counts.
@@ -198,6 +207,13 @@ fn a_hostile_profile_link_names_only_a_plain_host() {
             "https://any.example/@name@other.example%3Fa",
             "https://any.example/@name%2F..%2Fadmin",
             "https://any.example/@name%0D%0A",
+            "https://any.example/@..",
+            "https://any.example/@name@localhost.",
+            "https://any.example/@name@other.example.",
+            "https://any.example/@name@evil..example",
+            "https://any.example/@name@.evil.example",
+            "https://any.example/@name@127.0.0.1/113",
+            "https://any.example/@name@u:p@other.example/113",
         ],
     );
 }
@@ -232,6 +248,9 @@ fn a_github_repository_has_a_feed_of_its_releases() {
             "https://github.com/settings/x",
             "https://github.com/orgs/rust-lang/repositories",
             "https://github.com/o/%3Cscript%3E",
+            "https://github.com/%3Cscript%3E/r",
+            "https://github.com/o/..git",
+            "https://github.com/o/...git",
             "https://github.com.evil.example/a/b",
             "https://evilgithub.com/a/b",
             "https://gist.github.com/a/b",
@@ -258,7 +277,10 @@ fn a_substack_publication_has_a_feed() {
             "https://api.substack.com/feed/podcast/1/private/a1b2c3.rss",
             "https://api.substack.com/x",
             "https://www.substack.com/",
-            "https://open.substack.com/pub/name/p/post",
+            "https://support.substack.com/hc",
+            "https://open.substack.com/",
+            "https://open.substack.com/pub",
+            "https://open.substack.com/x/name",
             "https://substack.com/@name",
             "https://evilsubstack.com",
             "https://name.substack.com.evil.example/",
@@ -315,10 +337,227 @@ fn medium_has_feeds_for_people_tags_and_publications() {
             "https://medium.com/m/signin",
             "https://medium.com/me/lists",
             "https://medium.com/search",
+            "https://medium.com/plans",
+            "https://medium.com/tags/rust",
+            "https://medium.com/u/1a2b",
+            "https://help.medium.com/hc/en-us",
+            "https://link.medium.com/a1b2c3",
             "https://evilmedium.com/@ev",
             "https://medium.com.evil.example/@ev",
         ],
     );
+}
+
+#[test]
+fn a_mastodon_post_leads_to_the_profile() {
+    let feed = "https://any.example/@name.rss";
+    let other = "https://other.example/@name.rss";
+    resolves(
+        &Mastodon,
+        &[
+            ("https://any.example/@name/117824890129817707", feed),
+            (
+                "https://any.example/@name/117824890129817707/?a=1#top",
+                feed,
+            ),
+            ("https://any.example/@name@other.example/113", other),
+        ],
+    );
+}
+
+#[test]
+fn a_shared_substack_link_names_the_publication() {
+    let feed = "https://name.substack.com/feed";
+    resolves(
+        &Substack,
+        &[
+            ("https://open.substack.com/pub/name", feed),
+            // `r` tells who shared the link.
+            (
+                "https://open.substack.com/pub/name/p/post?r=1a2b&utm_source=x",
+                feed,
+            ),
+            (
+                "https://open.substack.com/pub/Name-1/",
+                "https://name-1.substack.com/feed",
+            ),
+        ],
+    );
+    // The name becomes part of a host.
+    ignores(
+        &Substack,
+        &[
+            "https://open.substack.com/pub/evil.example%2F",
+            "https://open.substack.com/pub/evil.example%23/p/a",
+            "https://open.substack.com/pub/a.b/p/a",
+            "https://open.substack.com/pub/a:1/p/a",
+            "https://open.substack.com/pub/u@a/p/a",
+            "https://open.substack.com/pub/u:p@evil.example/p/a",
+            "https://open.substack.com/pub/%61/p/a",
+            "https://open.substack.com/pub/caf%C3%A9/p/a",
+            "https://open.substack.com/pub/api/p/a",
+            "https://open.substack.com/pub/WWW/p/a",
+            "https://open.substack.com/pub/open/p/a",
+        ],
+    );
+}
+
+#[test]
+fn an_address_that_may_be_a_file_or_a_feed_stays() {
+    ignores(
+        &GitHub,
+        &[
+            "https://github.com/p0deje/Maccy/raw/master/appcast.xml",
+            "https://github.com/o/r/raw/main/feed",
+            "https://github.com/o/r/releases/download/v1/latest.rss",
+            "https://github.com/o/r/releases/download/v1/feed",
+            "https://github.com/o/r/releases/latest/download/appcast.xml",
+            "https://github.com/o/r/releases/latest/download/feed",
+            "https://github.com/o/r/archive/refs/tags/v1.zip",
+            "https://github.com/o/r/zipball/v1",
+            "https://github.com/o/r/tarball/v1",
+            "https://github.com/o/r/files/1/a.txt",
+            "https://github.com/o/r/assets/1/a",
+            "https://github.com/o/r/blob/main/feed?raw=true",
+            "https://github.com/o/r/blob/main/feed.JSON",
+        ],
+    );
+    // The name of a project may look like that of a file.
+    resolves(
+        &GitHub,
+        &[
+            (
+                "https://github.com/o/data.json",
+                "https://github.com/o/data.json/releases.atom",
+            ),
+            (
+                "https://github.com/o/r/releases/latest",
+                "https://github.com/o/r/releases.atom",
+            ),
+        ],
+    );
+    ignores(
+        &Mastodon,
+        &[
+            "https://any.example/@name.atom",
+            "https://any.example/@name.json",
+            "https://any.example/@name.RSS",
+            "https://any.example/@name?format=rss",
+            "https://any.example/tags/rust.atom",
+            "https://any.example/tags/rust.json",
+            "https://any.example/tags/rust.xml",
+            "https://any.example/tags/rust?format=rss",
+            "https://any.example/tags/rust/?feed=rss2",
+        ],
+    );
+    ignores(
+        &Substack,
+        &[
+            "https://name.substack.com/sitemap.xml",
+            "https://name.substack.com/?format=rss",
+        ],
+    );
+    ignores(
+        &Medium,
+        &[
+            "https://medium.com/@ev?format=json",
+            "https://ev.medium.com/feed.xml",
+        ],
+    );
+}
+
+/// A login, a port or a token is for the address in the link, and must not get into another.
+#[test]
+fn a_known_site_gets_no_login_port_or_query() {
+    resolves(
+        &Bluesky,
+        &[(
+            "https://u:p@bsky.app:444/profile/a.example?token=S",
+            "https://bsky.app/profile/a.example/rss",
+        )],
+    );
+    resolves(
+        &GitHub,
+        &[(
+            "https://u:p@github.com:444/o/r?token=S",
+            "https://github.com/o/r/releases.atom",
+        )],
+    );
+    resolves(
+        &Substack,
+        &[
+            (
+                "https://u:p@name.substack.com:444/p/a?token=S",
+                "https://name.substack.com/feed",
+            ),
+            (
+                "https://u:p@open.substack.com:444/pub/name?token=S",
+                "https://name.substack.com/feed",
+            ),
+        ],
+    );
+    resolves(
+        &Medium,
+        &[
+            (
+                "https://u:p@medium.com:444/@ev?token=S",
+                "https://medium.com/feed/@ev",
+            ),
+            (
+                "https://u:p@ev.medium.com:444/?token=S",
+                "https://ev.medium.com/feed",
+            ),
+        ],
+    );
+    // Its own server may ask for the login.
+    resolves(
+        &Mastodon,
+        &[(
+            "https://u:p@any.example/@name?token=S",
+            "https://u:p@any.example/@name.rss",
+        )],
+    );
+}
+
+#[test]
+fn pages_of_the_sites_themselves_stay() {
+    for page in [
+        "about",
+        "apps",
+        "collections",
+        "customer-stories",
+        "enterprise",
+        "features",
+        "login",
+        "marketplace",
+        "notifications",
+        "organizations",
+        "orgs",
+        "resources",
+        "search",
+        "settings",
+        "solutions",
+        "sponsors",
+        "topics",
+        "trending",
+        "users",
+    ] {
+        ignores(&GitHub, &[&format!("https://github.com/{page}/x")]);
+    }
+    for page in [
+        "about",
+        "m",
+        "me",
+        "membership",
+        "new-story",
+        "p",
+        "plans",
+        "search",
+        "tags",
+        "u",
+    ] {
+        ignores(&Medium, &[&format!("https://medium.com/{page}/x")]);
+    }
 }
 
 #[test]
@@ -332,6 +571,8 @@ fn each_built_in_source_gets_its_links() {
         ("https://name.substack.com/p/post", "substack"),
         ("https://medium.com/@ev", "medium"),
         ("https://ev.medium.com/", "medium"),
+        ("https://open.substack.com/pub/name/p/post", "substack"),
+        ("https://any.example/@name/113", "mastodon"),
     ] {
         let (source, resolution) = sources.resolve(&url(link)).unwrap();
         assert_eq!(source.id(), id, "{link}");
@@ -396,6 +637,21 @@ fn a_bluesky_post_is_plain_text() {
     let published = item.metadata.published.as_ref().unwrap().value;
     assert_eq!(published.at, "2026-12-18T18:27:00Z".parse().unwrap());
     assert!(published.exact);
+}
+
+#[test]
+fn a_bluesky_post_is_whole_whatever_its_end() {
+    let ends = ["Wait for it…", "Wait for it...", "Read more", "[…]", ""];
+    let post = |text| format!("<item><description>{text}</description><guid>{text}1</guid></item>");
+    let body = rss(&ends.map(post).concat());
+    let feed = parse_from(&Bluesky, "https://bsky.app/profile/x/rss", &body);
+    assert!(feed.no_pages);
+    for (n, end) in ends.iter().enumerate() {
+        assert!(!feed.items[n].is_excerpt, "{end}");
+        // It is the post itself.
+        assert_eq!(feed.items[n].metadata.description, None, "{end}");
+        assert_eq!(text(&feed, n), *end);
+    }
 }
 
 #[test]
