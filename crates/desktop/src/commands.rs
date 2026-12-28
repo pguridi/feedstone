@@ -2,6 +2,7 @@
 
 use feedstone_core::{
     home::Cursor,
+    search::Query,
     settings::{Interval, ReadingLanguage, Settings},
     store::Store,
 };
@@ -14,8 +15,8 @@ use crate::{
         ListPage, Page, Podcast, SearchPage, StarterTopic, TreeNode, Unread, UpdateError,
         UpdateInfo,
     },
-    backend::{backend, local_day, parse_id},
-    menu,
+    backend::{backend, local_day, parse_id, parse_list, parse_optional_id},
+    menu, moving,
     refresh::Which,
     updates::Updates,
 };
@@ -125,7 +126,13 @@ pub fn settings<R: Runtime>(app: AppHandle<R>) -> Answer<Settings> {
 /// sent. It is quick, and the menu can only change there.
 #[tauri::command]
 pub fn save_settings<R: Runtime>(app: AppHandle<R>, settings: Settings) -> Answer<Settings> {
-    let settings = backend(&app)?.store.save_settings(&settings)?;
+    let backend = backend(&app)?;
+    let before = backend.store.settings()?.interval;
+    let settings = backend.store.save_settings(&settings)?;
+    if settings.interval != before {
+        // Each feed says how often it is checked.
+        backend.changed();
+    }
     // They are saved, whatever happens to the menu.
     let _ = menu::translate(&app, settings.language);
     Ok(settings)
@@ -160,119 +167,183 @@ pub fn unread<R: Runtime>(app: AppHandle<R>) -> Answer<Unread> {
     Ok(backend(&app)?.store.unread()?.into())
 }
 
-// These are part of the contract, but not built yet.
+#[tauri::command(async)]
+pub fn search<R: Runtime>(
+    app: AppHandle<R>,
+    query: String,
+    cursor: Option<String>,
+) -> Answer<SearchPage> {
+    let backend = backend(&app)?;
+    let cursor = parse_cursor(cursor)?;
+    // Asked first: what is indexed meanwhile may still be missing.
+    let indexing = backend.is_indexing();
+    let page = match Query::parse(&query) {
+        Some(query) => backend.store.search(&query, cursor)?.into(),
+        None => Page::default(),
+    };
+    Ok(SearchPage {
+        items: page.items,
+        next: page.next,
+        indexing,
+    })
+}
 
-/// Takes the arguments of such a command, so that their names and types hold already.
-fn not_yet<T>(_arguments: impl Sized) -> Answer<T> {
-    Err(ErrorCode::Unknown)
+#[tauri::command]
+pub async fn find_podcasts<R: Runtime>(app: AppHandle<R>, text: String) -> Answer<Vec<Podcast>> {
+    backend(&app)?.find_podcasts(&text).await
 }
 
 #[tauri::command(async)]
-pub fn search(query: String, cursor: Option<String>) -> Answer<SearchPage> {
-    not_yet((query, cursor))
+pub fn starter_topics() -> Vec<StarterTopic> {
+    moving::starter_topics()
 }
 
 #[tauri::command(async)]
-pub fn find_podcasts(text: String) -> Answer<Vec<Podcast>> {
-    not_yet(text)
+pub fn add_starter<R: Runtime>(
+    app: AppHandle<R>,
+    topics: Vec<String>,
+    languages: Vec<ReadingLanguage>,
+) -> Answer<u32> {
+    backend(&app)?.add_starter(&topics, &languages)
+}
+
+#[tauri::command]
+pub async fn import_feeds<R: Runtime>(app: AppHandle<R>) -> Answer<Option<ImportReport>> {
+    backend(&app)?.import_feeds().await
+}
+
+#[tauri::command]
+pub async fn export_feeds<R: Runtime>(
+    app: AppHandle<R>,
+    include_private: bool,
+) -> Answer<Option<ExportReport>> {
+    backend(&app)?.export_feeds(include_private).await
 }
 
 #[tauri::command(async)]
-pub fn starter_topics() -> Answer<Vec<StarterTopic>> {
-    not_yet(())
+pub fn open_discussion<R: Runtime>(
+    app: AppHandle<R>,
+    article_id: String,
+    source: usize,
+    url: String,
+) -> Answer<()> {
+    backend(&app)?.open_discussion(&article_id, source, &url)
+}
+
+#[tauri::command]
+pub async fn allow_private_feed<R: Runtime>(
+    app: AppHandle<R>,
+    link: String,
+) -> Answer<Option<FeedInfo>> {
+    backend(&app)?.allow_private_feed(&link).await
 }
 
 #[tauri::command(async)]
-pub fn add_starter(topics: Vec<String>, languages: Vec<ReadingLanguage>) -> Answer<u32> {
-    not_yet((topics, languages))
+pub fn set_feed_private<R: Runtime>(app: AppHandle<R>, id: String, is_private: bool) -> Answer<()> {
+    backend(&app)?.change_feed(&id, |store, id| store.set_feed_private(id, is_private))
 }
 
 #[tauri::command(async)]
-pub fn import_feeds() -> Answer<Option<ImportReport>> {
-    not_yet(())
+pub fn set_feed_full_page<R: Runtime>(
+    app: AppHandle<R>,
+    id: String,
+    full_page: bool,
+) -> Answer<()> {
+    backend(&app)?.change_feed(&id, |store, id| store.set_feed_full_page(id, full_page))
 }
 
 #[tauri::command(async)]
-pub fn export_feeds(include_private: bool) -> Answer<Option<ExportReport>> {
-    not_yet(include_private)
+pub fn set_feed_interval<R: Runtime>(
+    app: AppHandle<R>,
+    id: String,
+    interval: Option<Interval>,
+) -> Answer<()> {
+    backend(&app)?.change_feed(&id, |store, id| store.set_feed_interval(id, interval))
 }
 
 #[tauri::command(async)]
-pub fn open_discussion(article_id: String, source: usize, url: String) -> Answer<()> {
-    not_yet((article_id, source, url))
+pub fn rename_feed<R: Runtime>(app: AppHandle<R>, id: String, name: Option<String>) -> Answer<()> {
+    backend(&app)?.change_feed(&id, |store, id| store.set_feed_name(id, name.as_deref()))
 }
 
 #[tauri::command(async)]
-pub fn allow_private_feed(link: String) -> Answer<Option<FeedInfo>> {
-    not_yet(link)
+pub fn folders<R: Runtime>(app: AppHandle<R>) -> Answer<Vec<TreeNode>> {
+    let tree = backend(&app)?.store.tree()?;
+    Ok(tree.into_iter().map(TreeNode::from).collect())
 }
 
 #[tauri::command(async)]
-pub fn set_feed_private(id: String, is_private: bool) -> Answer<()> {
-    not_yet((id, is_private))
+pub fn create_folder<R: Runtime>(
+    app: AppHandle<R>,
+    parent: Option<String>,
+    name: String,
+) -> Answer<String> {
+    let parent = parse_optional_id(parent.as_deref())?;
+    let id = backend(&app)?.change(|store| store.create_folder(parent, &name))?;
+    Ok(id.to_string())
 }
 
 #[tauri::command(async)]
-pub fn set_feed_full_page(id: String, full_page: bool) -> Answer<()> {
-    not_yet((id, full_page))
+pub fn rename_folder<R: Runtime>(app: AppHandle<R>, id: String, name: String) -> Answer<()> {
+    let id = parse_id(&id)?;
+    backend(&app)?.change(|store| store.rename_folder(id, &name))
 }
 
 #[tauri::command(async)]
-pub fn set_feed_interval(id: String, interval: Option<Interval>) -> Answer<()> {
-    not_yet((id, interval))
+pub fn move_node<R: Runtime>(
+    app: AppHandle<R>,
+    id: String,
+    folder: Option<String>,
+    before: Option<String>,
+) -> Answer<()> {
+    let id = parse_id(&id)?;
+    let folder = parse_optional_id(folder.as_deref())?;
+    let before = parse_optional_id(before.as_deref())?;
+    backend(&app)?.change(|store| store.move_node(id, folder, before))
 }
 
 #[tauri::command(async)]
-pub fn folders() -> Answer<Vec<TreeNode>> {
-    not_yet(())
+pub fn remove_place<R: Runtime>(app: AppHandle<R>, id: String) -> Answer<()> {
+    let id = parse_id(&id)?;
+    backend(&app)?.change(|store| store.remove_place(id))
 }
 
 #[tauri::command(async)]
-pub fn create_folder(parent: Option<String>, name: String) -> Answer<String> {
-    not_yet((parent, name))
+pub fn remove_folder<R: Runtime>(app: AppHandle<R>, id: String) -> Answer<()> {
+    backend(&app)?.remove_folder(&id)
 }
 
 #[tauri::command(async)]
-pub fn rename_folder(id: String, name: String) -> Answer<()> {
-    not_yet((id, name))
+pub fn restore_folder<R: Runtime>(app: AppHandle<R>, id: String) -> Answer<()> {
+    backend(&app)?.restore_folder(&id)
 }
 
 #[tauri::command(async)]
-pub fn move_node(id: String, folder: Option<String>, before: Option<String>) -> Answer<()> {
-    not_yet((id, folder, before))
+pub fn articles_in<R: Runtime>(
+    app: AppHandle<R>,
+    list: ListId,
+    cursor: Option<String>,
+) -> Answer<ListPage> {
+    let (list, cursor) = (parse_list(&list)?, parse_cursor(cursor)?);
+    Ok(backend(&app)?.store.articles_in(list, cursor)?.into())
 }
 
 #[tauri::command(async)]
-pub fn remove_place(id: String) -> Answer<()> {
-    not_yet(id)
+pub fn done_all<R: Runtime>(
+    app: AppHandle<R>,
+    list: ListId,
+    moment: Option<String>,
+) -> Answer<DoneAll> {
+    let list = parse_list(&list)?;
+    // Never all of it instead, or it would close what the user did not see.
+    let seen = moment.map(|moment| moment.parse()).transpose()?;
+    let (at, count) = backend(&app)?.change(|store| store.done_all(list, seen))?;
+    let at = at.to_string();
+    Ok(DoneAll { at, count })
 }
 
 #[tauri::command(async)]
-pub fn remove_folder(id: String) -> Answer<()> {
-    not_yet(id)
-}
-
-#[tauri::command(async)]
-pub fn restore_folder(id: String) -> Answer<()> {
-    not_yet(id)
-}
-
-#[tauri::command(async)]
-pub fn articles_in(list: ListId, cursor: Option<String>) -> Answer<ListPage> {
-    not_yet((list, cursor))
-}
-
-#[tauri::command(async)]
-pub fn done_all(list: ListId, moment: Option<String>) -> Answer<DoneAll> {
-    not_yet((list, moment))
-}
-
-#[tauri::command(async)]
-pub fn undo_done_all(at: String) -> Answer<()> {
-    not_yet(at)
-}
-
-#[tauri::command(async)]
-pub fn rename_feed(id: String, name: Option<String>) -> Answer<()> {
-    not_yet((id, name))
+pub fn undo_done_all<R: Runtime>(app: AppHandle<R>, at: String) -> Answer<()> {
+    let at = at.parse().map_err(|_| ErrorCode::NotFound)?;
+    backend(&app)?.change(|store| store.undo_done_all(at))
 }

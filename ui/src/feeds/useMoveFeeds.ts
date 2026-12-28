@@ -72,6 +72,7 @@ export function useMoveFeeds(onImported: (isLeaving: boolean) => void) {
           if (!report) return;
           tell("done", sentences(
             t("feeds.move.exported"),
+            report.tooLarge && t("feeds.move.exported_too_large"),
             report.leftOut > 0 && t("feeds.move.left_out", { count: report.leftOut }),
           ));
         },

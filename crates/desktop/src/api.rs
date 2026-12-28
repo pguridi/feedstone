@@ -6,6 +6,7 @@ use feedstone_core::{
     blocks::Block,
     extract::ExtractError,
     home::InvalidCursor,
+    opml::OpmlError,
     pipeline::PipelineError,
     settings::{Interval, ReadingLanguage},
     store::{FeedError, StoreError},
@@ -65,6 +66,8 @@ pub struct Card {
     pub tags: Vec<String>,
     pub read: bool,
     pub saved: bool,
+    /// Only in Saved and in a search: the other lists leave it out.
+    pub done: bool,
     pub reason: Option<Reason>,
     /// The IDs of the feeds that have it.
     pub feeds: Vec<String>,
@@ -177,7 +180,6 @@ pub struct Unread {
 #[derive(Debug, Deserialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(tag = "type", rename_all = "snake_case")]
-#[expect(dead_code, reason = "read once lists are built")]
 pub enum ListId {
     Folder { id: String },
     Feed { id: String },
@@ -190,7 +192,6 @@ pub enum ListId {
     rename_all = "snake_case",
     rename_all_fields = "camelCase"
 )]
-#[expect(dead_code, reason = "made once folders are built")]
 pub enum TreeNode {
     Folder {
         id: String,
@@ -247,6 +248,8 @@ pub struct ImportReport {
 pub struct ExportReport {
     /// Private feeds that are not in the file.
     pub left_out: u32,
+    /// Whether the file is larger than what feedstone reads. It is whole.
+    pub too_large: bool,
 }
 
 /// Why a command failed. The UI has a text for each.
@@ -267,7 +270,6 @@ pub enum ErrorCode {
     /// The data was used by a newer version of the app, so this one leaves it alone.
     TooNew,
     /// The file is no list of feeds.
-    #[expect(dead_code, reason = "made once files can be imported")]
     NotOpml,
     /// A folder inside itself or too deep, an empty name, or the last place of a feed.
     NotAllowed,
@@ -381,6 +383,15 @@ impl From<PipelineError> for ErrorCode {
 impl From<InvalidCursor> for ErrorCode {
     fn from(_: InvalidCursor) -> Self {
         ErrorCode::NotFound
+    }
+}
+
+impl From<OpmlError> for ErrorCode {
+    fn from(error: OpmlError) -> Self {
+        match error {
+            OpmlError::NotOpml => ErrorCode::NotOpml,
+            OpmlError::TooLarge => ErrorCode::TooLarge,
+        }
     }
 }
 

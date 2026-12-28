@@ -2,13 +2,18 @@
 
 mod api;
 mod backend;
+mod catch_up;
 mod changes;
 mod channel;
 mod commands;
+mod dialogs;
 mod images;
 mod menu;
+mod moving;
 mod package;
+mod podcasts;
 mod refresh;
+mod texts;
 #[cfg(feature = "update-trial")]
 mod trial;
 mod updates;
@@ -16,6 +21,7 @@ mod view;
 mod window;
 
 pub use backend::{Browser, Options, open_in_browser};
+pub use dialogs::{Dialogs, Question};
 pub use menu::with_menu;
 pub use updates::{Restart, UpdateOptions};
 
@@ -24,9 +30,7 @@ use std::{collections::HashSet, panic, sync::Arc};
 use backend::{Connection, backend};
 use channel::Channel;
 use feedstone_core::fetch::Fetcher;
-// Not used yet: the import and export of feeds will ask for files with it.
 use tauri::{App, AppHandle, Builder, Config, Context, Manager, Runtime, WindowEvent};
-use tauri_plugin_dialog as _;
 
 /// Builds the app without starting it, so tests can use a runtime without a screen.
 pub fn build<R: Runtime>(builder: Builder<R>, options: Options) -> tauri::Result<App<R>> {
@@ -52,11 +56,16 @@ pub fn build_as<R: Runtime>(
         folder,
         fetcher,
         browser,
+        dialogs,
         updates,
     } = options;
+    if dialogs.is_none() {
+        // For Rust only too. It would bring the plugin for files, which stays out.
+        builder = builder.plugin(tauri_plugin_dialog::init());
+    }
     // A new command also goes in `build.rs` and `capabilities/main.json`.
     images::serve(builder)
-        .manage(Connection::new(folder, fetcher, browser))
+        .manage(Connection::new(folder, fetcher, browser, dialogs))
         .manage(updates::Updates::new(updates))
         .manage(changes::Missed::default())
         .setup(|app| {
@@ -154,6 +163,7 @@ fn real_options(config: &Config) -> Options {
         // No private address is allowed.
         fetcher: Fetcher::new(HashSet::new()),
         browser: Arc::new(open_in_browser),
+        dialogs: None,
         updates: UpdateOptions::new(Fetcher::new(update_hosts(config))),
     }
 }

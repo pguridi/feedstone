@@ -429,6 +429,19 @@ test("reading and marking lower the counts at once, by the feeds of the article"
   expect(counts()).toEqual(afterReading);
 });
 
+test("reading what was done before lowers no count", async () => {
+  const { user } = showMain({
+    unread: async () => ({ feeds: { f: 3 }, folders: {}, unchecked: 0 }), openArticle,
+    saved: async () => ({ items: [card("a", { done: true, saved: true })], next: null }),
+  });
+  await user.click(goSaved());
+  await screen.findByText("Title a");
+  await waitFor(() => expect(counts()).not.toBeNull());
+  await user.keyboard("{Enter}");
+  await openReader();
+  expect(counts().feeds).toEqual({ f: 3 });
+});
+
 test("a change that is not stored brings the count back, and no count is below 0", async () => {
   const answer = later<void>();
   const { user } = showMain({

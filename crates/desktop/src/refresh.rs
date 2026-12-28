@@ -1,6 +1,6 @@
 //! Keeps the feeds up to date while the app is open. How a refresh works is in core.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 pub use feedstone_core::pipeline::Which;
 use jiff::{SignedDuration, Timestamp};
@@ -47,13 +47,15 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
 impl Backend {
     /// Refreshes feeds and tells the UI, also while articles still arrive. A feed that fails keeps
     /// its error for the list of feeds.
-    pub async fn refresh(&self, which: Which) -> Result<(), ErrorCode> {
+    pub async fn refresh(self: &Arc<Self>, which: Which) -> Result<(), ErrorCode> {
         let refreshed = self.refresher.refresh(which, local_day, || self.changed());
         let refreshed = refreshed.await;
         // Most looks find nothing that is due, and then the UI has nothing to load.
         if !matches!(refreshed, Ok(false)) {
             self.changed();
         }
+        // Also when nothing was due: a search that finds its index damaged leaves all of it to this.
+        self.catch_up();
         refreshed?;
         Ok(())
     }

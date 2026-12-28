@@ -129,6 +129,7 @@ export function createSampleApi(
     tags: item.tags,
     read: item.read,
     saved: item.saved,
+    done: item.done,
     reason: picks.has(item.id) ? { code: "important_feed" } : null,
     feeds: feedIds(item),
   });
@@ -314,6 +315,7 @@ export function createSampleApi(
     },
     exportFeeds: async (includePrivate) => ({
       leftOut: includePrivate ? 0 : present().filter((feed) => feed.private).length,
+      tooLarge: false,
     }),
     openDiscussion: async (articleId, source, url) => {
       const item = items.find((entry) => entry.id === articleId);

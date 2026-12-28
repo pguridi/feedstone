@@ -28,7 +28,7 @@ const nothing: Loaded = { priority: [], rest: [], next: null, canShowMore: false
 /** What the user did to an article, with the article as it was before. It wins over a list that was requested before. */
 export type Change = { card: Card; read?: boolean; saved?: boolean; done?: boolean };
 export type Changes = ReadonlyMap<string, Change>;
-export const isUnread = ({ card, read, done }: Change) => !(read ?? card.read) && !done;
+export const isUnread = ({ card, read, done }: Change) => !(read ?? card.read) && !(done ?? card.done);
 
 type Stored = "saved" | "done";
 /** The changes to one article. They are sent in turn, so that the last one wins in the store too. */

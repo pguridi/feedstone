@@ -305,8 +305,8 @@ test("feeds come from starter lists, podcasts, files and the own network", async
   expect(await api.importFeeds()).toMatchObject({ added: 0 });
   const hidden = (await api.feeds()).filter((feed) => feed.private).length;
   expect(hidden).toBeGreaterThan(0);
-  expect(await api.exportFeeds(false)).toEqual({ leftOut: hidden });
-  expect(await api.exportFeeds(true)).toEqual({ leftOut: 0 });
+  expect(await api.exportFeeds(false)).toEqual({ leftOut: hidden, tooLarge: false });
+  expect(await api.exportFeeds(true)).toEqual({ leftOut: 0, tooLarge: false });
 
   expect(await api.allowPrivateFeed("http://nas.example:8080/feed")).toMatchObject({ title: "nas.example" });
   await expect(api.allowPrivateFeed("nonsense")).rejects.toBe("invalid_link");

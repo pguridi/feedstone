@@ -20,6 +20,19 @@
     "fullScreen": "Toggle Full Screen",
     "closeWindow": "Close Window"
   },
+  "dialogs": {
+    "pick": "Import feeds",
+    "save": "Export feeds",
+    "file_type": "List of feeds (OPML)",
+    "allow_address": "Allow this address?",
+    "allow_address_text": "feedstone will connect to {{host}}, port {{port}}. That is on your own computer or network. Allow it only if you know what is there.",
+    "allow": "Allow",
+    "export_private": "Include private feeds?",
+    "export_private_feed": "The file will have the address of 1 private feed, which can hold a password or a key. Whoever has the file can read it.",
+    "export_private_feeds": "The file will have the addresses of {{count}} private feeds, which can hold a password or a key. Whoever has the file can read them.",
+    "export": "Include",
+    "cancel": "Cancel"
+  },
   "common": {
     "close": "Close",
     "notifications": "Notifications"
@@ -281,6 +294,7 @@
       "skipped_one": "{{count, number}} was left out, because it had no usable address or was over the limit.",
       "skipped_other": "{{count, number}} were left out, because they had no usable address or were over the limit.",
       "exported": "Your feeds were exported.",
+      "exported_too_large": "The file is larger than 5 MB, so feedstone cannot import it again. Other feed readers may.",
       "left_out_one": "{{count, number}} private feed was left out.",
       "left_out_other": "{{count, number}} private feeds were left out.",
       "too_large": "This file is too large. feedstone reads lists of feeds of up to 5 MB.",

@@ -7,14 +7,14 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicU8, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
     },
     thread,
     time::{Duration, Instant},
 };
 
 use feedstone_core::{fetch::Fetcher, store::Store};
-use feedstone_desktop::{Options, UpdateOptions};
+use feedstone_desktop::{Dialogs, Options, Question, UpdateOptions};
 use jiff::{Timestamp, fmt::rfc2822, tz::TimeZone};
 use serde_json::{Value, json};
 use tauri::{
@@ -44,12 +44,60 @@ impl Drop for Folder {
     }
 }
 
+/// Answers instead of a person. At first it cancels and refuses everything.
+#[derive(Default)]
+pub struct Answers {
+    pub file: Mutex<Option<PathBuf>>,
+    pub agrees: AtomicBool,
+    /// What was asked, in order: a question, or "open" or "save" for a file.
+    pub asked: Mutex<Vec<String>>,
+}
+
+impl Answers {
+    fn note(&self, what: String) {
+        self.asked.lock().unwrap().push(what);
+    }
+
+    pub fn take_asked(&self) -> Vec<String> {
+        mem::take(&mut self.asked.lock().unwrap())
+    }
+
+    pub fn choose(&self, file: impl Into<PathBuf>) {
+        *self.file.lock().unwrap() = Some(file.into());
+    }
+
+    pub fn agree(&self, agrees: bool) {
+        self.agrees.store(agrees, Ordering::SeqCst);
+    }
+}
+
+impl Dialogs for Answers {
+    fn pick_opml(&self) -> Option<PathBuf> {
+        self.note("open".into());
+        self.file.lock().unwrap().clone()
+    }
+
+    fn save_opml(&self) -> Option<PathBuf> {
+        self.note("save".into());
+        self.file.lock().unwrap().clone()
+    }
+
+    fn confirm(&self, question: Question) -> bool {
+        self.note(match question {
+            Question::AllowAddress { host, port } => format!("allow {host} {port}"),
+            Question::ExportPrivate { count } => format!("export {count}"),
+        });
+        self.agrees.load(Ordering::SeqCst)
+    }
+}
+
 /// An app that keeps its data in this folder, reaches no private address and opens no browser.
 pub fn options(folder: &Path) -> Options {
     Options {
         folder: Some(folder.to_owned()),
         fetcher: Fetcher::new(HashSet::new()),
         browser: Arc::new(|_: &Url| Ok(())),
+        dialogs: Some(Arc::new(Answers::default())),
         updates: UpdateOptions::new(Fetcher::new(HashSet::new())),
     }
 }
@@ -59,6 +107,7 @@ pub struct Setup {
     pub window: WebviewWindow<MockRuntime>,
     pub app: App<MockRuntime>,
     pub opened: Arc<Mutex<Vec<String>>>,
+    pub dialogs: Arc<Answers>,
     changes: Arc<AtomicUsize>,
     mocks: AtomicU8,
     pub server: MockServer,
@@ -73,11 +122,28 @@ impl Setup {
     /// Starts the app on a folder that may have data already.
     pub fn open(folder: Folder, start: fn() -> io::Result<()>) -> Setup {
         let server = new_server();
+        let place = ("127.0.0.1".into(), server.address().port());
+        Self::with(folder, Fetcher::new(HashSet::from([place])), server, start)
+    }
+
+    /// The app without a network: each request fails at once.
+    pub fn offline() -> Setup {
+        let fetcher = Fetcher::new(HashSet::new()).https_only(Duration::ZERO);
+        Self::with(Folder::new(), fetcher, new_server(), || Ok(()))
+    }
+
+    fn with(
+        folder: Folder,
+        fetcher: Fetcher,
+        server: MockServer,
+        start: fn() -> io::Result<()>,
+    ) -> Setup {
+        let dialogs = Arc::new(Answers::default());
         let opened = Arc::new(Mutex::new(Vec::new()));
         let seen = opened.clone();
-        let port = server.address().port();
         let options = Options {
-            fetcher: Fetcher::new(HashSet::from([("127.0.0.1".into(), port)])),
+            fetcher,
+            dialogs: Some(dialogs.clone()),
             browser: Arc::new(move |url: &Url| {
                 seen.lock().unwrap().push(url.to_string());
                 start()
@@ -98,6 +164,7 @@ impl Setup {
             window,
             app,
             opened,
+            dialogs,
             changes,
             mocks: AtomicU8::new(0),
             server,

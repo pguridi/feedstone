@@ -15,8 +15,8 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::api::{
-    ArticleSource, ArticleView, Card, ErrorCode, FeedInfo, Home, Instead, Missing, Page, PageError,
-    Reason, Unread,
+    ArticleSource, ArticleView, Card, ErrorCode, FeedInfo, Home, Instead, ListPage, Missing, Page,
+    PageError, Reason, TreeNode, Unread,
 };
 
 /// The addresses in an article, each once and in reading order. The UI names one by its position,
@@ -150,10 +150,15 @@ impl ArticleView {
     }
 }
 
+/// Where people talk about an article. Always a web page.
+pub fn discussion(source: &store::ArticleSource) -> Option<&Url> {
+    source.discussion.as_ref().filter(|url| is_web(url))
+}
+
 fn source(source: store::ArticleSource) -> ArticleSource {
     ArticleSource {
+        discussion: discussion(&source).map(Url::to_string),
         title: source.title,
-        discussion: source.discussion.filter(is_web).map(String::from),
         points: source.points,
     }
 }
@@ -169,6 +174,7 @@ impl From<ArticleSummary> for Card {
             tags: article.tags.into_iter().map(|tag| tag.display).collect(),
             read: article.read,
             saved: article.saved,
+            done: article.done,
             reason: article.reason.map(|reason| match reason {
                 home::Reason::ImportantFeed => Reason::ImportantFeed,
             }),
@@ -194,6 +200,34 @@ impl From<home::Page> for Page {
         Page {
             items: page.items.into_iter().map(Card::from).collect(),
             next: page.next.map(|cursor| cursor.to_string()),
+        }
+    }
+}
+
+impl From<home::Page> for ListPage {
+    fn from(page: home::Page) -> Self {
+        let moment = page.moment.map(|moment| moment.to_string());
+        let Page { items, next } = page.into();
+        ListPage {
+            items,
+            next,
+            moment,
+        }
+    }
+}
+
+impl From<store::Node> for TreeNode {
+    fn from(node: store::Node) -> Self {
+        match node {
+            store::Node::Folder { id, name, children } => TreeNode::Folder {
+                id: id.to_string(),
+                name,
+                children: children.into_iter().map(TreeNode::from).collect(),
+            },
+            store::Node::Feed { id, feed_id } => TreeNode::Feed {
+                id: id.to_string(),
+                feed_id: feed_id.to_string(),
+            },
         }
     }
 }

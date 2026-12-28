@@ -313,3 +313,62 @@ fn a_corrected_text_is_shown_and_a_page_that_fails_to_follow_is_told() {
     assert_eq!((&view["pageError"], images(&view)), (&json!("server"), 0));
     assert_eq!(view["missing"], "pictures");
 }
+
+/// Why the page is not shown, and what is missing because of that.
+fn lack(view: &Value) -> [Value; 2] {
+    ["pageError", "missing"].map(|field| view[field].clone())
+}
+
+fn refresh_with(setup: &Setup, text: &str) {
+    setup.serve("/feed", xml(&feed(setup, text)));
+    setup.call("refresh", json!({})).unwrap();
+}
+
+#[test]
+fn an_old_page_that_is_still_shown_lacks_only_the_update() {
+    let (setup, article) = setup("The excerpt.");
+    setup.serve("/post", html(&page("spiral")));
+    open_and_wait(&setup, &article);
+    setup.serve("/post", ResponseTemplate::new(503));
+    refresh_with(&setup, "The corrected excerpt.");
+    open_and_wait(&setup, &article);
+    let view = look_again(&setup, &article);
+    assert!(has(&view, "spiral"));
+    assert_eq!(lack(&view), [json!("server"), json!("update")]);
+}
+
+#[test]
+fn a_page_without_usable_pictures_says_so_also_after_a_restart() {
+    let (setup, article) = setup(&without_picture());
+    // The feed has more of the article than its page.
+    setup.serve("/post", html(&page("spiral")));
+    open_and_wait(&setup, &article);
+    let expected = [json!("unusable"), json!("pictures")];
+    assert_eq!(lack(&look_again(&setup, &article)), expected);
+    let setup = setup.restart();
+    let view = open(&setup, &article);
+    assert!(has(&view, "Every evening"));
+    assert_eq!(lack(&view), expected);
+}
+
+#[test]
+fn a_failure_is_told_only_while_the_page_is_needed() {
+    let (setup, article) = setup("The excerpt.");
+    setup.serve("/post", ResponseTemplate::new(503));
+    open_and_wait(&setup, &article);
+    let failed = [json!("server"), json!("article")];
+    assert_eq!(lack(&look_again(&setup, &article)), failed);
+
+    refresh_with(&setup, &whole_text());
+    assert_eq!(lack(&open(&setup, &article)), [json!(null), json!(null)]);
+    // Less than half of it would count as a text that the feed cut, and the whole one would stay.
+    let excerpt = format!("{} It goes on here […]", &whole_text()[..900]);
+    refresh_with(&setup, &excerpt);
+    assert_eq!(lack(&look_again(&setup, &article)), failed);
+    assert_eq!(setup.hits("/post"), 1);
+
+    setup.serve("/post", html(&page_with_picture()));
+    open_and_wait(&setup, &article);
+    assert!(has(&look_again(&setup, &article), "spiral"));
+    assert_eq!(setup.hits("/post"), 2);
+}

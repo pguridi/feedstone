@@ -20,6 +20,19 @@
     "fullScreen": "Tela cheia",
     "closeWindow": "Fechar janela"
   },
+  "dialogs": {
+    "pick": "Importar fontes",
+    "save": "Exportar fontes",
+    "file_type": "Lista de fontes (OPML)",
+    "allow_address": "Permitir este endereço?",
+    "allow_address_text": "O feedstone vai se conectar a {{host}}, porta {{port}}. Isso fica no seu próprio computador ou rede. Permita só se você souber o que há lá.",
+    "allow": "Permitir",
+    "export_private": "Incluir as fontes privadas?",
+    "export_private_feed": "O arquivo terá o endereço de 1 fonte privada, que pode conter uma senha ou uma chave. Quem tiver o arquivo poderá lê-lo.",
+    "export_private_feeds": "O arquivo terá os endereços de {{count}} fontes privadas, que podem conter uma senha ou uma chave. Quem tiver o arquivo poderá lê-los.",
+    "export": "Incluir",
+    "cancel": "Cancelar"
+  },
   "common": {
     "close": "Fechar",
     "notifications": "Notificações"
@@ -292,6 +305,7 @@
       "skipped_many": "{{count, number}} ficaram de fora, porque não tinham um endereço válido ou passavam do limite.",
       "skipped_other": "{{count, number}} ficaram de fora, porque não tinham um endereço válido ou passavam do limite.",
       "exported": "Suas fontes foram exportadas.",
+      "exported_too_large": "O arquivo tem mais de 5 MB, então o feedstone não consegue importá-lo de novo. Outros leitores talvez consigam.",
       "left_out_one": "{{count, number}} fonte privada ficou de fora.",
       "left_out_many": "{{count, number}} de fontes privadas ficaram de fora.",
       "left_out_other": "{{count, number}} fontes privadas ficaram de fora.",

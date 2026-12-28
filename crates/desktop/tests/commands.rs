@@ -72,56 +72,134 @@ fn the_main_window_reaches_every_command() {
     }
 }
 
-/// They take what the UI sends, and wait for the tasks that build them.
+/// Nothing is stored, and no dialog is answered. Nothing here may reach the network.
 #[test]
-fn commands_that_are_not_built_yet_answer_unknown() {
+fn the_commands_of_feeds_and_folders_answer_with_data_or_a_code() {
     let (_app, window) = window("main");
     let id = "01941f29-7c00-7000-8000-000000000000";
     let folder = json!({ "type": "folder", "id": id });
     let feed = json!({ "type": "feed", "id": id });
-    for (command, args) in [
-        ("search", json!({ "query": "a", "cursor": null })),
-        ("find_podcasts", json!({ "text": "a" })),
-        ("starter_topics", json!({})),
+    let not_found = || Err(json!("not_found"));
+    for (command, args, expected) in [
+        ("find_podcasts", json!({ "text": " " }), Ok(json!([]))),
         (
             "add_starter",
-            json!({ "topics": ["a"], "languages": ["en"] }),
+            json!({ "topics": ["nonsense"], "languages": ["en"] }),
+            Ok(json!(0)),
         ),
-        ("import_feeds", json!({})),
-        ("export_feeds", json!({ "includePrivate": false })),
+        ("import_feeds", json!({}), Ok(json!(null))),
+        (
+            "export_feeds",
+            json!({ "includePrivate": false }),
+            Ok(json!(null)),
+        ),
         (
             "open_discussion",
             json!({ "articleId": id, "source": 0, "url": "https://a.example/" }),
+            not_found(),
         ),
         (
             "allow_private_feed",
-            json!({ "link": "http://nas.example/" }),
+            json!({ "link": "file:///etc/passwd" }),
+            Err(json!("invalid_link")),
         ),
-        ("set_feed_private", json!({ "id": id, "isPrivate": true })),
-        ("set_feed_full_page", json!({ "id": id, "fullPage": true })),
-        ("set_feed_interval", json!({ "id": id, "interval": "h3" })),
-        ("set_feed_interval", json!({ "id": id, "interval": null })),
-        ("folders", json!({})),
-        ("create_folder", json!({ "parent": null, "name": "a" })),
-        ("rename_folder", json!({ "id": id, "name": "a" })),
+        (
+            "allow_private_feed",
+            json!({ "link": "http://127.0.0.1:1/" }),
+            Ok(json!(null)),
+        ),
+        (
+            "set_feed_private",
+            json!({ "id": id, "isPrivate": true }),
+            not_found(),
+        ),
+        (
+            "set_feed_full_page",
+            json!({ "id": id, "fullPage": true }),
+            not_found(),
+        ),
+        (
+            "set_feed_interval",
+            json!({ "id": id, "interval": "h3" }),
+            not_found(),
+        ),
+        (
+            "set_feed_interval",
+            json!({ "id": id, "interval": null }),
+            not_found(),
+        ),
+        (
+            "rename_feed",
+            json!({ "id": id, "name": null }),
+            not_found(),
+        ),
+        ("folders", json!({}), Ok(json!([]))),
+        (
+            "create_folder",
+            json!({ "parent": null, "name": " " }),
+            Err(json!("not_allowed")),
+        ),
+        (
+            "create_folder",
+            json!({ "parent": id, "name": "a" }),
+            not_found(),
+        ),
+        (
+            "create_folder",
+            json!({ "parent": "../x", "name": "a" }),
+            not_found(),
+        ),
+        (
+            "rename_folder",
+            json!({ "id": id, "name": "a" }),
+            not_found(),
+        ),
         (
             "move_node",
             json!({ "id": id, "folder": id, "before": null }),
+            not_found(),
         ),
-        ("remove_place", json!({ "id": id })),
-        ("remove_folder", json!({ "id": id })),
-        ("restore_folder", json!({ "id": id })),
-        ("articles_in", json!({ "list": folder, "cursor": null })),
-        ("done_all", json!({ "list": feed, "moment": null })),
-        ("undo_done_all", json!({ "at": "2026-12-27T00:00:00Z" })),
-        ("rename_feed", json!({ "id": id, "name": null })),
+        ("remove_place", json!({ "id": id }), not_found()),
+        ("remove_folder", json!({ "id": id }), not_found()),
+        ("restore_folder", json!({ "id": id }), not_found()),
+        (
+            "articles_in",
+            json!({ "list": folder, "cursor": null }),
+            not_found(),
+        ),
+        (
+            "articles_in",
+            json!({ "list": feed, "cursor": null }),
+            not_found(),
+        ),
+        (
+            "articles_in",
+            json!({ "list": folder, "cursor": "nonsense" }),
+            not_found(),
+        ),
+        (
+            "done_all",
+            json!({ "list": feed, "moment": null }),
+            not_found(),
+        ),
+        (
+            "done_all",
+            json!({ "list": { "type": "feed", "id": "' OR 1" }, "moment": null }),
+            not_found(),
+        ),
+        (
+            "undo_done_all",
+            json!({ "at": "2026-12-27T00:00:00Z" }),
+            Ok(json!(null)),
+        ),
+        ("undo_done_all", json!({ "at": "nonsense" }), not_found()),
     ] {
-        assert_eq!(
-            call(&window, command, args),
-            Err(json!("unknown")),
-            "{command}"
-        );
+        let shown = format!("{command} {args}");
+        assert_eq!(call(&window, command, args), expected, "{shown}");
     }
+    let topics = call(&window, "starter_topics", json!({})).unwrap();
+    assert!(topics[0]["feeds"][0]["title"].is_string(), "{topics}");
+    assert!(!topics.to_string().contains("http"));
 }
 
 #[test]
@@ -150,6 +228,9 @@ fn undeclared_and_built_in_commands_are_refused() {
         "plugin:opener|open_url",
         "plugin:http|fetch",
         "plugin:updater|check",
+        "plugin:dialog|open",
+        "plugin:dialog|save",
+        "plugin:dialog|message",
     ];
     for command in commands {
         let result = call(&window, command, json!({}));

@@ -20,7 +20,11 @@ export type SearchPage = { items: Array<Card>, next: string | null,
  */
 indexing: boolean, };
 
-export type Card = { id: string, title: string, site: string, author: string | null, date: string, tags: Array<string>, read: boolean, saved: boolean, reason: Reason | null, 
+export type Card = { id: string, title: string, site: string, author: string | null, date: string, tags: Array<string>, read: boolean, saved: boolean, 
+/**
+ * Only in Saved and in a search: the other lists leave it out.
+ */
+done: boolean, reason: Reason | null, 
 /**
  * The IDs of the feeds that have it.
  */
@@ -120,7 +124,11 @@ export type ExportReport = {
 /**
  * Private feeds that are not in the file.
  */
-leftOut: number, };
+leftOut: number, 
+/**
+ * Whether the file is larger than what feedstone reads. It is whole.
+ */
+tooLarge: boolean, };
 
 export type Settings = { language: "auto" | "en" | "es" | "pt", theme: "auto" | "light" | "dark", layout: "one_list" | "three_panes", reader: { font: "serif" | "serif_alt" | "sans" | "mono", 
 /**

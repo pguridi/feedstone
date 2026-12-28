@@ -44,7 +44,7 @@ test.each([
 
 describe("an export", () => {
   test("leaves private feeds out unless they are included, and says how many", async () => {
-    const exportFeeds = vi.fn(async (all: boolean) => ({ leftOut: all ? 0 : 2 }));
+    const exportFeeds = vi.fn(async (all: boolean) => ({ leftOut: all ? 0 : 2, tooLarge: false }));
     const { user } = await showFeeds({ exportFeeds });
     const include = await screen.findByRole("checkbox", { name: move.private });
     expect(include).not.toBeChecked();
@@ -63,6 +63,14 @@ describe("an export", () => {
     await screen.findByText("Query Plan");
     await user.click(button(move.export));
     await waitFor(() => expect(report()).toHaveTextContent("1 private feed was left out."));
+  });
+
+  test("that is too large to be imported again says so", async () => {
+    const { user } = await showFeeds({ exportFeeds: async () => ({ leftOut: 1, tooLarge: true }) });
+    await screen.findByText("Query Plan");
+    await user.click(button(move.export));
+    await waitFor(() =>
+      expect(report()).toHaveTextContent(`${move.exported} ${move.exported_too_large} 1 private feed was left out.`));
   });
 
   test("that fails says so", async () => {

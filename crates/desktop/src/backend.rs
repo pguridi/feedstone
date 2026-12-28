@@ -1,7 +1,7 @@
 //! What the commands and the image scheme work with, once the store is open.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, hash_map::Entry},
     fs::DirBuilder,
     io,
     path::{Path, PathBuf},
@@ -13,7 +13,7 @@ use feedstone_core::{
     images::{Image, Images},
     pipeline::{Pace, Refresher, load_full, needs_page},
     sources::Sources,
-    store::{Article, Store, StoreError},
+    store::{Article, ListId, RemovedFolder, Store, StoreError},
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use tauri::{
@@ -24,11 +24,14 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::{
-    api::{ArticleView, ErrorCode, FeedInfo, PageError},
+    api::{self, ArticleView, ErrorCode, FeedInfo, PageError},
+    catch_up::CatchUp,
     changes,
+    dialogs::{Dialogs, Native, Question},
     images::hash_of,
+    podcasts::Podcasts,
     updates::UpdateOptions,
-    view::{Addresses, original},
+    view::{Addresses, discussion, original},
 };
 
 /// Opens an address outside the app.
@@ -41,6 +44,8 @@ pub struct Options {
     pub fetcher: Fetcher,
     /// Normally [`open_in_browser`].
     pub browser: Browser,
+    /// `None` is those of the system. A test must have its own: nobody may be there to close them.
+    pub dialogs: Option<Arc<dyn Dialogs>>,
     pub updates: UpdateOptions,
 }
 
@@ -50,15 +55,22 @@ pub struct Connection {
     folder: Option<PathBuf>,
     fetcher: Arc<Fetcher>,
     browser: Browser,
+    dialogs: Option<Arc<dyn Dialogs>>,
     backend: Mutex<Option<Arc<Backend>>>,
 }
 
 impl Connection {
-    pub fn new(folder: Option<PathBuf>, fetcher: Fetcher, browser: Browser) -> Self {
+    pub fn new(
+        folder: Option<PathBuf>,
+        fetcher: Fetcher,
+        browser: Browser,
+        dialogs: Option<Arc<dyn Dialogs>>,
+    ) -> Self {
         Connection {
             folder,
             fetcher: Arc::new(fetcher),
             browser,
+            dialogs,
             backend: Mutex::new(None),
         }
     }
@@ -74,15 +86,19 @@ impl Connection {
         };
         create_private(&folder).map_err(|_| ErrorCode::Storage)?;
         let store = Arc::new(Store::open(&folder.join("feedstone.db"))?);
+        let dialogs = self.dialogs.clone();
+        let dialogs = dialogs.unwrap_or_else(|| Arc::new(Native(app.clone())));
         let app = app.clone();
         let opened = Arc::new(Backend::new(
             store,
             folder.join("images"),
             self.fetcher.clone(),
             self.browser.clone(),
+            dialogs,
             Box::new(move || changes::tell(&app)),
         ));
         *backend = Some(opened.clone());
+        opened.catch_up();
         Ok(opened)
     }
 }
@@ -114,6 +130,13 @@ pub struct Backend {
     pace: Arc<Pace>,
     images: Images,
     browser: Browser,
+    pub(crate) dialogs: Arc<dyn Dialogs>,
+    /// Held while a dialog is open.
+    pub(crate) asking: tokio::sync::Mutex<()>,
+    podcasts: Podcasts,
+    pub(crate) catch_up: Mutex<CatchUp>,
+    /// The folders that were removed since the start, for Undo.
+    removed: Mutex<HashMap<Uuid, RemovedFolder>>,
     changed: Box<dyn Fn() + Send + Sync>,
     /// Why the page of an article could not be loaded, or `None` while it loads. Without the pages
     /// that arrived.
@@ -126,6 +149,7 @@ impl Backend {
         images: PathBuf,
         fetcher: Arc<Fetcher>,
         browser: Browser,
+        dialogs: Arc<dyn Dialogs>,
         changed: Box<dyn Fn() + Send + Sync>,
     ) -> Self {
         let pace = Arc::new(Pace::new());
@@ -137,6 +161,11 @@ impl Backend {
             fetcher,
             pace,
             browser,
+            dialogs,
+            asking: Default::default(),
+            podcasts: Podcasts::default(),
+            catch_up: Mutex::default(),
+            removed: Mutex::default(),
             changed,
             pages: Mutex::default(),
         }
@@ -153,14 +182,41 @@ impl Backend {
     }
 
     /// Subscribes to the feed at a link, or to one that the page there names.
-    pub async fn add_feed(&self, link: &str) -> Result<FeedInfo, ErrorCode> {
-        let link = Url::parse(link.trim()).map_err(|_| ErrorCode::InvalidLink)?;
-        if !is_web(&link) {
-            return Err(ErrorCode::InvalidLink);
+    pub async fn add_feed(self: &Arc<Self>, link: &str) -> Result<FeedInfo, ErrorCode> {
+        self.subscribe(&web_link(link)?, None).await
+    }
+
+    /// Like `add_feed`, for a link whose own host is on a private network, once the user agreed to
+    /// connect to it. `None` when they did not. Wherever else the link leads stays blocked.
+    pub async fn allow_private_feed(
+        self: &Arc<Self>,
+        link: &str,
+    ) -> Result<Option<FeedInfo>, ErrorCode> {
+        let link = web_link(link)?;
+        let place = self.fetcher.private_host(&link).await;
+        if let Some((host, port)) = place.clone() {
+            let question = Question::AllowAddress { host, port };
+            let agreed = self.ask(|_, dialogs| Ok(dialogs.confirm(question).then_some(())));
+            if agreed.await?.is_none() {
+                return Ok(None);
+            }
         }
-        let feed = self.refresher.subscribe(&link, None).await?;
+        self.subscribe(&link, place).await.map(Some)
+    }
+
+    async fn subscribe(
+        self: &Arc<Self>,
+        link: &Url,
+        allowed: Option<(String, u16)>,
+    ) -> Result<FeedInfo, ErrorCode> {
+        let feed = self.refresher.subscribe(link, allowed).await?;
         self.changed();
+        self.catch_up();
         self.feed(feed)
+    }
+
+    pub async fn find_podcasts(&self, text: &str) -> Result<Vec<api::Podcast>, ErrorCode> {
+        self.podcasts.find(&self.fetcher, text).await
     }
 
     fn feed(&self, id: Uuid) -> Result<FeedInfo, ErrorCode> {
@@ -223,6 +279,7 @@ impl Backend {
             Err(error) => lock(&self.pages).insert(id, Some(error)),
         };
         self.changed();
+        self.catch_up();
     }
 
     async fn fetch_page(&self, id: Uuid) -> Result<(), PageError> {
@@ -235,14 +292,42 @@ impl Backend {
         Ok(loaded?)
     }
 
-    /// Changes a feed and tells the UI, because Home may show other articles now.
+    /// Changes feeds, folders or many articles, and tells the UI once: its lists may show other
+    /// articles now.
+    pub fn change<T>(
+        self: &Arc<Self>,
+        change: impl FnOnce(&Store) -> Result<T, StoreError>,
+    ) -> Result<T, ErrorCode> {
+        let answer = change(&self.store)?;
+        self.changed();
+        self.catch_up();
+        Ok(answer)
+    }
+
     pub fn change_feed(
-        &self,
+        self: &Arc<Self>,
         id: &str,
         change: impl FnOnce(&Store, Uuid) -> Result<(), StoreError>,
     ) -> Result<(), ErrorCode> {
-        change(&self.store, parse_id(id)?)?;
-        self.changed();
+        let id = parse_id(id)?;
+        self.change(|store| change(store, id))
+    }
+
+    pub fn remove_folder(self: &Arc<Self>, id: &str) -> Result<(), ErrorCode> {
+        let id = parse_id(id)?;
+        let removed = self.change(|store| store.remove_folder(id))?;
+        lock(&self.removed).insert(id, removed);
+        Ok(())
+    }
+
+    /// Works once for each removal since the start.
+    pub fn restore_folder(self: &Arc<Self>, id: &str) -> Result<(), ErrorCode> {
+        let mut all = lock(&self.removed);
+        let Entry::Occupied(removed) = all.entry(parse_id(id)?) else {
+            return Err(ErrorCode::NotFound);
+        };
+        self.change(|store| store.restore_folder(removed.get()))?;
+        removed.remove();
         Ok(())
     }
 
@@ -259,6 +344,19 @@ impl Backend {
             Some(link) if link.as_str() == url => self.open(link),
             _ => Err(ErrorCode::NotFound),
         }
+    }
+
+    /// The same for the discussion of a position in `ArticleView::sources`.
+    pub fn open_discussion(
+        &self,
+        article: &str,
+        number: usize,
+        url: &str,
+    ) -> Result<(), ErrorCode> {
+        let sources = self.article(article)?.sources;
+        let discussion = sources.get(number).and_then(discussion);
+        let same = discussion.filter(|discussion| discussion.as_str() == url);
+        self.open(same.ok_or(ErrorCode::NotFound)?)
     }
 
     pub fn open_original(&self, article: &str) -> Result<(), ErrorCode> {
@@ -296,6 +394,22 @@ impl Backend {
 /// An ID from the UI. A wrong one names nothing.
 pub fn parse_id(id: &str) -> Result<Uuid, ErrorCode> {
     id.parse().map_err(|_| ErrorCode::NotFound)
+}
+
+pub fn parse_optional_id(id: Option<&str>) -> Result<Option<Uuid>, ErrorCode> {
+    id.map(parse_id).transpose()
+}
+
+pub fn parse_list(list: &api::ListId) -> Result<ListId, ErrorCode> {
+    Ok(match list {
+        api::ListId::Folder { id } => ListId::Folder(parse_id(id)?),
+        api::ListId::Feed { id } => ListId::Feed(parse_id(id)?),
+    })
+}
+
+fn web_link(link: &str) -> Result<Url, ErrorCode> {
+    let link = Url::parse(link.trim()).map_err(|_| ErrorCode::InvalidLink)?;
+    is_web(&link).then_some(link).ok_or(ErrorCode::InvalidLink)
 }
 
 /// The day where the user is.
