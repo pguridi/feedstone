@@ -3,6 +3,7 @@ import { BookmarkIcon } from "lucide-react";
 import { memo } from "react";
 import { useTranslation } from "react-i18next";
 import type { Card } from "../api";
+import { articleName } from "./name";
 import { timeAgo } from "./time";
 
 /** One article in a list. */
@@ -39,7 +40,7 @@ export const ArticleRow = memo(function ArticleRow({ card, isPick, isCompact, is
           card.read && "font-normal text-muted-foreground",
         )}
       >
-        {card.title || t("home.untitled")}
+        {articleName(card.title, t)}
       </span>
       <span className="text-end text-xs whitespace-nowrap text-muted-foreground">
         {timeAgo(card.date, now, i18n.language)}

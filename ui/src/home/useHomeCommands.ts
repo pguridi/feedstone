@@ -4,6 +4,7 @@ import type { Card, ListId } from "../api";
 import { useApi } from "../api/context";
 import { type Commands, makeCommands } from "../commands/commands";
 import { useUpdates } from "../updates/useUpdates";
+import { articleName } from "./name";
 import { type OpenList, type Screen, viewOf } from "./screens";
 import { type Articles, keyOf } from "./useArticles";
 import { useStable } from "../hooks/useStable";
@@ -59,7 +60,7 @@ export function useHomeCommands(
       latest().returnTo(id);
       return articles.setDone(card, false);
     };
-    const withdraw = offerUndo(t("home.marked_done"), undo, id, title || t("home.untitled"));
+    const withdraw = offerUndo(t("home.marked_done"), undo, id, articleName(title, t));
     try {
       await articles.setDone(card, true);
     } catch {

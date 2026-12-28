@@ -2,6 +2,7 @@ import { cn } from "cn";
 import { Children, memo, type ReactNode, useMemo, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import type { ArticleSource, ArticleView } from "@/api";
+import { articleName } from "@/home/name";
 import { type Reading, textStyle } from "./appearance";
 import { Blocks, OpenOriginal, spaced } from "./blocks/Blocks";
 import { visibleAddress } from "./blocks/address";
@@ -62,7 +63,7 @@ const Header = memo(function Header({ article, titleId }: { article: ArticleView
   return (
     <header className="mb-[2em]">
       <h1 id={titleId} dir={useDirection({ Text: title })} className={title ? "text-[1.75em] leading-[1.18] font-semibold text-balance" : "sr-only"}>
-        {title || t("home.untitled")}
+        {articleName(title, t)}
       </h1>
       <div className="mt-4 space-y-1 font-sans text-[13px] leading-normal text-muted-foreground">
         <Facts>
