@@ -741,15 +741,19 @@ fn feeds_in_very_many_folders_are_counted_quickly() {
     assert!(unread.folders.values().all(|count| *count == 2_000));
 
     // Processor time, and compared with a thousandth of the folders, so that neither other programs nor
-    // a slow computer change the result. It takes about 20 times as long, and more than 500 times when the
-    // folders are gone through for each story.
+    // a slow computer change the result. It takes about 20 times as long, and more than 500 times when
+    // the folders are gone through for each story.
     let time = |t: &TestStore| {
-        let took = (0..3).map(|_| {
-            let start = ThreadTime::now();
+        let (start, mut count) = (ThreadTime::now(), 0);
+        loop {
             t.store.unread().unwrap();
-            start.elapsed()
-        });
-        took.min().unwrap()
+            count += 1;
+            // On Windows this clock moves in steps of 16 ms, longer than one call takes.
+            let took = start.elapsed();
+            if took >= Duration::from_millis(200) {
+                break took / count;
+            }
+        }
     };
     let (many, few) = (time(&t), time(&few));
     println!("{many:?} and {few:?}");
