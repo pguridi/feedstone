@@ -3746,19 +3746,21 @@ async fn a_retry_keeps_the_pause_that_a_server_asked_for() {
     assert_eq!(world.hits("a.example"), 1);
 }
 
+/// A feed at home that stopped, with an entry from before. Its address has another feed now.
+async fn stopped_at_home(world: &mut World) -> (Url, Uuid) {
+    let feed = world.feed(rss(&["Other"]), 0).await;
+    let id = world.follow_working(&feed);
+    world.t.created(item(id, "Old"));
+    world.stop(id, MONTH);
+    (feed, id)
+}
+
 /// Following it again is how the user says that it works, so nobody asks whether it is another feed.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stopped_feed_that_is_pasted_or_imported_starts_fresh() {
+async fn a_stopped_feed_that_is_pasted_or_imported_during_a_refresh_starts_fresh() {
     for is_pasted in [true, false] {
         let mut world = World::new();
-        let feed = world.feed(rss(&["Other"]), 0).await;
-        let id = world.follow_working(&feed);
-        world.t.created(item(id, "Old"));
-        world.stop(id, MONTH);
-        // Its last answer asked for a pause, and a refresh runs.
-        change(&world.t, id, |state| {
-            state.paused_until = Some(Timestamp::now() + minutes(60));
-        });
+        let (feed, id) = stopped_at_home(&mut world).await;
         let slow = world.held_feed("Slow").await;
         world.follow_working(&slow.feed);
         let refresher = world.refresher(vec![]);
@@ -3766,6 +3768,7 @@ async fn a_stopped_feed_that_is_pasted_or_imported_starts_fresh() {
         until(|| world.waiting.now() == 1).await;
         if is_pasted {
             assert_eq!(refresher.subscribe(&feed, None).await.unwrap(), id);
+            assert_eq!(world.asked(&feed).len(), 1, "at once");
         } else {
             world.follow(&feed);
         }
@@ -3776,5 +3779,86 @@ async fn a_stopped_feed_that_is_pasted_or_imported_starts_fresh() {
         assert_eq!(world.state(id).last_error, None);
         assert_eq!(world.asked(&feed).len(), 1);
         assert!(world.titles().contains(&"Other".into()));
+    }
+}
+
+/// The pause of a server always wins, but then the feed is asked as a new one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_feed_that_is_pasted_during_a_pause_is_asked_after_it() {
+    let mut world = World::new();
+    let (feed, id) = stopped_at_home(&mut world).await;
+    let pause = Some(Timestamp::now() + minutes(60));
+    change(&world.t, id, |state| state.paused_until = pause);
+    let refresher = world.refresher(vec![]);
+    assert_eq!(refresher.subscribe(&feed, None).await.unwrap(), id);
+    let fresh = FetchState {
+        paused_until: pause,
+        ..FetchState::default()
+    };
+    assert_eq!(world.state(id), fresh);
+    run(&refresher, Which::All).await;
+    assert!(world.asked(&feed).is_empty());
+    change(&world.t, id, |state| {
+        state.paused_until = Some(Timestamp::now() - minutes(1));
+    });
+    run(&refresher, Which::Due).await;
+    assert_eq!(
+        (world.asked(&feed).len(), world.state(id).last_error),
+        (1, None)
+    );
+    assert!(world.titles().contains(&"Other".into()));
+}
+
+/// A feed that works, and a stopped one whose address the first now leads to.
+async fn leads_to_stopped(
+    world: &mut World,
+    answer: impl Fn() -> ResponseTemplate + Send + Sync + 'static,
+) -> (Url, Uuid) {
+    let works = world
+        .server(move |path| match path {
+            "/feed" => redirect("/feed/"),
+            _ => answer(),
+        })
+        .await;
+    let id = world.follow_working(&works);
+    world.t.created(item(id, "Mine"));
+    let stopped = world.follow_working(&works.join("/feed/").unwrap());
+    world.t.created(item(stopped, "Old"));
+    world.stop(stopped, MONTH);
+    (works, stopped)
+}
+
+/// Its address has just answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_304_through_another_feed_makes_a_stopped_one_due() {
+    let mut world = World::new();
+    let count = AtomicUsize::new(0);
+    let answer = move || match count.fetch_add(1, Ordering::SeqCst) {
+        0 => status(304),
+        _ => ok(&rss(&["Old", "New"])),
+    };
+    let (_, stopped) = leads_to_stopped(&mut world, answer).await;
+    // It may be asked in the same refresh already.
+    for _ in 0..2 {
+        run(&world.refresher(vec![]), Which::Due).await;
+    }
+    assert_eq!(followed(&world.t), [stopped]);
+    assert!(!world.is_stopped(stopped));
+    assert!(world.titles().contains(&"New".into()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_feed_comes_back_through_another_one_only_with_a_known_entry() {
+    // An entry of either feed is known, because they are one by then.
+    for (title, comes_back) in [("Old", true), ("Mine", true), ("Casino", false)] {
+        let mut world = World::new();
+        let answer = move || ok(&rss(&[title, "New"]));
+        let (_, stopped) = leads_to_stopped(&mut world, answer).await;
+        run(&world.refresher(vec![]), Which::Due).await;
+        assert_eq!(followed(&world.t), [stopped]);
+        assert_eq!(world.is_stopped(stopped), !comes_back, "{title}");
+        assert_eq!(world.titles().contains(&"New".into()), comes_back);
+        let error = (!comes_back).then_some(FeedError::OtherFeed);
+        assert_eq!(world.state(stopped).last_error, error);
     }
 }

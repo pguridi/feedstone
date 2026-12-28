@@ -890,26 +890,45 @@ impl Asker<'_> {
     ) -> Result<Refresh, PipelineError> {
         let answer = Arc::new(successful(answer)?);
         let parsed = self.read(link, &answer).await?;
-        // Also now: the user may have followed the feed again meanwhile.
-        if self.retry != Some(true)
-            && started.stopped_at.is_some()
-            && self.store.fetch_state(feed)?.stopped_at.is_some()
-        {
-            let entries = parsed.items.iter();
-            let entries = entries.map(|item| (item.key.as_str(), item.link.as_ref()));
-            let entries: Vec<_> = entries.collect();
-            if !blocking(|| self.store.knows_any(feed, &entries))? {
-                return Err(PipelineError::OtherFeed);
-            }
-        }
+        self.check_known(feed, started, &parsed)?;
         // Without more to ask, the place in the refresh is held until all is saved.
         let (parsed, _turn) = self.add_more(link, parsed, turn).await;
         let settled = blocking(|| self.store.settle_address(feed, &answer.final_url))?;
         if settled == feed {
             return save_feed(feed, started, parsed, &answer, self.store);
         }
+        // That one may have stopped. By now it has the entries of both.
         let started = self.store.fetch_state(settled)?;
+        if let Err(error) = self.check_known(settled, &started, &parsed) {
+            let end = |now| failed(now, (&error).into(), None);
+            self.store.fail_fetch(settled, &started, end)?;
+            return Err(error);
+        }
         save_feed(settled, &started, parsed, &answer, self.store)
+    }
+
+    /// An error for a stopped feed whose answer has nothing that is known from before: somebody else may
+    /// have its address now.
+    fn check_known(
+        &self,
+        feed: Uuid,
+        started: &FetchState,
+        parsed: &ParsedFeed,
+    ) -> Result<(), PipelineError> {
+        if started.stopped_at.is_none() || self.retry == Some(true) {
+            return Ok(());
+        }
+        let entries = parsed.items.iter();
+        let entries = entries.map(|item| (item.key.as_str(), item.link.as_ref()));
+        let entries: Vec<_> = entries.collect();
+        blocking(|| {
+            // The user may have followed the feed again meanwhile.
+            let is_stopped = self.store.fetch_state(feed)?.stopped_at.is_some();
+            match is_stopped && !self.store.knows_any(feed, &entries)? {
+                true => Err(PipelineError::OtherFeed),
+                false => Ok(()),
+            }
+        })
     }
 }
 
@@ -920,11 +939,21 @@ fn unchanged(
     answer: &Response,
     s: &Store,
 ) -> Result<Refresh, StoreError> {
-    // Another feed that has this address goes on by itself.
-    if s.settle_address(feed, &answer.final_url)? == feed {
+    let settled = s.settle_address(feed, &answer.final_url)?;
+    if settled == feed {
         let wait = s.interval_in_use(feed, started.interval)?;
         let state = worked(started.clone(), wait, answer.retry_after);
         s.finish_fetch(feed, started, state)?;
+    } else {
+        // Another feed that has this address goes on by itself. One that stopped is asked at once instead
+        // of in a month, because its address has just answered.
+        s.change_fetch(settled, |state| {
+            state.stopped_at?;
+            Some(FetchState {
+                next_at: None,
+                ..state
+            })
+        })?;
     }
     Ok(Refresh::default())
 }
@@ -954,13 +983,16 @@ fn is_unreached(error: Option<FeedError>) -> bool {
 /// Takes back the failure that `refresh` has just stored for a feed that was not reached, because no
 /// other feed was either: this computer is offline. The error stays, and the feed is due again soon.
 pub fn forgive_failure(feed: Uuid, s: &Store) -> Result<(), StoreError> {
-    let state = s.fetch_state(feed)?;
-    let state = FetchState {
-        failures: state.failures.saturating_sub(1),
-        next_at: Some(after(OFFLINE_WAIT, MAX_WAIT)),
-        ..state
-    };
-    s.set_fetch_state(feed, &state)
+    s.change_fetch(feed, |state| {
+        // Without an error the user has followed it again since then.
+        state.last_error?;
+        Some(FetchState {
+            failures: state.failures.saturating_sub(1),
+            next_at: Some(after(OFFLINE_WAIT, MAX_WAIT)),
+            ..state
+        })
+    })?;
+    Ok(())
 }
 
 /// Plans the next try soon for a feed that worked before and failed for the first time, because the
@@ -973,24 +1005,25 @@ fn retry_soon(
     failed: &mut HashMap<Uuid, Timestamp>,
     s: &Store,
 ) -> Result<bool, StoreError> {
-    let (state, now) = (s.fetch_state(feed)?, Timestamp::now());
-    let is_first = state.failures == 1;
-    let first = failed.get(&feed);
-    let is_same =
-        state.failures == 2 && first.is_some_and(|first| is_recent(*first, now, OFFLINE_WAIT));
-    if state.interval.is_none() || state.stopped_at.is_some() || !is_first && !is_same {
-        return Ok(false);
-    }
-    if is_first {
-        failed.insert(feed, now);
-    }
-    let state = FetchState {
-        failures: 1,
-        next_at: Some(after(OFFLINE_WAIT, MAX_WAIT)),
-        ..state
-    };
-    s.set_fetch_state(feed, &state)?;
-    Ok(true)
+    let now = Timestamp::now();
+    s.change_fetch(feed, |state| {
+        let is_first = state.failures == 1;
+        let first = failed.get(&feed);
+        let is_same =
+            state.failures == 2 && first.is_some_and(|first| is_recent(*first, now, OFFLINE_WAIT));
+        let has_worked = state.interval.is_some() && state.stopped_at.is_none();
+        if !has_worked || !is_first && !is_same {
+            return None;
+        }
+        if is_first {
+            failed.insert(feed, now);
+        }
+        Some(FetchState {
+            failures: 1,
+            next_at: Some(after(OFFLINE_WAIT, MAX_WAIT)),
+            ..state
+        })
+    })
 }
 
 /// Saves the items, and then when to fetch again. `started` is the state that the fetch started from.

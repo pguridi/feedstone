@@ -6,7 +6,7 @@ use url::Url;
 use uuid::Uuid;
 
 use super::address::is_followed;
-use super::feeds::{address, allowed_hosts, fetch_state, is_at_home, set_fetch_state};
+use super::feeds::{FetchState, address, allowed_hosts, fetch_state, is_at_home, set_fetch_state};
 use super::{Id, Store, StoreError, normalize_link};
 use crate::extract::metadata::{is_home, without_login};
 
@@ -73,6 +73,23 @@ impl Store {
             tx.commit()?;
         }
         Ok(())
+    }
+
+    /// Changes the state that is stored now, or leaves it when `change` gives none. In one transaction,
+    /// because the user may follow the feed again at any time. Tells whether it changed.
+    pub(crate) fn change_fetch(
+        &self,
+        feed: Uuid,
+        change: impl FnOnce(FetchState) -> Option<FetchState>,
+    ) -> Result<bool, StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(state) = change(fetch_state(&tx, feed)?) else {
+            return Ok(false);
+        };
+        set_fetch_state(&tx, feed, &state)?;
+        tx.commit()?;
+        Ok(true)
     }
 
     /// Whether the feed has an entry with one of these IDs or links, or never had any entry. A link to

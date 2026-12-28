@@ -14,7 +14,7 @@ use super::{Asker, Pace, PipelineError, blocking, fetcher_for, successful};
 use crate::fetch::{FetchError, Fetcher, Response};
 use crate::sources::discover::find_feeds;
 use crate::sources::{FeedSource, ParsedFeed, Resolution, Source, Sources, is_closed_page};
-use crate::store::{Store, StoreError};
+use crate::store::{FetchState, Store, StoreError};
 
 /// How many of the feeds that a page names are tried.
 const MAX_CANDIDATES: usize = 5;
@@ -135,10 +135,21 @@ impl<'a> Subscriber<'a> {
                 .map_err(|error| failed(error.into()))?;
             if let Some(held) = &held {
                 let state = s.fetch_state(feed).map_err(|error| failed(error.into()))?;
-                // One that stopped is asked in any case, as a new one is: this is how the user says that it
-                // works.
-                let is_busy = held.is_err() || is_paused(&state, Timestamp::now());
-                if is_busy && state.stopped_at.is_none() {
+                let is_paused = is_paused(&state, Timestamp::now());
+                // To follow it again is how the user says that a stopped feed works. It is asked as a new
+                // one, whatever a refresh does, and after a pause that its server asked for.
+                if is_paused {
+                    let fresh = |state: FetchState| {
+                        state.stopped_at?;
+                        Some(FetchState {
+                            paused_until: state.paused_until,
+                            ..FetchState::default()
+                        })
+                    };
+                    s.change_fetch(feed, fresh)
+                        .map_err(|error| failed(error.into()))?;
+                }
+                if is_paused || held.is_err() && state.stopped_at.is_none() {
                     return Ok(feed);
                 }
             }

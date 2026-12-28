@@ -1421,6 +1421,17 @@ async fn a_failure_while_offline_is_forgiven() {
     assert_waits(&site.state(feed), 5 * MINUTE);
 }
 
+/// The user may follow it again just after it failed.
+#[tokio::test]
+async fn a_feed_without_a_failure_has_none_to_forgive() {
+    let (site, feed) = Site::subscribed(&rss("")).await;
+    site.store
+        .set_fetch_state(feed, &FetchState::default())
+        .unwrap();
+    forgive_failure(feed, &site.store).unwrap();
+    assert_eq!(site.state(feed), FetchState::default());
+}
+
 #[test]
 fn an_answer_that_is_an_error_still_reached_the_feed() {
     for error in [FetchError::Network, FetchError::Timeout] {
