@@ -14,7 +14,10 @@ use feedstone_core::store::{FeedError, FetchState, Store};
 use feedstone_desktop::Options;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::json;
-use tauri::{WebviewWindowBuilder, test::mock_builder};
+use tauri::{
+    App, WebviewWindow, WebviewWindowBuilder,
+    test::{MockRuntime, mock_builder},
+};
 use wiremock::ResponseTemplate;
 
 #[test]
@@ -107,6 +110,13 @@ fn refreshes_asked_for_together_fetch_a_feed_once_at_a_time() {
     assert!((1..=2).contains(&fetched), "{fetched}");
 }
 
+fn app_with(options: Options) -> (App<MockRuntime>, WebviewWindow<MockRuntime>) {
+    let app = feedstone_desktop::build(mock_builder(), options).unwrap();
+    let window = WebviewWindowBuilder::new(&app, "main", Default::default());
+    let window = window.build().unwrap();
+    (app, window)
+}
+
 /// A script in the UI could ask without pause.
 #[test]
 fn a_second_click_at_once_starts_nothing() {
@@ -117,10 +127,7 @@ fn a_second_click_at_once_starts_nothing() {
             refresh_wait,
             ..options(&folder.0)
         };
-        let app = feedstone_desktop::build(mock_builder(), options).unwrap();
-        let window = WebviewWindowBuilder::new(&app, "main", Default::default())
-            .build()
-            .unwrap();
+        let (_app, window) = app_with(options);
         let store = Store::open(&folder.0.join("feedstone.db")).unwrap();
         // It is refused before anything is sent, and each time counts.
         let link = "http://127.0.0.1:1/feed".parse().unwrap();
@@ -142,10 +149,7 @@ fn after_a_failure_or_without_a_network_a_second_click_runs() {
         fetcher: Fetcher::new(HashSet::new()).https_only(Duration::ZERO),
         ..options(&folder.0)
     };
-    let app = feedstone_desktop::build(mock_builder(), options).unwrap();
-    let window = WebviewWindowBuilder::new(&app, "main", Default::default())
-        .build()
-        .unwrap();
+    let (_app, window) = app_with(options);
     let file = folder.0.join("feedstone.db");
     let store = Store::open(&file).unwrap();
     let link = "https://a.example/feed".parse().unwrap();

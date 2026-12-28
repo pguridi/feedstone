@@ -1523,15 +1523,11 @@ async fn a_refresh_without_a_network_leaves_the_day_open() {
     let feed = world.follow_working(&link);
     open_home(&world, feed);
     let refresher = world.refresher(vec![]);
-    let priority = || {
-        let home = world.store.home(Timestamp::now(), TODAY, None).unwrap();
-        home.priority.len()
-    };
     // The second time nothing is due, but the feed still waits for the network.
     for is_any in [true, false] {
         assert_eq!(run(&refresher, Which::Due).await, is_any);
         assert!(closed_days(&world).is_empty(), "{is_any}");
-        assert_eq!(priority(), 1);
+        assert_eq!(picks(&world).len(), 1);
     }
     run(&refresher, Which::All).await;
     assert!(refresher.was_offline());
@@ -1539,7 +1535,7 @@ async fn a_refresh_without_a_network_leaves_the_day_open() {
     run(&refresher, Which::All).await;
     assert!(!refresher.was_offline());
     assert_eq!(closed_days(&world), [TODAY.to_string()]);
-    assert_eq!(priority(), 2);
+    assert_eq!(picks(&world).len(), 2);
 }
 
 /// The day stays open then, but nobody gets more than the 10 picks.
@@ -1553,19 +1549,15 @@ async fn a_day_without_a_network_has_one_set() {
         world.t.created(item(feed, &n.to_string()));
     }
     let refresher = world.refresher(vec![]);
-    let picks = || {
-        let home = world.store.home(Timestamp::now(), TODAY, None).unwrap();
-        home.priority.iter().map(|card| card.id).collect::<Vec<_>>()
-    };
-    let first = picks();
+    let first = picks(&world);
     assert_eq!(first.len(), 10);
     for done in 0..10 {
         world.store.hasten_offline().unwrap();
         run(&refresher, Which::Due).await;
-        assert_eq!(picks(), first[done..]);
+        assert_eq!(picks(&world), first[done..]);
         world.store.set_done(first[done], true).unwrap();
     }
-    assert!(picks().is_empty());
+    assert!(picks(&world).is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1585,6 +1577,12 @@ fn open_home(world: &World, feed: Uuid) {
     world.t.created(item(feed, "Old"));
     let home = world.store.home(Timestamp::now(), TODAY, None).unwrap();
     assert_eq!(home.priority.len(), 1);
+}
+
+/// Priority, as the screen shows it.
+fn picks(world: &World) -> Vec<Uuid> {
+    let home = world.store.home(Timestamp::now(), TODAY, None).unwrap();
+    home.priority.iter().map(|card| card.id).collect()
 }
 
 fn closed_days(world: &World) -> Vec<String> {
@@ -3112,7 +3110,7 @@ async fn a_feed_that_fails_after_another_was_reached_waits_for_the_network_too()
     assert_eq!(world.store.hasten_offline().unwrap(), 0);
 }
 
-/// What it gains ends with the 5 minutes after its first failure: see `is_same_failure`.
+/// What it gains ends with the 5 minutes after its first failure.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_dead_server_is_not_asked_more_often_after_sleep() {
     let mut world = World::new();
