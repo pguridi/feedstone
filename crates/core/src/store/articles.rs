@@ -19,7 +19,7 @@ use super::{
     Id, Json, Link, Store, StoreError, Time, collect_readable, is_spelling_of, not_found,
     or_missing, readable, search, states, to_sql_error,
 };
-use crate::blocks::{BLOCK_FORMAT, Block, plain_text, remove_links};
+use crate::blocks::{BLOCK_FORMAT, Block, plain_text, remove_forced_direction, remove_links};
 use crate::extract::choose::{Extracted, more_complete, with_cut_end, with_pictures};
 use crate::extract::metadata::{
     Metadata, merge as merge_metadata, page_alone, same_owner, same_page, sort_date, story_key,
@@ -400,14 +400,14 @@ impl Store {
             }
             _ => None,
         };
-        // Older versions of the app stored them.
-        let had_own = is_unchanged
-            && stored
-                .as_mut()
-                .is_some_and(|stored| stored.remove_links(&is_own));
+        // Older versions of the app stored what is left out now.
+        let had_more = is_unchanged
+            && stored.as_mut().is_some_and(|stored| {
+                stored.remove_links(&is_own) | stored.remove_forced_direction()
+            });
         // An article that is damaged is saved again.
         let is_written =
-            !is_unchanged || had_own || stored.is_none() || !lists_are_readable(&tx, id)?;
+            !is_unchanged || had_more || stored.is_none() || !lists_are_readable(&tx, id)?;
         let old_link = merge::link(&tx, id)?;
         let showed_page = is_written && shows_page(&tx, id)?;
         if is_written {
@@ -437,6 +437,9 @@ impl Store {
                 }
             }
             version.remove_links(&is_own);
+            // Not before the entry is compared, and not where it is parsed: its text can be all that
+            // tells it from others.
+            version.remove_forced_direction();
             save_version(&tx, id, ContentSource::Feed, &version)?;
         }
         if let Some(before) = recounted {
@@ -528,7 +531,7 @@ impl Store {
             return Err(StoreError::NotFound);
         }
         let article = page.loaded_for.article.unwrap_or(article);
-        let version = Version {
+        let mut version = Version {
             entry: page.loaded_for,
             metadata: page.metadata,
             tags: page.tags,
@@ -541,6 +544,7 @@ impl Store {
             lacks_pictures: false,
             origin: Some(without_login(page.final_url)),
         };
+        version.remove_forced_direction();
         save_version(&tx, article, ContentSource::Page, &version)?;
         merge::page_changed(&tx, article)?;
         let mut changed = match feed_of(&tx, article)? {
@@ -1175,6 +1179,15 @@ impl Version {
             self.metadata.word_count = count_words(&self.content.text);
         }
         has_image | has_link
+    }
+
+    /// See `blocks::remove_forced_direction`.
+    fn remove_forced_direction(&mut self) -> bool {
+        let has_any = remove_forced_direction(&mut self.content.blocks);
+        if has_any {
+            self.content.text = plain_text(&self.content.blocks);
+        }
+        has_any
     }
 
     /// Keeps the stored text when less than half of it is left: the feed probably cut it. Only for a

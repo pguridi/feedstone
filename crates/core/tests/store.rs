@@ -14,6 +14,7 @@ use feedstone_core::store::{
     Article, ContentSource, Feed, FeedError, FeedVersion, FetchState, NewItem, NewPage, Saved,
     Skipped, Store, StoreError, normalize_link,
 };
+use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use uuid::Uuid;
 
@@ -431,6 +432,94 @@ fn an_edited_item_is_updated_and_stays_read() {
     assert_eq!(article.blocks, blocks);
     assert_eq!(article.tags, tags(&["three"]));
     assert!(t.is_read(id));
+}
+
+/// They can make a text read as something else, such as the name of a file. Everything that a reader
+/// sees is meant, also what is copied from a page.
+#[test]
+fn signs_that_force_a_direction_are_not_stored() {
+    let html = "<h2>a&#x202e;b</h2><p>\u{202d}c<b><a href=/x>d\u{202e}</a></b><code>e\u{202e}f</code></p>\
+        <ul><li>g\u{202e}h</li></ul><blockquote>i\u{202e}j</blockquote><pre>k\u{202e}l</pre>\
+        <figure><img src=/i.png alt='m\u{202e}n'><figcaption>o\u{202e}p</figcaption></figure>\
+        <table><tr><td>q\u{202e}r<td>s</table>\
+        <details><summary>t\u{202e}u</summary>v\u{202e}w</details>\
+        <p>\u{200f}\u{202b}שלום\u{202c}\u{2067}مرحبا\u{2069}\u{61c}\u{200e}</p>";
+    let is_forced = |c| matches!(c, '\u{202d}' | '\u{202e}');
+    let blocks = convert_html(html, &url("https://news.example/a"));
+    let whole = plain_text(&blocks);
+    assert!(whole.contains(is_forced));
+    let clean = whole.replace(is_forced, "");
+
+    let t = TestStore::new();
+    let id = t.created(NewItem {
+        text: whole.clone(),
+        blocks: blocks.clone(),
+        is_excerpt: true,
+        ..item(t.feed("a"), "a")
+    });
+    let check = |source| {
+        let article = t.article(id);
+        assert_eq!(article.content_source, source);
+        assert_eq!(plain_text(&article.blocks), clean);
+        let json = serde_json::to_string(&article.blocks).unwrap();
+        assert!(!json.contains(is_forced), "{json}");
+        // Arabic and Hebrew need the others.
+        assert!(json.contains("\u{200f}\u{202b}שלום\u{202c}\u{2067}مرحبا\u{2069}\u{61c}\u{200e}"));
+        let sql = "SELECT group_concat(text) FROM article_content";
+        let text: String = t.sql().query_row(sql, [], |row| row.get(0)).unwrap();
+        assert!(!text.contains(is_forced), "{text}");
+    };
+    check(ContentSource::Feed);
+    let page = NewPage {
+        blocks,
+        text: whole,
+        ..common::page(t.article(id).feed_version)
+    };
+    t.store.save_page(id, page).unwrap();
+    check(ContentSource::Page);
+}
+
+/// Such as the older versions of the app stored. The feed changed nothing, so nothing of it is news.
+#[test]
+fn a_stored_entry_loses_the_signs_that_force_a_direction_without_being_edited() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let entry = || {
+        let blocks = paragraph("Pay to ^\u{202e}exe.txt".into());
+        NewItem {
+            text: plain_text(&blocks),
+            blocks,
+            ..item(feed, "a")
+        }
+    };
+    let id = t.created(entry());
+    let page = NewPage {
+        blocks: paragraph("The page".into()),
+        text: "The page".into(),
+        ..common::page(t.article(id).feed_version)
+    };
+    t.store.save_page(id, page).unwrap();
+    t.store.set_done(id, true).unwrap();
+    for column in ["blocks", "text"] {
+        t.change(&format!(
+            "UPDATE article_content SET {column} = replace({column}, '^', '^\u{202e}')
+             WHERE source = 'feed'"
+        ));
+    }
+    let stored = || -> String {
+        let sql = "SELECT blocks || text FROM article_content WHERE source = 'feed'";
+        t.sql().query_row(sql, [], |row| row.get(0)).unwrap()
+    };
+    assert_eq!(stored().matches('\u{202e}').count(), 2);
+    for _ in 0..2 {
+        assert_eq!(t.store.save_item(entry()).unwrap(), Saved::Unchanged(id));
+        assert!(!stored().contains('\u{202e}') && stored().contains("^exe.txt"));
+        let article = t.article(id);
+        assert!(article.done && !article.page_outdated);
+    }
+    let today = Timestamp::now().to_zoned_datetime(TimeZone::UTC).date();
+    let home = t.store.home(Timestamp::now(), today, None).unwrap();
+    assert!(home.priority.is_empty() && home.rest.items.is_empty());
 }
 
 #[test]
