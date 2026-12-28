@@ -385,3 +385,43 @@ fn adding_a_feed_never_waits_for_a_refresh() {
     // The feed that is being fetched was not fetched a second time.
     assert_eq!(setup.hits("/slow"), before + 1);
 }
+
+#[test]
+fn a_stopped_feed_is_asked_again_when_the_user_wants() {
+    let (setup, states) = feeds(&["/feed"]);
+    let store = setup.store();
+    let feed = store.feeds().unwrap()[0].id;
+    let stopped = FetchState {
+        failures: 12,
+        last_error: Some(FeedError::Gone),
+        stopped_at: Some(Timestamp::now()),
+        next_at: Some(Timestamp::now() + SignedDuration::from_hours(24)),
+        ..FetchState::default()
+    };
+    store.set_fetch_state(feed, &stopped).unwrap();
+    let serve = |title: &str| {
+        let feed = rss("Sold", &item(title, "", "Text"));
+        setup.serve("/feed", ResponseTemplate::new(200).set_body_string(feed));
+    };
+    let retry = |accept: bool| {
+        let before = setup.changes();
+        let answer = setup.call("retry_feed", json!({ "id": feed, "accept": accept }));
+        assert!(
+            setup.changes() > before,
+            "also a failure changes what is shown"
+        );
+        answer
+    };
+    setup.serve("/feed", ResponseTemplate::new(404));
+    assert_eq!(retry(false), Err(json!("not_found")));
+    serve("Casino");
+    assert_eq!(retry(false), Err(json!("other_feed")));
+    assert_eq!(setup.titles(), ["/feed"]);
+    let info = retry(true).unwrap();
+    assert_eq!(
+        (&info["id"], &info["stopped"]),
+        (&json!(feed), &json!(null))
+    );
+    assert_eq!(setup.titles().len(), 2);
+    assert_eq!(states(&setup)[0].stopped_at, None);
+}

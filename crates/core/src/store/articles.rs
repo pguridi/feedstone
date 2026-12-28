@@ -1187,7 +1187,7 @@ pub(super) fn shown_tags(
 }
 
 /// The title as compared between items, or `None` when nothing is left of it.
-fn title_key(title: &str) -> Option<String> {
+pub(super) fn title_key(title: &str) -> Option<String> {
     let words: Vec<_> = title.split_whitespace().collect();
     (!words.is_empty()).then(|| words.join(" ").to_lowercase())
 }

@@ -1421,6 +1421,17 @@ async fn a_failure_while_offline_is_forgiven() {
     assert_waits(&site.state(feed), 5 * MINUTE);
 }
 
+/// The user may follow it again just after it failed.
+#[tokio::test]
+async fn a_feed_without_a_failure_has_none_to_forgive() {
+    let (site, feed) = Site::subscribed(&rss("")).await;
+    site.store
+        .set_fetch_state(feed, &FetchState::default())
+        .unwrap();
+    forgive_failure(feed, &site.store).unwrap();
+    assert_eq!(site.state(feed), FetchState::default());
+}
+
 #[test]
 fn an_answer_that_is_an_error_still_reached_the_feed() {
     for error in [FetchError::Network, FetchError::Timeout] {
@@ -1469,9 +1480,17 @@ async fn stop(site: &Site, feed: Uuid) -> FetchState {
 
 #[tokio::test]
 async fn a_success_clears_what_was_counted() {
-    let (site, feed) = Site::subscribed(&rss("")).await;
-    for works in [feed_response(&rss("")), ResponseTemplate::new(304)] {
-        stop(&site, feed).await;
+    // A stopped feed comes back with an entry that is known.
+    let old = rss("<item><title>Old</title><guid>1</guid></item>");
+    let (site, feed) = Site::subscribed(&old).await;
+    // "Not changed" is no success of a feed that stopped: see `a_304_does_not_bring_it_back`.
+    for (works, is_stopped) in [
+        (feed_response(&old), true),
+        (ResponseTemplate::new(304), false),
+    ] {
+        let mut state = stop(&site, feed).await;
+        state.stopped_at.take_if(|_| !is_stopped);
+        site.store.set_fetch_state(feed, &state).unwrap();
         site.serve("/feed", works).await;
         site.refresh(feed).await.unwrap();
         let state = site.state(feed);

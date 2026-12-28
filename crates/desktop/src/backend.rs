@@ -271,14 +271,18 @@ impl Backend {
         self.subscribe(&link, place).await.map(Some)
     }
 
-    /// Asks a stopped feed now. Until feeds stop, there is none.
+    /// Asks a stopped feed now. `accept` also takes one that seems to be another feed.
     pub async fn retry_feed(
         self: &Arc<Self>,
         id: &str,
-        _accept: bool,
+        accept: bool,
     ) -> Result<FeedInfo, ErrorCode> {
-        parse_id(id)?;
-        Err(ErrorCode::NotFound)
+        let feed = parse_id(id)?;
+        let answer = self.refresher.retry(feed, accept).await;
+        // Also after a failure: the reason that is shown may be another one now.
+        self.wrote();
+        answer?;
+        self.feed(feed)
     }
 
     async fn subscribe(
