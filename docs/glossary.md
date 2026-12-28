@@ -9,6 +9,8 @@ Use these words in code, docs and the interface.
 | Folder | Holds feeds and other folders, up to 32 levels |
 | Place | Where a feed stands: in a folder or at the top level. A feed can have several |
 | Item | One entry in one source |
+| Episode | An article with sound, from a podcast |
+| Position | How far an episode was heard |
 | Article | What the user sees. Several items linking to the same page merge into one article |
 | Block | One typed piece of an article, such as a paragraph or image |
 | Metadata | The structured facts about an article: authors, dates, language, site and so on |
