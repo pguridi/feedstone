@@ -577,8 +577,8 @@ const MAX_OWNER: usize = 64;
 
 /// Who answered with a feed, for the user: the host of `site`, and on one that many people share the
 /// owner of the pages too, such as `medium.com/@ana`. `None` when the user marked the feed as private, or
-/// when it is at home. One that only looks private shows its host, because it chose its address and could
-/// hide who it is, but nothing else, which may be the secret.
+/// when it is at home. One that only looks private shows both, because it chose its address and could
+/// hide who it is. Any secret is in the rest, which `site_of` leaves out.
 pub(super) fn public_site(
     conn: &Connection,
     feed: Uuid,
@@ -593,14 +593,10 @@ pub(super) fn public_site(
             Ok((row.get("url")?, or_missing(row, "private")?))
         })?;
     let allowed = allowed_hosts(conn)?;
-    let addresses = [&url, site];
-    if is_marked == Some(true) || addresses.iter().any(|url| is_at_home(url, &allowed)) {
+    if is_marked == Some(true) || [&url, site].iter().any(|url| is_at_home(url, &allowed)) {
         return Ok(None);
     }
     let host = site.host_str().unwrap_or_default();
-    if addresses.iter().any(|url| looks_private(url)) {
-        return Ok(Some(host.into()));
-    }
     let owner = site_of(site).and_then(|site| plain(site.path().trim_end_matches('/'), MAX_OWNER));
     Ok(Some(format!("{host}{}", owner.unwrap_or_default())))
 }

@@ -337,16 +337,21 @@ fn a_shared_host_is_shown_with_the_owner_of_the_pages() {
             "https://blog.example/",
             "blog.example",
         ),
-        // It can be the secret, or stand beside it.
+        // The feed chooses the rest of its address, so a look of privacy hides nothing.
         (
-            "https://medium.com/feed/@evil?token=x",
+            "https://medium.com/feed/@evil?token=secret",
             "https://medium.com/@evil",
-            "medium.com",
+            "medium.com/@evil",
         ),
         (
-            "https://storage.googleapis.com/a1b2c3d4e5f6a7b8c9d0e1/feed",
+            "https://user:secret@gitlab.com/evil/private/secret.atom",
+            "https://gitlab.com/evil",
+            "gitlab.com/evil",
+        ),
+        (
+            "https://storage.googleapis.com/a1b2c3d4e5f6a7b8c9d0e1/secret",
             "https://storage.googleapis.com/a1b2c3d4e5f6a7b8c9d0e1",
-            "storage.googleapis.com",
+            "storage.googleapis.com/a1b2c3d4e5f6a7b8c9d0e1",
         ),
         ("https://gitlab.com/feed", &long, &cut),
     ] {
@@ -355,9 +360,16 @@ fn a_shared_host_is_shown_with_the_owner_of_the_pages() {
         let mut item = entry(feed, "blog.example", COMMENT);
         item.origin = Some(url(answered));
         let id = t.loaded(item);
-        assert_eq!(t.comment(id).unwrap().host.as_deref(), Some(expected));
+        let shown = || t.comment(id).unwrap().host;
+        assert_eq!(shown().as_deref(), Some(expected));
         t.store.set_feed_private(feed, true).unwrap();
-        assert_eq!(t.comment(id).unwrap().host, None);
+        assert_eq!(shown(), None);
+        if followed.contains("secret") {
+            // An older version stored only the whole address of the feed.
+            t.store.set_feed_private(feed, false).unwrap();
+            t.change("UPDATE article_content SET origin = NULL WHERE source = 'feed'");
+            assert_eq!(shown().as_deref(), Some(expected));
+        }
     }
 }
 
