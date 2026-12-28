@@ -274,6 +274,9 @@ fn key_of(conn: &Connection, members: &[Uuid]) -> rusqlite::Result<Option<String
 }
 
 /// What `page_key` holds: see 009.
+///
+/// An article that waits is still in its old group, as the user sees it, and what they do there is for
+/// that story. So the group alone never tells where it leads.
 struct Place {
     /// Empty for an article that never joins others.
     key: String,
@@ -495,10 +498,9 @@ fn move_article(
     let key = find_key(tx, article)?;
     let group = members(tx, lead(tx, article)?)?;
     let others: Vec<_> = group.iter().filter(|other| **other != article).collect();
-    let old = key_of(tx, &group)?;
     let mut found = vec![(feed, key.clone())];
     if before.key != key {
-        found.push((feed, before.key));
+        found.push((feed, before.key.clone()));
     }
     // The mark goes when the article is in a story.
     let write = |is_alone: bool| {
@@ -509,16 +511,13 @@ fn move_article(
         };
         place.write(tx, article)
     };
-    if others.is_empty() || old.as_ref() == Some(&key) {
+    if others.is_empty() || before.key == key {
         write(others.is_empty())?;
         return Ok(found);
     }
 
     // The site of the story moved it.
-    let has_moved = match &old {
-        Some(old) => lives_on_site(tx, article, &key)? && lives_on_site(tx, article, old)?,
-        None => false,
-    };
+    let has_moved = lives_on_site(tx, article, &key)? && lives_on_site(tx, article, &before.key)?;
     let link = link(tx, article)?;
     let is_page = page(tx, article)?.is_some();
     let mut leaving = vec![article];
@@ -530,7 +529,15 @@ fn move_article(
             continue;
         };
         if !key.is_empty() && (has_moved || is_followed) && !has_another(tx, its_feed, &key)? {
-            set_key(tx, other, &key)?;
+            // One that waits for an edit of its own goes on waiting, unless it is the same edit.
+            let place = place_of(tx, other)?;
+            let is_waiting = place.is_waiting && !is_followed;
+            let place = Place {
+                key: key.clone(),
+                is_waiting,
+                is_edited: place.is_edited && is_waiting,
+            };
+            place.write(tx, other)?;
             found.push((its_feed, key.clone()));
             leaving.push(other);
         }
@@ -656,7 +663,8 @@ fn join(
 /// Gives what the user did with an article, whose feed is about to be removed, to the same entry of the
 /// feed that stays. Nothing passes, and all stays where the user left it, when an article of another
 /// feed is in its story, also of a removed one, or when `may_finish` says no: one ID and title can have
-/// another link there.
+/// another link there. The same while the other entry waits for its place: it is then still in the story
+/// that it may be about to leave.
 pub(super) fn replace(tx: &Transaction, article: Uuid, other: Uuid) -> rusqlite::Result<()> {
     if members(tx, lead(tx, article)?)?.len() > 1 {
         return Ok(());
@@ -668,6 +676,9 @@ pub(super) fn replace(tx: &Transaction, article: Uuid, other: Uuid) -> rusqlite:
         return Ok(());
     }
     let story = lead(tx, other)?;
+    if place_of(tx, other)?.is_waiting && members(tx, story)?.len() > 1 {
+        return Ok(());
+    }
     states::keep_news(tx, article, story)?;
     hand_over(tx, article, story)
 }

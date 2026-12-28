@@ -2351,6 +2351,89 @@ fn what_stays_at_the_address_that_goes_was_still_edited() {
     assert!(!t.article(story).done);
 }
 
+/// Between the saving of an entry and its place, which a crash can leave for later, it is still in the
+/// story that it leaves.
+#[test]
+fn a_merge_while_the_other_address_is_saved_closes_no_story() {
+    let own = "https://a.example/one";
+    for (is_newer, has_crashed) in [(false, false), (true, false), (false, true), (true, true)] {
+        let t = TestStore::new();
+        let news = t.feed("news");
+        let feeds = two_addresses(&t);
+        let old = t.created(post(feeds[0], "one", own));
+        finish(&t, old);
+        let mut items = [
+            entry(news, "news.example", STORY),
+            post(feeds[1], "one", STORY),
+        ];
+        items.rotate_left(usize::from(is_newer));
+        let [story, _] = items.map(|item| t.created(item));
+        assert_eq!(t.article(story).sources.len(), 2);
+
+        t.crash_before_placing(post(feeds[1], "one", own));
+        settle(&t, feeds);
+        assert!(!t.article(story).done, "{is_newer} {has_crashed}");
+        if has_crashed {
+            t.store.catch_up(100).unwrap();
+        } else {
+            t.store.save_item(post(feeds[1], "one", own)).unwrap();
+        }
+        let cards = t.cards();
+        let story = cards.iter().find(|card| card.feeds == [news]).unwrap();
+        assert!(!story.done, "{is_newer} {has_crashed}");
+        assert!(t.article(old).done, "it stays as the user left it");
+    }
+}
+
+/// Alone, it has no story to leave, and where it leads now counts.
+#[test]
+fn a_merge_asks_where_a_waiting_entry_leads_now() {
+    let [here, there] = ["https://other.example/1", STORY];
+    for (before, now) in [(here, there), (there, here)] {
+        let t = TestStore::new();
+        let feeds = two_addresses(&t);
+        let old = t.created(post(feeds[0], "one", here));
+        finish(&t, old);
+        // Two for one page, so that none is in a story with the other address.
+        t.created(post(feeds[0], "two", here));
+        let new = t.created(post(feeds[1], "one", before));
+        t.crash_before_placing(post(feeds[1], "one", now));
+        settle(&t, feeds);
+        assert_eq!(t.article(new).done, now == here, "{now}");
+        assert_eq!(t.article(old).done, now != here, "{now}");
+    }
+}
+
+/// The site moves its story before the edit of the other entry is worked out.
+#[test]
+fn a_story_that_moves_does_not_forget_an_edit() {
+    for (is_newer, has_third) in [(false, false), (true, false), (false, true), (true, true)] {
+        let t = TestStore::new();
+        let (news, talk) = (t.feed("news"), t.feed("talk"));
+        let of_news = |link| named(entry(news, "news.example", link), "one", "one");
+        let of_talk = |link| named(entry(talk, "talk.example", link), "one", "one");
+        let mut items = [of_news(STORY), of_talk(STORY)];
+        items.rotate_left(usize::from(is_newer));
+        let mut ids = items.map(|item| t.created(item));
+        ids.rotate_left(usize::from(is_newer));
+        let [story, other] = ids;
+        if has_third {
+            t.created(entry(t.feed("third"), "third.example", STORY));
+        }
+        finish(&t, story);
+        t.crash_before_placing(of_talk("https://talk.example/own"));
+        t.store
+            .save_item(of_news("https://news.example/moved"))
+            .unwrap();
+        t.store.catch_up(100).unwrap();
+        assert_eq!(t.cards().len(), 2, "{is_newer} {has_third}");
+        let sources = t.article(story).sources.len();
+        assert_eq!(sources, 1 + usize::from(has_third), "{is_newer}");
+        assert!(t.article(story).done, "it stays finished: {is_newer}");
+        assert!(!t.article(other).done, "{is_newer} {has_third}");
+    }
+}
+
 /// Without a key too: two first pages are no story, but not the same place either.
 #[test]
 fn a_merge_of_addresses_passes_nothing_between_two_first_pages() {
