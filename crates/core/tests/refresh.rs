@@ -283,6 +283,60 @@ fn two_addresses_of_one_feed_become_one() {
     assert_eq!(t.store.saved(None).unwrap().items[0].id, article);
 }
 
+/// A feed without a place is shown at the top level, and it stays there when it gets another place.
+#[test]
+fn a_merge_keeps_an_implicit_place_at_the_top_level() {
+    for (old_in, new_in) in [(true, false), (false, true), (true, true), (false, false)] {
+        let t = TestStore::new();
+        let old = add(&t, "http://a.example/feed");
+        let new = add(&t, "https://a.example/feed");
+        let last = add(&t, "https://b.example/feed");
+        place(&t, None, last);
+        let folder = folder(&t, "Folder");
+        for (is_in, feed) in [(old_in, old), (new_in, new)] {
+            if is_in {
+                place(&t, Some(folder), feed);
+            }
+        }
+        assert_eq!(settle(&t, old, "https://a.example/feed"), new);
+        let expected = match (old_in, new_in) {
+            (true, true) => vec![Some(folder)],
+            // As before: shown at the top level without a row.
+            (false, false) => vec![],
+            _ => vec![Some(folder), None],
+        };
+        assert_eq!(places(&t, new), expected.into_iter().collect());
+        if old_in != new_in {
+            let sql = "SELECT feed_id FROM folder_feed
+                WHERE folder_id IS NULL AND deleted_at IS NULL ORDER BY position";
+            let conn = t.sql();
+            let mut statement = conn.prepare(sql).unwrap();
+            let rows = statement.query_map([], |row| row.get(0)).unwrap();
+            let order: Vec<[u8; 16]> = rows.map(Result::unwrap).collect();
+            assert_eq!(order, [last, new].map(Uuid::into_bytes), "at the end");
+        }
+    }
+}
+
+/// Where the user put it, not at the end.
+#[test]
+fn a_merge_keeps_the_order_at_the_top_level() {
+    let t = TestStore::new();
+    let old = add(&t, "http://a.example/feed");
+    let new = add(&t, "https://a.example/feed");
+    place(&t, None, old);
+    let position = |feed: Uuid| {
+        let sql = "SELECT position FROM folder_feed WHERE feed_id = ?1 AND deleted_at IS NULL";
+        let found = t
+            .sql()
+            .query_row(sql, [feed.as_bytes()], |row| row.get::<_, String>(0));
+        found.unwrap()
+    };
+    let before = position(old);
+    settle(&t, old, "https://a.example/feed");
+    assert_eq!(position(new), before);
+}
+
 const PRIVATE: &str = "https://a.example/feed?token=secret";
 
 /// A feed may go on to write the address that it had before.

@@ -138,7 +138,7 @@ This needs no rule about "the first refresh", so it also holds for a feed that a
 
 ## Two addresses
 
-After a fetch, the final address may differ from the feed's only by `http` and `https`, with their usual ports, or by one last slash. Then the site itself says that both are the same, on the same host. If no other feed has the final address, this one takes it, also from a feed that the user had removed, which gets the old address in return: the articles and what was read are with the feed that is followed. If the user follows one that has it, that feed keeps its choices and gets the places of this one, its importance, and its name when it has none, and this one is removed. A change from `https` to `http` is never taken. Nothing is guessed without such a redirect: some sites answer differently.
+After a fetch, the final address may differ from the feed's only by `http` and `https`, with their usual ports, or by one last slash. Then the site itself says that both are the same, on the same host. If no other feed has the final address, this one takes it, also from a feed that the user had removed, which gets the old address in return: the articles and what was read are with the feed that is followed. If the user follows one that has it, that feed keeps its choices and gets the places of this one, also the one at the top level that a feed without a place has, its importance, and its name when it has none, and this one is removed. A change from `https` to `http` is never taken. Nothing is guessed without such a redirect: some sites answer differently.
 
 ## Refreshing many feeds
 

@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use super::feeds::address;
 use super::{Id, Store, StoreError, Time, search};
+use crate::fetch::is_web;
 
 impl Store {
     /// The feed answered from another spelling of its address. Gives the feed that has it now: this
@@ -85,10 +86,10 @@ fn same_path(a: &Url, b: &Url) -> bool {
 /// Whether a link is only the address of the feed itself, which may hold a token, in any spelling
 /// that the feed can have had before: see `other_spelling`. The login and the fragment do not matter.
 pub(crate) fn is_spelling_of(link: &Url, feed: &Url) -> bool {
-    let is_web = |url: &Url| ["http", "https"].contains(&url.scheme()) && url.port().is_none();
+    let is_usual = |url: &Url| is_web(url) && url.port().is_none();
     let same_server = link.host() == feed.host()
         && link.port() == feed.port()
-        && (link.scheme() == feed.scheme() || (is_web(link) && is_web(feed)));
+        && (link.scheme() == feed.scheme() || (is_usual(link) && is_usual(feed)));
     same_server && same_path(link, feed) && link.query() == feed.query()
 }
 
@@ -152,8 +153,14 @@ fn merge(tx: &Transaction, feed: Uuid, other: Uuid) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// The new places have IDs of their own, because the old rows stay as deleted ones.
+/// The new places have IDs of their own, because the old rows stay as deleted ones. A feed without a
+/// place is shown at the top level, so when only one of the two has places, `other` gets one there.
 fn move_places(tx: &Transaction, feed: Uuid, other: Uuid, now: &Time) -> rusqlite::Result<()> {
+    let has_places = |feed: Uuid| {
+        let sql = "SELECT 1 FROM folder_feed WHERE feed_id = ?1 AND deleted_at IS NULL";
+        tx.prepare_cached(sql)?.exists([Id(feed)])
+    };
+    let is_one_implicit = has_places(feed)? != has_places(other)?;
     let places: Vec<Id> = tx
         .prepare(
             "UPDATE folder_feed SET
@@ -171,6 +178,21 @@ fn move_places(tx: &Transaction, feed: Uuid, other: Uuid, now: &Time) -> rusqlit
              FROM folder_feed WHERE id = ?3
              ON CONFLICT DO NOTHING",
             params![Id(Uuid::now_v7()), Id(other), place],
+        )?;
+    }
+    if is_one_implicit {
+        // A longer text comes after its start, so this is after the last one.
+        tx.execute(
+            "INSERT INTO folder_feed (id, folder_id, feed_id, position, updated_at, device_id)
+             SELECT ?1, NULL, ?2, ifnull(max(position), '') || 'V', ?3, (SELECT id FROM device)
+             FROM (
+                 SELECT position FROM folder_feed WHERE folder_id IS NULL AND deleted_at IS NULL
+                 UNION ALL
+                 SELECT position FROM folder WHERE parent_id IS NULL AND deleted_at IS NULL
+             )
+             WHERE true
+             ON CONFLICT DO NOTHING",
+            params![Id(Uuid::now_v7()), Id(other), now],
         )?;
     }
     Ok(())
