@@ -268,7 +268,39 @@ fn older_articles_are_found_by_the_new_name_of_their_feed() {
     assert!(!t.finds("late.example"));
 }
 
-/// It takes seconds for a large feed, and the reader would wait.
+/// Indexing them all takes seconds for a large feed, and the reader would wait.
+#[test]
+fn a_rename_leaves_the_index_to_small_steps_and_everything_is_found_meanwhile() {
+    let t = TestStore::new();
+    let feed = t.feed("original");
+    for n in 0..25 {
+        t.created(dated(story(feed, &format!("Story {n}"), "common"), n));
+    }
+    let outdated = || -> i64 {
+        let count = "SELECT count(*) FROM search_row WHERE outdated";
+        t.sql().query_row(count, [], |row| row.get(0)).unwrap()
+    };
+    assert_eq!(outdated(), 0);
+    let all_are_found = || {
+        assert_eq!(t.found("common").len(), 25);
+        assert_eq!(t.found("renamed common").len(), 25);
+        assert!(!t.finds("original"));
+    };
+    t.store.set_feed_name(feed, Some("Renamed")).unwrap();
+    for (left, is_left) in [(15, true), (5, true), (0, false)] {
+        all_are_found();
+        assert_eq!(t.store.catch_up(10).unwrap(), is_left);
+        assert_eq!(outdated(), left);
+    }
+    all_are_found();
+    // An edit indexes the article at once.
+    t.store.set_feed_name(feed, None).unwrap();
+    let edited = dated(story(feed, "Story 3", "other words"), 3);
+    t.store.save_item(edited).unwrap();
+    assert_eq!(outdated(), 24);
+}
+
+/// It would make searches slower for nothing.
 #[test]
 fn a_feed_that_keeps_its_name_is_not_indexed_again() {
     let t = TestStore::new();
@@ -409,6 +441,7 @@ fn an_old_library_is_indexed_in_steps() {
     assert_eq!(t.found("renamed").len(), 10);
     // As after quitting halfway.
     let store = t.reopened();
+    assert!(store.catch_up(10).unwrap()); // those of the renamed feed
     assert!(store.catch_up(10).unwrap());
     assert!(!store.catch_up(10).unwrap());
     assert_eq!(search(&store, "common").items.len(), 25);
@@ -614,7 +647,29 @@ fn a_search_is_fast_with_100_000_articles() {
     println!("nothing to catch up: {:?}", start.elapsed());
     let start = Instant::now();
     t.store.set_feed_name(feeds[0], Some("Renamed")).unwrap();
-    println!("rename with 5,000 articles: {:?}", start.elapsed());
+    let rename = start.elapsed();
+    println!("rename with 5,000 articles: {rename:?}");
+    assert!(rename.as_millis() < 100, "{rename:?}");
+    for text in ["renamed", "unique", common.as_str()] {
+        let start = Instant::now();
+        search(&t.store, text);
+        println!("{text} after the rename: {:?}", start.elapsed());
+        assert!(start.elapsed().as_millis() < 1000);
+    }
+    let start = Instant::now();
+    let mut slowest = Duration::ZERO;
+    loop {
+        let start = Instant::now();
+        let is_left = t.store.catch_up(20).unwrap();
+        slowest = slowest.max(start.elapsed());
+        if !is_left {
+            break;
+        }
+    }
+    println!(
+        "indexing them in steps of 20: {:?}, slowest {slowest:?}",
+        start.elapsed()
+    );
     let mut times: Vec<_> = (0..1000)
         .map(|n| {
             let text = words.text(400);

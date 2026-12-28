@@ -156,7 +156,7 @@ impl Store {
             |row| row.get(0),
         )?;
         start_subscription(&tx, feed.0)?;
-        // It takes a while for a feed with many articles.
+        // Otherwise all its articles would be indexed again for nothing.
         if before.is_some() && before != Some(title_of(&tx, feed.0)?) {
             search::renamed(&tx, feed.0)?;
         }

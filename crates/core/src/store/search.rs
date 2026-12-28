@@ -8,8 +8,8 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use rusqlite::{
-    Connection, ErrorCode, InterruptHandle, OptionalExtension, Transaction, TransactionBehavior,
-    params,
+    Connection, ErrorCode, InterruptHandle, OptionalExtension, Params, Transaction,
+    TransactionBehavior, params,
 };
 use uuid::Uuid;
 
@@ -146,7 +146,7 @@ fn scan(
         "SELECT sort_date, article.id
          FROM article CROSS JOIN search_row ON article_id = article.id
          WHERE (sort_date, article.id) < (coalesce(?1, x''), coalesce(?2, x''))
-             AND (?3 IS NULL OR +search_row.id IN (
+             AND (?3 IS NULL OR outdated OR +search_row.id IN (
                  SELECT rowid FROM search_index WHERE search_index MATCH ?3
              ))
          ORDER BY sort_date DESC, article.id DESC",
@@ -319,46 +319,56 @@ fn whole(conn: &Connection, id: Uuid) -> Result<Option<Article>, StoreError> {
     }
 }
 
-/// Indexes up to `limit` articles that are not in the index, the newest first. True while more are
-/// left.
+/// Indexes up to `limit` articles: those that are outdated, and then those that are not in the index,
+/// the newest first. True while more are left.
 fn backlog(conn: &mut Connection, limit: u32) -> Result<bool, StoreError> {
+    // The extra one tells whether more are left.
+    let most = i64::from(limit) + 1;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let missing = tx
-        .prepare_cached(
+    let mut waiting = ids(
+        &tx,
+        "SELECT article_id FROM search_row WHERE outdated ORDER BY id DESC LIMIT ?1",
+        [most],
+    )?;
+    if waiting.len() <= limit as usize {
+        waiting.extend(ids(
+            &tx,
             "SELECT id FROM article_card
              WHERE NOT EXISTS (SELECT 1 FROM search_row WHERE article_id = article_card.id)
              ORDER BY sort_date DESC, id DESC
              LIMIT ?1",
-        )?
-        .query_map([i64::from(limit) + 1], |row| Ok(row.get::<_, Id>(0)?.0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for &article in missing.iter().take(limit as usize) {
+            [most - waiting.len() as i64],
+        )?);
+    }
+    for &article in waiting.iter().take(limit as usize) {
         index(&tx, article)?;
     }
     tx.commit()?;
-    Ok(missing.len() > limit as usize)
+    Ok(waiting.len() > limit as usize)
 }
 
-/// Brings the index up to date after a feed got another name or title, which its articles are found
-/// by. Those that are not indexed yet are left to `backlog`.
+/// Marks the articles of a feed that got another name or title, which they are found by. `backlog`
+/// indexes them again: for a large feed that takes seconds, and nobody should wait for it.
 pub(super) fn renamed(tx: &Transaction, feed: Uuid) -> Result<(), StoreError> {
-    let articles = tx
-        .prepare_cached("SELECT DISTINCT article_id FROM item WHERE feed_id = ?1")?
-        .query_map([Id(feed)], |row| Ok(row.get::<_, Id>(0)?.0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut leads = HashSet::new();
-    for article in articles {
-        let lead = merge::lead(tx, article)?;
-        if leads.insert(lead) && row_of(tx, lead)?.is_some() {
-            index(tx, lead)?;
-        }
+    let mut mark = tx.prepare_cached(
+        "UPDATE search_row SET outdated = 1 WHERE article_id = ?1 AND NOT outdated",
+    )?;
+    let sql = "SELECT DISTINCT article_id FROM item WHERE feed_id = ?1";
+    for article in ids(tx, sql, [Id(feed)])? {
+        mark.execute([Id(merge::lead(tx, article)?)])?;
     }
     Ok(())
 }
 
+fn ids(conn: &Connection, sql: &str, params: impl Params) -> rusqlite::Result<Vec<Uuid>> {
+    conn.prepare_cached(sql)?
+        .query_map(params, |row| Ok(row.get::<_, Id>(0)?.0))?
+        .collect()
+}
+
 /// Indexes all that could be shown of an article. For one that is no lead, removes it from the index
 /// and indexes its lead, which may show its text.
-/// It reads no more than it must, because a rename calls it for every article of a feed.
+/// It reads no more than it must, because `backlog` calls it for whole libraries.
 pub(super) fn index(tx: &Transaction, article: Uuid) -> Result<(), StoreError> {
     let row = row_of(tx, article)?;
     if let Some(row) = row {
@@ -376,7 +386,11 @@ pub(super) fn index(tx: &Transaction, article: Uuid) -> Result<(), StoreError> {
         .map(|feed| title_of(tx, feed))
         .collect::<rusqlite::Result<_>>()?;
     let row = match row {
-        Some(row) => row,
+        Some(row) => {
+            tx.prepare_cached("UPDATE search_row SET outdated = 0 WHERE id = ?1 AND outdated")?
+                .execute([row])?;
+            row
+        }
         None => tx
             .prepare_cached("INSERT INTO search_row (article_id) VALUES (?1) RETURNING id")?
             .query_row([Id(article)], |row| row.get(0))?,
