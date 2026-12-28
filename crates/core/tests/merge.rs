@@ -2444,6 +2444,24 @@ fn an_entry_that_waits_when_its_address_goes_joins_no_other_story() {
     }
 }
 
+/// The site moves its story to a page that others have too, and the entry of another feed goes along.
+#[test]
+fn an_entry_that_goes_along_with_one_that_waits_joins_the_story_there() {
+    let [here, there] = ["https://a.example/old", "https://a.example/new"];
+    let t = TestStore::new();
+    let (talk, news) = (t.feed("talk"), t.feed("news"));
+    let feeds = two_addresses(&t);
+    let old = t.created(post(feeds[0], "one", here));
+    let along = t.created(entry(talk, "talk.example", here));
+    let story = t.created(entry(news, "news.example", there));
+    t.created(post(feeds[1], "one", "https://a.example/one"));
+    assert_eq!(t.article(old).sources.len(), 2);
+    t.crash_before_placing(post(feeds[0], "one", there));
+    settle(&t, feeds);
+    catch_up(&t.store, 200);
+    assert_eq!(t.article(along).id, t.article(story).id);
+}
+
 /// Alone, it has no story to leave, and where it leads now counts.
 #[test]
 fn a_merge_asks_where_a_waiting_entry_leads_now() {
@@ -3090,6 +3108,43 @@ fn a_damaged_entry_of_a_story_does_not_stop_the_others() {
             let others = others.map(|n| *feeds[n].as_bytes());
             let leads: u32 = sql.query_row(leads, others, |row| row.get(0)).unwrap();
             assert_eq!(leads, 1, "{case}");
+        }
+    }
+}
+
+/// Nobody can say that the user finished what the others of the story say, but what they saved must not
+/// disappear.
+#[test]
+fn a_story_stays_saved_when_the_article_that_stands_for_it_is_damaged() {
+    for is_saved in [true, false] {
+        for count in [2, 3] {
+            let t = TestStore::new();
+            let feeds: Vec<_> = (0..count).map(|n| t.feed(&format!("f{n}"))).collect();
+            let story = |n: usize| entry(feeds[n], &format!("f{n}.example"), STORY);
+            let ids: Vec<_> = (0..count).map(|n| t.created(story(n))).collect();
+            finish(&t, ids[0]);
+            t.store.set_saved(ids[0], is_saved).unwrap();
+            let sql = t.sql();
+            sql.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+            let damage = "UPDATE article SET id = x'00' WHERE id = ?1";
+            assert_eq!(sql.execute(damage, [ids[0].as_bytes()]).unwrap(), 1);
+
+            let refresh = || {
+                for n in 1..count {
+                    t.store.save_items(vec![story(n)], None).unwrap();
+                }
+            };
+            refresh();
+            let case = format!("{count} {is_saved}");
+            let expected = HashSet::from_iter(is_saved.then_some(ids[1]));
+            assert_eq!(t.saved_ids(), expected, "{case}");
+            let left = t.article(ids[count - 1]);
+            assert_eq!((left.id, left.sources.len()), (ids[1], count - 1), "{case}");
+            assert!(!left.done && t.unread(feeds[1]) == 1, "{case}");
+            // It happens once.
+            t.store.set_saved(ids[1], false).unwrap();
+            refresh();
+            assert_eq!(t.saved_ids(), HashSet::new(), "{case}");
         }
     }
 }

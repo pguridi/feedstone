@@ -230,6 +230,31 @@ pub(super) fn hand_over(tx: &Transaction, from: Uuid, to: Uuid) -> rusqlite::Res
     clear(tx, from)
 }
 
+/// Saves an article whose lead does not exist, as after damage, when that one was saved. What was read or
+/// done stays behind: nobody can tell any more whether it may pass to what is left of the story.
+pub(super) fn keep_saved(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
+    tx.prepare_cached(
+        "INSERT INTO item_state (id, article_id, saved_at, updated_at, device_id)
+         SELECT ?1, article.id, saved_at, ?3, (SELECT id FROM device)
+         FROM article JOIN item_state ON article_id = lead_id
+         WHERE article.id = ?2 AND saved_at IS NOT NULL AND deleted_at IS NULL
+         ON CONFLICT (article_id) DO UPDATE SET
+             read_at = iif(deleted_at IS NULL, read_at, NULL),
+             done_at = iif(deleted_at IS NULL, done_at, NULL),
+             saved_at = excluded.saved_at,
+             updated_at = excluded.updated_at,
+             device_id = excluded.device_id,
+             is_old = is_old AND deleted_at IS NULL,
+             deleted_at = NULL",
+    )?
+    .execute(params![
+        Id(Uuid::now_v7()),
+        Id(article),
+        Time(Timestamp::now())
+    ])?;
+    Ok(())
+}
+
 /// Takes back all that the user did with an article, because it belongs to another one now.
 fn clear(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
     tx.prepare_cached(
@@ -240,4 +265,25 @@ fn clear(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
     )?
     .execute(params![Id(article), Time(Timestamp::now())])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The clock of a Mac gives no finer moments, so this one is fixed.
+    #[test]
+    fn what_is_done_by_hand_is_at_a_whole_microsecond() {
+        for (now, expected) in [
+            (
+                "2026-12-27T08:00:00.123456789Z",
+                "2026-12-27T08:00:00.123456Z",
+            ),
+            ("2026-12-27T08:00:00.000000001Z", "2026-12-27T08:00:00Z"),
+            ("2026-12-27T08:00:00.123456Z", "2026-12-27T08:00:00.123456Z"),
+        ] {
+            let at = by_hand(now.parse().unwrap());
+            assert_eq!(at, expected.parse::<Timestamp>().unwrap());
+        }
+    }
 }

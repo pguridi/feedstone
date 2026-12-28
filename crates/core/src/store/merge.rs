@@ -603,6 +603,7 @@ fn settle(
         lead: Uuid,
         is_grouped: bool,
         is_edited: bool,
+        has_lost_lead: bool,
     }
     // Oldest first. A damaged entry stays where it is, and the others go on without it. The
     // lead is read as in `lead`.
@@ -611,7 +612,9 @@ fn settle(
                  ifnull((SELECT id FROM article AS lead WHERE lead.id = article.lead_id), article.id),
                  lead_id IS NOT NULL
                      OR EXISTS (SELECT 1 FROM article AS member WHERE member.lead_id = article.id),
-                 page_key <> ?1
+                 page_key <> ?1,
+                 lead_id IS NOT NULL
+                     AND NOT EXISTS (SELECT 1 FROM article AS lead WHERE lead.id = article.lead_id)
              FROM article JOIN item ON article_id = article.id
              WHERE page_key IN (?1, '!' || ?1)
              ORDER BY first_seen, article.id",
@@ -623,9 +626,17 @@ fn settle(
             lead: row.get::<_, Id>(2)?.0,
             is_grouped: row.get(3)?,
             is_edited: row.get(4)?,
+            has_lost_lead: row.get(5)?,
         })
     })?;
     let (found, _) = collect_readable(found)?;
+    for one in found.iter().filter(|one| one.has_lost_lead) {
+        states::keep_saved(tx, one.article)?;
+        // So that this happens once.
+        tx.prepare_cached("UPDATE article SET lead_id = NULL WHERE id = ?1")?
+            .execute([Id(one.article)])?;
+        changed.insert(one.article);
+    }
     let mut counts = BTreeMap::new();
     for one in &found {
         *counts.entry(one.feed).or_insert(0) += 1;
