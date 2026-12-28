@@ -109,6 +109,10 @@ fn wants_pause(answer: &Response) -> bool {
     matches!(answer.status, 429 | 503) && answer.retry_after.is_some()
 }
 
+fn is_busy(busy: Option<&Busy>, url: &Url) -> bool {
+    busy.is_some_and(|busy| locked(busy).contains(&Host::of(url)))
+}
+
 fn locked(busy: &Busy) -> MutexGuard<'_, HashSet<Host>> {
     // Nothing can panic while it is held.
     busy.lock().unwrap_or_else(PoisonError::into_inner)
@@ -196,10 +200,18 @@ impl<'a> Asker<'a> {
         (answer, turn)
     }
 
-    /// Whether its host asked for a pause during this automatic refresh.
-    fn is_busy(&self, url: &Url) -> bool {
-        self.busy
-            .is_some_and(|busy| locked(busy).contains(&Host::of(url)))
+    /// Like `ask`, or `None` when the host asked for a pause during this automatic refresh. It may
+    /// have done so while this waited for its turn.
+    async fn ask_unless_busy(
+        &self,
+        source: &dyn Source,
+        request: Request,
+    ) -> Option<(Result<Response, FetchError>, Turn<'a>)> {
+        let turn = self.turn(source, &request.url).await;
+        if is_busy(self.busy, &request.url) {
+            return None;
+        }
+        Some(self.ask_in(turn, request).await)
     }
 
     /// Reads a feed on another thread. The response is shared because it can be large.
@@ -231,11 +243,9 @@ impl<'a> Asker<'a> {
         let start = Instant::now();
         let mut answers = Vec::new();
         for request in requests.into_iter().take(MAX_MORE) {
-            let turn = self.turn(source, &request.url).await;
-            if self.is_busy(&request.url) {
+            let Some((answer, _)) = self.ask_unless_busy(source, request).await else {
                 break;
-            }
-            let (answer, _) = self.ask_in(turn, request).await;
+            };
             match answer {
                 Ok(answer) if wants_pause(&answer) => break,
                 Ok(answer) => answers.push(answer),

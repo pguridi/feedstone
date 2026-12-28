@@ -146,7 +146,7 @@ After a fetch, the final address may differ from the feed's only by `http` and `
 
 Adding a removed feed again by its old link takes that feed when the final address has none, and settles its address.
 
-**For Task 5, which has to join its groups with this** (`move_articles` in `store/address.rs`): items get another feed there without `save_items`, so `merge::place` has to be called for the articles that moved, and for the pairs that stay two articles. States have to be read from and written to the lead of a group. Until both are in one group, a saved story that both feeds had stands in Saved twice.
+**For Task 5, which has to join its groups with this** (`move_articles` in `store/address.rs`): items get another feed there without `save_items`, so `merge::place` has to be called for the articles that moved, and for the pairs that stay two articles. States have to be read from and written to the lead of a group: `copy_state` there is the rule for joining two, so use one for both. `is_address_of` has one caller left, in `save_items`, which `is_spelling_of` can replace. Until both are in one group, a saved story that both feeds had stands in Saved twice.
 
 ## Refreshing many feeds
 

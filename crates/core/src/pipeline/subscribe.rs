@@ -129,7 +129,7 @@ impl<'a> Subscriber<'a> {
             self.allow(feed, link)
                 .map_err(|error| failed(error.into()))?;
             if let Some(held) = &held {
-                let state = s.fetch_state(feed).unwrap_or_default();
+                let state = s.fetch_state(feed).map_err(|error| failed(error.into()))?;
                 if held.is_err() || is_paused(&state, Timestamp::now()) {
                     return Ok(feed);
                 }
@@ -170,7 +170,7 @@ impl<'a> Subscriber<'a> {
         let feed = s.add_feed(link, title, parsed.site.as_ref())?;
         let feed = s.settle_address(feed, answered)?;
         self.allow(feed, link)?;
-        let started = s.fetch_state(feed).unwrap_or_default();
+        let started = s.fetch_state(feed)?;
         save_feed(feed, &started, parsed, response, s)?;
         Ok(feed)
     }

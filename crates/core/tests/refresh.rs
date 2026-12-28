@@ -154,6 +154,14 @@ fn add(t: &TestStore, link: &str) -> Uuid {
     t.store.add_feed(&url(link), "Title", None).unwrap()
 }
 
+/// Two addresses of one feed.
+fn both(t: &TestStore) -> (Uuid, Uuid) {
+    (
+        add(t, "http://a.example/feed"),
+        add(t, "https://a.example/feed"),
+    )
+}
+
 fn address(t: &TestStore, feed: Uuid) -> String {
     t.store.feed(feed).unwrap().unwrap().url.into()
 }
@@ -261,8 +269,7 @@ fn another_address_is_another_feed() {
 #[test]
 fn two_addresses_of_one_feed_become_one() {
     let t = TestStore::new();
-    let old = add(&t, "http://a.example/feed");
-    let new = add(&t, "https://a.example/feed");
+    let (old, new) = both(&t);
     let (both, only_old) = (folder(&t, "Both"), folder(&t, "Old"));
     for (folder, feed) in [
         (Some(both), old),
@@ -296,8 +303,7 @@ fn two_addresses_of_one_feed_become_one() {
 fn a_merge_keeps_an_implicit_place_at_the_top_level() {
     for (old_in, new_in) in [(true, false), (false, true), (true, true), (false, false)] {
         let t = TestStore::new();
-        let old = add(&t, "http://a.example/feed");
-        let new = add(&t, "https://a.example/feed");
+        let (old, new) = both(&t);
         let last = add(&t, "https://b.example/feed");
         place(&t, None, last);
         let folder = folder(&t, "Folder");
@@ -324,8 +330,7 @@ fn a_merge_keeps_an_implicit_place_at_the_top_level() {
 #[test]
 fn a_merge_keeps_the_order_at_the_top_level() {
     let t = TestStore::new();
-    let old = add(&t, "http://a.example/feed");
-    let new = add(&t, "https://a.example/feed");
+    let (old, new) = both(&t);
     place(&t, None, old);
     let before = top_position(&t, old);
     settle(&t, old, "https://a.example/feed");
@@ -353,8 +358,7 @@ fn a_merge_keeps_every_choice() {
 fn a_merge_changes_no_choice_that_was_made() {
     for (old_private, new_private) in [(true, false), (false, true), (false, false)] {
         let t = TestStore::new();
-        let old = add(&t, "http://a.example/feed");
-        let new = add(&t, "https://a.example/feed");
+        let (old, new) = both(&t);
         for (feed, private, interval) in [
             (old, old_private, Interval::H1),
             (new, new_private, Interval::H3),
@@ -369,20 +373,21 @@ fn a_merge_changes_no_choice_that_was_made() {
     }
 }
 
-/// What Home shows: each title, and whether it was read.
-fn on_home(t: &TestStore) -> Vec<(String, bool)> {
+/// Home shows these titles, by name, and whether each was read.
+fn assert_home(t: &TestStore, expected: &[(&str, bool)]) {
     let home = t.store.home(Timestamp::now(), TODAY, None).unwrap();
-    let all = home.priority.into_iter().chain(home.rest.items);
-    let mut shown: Vec<_> = all.map(|one| (one.title.unwrap(), one.read)).collect();
+    let all = home.priority.iter().chain(&home.rest.items);
+    let mut shown: Vec<_> = all
+        .map(|one| (one.title.as_deref().unwrap(), one.read))
+        .collect();
     shown.sort();
-    shown
+    assert_eq!(shown, expected);
 }
 
 #[test]
 fn a_merge_keeps_what_was_read_done_and_saved() {
     let t = TestStore::new();
-    let old = add(&t, "http://a.example/feed");
-    let new = add(&t, "https://a.example/feed");
+    let (old, new) = both(&t);
     // The same story with another key in the other feed.
     let mut other_key = item(new, "by link");
     other_key.item_key = "another".into();
@@ -417,10 +422,7 @@ fn a_merge_keeps_what_was_read_done_and_saved() {
         ("read", true),
         ("saved", false),
     ];
-    assert_eq!(
-        on_home(&t),
-        expected.map(|(title, read)| (title.to_owned(), read))
-    );
+    assert_home(&t, &expected);
     let home = t.store.home(Timestamp::now(), TODAY, None).unwrap();
     let mut shown = home.priority.iter().chain(&home.rest.items);
     let saved = shown.find(|one| one.title.as_deref() == Some("saved"));
@@ -431,12 +433,30 @@ fn a_merge_keeps_what_was_read_done_and_saved() {
     assert!(matches!(again, Saved::Unchanged(_)), "{again:?}");
 }
 
+/// The store is locked meanwhile, and SQLite can read all of one feed for each item of the other.
+#[test]
+fn a_merge_of_long_feeds_does_not_take_long() {
+    let t = TestStore::new();
+    let (old, new) = both(&t);
+    let sql = "WITH RECURSIVE n(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM n WHERE n < 5000)
+        INSERT INTO item (feed_id, item_key, article_id, normalized_link, title_key, fingerprint)
+        SELECT ?1, n, ?2, 'https://a.example/' || n, 'title ' || n, 1 FROM n";
+    for feed in [old, new] {
+        let article = t.created(item(feed, "One"));
+        let values = params![feed.as_bytes(), article.as_bytes()];
+        t.sql().execute(sql, values).unwrap();
+    }
+    let start = Instant::now();
+    settle(&t, old, "https://a.example/feed");
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(5), "{took:?}");
+}
+
 /// Some feeds give one link to all their items, or use an ID again.
 #[test]
 fn a_merge_takes_no_other_story_for_the_same() {
     let t = TestStore::new();
-    let old = add(&t, "http://a.example/feed");
-    let new = add(&t, "https://a.example/feed");
+    let (old, new) = both(&t);
     let story = |feed: Uuid, key: &str, title: &str, link: &str| {
         let mut story = item(feed, title);
         story.item_key = key.into();
@@ -460,10 +480,7 @@ fn a_merge_takes_no_other_story_for_the_same() {
         ("Same link", false),
         ("Second use of the ID", false),
     ];
-    assert_eq!(
-        on_home(&t),
-        expected.map(|(title, read)| (title.to_owned(), read))
-    );
+    assert_home(&t, &expected);
 }
 
 /// An open list of folders knows a feed without a place by the ID of the feed.
@@ -478,8 +495,7 @@ fn an_implicit_place_keeps_its_id() {
     };
     for case in ["none", "deleted", "used"] {
         let t = TestStore::new();
-        let old = add(&t, "http://a.example/feed");
-        let new = add(&t, "https://a.example/feed");
+        let (old, new) = both(&t);
         place(&t, Some(folder(&t, "Folder")), old);
         let sql = "INSERT INTO folder_feed
                 (id, folder_id, feed_id, position, updated_at, device_id, deleted_at)

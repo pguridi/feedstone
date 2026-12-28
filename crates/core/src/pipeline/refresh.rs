@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::pace::Host;
 use super::subscribe::Subscriber;
-use super::{Asker, Busy, Pace, PipelineError, Turn, blocking, fetcher_for, locked, successful};
+use super::{Asker, Busy, Pace, PipelineError, Turn, blocking, fetcher_for, is_busy, successful};
 use crate::blocks::plain_text;
 use crate::extract::metadata::{Metadata, same_site, value, web_link};
 use crate::extract::tags::clean_tags;
@@ -41,7 +41,7 @@ const IN_A_ROW: u32 = 5;
 /// How long an automatic refresh leaves a feed alone that was asked: the shortest interval. It holds
 /// whatever the state of the feed says, which cannot be saved on a full disk.
 const AGAIN: SignedDuration = SignedDuration::from_mins(15);
-/// How many of them may be on one host.
+/// How many feeds of a round may be on one host.
 const FROM_HOST: usize = 4;
 /// How many feeds that are not due are asked when no other could be reached, to find out whether this
 /// computer is offline.
@@ -78,8 +78,14 @@ pub(super) struct Asks {
     reached: Option<Timestamp>,
 }
 
+impl Asks {
+    /// Whether a feed was not asked since then.
+    fn is_left(&self, feed: Uuid, since: Instant) -> bool {
+        self.last.get(&feed).is_none_or(|last| last.at < since)
+    }
+}
+
 /// When a feed was last asked.
-#[derive(Clone, Copy)]
 struct Asked {
     at: Instant,
     /// By the clock, which goes on while the computer sleeps. `None` when the feed may be asked again
@@ -105,7 +111,7 @@ impl Drop for Requested<'_> {
 
 /// The feeds to ask next.
 struct Round {
-    /// None when all had their turn.
+    /// Empty when all had their turn.
     feeds: Vec<Uuid>,
     /// Whether these worked the last time.
     have_worked: bool,
@@ -201,8 +207,7 @@ impl Refresher {
                 asks = self.turn(which, asked).await;
                 is_my_turn = true;
                 // Another refresh may have asked them meanwhile.
-                let is_left = |feed: &Uuid| asks.last.get(feed).is_none_or(|last| last.at < listed);
-                round.feeds.retain(is_left);
+                round.feeds.retain(|feed| asks.is_left(*feed, listed));
                 if round.feeds.is_empty() {
                     continue;
                 }
@@ -290,8 +295,7 @@ impl Refresher {
         let (mut first, mut again, mut others) = (Vec::new(), Vec::new(), Vec::new());
         for (feed, state) in self.unpaused(now)? {
             let (is_due, has_worked) = (is_due(&state, now), has_worked(&state));
-            let is_busy = || busy.is_some_and(|busy| locked(busy).contains(&Host::of(&feed.url)));
-            if (which == Which::Due && !is_due) || is_busy() {
+            if (which == Which::Due && !is_due) || is_busy(busy, &feed.url) {
                 continue;
             }
             let last = asks.last.get(&feed.id);
@@ -303,15 +307,15 @@ impl Refresher {
             }
         }
         let is_day_over = first.is_empty();
-        if is_day_over && others.is_empty() {
-            // Otherwise slow feeds could be asked again and again. The next refresh has them.
-            again.clear();
+        let mut worked = first;
+        // When all had a turn, the next refresh has these. Otherwise slow feeds could be asked again
+        // and again.
+        if !is_day_over || !others.is_empty() {
+            worked.append(&mut again);
         }
-        // After those that had no turn yet.
-        first.append(&mut again);
-        let have_worked = !(first.is_empty() || (for_others && !others.is_empty()));
+        let have_worked = !worked.is_empty() && (!for_others || others.is_empty());
         let (feeds, size) = match have_worked {
-            true => (first, ROUND.0),
+            true => (worked, ROUND.0),
             false => (others, ROUND.1),
         };
         let mut hosts = HashMap::new();
@@ -330,8 +334,7 @@ impl Refresher {
     /// Some feeds that worked and are not due.
     fn probes(&self, asked: Instant, asks: &Asks) -> Result<Vec<Uuid>, StoreError> {
         let feeds = self.unpaused(Timestamp::now())?.into_iter();
-        let is_left = |feed: Uuid| asks.last.get(&feed).is_none_or(|last| last.at < asked);
-        let feeds = feeds.filter(|(feed, _)| is_left(feed.id));
+        let feeds = feeds.filter(|(feed, _)| asks.is_left(feed.id, asked));
         let worked = feeds.filter(|(_, state)| state.last_error.is_none());
         Ok(worked.take(PROBES).map(|(feed, _)| feed.id).collect())
     }
@@ -479,8 +482,7 @@ impl Asker<'_> {
     async fn refresh(&self, feed: Uuid) -> Result<Option<Refresh>, PipelineError> {
         let s = self.store;
         let link = s.feed(feed)?.ok_or(StoreError::NotFound)?.url;
-        // A state that cannot be read is replaced after the answer.
-        let state = s.fetch_state(feed).unwrap_or_default();
+        let state = s.fetch_state(feed)?;
         // For this feed alone. Any other that leads to the same host is still refused.
         let allowed = match s.feed_options(feed) {
             Ok(options) => options.allowed_host,
@@ -499,11 +501,9 @@ impl Asker<'_> {
             last_modified: state.last_modified.clone(),
             ..source.plan(&link)
         };
-        let turn = asker.turn(source, &request.url).await;
-        if asker.is_busy(&request.url) {
+        let Some((answer, turn)) = asker.ask_unless_busy(source, request).await else {
             return Ok(None);
-        }
-        let (answer, turn) = asker.ask_in(turn, request).await;
+        };
         let asked = answer.as_ref().ok().and_then(|answer| answer.retry_after);
         let refreshed = match answer {
             Ok(answer) if answer.status == 304 => {
@@ -535,7 +535,7 @@ impl Asker<'_> {
         if settled == feed {
             return save_feed(feed, started, parsed, &answer, self.store);
         }
-        let started = self.store.fetch_state(settled).unwrap_or_default();
+        let started = self.store.fetch_state(settled)?;
         save_feed(settled, &started, parsed, &answer, self.store)
     }
 }

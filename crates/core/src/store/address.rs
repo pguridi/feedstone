@@ -1,7 +1,7 @@
 //! Two addresses of one feed.
 
 use jiff::Timestamp;
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use url::Url;
 use uuid::Uuid;
 
@@ -15,7 +15,8 @@ impl Store {
     pub fn settle_address(&self, id: Uuid, answered: &Url) -> Result<Uuid, StoreError> {
         let mut conn = self.conn();
         // Nearly every feed answers from its own address, so this is asked before a transaction.
-        let Some(url) = spelling(&conn, id, answered)? else {
+        let own = address(&conn, id)?.ok_or(StoreError::NotFound)?;
+        let Some(url) = other_spelling(&own, answered) else {
             return Ok(id);
         };
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -60,12 +61,6 @@ impl Store {
         let is_old = !known.exists([other.as_str()])? && known.exists([link.as_str()])?;
         Ok(if is_old { link.clone() } else { other })
     }
-}
-
-/// The address that a feed should have after this answer, when that is another one.
-fn spelling(conn: &Connection, feed: Uuid, answered: &Url) -> Result<Option<Url>, StoreError> {
-    let url = address(conn, feed)?.ok_or(StoreError::NotFound)?;
-    Ok(other_spelling(&url, answered))
 }
 
 /// The address that answered, with the login of the feed's own, when it is another spelling of it:
@@ -169,17 +164,20 @@ fn move_articles(tx: &Transaction, feed: Uuid, other: Uuid, now: &Time) -> rusql
     // All are compared before any moves.
     let items: Vec<(i64, Id, Option<Id>)> = tx
         .prepare(
+            // Two searches, because with an `OR` SQLite reads the whole feed for each item.
             "SELECT id, article_id, (
-                 SELECT new.article_id FROM item AS new
-                 WHERE new.feed_id = ?2 AND (
-                     new.item_key = old.item_key AND (
+                 SELECT article_id FROM (
+                     SELECT new.id, new.article_id FROM item AS new
+                     WHERE new.feed_id = ?2 AND new.item_key = old.item_key AND (
                          new.title_key IS old.title_key
                          OR new.normalized_link IS old.normalized_link
                      )
-                     OR new.normalized_link = old.normalized_link
+                     UNION ALL
+                     SELECT new.id, new.article_id FROM item AS new
+                     WHERE new.feed_id = ?2 AND new.normalized_link = old.normalized_link
                          AND new.title_key IS old.title_key
                  )
-                 ORDER BY new.id DESC
+                 ORDER BY id DESC
                  LIMIT 1
              )
              FROM item AS old WHERE feed_id = ?1",

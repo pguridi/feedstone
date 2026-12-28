@@ -64,8 +64,7 @@ impl Store {
 }
 
 /// Brings the next check of a feed forward when the interval in use is shorter than what is left.
-/// Without a feed, of all. A pause and the wait after a failure
-/// stay as they are.
+/// Without a feed, of all. A pause and the wait after a failure stay as they are.
 pub(super) fn hasten(
     tx: &Transaction,
     app: Interval,

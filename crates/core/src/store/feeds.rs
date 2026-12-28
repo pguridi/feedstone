@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::{
     Id, Link, Store, StoreError, Time, collect_readable, is_spelling_of, not_found, or_missing,
-    search,
+    readable, search,
 };
 use crate::settings::{Interval, in_use};
 use crate::sources::looks_private;
@@ -391,8 +391,7 @@ impl Store {
     ) -> Result<(), StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        // One that cannot be read is replaced.
-        if fetch_state(&tx, feed).ok().as_ref() != Some(started) {
+        if fetch_state(&tx, feed)? != *started {
             s.etag = None;
             s.last_modified = None;
         }
@@ -494,7 +493,11 @@ fn fetch_state(conn: &Connection, feed: Uuid) -> Result<FetchState, StoreError> 
             interval: measured(row)?,
         })
     });
-    state.optional()?.ok_or(StoreError::NotFound)
+    // One that is damaged counts as none, so that the feed is asked and gets a new one.
+    let state = readable(state.optional())?;
+    state
+        .unwrap_or(Some(FetchState::default()))
+        .ok_or(StoreError::NotFound)
 }
 
 fn set_fetch_state(conn: &Connection, feed: Uuid, s: &FetchState) -> Result<(), StoreError> {
