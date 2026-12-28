@@ -204,6 +204,7 @@ pub struct ArticleSummary {
     pub sort_date: Timestamp,
     pub read: bool,
     pub saved: bool,
+    pub done: bool,
     /// Only for an article in Priority.
     pub reason: Option<Reason>,
     /// Without site-wide tags.
@@ -816,6 +817,7 @@ fn card(
         sort_date: row.get::<_, Time>("sort_date")?.0,
         read: row.get("read")?,
         saved: row.get("saved")?,
+        done: row.get("done")?,
         // The feed may have lost its importance since it was picked.
         reason: (list == List::Priority && row.get("important")?).then_some(Reason::ImportantFeed),
         tags: without_site_wide(conn, &of_shown, tags, site_wide)?,

@@ -1585,6 +1585,22 @@ fn an_unchanged_entry_is_grouped_again() {
     t.only_card();
 }
 
+/// Undo in a list has to know what an article was before.
+#[test]
+fn a_card_says_whether_its_story_is_done() {
+    let t = TestStore::new();
+    let (a, b) = (t.feed("a"), t.feed("b"));
+    t.created(entry(a, "a.example", STORY));
+    let member = t.created(entry(b, "b.example", STORY));
+    t.store.set_saved(member, true).unwrap();
+    let saved = || t.store.saved(None).unwrap().items.remove(0);
+    assert!(!saved().done);
+    assert!(!t.store.home(Timestamp::now(), TODAY, None).unwrap().rest.items[0].done);
+    t.store.set_done(member, true).unwrap();
+    assert!(saved().done);
+    assert!(t.only_card().done);
+}
+
 /// Picks are looked for among the newest 1,000 articles first.
 #[test]
 fn an_older_story_of_an_important_feed_is_picked() {
