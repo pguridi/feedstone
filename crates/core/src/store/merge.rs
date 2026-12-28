@@ -82,8 +82,11 @@ impl Shown {
         };
         let how = match page_origin(conn, article)? {
             Some(address) if is_from_site(conn, article, &page_key(&address))? => Use::Own,
-            Some(address) if !may_show_page(conn, article, &address)? => Use::FeedAlone,
-            Some(_) if entry.keeps_page_of(&loaded_for) && has_words(conn, article)? => {
+            Some(_)
+                if entry.keeps_page_of(&loaded_for)
+                    && !goes_before_page(conn, article)?
+                    && has_words(conn, article)? =>
+            {
                 Use::PageAlone
             }
             // Also when nobody knows whose page it is.
@@ -100,12 +103,87 @@ pub(super) fn may_show_page(
     article: Uuid,
     address: &Url,
 ) -> rusqlite::Result<bool> {
+    Ok(!goes_before_page(conn, article)? || is_from_site(conn, article, &page_key(address))?)
+}
+
+/// Whether an entry that stands alone shows its own words, for its sound, and not its page on another site.
+/// What the user saved stays as they saw it.
+fn goes_before_page(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
+    let (has_sound, showed_sound) = (has_sound(conn, article)?, showed_sound(conn, article)?);
+    // The rest takes longer.
+    Ok(
+        match has_sound != showed_sound && is_saved_as_shown(conn, article)? {
+            true => showed_sound,
+            false => has_sound,
+        },
+    )
+}
+
+/// Whether the entry of an article has an episode, shown or not.
+fn has_sound(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
     let audio = newest_address(
         conn,
         article,
         "SELECT audio FROM item WHERE article_id = ?1 ORDER BY id DESC LIMIT 1",
     )?;
-    Ok(audio.is_none() || is_from_site(conn, article, &page_key(address))?)
+    Ok(audio.is_some())
+}
+
+/// What `note_sound` stored. It counts only for a saved story that shows this article.
+fn showed_sound(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
+    conn.prepare_cached("SELECT shows_sound FROM article WHERE id = ?1")?
+        .query_row([Id(article)], |row| row.get(0))
+}
+
+/// Whether the user saved a story that shows this article.
+fn is_saved_as_shown(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
+    // Nothing tells whether a story is saved whose lead does not exist, as after damage.
+    Ok(shown(conn, lead(conn, article)?)? == article
+        && is_saved(conn, article).optional()?.unwrap_or(false))
+}
+
+/// Whether a saved story keeps the words of this article with its sound, so that no page of another site
+/// takes their place. Also when the feed took the sound away since.
+pub(super) fn keeps_sound(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
+    Ok(showed_sound(conn, article)? && is_saved_as_shown(conn, article)?)
+}
+
+/// Whether what is shown of an article depends on a sound: one that it has, or kept.
+fn is_heard(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
+    Ok(has_sound(conn, article)? || keeps_sound(conn, article)?)
+}
+
+/// Stores whether a story shows its article with the sound. Called whenever that may have changed.
+pub(super) fn note_sound(tx: &Transaction, shown: &Shown) -> rusqlite::Result<()> {
+    let shows_sound = shown.how.has_feed() && is_heard(tx, shown.article)?;
+    tx.prepare_cached("UPDATE article SET shows_sound = ?2 WHERE id = ?1 AND shows_sound <> ?2")?
+        .execute(params![Id(shown.article), shows_sound])?;
+    Ok(())
+}
+
+/// How the article that a saved story shows would be shown alone, for `not_saved`. `None` when saving
+/// changes nothing about a sound.
+pub(super) fn before_not_saved(conn: &Connection, lead: Uuid) -> rusqlite::Result<Option<Shown>> {
+    let article = shown(conn, lead)?;
+    match is_heard(conn, article)? {
+        true => Shown::alone(conn, article).map(Some),
+        false => Ok(None),
+    }
+}
+
+/// Writes the lists of a story that is not saved any more, which may show a sound again, or a page.
+pub(super) fn not_saved(tx: &Transaction, lead: Uuid, before: Shown) -> Result<(), StoreError> {
+    let mut changed = BTreeSet::from([lead]);
+    update_lists(tx, &changed)?;
+    // A page that is not shown any more does not tell where the article leads. At once, because the user
+    // may save the story again.
+    if Shown::alone(tx, before.article)? != before
+        && let Some(feed) = feed_of(tx, before.article)?
+    {
+        edited(tx, before.article)?;
+        changed.append(&mut place(tx, feed, &[before.article])?);
+    }
+    search::index_all(tx, &changed)
 }
 
 /// The article that stands for this one in lists, which has the states of the user. An unknown ID
@@ -150,29 +228,32 @@ const LEAD: u8 = 5;
 /// 5. the lead.
 ///
 /// What a saved story shows now stays, unless the text that would come first is not much shorter. It is of
-/// the site of the story too, so no other feed can use that.
+/// the site of the story too, so no other feed can use that. The words of another site give way to a page,
+/// which the user waits for, but not when they stand with their sound.
 ///
 /// An article without a group is shown as in `Shown::alone`. `members` are those of the lead.
 pub(super) fn choose(conn: &Connection, lead: Uuid, members: &[Uuid]) -> rusqlite::Result<Shown> {
     if members.len() < 2 {
         return Shown::alone(conn, lead);
     }
-    let mut best = (LEAD, lead);
+    let now = shown(conn, lead)?;
+    let is_kept = members.contains(&now) && is_saved(conn, lead)?;
+    let mut best = (LEAD, if is_kept { now } else { lead });
     if let Some(key) = key_of(conn, members)? {
-        let now = shown(conn, lead)?;
+        let keeps_sound = is_kept && keeps_sound(conn, now)?;
         let mut rank_now = LEAD;
         for member in members {
             let rank = rank(conn, *member, &key)?;
             if *member == now {
                 rank_now = rank;
             }
-            if rank < best.0 {
+            if rank < best.0 && !(rank == PAGE && keeps_sound) {
                 best = (rank, *member);
             }
         }
         if best.1 != now
-            && rank_now <= 2
-            && is_saved(conn, lead)?
+            && is_kept
+            && (rank_now <= PAGE || keeps_sound)
             && is_much_shorter(
                 shown_length(conn, best.1, best.0)?,
                 shown_length(conn, now, rank_now)?,
@@ -297,7 +378,7 @@ fn rank(conn: &Connection, article: Uuid, key: &str) -> rusqlite::Result<u8> {
     Ok(match (is_own, has_page) {
         (true, true) => 1,
         (true, false) if !is_excerpt => 1,
-        (false, true) if has_words(conn, article)? => PAGE,
+        (false, true) if has_words(conn, article)? && !keeps_sound(conn, article)? => PAGE,
         (true, false) => 3,
         (false, _) if origin.is_some_and(|site| is_service(&site, key)) => 4,
         (false, _) => LEAD,
@@ -341,13 +422,14 @@ fn followed_page(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<(U
     Ok(page_origin(conn, article)?.map(|address| (address, page)))
 }
 
-/// Whether a saved story of several feeds shows the text of this article: its page, or a whole text that the
-/// site of the story gave in its feed. It would leave with the article.
+/// Whether a saved story of several feeds shows the text of this article: its page, its words with their
+/// sound, or a whole text that the site of the story gave in its feed. It would leave with the article.
 fn holds_saved_text(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
     let lead = lead(conn, article)?;
     Ok(members(conn, lead)?.len() > 1
         && shown(conn, lead)? == article
         && (text_length(conn, article, ContentSource::Page)? > 0
+            || keeps_sound(conn, article)?
             || !is_excerpt(conn, article)?
                 && is_from_site(conn, article, &place_of(conn, article)?.key)?)
         && is_saved(conn, article)?)
@@ -355,7 +437,7 @@ fn holds_saved_text(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> 
 
 /// Whether an edit led an article away from the page that it is still shown with. Asks the links
 /// themselves, because the page of a saved article counts as loaded for each edit.
-pub(super) fn has_left_its_page(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
+fn has_left_its_page(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
     let page = metadata(conn, article, ContentSource::Page)?;
     let Some(followed) = page.and_then(|(loaded_for, _)| loaded_for.link()) else {
         return Ok(false);
@@ -562,13 +644,32 @@ pub(super) fn edited(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
     place.write(tx, article)
 }
 
-/// The same for a new page. That is no edit, so an entry that was never edited stays so, unless it `had_left`
+/// What `page_changed` has to know from before a new page is stored.
+pub(super) struct BeforePage {
+    /// Whether the entry had left its former page.
+    had_left: bool,
+    holds_saved_text: bool,
+}
+
+impl BeforePage {
+    pub fn of(conn: &Connection, article: Uuid) -> rusqlite::Result<BeforePage> {
+        Ok(BeforePage {
+            had_left: has_left_its_page(conn, article)?,
+            holds_saved_text: holds_saved_text(conn, article)?,
+        })
+    }
+}
+
+/// The same for a new page. That is no edit, so an entry that was never edited stays so, unless it had left
 /// its former page. One without a key whose feed was removed gets none any more: see `stay_alone`.
 pub(super) fn page_changed(
     tx: &Transaction,
     article: Uuid,
-    had_left: bool,
+    before: &BeforePage,
 ) -> rusqlite::Result<()> {
+    if before.holds_saved_text {
+        return Ok(());
+    }
     let mut place = place_of(tx, article)?;
     if !place.is_waiting
         && place.key.is_empty()
@@ -578,7 +679,7 @@ pub(super) fn page_changed(
         return Ok(());
     }
     place.is_waiting = true;
-    place.is_edited |= had_left;
+    place.is_edited |= before.had_left;
     place.write(tx, article)
 }
 
@@ -1020,13 +1121,12 @@ fn hand_over(tx: &Transaction, from: Uuid, to: Uuid) -> rusqlite::Result<()> {
 /// next oldest one becomes it, and gets the states and the picks.
 fn leave(tx: &Transaction, article: Uuid, changed: &mut BTreeSet<Uuid>) -> rusqlite::Result<()> {
     let old = lead(tx, article)?;
-    let shown = shown(tx, old)?;
     changed.insert(article);
     if old != article {
         tx.prepare_cached("UPDATE article SET lead_id = NULL WHERE id = ?1")?
             .execute([Id(article)])?;
         changed.insert(old);
-        return keep_page_without_sound(tx, old, shown);
+        return Ok(());
     }
     let group = members(tx, old)?;
     let Some(&next) = group.get(1) else {
@@ -1041,23 +1141,6 @@ fn leave(tx: &Transaction, article: Uuid, changed: &mut BTreeSet<Uuid>) -> rusql
     .execute([Id(old), Id(next)])?;
     hand_over(tx, old, next)?;
     changed.insert(next);
-    keep_page_without_sound(tx, next, shown)
-}
-
-/// Lets a saved story go on with the page that it showed when the others have left it. If the entry that
-/// stays has sound, it would be shown without the page: see `may_show_page`. So the sound goes.
-fn keep_page_without_sound(tx: &Transaction, lead: Uuid, shown: Uuid) -> rusqlite::Result<()> {
-    if lead == shown
-        && !is_grouped(tx, lead)?
-        && is_saved(tx, lead)?
-        && rank(tx, lead, &place_of(tx, lead)?.key)? == PAGE
-    {
-        tx.prepare_cached(
-            "UPDATE item SET audio = NULL, audio_seconds = NULL
-             WHERE article_id = ?1 AND audio IS NOT NULL",
-        )?
-        .execute([Id(lead)])?;
-    }
     Ok(())
 }
 

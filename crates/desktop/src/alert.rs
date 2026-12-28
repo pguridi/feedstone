@@ -88,6 +88,8 @@ pub fn alert(shown: &Shown, main: MainThreadMarker) -> Retained<NSAlert> {
         content.addSubview(&escape);
     }
     window.setInitialFirstResponder(Some(&no));
+    // Or an open question would hold up logging out. An app that ends has no yes: see `ask`.
+    window.setPreventsApplicationTerminationWhenModal(false);
     alert
 }
 

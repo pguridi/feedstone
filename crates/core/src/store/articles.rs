@@ -15,7 +15,7 @@ use url::Url;
 use uuid::Uuid;
 
 use super::feeds::{own_title, public_site, title_of};
-use super::merge::{self, Shown, Use};
+use super::merge::{self, BeforePage, Shown, Use};
 use super::{
     Id, Json, Link, Store, StoreError, Time, collect_readable, is_spelling_of, not_found,
     or_missing, readable, search, states, to_sql_error,
@@ -615,7 +615,7 @@ impl Store {
             tx.commit()?;
             return Ok(());
         }
-        let had_left = merge::has_left_its_page(&tx, article)?;
+        let before = BeforePage::of(&tx, article)?;
         let mut version = Version {
             entry: page.loaded_for,
             metadata: page.metadata,
@@ -630,7 +630,7 @@ impl Store {
             origin: Some(without_login(page.final_url)),
         };
         save_version(&tx, article, ContentSource::Page, &mut version)?;
-        merge::page_changed(&tx, article, had_left)?;
+        merge::page_changed(&tx, article, &before)?;
         let mut changed = match feed_of(&tx, article)? {
             Some(feed) => merge::place(&tx, feed, &[article])?,
             None => BTreeSet::new(),
@@ -709,8 +709,6 @@ fn has_audio(conn: &Connection, row: i64, audio: Option<&Audio>) -> rusqlite::Re
 
 /// Stores the episode of an entry in its row. When the article is then shown in another way than
 /// `before` the entry was saved, its lists are written again, and the answer is true.
-///
-/// A saved article that shows a page alone gets no episode, because what the user saved stays.
 fn save_sound(
     tx: &Transaction,
     row: i64,
@@ -718,10 +716,6 @@ fn save_sound(
     audio: Option<&Audio>,
     before: Use,
 ) -> Result<bool, StoreError> {
-    let audio = match before {
-        Use::PageAlone if keeps_saved_page(tx, article, "")? => None,
-        _ => audio,
-    };
     tx.prepare_cached("UPDATE item SET audio = ?2, audio_seconds = ?3 WHERE id = ?1")?
         .execute(params![
             row,
@@ -729,6 +723,9 @@ fn save_sound(
             audio.and_then(|audio| audio.seconds)
         ])?;
     if Shown::alone(tx, article)?.how == before {
+        let lead = merge::lead(tx, article)?;
+        let shown = merge::stored_choice(tx, lead, &merge::members(tx, lead)?)?;
+        merge::note_sound(tx, &shown)?;
         return Ok(false);
     }
     update_lists(tx, &BTreeSet::from([article]))?;
@@ -819,11 +816,15 @@ fn stored_as(
     }
     let place = members.iter().position(|member| *member == id);
     let newest = items[place.unwrap_or_default()].clone();
-    // Unlike that of a group, the page of an entry with sound is only shown when it is of the same site.
-    if let ([_], Some(audio), Some(link)) = (members, &newest.audio, &newest.link) {
+    // Unlike that of a group, the page of an entry with sound is only shown when it is of the same site. A
+    // saved group that shows the sound keeps it.
+    if !no_pages
+        && let Some(link) = &newest.link
+        && (members.len() < 2 || merge::keeps_sound(conn, id)?)
+    {
         let shows_own_page = page.is_some() && shown.how == Use::Own;
-        no_pages |=
-            !shows_own_page && (audio.is_at(link) || !merge::may_show_page(conn, id, link)?);
+        let is_sound = newest.audio.as_ref().is_some_and(|audio| audio.is_at(link));
+        no_pages |= !shows_own_page && (is_sound || !merge::may_show_page(conn, id, link)?);
     }
     let (saved, done) = conn
         .prepare_cached("SELECT saved, done FROM article_card WHERE id = ?1")?
@@ -1712,13 +1713,16 @@ pub(super) fn update_lists(tx: &Transaction, articles: &BTreeSet<Uuid>) -> Resul
     }
     // Last, because their date is the newest of the group.
     for lead in leads {
-        let own = own_metadata(tx, lead)?;
+        let alone = Shown::alone(tx, lead)?;
+        let own = shown_metadata(tx, &alone)?;
         let members = merge::members(tx, lead)?;
         if members.len() < 2 {
+            merge::note_sound(tx, &alone)?;
             write_lists(tx, lead, &own, &own, None)?;
             continue;
         }
         let shown = merge::choose(tx, lead, &members)?;
+        merge::note_sound(tx, &shown)?;
         let other = Some(shown.article).filter(|article| *article != lead);
         let metadata = shown_metadata(tx, &shown)?;
         write_lists(tx, lead, &metadata, &own, other)?;

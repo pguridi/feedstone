@@ -26,6 +26,11 @@ test("texts and the page language follow the chosen language", async () => {
   expect(document.documentElement.lang).toBe("es");
 });
 
+test("no text says to close the app, which only hides its window", () => {
+  expect(JSON.stringify(es)).not.toMatch(/cierra feedstone/i);
+  expect(JSON.stringify(pt)).not.toMatch(/feche o feedstone/i);
+});
+
 test("a typeface is not called by the word for a feed", () => {
   for (const { reader } of [es, pt]) expect(reader.settings.font).toBe("Tipo de letra");
 });

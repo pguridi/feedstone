@@ -170,11 +170,17 @@ fn the_finished_app_uses_its_protections() {
         code.collect::<Vec<_>>().join("\n")
     };
     assert!(source("window.rs").contains("window.proxy_url(\"http://127.0.0.1:1\""));
-    let run = source("lib.rs");
-    let run = run.split("pub fn run() {").nth(1).unwrap();
+    // Tauri lets nobody else make this event, so no test can send it.
+    let lib = source("lib.rs");
+    let reopen = lib.split("RunEvent::Reopen { .. }").nth(1).unwrap();
+    assert!(reopen.trim_start().starts_with("=> window::reopened(app),"));
+    assert!(lib.contains("const PATIENCE: Duration = Duration::from_secs(10);"));
+    let run = lib.split("pub fn run() {").nth(1).unwrap();
     let run = run.split("\n}").next().unwrap();
     assert!(run.contains("hide_panic_messages();"));
     assert!(run.contains("real_options(context.config())"));
+    assert!(run.contains("run_one_copy(app, PATIENCE,"));
+    assert!(run.contains("tray::start(app, Language::Auto)"));
     assert!(source("main.rs").contains("feedstone_desktop::run()"));
 }
 

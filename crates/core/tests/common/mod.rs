@@ -181,7 +181,8 @@ macro_rules! take_back_11 {
         "
     DROP TABLE listening;
     ALTER TABLE item DROP COLUMN audio;
-    ALTER TABLE item DROP COLUMN audio_seconds;"
+    ALTER TABLE item DROP COLUMN audio_seconds;
+    ALTER TABLE article DROP COLUMN shows_sound;"
     };
 }
 

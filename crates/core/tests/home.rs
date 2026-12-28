@@ -137,6 +137,22 @@ fn the_daily_set_is_the_10_newest_of_important_feeds() {
 }
 
 #[test]
+fn looking_at_home_picks_nothing() {
+    let t = TestStore::new();
+    let articles = t.articles(t.important_feed("a"), "a", 0..3);
+    let seen = t.store.look_at_home(TODAY).unwrap();
+    assert!(seen.priority.is_empty());
+    assert_eq!(ids(&seen.rest.items), newest_first(&articles));
+    // What was picked before stays.
+    let home = t.home(TODAY);
+    assert_eq!(ids(&home.priority), newest_first(&articles));
+    t.articles(t.important_feed("b"), "b", 3..5);
+    let seen = t.store.look_at_home(TODAY).unwrap();
+    assert_eq!(ids(&seen.priority), ids(&home.priority));
+    assert_eq!(seen.rest.items.len(), 2);
+}
+
+#[test]
 fn the_set_stays_open_until_the_first_refresh_ends() {
     let t = TestStore::new();
     let feed = t.important_feed("a");
