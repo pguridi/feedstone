@@ -85,10 +85,11 @@ pub struct Skipped {
     pub feeds: usize,
 }
 
-/// The database. Its methods block, and run one at a time, except `unread`: it has a
-/// connection of its own, which only reads, so that nothing waits for it.
+/// The database. Its methods block, and run one at a time, except `search` and `unread`: these have
+/// connections of their own, which only read, so that nothing waits for them.
 pub struct Store {
     conn: Mutex<Connection>,
+    searches: search::Searches,
     counts: Mutex<Connection>,
     skipped_articles: AtomicUsize,
     skipped_feeds: AtomicUsize,
@@ -115,6 +116,7 @@ impl Store {
         )?;
         Ok(Store {
             conn: Mutex::new(conn),
+            searches: search::Searches::new(open_reader(path)?),
             counts: Mutex::new(open_reader(path)?),
             skipped_articles: AtomicUsize::new(0),
             skipped_feeds: AtomicUsize::new(0),

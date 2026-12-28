@@ -482,7 +482,6 @@ impl Store {
 }
 
 /// `Store::article` for code that has the connection already, such as inside a transaction.
-#[expect(dead_code, reason = "used once articles are indexed")]
 pub(super) fn read(conn: &Connection, id: Uuid) -> Result<Option<Article>, StoreError> {
     Ok(stored(conn, id)?.map(Stored::combine))
 }

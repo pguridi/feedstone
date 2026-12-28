@@ -580,14 +580,6 @@ fn until_task_6_the_choice_of_full_pages_changes_nothing() {
 }
 
 #[test]
-fn until_task_7_a_search_finds_nothing() {
-    let t = TestStore::new();
-    t.created(item(t.feed("a"), "one"));
-    let query = Query::parse("one").unwrap();
-    assert_eq!(t.store.search(&query, None).unwrap(), Page::default());
-}
-
-#[test]
 fn until_task_9_there_are_no_folders_and_lists() {
     let t = TestStore::new();
     let (first, second) = (t.feed("b"), t.feed("a"));

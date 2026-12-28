@@ -49,6 +49,7 @@ impl TestStore {
     }
 
     /// Changes the file from outside the app, as damage or another version of the app could.
+    #[allow(dead_code, reason = "not every test uses it")]
     pub fn change(&self, sql: &str) {
         assert!(self.sql().execute(sql, []).unwrap() > 0, "{sql}");
     }
@@ -75,6 +76,8 @@ pub fn page(loaded_for: FeedVersion) -> NewPage {
 /// Takes back migrations 5 and later, as a database of version 4 had none of them.
 #[allow(dead_code, reason = "not every test uses it")]
 pub const BACK_TO_VERSION_4: &str = "
+    DROP TABLE search_index;
+    DROP TABLE search_row;
     DROP TABLE allowed_host;
     DROP TABLE folder_feed;
     DROP TABLE folder;

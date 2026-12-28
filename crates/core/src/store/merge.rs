@@ -6,13 +6,11 @@ use uuid::Uuid;
 use super::StoreError;
 
 /// The article that stands for this one in lists, which has the states of the user.
-#[expect(dead_code, reason = "used once articles are merged")]
 pub(super) fn lead(_conn: &Connection, article: Uuid) -> rusqlite::Result<Uuid> {
     Ok(article)
 }
 
 /// The article whose content is shown for a lead.
-#[expect(dead_code, reason = "used once articles are merged")]
 pub(super) fn shown(_conn: &Connection, lead: Uuid) -> rusqlite::Result<Uuid> {
     Ok(lead)
 }

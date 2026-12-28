@@ -1,0 +1,612 @@
+//! Search, tested through real SQLite files.
+
+mod common;
+
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
+
+use common::{TestStore, item, page, paragraph, sourced};
+use feedstone_core::blocks::plain_text;
+use feedstone_core::extract::metadata::{ArticleDate, Metadata, Origin};
+use feedstone_core::extract::tags::clean_tags;
+use feedstone_core::home::Page;
+use feedstone_core::search::{Query, fold};
+use feedstone_core::store::{NewItem, Store};
+use jiff::{SignedDuration, Timestamp};
+use rusqlite::{Connection, ToSql};
+use uuid::Uuid;
+
+/// What an index holds, taken away: as in a library from before search.
+const NO_INDEX: &str = "DELETE FROM search_row; DELETE FROM search_index;";
+
+fn search(store: &Store, text: &str) -> Page {
+    let query = Query::parse(text).unwrap_or_else(|| panic!("nothing to search in {text:?}"));
+    store.search(&query, None).unwrap()
+}
+
+impl TestStore {
+    /// What the first page has.
+    fn found(&self, text: &str) -> Vec<Uuid> {
+        let page = search(&self.store, text);
+        page.items.iter().map(|item| item.id).collect()
+    }
+
+    fn finds(&self, text: &str) -> bool {
+        !self.found(text).is_empty()
+    }
+}
+
+/// An article with this title and text.
+fn story(feed: Uuid, title: &str, text: &str) -> NewItem {
+    let mut new = item(feed, title);
+    new.link = None;
+    new.blocks = paragraph(text.into());
+    new.text = plain_text(&new.blocks);
+    new
+}
+
+fn dated(mut new: NewItem, minutes: i64) -> NewItem {
+    let start: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
+    let date = ArticleDate {
+        at: start + SignedDuration::from_mins(minutes),
+        exact: true,
+    };
+    new.metadata.published = sourced(date, Origin::Feed);
+    new
+}
+
+/// Whether `query` finds an article with this text.
+fn is_match(query: &str, text: &str) -> bool {
+    let t = TestStore::new();
+    t.created(story(t.feed("feed"), "title", text));
+    t.finds(query)
+}
+
+// What is found.
+
+#[test]
+fn accents_and_capitals_do_not_matter() {
+    for (query, text) in [
+        ("acao", "Ação"),
+        ("SÃO", "são"),
+        ("ação", "acao"),
+        ("sa\u{303}o", "são"),
+        ("ESPAÑA", "Espana"),
+    ] {
+        assert!(is_match(query, text), "{query} in {text}");
+    }
+    assert_eq!(fold("  Ação\u{a0}de\n\nGRAÇAS\0! "), "acao de gracas !");
+    // Marks that make another letter stay, in one form.
+    assert_eq!(fold("か\u{3099}"), "が");
+}
+
+#[test]
+fn languages_without_spaces_are_found_inside_a_text() {
+    for query in ["日本語", "日本", "語", "本語の記"] {
+        assert!(is_match(query, "これは日本語の記事"), "{query}");
+    }
+    assert!(!is_match("本日", "日本語の記事"));
+    // Korean writes particles onto its words.
+    assert!(is_match("서울", "서울은 크다"));
+}
+
+#[test]
+fn a_short_term_is_a_whole_word() {
+    for text in [
+        "An AI model",
+        "AI",
+        "(AI)",
+        "the AI-model",
+        "日本のAIの記事",
+    ] {
+        assert!(is_match("AI", text), "{text}");
+    }
+    for text in ["he said", "aid", "AI2", "main", "naïf"] {
+        assert!(!is_match("AI", text), "{text}");
+    }
+    assert!(is_match("C#", "Learn C# now"));
+    assert!(!is_match("C#", "Learn C now"));
+    assert!(!is_match("C#", "ABC# now"));
+    // The first place may be inside a word, and a later one not.
+    assert!(is_match("ai", "said ai"));
+}
+
+#[test]
+fn a_longer_term_is_found_inside_words() {
+    assert!(is_match("model", "Supermodels"));
+    assert!(!is_match("model", "mode mod ode del"));
+}
+
+#[test]
+fn every_term_must_match_in_any_order() {
+    let text = "the quick brown fox";
+    for query in ["fox quick", "quick fox", "  quick   brown  ", "QUICK the"] {
+        assert!(is_match(query, text), "{query}");
+    }
+    assert!(!is_match("quick dog", text));
+    assert!(!is_match("quick ox", text));
+}
+
+#[test]
+fn words_in_quotes_stay_together() {
+    let text = "some exact\n words here";
+    assert!(is_match("\"exact words\"", text));
+    assert!(is_match("here \"exact words\"", text));
+    assert!(is_match("\"exact  WORDS\"", text));
+    // While it is still being written.
+    assert!(is_match("\"exact wor", text));
+    assert!(!is_match("\"words exact\"", text));
+}
+
+#[test]
+fn each_field_is_searched_by_itself() {
+    let t = TestStore::new();
+    let mut new = story(t.feed("gazette"), "Morning news", "Rain again");
+    new.metadata.authors = sourced(vec!["Ana Gómez".into(), "Li".into()], Origin::Feed);
+    new.tags = clean_tags(["Weather".to_owned()]);
+    let id = t.created(new);
+    for query in ["morning", "rain", "gomez", "li", "weather", "gazette"] {
+        assert_eq!(t.found(query), [id], "{query}");
+    }
+    // Terms may be in different fields, but not one term.
+    assert_eq!(t.found("morning rain"), [id]);
+    for query in ["\"news rain\"", "\"news ana\"", "newsrain", "\"gomez li\""] {
+        assert!(!t.finds(query), "{query}");
+    }
+}
+
+#[test]
+fn site_wide_tags_are_not_found() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    for n in 0..12 {
+        let mut new = story(feed, &format!("Story {n}"), "text");
+        let own = if n == 0 { "Volcano" } else { "Other" };
+        new.tags = clean_tags(["Everywhere".to_owned(), own.to_owned()]);
+        if n > 0 {
+            new.tags.truncate(1);
+        }
+        t.created(new);
+    }
+    assert_eq!(t.found("volcano").len(), 1);
+    assert!(!t.finds("everywhere"));
+}
+
+#[test]
+fn a_done_article_is_found_and_one_of_a_removed_feed_only_when_saved() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let done = t.created(story(feed, "one", "apple"));
+    let saved = t.created(story(feed, "two", "banana"));
+    t.store.set_done(done, true).unwrap();
+    t.store.set_saved(saved, true).unwrap();
+    assert_eq!(t.found("apple"), [done]);
+    t.store.remove_feed(feed).unwrap();
+    assert!(!t.finds("apple"));
+    let page = search(&t.store, "banana");
+    assert_eq!(page.items[0].id, saved);
+    assert!(page.items[0].saved);
+    t.store.restore_feed(feed).unwrap();
+    assert_eq!(t.found("apple"), [done]);
+}
+
+// What changes.
+
+#[test]
+fn an_edited_article_is_found_by_its_new_text_only() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let id = t.created(story(feed, "Title", "the first words"));
+    assert_eq!(t.found("first"), [id]);
+    t.store
+        .save_item(story(feed, "Title", "the second words"))
+        .unwrap();
+    assert_eq!(t.found("second"), [id]);
+    assert!(!t.finds("first"));
+}
+
+#[test]
+fn an_article_is_found_by_the_text_of_its_page() {
+    let t = TestStore::new();
+    let mut new = story(t.feed("a"), "Title", "short");
+    new.is_excerpt = true;
+    let id = t.created(new);
+    let version = t.store.article(id).unwrap().unwrap().feed_version;
+    let mut loaded = page(version);
+    loaded.blocks = paragraph("the whole article with a zebra".into());
+    loaded.text = plain_text(&loaded.blocks);
+    loaded.tags = clean_tags(["Savanna".to_owned()]);
+    assert!(!t.finds("zebra"));
+    t.store.save_page(id, loaded).unwrap();
+    assert_eq!(t.found("zebra"), [id]);
+    assert_eq!(t.found("savanna"), [id]);
+    // Nobody sees the text of the feed any more.
+    assert!(!t.finds("short"));
+}
+
+#[test]
+fn older_articles_are_found_by_the_new_name_of_their_feed() {
+    let t = TestStore::new();
+    let feed = t.feed("Original");
+    let id = t.created(story(feed, "Title", "text"));
+    t.created(story(t.feed("b"), "Title", "text"));
+    let only = |name: &str, others: &[&str]| {
+        assert_eq!(t.found(name), [id], "{name}");
+        for other in others {
+            assert!(!t.finds(other), "{other}");
+        }
+    };
+    only("original", &[]);
+    t.store.set_feed_name(feed, Some("Renamed")).unwrap();
+    only("renamed", &["original"]);
+    t.store.set_feed_name(feed, None).unwrap();
+    only("original", &["renamed"]);
+    let link = t.store.feed(feed).unwrap().unwrap().url;
+    t.store.add_feed(&link, "Another", None).unwrap();
+    only("another", &["original"]);
+
+    let late = common::url("https://late.example/feed");
+    let late = t.store.add_feed(&late, "", None).unwrap();
+    let id = t.created(story(late, "Title", "text"));
+    assert_eq!(t.found("late.example"), [id]);
+    t.store.fill_feed(late, "Finally", None).unwrap();
+    assert_eq!(t.found("finally"), [id]);
+    assert!(!t.finds("late.example"));
+}
+
+// Pages.
+
+#[test]
+fn pages_give_each_article_once_while_new_ones_arrive() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let save = |n: i64| t.created(dated(story(feed, &format!("Story {n}"), "common"), n));
+    let mut all: Vec<_> = (0..250).map(save).collect();
+    all.reverse();
+    let query = Query::parse("common").unwrap();
+    let mut found = vec![];
+    let mut cursor = None;
+    for n in 0..3 {
+        let page = t.store.search(&query, cursor).unwrap();
+        assert_eq!(page.items.len(), [100, 100, 50][n]);
+        found.extend(page.items.iter().map(|item| item.id));
+        cursor = page.next;
+        save(1000 + n as i64);
+    }
+    assert_eq!(cursor, None);
+    assert_eq!(found, all);
+}
+
+#[test]
+fn exactly_one_page_has_no_next_one() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    for n in 0..100 {
+        t.created(dated(story(feed, &format!("Story {n}"), "common"), n));
+    }
+    t.created(dated(story(feed, "Another", "rare"), -1));
+    let page = search(&t.store, "common");
+    assert_eq!((page.items.len(), page.next), (100, None));
+}
+
+// Hostile input.
+
+#[test]
+fn any_query_is_plain_text() {
+    for query in [
+        "a\" OR \"b",
+        "text:x",
+        "NEAR(a b)",
+        "*",
+        "-x",
+        "'; DROP TABLE item; --",
+        "x\" AND \"y\"\"",
+        "{text}: ^a + b",
+        "a\\b%_",
+    ] {
+        let t = TestStore::new();
+        let feed = t.feed("feed");
+        let id = t.created(story(feed, "title", &format!("before {query} after")));
+        t.created(story(feed, "other", "nothing of it"));
+        assert_eq!(t.found(query), [id], "{query}");
+    }
+}
+
+#[test]
+fn a_query_without_words_is_none() {
+    for text in ["", "  \n", "\"", "\"\"", "\" \"", "\0", "\u{301}"] {
+        assert_eq!(Query::parse(text), None, "{text:?}");
+    }
+    assert!(is_match("mo\0del", "mo del"));
+}
+
+#[test]
+fn a_query_is_cut() {
+    let long = "a".repeat(1_000_000);
+    assert_eq!(Query::parse(&long), Query::parse(&long[..200]));
+    assert_ne!(Query::parse(&long), Query::parse(&long[..199]));
+    let terms = |count: usize| {
+        let terms: Vec<_> = (0..count).map(|n| format!("t{n}")).collect();
+        terms.join(" ")
+    };
+    assert_eq!(Query::parse(&terms(10_000)), Query::parse(&terms(10)));
+    assert_ne!(Query::parse(&terms(10)), Query::parse(&terms(9)));
+
+    // As many different trigrams as there can be.
+    let mixed: String = ('一'..).take(200).collect();
+    assert!(is_match(&mixed, &mixed));
+    assert!(is_match(&long[..250], &long[..200]));
+    assert!(!is_match(&mixed, &mixed[3..]));
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "measures a release build")]
+fn a_huge_article_is_indexed_fast() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    for letter in ["a", "é", "\u{301}", "\u{3099}"] {
+        let text = letter.repeat(5_000_000 / letter.len());
+        let new = story(feed, letter, &text);
+        t.created(new);
+        let start = Instant::now();
+        t.store.set_feed_name(feed, Some(letter)).unwrap();
+        println!("{letter}: {:?}", start.elapsed());
+        assert!(start.elapsed().as_millis() < 1000, "{:?}", start.elapsed());
+        t.sql().execute_batch(NO_INDEX).unwrap();
+    }
+}
+
+// Libraries from before.
+
+#[test]
+fn an_old_library_is_indexed_in_steps() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let ids: Vec<_> = (0..25)
+        .map(|n| t.created(dated(story(feed, &format!("Story {n}"), "common"), n)))
+        .collect();
+    t.sql().execute_batch(NO_INDEX).unwrap();
+    assert!(!t.finds("common"));
+    assert!(t.store.catch_up(10).unwrap());
+    // The newest come first.
+    let mut newest = ids[15..].to_vec();
+    newest.reverse();
+    assert_eq!(t.found("common"), newest);
+    // A rename leaves the others to the next steps.
+    t.store.set_feed_name(feed, Some("Renamed")).unwrap();
+    assert_eq!(t.found("renamed").len(), 10);
+    // As after quitting halfway.
+    let store = t.reopened();
+    assert!(store.catch_up(10).unwrap());
+    assert!(!store.catch_up(10).unwrap());
+    assert_eq!(search(&store, "common").items.len(), 25);
+    assert_eq!(search(&store, "renamed").items.len(), 25);
+    assert!(!store.catch_up(10).unwrap());
+}
+
+#[test]
+fn a_library_of_version_4_can_be_searched_after_catching_up() {
+    let t = TestStore::new();
+    let id = t.created(story(t.feed("a"), "Title", "words"));
+    t.sql().execute_batch(common::BACK_TO_VERSION_4).unwrap();
+    let store = t.reopened();
+    assert!(search(&store, "words").items.is_empty());
+    while store.catch_up(200).unwrap() {}
+    assert_eq!(search(&store, "words").items[0].id, id);
+}
+
+#[test]
+fn a_damaged_article_stops_neither_the_search_nor_the_index() {
+    for damage in [
+        "UPDATE article_content SET blocks = 'x' WHERE article_id = ?1",
+        "UPDATE article_content SET metadata = 'x' WHERE article_id = ?1",
+        "UPDATE article_content SET text = CAST(x'ff' AS TEXT) WHERE article_id = ?1",
+        "UPDATE article SET title = CAST(x'ff' AS TEXT) WHERE id = ?1",
+        "UPDATE article SET sort_date = 'x' WHERE id = ?1",
+        "UPDATE item SET link = 'x' WHERE article_id = ?1",
+        "DELETE FROM article_content WHERE article_id = ?1",
+    ] {
+        let t = TestStore::new();
+        let feed = t.feed("a");
+        let broken = t.created(story(feed, "one", "common"));
+        let whole = t.created(story(feed, "two", "common"));
+        t.sql().execute(damage, [broken.as_bytes()]).unwrap();
+        assert!(t.found("common").contains(&whole), "{damage}");
+        t.sql().execute_batch(NO_INDEX).unwrap();
+        assert!(!t.store.catch_up(10).unwrap(), "{damage}");
+        assert!(t.found("common").contains(&whole), "{damage}");
+        if damage.contains("link") {
+            continue; // the entry is unchanged, so only an edit indexes it again
+        }
+        // The feed says it again, and the article is whole again.
+        t.store.save_item(story(feed, "one", "common")).unwrap();
+        assert_eq!(t.found("common").len(), 2, "{damage}");
+    }
+}
+
+// Speed.
+
+/// Words of a language that does not exist, the first ones much more common, as in real ones.
+struct Words {
+    words: Vec<String>,
+    state: u64,
+}
+
+impl Words {
+    fn new() -> Words {
+        let syllables = [
+            "ta", "ri", "on", "es", "que", "mo", "de", "la", "ción", "ing", "er", "sta", "pro",
+            "ver", "an", "tu",
+        ];
+        let mut words = Words {
+            words: vec![],
+            state: 7,
+        };
+        let mut known = HashSet::new();
+        while known.len() < 30_000 {
+            let count = 1 + words.random() % 4;
+            let word: String = (0..count)
+                .map(|_| syllables[(words.random() % 16) as usize])
+                .collect();
+            if known.insert(word.clone()) {
+                words.words.push(word);
+            }
+        }
+        words
+    }
+
+    fn random(&mut self) -> u64 {
+        self.state ^= self.state << 13;
+        self.state ^= self.state >> 7;
+        self.state ^= self.state << 17;
+        self.state >> 8
+    }
+
+    fn text(&mut self, count: usize) -> String {
+        let words: Vec<_> = (0..count)
+            .map(|_| {
+                let part = (self.random() % 1_000_000) as f64 / 1_000_000.0;
+                let place = (self.words.len() as f64).powf(part) as usize - 1;
+                self.words[place].clone()
+            })
+            .collect();
+        words.join(" ")
+    }
+}
+
+/// Adds an article without the store, which would take minutes for all of them.
+fn add_directly(conn: &Connection, feed: Uuid, n: usize, text: &str) {
+    let new = dated(story(feed, &format!("Story {n}"), text), n as i64);
+    let id = Uuid::now_v7();
+    let date = format!("{:.9}", new.metadata.published.as_ref().unwrap().value.at);
+    let run = |sql: &str, params: &[&dyn ToSql]| {
+        conn.prepare_cached(sql).unwrap().execute(params).unwrap();
+    };
+    let id = id.as_bytes();
+    run(
+        "INSERT INTO article (id, first_seen, sort_date, title) VALUES (?1, ?2, ?2, ?3)",
+        &[id, &date, &new.item_key],
+    );
+    run(
+        "INSERT INTO item (feed_id, item_key, article_id, fingerprint) VALUES (?1, ?2, ?3, 0)",
+        &[feed.as_bytes(), &new.item_key, id],
+    );
+    let metadata = serde_json::to_string(&new.metadata).unwrap();
+    let blocks = serde_json::to_string(&new.blocks).unwrap();
+    run(
+        "INSERT INTO article_content
+             (article_id, source, feed_version, metadata, block_format, blocks, text)
+         VALUES (?1, 'feed', 0, ?2, 1, ?3, ?4)",
+        &[id, &metadata, &blocks, &new.text],
+    );
+    let tags = clean_tags((0..5).map(|tag| format!("Tag {}", (n + tag * 7) % 500)));
+    for (place, tag) in (0_u32..).zip(tags) {
+        run(
+            "INSERT INTO article_tag (article_id, source, position, display, key)
+             VALUES (?1, 'feed', ?2, ?3, ?4)",
+            &[id, &place, &tag.display, &tag.key],
+        );
+    }
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "measures a release build")]
+fn a_search_is_fast_with_100_000_articles() {
+    const ARTICLES: usize = 100_000;
+    let t = TestStore::new();
+    let feeds: Vec<_> = (0..1000).map(|n| t.feed(&format!("feed-{n}"))).collect();
+    let mut words = Words::new();
+    let mut conn = t.sql();
+    let tx = conn.transaction().unwrap();
+    for n in 0..ARTICLES {
+        // The first feed has 5,000.
+        let feed = if n % 20 == 0 { 0 } else { n % 1000 };
+        let mut text = words.text(400);
+        if n % 100 == 50 {
+            text += " medium";
+        }
+        if n == 1234 {
+            text += " unique qq";
+        }
+        add_directly(&tx, feeds[feed], n, &text);
+    }
+    tx.commit().unwrap();
+
+    let start = Instant::now();
+    let mut slowest = Duration::ZERO;
+    loop {
+        let start = Instant::now();
+        let is_left = t.store.catch_up(200).unwrap();
+        slowest = slowest.max(start.elapsed());
+        if !is_left {
+            break;
+        }
+    }
+    println!(
+        "catching up: {:?}, slowest step {slowest:?}",
+        start.elapsed()
+    );
+    let bytes = |sql: &str| -> i64 { conn.query_row(sql, [], |row| row.get(0)).unwrap() };
+    println!(
+        "index: {} MB for {} MB of text",
+        bytes("SELECT sum(length(block)) FROM search_index_data") / 1_000_000,
+        bytes("SELECT sum(octet_length(text)) FROM article_content") / 1_000_000
+    );
+    let common = words.words[0].clone();
+    let false_friend = format!("{}{}", words.words[1], words.words[2]);
+    for (what, text, limit) in [
+        ("most common", common.as_str(), 300),
+        ("in every article", "story", 300),
+        ("medium", "medium", 300),
+        ("rare", "unique", 300),
+        ("a tag", "\"tag 80\"", 300),
+        ("a large feed", "feed-0", 300),
+        ("without results", "xylophone", 300),
+        ("common trigrams", &false_friend, 2300),
+        ("two letters", "qq", 2300),
+        ("two letters that are common", "on", 300),
+    ] {
+        let times = (0..3).map(|_| {
+            let start = Instant::now();
+            let page = search(&t.store, text);
+            (start.elapsed(), page.items.len(), page.next.is_some())
+        });
+        let (first, best) = times.fold((None, None), |(first, best), time| {
+            (first.or(Some(time)), best.min(Some(time)).or(Some(time)))
+        });
+        let (first, best) = (first.unwrap(), best.unwrap());
+        println!("{what} ({text}): {best:?}, the first time {:?}", first.0);
+        assert!(best.0.as_millis() < limit, "{what}: {best:?}");
+    }
+    let start = Instant::now();
+    assert!(!t.store.catch_up(200).unwrap());
+    println!("nothing to catch up: {:?}", start.elapsed());
+    let start = Instant::now();
+    t.store.set_feed_name(feeds[0], Some("Renamed")).unwrap();
+    println!("rename with 5,000 articles: {:?}", start.elapsed());
+    let mut times: Vec<_> = (0..1000)
+        .map(|n| {
+            let text = words.text(400);
+            let new = story(feeds[n % 1000], &format!("New {n}"), &text);
+            let start = Instant::now();
+            t.created(new);
+            start.elapsed()
+        })
+        .collect();
+    times.sort();
+    println!("saving: usually {:?}, slowest {:?}", times[500], times[999]);
+}
+
+#[test]
+fn the_metadata_of_a_page_is_searched() {
+    let t = TestStore::new();
+    let id = t.created(story(t.feed("a"), "Title", "text"));
+    let version = t.store.article(id).unwrap().unwrap().feed_version;
+    let mut loaded = page(version);
+    loaded.metadata = Metadata {
+        authors: sourced(vec!["Zoe".into()], Origin::JsonLd),
+        ..Metadata::default()
+    };
+    t.store.save_page(id, loaded).unwrap();
+    assert_eq!(t.found("zoe"), [id]);
+}
