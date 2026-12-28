@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use feedstone_core::blocks::{Block, BlockKind};
 use feedstone_core::extract::ExtractError;
 use feedstone_core::extract::choose::{Extracted, Mode, extract, more_complete};
+use feedstone_core::extract::convert::convert_html;
 use url::Url;
 
 const FIRST: &str = "The first paragraph of the article explains, with several commas, what \
@@ -23,8 +24,11 @@ fn page(html: &str) -> Result<Extracted, ExtractError> {
 }
 
 fn page_in(html: &str, mode: Mode) -> Result<Extracted, ExtractError> {
-    let url = Url::parse("https://example.com/news/harbour").unwrap();
-    extract(html, &url, mode)
+    extract(html, &address(), mode)
+}
+
+fn address() -> Url {
+    Url::parse("https://example.com/news/harbour").unwrap()
 }
 
 /// Extracts a page with a menu, a title, `body` and a footer.
@@ -84,6 +88,58 @@ fn keeps_code_and_images_between_paragraphs() {
         kind,
         BlockKind::Image { .. }
     )));
+}
+
+#[test]
+fn double_breaks_are_the_same_as_in_a_feed() {
+    let link = "<a href='/boats'>all the boats</a>";
+    let around = long_text();
+    for html in [
+        format!("<p>It closed (see {link}.)<br><br>It opens with {link} again.</p>"),
+        format!("<p>It closed (see {link}.)<br> <!-- ad --> <br/>\n<br>It opens.<br>Soon.</p>"),
+        format!("<p><b>It closed (see {link}.)<br><br>It opens</b> with {link}.</p>"),
+        "<p><br><br>It closed.<br><br>It opens.<br><br></p>".into(),
+        // The library removes these before it looks for double breaks.
+        format!("<p>It closed (see {link}.)<br><script>ad()</script><br>It opens with {link}.</p>"),
+        format!("<p>It closed (see {link}.)<br><style>a {{}}</style><br>It opens with {link}.</p>"),
+        // A poem.
+        "<p>The sea is wide<br>and grey<br><br>The boats are small<br>and gone</p>".into(),
+        "<p>Type <code>open<br><br>close</code> and wait.</p>".into(),
+        "<pre>open<br><br>close</pre>".into(),
+        "<address>The harbour<br><br>Example street</address>".into(),
+    ] {
+        let kinds =
+            |blocks: Vec<Block>| -> Vec<_> { blocks.into_iter().map(|block| block.kind).collect() };
+        let body = format!("{around}{html}{around}");
+        let feed = kinds(convert_html(&body, &address()));
+        assert_eq!(kinds(article(&body).blocks), feed, "{html}");
+    }
+}
+
+/// Old pages have the whole article in one cell. There the breaks have to become paragraphs.
+#[test]
+fn an_article_with_double_breaks_in_a_table_is_found() {
+    let text = [FIRST, MIDDLE, LAST].join("<br><br>");
+    let found = article(&format!("<table><tr><td>{text}</td></tr></table>"));
+    assert_eq!(found.text, [FIRST, MIDDLE, LAST].join("\n"));
+}
+
+#[test]
+fn comments_in_another_table_do_not_replace_the_article() {
+    let text = [FIRST, MIDDLE, LAST].repeat(2).join("<br><br>");
+    let comment = "I was there too, with my family, and it was a cold day, but a good one.";
+    let comments = paragraphs(&[comment; 6]);
+    for cell in ["td", "th"] {
+        let found = page(&format!(
+            "<html><head><title>The harbour</title></head><body>\
+             <table><tr><{cell}><p>{text}</p></{cell}></tr></table>\
+             <table><tr><td>{comments}</td></tr></table></body></html>"
+        ))
+        .unwrap();
+        for part in [FIRST, MIDDLE, LAST] {
+            assert!(found.text.contains(part), "{cell}: {}", found.text);
+        }
+    }
 }
 
 /// A page whose title and `introduction` stand apart from the text, so `dom_smoothie` alone
@@ -538,6 +594,22 @@ fn hostile_pages_do_not_take_long() {
         ("links", many("<a href='/a'>a</a> ", 5_000)),
         ("images", many("<img src='/a.jpg'>", 5_000)),
         ("lines", many("text<br><br>", 5_000)),
+        (
+            "lines in a paragraph",
+            format!("<p>{}", many("text<br><br>", 70_000)),
+        ),
+        (
+            "lines in nested tags",
+            format!("<p>{}{}", many("<i>", 100), many("<br>", 145_000)),
+        ),
+        (
+            "lines in nested blocks",
+            format!("{}{}", many("<div>", 160), many("<br>", 145_000)),
+        ),
+        (
+            "comments between lines",
+            format!("<p>{}", many("<br><!---->", 70_000)),
+        ),
         ("one word", many("a", 200_000)),
         ("nested", many("<div>text, ", 400)),
         ("no letters", many(". ", 400_000)),

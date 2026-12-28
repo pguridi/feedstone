@@ -104,7 +104,11 @@ pub enum Mode {
 /// Finds the article in a page.
 pub fn extract(html: &str, url: &Url, mode: Mode) -> Result<Extracted, ExtractError> {
     let page = parse_page(html)?;
-    let found = Readability::with_document(page.clone(), None, None)
+    let copy = page.clone();
+    if mode == Mode::Both {
+        separate_breaks(&copy);
+    }
+    let found = Readability::with_document(copy, None, None)
         .and_then(|mut readability| readability.parse());
     let mut blocks = found.map_or(vec![], |article| convert_html(&article.content, url));
     if mode == Mode::Both {
@@ -126,6 +130,43 @@ pub fn extract(html: &str, url: &Url, mode: Mode) -> Result<Extracted, ExtractEr
         return Err(ExtractError::NoArticle);
     }
     Ok(Extracted { blocks, text })
+}
+
+/// Puts a `<wbr>`, which shows nothing, after each `<br>` in code, addresses and paragraphs outside
+/// table cells, so that no two stand together. `dom_smoothie` makes new paragraphs of `<br><br>`,
+/// and may split or lose the text around. In a `div` or a table cell it has to: old pages have the
+/// whole article there, also in one `<p>` in a cell, and a single paragraph may score below the
+/// comments.
+fn separate_breaks(page: &Document) {
+    // Parents come first, so one pass is enough. Looking up from each `<br>` is slow on a deep page.
+    let (mut inside, mut in_cell) = (HashSet::new(), HashSet::new());
+    for node in page.root().descendants() {
+        let Some(element) = node.element_ref() else {
+            continue;
+        };
+        let name: &str = &element.name.local;
+        let parent = node.parent().map(|parent| parent.id);
+        let has = |set: &HashSet<NodeId>| parent.is_some_and(|parent| set.contains(&parent));
+        let is_in_cell = matches!(name, "td" | "th") || has(&in_cell);
+        let is_inside = match name {
+            "pre" | "address" => true,
+            "p" => !is_in_cell,
+            // Without a doctype, a table can stand inside a `<p>`.
+            "td" | "th" => false,
+            _ => has(&inside),
+        };
+        let is_break = name == "br";
+        // The tree cannot change while an element is borrowed.
+        drop(element);
+        if is_in_cell {
+            in_cell.insert(node.id);
+        }
+        if is_inside && is_break {
+            node.insert_after(&page.tree.new_element("wbr"));
+        } else if is_inside {
+            inside.insert(node.id);
+        }
+    }
 }
 
 /// Compares a page with the feed's own text, and gives back the one that says more.
