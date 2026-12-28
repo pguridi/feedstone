@@ -2,10 +2,11 @@
 //!
 //! The feed of a channel is a small file that names the newest version. It is not signed, so nothing
 //! in it is trusted. The signature of the package covers its content and its version, which stops an
-//! old build that is announced as a new one. Both channels have the same key, so the package itself
-//! must say that it is this app.
+//! old build that is announced as a new one. Each channel has its own key, so the other channel
+//! cannot sign for this one. The package itself must also say that it is this app.
 
 use std::{
+    env,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
@@ -13,6 +14,7 @@ use std::{
 
 use feedstone_core::fetch::{FetchError, Fetcher, Request, Response};
 use jiff::{SignedDuration, Timestamp};
+use semver::Version;
 use tauri::{
     AppHandle, Config, Emitter, Manager, Runtime,
     async_runtime::{spawn, spawn_blocking},
@@ -29,14 +31,14 @@ use crate::{
 };
 
 /// How often to look for an update.
-const EVERY: SignedDuration = SignedDuration::from_hours(4);
+pub const EVERY: SignedDuration = SignedDuration::from_hours(4);
 /// How soon to look again after a failure, such as a start without a connection.
 const RETRY: SignedDuration = SignedDuration::from_mins(30);
 /// How often to see whether it is time. A short wait, because a computer that sleeps stops timers.
 const LOOK: Duration = Duration::from_secs(60);
 const MAX_FEED: usize = 64 * 1024;
 /// The package is about 10 MB.
-const MAX_PACKAGE: usize = 200 * 1024 * 1024;
+pub const MAX_PACKAGE: usize = 200 * 1024 * 1024;
 /// The most time for one download, on a slow connection.
 const TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
@@ -51,6 +53,13 @@ pub struct UpdateOptions {
     pub program: Option<PathBuf>,
     /// `None` really restarts the app.
     pub restart: Option<Restart>,
+    /// How long to wait after a check that worked, and after one that did not.
+    pub every: SignedDuration,
+    pub retry: SignedDuration,
+    /// How often to see whether it is time.
+    pub look: Duration,
+    /// The most bytes of a package.
+    pub max_package: usize,
 }
 
 impl UpdateOptions {
@@ -60,6 +69,10 @@ impl UpdateOptions {
             fetcher: fetcher.https_only(TIMEOUT),
             program: None,
             restart: None,
+            every: EVERY,
+            retry: RETRY,
+            look: LOOK,
+            max_package: MAX_PACKAGE,
         }
     }
 }
@@ -72,8 +85,10 @@ struct Ready {
 
 pub struct Updates {
     options: UpdateOptions,
-    /// Held while looking for an update or installing one, so that one of them runs at a time.
-    turn: sync::Mutex<()>,
+    /// Held while looking for an update, so that it is downloaded once.
+    looking: sync::Mutex<()>,
+    /// Held while installing one. A restart does not wait for a download, which can take minutes.
+    restarting: sync::Mutex<()>,
     ready: Mutex<Option<Arc<Ready>>>,
 }
 
@@ -81,7 +96,8 @@ impl Updates {
     pub fn new(options: UpdateOptions) -> Updates {
         Updates {
             options,
-            turn: sync::Mutex::default(),
+            looking: sync::Mutex::default(),
+            restarting: sync::Mutex::default(),
             ready: Mutex::default(),
         }
     }
@@ -100,7 +116,7 @@ impl Updates {
 
     /// Looks for an update, downloads it and checks it. It is not installed yet.
     pub async fn check<R: Runtime>(&self, app: &AppHandle<R>) -> Result<(), UpdateError> {
-        let _turn = self.turn.lock().await;
+        let _turn = self.looking.lock().await;
         let found = self.find(app).await?;
         let version = found.as_ref().map(|update| &update.version);
         let ready = self.ready();
@@ -149,7 +165,9 @@ impl Updates {
         app: &AppHandle<R>,
         update: Update,
     ) -> Result<Ready, UpdateError> {
-        let package = self.fetch(update.download_url.clone(), MAX_PACKAGE).await?;
+        let package = self
+            .fetch(update.download_url.clone(), self.options.max_package)
+            .await?;
         let identifier = app.config().identifier.clone();
         let check = move || {
             update.verify(&package).map_err(|_| UpdateError::Refused)?;
@@ -180,7 +198,7 @@ impl Updates {
     /// Installs the update that is ready, and starts the app again. It waits for a refresh and for
     /// a write to end. Returns only when it fails.
     pub async fn restart<R: Runtime>(&self, app: &AppHandle<R>) -> Result<(), UpdateError> {
-        let _turn = self.turn.lock().await;
+        let _turn = self.restarting.lock().await;
         let ready = self.ready().ok_or(UpdateError::Unavailable)?;
         // Without a store there is nothing to wait for.
         let backend = backend(app).ok();
@@ -188,9 +206,16 @@ impl Updates {
             Some(backend) => Some(backend.refreshes.wait().await),
             None => None,
         };
-        let install = move || ready.update.install(&ready.package);
-        let installed = spawn_blocking(install).await;
-        if !matches!(installed, Ok(Ok(()))) {
+        let program = self.options.program.clone();
+        let install = move || {
+            // Another copy of the app may have installed this one, or a newer one. Then a restart is
+            // all that is left to do.
+            let program = program.or_else(|| env::current_exe().ok());
+            let on_disk = program.and_then(|program| package::installed(&program));
+            let new = Version::parse(&ready.update.version).ok();
+            on_disk.is_some() && on_disk >= new || ready.update.install(&ready.package).is_ok()
+        };
+        if !spawn_blocking(install).await.unwrap_or(false) {
             return Err(UpdateError::NotInstalled);
         }
 
@@ -238,6 +263,7 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
     }
     let app = app.clone();
     spawn(async move {
+        let options = &app.state::<Updates>().options;
         let mut last: Option<(Timestamp, SignedDuration)> = None;
         loop {
             let now = Timestamp::now();
@@ -248,12 +274,12 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
                 // On its own, so that a panic does not end the loop.
                 let check = spawn(async move { app.state::<Updates>().check(&app).await });
                 let wait = match check.await {
-                    Ok(Ok(())) => EVERY,
-                    _ => RETRY,
+                    Ok(Ok(())) => options.every,
+                    _ => options.retry,
                 };
                 last = Some((now, wait));
             }
-            sleep(LOOK).await;
+            sleep(options.look).await;
         }
     });
 }

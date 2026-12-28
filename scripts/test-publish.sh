@@ -52,6 +52,7 @@ case "$call" in
   "release upload "*)
     save --arg t "$3" --argjson f "$list" \
       '.releases[$t].files |= (map(select(split("=")[0] as $n | $f | all(split("=")[0] != $n))) + $f)' ;;
+  "release delete "*" --cleanup-tag"*) save --arg t "$3" 'del(.releases[$t], .tags[$t])' ;;
   "release delete "*) save --arg t "$3" 'del(.releases[$t])' ;;
   *) echo "gh: unknown call: $call" >&2; exit 2 ;;
 esac
@@ -102,12 +103,40 @@ is "five dev builds, the stable release and the feed stay" \
 is "the tags of deleted builds stay" '.tags["v0.1.0-dev.1"] == "c1"'
 refused "a version is not published again from another commit" stable 0.1.0 c99
 
+is "each dev release keeps its feed, to go back to" \
+  '.releases["v0.1.1-dev.7"].files | index("latest.json=0.1.1-dev.7") != null'
+
+# Running an old release again, after a newer one is out.
+if FAIL_AT="release create" publish stable 0.2.0 c20; then echo "FAIL: it did not fail"; exit 1; fi
+publish stable 0.3.0 c30
+refused "an old stable release does not become the latest again" stable 0.2.0 c20
+if FAIL_AT="release create" publish dev 0.3.1-dev.31 c31; then echo "FAIL: it did not fail"; exit 1; fi
+publish dev 0.3.1-dev.32 c32
+refused "an old dev build does not take the feed back" dev 0.3.1-dev.31 c31
+for n in 33 34 35 36 37; do publish dev "0.3.1-dev.$n" "c$n"; done
+refused "nor after six newer ones, when it would be deleted at once" dev 0.3.1-dev.31 c31
+is "the feed still names a release that exists" \
+  '(.releases["dev-feed"].files | index("latest.json=0.3.1-dev.37") != null) and .releases["v0.3.1-dev.37"] != null'
+publish stable 0.3.1 c38
+is "a stable release may come after newer dev builds" '.latest == "v0.3.1"'
+
+# When GitHub does not answer, that is not the same as "there is nothing".
+for step in "release list" "git/matching-refs"; do
+  FAIL_AT="$step" refused "nothing changes when '$step' fails" dev 0.3.2-dev.39 c39
+done
+
+n=40
 for step in "git/refs" "release create" "release upload dev-feed out/feedstone-dev.dmg" \
   "release upload dev-feed out/latest.json" "release delete"; do
-  n=$((${n:-10} + 1))
-  if FAIL_AT="$step" publish dev "0.1.1-dev.$n" "c$n"; then echo "FAIL: '$step' did not fail"; exit 1; fi
-  publish dev "0.1.1-dev.$n" "c$n"
+  n=$((n + 1))
+  feed="$(jq -c '.releases["dev-feed"].files | map(select(startswith("latest.json")))' "$STATE")"
+  if FAIL_AT="$step" publish dev "0.3.2-dev.$n" "c$n"; then echo "FAIL: '$step' did not fail"; exit 1; fi
+  if [ "$step" != "release delete" ]; then
+    is "the feed waits for everything else when '$step' fails" \
+      "(.releases[\"dev-feed\"].files | map(select(startswith(\"latest.json\")))) == $feed"
+  fi
+  publish dev "0.3.2-dev.$n" "c$n"
   is "running again after '$step' failed finishes the release" \
-    "(.releases | length == 7) and (.releases[\"v0.1.1-dev.$n\"] | (.draft | not) and .pre) and
-      (.releases[\"dev-feed\"].files | index(\"latest.json=0.1.1-dev.$n\") != null)"
+    "([.releases[] | select(.pre)] | length == 6) and (.releases[\"v0.3.2-dev.$n\"] | (.draft | not) and .pre) and
+      (.releases[\"dev-feed\"].files | index(\"latest.json=0.3.2-dev.$n\") != null)"
 done

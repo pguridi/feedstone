@@ -71,7 +71,7 @@ impl Setup {
 
     /// Starts the app on a folder that may have data already.
     pub fn open(folder: Folder, start: fn() -> io::Result<()>) -> Setup {
-        let server = wait(MockServer::start());
+        let server = new_server();
         let opened = Arc::new(Mutex::new(Vec::new()));
         let seen = opened.clone();
         let port = server.address().port();
@@ -173,6 +173,12 @@ impl Setup {
         let card = cards.iter().find(|card| card["title"] == title).unwrap();
         card["id"].as_str().unwrap().to_owned()
     }
+}
+
+/// A server of its own for each app. `MockServer::start` gives the address of an earlier one again,
+/// and the loops of the app that used it go on until the tests end: their requests would count here.
+pub fn new_server() -> MockServer {
+    wait(MockServer::builder().start())
 }
 
 pub fn wait<T>(future: impl Future<Output = T>) -> T {

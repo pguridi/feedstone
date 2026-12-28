@@ -3,13 +3,17 @@
 // `docs/releases.md` explains them.
 //
 //   release.mjs plan CHANNEL                      prints version=, tag=, build= and previous=
-//   release.mjs key                               fails when the app has no public key yet
-//   release.mjs verify PACKAGE SIGNATURE VERSION  checks a signature like the app does
+//   release.mjs key CHANNEL                       fails when the app has no public key yet
+//   release.mjs set-key CHANNEL FILE              puts a public key into the app, and no other file
+//   release.mjs verify KEY PACKAGE SIGNATURE VERSION
+//                                                 checks a signature like the app does. KEY is a
+//                                                 channel, or the file of a public key
+//   release.mjs newer TAG < RELEASES              prints the release that is newer than TAG
 //   release.mjs feed CHANNEL VERSION SIGNATURE    prints the feed that the apps read
 //   release.mjs prune < RELEASES                  prints the tags of the dev builds to delete
 import { execFileSync } from "node:child_process";
 import { createHash, createPublicKey, verify as verifySignature } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const RELEASES = "https://github.com/pguridi/feedstone/releases";
@@ -82,6 +86,15 @@ export function toDelete(releases) {
     .slice(KEEP);
 }
 
+/** The newest release of the channel of `tag` that is out and newer than it, if there is one. */
+export function newerThan(tag, releases) {
+  const isOurs = isDevTag(tag) ? isDevTag : isStableTag;
+  if (!isOurs(tag)) throw new Error(`"${tag}" is not a tag of a release.`);
+  const out = releases.filter(({ isDraft }) => !isDraft).map(({ tagName }) => tagName);
+  const last = newest(out, isOurs);
+  return last && compare(last, tag.slice(1)) > 0 ? `v${last}` : "";
+}
+
 export function feed({ channel, version, signature }) {
   const url = `${RELEASES}/download/v${version}/${packages[channel]}`;
   return { version, platforms: { "darwin-aarch64": { url, signature: signature.trim() } } };
@@ -92,6 +105,15 @@ const KEY_START = Buffer.from("302a300506032b6570032100", "hex");
 
 const lines = (text) => Buffer.from(text, "base64").toString().split("\n");
 
+/** Two letters, the number of the key, and the key. A private key is longer. */
+export function keyBytes(key) {
+  const bytes = Buffer.from(lines(key)[1] ?? "", "base64");
+  if (bytes.length !== 42 || bytes.toString("latin1", 0, 2) !== "Ed") {
+    throw new Error("This is not a public key for updates.");
+  }
+  return bytes;
+}
+
 /**
  * Throws unless `signature` is that of `content`, by `key`, for this version. Tauri signs with a key
  * that does not match the one in the app and only warns.
@@ -100,8 +122,7 @@ export function verify({ key, signature, content, version }) {
   const fail = (why) => {
     throw new Error(`The signature is not good: ${why}.`);
   };
-  const publicKey = Buffer.from(lines(key)[1] ?? "", "base64");
-  if (publicKey.length !== 42) throw new Error("The public key in tauri.conf.json is not one.");
+  const publicKey = keyBytes(key);
   const [, first, comment, second] = lines(signature);
   const signed = Buffer.from(first ?? "", "base64");
   const start = "trusted comment: ";
@@ -126,11 +147,21 @@ export function verify({ key, signature, content, version }) {
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
 
-function publicKey() {
-  const key = JSON.parse(read("crates/desktop/tauri.conf.json")).plugins.updater.pubkey;
+const configOf = (channel) => {
+  if (!Object.hasOwn(packages, channel ?? "")) throw new Error(`There is no channel "${channel}".`);
+  return `crates/desktop/channels/${channel}.json`;
+};
+
+function publicKey(channel) {
+  const path = configOf(channel);
+  const key = JSON.parse(read(path)).plugins.updater.pubkey;
   if (!key) {
-    throw new Error("There is no key for updates yet, so nothing can be released: see docs/releases.md.");
+    throw new Error(
+      `The key of the channel ${channel} is missing: \`plugins.updater.pubkey\` in ${path} is empty. ` +
+        "Nothing can be released on this channel before the owner makes that key: see docs/releases.md.",
+    );
   }
+  keyBytes(key);
   return key;
 }
 
@@ -147,11 +178,21 @@ const commands = {
       .map(([name, value]) => `${name}=${value}`)
       .join("\n");
   },
-  key: () => void publicKey(),
-  verify(path, signaturePath, version) {
-    const signature = readFileSync(signaturePath, "utf8");
-    verify({ key: publicKey(), signature, content: readFileSync(path), version });
+  key: (channel) => void publicKey(channel),
+  "set-key"(channel, file) {
+    const path = configOf(channel);
+    const key = readFileSync(file, "utf8").trim();
+    keyBytes(key);
+    const config = JSON.parse(read(path));
+    config.plugins.updater.pubkey = key;
+    writeFileSync(new URL(`../${path}`, import.meta.url), `${JSON.stringify(config, null, 2)}\n`);
   },
+  verify(of, path, signaturePath, version) {
+    const key = Object.hasOwn(packages, of) ? publicKey(of) : readFileSync(of, "utf8");
+    const signature = readFileSync(signaturePath, "utf8");
+    verify({ key, signature, content: readFileSync(path), version });
+  },
+  newer: (tag) => newerThan(tag, JSON.parse(readFileSync(0, "utf8"))),
   feed: (channel, version, signaturePath) =>
     JSON.stringify(feed({ channel, version, signature: readFileSync(signaturePath, "utf8") }), null, 2),
   prune: () => toDelete(JSON.parse(readFileSync(0, "utf8"))).join("\n"),

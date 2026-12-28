@@ -996,6 +996,7 @@ dependencies = [
  "open",
  "plist",
  "rusqlite",
+ "semver",
  "serde",
  "serde_json",
  "sys-locale",

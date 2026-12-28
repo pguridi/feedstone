@@ -31,7 +31,7 @@ Work top to bottom. Each phase gets its own plan in `docs/superpowers/plans/`.
 
 ## First public release
 
-- [x] Two channels, stable and dev, that update themselves, with a "Restart to update" button: see `docs/releases.md`. Publishing starts once the owner has made the signing key
+- [x] Two channels, stable and dev, that update themselves, with a "Restart to update" button: see `docs/releases.md`. Publishing starts once the owner has made the signing keys
 - [ ] Apple signing
 - [ ] An "update available" alert, likely the first native notification
 

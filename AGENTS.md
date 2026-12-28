@@ -45,7 +45,7 @@ These hold for every change. If a task seems to need an exception, stop and ask 
 - `cargo run -p feedstone-core --example read -- <link>`: subscribes to a real site and prints its newest articles.
 - In `ui/`, `pnpm tauri dev`: runs the app as `feedstone Local`, with its data in `~/Library/Application Support/dev.feedstone.app.local`. The installed apps use other folders: leave those alone.
 - In `ui/`, `pnpm tauri build -- --locked`: builds that same local app and its dmg into `target/release/bundle/`.
-- `node --test scripts/release.test.mjs` and `scripts/test-publish.sh`: the tests of the release scripts.
+- `node --test scripts/release.test.mjs scripts/workflows.test.mjs` and `scripts/test-publish.sh`: the tests of the release scripts and of `release.yml`.
 - `scripts/try-updates.sh <new folder>`: tries real updates on this Mac. It takes some minutes and opens windows.
 
 ## Finishing a change

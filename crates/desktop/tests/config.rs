@@ -190,9 +190,11 @@ fn each_channel_has_its_own_feed_over_https() {
         keys.retain(|key| key != "$schema" && key != "bundle");
         keys.sort();
         assert_eq!(keys, ["identifier", "plugins", "productName"], "{name}");
-        // Nothing here may allow http or replace the key.
+        // Nothing here may allow http.
         let updater = conf["plugins"]["updater"].as_object().unwrap();
-        assert_eq!(updater.keys().collect::<Vec<_>>(), ["endpoints"], "{name}");
+        let mut keys: Vec<_> = updater.keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["endpoints", "pubkey"], "{name}");
         updater["endpoints"].clone()
     };
     assert_eq!(
@@ -212,7 +214,17 @@ fn each_channel_has_its_own_feed_over_https() {
     );
 
     let updater = read("tauri.conf.json")["plugins"]["updater"].clone();
-    let keys: Vec<_> = updater.as_object().unwrap().keys().cloned().collect();
-    assert_eq!(keys, ["endpoints", "pubkey"]);
-    assert_eq!(updater["endpoints"], json!([]));
+    // A local build has neither.
+    assert_eq!(updater, json!({ "pubkey": "", "endpoints": [] }));
+}
+
+/// With the same key, a push to `develop` could make an update for the stable apps.
+#[test]
+fn each_channel_has_its_own_key() {
+    let [stable, dev] = ["stable", "dev"].map(|name| {
+        let key = read(&format!("channels/{name}.json"))["plugins"]["updater"]["pubkey"].clone();
+        key.as_str().unwrap().to_owned()
+    });
+    // Both are empty until the owner makes them.
+    assert!(stable.is_empty() || stable != dev);
 }
