@@ -15,25 +15,53 @@ use url::Url;
 use uuid::Uuid;
 
 use super::address::is_followed;
-use super::articles::{ContentSource, feed_of, metadata, shows_page, update_lists};
-use super::feeds::address;
-use super::{Id, Link, StoreError, collect_readable, home, or_missing, readable, search, states};
-use crate::extract::metadata::{
-    Metadata, has_own_fragment, is_home, is_on_site, page_key, same_owner, same_page, story_key,
-    value,
+use super::articles::{
+    ContentSource, feed_of, is_much_shorter, is_saved, leads_to_page, metadata, shows_page,
+    text_length, update_lists, versions,
 };
+use super::feeds::address;
+use super::{
+    Id, Link, StoreError, collect_readable, home, or_missing, positions, readable, search, states,
+};
+use crate::extract::metadata::{
+    Metadata, has_own_fragment, has_owner, is_home, is_on_site, page_key, same_owner, same_page,
+    story_key, value,
+};
+use crate::extract::words::MIN_SENTENCE;
 use crate::sources::is_service;
 
-/// How the content of an article is shown for its group. Whoever may be false never has the last
-/// word: any feed can link to a newspaper's article and give another text for it.
+/// How the content of an article is shown, alone or for its group. Whoever may be false never has the
+/// last word: any feed can link to a newspaper's article and give another text for it. So what a feed
+/// and a page say is combined only when both are of one site.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Use {
-    /// What its feed and its page say. The feed is of the site that the story is on.
+    /// What its feed says and, once that is loaded, its page on the same site.
     Own,
-    /// Only what its page says, which core loaded from that site.
+    /// Only what its page says, which core loaded from another site than the feed. It stays when the
+    /// entry leads elsewhere, until another page is loaded: nothing of the entry stands beside it.
     PageAlone,
-    /// What its feed says, as an excerpt whatever the feed says about that.
+    /// Only what its feed says, because its page is on another site and has hardly any words, or the
+    /// entry has sound, which would stand under the name of that site, or may be another story by now.
+    FeedAlone,
+    /// The same for a story on another site, as an excerpt whatever the feed says about that.
     Excerpt,
+}
+
+impl Use {
+    pub fn has_feed(self) -> bool {
+        match self {
+            Use::Own | Use::FeedAlone | Use::Excerpt => true,
+            Use::PageAlone => false,
+        }
+    }
+
+    /// Whether the page counts, if there is one.
+    pub fn has_page(self) -> bool {
+        match self {
+            Use::Own | Use::PageAlone => true,
+            Use::FeedAlone | Use::Excerpt => false,
+        }
+    }
 }
 
 /// The article of a group whose content is shown.
@@ -44,13 +72,118 @@ pub(super) struct Shown {
 }
 
 impl Shown {
-    /// For an article without a group, which is shown as its feed gives it.
-    pub fn alone(article: Uuid) -> Shown {
-        Shown {
-            article,
-            how: Use::Own,
-        }
+    /// For an article without the others of its group.
+    pub fn alone(conn: &Connection, article: Uuid) -> rusqlite::Result<Shown> {
+        let Some((entry, loaded_for)) = versions(conn, article)? else {
+            return Ok(Shown {
+                article,
+                how: Use::Own,
+            });
+        };
+        let how = match page_origin(conn, article)? {
+            Some(address) if is_from_site(conn, article, &page_key(&address))? => Use::Own,
+            Some(_)
+                if entry.keeps_page_of(&loaded_for)
+                    && !goes_before_page(conn, article)?
+                    && has_words(conn, article)? =>
+            {
+                Use::PageAlone
+            }
+            // Also when nobody knows whose page it is.
+            _ => Use::FeedAlone,
+        };
+        Ok(Shown { article, how })
     }
+}
+
+/// Whether the page at this address may be shown for an entry that stands alone. Beside sound only one
+/// of its own site may, because the sound would stand under the name of the other.
+pub(super) fn may_show_page(
+    conn: &Connection,
+    article: Uuid,
+    address: &Url,
+) -> rusqlite::Result<bool> {
+    Ok(!goes_before_page(conn, article)? || is_from_site(conn, article, &page_key(address))?)
+}
+
+/// Whether an entry that stands alone shows its own words, for its sound, and not its page on another site.
+/// What the user saved stays as they saw it.
+fn goes_before_page(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
+    let (has_sound, showed_sound) = (has_sound(conn, article)?, showed_sound(conn, article)?);
+    // The rest takes longer.
+    Ok(
+        match has_sound != showed_sound && is_saved_as_shown(conn, article)? {
+            true => showed_sound,
+            false => has_sound,
+        },
+    )
+}
+
+/// Whether the entry of an article has an episode, shown or not.
+fn has_sound(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
+    let audio = newest_address(
+        conn,
+        article,
+        "SELECT audio FROM item WHERE article_id = ?1 ORDER BY id DESC LIMIT 1",
+    )?;
+    Ok(audio.is_some())
+}
+
+/// What `note_sound` stored. It counts only for a saved story that shows this article.
+fn showed_sound(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
+    conn.prepare_cached("SELECT shows_sound FROM article WHERE id = ?1")?
+        .query_row([Id(article)], |row| row.get(0))
+}
+
+/// Whether the user saved a story that shows this article.
+fn is_saved_as_shown(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
+    // Nothing tells whether a story is saved whose lead does not exist, as after damage.
+    Ok(shown(conn, lead(conn, article)?)? == article
+        && is_saved(conn, article).optional()?.unwrap_or(false))
+}
+
+/// Whether a saved story keeps the words of this article with its sound, so that no page of another site
+/// takes their place. Also when the feed took the sound away since.
+pub(super) fn keeps_sound(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
+    Ok(showed_sound(conn, article)? && is_saved_as_shown(conn, article)?)
+}
+
+/// Whether what is shown of an article depends on a sound: one that it has, or kept.
+fn is_heard(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
+    Ok(has_sound(conn, article)? || keeps_sound(conn, article)?)
+}
+
+/// Stores whether a story shows its article with the sound. Called whenever that may have changed.
+pub(super) fn note_sound(tx: &Transaction, shown: &Shown) -> rusqlite::Result<()> {
+    let shows_sound = shown.how.has_feed() && is_heard(tx, shown.article)?;
+    tx.prepare_cached("UPDATE article SET shows_sound = ?2 WHERE id = ?1 AND shows_sound <> ?2")?
+        .execute(params![Id(shown.article), shows_sound])?;
+    Ok(())
+}
+
+/// How the article that a saved story shows would be shown alone, for `not_saved`. `None` when saving
+/// changes nothing about a sound.
+pub(super) fn before_not_saved(conn: &Connection, lead: Uuid) -> rusqlite::Result<Option<Shown>> {
+    let article = shown(conn, lead)?;
+    match is_heard(conn, article)? {
+        true => Shown::alone(conn, article).map(Some),
+        false => Ok(None),
+    }
+}
+
+/// Writes the lists of a story that is not saved any more, which may show a sound again, or a page.
+pub(super) fn not_saved(tx: &Transaction, lead: Uuid, before: Shown) -> Result<(), StoreError> {
+    let mut changed = BTreeSet::from([lead]);
+    update_lists(tx, &changed)?;
+    // A page that is not shown any more does not tell where the article leads. At once, because the user
+    // may save the story again.
+    if Shown::alone(tx, before.article)? != before
+        && let Some(feed) = feed_of(tx, before.article)?
+    {
+        edited(tx, before.article)?;
+        changed.append(&mut place(tx, feed, &[before.article])?);
+    }
+    search::index_all(tx, &changed)
 }
 
 /// The article that stands for this one in lists, which has the states of the user. An unknown ID
@@ -82,33 +215,70 @@ pub(super) fn members(conn: &Connection, lead: Uuid) -> rusqlite::Result<Vec<Uui
     Ok(collect_readable(members)?.0)
 }
 
-/// The last place in the list of `choose`.
+/// The place of a page that is shown alone, in the list of `choose`.
+const PAGE: u8 = 2;
+/// The last place there.
 const LEAD: u8 = 5;
 
 /// Chooses whose content a group shows: the first of these that there is, and the oldest of several.
 /// 1. an article from the site of the story, with the full text or a loaded page;
-/// 2. any article with a loaded page, for the page alone;
+/// 2. any article with a loaded page that has words, for the page alone;
 /// 3. one from the site of the story, with an excerpt;
 /// 4. one that a service such as Medium wrote, because no page may come, and the lead can be empty;
 /// 5. the lead.
 ///
-/// An article without a group is shown as its feed gives it. `members` are those of the lead.
+/// What a saved story shows now stays, unless the text that would come first is not much shorter. It is of
+/// the site of the story too, so no other feed can use that. The words of another site give way to a page,
+/// which the user waits for, but not when they stand with their sound.
+///
+/// An article without a group is shown as in `Shown::alone`. `members` are those of the lead.
 pub(super) fn choose(conn: &Connection, lead: Uuid, members: &[Uuid]) -> rusqlite::Result<Shown> {
     if members.len() < 2 {
-        return Ok(Shown::alone(lead));
+        return Shown::alone(conn, lead);
     }
-    let mut best = (LEAD, lead);
+    let now = shown(conn, lead)?;
+    let is_kept = members.contains(&now) && is_saved(conn, lead)?;
+    let mut best = (LEAD, if is_kept { now } else { lead });
     if let Some(key) = key_of(conn, members)? {
+        let keeps_sound = is_kept && keeps_sound(conn, now)?;
+        let mut rank_now = LEAD;
         for member in members {
             let rank = rank(conn, *member, &key)?;
-            if rank < best.0 {
+            if *member == now {
+                rank_now = rank;
+            }
+            if rank < best.0 && !(rank == PAGE && keeps_sound) {
                 best = (rank, *member);
             }
+        }
+        if best.1 != now
+            && is_kept
+            && (rank_now <= PAGE || keeps_sound)
+            && is_much_shorter(
+                shown_length(conn, best.1, best.0)?,
+                shown_length(conn, now, rank_now)?,
+            )
+        {
+            best = (rank_now, now);
         }
     }
     Ok(Shown {
         article: best.1,
-        how: how(best.0),
+        how: how(conn, best.1, best.0)?,
+    })
+}
+
+/// How long the text is that an article of this rank shows.
+fn shown_length(conn: &Connection, article: Uuid, rank: u8) -> rusqlite::Result<usize> {
+    let of_page = || text_length(conn, article, ContentSource::Page);
+    let how = how(conn, article, rank)?;
+    if how == Use::PageAlone {
+        return of_page();
+    }
+    let of_feed = text_length(conn, article, ContentSource::Feed)?;
+    Ok(match how.has_page() && shows_page(conn, article)? {
+        true => of_feed.max(of_page()?),
+        false => of_feed,
     })
 }
 
@@ -120,7 +290,7 @@ pub(super) fn stored_choice(
     members: &[Uuid],
 ) -> rusqlite::Result<Shown> {
     if members.len() < 2 {
-        return Ok(Shown::alone(lead));
+        return Shown::alone(conn, lead);
     }
     let article = shown(conn, lead)?;
     let rank = match key_of(conn, members)? {
@@ -129,85 +299,174 @@ pub(super) fn stored_choice(
     };
     Ok(Shown {
         article,
-        how: how(rank),
+        how: how(conn, article, rank)?,
     })
 }
 
-fn how(rank: u8) -> Use {
-    match rank {
-        1 | 3 => Use::Own,
-        2 => Use::PageAlone,
+fn how(conn: &Connection, article: Uuid, rank: u8) -> rusqlite::Result<Use> {
+    Ok(match rank {
+        1 | 3 => match Shown::alone(conn, article)?.how {
+            Use::Own => Use::Own,
+            // The feed is of the site of the story, so a page elsewhere is not the story.
+            _ => Use::FeedAlone,
+        },
+        PAGE => Use::PageAlone,
         _ => Use::Excerpt,
+    })
+}
+
+/// The most feeds that are asked for a comment on one story. Each costs a comparison with the whole page
+/// whenever the article is opened.
+const MAX_COMMENTERS: usize = 10;
+
+/// The articles whose feed may comment on what is shown for a lead, each with the site that its text came
+/// from. That is another one than the site of the story. When nobody knows the site, or its owner on a
+/// shared host, the words have no name to stand under. The oldest of a followed feed is first. Those of
+/// removed feeds come after them in a saved article, which was saved with these words, and are silent in
+/// any other that a followed feed has.
+pub(super) fn commenters(
+    conn: &Connection,
+    lead: Uuid,
+    shown: &Shown,
+    is_saved: bool,
+) -> rusqlite::Result<Vec<(Uuid, Url)>> {
+    let members = members(conn, lead)?;
+    let key = match members.len() {
+        1 if shown.how == Use::PageAlone => page_origin(conn, lead)?.as_ref().map(page_key),
+        1 => None,
+        _ => key_of(conn, &members)?,
+    };
+    let Some(key) = key else {
+        return Ok(vec![]);
+    };
+    let (mut speaking, mut removed) = (vec![], vec![]);
+    for member in &members {
+        match feed_of(conn, *member)? {
+            Some(feed) if is_followed(conn, feed)? => speaking.push(*member),
+            _ => removed.push(*member),
+        }
     }
+    if speaking.is_empty() || is_saved {
+        speaking.extend(removed);
+    }
+    let mut commenters = vec![];
+    for member in speaking {
+        if let Some(site) = feed_origin(conn, member)?
+            && has_owner(&site)
+            && !is_on_site(&key, &site)
+            // One that leads elsewhere, or may by now, speaks about another page than the one shown.
+            && (members.len() == 1 || !place_of(conn, member)?.is_waiting)
+            && !has_left_its_page(conn, member)?
+        {
+            commenters.push((member, site));
+        }
+        if commenters.len() == MAX_COMMENTERS {
+            break;
+        }
+    }
+    Ok(commenters)
 }
 
 /// The place of an article in the list of `choose`. What the feed says about its site or its page
 /// never counts, only who answered.
 fn rank(conn: &Connection, article: Uuid, key: &str) -> rusqlite::Result<u8> {
-    let has_page = page_address(conn, article)?.is_some_and(|address| is_on_site(key, &address));
+    let has_page =
+        followed_page(conn, article)?.is_some_and(|(address, _)| is_on_site(key, &address));
     let origin = feed_origin(conn, article)?;
     let is_own = origin.as_ref().is_some_and(|site| is_on_site(key, site));
+    let is_excerpt = is_excerpt(conn, article)?;
+    Ok(match (is_own, has_page) {
+        (true, true) => 1,
+        (true, false) if !is_excerpt => 1,
+        (false, true) if has_words(conn, article)? && !keeps_sound(conn, article)? => PAGE,
+        (true, false) => 3,
+        (false, _) if origin.is_some_and(|site| is_service(&site, key)) => 4,
+        (false, _) => LEAD,
+    })
+}
+
+/// Whether the feed of an article gives no whole text.
+fn is_excerpt(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
     let is_excerpt = conn
         .prepare_cached(
             "SELECT is_excerpt FROM article_content WHERE article_id = ?1 AND source = ?2",
         )?
         .query_row(params![Id(article), ContentSource::Feed], |row| row.get(0))
-        .optional()?
-        .unwrap_or(true);
-    Ok(match (is_own, has_page) {
-        (true, true) => 1,
-        (true, false) if !is_excerpt => 1,
-        (false, true) => 2,
-        (true, false) => 3,
-        (false, false) if origin.is_some_and(|site| is_service(&site, key)) => 4,
-        (false, false) => LEAD,
-    })
+        .optional()?;
+    Ok(is_excerpt.unwrap_or(true))
 }
 
-/// The address of the page that an article is shown with. `None` when that was loaded for another link
-/// than the entry has now: the page then says nothing about where this one leads.
-pub(super) fn page_address(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<Url>> {
-    Ok(followed_page(conn, article)?.map(|(address, _)| address))
-}
-
+/// The page that tells where an article leads, and its address. `None` when that was loaded for another
+/// link than the entry has now, unless it is still shown: the article then stays in its story.
 fn followed_page(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<(Url, Metadata)>> {
-    if !shows_page(conn, article)? {
-        return Ok(None);
-    }
     let Some((loaded_for, page)) = metadata(conn, article, ContentSource::Page)? else {
         return Ok(None);
     };
+    // Asked last, because it takes longer.
+    let is_alone = || Shown::alone(conn, article).map(|shown| shown.how == Use::PageAlone);
+    // While an edit is saved, the link is still the old one, so the page may not be shown with it.
     // The links themselves, because that to a first page has no key. What a script shows for a
     // fragment is not the page that core loaded.
-    let followed = loaded_for.link();
-    let is_followed = match (&followed, link(conn, article)?) {
-        (Some(followed), Some(link)) => same_page(followed, &link) && !has_own_fragment(&link),
+    let is_followed = match (loaded_for.link(), link(conn, article)?) {
+        (Some(followed), Some(link)) if same_page(&followed, &link) => {
+            (!has_own_fragment(&link) || holds_saved_text(conn, article)?)
+                && (shows_page(conn, article)? || is_alone()?)
+        }
+        // The page of a saved article counts as loaded for each edit.
+        (Some(_), _) => leads_to_page(conn, article)? || is_alone()?,
         _ => false,
     };
     if !is_followed {
         return Ok(None);
     }
-    // An older version of the app did not store where a page came from.
-    let address = origin(conn, article, ContentSource::Page)?.or(followed);
-    Ok(address.map(|address| (address, page)))
+    Ok(page_origin(conn, article)?.map(|address| (address, page)))
 }
 
-/// Where the page of an article is, when that is not the site that its feed answered from. Asked only
-/// for an article that is shown with its page.
-pub(super) fn page_elsewhere(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<Url>> {
-    let address = match origin(conn, article, ContentSource::Page)? {
-        Some(address) => Some(address),
-        // An older version of the app did not store it.
-        None => {
-            let page = metadata(conn, article, ContentSource::Page)?;
-            page.and_then(|(loaded_for, _)| loaded_for.link())
-        }
+/// Whether a saved story of several feeds shows the text of this article: its page, its words with their
+/// sound, or a whole text that the site of the story gave in its feed. It would leave with the article.
+fn holds_saved_text(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
+    let lead = lead(conn, article)?;
+    Ok(members(conn, lead)?.len() > 1
+        && shown(conn, lead)? == article
+        && (text_length(conn, article, ContentSource::Page)? > 0
+            || keeps_sound(conn, article)?
+            || !is_excerpt(conn, article)?
+                && is_from_site(conn, article, &place_of(conn, article)?.key)?)
+        && is_saved(conn, article)?)
+}
+
+/// Whether an edit led an article away from the page that it is still shown with. Asks the links
+/// themselves, because the page of a saved article counts as loaded for each edit.
+fn has_left_its_page(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
+    let page = metadata(conn, article, ContentSource::Page)?;
+    let Some(followed) = page.and_then(|(loaded_for, _)| loaded_for.link()) else {
+        return Ok(false);
     };
-    let Some(address) = address else {
-        return Ok(None);
-    };
-    let is_own = is_from_site(conn, article, &page_key(&address))?;
-    Ok((!is_own).then_some(address))
+    let link = link(conn, article)?;
+    Ok(!link.is_some_and(|link| same_page(&followed, &link))
+        && Shown::alone(conn, article)?.how == Use::PageAlone)
+}
+
+/// Where the page of an article is, whether or not the entry leads there now.
+pub(super) fn page_origin(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<Url>> {
+    let stored = origin(conn, article, ContentSource::Page)?;
+    if stored.is_some() {
+        return Ok(stored);
+    }
+    // An older version of the app did not store it.
+    let page = metadata(conn, article, ContentSource::Page)?;
+    match page.and_then(|(loaded_for, _)| loaded_for.link()) {
+        None if leads_to_page(conn, article)? => link(conn, article),
+        followed => Ok(followed),
+    }
+}
+
+/// Whether the page of an article has enough words to take the place of a feed's text. Of the real pages
+/// tried, those with 7 words were "Loading…" and a menu, and the next had 41. As everywhere, fewer than
+/// `MIN_SENTENCE` are hardly a sentence. The text itself is not read, because it can be long.
+fn has_words(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
+    let page = metadata(conn, article, ContentSource::Page)?;
+    Ok(page.is_some_and(|(_, page)| page.word_count >= MIN_SENTENCE))
 }
 
 /// Whether an article may say that no page is loaded for its group. Any feed can say so, and a hostile
@@ -230,7 +489,7 @@ pub(super) fn may_forbid_pages(
 }
 
 /// Whether the feed's text of an article came from the site of the page with this key.
-fn is_from_site(conn: &Connection, article: Uuid, key: &str) -> rusqlite::Result<bool> {
+pub(super) fn is_from_site(conn: &Connection, article: Uuid, key: &str) -> rusqlite::Result<bool> {
     let origin = feed_origin(conn, article)?;
     Ok(origin.is_some_and(|origin| is_on_site(key, &origin)))
 }
@@ -374,6 +633,9 @@ pub(super) fn edited(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
     if !before.is_waiting && before.key == find_key(tx, article)? {
         return Ok(());
     }
+    if holds_saved_text(tx, article)? {
+        return Ok(());
+    }
     let place = Place {
         is_waiting: true,
         is_edited: true,
@@ -382,9 +644,32 @@ pub(super) fn edited(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
     place.write(tx, article)
 }
 
-/// The same for a new page. That is no edit, so an entry that was never edited stays so. One without a
-/// key whose feed was removed gets none any more: see `stay_alone`.
-pub(super) fn page_changed(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
+/// What `page_changed` has to know from before a new page is stored.
+pub(super) struct BeforePage {
+    /// Whether the entry had left its former page.
+    had_left: bool,
+    holds_saved_text: bool,
+}
+
+impl BeforePage {
+    pub fn of(conn: &Connection, article: Uuid) -> rusqlite::Result<BeforePage> {
+        Ok(BeforePage {
+            had_left: has_left_its_page(conn, article)?,
+            holds_saved_text: holds_saved_text(conn, article)?,
+        })
+    }
+}
+
+/// The same for a new page. That is no edit, so an entry that was never edited stays so, unless it had left
+/// its former page. One without a key whose feed was removed gets none any more: see `stay_alone`.
+pub(super) fn page_changed(
+    tx: &Transaction,
+    article: Uuid,
+    before: &BeforePage,
+) -> rusqlite::Result<()> {
+    if before.holds_saved_text {
+        return Ok(());
+    }
     let mut place = place_of(tx, article)?;
     if !place.is_waiting
         && place.key.is_empty()
@@ -394,16 +679,26 @@ pub(super) fn page_changed(tx: &Transaction, article: Uuid) -> rusqlite::Result<
         return Ok(());
     }
     place.is_waiting = true;
+    place.is_edited |= before.had_left;
     place.write(tx, article)
 }
 
 /// The link that the feed uses now for an article, which the newest item has.
 pub(super) fn link(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<Url>> {
-    let link = conn
-        .prepare_cached("SELECT link FROM item WHERE article_id = ?1 ORDER BY id DESC LIMIT 1")?
+    newest_address(
+        conn,
+        article,
+        "SELECT link FROM item WHERE article_id = ?1 ORDER BY id DESC LIMIT 1",
+    )
+}
+
+/// An address that `sql` finds for an article. A damaged one is missing.
+fn newest_address(conn: &Connection, article: Uuid, sql: &str) -> rusqlite::Result<Option<Url>> {
+    let address = conn
+        .prepare_cached(sql)?
         .query_row([Id(article)], |row| or_missing(row, 0))
         .optional()?;
-    Ok(link.flatten().map(|Link(link)| link))
+    Ok(address.flatten().map(|Link(address)| address))
 }
 
 /// Whether two links of an entry lead to the same place, so that an edit from one to the other moved
@@ -417,10 +712,11 @@ pub(super) fn is_same_link(a: &Option<Url>, b: &Option<Url>) -> bool {
 }
 
 /// Where an article leads: to its page, or as long as that is not loaded, where its link does. Empty
-/// when that is no story.
+/// when that is no story, or not the one that is shown.
 fn find_key(conn: &Connection, article: Uuid) -> rusqlite::Result<String> {
     let key = match page(conn, article)? {
         Some(page) => Some(page),
+        None if has_left_its_page(conn, article)? => None,
         None => link(conn, article)?.as_ref().and_then(story_key),
     };
     Ok(key.unwrap_or_default())
@@ -612,7 +908,7 @@ fn has_another(conn: &Connection, feed: Uuid, key: &str) -> rusqlite::Result<boo
 
 /// Joins the article of a feed with this key with those of other feeds. A feed that has several does
 /// not know which one the page is, such as a podcast whose episodes all have one link, so all of them
-/// stand alone.
+/// stand alone, but for the one whose text a saved story shows.
 fn settle(
     tx: &Transaction,
     feed: Uuid,
@@ -666,7 +962,9 @@ fn settle(
             .rev()
             .filter(|one| one.feed == feed && one.is_grouped)
         {
-            leave(tx, one.article, changed)?;
+            if !holds_saved_text(tx, one.article)? {
+                leave(tx, one.article, changed)?;
+            }
         }
         return Ok(());
     }
@@ -704,6 +1002,21 @@ pub(super) fn mend(tx: &Transaction, article: Uuid) -> rusqlite::Result<bool> {
     Ok(is_mended > 0)
 }
 
+/// What a saved one of these stories shows, for `choose`. That of `lead` comes first.
+fn saved_choice(
+    conn: &Connection,
+    lead: Uuid,
+    former: &BTreeSet<Uuid>,
+) -> rusqlite::Result<Option<Uuid>> {
+    let of_lead = former.get(&lead).into_iter();
+    for &story in of_lead.chain(former) {
+        if is_saved(conn, story)? {
+            return shown(conn, story).map(Some);
+        }
+    }
+    Ok(None)
+}
+
 /// Makes one group of several, each named by its lead.
 fn join(
     tx: &Transaction,
@@ -711,6 +1024,7 @@ fn join(
     former: &BTreeSet<Uuid>,
     changed: &mut BTreeSet<Uuid>,
 ) -> rusqlite::Result<()> {
+    let shown_now = saved_choice(tx, lead, former)?;
     tx.prepare_cached("UPDATE article SET lead_id = NULL WHERE id = ?1")?
         .execute([Id(lead)])?;
     for &other in former.iter().filter(|other| **other != lead) {
@@ -721,6 +1035,10 @@ fn join(
         .execute([Id(lead), Id(other)])?;
         hand_over(tx, other, lead)?;
         changed.insert(other);
+    }
+    if let Some(shown) = shown_now {
+        tx.prepare_cached("UPDATE article SET shown_id = nullif(?2, id) WHERE id = ?1")?
+            .execute([Id(lead), Id(shown)])?;
     }
     changed.insert(lead);
     Ok(())
@@ -788,12 +1106,14 @@ fn is_grouped(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
 /// Takes back what must not pass to a story of others. What the user saved stays saved.
 fn take_back(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
     states::reopen(tx, article)?;
+    positions::forget(tx, article)?;
     home::drop_picks(tx, article)
 }
 
 /// Moves all that the user did with an article to the one that stands for it now.
 fn hand_over(tx: &Transaction, from: Uuid, to: Uuid) -> rusqlite::Result<()> {
     states::hand_over(tx, from, to)?;
+    positions::hand_over(tx, from, to)?;
     home::move_picks(tx, from, to)
 }
 
@@ -812,8 +1132,13 @@ fn leave(tx: &Transaction, article: Uuid, changed: &mut BTreeSet<Uuid>) -> rusql
     let Some(&next) = group.get(1) else {
         return Ok(());
     };
-    tx.prepare_cached("UPDATE article SET lead_id = iif(id = ?2, NULL, ?2) WHERE lead_id = ?1")?
-        .execute([Id(old), Id(next)])?;
+    // The next one shows the same, or a saved story would lose it.
+    tx.prepare_cached(
+        "UPDATE article SET lead_id = iif(id = ?2, NULL, ?2),
+             shown_id = iif(id = ?2, (SELECT nullif(shown_id, ?2) FROM article WHERE id = ?1), NULL)
+         WHERE lead_id = ?1",
+    )?
+    .execute([Id(old), Id(next)])?;
     hand_over(tx, old, next)?;
     changed.insert(next);
     Ok(())

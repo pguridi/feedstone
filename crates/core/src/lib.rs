@@ -7,6 +7,7 @@ pub mod fetch;
 mod hash;
 pub mod home;
 pub mod images;
+pub mod media;
 pub mod opml;
 pub mod pipeline;
 pub mod search;

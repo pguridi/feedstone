@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::iter;
 
 use feed_rs::model::{Entry, Feed, FeedType, Link, LinkTarget, MediaObject, Person, Text};
 use feed_rs::parser::Builder;
@@ -10,9 +11,9 @@ use url::Url;
 
 use super::ending::drop_repeats;
 use super::excerpt::{Extent, ItemText, are_excerpts, leaves_out_pictures};
-use super::json::trim_json;
+use super::json::{JsonFile, TrimmedJson, trim_json};
 use super::trim::{MAX_AUTHORS_READ, NOT_AN_ADDRESS, Trimmed, join_surrogates, trim_xml};
-use super::{ParsedFeed, ParsedItem, Resolution, Source, SourceError};
+use super::{Audio, ParsedFeed, ParsedItem, Resolution, Source, SourceError};
 use crate::blocks::{Block, fit, plain_text};
 use crate::extract::convert::convert_html;
 use crate::extract::date::read_date;
@@ -37,6 +38,11 @@ const MAX_CONTENT: usize = 80_000_000;
 const FOR_TEXT: usize = MAX_CONTENT / 2;
 /// With less room than this, no content is read: it would take memory only to be left out.
 const MIN_ROOM: usize = 1_000;
+
+/// The longest time that an episode can have, in seconds: 7 days.
+const MAX_SECONDS: f64 = 604_800.0;
+/// How the names of files with sound end.
+const AUDIO_ENDS: [&str; 7] = ["mp3", "m4a", "aac", "ogg", "opus", "wav", "flac"];
 
 /// The services whose terms allow reading the feed but not the pages. Their publications can have a
 /// domain of their own, where only the feed tells who made it.
@@ -69,12 +75,16 @@ impl Source for FeedSource {
 
     fn parse(&self, response: &Response) -> Result<ParsedFeed, SourceError> {
         let body = response.body.trim_start_matches('\u{feff}').trim_start();
-        let (body, has_items, json_authors) = if body.starts_with('{') {
-            let (json, authors) = trim_json(body)?;
-            (json, false, authors)
+        let (body, has_items, json_authors, json_files) = if body.starts_with('{') {
+            let TrimmedJson {
+                json,
+                authors,
+                files,
+            } = trim_json(body)?;
+            (json, false, authors, files)
         } else {
             let Trimmed { xml, has_items } = trim_xml(body, response.final_url.as_str().len())?;
-            (xml, has_items, vec![])
+            (xml, has_items, vec![], vec![])
         };
         let url = &without_login(response.final_url.clone());
         let mut feed = Builder::new()
@@ -118,8 +128,10 @@ impl Source for FeedSource {
             feed: &feed,
         };
         let mut room = MAX_CONTENT;
-        let items = entries.into_iter();
-        let items = items.map(|entry| channel.item(entry, &mut room));
+        // `feed-rs` gives one entry for each item of JSON, in their order.
+        let files = json_files.into_iter().chain(iter::repeat_with(Vec::new));
+        let items = entries.into_iter().zip(files);
+        let items = items.map(|(entry, files)| channel.item(entry, &files, &mut room));
         let (mut items, parts, extents): (Vec<_>, Vec<_>, Vec<_>) = items.collect();
         let excerpts = are_excerpts(&extents);
         for (item, key) in items.iter_mut().zip(keys(parts)) {
@@ -159,8 +171,13 @@ impl Channel<'_> {
     /// An item, with what decides its key and whether it is an excerpt: the parts of the key, how
     /// much of the text it seems to have, and whether it has content besides a description. `room`
     /// is what the content of this and later items may take. Once it is used up, the others keep only
-    /// what is beside their content.
-    fn item(&self, entry: Entry, room: &mut usize) -> (ParsedItem, Vec<String>, (Extent, bool)) {
+    /// what is beside their content. `json_files` are its files when the feed is JSON.
+    fn item(
+        &self,
+        entry: Entry,
+        json_files: &[JsonFile],
+        room: &mut usize,
+    ) -> (ParsedItem, Vec<String>, (Extent, bool)) {
         let own_link = main_link(&entry.links, self.url);
         let link = own_link.clone().or_else(|| self.link_in_id(&entry.id));
         let page = link.as_ref().unwrap_or(self.url);
@@ -244,6 +261,7 @@ impl Channel<'_> {
             .find(|link| link.target == Some(LinkTarget::Comments))
             .and_then(|link| feed_link(self.url, &link.href))
             .filter(|link| !is_spelling_of(link, self.url));
+        let audio = self.audio(&entry, json_files);
         let raw_tags: Vec<_> = entry.categories.into_iter().map(|tag| tag.term).collect();
         if drop_repeats(&mut blocks, &metadata, link.as_ref(), &raw_tags) {
             metadata.word_count = count_words(&plain_text(&blocks));
@@ -262,8 +280,58 @@ impl Channel<'_> {
             lacks_pictures,
             discussion,
             points: None,
+            audio,
         };
         (item, key_parts, (extent, has_content))
+    }
+
+    /// The first file that says it is audio, or else the first that says nothing useful but has the
+    /// name of one.
+    fn audio(&self, entry: &Entry, json_files: &[JsonFile]) -> Option<Audio> {
+        let of_entry = || entry.media.iter().find_map(|media| media.duration);
+        let files = entry.media.iter().flat_map(|media| &media.content);
+        let files = files.filter_map(|file| {
+            Some(File {
+                link: file.url.as_ref()?.as_str(),
+                kind: file.content_type.as_ref().map(|kind| kind.as_str()),
+                seconds: file
+                    .duration
+                    .or_else(of_entry)
+                    .map(|time| time.as_secs_f64()),
+            })
+        });
+        let links = entry.links.iter();
+        let links = links.filter(|link| link.rel.as_deref() == Some("enclosure"));
+        let links = links.map(|link| File {
+            link: &link.href,
+            kind: link.media_type.as_deref(),
+            seconds: None,
+        });
+        let of_json = json_files.iter().filter_map(|file| {
+            Some(File {
+                link: file.url.0.as_deref()?,
+                kind: file.mime_type.0.as_deref(),
+                seconds: file
+                    .duration_in_seconds
+                    .0
+                    .as_ref()
+                    .and_then(|time| time.parse().ok()),
+            })
+        });
+        let files: Vec<_> = files.chain(links).chain(of_json).collect();
+        let find = |kind, is_wanted: fn(&Url) -> bool| {
+            let mut files = files.iter().filter(|file| file.kind() == kind);
+            files.find_map(|file| {
+                let audio = Audio {
+                    url: self.url.join(file.link).ok()?,
+                    seconds: file.seconds(),
+                };
+                audio
+                    .checked()
+                    .filter(|audio| is_wanted(&audio.url) && !is_spelling_of(&audio.url, self.url))
+            })
+        };
+        find(FileKind::Audio, |_| true).or_else(|| find(FileKind::Unknown, has_audio_name))
     }
 
     /// The address in an RSS item's `guid`, unless the feed says that it is none.
@@ -309,6 +377,48 @@ impl Channel<'_> {
             _ => None,
         }
     }
+}
+
+/// A file that belongs to an item.
+struct File<'a> {
+    link: &'a str,
+    kind: Option<&'a str>,
+    seconds: Option<f64>,
+}
+
+#[derive(PartialEq)]
+enum FileKind {
+    Audio,
+    Unknown,
+    Other,
+}
+
+impl File<'_> {
+    fn kind(&self) -> FileKind {
+        let kind = self.kind.unwrap_or_default().trim().to_ascii_lowercase();
+        match kind.split_once('/') {
+            Some(("audio", _)) => FileKind::Audio,
+            None | Some((_, "octet-stream")) => FileKind::Unknown,
+            _ => FileKind::Other,
+        }
+    }
+
+    /// How long it is, unless that cannot be.
+    fn seconds(&self) -> Option<u32> {
+        let seconds = self
+            .seconds
+            .filter(|time| (1.0..=MAX_SECONDS).contains(time));
+        seconds.map(|time| time as u32)
+    }
+}
+
+fn has_audio_name(url: &Url) -> bool {
+    let ending = url.path().rsplit_once('.').map(|(_, ending)| ending);
+    ending.is_some_and(|ending| {
+        AUDIO_ENDS
+            .iter()
+            .any(|end| ending.eq_ignore_ascii_case(end))
+    })
 }
 
 /// The first part of each item, with as many more as it takes to tell it from the others. An item

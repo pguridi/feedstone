@@ -7,10 +7,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-use common::{Folder, Setup, call, html, item, rss, until, xml};
-use feedstone_core::store::{FeedError, FetchState};
+use common::{Folder, Setup, call, html, item, options, rss, until, xml};
+use feedstone_core::store::{FeedError, FetchState, Store};
+use feedstone_desktop::{Options, icon_chosen};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::json;
+use tauri::{
+    App, WebviewWindow, WebviewWindowBuilder,
+    menu::MenuEvent,
+    test::{MockRuntime, mock_builder},
+};
 use wiremock::ResponseTemplate;
 
 #[test]
@@ -101,6 +107,84 @@ fn refreshes_asked_for_together_fetch_a_feed_once_at_a_time() {
     // The first one fetches. The others waited for it, and one of them may have asked too late.
     let fetched = setup.hits("/slow") - before;
     assert!((1..=2).contains(&fetched), "{fetched}");
+}
+
+fn app_with(options: Options) -> (App<MockRuntime>, WebviewWindow<MockRuntime>) {
+    let app = feedstone_desktop::build(mock_builder(), options).unwrap();
+    let window = WebviewWindowBuilder::new(&app, "main", Default::default());
+    let window = window.build().unwrap();
+    (app, window)
+}
+
+/// A script in the UI could ask without pause.
+#[test]
+fn a_second_click_at_once_starts_nothing() {
+    // So long that a slow computer changes nothing.
+    for (refresh_wait, count) in [(Duration::from_secs(3600), 1), (Duration::ZERO, 2)] {
+        let folder = Folder::new();
+        let options = Options {
+            refresh_wait,
+            ..options(&folder.0)
+        };
+        let (_app, window) = app_with(options);
+        let store = Store::open(&folder.0.join("feedstone.db")).unwrap();
+        // It is refused before anything is sent, and each time counts.
+        let link = "http://127.0.0.1:1/feed".parse().unwrap();
+        let feed = store.add_feed(&link, "", None).unwrap();
+        for _ in 0..2 {
+            assert_eq!(call(&window, "refresh", json!({})), Ok(json!(null)));
+        }
+        assert_eq!(store.fetch_state(feed).unwrap().failures, count);
+    }
+}
+
+/// Clicks in the window and in the menu of the icon count together.
+#[test]
+fn check_feeds_now_keeps_the_limit() {
+    let folder = Folder::new();
+    let options = Options {
+        refresh_wait: Duration::from_secs(3600),
+        ..options(&folder.0)
+    };
+    let (app, window) = app_with(options);
+    let store = Store::open(&folder.0.join("feedstone.db")).unwrap();
+    // It is refused before anything is sent, and each time counts.
+    let link = "http://127.0.0.1:1/feed".parse().unwrap();
+    let feed = store.add_feed(&link, "", None).unwrap();
+    let failures = || store.fetch_state(feed).unwrap().failures;
+    let id = "icon-refresh".into();
+    icon_chosen(app.handle(), MenuEvent { id });
+    until("the icon refreshes", || failures() == 1);
+    assert_eq!(call(&window, "refresh", json!({})), Ok(json!(null)));
+    assert_eq!(failures(), 1);
+}
+
+/// Otherwise "Try again" would answer that all is well, and nothing would have run.
+#[test]
+fn after_an_error_a_second_click_runs() {
+    let folder = Folder::new();
+    let options = Options {
+        refresh_wait: Duration::from_secs(3600),
+        ..options(&folder.0)
+    };
+    let (_app, window) = app_with(options);
+    let file = folder.0.join("feedstone.db");
+    let store = Store::open(&file).unwrap();
+    // It is refused before anything is sent, and each time counts.
+    let link = "http://127.0.0.1:1/feed".parse().unwrap();
+    let feed = store.add_feed(&link, "", None).unwrap();
+    // Opens the database. Otherwise that fails, before the click counts.
+    call(&window, "feeds", json!({})).unwrap();
+    let refresh = || call(&window, "refresh", json!({}));
+    let change = |sql: &str| {
+        let conn = rusqlite::Connection::open(&file).unwrap();
+        conn.execute_batch(sql).unwrap();
+    };
+    change("ALTER TABLE subscription RENAME TO away");
+    assert_eq!(refresh(), Err(json!("storage")));
+    change("ALTER TABLE away RENAME TO subscription");
+    assert_eq!(refresh(), Ok(json!(null)));
+    assert_eq!(store.fetch_state(feed).unwrap().failures, 1);
 }
 
 #[test]
@@ -225,16 +309,18 @@ fn a_dead_feed_waits_longer_each_time_also_when_only_it_is_due() {
     // It failed before any feed was reached, so it gets one early try.
     assert_eq!(minutes_left(&states(&setup)[0]), 5);
 
+    // Not its first failure any more: another one so soon would count as the same.
     let state = FetchState {
         next_at: None,
+        failures: 2,
         ..states(&setup)[0].clone()
     };
     setup.store().set_fetch_state(dead, &state).unwrap();
     let before = setup.hits("/alive");
     feedstone_desktop::start(setup.app.handle());
-    until("it fails again", || states(&setup)[0].failures == 2);
+    until("it fails again", || states(&setup)[0].failures == 3);
     until("the refresh ends", || {
-        minutes_left(&states(&setup)[0]) == 60
+        minutes_left(&states(&setup)[0]) == 120
     });
     // The other one was reached a moment ago, so nobody has to ask it whether this computer is online.
     assert_eq!(setup.hits("/alive"), before);

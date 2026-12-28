@@ -7,6 +7,7 @@ pub(crate) mod date;
 mod edges;
 pub mod metadata;
 mod nesting;
+pub(crate) mod own_words;
 mod paywall;
 mod scan;
 pub mod tags;

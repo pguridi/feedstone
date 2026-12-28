@@ -27,7 +27,7 @@ use crate::{
     api::{UpdateError, UpdateInfo},
     backend::{backend, lock},
     channel::Channel,
-    package,
+    login, package,
 };
 
 /// How often to look for an update.
@@ -227,7 +227,7 @@ impl Updates {
             let _no_write = store.as_ref().map(|store| store.hold());
             match restart {
                 Some(restart) => restart(),
-                None => handle.restart(),
+                None => restart_app(&handle),
             }
         };
         app.run_on_main_thread(end)
@@ -235,6 +235,15 @@ impl Updates {
         // No refresh may start in the moment that is left.
         std::future::pending().await
     }
+}
+
+/// Starts the app again, on the main thread, as `AppHandle::restart` does there. That one passes on all
+/// arguments, and an app that started without a window would come back without one.
+fn restart_app<R: Runtime>(app: &AppHandle<R>) -> ! {
+    let mut env = app.env();
+    env.args_os = login::to_be_seen(env.args_os);
+    app.cleanup_before_exit();
+    tauri::process::restart(&env)
 }
 
 impl From<FetchError> for UpdateError {

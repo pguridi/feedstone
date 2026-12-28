@@ -3,14 +3,14 @@
 use feedstone_core::settings::Language;
 use serde::Deserialize;
 use tauri::{
-    AppHandle, Builder, Emitter, Manager, Runtime,
+    AppHandle, Builder, Emitter, Runtime,
     menu::{
         AboutMetadata, Menu, MenuEvent, MenuItem, PredefinedMenuItem as Item, Submenu,
         WINDOW_SUBMENU_ID,
     },
 };
 
-use crate::{channel::Channel, texts, window::MAIN};
+use crate::{channel::Channel, texts, window};
 
 /// The ID of "Check for updates".
 const CHECK_UPDATES: &str = "check-updates";
@@ -67,10 +67,7 @@ pub fn chosen<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
     if event.id() != CHECK_UPDATES {
         return;
     }
-    if let Some(window) = app.get_webview_window(MAIN) {
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-    }
+    let _ = window::show(app);
     let _ = app.emit("check-updates-chosen", ());
 }
 

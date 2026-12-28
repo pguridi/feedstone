@@ -3,6 +3,8 @@ import { useTranslation } from "react-i18next";
 import type { Card, ListId } from "../api";
 import { useApi } from "../api/context";
 import { type Commands, makeCommands } from "../commands/commands";
+import { BACK, FORWARD } from "../player/mediaSession";
+import type { Player } from "../player/player";
 import { useUpdates } from "../updates/useUpdates";
 import { articleName } from "./name";
 import { type OpenList, type Screen, viewOf } from "./screens";
@@ -28,18 +30,23 @@ export function useHomeCommands(
   setScreen: (screen: Screen) => void,
   /** Loads again everything that a change of many articles shows in. Never rejects. */
   reload: (options?: { isStale: boolean }) => Promise<unknown>,
+  /** Null while there is nothing in its bar. */
+  player: Player | null,
 ): {
   commands: Commands;
   offerUndo: OfferUndo;
   /** Says when a change was not stored. */
   orSay: (stored: Promise<unknown>) => void;
   markAllDone: (list: ListId) => Promise<void>;
+  openOriginal: (articleId: string) => void;
 } {
   const api = useApi();
   const { t } = useTranslation();
   const updates = useUpdates();
   const { offerUndo, canUndo, undoLast, fail, tell } = useUndo();
   const orSay = (stored: Promise<unknown>) => void stored.catch(() => fail(t("home.not_stored")));
+  const openOriginal = (articleId: string) =>
+    void api.openOriginal(articleId).catch(() => fail(t("home.original_failed")));
   const [refreshing, setRefreshing] = useState(false);
   /** The lists that are being marked as done. */
   const [marking, setMarking] = useState<string[]>([]);
@@ -147,13 +154,16 @@ export function useHomeCommands(
     },
     original: {
       enabled: target !== null,
-      run: () => target && api.openOriginal(target.id).catch(() => fail(t("home.original_failed"))),
+      run: () => target && openOriginal(target.id),
     },
     show_more: {
       enabled: screen === "home" && articles.canShowMore,
       run: () => articles.showMore().catch(() => fail(t("home.more_failed"))),
     },
     refresh: { enabled: !refreshing, run: () => void refresh() },
+    play_pause: { enabled: player !== null, run: () => player?.toggle() },
+    skip_back: { enabled: player !== null, run: () => player?.skip(-BACK) },
+    skip_forward: { enabled: player !== null, run: () => player?.skip(FORWARD) },
     home,
     saved: go("saved"),
     search: go("search"),
@@ -167,5 +177,5 @@ export function useHomeCommands(
       },
     },
   });
-  return { commands, offerUndo, orSay, markAllDone };
+  return { commands, offerUndo, orSay, markAllDone, openOriginal };
 }

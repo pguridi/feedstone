@@ -3,11 +3,15 @@ import { Children, memo, type ReactNode, useMemo, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import type { ArticleSource, ArticleView } from "@/api";
 import { articleName } from "@/home/name";
+import { useMaybePlayer } from "@/player/context";
+import { PlayButton } from "@/player/PlayButton";
+import { episodeOf } from "@/player/tracks";
 import { type Reading, textStyle } from "./appearance";
 import { Blocks, OpenOriginal, spaced } from "./blocks/Blocks";
 import { visibleAddress } from "./blocks/address";
 import { type ArticleActions, ArticleContext, describeArticle, useArticle, useDirection } from "./blocks/context";
 import { OpenLink } from "./blocks/Inlines";
+import { Comment } from "./Comment";
 import { keepIds } from "./keepIds";
 import { OwnWords } from "./OwnWords";
 import { pageReasonKey } from "./reasons";
@@ -22,7 +26,8 @@ export function Article({ article: received, titleId, reading, actions }: Props)
   const [{ from, article }, setShown] = useState(() => ({ from: received, article: validArticle(received) }));
   if (from !== received) {
     const next = validArticle(received);
-    setShown({ from: received, article: { ...next, blocks: keepIds(article.blocks, next.blocks) } });
+    const comment = next.comment && { ...next.comment, blocks: keepIds(article.comment?.blocks ?? [], next.comment.blocks) };
+    setShown({ from: received, article: { ...next, comment, blocks: keepIds(article.blocks, next.blocks) } });
   }
   const context = useMemo(() => ({ ...describeArticle(article), ...actions }), [article, actions]);
   return (
@@ -34,6 +39,7 @@ export function Article({ article: received, titleId, reading, actions }: Props)
           style={textStyle(reading)}
           className="mx-auto wrap-anywhere"
         >
+          {article.comment && <Comment key={article.id} comment={article.comment} />}
           <Header article={article} titleId={titleId} />
           <Body article={article} />
           {article.isExcerpt && !article.pageError && (
@@ -65,6 +71,7 @@ const Header = memo(function Header({ article, titleId }: { article: ArticleView
       <h1 id={titleId} dir={useDirection({ Text: title || opening })} className={title ? "text-[1.75em] leading-[1.18] font-semibold text-balance" : "sr-only"}>
         {articleName(title || opening, t)}
       </h1>
+      <Episode article={article} />
       <div className="mt-4 space-y-1 font-sans text-[13px] leading-normal text-muted-foreground">
         <Facts>
           {authors.length > 0 && <span className="text-foreground"><Names names={authors} /></span>}
@@ -103,6 +110,18 @@ const Header = memo(function Header({ article, titleId }: { article: ArticleView
     </header>
   );
 });
+
+/** The button that plays the episode of the article. */
+function Episode({ article }: { article: ArticleView }) {
+  const player = useMaybePlayer();
+  const track = episodeOf(article);
+  if (!player || !track) return null;
+  return (
+    <OwnWords className="mt-4 font-sans">
+      <PlayButton player={player} track={track} position={article.episode?.position} />
+    </OwnWords>
+  );
+}
 
 /** Who has the article, and where people talk about it. Nothing when that is only the site above. */
 function Sources({ sources, site }: { sources: ArticleSource[]; site: string }) {

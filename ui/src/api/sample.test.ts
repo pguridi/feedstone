@@ -347,3 +347,47 @@ test("a discussion opens by its position and address", async () => {
   expect(views.some((view) => view.sources[0]!.discussion && view.sources[0]!.points === null)).toBe(true);
   expect(views.some((view) => view.sources[0]!.discussion === null)).toBe(true);
 });
+
+test("one article has an episode, which goes on where it was left", async () => {
+  const api = createSampleApi();
+  const views = await Promise.all(sampleArticles.map(({ id }) => api.openArticle(id, true)));
+  const [view, ...others] = views.filter(({ episode }) => episode);
+  expect(others).toEqual([]);
+  expect(view!.episode).toEqual({ hash: expect.stringMatching(/^[0-9a-f]{8}$/), seconds: 3723, position: 0 });
+  await api.savePosition(view!.id, 754.9);
+  expect((await api.openArticle(view!.id, false)).episode!.position).toBe(754);
+  await api.savePosition(view!.id, -3.5);
+  expect((await api.openArticle(view!.id, false)).episode!.position).toBe(0);
+  await api.savePosition(view!.id, 1e300);
+  expect((await api.openArticle(view!.id, false)).episode!.position).toBe(2 ** 32 - 1);
+  for (const seconds of [NaN, Infinity]) await expect(api.savePosition(view!.id, seconds)).rejects.toBe("unknown");
+  await expect(api.savePosition("none", 1)).rejects.toBe("not_found");
+  await expect(api.mediaProblem(view!.id, "episode", view!.episode!.hash)).resolves.toBeNull();
+});
+
+test("each source of a player has a number of its own", async () => {
+  const api = createSampleApi();
+  expect([await api.nextMediaLoad(), await api.nextMediaLoad()]).toEqual([1, 2]);
+});
+
+test("only files of sound and video can be played, each by its position", async () => {
+  const api = createSampleApi();
+  const views = await Promise.all(sampleArticles.map(({ id }) => api.openArticle(id, true)));
+  const media = views.filter((view) => view.media.length > 0);
+  // Videos of YouTube and links to a video are no files.
+  expect(media.map(({ title }) => title)).toEqual([
+    "Tauri plugins from scratch: a menu bar timer", "Episode 112: why local-first is hard to sync",
+  ]);
+  for (const { media: hashes } of media) expect(hashes).toEqual([expect.stringMatching(/^[0-9a-f]{8}$/)]);
+});
+
+test("the speed stays in its limits, and opening at login is remembered", async () => {
+  const api = createSampleApi();
+  const settings = await api.settings();
+  expect(settings).toMatchObject({ keep_running: true, playback_speed: 1 });
+  expect((await api.saveSettings({ ...settings, playback_speed: 9 })).playback_speed).toBe(3);
+  expect((await api.saveSettings({ ...settings, playback_speed: 0 })).playback_speed).toBe(0.5);
+  expect(await api.launchAtLogin()).toBe(false);
+  expect(await api.setLaunchAtLogin(true)).toBe(true);
+  expect(await api.launchAtLogin()).toBe(true);
+});

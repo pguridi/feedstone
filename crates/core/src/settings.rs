@@ -12,6 +12,8 @@ use serde_json::Value;
 pub const SIZE: (f64, f64) = (14.0, 26.0);
 pub const WIDTH: (f64, f64) = (48.0, 90.0);
 pub const SPACING: (f64, f64) = (1.3, 2.0);
+/// How slow and how fast episodes play.
+pub const SPEED: (f64, f64) = (0.5, 3.0);
 
 /// The most closed folders that are kept, and the most characters of the ID of one.
 const CLOSED: (usize, usize) = (10_000, 64);
@@ -37,6 +39,12 @@ pub struct Settings {
     /// The IDs of the folders that are closed in the tree, each once.
     #[serde(default)]
     pub closed_folders: Vec<String>,
+    /// Whether the app stays open without a window, to look for new articles.
+    #[serde(default = "keeps_running")]
+    pub keep_running: bool,
+    /// How fast episodes play.
+    #[serde(default = "usual_speed")]
+    pub playback_speed: f64,
 }
 
 impl Default for Settings {
@@ -50,8 +58,18 @@ impl Default for Settings {
             reading: vec![],
             interval: Interval::default(),
             closed_folders: vec![],
+            keep_running: keeps_running(),
+            playback_speed: usual_speed(),
         }
     }
+}
+
+fn keeps_running() -> bool {
+    true
+}
+
+fn usual_speed() -> f64 {
+    1.0
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -236,6 +254,8 @@ impl Settings {
                 .iter()
                 .filter_map(|id| id.as_str().map(str::to_owned))
                 .collect(),
+            keep_running: field(&stored, "keep_running", keeps_running()),
+            playback_speed: field(&stored, "playback_speed", usual_speed()),
         };
         settings.within_limits()
     }
@@ -252,6 +272,7 @@ impl Settings {
         limit(&mut self.reader.size, SIZE, default.size);
         limit(&mut self.reader.width, WIDTH, default.width);
         limit(&mut self.reader.spacing, SPACING, default.spacing);
+        limit(&mut self.playback_speed, SPEED, usual_speed());
         self.reading.sort_unstable();
         self.reading.dedup();
         let (most, longest) = CLOSED;

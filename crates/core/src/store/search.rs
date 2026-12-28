@@ -334,7 +334,7 @@ impl Matcher<'_> {
                 return Ok(false);
             };
             // Not when a group shows a page that its article alone would not, or not all of it.
-            let is_as_alone = shown.how == Use::Own && (members.len() == 1 || !article.full_page);
+            let is_as_alone = members.len() == 1 || (shown.how == Use::Own && !article.full_page);
             for (member, texts) in members.iter().zip(&mut fields.texts) {
                 if texts.len() < 2 {
                     continue;
@@ -623,6 +623,7 @@ mod tests {
                 lacks_pictures: false,
                 discussion: None,
                 points: None,
+                audio: None,
                 origin: None,
             });
             let saved = store.save_items(items.collect(), None).unwrap();

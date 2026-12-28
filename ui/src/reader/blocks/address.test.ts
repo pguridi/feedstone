@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { visibleAddress } from "./address";
+import { mediaAddress, visibleAddress } from "./address";
 
 test.each([
   ["https://docs.example/a?b#c", "docs.example"],
@@ -27,4 +27,8 @@ test.each([
   ["not an address", null],
 ])("%s shows %s", (url, expected) => {
   expect(visibleAddress(url)).toBe(expected);
+});
+
+test("an ID cannot change the address of a file", () => {
+  expect(mediaAddress(7, { articleId: "../a?b#c", item: 2, hash: "0000000a" })).toBe("feedstone-media://localhost/7/..%2Fa%3Fb%23c/2/0000000a");
 });

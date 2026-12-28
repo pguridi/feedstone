@@ -5,6 +5,7 @@ use std::{
     collections::HashSet,
     env, fs, io, mem,
     path::{Path, PathBuf},
+    process::Child,
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
@@ -18,9 +19,9 @@ use feedstone_desktop::{Dialogs, Options, Question, UpdateOptions};
 use jiff::{Timestamp, fmt::rfc2822, tz::TimeZone};
 use serde_json::{Value, json};
 use tauri::{
-    App, Listener, WebviewWindow, WebviewWindowBuilder,
+    App, Context, Listener, WebviewWindow, WebviewWindowBuilder,
     ipc::{CallbackFn, InvokeBody},
-    test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder},
+    test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder, mock_context, noop_assets},
     webview::InvokeRequest,
 };
 use url::Url;
@@ -41,6 +42,16 @@ impl Folder {
 impl Drop for Folder {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A process that ends with the test, also when the test fails.
+pub struct Killed(pub Child);
+
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 
@@ -96,7 +107,8 @@ impl Dialogs for Answers {
     }
 }
 
-/// An app that keeps its data in this folder, reaches no private address and opens no browser.
+/// An app that keeps its data in this folder, reaches no private address, opens no browser and cannot
+/// open at login. It refreshes on each click, however soon.
 pub fn options(folder: &Path) -> Options {
     Options {
         folder: Some(folder.to_owned()),
@@ -104,7 +116,25 @@ pub fn options(folder: &Path) -> Options {
         browser: Arc::new(|_: &Url| Ok(())),
         dialogs: Some(Arc::new(Answers::default())),
         updates: UpdateOptions::new(Fetcher::new(HashSet::new())),
+        login: None,
+        is_hidden: false,
+        refresh_wait: Duration::ZERO,
     }
+}
+
+/// The app as it is, but without its icon. While an app runs, a development build of Tauri on macOS
+/// gives the icon to the system, also when the runtime is a mock, and that fails outside the main
+/// thread.
+pub fn context_without_icon() -> Context<MockRuntime> {
+    let mut real = feedstone_desktop::context::<MockRuntime>();
+    let mut context = mock_context(noop_assets());
+    mem::swap(context.config_mut(), real.config_mut());
+    mem::swap(context.package_info_mut(), real.package_info_mut());
+    mem::swap(
+        context.runtime_authority_mut(),
+        real.runtime_authority_mut(),
+    );
+    context
 }
 
 /// The app with a local site and its own folder. `opened` holds what went to the browser.

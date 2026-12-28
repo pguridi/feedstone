@@ -66,13 +66,51 @@ missing: Missing | null,
  */
 sources: Array<ArticleSource>, blocks: Array<Block>, 
 /**
- * Each distinct address once. The UI opens a link by its position here.
+ * What a feed says itself about this text of another site.
+ */
+comment: Comment | null, 
+/**
+ * Each distinct address once, also those of the comment. The UI opens a link by its position here.
  */
 links: Array<string>, 
 /**
- * Each distinct address once. The UI loads an image by its position here.
+ * The same for images. The UI loads one by its position here.
  */
-images: Array<string>, };
+images: Array<string>, 
+/**
+ * The episode of a podcast. Its address stays in Rust, because it may hold a token.
+ */
+episode: Episode | null, 
+/**
+ * The hashes of the addresses of the blocks `Audio` and `Video` with a file, in their order and
+ * also inside other blocks, those of the comment last. The UI plays one by its position here.
+ */
+media: Array<string>, };
+
+export type Comment = { 
+/**
+ * The name of the feed, which can call itself anything.
+ */
+feed: string, 
+/**
+ * The host that answered with the feed, with the owner on a shared one, such as `medium.com/@ana`.
+ * `null` for a feed that the user marked as private, or one at home.
+ */
+host: string | null, language: string | null, blocks: Array<Block>, };
+
+export type Episode = { 
+/**
+ * That of its address, with 8 hex digits. It changes when the address does.
+ */
+hash: string, 
+/**
+ * How long the feed says that it is.
+ */
+seconds: number | null, 
+/**
+ * How many seconds of it the user heard.
+ */
+position: number, };
 
 export type Missing = "article" | "update" | "pictures" | "page";
 
@@ -178,13 +216,21 @@ interval: Interval,
 /**
  * The IDs of the folders that are closed in the tree, each once.
  */
-closed_folders: Array<string>, };
+closed_folders: Array<string>, 
+/**
+ * Whether the app stays open without a window, to look for new articles.
+ */
+keep_running: boolean, 
+/**
+ * How fast episodes play.
+ */
+playback_speed: number, };
 
 export type Interval = "automatic" | "m15" | "m30" | "h1" | "h3" | "h12" | "h24";
 
 export type ReadingLanguage = "en" | "es" | "pt";
 
-export type ErrorCode = "not_a_feed" | "invalid_link" | "blocked_address" | "not_found" | "network" | "timeout" | "too_large" | "refused" | "server" | "storage" | "too_new" | "not_opml" | "not_allowed" | "too_soon" | "unknown";
+export type ErrorCode = "not_a_feed" | "invalid_link" | "blocked_address" | "not_found" | "network" | "timeout" | "too_large" | "refused" | "server" | "storage" | "too_new" | "not_opml" | "not_allowed" | "too_soon" | "no_ranges" | "not_media" | "changed" | "unknown";
 
 export type UpdateInfo = { version: string, channel: "stable" | "dev" | "local", 
 /**
@@ -202,7 +248,7 @@ export type Block = {
  */
 id: number, kind: BlockKind, };
 
-export type BlockKind = { "Paragraph": { text: Array<Inline>, } } | { "Heading": { level: number, text: Array<Inline>, } } | { "List": { ordered: boolean, items: Array<Array<Block>>, } } | { "Quote": { blocks: Array<Block>, } } | { "Code": { language: string | null, text: string, } } | { "Image": { src: string, alt: string, caption: Array<Inline>, } } | { "Table": { rows: Array<Array<Cell>>, } } | "Divider" | { "Collapsible": { summary: Array<Inline>, blocks: Array<Block>, } } | { "Video": { src: VideoRef, } } | { "Audio": { src: string, } };
+export type BlockKind = { "Paragraph": { text: Array<Inline>, } } | { "Heading": { level: number, text: Array<Inline>, } } | { "List": { ordered: boolean, items: Array<Array<Block>>, } } | { "Quote": { blocks: Array<Block>, } } | { "Code": { language: string | null, text: string, } } | { "Image": { src: string, alt: string, caption: Array<Inline>, } } | { "Table": { rows: Array<Array<Cell>>, } } | "Divider" | { "Collapsible": { summary: Array<Inline>, blocks: Array<Block>, } } | { "Video": { src: VideoRef, } } | { "Audio": Record<string, never> };
 
 export type Cell = { header: boolean, text: Array<Inline>, };
 
@@ -215,3 +261,4 @@ export const readerLimits = {
   width: [48, 90],
   spacing: [1.3, 2],
 } as const;
+export const speedLimits = [0.5, 3] as const;

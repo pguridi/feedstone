@@ -15,21 +15,28 @@ use crate::{
         ListPage, Page, Podcast, SearchPage, StarterTopic, TreeNode, Unread, UpdateError,
         UpdateInfo,
     },
-    backend::{backend, local_day, parse_id, parse_list, parse_optional_id},
-    menu, moving,
-    refresh::Which,
+    backend::{Connection, backend, local_day, parse_id, parse_list, parse_optional_id},
+    changes,
+    login::AtLogin,
+    media, moving, tray,
     updates::Updates,
+    window,
 };
 
 type Answer<T> = Result<T, ErrorCode>;
 
 #[tauri::command(async)]
 pub fn home<R: Runtime>(app: AppHandle<R>, cursor: Option<String>) -> Answer<Home> {
+    let cursor = parse_cursor(cursor)?;
+    // It can take long, and the user may close the window meanwhile.
+    let backend = backend(&app)?;
     let now = Timestamp::now();
-    let home = backend(&app)?
-        .store
-        .home(now, local_day(now), parse_cursor(cursor)?)?;
-    Ok(home.into())
+    if cursor.is_none() && !window::is_shown(&app) {
+        // The UI loads it again when the window is shown.
+        changes::tell(&app);
+        return Ok(backend.store.look_at_home(local_day(now))?.into());
+    }
+    Ok(backend.store.home(now, local_day(now), cursor)?.into())
 }
 
 #[tauri::command(async)]
@@ -38,6 +45,7 @@ pub fn saved<R: Runtime>(app: AppHandle<R>, cursor: Option<String>) -> Answer<Pa
     Ok(saved.into())
 }
 
+/// Only a click asks for this, so somebody sees it.
 #[tauri::command(async)]
 pub fn more_priority<R: Runtime>(app: AppHandle<R>) -> Answer<Home> {
     let now = Timestamp::now();
@@ -114,7 +122,7 @@ pub fn set_feed_important<R: Runtime>(
 
 #[tauri::command]
 pub async fn refresh<R: Runtime>(app: AppHandle<R>) -> Answer<()> {
-    backend(&app)?.refresh(Which::All).await
+    backend(&app)?.refresh_asked().await
 }
 
 #[tauri::command(async)]
@@ -132,12 +140,7 @@ pub fn save_settings<R: Runtime>(app: AppHandle<R>, settings: Settings) -> Answe
         // Each feed says how often it is checked.
         backend.changed();
     }
-    // The menu can only change on the main thread. They are saved, whatever happens to it.
-    let language = settings.language;
-    let handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        let _ = menu::translate(&handle, language);
-    });
+    crate::apply(&app, &settings);
     Ok(settings)
 }
 
@@ -349,4 +352,63 @@ pub fn done_all<R: Runtime>(
 pub fn undo_done_all<R: Runtime>(app: AppHandle<R>, at: String) -> Answer<()> {
     let at = at.parse().map_err(|_| ErrorCode::NotFound)?;
     backend(&app)?.change(|store| store.undo_done_all(at))
+}
+
+/// The player gives fractions of seconds. Below none it counts as none.
+#[tauri::command(async)]
+pub fn save_position<R: Runtime>(
+    app: AppHandle<R>,
+    article_id: String,
+    seconds: f64,
+) -> Answer<()> {
+    let article = parse_id(&article_id)?;
+    Ok(backend(&app)?.store.set_position(article, seconds as u32)?)
+}
+
+/// Why an episode, sound or video does not play.
+#[tauri::command(async)]
+pub fn media_problem(
+    connection: State<Connection>,
+    article_id: String,
+    item: String,
+    hash: String,
+) -> Answer<Option<ErrorCode>> {
+    media::problem(&connection.media, &article_id, &item, &hash)
+}
+
+/// For "Pause" in the menu of the icon.
+#[tauri::command(async)]
+pub fn set_playing<R: Runtime>(app: AppHandle<R>, playing: bool) {
+    tray::set_playing(&app, playing);
+}
+
+/// Whether the app opens when the user logs in. `not_allowed` where it cannot.
+#[tauri::command(async)]
+pub fn launch_at_login(login: State<AtLogin>) -> Answer<bool> {
+    login.is_on()
+}
+
+/// Answers with what is true afterwards.
+#[tauri::command(async)]
+pub fn set_launch_at_login(login: State<AtLogin>, on: bool) -> Answer<bool> {
+    login.set(on)
+}
+
+/// The UI counts with the numbers of JavaScript, which are exact only up to here.
+const MAX_LOAD: u64 = (1 << 53) - 1;
+
+/// The player closed the source with this number, and all before it.
+#[tauri::command(async)]
+pub fn close_media(connection: State<Connection>, load: u64) -> Answer<()> {
+    if load > MAX_LOAD {
+        return Err(ErrorCode::NotFound);
+    }
+    connection.media.close(load);
+    Ok(())
+}
+
+/// The number for a new source of a player. Only a number from here opens a file.
+#[tauri::command(async)]
+pub fn next_media_load(connection: State<Connection>) -> u64 {
+    connection.media.next_load()
 }

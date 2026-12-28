@@ -27,6 +27,13 @@ impl Store {
         self.load_home(tx, local_day, cursor, is_exhausted)
     }
 
+    /// The first page of Home as it is, for when nobody sees it: it gives away no places.
+    pub fn look_at_home(&self, local_day: Date) -> Result<Home, StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        self.load_home(tx, local_day, None, false)
+    }
+
     /// Adds up to 10 picks to the daily set. As the first call of a day it only starts the day.
     pub fn more_priority(&self, now: Timestamp, local_day: Date) -> Result<Home, StoreError> {
         let mut conn = self.conn();

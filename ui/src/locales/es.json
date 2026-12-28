@@ -20,6 +20,13 @@
     "fullScreen": "Pantalla completa",
     "closeWindow": "Cerrar ventana"
   },
+  "tray": {
+    "open": "Abrir {{name}}",
+    "refresh": "Buscar artículos nuevos",
+    "pause": "Pausar",
+    "restart": "Reiniciar para actualizar",
+    "quit": "Salir de {{name}}"
+  },
   "dialogs": {
     "pick": "Importar fuentes",
     "save": "Exportar fuentes",
@@ -70,7 +77,7 @@
     "choose_feeds": "Elegir fuentes",
     "loading": "Cargando tus artículos",
     "loading_more": "Cargando más artículos",
-    "error": "No se pudieron cargar tus artículos. Reintenta, o cierra feedstone y vuelve a abrirlo.",
+    "error": "No se pudieron cargar tus artículos. Reintenta, o sal de feedstone y vuelve a abrirlo.",
     "more_failed": "No se pudieron cargar más artículos",
     "try_again": "Reintentar",
     "failed_again": "Volvió a fallar.",
@@ -103,7 +110,7 @@
     "all_done_look": "La lista se volvió a cargar y todavía no se marcó nada. Revísala y luego marca todo como hecho.",
     "not_stored": "No se pudo guardar el cambio. Vuelve a intentarlo.",
     "undo_lost": "Esto ya no se puede deshacer.",
-    "refresh_failed": "No se pudo buscar artículos nuevos. Vuelve a intentarlo. Si sigue fallando, cierra feedstone y ábrelo de nuevo.",
+    "refresh_failed": "No se pudo buscar artículos nuevos. Vuelve a intentarlo. Si sigue fallando, sal de feedstone y ábrelo de nuevo.",
     "original_failed": "No se pudo abrir la página original.",
     "settings_failed": "No se pudieron cargar tus ajustes. Se usan los predeterminados."
   },
@@ -133,6 +140,9 @@
       "original": "Abrir página original",
       "show_more": "Mostrar más en Prioridad",
       "refresh": "Buscar artículos nuevos",
+      "play_pause": "Reproducir o pausar",
+      "skip_back": "Retroceder 15 segundos",
+      "skip_forward": "Avanzar 30 segundos",
       "home": "Ir a Inicio",
       "saved": "Ir a Guardados",
       "search": "Buscar",
@@ -160,6 +170,14 @@
     "points_only_other": "{{count, number}} puntos",
     "discussion_only": "Conversación",
     "points_many": "<source/>, {{count, number}} de puntos",
+    "comment": {
+      "from": "De <source/>",
+      "host": "Texto propio de la fuente, desde <host>{{host}}</host>",
+      "private": "Texto propio de la fuente, desde una fuente privada",
+      "end": "Fin del texto de la fuente",
+      "showAll": "Mostrar todo",
+      "showLess": "Mostrar menos"
+    },
     "code": "Código",
     "table": "Tabla",
     "imageMissing": "Imagen no disponible",
@@ -223,6 +241,37 @@
       }
     }
   },
+  "player": {
+    "title": "Reproductor",
+    "play": "Reproducir",
+    "pause": "Pausar",
+    "continue": "Continuar desde {{time}}",
+    "in_text": "Audio en el texto",
+    "in_text_number": "Audio {{number}} en el texto",
+    "audio_number": "Audio {{number}}",
+    "which": "{{label}}, {{sound}}",
+    "position": "Posición",
+    "speed": "Velocidad",
+    "speed_now": "Velocidad: {{speed}}×",
+    "times": "{{speed}}×",
+    "close": "Cerrar el reproductor",
+    "loading": "Cargando",
+    "error": {
+      "no_ranges": "El sitio no envía partes de un archivo, así que esto no se puede reproducir aquí.",
+      "not_media": "Este no es un archivo de audio o video que feedstone pueda reproducir.",
+      "too_large": "Este archivo es demasiado grande para reproducirlo aquí.",
+      "too_soon": "Ya se cargó mucho de este archivo. Más tarde volverá a funcionar.",
+      "not_found": "El archivo ya no está en su dirección.",
+      "network": "No se pudo contactar con el sitio. Revisa tu conexión a internet.",
+      "timeout": "El sitio tardó demasiado en responder.",
+      "refused": "El sitio no permite que feedstone reproduzca esto.",
+      "server": "El sitio tiene un problema propio. Reintenta más tarde.",
+      "blocked_address": "Esto lleva a una red privada, así que feedstone no lo reproduce.",
+      "storage": "No se pudieron leer tus artículos en esta computadora.",
+      "changed": "El archivo cambia una y otra vez en el sitio. Reintenta más tarde.",
+      "unknown": "No se pudo reproducir."
+    }
+  },
   "feeds": {
     "address": "Dirección, o el nombre de un podcast",
     "placeholder": "example.com",
@@ -245,7 +294,7 @@
     "removed_everywhere": "Se quitó {{title}} de todas sus carpetas. Tus artículos guardados siguen aquí.",
     "loading": "Cargando tus fuentes",
     "at_home": "Privada: está en tu propia red",
-    "load_failed": "No se pudieron cargar tus fuentes. Reintenta, o cierra feedstone y vuelve a abrirlo.",
+    "load_failed": "No se pudieron cargar tus fuentes. Reintenta, o sal de feedstone y vuelve a abrirlo.",
     "blocked": "Esta dirección está en tu propia computadora o red. feedstone la abre solo si lo permites, y solo para esta fuente.",
     "allow": "Permitir esta dirección",
     "not_allowable": "Esta dirección lleva a otra que está en tu propia computadora o red, y esa no se puede permitir desde aquí. Pega la dirección a la que lleva.",
@@ -337,7 +386,10 @@
       "not_opml": "Este archivo no es una lista de fuentes. Exporta tus fuentes desde la otra aplicación como OPML y elige ese archivo.",
       "not_allowed": "Este cambio no es posible, así que todo queda como estaba.",
       "too_soon": "Después de un no, feedstone espera unos segundos antes de volver a preguntar. Inténtalo de nuevo en un momento.",
-      "unknown": "Ocurrió algo inesperado. Vuelve a intentarlo, o cierra feedstone y ábrelo de nuevo."
+      "no_ranges": "El sitio no envía partes de un archivo, así que esto no se puede reproducir aquí. Ábrelo en tu navegador.",
+      "not_media": "Este no es un archivo de audio o video que feedstone pueda reproducir.",
+      "changed": "Esto cambió en el sitio mientras tanto. Abre el artículo de nuevo.",
+      "unknown": "Ocurrió algo inesperado. Vuelve a intentarlo, o sal de feedstone y ábrelo de nuevo."
     },
     "failing_errors": {
       "not_a_feed": "En esta dirección ya no hay una fuente. Quítala y vuelve a agregar el sitio.",
@@ -354,6 +406,9 @@
       "not_opml": "Este archivo no es una lista de fuentes. Exporta tus fuentes desde la otra aplicación como OPML y elige ese archivo.",
       "not_allowed": "Este cambio no es posible, así que todo queda como estaba.",
       "too_soon": "Después de un no, feedstone espera unos segundos antes de volver a preguntar. Inténtalo de nuevo en un momento.",
+      "no_ranges": "El sitio no envía partes de un archivo, así que esto no se puede reproducir aquí. Ábrelo en tu navegador.",
+      "not_media": "Este no es un archivo de audio o video que feedstone pueda reproducir.",
+      "changed": "Esto cambió en el sitio mientras tanto. Abre el artículo de nuevo.",
       "unknown": "La última revisión falló por un motivo inesperado. feedstone lo sigue intentando."
     }
   },
@@ -450,7 +505,16 @@
       "h12": "Cada 12 horas",
       "h24": "Cada 24 horas"
     },
-    "load_failed": "No se pudieron cargar tus ajustes. Reintenta, o cierra feedstone y vuelve a abrirlo."
+    "background": {
+      "title": "En segundo plano",
+      "keep_running": "Seguir en marcha al cerrar la ventana",
+      "keep_running_text": "Tus fuentes se mantienen al día y el sonido continúa. El icono de la barra de menús vuelve a mostrar la ventana.",
+      "login": "Abrir al iniciar sesión",
+      "login_text": "Se abre sin ventana, solo con el icono en la barra de menús. En Ajustes del Sistema también se puede desactivar, y feedstone no puede saberlo.",
+      "login_failed": "No se pudo cambiar. Inténtalo de nuevo o cámbialo en Ajustes del Sistema, en Ítems de inicio.",
+      "login_move": "feedstone no puede abrirse al iniciar sesión desde donde está ahora. Muévelo a la carpeta Aplicaciones, ábrelo desde allí e inténtalo de nuevo."
+    },
+    "load_failed": "No se pudieron cargar tus ajustes. Reintenta, o sal de feedstone y vuelve a abrirlo."
   },
   "updates": {
     "version": "Versión {{version}}.",
@@ -472,6 +536,10 @@
       "not_installed": "La actualización no se pudo instalar. Comprueba que feedstone está en la carpeta Aplicaciones y que puedes modificarla, e inténtalo de nuevo."
     }
   },
+  "preparing": {
+    "title": "Preparando tu biblioteca",
+    "text": "Después de una actualización puede tardar unos minutos. Tus artículos aparecen en cuanto termine."
+  },
   "too_new": {
     "title": "Esta versión es demasiado antigua para tus artículos",
     "text": "Los usó por última vez una versión más nueva de feedstone, así que esta no los toca. Instala la versión más reciente para continuar."
@@ -485,7 +553,7 @@
     "found_other": "{{count, number}} artículos encontrados",
     "found_many_more": "Se encontraron muchos artículos",
     "indexing": "Todavía se están preparando artículos anteriores, así que pueden faltar algunos.",
-    "failed": "La búsqueda no funcionó. Reintenta, o cierra feedstone y vuelve a abrirlo.",
+    "failed": "La búsqueda no funcionó. Reintenta, o sal de feedstone y vuelve a abrirlo.",
     "start": {
       "title": "Busca en tus artículos",
       "text": "Encuentra palabras en títulos y textos, y nombres de autores, fuentes y etiquetas. Incluye los artículos marcados como hechos."
