@@ -14,7 +14,7 @@ use feedstone_core::images::Images;
 use feedstone_core::pipeline::{Pace, PipelineError, Refresher, Which, load_full};
 use feedstone_core::settings::{Interval, Settings};
 use feedstone_core::sources::{FeedSource, ParsedFeed, Resolution, Source, SourceError, Sources};
-use feedstone_core::store::{FeedError, FetchState, Store, StoreError};
+use feedstone_core::store::{FeedError, FetchState, Saved, Store, StoreError};
 use jiff::civil::{Date, date};
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::params;
@@ -333,6 +333,183 @@ fn a_merge_keeps_the_order_at_the_top_level() {
 }
 
 const PRIVATE: &str = "https://a.example/feed?token=secret";
+
+#[test]
+fn a_merge_keeps_every_choice() {
+    let t = TestStore::new();
+    let old = add(&t, "http://a.example/feed");
+    t.store.set_feed_interval(old, Some(Interval::H24)).unwrap();
+    t.store.set_feed_private(old, true).unwrap();
+    t.store.set_feed_full_page(old, true).unwrap();
+    t.store.allow_host(old, "a.example", 80).unwrap();
+    let chosen = t.store.feed_options(old).unwrap();
+    let new = add(&t, "https://a.example/feed");
+    settle(&t, old, "https://a.example/feed");
+    assert_eq!(t.store.feed_options(new).unwrap(), chosen);
+}
+
+/// The feed that stays keeps its own choices, but nothing private is ever made public.
+#[test]
+fn a_merge_changes_no_choice_that_was_made() {
+    for (old_private, new_private) in [(true, false), (false, true), (false, false)] {
+        let t = TestStore::new();
+        let old = add(&t, "http://a.example/feed");
+        let new = add(&t, "https://a.example/feed");
+        for (feed, private, interval) in [
+            (old, old_private, Interval::H1),
+            (new, new_private, Interval::H3),
+        ] {
+            t.store.set_feed_private(feed, private).unwrap();
+            t.store.set_feed_interval(feed, Some(interval)).unwrap();
+        }
+        settle(&t, old, "https://a.example/feed");
+        let chosen = t.store.feed_options(new).unwrap();
+        assert_eq!(chosen.private, old_private || new_private);
+        assert_eq!(chosen.interval, Some(Interval::H3));
+    }
+}
+
+/// What Home shows: each title, and whether it was read.
+fn on_home(t: &TestStore) -> Vec<(String, bool)> {
+    let home = t.store.home(Timestamp::now(), TODAY, None).unwrap();
+    let all = home.priority.into_iter().chain(home.rest.items);
+    let mut shown: Vec<_> = all.map(|one| (one.title.unwrap(), one.read)).collect();
+    shown.sort();
+    shown
+}
+
+#[test]
+fn a_merge_keeps_what_was_read_done_and_saved() {
+    let t = TestStore::new();
+    let old = add(&t, "http://a.example/feed");
+    let new = add(&t, "https://a.example/feed");
+    // The same story with another key in the other feed.
+    let mut other_key = item(new, "by link");
+    other_key.item_key = "another".into();
+    t.created(other_key);
+    for key in ["read", "done", "saved", "new"] {
+        t.created(item(new, key));
+    }
+    for key in [
+        "read",
+        "done",
+        "saved",
+        "new",
+        "by link",
+        "gone, unread",
+        "gone, read",
+    ] {
+        let article = t.created(item(old, key));
+        match key {
+            "read" | "by link" | "gone, read" => t.store.mark_read(article).unwrap(),
+            "done" => t.store.set_done(article, true).unwrap(),
+            "saved" => t.store.set_saved(article, true).unwrap(),
+            _ => {}
+        }
+    }
+    settle(&t, old, "https://a.example/feed");
+    let expected = [
+        ("by link", true),
+        // The feed no longer lists these.
+        ("gone, read", true),
+        ("gone, unread", false),
+        ("new", false),
+        ("read", true),
+        ("saved", false),
+    ];
+    assert_eq!(
+        on_home(&t),
+        expected.map(|(title, read)| (title.to_owned(), read))
+    );
+    let home = t.store.home(Timestamp::now(), TODAY, None).unwrap();
+    let mut shown = home.priority.iter().chain(&home.rest.items);
+    let saved = shown.find(|one| one.title.as_deref() == Some("saved"));
+    assert!(saved.unwrap().saved);
+
+    // The next answer finds the articles that came along.
+    let again = t.store.save_item(item(new, "gone, read")).unwrap();
+    assert!(matches!(again, Saved::Unchanged(_)), "{again:?}");
+}
+
+/// Some feeds give one link to all their items, or use an ID again.
+#[test]
+fn a_merge_takes_no_other_story_for_the_same() {
+    let t = TestStore::new();
+    let old = add(&t, "http://a.example/feed");
+    let new = add(&t, "https://a.example/feed");
+    let story = |feed: Uuid, key: &str, title: &str, link: &str| {
+        let mut story = item(feed, title);
+        story.item_key = key.into();
+        story.link = Some(url(link));
+        t.created(story)
+    };
+    let shared = "https://a.example/changes";
+    let read = [
+        story(old, "1", "One link", shared),
+        story(old, "7", "First use of the ID", "https://a.example/first"),
+    ];
+    for article in read {
+        t.store.mark_read(article).unwrap();
+    }
+    story(new, "2", "Same link", shared);
+    story(new, "7", "Second use of the ID", "https://a.example/second");
+    settle(&t, old, "https://a.example/feed");
+    let expected = [
+        ("First use of the ID", true),
+        ("One link", true),
+        ("Same link", false),
+        ("Second use of the ID", false),
+    ];
+    assert_eq!(
+        on_home(&t),
+        expected.map(|(title, read)| (title.to_owned(), read))
+    );
+}
+
+/// An open list of folders knows a feed without a place by the ID of the feed.
+#[test]
+fn an_implicit_place_keeps_its_id() {
+    let id_of = |t: &TestStore, feed: Uuid| {
+        let sql = "SELECT id FROM folder_feed
+            WHERE feed_id = ?1 AND folder_id IS NULL AND deleted_at IS NULL";
+        let conn = t.sql();
+        let id = conn.query_row(sql, [feed.as_bytes()], |row| row.get::<_, [u8; 16]>(0));
+        Uuid::from_bytes(id.unwrap())
+    };
+    for case in ["none", "deleted", "used"] {
+        let t = TestStore::new();
+        let old = add(&t, "http://a.example/feed");
+        let new = add(&t, "https://a.example/feed");
+        place(&t, Some(folder(&t, "Folder")), old);
+        let sql = "INSERT INTO folder_feed
+                (id, folder_id, feed_id, position, updated_at, device_id, deleted_at)
+            SELECT ?1, ?2, ?1, '5', '2026-01-01T00:00:00.000000000Z', id, ?3 FROM device";
+        let elsewhere = folder(&t, "Elsewhere");
+        let deleted = (case == "deleted").then_some("2026-01-01T00:00:00.000000000Z");
+        if case == "used" {
+            // The one that goes is at the top level then, and the other one is not.
+            t.change("UPDATE folder_feed SET deleted_at = updated_at");
+        }
+        if case != "none" {
+            let values = params![new.as_bytes(), elsewhere.as_bytes(), deleted];
+            t.sql().execute(sql, values).unwrap();
+        }
+        settle(&t, old, "https://a.example/feed");
+        assert_eq!(id_of(&t, new) == new, case != "used", "{case}");
+        assert_eq!(places(&t, new).len(), 2, "{case}");
+    }
+}
+
+/// Also when a source gives it, or the feed answers from another host.
+#[test]
+fn the_site_is_never_an_old_address_of_the_feed() {
+    let t = TestStore::new();
+    let old = url("http://a.example/feed/?token=secret");
+    let feed = t.store.add_feed(&url(PRIVATE), "", Some(&old)).unwrap();
+    assert_eq!(t.info(feed).site, None);
+    t.store.fill_feed(feed, "Pier", Some(&old)).unwrap();
+    assert_eq!(t.info(feed).site, None);
+}
 
 /// A feed may go on to write the address that it had before.
 #[test]
@@ -899,8 +1076,12 @@ async fn being_offline_is_no_failure_of_a_feed() {
         run(&world.refresher(vec![]), Which::Due).await;
         let asked: usize = others.iter().map(|feed| world.asked(feed).len()).sum();
         assert_eq!(asked, 3);
-        let expected = if is_offline { (0, 5) } else { (1, 30) };
-        for feed in dead {
+        // The first one worked before, and gets one early try: the network may just have come back.
+        let expected = match is_offline {
+            true => [(0, 5), (0, 5)],
+            false => [(1, 5), (1, 30)],
+        };
+        for (feed, expected) in dead.into_iter().zip(expected) {
             let state = world.state(feed);
             assert_eq!((state.failures, due_in(&world.t, feed)), expected);
             assert_eq!(state.last_error, Some(FeedError::Network));
@@ -1593,6 +1774,315 @@ async fn a_redirect_to_the_other_spelling_settles_the_address() {
         assert_eq!(refresher.subscribe(&site, None).await.unwrap(), old);
         assert_eq!(followed(&world.t), [old]);
     }
+}
+
+// What a long or hindered refresh must not do
+
+/// Five rounds of feeds that work, then one of the others.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_host_does_not_starve_a_new_feed() {
+    let mut world = World::new();
+    let slow = world.feed(rss(&["Slow"]), 20).await;
+    for n in 0..32 {
+        world.follow_working(&slow.join(&format!("/{n}")).unwrap());
+    }
+    let new = world.feed(rss(&["New"]), 0).await;
+    world.follow(&new);
+    run(&world.refresher(vec![]), Which::Due).await;
+    let (slow, new) = (world.asked(&slow), world.asked(&new));
+    assert_eq!((slow.len(), new.len()), (32, 1));
+    let before = slow.iter().filter(|at| **at < new[0]).count();
+    assert_eq!(before, 20, "four of one host in each of five rounds");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_disk_downloads_nothing_again_each_minute() {
+    let mut world = World::new();
+    let feed = world.feed(rss(&["One"]), 0).await;
+    let id = world.follow_working(&feed);
+    let full = "CREATE TRIGGER full_1 BEFORE INSERT ON fetch_state
+            BEGIN SELECT RAISE(FAIL, 'full'); END;
+        CREATE TRIGGER full_2 BEFORE INSERT ON item
+            BEGIN SELECT RAISE(FAIL, 'full'); END;";
+    world.t.sql().execute_batch(full).unwrap();
+    let refresher = world.refresher(vec![]);
+    assert!(run(&refresher, Which::Due).await);
+    for _ in 0..3 {
+        assert!(!run(&refresher, Which::Due).await);
+    }
+    assert_eq!(world.asked(&feed).len(), 1);
+    assert!(world.state(id).next_at.unwrap() < Timestamp::now());
+    // The user may always ask.
+    run(&refresher, Which::All).await;
+    assert_eq!(world.asked(&feed).len(), 2);
+}
+
+/// Plans the next check in so many minutes.
+fn plan(world: &World, feed: Uuid, wait: i64) {
+    change(&world.t, feed, |state| {
+        state.next_at = Some(Timestamp::now() + minutes(wait));
+    });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_healthy_feed_is_not_asked_for_each_dead_one() {
+    let mut world = World::new();
+    let healthy = world.feed(rss(&["One"]), 0).await;
+    let id = world.follow_working(&healthy);
+    plan(&world, id, 20);
+    let mut dead = vec![];
+    for _ in 0..4 {
+        let feed = world.server(|_| broken()).await;
+        let id = world.follow(&feed);
+        change(&world.t, id, |state| {
+            state.last_error = Some(FeedError::Network);
+            state.failures = 1;
+        });
+        plan(&world, id, 20);
+        dead.push(id);
+    }
+    let refresher = world.refresher(vec![]);
+    for id in dead {
+        plan(&world, id, -1);
+        run(&refresher, Which::Due).await;
+        assert_eq!(world.state(id).failures, 2, "this computer is online");
+    }
+    assert_eq!(world.asked(&healthy).len(), 1);
+}
+
+/// After waking, the first feeds may be asked before the network is back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failure_before_the_first_answer_is_tried_again_soon_but_once() {
+    let mut world = World::new();
+    let early = world.server(|_| broken()).await;
+    let early = world.follow_working(&early);
+    let late = world.feed(rss(&["One"]), 1500).await;
+    let late = world.follow_working(&late);
+    run(&world.refresher(vec![]), Which::Due).await;
+    assert_eq!(
+        (world.state(early).failures, due_in(&world.t, early)),
+        (1, 5)
+    );
+    for feed in [early, late] {
+        plan(&world, feed, -1);
+    }
+    run(&world.refresher(vec![]), Which::Due).await;
+    assert_eq!(
+        (world.state(early).failures, due_in(&world.t, early)),
+        (2, 60)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_state_keeps_no_feed_from_being_asked() {
+    for column in ["next_at", "paused_until"] {
+        let mut world = World::new();
+        let feed = world.feed(rss(&["One"]), 0).await;
+        let id = world.follow_working(&feed);
+        world
+            .t
+            .change(&format!("UPDATE fetch_state SET {column} = 'x'"));
+        let refresher = world.refresher(vec![]);
+        run(&refresher, Which::Due).await;
+        assert_eq!(world.asked(&feed).len(), 1, "{column}");
+        assert_eq!(world.titles(), ["One"]);
+        assert_eq!(due_in(&world.t, id), 30, "the state is whole again");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clock_that_was_ahead_silences_a_feed_for_one_interval_at_most() {
+    let world = World::new();
+    let feed = world.follow_working(&url("https://a.example/feed"));
+    let own = world.follow_working(&url("https://b.example/feed"));
+    world
+        .store
+        .set_feed_interval(own, Some(Interval::H3))
+        .unwrap();
+    for feed in [feed, own] {
+        plan(&world, feed, 20 * 60);
+    }
+    run(&world.refresher(vec![]), Which::Due).await;
+    assert_eq!((due_in(&world.t, feed), due_in(&world.t, own)), (30, 180));
+}
+
+fn busy() -> ResponseTemplate {
+    status(429).insert_header("retry-after", "3600")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_that_asks_for_a_pause_gets_no_more_automatic_requests() {
+    let mut world = World::new();
+    let host = world
+        .server(|_| busy().set_delay(Duration::from_millis(50)))
+        .await;
+    let mut feeds = vec![];
+    for n in 0..20 {
+        feeds.push(world.follow_working(&host.join(&format!("/{n}")).unwrap()));
+    }
+    let other = world.feed(rss(&["Other"]), 0).await;
+    world.follow_working(&other);
+    let refresher = world.refresher(vec![]);
+    run(&refresher, Which::Due).await;
+    // Two run at a time.
+    assert_eq!(world.asked(&host).len(), 2);
+    assert_eq!(world.asked(&other).len(), 1);
+    let failed = feeds.iter().filter(|id| world.state(**id).failures > 0);
+    assert_eq!(failed.count(), 2, "those that were not asked did not fail");
+    // The user may ask for all that have no pause of their own.
+    run(&refresher, Which::All).await;
+    assert_eq!(world.asked(&host).len(), 20);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_source_is_asked_for_no_more_after_a_pause() {
+    for which in [Which::Due, Which::All] {
+        let mut world = World::new();
+        let feed = [world.feed(rss(&["One"]), 0).await];
+        let api = world.server(|_| busy()).await;
+        let source = Test {
+            more: vec![api.clone(); 30],
+            ..Test::of(&feed)
+        };
+        world.follow_working(&feed[0]);
+        run(&world.refresher(vec![source]), which).await;
+        assert_eq!(world.asked(&api).len(), 1);
+        assert_eq!(world.titles(), ["One"]);
+    }
+}
+
+/// Seven feeds, for six places: if they kept theirs, none could ask for more, and nothing would ever
+/// be refreshed again.
+#[tokio::test(flavor = "multi_thread")]
+async fn asking_for_more_takes_no_place_from_the_round() {
+    let mut world = World::new();
+    let mut feeds = vec![];
+    for _ in 0..7 {
+        let feed = world.feed(rss(&["One"]), 50).await;
+        world.follow_working(&feed);
+        feeds.push(feed);
+    }
+    let api = world.server(|_| status(200).set_body_string("1")).await;
+    let source = Test {
+        more: vec![api.clone()],
+        ..Test::of(&feeds)
+    };
+    let refresh = spawn(&world.refresher(vec![source]), Which::Due);
+    let ended = timeout(Duration::from_secs(10), refresh).await;
+    assert!(ended.expect("it ends").unwrap());
+    assert_eq!(world.asked(&api).len(), 7);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_feed_that_worked_before_being_offline_still_goes_first() {
+    let mut world = World::new();
+    let mut new = vec![];
+    for _ in 0..3 {
+        let feed = world.feed(rss(&["New"]), 0).await;
+        world.follow(&feed);
+        new.push(feed);
+    }
+    let feed = world.feed(rss(&["One"]), 100).await;
+    let id = world.follow_working(&feed);
+    // As it is left after a refresh without a network.
+    change(&world.t, id, |state| {
+        state.last_error = Some(FeedError::Network)
+    });
+    run(&world.refresher(vec![]), Which::Due).await;
+    let first = world.asked(&feed)[0];
+    assert!(new.iter().all(|new| world.asked(new)[0] > first));
+}
+
+/// Both find this computer offline. Each takes back its own failure, not that of the other.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failure_is_taken_back_by_the_refresh_that_asked_last() {
+    let mut world = World::new();
+    world.limit = Some(Duration::from_millis(300));
+    let mut feeds = vec![];
+    for _ in 0..13 {
+        let feed = world.silent();
+        feeds.push(world.follow(&feed));
+    }
+    let refresher = world.refresher(vec![]);
+    let first = spawn(&refresher, Which::Due);
+    until(|| refresher.try_start().is_none()).await;
+    let second = spawn(&refresher, Which::All);
+    assert!(first.await.unwrap() && second.await.unwrap());
+    let failures: Vec<_> = feeds.iter().map(|id| world.state(*id).failures).collect();
+    // The first one asked twelve of them.
+    assert_eq!(failures.iter().sum::<u32>(), 12, "{failures:?}");
+}
+
+/// Whoever is next may give up before it learns that it is.
+#[tokio::test]
+async fn whoever_leaves_the_queue_lets_the_next_one_start() {
+    let pace = Pace::new();
+    let link = url("https://a.example/");
+    let first = pace.turn(&link, None).await;
+    let _second = pace.turn(&link, None).await;
+    let mut third = Box::pin(pace.turn(&link, None));
+    let mut fourth = Box::pin(pace.turn(&link, None));
+    assert!(waits(&mut third).await);
+    assert!(waits(&mut fourth).await);
+    drop(first);
+    // It looks, and sees that the third one goes before it.
+    let leaves = async {
+        sleep(Duration::from_millis(20)).await;
+        drop(third);
+    };
+    let (started, ()) = tokio::join!(timeout(Duration::from_secs(2), fourth), leaves);
+    assert!(started.is_ok());
+}
+
+/// The state of the feed that stays, so that its next check can be answered with "not modified".
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_merge_the_state_is_that_of_the_feed_that_stays() {
+    let mut world = World::new();
+    let site = world
+        .server(|path| match path {
+            "/feed" => redirect("/feed/"),
+            _ => ok(&rss(&["One"])).insert_header("etag", "\"1\""),
+        })
+        .await;
+    let old = world.follow_working(&site);
+    let new = world.follow(&site.join("/feed/").unwrap());
+    // A feed without dates keeps what was measured.
+    change(&world.t, new, |state| {
+        state.next_at = Some(Timestamp::now() + minutes(60));
+        state.interval = Some(Duration::from_mins(90));
+        state.etag = Some("\"0\"".into());
+    });
+    run(&world.refresher(vec![]), Which::Due).await;
+    assert_eq!(followed(&world.t), [new]);
+    let state = world.state(new);
+    assert_eq!(state.etag.as_deref(), Some("\"1\""));
+    assert_eq!(state.interval, Some(Duration::from_mins(90)));
+    assert!(world.state(old).etag.is_none());
+}
+
+/// Removed before the site moved, and added again by the same link.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_feed_that_is_added_again_by_its_old_link_is_the_same_feed() {
+    let mut world = World::new();
+    let site = world
+        .server(|path| match path {
+            "/feed" => redirect("/feed/"),
+            _ => ok(&rss(&["One"])),
+        })
+        .await;
+    let new = site.join("/feed/").unwrap();
+    let id = world.refresher(vec![]).subscribe(&new, None).await.unwrap();
+    let article = world.store.latest(10).unwrap()[0].id;
+    world.store.set_done(article, true).unwrap();
+    let sql = "UPDATE feed SET url = ?1";
+    world.t.sql().execute(sql, [site.as_str()]).unwrap();
+    world.store.remove_feed(id).unwrap();
+
+    let added = world.refresher(vec![]).subscribe(&site, None).await;
+    assert_eq!(added.unwrap(), id);
+    assert_eq!(address(&world.t, id), new.as_str());
+    let home = world.store.home(Timestamp::now(), TODAY, None).unwrap();
+    assert!(home.priority.is_empty() && home.rest.items.is_empty());
 }
 
 // A feed whose content takes too much memory

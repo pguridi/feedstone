@@ -11,8 +11,7 @@ use crate::fetch::is_web;
 
 impl Store {
     /// The feed answered from another spelling of its address. Gives the feed that has it now: this
-    /// one, or one that the user follows too, which keeps its choices and gets the places of this
-    /// one, its importance, and its name when it has none.
+    /// one, or one that the user follows too, which gets all that this one has: see `merge`.
     pub fn settle_address(&self, id: Uuid, answered: &Url) -> Result<Uuid, StoreError> {
         let mut conn = self.conn();
         // Nearly every feed answers from its own address, so this is asked before a transaction.
@@ -49,6 +48,18 @@ impl Store {
         tx.commit()?;
         Ok(settled)
     }
+
+    /// The address to subscribe to when a link was answered from this one. The other spelling, unless
+    /// only the link itself is known: then that feed is taken, and its address settled afterwards.
+    pub(crate) fn address_to_add(&self, link: &Url, answered: &Url) -> Result<Url, StoreError> {
+        let Some(other) = other_spelling(link, answered) else {
+            return Ok(link.clone());
+        };
+        let conn = self.conn();
+        let mut known = conn.prepare_cached("SELECT 1 FROM feed WHERE url = ?1")?;
+        let is_old = !known.exists([other.as_str()])? && known.exists([link.as_str()])?;
+        Ok(if is_old { link.clone() } else { other })
+    }
 }
 
 /// The address that a feed should have after this answer, when that is another one.
@@ -60,7 +71,7 @@ fn spelling(conn: &Connection, feed: Uuid, answered: &Url) -> Result<Option<Url>
 /// The address that answered, with the login of the feed's own, when it is another spelling of it:
 /// they may differ in one last slash, and by https in place of http, with their usual ports. The
 /// site itself redirected from one to the other, so both are the same feed.
-pub(crate) fn other_spelling(feed: &Url, answered: &Url) -> Option<Url> {
+fn other_spelling(feed: &Url, answered: &Url) -> Option<Url> {
     let is_less_safe = (feed.scheme(), answered.scheme()) == ("https", "http");
     if !is_spelling_of(answered, feed) || is_less_safe || feed.fragment() != answered.fragment() {
         return None;
@@ -110,22 +121,25 @@ fn swap_addresses(tx: &Transaction, feed: Uuid, other: Uuid) -> rusqlite::Result
     Ok(())
 }
 
-/// Gives `other` what `feed` has, and unsubscribes from `feed`. Its articles stay, as after a
-/// removal.
+/// Gives `other` what `feed` has, and unsubscribes from `feed`. What was chosen for `other` stays.
+/// What never was comes from `feed`, and one of the two is enough for "important", "private" and
+/// "full page".
 fn merge(tx: &Transaction, feed: Uuid, other: Uuid) -> Result<(), StoreError> {
     let now = Time(Timestamp::now());
-    let is_named = tx.execute(
-        "UPDATE subscription SET
-             name = old.name, updated_at = ?3, device_id = (SELECT id FROM device)
-         FROM (SELECT name FROM subscription WHERE feed_id = ?1) AS old
-         WHERE feed_id = ?2 AND subscription.name IS NULL AND old.name IS NOT NULL",
-        params![Id(feed), Id(other), now],
-    )? > 0;
+    // With two values, `max` and `min` are null when one of them is. Without `added_at`, a feed is
+    // from before that was stored.
     tx.execute(
-        "UPDATE subscription SET
-             important = 1, updated_at = ?3, device_id = (SELECT id FROM device)
-         WHERE feed_id = ?2 AND NOT important
-             AND (SELECT important FROM subscription WHERE feed_id = ?1)",
+        "UPDATE subscription AS new SET
+             name = coalesce(new.name, old.name),
+             check_interval = coalesce(new.check_interval, old.check_interval),
+             private = coalesce(max(new.private, old.private), new.private, old.private),
+             full_page = max(new.full_page, old.full_page),
+             important = max(new.important, old.important),
+             added_at = min(new.added_at, old.added_at),
+             updated_at = ?3,
+             device_id = (SELECT id FROM device)
+         FROM (SELECT * FROM subscription WHERE feed_id = ?1) AS old
+         WHERE new.feed_id = ?2",
         params![Id(feed), Id(other), now],
     )?;
     // It is on the same host, so without the permission it could not be reached at all.
@@ -135,14 +149,65 @@ fn merge(tx: &Transaction, feed: Uuid, other: Uuid) -> Result<(), StoreError> {
         params![Id(feed), Id(other)],
     )?;
     move_places(tx, feed, other, &now)?;
+    move_articles(tx, feed, other, &now)?;
     tx.execute(
         "UPDATE subscription SET
              deleted_at = ?2, updated_at = ?2, device_id = (SELECT id FROM device)
          WHERE feed_id = ?1",
         params![Id(feed), now],
     )?;
-    if is_named {
-        search::renamed(tx, other)?;
+    search::renamed(tx, other)?;
+    Ok(())
+}
+
+/// Moves the articles, with what the user did to them. Where `other` has the same story, its article
+/// gets that instead, and the old one stays behind: it may be saved, with a page that is gone.
+///
+/// The same story has the same key or link, and also the same title or link, because a feed can use
+/// an ID again, or give all its items one link.
+fn move_articles(tx: &Transaction, feed: Uuid, other: Uuid, now: &Time) -> rusqlite::Result<()> {
+    // All are compared before any moves.
+    let items: Vec<(i64, Id, Option<Id>)> = tx
+        .prepare(
+            "SELECT id, article_id, (
+                 SELECT new.article_id FROM item AS new
+                 WHERE new.feed_id = ?2 AND (
+                     new.item_key = old.item_key AND (
+                         new.title_key IS old.title_key
+                         OR new.normalized_link IS old.normalized_link
+                     )
+                     OR new.normalized_link = old.normalized_link
+                         AND new.title_key IS old.title_key
+                 )
+                 ORDER BY new.id DESC
+                 LIMIT 1
+             )
+             FROM item AS old WHERE feed_id = ?1",
+        )?
+        .query_map(params![Id(feed), Id(other)], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut move_item = tx.prepare("UPDATE item SET feed_id = ?2 WHERE id = ?1")?;
+    let mut copy_state = tx.prepare(
+        "INSERT INTO item_state (
+             id, article_id, read_at, done_at, saved_at, updated_at, device_id
+         )
+         SELECT ?1, ?3, read_at, done_at, saved_at, ?4, (SELECT id FROM device)
+         FROM item_state WHERE article_id = ?2 AND deleted_at IS NULL
+         ON CONFLICT (article_id) DO UPDATE SET
+             read_at = coalesce(read_at, excluded.read_at),
+             done_at = coalesce(done_at, excluded.done_at),
+             saved_at = coalesce(saved_at, excluded.saved_at),
+             updated_at = excluded.updated_at,
+             device_id = excluded.device_id,
+             deleted_at = NULL",
+    )?;
+    for (item, article, same) in items {
+        match same {
+            Some(same) => copy_state.execute(params![Id(Uuid::now_v7()), article, same, now])?,
+            None => move_item.execute(params![item, Id(other)])?,
+        };
     }
     Ok(())
 }
@@ -172,19 +237,30 @@ fn move_places(tx: &Transaction, feed: Uuid, other: Uuid, now: &Time) -> rusqlit
             params![Id(Uuid::now_v7()), Id(other), place],
         )?;
     }
-    if is_one_implicit {
-        // A longer text comes after its start, so this is after the last one. SQLite needs the
-        // `WHERE` to read what follows it. Task 9 brings `position::between` for this.
+    let sql = "SELECT 1 FROM folder_feed
+        WHERE feed_id = ?1 AND folder_id IS NULL AND deleted_at IS NULL";
+    if is_one_implicit && !tx.prepare_cached(sql)?.exists([Id(other)])? {
+        // Its ID is that of the feed, as the list of folders shows such a place, unless that one was
+        // moved elsewhere. A longer text comes after its start, so this is after the last one. SQLite
+        // needs the `WHERE` to read what follows it. Task 9 brings `position::between` for this.
         tx.execute(
             "INSERT INTO folder_feed (id, folder_id, feed_id, position, updated_at, device_id)
-             SELECT ?1, NULL, ?2, ifnull(max(position), '') || 'V', ?3, (SELECT id FROM device)
+             SELECT
+                 iif(EXISTS (SELECT 1 FROM folder_feed WHERE id = ?2 AND deleted_at IS NULL), ?1, ?2),
+                 NULL, ?2, ifnull(max(position), '') || 'V', ?3, (SELECT id FROM device)
              FROM (
                  SELECT position FROM folder_feed WHERE folder_id IS NULL AND deleted_at IS NULL
                  UNION ALL
                  SELECT position FROM folder WHERE parent_id IS NULL AND deleted_at IS NULL
              )
              WHERE true
-             ON CONFLICT DO NOTHING",
+             ON CONFLICT (id) DO UPDATE SET
+                 folder_id = NULL,
+                 feed_id = excluded.feed_id,
+                 position = excluded.position,
+                 updated_at = excluded.updated_at,
+                 device_id = excluded.device_id,
+                 deleted_at = NULL",
             params![Id(Uuid::now_v7()), Id(other), now],
         )?;
     }

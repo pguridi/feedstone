@@ -12,13 +12,14 @@ mod subscribe;
 
 use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::task::{block_in_place, spawn_blocking};
 use url::Url;
 
+use self::pace::Host;
 use crate::extract::ExtractError;
 use crate::fetch::{FetchError, Fetcher, Request, Response};
 use crate::sources::{MAX_MORE, ParsedFeed, Source, SourceError, Sources};
@@ -103,6 +104,16 @@ fn blocking<T>(work: impl FnOnce() -> T) -> T {
     }
 }
 
+/// Whether the server has too much to do, and says for how long.
+fn wants_pause(answer: &Response) -> bool {
+    matches!(answer.status, 429 | 503) && answer.retry_after.is_some()
+}
+
+fn locked(busy: &Busy) -> MutexGuard<'_, HashSet<Host>> {
+    // Nothing can panic while it is held.
+    busy.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn successful(response: Response) -> Result<Response, FetchError> {
     match response.status {
         200..=299 => Ok(response),
@@ -120,7 +131,12 @@ struct Asker<'a> {
     store: &'a Store,
     /// Whether this is part of a round, which has few places.
     in_round: bool,
+    /// What an automatic refresh leaves alone.
+    busy: Option<&'a Busy>,
 }
+
+/// The hosts that asked for a pause during a refresh.
+type Busy = Mutex<HashSet<Host>>;
 
 /// What reaches this host and port on a private network. Only the feed that the user allowed it for
 /// may use it.
@@ -142,6 +158,7 @@ impl<'a> Asker<'a> {
             pace,
             store,
             in_round: false,
+            busy: None,
         }
     }
 
@@ -152,13 +169,37 @@ impl<'a> Asker<'a> {
         source: &dyn Source,
         request: Request,
     ) -> (Result<Response, FetchError>, Turn<'a>) {
-        let mut turn = match self.in_round {
-            true => self.pace.turn_in_round(&request.url, source).await,
-            false => self.pace.turn(&request.url, Some(source)).await,
-        };
+        let turn = self.turn(source, &request.url).await;
+        self.ask_in(turn, request).await
+    }
+
+    async fn turn(&self, source: &dyn Source, url: &Url) -> Turn<'a> {
+        match self.in_round {
+            true => self.pace.turn_in_round(url, source).await,
+            false => self.pace.turn(url, Some(source)).await,
+        }
+    }
+
+    async fn ask_in(
+        &self,
+        mut turn: Turn<'a>,
+        request: Request,
+    ) -> (Result<Response, FetchError>, Turn<'a>) {
         let answer = self.fetcher.get(request).await;
+        if let (Some(busy), Ok(answer)) = (self.busy, &answer)
+            && wants_pause(answer)
+        {
+            // Before others get the turn.
+            locked(busy).insert(Host::of(&answer.final_url));
+        }
         turn.answered();
         (answer, turn)
+    }
+
+    /// Whether its host asked for a pause during this automatic refresh.
+    fn is_busy(&self, url: &Url) -> bool {
+        self.busy
+            .is_some_and(|busy| locked(busy).contains(&Host::of(url)))
     }
 
     /// Reads a feed on another thread. The response is shared because it can be large.
@@ -190,8 +231,13 @@ impl<'a> Asker<'a> {
         let start = Instant::now();
         let mut answers = Vec::new();
         for request in requests.into_iter().take(MAX_MORE) {
-            let (answer, _) = self.ask(source, request).await;
+            let turn = self.turn(source, &request.url).await;
+            if self.is_busy(&request.url) {
+                break;
+            }
+            let (answer, _) = self.ask_in(turn, request).await;
             match answer {
+                Ok(answer) if wants_pause(&answer) => break,
                 Ok(answer) => answers.push(answer),
                 // It would not answer the others either.
                 Err(FetchError::Network | FetchError::Timeout) => break,

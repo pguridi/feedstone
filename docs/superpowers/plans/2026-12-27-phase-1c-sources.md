@@ -142,7 +142,11 @@ This needs no rule about "the first refresh", so it also holds for a feed that a
 
 ## Two addresses
 
-After a fetch, the final address may differ from the feed's only by `http` and `https`, with their usual ports, or by one last slash. Then the site itself says that both are the same, on the same host. If no other feed has the final address, this one takes it, also from a feed that the user had removed, which gets the old address in return: the articles and what was read are with the feed that is followed. If the user follows one that has it, that feed keeps its choices and gets the places of this one, also the one at the top level that a feed without a place has, its importance, and its name when it has none, and this one is removed. A change from `https` to `http` is never taken. Nothing is guessed without such a redirect: some sites answer differently.
+After a fetch, the final address may differ from the feed's only by `http` and `https`, with their usual ports, or by one last slash. Then the site itself says that both are the same, on the same host. If no other feed has the final address, this one takes it, also from a feed that the user had removed, which gets the old address in return: the articles and what was read are with the feed that is followed. If the user follows one that has it, that feed stays, and this one is removed. Nothing of the user is lost: the one that stays keeps what was chosen for it, and gets the name, the interval and "private" of this one where nothing was chosen. It is important, private and opened as full pages when either was. It gets the places, also the one at the top level that a feed without a place has, and the permission for a private host. The articles move to it with their states. Where it has the same story, by its key or its link, its article gets read, done and saved, and the old article stays as it was. A change from `https` to `http` is never taken. Nothing is guessed without such a redirect: some sites answer differently.
+
+Adding a removed feed again by its old link takes that feed when the final address has none, and settles its address.
+
+**For Task 5, which has to join its groups with this** (`move_articles` in `store/address.rs`): items get another feed there without `save_items`, so `merge::place` has to be called for the articles that moved, and for the pairs that stay two articles. States have to be read from and written to the lead of a group. Until both are in one group, a saved story that both feeds had stands in Saved twice.
 
 ## Refreshing many feeds
 
@@ -153,7 +157,13 @@ A server that never answers takes 30 seconds, so 1,000 of them would block every
 
 A round takes at most 4 feeds of one host, and the others wait for the next. With 2 requests at a time for each host and 30 seconds for each, a slow host then holds a round for about a minute, not for three.
 
-After each round the list of what is due is made again, and a refresh that the user asked for goes next. The one that ran before waits until it ends, because it asks for the same feeds. In one refresh each feed is asked once, except that one that works is asked again when it is due again, at the earliest after 15 minutes: hundreds of dead feeds take hours. The day is closed when all feeds of the first kind were asked, so an import does not hold it back. A feed that waits for its host or its source holds none of the 6 places.
+After each round the list of what is due is made again, and a refresh that the user asked for goes next. The one that ran before waits until it ends, because it asks for the same feeds. A refresh ends when each feed had its turn. Until then one that works is asked again when it is due again, because hundreds of dead feeds take hours. After five rounds of the first kind one of the second follows, so slow feeds starve no new ones. The day is closed when all feeds of the first kind had their first turn, so an import does not hold it back. A feed that waits for its host or its source holds none of the 6 places.
+
+An automatic refresh leaves a feed alone that was asked in the last 15 minutes, by the clock, also when nothing could be saved because the disk is full. When a host answers 429 or 503 with `Retry-After`, it gets no other automatic request in that refresh, and a source is asked for no more of `more`. The other feeds of that host have no pause of their own, so the next refresh asks again.
+
+**Offline.** When no feed was reached, neither in this refresh nor in the last 15 minutes, up to 3 healthy feeds are asked. If none answers, the failures are taken back, and the feeds are due again in 5 minutes. Otherwise they count. But a feed that worked before, and fails for the first time before any other was reached, is tried again after 5 minutes once: the network may just have come back.
+
+**Known and left:** a refresh that passes midnight closes the new day only in the next one. The limit of 2 requests counts the host that is asked, so up to 6 feeds of a round can meet on one host that they redirect to.
 
 ## Intervals
 

@@ -32,7 +32,7 @@ use serde::de::DeserializeOwned;
 use url::Url;
 use uuid::Uuid;
 
-pub(crate) use address::{is_spelling_of, other_spelling};
+pub(crate) use address::is_spelling_of;
 pub use articles::{
     Article, ArticleSource, ArticleSummary, ContentSource, FeedVersion, NewItem, NewPage, Saved,
     normalize_link,

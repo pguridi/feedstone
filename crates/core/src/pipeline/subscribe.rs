@@ -1,8 +1,6 @@
 //! Finding the feed behind a link.
 
-use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Instant;
 
 use jiff::Timestamp;
 use tokio::sync::Mutex;
@@ -10,12 +8,12 @@ use tokio::task::spawn_blocking;
 use url::Url;
 use uuid::Uuid;
 
-use super::refresh::{is_paused, save_feed};
+use super::refresh::{Asks, is_paused, save_feed};
 use super::{Asker, Pace, PipelineError, blocking, fetcher_for, successful};
 use crate::fetch::{FetchError, Fetcher, Response};
 use crate::sources::discover::find_feeds;
 use crate::sources::{FeedSource, ParsedFeed, Resolution, Source, Sources};
-use crate::store::{Store, StoreError, other_spelling};
+use crate::store::{Store, StoreError};
 
 /// How many of the feeds that a page names are tried.
 const MAX_CANDIDATES: usize = 5;
@@ -38,7 +36,7 @@ pub(super) struct Subscriber<'a> {
     asker: Asker<'a>,
     permission: Option<Permission>,
     /// What a refresh holds. Without it, a feed that is there already is asked in any case.
-    turns: Option<&'a Mutex<HashMap<Uuid, Instant>>>,
+    turns: Option<&'a Mutex<Asks>>,
 }
 
 /// Why an address gave no feed, and what it gave instead.
@@ -48,7 +46,7 @@ impl<'a> Subscriber<'a> {
     pub(super) fn new(
         asker: Asker<'a>,
         allowed: Option<(String, u16)>,
-        turns: Option<&'a Mutex<HashMap<Uuid, Instant>>>,
+        turns: Option<&'a Mutex<Asks>>,
     ) -> Self {
         let permission = allowed.map(|place| Permission {
             fetcher: fetcher_for(place.clone()),
@@ -131,7 +129,7 @@ impl<'a> Subscriber<'a> {
             self.allow(feed, link)
                 .map_err(|error| failed(error.into()))?;
             if let Some(held) = &held {
-                let state = s.fetch_state(feed).map_err(|error| failed(error.into()))?;
+                let state = s.fetch_state(feed).unwrap_or_default();
                 if held.is_err() || is_paused(&state, Timestamp::now()) {
                     return Ok(feed);
                 }
@@ -162,17 +160,17 @@ impl<'a> Subscriber<'a> {
         if let Some(feed) = present {
             s.settle_address(feed, answered)?;
         }
-        // The other spelling may be a feed that is there.
-        let settled = other_spelling(link, answered);
-        let link = settled.as_ref().unwrap_or(link);
+        // The other spelling may be a feed that is there, or was.
+        let link = &s.address_to_add(link, answered)?;
         // Never the whole link, which may hold a token.
         let title = match parsed.title.as_str() {
             "" => link.host_str().unwrap_or_default(),
             title => title,
         };
         let feed = s.add_feed(link, title, parsed.site.as_ref())?;
+        let feed = s.settle_address(feed, answered)?;
         self.allow(feed, link)?;
-        let started = s.fetch_state(feed)?;
+        let started = s.fetch_state(feed).unwrap_or_default();
         save_feed(feed, &started, parsed, response, s)?;
         Ok(feed)
     }

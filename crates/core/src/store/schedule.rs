@@ -37,6 +37,16 @@ impl Store {
         Ok(())
     }
 
+    /// Brings forward each check that is later than its interval allows, which comes from a clock that
+    /// was ahead.
+    pub(crate) fn hasten_all(&self) -> Result<(), StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        hasten(&tx, stored(&tx)?.interval, None)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// The interval in use for a feed, whose posts ask for this one.
     pub(crate) fn interval_in_use(
         &self,
@@ -54,7 +64,7 @@ impl Store {
 }
 
 /// Brings the next check of a feed forward when the interval in use is shorter than what is left.
-/// Without a feed, of all those that go by the app's choice. A pause and the wait after a failure
+/// Without a feed, of all. A pause and the wait after a failure
 /// stay as they are.
 pub(super) fn hasten(
     tx: &Transaction,
@@ -67,7 +77,7 @@ pub(super) fn hasten(
          FROM fetch_state JOIN subscription USING (feed_id)
          WHERE deleted_at IS NULL AND failures = 0
              AND (paused_until IS NULL OR paused_until <= ?1)
-             AND iif(?2 IS NULL, check_interval IS NULL, feed_id = ?2)",
+             AND (?2 IS NULL OR feed_id = ?2)",
     )?;
     let planned = statement.query_map(params![Time(now), feed.map(Id)], |row| {
         let Id(feed) = row.get("feed_id")?;
