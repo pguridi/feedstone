@@ -119,7 +119,7 @@
 {"id": "parenting", "parent": "family", "name": {"en": "Parenting", "es": "Crianza", "pt": "Criação dos filhos"}, "definition": "Pregnancy, children, teenagers and family life."},
 {"id": "education", "parent": "family", "name": {"en": "Education", "es": "Educación", "pt": "Educação"}, "definition": "Schools, universities, teaching and education policy."},
 {"id": "transport", "parent": null, "name": {"en": "Transport", "es": "Transporte", "pt": "Transporte"}, "definition": "How people and goods move."},
-{"id": "cars", "parent": "transport", "name": {"en": "Cars", "es": "Coches", "pt": "Carros"}, "definition": "New and old cars, driving and the car industry."},
+{"id": "cars", "parent": "transport", "name": {"en": "Cars", "es": "Automóviles", "pt": "Carros"}, "definition": "New and old cars, driving and the car industry."},
 {"id": "motorcycles", "parent": "transport", "name": {"en": "Motorcycles", "es": "Motos", "pt": "Motos"}, "definition": "Motorcycles, riding and building them."},
 {"id": "aviation", "parent": "transport", "name": {"en": "Aviation", "es": "Aviación", "pt": "Aviação"}, "definition": "Aircraft, airlines and airports."},
 {"id": "trains", "parent": "transport", "name": {"en": "Trains", "es": "Trenes", "pt": "Trens"}, "definition": "Railways and metros."},
