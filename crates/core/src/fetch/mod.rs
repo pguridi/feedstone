@@ -7,6 +7,7 @@ use url::Url;
 mod address;
 mod client;
 
+pub(crate) use address::is_private_ip;
 pub use address::is_public;
 pub use client::Fetcher;
 pub(crate) use client::decode;
