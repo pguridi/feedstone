@@ -40,7 +40,8 @@ export function domainOf(site: string | null): string | null {
   if (site === null) return null;
   try {
     const { protocol, hostname } = new URL(site);
-    return /^https?:$/.test(protocol) ? hostname : null;
+    // Chromium takes a space in a host, which no domain has. Then a name would be an address.
+    return /^https?:$/.test(protocol) && !/[\s%]/.test(hostname) ? hostname : null;
   } catch {
     return null;
   }

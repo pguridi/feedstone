@@ -1,5 +1,5 @@
-import { expect, test } from "vitest";
-import { readTyped } from "./address";
+import { afterEach, expect, test, vi } from "vitest";
+import { domainOf, readTyped } from "./address";
 
 // Only a name is sent to a directory of podcasts, and an address can hold a secret.
 test.each([
@@ -15,3 +15,11 @@ test.each(["Dr. House", "99% Invisible", "AC/DC, the story", "24/7 Wall St", "Wh
   "%j is a name", (text) => {
     expect(readTyped(text)).toEqual({ is: "name", name: text });
   });
+
+// Chromium, which Windows uses, takes a space in a host and writes it as %20.
+test.each(["dr.%20house", "dr. house"])("a host like %j is no domain", (hostname) => {
+  vi.stubGlobal("URL", class { protocol = "https:"; hostname = hostname; });
+  expect(domainOf("https://Dr. House")).toBeNull();
+  expect(readTyped("Dr. House")).toEqual({ is: "name", name: "Dr. House" });
+});
+afterEach(() => vi.unstubAllGlobals());
