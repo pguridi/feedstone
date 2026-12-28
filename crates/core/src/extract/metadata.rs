@@ -529,6 +529,87 @@ pub(crate) fn same_site(a: &Url, b: &Url) -> bool {
     site(a) == site(b)
 }
 
+/// Hosts where the path says whose pages they are, and where anybody can put a feed or a file. Each
+/// with what may stand before the name of the owner.
+const SHARED_HOSTS: &[(&str, &[&str])] = &[
+    ("bitbucket.org", &[]),
+    ("codeberg.org", &[]),
+    ("framagit.org", &[]),
+    ("gitea.com", &[]),
+    ("gitlab.com", &[]),
+    ("gitlab.freedesktop.org", &[]),
+    ("gitlab.gnome.org", &[]),
+    ("huggingface.co", &["datasets", "spaces"]),
+    ("invent.kde.org", &[]),
+    ("medium.com", &["feed"]),
+    ("notabug.org", &[]),
+    ("s3.amazonaws.com", &[]),
+    ("salsa.debian.org", &[]),
+    ("storage.googleapis.com", &[]),
+];
+
+/// Who has the pages at a path of a host.
+#[derive(PartialEq)]
+enum Owner<'a> {
+    Host,
+    /// The first part of the path, and whether it was written as `~name`.
+    Path(&'a str, bool),
+    /// Somebody who shares the host.
+    Unknown,
+}
+
+fn owner<'a>(host: &str, path: &'a str) -> Owner<'a> {
+    let mut parts = path.split('/').filter(|part| !part.is_empty()).peekable();
+    let first = parts.peek().copied().unwrap_or_default();
+    let home = first.strip_prefix('~').or_else(|| {
+        let (sign, name) = first.split_at_checked(3)?;
+        sign.eq_ignore_ascii_case("%7e").then_some(name)
+    });
+    if let Some(name) = home {
+        return Owner::Path(name, true);
+    }
+    let Some((_, before)) = SHARED_HOSTS.iter().find(|(shared, _)| *shared == host) else {
+        return Owner::Host;
+    };
+    parts.next_if(|part| before.contains(part));
+    match parts.next() {
+        // GitLab has what belongs to nobody there.
+        None | Some("-") => Owner::Unknown,
+        Some(name) => Owner::Path(name, false),
+    }
+}
+
+/// Whether what is at two paths of a host is by the same people.
+fn is_same_owner(host: &str, a: &str, b: &str) -> bool {
+    let owner_of_a = owner(host, a);
+    owner_of_a != Owner::Unknown && owner_of_a == owner(host, b)
+}
+
+/// Whether two links are on the same site, and there in the pages of the same people.
+pub(crate) fn same_owner(a: &Url, b: &Url) -> bool {
+    same_site(a, b) && is_same_owner(site(a).0, a.path(), b.path())
+}
+
+/// The site that a link is on, without the rest of its address, which may be private. On a host that
+/// many people share, with the part of the path that names its owner.
+pub(crate) fn site_of(url: &Url) -> Option<Url> {
+    match owner(site(url).0, url.path()) {
+        Owner::Path(name, true) => web_link(url, &format!("/~{name}")),
+        Owner::Path(name, false) => web_link(url, &format!("/{name}")),
+        Owner::Host | Owner::Unknown => web_link(url, "/"),
+    }
+}
+
+/// Whether a link leads to a part of a page, such as one comment, or to a page that only a script
+/// shows, as `#!/page`. Some feeds only tell there where a reader came from.
+pub(crate) fn has_own_fragment(url: &Url) -> bool {
+    const SOURCES: &[&str] = &["atom-", "utm_", "xtor="];
+    let fragment = url.fragment().unwrap_or_default();
+    !fragment.is_empty()
+        && fragment != "rss"
+        && !SOURCES.iter().any(|start| fragment.starts_with(start))
+}
+
 /// A link without its fragment and the parameters that only tell a site where a reader came from.
 /// Everything else stays as written, such as `?id=5`.
 pub(crate) fn without_tracking(url: &Url) -> Url {
@@ -602,15 +683,18 @@ fn site_key(url: &Url) -> String {
 }
 
 /// The `page_key` by which articles of different feeds are one story. `None` for the first page of a
-/// site, to which many stories lead.
+/// site, to which many stories lead, and for a part of a page, which is not the story.
 pub(crate) fn story_key(url: &Url) -> Option<String> {
-    (!is_home(url)).then(|| page_key(url))
+    (!is_home(url) && !has_own_fragment(url)).then(|| page_key(url))
 }
 
-/// Whether the page with this `page_key` is on the same site as `url`.
+/// Whether the page with this `page_key` is by the people of the site at `url`: see `same_owner`.
 pub(crate) fn is_on_site(page_key: &str, url: &Url) -> bool {
-    let rest = page_key.strip_prefix(&site_key(url));
-    rest.is_some_and(|rest| rest.starts_with(['/', '?']))
+    let Some(rest) = page_key.strip_prefix(&site_key(url)) else {
+        return false;
+    };
+    let path = rest.split('?').next().unwrap_or_default();
+    rest.starts_with(['/', '?']) && is_same_owner(site(url).0, path, url.path())
 }
 
 /// What a page says about itself, without anything from a feed. Without a name of its site, that is

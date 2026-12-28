@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::{Pace, PipelineError, blocking, read_feed, subscribe};
 use crate::blocks::plain_text;
-use crate::extract::metadata::{same_site, web_link};
+use crate::extract::metadata::{same_site, site_of};
 use crate::extract::tags::clean_tags;
 use crate::fetch::{FetchError, Fetcher, Request, Response};
 use crate::sources::{FeedSource, ParsedFeed, Source, Sources};
@@ -213,8 +213,7 @@ pub(super) fn save_feed(
     // They describe the copy of the site that answered, and only the feed's own gets them back.
     let mut can_skip = response.final_url.origin() == link.origin();
     let mut counts = Refresh::default();
-    // Only the site, because the rest of the address may be private.
-    let origin = web_link(&response.final_url, "/");
+    let origin = site_of(&response.final_url);
     blocking(|| {
         // First, so that no page is fetched in between.
         s.set_no_pages(feed, parsed.no_pages)?;
