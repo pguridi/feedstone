@@ -1,15 +1,12 @@
-import { defaultFilter } from "cmdk";
 import { useRef } from "react";
 import { useTranslation } from "react-i18next";
+import { matchName } from "@/components/search";
 import {
   Command as CommandBox, CommandEmpty, CommandInput, CommandItem, CommandList, CommandShortcut,
 } from "@/components/ui/command";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { shortcutLabel } from "../keyboard/shortcuts";
 import type { Command, Commands } from "./commands";
-
-/** Without accents, so that "inicio" finds "Início". */
-const plain = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "");
 
 /** Every action by name. */
 export function CommandMenu({ commands, open, onOpenChange }: {
@@ -34,7 +31,7 @@ export function CommandMenu({ commands, open, onOpenChange }: {
       >
         <DialogTitle className="sr-only">{t("commands.title")}</DialogTitle>
         <DialogDescription className="sr-only">{t("commands.description")}</DialogDescription>
-        <CommandBox loop filter={(name, search) => defaultFilter(plain(name), plain(search))}>
+        <CommandBox loop filter={matchName}>
           <CommandInput placeholder={t("commands.placeholder")} />
           <CommandList className="max-h-[min(420px,60vh)] p-1.5">
             <CommandEmpty>{t("commands.empty")}</CommandEmpty>

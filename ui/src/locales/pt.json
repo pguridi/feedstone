@@ -29,17 +29,19 @@
     "navigation": "Telas",
     "views": {
       "saved": "Salvos",
+      "search": "Busca",
       "feeds": "Fontes",
       "settings": "Configurações"
     },
     "sections": {
       "priority": "Prioridade",
       "everything_else": "Todo o resto",
-      "saved": "Salvos"
+      "saved": "Salvos",
+      "results": "Resultados"
     },
-    "left_one": "falta {{count}}",
-    "left_many": "faltam {{count}}",
-    "left_other": "faltam {{count}}",
+    "left_one": "falta {{count, number}}",
+    "left_many": "faltam {{count, number}}",
+    "left_other": "faltam {{count, number}}",
     "newest_first": "mais recentes primeiro",
     "show_more": "Mostrar mais",
     "reasons": {
@@ -57,10 +59,6 @@
     "try_again": "Tentar de novo",
     "failed_again": "Falhou de novo.",
     "empty": {
-      "no_feeds": {
-        "title": "Você ainda não tem fontes",
-        "text": "Adicione um site que você gosta de ler, e os artigos dele aparecem aqui."
-      },
       "offline": {
         "title": "Sem conexão",
         "text": "Não foi possível acessar suas fontes. Verifique sua conexão com a internet e tente de novo."
@@ -78,9 +76,14 @@
         "text": "Pressione {{key}} em um artigo para guardá-lo aqui."
       }
     },
-    "add_feed": "Adicionar uma fonte",
+    "nothing_here": "Não há mais nada para ler aqui. Os artigos novos aparecem assim que houver.",
+    "folder_failing": "Não foi possível carregar nenhuma das fontes desta pasta. Veja o que há de errado com cada uma.",
     "see_feeds": "Ver suas fontes",
     "marked_done": "Marcado como concluído",
+    "all_done_one": "{{count, number}} artigo marcado como concluído",
+    "all_done_other": "{{count, number}} artigos marcados como concluídos",
+    "all_done_many": "{{count, number}} de artigos marcados como concluídos",
+    "all_done_none": "Não havia mais nada para marcar como concluído",
     "not_stored": "Não foi possível salvar a alteração. Tente de novo.",
     "undo_lost": "Isto não pode mais ser desfeito.",
     "refresh_failed": "Não foi possível buscar artigos novos. Tente de novo. Se continuar falhando, feche o feedstone e abra de novo.",
@@ -105,8 +108,9 @@
       "next": "Próximo artigo",
       "previous": "Artigo anterior",
       "open": "Abrir artigo",
-      "back": "Voltar para a lista",
+      "back": "Voltar",
       "done": "Marcar como concluído",
+      "done_all": "Marcar tudo como concluído",
       "undo": "Desfazer",
       "save": "Salvar ou remover dos salvos",
       "original": "Abrir página original",
@@ -114,6 +118,7 @@
       "refresh": "Buscar artigos novos",
       "home": "Ir para Início",
       "saved": "Ir para Salvos",
+      "search": "Buscar",
       "feeds": "Ir para Fontes",
       "settings": "Ir para Configurações",
       "check_updates": "Buscar atualizações"
@@ -129,6 +134,15 @@
     "excerpt": "Isto é só um trecho.",
     "openOriginal": "Abrir a página original",
     "openFailed": "Não foi possível abrir o link.",
+    "sources": "Fontes",
+    "points_one": "<source/>, {{count, number}} ponto",
+    "points_other": "<source/>, {{count, number}} pontos",
+    "discussion": "<source/>, discussão",
+    "points_only_one": "{{count, number}} ponto",
+    "points_only_many": "{{count, number}} de pontos",
+    "points_only_other": "{{count, number}} pontos",
+    "discussion_only": "Discussão",
+    "points_many": "<source/>, {{count, number}} de pontos",
     "code": "Código",
     "table": "Tabela",
     "imageMissing": "Imagem indisponível",
@@ -159,9 +173,12 @@
       "home_page": "Não foi possível carregar as imagens deste artigo: o site mostrou a página inicial no lugar dele.",
       "other_page": "Não foi possível carregar as imagens deste artigo: o site mostrou outra página, talvez uma para entrar na conta.",
       "not_a_page": "Não foi possível carregar as imagens deste artigo: o link leva a um arquivo, como um PDF.",
+      "unusable": "Não foi possível carregar as imagens deste artigo: a página dele não tem nenhuma que corresponda a este texto.",
       "subscribers_only": "Não foi possível carregar as imagens deste artigo: a página dele é só para assinantes do site.",
       "other": "Não foi possível carregar as imagens deste artigo."
     },
+    "olderVersion": "Esta pode ser uma versão anterior: não foi possível carregar a mais nova.",
+    "feedText": "Este é o texto da fonte, porque não foi possível usar a página completa.",
     "settings": {
       "title": "Ajustes de leitura",
       "failed": "Não foi possível salvar a mudança.",
@@ -190,9 +207,9 @@
     }
   },
   "feeds": {
-    "address": "Endereço de um site ou de uma fonte",
+    "address": "Endereço, ou o nome de um podcast",
     "placeholder": "example.com",
-    "hint": "Cole o endereço de um site ou o da fonte dele. O feedstone encontra a fonte para você.",
+    "hint": "Cole o endereço de um site, de uma fonte ou de um podcast, ou o de uma página do Bluesky, Mastodon, GitHub, arXiv, Substack, Medium ou Hacker News. Digite um nome para procurar podcasts.",
     "add": "Adicionar",
     "adding": "Procurando a fonte. Isso pode levar vários segundos.",
     "added": "{{title}} foi adicionada.",
@@ -201,16 +218,87 @@
     "no_name": "Uma fonte sem nome",
     "yours": "Suas fontes",
     "important_note": "Os artigos novos das fontes importantes vêm primeiro, em Prioridade.",
-    "unread_one": "{{count}} não lido",
-    "unread_many": "{{count}} não lidos",
-    "unread_other": "{{count}} não lidos",
+    "unread_one": "{{count, number}} não lido",
+    "unread_many": "{{count, number}} não lidos",
+    "unread_other": "{{count, number}} não lidos",
     "mark_important": "Marcar {{title}} como importante",
     "unmark_important": "Desmarcar {{title}} como importante",
     "remove_named": "Remover {{title}}",
     "removed": "{{title}} foi removida. Seus artigos salvos continuam aqui.",
-    "none": "Você ainda não tem fontes. Adicione a primeira aqui em cima.",
+    "removed_everywhere": "{{title}} foi removida de todas as suas pastas. Seus artigos salvos continuam aqui.",
     "loading": "Carregando suas fontes",
     "load_failed": "Não foi possível carregar suas fontes. Tente de novo, ou feche o feedstone e abra outra vez.",
+    "blocked": "Este endereço fica no seu próprio computador ou rede. O feedstone só o abre se você permitir, e só para esta fonte.",
+    "allow": "Permitir este endereço",
+    "not_allowable": "Este endereço leva a outro que fica no seu próprio computador ou rede, e esse não pode ser permitido daqui. Cole o endereço para o qual ele leva.",
+    "podcasts": {
+      "searching": "Procurando podcasts.",
+      "title": "Podcasts",
+      "from": "Encontrados no diretório do Apple Podcasts, que vê o que você procura.",
+      "add_named": "Adicionar {{title}}",
+      "found_one": "{{count, number}} podcast encontrado.",
+      "found_many": "{{count, number}} de podcasts encontrados.",
+      "found_other": "{{count, number}} podcasts encontrados.",
+      "none": "Nenhum podcast foi encontrado com este nome. Veja se ele está escrito certo, ou cole o endereço dele.",
+      "failed": "A busca de podcasts não funcionou. Verifique sua conexão com a internet e tente de novo."
+    },
+    "every_minutes_one": "A cada {{count, number}} minuto",
+    "every_minutes_many": "A cada {{count, number}} minutos",
+    "every_minutes_other": "A cada {{count, number}} minutos",
+    "every_hours_one": "A cada {{count, number}} hora",
+    "every_hours_many": "A cada {{count, number}} horas",
+    "every_hours_other": "A cada {{count, number}} horas",
+    "menu": {
+      "open": "Opções de {{title}}",
+      "rename": "Renomear…",
+      "full_page": "Sempre carregar a página completa",
+      "private": "Fonte privada",
+      "private_text": "O endereço dela não vai nos arquivos que você exporta, a menos que você o inclua.",
+      "interval": "Com que frequência verificar",
+      "as_app": "Como no app",
+      "as_app_now": "Como no app ({{every}})",
+      "automatic_now": "Automático, agora {{every}}",
+      "important": "Fonte importante",
+      "remove": "Remover fonte"
+    },
+    "rename": {
+      "title": "Renomear a fonte",
+      "name": "Nome",
+      "own": "O nome próprio dela é {{title}}. Deixe o campo vazio para voltar a usá-lo.",
+      "use_own": "Usar o nome próprio",
+      "cancel": "Cancelar",
+      "save": "Salvar"
+    },
+    "paused": "Em pausa até {{time}}, como o site pediu",
+    "progress": "{{checked, number}} de {{total, number}} fontes verificadas",
+    "progress_done": "Todas as fontes foram verificadas.",
+    "move": {
+      "title": "Importar e exportar",
+      "text": "Traga suas fontes e pastas de outro leitor, ou leve-as para um, em um arquivo OPML.",
+      "import_title": "Importar",
+      "import_text": "Traga suas fontes e pastas de outro leitor, em um arquivo OPML.",
+      "import": "Importar…",
+      "export": "Exportar…",
+      "private": "Incluir as fontes privadas",
+      "private_text": "Os endereços delas podem conter uma senha ou uma chave. Quem tiver o arquivo poderá lê-los.",
+      "added_one": "{{count, number}} fonte foi adicionada.",
+      "added_many": "{{count, number}} de fontes foram adicionadas.",
+      "added_other": "{{count, number}} fontes foram adicionadas.",
+      "added_none": "Nenhuma fonte foi adicionada.",
+      "present_one": "{{count, number}} já estava aqui.",
+      "present_many": "{{count, number}} já estavam aqui.",
+      "present_other": "{{count, number}} já estavam aqui.",
+      "skipped_one": "{{count, number}} ficou de fora, porque não tinha um endereço válido ou passava do limite.",
+      "skipped_many": "{{count, number}} ficaram de fora, porque não tinham um endereço válido ou passavam do limite.",
+      "skipped_other": "{{count, number}} ficaram de fora, porque não tinham um endereço válido ou passavam do limite.",
+      "exported": "Suas fontes foram exportadas.",
+      "left_out_one": "{{count, number}} fonte privada ficou de fora.",
+      "left_out_many": "{{count, number}} de fontes privadas ficaram de fora.",
+      "left_out_other": "{{count, number}} fontes privadas ficaram de fora.",
+      "too_large": "Este arquivo é grande demais. O feedstone lê listas de fontes de até 5 MB.",
+      "import_failed": "Não foi possível importar o arquivo. Tente de novo, ou exporte-o outra vez do outro aplicativo.",
+      "export_failed": "Não foi possível salvar o arquivo. Veja se há espaço livre no disco, ou escolha outra pasta."
+    },
     "adding_errors": {
       "not_a_feed": "Nenhuma fonte foi encontrada neste endereço. Tente a página principal do site, ou procure nela um link chamado RSS ou Atom.",
       "invalid_link": "Este não é o endereço de um site. Copie-o do seu navegador, por exemplo https://example.com.",
@@ -244,6 +332,60 @@
       "unknown": "A última verificação falhou por um motivo inesperado. O feedstone continua tentando."
     }
   },
+  "folders": {
+    "tree": "Pastas e fontes",
+    "untitled": "Sem título",
+    "new": "Nova pasta",
+    "new_inside": "Nova pasta dentro…",
+    "create": "Criar",
+    "rename": "Renomear a pasta",
+    "remove": "Remover pasta",
+    "removed": "{{name}} foi removida. As fontes dela continuam aqui.",
+    "move_up": "Mover para cima",
+    "move_down": "Mover para baixo",
+    "move_to": "Mover para…",
+    "move_top": "Mover para o início",
+    "moved": "{{title}} está agora em {{folder}}.",
+    "moved_top": "{{title}} está agora no nível superior.",
+    "close_all": "Fechar todas as pastas",
+    "open_all": "Abrir todas as pastas",
+    "empty": "Vazia",
+    "level": "Nível {{level}}",
+    "remove_place": "Remover desta pasta",
+    "move": {
+      "title": "Mover {{title}} para",
+      "placeholder": "Procurar uma pasta",
+      "empty": "Nenhuma pasta corresponde",
+      "top": "Nível superior"
+    }
+  },
+  "starter": {
+    "title": "Ou comece com o que você gosta de ler",
+    "text": "O feedstone adiciona algumas boas fontes de cada tema. Você pode remover qualquer uma depois.",
+    "languages": "Idiomas que você lê",
+    "topics_title": "Temas",
+    "topics": {
+      "programming": "Programação",
+      "web": "Desenvolvimento web",
+      "ai": "Inteligência artificial",
+      "security": "Segurança",
+      "linux": "Linux",
+      "tech_news": "Notícias de tecnologia",
+      "science": "Ciência",
+      "space": "Espaço"
+    },
+    "feeds_one": "{{count, number}} fonte",
+    "feeds_many": "{{count, number}} de fontes",
+    "feeds_other": "{{count, number}} fontes",
+    "none": "Nenhuma nestes idiomas",
+    "start": "Começar",
+    "started_one": "{{count, number}} fonte foi adicionada. Os artigos dela estão a caminho.",
+    "started_many": "{{count, number}} de fontes foram adicionadas. Os artigos delas estão a caminho.",
+    "started_other": "{{count, number}} fontes foram adicionadas. Os artigos delas estão a caminho.",
+    "loading": "Carregando os temas",
+    "load_failed": "Não foi possível carregar os temas. Tente de novo, ou cole um endereço aqui em cima.",
+    "failed": "Não foi possível adicionar as fontes. Tente de novo."
+  },
   "settings": {
     "language": {
       "title": "Idioma",
@@ -271,6 +413,18 @@
       "three_panes": "Três painéis",
       "three_panes_text": "O artigo abre ao lado da lista. Você não perde de vista onde estava."
     },
+    "interval": {
+      "title": "Com que frequência verificar",
+      "text": "De quanto em quanto tempo o feedstone visita suas fontes. Uma fonte pode ter a própria opção, no menu dela na tela Fontes.",
+      "automatic": "Automático",
+      "automatic_text": "Visita cada fonte conforme a frequência com que ela publica, de cada 15 minutos a uma vez por dia",
+      "m15": "A cada 15 minutos",
+      "m30": "A cada 30 minutos",
+      "h1": "A cada hora",
+      "h3": "A cada 3 horas",
+      "h12": "A cada 12 horas",
+      "h24": "A cada 24 horas"
+    },
     "load_failed": "Não foi possível carregar suas configurações. Tente de novo, ou feche o feedstone e abra outra vez."
   },
   "updates": {
@@ -296,5 +450,24 @@
   "too_new": {
     "title": "Esta versão é antiga demais para seus artigos",
     "text": "Uma versão mais nova do feedstone os usou por último, então esta não mexe neles. Instale a versão mais recente para continuar."
+  },
+  "search": {
+    "label": "Buscar artigos",
+    "searching": "Buscando",
+    "still_searching": "Ainda buscando",
+    "found_one": "{{count, number}} artigo encontrado",
+    "found_many": "{{count, number}} de artigos encontrados",
+    "found_other": "{{count, number}} artigos encontrados",
+    "found_many_more": "Muitos artigos encontrados",
+    "indexing": "Artigos mais antigos ainda estão sendo preparados, então alguns podem faltar.",
+    "failed": "A busca não funcionou. Tente de novo, ou feche o feedstone e abra-o outra vez.",
+    "start": {
+      "title": "Busque nos seus artigos",
+      "text": "Encontra palavras em títulos e textos, e nomes de autores, fontes e etiquetas. Inclui os artigos marcados como concluídos."
+    },
+    "none": {
+      "title": "Nenhum artigo encontrado",
+      "text": "Tente menos palavras, ou outras."
+    }
   }
 }

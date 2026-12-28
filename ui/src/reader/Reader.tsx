@@ -129,6 +129,7 @@ export function Reader({ articleId, actions, onBack }: Props) {
     return {
       openLink: (link, url) => report(api.openLink(articleId, link, url)),
       openOriginal: () => report(api.openOriginal(articleId)),
+      openDiscussion: (source, url) => report(api.openDiscussion(articleId, source, url)),
       point: (by, show, still) => {
         const { focus, shown } = pointed.current;
         if (still && focus && shown === focus) return;

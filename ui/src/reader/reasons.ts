@@ -15,5 +15,10 @@ const pageReasons: Partial<Record<PageError, "offline" | "missing" | "withheld" 
 };
 
 /** Why the page is not shown, by what is missing without it. It stands above text that can be read, so it asks for nothing. */
-export const pageReasonKey = (code: PageError, missing: Missing | null) =>
-  `reader.${missing === "pictures" ? "picturesError" : "pageError"}.${pageReasons[code] ?? "other"}` as const;
+export function pageReasonKey(code: PageError, missing: Missing | null) {
+  // Both show a whole text, so the reason matters less than which text it is.
+  if (missing === "update") return "reader.olderVersion";
+  if (missing === "page") return "reader.feedText";
+  if (missing === "pictures" && code === "unusable") return "reader.picturesError.unusable";
+  return `reader.${missing === "pictures" ? "picturesError" : "pageError"}.${pageReasons[code] ?? "other"}` as const;
+}

@@ -3,10 +3,12 @@ import { sampleApi } from "./sample";
 import { tauriApi } from "./tauri";
 import type {
   ArticleView, DoneAll, ExportReport, FeedInfo, Home, ImportReport, Interval, ListId, Page, Podcast,
-  ReadingLanguage, SearchPage, Settings, StarterTopic, TreeNode, Unread, UpdateInfo,
+  ReadingLanguage, SearchPage, Settings as StoredSettings, StarterTopic, TreeNode, Unread, UpdateInfo,
 } from "./types";
 
 export type * from "./types";
+/** Rust does not keep `closed_folders` yet, and leaves it out. Once `types.ts` has it, this can go. */
+export type Settings = StoredSettings & { /** The IDs of the folders that are closed in the tree. */ closed_folders?: string[] };
 export { readerLimits } from "./types";
 
 /** Everything the UI can ask for. A call that fails rejects with an `ErrorCode`. */

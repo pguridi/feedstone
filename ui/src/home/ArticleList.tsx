@@ -7,9 +7,13 @@ import type { Commands } from "../commands/commands";
 import { pressedShortcut, shortcutLabel } from "../keyboard/shortcuts";
 import type { LayoutProps } from "../layouts/types";
 import { ArticleRow } from "./ArticleRow";
-import type { Empty, Section } from "./list";
+import { SearchField } from "../search/SearchField";
+import type { ListData, Section } from "./list";
 import { Message } from "./Message";
+import { toErrorCode } from "../api/errors";
 import { screenNames } from "./screens";
+import { CheckProgress } from "../feeds/CheckProgress";
+import { useUnread } from "./useUnread";
 import { useListPlace } from "./useListPlace";
 import { LIST } from "./useSelection";
 
@@ -56,31 +60,60 @@ export function ArticleList(props: Pick<LayoutProps, "list" | "selection" | "com
   compact?: boolean;
 }) {
   const { t } = useTranslation();
-  const { list, commands } = props;
-  return (
+  const { list, selection, commands } = props;
+  const { view, search } = list;
+  const unread = useUnread();
+  // Nothing to scroll yet. It ends when the list goes, or another search begins.
+  useEffect(() => {
+    if (search?.isStillSearching) void list.loadMore();
+  });
+  const content = (
     <>
-      <h1 className="sr-only">{t(screenNames[list.view])}</h1>
-      {list.status === "loading" && (
+      <h1 className="sr-only">{typeof view === "object" ? list.name : t(screenNames[view])}</h1>
+      {list.status === "loading" && !search && (
         <p role="status" className="p-5 text-muted-foreground">{t("home.loading")}</p>
       )}
       {list.status === "failed" && (
-        <Message isAlert text={t("home.error")}>
-          <Button size="sm" onClick={() => void list.reload()}>{t("home.try_again")}</Button>
+        <Message isAlert text={t(search ? "search.failed" : "home.error")}>
+          <Button size="sm" onClick={() => void list.retry()}>{t("home.try_again")}</Button>
         </Message>
       )}
-      {list.empty && <EmptyList reason={list.empty} commands={commands} />}
-      {list.sections.length > 0 && <Rows key={list.view} {...props} />}
+      {list.empty && <EmptyList list={list} reason={list.empty} commands={commands} />}
+      {list.sections.length > 0 && <Rows key={list.key} {...props} />}
     </>
+  );
+  return (
+    <div className="flex h-full flex-col">
+      {search && <SearchField search={search} selection={selection} />}
+      {list.checkTotal !== null && unread && (
+        <CheckProgress unchecked={unread.unchecked} total={list.checkTotal} className="px-5 pt-3.5" />
+      )}
+      <div className="min-h-0 flex-1">{content}</div>
+    </div>
   );
 }
 
-function EmptyList({ reason, commands }: { reason: Empty; commands: Commands }) {
+function EmptyList({ list, reason, commands }: {
+  list: ListData;
+  reason: NonNullable<ListData["empty"]>;
+  commands: Commands;
+}) {
   const { t } = useTranslation();
+  if (reason === "nothing_here") return <Message title={list.name} text={t("home.nothing_here")} />;
+  if (reason === "feed_failing" || reason === "folder_failing") {
+    const text = reason === "folder_failing" ? "home.folder_failing" : `feeds.failing_errors.${toErrorCode(list.failure)}` as const;
+    return (
+      <Message title={list.name} text={t(text)}>
+        <Button size="sm" onClick={commands.feeds.run}>{t("home.see_feeds")}</Button>
+      </Message>
+    );
+  }
+  if (reason === "no_query") return <Message title={t("search.start.title")} text={t("search.start.text")} />;
+  if (reason === "no_results") {
+    return <Message isStatus title={t("search.none.title")} text={t("search.none.text")} />;
+  }
   return (
     <Message title={t(`home.empty.${reason}.title`)} text={t(`home.empty.${reason}.text`, { key: shortcutLabel(commands.save.keys[0]!) })}>
-      {reason === "no_feeds" && (
-        <Button size="sm" onClick={commands.feeds.run}>{t("home.add_feed")}</Button>
-      )}
       {reason === "feeds_failing" && (
         <Button size="sm" onClick={commands.feeds.run}>{t("home.see_feeds")}</Button>
       )}
@@ -175,12 +208,16 @@ function Rows({ list, selection, commands, compact = false }: Parameters<typeof 
                 className="sticky top-0 z-10 flex items-baseline gap-2 bg-background px-3 pt-3.5"
                 style={{ height: HEADING }}
               >
-                <h2 id={`section-${id}`} className="shrink-0 text-[15px] font-semibold whitespace-nowrap">{t(`home.sections.${id}`)}</h2>
+                {id === "list" ? (
+                  <h2 id={`section-${id}`} dir="auto" className="truncate text-[15px] font-semibold">{list.name}</h2>
+                ) : (
+                  <h2 id={`section-${id}`} className="shrink-0 text-[15px] font-semibold whitespace-nowrap">{t(`home.sections.${id}`)}</h2>
+                )}
                 {id === "priority" && cards.length > 0 && (
                   <span className="truncate text-muted-foreground">{t("home.left", { count: cards.length })}</span>
                 )}
-                {id === "everything_else" && (
-                  <span className="truncate text-muted-foreground">{t("home.newest_first")}</span>
+                {(id === "everything_else" || id === "results" || id === "list") && (
+                  <span className="min-w-0 shrink-[99] truncate text-muted-foreground">{t("home.newest_first")}</span>
                 )}
               </div>
               <ul role="list">

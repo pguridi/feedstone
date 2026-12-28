@@ -312,6 +312,29 @@ test("feeds come from starter lists, podcasts, files and the own network", async
   await expect(api.allowPrivateFeed("nonsense")).rejects.toBe("invalid_link");
 });
 
+test("an article of two feeds is in both lists, and stays while one of them is there", async () => {
+  const api = createSampleApi();
+  const { rest, priority } = await api.home(null);
+  const shared = [...priority, ...rest].find(({ feeds }) => feeds.length === 2)!;
+  const { sources } = await api.openArticle(shared.id, true);
+  expect(sources).toHaveLength(2);
+  await expect(api.openDiscussion(shared.id, 1, sources[1]!.discussion!)).resolves.toBeUndefined();
+  for (const id of shared.feeds) {
+    expect(cardsOf(await api.articlesIn({ type: "feed", id }, null))).toContain(shared.id);
+  }
+  await api.removeFeed(shared.feeds[1]!);
+  expect(cardsOf(await api.articlesIn({ type: "feed", id: shared.feeds[0]! }, null))).toContain(shared.id);
+  await api.removeFeed(shared.feeds[0]!);
+  expect(cardsOf(await api.search(shared.title, null))).toEqual([]);
+});
+
+test("each thing that can be missing is in an article, together with its reason", async () => {
+  const api = createSampleApi();
+  const views = await Promise.all(sampleArticles.map(({ id }) => api.openArticle(id, true)));
+  expect(new Set(views.map(({ missing }) => missing))).toEqual(new Set([null, "article", "update", "pictures", "page"]));
+  expect(views.every(({ missing, pageError }) => (missing === null) === (pageError === null))).toBe(true);
+});
+
 test("a discussion opens by its position and address", async () => {
   const api = createSampleApi();
   const views = await Promise.all(sampleArticles.map(({ id }) => api.openArticle(id, true)));

@@ -1,16 +1,13 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import { createSampleApi } from "../api/sample";
-import { ready, selectedRow, setUpBrowser, showMain } from "../home/testing";
+import { openMenu, ready, selectedRow, setUpBrowser, showMain } from "../home/testing";
 import i18n from "../i18n";
 import en from "../locales/en.json";
 import es from "../locales/es.json";
 import pt from "../locales/pt.json";
 
 setUpBrowser();
-
-// jsdom is not a Mac.
-const openMenu = "{Control>}k{/Control}";
 
 test.each([
   ["en", en],
@@ -92,4 +89,22 @@ test("a failed check for new articles gives a message", async () => {
   await ready(api);
   await user.keyboard("r");
   expect(await screen.findByText(/could not check for new articles/i)).toBeVisible();
+});
+
+test("Escape gives the focus back to what had it", async () => {
+  const { api, user } = showMain();
+  await ready(api);
+  await user.keyboard("j");
+  const row = document.activeElement;
+  await user.keyboard(openMenu);
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(row).toHaveFocus());
+  await user.keyboard("/");
+  await user.keyboard(`rust${openMenu}`);
+  await screen.findByRole("dialog");
+  await user.keyboard("{Escape}");
+  const field = await screen.findByRole("searchbox");
+  await waitFor(() => expect(field).toHaveFocus());
+  await user.keyboard(" safe");
+  expect(field).toHaveValue("rust safe");
 });

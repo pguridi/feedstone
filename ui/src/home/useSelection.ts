@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Card } from "../api";
-import type { Articles, View } from "./useArticles";
+import type { Articles } from "./useArticles";
 
 /** Holding J passes over articles. They are not opened, because opening marks as read. */
 const SETTLE = 150;
@@ -10,25 +10,28 @@ export const LIST = "data-article-list";
 
 /**
  * The one current article: it is highlighted, has the focus, and is what every key acts on. An
- * open article is always the current one. Each list remembers its own.
+ * open article is always the current one. Each list remembers its own, until another search or
+ * folder takes its place.
  */
-export function useSelection({ view, priority, rest, refreshed, markRead }: Articles) {
+export function useSelection({ slot, key, priority, rest, refreshed, markRead }: Articles) {
   const cards = useMemo(() => [...priority, ...rest], [priority, rest]);
-  const [places, setPlaces] = useState<{ [view in View]?: { card: Card; index: number } }>({});
+  const [places, setPlaces] = useState<{ [slot in Articles["slot"]]?: { key: string; card: Card; index: number } }>({});
   /** What the reader shows. While J is held, it stays behind the current article. */
   const [openId, setOpenId] = useState<string | null>(null);
   /** An article that comes back and should then be the current one. */
   const [awaited, setAwaited] = useState<string | null>(null);
-  const [focus, setFocus] = useState<{ on: "list" | "reader" }>({ on: "list" });
+  const [focus, setFocus] = useState<{ on: "list" | "reader" | "field" }>({ on: "list" });
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
 
   const indexOf = (id?: string | null) => cards.findIndex((card) => card.id === id);
-  const setPlace = (index: number) => setPlaces((all) => ({ ...all, [view]: { card: cards[index]!, index } }));
+  const setPlace = (index: number) => setPlaces((all) => ({ ...all, [slot]: { key, card: cards[index]!, index } }));
 
-  const place = places[view];
-  const found = indexOf(place?.card.id);
   const isReading = openId !== null;
+  const last = places[slot];
+  // The results of another search start at the top, but an open article stays the current one.
+  const place = last?.key === key ? last : isReading && last ? { ...last, index: 0 } : undefined;
+  const found = indexOf(place?.card.id);
   // An open article stays the current one after it left the list. Its place is before `index`.
   const isGone = isReading && place !== undefined && found < 0;
   const index = found >= 0 ? found : Math.min(place?.index ?? 0, isGone ? cards.length : cards.length - 1);
@@ -49,15 +52,16 @@ export function useSelection({ view, priority, rest, refreshed, markRead }: Arti
     setAwaited(null);
     setPlace(index);
   };
-  const show = (id: string) => {
-    setOpenId(id);
-    markRead(id);
+  const show = (card: Card) => {
+    setOpenId(card.id);
+    markRead(card);
   };
-  /** Gives the focus back to the list, also when nothing is open. */
-  const close = () => {
+  /** Gives the focus back to the list or to the search field, also when nothing is open. */
+  const close = (on: "list" | "field" = "list") => {
     clearTimeout(timer.current);
+    setAwaited(null);
     setOpenId(null);
-    setFocus({ on: "list" });
+    setFocus({ on });
   };
 
   return {
@@ -77,7 +81,7 @@ export function useSelection({ view, priority, rest, refreshed, markRead }: Arti
       setFocus({ on: isReading && !isInList ? "reader" : "list" });
       if (!isReading) return;
       clearTimeout(timer.current);
-      timer.current = setTimeout(() => show(next.id), SETTLE);
+      timer.current = setTimeout(() => show(next), SETTLE);
     },
     /** Makes an article that is on the screen the current one, unless another one is open. */
     follow: (id: string) => {
@@ -101,10 +105,15 @@ export function useSelection({ view, priority, rest, refreshed, markRead }: Arti
       if (index < 0) return;
       clearTimeout(timer.current);
       goTo(index);
-      show(id);
+      show(cards[index]!);
       setFocus({ on: "reader" });
     },
     close,
+    /** The search field has the focus, and what arrives in the list must not take it. */
+    stayInField: () => {
+      setAwaited(null);
+      setFocus((now) => (now.on === "field" ? now : { on: "field" }));
+    },
   };
 }
 

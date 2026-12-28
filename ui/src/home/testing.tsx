@@ -40,10 +40,26 @@ export async function resize({ window = 800, row = 50 }: { window?: number; row?
   });
 }
 
+const width = Object.assign(new EventTarget(), { isWide: true });
+
+/** Whether the window has 1000 pixels, so that the sidebar has room for names. */
+export const setWide = (isWide: boolean) =>
+  act(() => {
+    width.isWide = isWide;
+    width.dispatchEvent(new Event("change"));
+  });
+
 /** Adds what jsdom lacks, and puts language and messages back after each test. */
 export function setUpBrowser() {
   beforeAll(() => {
     vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      get matches() {
+        return query === "(min-width: 1000px)" && width.isWide;
+      },
+      addEventListener: width.addEventListener.bind(width),
+      removeEventListener: width.removeEventListener.bind(width),
+    }));
     // A window of 800 pixels, with rows of 50.
     const sizes: Record<string, (this: HTMLElement) => number> = {
       clientHeight: () => 800,
@@ -63,8 +79,10 @@ export function setUpBrowser() {
     } as Element["scrollTo"];
   });
   afterEach(async () => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     observers.clear();
+    width.isWide = true;
     act(() => void toast.dismiss());
     await act(() => i18n.changeLanguage("en"));
   });
@@ -86,15 +104,35 @@ export const selectedRow = () => document.querySelector<HTMLElement>("li [aria-c
 export const goHome = () => screen.getByRole("button", { name: /^Home/ });
 export const goFeeds = () => screen.getByRole("button", { name: "Feeds" });
 export const goSaved = () => screen.getByRole("button", { name: "Saved" });
+export const goSearch = () => screen.getByRole("button", { name: "Search" });
+
+/** The keys that open the menu of commands. jsdom is not a Mac. */
+export const openMenu = "{Control>}k{/Control}";
+
+/** The open article, or null. */
+export const opened = () => screen.queryByRole("article");
 
 /** The open article with its toolbar. It scrolls and takes the focus. */
 export const openReader = async () => (await screen.findByRole("article")).closest("section")!;
+
+/** The title of the screen. */
+export const title = () => within(screen.getByRole("main")).getByRole("heading", { level: 1 });
+
+/** The sample data before any feed was added. */
+export async function withoutFeeds(options?: Parameters<typeof createSampleApi>[1]) {
+  const api = createSampleApi([], options);
+  for (const { id } of await api.feeds()) await api.removeFeed(id);
+  return api;
+}
 
 /** The part of the list that scrolls. */
 export const scroller = () => screen.getAllByRole("region")[0]!.parentElement!.parentElement!;
 
 /** Scrolls like the mouse does. */
 export const scrollTo = (top: number) => act(async () => scroller().scrollTo({ top }));
+
+/** Lets time go by while the timers are fake. */
+export const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 
 /** Tells the app that its articles changed. */
 export const announce = (api: Api) => act(() => api.refresh());
@@ -160,3 +198,7 @@ export function pagedHome(count: number, size: number): Api["home"] {
 
 export const feed = (changes: Partial<FeedInfo> = {}): FeedInfo =>
   sampleFeed("f", "A feed", { site: null, important: true, ...changes });
+
+/** The rows of the tree in the sidebar whose name starts like this. A feed can stand in several folders. */
+export const treeRows = (name: string) =>
+  within(screen.getByRole("navigation")).findAllByRole("treeitem", { name: (own) => own.startsWith(name) });

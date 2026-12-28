@@ -18,9 +18,19 @@ test.each([
   ["mod+k", "⌘K", "Ctrl+K"],
   ["enter", "↵", "Enter"],
   ["escape", "Esc", "Esc"],
+  ["alt+arrowup", "⌥↑", "Alt+↑"],
 ])("%s is shown for the platform", (shortcut, mac, other) => {
   const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
   expect(shortcutLabel(shortcut)).toBe(mac);
   platform.mockReturnValue("Win32");
   expect(shortcutLabel(shortcut)).toBe(other);
+});
+
+test("a character that needs Shift on some keyboards is still that character", () => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  // As on a Spanish keyboard, where it is Shift and 7.
+  expect(pressedShortcut(new KeyboardEvent("keydown", { key: "/", shiftKey: true }))).toBe("/");
+  expect(pressedShortcut(new KeyboardEvent("keydown", { key: "J", shiftKey: true }))).toBe("shift+j");
+  expect(pressedShortcut(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true }))).toBe("shift+enter");
+  expect(pressedShortcut(new KeyboardEvent("keydown", { key: " ", shiftKey: true }))).toBe("shift+ ");
 });
