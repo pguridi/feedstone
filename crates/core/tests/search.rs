@@ -960,6 +960,8 @@ fn a_damaged_id_stops_neither_the_search_nor_the_index_nor_a_rename() {
         "UPDATE article SET shown_id = x'00' WHERE lead_id IS NULL AND title <> 'Whole' AND ?1 <> ''",
         "UPDATE article SET lead_id = x'00' WHERE lead_id IS NOT NULL AND ?1 <> ''",
         "UPDATE article SET lead_id = zeroblob(16) WHERE lead_id IS NOT NULL AND ?1 <> ''",
+        "UPDATE article SET lead_id = x'00' WHERE lead_id IS NULL AND title <> 'Whole' AND ?1 <> ''",
+        "UPDATE article SET lead_id = zeroblob(16) WHERE lead_id IS NULL AND title <> 'Whole' AND ?1 <> ''",
     ] {
         let Group { t, news, talk, .. } = group(false);
         let whole = t.created(entry(
