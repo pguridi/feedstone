@@ -13,3 +13,6 @@ CREATE INDEX outdated_search_row ON search_row (id) WHERE outdated;
 CREATE VIRTUAL TABLE search_index USING fts5 (
     text, content = '', contentless_delete = 1, detail = none, tokenize = 'trigram'
 );
+-- The articles from before are compared without the index until it has them. The newest get the
+-- highest numbers, because they are indexed first.
+INSERT INTO search_row (article_id, outdated) SELECT id, 1 FROM article ORDER BY sort_date, id;

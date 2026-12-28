@@ -18,8 +18,8 @@ use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, ErrorCode, ToSql};
 use uuid::Uuid;
 
-/// What an index holds, taken away: as in a library from before search.
-const NO_INDEX: &str = "DELETE FROM search_row; DELETE FROM search_index;";
+/// The state of a library from before search, which 010 leaves to `catch_up`.
+const NOT_INDEXED: &str = "DELETE FROM search_index; UPDATE search_row SET outdated = 1;";
 
 fn search(store: &Store, text: &str) -> Page {
     let query = Query::parse(text).unwrap_or_else(|| panic!("nothing to search in {text:?}"));
@@ -504,7 +504,7 @@ fn a_huge_article_is_indexed_fast() {
         let t = TestStore::new();
         let text = piece.repeat(5_000_000 / piece.len());
         t.created(story(t.feed("a"), "title", &text));
-        t.sql().execute_batch(NO_INDEX).unwrap();
+        t.sql().execute_batch(NOT_INDEXED).unwrap();
         let start = Instant::now();
         assert!(!t.store.catch_up(1).unwrap());
         println!("{piece}: {:?}", start.elapsed());
@@ -516,39 +516,51 @@ fn a_huge_article_is_indexed_fast() {
 // Libraries from before.
 
 #[test]
-fn an_old_library_is_indexed_in_steps() {
+fn an_old_library_is_searched_at_once_and_indexed_in_steps() {
     let t = TestStore::new();
     let feed = t.feed("a");
-    let ids: Vec<_> = (0..25)
-        .map(|n| t.created(dated(story(feed, &format!("Story {n}"), "common"), n)))
+    // Not saved in the order of their dates.
+    let mut ids: Vec<_> = (0..25)
+        .map(|n| {
+            let minutes = n * 7 % 25;
+            let new = dated(story(feed, &format!("Story {n}"), "common"), minutes);
+            (minutes, t.created(new))
+        })
         .collect();
-    t.sql().execute_batch(NO_INDEX).unwrap();
-    assert!(!t.finds("common"));
-    assert!(catches_up(&t, &t.store));
-    // The newest come first.
-    let indexed = 25 - t.waiting() as usize;
-    let newest: Vec<_> = ids.iter().rev().take(indexed).copied().collect();
-    assert_eq!(t.found("common"), newest);
-    // A rename leaves the others to the next steps.
-    t.store.set_feed_name(feed, Some("Renamed")).unwrap();
-    assert_eq!(t.found("renamed").len(), indexed);
+    ids.sort();
+    let newest: Vec<_> = ids.iter().rev().map(|(_, id)| *id).collect();
+    t.sql().execute_batch(common::BACK_TO_VERSION_4).unwrap();
+
+    let store = t.reopened();
+    let all_are_found = |store: &Store, text: &str| {
+        let page = search(store, text);
+        let found: Vec<_> = page.items.iter().map(|item| item.id).collect();
+        assert_eq!(found, newest);
+    };
+    assert_eq!(t.outdated(), 25);
+    all_are_found(&store, "common");
+    assert!(catches_up(&t, &store));
+    all_are_found(&store, "common");
+    let sql = t.sql();
+    let mut indexed = sql
+        .prepare("SELECT article_id FROM search_row WHERE NOT outdated ORDER BY id DESC")
+        .unwrap();
+    let indexed: Vec<_> = indexed
+        .query_map([], |row| row.get(0).map(Uuid::from_bytes))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(indexed, newest[..indexed.len()]);
+
+    store.set_feed_name(feed, Some("Renamed")).unwrap();
+    drop(store);
     // As after quitting halfway.
     let store = t.reopened();
+    all_are_found(&store, "renamed");
     while catches_up(&t, &store) {}
-    assert_eq!(search(&store, "common").items.len(), 25);
-    assert_eq!(search(&store, "renamed").items.len(), 25);
+    all_are_found(&store, "common");
+    all_are_found(&store, "renamed");
     assert!(!catches_up(&t, &store));
-}
-
-#[test]
-fn a_library_of_version_4_can_be_searched_after_catching_up() {
-    let t = TestStore::new();
-    let id = t.created(story(t.feed("a"), "Title", "words"));
-    t.sql().execute_batch(common::BACK_TO_VERSION_4).unwrap();
-    let store = t.reopened();
-    assert!(search(&store, "words").items.is_empty());
-    while store.catch_up(200).unwrap() {}
-    assert_eq!(search(&store, "words").items[0].id, id);
 }
 
 #[test]
@@ -568,7 +580,7 @@ fn a_damaged_article_stops_neither_the_search_nor_the_index() {
         let whole = t.created(story(feed, "two", "common"));
         t.sql().execute(damage, [broken.as_bytes()]).unwrap();
         assert!(t.found("common").contains(&whole), "{damage}");
-        t.sql().execute_batch(NO_INDEX).unwrap();
+        t.sql().execute_batch(NOT_INDEXED).unwrap();
         while t.store.catch_up(10).unwrap() {}
         assert!(t.found("common").contains(&whole), "{damage}");
         if damage.contains("link") {
@@ -704,7 +716,7 @@ fn an_article_cannot_be_deleted_without_its_place_in_the_index() {
         error.sqlite_error_code(),
         Some(ErrorCode::ConstraintViolation)
     );
-    sql.execute_batch(NO_INDEX).unwrap();
+    sql.execute_batch("DELETE FROM search_row").unwrap();
     assert_eq!(delete().unwrap(), 1);
 }
 
@@ -848,6 +860,29 @@ fn a_search_is_fast_with_100_000_articles() {
     }
     tx.commit().unwrap();
 
+    conn.execute_batch("DROP TABLE search_index; DROP TABLE search_row")
+        .unwrap();
+    let start = Instant::now();
+    let migration = include_str!("../src/store/sql/010_search.sql");
+    conn.execute_batch(migration).unwrap();
+    println!("010: {:?}", start.elapsed());
+    assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+    for text in ["story", "medium", "unique", "xylophone"] {
+        let query = Query::parse(text).unwrap();
+        let (start, mut cursor, mut pages) = (Instant::now(), None, 0);
+        let found = loop {
+            let page = t.store.search(&query, cursor).unwrap();
+            pages += 1;
+            cursor = page.next;
+            if !page.items.is_empty() || cursor.is_none() {
+                break page.items.len();
+            }
+        };
+        println!(
+            "{text} before the index: {found} after {:?} and {pages} pages",
+            start.elapsed()
+        );
+    }
     time_catching_up(&t.store, 200);
     let bytes = |sql: &str| -> i64 { conn.query_row(sql, [], |row| row.get(0)).unwrap() };
     println!(

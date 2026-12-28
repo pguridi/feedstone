@@ -349,26 +349,16 @@ fn backlog(conn: &mut Connection, time: Duration, limit: u32) -> Result<bool, St
     Ok(is_left)
 }
 
-/// Indexes up to `limit` articles, or as many as it can in this time: those that are outdated, and
-/// then those that are not in the index, the newest first. True while more are left.
+/// Indexes up to `limit` articles that are outdated, or as many as it can in this time, the newest
+/// first. True while more are left.
 fn step(tx: &Transaction, time: Duration, limit: u32) -> Result<bool, StoreError> {
+    let start = Instant::now();
     // The extra one tells whether more are left.
-    let most = i64::from(limit) + 1;
-    let mut waiting = ids(
+    let waiting = ids(
         tx,
         "SELECT article_id FROM search_row WHERE outdated ORDER BY id DESC LIMIT ?1",
-        [most],
+        [i64::from(limit) + 1],
     )?;
-    waiting.extend(ids(
-        tx,
-        "SELECT id FROM article_card
-         WHERE NOT EXISTS (SELECT 1 FROM search_row WHERE article_id = article_card.id)
-         ORDER BY sort_date DESC, id DESC
-         LIMIT ?1",
-        [most - waiting.len() as i64],
-    )?);
-    // Only now: finding them takes longer the more are indexed, and would leave time for one each.
-    let start = Instant::now();
     let mut done = 0;
     for &article in waiting.iter().take(limit as usize) {
         if done > 0 && start.elapsed() >= time {
