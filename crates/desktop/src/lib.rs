@@ -104,6 +104,8 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
 }
 
 pub fn run() {
+    #[cfg(feature = "update-trial")]
+    trial::only_in_the_script();
     hide_panic_messages();
     let context = context();
     let options = real_options(context.config());

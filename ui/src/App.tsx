@@ -14,7 +14,8 @@ export function App() {
   const { t, i18n } = useTranslation();
   const stored = useStoredSettings();
   const { settings, failure } = stored;
-  const failed = failure !== undefined;
+  // Then the whole window says so, instead of a message.
+  const isTooNew = failure === "too_new";
   const updates = useStoredUpdates();
 
   // Only when it changes: setting it renders every text again, and settings change with each step
@@ -30,14 +31,14 @@ export function App() {
 
   // After the window is there, because it shows the messages.
   useEffect(() => {
-    if (failed) toast.error(t("home.settings_failed"), { id: "settings" });
-  }, [failed, t]);
+    if (failure && !isTooNew) toast.error(t("home.settings_failed"), { id: "settings" });
+  }, [failure, isTooNew, t]);
 
   // Without settings the defaults do. Before they arrive, the layout is not known.
-  if (!settings && !failed) return null;
+  if (!settings && !failure) return null;
   return (
     <UpdatesContext value={updates}>
-      {failure === "too_new" ? (
+      {isTooNew ? (
         <TooNew />
       ) : (
         <SettingsContext value={stored}>

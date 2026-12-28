@@ -118,13 +118,13 @@ impl Updates {
         Ok(())
     }
 
-    /// What the feed offers, if it is newer than this app.
+    /// What the feed offers, if it is newer than this app. The package must be on the same site.
     async fn find<R: Runtime>(&self, app: &AppHandle<R>) -> Result<Option<Update>, UpdateError> {
         if !Channel::of(app.config()).has_updates() {
             return Err(UpdateError::Unavailable);
         }
         let feed = feed(app.config()).ok_or(UpdateError::Unavailable)?;
-        let answer = self.fetch(feed, MAX_FEED).await?;
+        let answer = self.fetch(feed.clone(), MAX_FEED).await?;
         let offer = serde_json::from_slice(&answer).map_err(|_| UpdateError::Unavailable)?;
         let mut updater = app.updater_builder();
         if let Some(program) = &self.options.program {
@@ -133,9 +133,15 @@ impl Updates {
         let updater = updater.build().map_err(|_| UpdateError::Unavailable)?;
         // Unlike `check`, this makes no request of its own, and always wants the version that is
         // announced to be the one that was signed.
-        updater
+        let update = updater
             .restore_update(offer)
-            .map_err(|_| UpdateError::Unavailable)
+            .map_err(|_| UpdateError::Unavailable)?;
+        match update {
+            Some(update) if update.download_url.origin() != feed.origin() => {
+                Err(UpdateError::Refused)
+            }
+            update => Ok(update),
+        }
     }
 
     async fn download<R: Runtime>(
@@ -143,11 +149,6 @@ impl Updates {
         app: &AppHandle<R>,
         update: Update,
     ) -> Result<Ready, UpdateError> {
-        let is_at_home =
-            feed(app.config()).is_some_and(|feed| feed.origin() == update.download_url.origin());
-        if !is_at_home {
-            return Err(UpdateError::Refused);
-        }
         let package = self.fetch(update.download_url.clone(), MAX_PACKAGE).await?;
         let identifier = app.config().identifier.clone();
         let check = move || {
