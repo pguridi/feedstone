@@ -134,10 +134,10 @@ export function useHomeCommands(
     previous: { enabled: hasList && selection.canMove(-1), run: () => selection.move(-1) },
     open: { enabled: target !== null, run: () => target && selection.open(target.id) },
     back: {
-      enabled: isOpen || openList !== null || view === "search",
+      enabled: isOpen || openList !== null || view === "search" || screen === "discover",
       run: () => {
         if (isOpen) selection.close();
-        else if (openList) home.run();
+        else if (openList || screen === "discover") home.run();
         else selection.close("field");
       },
     },
@@ -167,6 +167,7 @@ export function useHomeCommands(
     home,
     saved: go("saved"),
     search: go("search"),
+    discover: go("discover"),
     feeds: go("feeds"),
     settings,
     check_updates: {

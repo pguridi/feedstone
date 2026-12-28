@@ -23,12 +23,12 @@ const all = [
 ];
 
 describe("the places", () => {
-  test("the tree stands between Search and Feeds, and the menu of commands comes last", async () => {
+  test("the tree stands between Discover and Feeds, and the menu of commands comes last", async () => {
     await show();
     const nav = screen.getByRole("navigation");
     const parts = [...nav.querySelectorAll("button, [role=tree]")].filter((part) => !part.closest("[role=tree] *"));
     expect(parts.map((part) => part.getAttribute("aria-label") ?? part.getAttribute("title"))).toEqual([
-      "Home", "Saved", "Search", "Folders and feeds", "Feeds", "Settings", "Commands",
+      "Home", "Saved", "Search", "Discover", "Folders and feeds", "Feeds", "Settings", "Commands",
     ]);
   });
 
@@ -198,7 +198,7 @@ describe("the rows", () => {
 describe("the keys", () => {
   test("Tab stops once, at the row where it was before", async () => {
     const { user } = await show();
-    act(() => sidebar().getByRole("button", { name: "Search" }).focus());
+    act(() => sidebar().getByRole("button", { name: "Discover" }).focus());
     await user.tab();
     expect(focused()).toBe("Programming");
     await user.keyboard("{ArrowDown}{ArrowDown}");

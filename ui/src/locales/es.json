@@ -146,6 +146,7 @@
       "home": "Ir a Inicio",
       "saved": "Ir a Guardados",
       "search": "Buscar",
+      "discover": "Ir a Descubrir",
       "feeds": "Ir a Fuentes",
       "settings": "Ir a Ajustes",
       "check_updates": "Buscar actualizaciones"
@@ -442,6 +443,51 @@
       "empty": "Ninguna carpeta coincide",
       "top": "Nivel superior"
     }
+  },
+  "discover": {
+    "title": "Descubrir",
+    "text": "Fuentes elegidas para feedstone. Mirar aquí no consulta ningún sitio ni le cuenta nada a nadie.",
+    "search": "Buscar por nombre, sitio o tema",
+    "loading": "Cargando el catálogo",
+    "load_failed": "No se pudo cargar el catálogo. Reintenta, o sal de feedstone y vuelve a abrirlo.",
+    "languages": {
+      "title": "Idiomas",
+      "en": "Inglés",
+      "es": "Español",
+      "pt": "Portugués"
+    },
+    "topics": "Temas",
+    "for_you": "Para ti",
+    "all": "Todas",
+    "feeds_one": "{{count, number}} fuente",
+    "feeds_many": "{{count, number}} fuentes",
+    "feeds_other": "{{count, number}} fuentes",
+    "results": "Resultados",
+    "suggestions": "Sugerencias",
+    "suggestions_note": "calculadas en esta computadora",
+    "because": "Porque sigues {{first}}",
+    "because_both": "Porque sigues {{first}} y {{second}}",
+    "follow": "Seguir",
+    "following": "Siguiendo",
+    "follow_named": "Seguir {{title}}",
+    "unfollow_named": "Dejar de seguir {{title}}",
+    "latest": "Últimos artículos",
+    "asking": "Consultando {{host}}",
+    "asked": "feedstone se los pidió a {{host}}. No se guardó nada.",
+    "asked_none": "feedstone consultó {{host}}. Todavía no hay artículos.",
+    "look_failed": "{{host}} no respondió como se esperaba.",
+    "none": "No se encontró ninguna fuente. Prueba con otra palabra.",
+    "more_in_other_languages": "Hay más en otros idiomas.",
+    "rhythm": {
+      "many_daily": "Varias veces al día",
+      "daily": "Cerca de una vez al día",
+      "weekly": "Cerca de una vez por semana",
+      "monthly": "Cerca de una vez al mes",
+      "rarely": "Algunas veces al año"
+    },
+    "whole": "Texto completo",
+    "excerpts": "Extractos",
+    "podcast": "Podcast"
   },
   "starter": {
     "title": "O empieza con lo que te gusta leer",
