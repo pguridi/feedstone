@@ -35,7 +35,8 @@ impl TestStore {
     }
 
     fn articles(&self, feed: Uuid, name: &str, numbers: std::ops::Range<usize>) -> Vec<Uuid> {
-        let ids = numbers.map(|n| self.save(item(feed, name, n))).collect();
+        let first = self.save(item(feed, name, numbers.start));
+        let ids = self.repeat(first, name, numbers);
         // Before the days of these tests, whatever the computer's clock says.
         self.first_seen("2026-12-01T00:00:00.000000000Z");
         ids
@@ -274,6 +275,16 @@ fn a_pick_that_expired_is_not_picked_again() {
 
 #[test]
 fn a_wrong_clock_leaves_the_set_of_the_day_as_it_was() {
+    let day = TestStore::new();
+    let articles = day.articles(day.important_feed("a"), "a", 0..35);
+    // Picks from the day before are part of it.
+    for id in &articles[..5] {
+        day.done(*id);
+    }
+    day.home(date(2026, 12, 26));
+    day.done(articles[34]);
+    let before = day.closed_home(TODAY);
+    assert_eq!(before.priority.len(), 10);
     for wrong in [
         date(2026, 12, 26),
         date(2026, 12, 25),
@@ -287,18 +298,7 @@ fn a_wrong_clock_leaves_the_set_of_the_day_as_it_was() {
         Date::MIN,
     ] {
         for more in [false, true] {
-            let t = TestStore::new();
-            let feed = t.important_feed("a");
-            let articles = t.articles(feed, "a", 0..35);
-            // Picks from the day before are part of it.
-            for id in &articles[..5] {
-                t.done(*id);
-            }
-            t.home(date(2026, 12, 26));
-            t.done(articles[34]);
-            let before = t.closed_home(TODAY);
-            assert_eq!(before.priority.len(), 10);
-
+            let t = day.copy();
             t.home(wrong);
             t.store.close_day(wrong).unwrap();
             if more {
@@ -880,11 +880,12 @@ fn damaged_articles_are_left_out_of_every_list() {
 
 #[test]
 fn a_damaged_day_counts_as_no_day() {
+    let closed = TestStore::new();
+    let articles = closed.articles(closed.important_feed("a"), "a", 0..25);
+    closed.closed_home(TODAY);
     for table in ["closed_day", "daily_pick"] {
         for day in ["'someday'", "''", "CAST(x'ff' AS TEXT)"] {
-            let t = TestStore::new();
-            let articles = t.articles(t.important_feed("a"), "a", 0..25);
-            t.closed_home(TODAY);
+            let t = closed.copy();
             // One of the picks, or the only day.
             let damage =
                 format!("UPDATE {table} SET day = {day} WHERE id = (SELECT max(id) FROM {table})");

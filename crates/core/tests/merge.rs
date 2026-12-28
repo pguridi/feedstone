@@ -3034,6 +3034,16 @@ fn a_damaged_article_does_not_stop_the_merging() {
 /// Damage to one entry of a story is no reason to lose what the other feeds of the story say.
 #[test]
 fn a_damaged_entry_of_a_story_does_not_stop_the_others() {
+    let whole = TestStore::new();
+    let feeds = ["a", "b", "c"].map(|name| whole.feed(name));
+    let story = |n: usize, title: &str, link: &str| {
+        let site = ["a.example", "b.example", "c.example"][n];
+        named(entry(feeds[n], site, link), "one", title)
+    };
+    let link = "https://a.example/story";
+    for n in 0..3 {
+        whole.created(story(n, "Old", link));
+    }
     for damage in [
         "UPDATE item SET feed_id = x'00' WHERE feed_id = ?1",
         "UPDATE item SET article_id = x'00' WHERE feed_id = ?1",
@@ -3047,18 +3057,7 @@ fn a_damaged_entry_of_a_story_does_not_stop_the_others() {
     ] {
         // Which of the three stands for the story, is damaged, and is saved.
         for broken in 0..3 {
-            let t = TestStore::new();
-            let feeds = ["a", "b", "c"].map(|name| t.feed(name));
-            let story = |n: usize, title: &str, link: &str| {
-                let site = ["a.example", "b.example", "c.example"][n];
-                named(entry(feeds[n], site, link), "one", title)
-            };
-            let link = "https://a.example/story";
-            for n in 0..3 {
-                t.store
-                    .save_items(vec![story(n, "Old", link)], None)
-                    .unwrap();
-            }
+            let t = whole.copy();
             let sql = t.sql();
             sql.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
             let count = sql.execute(damage, [feeds[broken].as_bytes()]).unwrap();
@@ -3235,8 +3234,8 @@ fn an_older_story_of_an_important_feed_is_picked() {
     let story = |feed, site| published(entry(feed, site, STORY), Timestamp::now() - days(30));
     let lead = t.created(story(b, "b.example"));
     t.created(story(a, "a.example"));
-    let others = (0..1_100).map(|n| entry(b, "b.example", &format!("https://b.example/{n}")));
-    t.store.save_items(others.collect(), None).unwrap();
+    let newer = published(item(b, "newer-0"), Timestamp::now() - days(1));
+    t.repeat(t.created(newer), "newer", 0..1_100);
     t.store.set_feed_important(a, true).unwrap();
     let home = t.home();
     let picked: Vec<_> = home.priority.iter().map(|card| card.id).collect();

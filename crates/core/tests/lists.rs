@@ -204,9 +204,39 @@ fn a_story_is_listed_and_counted_once() {
 }
 
 /// More than fit into what is read first, so that both ways of finding a page are used.
-fn many(t: &TestStore, feed: Uuid, name: &str, count: i64, start: i64) {
-    let items = (0..count).map(|n| dated(feed, &format!("{name}-{n}"), start + n));
-    t.store.save_items(items.collect(), None).unwrap();
+fn many(t: &TestStore, feed: Uuid, name: &str, count: usize, start: i64) {
+    let first = t.created(dated(feed, &format!("{name}-0"), start));
+    t.repeat(first, name, 0..count);
+}
+
+/// Many tests trust `repeat` to make what the app would save, but for what notices a change.
+#[test]
+fn a_repeated_entry_is_like_a_saved_one() {
+    let shown = |is_repeated: bool| {
+        let t = TestStore::new();
+        let feed = t.feed("a");
+        if is_repeated {
+            many(&t, feed, "a", 3, 0);
+        } else {
+            let items = (0..3).map(|n| dated(feed, &format!("a-{n}"), n));
+            t.store.save_items(items.collect(), None).unwrap();
+        }
+        while t.store.catch_up(10).unwrap() {}
+        let sql = "SELECT json_array(sort_date, title, site_name, page_key, lead_id, shown_id, source,
+                blocks, text, is_excerpt, json_remove(entry, '$.published'), lacks_pictures, origin, item_key, link,
+                normalized_link, title_key, outdated)
+            FROM article JOIN item ON item.article_id = article.id
+            JOIN article_content ON article_content.article_id = article.id
+            JOIN search_row ON search_row.article_id = article.id
+            ORDER BY sort_date";
+        let conn = t.sql();
+        let mut statement = conn.prepare(sql).unwrap();
+        let rows = statement.query_map([], |row| row.get(0)).unwrap();
+        rows.map(Result::unwrap).collect::<Vec<String>>()
+    };
+    let saved = shown(false);
+    assert_eq!(saved.len(), 3);
+    assert_eq!(shown(true), saved);
 }
 
 #[test]
@@ -242,7 +272,7 @@ fn every_page_gives_each_article_once_while_new_ones_arrive() {
 fn a_page_that_ends_exactly_has_no_next_one() {
     let t = TestStore::new();
     let feed = t.feed("a");
-    many(&t, feed, "a", PAGE.into(), 0);
+    many(&t, feed, "a", PAGE as usize, 0);
     let page = t.store.articles_in(ListId::Feed(feed), None).unwrap();
     assert_eq!((page.items.len(), page.next), (PAGE as usize, None));
 }
@@ -471,6 +501,14 @@ fn feeds_in_very_many_folders_are_counted_quickly() {
     let feeds = [t.feed("a"), t.feed("b")];
     many(&t, feeds[0], "s", 2_000, 0);
     many(&t, feeds[1], "s", 1_000, 0);
+    // The stories of the second feed are also in the first one.
+    let join = "UPDATE article SET lead_id = lead.id FROM article AS lead
+        WHERE lead.page_key = article.page_key AND lead.rowid < article.rowid
+            AND article.lead_id IS NULL";
+    assert_eq!(t.sql().execute(join, []).unwrap(), 999, "all but the first");
+    t.change(
+        "DELETE FROM search_row WHERE article_id IN (SELECT id FROM article WHERE lead_id > '')",
+    );
     let sql = "WITH RECURSIVE n(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM n WHERE n < 5000)
         INSERT INTO folder (id, name, position, updated_at, device_id)
         SELECT unhex(printf('%032x', n)), 'F', 'V', '', x'' FROM n";
