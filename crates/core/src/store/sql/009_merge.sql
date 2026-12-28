@@ -1,11 +1,15 @@
 -- Where the article leads, as compared between feeds. Null until it was worked out, '' for none.
+-- With '!' before it, an edit of the entry led there, and the article joined no story since. When it
+-- does, it brings neither "read" nor "done", or a hostile feed could close the stories of others.
+-- '?' before all of that is the place from before a change, until the new one is worked out.
 ALTER TABLE article ADD COLUMN page_key TEXT;
 -- The article that stands for this one in lists. Null for one that stands for itself.
 ALTER TABLE article ADD COLUMN lead_id BLOB REFERENCES article (id);
 -- Of a lead: the member whose content is shown. Null for its own.
 ALTER TABLE article ADD COLUMN shown_id BLOB REFERENCES article (id);
 -- Where the content came from. Of a feed, the site that answered, without the path, which may be
--- private. Of a page, its final address. Null for what was saved before.
+-- private. Only on a host that many people share, the first part of the path names the site too. Of a
+-- page, its final address. Null for what was saved before.
 ALTER TABLE article_content ADD COLUMN origin TEXT;
 CREATE INDEX article_by_page ON article (page_key);
 -- Without the leads. Otherwise SQLite would use it for them, and sort all of them for each list.

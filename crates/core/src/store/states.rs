@@ -105,32 +105,52 @@ impl Store {
 pub(super) struct Arrival {
     /// When the user added the feed. `None` for one from before this was stored: all of it is news.
     added_at: Option<Timestamp>,
-    /// Whether the feed has no articles yet.
+    /// Whether the feed brought no article since then.
     is_first: bool,
 }
 
 impl Arrival {
     pub fn of(conn: &Connection, feed: Uuid) -> rusqlite::Result<Arrival> {
-        let added_at = conn
+        let added_at: Option<Time> = conn
             .prepare_cached("SELECT added_at FROM subscription WHERE feed_id = ?1")?
             .query_row([Id(feed)], |row| or_missing(row, 0))
-            .optional()?;
-        let has_items = conn
-            .prepare_cached("SELECT 1 FROM item WHERE feed_id = ?1")?
-            .exists([Id(feed)])?;
+            .optional()?
+            .flatten();
+        let has_brought = match &added_at {
+            Some(added_at) => conn
+                .prepare_cached(
+                    "SELECT 1 FROM item JOIN article ON article.id = article_id
+                     WHERE feed_id = ?1 AND first_seen >= ?2",
+                )?
+                .exists(params![Id(feed), added_at])?,
+            None => true,
+        };
         Ok(Arrival {
-            added_at: added_at.flatten().map(|Time(at)| at),
-            is_first: !has_items,
+            added_at: added_at.map(|Time(at)| at),
+            is_first: !has_brought,
         })
     }
 
-    pub fn is_old(&self, article: &Metadata) -> bool {
-        let date = article.published.as_ref().or(article.updated.as_ref());
-        self.added_at.is_some_and(|added_at| match date {
-            Some(date) => date.value.at < added_at - NEWS,
-            None => self.is_first,
-        })
+    /// Only the first answer with articles brings old ones. A feed may give a false date to each
+    /// post, and would else never bring news. The newest one is news whatever its date is, or a feed
+    /// that is rarely written would look empty.
+    pub fn is_old(&self, article: &Metadata, is_newest: bool) -> bool {
+        let is_late = |added_at| date_of(article).is_none_or(|date| date < added_at - NEWS);
+        self.is_first && !is_newest && self.added_at.is_some_and(is_late)
     }
+}
+
+fn date_of(article: &Metadata) -> Option<Timestamp> {
+    let date = article.published.as_ref().or(article.updated.as_ref());
+    date.map(|date| date.value.at)
+}
+
+/// The place of the newest article in a document. The first one of several with the same date, or
+/// when none has a date, because feeds list the newest first.
+pub(super) fn newest<'a>(articles: impl Iterator<Item = &'a Metadata>) -> Option<usize> {
+    let dates = articles.map(date_of).enumerate();
+    let newest = dates.min_by_key(|(_, date)| std::cmp::Reverse(*date));
+    newest.map(|(place, _)| place)
 }
 
 /// Marks a new article as old.
@@ -147,8 +167,8 @@ pub(super) fn mark_old(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> 
     Ok(())
 }
 
-/// Takes back that an article was read and done, because it is about something else now. What the
-/// user saved stays saved.
+/// Takes back that an article was read and done, because it became part of a story that the user may
+/// not know. What the user saved stays saved.
 pub(super) fn reopen(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
     tx.prepare_cached(
         "UPDATE item_state SET
@@ -186,19 +206,24 @@ pub(super) fn give(tx: &Transaction, from: Uuid, to: Uuid) -> rusqlite::Result<(
         Id(to),
         Time(Timestamp::now())
     ])?;
+    clear(tx, from)
+}
+
+/// Takes back all that the user did with an article, because it belongs to another one now.
+fn clear(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
     tx.prepare_cached(
         "UPDATE item_state SET
              read_at = NULL, done_at = NULL, saved_at = NULL, updated_at = ?2,
              device_id = (SELECT id FROM device)
          WHERE article_id = ?1 AND deleted_at IS NULL",
     )?
-    .execute(params![Id(from), Time(Timestamp::now())])?;
+    .execute(params![Id(article), Time(Timestamp::now())])?;
     Ok(())
 }
 
-/// Gives an article the states of the lead that stood for it. It is old when all that it stands for
-/// now are by themselves, so the group has to be changed before.
-pub(super) fn copy(tx: &Transaction, lead: Uuid, to: Uuid) -> rusqlite::Result<()> {
+/// Moves the states of a lead that leaves its story to the next one. That is old when all that it
+/// stands for now are by themselves, so the group has to be changed before.
+pub(super) fn hand_over(tx: &Transaction, lead: Uuid, to: Uuid) -> rusqlite::Result<()> {
     tx.prepare_cached(
         "INSERT INTO item_state (
              id, article_id, read_at, done_at, saved_at, is_old, updated_at, device_id
@@ -227,12 +252,12 @@ pub(super) fn copy(tx: &Transaction, lead: Uuid, to: Uuid) -> rusqlite::Result<(
         Id(to),
         Time(Timestamp::now())
     ])?;
-    // So that the images of a saved story stay with each part of it.
+    // So that the images of a saved story stay.
     tx.prepare_cached(
         "INSERT INTO image_use (article_id, key)
          SELECT ?2, key FROM image_use WHERE article_id = ?1
          ON CONFLICT DO NOTHING",
     )?
     .execute([Id(lead), Id(to)])?;
-    Ok(())
+    clear(tx, lead)
 }

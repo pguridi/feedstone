@@ -22,8 +22,8 @@ use super::{
 use crate::blocks::{BLOCK_FORMAT, Block, plain_text, remove_links};
 use crate::extract::choose::{Extracted, more_complete, with_cut_end, with_pictures};
 use crate::extract::metadata::{
-    Metadata, is_address_of, merge as merge_metadata, page_alone, same_page, sort_date, story_key,
-    value, without_login, without_tracking,
+    Metadata, is_address_of, merge as merge_metadata, page_alone, same_owner, same_page, sort_date,
+    story_key, value, without_login, without_tracking,
 };
 use crate::extract::tags::{PublisherTag, clean_tags};
 use crate::extract::words::count_words;
@@ -62,7 +62,7 @@ pub struct NewItem {
     pub discussion: Option<Url>,
     /// What readers gave it there. `None` when it is not known now: the last ones stay.
     pub points: Option<u32>,
-    /// The site that answered with the feed, without the path, which may be private.
+    /// The site that answered with the feed: see `site_of`.
     pub origin: Option<Url>,
 }
 
@@ -284,17 +284,20 @@ impl Store {
             own: &own,
             arrival: states::Arrival::of(&self.conn(), feed)?,
             others: None,
-            moved: BTreeSet::new(),
         };
+        let newest = states::newest(items.iter().map(|item| &item.metadata));
         let saved = items
             .into_iter()
             .zip(&looks)
-            .map(|(item, look)| self.save_one(item, alike[look] > 1, &mut document))
+            .enumerate()
+            .map(|(n, (item, look))| {
+                self.save_one(item, alike[look] > 1, newest == Some(n), &mut document)
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let stored: Vec<_> = saved.iter().filter_map(Saved::article).collect();
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        merge::place_moved(&tx, feed, &stored, &document.moved)?;
+        merge::place(&tx, feed, &stored)?;
         tx.commit()?;
         Ok(saved)
     }
@@ -303,6 +306,7 @@ impl Store {
         &self,
         item: NewItem,
         has_twin: bool,
+        is_newest: bool,
         document: &mut Document,
     ) -> Result<Saved, StoreError> {
         let feed = Id(item.feed_id);
@@ -370,7 +374,7 @@ impl Store {
                 "INSERT INTO article (id, first_seen, sort_date) VALUES (?1, ?2, ?2)",
             )?
             .execute(params![Id(id), Time(Timestamp::now())])?;
-            if document.arrival.is_old(&item.metadata) {
+            if document.arrival.is_old(&item.metadata, is_newest) {
                 states::mark_old(&tx, id)?;
             }
         }
@@ -475,9 +479,9 @@ impl Store {
         }
         // `place` works the key out again, or `catch_up` when the app is closed before that.
         let leads_elsewhere = written > 0 && merge::link(&tx, id)? != led_to;
-        if leads_elsewhere || (is_written && showed_page != shows_page(&tx, id)?) {
-            merge::forget_key(&tx, id)?;
-            document.moved.insert(id);
+        let may_have_moved = leads_elsewhere || (is_written && showed_page != shows_page(&tx, id)?);
+        if known.is_some() && may_have_moved {
+            merge::edited(&tx, id)?;
         }
         // Last, because the names and the site-wide tags of its feeds come through its items.
         if is_written {
@@ -512,7 +516,7 @@ impl Store {
             origin: Some(without_login(page.final_url)),
         };
         save_version(&tx, article, ContentSource::Page, &version)?;
-        merge::forget_key(&tx, article)?;
+        merge::page_changed(&tx, article)?;
         if let Some(feed) = feed_of(&tx, article)? {
             merge::place(&tx, feed, &[article])?;
         }
@@ -565,8 +569,6 @@ struct Document<'a> {
     arrival: states::Arrival,
     /// What the other feeds added in the last day. Read once, when something is new.
     others: Option<u64>,
-    /// The articles that an edit made lead elsewhere.
-    moved: BTreeSet<Uuid>,
 }
 
 /// What is stored about an article, before it is combined.
@@ -581,6 +583,7 @@ struct Stored {
     /// The newest item of each article of the group, and that of the one that is shown.
     items: Vec<Newest>,
     newest: Newest,
+    no_pages: bool,
     saved: bool,
     done: bool,
 }
@@ -614,6 +617,11 @@ fn stored(conn: &Connection, id: Uuid) -> Result<Option<Stored>, StoreError> {
     )?;
     let items = members.iter().map(|member| newest_item(conn, *member));
     let items = items.collect::<rusqlite::Result<Vec<_>>>()?;
+    let no_pages = members.iter().zip(&items).filter(|(_, item)| item.no_pages);
+    let no_pages = no_pages.map(|(member, _)| merge::may_forbid_pages(conn, *member, &members));
+    let no_pages = no_pages
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .contains(&true);
     let place = members.iter().position(|member| *member == id);
     let newest = items[place.unwrap_or_default()].clone();
     let (saved, done) = conn
@@ -628,6 +636,7 @@ fn stored(conn: &Connection, id: Uuid) -> Result<Option<Stored>, StoreError> {
         tags,
         items,
         newest,
+        no_pages,
         saved,
         done,
     }))
@@ -637,7 +646,8 @@ fn stored(conn: &Connection, id: Uuid) -> Result<Option<Stored>, StoreError> {
 fn newest_item(conn: &Connection, article: Uuid) -> rusqlite::Result<Newest> {
     conn.prepare_cached(
         "SELECT feed_id, item_key, link, discussion, points, url, title, name, no_pages,
-             ifnull(full_page AND deleted_at IS NULL, 0) AS full_page
+             ifnull(full_page AND deleted_at IS NULL, 0) AS full_page,
+             subscription.id IS NULL OR deleted_at IS NOT NULL AS is_removed
          FROM item
          JOIN feed ON feed.id = feed_id
          LEFT JOIN subscription USING (feed_id)
@@ -665,7 +675,7 @@ fn newest_item(conn: &Connection, article: Uuid) -> rusqlite::Result<Newest> {
             item_key: row.get("item_key")?,
             link: row.get::<_, Option<Link>>("link")?.map(|Link(link)| link),
             feed_title,
-            no_pages: row.get("no_pages")?,
+            no_pages: row.get("no_pages")? && !row.get::<_, bool>("is_removed")?,
             full_page: row.get("full_page")?,
         })
     })
@@ -682,11 +692,11 @@ impl Stored {
             tags,
             items,
             newest,
+            no_pages,
             saved,
             done,
         } = self;
         let full_page = items.iter().any(|item| item.full_page);
-        let no_pages = items.iter().any(|item| item.no_pages);
         // What another site says about the story is never all of it.
         let is_own = shown.how == Use::Own;
         let feed_is_excerpt = feed.is_excerpt || !is_own;
@@ -991,13 +1001,12 @@ fn combined(
     merge_metadata(page, feed)
 }
 
-/// Whether two versions came from one host. A hostile feed could otherwise redirect to the true one
-/// first, and then put a false title and image on its words. Stricter than `same_site`: only the
-/// scheme may differ.
+/// Whether two versions came from the same people on one host. A hostile feed could otherwise redirect
+/// to the true one first, and then put a false title and image on its words. Stricter than
+/// `same_owner`: only the scheme may differ.
 fn is_same_host(new: Option<Url>, old: Option<Url>) -> bool {
-    new.zip(old).is_some_and(|(new, old)| {
-        new.host_str().is_some() && new.host_str() == old.host_str() && new.port() == old.port()
-    })
+    new.zip(old)
+        .is_some_and(|(new, old)| new.host_str() == old.host_str() && same_owner(&new, &old))
 }
 
 fn without_query(link: &str) -> &str {
@@ -1099,7 +1108,7 @@ struct Version {
     /// Whether the feed left out pictures of `content`. Never for a page.
     lacks_pictures: bool,
     /// The site that answered with the feed, or the address of the page. `None` when that was not
-    /// stored: see `merge::own_site`.
+    /// stored: see `merge::origin_or_own`.
     origin: Option<Url>,
 }
 

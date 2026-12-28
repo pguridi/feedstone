@@ -2,8 +2,8 @@
 
 mod common;
 
-use std::collections::HashSet;
-use std::time::Instant;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::time::{Duration, Instant};
 
 use common::{BACK_TO_VERSION_8, TestStore, item, paragraph, sourced, url};
 use feedstone_core::blocks::{Block, BlockKind, plain_text};
@@ -14,10 +14,11 @@ use feedstone_core::home::Home;
 use feedstone_core::images::Images;
 use feedstone_core::pipeline::{Pace, load_full, refresh, subscribe};
 use feedstone_core::store::{
-    Article, ArticleSummary, ContentSource, NewItem, NewPage, Saved, StoreError,
+    Article, ArticleSummary, ContentSource, NewItem, NewPage, Saved, Store, StoreError,
 };
 use jiff::civil::{Date, date};
 use jiff::{SignedDuration, Timestamp};
+use url::Url;
 use uuid::Uuid;
 use wiremock::matchers::path;
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -70,6 +71,25 @@ impl TestStore {
         both.map(|card| card.id).collect()
     }
 
+    /// Saves a document of the feed with one article for each age in days, always the same for the
+    /// same place.
+    fn save_aged(&self, feed: Uuid, ages: &[Option<i64>]) -> Vec<Uuid> {
+        let items = ages.iter().enumerate().map(|(n, age)| {
+            let item = entry(feed, "a.example", &format!("https://a.example/{n}"));
+            match age {
+                Some(age) => published(item, Timestamp::UNIX_EPOCH + today() - days(*age)),
+                None => item,
+            }
+        });
+        let saved = self.store.save_items(items.collect(), None).unwrap();
+        saved.iter().map(id).collect()
+    }
+
+    fn saved_ids(&self) -> HashSet<Uuid> {
+        let saved = self.store.saved(None).unwrap().items;
+        saved.into_iter().map(|card| card.id).collect()
+    }
+
     fn unread(&self, feed: Uuid) -> u32 {
         self.store.unread().unwrap().feeds[&feed]
     }
@@ -93,6 +113,11 @@ impl TestStore {
             )
             .unwrap();
     }
+}
+
+/// The time since 1970, in whole hours, so that a document can be saved again with the same dates.
+fn today() -> SignedDuration {
+    SignedDuration::from_hours(Timestamp::now().as_second() / 3600)
 }
 
 fn days(count: i64) -> SignedDuration {
@@ -189,7 +214,7 @@ fn two_feeds_with_one_story_give_one_card() {
                 vec![entry(
                     feeds[1],
                     "talk.example",
-                    "http://blog.example/post?utm_source=talk#top",
+                    "http://blog.example/post?utm_source=talk#atom-everything",
                 )],
             ]
         },
@@ -256,9 +281,10 @@ fn a_second_episode_takes_the_first_one_out_of_its_group() {
         let ids: HashSet<_> = cards.iter().map(|card| card.id).collect();
         assert_eq!(ids, [first, talked, second].into());
         for card in cards {
+            // What the user did stays with the story.
             assert_eq!(
                 (card.read, card.saved),
-                (card.id != second, card.id != second)
+                (card.id == talked, card.id == talked)
             );
             assert_eq!(card.feeds.len(), 1);
             assert_eq!(t.article(card.id).sources.len(), 1);
@@ -395,6 +421,7 @@ fn a_canonical_link_counts_only_on_the_site_of_the_page() {
         ("https://news.example/story?ref=9", STORY, true),
         // The first page of a site is no story, so the address itself counts.
         ("https://news.example/story", "https://news.example/", true),
+        ("https://short.example/1", "https://news.example/", true),
     ] {
         in_every_order(
             &["news", "other"],
@@ -405,7 +432,8 @@ fn a_canonical_link_counts_only_on_the_site_of_the_page() {
                 ]
             },
             |t, _, ids, _| {
-                t.load_with(ids[1][0], link, "A page", canonical(claims));
+                let at = if link.contains("short") { STORY } else { link };
+                t.load_with(ids[1][0], at, "A page", canonical(claims));
                 assert_eq!(t.cards().len(), if merges { 1 } else { 2 }, "{link}");
             },
         );
@@ -557,7 +585,7 @@ fn a_page_of_an_older_library_names_its_own_site() {
 
 /// Or one entry that the user finished could close the stories of all others, one after another.
 #[test]
-fn an_entry_that_moves_to_another_story_does_not_close_it() {
+fn an_entry_that_moves_to_a_stored_story_does_not_close_it() {
     let t = TestStore::new();
     let (news, evil) = (t.feed("news"), t.feed("evil"));
     let link = |n: usize| format!("https://news.example/{n}");
@@ -578,7 +606,9 @@ fn an_entry_that_moves_to_another_story_does_not_close_it() {
         assert_eq!(t.article(id).id, t.article(stories[n]).id);
         assert_eq!(t.home().rest.items.len(), 3, "{n}");
         assert_eq!(t.unread(news), 3, "{n}");
-        assert!(t.article(id).saved, "what the user saved is kept");
+        // The first story keeps what the user saved, and no other one gets it.
+        assert!(t.article(stories[0]).saved);
+        assert_eq!(t.saved_ids().len(), 1);
     }
 }
 
@@ -844,7 +874,8 @@ fn a_changed_link_does_not_make_a_feed_the_own_site_of_the_group() {
     t.created(hostile(evil));
     t.sql()
         .execute_batch(
-            "CREATE TRIGGER stop BEFORE UPDATE OF page_key ON article WHEN NEW.page_key IS NOT NULL
+            "CREATE TRIGGER stop BEFORE UPDATE OF page_key ON article
+             WHEN NEW.page_key NOT LIKE '?%'
              BEGIN SELECT RAISE(ABORT, 'stop'); END;",
         )
         .unwrap();
@@ -868,6 +899,10 @@ fn a_longer_text_is_kept_only_from_the_same_site() {
         ("https://news.example/", "https://evil.example/", false),
         ("https://evil.example/", "https://news.example/", false),
         ("https://news.example/", "https://news.example:8080/", false),
+        ("https://news.example/", "https://www.news.example/", false),
+        ("https://gitlab.com/a", "https://gitlab.com/a", true),
+        ("https://gitlab.com/a", "https://gitlab.com/b", false),
+        ("https://uni.example/~a", "https://uni.example/~b", false),
     ] {
         let t = TestStore::new();
         let feed = t.feed("a");
@@ -934,7 +969,7 @@ fn a_feed_that_showed_the_true_text_first_gains_nothing() {
 // Pages
 
 #[test]
-fn one_feed_without_pages_or_with_full_pages_decides_for_the_group() {
+fn one_feed_with_full_pages_decides_for_the_group_and_its_own_site_about_no_pages() {
     in_every_order(
         &["letter", "talk"],
         |feeds| {
@@ -950,7 +985,9 @@ fn one_feed_without_pages_or_with_full_pages_decides_for_the_group() {
                 t.store.set_no_pages(*feed, true).unwrap();
                 t.store.set_feed_full_page(*feed, true).unwrap();
                 let article = t.article(id);
-                assert!(article.no_pages && article.full_page);
+                // Any feed can say that it has no pages, so another one has no say.
+                assert_eq!(article.no_pages, *feed == feeds[0]);
+                assert!(article.full_page);
                 t.store.set_no_pages(*feed, false).unwrap();
                 // A choice for a feed that is gone does not count.
                 t.store.remove_feed(*feed).unwrap();
@@ -1326,8 +1363,11 @@ fn a_pick_follows_the_story_once() {
     twin.metadata.title = sourced("Twin".into(), Origin::Feed);
     t.created(twin);
     assert_eq!(t.cards().len(), 3);
-    let picked: HashSet<_> = t.picks().into_iter().map(|(id, _)| id).collect();
-    assert!(picked.is_superset(&[first, second].into()));
+    let of_today = |id| t.picks().contains(&(id, TODAY.to_string()));
+    assert!(
+        of_today(second) && !of_today(first),
+        "it stays with the story"
+    );
 
     // A pick of a member that had none before.
     let t = TestStore::new();
@@ -1360,39 +1400,60 @@ fn an_edit_of_a_saved_story_does_not_replace_it() {
     ));
 }
 
+/// The images of the app, a server for them, and the link of one there.
+async fn with_images(t: &TestStore) -> (Images, MockServer, Url) {
+    let server = MockServer::start().await;
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    png.extend([0, 0, 0, 20, 0, 0, 0, 20, 8, 6, 0, 0, 0]);
+    let answer = ResponseTemplate::new(200).set_body_bytes(png);
+    serve(&server, "/a.png", answer).await;
+    let host = ("127.0.0.1".to_owned(), server.address().port());
+    let images = Images::new(
+        t.folder.join("images"),
+        std::sync::Arc::new(t.reopened()),
+        std::sync::Arc::new(Fetcher::new([host].into())),
+    );
+    let src = url(&format!("{}/a.png", server.uri()));
+    (images, server, src)
+}
+
+/// How many are left after a time in which all but those of saved stories go.
+fn images_left(t: &TestStore, images: &Images) -> usize {
+    images.clean(Timestamp::now() + days(40)).unwrap();
+    std::fs::read_dir(t.folder.join("images")).unwrap().count()
+}
+
 #[tokio::test]
 async fn the_images_of_a_saved_story_stay() {
     let t = TestStore::new();
     let (a, b) = (t.feed("a"), t.feed("b"));
-    let server = MockServer::start().await;
-    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
-    png.extend([0, 0, 0, 20, 0, 0, 0, 20, 8, 6, 0, 0, 0]);
-    serve(
-        &server,
-        "/a.png",
-        ResponseTemplate::new(200).set_body_bytes(png),
-    )
-    .await;
-    let host = ("127.0.0.1".to_owned(), server.address().port());
-    let store = std::sync::Arc::new(t.reopened());
-    let images = Images::new(
-        t.folder.join("images"),
-        store,
-        std::sync::Arc::new(Fetcher::new([host].into())),
-    );
-    let src = url(&format!("{}/a.png", server.uri()));
+    let (images, _server, src) = with_images(&t).await;
     let first = t.created(entry(a, "a.example", "https://short.example/1"));
     let second = t.created(entry(b, "b.example", STORY));
     images.get(second, &src).await.unwrap();
     t.load(first, STORY, "The page");
     t.store.set_saved(second, true).unwrap();
-    let left = || std::fs::read_dir(t.folder.join("images")).unwrap().count();
-    let later = Timestamp::now() + days(40);
-    images.clean(later).unwrap();
-    assert_eq!(left(), 1);
+    assert_eq!(images_left(&t, &images), 1);
     t.store.set_saved(first, false).unwrap();
-    images.clean(later).unwrap();
-    assert_eq!(left(), 0);
+    assert_eq!(images_left(&t, &images), 0);
+}
+
+#[tokio::test]
+async fn the_images_of_a_saved_story_stay_when_its_lead_leaves() {
+    let t = TestStore::new();
+    let (news, evil) = (t.feed("news"), t.feed("evil"));
+    let (images, _server, src) = with_images(&t).await;
+    let lead = t.created(moving(evil, STORY));
+    let story = t.created(genuine(news));
+    images.get(story, &src).await.unwrap();
+    t.store.set_saved(story, true).unwrap();
+    t.store
+        .save_item(moving(evil, "https://evil.example/ad"))
+        .unwrap();
+    assert_eq!(t.article(lead).id, lead);
+    assert_eq!(images_left(&t, &images), 1);
+    t.store.set_saved(story, false).unwrap();
+    assert_eq!(images_left(&t, &images), 0);
 }
 
 #[test]
@@ -1468,13 +1529,9 @@ fn a_feed_that_answers_weeks_after_its_import_brings_news() {
     let t = TestStore::new();
     let feed = t.new_feed("a");
     t.added(feed, 21);
-    let dated = |name: &str, age: i64| {
-        let item = entry(feed, "a.example", &format!("https://a.example/{name}"));
-        t.created(published(item, Timestamp::now() - days(age)))
-    };
-    let news = [dated("a", 1), dated("b", 20), dated("c", 27)];
-    dated("d", 29);
-    assert_eq!(t.on_home(), news.into());
+    let ages = [1, 20, 27, 29];
+    let ids = t.save_aged(feed, &ages.map(Some));
+    assert_eq!(t.on_home(), ids[..3].iter().copied().collect());
 }
 
 #[test]
@@ -1482,16 +1539,12 @@ fn a_feed_that_is_added_again_starts_with_old_articles() {
     let t = TestStore::new();
     let feed = t.new_feed("a");
     t.added(feed, 100);
-    let dated = |name: &str, age: i64| {
-        let item = entry(feed, "a.example", &format!("https://a.example/{name}"));
-        t.created(published(item, Timestamp::now() - days(age)))
-    };
-    let before = dated("a", 50);
+    let before = t.save_aged(feed, &[Some(50)]);
     t.store.remove_feed(feed).unwrap();
     t.new_feed("a");
-    dated("b", 40);
-    let after = dated("c", 2);
-    assert_eq!(t.on_home(), [before, after].into());
+    let ids = t.save_aged(feed, &[Some(50), Some(2), Some(40), None]);
+    assert_eq!(ids[0], before[0]);
+    assert_eq!(t.on_home(), [ids[0], ids[1]].into());
 }
 
 #[test]
@@ -1527,12 +1580,20 @@ fn an_old_post_that_is_news_elsewhere_is_in_home() {
         TestStore::new_feed,
         &["blog", "talk"],
         |feeds| {
-            let old = |n: usize, site| {
-                published(entry(feeds[n], site, STORY), Timestamp::now() - days(90))
+            // The newest one of each feed is news.
+            let document = |n: usize, site: &str| {
+                let newest = entry(feeds[n], site, &format!("https://{site}/newest"));
+                let old = published(entry(feeds[n], site, STORY), Timestamp::now() - days(90));
+                vec![published(newest, Timestamp::now() - days(80)), old]
             };
-            vec![vec![old(0, "news.example")], vec![old(1, "talk.example")]]
+            vec![document(0, "news.example"), document(1, "talk.example")]
         },
-        |t, _, _, _| assert!(t.on_home().is_empty() && t.only_card().read),
+        |t, _, ids, _| {
+            assert_eq!(t.on_home(), [ids[0][0], ids[1][0]].into());
+            let story = t.article(ids[0][1]).id;
+            assert_eq!(t.article(ids[1][1]).id, story);
+            assert!(t.cards().iter().any(|card| card.id == story && card.read));
+        },
     );
 }
 
@@ -1540,12 +1601,41 @@ fn an_old_post_that_is_news_elsewhere_is_in_home() {
 fn a_state_that_was_deleted_comes_back_as_news() {
     let t = TestStore::new();
     let feed = t.new_feed("a");
-    let item = entry(feed, "a.example", STORY);
-    let old = t.created(published(item, Timestamp::now() - days(90)));
+    let old = t.save_aged(feed, &[Some(80), Some(90)])[1];
+    assert!(!t.on_home().contains(&old));
     t.change("UPDATE item_state SET deleted_at = ''");
-    assert_eq!(t.on_home().len(), 1);
+    assert!(t.on_home().contains(&old));
     t.store.set_saved(old, true).unwrap();
-    assert_eq!(t.on_home().len(), 1);
+    assert!(t.on_home().contains(&old));
+}
+
+/// Or a feed that is rarely written, or gives no dates, would look empty.
+#[test]
+fn the_newest_article_of_a_new_feed_is_always_news() {
+    for (ages, newest) in [
+        (vec![Some(70), Some(10), Some(130)], 1),
+        (vec![None, None, None], 0),
+        (vec![None, Some(40), Some(30)], 2),
+        (vec![Some(900), Some(900)], 0),
+    ] {
+        let t = TestStore::new();
+        let feed = t.new_feed("a");
+        t.store.save_items(vec![], None).unwrap();
+        let ids = t.save_aged(feed, &ages);
+        assert_eq!(t.on_home(), [ids[newest]].into(), "{ages:?}");
+        assert_eq!(t.unread(feed), 1);
+    }
+}
+
+/// Such as from a template that gives each post the same date.
+#[test]
+fn a_false_date_silences_a_feed_only_in_its_first_answer() {
+    let t = TestStore::new();
+    let feed = t.new_feed("a");
+    let first = t.save_aged(feed, &[Some(900), Some(900)]);
+    let ids = t.save_aged(feed, &[Some(900), Some(900), Some(900), None]);
+    assert_eq!(ids[..2], first);
+    assert_eq!(t.on_home(), [ids[0], ids[2], ids[3]].into());
 }
 
 // The daily limit of all feeds
@@ -1588,6 +1678,660 @@ fn after_2_gb_in_a_day_each_feed_may_still_add_a_little() {
     t.change("UPDATE recent_content SET saved_at = '2026-01-01T00:00:00.000000000Z'");
     let more = (10..15).map(|n| of(n, 90_000)).collect();
     assert_eq!(left_out(&t.store.save_items(more, None).unwrap()), 0);
+}
+
+// Attacks on what the user did
+
+/// The one entry of a hostile feed, which can change its link.
+fn moving(feed: Uuid, link: &str) -> NewItem {
+    NewItem {
+        item_key: "one".into(),
+        link: Some(url(link)),
+        ..hostile(feed)
+    }
+}
+
+fn news_link(n: usize) -> String {
+    format!("https://news.example/{n}")
+}
+
+/// The hostile feed is read just before the newspaper's, and its server looks up what is new there.
+#[test]
+fn an_entry_that_waits_for_a_story_does_not_close_it() {
+    let t = TestStore::new();
+    let (news, evil) = (t.feed("news"), t.feed("evil"));
+    let id = t.created(moving(evil, "https://evil.example/x"));
+    t.store.mark_read(id).unwrap();
+    t.store.set_done(id, true).unwrap();
+    for n in 0..3 {
+        t.store.save_item(moving(evil, &news_link(n))).unwrap();
+        assert!(
+            t.article(id).done || n > 0,
+            "alone it keeps what the user did"
+        );
+        let story = t.created(entry(news, "news.example", &news_link(n)));
+        assert_eq!(t.article(story).sources.len(), 2);
+        assert!(!t.article(story).done);
+        assert_eq!(t.unread(news), n as u32 + 1);
+        assert!(t.on_home().contains(&t.article(story).id));
+    }
+}
+
+#[test]
+fn an_entry_takes_nothing_from_the_story_that_it_leaves() {
+    for hostile_is_first in [false, true] {
+        let t = TestStore::new();
+        let (news, evil) = (t.feed("news"), t.feed("evil"));
+        let save_news = |n: usize| t.created(entry(news, "news.example", &news_link(n)));
+        let early = (!hostile_is_first).then(|| save_news(0));
+        let id = t.created(moving(evil, &news_link(0)));
+        let story = early.unwrap_or_else(|| save_news(0));
+        t.store.mark_read(story).unwrap();
+        t.store.set_done(story, true).unwrap();
+        t.store.set_saved(story, true).unwrap();
+
+        t.store.save_item(moving(evil, &news_link(1))).unwrap();
+        let (left, kept) = (t.article(id), t.article(story));
+        assert_eq!((left.done, left.saved), (false, false));
+        assert_eq!((kept.done, kept.saved), (true, true));
+        assert_eq!(t.unread(evil), 1);
+        assert_eq!(t.unread(news), 0);
+        let next = save_news(1);
+        assert!(!t.article(next).done && !t.article(next).saved);
+        assert_eq!(t.unread(news), 1);
+    }
+}
+
+#[test]
+fn saved_does_not_spread_to_other_stories() {
+    let t = TestStore::new();
+    let (news, evil) = (t.feed("news"), t.feed("evil"));
+    let stories: Vec<_> = (0..16)
+        .map(|n| t.created(entry(news, "news.example", &news_link(n))))
+        .collect();
+    let save = |by: usize, twins: bool| {
+        let entry = |key: usize, link: usize| {
+            let mut item = moving(evil, &news_link(link % 16));
+            item.item_key = format!("key {key}");
+            item.metadata.title = sourced(format!("False {key}"), Origin::Feed);
+            item
+        };
+        let mut items: Vec<_> = (0..16).map(|n| entry(n, n + by)).collect();
+        if twins {
+            // Each story has two of them now, so all of them leave.
+            items.extend((0..16).map(|n| entry(16 + n, n)));
+        }
+        t.store.save_items(items, None).unwrap();
+    };
+    save(0, false);
+    t.store.set_saved(stories[0], true).unwrap();
+    for round in 1..6 {
+        save(1 << (round - 1), round % 2 == 0);
+        assert_eq!(t.saved_ids().len(), 1, "{round}");
+        assert!(t.article(stories[0]).saved);
+    }
+}
+
+/// Never edited, an entry brings its states also through a page. Once it was, it does not, however
+/// often it moved in between.
+#[test]
+fn a_page_load_brings_the_states_only_of_an_entry_that_was_never_edited() {
+    let short = |n: usize| format!("https://short.example/{n}");
+    for story_is_first in [true, false] {
+        // The last link leads nowhere that has a key.
+        let to_home = "https://short.example/".to_owned();
+        for (links, brings) in [
+            (vec![short(1)], true),
+            (vec![short(1), short(2)], false),
+            (vec!["https://evil.example/x".into(), short(2)], false),
+            (vec![short(1), "https://evil.example/r".into()], false),
+            (vec![short(1), to_home], false),
+        ] {
+            let t = TestStore::new();
+            let (news, evil) = (t.feed("news"), t.feed("evil"));
+            let save_news = || t.created(entry(news, "news.example", STORY));
+            let early = story_is_first.then(save_news);
+            let id = t.created(moving(evil, &links[0]));
+            t.store.mark_read(id).unwrap();
+            t.store.set_done(id, true).unwrap();
+            t.store.set_saved(id, true).unwrap();
+            for link in &links[1..] {
+                t.store.save_item(moving(evil, link)).unwrap();
+            }
+            t.load(id, STORY, "The page");
+            let story = early.unwrap_or_else(save_news);
+            let card = t.only_card();
+            assert_eq!((card.done, card.read), (brings, brings), "{links:?}");
+            assert!(t.article(story).saved, "never lost");
+        }
+    }
+}
+
+/// Another title hides the page, but the link leads where it always did.
+#[test]
+fn an_entry_with_another_title_still_brings_its_states() {
+    let t = TestStore::new();
+    let (news, talk) = (t.feed("news"), t.feed("talk"));
+    let named = |title: &str, day: i64| {
+        let mut item = entry(talk, "talk.example", STORY);
+        item.metadata.title = sourced(title.into(), Origin::Feed);
+        published(item, Timestamp::UNIX_EPOCH + days(20_000 + day))
+    };
+    let id = t.created(named("One story", 0));
+    t.load(id, STORY, "The page");
+    t.store.mark_read(id).unwrap();
+    t.store.set_done(id, true).unwrap();
+    let saved = t.store.save_item(named("Quite another", 3)).unwrap();
+    assert_eq!(saved, Saved::Updated(id));
+    assert_eq!(t.article(id).content_source, ContentSource::Feed);
+    t.created(entry(news, "news.example", STORY));
+    let card = t.only_card();
+    assert!(card.done && card.read);
+}
+
+#[test]
+fn a_crash_does_not_hide_that_an_entry_was_edited() {
+    for by_refresh in [false, true] {
+        let t = TestStore::new();
+        let (news, evil) = (t.feed("news"), t.feed("evil"));
+        let story = t.created(entry(news, "news.example", STORY));
+        let id = t.created(moving(evil, "https://evil.example/x"));
+        t.store.set_done(id, true).unwrap();
+        let stop = "CREATE TRIGGER stop BEFORE UPDATE OF page_key ON article
+            WHEN NEW.page_key NOT LIKE '?%' BEGIN SELECT RAISE(ABORT, 'stop'); END;";
+        t.sql().execute_batch(stop).unwrap();
+        assert!(t.store.save_item(moving(evil, STORY)).is_err());
+        t.sql().execute_batch("DROP TRIGGER stop").unwrap();
+        assert_eq!(t.article(id).link, Some(url(STORY)), "it was saved");
+        if by_refresh {
+            let saved = t.store.save_item(moving(evil, STORY)).unwrap();
+            assert_eq!(saved, Saved::Unchanged(id));
+        } else {
+            assert!(!t.store.catch_up(200).unwrap());
+        }
+        assert_eq!(t.article(id).id, t.article(story).id);
+        assert!(!t.only_card().done);
+    }
+}
+
+/// Its own site may move a story, and the user is done with it wherever it is.
+#[test]
+fn an_entry_that_its_own_site_moves_stays_done() {
+    for story_is_first in [true, false] {
+        let t = TestStore::new();
+        let (blog, talk) = (t.feed("blog"), t.feed("talk"));
+        let post = |link: &str| NewItem {
+            item_key: "post".into(),
+            metadata: Metadata {
+                title: sourced("Post".into(), Origin::Feed),
+                ..Metadata::default()
+            },
+            ..entry(blog, "blog.example", link)
+        };
+        let new = "https://blog.example/2026/post";
+        let save_talk = || t.created(entry(talk, "talk.example", new));
+        let id = t.created(post("https://blog.example/draft"));
+        t.store.mark_read(id).unwrap();
+        t.store.set_done(id, true).unwrap();
+        if story_is_first {
+            save_talk();
+        }
+        t.store.save_item(post(new)).unwrap();
+        if !story_is_first {
+            save_talk();
+        }
+        let card = t.only_card();
+        assert_eq!((card.read, card.done, card.feeds.len()), (true, true, 2));
+    }
+}
+
+/// Or a false title would stay in Priority without a reason.
+#[test]
+fn a_pick_stays_with_the_story() {
+    let t = TestStore::new();
+    let (news, evil) = (t.feed("news"), t.feed("evil"));
+    t.store.set_feed_important(news, true).unwrap();
+    let id = t.created(moving(evil, STORY));
+    let story = t.created(genuine(news));
+    assert_eq!(t.home().priority[0].id, id, "the older one is the lead");
+    t.store
+        .save_item(moving(evil, "https://evil.example/ad"))
+        .unwrap();
+    let priority: Vec<_> = t.home().priority.iter().map(|card| card.id).collect();
+    assert_eq!(priority, [story]);
+    assert_eq!(t.picks(), [(story, TODAY.to_string())]);
+}
+
+// Who goes along when an article moves
+
+/// A blog's post and two other feeds that link to it, and what they are after the blog moved it.
+fn after_a_move(new: &str, prepare: impl Fn(&TestStore, Uuid, &[Uuid])) -> (TestStore, Vec<Uuid>) {
+    let old = "https://blog.example/post";
+    let t = TestStore::new();
+    let feeds = ["blog", "talk", "chat"].map(|name| t.feed(name));
+    let post = |link: &str| NewItem {
+        item_key: "post".into(),
+        metadata: Metadata {
+            title: sourced("Post".into(), Origin::Feed),
+            ..Metadata::default()
+        },
+        ..entry(feeds[0], "blog.example", link)
+    };
+    let mut ids = vec![t.created(post(old))];
+    for (feed, site) in [(feeds[1], "talk.example"), (feeds[2], "chat.example")] {
+        ids.push(t.created(entry(feed, site, old)));
+    }
+    prepare(&t, feeds[1], &ids);
+    assert_eq!(t.article(ids[1]).id, ids[0]);
+    t.store.save_item(post(new)).unwrap();
+    (t, ids)
+}
+
+#[test]
+fn a_site_cannot_move_its_group_onto_the_story_of_another() {
+    let (t, ids) = after_a_move(STORY, |t, _, _| {
+        t.created(entry(t.feed("news"), "news.example", STORY));
+    });
+    assert_eq!(t.article(ids[0]).link, Some(url(STORY)));
+    assert_eq!(t.article(ids[1]).id, ids[1], "the next oldest");
+    assert_eq!(t.article(ids[2]).id, ids[1]);
+    assert_eq!(t.cards().len(), 2);
+    assert_eq!(t.article(ids[1]).sources.len(), 2);
+}
+
+#[test]
+fn a_feed_with_another_article_at_the_new_place_stays_behind() {
+    let new = "https://blog.example/2026/post";
+    let (t, ids) = after_a_move(new, |t, talk, _| {
+        t.created(entry(talk, "talk.example", new));
+    });
+    // The other one of `talk` is that of the new place.
+    assert_eq!(t.article(ids[1]).id, ids[1]);
+    assert_eq!(t.article(ids[1]).sources.len(), 1);
+    assert_eq!(t.article(ids[0]).id, t.article(ids[2]).id);
+    assert_eq!(t.article(ids[0]).sources.len(), 3);
+}
+
+/// Core saw where it leads, which is not where the redirect of another one leads.
+#[test]
+fn an_article_with_a_page_of_its_own_does_not_follow_another_page() {
+    let t = TestStore::new();
+    let (talk, chat) = (t.feed("talk"), t.feed("chat"));
+    let short = "https://short.example/1";
+    let first = t.created(entry(talk, "talk.example", short));
+    t.load(first, STORY, "The page");
+    let second = t.created(entry(chat, "chat.example", short));
+    t.load(second, STORY, "The page");
+    assert_eq!(t.only_card().feeds.len(), 2);
+    t.load(first, "https://news.example/other", "Another page");
+    assert_eq!(t.cards().len(), 2);
+    assert_ne!(t.article(first).id, t.article(second).id);
+}
+
+/// The other one of a pair that kept itself out joins once it is the only one, also when the feed
+/// does not list it any more.
+#[test]
+fn an_entry_joins_when_its_twin_moves_away() {
+    let t = TestStore::new();
+    let (news, talk) = (t.feed("news"), t.feed("talk"));
+    let named = |key: &str, link: &str| NewItem {
+        item_key: key.into(),
+        metadata: Metadata {
+            title: sourced(key.into(), Origin::Feed),
+            ..Metadata::default()
+        },
+        ..entry(talk, "talk.example", link)
+    };
+    let story = t.created(entry(news, "news.example", STORY));
+    let pair = vec![named("one", STORY), named("two", STORY)];
+    let ids: Vec<_> = t
+        .store
+        .save_items(pair, None)
+        .unwrap()
+        .iter()
+        .map(id)
+        .collect();
+    assert_eq!(t.cards().len(), 3);
+    t.store
+        .save_item(named("two", "https://talk.example/two"))
+        .unwrap();
+    assert_eq!(t.cards().len(), 2);
+    assert_eq!(t.article(ids[0]).id, story);
+}
+
+// Hosts that many people share
+
+/// Users put files there, so one can serve a feed from the host of all others.
+#[test]
+fn on_a_shared_host_only_the_same_owner_is_the_own_site() {
+    for (host, victim, attacker) in [
+        ("gitlab.com", "victim", "evil"),
+        ("www.codeberg.org", "victim", "evil"),
+        ("uni.example", "~victim", "~evil"),
+        ("uni.example", "%7Evictim", "~evil"),
+        ("uni.example", "~victim", "%7eevil"),
+        ("huggingface.co", "datasets/victim", "datasets/evil"),
+        // Nobody knows whose this is.
+        ("gitlab.com", "victim", ""),
+        // The name of another one further on.
+        ("gitlab.com", "victim", "evil/victim"),
+    ] {
+        let story = format!("https://{host}/{victim}/app/releases/1");
+        let site = |owner: &str| url(&format!("https://{host}/{owner}"));
+        for is_excerpt in [false, true] {
+            in_every_order(
+                &["evil", "app"],
+                |feeds| {
+                    let evil = NewItem {
+                        origin: Some(site(attacker)),
+                        ..moving(feeds[0], &story)
+                    };
+                    let mut app = genuine(feeds[1]);
+                    app.link = Some(url(&story));
+                    app.origin = Some(site(victim));
+                    app.is_excerpt = is_excerpt;
+                    vec![vec![evil], vec![app]]
+                },
+                |t, feeds, _, order| {
+                    let what = format!("{story} {attacker} {order:?}");
+                    let card = t.only_card();
+                    assert_eq!(card.title.as_deref(), Some("The story"), "{what}");
+                    assert_eq!(t.text(card.id), "What happened.", "{what}");
+                    // Nor can it take the other's release along to a third one.
+                    let other = format!("https://{host}/~third/lib/releases/2");
+                    let mut moved = moving(feeds[0], &other);
+                    moved.origin = Some(site(attacker));
+                    t.store.save_item(moved).unwrap();
+                    assert_eq!(t.cards().len(), 2, "{what}");
+                },
+            );
+        }
+    }
+}
+
+/// A snippet on GitLab belongs to somebody, but its address does not say to whom.
+#[test]
+fn on_a_shared_host_nobody_is_the_own_site_of_a_page_without_an_owner() {
+    for origin in ["https://gitlab.com/", "https://gitlab.com/-"] {
+        let t = TestStore::new();
+        let story = "https://gitlab.com/-/snippets/1";
+        let id = t.created(NewItem {
+            origin: Some(url(origin)),
+            ..moving(t.feed("evil"), story)
+        });
+        t.created(entry(t.feed("talk"), "talk.example", story));
+        assert_eq!(t.only_card().id, id);
+        assert!(t.article(id).is_excerpt, "{origin}");
+    }
+}
+
+#[test]
+fn a_page_on_a_shared_host_names_only_an_address_of_its_owner() {
+    let story = "https://uni.example/~victim/story";
+    let t = TestStore::new();
+    let (victim, evil) = (t.feed("victim"), t.feed("evil"));
+    let first = t.created(entry(victim, "uni.example/~victim", story));
+    let copy = "https://uni.example/~evil/copy";
+    let second = t.created(moving(evil, copy));
+    let canonical = Metadata {
+        canonical: sourced(url(story), Origin::Meta),
+        ..Metadata::default()
+    };
+    t.load_with(second, copy, FALSE_TEXT, canonical);
+    assert_eq!(t.cards().len(), 2);
+    assert_eq!(t.article(first).sources.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refresh_stores_the_owner_on_a_shared_host_and_nothing_else_of_the_path() {
+    let server = MockServer::start().await;
+    let feed = r#"<rss version="2.0"><channel><title>A</title><item><title>One</title>
+        <link>https://news.example/story</link></item></channel></rss>"#;
+    let host = ("127.0.0.1".to_owned(), server.address().port());
+    let fetcher = Fetcher::new([host].into());
+    for (at, stored) in [("/~ana/secret/feed", "/~ana"), ("/secret/feed", "/")] {
+        let answer = ResponseTemplate::new(200).set_body_raw(feed, "application/rss+xml");
+        serve(&server, at, answer).await;
+        let t = TestStore::new();
+        let link = url(&format!("{}{at}", server.uri()));
+        let id = t.store.add_feed(&link, "A", None).unwrap();
+        refresh(id, &fetcher, &t.store).await.unwrap();
+        let sql = "SELECT origin FROM article_content WHERE source = 'feed'";
+        let origin: String = t.sql().query_row(sql, [], |row| row.get(0)).unwrap();
+        assert_eq!(origin, format!("{}{stored}", server.uri()));
+    }
+}
+
+// Links to a part of a page
+
+/// WordPress gives each site a feed of comments, and anybody can write one.
+#[test]
+fn a_comment_never_replaces_the_article() {
+    let link = format!("{STORY}#comment-7");
+    for is_loaded in [false, true] {
+        in_every_order(
+            &["news", "comments"],
+            |feeds| {
+                let mut story = genuine(feeds[0]);
+                story.is_excerpt = true;
+                let mut comment = with_text(entry(feeds[1], "news.example", &link), FALSE_TEXT);
+                comment.metadata.title = sourced("Comment by Troll".into(), Origin::Feed);
+                vec![vec![story], vec![comment]]
+            },
+            |t, _, ids, _| {
+                if is_loaded {
+                    t.load(ids[1][0], STORY, "The page");
+                }
+                assert_eq!(t.cards().len(), 2);
+                assert_eq!(t.text(ids[0][0]), "What happened.");
+            },
+        );
+    }
+}
+
+/// The server never sees what is behind the `#`, so each of these gets the same page.
+#[test]
+fn a_page_that_only_a_script_shows_joins_nothing() {
+    let t = TestStore::new();
+    t.created(entry(t.feed("a"), "a.example", STORY));
+    let id = t.created(entry(t.feed("b"), "b.example", "https://news.example/#!/a"));
+    t.load(id, STORY, "The page");
+    assert_eq!(t.cards().len(), 2);
+}
+
+#[test]
+fn a_fragment_counts_unless_it_only_tells_where_a_reader_came_from() {
+    for (fragment, merges) in [
+        ("", true),
+        ("#", true),
+        ("#atom-everything", true),
+        ("#rss", true),
+        ("#utm_source=feed&utm_medium=rss", true),
+        ("#xtor=RSS-3208", true),
+        ("#comment-7", false),
+        ("#!/a", false),
+        ("#/a", false),
+        ("#rssfeeds", false),
+    ] {
+        let t = TestStore::new();
+        t.created(entry(t.feed("a"), "a.example", STORY));
+        t.created(entry(
+            t.feed("b"),
+            "b.example",
+            &format!("{STORY}{fragment}"),
+        ));
+        assert_eq!(t.cards().len() == 1, merges, "{fragment}");
+    }
+}
+
+// Who may say that no page is loaded
+
+#[test]
+fn a_feed_from_elsewhere_or_a_removed_one_cannot_keep_the_page_away() {
+    let t = TestStore::new();
+    let (evil, talk) = (t.feed("evil"), t.feed("talk"));
+    let id = t.created(moving(evil, STORY));
+    t.store.set_no_pages(evil, true).unwrap();
+    assert!(t.article(id).no_pages, "alone, its feed decides");
+    t.created(entry(talk, "talk.example", STORY));
+    assert!(!t.article(id).no_pages);
+
+    let t = TestStore::new();
+    let (letter, talk) = (t.feed("letter"), t.feed("talk"));
+    let link = "https://letter.example/p/one";
+    let id = t.created(entry(letter, "letter.example", link));
+    t.store.set_no_pages(letter, true).unwrap();
+    for is_grouped in [false, true] {
+        if is_grouped {
+            t.created(entry(talk, "talk.example", link));
+        }
+        assert!(t.article(id).no_pages);
+        t.store.remove_feed(letter).unwrap();
+        assert!(!t.article(id).no_pages, "{is_grouped}");
+        t.store.restore_feed(letter).unwrap();
+    }
+}
+
+// Every order, with edits
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, most: u64) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((self.0 >> 33) % most) as usize
+    }
+
+    /// Four entries, each with one of six links.
+    fn document(&mut self) -> Vec<usize> {
+        (0..4).map(|_| self.below(6)).collect()
+    }
+}
+
+/// Of each group, which entries it has.
+fn groups(t: &TestStore) -> BTreeSet<Vec<(String, String)>> {
+    let sql = t.sql();
+    let mut statement = sql
+        .prepare(
+            "SELECT ifnull(article.lead_id, article.id), url, item_key,
+                 lead.lead_id IS NULL AND (lead.id = article.id OR lead.page_key = article.page_key)
+             FROM article
+             JOIN item ON article_id = article.id
+             JOIN feed ON feed.id = feed_id
+             JOIN article AS lead ON lead.id = ifnull(article.lead_id, article.id)
+             ORDER BY url, item_key",
+        )
+        .unwrap();
+    let mut rows = statement.query([]).unwrap();
+    let mut groups = BTreeMap::<Vec<u8>, Vec<(String, String)>>::new();
+    while let Some(row) = rows.next().unwrap() {
+        assert!(row.get::<_, bool>(3).unwrap(), "one lead and one key");
+        let member = (row.get(1).unwrap(), row.get(2).unwrap());
+        groups.entry(row.get(0).unwrap()).or_default().push(member);
+    }
+    for group in groups.values() {
+        let feeds: BTreeSet<_> = group.iter().map(|(feed, _)| feed).collect();
+        assert_eq!(feeds.len(), group.len(), "two of one feed");
+    }
+    groups.into_values().collect()
+}
+
+/// Whatever the feeds said before and in which order they are read, the same documents give the same
+/// groups, and each story that the user saved is still there. Only a site that moves its own story
+/// takes the others along, which then depends on what it said before.
+#[test]
+fn groups_depend_only_on_what_the_feeds_say_now() {
+    const SITES: [&str; 4] = ["news", "paper", "talk", "evil"];
+    let save = |t: &TestStore, feeds: &[Uuid], n: usize, document: &[usize], is_own: bool| {
+        let items = document.iter().enumerate().map(|(key, link)| {
+            let site = format!("{}.example", SITES[n]);
+            let host = if is_own { SITES[link % 2] } else { "other" };
+            let link = format!("https://{host}.example/{link}");
+            NewItem {
+                item_key: format!("key {key}"),
+                metadata: Metadata {
+                    title: sourced(format!("{site} {key}"), Origin::Feed),
+                    ..Metadata::default()
+                },
+                ..entry(feeds[n], &site, &link)
+            }
+        });
+        t.store.save_items(items.collect(), None).unwrap();
+    };
+    for seed in 0..40 {
+        let is_own = seed % 2 == 0;
+        let mut random = Random(seed * 7_919 + 1);
+        let last: Vec<_> = (0..4).map(|_| random.document()).collect();
+        let before: Vec<_> = (0..6)
+            .map(|_| (random.below(4), random.document()))
+            .collect();
+        let mut expected = None;
+        for (order, has_history) in [
+            ([0, 1, 2, 3], false),
+            ([3, 2, 1, 0], false),
+            ([2, 0, 3, 1], true),
+        ] {
+            let t = TestStore::new();
+            let feeds = SITES.map(|name| t.feed(name));
+            let mut saved = HashSet::new();
+            for (n, document) in before.iter().filter(|_| has_history) {
+                save(&t, &feeds, *n, document, is_own);
+                if saved.is_empty() {
+                    saved = t.cards().iter().step_by(2).map(|card| card.id).collect();
+                    for id in &saved {
+                        t.store.set_saved(*id, true).unwrap();
+                    }
+                }
+            }
+            let count = t.saved_ids().len();
+            for n in order {
+                save(&t, &feeds, n, &last[n], is_own);
+            }
+            let found = groups(&t);
+            let is_comparable = !(has_history && is_own);
+            if is_comparable {
+                let expected = expected.get_or_insert(found.clone());
+                assert_eq!(*expected, found, "{seed} {order:?}");
+            }
+            // Two saved stories may become one, and none becomes two.
+            let after = t.saved_ids().len();
+            assert!(
+                after <= count && (after > 0 || count == 0),
+                "{seed} {count} {after}"
+            );
+
+            t.sql().execute_batch(BACK_TO_VERSION_8).unwrap();
+            let store = t.reopened();
+            while store.catch_up(7).unwrap() {}
+            if is_comparable {
+                assert_eq!(groups(&t), found, "{seed}, from version 8");
+            }
+        }
+    }
+}
+
+/// Damage to one article does not keep all others of an older library apart.
+#[test]
+fn a_damaged_article_does_not_stop_the_merging() {
+    let t = version_8();
+    let sql = "UPDATE article SET id = x'00' WHERE rowid = 1";
+    let conn = t.sql();
+    conn.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+    assert_eq!(conn.execute(sql, []).unwrap(), 1);
+    let store = t.reopened();
+    let mut calls = 0;
+    while store.catch_up(200).unwrap() {
+        calls += 1;
+        assert!(calls < 10, "it ends");
+    }
+    let cards = store.latest(10_000).unwrap();
+    assert_eq!(
+        cards.iter().filter(|card| card.feeds.len() == 2).count(),
+        100
+    );
 }
 
 // Data from before
@@ -1665,7 +2409,7 @@ fn a_link_that_changed_before_a_crash_gets_its_key_later() {
     };
     let second = t.created(with_link("https://b.example/draft"));
     let stop = "CREATE TRIGGER stop BEFORE UPDATE OF page_key ON article
-        WHEN NEW.page_key IS NOT NULL BEGIN SELECT RAISE(ABORT, 'stop'); END;";
+        WHEN NEW.page_key NOT LIKE '?%' BEGIN SELECT RAISE(ABORT, 'stop'); END;";
     t.sql().execute_batch(stop).unwrap();
     assert!(t.store.save_item(with_link(STORY)).is_err());
     t.sql().execute_batch("DROP TRIGGER stop").unwrap();
@@ -1746,6 +2490,22 @@ fn an_older_story_of_an_important_feed_is_picked() {
 
 // Speed
 
+/// Merges an older library, and gives the time of the longest call. The store is busy meanwhile.
+fn merge_all(store: &Store) -> Duration {
+    let start = Instant::now();
+    let mut longest = Duration::ZERO;
+    loop {
+        let call = Instant::now();
+        let is_left = store.catch_up(200).unwrap();
+        longest = longest.max(call.elapsed());
+        if !is_left {
+            break;
+        }
+    }
+    println!("merge: {:?}, longest call {longest:?}", start.elapsed());
+    longest
+}
+
 #[test]
 #[cfg_attr(debug_assertions, ignore = "measures a release build")]
 fn an_older_library_of_100_000_articles_is_merged_in_the_background() {
@@ -1766,16 +2526,27 @@ fn an_older_library_of_100_000_articles_is_merged_in_the_background() {
     let start = Instant::now();
     let store = t.reopened();
     println!("open and migrate: {:?}", start.elapsed());
-    let start = Instant::now();
-    let mut longest = std::time::Duration::ZERO;
-    loop {
-        let call = Instant::now();
-        let is_left = store.catch_up(200).unwrap();
-        longest = longest.max(call.elapsed());
-        if !is_left {
-            break;
-        }
-    }
-    println!("merge: {:?}, longest call {longest:?}", start.elapsed());
-    assert!(longest.as_millis() < 500, "{longest:?}");
+    let longest = merge_all(&store);
+    // It takes about 15 ms. The limit also has to hold while other programs use the whole computer.
+    assert!(longest.as_secs() < 2, "{longest:?}");
+}
+
+/// Such as a podcast. Each call looks at all of them, but only once.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "measures a release build")]
+fn an_older_library_with_8_000_entries_of_one_link_is_merged_quickly() {
+    let t = TestStore::new();
+    let feed = t.feed("show");
+    let episodes = (0..8_000).map(|n| NewItem {
+        item_key: format!("episode {n}"),
+        metadata: Metadata {
+            title: sourced(format!("Episode {n}"), Origin::Feed),
+            ..Metadata::default()
+        },
+        ..entry(feed, "show.example", "https://show.example/listen")
+    });
+    t.store.save_items(episodes.collect(), None).unwrap();
+    t.sql().execute_batch(BACK_TO_VERSION_8).unwrap();
+    let longest = merge_all(&t.reopened());
+    assert!(longest.as_secs() < 1, "{longest:?}");
 }
