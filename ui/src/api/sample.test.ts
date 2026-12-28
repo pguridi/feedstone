@@ -365,6 +365,11 @@ test("one article has an episode, which goes on where it was left", async () => 
   await expect(api.mediaProblem(view!.id, "episode", view!.episode!.hash)).resolves.toBeNull();
 });
 
+test("each source of a player has a number of its own", async () => {
+  const api = createSampleApi();
+  expect([await api.nextMediaLoad(), await api.nextMediaLoad()]).toEqual([1, 2]);
+});
+
 test("only files of sound and video can be played, each by its position", async () => {
   const api = createSampleApi();
   const views = await Promise.all(sampleArticles.map(({ id }) => api.openArticle(id, true)));

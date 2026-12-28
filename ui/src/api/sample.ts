@@ -116,6 +116,7 @@ export function createSampleApi(
     playback_speed: 1,
   };
   let opensAtLogin = false;
+  let lastLoad = 0;
 
   const feedOf = (item: Item) => feeds.find((feed) => feed.id === item.feed)!;
   const copies = (item: Item) => (item.also ? [item, item.also] : [item]);
@@ -395,6 +396,7 @@ export function createSampleApi(
     launchAtLogin: async () => opensAtLogin,
     setLaunchAtLogin: async (on) => (opensAtLogin = on),
     closeMedia: async () => {},
+    nextMediaLoad: async () => ++lastLoad,
     onUpdateChanged: () => () => {},
     onCheckUpdatesChosen: () => () => {},
     onPauseChosen: () => () => {},

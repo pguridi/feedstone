@@ -93,9 +93,14 @@ export interface Api {
   setLaunchAtLogin(on: boolean): Promise<boolean>;
   /**
    * Ends the load with this number and all before it, and frees what the player loaded. Does nothing
-   * when there is a newer one. The number is whole, from 0, and higher for each source.
+   * when there is a newer one. The number is one from `nextMediaLoad`.
    */
   closeMedia(load: number): Promise<void>;
+  /**
+   * The number for a new source of a player, higher than all before, also after the page was loaded
+   * anew. Any other number is refused, so the UI never makes one itself.
+   */
+  nextMediaLoad(): Promise<number>;
   /** Each of these returns a function that stops listening. */
   onArticlesChanged(callback: () => void): () => void;
   /** An update became ready, or is no longer offered. */

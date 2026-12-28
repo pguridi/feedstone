@@ -240,6 +240,10 @@ fn the_commands_of_feeds_and_folders_answer_with_data_or_a_code() {
         let refusal = result.unwrap_err().to_string();
         assert!(refusal.contains("invalid args `load`"), "{load} {refusal}");
     }
+    // The UI must not make them itself.
+    for load in 1..=3 {
+        assert_eq!(call(&window, "next_media_load", json!({})), Ok(json!(load)));
+    }
     let topics = call(&window, "starter_topics", json!({})).unwrap();
     assert!(topics[0]["feeds"][0]["title"].is_string(), "{topics}");
     assert!(!topics.to_string().contains("http"));

@@ -12,6 +12,7 @@ use std::{
 use feedstone_core::{
     fetch::{Fetcher, is_web},
     images::{Image, Images},
+    media::Media,
     pipeline::{Pace, Refresher, load_full, needs_page},
     sources::Sources,
     store::{Article, ListId, RemovedFolder, Store, StoreError},
@@ -62,6 +63,8 @@ pub struct Connection {
     browser: Browser,
     dialogs: Option<Arc<dyn Dialogs>>,
     refresh_wait: Duration,
+    /// It needs no store, so what plays goes on whatever happens to that.
+    pub media: Arc<Media>,
     backend: Mutex<Option<Arc<Backend>>>,
 }
 
@@ -73,9 +76,11 @@ impl Connection {
         dialogs: Option<Arc<dyn Dialogs>>,
         refresh_wait: Duration,
     ) -> Self {
+        let fetcher = Arc::new(fetcher);
         Connection {
             folder,
-            fetcher: Arc::new(fetcher),
+            media: Arc::new(Media::new(fetcher.clone())),
+            fetcher,
             browser,
             dialogs,
             refresh_wait,

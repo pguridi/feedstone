@@ -15,7 +15,7 @@ use crate::{
         ListPage, Page, Podcast, SearchPage, StarterTopic, TreeNode, Unread, UpdateError,
         UpdateInfo,
     },
-    backend::{backend, local_day, parse_id, parse_list, parse_optional_id},
+    backend::{Connection, backend, local_day, parse_id, parse_list, parse_optional_id},
     menu, moving,
     updates::Updates,
 };
@@ -397,4 +397,10 @@ pub fn close_media(load: u64) -> Answer<()> {
         return Err(ErrorCode::NotFound);
     }
     Ok(())
+}
+
+/// The number for a new source of a player. Only a number from here opens a file.
+#[tauri::command(async)]
+pub fn next_media_load(connection: State<Connection>) -> u64 {
+    connection.media.next_load()
 }
