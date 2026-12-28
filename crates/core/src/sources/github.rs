@@ -28,6 +28,26 @@ const PAGES: [&str; 19] = [
     "trending",
     "users",
 ];
+/// First parts of the pages of a repository, after its name. Releases are in `is_page`.
+const REPO_PAGES: [&str; 17] = [
+    "activity",
+    "blob",
+    "branches",
+    "commit",
+    "commits",
+    "compare",
+    "discussions",
+    "forks",
+    "graphs",
+    "issues",
+    "labels",
+    "milestones",
+    "pull",
+    "pulls",
+    "tags",
+    "tree",
+    "wiki",
+];
 /// Longest title, in characters, as for those that a feed gives.
 const MAX_TITLE: usize = 500;
 
@@ -38,13 +58,13 @@ impl Source for GitHub {
         "github"
     }
 
-    /// The releases of a repository, from any of its pages, but not from a file in it.
+    /// The releases of a repository, from most of its pages, but not from a file in it.
     fn resolve(&self, link: &Url) -> Option<Resolution> {
         let parts = site_parts(link)?;
         let [owner, repo, rest @ ..] = &parts[..] else {
             return None;
         };
-        if repo.ends_with(".atom") || may_be_feed(link, rest) || is_file(link, rest) {
+        if repo.ends_with(".atom") || may_be_feed(link, rest) || !is_page(link, rest) {
             return None;
         }
         let repo = repo.strip_suffix(".git").unwrap_or(repo);
@@ -80,17 +100,18 @@ fn site_parts(link: &Url) -> Option<Vec<&str>> {
     matches!(link.host_str()?, "github.com" | "www.github.com").then(|| parts(link))
 }
 
-/// Whether a link gives a file and not a page. `rest` is what follows the repository. The file may
-/// be a feed, whatever its name.
-fn is_file(link: &Url, rest: &[&str]) -> bool {
-    matches!(
-        rest,
-        [
-            "archive" | "assets" | "files" | "raw" | "tarball" | "zipball",
-            ..
-        ] | ["releases", "download", ..]
-            | ["releases", "latest", "download", ..]
-    ) || link.query_pairs().any(|(name, _)| name == "raw")
+/// Whether a link is a page of a repository, and not a file, which may be a feed whatever its name.
+/// `rest` is what follows the repository. What is not known here counts as a file: the releases
+/// would take its place without a sign.
+fn is_page(link: &Url, rest: &[&str]) -> bool {
+    let is_known = match rest {
+        [] | ["releases"] | ["releases", "latest"] | ["releases", "tag", ..] => true,
+        [first, ..] => REPO_PAGES.contains(first),
+    };
+    let is_patch = |part: &&str| part.ends_with(".diff") || part.ends_with(".patch");
+    is_known
+        && !rest.last().is_some_and(is_patch)
+        && !link.query_pairs().any(|(name, _)| name == "raw")
 }
 
 /// The repository whose releases are at an address.

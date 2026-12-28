@@ -536,7 +536,7 @@ Each row has one update time. When two devices change different things of one fe
 | `api.substack.com/feed/podcast/1/private/<token>.rss`, `name.substack.com/feed` | `None`, the same. `api`, `www`, `open` and `support` are no publications |
 | `medium.com/feed/@ev`, `ev.medium.com/feed` | `None`, the same |
 | `any.example/@name.rss`, `/tags/x.rss`, `bsky.app/profile/x/rss` | `None`, the same |
-| `github.com/o/r/raw/…`, `/releases/download/…`, `/releases/latest/download/…`, and other addresses of files there | `None`: a file may be a feed |
+| `github.com/o/r/raw/…`, `/releases/download/…`, `/releases/latest/download/…`, and whatever is no known page of a repository | `None`: a file may be a feed |
 | A path that ends in `.atom`, `.json`, `.rss` or `.xml`, or a query with `format` or `feed`, on Mastodon, Substack, Medium and, behind the repository, GitHub | `None`: it may be a feed |
 
 - [x] **Step 2:** Write failing tests for the answers: Substack and Medium set `no_pages`; a cut Substack post is an excerpt; a GitHub release named `1.101.0` gets the title `rust 1.101.0`, and one that already names the project stays; Bluesky's date `18 Dec 2026 18:27 +0000` is exact; a post there is never an excerpt, also when it ends in `…`, and has `no_pages`; script in any title or description comes out as text. Test through `Sources::built_in()` that each of the five gets its links, Mastodon on any host too: a source that is missing there breaks no other test.

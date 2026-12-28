@@ -122,6 +122,11 @@ fn a_mastodon_profile_or_tag_has_a_feed() {
                 "https://any.example/tags/rust",
                 "https://any.example/tags/rust.rss",
             ),
+            // Only digits, but no post.
+            (
+                "https://any.example/tags/2024",
+                "https://any.example/tags/2024.rss",
+            ),
             (
                 "https://any.example/tags/caf%C3%A9",
                 "https://any.example/tags/caf%C3%A9.rss",
@@ -229,6 +234,12 @@ fn a_github_repository_has_a_feed_of_its_releases() {
             ("https://github.com/rust-lang/rust.git", feed),
             ("https://github.com/rust-lang/rust/releases/tag/1", feed),
             ("https://github.com/rust-lang/rust/issues", feed),
+            ("https://github.com/rust-lang/rust/releases", feed),
+            ("https://github.com/rust-lang/rust/pull/1/files", feed),
+            (
+                "https://github.com/rust-lang/rust/blob/main/README.md",
+                feed,
+            ),
             (
                 "https://github.com/vercel/next.js",
                 "https://github.com/vercel/next.js/releases.atom",
@@ -338,6 +349,9 @@ fn medium_has_feeds_for_people_tags_and_publications() {
             "https://medium.com/me/lists",
             "https://medium.com/search",
             "https://medium.com/plans",
+            "https://medium.com/about/x",
+            "https://medium.com/membership/x",
+            "https://medium.com/new-story/x",
             "https://medium.com/tags/rust",
             "https://medium.com/u/1a2b",
             "https://help.medium.com/hc/en-us",
@@ -419,6 +433,12 @@ fn an_address_that_may_be_a_file_or_a_feed_stays() {
             "https://github.com/o/r/files/1/a.txt",
             "https://github.com/o/r/assets/1/a",
             "https://github.com/o/r/blob/main/feed?raw=true",
+            "https://github.com/o/r/commit/1a2b.patch",
+            "https://github.com/o/r/pull/1.diff",
+            "https://github.com/o/r/actions/runs/1/artifacts/2",
+            // Whatever GitHub adds later.
+            "https://github.com/o/r/unknown/feed",
+            "https://github.com/o/r/releases/unknown/feed",
             "https://github.com/o/r/blob/main/feed.JSON",
         ],
     );
@@ -520,7 +540,7 @@ fn a_known_site_gets_no_login_port_or_query() {
 }
 
 #[test]
-fn pages_of_the_sites_themselves_stay() {
+fn pages_of_github_itself_stay() {
     for page in [
         "about",
         "apps",
@@ -543,20 +563,6 @@ fn pages_of_the_sites_themselves_stay() {
         "users",
     ] {
         ignores(&GitHub, &[&format!("https://github.com/{page}/x")]);
-    }
-    for page in [
-        "about",
-        "m",
-        "me",
-        "membership",
-        "new-story",
-        "p",
-        "plans",
-        "search",
-        "tags",
-        "u",
-    ] {
-        ignores(&Medium, &[&format!("https://medium.com/{page}/x")]);
     }
 }
 

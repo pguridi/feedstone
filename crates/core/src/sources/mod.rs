@@ -146,11 +146,8 @@ fn is_name(part: &str) -> bool {
 /// what its query asks for. A source leaves such a link as it is.
 fn may_be_feed(link: &Url, parts: &[&str]) -> bool {
     let ending = parts.last().and_then(|part| part.rsplit_once('.'));
-    let is_feed = |ending: &str| {
-        let mut feeds = ["atom", "json", "rss", "xml"].iter();
-        feeds.any(|feed| ending.eq_ignore_ascii_case(feed))
-    };
-    ending.is_some_and(|(_, ending)| is_feed(ending))
+    let ending = ending.map(|(_, ending)| ending.to_ascii_lowercase());
+    matches!(ending.as_deref(), Some("atom" | "json" | "rss" | "xml"))
         || link
             .query_pairs()
             .any(|(name, _)| matches!(&*name, "feed" | "format"))

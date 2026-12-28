@@ -21,14 +21,15 @@ impl Source for Substack {
         let parts = parts(link);
         let name = match (link.host_str()?.strip_suffix(".substack.com")?, &parts[..]) {
             // What the app shares. The name can have any case here.
-            ("open", ["pub", name, ..]) => name.to_ascii_lowercase(),
+            ("open", ["pub", name, ..]) => *name,
             (_, ["feed", ..]) => return None,
-            (name, _) => name.to_string(),
-        };
+            (name, _) => name,
+        }
+        .to_ascii_lowercase();
         // It becomes part of a host, so it must be one plain label.
         let is_allowed = |c: char| c.is_ascii_alphanumeric() || c == '-';
         let is_label = !name.is_empty() && name.chars().all(is_allowed);
-        if !is_label || PAGES.contains(&&*name) || may_be_feed(link, &parts) {
+        if !is_label || PAGES.contains(&name.as_str()) || may_be_feed(link, &parts) {
             return None;
         }
         let feed = format!("https://{name}.substack.com/feed");

@@ -30,6 +30,7 @@ impl Source for Mastodon {
         }
         let is_post = |id: &&str| id.bytes().all(|c| c.is_ascii_digit());
         let path = match parts[..] {
+            ["tags", tag] => format!("/tags/{tag}.rss"),
             [profile] | [profile, _] if parts[1..].iter().all(is_post) => {
                 let name = profile.strip_prefix('@')?;
                 if let Some((name, server)) = name.split_once('@') {
@@ -37,7 +38,6 @@ impl Source for Mastodon {
                 }
                 is_name(name).then(|| format!("/@{name}.rss"))?
             }
-            ["tags", tag] => format!("/tags/{tag}.rss"),
             _ => return None,
         };
         if !may_be_mastodon(link) {
