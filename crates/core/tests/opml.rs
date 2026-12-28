@@ -261,6 +261,136 @@ fn files_in_other_encodings_are_read() {
     }
 }
 
+// Secrets, and names that hide something.
+
+/// The name that a feed gets in the app.
+fn name_of(name: &str, link: &str) -> Option<String> {
+    let escaped = |text: &str| text.replace('&', "&amp;");
+    let (name, link) = (escaped(name), escaped(link));
+    let read = outlines(&format!(r#"<outline text="{name}" xmlUrl="{link}"/>"#));
+    match &read[..] {
+        [Outline::Feed(feed)] => feed.name.clone(),
+        other => panic!("one feed is expected, got {}", names(other)),
+    }
+}
+
+#[test]
+fn the_address_of_a_feed_is_not_its_name() {
+    let link = "https://u:p@a.example/f/?id=S3CRET&b=1";
+    let same = [
+        link,
+        "https://a.example/f?id=S3CRET&b=1",
+        "http://a.example/f/?id=S3CRET&b=1#x",
+        " HTTPS://A.example:443/x/../f?id=S3CRET&b=1 ",
+        "a.example/f/?id=S3CRET&b=1",
+        "u:p@a.example/f?id=S3CRET&b=1",
+        "//a.example/f?id=S3CRET&b=1",
+        "feed:https://a.example/f?id=S3CRET&b=1",
+        "Feed://a.example/f?id=S3CRET&b=1",
+        "ht&#x200b;tps://a.example/f?id=S3CRET&b=1",
+    ];
+    for name in same {
+        let name = name.replace("&#x200b;", "\u{200b}");
+        assert_eq!(name_of(&name, link), None, "{name}");
+    }
+    // Neither when the limit makes it one.
+    let long = format!("https://a.example/{}", "a".repeat(482));
+    assert_eq!(name_of(&format!("{long}bc"), &long), None);
+}
+
+#[test]
+fn another_address_is_a_name_only_without_a_secret() {
+    let name = |name: &str| name_of(name, "https://a.example/feed");
+    let long = format!("https://b.example/?token={}", "x".repeat(3_000));
+    let secrets = [
+        "https://u:p@b.example/",
+        "https://b.example/feed?token=S3CRET",
+        "https://b.example/private/x",
+        "feed://b.example/feed?apikey=S3CRET",
+        &long,
+    ];
+    for secret in secrets {
+        assert_eq!(name(secret), None, "{secret}");
+    }
+    let others = [
+        "https://b.example/",
+        "a.example",
+        "Rust: the blog",
+        "me@home",
+        "AC/DC",
+        "Work/Private",
+        "@name",
+    ];
+    for other in others {
+        assert_eq!(name(other).as_deref(), Some(other));
+    }
+}
+
+#[test]
+fn a_secret_name_gives_way_to_the_next_one() {
+    let read = outlines(
+        r#"<outline title="https://a.example/1" text="Text" xmlUrl="https://a.example/1"/>
+        <outline text="F"><outline text="https://a.example/2" xmlUrl="https://a.example/2"/>
+        <outline text="G"><outline text="Two" xmlUrl="https://a.example/2"/></outline></outline>
+        <outline text="https://u:p@b.example/"/>"#,
+    );
+    assert_eq!(names(&read), "Text F(Two G(Two)) ()");
+}
+
+#[test]
+fn characters_that_hide_or_reorder_text_are_removed() {
+    let read = outlines(
+        r#"<outline text="&#x202e;gpj.exe" xmlUrl="https://a.example/1"/>
+        <outline title="&#x200b;&#x2066;" text="Text" xmlUrl="https://a.example/2"/>
+        <outline text="&#x200b;" xmlUrl="https://a.example/3"/>
+        <outline text="&#x200d;&#x301; &#x2800;" xmlUrl="https://a.example/4"/>
+        <outline text="A&#xad;B&#x200f;"><outline text="می&#x200c;خواهم 👩&#x200d;💻"/></outline>"#,
+    );
+    let expected = [
+        feed("gpj.exe", "https://a.example/1"),
+        feed("Text", "https://a.example/2"),
+        feed("", "https://a.example/3"),
+        feed("", "https://a.example/4"),
+        folder("AB", vec![folder("می\u{200c}خواهم 👩\u{200d}💻", vec![])]),
+    ];
+    assert_eq!(read, expected);
+    let written = write(&[folder("a\u{202e}b", vec![])]);
+    assert!(written.contains(r#"text="ab""#), "{written}");
+}
+
+/// The site that a feed gets when the file names these, in this order.
+fn site_of(link: &str, sites: &[&str]) -> Option<String> {
+    let line = |site: &&str| format!(r#"<outline xmlUrl="{link}" htmlUrl="{site}"/>"#);
+    let body: String = sites.iter().map(line).collect();
+    match &outlines(&body)[..] {
+        [Outline::Feed(feed)] => feed.site.clone().map(String::from),
+        other => panic!("one feed is expected, got {}", names(other)),
+    }
+}
+
+#[test]
+fn a_site_that_looks_private_is_left_out() {
+    let link = "https://a.example/f?token=S3CRET";
+    for site in [
+        "http://a.example/f?token=S3CRET",
+        "https://a.example/f/?token=S3CRET",
+        "https://a.example/?token=S3CRET",
+        "https://u:p@a.example/private/x",
+    ] {
+        assert_eq!(site_of(link, &[site]), None, "{site}");
+    }
+    let own = "https://a.example/f?id=S3CRET";
+    assert_eq!(site_of(own, &["http://a.example/f/?id=S3CRET"]), None);
+}
+
+#[test]
+fn the_first_usable_site_of_a_feed_wins() {
+    let link = "https://a.example/feed";
+    let sites = [link, "https://a.example/one", "https://a.example/two"];
+    let site = site_of(link, &sites);
+    assert_eq!(site.as_deref(), Some("https://a.example/one"));
+}
+
 // Limits and hostile files.
 
 #[test]
@@ -452,6 +582,115 @@ fn outlines_and_feeds_above_the_limit_are_counted() {
     // One that is known already is no further feed.
     assert_eq!(names(&feeds.outlines[5_000..]), "F(f1)");
     assert_eq!(feeds.skipped, 2);
+}
+
+/// Checks that a file is written within the limits, and is read back equal.
+fn round_trip(import: &Import) {
+    let written = quickly(|| write(&import.outlines));
+    assert!(written.len() <= MAX_FILE, "{}", written.len());
+    let again = quickly(|| read(written.as_bytes())).unwrap();
+    assert_eq!(again.skipped, 0);
+    assert!(again.outlines == import.outlines, "the lists differ");
+}
+
+#[test]
+fn what_was_read_can_be_written_and_read_again() {
+    let start = r#"<outline text="F">"#;
+    let long = "&amp;".repeat(2_000);
+    let named = |name: &str| {
+        let link = "https://a.example/";
+        let first = format!(r#"<outline text='{name}' xmlUrl="{link}" htmlUrl="{link}?{long}"/>"#);
+        let place = format!(r#"{start}<outline xmlUrl="{link}"/></outline>"#);
+        first + &place.repeat(9_999)
+    };
+    // One feed in many places, with texts that grow when they are written.
+    for name in [r#"""#, "🦀", "a"] {
+        let import = quickly(|| import(&named(&name.repeat(500))));
+        assert!(import.outlines.len() > 100);
+        // The feed and the folders that did not fit.
+        assert_eq!(import.outlines.len() + import.skipped as usize, 10_001);
+        round_trip(&import);
+    }
+    // Different feeds, whose addresses grow when they are read.
+    let many: String = (0..5_000)
+        .map(|at| {
+            format!(
+                r#"<outline xmlUrl="https://a.example/{at}{}"/>"#,
+                "é".repeat(330)
+            )
+        })
+        .collect();
+    let import = quickly(|| import(&many));
+    assert_eq!(import.outlines.len() + import.skipped as usize, 5_000);
+    assert!(import.skipped > 0);
+    round_trip(&import);
+}
+
+#[test]
+fn a_tag_that_would_be_too_long_to_read_loses_its_site() {
+    let long = "&".repeat(2_000);
+    let import = import(&format!(
+        r#"<outline text='{}' xmlUrl="https://a.example/?{long}" htmlUrl="https://b.example/?{long}"/>"#,
+        "\"".repeat(500)
+    ));
+    assert_eq!((import.outlines.len(), import.skipped), (1, 0));
+    round_trip(&import);
+}
+
+#[test]
+fn a_feed_that_is_left_out_counts_once() {
+    let mut body: String = (0..5_000).map(|at| line(&format!("f{at}"))).collect();
+    let more = format!("<outline text=\"F\">{}</outline>", line("new"));
+    write!(body, "{more}{more}{more}").unwrap();
+    assert_eq!(import(&body).skipped, 1);
+
+    let start = r#"<outline text="F">"#.repeat(33);
+    let deep = format!("{start}{0}<outline>{0}</outline>", line("a"));
+    // The folder at level 33, the one in it, and the feed.
+    assert_eq!(import(&deep).skipped, 3);
+}
+
+#[test]
+fn outlines_that_cannot_be_read_are_counted() {
+    let import = import(&format!(
+        r#"<outline text=A xmlUrl=https://a.example/1 />
+        <outline text="F" x=1>{}</outline><outline text="B" x=1 xmlUrl="https://b.example/"/>"#,
+        line("a")
+    ));
+    assert_eq!(names(&import.outlines), "F(a) B");
+    assert_eq!(import.skipped, 1);
+}
+
+#[test]
+fn a_file_cut_between_two_tags_is_noticed() {
+    let cut = format!(
+        r#"<opml><body>{}<outline text="F">{}"#,
+        line("a"),
+        line("b")
+    );
+    for (file, skipped) in [
+        (cut.clone(), 1),
+        (format!("{cut}</outline></body></opml>\n"), 0),
+    ] {
+        let import = read(file.as_bytes()).unwrap();
+        assert_eq!(names(&import.outlines), "a F(b)");
+        assert_eq!(import.skipped, skipped);
+    }
+}
+
+#[test]
+fn long_addresses_are_not_even_parsed() {
+    let link = format!("https://{}", "é.".repeat(6_000));
+    let body = format!(r#"<outline text="A" xmlUrl="{link}"/>"#).repeat(270);
+    assert_eq!(quickly(|| import(&body)).skipped, 270);
+    // It would be short once it is parsed.
+    let link = format!("https://a.example/{}", "x/../".repeat(500));
+    let import = import(&format!(r#"<outline text="A" xmlUrl="{link}"/>"#));
+    assert_eq!(import.skipped, 1);
+    // Escapes do not count, and neither do spaces around it.
+    let link = format!("https://a.example/?{}", "&amp;".repeat(2_000));
+    let read = outlines(&format!(r#"<outline xmlUrl=" {link} "/>"#));
+    assert_eq!(addresses(&read), [link.replace("&amp;", "&")]);
 }
 
 #[test]

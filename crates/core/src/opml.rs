@@ -11,8 +11,9 @@ use quick_xml::escape::{escape, resolve_xml_entity};
 use quick_xml::events::{BytesRef, BytesStart, Event};
 use url::Url;
 
-use crate::extract::metadata::{is_address_of, without_login};
+use crate::extract::metadata::{is_hidden, is_visible, without_login};
 use crate::fetch::{decode, is_web};
+use crate::sources::looks_private;
 use crate::store::{NewFeed, Outline};
 
 /// The largest file, in bytes. Whoever reads one from disk stops there.
@@ -28,6 +29,17 @@ const MAX_TAG: usize = 20_000;
 const MAX_ADDRESS: usize = 2_048;
 /// The longest name, in characters.
 pub(crate) const MAX_NAME: usize = 500;
+/// What stands before and after the outlines in a file that is written.
+const START: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<opml version="2.0">
+  <head>
+    <title>feedstone</title>
+  </head>
+  <body>
+"#;
+const END: &str = "  </body>\n</opml>\n";
+/// How deep the outlines are indented in it.
+const INDENT: usize = 2;
 /// The longest reference to a character, such as `&#x10FFFF;`, in bytes.
 const MAX_REFERENCE: usize = 12;
 
@@ -35,7 +47,9 @@ const MAX_REFERENCE: usize = 12;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Import {
     pub outlines: Vec<Outline>,
-    /// How many outlines were left out: above a limit, cut off, or without the address of a feed.
+    /// How much was left out: outlines above a limit, or without the address of a feed, and the end
+    /// of a file that is cut. A feed counts once, in however many places it was to be. What is
+    /// inside a tag that cannot be read is not known.
     pub skipped: u32,
 }
 
@@ -48,7 +62,8 @@ pub enum OpmlError {
     TooLarge,
 }
 
-/// Reads a file of any reader. One that is damaged gives what comes before the damage.
+/// Reads a file of any reader. One that is damaged gives what comes before the damage. [`write()`] can
+/// write the result within the limits, so that it can be read again.
 pub fn read(bytes: &[u8]) -> Result<Import, OpmlError> {
     if bytes.len() > MAX_FILE {
         return Err(OpmlError::TooLarge);
@@ -76,18 +91,23 @@ pub fn read(bytes: &[u8]) -> Result<Import, OpmlError> {
         }
     }
     let mut tree = Tree::new();
+    let mut is_whole = false;
     loop {
         match reader.read_event() {
             Ok(Event::Start(tag)) if is(tag.local_name().as_ref(), "outline") => tree.open(&tag),
             Ok(Event::End(tag)) if is(tag.local_name().as_ref(), "outline") => tree.close(),
+            Ok(Event::End(tag)) if is(tag.local_name().as_ref(), "opml") => is_whole = true,
             Ok(Event::Eof) => break,
             // The definitions in a `DocType` are ignored, so no text can grow.
             Ok(_) => {}
             Err(_) => {
-                tree.skipped += 1;
+                is_whole = false;
                 break;
             }
         }
+    }
+    if !is_whole {
+        tree.skipped += 1;
     }
     Ok(tree.finish())
 }
@@ -103,8 +123,12 @@ struct Tree {
     dropped: usize,
     /// What the file says about each feed.
     feeds: HashMap<Url, Known>,
+    /// The feeds that were left out in some place.
+    lost: HashSet<Url>,
     outlines: usize,
     skipped: u32,
+    /// How many bytes the outlines may still take when they are written.
+    room: usize,
 }
 
 #[derive(Default)]
@@ -112,8 +136,8 @@ struct Folder {
     name: String,
     children: Vec<Outline>,
     feeds: HashSet<Url>,
-    /// Whether it has an address, so that it is a link if nothing is inside.
-    is_link: bool,
+    /// Whether it is no folder if nothing is inside. See `Attributes`.
+    is_other: bool,
 }
 
 /// The first name and site of a feed, which may stand in several places.
@@ -130,17 +154,18 @@ impl Tree {
             open: vec![],
             dropped: 0,
             feeds: HashMap::new(),
+            lost: HashSet::new(),
             outlines: 0,
             skipped: 0,
+            room: MAX_FILE - START.len() - END.len(),
         }
     }
 
     fn open(&mut self, tag: &BytesStart) {
         self.outlines += 1;
-        if self.dropped > 0 {
+        let is_dropped = self.dropped > 0;
+        if is_dropped {
             self.dropped += 1;
-            self.skipped += 1;
-            return;
         }
         let mut is_folder = false;
         // Before its attributes are read, because a tag can have very many.
@@ -148,23 +173,37 @@ impl Tree {
             self.skipped += 1;
         } else {
             let attributes = Attributes::of(tag);
-            if let Some(address) = attributes.feed {
-                self.add_feed(&address, attributes.name, attributes.site);
-            } else if self.folders.len() > MAX_LEVELS {
-                self.dropped = 1;
-                self.skipped += 1;
-                return;
-            } else {
-                is_folder = true;
-                self.folders.push(Folder {
-                    name: attributes.name,
-                    is_link: attributes.is_link,
-                    ..Folder::default()
-                });
+            let feed = attributes.feed.as_deref().map(web_address);
+            match feed {
+                Some(Some(url)) if !is_dropped => self.add_feed(url, &attributes),
+                Some(Some(url)) => self.leave_out(url),
+                Some(None) => self.skipped += 1,
+                None if is_dropped => self.skipped += 1,
+                None if self.folders.len() > MAX_LEVELS => {
+                    self.dropped = 1;
+                    self.skipped += 1;
+                    return;
+                }
+                None => {
+                    is_folder = true;
+                    self.folders.push(Folder {
+                        name: attributes.name(None),
+                        is_other: attributes.is_other,
+                        ..Folder::default()
+                    });
+                }
             }
         }
-        // What is inside an outline that is no folder stands behind it.
-        self.open.push(is_folder);
+        if !is_dropped {
+            // What is inside an outline that is no folder stands behind it.
+            self.open.push(is_folder);
+        }
+    }
+
+    fn leave_out(&mut self, feed: Url) {
+        if self.lost.insert(feed) {
+            self.skipped += 1;
+        }
     }
 
     fn close(&mut self) {
@@ -179,7 +218,7 @@ impl Tree {
         let Some(folder) = self.folders.pop() else {
             return;
         };
-        if folder.is_link && folder.children.is_empty() {
+        if folder.is_other && folder.children.is_empty() {
             self.skipped += 1;
         } else if let Some(parent) = self.folders.last_mut() {
             parent.children.push(Outline::Folder {
@@ -189,28 +228,21 @@ impl Tree {
         }
     }
 
-    fn add_feed(&mut self, address: &str, name: String, site: Option<String>) {
-        let Some(url) = web_address(address) else {
-            self.skipped += 1;
-            return;
-        };
+    fn add_feed(&mut self, url: Url, attributes: &Attributes) {
         if self.feeds.len() >= MAX_FEEDS && !self.feeds.contains_key(&url) {
-            self.skipped += 1;
-            return;
+            return self.leave_out(url);
         }
-        let name = Some(name).filter(|name| !name.is_empty());
-        // The UI shows the site, so it must not hold the secrets of the feed.
-        let site = site
-            .and_then(|site| web_address(&site))
-            .filter(|site| !is_address_of(site, &url))
-            .map(without_login);
         let known = self.feeds.entry(url.clone()).or_default();
-        known.name = known.name.take().or(name);
-        known.site = known.site.take().or(site);
+        if known.name.is_none() {
+            known.name = Some(attributes.name(Some(&url))).filter(|name| !name.is_empty());
+        }
+        if known.site.is_none() {
+            known.site = attributes.site(&url);
+        }
         if let Some(folder) = self.folders.last_mut()
             && folder.feeds.insert(url.clone())
         {
-            // `finish` adds the rest.
+            // `fit` adds the rest.
             folder.children.push(Outline::Feed(NewFeed {
                 url,
                 name: None,
@@ -225,51 +257,89 @@ impl Tree {
             self.close_folder();
         }
         let file = self.folders.pop().unwrap_or_default();
-        let mut outlines = file.children;
-        describe(&mut outlines, &self.feeds);
+        let outlines = self.fit(file.children, INDENT);
         Import {
             outlines,
             skipped: self.skipped,
         }
     }
-}
 
-/// Gives each feed the same name and site in all its places.
-fn describe(outlines: &mut [Outline], feeds: &HashMap<Url, Known>) {
-    for outline in outlines {
-        match outline {
-            Outline::Folder { children, .. } => describe(children, feeds),
-            Outline::Feed(feed) => {
-                if let Some(known) = feeds.get(&feed.url) {
-                    feed.name.clone_from(&known.name);
-                    feed.site.clone_from(&known.site);
+    /// Gives each feed the same name and site in all its places, and keeps what a file has room for
+    /// when it is written. A small file can hold a feed with long texts in thousands of places.
+    fn fit(&mut self, outlines: Vec<Outline>, level: usize) -> Vec<Outline> {
+        let mut kept = vec![];
+        for outline in outlines {
+            match outline {
+                Outline::Folder { name, children } => {
+                    let ends = ">\n".len() + closing(level).len();
+                    let fits = self.take_room(folder_tag(&name, level).len() + ends);
+                    let children = self.fit(children, level + 1);
+                    if fits {
+                        kept.push(Outline::Folder { name, children });
+                    } else {
+                        self.skipped += 1;
+                    }
+                }
+                Outline::Feed(feed) if self.room == 0 => self.leave_out(feed.url),
+                Outline::Feed(mut feed) => {
+                    if let Some(known) = self.feeds.get(&feed.url) {
+                        feed.name.clone_from(&known.name);
+                        feed.site.clone_from(&known.site);
+                    }
+                    let mut size = feed_tag(&feed, level).len();
+                    if size > MAX_TAG {
+                        feed.site = None;
+                        size = feed_tag(&feed, level).len();
+                    }
+                    if self.take_room(size) {
+                        kept.push(Outline::Feed(feed));
+                    } else {
+                        self.leave_out(feed.url);
+                    }
                 }
             }
         }
+        kept
+    }
+
+    /// Once something does not fit, nothing after it does.
+    fn take_room(&mut self, size: usize) -> bool {
+        let left = self.room.checked_sub(size);
+        self.room = left.unwrap_or(0);
+        left.is_some()
     }
 }
 
-/// What an outline says. Addresses are as in the file, and never empty.
+/// What an outline says. All is as in the file, and not blank.
+#[derive(Default)]
 struct Attributes {
-    name: String,
+    title: Option<String>,
+    text: Option<String>,
     feed: Option<String>,
     site: Option<String>,
-    /// Whether it has an address that is not of a feed.
-    is_link: bool,
+    link: Option<String>,
+    /// Whether it has the address of something else than a feed, or a part that cannot be read and
+    /// may be an address.
+    is_other: bool,
 }
 
 impl Attributes {
     fn of(tag: &BytesStart) -> Attributes {
-        let [mut title, mut text, mut feed, mut site, mut link] = [const { None }; 5];
+        let mut found = Attributes::default();
+        let mut is_damaged = false;
         // The check would compare each attribute with all before it.
-        for attribute in tag.attributes().with_checks(false).flatten() {
+        for attribute in tag.attributes().with_checks(false) {
+            let Ok(attribute) = attribute else {
+                is_damaged = true;
+                continue;
+            };
             let key = attribute.key.local_name();
             let places = [
-                ("title", &mut title),
-                ("text", &mut text),
-                ("xmlUrl", &mut feed),
-                ("htmlUrl", &mut site),
-                ("url", &mut link),
+                ("title", &mut found.title),
+                ("text", &mut found.text),
+                ("xmlUrl", &mut found.feed),
+                ("htmlUrl", &mut found.site),
+                ("url", &mut found.link),
             ];
             let mut places = places.into_iter();
             let Some((_, place)) = places.find(|(name, _)| is(key.as_ref(), name)) else {
@@ -280,15 +350,58 @@ impl Attributes {
                 *place = Some(value);
             }
         }
-        let names = [title, text];
-        let mut names = names.iter().flatten().map(|name| clean_name(name));
-        Attributes {
-            name: names.find(|name| !name.is_empty()).unwrap_or_default(),
-            is_link: site.is_some() || link.is_some(),
-            feed,
-            site,
-        }
+        found.is_other = is_damaged || found.site.is_some() || found.link.is_some();
+        found
     }
+
+    /// The first name that may be shown, or an empty one.
+    fn name(&self, feed: Option<&Url>) -> String {
+        let names = [&self.title, &self.text].into_iter().flatten();
+        let names = names.filter_map(|name| {
+            let whole = one_line(name);
+            let name = clean_name(&whole);
+            // Cutting can make it the address of the feed.
+            let is_shown = !name.is_empty() && !is_secret(&whole, feed) && !is_secret(&name, feed);
+            is_shown.then_some(name)
+        });
+        names.take(1).collect()
+    }
+
+    /// The UI shows the site, so it must not hold the secrets of the feed.
+    fn site(&self, feed: &Url) -> Option<Url> {
+        let site = without_login(web_address(self.site.as_deref()?)?);
+        (!is_own_address(&site, feed) && !looks_private(&site)).then_some(site)
+    }
+}
+
+/// Whether a link is only the address of the feed itself, by http or https, and with or without a
+/// last slash. The login and the fragment do not matter.
+fn is_own_address(link: &Url, feed: &Url) -> bool {
+    let path = |url: &Url| url.path().trim_end_matches('/').to_string();
+    (link.host(), link.port(), link.query()) == (feed.host(), feed.port(), feed.query())
+        && path(link) == path(feed)
+}
+
+/// Whether a name is an address that must not be seen: that of the feed itself, in any spelling, or
+/// another one with a login or a token.
+fn is_secret(name: &str, feed: Option<&Url>) -> bool {
+    let name = name.trim();
+    if name.len() > MAX_ADDRESS {
+        return name.contains("://");
+    }
+    let name = match name.split_at_checked(5) {
+        Some((scheme, rest)) if is(scheme, "feed:") => rest,
+        _ => name,
+    };
+    let is_own = |url: &Url| feed.is_some_and(|feed| is_own_address(url, feed));
+    if let Some(url) = Url::parse(name).ok().filter(is_web) {
+        return is_own(&url) || looks_private(&url);
+    }
+    // Without a scheme, most are ordinary names, such as "me@home".
+    let Ok(url) = Url::parse(&format!("https://{}", name.trim_start_matches('/'))) else {
+        return false;
+    };
+    is_own(&url) || (name.starts_with("//") && looks_private(&url))
 }
 
 fn is(name: &str, expected: &str) -> bool {
@@ -296,19 +409,31 @@ fn is(name: &str, expected: &str) -> bool {
 }
 
 fn web_address(address: &str) -> Option<Url> {
+    let address = address.trim();
+    // Parsing a long one is slow.
+    if address.len() > MAX_ADDRESS {
+        return None;
+    }
     let url = Url::parse(address).ok()?;
+    // It can be longer now, because of its escapes.
     (is_web(&url) && url.as_str().len() <= MAX_ADDRESS).then_some(url)
 }
 
-/// A name as it can stand in a file: one line, cut at its limit. Empty when it is blank.
+/// A name as it can stand in a file: one line, cut at its limit, without what hides or reorders
+/// text. Empty when it shows nothing.
 pub(crate) fn clean_name(name: &str) -> String {
-    let is_bad = |c: char| c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}');
-    let name = name.chars().take(MAX_NAME);
-    let name: String = name.map(|c| if is_bad(c) { ' ' } else { c }).collect();
-    if name.trim().is_empty() {
-        return String::new();
+    let name: String = one_line(name).chars().take(MAX_NAME).collect();
+    if name.contains(is_visible) {
+        name
+    } else {
+        String::new()
     }
-    name
+}
+
+fn one_line(name: &str) -> String {
+    let is_bad = |c: char| c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}');
+    let shown = name.chars().filter(|c| !is_hidden(*c));
+    shown.map(|c| if is_bad(c) { ' ' } else { c }).collect()
 }
 
 /// Resolves the five entities of XML and numbers of characters. Any other `&` is only a character:
@@ -344,48 +469,53 @@ fn resolve(name: &str) -> Option<char> {
 /// Writes a file that [`read`] gives back equal, within its limits. The same list gives the same
 /// bytes, so it says neither when nor by whom it was made.
 pub fn write(outlines: &[Outline]) -> String {
-    let mut file = String::from(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<opml version="2.0">
-  <head>
-    <title>feedstone</title>
-  </head>
-  <body>
-"#,
-    );
-    write_all(&mut file, outlines, 2);
-    file.push_str("  </body>\n</opml>\n");
-    file
+    let mut file = String::from(START);
+    write_all(&mut file, outlines, INDENT);
+    file + END
 }
 
 fn write_all(file: &mut String, outlines: &[Outline], level: usize) {
-    let indent = "  ".repeat(level);
     for outline in outlines {
-        file.push_str(&indent);
-        file.push_str("<outline");
         match outline {
             Outline::Folder { name, children } => {
-                write_name(file, name);
+                file.push_str(&folder_tag(name, level));
                 if children.is_empty() {
                     file.push_str("/>\n");
                     continue;
                 }
                 file.push_str(">\n");
                 write_all(file, children, level + 1);
-                file.push_str(&indent);
-                file.push_str("</outline>\n");
+                file.push_str(&closing(level));
             }
-            Outline::Feed(feed) => {
-                write_attribute(file, "type", "rss");
-                write_name(file, feed.name.as_deref().unwrap_or_default());
-                write_attribute(file, "xmlUrl", feed.url.as_str());
-                if let Some(site) = &feed.site {
-                    write_attribute(file, "htmlUrl", site.as_str());
-                }
-                file.push_str("/>\n");
-            }
+            Outline::Feed(feed) => file.push_str(&feed_tag(feed, level)),
         }
     }
+}
+
+/// The tag without its end, which is another one for an empty folder.
+fn folder_tag(name: &str, level: usize) -> String {
+    let mut tag = format!("{}<outline", indent(level));
+    write_name(&mut tag, name);
+    tag
+}
+
+fn closing(level: usize) -> String {
+    format!("{}</outline>\n", indent(level))
+}
+
+fn feed_tag(feed: &NewFeed, level: usize) -> String {
+    let mut tag = format!("{}<outline", indent(level));
+    write_attribute(&mut tag, "type", "rss");
+    write_name(&mut tag, feed.name.as_deref().unwrap_or_default());
+    write_attribute(&mut tag, "xmlUrl", feed.url.as_str());
+    if let Some(site) = &feed.site {
+        write_attribute(&mut tag, "htmlUrl", site.as_str());
+    }
+    tag + "/>\n"
+}
+
+fn indent(level: usize) -> String {
+    "  ".repeat(level)
 }
 
 /// Readers differ in which of the two they show.
