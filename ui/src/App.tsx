@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Main } from "./home/Main";
+import { Message } from "./home/Message";
 import { useStable } from "./hooks/useStable";
 import { resolveLanguage } from "./i18n";
 import { SettingsContext } from "./settings/context";
@@ -9,6 +10,9 @@ import { useStoredSettings } from "./settings/useStoredSettings";
 import { applyTheme } from "./theme";
 import { TooNew } from "./updates/TooNew";
 import { UpdatesContext, useStoredUpdates } from "./updates/useUpdates";
+
+/** How long the settings may take, in milliseconds, before the window says why it is empty. */
+const patience = 1000;
 
 /** Applies the settings around the main window. */
 export function App() {
@@ -43,7 +47,7 @@ export function App() {
   }, [failure, isTooNew, t]);
 
   // Without settings the defaults do. Before they arrive, the layout is not known.
-  if (!settings && !failure) return null;
+  if (!settings && !failure) return <Preparing />;
   return (
     <UpdatesContext value={updates}>
       {isTooNew ? (
@@ -54,5 +58,21 @@ export function App() {
         </SettingsContext>
       )}
     </UpdatesContext>
+  );
+}
+
+/** After an update, a large library can take a while to change. Until it is clear that it does, the window stays empty. */
+function Preparing() {
+  const { t } = useTranslation();
+  const [isSlow, setIsSlow] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setIsSlow(true), patience);
+    return () => clearTimeout(timer);
+  }, []);
+  if (!isSlow) return null;
+  return (
+    <main className="h-screen">
+      <Message title={t("preparing.title")} text={t("preparing.text")} isStatus />
+    </main>
   );
 }

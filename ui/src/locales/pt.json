@@ -20,6 +20,13 @@
     "fullScreen": "Tela cheia",
     "closeWindow": "Fechar janela"
   },
+  "tray": {
+    "open": "Abrir {{name}}",
+    "refresh": "Buscar artigos novos",
+    "pause": "Pausar",
+    "restart": "Reiniciar para atualizar",
+    "quit": "Encerrar {{name}}"
+  },
   "dialogs": {
     "pick": "Importar fontes",
     "save": "Exportar fontes",
@@ -70,7 +77,7 @@
     "choose_feeds": "Escolher fontes",
     "loading": "Carregando seus artigos",
     "loading_more": "Carregando mais artigos",
-    "error": "Não foi possível carregar seus artigos. Tente de novo, ou feche o feedstone e abra outra vez.",
+    "error": "Não foi possível carregar seus artigos. Tente de novo, ou encerre o feedstone e abra outra vez.",
     "more_failed": "Não foi possível carregar mais artigos",
     "try_again": "Tentar de novo",
     "failed_again": "Falhou de novo.",
@@ -103,7 +110,7 @@
     "all_done_look": "A lista foi carregada de novo e nada foi marcado ainda. Confira a lista e depois marque tudo como concluído.",
     "not_stored": "Não foi possível salvar a alteração. Tente de novo.",
     "undo_lost": "Isto não pode mais ser desfeito.",
-    "refresh_failed": "Não foi possível buscar artigos novos. Tente de novo. Se continuar falhando, feche o feedstone e abra de novo.",
+    "refresh_failed": "Não foi possível buscar artigos novos. Tente de novo. Se continuar falhando, encerre o feedstone e abra de novo.",
     "original_failed": "Não foi possível abrir a página original.",
     "settings_failed": "Não foi possível carregar suas configurações. As padrão estão em uso."
   },
@@ -287,7 +294,7 @@
     "removed_everywhere": "{{title}} foi removida de todas as suas pastas. Seus artigos salvos continuam aqui.",
     "loading": "Carregando suas fontes",
     "at_home": "Privada: está na sua própria rede",
-    "load_failed": "Não foi possível carregar suas fontes. Tente de novo, ou feche o feedstone e abra outra vez.",
+    "load_failed": "Não foi possível carregar suas fontes. Tente de novo, ou encerre o feedstone e abra outra vez.",
     "blocked": "Este endereço fica no seu próprio computador ou rede. O feedstone só o abre se você permitir, e só para esta fonte.",
     "allow": "Permitir este endereço",
     "not_allowable": "Este endereço leva a outro que fica no seu próprio computador ou rede, e esse não pode ser permitido daqui. Cole o endereço para o qual ele leva.",
@@ -382,7 +389,7 @@
       "no_ranges": "O site não envia partes de um arquivo, por isso isto não pode ser reproduzido aqui. Abra no seu navegador.",
       "not_media": "Este não é um arquivo de áudio ou vídeo que o feedstone possa reproduzir.",
       "changed": "Isto mudou no site nesse meio-tempo. Abra o artigo de novo.",
-      "unknown": "Algo inesperado aconteceu. Tente de novo, ou feche o feedstone e abra outra vez."
+      "unknown": "Algo inesperado aconteceu. Tente de novo, ou encerre o feedstone e abra outra vez."
     },
     "failing_errors": {
       "not_a_feed": "Não há mais uma fonte neste endereço. Remova-a e adicione o site de novo.",
@@ -498,7 +505,7 @@
       "h12": "A cada 12 horas",
       "h24": "A cada 24 horas"
     },
-    "load_failed": "Não foi possível carregar suas configurações. Tente de novo, ou feche o feedstone e abra outra vez."
+    "load_failed": "Não foi possível carregar suas configurações. Tente de novo, ou encerre o feedstone e abra outra vez."
   },
   "updates": {
     "version": "Versão {{version}}.",
@@ -520,6 +527,10 @@
       "not_installed": "Não foi possível instalar a atualização. Verifique se o feedstone está na pasta Aplicativos e se você pode alterá-lo, e tente de novo."
     }
   },
+  "preparing": {
+    "title": "Preparando sua biblioteca",
+    "text": "Depois de uma atualização, isso pode levar alguns minutos. Seus artigos aparecem assim que terminar."
+  },
   "too_new": {
     "title": "Esta versão é antiga demais para seus artigos",
     "text": "Uma versão mais nova do feedstone os usou por último, então esta não mexe neles. Instale a versão mais recente para continuar."
@@ -533,7 +544,7 @@
     "found_other": "{{count, number}} artigos encontrados",
     "found_many_more": "Muitos artigos encontrados",
     "indexing": "Artigos mais antigos ainda estão sendo preparados, então alguns podem faltar.",
-    "failed": "A busca não funcionou. Tente de novo, ou feche o feedstone e abra-o outra vez.",
+    "failed": "A busca não funcionou. Tente de novo, ou encerre o feedstone e abra-o outra vez.",
     "start": {
       "title": "Busque nos seus artigos",
       "text": "Encontra palavras em títulos e textos, e nomes de autores, fontes e etiquetas. Inclui os artigos marcados como concluídos."

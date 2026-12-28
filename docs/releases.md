@@ -10,7 +10,7 @@ A push to `develop` publishes a dev build. A push to `main` publishes a stable r
 | Data, in `~/Library/Application Support/` | `dev.feedstone.app` | `dev.feedstone.app.dev` | `dev.feedstone.app.local` |
 | Updates from | `releases/latest/download/latest.json` | `releases/download/dev-feed/latest.json` | nowhere |
 
-They are three separate apps and can run side by side. Each starts empty and never touches the data of another. The identifier decides the channel, in `crates/desktop/src/channel.rs`; the differences are in `crates/desktop/channels/`.
+They are three separate apps and can run side by side. Each starts empty and never touches the data of another. Only one copy of each runs at a time, because it locks `feedstone.lock` in its folder. A second start waits up to 10 seconds for the first to end, as after an update, and then ends with one line on stderr. `pnpm tauri dev` shares the folder of feedstone Local, so quit that app first, also when it runs without a window. The identifier decides the channel, in `crates/desktop/src/channel.rs`; the differences are in `crates/desktop/channels/`.
 
 ## Before the first release
 

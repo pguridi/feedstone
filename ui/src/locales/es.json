@@ -20,6 +20,13 @@
     "fullScreen": "Pantalla completa",
     "closeWindow": "Cerrar ventana"
   },
+  "tray": {
+    "open": "Abrir {{name}}",
+    "refresh": "Buscar artículos nuevos",
+    "pause": "Pausar",
+    "restart": "Reiniciar para actualizar",
+    "quit": "Salir de {{name}}"
+  },
   "dialogs": {
     "pick": "Importar fuentes",
     "save": "Exportar fuentes",
@@ -70,7 +77,7 @@
     "choose_feeds": "Elegir fuentes",
     "loading": "Cargando tus artículos",
     "loading_more": "Cargando más artículos",
-    "error": "No se pudieron cargar tus artículos. Reintenta, o cierra feedstone y vuelve a abrirlo.",
+    "error": "No se pudieron cargar tus artículos. Reintenta, o sal de feedstone y vuelve a abrirlo.",
     "more_failed": "No se pudieron cargar más artículos",
     "try_again": "Reintentar",
     "failed_again": "Volvió a fallar.",
@@ -103,7 +110,7 @@
     "all_done_look": "La lista se volvió a cargar y todavía no se marcó nada. Revísala y luego marca todo como hecho.",
     "not_stored": "No se pudo guardar el cambio. Vuelve a intentarlo.",
     "undo_lost": "Esto ya no se puede deshacer.",
-    "refresh_failed": "No se pudo buscar artículos nuevos. Vuelve a intentarlo. Si sigue fallando, cierra feedstone y ábrelo de nuevo.",
+    "refresh_failed": "No se pudo buscar artículos nuevos. Vuelve a intentarlo. Si sigue fallando, sal de feedstone y ábrelo de nuevo.",
     "original_failed": "No se pudo abrir la página original.",
     "settings_failed": "No se pudieron cargar tus ajustes. Se usan los predeterminados."
   },
@@ -287,7 +294,7 @@
     "removed_everywhere": "Se quitó {{title}} de todas sus carpetas. Tus artículos guardados siguen aquí.",
     "loading": "Cargando tus fuentes",
     "at_home": "Privada: está en tu propia red",
-    "load_failed": "No se pudieron cargar tus fuentes. Reintenta, o cierra feedstone y vuelve a abrirlo.",
+    "load_failed": "No se pudieron cargar tus fuentes. Reintenta, o sal de feedstone y vuelve a abrirlo.",
     "blocked": "Esta dirección está en tu propia computadora o red. feedstone la abre solo si lo permites, y solo para esta fuente.",
     "allow": "Permitir esta dirección",
     "not_allowable": "Esta dirección lleva a otra que está en tu propia computadora o red, y esa no se puede permitir desde aquí. Pega la dirección a la que lleva.",
@@ -382,7 +389,7 @@
       "no_ranges": "El sitio no envía partes de un archivo, así que esto no se puede reproducir aquí. Ábrelo en tu navegador.",
       "not_media": "Este no es un archivo de audio o video que feedstone pueda reproducir.",
       "changed": "Esto cambió en el sitio mientras tanto. Abre el artículo de nuevo.",
-      "unknown": "Ocurrió algo inesperado. Vuelve a intentarlo, o cierra feedstone y ábrelo de nuevo."
+      "unknown": "Ocurrió algo inesperado. Vuelve a intentarlo, o sal de feedstone y ábrelo de nuevo."
     },
     "failing_errors": {
       "not_a_feed": "En esta dirección ya no hay una fuente. Quítala y vuelve a agregar el sitio.",
@@ -498,7 +505,7 @@
       "h12": "Cada 12 horas",
       "h24": "Cada 24 horas"
     },
-    "load_failed": "No se pudieron cargar tus ajustes. Reintenta, o cierra feedstone y vuelve a abrirlo."
+    "load_failed": "No se pudieron cargar tus ajustes. Reintenta, o sal de feedstone y vuelve a abrirlo."
   },
   "updates": {
     "version": "Versión {{version}}.",
@@ -520,6 +527,10 @@
       "not_installed": "La actualización no se pudo instalar. Comprueba que feedstone está en la carpeta Aplicaciones y que puedes modificarla, e inténtalo de nuevo."
     }
   },
+  "preparing": {
+    "title": "Preparando tu biblioteca",
+    "text": "Después de una actualización puede tardar unos minutos. Tus artículos aparecen en cuanto termine."
+  },
   "too_new": {
     "title": "Esta versión es demasiado antigua para tus artículos",
     "text": "Los usó por última vez una versión más nueva de feedstone, así que esta no los toca. Instala la versión más reciente para continuar."
@@ -533,7 +544,7 @@
     "found_other": "{{count, number}} artículos encontrados",
     "found_many_more": "Se encontraron muchos artículos",
     "indexing": "Todavía se están preparando artículos anteriores, así que pueden faltar algunos.",
-    "failed": "La búsqueda no funcionó. Reintenta, o cierra feedstone y vuelve a abrirlo.",
+    "failed": "La búsqueda no funcionó. Reintenta, o sal de feedstone y vuelve a abrirlo.",
     "start": {
       "title": "Busca en tus artículos",
       "text": "Encuentra palabras en títulos y textos, y nombres de autores, fuentes y etiquetas. Incluye los artículos marcados como hechos."
