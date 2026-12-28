@@ -3,6 +3,10 @@
 ALTER TABLE item ADD COLUMN audio TEXT;
 -- How long the feed says that it is.
 ALTER TABLE item ADD COLUMN audio_seconds INTEGER;
+-- Of an article whose content is shown: whether the lists last showed it with its sound. A saved one goes on
+-- as it was shown, so it keeps its page of another site, or its own words and the sound, which never stand
+-- together. 0 for what was there before, because nobody saw a sound yet.
+ALTER TABLE article ADD COLUMN shows_sound INTEGER NOT NULL DEFAULT 0;
 
 -- How far the user heard the episode of an article. Once for a story: that of its lead.
 CREATE TABLE listening (
