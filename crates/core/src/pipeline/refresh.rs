@@ -1,13 +1,14 @@
 //! Fetching a feed again, and when.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use jiff::civil::Date;
 use jiff::{SignedDuration, Timestamp};
-use tokio::sync::{Mutex, MutexGuard, watch};
-use tokio::task::JoinSet;
+use tokio::sync::{Mutex, MutexGuard, Notify, watch};
+use tokio::task::{Id, JoinSet};
 use tokio::time::sleep_until;
 use url::Url;
 use uuid::Uuid;
@@ -31,16 +32,21 @@ const OFFLINE_WAIT: Duration = Duration::from_secs(5 * 60);
 /// The least time between two calls of `news` during a refresh.
 const TELL: Duration = Duration::from_secs(3);
 
-/// How many feeds are asked in a round that worked the last time, and how many of the others. Those
-/// may never answer, so such a round takes longer.
-const ROUND: (usize, usize) = (50, 12);
-/// How many rounds of feeds that work may follow each other while others wait.
-const IN_A_ROW: u32 = 5;
+/// How many feeds stand in line or are asked that worked the last time, and how many of the others.
+/// More than there are places, because some wait for their host.
+const UNDER_WAY: (usize, usize) = (50, 12);
+/// How many of them may be on one host.
+const FROM_HOST: usize = 4;
+/// How many that come later go before a feed that may never answer. With those that stand in line
+/// already, at most 250 that work do: slow ones must not keep new ones out for good.
+const LATER: u64 = 200;
+/// The list of what is left is made again when another feed is due, but at least and at most this long
+/// after the last time: it reads each feed, and some things change without a sign.
+const LISTED: (SignedDuration, SignedDuration) =
+    (SignedDuration::from_secs(1), SignedDuration::from_secs(60));
 /// How long an automatic refresh leaves a feed alone that was asked: the shortest interval. It holds
 /// whatever the state of the feed says, which cannot be saved on a full disk.
 const AGAIN: SignedDuration = SignedDuration::from_mins(15);
-/// How many feeds of a round may be on one host.
-const FROM_HOST: usize = 4;
 /// How many feeds that are not due are asked when no other could be reached, to find out whether this
 /// computer is offline.
 const PROBES: usize = 3;
@@ -53,26 +59,43 @@ pub enum Which {
     All,
 }
 
-impl Which {
+/// A refresh that was asked for.
+#[derive(Clone, Copy)]
+struct Run {
+    which: Which,
+    asked: Instant,
+}
+
+impl Run {
     /// When the user asked, or `None` when the app refreshes by itself.
-    fn clicked(self, asked: Instant) -> Option<Instant> {
-        (self == Which::All).then_some(asked)
+    fn clicked(self) -> Option<Instant> {
+        (self.which == Which::All).then_some(self.asked)
+    }
+
+    /// Whether it goes before all these requests.
+    fn is_next(self, requested: &[Instant]) -> bool {
+        let mut requested = requested.iter();
+        requested.all(|at| self.which == Which::All && *at <= self.asked)
     }
 }
 
 /// Keeps all feeds up to date. An app has one.
 ///
-/// A refresh works in rounds, because one feed that never answers takes 30 seconds, and there can be
-/// hundreds. Between two rounds it lets go of its turn.
+/// A refresh asks a few feeds at a time, and the next one as soon as one ends: one that never answers
+/// takes 30 seconds, and there can be hundreds. When somebody else needs its turn, it starts no more
+/// feeds, and lets go of the turn once those that are asked have ended.
 pub struct Refresher {
     store: Arc<Store>,
     fetcher: Arc<Fetcher>,
     sources: Arc<Sources>,
     pace: Arc<Pace>,
-    /// A round holds it, so one runs at a time.
+    /// A refresh holds it while it asks, so one runs at a time.
     asks: Mutex<Asks>,
-    /// The refreshes that the user asked for and that have not ended, by when that was.
+    /// When the user asked for each refresh that has not ended, and when each `wait` began that has no
+    /// turn yet.
     requested: watch::Sender<Vec<Instant>>,
+    /// Told when there may be new feeds, for the refresh that runs.
+    added: Notify,
 }
 
 /// What was asked since the app started.
@@ -98,7 +121,7 @@ struct Asked {
     time: Option<Timestamp>,
 }
 
-/// Takes a request of the user back when the refresh ends, or is given up.
+/// Takes a request back when it ends, or is given up.
 struct Requested<'a> {
     refresher: &'a Refresher,
     at: Instant,
@@ -114,29 +137,154 @@ impl Drop for Requested<'_> {
     }
 }
 
-/// The feeds to ask next.
-struct Round {
-    /// Empty when all had their turn.
-    feeds: Vec<Uuid>,
-    /// Whether these worked the last time.
-    have_worked: bool,
-    /// Whether all that worked the last time had their first turn.
-    is_day_over: bool,
+/// A feed that has yet to be asked.
+struct Next {
+    feed: Feed,
+    kind: Kind,
+    /// Whether it was never asked before.
+    is_unchecked: bool,
 }
 
 /// Why a feed is open to a refresh.
-#[derive(Debug, PartialEq, Eq)]
-enum Open {
-    /// It was not asked yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// It worked the last time. The day waits for these.
     First,
-    /// It works, and is due again.
+    /// It had its turn, and is due again.
     Again,
+    /// It failed the last time, or was never asked, so it may never answer.
+    Unsure,
 }
 
-/// What came of asking for a feed.
-struct Fetched {
+impl Kind {
+    /// How many like it may be under way.
+    fn most(self) -> usize {
+        match self {
+            Kind::First | Kind::Again => UNDER_WAY.0,
+            Kind::Unsure => UNDER_WAY.1,
+        }
+    }
+}
+
+/// What is left to ask.
+#[derive(Default)]
+struct Left {
+    /// Those that worked the last time.
+    working: VecDeque<Next>,
+    unsure: VecDeque<Next>,
+    /// When the next feed that works is due.
+    next_due: Option<Timestamp>,
+}
+
+impl Left {
+    fn is_empty(&self) -> bool {
+        self.working.is_empty() && self.unsure.is_empty()
+    }
+
+    /// Those that go first, or the others.
+    fn of(&mut self, kind: Kind) -> &mut VecDeque<Next> {
+        match kind {
+            Kind::Unsure => &mut self.unsure,
+            Kind::First | Kind::Again => &mut self.working,
+        }
+    }
+}
+
+/// A feed that stands in line or is asked.
+struct UnderWay {
+    next: Next,
+    host: Host,
+    asked: Asked,
+}
+
+/// A feed that was asked.
+struct Ended {
     feed: Uuid,
+    start: Instant,
     reached: bool,
+}
+
+/// How the turn of a feed ended.
+enum Outcome {
+    Asked(Result<Refresh, PipelineError>),
+    /// It left the line, or its host wants a pause.
+    NotAsked,
+    /// It was removed meanwhile.
+    Removed,
+    /// The database could not tell whether to ask it.
+    Failed(StoreError),
+}
+
+/// The feeds that are under way.
+#[derive(Default)]
+struct Asking {
+    tasks: JoinSet<Outcome>,
+    feeds: HashMap<Id, UnderWay>,
+}
+
+impl Asking {
+    fn is_full(&self, kind: Kind) -> bool {
+        let is_unsure = kind == Kind::Unsure;
+        let same = self.feeds.values();
+        let same = same.filter(|feed| (feed.next.kind == Kind::Unsure) == is_unsure);
+        same.count() >= kind.most()
+    }
+
+    /// Waits for the next feed that ends, and tells of new articles meanwhile. `None` when nobody knows
+    /// whether a feed was reached: it was not asked, or its task panicked. An error when the database
+    /// could not tell whether to ask it.
+    async fn ended(
+        &mut self,
+        left: &mut Left,
+        asks: &mut Asks,
+        teller: &mut Teller<impl Fn()>,
+    ) -> Result<Option<Ended>, StoreError> {
+        let ended = loop {
+            tokio::select! {
+                ended = self.tasks.join_next_with_id() => break ended,
+                () = sleep_until(teller.next.into()), if teller.is_news => {
+                    (teller.news)();
+                    teller.is_news = false;
+                    teller.next = Instant::now() + TELL;
+                }
+            }
+        };
+        let (id, outcome) = match ended {
+            None => return Ok(None),
+            Some(Ok((id, outcome))) => (id, Some(outcome)),
+            // A panic stops no other feed.
+            Some(Err(error)) => (error.id(), None),
+        };
+        let Some(UnderWay { next, asked, .. }) = self.feeds.remove(&id) else {
+            return Ok(None);
+        };
+        let (feed, start) = (next.feed.id, asked.at);
+        if matches!(outcome, None | Some(Outcome::Asked(_))) {
+            asks.last.insert(feed, asked);
+        }
+        match outcome {
+            Some(Outcome::Asked(refreshed)) => {
+                let reached = was_reached(&refreshed);
+                if reached {
+                    asks.reached = Some(Timestamp::now());
+                }
+                // Whoever counts the new feeds hears of one that brings nothing, too.
+                teller.is_news |=
+                    next.is_unchecked || refreshed.is_ok_and(|new| new.created + new.updated > 0);
+                Ok(Some(Ended {
+                    feed,
+                    start,
+                    reached,
+                }))
+            }
+            Some(Outcome::NotAsked) => {
+                left.of(next.kind).push_front(next);
+                Ok(None)
+            }
+            Some(Outcome::Failed(error)) => Err(error),
+            Some(Outcome::Removed) | None => Ok(None),
+        }
+    }
 }
 
 /// Tells the caller of new articles, but not too often.
@@ -161,6 +309,7 @@ impl Refresher {
             pace,
             asks: Mutex::default(),
             requested: watch::Sender::default(),
+            added: Notify::new(),
         }
     }
 
@@ -168,8 +317,8 @@ impl Refresher {
     /// turn. It ends when each had one. One that works is asked again when it is due again before the
     /// others are through. A feed that fails keeps its error for the list of feeds. `day` gives the
     /// local day of the moment when the refresh begins. `news` is called at most every 3 seconds while
-    /// articles arrive, and not at the end: the caller tells the UI once more then, unless the answer
-    /// is false, because no feed was asked.
+    /// articles arrive or new feeds are checked, and not at the end: the caller tells the UI once more
+    /// then, unless the answer is false, because no feed was asked.
     pub async fn refresh(
         &self,
         which: Which,
@@ -177,8 +326,11 @@ impl Refresher {
         news: impl Fn(),
     ) -> Result<bool, StoreError> {
         let asked = Instant::now();
-        let clicked = which.clicked(asked);
-        let _requested = clicked.map(|at| self.request(at));
+        let run = Run { which, asked };
+        let _requested = run.clicked().map(|at| self.request(at));
+        if self.asks.try_lock().is_err() {
+            self.added.notify_one();
+        }
         let mut teller = Teller {
             news,
             is_news: false,
@@ -188,58 +340,97 @@ impl Refresher {
         // Until one feed is reached, this computer may be offline.
         let mut is_online = false;
         let mut unreached = HashMap::new();
-        // How many rounds of feeds that work ran since one of the others.
-        let mut in_a_row = 0;
-        let mut asks = self.turn(which, asked).await;
+        let mut asks = self.turn(run).await;
         let today = day(Timestamp::now());
         // It only helps after the clock was wrong, so the refresh goes on without it.
         let _ = blocking(|| self.store.hasten_all());
-        let mut is_my_turn = true;
+        let (mut left, mut asking) = (Left::default(), Asking::default());
+        // When `left` is made again.
+        let mut stale_at = asked;
+        // After an error of the database no more are started, but those under way end.
+        let mut failed = None;
         loop {
-            let listed = Instant::now();
-            let for_others = in_a_row >= IN_A_ROW;
-            let mut round = blocking(|| self.next_round(which, asked, &asks, for_others))?;
-            if round.is_day_over && closed.is_none() {
-                closed = Some(blocking(|| self.store.close_day(today)));
+            if asking.feeds.is_empty()
+                && let Some(error) = failed
+            {
+                return Err(error);
             }
-            if round.feeds.is_empty() {
-                break;
+            let goes_on = failed.is_none() && run.is_next(&self.requested.borrow());
+            if asking.feeds.is_empty() || goes_on && Instant::now() >= stale_at {
+                match blocking(|| self.left(run, &asks, &asking)) {
+                    Ok(list) => {
+                        left = list;
+                        let wait = left.next_due.map_or(LISTED.1, |due| {
+                            let wait = due.duration_since(Timestamp::now());
+                            wait.clamp(LISTED.0, LISTED.1)
+                        });
+                        stale_at = Instant::now() + wait.unsigned_abs();
+                    }
+                    Err(error) => {
+                        failed = Some(error);
+                        continue;
+                    }
+                }
             }
-            if !is_my_turn {
-                // Only with more to ask, because whoever waits may keep the turn for long.
-                drop(asks);
-                asks = self.turn(which, asked).await;
-                is_my_turn = true;
-                // Another refresh may have asked them meanwhile.
-                round.feeds.retain(|feed| asks.is_left(*feed, listed));
-                if round.feeds.is_empty() {
+            if goes_on {
+                self.fill(&mut left, &mut asks, &mut asking, run);
+            }
+            if closed.is_none() {
+                let waiting = left.working.iter();
+                let mut kinds = waiting.chain(asking.feeds.values().map(|feed| &feed.next));
+                if kinds.all(|next| next.kind != Kind::First) {
+                    closed = Some(blocking(|| self.store.close_day(today)));
+                }
+            }
+            if asking.feeds.is_empty() {
+                if left.is_empty() {
+                    break;
+                }
+                if !goes_on {
+                    // Only with more to ask, because whoever waits may keep the turn for long.
+                    drop(asks);
+                    asks = self.turn(run).await;
+                }
+                // Another refresh may have asked some meanwhile, and a pause may have begun.
+                continue;
+            }
+            let ended = tokio::select! {
+                ended = asking.ended(&mut left, &mut asks, &mut teller) => ended,
+                () = self.added.notified() => {
+                    stale_at = Instant::now();
                     continue;
                 }
-            }
-            let start = Instant::now();
-            let fetched = self.ask(round.feeds, start, &mut asks, &mut teller, clicked);
-            for Fetched { feed, reached } in fetched.await {
-                is_online |= reached;
-                if !is_online {
-                    unreached.insert(feed, start);
+                () = sleep_until(stale_at.into()), if goes_on => continue,
+            };
+            match ended {
+                Ok(Some(ended)) => {
+                    is_online |= ended.reached;
+                    if !is_online {
+                        unreached.insert(ended.feed, ended.start);
+                    }
                 }
+                Ok(None) => {}
+                Err(error) => failed = Some(error),
             }
-            in_a_row = if round.have_worked { in_a_row + 1 } else { 0 };
-            is_my_turn = false;
         }
         let is_any = asks.last.values().any(|last| last.at >= asked);
         if !unreached.is_empty() {
             let now = Timestamp::now();
             is_online |= asks.reached.is_some_and(|time| is_recent(time, now));
             if !is_online {
-                let start = Instant::now();
                 if let Some(probes) = blocking(|| self.probes(asked, &asks))? {
-                    let probed = self
-                        .ask(probes, start, &mut asks, &mut teller, clicked)
-                        .await;
-                    is_online = probed.iter().any(|probe| probe.reached);
+                    for next in probes {
+                        self.start(next, &mut asks, &mut asking, run, false);
+                    }
+                    let mut probed = Vec::new();
+                    while !asking.feeds.is_empty() {
+                        let probe = asking.ended(&mut left, &mut asks, &mut teller).await?;
+                        let Some(probe) = probe else { continue };
+                        is_online |= probe.reached;
+                        probed.push((probe.feed, probe.start));
+                    }
                     if !is_online {
-                        unreached.extend(probed.into_iter().map(|probe| (probe.feed, start)));
+                        unreached.extend(probed);
                     }
                 } else {
                     // Otherwise a dead feed would be asked every 5 minutes until a pause ends.
@@ -274,94 +465,109 @@ impl Refresher {
         }
     }
 
-    /// The turn for the next round. A refresh that the user asked for later goes first until it ends:
-    /// it asks all that this one would.
-    async fn turn(&self, which: Which, asked: Instant) -> MutexGuard<'_, Asks> {
-        let is_next = |requested: &Vec<Instant>| {
-            let mut requested = requested.iter();
-            requested.all(|at| which == Which::All && *at <= asked)
-        };
+    /// The turn to ask. A refresh that the user asked for later goes first until it ends: it asks all
+    /// that this one would.
+    async fn turn(&self, run: Run) -> MutexGuard<'_, Asks> {
         let mut requested = self.requested.subscribe();
         loop {
             // It fails only without a sender, which is here.
-            let _ = requested.wait_for(is_next).await;
+            let _ = requested.wait_for(|requested| run.is_next(requested)).await;
             let asks = self.asks.lock().await;
-            if is_next(&self.requested.borrow()) {
+            if run.is_next(&self.requested.borrow()) {
                 return asks;
             }
         }
     }
 
-    /// The feeds of the next round. Those that work go first, unless this one is for the others.
-    fn next_round(
-        &self,
-        which: Which,
-        asked: Instant,
-        asks: &Asks,
-        for_others: bool,
-    ) -> Result<Round, StoreError> {
+    /// Lets as many feeds stand in line as may.
+    fn fill(&self, left: &mut Left, asks: &mut Asks, asking: &mut Asking, run: Run) {
+        for kind in [Kind::First, Kind::Unsure] {
+            while !asking.is_full(kind)
+                && let Some(next) = self.pick(left.of(kind), asking, run)
+            {
+                self.start(next, asks, asking, run, true);
+            }
+        }
+    }
+
+    /// What is left to ask, without what is under way.
+    fn left(&self, run: Run, asks: &Asks, asking: &Asking) -> Result<Left, StoreError> {
         let now = Timestamp::now();
-        let (mut first, mut again, mut others) = (Vec::new(), Vec::new(), Vec::new());
+        let under_way = asking.feeds.values().map(|feed| feed.next.feed.id);
+        let under_way: HashSet<_> = under_way.collect();
+        let (mut left, mut again) = (Left::default(), VecDeque::new());
         for (feed, state) in self.states()? {
-            if !self.is_free(&feed, &state, now, which.clicked(asked)) {
+            if under_way.contains(&feed.id) || !self.is_free(&feed, &state, now, run.clicked()) {
                 continue;
             }
             let (is_due, has_worked) = (is_due(&state, now), has_worked(&state));
-            if which == Which::Due && !is_due {
+            if !is_due && has_worked {
+                left.next_due = left.next_due.into_iter().chain(state.next_at).min();
+            }
+            if !is_due && run.which == Which::Due {
                 continue;
             }
             let last = asks.last.get(&feed.id);
-            match open(which, asked, last, now, is_due && has_worked) {
-                Some(Open::First) if has_worked => first.push(feed),
-                Some(Open::First) => others.push(feed),
-                Some(Open::Again) => again.push(feed),
-                None => {}
+            let Some(kind) = open(run, last, now, has_worked, is_due) else {
+                continue;
+            };
+            let next = Next {
+                feed,
+                kind,
+                is_unchecked: state.next_at.is_none(),
+            };
+            match kind {
+                Kind::Again => again.push_back(next),
+                Kind::First | Kind::Unsure => left.of(kind).push_back(next),
             }
         }
-        let is_day_over = first.is_empty();
-        let mut worked = first;
         // When all had a turn, the next refresh has these. Otherwise slow feeds could be asked again
         // and again.
-        if !is_day_over || !others.is_empty() {
-            worked.append(&mut again);
+        if !left.is_empty() {
+            left.working.append(&mut again);
         }
-        let have_worked = !worked.is_empty() && (!for_others || others.is_empty());
-        let (feeds, size) = match have_worked {
-            true => (worked, ROUND.0),
-            false => (others, ROUND.1),
-        };
-        let mut hosts = HashMap::new();
-        let feeds = feeds.into_iter().filter(|feed| {
-            // Of a host that wants a pause, a click asks one, to see whether it still does.
-            let most = if self.pace.is_paused(&feed.url, None) {
-                1
-            } else {
-                FROM_HOST
-            };
-            let count = hosts.entry(Host::of(&feed.url)).or_insert(0);
-            *count += 1;
-            *count <= most
-        });
-        Ok(Round {
-            feeds: feeds.take(size).map(|feed| feed.id).collect(),
-            have_worked,
-            is_day_over,
-        })
+        Ok(left)
+    }
+
+    /// Takes the first feed whose host has room, and leaves out those whose host wants a pause.
+    fn pick(&self, left: &mut VecDeque<Next>, asking: &Asking, run: Run) -> Option<Next> {
+        let mut at = 0;
+        while let Some(Next { feed, .. }) = left.get(at) {
+            let host = Host::of(&feed.url);
+            let same = asking.feeds.values().filter(|other| other.host == host);
+            let count = same.count();
+            if count < FROM_HOST {
+                if self.pace.is_paused(&feed.url, run.clicked()) {
+                    left.remove(at);
+                    continue;
+                }
+                // Of a host that wants a pause, a click asks one, to see whether it still does.
+                if count == 0 || !self.pace.is_paused(&feed.url, None) {
+                    return left.remove(at);
+                }
+            }
+            at += 1;
+        }
+        None
     }
 
     /// Some feeds that worked and are not due. `None` when there are such feeds, but nobody may be
     /// asked, because each wants a pause.
-    fn probes(&self, asked: Instant, asks: &Asks) -> Result<Option<Vec<Uuid>>, StoreError> {
+    fn probes(&self, asked: Instant, asks: &Asks) -> Result<Option<Vec<Next>>, StoreError> {
         let now = Timestamp::now();
         let worked = self
             .states()?
             .filter(|(feed, state)| asks.is_left(feed.id, asked) && state.last_error.is_none());
-        let worked: Vec<_> = worked.collect();
-        let free = worked
-            .iter()
-            .filter(|(feed, state)| self.is_free(feed, state, now, None));
-        let probes: Vec<_> = free.take(PROBES).map(|(feed, _)| feed.id).collect();
-        Ok((worked.is_empty() || !probes.is_empty()).then_some(probes))
+        let mut worked = worked.peekable();
+        let is_any = worked.peek().is_some();
+        let free = worked.filter(|(feed, state)| self.is_free(feed, state, now, None));
+        let probes = free.take(PROBES).map(|(feed, state)| Next {
+            feed,
+            kind: Kind::Again,
+            is_unchecked: state.next_at.is_none(),
+        });
+        let probes: Vec<_> = probes.collect();
+        Ok((!is_any || !probes.is_empty()).then_some(probes))
     }
 
     /// Whether feeds on several hosts that had worked cannot be reached now: rather this computer is
@@ -401,73 +607,76 @@ impl Refresher {
         !is_paused(state, now) && !self.pace.is_paused(&feed.url, clicked)
     }
 
-    /// Asks for these feeds, a few at once. One that panics stops no other, and is left out.
-    async fn ask(
-        &self,
-        feeds: Vec<Uuid>,
-        start: Instant,
-        asks: &mut Asks,
-        teller: &mut Teller<impl Fn()>,
-        clicked: Option<Instant>,
-    ) -> Vec<Fetched> {
-        let mut tasks = JoinSet::new();
-        let time = Some(Timestamp::now());
-        for feed in feeds {
-            asks.last.insert(feed, Asked { at: start, time });
-            let (store, fetcher) = (self.store.clone(), self.fetcher.clone());
-            let (sources, pace) = (self.sources.clone(), self.pace.clone());
-            tasks.spawn(async move {
-                let asker = Asker {
-                    in_round: true,
-                    clicked,
-                    ..Asker::new(&fetcher, &sources, &pace, &store)
-                };
-                // The store keeps the error.
-                (feed, asker.refresh(feed).await)
-            });
-        }
-        let mut fetched = Vec::new();
-        loop {
-            tokio::select! {
-                ended = tasks.join_next() => match ended {
-                    Some(Ok((feed, refreshed))) => {
-                        let Some(refreshed) = refreshed.transpose() else {
-                            continue;
-                        };
-                        let reached = was_reached(&refreshed);
-                        if reached {
-                            asks.reached = Some(Timestamp::now());
-                        }
-                        fetched.push(Fetched { feed, reached });
-                        teller.is_news |= refreshed.is_ok_and(|new| new.created + new.updated > 0);
-                    }
-                    Some(Err(_)) => {}
-                    None => return fetched,
-                },
-                () = sleep_until(teller.next.into()), if teller.is_news => {
-                    (teller.news)();
-                    teller.is_news = false;
-                    teller.next = Instant::now() + TELL;
+    /// Lets a feed stand in line, and asks it when it has its turn. With `gives_way` it leaves
+    /// the line when somebody else goes before its refresh.
+    fn start(&self, next: Next, asks: &mut Asks, asking: &mut Asking, run: Run, gives_way: bool) {
+        let feed = next.feed.id;
+        let asked = Asked {
+            at: Instant::now(),
+            time: Some(Timestamp::now()),
+        };
+        let (store, fetcher) = (self.store.clone(), self.fetcher.clone());
+        let (sources, pace) = (self.sources.clone(), self.pace.clone());
+        // Here, because tasks begin in any order. A source that panics stops no other feed.
+        let later = if next.kind == Kind::Unsure { LATER } else { 0 };
+        let line_up = AssertUnwindSafe(|| {
+            let url = &next.feed.url;
+            pace.line_up(url, sources.of(url), later)
+        });
+        let Ok(place) = catch_unwind(line_up) else {
+            asks.last.insert(feed, asked);
+            return;
+        };
+        let mut requested = self.requested.subscribe();
+        let task = asking.tasks.spawn(async move {
+            let turn = tokio::select! {
+                biased;
+                _ = requested.wait_for(|requested| !run.is_next(requested)), if gives_way => {
+                    return Outcome::NotAsked;
                 }
+                turn = pace.start(place) => turn,
+            };
+            // The list is from before the wait.
+            match store.follows(feed) {
+                Ok(true) => {}
+                Ok(false) => return Outcome::Removed,
+                Err(error) => return Outcome::Failed(error),
             }
-        }
+            let asker = Asker {
+                in_refresh: true,
+                clicked: run.clicked(),
+                ..Asker::new(&fetcher, &sources, &pace, &store)
+            };
+            // The store keeps the error.
+            match asker.refresh(feed, turn).await.transpose() {
+                Some(refreshed) => Outcome::Asked(refreshed),
+                None => Outcome::NotAsked,
+            }
+        });
+        let under_way = UnderWay {
+            host: Host::of(&next.feed.url),
+            next,
+            asked,
+        };
+        asking.feeds.insert(task.id(), under_way);
     }
 
-    /// The turn to refresh, or `None` while a round runs. Adding a feed that is already there holds
+    /// The turn to refresh, or `None` while feeds are asked. Adding a feed that is already there holds
     /// it.
     pub fn try_start(&self) -> Option<impl Drop + '_> {
         self.asks.try_lock().ok()
     }
 
-    /// Waits for the round that runs, and keeps the next from starting while the result lives. The
+    /// Waits for the feeds that are asked, and keeps others from starting while the result lives. The
     /// restart of an update holds it.
     pub async fn wait(&self) -> impl Drop + '_ {
+        let _requested = self.request(Instant::now());
         self.asks.lock().await
     }
 
     /// Subscribes to the feed behind a link. `allowed` is the host and port on a private network that
     /// the user confirmed for it, which only a feed on that host gets. A feed that is there is not
-    /// asked while a round runs or its server wants a pause.
+    /// asked while a refresh asks others or its server wants a pause.
     pub async fn subscribe(
         &self,
         link: &Url,
@@ -479,21 +688,26 @@ impl Refresher {
     }
 }
 
-/// Whether a refresh that began at `asked` may ask a feed. `is_ready` is whether it works and is due:
-/// a refresh with many dead feeds takes hours, and those that work must not wait for its end.
+/// Whether a refresh may ask a feed, and why. One that works is open again when it is due: a refresh
+/// with many dead feeds takes hours, and those that work must not wait for its end.
 fn open(
-    which: Which,
-    asked: Instant,
+    run: Run,
     last: Option<&Asked>,
     now: Timestamp,
-    is_ready: bool,
-) -> Option<Open> {
+    has_worked: bool,
+    is_due: bool,
+) -> Option<Kind> {
     let was_recent = last
         .and_then(|last| last.time)
         .is_some_and(|time| is_recent(time, now));
-    match last.is_none_or(|last| last.at < asked) {
-        true => (which == Which::All || !was_recent).then_some(Open::First),
-        false => (is_ready && !was_recent).then_some(Open::Again),
+    let first = if has_worked {
+        Kind::First
+    } else {
+        Kind::Unsure
+    };
+    match last.is_none_or(|last| last.at < run.asked) {
+        true => (run.which == Which::All || !was_recent).then_some(first),
+        false => (has_worked && is_due && !was_recent).then_some(Kind::Again),
     }
 }
 
@@ -524,13 +738,15 @@ pub struct Refresh {
 pub async fn refresh(feed: Uuid, f: &Fetcher, s: &Store) -> Result<Refresh, PipelineError> {
     let (sources, pace) = (Arc::new(Sources::built_in()), Pace::new());
     let asker = Asker::new(f, &sources, &pace, s);
+    let link = s.feed(feed)?.ok_or(StoreError::NotFound)?.url;
+    let turn = asker.turn(sources.of(&link), &link).await;
     // Nothing else asks here, so no host wants a pause.
-    Ok(asker.refresh(feed).await?.unwrap_or_default())
+    Ok(asker.refresh(feed, turn).await?.unwrap_or_default())
 }
 
 impl Asker<'_> {
-    /// `None` when its host wants a pause, so that it was not asked.
-    async fn refresh(&self, feed: Uuid) -> Result<Option<Refresh>, PipelineError> {
+    /// Asks in this turn. `None` when its host wants a pause, so that it was not asked.
+    async fn refresh(&self, feed: Uuid, turn: Turn<'_>) -> Result<Option<Refresh>, PipelineError> {
         let s = self.store;
         let link = s.feed(feed)?.ok_or(StoreError::NotFound)?.url;
         let state = s.fetch_state(feed)?;
@@ -552,7 +768,7 @@ impl Asker<'_> {
             last_modified: state.last_modified.clone(),
             ..source.plan(&link)
         };
-        let Some((answer, turn)) = asker.ask_unless_paused(source, request).await else {
+        let Some((answer, turn)) = asker.ask_unless_paused(turn, request).await else {
             return Ok(None);
         };
         let asked = answer.as_ref().ok().and_then(|answer| answer.retry_after);
@@ -580,7 +796,7 @@ impl Asker<'_> {
     ) -> Result<Refresh, PipelineError> {
         let answer = Arc::new(successful(answer)?);
         let parsed = self.read(link, &answer).await?;
-        // Without more to ask, the place in the round is held until all is saved.
+        // Without more to ask, the place in the refresh is held until all is saved.
         let (parsed, _turn) = self.add_more(link, parsed, turn).await;
         let settled = blocking(|| self.store.settle_address(feed, &answer.final_url))?;
         if settled == feed {
@@ -738,6 +954,8 @@ fn failed(state: FetchState, error: FeedError, asked: Option<Duration>) -> Fetch
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     #[test]
@@ -749,30 +967,90 @@ mod tests {
             time: Some(now - SignedDuration::from_mins(minutes)),
         };
         for which in [Which::Due, Which::All] {
+            let run = Run {
+                which,
+                asked: later(1),
+            };
             let open =
-                |last: Option<Asked>, is_ready| open(which, later(1), last.as_ref(), now, is_ready);
+                |last: Option<Asked>, has_worked| open(run, last.as_ref(), now, has_worked, true);
             // Not asked yet by this refresh.
-            assert_eq!(open(None, false), Some(Open::First));
-            assert_eq!(open(Some(last(asked, 15)), false), Some(Open::First));
+            assert_eq!(open(None, false), Some(Kind::Unsure));
+            assert_eq!(open(Some(last(asked, 15)), false), Some(Kind::Unsure));
             // Only the user may ask again so soon, but the clock may have been ahead.
-            let recent = (which == Which::All).then_some(Open::First);
+            let recent = (which == Which::All).then_some(Kind::First);
             assert_eq!(open(Some(last(asked, 14)), true), recent);
-            assert_eq!(open(Some(last(asked, -60)), true), Some(Open::First));
-            // A feed that fails, or is not due, is asked once.
+            assert_eq!(open(Some(last(asked, -60)), true), Some(Kind::First));
+            // A feed that fails is asked once.
             assert_eq!(open(Some(last(later(2), 90)), false), None);
-            assert_eq!(open(Some(last(later(2), 15)), true), Some(Open::Again));
+            assert_eq!(open(Some(last(later(2), 15)), true), Some(Kind::Again));
             // Also when its state could not be saved, and it still looks due.
             assert_eq!(open(Some(last(later(2), 14)), true), None);
         }
+    }
+
+    /// No task begins, because the test never waits, so nothing is asked.
+    #[tokio::test]
+    async fn a_line_is_50_feeds_that_work_and_12_others_and_4_of_a_host() {
+        let (refresher, folder) = refresher();
+        let feeds = |kind, count: usize, on_host: usize| {
+            let feed = move |n| Next {
+                feed: Feed {
+                    id: Uuid::now_v7(),
+                    url: format!("https://{kind:?}-{}.example/{n}", n / on_host)
+                        .parse()
+                        .unwrap(),
+                    title: String::new(),
+                },
+                kind,
+                is_unchecked: false,
+            };
+            (0..count).map(feed).collect::<VecDeque<_>>()
+        };
+        let run = Run {
+            which: Which::Due,
+            asked: Instant::now(),
+        };
+        // So many that work go before one of the others at most: those in line, and those that come later.
+        assert_eq!(UNDER_WAY.0 as u64 + LATER, 250);
+        // How many work, how many of those are on a host, and how many of each kind then stand in line.
+        for (working, on_host, expected) in
+            [(40, 1, (40, 12)), (90, 1, (50, 12)), (90, 45, (8, 12))]
+        {
+            let mut left = Left {
+                working: feeds(Kind::First, working, on_host),
+                unsure: feeds(Kind::Unsure, 20, 1),
+                next_due: None,
+            };
+            let (mut asks, mut asking) = (Asks::default(), Asking::default());
+            refresher.fill(&mut left, &mut asks, &mut asking, run);
+            let count = asking.feeds.len();
+            let kinds = asking.feeds.values().map(|feed| feed.next.kind);
+            let unsure = kinds.filter(|kind| *kind == Kind::Unsure).count();
+            assert_eq!((count - unsure, unsure), expected, "{working}");
+        }
+        drop(refresher);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// With the folder of its database, which the test removes.
+    fn refresher() -> (Refresher, PathBuf) {
+        let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let refresher = Refresher::new(
+            Arc::new(Store::open(&folder.join("test.db")).unwrap()),
+            Arc::new(Fetcher::new([].into())),
+            Arc::new(Sources::built_in()),
+            Arc::default(),
+        );
+        (refresher, folder)
     }
 
     /// Slow feeds that are due again before all had a turn: the refresh still gets to the others, and
     /// ends.
     #[test]
     fn feeds_that_are_due_again_keep_no_refresh_from_ending() {
-        let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
-        std::fs::create_dir_all(&folder).unwrap();
-        let store = Arc::new(Store::open(&folder.join("test.db")).unwrap());
+        let (refresher, folder) = refresher();
+        let store = refresher.store.clone();
         let add = |link: &str| store.add_feed(&link.parse().unwrap(), "", None).unwrap();
         let (slow, new) = (add("https://slow.example/"), add("https://new.example/"));
         let now = Timestamp::now();
@@ -782,28 +1060,22 @@ mod tests {
             ..FetchState::default()
         };
         store.set_fetch_state(slow, &works).unwrap();
-        let refresher = Refresher::new(
-            store.clone(),
-            Arc::new(Fetcher::new([].into())),
-            Arc::new(Sources::built_in()),
-            Arc::default(),
-        );
         let asked = Instant::now();
         let mut asks = Asks::default();
         for which in [Which::Due, Which::All] {
             asks.last.clear();
-            let next = |asks: &Asks, for_others| {
-                let round = refresher.next_round(which, asked, asks, for_others);
-                let round = round.unwrap();
-                (round.feeds, round.is_day_over)
+            let next = |asks: &Asks| {
+                let left = refresher.left(Run { which, asked }, asks, &Asking::default());
+                let left = left.unwrap();
+                let feeds = left.working.iter().chain(&left.unsure);
+                feeds.map(|next| next.feed.id).collect::<Vec<_>>()
             };
-            assert_eq!(next(&asks, false), (vec![slow], false));
+            assert_eq!(next(&asks), [slow, new]);
             let time = Some(now - AGAIN);
             asks.last.insert(slow, Asked { at: asked, time });
-            assert_eq!(next(&asks, false), (vec![slow], true), "due again");
-            assert_eq!(next(&asks, true), (vec![new], true));
+            assert_eq!(next(&asks), [slow, new], "due again");
             asks.last.insert(new, Asked { at: asked, time });
-            assert_eq!(next(&asks, false), (vec![], true), "each had a turn");
+            assert!(next(&asks).is_empty(), "each had a turn");
         }
         drop(refresher);
         drop(store);
