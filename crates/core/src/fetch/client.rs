@@ -402,23 +402,19 @@ async fn read(
         // Chunks arrive decompressed, so a small file that expands is stopped too.
         while let Some(chunk) = response.chunk().await.map_err(fetch_error)? {
             let room = max_bytes - body.len();
-            if only_head {
-                // The mark may have begun in the chunk before.
-                let from = body.len().saturating_sub(HEAD_END.len());
-                body.extend_from_slice(&chunk[..chunk.len().min(room)]);
-                if let Some(end) = head_end(&body, from) {
-                    body.truncate(end);
-                    break;
-                }
-                if body.len() == max_bytes {
-                    break;
-                }
-                continue;
-            }
-            if chunk.len() > room {
+            if !only_head && chunk.len() > room {
                 return Err(FetchError::TooLarge);
             }
-            body.extend_from_slice(&chunk);
+            // The mark may have begun in the chunk before.
+            let from = body.len().saturating_sub(HEAD_END.len());
+            body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+            if only_head {
+                let end = head_end(&body, from);
+                body.truncate(end.unwrap_or(max_bytes));
+                if end.is_some() || body.len() == max_bytes {
+                    break;
+                }
+            }
         }
     }
     // Neither call can fail for an http or https link.

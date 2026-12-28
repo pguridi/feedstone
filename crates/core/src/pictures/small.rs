@@ -9,7 +9,9 @@ use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::imageops::{self, FilterType::Triangle};
 use image::metadata::Orientation;
-use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, Rgba, RgbaImage};
+use image::{
+    DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, Rgb, RgbImage, Rgba, RgbaImage,
+};
 use sha2::{Digest, Sha256};
 
 use super::FileKey;
@@ -29,6 +31,9 @@ const MAX_SIDE: u32 = 10_000;
 /// worst files that we could make took 430 MB as JPEG and 730 MB as WebP, for half a second.
 const MAX_MEMORY: u64 = 128_000_000;
 
+/// Whether a picture of this width and height is wanted.
+type Fits = fn((u32, u32)) -> bool;
+
 /// A small copy: a JPEG or a PNG that we wrote.
 pub(crate) struct Small {
     pub file: FileKey,
@@ -38,16 +43,16 @@ pub(crate) struct Small {
 /// A copy of an article's picture, cut to the shape of a list. `None` when it is not accepted, for
 /// example because it is a logo or a tracking pixel. It blocks.
 pub(crate) fn thumbnail(bytes: &[u8]) -> Option<Small> {
-    let fits = |(width, height): (u32, u32)| {
+    let fits: Fits = |(width, height)| {
         width.min(height) >= MIN_THUMBNAIL_SIDE && width <= 3 * height && height <= 2 * width
     };
-    alone(|| make_thumbnail(bytes, fits))
+    alone(|| make_thumbnail(decode(bytes, fits)?))
 }
 
 /// A copy of a site's icon, always square. `None` when it is not accepted. It blocks.
 pub(crate) fn icon(bytes: &[u8]) -> Option<Small> {
-    let fits = |(width, height): (u32, u32)| width.min(height) >= MIN_ICON_SIDE;
-    alone(|| make_icon(bytes, fits))
+    let fits: Fits = |(width, height)| width.min(height) >= MIN_ICON_SIDE;
+    alone(|| make_icon(decode(bytes, fits)?))
 }
 
 /// Does this work while no other picture is read, because one may need hundreds of megabytes. A
@@ -58,8 +63,7 @@ fn alone<T>(work: impl FnOnce() -> Option<T>) -> Option<T> {
     catch_unwind(AssertUnwindSafe(work)).ok().flatten()
 }
 
-fn make_thumbnail(bytes: &[u8], fits: impl Fn((u32, u32)) -> bool) -> Option<Small> {
-    let picture = decode(bytes, fits)?;
+fn make_thumbnail(picture: DynamicImage) -> Option<Small> {
     let (width, height) = (picture.width(), picture.height());
     // The largest part with the right shape.
     let (to_width, to_height) = THUMBNAIL;
@@ -69,23 +73,22 @@ fn make_thumbnail(bytes: &[u8], fits: impl Fn((u32, u32)) -> bool) -> Option<Sma
     let (x, y) = ((width - cut_width) / 2, (height - cut_height) / 3);
     let cut = picture.crop_imm(x, y, cut_width, cut_height);
     drop(picture);
-    let mut cut = cut.into_rgba8();
-    for Rgba([colors @ .., alpha]) in cut.pixels_mut() {
-        *colors = colors.map(|color| over(color, *alpha, 255));
-        *alpha = 255;
-    }
+    let cut = cut.into_rgba8();
+    let mut cut = RgbImage::from_fn(cut_width, cut_height, |x, y| {
+        let Rgba([colors @ .., alpha]) = *cut.get_pixel(x, y);
+        Rgb(colors.map(|color| over(color, alpha, 255)))
+    });
     if cut_width > to_width {
         cut = imageops::resize(&cut, to_width, to_height, Triangle);
     }
-    let cut = DynamicImage::from(cut).into_rgb8();
     let mut bytes = Vec::new();
     let encoder = JpegEncoder::new_with_quality(&mut bytes, JPEG_QUALITY);
     cut.write_with_encoder(encoder).ok()?;
     Some(small(bytes))
 }
 
-fn make_icon(bytes: &[u8], fits: impl Fn((u32, u32)) -> bool) -> Option<Small> {
-    let mut picture = decode(bytes, fits)?.into_rgba8();
+fn make_icon(picture: DynamicImage) -> Option<Small> {
+    let mut picture = picture.into_rgba8();
     let (width, height) = picture.dimensions();
     let longer = width.max(height);
     let side = longer.min(ICON);
@@ -124,7 +127,7 @@ fn over(color: u8, alpha: u8, ground: u8) -> u8 {
 }
 
 /// The first image of a file, upright. `fits` gets its size as it is seen, before it is unpacked.
-fn decode(bytes: &[u8], fits: impl Fn((u32, u32)) -> bool) -> Option<DynamicImage> {
+fn decode(bytes: &[u8], fits: Fits) -> Option<DynamicImage> {
     if bytes.len() > MAX_BYTES {
         return None;
     }
@@ -136,9 +139,8 @@ fn decode(bytes: &[u8], fits: impl Fn((u32, u32)) -> bool) -> Option<DynamicImag
     match inspect(inside) {
         // Read as a file of its own, because in an icon file `image` takes only some PNGs, and sets
         // no limit to what else they hold.
-        Some(("image/png", size)) => {
-            let is_as_listed = (size.0.min(256), size.1.min(256)) == listed;
-            is_as_listed.then(|| decode_as(ImageFormat::Png, inside, size, fits))?
+        Some(("image/png", size)) if (size.0.min(256), size.1.min(256)) == listed => {
+            decode_as(ImageFormat::Png, inside, size, fits)
         }
         Some(_) => None,
         // An old kind of BMP, which only the decoder of icon files knows.
@@ -183,15 +185,18 @@ fn decode_as(
     format: ImageFormat,
     bytes: &[u8],
     size: (u32, u32),
-    fits: impl Fn((u32, u32)) -> bool,
+    fits: Fits,
 ) -> Option<DynamicImage> {
+    if !is_small_enough(size) {
+        return None;
+    }
     let is_whole = match format {
         ImageFormat::Jpeg => is_whole_jpeg(bytes),
         ImageFormat::WebP => is_sound_webp(bytes, size),
         // The decoders find out.
         _ => true,
     };
-    if !is_small_enough(size) || !is_whole {
+    if !is_whole {
         return None;
     }
     let mut limits = Limits::default();
@@ -206,19 +211,14 @@ fn decode_as(
         return None;
     }
     let turn = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    // From 5 on, the camera was on its side.
     let (width, height) = size;
-    let is_on_its_side = matches!(
-        turn,
-        Orientation::Rotate90
-            | Orientation::Rotate270
-            | Orientation::Rotate90FlipH
-            | Orientation::Rotate270FlipH
-    );
-    if !fits(if is_on_its_side {
+    let seen = if turn.to_exif() >= 5 {
         (height, width)
     } else {
         size
-    }) {
+    };
+    if !fits(seen) {
         return None;
     }
     limits.reserve(decoder.total_bytes()).ok()?;
@@ -251,30 +251,11 @@ fn is_sound_webp(bytes: &[u8], (width, height): (u32, u32)) -> bool {
     }
     // The last part may lack the byte that makes its length even.
     let is_whole = at <= bytes.len() + 1;
-    let side = |low: u8, high: u8| u32::from(u16::from_le_bytes([low, high]) & 0x3fff);
+    let side = |part: &[u8]| u32::from(u16::from_le_bytes([part[0], part[1]]) & 0x3fff);
     is_whole
-        && bytes.windows(18).all(|part| match part {
-            [
-                b'V',
-                b'P',
-                b'8',
-                b' ',
-                _,
-                _,
-                _,
-                _,
-                _,
-                _,
-                _,
-                0x9d,
-                1,
-                0x2a,
-                a,
-                b,
-                c,
-                d,
-            ] => side(*a, *b) <= width && side(*c, *d) <= height,
-            _ => true,
+        && bytes.windows(18).all(|part| {
+            let is_frame = part.starts_with(b"VP8 ") && part[11..14] == [0x9d, 1, 0x2a];
+            !is_frame || (side(&part[14..]) <= width && side(&part[16..]) <= height)
         })
 }
 

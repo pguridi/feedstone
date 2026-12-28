@@ -10,7 +10,7 @@ use image::codecs::gif::GifEncoder;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::codecs::webp::WebPEncoder;
-use image::{ExtendedColorType, Frame, ImageEncoder, ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
+use image::{ExtendedColorType, Frame, ImageEncoder};
 use sha2::{Digest, Sha256};
 
 use super::*;
@@ -577,7 +577,7 @@ fn damaged_pictures_never_panic() {
         ("ico", &[&ico(&[(24, &inside)]), &ico(&[(16, &old)])]),
     ];
     // Damage often makes a picture huge, and unpacking those would take minutes.
-    let fits = |(width, height)| width * height < 100_000;
+    let fits: Fits = |(width, height)| width * height < 100_000;
     thread::scope(|scope| {
         for (name, files) in files {
             scope.spawn(move || {
@@ -597,11 +597,14 @@ fn damaged_pictures_never_panic() {
                     if name == "png" {
                         correct_checksums(&mut bytes);
                     }
-                    read += usize::from(make_thumbnail(&bytes, fits).is_some());
-                    read += usize::from(make_icon(&bytes, fits).is_some());
+                    if let Some(picture) = decode(&bytes, fits) {
+                        read += 1;
+                        assert!(make_thumbnail(picture.clone()).is_some());
+                        assert!(make_icon(picture).is_some());
+                    }
                 }
                 // Damage that nothing gets past would show nothing.
-                assert!((1_000..39_000).contains(&read), "{name}: {read}");
+                assert!((500..19_500).contains(&read), "{name}: {read}");
             });
         }
     });
