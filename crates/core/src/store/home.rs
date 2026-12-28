@@ -229,11 +229,11 @@ fn candidates(conn: &Connection, today: Date, count: u32) -> rusqlite::Result<Ve
 
 /// The first parameters of a paged query. Without a cursor they are `NULL`, for which the queries
 /// use a blob: SQLite sorts it after every text, so that even damaged dates come before it.
-fn start_date(cursor: Option<Cursor>) -> Option<Time> {
+pub(super) fn start_date(cursor: Option<Cursor>) -> Option<Time> {
     cursor.map(|cursor| Time(cursor.sort_date))
 }
 
-fn start_id(cursor: Option<Cursor>) -> Option<Id> {
+pub(super) fn start_id(cursor: Option<Cursor>) -> Option<Id> {
     cursor.map(|cursor| Id(cursor.id))
 }
 

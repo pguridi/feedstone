@@ -1012,7 +1012,7 @@ fn save_version(
     update_lists(tx, id)
 }
 
-fn is_saved(conn: &Connection, id: Uuid) -> rusqlite::Result<bool> {
+pub(super) fn is_saved(conn: &Connection, id: Uuid) -> rusqlite::Result<bool> {
     conn.prepare_cached("SELECT saved FROM article_card WHERE id = ?1")?
         .query_row([Id(id)], |row| row.get(0))
 }
@@ -1202,7 +1202,7 @@ fn tags(conn: &Connection, id: Uuid, source: ContentSource) -> rusqlite::Result<
 
 /// Leaves out the tags that are site-wide in any of `feeds`, and repeated ones. `known`
 /// keeps the site-wide tags of each feed between calls.
-fn without_site_wide(
+pub(super) fn without_site_wide(
     conn: &Connection,
     feeds: &[Uuid],
     mut tags: Vec<PublisherTag>,
@@ -1221,7 +1221,7 @@ fn without_site_wide(
     Ok(clean_tags(tags.into_iter().map(|tag| tag.display)))
 }
 
-fn feeds_of(conn: &Connection, article: Uuid) -> rusqlite::Result<Vec<Uuid>> {
+pub(super) fn feeds_of(conn: &Connection, article: Uuid) -> rusqlite::Result<Vec<Uuid>> {
     conn.prepare_cached("SELECT DISTINCT feed_id FROM item WHERE article_id = ?1")?
         .query_map([Id(article)], |row| Ok(row.get::<_, Id>(0)?.0))?
         .collect()

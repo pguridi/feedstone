@@ -73,7 +73,7 @@ pub fn clean_tags(raw: impl IntoIterator<Item = String>) -> Vec<PublisherTag> {
 }
 
 /// Lower case without accents. Marks of other scripts stay, because there they change the word.
-fn key(display: &str) -> String {
+pub(crate) fn key(display: &str) -> String {
     display
         .to_lowercase()
         .nfd()
