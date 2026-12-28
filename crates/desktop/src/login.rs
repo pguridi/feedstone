@@ -231,13 +231,13 @@ mod macos {
         }
     }
 
-    /// The program that the file starts.
+    /// The program that the file starts. macOS takes `Program` before the list.
     fn program_of(content: &Dictionary) -> Option<&str> {
-        content
-            .get("ProgramArguments")?
-            .as_array()?
-            .first()?
-            .as_string()
+        match content.get("Program") {
+            Some(program) => program,
+            None => content.get("ProgramArguments")?.as_array()?.first()?,
+        }
+        .as_string()
     }
 
     impl Login for LaunchAgent {
@@ -275,7 +275,9 @@ mod macos {
                 return Ok(());
             };
             let is_moved = program_of(&content).is_some_and(|program| {
-                content == self.content(program) && !Path::new(program).exists()
+                // Not when it only cannot be looked at now.
+                let is_gone = matches!(Path::new(program).try_exists(), Ok(false));
+                content == self.content(program) && is_gone
             });
             // A link was made by the user.
             if is_moved && !self.file().is_symlink() && !self.is_passing() {
