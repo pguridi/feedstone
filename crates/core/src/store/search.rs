@@ -349,14 +349,14 @@ fn backlog(conn: &mut Connection, time: Duration, limit: u32) -> Result<bool, St
     Ok(is_left)
 }
 
-/// Indexes up to `limit` articles that are outdated, or as many as it can in this time, the newest
-/// first. True while more are left.
+/// Indexes up to `limit` articles that are outdated, or as many as it can in this time. True while
+/// more are left. By number, because FTS5 writes each article by itself when the numbers go down.
 fn step(tx: &Transaction, time: Duration, limit: u32) -> Result<bool, StoreError> {
     let start = Instant::now();
     // The extra one tells whether more are left.
     let waiting = ids(
         tx,
-        "SELECT article_id FROM search_row WHERE outdated ORDER BY id DESC LIMIT ?1",
+        "SELECT article_id FROM search_row WHERE outdated ORDER BY id LIMIT ?1",
         [i64::from(limit) + 1],
     )?;
     let mut done = 0;

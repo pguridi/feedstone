@@ -26,11 +26,15 @@ fn search(store: &Store, text: &str) -> Page {
     store.search(&query, None).unwrap()
 }
 
+fn found(store: &Store, text: &str) -> Vec<Uuid> {
+    let page = search(store, text);
+    page.items.iter().map(|item| item.id).collect()
+}
+
 impl TestStore {
     /// What the first page has.
     fn found(&self, text: &str) -> Vec<Uuid> {
-        let page = search(&self.store, text);
-        page.items.iter().map(|item| item.id).collect()
+        found(&self.store, text)
     }
 
     fn finds(&self, text: &str) -> bool {
@@ -41,14 +45,9 @@ impl TestStore {
         self.sql().query_row(sql, [], |row| row.get(0)).unwrap()
     }
 
+    /// How many articles the index does not have as they are now.
     fn outdated(&self) -> i64 {
         self.count("SELECT count(*) FROM search_row WHERE outdated")
-    }
-
-    /// How many articles the index does not have as they are now.
-    fn waiting(&self) -> i64 {
-        self.count("SELECT count(*) FROM article")
-            - self.count("SELECT count(*) FROM search_row WHERE NOT outdated")
     }
 }
 
@@ -88,9 +87,9 @@ fn is_match(query: &str, text: &str) -> bool {
 
 /// One step of at most 10 articles. How many it gets done depends on the computer. False at the end.
 fn catches_up(t: &TestStore, store: &Store) -> bool {
-    let before = t.waiting();
+    let before = t.outdated();
     let is_left = store.catch_up(10).unwrap();
-    let after = t.waiting();
+    let after = t.outdated();
     assert_eq!(is_left, after > 0);
     assert!(before == 0 || (after < before && before - after <= 10));
     is_left
@@ -532,34 +531,29 @@ fn an_old_library_is_searched_at_once_and_indexed_in_steps() {
     t.sql().execute_batch(common::BACK_TO_VERSION_4).unwrap();
 
     let store = t.reopened();
-    let all_are_found = |store: &Store, text: &str| {
-        let page = search(store, text);
-        let found: Vec<_> = page.items.iter().map(|item| item.id).collect();
-        assert_eq!(found, newest);
-    };
     assert_eq!(t.outdated(), 25);
-    all_are_found(&store, "common");
+    assert_eq!(found(&store, "common"), newest);
     assert!(catches_up(&t, &store));
-    all_are_found(&store, "common");
-    let sql = t.sql();
-    let mut indexed = sql
-        .prepare("SELECT article_id FROM search_row WHERE NOT outdated ORDER BY id DESC")
-        .unwrap();
-    let indexed: Vec<_> = indexed
-        .query_map([], |row| row.get(0).map(Uuid::from_bytes))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
-    assert_eq!(indexed, newest[..indexed.len()]);
+    assert_eq!(found(&store, "common"), newest);
+    // The newest come first.
+    let dates = |state: &str| -> (String, String) {
+        let sql = format!(
+            "SELECT min(sort_date), max(sort_date)
+             FROM article JOIN search_row ON article_id = article.id WHERE {state}"
+        );
+        let row = |row: &rusqlite::Row| Ok((row.get(0)?, row.get(1)?));
+        t.sql().query_row(&sql, [], row).unwrap()
+    };
+    assert!(dates("NOT outdated").0 > dates("outdated").1);
 
     store.set_feed_name(feed, Some("Renamed")).unwrap();
     drop(store);
     // As after quitting halfway.
     let store = t.reopened();
-    all_are_found(&store, "renamed");
+    assert_eq!(found(&store, "renamed"), newest);
     while catches_up(&t, &store) {}
-    all_are_found(&store, "common");
-    all_are_found(&store, "renamed");
+    assert_eq!(found(&store, "common"), newest);
+    assert_eq!(found(&store, "renamed"), newest);
     assert!(!catches_up(&t, &store));
 }
 
@@ -632,10 +626,10 @@ fn a_damaged_index_stops_no_saving_and_is_made_again() {
         store.save_page(id, page(version)).unwrap();
         // All are found while the index is made again, and it is emptied only once.
         assert_eq!(search(&store, "common").items.len(), 31, "{damage}");
-        let left = t.waiting();
+        let left = t.outdated();
         assert!(left <= 29, "{damage}: {left}");
         while catches_up(&t, &store) {}
-        assert_eq!(t.waiting(), 0);
+        assert_eq!(t.outdated(), 0);
         for (text, count) in [("common", 31), ("giraffe", 1), ("word7", 1), ("word3", 0)] {
             assert_eq!(search(&store, text).items.len(), count, "{damage}: {text}");
         }
@@ -656,7 +650,7 @@ fn a_damaged_index_stops_neither_a_search_nor_the_backlog() {
         let (t, feed, store) = damaged(damage);
         store.set_feed_name(feed, Some("Renamed")).unwrap();
         while store.catch_up(10).unwrap() {}
-        assert_eq!(t.waiting(), 0);
+        assert_eq!(t.outdated(), 0);
         assert_eq!(search(&store, "renamed common").items.len(), 30, "{damage}");
     }
 }
