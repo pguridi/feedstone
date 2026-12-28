@@ -307,6 +307,12 @@ impl Forest {
         self.nodes.get(&id)?.parent
     }
 
+    /// Where in a folder a node with this position and ID would be, in the order of `sort`.
+    pub fn index_of(&self, folder: Option<Uuid>, position: &str, id: Uuid) -> usize {
+        let beside = self.inside(folder);
+        beside.partition_point(|other| (self.position(*other), *other) < (position, id))
+    }
+
     pub fn position(&self, id: Uuid) -> &str {
         &self.nodes[&id].position
     }

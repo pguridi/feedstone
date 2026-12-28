@@ -7,10 +7,10 @@ use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use url::Url;
 use uuid::Uuid;
 
-use super::address::is_followed;
-use super::feeds::{address, chosen_name, is_private, shown_site, start_subscription, title_of};
+use super::feeds::{chosen_name, is_private, shown_site, start_subscription, title_of};
 use super::forest::{Forest, What};
 use super::{Id, Link, Store, StoreError, collect_readable, is_spelling_of, or_missing, search};
+use crate::extract::metadata::page_key;
 use crate::fetch::is_private_ip;
 use crate::opml::{MAX_LEVELS, clean_name, shown_name};
 
@@ -115,8 +115,11 @@ impl Store {
         let mut private = PrivateAddresses::default();
         let feeds = statement.query_map([], |row| {
             let Link(url) = row.get("url")?;
-            if is_private(row, &url)? {
+            if is_private(row, &url)? || url.host().is_some_and(|host| is_private_ip(&host)) {
                 private.add(&url);
+            }
+            if !row.get::<_, bool>("is_followed")? {
+                return Ok(None);
             }
             // Not the host of a feed without a title, which would be its name for ever.
             let names: [Option<String>; 2] = [or_missing(row, "name")?, or_missing(row, "title")?];
@@ -127,11 +130,10 @@ impl Store {
                 site: site.and_then(|Link(site)| shown_site(&site, &url)),
                 url,
             };
-            let is_followed: bool = row.get("is_followed")?;
-            Ok(is_followed.then_some((row.get::<_, Id>("id")?.0, feed)))
+            Ok(Some((row.get::<_, Id>("id")?.0, feed)))
         })?;
-        let feeds = collect_readable(feeds)?.0.into_iter().flatten();
-        let mut feeds: HashMap<_, _> = feeds.collect();
+        let feeds = collect_readable(feeds)?.0.into_iter();
+        let mut feeds: HashMap<_, _> = feeds.flatten().collect();
         let all = feeds.len();
         if !include_private {
             feeds.retain(|_, feed| !private.has(&feed.url));
@@ -267,36 +269,46 @@ impl Store {
                 return Ok(());
             }
             let place = where_it_went(tx, forest, removed.parent)?;
+            let above = forest.places_in(place);
+            let is_there = |forest: &Forest, held: &Held| {
+                forest.has(held.above) && forest.parent(held.above) == place
+            };
+            let own = removed.held.iter().filter(|held| is_there(forest, held));
+            let mut feeds: HashSet<_> = own.filter_map(|held| forest.feed_at(held.above)).collect();
             let mut back = vec![];
             for held in &removed.held {
-                if !forest.has(held.above) {
-                    if held.above == held.id
-                        && let Some(merged) = place_after_merge(tx, forest, held.id, place)?
-                    {
-                        forest.leave(merged);
-                        back.push(merged);
+                let was_moved = held.above == held.id;
+                if is_there(forest, held) {
+                    if was_moved {
+                        forest.leave(held.id);
+                    } else if forest.has(held.id) {
+                        continue;
+                    } else {
+                        forest.recall(tx, held.id)?;
                     }
-                    continue;
+                    back.push(held.id);
+                } else if !forest.has(held.above)
+                    && let Some((feed, position)) = merged_into(tx, held.above)?
+                    && let Some(place) = above.get(&feed)
+                    && feeds.insert(feed)
+                {
+                    // Either the merge put it where the other one was, or it stood there before and
+                    // stays.
+                    if was_moved && forest.position(*place) == position {
+                        forest.leave(*place);
+                        back.push(*place);
+                    } else {
+                        let is_followed = true;
+                        let place = What::Place { feed, is_followed };
+                        back.push(forest.add(Uuid::now_v7(), place));
+                    }
                 }
-                if forest.parent(held.above) != place {
-                    continue;
-                }
-                if held.above == held.id {
-                    forest.leave(held.id);
-                } else if forest.has(held.id) {
-                    continue;
-                } else {
-                    forest.recall(tx, held.id)?;
-                }
-                back.push(held.id);
             }
             let parent = removed.parent.filter(|parent| forest.has(*parent));
-            let beside = forest.inside(parent);
             let at = if parent == removed.parent {
-                let old = (&*removed.position, removed.id);
-                beside.partition_point(|id| (forest.position(*id), *id) < old)
+                forest.index_of(parent, &removed.position, removed.id)
             } else {
-                beside.len()
+                forest.inside(parent).len()
             };
             forest.add(removed.id, What::Folder(removed.name.clone()));
             // With what it holds, so that all of it counts for the last level.
@@ -329,33 +341,51 @@ fn folder_name(name: &str) -> Result<String, StoreError> {
     Ok(name)
 }
 
-/// The place in `folder` that a feed got from another one, when the two were found to be the same
-/// after `old` was removed with that other one. It is where `old` was.
-fn place_after_merge(
-    tx: &Transaction,
-    forest: &Forest,
-    old: Uuid,
-    folder: Option<Uuid>,
-) -> rusqlite::Result<Option<Uuid>> {
-    let row = tx
-        .prepare_cached("SELECT feed_id, position FROM folder_feed WHERE id = ?1")?
-        .query_row([Id(old)], |row| {
-            Ok((row.get(0)?, or_missing::<String>(row, 1)?))
+/// The feed into which that of a removed place was merged, and the position that the place had. A
+/// merge ends both the place and the subscription at one moment, and nothing else does.
+fn merged_into(tx: &Transaction, place: Uuid) -> rusqlite::Result<Option<(Uuid, String)>> {
+    let old = tx
+        .prepare_cached(
+            "SELECT url, position
+             FROM folder_feed
+             JOIN feed ON feed.id = folder_feed.feed_id
+             JOIN subscription ON subscription.feed_id = feed.id
+             WHERE folder_feed.id = ?1 AND subscription.deleted_at = folder_feed.deleted_at",
+        )?
+        .query_row([Id(place)], |row| {
+            let url: Option<Link> = or_missing(row, 0)?;
+            Ok(url.zip(or_missing(row, 1)?))
         })
         .optional()?;
-    let Some((Id(feed), Some(position))) = row else {
+    let Some((Link(old), position)) = old.flatten() else {
         return Ok(None);
     };
-    let mut beside = forest.inside(folder).iter();
-    let Some(place) = beside.find(|id| *forest.position(**id) == *position) else {
-        return Ok(None);
-    };
-    let Some(other) = forest.feed_at(*place).filter(|other| *other != feed) else {
-        return Ok(None);
-    };
-    let addresses = address(tx, feed)?.zip(address(tx, other)?);
-    let is_same = addresses.is_some_and(|(feed, other)| is_spelling_of(&feed, &other));
-    Ok((is_same && !is_followed(tx, feed)?).then_some(*place))
+    let mut followed = tx.prepare_cached(
+        "SELECT feed.id FROM feed JOIN subscription ON feed_id = feed.id
+         WHERE url = ?1 AND deleted_at IS NULL",
+    )?;
+    // The other one differs by https, by one last slash, or by both.
+    let path = old.path();
+    let paths = [
+        path,
+        path.strip_suffix('/').unwrap_or(path),
+        &format!("{path}/"),
+    ];
+    for scheme in [old.scheme(), "https"] {
+        for path in paths {
+            let mut other = old.clone();
+            // Fails only for links that are not of the web.
+            let _ = other.set_scheme(scheme);
+            other.set_path(path);
+            let feed = followed.query_row([other.as_str()], |row| row.get(0));
+            if let Some(Id(feed)) = feed.optional()?
+                && is_spelling_of(&other, &old)
+            {
+                return Ok(Some((feed, position)));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Where the content of a folder is that may be gone: there, or when it was removed as well, in the
@@ -380,26 +410,19 @@ fn where_it_went(
     Ok(None)
 }
 
-/// The addresses that an export must not have.
+/// The addresses that an export must not have, by their `page_key`: that is equal for all spellings
+/// of one, so each is compared with few others.
 #[derive(Default)]
 struct PrivateAddresses(HashMap<String, Vec<Url>>);
 
 impl PrivateAddresses {
     fn add(&mut self, url: &Url) {
-        self.0.entry(Self::key(url)).or_default().push(url.clone());
+        self.0.entry(page_key(url)).or_default().push(url.clone());
     }
 
     fn has(&self, url: &Url) -> bool {
-        let same = self.0.get(&Self::key(url)).into_iter().flatten();
-        url.host().is_some_and(|host| is_private_ip(&host))
-            || same.into_iter().any(|private| is_spelling_of(private, url))
-    }
-
-    /// Equal for all spellings of an address, so that each is compared with few others.
-    fn key(url: &Url) -> String {
-        let query = url.query().unwrap_or_default();
-        let path = url.path().trim_end_matches('/');
-        format!("{}{path}?{query}", url.host_str().unwrap_or_default())
+        let near = self.0.get(&page_key(url));
+        near.is_some_and(|near| near.iter().any(|private| is_spelling_of(private, url)))
     }
 }
 

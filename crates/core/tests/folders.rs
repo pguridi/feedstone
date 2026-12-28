@@ -603,20 +603,10 @@ fn neither_an_export_nor_the_list_has_a_secret_in_a_site() {
         "{file}"
     );
     let sites = ["a", "b", "c", "d"].map(|name| t.info(t.feed_id(name)).site);
-    let shown = [
-        "https://b.example/",
-        "https://c.example/",
-        "https://d.example/home",
-    ];
-    assert_eq!(
-        sites,
-        [
-            None,
-            Some(url(shown[0])),
-            Some(url(shown[1])),
-            Some(url(shown[2]))
-        ]
-    );
+    let shown = ["b.example/", "c.example/", "d.example/home"];
+    let shown = shown.map(|site| Some(url(&format!("https://{site}"))));
+    assert_eq!(sites[0], None);
+    assert_eq!(sites[1..], shown);
 }
 
 #[test]
@@ -1059,6 +1049,44 @@ fn a_restored_folder_holds_a_feed_that_was_merged_meanwhile() {
     t.store.move_node(t.id("d"), Some(t.id("A")), None).unwrap();
     t.store.restore_folder(&removed).unwrap();
     assert_eq!(t.shown(), "A(d F()) z");
+}
+
+/// The feed that stays was already there: above the folder, inside it, or both.
+#[test]
+fn a_restored_folder_holds_a_merged_feed_once() {
+    let (old, new) = ("http://z.example/feed", "https://z.example/feed/");
+    let feed = |name: &str, link: &str| format!("<outline text='{name}' xmlUrl='{link}'/>");
+    let (o, n) = (feed("o", old), feed("n", new));
+    for (inner, outer, merged, expected) in [
+        // It has a place of its own above, and keeps that.
+        (
+            line("a") + &o + &line("b"),
+            n.clone(),
+            "a b n",
+            "F(a n b) n",
+        ),
+        (o.clone() + &n, String::new(), "n", "F(n)"),
+        (n.clone() + &o, String::new(), "n", "F(n)"),
+        (o.clone() + &n, n.clone(), "n", "F(n) n"),
+        // The old one was in both places.
+        (o.clone(), o.clone(), "n", "F(n) n"),
+        (o.clone(), o.clone() + &n, "n", "F(n) n"),
+    ] {
+        let t = TestStore::new();
+        t.import(&(inside("F", &inner) + &outer));
+        // For the cases in which the file does not have it at the top.
+        let has_place = (inner + &outer).contains(new);
+        t.store.add_feed(&url(new), "n", None).unwrap();
+        assert!(has_place || t.shown().ends_with(" n"));
+        let removed = t.removed("F");
+        let id = t.feed_id("o");
+        let stays = t.store.settle_address(id, &url(new)).unwrap();
+        // Without a name it got that of the old one.
+        t.store.set_feed_name(stays, Some("n")).unwrap();
+        assert_eq!(t.shown(), merged);
+        t.store.restore_folder(&removed).unwrap();
+        assert_eq!(t.shown(), expected);
+    }
 }
 
 #[test]

@@ -828,7 +828,7 @@ pub(super) fn run_between(after: Option<&str>, before: Option<&str>, count: usiz
 - `store/forest.rs` holds the tree in memory: it is read and repaired at once, changed there, and then stored in one transaction. Without a change nothing is written.
 - A feed that moves to a folder where it already stands keeps its place there, and the other one is removed. Moving the ID of that one again brings it back, so that Undo works then too.
 - Undo of a removed folder takes back what is still in the folder above, in whatever order it stands there now. When that folder was removed as well, it takes it from where that removal put it.
-- When a feed in a removed folder was merged into another one before the Undo, the one that stays goes into the restored folder. It stays above when it already stood there before the merge, or when the merged feed also had a place there: nothing is lost then either.
+- When a feed in a removed folder was merged into another one before the Undo, the one that stays goes into the restored folder. If it stood above by itself before the merge, it keeps that place too. A merge is known by its trace: it ends the place and the subscription of the old feed at one moment.
 - What stands in a folder that sync deleted keeps its position, now among those of the top level.
 - The lists: a feed that is not followed, and an unknown folder, are `NotFound`.
 - `done_all` uses a moment that no clock of Windows or macOS gives, because `undo_done_all` knows its articles only by that.

@@ -338,11 +338,8 @@ fn two_that_follow_each_other_are_undone_by_themselves() {
 fn feeds_in_very_many_folders_are_counted_quickly() {
     let t = TestStore::new();
     let feeds = [t.feed("a"), t.feed("b")];
-    for (feed, step) in feeds.into_iter().zip([1, 2]) {
-        let articles = (0..2_000).step_by(step);
-        let articles = articles.map(|n| dated(feed, &format!("s{n}"), n));
-        t.store.save_items(articles.collect(), None).unwrap();
-    }
+    many(&t, feeds[0], "s", 2_000, 0);
+    many(&t, feeds[1], "s", 1_000, 0);
     let sql = "WITH RECURSIVE n(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM n WHERE n < 5000)
         INSERT INTO folder (id, name, position, updated_at, device_id)
         SELECT unhex(printf('%032x', n)), 'F', 'V', '', x'' FROM n";

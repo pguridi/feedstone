@@ -1,6 +1,6 @@
 //! How many articles are unread.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::Connection;
 use uuid::Uuid;
@@ -51,20 +51,16 @@ impl Store {
             feeds.sort_unstable();
             *stories.entry(feeds).or_default() += 1;
         }
-        for (feeds, stories) in stories {
-            let mut folders: Vec<&Uuid> = vec![];
+        for (feeds, unread_by_all) in stories {
+            let mut folders: HashSet<&Uuid> = HashSet::new();
             for feed in &feeds {
                 if let Some(count) = unread.feeds.get_mut(feed) {
-                    *count += stories;
+                    *count += unread_by_all;
                     folders.extend(folders_of.get(feed).into_iter().flatten());
                 }
             }
-            if feeds.len() > 1 {
-                folders.sort_unstable();
-                folders.dedup();
-            }
             for folder in folders {
-                *unread.folders.entry(*folder).or_default() += stories;
+                *unread.folders.entry(*folder).or_default() += unread_by_all;
             }
         }
         Ok(unread)
