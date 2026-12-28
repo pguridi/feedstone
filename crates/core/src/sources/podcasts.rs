@@ -53,7 +53,9 @@ impl Source for ApplePodcasts {
 }
 
 /// A podcast from Apple's search. Its names are plain text of at most 500 characters.
-#[derive(Clone, Debug, PartialEq)]
+///
+/// It has no `Debug`, because an address may be a secret.
+#[derive(Clone)]
 pub struct FoundPodcast {
     /// The host of the feed when the podcast has no name.
     pub title: String,
@@ -128,5 +130,7 @@ fn results(answer: &Response) -> Result<Vec<Value>, SourceError> {
 }
 
 fn feed_of(show: &Value) -> Option<Url> {
-    web_address(show["feedUrl"].as_str()?)
+    let feed = web_address(show["feedUrl"].as_str()?)?;
+    // A public list has no reason to give one with a login.
+    (feed.username().is_empty() && feed.password().is_none()).then_some(feed)
 }

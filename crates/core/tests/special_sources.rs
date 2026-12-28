@@ -160,7 +160,7 @@ fn replaced_papers_are_left_out() {
 fn the_text_of_a_paper_is_its_abstract() {
     for kind in ["new", "cross"] {
         let item = papers(&paper("2203.01250v1", kind)).items.remove(0);
-        let words = "Abstract: We study <b>words</b> and what they do.";
+        let words = "We study <b>words</b> and what they do.";
         assert_eq!(text(&item), words);
         assert!(item.metadata.word_count > 0);
         assert_eq!((description(&item), item.is_excerpt), (None, false));
@@ -172,7 +172,7 @@ fn the_text_of_a_paper_is_its_abstract() {
         <summary>arXiv:2203.01250v1 Announce Type: new\nAbstract: Words.</summary></entry></feed>";
     let answer = response("https://rss.arxiv.org/atom/cs.CL", body);
     let item = Arxiv.parse(&answer).unwrap().items.remove(0);
-    assert_eq!(text(&item), "Abstract: Words.");
+    assert_eq!(text(&item), "Words.");
 }
 
 /// A paper with this in its feed, as it is written there.
@@ -182,6 +182,40 @@ fn paper_with(title: &str, words: &str, authors: &str) -> ParsedItem {
          <guid isPermaLink=\"false\">oai:arXiv.org:1.1v1</guid><dc:creator>{authors}</dc:creator></item>"
     );
     papers(&item).items.remove(0)
+}
+
+#[test]
+fn only_the_words_of_an_abstract_are_counted() {
+    assert_eq!(paper_with("T", "Two words", "A").metadata.word_count, 2);
+    let empty = paper_with("T", "", "A");
+    assert!(empty.blocks.is_empty() && empty.is_excerpt);
+}
+
+/// The key of an entry in the other feeds of arXiv, which name a paper by its address.
+fn listed(id: &str) -> String {
+    let body = format!(
+        "<feed xmlns='http://www.w3.org/2005/Atom'><title>T</title><entry>
+         <id>{id}</id><title>One</title><summary>Words.</summary></entry></feed>"
+    );
+    let answer = response("https://export.arxiv.org/api/query?search_query=x", &body);
+    Arxiv.parse(&answer).unwrap().items.remove(0).key
+}
+
+#[test]
+fn versions_are_one_item_in_every_feed_of_arxiv() {
+    for (id, key) in [
+        ("http://arxiv.org/abs/2612.41450v1", "arxiv:2612.41450"),
+        ("https://arxiv.org/abs/2612.41450v2", "arxiv:2612.41450"),
+        ("http://arxiv.org/abs/math/0601001v1", "arxiv:math/0601001"),
+    ] {
+        assert_eq!(listed(id), key);
+    }
+    for id in [
+        "http://arxiv.org/a/warner_s_1",
+        "http://evil.example/abs/2612.41450v1",
+    ] {
+        assert_eq!(listed(id), id);
+    }
 }
 
 #[test]
@@ -207,7 +241,7 @@ fn an_abstract_is_plain_text() {
         ),
     ] {
         let item = paper_with("$a&lt;b$ &amp; x &lt; y", written, "A");
-        assert_eq!(text(&item), format!("Abstract: {shown}"));
+        assert_eq!(text(&item), shown);
         assert_eq!(item.blocks.len(), 1);
         let title = item.metadata.title.unwrap().value;
         assert_eq!(title, "$a<b$ & x < y");
@@ -243,7 +277,7 @@ fn damaged_authors_break_no_feed() {
         "<![CDATA[Ada, Alan]]>",
         "<b>a, b</b>",
     ] {
-        assert_eq!(text(&paper_with("T", "W", names)), "Abstract: W", "{names}");
+        assert_eq!(text(&paper_with("T", "W", names)), "W", "{names}");
     }
     let open = "<item><title>A</title><dc:creator>a, b<description>&lt;";
     let _ = Arxiv.parse(&response(PAPERS, open));
@@ -514,7 +548,12 @@ fn the_answer_about_a_podcast_has_its_feed() {
     assert_eq!(read(&shows(named)), Ok(url("https://a.example/rss")));
     let nameless = r#"{"feedUrl": "http://a.example/rss"}"#;
     assert_eq!(read(&shows(nameless)), Ok(url("http://a.example/rss")));
-    for none in ["", "{}", r#"{"feedUrl": "file:///etc/passwd"}"#] {
+    for none in [
+        "",
+        "{}",
+        r#"{"feedUrl": "file:///etc/passwd"}"#,
+        r#"{"feedUrl": "https://user:pw@a.example/rss"}"#,
+    ] {
         assert_eq!(read(&shows(none)), Err(SourceError::NotAFeed), "{none}");
     }
     // `Fetcher` leaves the body of an error empty.
@@ -576,21 +615,19 @@ fn reads_the_podcasts_that_were_found() {
            null, 7, [],
            {"collectionName": 5, "feedUrl": "https://b.example/rss"}"#,
     );
-    let podcast = |title: &str, author: &str, feed: &str| FoundPodcast {
-        title: title.into(),
-        author: author.into(),
-        feed: url(feed),
-    };
+    let results: Vec<_> = results
+        .iter()
+        .map(|show| (&*show.title, &*show.author, show.feed.as_str()))
+        .collect();
     assert_eq!(
         results,
         [
-            podcast("Radio Ambulante", "NPR", "https://a.example/rss"),
+            ("Radio Ambulante", "NPR", "https://a.example/rss"),
             // Without a name, the site is all that tells what it is.
-            podcast("b.example", "", "https://b.example/rss"),
+            ("b.example", "", "https://b.example/rss"),
         ]
     );
-    assert!(!format!("{results:?}").contains("art.example"));
-    assert_eq!(found(""), []);
+    assert!(found("").is_empty());
 }
 
 #[test]
@@ -610,7 +647,7 @@ fn names_of_podcasts_are_short_plain_text() {
 fn a_podcast_with_a_very_long_address_is_left_out() {
     let long = "x".repeat(3_000);
     let show = format!(r#"{{"collectionName": "A", "feedUrl": "https://a.example/{long}"}}"#);
-    assert_eq!(found(&show), []);
+    assert!(found(&show).is_empty());
 }
 
 #[test]
@@ -632,6 +669,6 @@ fn an_answer_that_is_no_list_of_podcasts_is_refused() {
         &nested,
     ] {
         let answer = response("https://itunes.apple.com/search", body);
-        assert_eq!(read_results(&answer), Err(SourceError::Malformed));
+        assert_eq!(read_results(&answer).err(), Some(SourceError::Malformed));
     }
 }

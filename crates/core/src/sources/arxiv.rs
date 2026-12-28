@@ -146,10 +146,20 @@ fn split_names(names: &str) -> Vec<&str> {
         .collect()
 }
 
+/// What stands before the number of a paper in the IDs of its feeds. Those of the API and of authors
+/// have its address.
+const BEFORE_NUMBER: [&str; 3] = [
+    "oai:arXiv.org:",
+    "http://arxiv.org/abs/",
+    "https://arxiv.org/abs/",
+];
+
 /// The number of a paper without its version, from `oai:arXiv.org:2203.01250v1`.
 fn paper(key: &str) -> Option<&str> {
     // An entry that comes twice has more behind its ID.
-    let id = key.strip_prefix("oai:arXiv.org:")?.split(' ').next()?;
+    let mut starts = BEFORE_NUMBER.iter();
+    let id = starts.find_map(|start| key.strip_prefix(start))?;
+    let id = id.split(' ').next()?;
     let paper = match id.rsplit_once('v') {
         Some((paper, version)) if version.bytes().all(|c| c.is_ascii_digit()) => paper,
         _ => id,
@@ -157,8 +167,8 @@ fn paper(key: &str) -> Option<&str> {
     (!paper.is_empty()).then_some(paper)
 }
 
-/// Takes the line `arXiv:2203.01250v1 Announce Type: new` from the start of an item, and tells
-/// whether the paper only replaces an older version.
+/// Takes the line `arXiv:2203.01250v1 Announce Type: new` and the word "Abstract:" from the start of an
+/// item, and tells whether the paper only replaces an older version.
 fn take_heading(item: &mut ParsedItem) -> Option<bool> {
     let first = item.blocks.first_mut()?;
     let BlockKind::Paragraph { text } = &mut first.kind else {
@@ -170,10 +180,12 @@ fn take_heading(item: &mut ParsedItem) -> Option<bool> {
     let (kind, rest) = split_heading(start)?;
     let is_replaced = kind.starts_with("replace");
     *start = rest.to_string();
-    if start.is_empty() {
-        text.remove(0);
-        let breaks = text.iter().take_while(|part| **part == Inline::LineBreak);
-        text.drain(..breaks.count());
+    drop_blank_start(text);
+    if let Some(Inline::Text(start)) = text.first_mut()
+        && let Some(rest) = start.strip_prefix("Abstract:")
+    {
+        *start = rest.trim_start().to_string();
+        drop_blank_start(text);
     }
     if text.is_empty() {
         item.blocks.remove(0);
@@ -181,6 +193,15 @@ fn take_heading(item: &mut ParsedItem) -> Option<bool> {
 
     item.metadata.word_count = count_words(&plain_text(&item.blocks));
     Some(is_replaced)
+}
+
+fn drop_blank_start(text: &mut Vec<Inline>) {
+    let is_blank = |part: &&Inline| match part {
+        Inline::Text(text) => text.is_empty(),
+        part => **part == Inline::LineBreak,
+    };
+    let blank = text.iter().take_while(is_blank).count();
+    text.drain(..blank);
 }
 
 /// The type in the first line of a text, and what follows the line.
