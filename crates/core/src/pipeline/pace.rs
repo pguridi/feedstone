@@ -1,25 +1,167 @@
 //! Whose turn it is to ask a host or a source.
 
-use std::marker::PhantomData;
+use std::collections::HashMap;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
+use tokio::sync::Notify;
+use tokio::time::{Instant, sleep_until};
 use url::Url;
 
 use crate::sources::Source;
 
+/// How many requests run at a time for each host.
+const FOR_HOST: usize = 2;
+/// How many feeds of a round are asked and read at a time.
+const FOR_ROUND: usize = 6;
+
 /// Keeps requests from being too many for one host, or too close for one source. The app makes one,
 /// and everything that asks for feeds or pages shares it. Images take no turn: a page with many
 /// pictures would be slow.
-///
-/// For now nobody waits.
 #[derive(Default)]
-pub struct Pace(());
+pub struct Pace {
+    state: Mutex<State>,
+    /// Told whenever somebody who waits may have a turn now.
+    changed: Notify,
+}
+
+#[derive(Default)]
+struct State {
+    /// How many requests run for each host. Without those that have none.
+    hosts: HashMap<Host, usize>,
+    /// The sources that keep a gap.
+    sources: HashMap<&'static str, Asked>,
+    /// How many places of the round are taken.
+    places: usize,
+    /// In the order in which they came.
+    waiting: Vec<(u64, Wanted)>,
+    /// The number of the next one that waits.
+    next: u64,
+}
+
+/// A name with its port, as two servers may share a name.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) struct Host(String, Option<u16>);
+
+impl Host {
+    pub(super) fn of(url: &Url) -> Host {
+        let name = url.host_str().unwrap_or_default();
+        Host(name.to_owned(), url.port_or_known_default())
+    }
+}
+
+/// When a source was last asked.
+#[derive(Clone, Copy)]
+enum Asked {
+    Now,
+    /// It may be asked again from this moment on.
+    Until(Instant),
+}
+
+/// What a request needs before it can run.
+#[derive(Clone)]
+struct Wanted {
+    host: Host,
+    /// A source that keeps a gap, and how long it is.
+    source: Option<(&'static str, Duration)>,
+    is_page: bool,
+    /// Whether it needs one of the places of the round.
+    in_round: bool,
+}
+
+impl State {
+    fn can_start(&self, wanted: &Wanted, now: Instant) -> bool {
+        self.hosts.get(&wanted.host).is_none_or(|n| *n < FOR_HOST)
+            && (!wanted.in_round || self.places < FOR_ROUND)
+            && match wanted.source.and_then(|(id, _)| self.sources.get(id)) {
+                None => true,
+                Some(Asked::Now) => false,
+                Some(Asked::Until(end)) => *end <= now,
+            }
+    }
+
+    /// The one to start next: a page before a feed, then the one that came first. Those that wait
+    /// for something else keep nobody from starting.
+    fn first(&self, now: Instant) -> Option<u64> {
+        let ready = self.waiting.iter();
+        let ready = ready.filter(|(_, wanted)| self.can_start(wanted, now));
+        let first = ready.min_by_key(|(number, wanted)| (!wanted.is_page, *number));
+        first.map(|(number, _)| *number)
+    }
+
+    fn start(&mut self, wanted: &Wanted) {
+        *self.hosts.entry(wanted.host.clone()).or_default() += 1;
+        if let Some((id, _)) = wanted.source {
+            self.sources.insert(id, Asked::Now);
+        }
+        self.places += usize::from(wanted.in_round);
+    }
+
+    /// When the gap of the source ends, if that is what this one waits for.
+    fn gap_end(&self, wanted: &Wanted, now: Instant) -> Option<Instant> {
+        match self.sources.get(wanted.source?.0)? {
+            Asked::Until(end) if *end > now => Some(*end),
+            _ => None,
+        }
+    }
+}
 
 /// Holds the host and the source until it is dropped.
 #[must_use = "the turn ends when this is dropped"]
-pub struct Turn<'a>(PhantomData<&'a Pace>);
+pub struct Turn<'a> {
+    pace: &'a Pace,
+    /// `None` once the host and the source are free again.
+    asks: Option<(Host, Option<(&'static str, Duration)>)>,
+    in_round: bool,
+}
+
+impl Turn<'_> {
+    /// Lets others ask the host and the source, because the answer has arrived. A place in the round
+    /// is held until this is dropped, so that few answers are read at a time.
+    pub(super) fn answered(&mut self) {
+        let Some((host, source)) = self.asks.take() else {
+            return;
+        };
+        let mut state = self.pace.state();
+        if let Some(running) = state.hosts.get_mut(&host) {
+            *running -= 1;
+            if *running == 0 {
+                state.hosts.remove(&host);
+            }
+        }
+        if let Some((id, gap)) = source {
+            // From the end, so that a slow answer does not use up the gap.
+            let end = Instant::now() + gap;
+            state.sources.insert(id, Asked::Until(end));
+        }
+        drop(state);
+        self.pace.changed.notify_waiters();
+    }
+}
 
 impl Drop for Turn<'_> {
-    fn drop(&mut self) {}
+    fn drop(&mut self) {
+        self.answered();
+        if self.in_round {
+            self.pace.state().places -= 1;
+            self.pace.changed.notify_waiters();
+        }
+    }
+}
+
+/// Leaves the queue when it is dropped, also by somebody who gave up.
+struct InQueue<'a> {
+    pace: &'a Pace,
+    number: u64,
+}
+
+impl Drop for InQueue<'_> {
+    fn drop(&mut self) {
+        let mut state = self.pace.state();
+        state.waiting.retain(|(number, _)| *number != self.number);
+        drop(state);
+        self.pace.changed.notify_waiters();
+    }
 }
 
 impl Pace {
@@ -30,7 +172,69 @@ impl Pace {
     /// Waits for the host of `url` and the gap of `source`, which is `None` for a page. A page goes
     /// first, because somebody is reading. Call the fetcher only then, so that its time limit begins
     /// after the wait. The host is that of the address that is asked, not those that it redirects to.
-    pub async fn turn<'a>(&'a self, _url: &Url, _source: Option<&dyn Source>) -> Turn<'a> {
-        Turn(PhantomData)
+    pub async fn turn<'a>(&'a self, url: &Url, source: Option<&dyn Source>) -> Turn<'a> {
+        self.wait(url, source, false).await
+    }
+
+    /// Also waits for one of the 6 places of a round. Whoever waits for a host or a source holds
+    /// none of them.
+    pub(super) async fn turn_in_round<'a>(&'a self, url: &Url, source: &dyn Source) -> Turn<'a> {
+        self.wait(url, Some(source), true).await
+    }
+
+    async fn wait<'a>(
+        &'a self,
+        url: &Url,
+        source: Option<&dyn Source>,
+        in_round: bool,
+    ) -> Turn<'a> {
+        let wanted = Wanted {
+            host: Host::of(url),
+            source: source
+                .map(|source| (source.id(), source.gap()))
+                .filter(|(_, gap)| !gap.is_zero()),
+            is_page: source.is_none(),
+            in_round,
+        };
+        let place = {
+            let mut state = self.state();
+            let number = state.next;
+            state.next += 1;
+            state.waiting.push((number, wanted.clone()));
+            InQueue { pace: self, number }
+        };
+        loop {
+            let mut changed = std::pin::pin!(self.changed.notified());
+            // Before looking, so that no change is missed.
+            changed.as_mut().enable();
+            let gap_end = {
+                let mut state = self.state();
+                let now = Instant::now();
+                if state.first(now) == Some(place.number) {
+                    state.start(&wanted);
+                    break;
+                }
+                state.gap_end(&wanted, now)
+            };
+            match gap_end {
+                Some(end) => tokio::select! {
+                    () = changed => {}
+                    () = sleep_until(end) => {}
+                },
+                None => changed.await,
+            }
+        }
+        // This tells the others, of whom the next may start too.
+        drop(place);
+        Turn {
+            pace: self,
+            asks: Some((wanted.host, wanted.source)),
+            in_round,
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        // Each change is whole before anything can panic.
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
