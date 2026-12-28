@@ -122,8 +122,9 @@ pub(super) fn are_excerpts(items: &[(Extent, bool)]) -> Vec<bool> {
 ///
 /// Nothing else is a sign: most long texts without pictures have none on their page either.
 pub(super) fn leaves_out_pictures(html: &str) -> bool {
-    html.split("<!--").skip(1).any(|rest| {
-        let comment = rest.split_once("-->").map_or("", |(comment, _)| comment);
+    let starts = html.split("<!--").skip(1);
+    let mut comments = starts.filter_map(|rest| rest.split_once("-->"));
+    comments.any(|(comment, _)| {
         let comment = comment.to_ascii_lowercase();
         comment.contains("unsupported")
             && ["image", "picture", "photo"]
@@ -171,7 +172,7 @@ fn last_link(text: &[Inline]) -> Option<&[Inline]> {
 }
 
 /// The links of a paragraph, each with its text. They are always outside other formatting.
-pub(super) fn links(text: &[Inline]) -> impl DoubleEndedIterator<Item = (&Url, &[Inline])> + Clone {
+pub(super) fn links(text: &[Inline]) -> impl DoubleEndedIterator<Item = (&Url, &[Inline])> {
     text.iter().filter_map(|inline| match inline {
         Inline::Link { url, text } => Some((url, text.as_slice())),
         _ => None,
@@ -183,14 +184,19 @@ fn words_beside_links(blocks: &[Block]) -> Option<u32> {
     let words = blocks.iter().filter_map(|block| match &block.kind {
         BlockKind::Paragraph { text } => {
             last_link(text)?;
-            let beside = text.iter().filter(|i| !matches!(i, Inline::Link { .. }));
-            Some(count_words(&inline_text(beside)))
+            Some(words_beside(text))
         }
         BlockKind::Quote { blocks } => words_beside_links(blocks),
         BlockKind::List { items, .. } => items.iter().filter_map(|i| words_beside_links(i)).max(),
         _ => None,
     });
     words.max()
+}
+
+/// How many words a paragraph has beside its links.
+pub(super) fn words_beside(text: &[Inline]) -> u32 {
+    let beside = text.iter().filter(|i| !matches!(i, Inline::Link { .. }));
+    count_words(&inline_text(beside))
 }
 
 pub(super) fn inline_text<'a>(text: impl IntoIterator<Item = &'a Inline>) -> String {

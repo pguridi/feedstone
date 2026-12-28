@@ -242,6 +242,16 @@ fn inlines_size(text: &Vec<Inline>) -> usize {
     text.capacity() * size_of::<Inline>() + inside.sum::<usize>()
 }
 
+/// Whether there is an image, also inside other blocks.
+pub(crate) fn has_image(blocks: &[Block]) -> bool {
+    blocks.iter().any(|block| match &block.kind {
+        BlockKind::Image { .. } => true,
+        BlockKind::Quote { blocks } | BlockKind::Collapsible { blocks, .. } => has_image(blocks),
+        BlockKind::List { items, .. } => items.iter().any(|item| has_image(item)),
+        _ => false,
+    })
+}
+
 /// The readable text: one line per block, list item, table row or line break, and a tab between
 /// cells. Captions are included; image descriptions and links are not.
 pub fn plain_text(blocks: &[Block]) -> String {

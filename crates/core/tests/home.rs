@@ -3,7 +3,8 @@
 mod common;
 
 use common::{TestStore, url};
-use feedstone_core::extract::metadata::{ArticleDate, Origin, Sourced};
+use feedstone_core::blocks::{Block, BlockKind};
+use feedstone_core::extract::metadata::{ArticleDate, Metadata, Origin, Sourced};
 use feedstone_core::extract::tags::clean_tags;
 use feedstone_core::home::{Cursor, Home, PAGE, Page, Reason};
 use feedstone_core::settings::{
@@ -694,6 +695,43 @@ fn missing_pictures_are_remembered_and_are_no_excerpt() {
         Saved::Updated(id)
     );
     assert!(!article().feed_lacks_pictures);
+}
+
+#[test]
+fn a_page_with_the_missing_pictures_may_say_a_little_less() {
+    let image = || {
+        let src = "https://a.example/a.png".parse().unwrap();
+        let (alt, caption) = (String::new(), vec![]);
+        let kind = BlockKind::Image { src, alt, caption };
+        let blocks = vec![Block { id: 1, kind }];
+        let kind = BlockKind::Quote { blocks };
+        vec![Block { id: 0, kind }]
+    };
+    let shows_page = |lacks_pictures, words, blocks: Vec<Block>| {
+        let t = TestStore::new();
+        let feed = t.feed("a");
+        let mut new = item(feed, "a", 0);
+        new.text = "word ".repeat(100);
+        new.lacks_pictures = lacks_pictures;
+        let old = new.blocks.clone();
+        let id = t.save(new);
+        let article = || t.store.article(id).unwrap().unwrap();
+        let text = "word ".repeat(words);
+        let entry = article().feed_version;
+        let saved = t
+            .store
+            .save_page(id, entry, Metadata::default(), vec![], blocks, text);
+        saved.unwrap();
+        article().blocks != old
+    };
+    assert!(shows_page(true, 100, image()));
+    assert!(shows_page(true, 95, image()));
+    assert!(!shows_page(true, 80, image()));
+    // It has none either, so the cleaner text of the feed stays.
+    assert!(!shows_page(true, 110, vec![]));
+    // Otherwise the longer text is better.
+    assert!(!shows_page(false, 95, image()));
+    assert!(shows_page(false, 110, vec![]));
 }
 
 // Damage. One bad row must not empty a list or stop the app.

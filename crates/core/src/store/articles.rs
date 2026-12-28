@@ -18,7 +18,7 @@ use super::{
     to_sql_error,
 };
 use crate::blocks::{BLOCK_FORMAT, Block};
-use crate::extract::choose::{Extracted, more_complete};
+use crate::extract::choose::{Extracted, more_complete, with_pictures};
 use crate::extract::metadata::{
     Metadata, count_words, merge, same_page, sort_date, value, without_tracking,
 };
@@ -396,7 +396,11 @@ impl Store {
             Some(page) => {
                 let mut metadata = combined(&page.entry, page.metadata, &feed.entry, feed.metadata);
                 let page_text = page.content.text.clone();
-                let content = more_complete(page.content, feed.content);
+                let choose = match feed.lacks_pictures && !feed_is_excerpt {
+                    true => with_pictures,
+                    false => more_complete,
+                };
+                let content = choose(page.content, feed.content);
                 is_excerpt &= content.text != page_text;
                 metadata.word_count = count_words(&content.text);
                 (ContentSource::Page, metadata, content)

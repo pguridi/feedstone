@@ -17,7 +17,7 @@ use crate::blocks::{Block, fit, plain_text};
 use crate::extract::convert::convert_html;
 use crate::extract::date::read_date;
 use crate::extract::metadata::{
-    ArticleDate, FeedValues, feed_metadata, start_of, web_link, without_tracking,
+    ArticleDate, FeedValues, count_words, feed_metadata, start_of, web_link, without_tracking,
 };
 use crate::fetch::{Request, Response};
 use crate::hash::fnv1a;
@@ -184,7 +184,7 @@ impl Channel<'_> {
         if authors.is_empty() {
             authors.clone_from(&self.authors);
         }
-        let metadata = feed_metadata(
+        let mut metadata = feed_metadata(
             FeedValues {
                 title: entry
                     .title
@@ -214,7 +214,9 @@ impl Channel<'_> {
         let mut extent = item_text.extent();
         let raw_tags: Vec<_> = entry.categories.into_iter().map(|tag| tag.term).collect();
         let title = metadata.title.as_ref().map(|title| title.value.as_str());
-        drop_repeats(&mut blocks, title, link.as_ref(), &raw_tags);
+        if drop_repeats(&mut blocks, title, link.as_ref(), &raw_tags) {
+            metadata.word_count = count_words(&plain_text(&blocks));
+        }
         if fit(&mut blocks, room, FOR_TEXT) {
             extent = Extent::Cut;
         }

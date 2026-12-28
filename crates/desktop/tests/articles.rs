@@ -225,9 +225,13 @@ fn a_page_that_moves_while_it_loads_is_loaded_once_more() {
     assert_eq!((setup.hits("/post"), setup.hits("/moved")), (1, 1));
 }
 
+fn whole_text() -> String {
+    "Every evening they climbed the stairs and cleaned the glass. ".repeat(20)
+}
+
 /// A whole text whose feed left out a picture.
 fn without_picture() -> String {
-    let text = "Every evening they climbed the stairs and cleaned the glass. ".repeat(20);
+    let text = whole_text();
     format!("{text}</p><!-- unsupported block: image --><p>")
 }
 
@@ -236,7 +240,7 @@ fn a_page_is_loaded_for_the_pictures_that_the_feed_left_out() {
     let (setup, article) = setup(&without_picture());
     let picture =
         "<p>The end.</p><figure><img src=/lamp.png width=800 height=600></figure></article>";
-    let text = "Every evening they climbed the stairs and cleaned the glass. ".repeat(20);
+    let text = whole_text();
     let page = page("spiral").replace("</article>", &format!("<p>{text}</p>{picture}"));
     setup.serve("/post", html(&page));
     let before = setup.changes();

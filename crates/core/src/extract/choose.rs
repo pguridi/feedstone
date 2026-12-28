@@ -11,7 +11,7 @@ use url::Url;
 
 use super::convert::{convert, convert_html};
 use super::{Document, ExtractError, NodeId, parse_page};
-use crate::blocks::{Block, BlockKind, Inline, number, plain_text};
+use crate::blocks::{Block, BlockKind, Inline, has_image, number, plain_text};
 
 /// Shorter articles may be a notice from a check for bots.
 const SHORT_ARTICLE: usize = 300;
@@ -134,6 +134,16 @@ pub fn more_complete(page: Extracted, feed: Extracted) -> Extracted {
         feed
     } else {
         page
+    }
+}
+
+/// Like `more_complete`, for a feed that has the whole text without its pictures. The page has to
+/// bring some, and may then say a little less.
+pub(crate) fn with_pictures(page: Extracted, feed: Extracted) -> Extracted {
+    if has_image(&page.blocks) && page.length() * 10 >= feed.length() * 9 {
+        page
+    } else {
+        feed
     }
 }
 

@@ -368,7 +368,12 @@ fn text_with_end(end: &str) -> String {
         "<title>Two boats</title><link>https://site.example/boats</link>
          <category>sea</category><category>old boats</category>{html}"
     ));
-    plain_text(&item.blocks)
+    let text = plain_text(&item.blocks);
+    let words = text
+        .split_whitespace()
+        .filter(|word| word.contains(char::is_alphanumeric));
+    assert_eq!(item.metadata.word_count as usize, words.count());
+    text
 }
 
 #[test]
@@ -399,10 +404,10 @@ fn a_last_line_that_says_more_stays() {
         assert_ne!(text_with_end(end), "They sailed.", "{end}");
     }
     // It is all there is.
-    let item = rss_item(
-        "<title>Two boats</title><link>https://site.example/boats</link>
-         <description><![CDATA[<p><a href='/boats'>Two boats</a></p>]]></description>",
-    );
+    let item = rss_item(&format!(
+        "<title>Two boats</title><link>https://site.example/boats</link>{}",
+        description("<p><a href='/boats'>Two boats</a></p>")
+    ));
     assert_eq!(plain_text(&item.blocks), "Two boats");
 }
 

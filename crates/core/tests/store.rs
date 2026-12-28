@@ -1240,6 +1240,7 @@ fn a_page_from_an_older_version_of_the_app_is_kept() {
         .execute_batch(
             "ALTER TABLE article_content DROP COLUMN entry;
              ALTER TABLE fetch_state DROP COLUMN paused_until;
+             ALTER TABLE article_content DROP COLUMN lacks_pictures;
              PRAGMA user_version = 4",
         )
         .unwrap();
@@ -1439,6 +1440,7 @@ fn damage_to_what_matches_entries_blocks_nothing() {
         "UPDATE item SET published = 'zzz';
          ALTER TABLE article_content DROP COLUMN entry;
          ALTER TABLE fetch_state DROP COLUMN paused_until;
+         ALTER TABLE article_content DROP COLUMN lacks_pictures;
          PRAGMA user_version = 4",
     ] {
         let t = TestStore::new();
