@@ -4,13 +4,10 @@
 /// these, in whatever encoding.
 pub(super) fn mime(bytes: &[u8]) -> Option<&'static str> {
     let at = |place: usize| bytes.get(place..place + 4);
-    if bytes.starts_with(b"OggS") {
-        Some("audio/ogg")
-    } else if bytes.starts_with(b"fLaC") {
-        Some("audio/flac")
-    } else if bytes.starts_with(b"RIFF") && at(8)? == b"WAVE" {
-        Some("audio/wav")
-    } else if at(4).is_some_and(|name| name == b"ftyp") {
+    if let Some(sound) = sound(bytes) {
+        // Every four bytes are also the size of a box, so a movie can begin like any sound.
+        (!at(4).is_some_and(is_box)).then_some(sound)
+    } else if at(4)? == b"ftyp" {
         match at(8)? {
             b"M4A " | b"M4B " => Some("audio/mp4"),
             // Pictures.
@@ -22,13 +19,30 @@ pub(super) fn mime(bytes: &[u8]) -> Option<&'static str> {
             _ => Some("video/mp4"),
         }
     } else {
-        mpeg(*bytes.first_chunk()?)
+        None
     }
 }
 
-/// Whether a type from `mime` is that of an MP4 file.
-pub(super) fn is_mp4(mime: &str) -> bool {
-    mime.ends_with("/mp4")
+/// Whether a movie may begin with a box of this name, after its size. Tags, Ogg and FLAC have no letter
+/// at this place. Only MP3 or AAC that was cut out of a stream could have the same four by chance.
+fn is_box(name: &[u8]) -> bool {
+    const NAMES: [&[u8]; 15] = [
+        b"ftyp", b"moov", b"moof", b"mdat", b"free", b"skip", b"wide", b"uuid", b"pnot", b"PICT",
+        b"junk", b"styp", b"sidx", b"meta", b"udta",
+    ];
+    NAMES.contains(&name)
+}
+
+fn sound(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"OggS") {
+        Some("audio/ogg")
+    } else if bytes.starts_with(b"fLaC") {
+        Some("audio/flac")
+    } else if bytes.starts_with(b"RIFF") {
+        (bytes.get(8..12)? == b"WAVE").then_some("audio/wav")
+    } else {
+        mpeg(*bytes.first_chunk()?)
+    }
 }
 
 /// From the start of a tag, or of the first frame.

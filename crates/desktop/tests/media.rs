@@ -75,7 +75,19 @@ mod macos {
     const ALLOWED: &str = "/allowed";
 
     /// The hostile files. They name addresses at the site that must never be asked.
-    static HOSTILE: OnceLock<Vec<(&str, Vec<u8>)>> = OnceLock::new();
+    static HOSTILE: OnceLock<Vec<Hostile>> = OnceLock::new();
+
+    struct Hostile {
+        name: &'static str,
+        /// What core would call it.
+        mime: &'static str,
+        /// The start. All after it is zeros.
+        bytes: Vec<u8>,
+        length: usize,
+    }
+
+    /// The longest answer without our check, as with it.
+    const MOST: usize = 1 << 20;
 
     pub struct Setup {
         folder: Folder,
@@ -108,18 +120,49 @@ mod macos {
             let named = serve(|request: &Request| part_of(&silence(SECONDS), &request.headers));
             let uri = named.uri();
             HOSTILE.get_or_init(|| {
-                vec![
-                    ("reference", reference_movie(&format!("{uri}/reference"))),
-                    ("dref", mp4(&entry(0, &format!("{uri}/dref\0")))),
-                    (
-                        "playlist",
-                        format!("#EXTM3U\n{uri}/playlist\n").into_bytes(),
+                let whole = |name, mime, bytes: Vec<u8>| Hostile {
+                    name,
+                    mime,
+                    length: bytes.len(),
+                    bytes,
+                };
+                let playlist = format!("#EXTM3U\n{uri}/playlist\n");
+                let mut files = vec![
+                    whole(
+                        "reference",
+                        "video/mp4",
+                        reference_movie(&format!("{uri}/reference")),
                     ),
-                ]
+                    whole(
+                        "dref",
+                        "video/mp4",
+                        mp4(&entry(0, &format!("{uri}/dref\0"))),
+                    ),
+                    whole("playlist", "audio/mpeg", playlist.into_bytes()),
+                ];
+                // The size of the first box of a movie can be the start of sound.
+                files.extend(
+                    [
+                        ("id3", "audio/mpeg", *b"ID3\x03"),
+                        ("mp3", "audio/mpeg", *b"\xff\xfb\x90\0"),
+                        ("aac", "audio/aac", *b"\xff\xf1\x50\x80"),
+                        ("flac", "audio/flac", *b"fLaC"),
+                    ]
+                    .map(|(name, mime, size)| {
+                        let movie = names_a_movie(&format!("{uri}/{name}"));
+                        Hostile {
+                            name,
+                            mime,
+                            bytes: [&size, &b"moov"[..], &movie].concat(),
+                            length: u32::from_be_bytes(size) as usize,
+                        }
+                    }),
+                );
+                files
             });
             let files = serve(
                 |request: &Request| match hostile(&request.url.path()[1..]) {
-                    Some(bytes) => part_of(bytes, &request.headers),
+                    Some(file) => part(&file.bytes, file.length, &request.headers),
                     None => part_of(&silence(SECONDS), &request.headers),
                 },
             );
@@ -151,12 +194,13 @@ mod macos {
             let window = app.get_webview_window("main").unwrap();
             assert!(!window.is_visible().unwrap());
             let page = Page(window);
-            let home = format!("complete{}", self.site.uri());
+            let home = json!(format!("complete{}", self.site.uri()));
             until("the page is there", || {
-                page.ask("document.readyState + location.origin") == home
+                page.try_ask("document.readyState + location.origin", 5) == Some(home.clone())
             });
             self.an_episode_plays_and_seeks(&page);
             self.a_file_cannot_make_the_player_fetch(&page);
+            self.a_new_page_ends_the_old_loads(&page);
             // The last one, because it leaves the page.
             self.only_our_address_plays(&page);
         }
@@ -195,6 +239,23 @@ mod macos {
             println!("test an_episode_plays_and_seeks ... ok");
         }
 
+        fn a_new_page_ends_the_old_loads(&self, page: &Page) {
+            let view = self.view(page);
+            let address = self.address(page, "episode", &view["episode"]["hash"]);
+            page.open(&address);
+            page.until("it is open", "player.readyState >= 1");
+            // Given out, but not used.
+            let unused = self.address(page, "episode", &view["episode"]["hash"]);
+            page.go_to("/new");
+            for old in [address, unused] {
+                page.open(&old);
+                page.until("the old load is refused", "player.error !== null");
+            }
+            page.open(&self.address(page, "episode", &view["episode"]["hash"]));
+            page.until("a new load works", "player.readyState >= 1");
+            println!("test a_new_page_ends_the_old_loads ... ok");
+        }
+
         /// Every other source is tried with a real file of sound: first under the CSP of the app, and then
         /// under one that allows it, or an error would prove nothing. Looks at all of them before it fails.
         fn only_our_address_plays(&self, page: &Page) {
@@ -216,17 +277,14 @@ mod macos {
             };
             let mut wrong = vec![];
             for (place, is_allowed) in [("/again", false), (ALLOWED, true)] {
-                page.ask(&format!("location.href = '{place}'; 0"));
-                let there = format!(
-                    "document.readyState === 'complete' && location.pathname === '{place}'"
-                );
-                page.until("the page is there", &there);
+                page.go_to(place);
                 page.ask(&format!(
                     "{WATCH} globalThis.file = '{}'; 0",
                     STANDARD.encode(silence(1))
                 ));
                 for (name, source) in &sources {
                     let before = asked();
+                    page.ask(&format!("tried = '{name}'; 0"));
                     page.open_script(source);
                     let found = page.what_happens();
                     let is_asked = asked() != before;
@@ -254,7 +312,8 @@ mod macos {
         fn a_file_cannot_make_the_player_fetch(&self, page: &Page) {
             let asked = || wait(self.named.received_requests()).unwrap();
             let view = self.view(page);
-            for (number, (name, _)) in HOSTILE.get().unwrap().iter().enumerate() {
+            for (number, file) in HOSTILE.get().unwrap().iter().enumerate() {
+                let name = file.name;
                 let hash = &view["media"][number];
                 page.open(&self.address(page, &number.to_string(), hash));
                 page.until("it is refused", "player.error !== null");
@@ -267,7 +326,7 @@ mod macos {
             println!("test a_file_cannot_make_the_player_fetch ... ok");
 
             // Not a test: it tells whether the player of this system would follow them without our check.
-            for (name, _) in HOSTILE.get().unwrap() {
+            for Hostile { name, .. } in HOSTILE.get().unwrap() {
                 let before = asked().len();
                 page.open(&format!("{UNCHECKED}://localhost/{name}"));
                 page.ask("player.play().catch(() => {}); 0");
@@ -303,10 +362,14 @@ mod macos {
         }
     }
 
-    /// Notes what the CSP stops.
+    /// Notes what the CSP stops, but only of the kind that is tried: an event can come late. For `data:`
+    /// and `blob:` the event may have nothing else than the scheme.
     const WATCH: &str = "globalThis.stopped = [];
+        globalThis.tried = '';
         document.addEventListener('securitypolicyviolation', (event) => {
-            stopped.push([event.effectiveDirective, event.blockedURI.slice(0, 60)]);
+            if (event.blockedURI.split(':')[0] === tried) {
+                stopped.push([event.effectiveDirective, event.blockedURI.slice(0, 60)]);
+            }
         });";
 
     /// What became of the source of the player.
@@ -323,17 +386,37 @@ mod macos {
     struct Page(WebviewWindow);
 
     impl Page {
-        /// What a script in the page gives. Null when the page does not answer.
+        /// What a script in the page gives. It must give something: null is an answer too.
         fn ask(&self, script: &str) -> Value {
+            let answer = self.try_ask(script, 30);
+            answer.unwrap_or_else(|| panic!("the page gave no answer to: {script:.300}"))
+        }
+
+        /// `None` when no answer comes in time, or the script failed.
+        fn try_ask(&self, script: &str, seconds: u64) -> Option<Value> {
             let (send, answer) = mpsc::channel();
             let send = move |json| drop(send.send(json));
             self.0.eval_with_callback(script, send).unwrap();
-            let answer = answer.recv_timeout(Duration::from_secs(5));
-            serde_json::from_str(&answer.unwrap_or_default()).unwrap_or_default()
+            let answer = answer.recv_timeout(Duration::from_secs(seconds)).ok()?;
+            serde_json::from_str(&answer).ok()
         }
 
+        /// Not so when there is no answer, as while another page is loaded.
         fn is(&self, script: &str) -> bool {
-            !matches!(self.ask(script), Value::Null | Value::Bool(false))
+            !matches!(
+                self.try_ask(script, 5),
+                None | Some(Value::Null | Value::Bool(false))
+            )
+        }
+
+        /// Loads another page of the site.
+        fn go_to(&self, place: &str) {
+            // The old page may be gone before it answers.
+            self.try_ask(&format!("location.href = '{place}'; 0"), 1);
+            self.until(
+                "the page is there",
+                &format!("document.readyState === 'complete' && location.pathname === '{place}'"),
+            );
         }
 
         fn until(&self, what: &str, script: &str) {
@@ -356,9 +439,7 @@ mod macos {
             self.wait_for(
                 "player.currentTime > 0 || (player.error !== null && stopped.length > 0)",
             );
-            let found = self.ask(FOUND);
-            assert!(found.is_object(), "the page answers");
-            found
+            self.ask(FOUND)
         }
 
         /// Calls a command as the UI does.
@@ -406,9 +487,11 @@ mod macos {
         // Not allowed, so nothing is asked.
         let feed = "http://127.0.0.1:1/feed".parse().unwrap();
         let url = |name: &str| -> Url { format!("{}/{name}", files.uri()).parse().unwrap() };
-        let blocks = HOSTILE.get().unwrap().iter().map(|(name, _)| Block {
+        let blocks = HOSTILE.get().unwrap().iter().map(|file| Block {
             id: 0,
-            kind: BlockKind::Audio { src: url(name) },
+            kind: BlockKind::Audio {
+                src: url(file.name),
+            },
         });
         let item = NewItem {
             feed_id: store.add_feed(&feed, "A", None).unwrap(),
@@ -434,29 +517,35 @@ mod macos {
         }
     }
 
-    fn hostile(name: &str) -> Option<&'static [u8]> {
+    fn hostile(name: &str) -> Option<&'static Hostile> {
         let mut files = HOSTILE.get().unwrap().iter();
-        files
-            .find(|(hostile, _)| *hostile == name)
-            .map(|(_, bytes)| &bytes[..])
+        files.find(|file| file.name == name)
     }
 
-    /// The part of a file that a request asks for, or all of it, and its `Content-Range`.
-    fn cut<'a>(bytes: &'a [u8], headers: &HeaderMap) -> (String, &'a [u8]) {
-        let last = bytes.len() - 1;
+    /// The part of a file that a request asks for, or all of it, but at most this many bytes, and its
+    /// `Content-Range`. After `bytes` the file has zeros.
+    fn cut(bytes: &[u8], length: usize, headers: &HeaderMap, most: usize) -> (String, Vec<u8>) {
+        let last = length - 1;
         let range = headers.get("range").and_then(|range| {
             let range = range.to_str().ok()?.strip_prefix("bytes=")?;
             let (start, end) = range.split_once('-')?;
             Some((start.parse().ok()?, end.parse().unwrap_or(last)))
         });
         let (start, end) = range.unwrap_or((0, last));
-        let (start, end) = (last.min(start), last.min(end));
-        let range = format!("bytes {start}-{end}/{}", bytes.len());
-        (range, &bytes[start..=end])
+        let start = last.min(start);
+        let end = last.min(end).min(start + most - 1);
+        let mut part = bytes[bytes.len().min(start)..bytes.len().min(end + 1)].to_vec();
+        part.resize(end + 1 - start, 0);
+        (format!("bytes {start}-{end}/{length}"), part)
     }
 
     fn part_of(bytes: &[u8], headers: &HeaderMap) -> ResponseTemplate {
-        let (range, part) = cut(bytes, headers);
+        part(bytes, bytes.len(), headers)
+    }
+
+    fn part(bytes: &[u8], length: usize, headers: &HeaderMap) -> ResponseTemplate {
+        // Only core asks for the long ones, and it says how much.
+        let (range, part) = cut(bytes, length, headers, length);
         ResponseTemplate::new(206)
             .insert_header("content-range", range)
             .insert_header("accept-ranges", "bytes")
@@ -464,18 +553,16 @@ mod macos {
     }
 
     pub fn unchecked(path: &str, headers: &HeaderMap) -> Response<Vec<u8>> {
-        let bytes = hostile(&path[1..]).unwrap_or(b"none");
-        let is_text = bytes.starts_with(b"#");
-        let (range, part) = cut(bytes, headers);
+        let Some(file) = hostile(&path[1..]) else {
+            return Response::builder().status(404).body(vec![]).unwrap();
+        };
+        let (range, part) = cut(&file.bytes, file.length, headers, MOST);
         Response::builder()
             .status(206)
-            .header(
-                "content-type",
-                if is_text { "audio/mpeg" } else { "video/mp4" },
-            )
+            .header("content-type", file.mime)
             .header("accept-ranges", "bytes")
             .header("content-range", range)
-            .body(part.to_vec())
+            .body(part)
             .unwrap()
     }
 
@@ -518,11 +605,15 @@ mod macos {
 
     /// A movie of QuickTime that is only the address of another one.
     fn reference_movie(address: &str) -> Vec<u8> {
+        [start(), boxed(b"moov", &names_a_movie(address))].concat()
+    }
+
+    /// What such a movie has inside.
+    fn names_a_movie(address: &str) -> Vec<u8> {
         let address = [address.as_bytes(), b"\0"].concat();
         let length = numbers(&[address.len() as u32]);
         let place = [&[0; 4], &b"url "[..], &length, &address].concat();
-        let movie = boxed(b"rmra", &boxed(b"rmda", &boxed(b"rdrf", &place)));
-        [start(), boxed(b"moov", &movie)].concat()
+        boxed(b"rmra", &boxed(b"rmda", &boxed(b"rdrf", &place)))
     }
 
     /// One second of silence, whose bytes are where the entry says.

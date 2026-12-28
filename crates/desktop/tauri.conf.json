@@ -29,8 +29,8 @@
       }
     ],
     "security": {
-      "csp": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' feedstone-image:; media-src feedstone-media: http://feedstone-media.localhost; font-src 'self'; connect-src ipc: http://ipc.localhost",
-      "devCsp": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' feedstone-image:; media-src feedstone-media: http://feedstone-media.localhost; font-src 'self'; connect-src http://127.0.0.1:5173 ws://127.0.0.1:5173 ipc: http://ipc.localhost",
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' feedstone-image:; media-src feedstone-media:; font-src 'self'; connect-src ipc: http://ipc.localhost",
+      "devCsp": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' feedstone-image:; media-src feedstone-media:; font-src 'self'; connect-src http://127.0.0.1:5173 ws://127.0.0.1:5173 ipc: http://ipc.localhost",
       "dangerousDisableAssetCspModification": [
         "style-src"
       ]

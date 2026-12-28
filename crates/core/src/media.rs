@@ -3,8 +3,8 @@
 //! The server is hostile: it may send another file for each part, too much, too little, or never end.
 //! What it sent once must be the same when it is asked again.
 //!
-//! Playlists, and MP4 files that name other files, are refused, because the player of the system would
-//! fetch what they name by itself.
+//! Playlists, and movies that name other files, are refused, because the player of the system would fetch
+//! what they name by itself.
 
 mod format;
 mod outside;
@@ -24,8 +24,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::fetch::{FetchError, Fetcher, PartFault, PartRequest, PartResponse};
-use format::is_mp4;
-use outside::{Edges, names_a_file};
+use outside::{Edges, names_a_file, names_a_file_across};
 use traffic::Traffic;
 use turns::{Turn, Turns};
 
@@ -232,10 +231,21 @@ impl Media {
     pub fn close(&self, load: u64) {
         let mut opened = lock(&self.opened);
         if self.may_be_used(&opened, load) {
-            self.shared.first.send_replace(load + 1);
-            opened.file = None;
-            opened.problem = None;
+            self.end(&mut opened, load);
         }
+    }
+
+    /// Ends every load that was given out, for a page that begins anew and knows none of them.
+    pub fn close_all(&self) {
+        let mut opened = lock(&self.opened);
+        let last = opened.given;
+        self.end(&mut opened, last);
+    }
+
+    fn end(&self, opened: &mut Opened, load: u64) {
+        self.shared.first.send_replace(load + 1);
+        opened.file = None;
+        opened.problem = None;
     }
 
     /// Reads from `start` to `end`, which is included, as in HTTP. `None` is the end of the file, but
@@ -362,13 +372,12 @@ type Chunk = Arc<Vec<u8>>;
 type Loading = watch::Receiver<Option<Result<Chunk, MediaError>>>;
 
 impl Content {
-    /// Whether a new chunk names another file, alone or together with those beside it. Then the player
-    /// never gets it, so it never has the whole name.
-    fn leads_outside(&self, number: u64, bytes: &[u8]) -> bool {
-        let edges = |number| self.seen.get(&number).map(|seen| &seen.edges);
-        let before = number.checked_sub(1).and_then(edges);
-        let is_mp4 = self.known.as_ref().is_some_and(|known| is_mp4(known.mime));
-        is_mp4 && names_a_file(before, bytes, edges(number + 1))
+    /// Whether a new chunk names another file together with one beside it.
+    fn leads_outside(&self, number: u64, edges: &Edges) -> bool {
+        let seen = |number| self.seen.get(&number).map(|seen| &seen.edges);
+        let before = number.checked_sub(1).and_then(seen);
+        before.is_some_and(|before| names_a_file_across(before, edges))
+            || seen(number + 1).is_some_and(|after| names_a_file_across(edges, after))
     }
 
     fn chunk(&mut self, number: u64) -> Option<Chunk> {
@@ -559,19 +568,22 @@ impl File {
 
     async fn load(&self, number: u64, load: u64) -> Result<Chunk, MediaError> {
         let part = self.ask(number * CHUNK, load).await?;
+        // These take some time, so not while the state is locked.
         let hash = Sha256::digest(&part.bytes).into();
+        let edges = Edges::of(&part.bytes);
+        let names_a_file = names_a_file(&part.bytes);
         let mut state = lock(&self.state);
         state.check(load)?;
         self.learn(&mut state, &part)?;
         match state.content.seen.get(&number) {
             Some(seen) if seen.hash != hash => return Err(state.change()),
             Some(_) => {}
-            None if state.content.leads_outside(number, &part.bytes) => {
+            // The player never gets this chunk, so it never has the whole name.
+            None if names_a_file || state.content.leads_outside(number, &edges) => {
                 state.load.ended = Some(MediaError::NotMedia);
                 return Err(MediaError::NotMedia);
             }
             None => {
-                let edges = Edges::of(&part.bytes);
                 state.content.seen.insert(number, Seen { hash, edges });
             }
         }

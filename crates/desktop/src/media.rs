@@ -11,6 +11,7 @@ use tauri::{
     AppHandle, Builder, Manager, Runtime,
     async_runtime::{spawn, spawn_blocking},
     http::{HeaderMap, Method, Request, Response, StatusCode, header},
+    webview::PageLoadEvent,
 };
 
 use crate::{
@@ -21,6 +22,9 @@ use crate::{
 
 /// Adds the address scheme to the app.
 pub fn serve<R: Runtime>(builder: Builder<R>) -> Builder<R> {
+    let builder = builder.on_page_load(|webview, page| {
+        page_loads(webview.app_handle(), webview.label(), page.event());
+    });
     builder.register_asynchronous_uri_scheme_protocol(
         "feedstone-media",
         |context, request, responder| {
@@ -31,6 +35,13 @@ pub fn serve<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             });
         },
     )
+}
+
+/// A page that starts has no player yet, so what the one before it read ends.
+fn page_loads<R: Runtime>(app: &AppHandle<R>, window: &str, event: PageLoadEvent) {
+    if window == MAIN && matches!(event, PageLoadEvent::Started) {
+        app.state::<Connection>().media.close_all();
+    }
 }
 
 /// Answers with the part that was asked for. Otherwise it is empty.
@@ -194,11 +205,11 @@ mod tests {
     };
 
     use feedstone_core::{
-        blocks::{Block, BlockKind},
+        blocks::{Block, BlockKind, Inline},
         extract::metadata::Metadata,
         fetch::{FetchError, Fetcher},
         sources::Audio,
-        store::{NewItem, NewPage, Saved},
+        store::{ContentSource, NewItem, NewPage, Saved},
     };
     use tauri::{
         App,
@@ -316,7 +327,15 @@ mod tests {
 
         /// Saves an entry with an episode and blocks of sound.
         fn save(&self, feed_id: Uuid, key: &str, episode: &str, blocks: &[&str]) -> Uuid {
-            let item = NewItem {
+            let item = self.item(feed_id, key, episode, blocks);
+            match self.backend().store.save_item(item).unwrap() {
+                Saved::Created(id) | Saved::Updated(id) | Saved::Unchanged(id) => id,
+                Saved::LeftOut => panic!("it fits"),
+            }
+        }
+
+        fn item(&self, feed_id: Uuid, key: &str, episode: &str, blocks: &[&str]) -> NewItem {
+            NewItem {
                 feed_id,
                 item_key: key.into(),
                 link: Some(format!("https://a.example/{key}").parse().unwrap()),
@@ -333,10 +352,6 @@ mod tests {
                     seconds: None,
                 }),
                 origin: Some("https://a.example/".parse().unwrap()),
-            };
-            match self.backend().store.save_item(item).unwrap() {
-                Saved::Created(id) | Saved::Updated(id) | Saved::Unchanged(id) => id,
-                Saved::LeftOut => panic!("it fits"),
             }
         }
 
@@ -386,6 +401,14 @@ mod tests {
         fn problem(&self, file: &str) -> Option<ErrorCode> {
             let parts: Vec<_> = file.split('/').collect();
             problem(&self.media(), parts[0], parts[1], parts[2]).unwrap()
+        }
+    }
+
+    fn paragraph(text: &str) -> Block {
+        let text = vec![Inline::Text(text.into())];
+        Block {
+            id: 0,
+            kind: BlockKind::Paragraph { text },
         }
     }
 
@@ -666,6 +689,24 @@ mod tests {
         assert_empty(&setup.get(next, &episode, "bytes=0-1").await, 404, "closed");
     }
 
+    #[tokio::test]
+    async fn a_page_that_starts_ends_all_loads() {
+        let setup = Setup::new().await;
+        let episode = setup.episode();
+        let [open, given] = [0; 2].map(|_| setup.media().next_load());
+        let app = setup.app.handle();
+        assert_part(&setup.get(open, &episode, "bytes=0-1").await, 0, 1, "open");
+        page_loads(app, "other", PageLoadEvent::Started);
+        page_loads(app, "main", PageLoadEvent::Finished);
+        assert_part(&setup.get(open, &episode, "bytes=2-3").await, 2, 3, "on");
+        page_loads(app, "main", PageLoadEvent::Started);
+        for load in [open, given] {
+            assert_empty(&setup.get(load, &episode, "bytes=0-1").await, 404, "old");
+        }
+        let next = setup.media().next_load();
+        assert_part(&setup.get(next, &episode, "bytes=0-1").await, 0, 1, "new");
+    }
+
     /// Also many that all find the file closed.
     #[tokio::test]
     async fn requests_that_come_together_open_the_file_once() {
@@ -755,6 +796,37 @@ mod tests {
         assert_eq!(shown.blocks.len(), 2, "the page is shown");
         assert_eq!(try_it(block()).await, blocked);
         assert_eq!(try_it(setup.episode()).await, None);
+    }
+
+    /// Its sounds stand in the same list as those of the feed that is shown.
+    #[tokio::test]
+    async fn a_comment_does_not_use_the_private_host_of_the_feed_that_is_shown() {
+        let setup = Setup::with(false).await;
+        let store = &setup.backend().store;
+        let port = setup.server.address().port();
+        store.allow_host(setup.feed, "127.0.0.1", port).unwrap();
+        let other = "http://127.0.0.1:1/b".parse().unwrap();
+        let other = store.add_feed(&other, "B", None).unwrap();
+        let words = "I took that ferry as a child, and nobody told me that the light was gone.";
+        let mut blocks = setup.sounds(&["/episode"]);
+        blocks.insert(0, paragraph(words));
+        let comment = NewItem {
+            blocks,
+            text: words.into(),
+            audio: None,
+            origin: Some("https://blog.example/".parse().unwrap()),
+            ..setup.item(other, "a", "/episode", &[])
+        };
+        store.save_item(comment).unwrap();
+        let shown = store.article(setup.article).unwrap().unwrap();
+        assert_eq!(shown.content_source, ContentSource::Feed);
+        assert!(shown.comment.is_some());
+
+        let file = setup.file("1", "/episode");
+        let load = setup.media().next_load();
+        assert_empty(&setup.get(load, &file, "bytes=0-1").await, 404, "comment");
+        assert_eq!(setup.problem(&file), Some(ErrorCode::BlockedAddress));
+        assert_eq!(setup.requests().await, 0);
     }
 
     #[tokio::test]

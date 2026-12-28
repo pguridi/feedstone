@@ -5,11 +5,12 @@ mod common;
 use std::{collections::BTreeSet, fs, path::Path};
 
 use common::{read, read_text};
-use serde_json::json;
+use serde_json::{Value, json};
+use tauri::test::MockRuntime;
 
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
     img-src 'self' feedstone-image:; \
-    media-src feedstone-media: http://feedstone-media.localhost; font-src 'self'; connect-src ipc: http://ipc.localhost";
+    media-src feedstone-media:; font-src 'self'; connect-src ipc: http://ipc.localhost";
 
 /// The commands of the contract, as in `Api` in `ui/src/api/index.ts`.
 const COMMANDS: [&str; 49] = [
@@ -84,6 +85,36 @@ fn development_csp_only_adds_the_vite_address() {
     let socket = dev_url.replace("http:", "ws:");
     let expected = CSP.replace("connect-src", &format!("connect-src {dev_url} {socket}"));
     assert_eq!(conf["app"]["security"]["devCsp"], expected);
+}
+
+/// WebView2 gets our schemes as http. Everywhere else that name would be a server on this computer.
+#[test]
+fn only_windows_has_media_over_http() {
+    let of_windows = |csp: &Value| {
+        let own = "media-src feedstone-media:";
+        let csp = csp.as_str().unwrap();
+        assert_eq!(csp.matches(own).count(), 1);
+        csp.replace(own, &format!("{own} http://feedstone-media.localhost"))
+    };
+    let security = &read("tauri.conf.json")["app"]["security"];
+    let csp = of_windows(&security["csp"]);
+    let mut windows = read("tauri.windows.conf.json");
+    windows.as_object_mut().unwrap().remove("$schema");
+    let dev = of_windows(&security["devCsp"]);
+    let expected = json!({ "app": { "security": { "csp": csp, "devCsp": dev } } });
+    assert_eq!(windows, expected, "and nothing else");
+
+    let files = fs::read_dir(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
+    let mut names: Vec<_> = names.filter(|name| name.contains(".conf.")).collect();
+    names.sort();
+    assert_eq!(names, ["tauri.conf.json", "tauri.windows.conf.json"]);
+
+    // What this app was built with.
+    let context = feedstone_desktop::context::<MockRuntime>();
+    let built = context.config().app.security.csp.as_ref().unwrap();
+    let expected = if cfg!(windows) { &csp } else { CSP };
+    assert_eq!(built.to_string(), expected);
 }
 
 #[test]

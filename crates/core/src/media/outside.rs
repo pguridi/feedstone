@@ -1,5 +1,6 @@
-//! Finds what makes an MP4 file name other files. The player of macOS fetches those by itself, also from
-//! this computer, and also when the file says that it is an ordinary MP4.
+//! Finds what makes a movie name other files. The player of macOS fetches those by itself, also from this
+//! computer, and also when the file says that it is an ordinary MP4 or begins like an MP3. So every file is
+//! searched, whatever its type.
 //!
 //! It looks for the names of the boxes in all bytes instead of following the boxes, because a hostile file
 //! can be built so that the player follows them in another way.
@@ -30,24 +31,23 @@ impl Edges {
     }
 }
 
-/// Whether a chunk of an MP4 file names another file, alone or together with the chunks beside it that are
-/// known. What is cut off is not judged: it is seen when the chunk after it comes.
-pub(super) fn names_a_file(before: Option<&Edges>, bytes: &[u8], after: Option<&Edges>) -> bool {
-    let own = Edges::of(bytes);
-    let across = |a: &Edges, b: &Edges| has_name([&a.end[..], &b.start].concat().as_slice());
-    has_name(bytes)
-        || before.is_some_and(|before| across(before, &own))
-        || after.is_some_and(|after| across(&own, after))
+/// Whether another file is named where one chunk ends and the next begins.
+pub(super) fn names_a_file_across(first: &Edges, second: &Edges) -> bool {
+    names_a_file(&[&first.end[..], &second.start].concat())
 }
 
-fn has_name(bytes: &[u8]) -> bool {
+/// Whether a chunk names another file. What is cut off is not judged: see `names_a_file_across`.
+pub(super) fn names_a_file(bytes: &[u8]) -> bool {
     let names = bytes.windows(4).enumerate();
     let mut names = names.filter(|(_, name)| name[0].is_ascii_lowercase());
     names.any(|(place, name)| match name {
         // A reference movie, and an index that is packed, so that nobody sees what is in it.
         b"rmra" | b"cmov" => is_small(size(bytes, place)) && is_small(number(bytes, place + 4)),
-        // How it is packed. This box has nothing but a name, and a size of 32 or 64 bits.
-        b"dcom" => matches!(size(bytes, place), Some(1 | 12)),
+        // How it is packed. This box has nothing but a name, and a size of 32 or 64 bits. macOS also reads
+        // one that is longer.
+        b"dcom" => {
+            matches!(size(bytes, place), Some(1 | 12)) || bytes[place + 4..].starts_with(b"zlib")
+        }
         // Where a movie is. The kind stands later when the size has 64 bits.
         b"rdrf" => is_kind(bytes, place + 8) || is_kind(bytes, place + 16),
         // Where the samples of a track are.
@@ -82,6 +82,8 @@ fn is_dref(bytes: &[u8], place: usize) -> bool {
     is_small(size(bytes, place))
         // A track names its file with 16 bits.
         || number(bytes, place + 8).is_some_and(|count| count <= 0xffff)
+        // The version and flags, which are always 0.
+        || number(bytes, place + 4) == Some(0)
         || is_kind(bytes, place + 16)
 }
 
@@ -139,7 +141,7 @@ mod tests {
                 .to_vec(),
             vec![],
         ] {
-            assert!(!has_name(&good), "{}", good.escape_ascii());
+            assert!(!names_a_file(&good), "{}", good.escape_ascii());
         }
     }
 
@@ -153,6 +155,18 @@ mod tests {
         claims_many[12..16].fill(0xff);
         let mut huge = dref(&[&there]);
         huge[0] = 0x40;
+        // Only its count tells that this is a `dref`.
+        let other = boxed(b"xxxx", &[0, 0, 0, 1]);
+        let mut huge_with_two = dref(&[&other, &there]);
+        huge_with_two[0] = 0x40;
+        huge_with_two[4 + 4] = 1;
+        // And here only what stands before the count.
+        let mut many = dref(&[&other, &there]);
+        many[0] = 0x40;
+        many[12..16].copy_from_slice(&65_600_u32.to_be_bytes());
+        // More than 1 MB.
+        let mut packed = boxed(b"cmov", &boxed(b"dcom", b"zlib\0"));
+        packed[..4].copy_from_slice(&1_200_000_u32.to_be_bytes());
         for bad in [
             dref(&[&there]),
             dref(&[&here, &there]),
@@ -171,10 +185,14 @@ mod tests {
             large(b"rdrf", &reference()),
             boxed(b"cmov", &boxed(b"free", b"")),
             boxed(b"dcom", b"zlib"),
+            boxed(b"dcom", b"zlib\0\0\0\0"),
+            packed,
+            many,
+            huge_with_two,
             large(b"dcom", b"zlib"),
         ] {
             let inside = [&[0xaa; 50], &bad[..], &[0xaa; 50]].concat();
-            assert!(has_name(&inside), "{}", bad.escape_ascii());
+            assert!(names_a_file(&inside), "{}", bad.escape_ascii());
         }
     }
 
@@ -192,13 +210,8 @@ mod tests {
         for end in 250..450 {
             let (first, second) = bytes.split_at(end);
             let (before, after) = (Edges::of(first), Edges::of(second));
-            // Whichever comes first.
             assert!(
-                has_name(first) || names_a_file(Some(&before), second, None),
-                "{end}"
-            );
-            assert!(
-                has_name(second) || names_a_file(None, first, Some(&after)),
+                names_a_file(first) || names_a_file(second) || names_a_file_across(&before, &after),
                 "{end}"
             );
         }
