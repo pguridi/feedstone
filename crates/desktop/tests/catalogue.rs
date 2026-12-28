@@ -137,15 +137,7 @@ fn another_spelling_is_not_followed_twice() {
     let setup = Setup::offline();
     store_feed(&setup, "http://www.lwn.net/headlines/rss/");
     assert_eq!(follow(&setup, &["lwn"]), json!(0));
-    assert_eq!(
-        setup
-            .call("feeds", json!({}))
-            .unwrap()
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(count(&setup), 1);
 }
 
 fn first_run() -> Vec<&'static str> {
