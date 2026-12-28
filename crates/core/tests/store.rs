@@ -448,7 +448,9 @@ fn signs_that_force_a_direction_are_not_stored() {
     let blocks = convert_html(html, &url("https://news.example/a"));
     let whole = plain_text(&blocks);
     assert!(whole.contains(is_forced));
-    let clean = whole.replace(is_forced, "");
+    let clean = whole
+        .replace('\u{202d}', "\u{202a}")
+        .replace('\u{202e}', "");
 
     let t = TestStore::new();
     let id = t.created(NewItem {
@@ -477,6 +479,40 @@ fn signs_that_force_a_direction_are_not_stored() {
     };
     t.store.save_page(id, page).unwrap();
     check(ContentSource::Page);
+}
+
+/// Hebrew and Arabic texts put a phone number between such signs, or its parts would change places. A
+/// false name of a file turns round with the other sign, and with U+202B still when it is a number.
+#[test]
+fn a_number_keeps_its_order_and_a_false_name_does_not_turn_round() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    for (n, (written, stored)) in [
+        (
+            "טלפון \u{202d}+972 3-123-4567\u{202c} היום",
+            "טלפון \u{202a}+972 3-123-4567\u{202c} היום",
+        ),
+        (
+            "هاتف \u{202d}+966 11 123 4567\u{202c} اليوم",
+            "هاتف \u{202a}+966 11 123 4567\u{202c} اليوم",
+        ),
+        ("photo_\u{202e}gpj.exe", "photo_gpj.exe"),
+        (
+            "scan \u{202e}123.exe\u{202c} here",
+            "scan 123.exe\u{202c} here",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let blocks = paragraph(written.into());
+        let id = t.created(NewItem {
+            text: plain_text(&blocks),
+            blocks,
+            ..item(feed, &n.to_string())
+        });
+        assert_eq!(plain_text(&t.article(id).blocks), stored);
+    }
 }
 
 /// Such as the older versions of the app stored. The feed changed nothing, so nothing of it is news.

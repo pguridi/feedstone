@@ -220,15 +220,18 @@ fn unlink_blocks(blocks: &mut [Block], goes: &dyn Fn(&Url) -> bool) -> bool {
     })
 }
 
-/// Removes the two signs that force a direction on all that follows, whatever its letters are: a text
-/// can then read as something else, such as the name of a file. Arabic and Hebrew need only the other
-/// signs, which stay. Returns whether there were any.
+/// Takes away the two signs that force a direction on all that follows, whatever its letters are: a text
+/// can then read as something else, such as the name of a file. The other signs stay.
+///
+/// Arabic and Hebrew texts put U+202D around a phone number, whose parts would change places without
+/// it. U+202A does the same there and forces nothing. U+202E has no such stand-in: after U+202B,
+/// "123.exe" still reads "exe.123". Returns whether there were any.
 pub(crate) fn remove_forced_direction(blocks: &mut [Block]) -> bool {
     fn clean(text: &mut String) -> bool {
         let is_forced = |c| matches!(c, '\u{202d}' | '\u{202e}');
         let has_any = text.contains(is_forced);
         if has_any {
-            text.retain(|c| !is_forced(c));
+            *text = text.replace('\u{202d}', "\u{202a}").replace('\u{202e}', "");
         }
         has_any
     }
