@@ -11,7 +11,7 @@ use url::Url;
 
 use super::convert::{convert, convert_html};
 use super::{Document, ExtractError, NodeId, parse_page};
-use crate::blocks::{Block, BlockKind, Inline, has_image, number, plain_text};
+use crate::blocks::{Block, BlockKind, Inline, count_images, number, plain_text};
 
 /// Shorter articles may be a notice from a check for bots.
 const SHORT_ARTICLE: usize = 300;
@@ -19,6 +19,11 @@ const SHORT_ARTICLE: usize = 300;
 const MIN_INTRODUCTION: usize = 40;
 /// Credits of photos are shorter than this.
 const MAX_CREDIT: usize = 300;
+
+/// A page may lack one line of the feed in so many. Those that were tried lacked none.
+const LINES_PER_LOST: usize = 50;
+/// Lines that it may lack at most. Each is searched for in the whole page.
+const MAX_LOST: usize = 5;
 
 /// Sentences on pages that check for bots, block the reader or send them elsewhere. `*` stands
 /// for anything.
@@ -137,14 +142,34 @@ pub fn more_complete(page: Extracted, feed: Extracted) -> Extracted {
     }
 }
 
-/// Like `more_complete`, for a feed that has the whole text without its pictures. The page has to
-/// bring some, and may then say a little less.
+/// Like `more_complete`, for a feed that has the whole text without some pictures. The page has to
+/// have pictures, at least as many as the feed, and nearly all lines of the feed in their order.
 pub(crate) fn with_pictures(page: Extracted, feed: Extracted) -> Extracted {
-    if has_image(&page.blocks) && page.length() * 10 >= feed.length() * 9 {
+    let pictures = count_images(&page.blocks);
+    if pictures > 0 && pictures >= count_images(&feed.blocks) && has_lines(&page.text, &feed.text) {
         page
     } else {
         feed
     }
+}
+
+/// Whether `page` has the lines of `feed` in the same order. One in `LINES_PER_LOST` may be missing.
+fn has_lines(page: &str, feed: &str) -> bool {
+    let page = letters(page);
+    let lines: Vec<_> = feed.lines().map(letters).collect();
+    let mut may_miss = (lines.len() / LINES_PER_LOST).min(MAX_LOST);
+    let mut rest = page.as_str();
+    lines.iter().all(|line| match rest.split_once(line) {
+        Some((_, after)) => {
+            rest = after;
+            true
+        }
+        None => {
+            let is_allowed = may_miss > 0;
+            may_miss = may_miss.saturating_sub(1);
+            is_allowed
+        }
+    })
 }
 
 /// Whether a page has a notice and almost nothing else.

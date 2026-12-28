@@ -204,8 +204,9 @@ impl Backend {
         }
         // The feed may give the full text by now.
         let error = lock(&self.pages).get(&id).copied().flatten();
-        // Without its pictures the text is still whole, and the UI would say that it is missing.
-        let error = error.filter(|_| needs_page(&article) && article.feed_is_excerpt);
+        // A text that never had its pictures is still whole, and the UI would say that it is missing.
+        let is_missed = article.feed_is_excerpt || article.page_outdated;
+        let error = error.filter(|_| needs_page(&article) && is_missed);
         Ok(ArticleView::new(article, error))
     }
 

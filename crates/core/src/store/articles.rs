@@ -396,11 +396,12 @@ impl Store {
             Some(page) => {
                 let mut metadata = combined(&page.entry, page.metadata, &feed.entry, feed.metadata);
                 let page_text = page.content.text.clone();
-                let choose = match feed.lacks_pictures && !feed_is_excerpt {
-                    true => with_pictures,
-                    false => more_complete,
+                let content = match (feed_is_excerpt, feed.lacks_pictures) {
+                    // The feed may have corrected what the page still says.
+                    (false, _) if page_outdated => feed.content,
+                    (false, true) => with_pictures(page.content, feed.content),
+                    _ => more_complete(page.content, feed.content),
                 };
-                let content = choose(page.content, feed.content);
                 is_excerpt &= content.text != page_text;
                 metadata.word_count = count_words(&content.text);
                 (ContentSource::Page, metadata, content)

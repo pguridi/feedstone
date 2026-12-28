@@ -47,6 +47,9 @@ const MORE_OF: [&str; 9] = [
     "continuar lendo",
 ];
 
+/// What a comment may call a picture that the feed left out.
+const PICTURES: [&str; 6] = ["image", "images", "picture", "photo", "figure", "gallery"];
+
 /// What an item says about its own text.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Extent {
@@ -125,11 +128,13 @@ pub(super) fn leaves_out_pictures(html: &str) -> bool {
     let starts = html.split("<!--").skip(1);
     let mut comments = starts.filter_map(|rest| rest.split_once("-->"));
     comments.any(|(comment, _)| {
-        let comment = comment.to_ascii_lowercase();
-        comment.contains("unsupported")
-            && ["image", "picture", "photo"]
-                .iter()
-                .any(|word| comment.contains(word))
+        let words = comment.split(|c: char| !c.is_alphanumeric());
+        let mut words = words.filter(|word| !word.is_empty());
+        let is = |word: &str, known: &[&str]| known.iter().any(|k| word.eq_ignore_ascii_case(k));
+        words.next().is_some_and(|word| is(word, &["unsupported"]))
+            && words
+                .find(|word| !is(word, &["block", "type"]))
+                .is_some_and(|word| is(word, &PICTURES))
     })
 }
 
@@ -184,7 +189,7 @@ fn words_beside_links(blocks: &[Block]) -> Option<u32> {
     let words = blocks.iter().filter_map(|block| match &block.kind {
         BlockKind::Paragraph { text } => {
             last_link(text)?;
-            Some(words_beside(text))
+            Some(count_words(&beside_links(text)))
         }
         BlockKind::Quote { blocks } => words_beside_links(blocks),
         BlockKind::List { items, .. } => items.iter().filter_map(|i| words_beside_links(i)).max(),
@@ -193,10 +198,9 @@ fn words_beside_links(blocks: &[Block]) -> Option<u32> {
     words.max()
 }
 
-/// How many words a paragraph has beside its links.
-pub(super) fn words_beside(text: &[Inline]) -> u32 {
-    let beside = text.iter().filter(|i| !matches!(i, Inline::Link { .. }));
-    count_words(&inline_text(beside))
+/// The text of a paragraph beside its links.
+pub(super) fn beside_links(text: &[Inline]) -> String {
+    inline_text(text.iter().filter(|i| !matches!(i, Inline::Link { .. })))
 }
 
 pub(super) fn inline_text<'a>(text: impl IntoIterator<Item = &'a Inline>) -> String {

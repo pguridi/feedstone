@@ -340,7 +340,13 @@ fn a_feed_can_say_that_it_left_out_pictures() {
     };
     let marked = format!("<p>{long}</p><p></p><!-- unsupported block: image --><p>{long}</p>");
     assert!(lacks(&marked));
-    assert!(lacks(&format!("<p>{long}</p><!--Unsupported Picture-->")));
+    for comment in [
+        "<!--Unsupported Picture-->",
+        "<!-- unsupported block: figure -->",
+        "<!-- unsupported block type: gallery -->",
+    ] {
+        assert!(lacks(&format!("<p>{long}</p>{comment}")), "{comment}");
+    }
     // Most texts without pictures have none on their page either.
     for other in [
         "",
@@ -348,6 +354,9 @@ fn a_feed_can_say_that_it_left_out_pictures() {
         "<!-- wp:image --><img src='/a.png'><!-- /wp:image -->",
         "<!-- unsupported block: html --><p>image</p>",
         "<!-- unsupported <p>image</p>",
+        "<!-- unsupported browser: see imagery policy -->",
+        "<!-- unsupported browser: no image -->",
+        "<!-- this image is unsupported -->",
     ] {
         assert!(
             !lacks(&format!("<p>{long}</p>{other}<p>{long}</p>")),
@@ -361,12 +370,17 @@ fn a_feed_can_say_that_it_left_out_pictures() {
     assert!(!quickly(|| lacks(&open)));
 }
 
-/// The text of the only item, titled "Two boats" and tagged `sea` and `old boats`.
+/// The text of an article by Ana, titled "Two boats", in the feed "T", with this at the end.
 fn text_with_end(end: &str) -> String {
     let html = description(&format!("<p>They sailed.</p>{end}"));
+    let tags = ["sea", "old boats", "海", "ทะเล", "linux", "windows"];
+    let tags: String = tags
+        .iter()
+        .map(|tag| format!("<category>{tag}</category>"))
+        .collect();
     let item = rss_item(&format!(
         "<title>Two boats</title><link>https://site.example/boats</link>
-         <category>sea</category><category>old boats</category>{html}"
+         <dc:creator xmlns:dc='http://purl.org/dc/elements/1.1/'>Ana</dc:creator>{tags}{html}"
     ));
     let text = plain_text(&item.blocks);
     let words = text
@@ -378,30 +392,81 @@ fn text_with_end(end: &str) -> String {
 
 #[test]
 fn a_last_line_that_repeats_the_tags_or_the_title_is_left_out() {
-    let tags = "<p>Tags: <a href='/t/sea'>sea</a>, <a href='/t/old'>Old Boats</a></p>";
-    let origin = "<p>-<br>La noticia <a href='/boats?utm_source=feed'><em>Two boats</em></a> fue \
-        publicada originalmente en <a href='/'>Site</a> por <a href='/ana'>Ana</a>.</p>";
+    let title = "<a href='/boats?utm_source=feed'><em>Two boats</em></a>";
+    let site = "<a href='https://www.site.example/?utm_source=feed'>T</a>";
+    let tags = "<p><b>Tags:</b> <a href='/tag/sea'>sea</a>, <a href='/tag/old'>Old Boats</a></p>";
+    let origin = format!(
+        "<p>-<br>La noticia\n <a href='/boats'><em> Two boats </em> </a> fue publicada originalmente \
+         en <a href='/'> T </a> por <a href='/ana'> Ana </a> . </p>"
+    );
     for end in [
         tags,
-        origin,
+        &origin,
         &format!("{tags}{origin}"),
         &format!("{origin}{tags}"),
+        &format!("<p>The post {title} appeared first on {site}.</p>"),
+        &format!("<p>La entrada {title} se publicó primero en {site}.</p>"),
+        &format!("<p>O post {title} apareceu primeiro em {site}.</p>"),
+        &format!("<p>Seguir leyendo: {title}</p>"),
+        &format!("<p>{title}</p>"),
+        "<p><a href='/tags/sea'>#sea</a> <a href='/tags/linux'>#linux</a></p>",
+        "<p><a href='/blog/etiquetas/sea/'>sea</a> · <a href='/category/linux'>Linux</a></p>",
     ] {
         assert_eq!(text_with_end(end), "They sailed.", "{end}");
     }
 }
 
+/// Losing a real sentence is worse than leaving junk.
 #[test]
 fn a_last_line_that_says_more_stays() {
+    let title = "<a href='/boats'>Two boats</a>";
+    let site = "<a href='/'>T</a>";
+    let sea = "<a href='/tag/sea'>sea</a>";
     for end in [
-        "<p>Tags: <a href='/t/sea'>sea</a>, <a href='/t/sun'>sun</a></p>",
-        "<p><a href='https://other.example/'>sea</a></p>",
-        "<p>We went to <a href='/t/sea'>sea</a> again</p>",
-        "<p>From <a href='https://other.example/boats'>Two boats</a></p>",
-        "<p><a href='/boats'>Another title</a></p>",
-        "<p>sea, old boats</p>",
+        // Corrections.
+        &format!("An earlier version of {title} said she resigned. She was dismissed."),
+        &format!("Una versión anterior de {title} decía que renunció. Fue despedida."),
+        &format!("Uma versão anterior de {title} dizia que ela saiu. Foi demitida."),
+        &format!("更正：{title}的早期版本有误，她是被解雇的。"),
+        &format!("Not {title}"),
+        // A sentence before a known line, or after it.
+        &format!("Two people died.<br>The post {title} appeared first on {site}"),
+        &format!("The post {title} appeared first on {site}.<br>Two people died."),
+        &format!("Two people died.<br>{title}"),
+        &format!("They won.<br>Tags: {sea}"),
+        &format!("The post {title} appeared first on {site} ❤"),
+        // Known lines with something else in their links.
+        &format!("The post {title} appeared first on <a href='/'>She was dismissed</a>."),
+        &format!("The post {title} appeared first on <a href='https://other.example/'>T</a>."),
+        &format!("The post <a href='/one'>Two boats</a> appeared first on {site}."),
+        &format!("The post <a href='/boats'>Three boats</a> appeared first on {site}."),
+        &format!(
+            "La noticia {title} fue publicada originalmente en {site} por <a href='/eva'>Eva</a>."
+        ),
+        // Parts of a series, and downloads.
+        &format!("Series: <a href='/one'>Part one</a>, {title}, <a href='/three'>Part three</a>"),
+        &format!("<a href='/one'>Part one</a>, {title}"),
+        "Download: <a href='/dl/linux'>Linux</a>, <a href='/dl/win'>Windows</a>",
+        "<a href='/dl/linux'>Linux</a>, <a href='/dl/win'>Windows</a>",
+        "Download: <a href='/tag/linux'>Linux</a>",
+        // Sentences in languages without spaces.
+        "彼らは昨日<a href='/tag/海'>海</a>で亡くなった。",
+        "他们昨天在<a href='/tag/海'>海</a>上遇难。",
+        "พวกเขาเสียชีวิตใน<a href='/tag/ทะเล'>ทะเล</a>เมื่อวาน",
+        // Not only tags of the article, or not at the address of a tag.
+        &format!("Tags: {sea}, <a href='/tag/sun'>sun</a>"),
+        &format!("We went to {sea} again"),
+        &format!("{sea}?"),
+        "<a href='https://other.example/tag/sea'>sea</a>",
+        "<a href='/tag/'>sea</a>",
+        "<a href='/boats/sea'>sea</a>",
+        "<a href='https://other.example/boats'>Two boats</a>",
+        "<a href='/boats'>Another title</a>",
+        "sea, old boats",
     ] {
-        assert_ne!(text_with_end(end), "They sailed.", "{end}");
+        let kept = text_with_end(&format!("<p>{end}</p>"));
+        let whole = rss_item(&description(&format!("<p>They sailed.</p><p>{end}</p>")));
+        assert_eq!(kept, plain_text(&whole.blocks), "{end}");
     }
     // It is all there is.
     let item = rss_item(&format!(
@@ -409,6 +474,20 @@ fn a_last_line_that_says_more_stays() {
         description("<p><a href='/boats'>Two boats</a></p>")
     ));
     assert_eq!(plain_text(&item.blocks), "Two boats");
+}
+
+#[test]
+fn a_last_line_that_is_left_out_still_tells_items_apart() {
+    let item = |tag: &str| {
+        let text = format!("<p>They sailed.</p><p><a href='/tag/{tag}'>{tag}</a></p>");
+        format!(
+            "<item><guid>https://site.example/1</guid><category>{tag}</category>{}</item>",
+            description(&text)
+        )
+    };
+    let items = parse(&rss(&(item("sea") + &item("sun")))).unwrap().items;
+    assert_eq!(items[0].blocks, items[1].blocks);
+    assert_ne!(items[0].key, items[1].key);
 }
 
 #[test]

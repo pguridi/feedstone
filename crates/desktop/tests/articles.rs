@@ -232,28 +232,39 @@ fn whole_text() -> String {
 /// A whole text whose feed left out a picture.
 fn without_picture() -> String {
     let text = whole_text();
-    format!("{text}</p><!-- unsupported block: image --><p>")
+    format!("{text}</p><!-- unsupported block: image --><p>The end.")
+}
+
+/// Its page, which has the picture.
+fn page_with_picture() -> String {
+    let rest = format!(
+        "<p>{}</p><p>The end.</p><figure><img src=/lamp.png width=800 height=600></figure></article>",
+        whole_text()
+    );
+    page("spiral").replace("</article>", &rest)
+}
+
+fn images(view: &Value) -> usize {
+    view["images"].as_array().unwrap().len()
 }
 
 #[test]
 fn a_page_is_loaded_for_the_pictures_that_the_feed_left_out() {
     let (setup, article) = setup(&without_picture());
-    let picture =
-        "<p>The end.</p><figure><img src=/lamp.png width=800 height=600></figure></article>";
-    let text = whole_text();
-    let page = page("spiral").replace("</article>", &format!("<p>{text}</p>{picture}"));
-    setup.serve("/post", html(&page));
+    setup.serve("/post", html(&page_with_picture()));
     let before = setup.changes();
     let view = open(&setup, &article);
     assert!(has(&view, "Every evening"));
-    assert_eq!(
-        (&view["isExcerpt"], &view["images"]),
-        (&json!(false), &json!([]))
-    );
+    assert_eq!((&view["isExcerpt"], images(&view)), (&json!(false), 0));
     until("the page arrives", || setup.changes() > before);
-    let view = open(&setup, &article);
-    assert_eq!(view["images"].as_array().unwrap().len(), 1);
-    assert_eq!(setup.hits("/post"), 1);
+    // Once it is there, nothing loads it again or tells the UI of changes without end.
+    let before = setup.changes();
+    for _ in 0..3 {
+        assert_eq!(images(&open(&setup, &article)), 1);
+        assert_eq!(images(&look_again(&setup, &article)), 1);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!((setup.changes(), setup.hits("/post")), (before, 1));
 }
 
 #[test]
@@ -269,4 +280,22 @@ fn a_whole_text_does_not_complain_when_its_pictures_cannot_be_loaded() {
         (&json!(false), &json!(null))
     );
     assert_eq!(setup.hits("/post"), 1);
+}
+
+#[test]
+fn a_corrected_text_is_shown_and_a_page_that_fails_to_follow_is_told() {
+    let (setup, article) = setup(&without_picture());
+    setup.serve("/post", html(&page_with_picture()));
+    open_and_wait(&setup, &article);
+    assert_eq!(images(&look_again(&setup, &article)), 1);
+
+    let text = without_picture() + " It was corrected.";
+    let link = setup.url("/post?token=secret");
+    setup.serve("/feed", xml(&rss("Pier", &item("Light", &link, &text))));
+    setup.serve("/post", ResponseTemplate::new(503));
+    setup.call("refresh", json!({})).unwrap();
+    open_and_wait(&setup, &article);
+    let view = look_again(&setup, &article);
+    assert!(has(&view, "It was corrected."));
+    assert_eq!((&view["pageError"], images(&view)), (&json!("server"), 0));
 }

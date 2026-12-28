@@ -213,8 +213,7 @@ impl Channel<'_> {
         };
         let mut extent = item_text.extent();
         let raw_tags: Vec<_> = entry.categories.into_iter().map(|tag| tag.term).collect();
-        let title = metadata.title.as_ref().map(|title| title.value.as_str());
-        if drop_repeats(&mut blocks, title, link.as_ref(), &raw_tags) {
+        if drop_repeats(&mut blocks, &metadata, link.as_ref(), &raw_tags) {
             metadata.word_count = count_words(&plain_text(&blocks));
         }
         if fit(&mut blocks, room, FOR_TEXT) {
