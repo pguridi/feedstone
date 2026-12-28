@@ -34,6 +34,7 @@ use crate::{
     login::Login,
     podcasts,
     refresh::Clicks,
+    replace::Looks,
     updates::UpdateOptions,
     view::{Addresses, discussion, original},
     window,
@@ -198,6 +199,7 @@ pub struct Backend {
     removed: Mutex<HashMap<Uuid, RemovedFolder>>,
     changed: Box<dyn Fn() + Send + Sync>,
     pub(crate) clicks: Mutex<Clicks>,
+    pub(crate) looks: Looks,
     /// Why the page of an article could not be loaded, or `None` while it loads. Without the pages
     /// that arrived.
     pages: Mutex<HashMap<Uuid, Option<PageError>>>,
@@ -228,6 +230,7 @@ impl Backend {
             removed: Mutex::default(),
             changed,
             clicks: Mutex::new(Clicks::new(refresh_wait)),
+            looks: Looks::default(),
             pages: Mutex::default(),
         }
     }

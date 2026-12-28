@@ -43,7 +43,7 @@ pub(super) struct Subscriber<'a> {
 }
 
 /// Why an address gave no feed, and what it gave instead.
-type NoFeed = (PipelineError, Option<Arc<Response>>);
+pub(super) type NoFeed = (PipelineError, Option<Arc<Response>>);
 
 impl<'a> Subscriber<'a> {
     pub(super) fn new(

@@ -57,6 +57,8 @@ export function useHomeCommands(
   const hasList = view !== null;
   /** The folder or feed whose list is shown. */
   const openList = typeof view === "object" ? view : null;
+  /** Going back from it leads to Home. */
+  const isBelowHome = openList !== null || screen === "discover";
   const target = hasList ? selection.current : null;
   const isOpen = selection.openId !== null;
 
@@ -134,10 +136,10 @@ export function useHomeCommands(
     previous: { enabled: hasList && selection.canMove(-1), run: () => selection.move(-1) },
     open: { enabled: target !== null, run: () => target && selection.open(target.id) },
     back: {
-      enabled: isOpen || openList !== null || view === "search",
+      enabled: isOpen || isBelowHome || view === "search",
       run: () => {
         if (isOpen) selection.close();
-        else if (openList) home.run();
+        else if (isBelowHome) home.run();
         else selection.close("field");
       },
     },
@@ -167,6 +169,7 @@ export function useHomeCommands(
     home,
     saved: go("saved"),
     search: go("search"),
+    discover: go("discover"),
     feeds: go("feeds"),
     settings,
     check_updates: {

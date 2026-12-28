@@ -1,7 +1,9 @@
 //! Checks the feeds of the catalogue, with the fetcher and the readers of the app.
 //!
 //! - `cargo run -p feedstone-core --example catalogue -- check [OPTIONS]`: asks each feed, and says
-//!   which died, moved or stopped.
+//!   which died, moved or stopped. Then it asks each site which feed it names, and says where that is
+//!   none of the catalogue: whoever pastes the address of the site gets that one. Unless too many failed, it writes the day to `checked.txt`: the app
+//!   then shows again what had stopped there before.
 //!   - `--report FILE`: writes that as Markdown.
 //!   - `--history FILE`: remembers on which days a feed failed. Needed for the next one.
 //!   - `--remove-after DAYS`: takes a feed out of the catalogue once it failed on so many different
@@ -16,15 +18,15 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::error::Error;
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use feedstone_core::blocks::plain_text;
-use feedstone_core::catalogue::{CatalogueFeed, Rhythm, TextLength, feeds};
+use feedstone_core::catalogue::{CatalogueFeed, Rhythm, TextLength, at_address, feeds};
 use feedstone_core::extract::choose::{Mode, extract};
 use feedstone_core::fetch::{FetchError, Fetcher, Request, Response};
-use feedstone_core::sources::{ParsedFeed, ParsedItem, Sources, discover};
+use feedstone_core::sources::{ParsedFeed, ParsedItem, Sources, declared, discover};
 use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
 use tokio::sync::Semaphore;
@@ -32,6 +34,7 @@ use tokio::task::JoinSet;
 use url::Url;
 
 const CATALOGUE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/starter/catalogue.json");
+const CHECKED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/starter/checked.txt");
 /// How many hosts are asked at the same time.
 const AT_ONCE: usize = 32;
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -315,7 +318,10 @@ async fn check(options: Options) -> Result<(), Failure> {
         std::fs::write(file, serde_json::to_string_pretty(&history)? + "\n")?;
     }
 
-    let report = report(&checked, &removed, &today, counts);
+    note_day(Path::new(CHECKED), &today, counts)?;
+
+    let mut report = report(&checked, &removed, &today, counts);
+    report += &report_sites(&ask_sites().await);
     match options.report {
         Some(file) => std::fs::write(file, report)?,
         None => println!("{report}"),
@@ -328,6 +334,61 @@ async fn check(options: Options) -> Result<(), Failure> {
     );
     if !counts {
         return Err("more than a quarter of the feeds failed".into());
+    }
+    Ok(())
+}
+
+/// What a site names as its feed: nothing when it could not be asked.
+type Named = Option<Vec<Url>>;
+
+/// Asks each site of the catalogue once.
+async fn ask_sites() -> Vec<(Url, Named)> {
+    let sites: BTreeSet<_> = feeds().iter().map(|feed| feed.site.clone()).collect();
+    for_each_host(
+        sites.into_iter().collect(),
+        |site| site,
+        |fetcher, site| async move {
+            let named = named_by(&fetcher, site.clone()).await.ok();
+            (site, named)
+        },
+    )
+    .await
+}
+
+async fn named_by(fetcher: &Fetcher, site: Url) -> Result<Vec<Url>, Problem> {
+    let page = get(fetcher, page_request(site)).await?;
+    let named = tokio::task::spawn_blocking(move || declared(&page.body, &page.final_url));
+    Ok(named.await.map_err(|_| "it broke the parser".to_owned())?)
+}
+
+/// The feed that a site names first, when the catalogue does not have it.
+fn unknown_feed(named: &Named) -> Option<&Url> {
+    let first = named.as_ref()?.first()?;
+    at_address(first).is_none().then_some(first)
+}
+
+fn report_sites(sites: &[(Url, Named)]) -> String {
+    let others: Vec<_> = sites
+        .iter()
+        .filter_map(|(site, named)| Some((site, unknown_feed(named)?)))
+        .collect();
+    let mut text = format!("\n## Sites that name another feed: {}\n\n", others.len());
+    for (site, feed) in others {
+        let _ = writeln!(text, "- <{site}>: <{feed}>");
+    }
+    let unread = sites.iter().filter(|(_, named)| named.is_none()).count();
+    let _ = writeln!(
+        text,
+        "\n{unread} of {} sites could not be read.",
+        sites.len()
+    );
+    text
+}
+
+/// Remembers the day of a check, unless it says more about our network than about the feeds.
+fn note_day(file: &Path, today: &str, counts: bool) -> std::io::Result<()> {
+    if counts {
+        std::fs::write(file, format!("{today}\n"))?;
     }
     Ok(())
 }
@@ -575,14 +636,17 @@ async fn find(fetcher: &Fetcher, link: Url) -> Result<(Url, Reading), Problem> {
     Err(error)
 }
 
-async fn words_of_page(fetcher: &Fetcher, url: Url) -> Result<usize, String> {
-    let request = Request {
+fn page_request(url: Url) -> Request {
+    Request {
         url,
         max_bytes: MAX_PAGE_BYTES,
         etag: None,
         last_modified: None,
-    };
-    let page = get(fetcher, request)
+    }
+}
+
+async fn words_of_page(fetcher: &Fetcher, url: Url) -> Result<usize, String> {
+    let page = get(fetcher, page_request(url))
         .await
         .map_err(|error| error.to_string())?;
     let found =
@@ -766,6 +830,50 @@ mod tests {
         for text in [feeds.clone(), feeds.replace('\n', "\r\n")] {
             assert_eq!(without(&text, &ids(&[])).unwrap(), feeds);
         }
+    }
+
+    #[test]
+    fn only_a_check_that_counts_is_noted() {
+        let file = std::env::temp_dir().join(format!("feedstone-checked-{}", std::process::id()));
+        std::fs::write(&file, "2026-12-01\n").unwrap();
+        note_day(&file, "2026-12-08", false).unwrap();
+        let after_a_bad_day = std::fs::read_to_string(&file).unwrap();
+        note_day(&file, "2026-12-15", true).unwrap();
+        let after_a_good_day = std::fs::read_to_string(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(after_a_bad_day, "2026-12-01\n");
+        assert_eq!(after_a_good_day, "2026-12-15\n");
+    }
+
+    #[test]
+    fn a_site_that_names_another_feed_is_reported() {
+        let url = |link: &str| link.parse::<Url>().unwrap();
+        let page = |links: &[&str]| {
+            let tag = |link: &&str| {
+                format!("<link rel=alternate type=\"application/rss+xml\" href=\"{link}\">")
+            };
+            let html: String = links.iter().map(tag).collect();
+            Some(declared(&html, &url("https://lwn.net/")))
+        };
+        let known = "http://www.lwn.net/headlines/rss/";
+        for (named, expected) in [
+            (page(&[known, "/other"]), None),
+            (page(&["/other", known]), Some("https://lwn.net/other")),
+            // Nothing is guessed, and only web addresses count.
+            (page(&[]), None),
+            (page(&["javascript:alert(1)", "file:///etc/passwd"]), None),
+            (None, None),
+        ] {
+            assert_eq!(unknown_feed(&named).map(Url::as_str), expected);
+        }
+        let sites = [
+            (url("https://lwn.net/"), page(&["/other"])),
+            (url("https://one.example/"), None),
+        ];
+        let report = report_sites(&sites);
+        assert!(report.contains("name another feed: 1\n"), "{report}");
+        assert!(report.contains("- <https://lwn.net/>: <https://lwn.net/other>"));
+        assert!(report.contains("1 of 2 sites could not be read."));
     }
 
     #[test]

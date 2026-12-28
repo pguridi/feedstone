@@ -146,6 +146,7 @@
       "home": "Ir a Inicio",
       "saved": "Ir a Guardados",
       "search": "Buscar",
+      "discover": "Ir a Descubrir",
       "feeds": "Ir a Fuentes",
       "settings": "Ir a Ajustes",
       "check_updates": "Buscar actualizaciones"
@@ -442,6 +443,58 @@
       "empty": "Ninguna carpeta coincide",
       "top": "Nivel superior"
     }
+  },
+  "discover": {
+    "title": "Descubrir",
+    "text": "Fuentes elegidas para feedstone. Explorar aquí no consulta ningún sitio ni le cuenta nada a nadie.",
+    "search": "Buscar por nombre, sitio o tema",
+    "loading": "Cargando el catálogo",
+    "load_failed": "No se pudo cargar el catálogo. Reintenta, o sal de feedstone y vuelve a abrirlo.",
+    "languages": {
+      "title": "Idiomas",
+      "en": "Inglés",
+      "es": "Español",
+      "pt": "Portugués"
+    },
+    "topics": "Temas",
+    "for_you": "Para ti",
+    "all": "Todas",
+    "feeds_one": "{{count, number}} fuente",
+    "feeds_many": "{{count, number}} fuentes",
+    "feeds_other": "{{count, number}} fuentes",
+    "results": "Resultados",
+    "suggestions": "Sugerencias",
+    "suggestions_note": "calculadas en esta computadora",
+    "because": "Porque sigues {{first}}",
+    "because_both": "Porque sigues {{first}} y {{second}}",
+    "follow": "Seguir",
+    "following": "Siguiendo",
+    "follow_named": "Seguir {{title}}",
+    "unfollow_named": "Dejar de seguir {{title}}",
+    "latest": "Últimos artículos",
+    "asking": "Consultando la fuente de {{host}}",
+    "asked": "feedstone se los pidió a la fuente de {{host}}. No se guardó nada.",
+    "asked_none": "feedstone consultó la fuente de {{host}}. Ahora mismo no tiene artículos.",
+    "look_errors": {
+      "network": "No se pudo llegar a la fuente de {{host}}. Revisa tu conexión a internet y vuelve a intentarlo.",
+      "timeout": "No llegó a tiempo ninguna respuesta de la fuente de {{host}}. Vuelve a intentarlo más tarde.",
+      "refused": "La fuente de {{host}} no deja entrar a feedstone en este momento. Vuelve a intentarlo más tarde.",
+      "server": "La fuente de {{host}} tiene un problema propio. Vuelve a intentarlo más tarde.",
+      "unexpected": "La fuente de {{host}} no respondió como se esperaba.",
+      "own": "No se pudieron cargar los últimos artículos. Reintenta, o sal de feedstone y vuelve a abrirlo."
+    },
+    "none": "No se encontró ninguna fuente. Prueba con otra palabra.",
+    "more_in_other_languages": "Hay más en otros idiomas.",
+    "rhythm": {
+      "many_daily": "Varias veces al día",
+      "daily": "Más o menos una vez al día",
+      "weekly": "Más o menos una vez por semana",
+      "monthly": "Más o menos una vez al mes",
+      "rarely": "Algunas veces al año"
+    },
+    "whole": "Texto completo",
+    "excerpts": "Extractos",
+    "podcast": "Podcast"
   },
   "starter": {
     "title": "O empieza con lo que te gusta leer",

@@ -94,6 +94,19 @@ pub enum ReadingLanguage {
     Pt,
 }
 
+impl ReadingLanguage {
+    /// The one of a language tag such as `es` or `pt-BR`.
+    pub fn of(tag: &str) -> Option<ReadingLanguage> {
+        let language = tag.split(['-', '_']).next()?;
+        match language.to_ascii_lowercase().as_str() {
+            "en" => Some(ReadingLanguage::En),
+            "es" => Some(ReadingLanguage::Es),
+            "pt" => Some(ReadingLanguage::Pt),
+            _ => None,
+        }
+    }
+}
+
 /// How often to check a feed for new articles. Stored under these names, in the settings and for a
 /// feed. An unknown name counts as not chosen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
