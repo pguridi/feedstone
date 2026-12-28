@@ -15,7 +15,7 @@ use url::Url;
 use uuid::Uuid;
 
 use super::pace::Host;
-use super::stopped::{Sign, next_try, sign_of};
+use super::stopped::{Sign, forget_try, next_try, reason, sign_of};
 use super::subscribe::Subscriber;
 use super::{
     Asker, MAX_WAIT, Pace, PipelineError, Turn, after, blocking, fetcher_for, has_come,
@@ -192,6 +192,29 @@ impl Kind {
     }
 }
 
+/// Why a feed is asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Errand {
+    /// It is its turn.
+    Turn,
+    /// To find out whether this computer is offline.
+    Probe,
+    /// To find out whether others fail by themselves: see `Refresher::find_witness`.
+    Witness,
+}
+
+impl Errand {
+    /// Whether a failure is one of the feed. Behind the login page of a hotel each feed that is asked out
+    /// of turn would look like a dead one. A probe without an answer is forgiven with the others.
+    fn may_fail(self, reached: bool) -> bool {
+        match self {
+            Errand::Turn => true,
+            Errand::Probe => !reached,
+            Errand::Witness => false,
+        }
+    }
+}
+
 /// What is left to ask.
 #[derive(Default)]
 struct Left {
@@ -222,6 +245,7 @@ impl Left {
 /// A feed that stands in line or is asked.
 struct UnderWay {
     next: Next,
+    errand: Errand,
     host: Host,
     asked: Asked,
 }
@@ -286,9 +310,15 @@ impl Asking {
             // A panic stops no other feed.
             Some(Err(error)) => (error.id(), None),
         };
-        let Some(UnderWay { next, host, asked }) = self.feeds.remove(&id) else {
+        let Some(under_way) = self.feeds.remove(&id) else {
             return Ok(None);
         };
+        let UnderWay {
+            next,
+            errand,
+            host,
+            asked,
+        } = under_way;
         let (feed, start) = (next.feed.id, asked.at);
         if matches!(outcome, None | Some(Outcome::Asked(_))) {
             asks.last.insert(feed, asked);
@@ -305,7 +335,9 @@ impl Asking {
                         asks.worked.insert(host, worked);
                     }
                     Err(error) => {
-                        if let Some(sign) = sign_of(error) {
+                        if errand.may_fail(reached)
+                            && let Some(sign) = sign_of(error)
+                        {
                             self.signs.insert(feed, (host, sign));
                         }
                     }
@@ -474,13 +506,18 @@ impl Refresher {
             }
         }
         let is_any = asks.last.values().any(|last| last.at >= asked);
+        // How many more feeds may be asked for a witness.
+        let mut tries = PROBES;
         if !unreached.is_empty() {
             let now = Timestamp::now();
             is_online |= asks.reached.is_some_and(|time| is_recent(time, now, AGAIN));
             if !is_online {
                 if let Some(probes) = blocking(|| self.probes(asked, &asks))? {
+                    let is_at_home = self.store.homes()?;
+                    let outside = probes.iter().filter(|next| !is_at_home(&next.feed.url));
+                    tries = tries.saturating_sub(outside.count());
                     for next in probes {
-                        self.start(next, &mut asks, &mut asking, run, false);
+                        self.start(next, &mut asks, &mut asking, run, Errand::Probe);
                     }
                     let mut probed = Vec::new();
                     while !asking.feeds.is_empty() {
@@ -509,7 +546,7 @@ impl Refresher {
         }
         blocking(|| self.count(&mut asking.signs, &asks, Timestamp::now()));
         if is_online {
-            self.find_witness(run, &mut left, &mut asks, &mut asking, &mut teller)
+            self.find_witness(tries, run, &mut left, &mut asks, &mut asking, &mut teller)
                 .await?;
         }
         let is_offline = !is_online && !unreached.is_empty();
@@ -546,17 +583,18 @@ impl Refresher {
         });
     }
 
-    /// Asks up to three feeds that worked before, one after the other, while a failure would add a day and
+    /// Asks up to `tries` feeds that worked before, one after the other, while a failure would add a day and
     /// has no witness. Otherwise a dead feed that is never due together with another one would never stop.
     async fn find_witness(
         &self,
+        tries: usize,
         run: Run,
         left: &mut Left,
         asks: &mut Asks,
         asking: &mut Asking,
         teller: &mut Teller<impl Fn()>,
     ) -> Result<(), StoreError> {
-        for _ in 0..PROBES {
+        for _ in 0..tries {
             // Whoever waits for the turn asks others, which may be witnesses.
             if !run.is_next(&self.requested.borrow()) {
                 break;
@@ -564,18 +602,15 @@ impl Refresher {
             let Some(next) = blocking(|| self.witness(run.asked, asks, &asking.signs))? else {
                 break;
             };
-            self.start(next, asks, asking, run, false);
-            if let Some(ended) = asking.ended(left, asks, teller).await?
-                && !ended.reached
-            {
-                blocking(|| self.settle(ended.feed, ended.start, true, asks));
-            }
+            self.start(next, asks, asking, run, Errand::Witness);
+            asking.ended(left, asks, teller).await?;
             blocking(|| self.count(&mut asking.signs, asks, Timestamp::now()));
         }
         Ok(())
     }
 
-    /// A feed to ask for one of these that failed.
+    /// A feed to ask for one of these that failed: the one that was asked longest ago, so that it is not
+    /// always the same.
     fn witness(
         &self,
         asked: Instant,
@@ -597,14 +632,15 @@ impl Refresher {
             return Ok(None);
         }
         let is_at_home = self.store.homes()?;
-        let mut others = self.spare(asked, asks)?.filter(|(feed, state)| {
+        let others = self.spare(asked, asks)?.filter(|(feed, state)| {
             let is_other = |host: Host| hosts.iter().any(|dead| **dead != host);
             has_worked(state)
                 && is_other(Host::of(&feed.url))
                 && !is_at_home(&feed.url)
                 && self.is_free(feed, state, now, None)
         });
-        Ok(others.next().map(Next::again))
+        let last = |(feed, _): &(Feed, _)| asks.last.get(&feed.id).map(|last| last.at);
+        Ok(others.min_by_key(last).map(Next::again))
     }
 
     /// Plans the next try soon for a feed that was not reached, if the network may be the reason.
@@ -650,7 +686,7 @@ impl Refresher {
             while !asking.is_full(kind)
                 && let Some(next) = self.pick(left.of(kind), asking, run)
             {
-                self.start(next, asks, asking, run, true);
+                self.start(next, asks, asking, run, Errand::Turn);
             }
         }
     }
@@ -777,9 +813,9 @@ impl Refresher {
         !is_paused(state, now) && !self.pace.is_paused(&feed.url, clicked)
     }
 
-    /// Lets a feed stand in line, and asks it when it has its turn. With `gives_way` it leaves
-    /// the line when somebody else goes before its refresh.
-    fn start(&self, next: Next, asks: &mut Asks, asking: &mut Asking, run: Run, gives_way: bool) {
+    /// Lets a feed stand in line, and asks it when it has its turn. One that is due leaves the line when
+    /// somebody else goes before its refresh.
+    fn start(&self, next: Next, asks: &mut Asks, asking: &mut Asking, run: Run, errand: Errand) {
         let feed = next.feed.id;
         let asked = Asked {
             at: Instant::now(),
@@ -801,7 +837,7 @@ impl Refresher {
         let task = asking.tasks.spawn(async move {
             let turn = tokio::select! {
                 biased;
-                _ = requested.wait_for(|requested| !run.is_next(requested)), if gives_way => {
+                _ = requested.wait_for(|requested| !run.is_next(requested)), if errand == Errand::Turn => {
                     return Outcome::NotAsked;
                 }
                 turn = pace.start(place) => turn,
@@ -815,6 +851,7 @@ impl Refresher {
             let asker = Asker {
                 in_refresh: true,
                 clicked: run.clicked(),
+                errand,
                 ..Asker::new(&fetcher, &sources, &pace, &store)
             };
             // The store keeps the error.
@@ -826,6 +863,7 @@ impl Refresher {
         let under_way = UnderWay {
             host: Host::of(&next.feed.url),
             next,
+            errand,
             asked,
         };
         asking.feeds.insert(task.id(), under_way);
@@ -957,11 +995,22 @@ impl Asker<'_> {
             Err(error) => Err(error.into()),
         };
         // A click without a network must not hide why the feed stopped, nor put off its next try.
-        let is_kept = self.retry.is_some() && !was_reached(&refreshed);
+        let reached = was_reached(&refreshed);
+        let is_kept = self.retry.is_some() && !reached;
         if let Err(error) = &refreshed
             && !is_kept
         {
-            s.fail_fetch(feed, &state, |now| failed(now, error, asked))?;
+            if self.errand.may_fail(reached) {
+                s.fail_fetch(feed, &state, |now| failed(now, error, asked))?;
+            } else if let Some(pause) = asked {
+                let paused_until = Some(after(pause, MAX_WAIT));
+                s.change_fetch(feed, |state| {
+                    Some(FetchState {
+                        paused_until,
+                        ..state
+                    })
+                })?;
+            }
         }
         refreshed.map(Some)
     }
@@ -984,8 +1033,9 @@ impl Asker<'_> {
             return save_feed(feed, started, parsed, &answer, self.store);
         }
         // That one may have stopped. By now it has the entries of both. When the user has just followed the
-        // address that leads there, that is the answer already.
-        let is_new = started.interval.is_none() && started.stopped_at.is_none();
+        // address that leads there, that is the answer already. One that never worked and stopped itself got
+        // the question above.
+        let is_new = started.interval.is_none();
         let started = self.store.fetch_state(settled)?;
         if !is_new && let Err(error) = self.check_known(settled, &started, &parsed) {
             let end = |now| failed(now, &error, None);
@@ -1076,9 +1126,10 @@ fn is_unreached(error: Option<FeedError>) -> bool {
 /// Takes back the failure that `refresh` has just stored for a feed that was not reached, because no
 /// other feed was either: this computer is offline. The error stays, and the feed is due again soon.
 pub fn forgive_failure(feed: Uuid, s: &Store) -> Result<(), StoreError> {
-    s.change_fetch(feed, |state| {
+    s.change_fetch(feed, |mut state| {
         // Without an error the user has followed it again since then.
         state.last_error?;
+        forget_try(&mut state, Timestamp::now());
         Some(FetchState {
             failures: state.failures.saturating_sub(1),
             next_at: Some(after(OFFLINE_WAIT, MAX_WAIT)),
@@ -1209,7 +1260,7 @@ fn failed(mut state: FetchState, error: &PipelineError, asked: Option<Duration>)
     };
     FetchState {
         failures: state.failures.saturating_add(1),
-        last_error: Some(error.into()),
+        last_error: Some(reason(&state, error)),
         next_at: Some(after(
             wait.max(asked.unwrap_or_default()),
             longest_wait(&state),
@@ -1319,6 +1370,73 @@ mod tests {
             let state = store.fetch_state(feed).unwrap();
             assert_eq!(state.failing.days, days, "{name} {minutes}");
         }
+        drop((refresher, store));
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[tokio::test]
+    async fn the_witness_is_the_feed_that_was_asked_longest_ago() {
+        let (refresher, folder) = refresher();
+        let store = refresher.store.clone();
+        let add = |link: &str, state: FetchState| {
+            let link: Url = link.parse().unwrap();
+            let feed = store.add_feed(&link, "", None).unwrap();
+            store.set_fetch_state(feed, &state).unwrap();
+            (feed, link)
+        };
+        let good = FetchState {
+            next_at: Some(after(OFFLINE_WAIT, MAX_WAIT)),
+            interval: Some(NOT_MEASURED),
+            ..FetchState::default()
+        };
+        let failed = FetchState {
+            failures: 1,
+            last_error: Some(FeedError::NotFound),
+            ..good.clone()
+        };
+        let paused = FetchState {
+            paused_until: good.next_at,
+            ..good.clone()
+        };
+        let new = FetchState::default();
+        let (dead, link) = add("https://dead.example/", failed.clone());
+        // None of these may be asked.
+        add("https://dead.example/other", good.clone());
+        add("http://192.168.0.7/feed", good.clone());
+        add("https://paused.example/", paused);
+        add("https://failed.example/", failed);
+        add("https://new.example/", new);
+        let (_, wants_pause) = add("https://busy.example/", good.clone());
+        let pause = Response {
+            body: String::new(),
+            final_url: wants_pause.clone(),
+            status: 429,
+            content_type: None,
+            etag: None,
+            last_modified: None,
+            retry_after: Some(OFFLINE_WAIT),
+        };
+        refresher.pace.heard(&wants_pause, &pause, Instant::now());
+        let (a, _) = add("https://a.example/", good.clone());
+        let (b, _) = add("https://b.example/", good.clone());
+        let (c, _) = add("https://c.example/", good);
+
+        let start = Instant::now();
+        let later = |seconds| start + Duration::from_secs(seconds);
+        let mut asks = Asks::default();
+        let mut ask = |feed, at| {
+            asks.last.insert(feed, Asked { at, time: None });
+            let signs = HashMap::from([(dead, (Host::of(&link), Sign::Failed))]);
+            let next = refresher.witness(later(100), &asks, &signs).unwrap();
+            next.map(|next| next.feed.id)
+        };
+        assert_eq!(ask(a, later(30)), Some(b), "never asked");
+        assert_eq!(ask(b, later(10)), Some(c));
+        assert_eq!(ask(c, later(20)), Some(b));
+        // By this refresh.
+        assert_eq!(ask(b, later(101)), Some(c));
+        assert_eq!(ask(c, later(102)), Some(a));
+        assert_eq!(ask(a, later(103)), None);
         drop((refresher, store));
         let _ = std::fs::remove_dir_all(folder);
     }

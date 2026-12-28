@@ -10,9 +10,9 @@ use super::{Asker, PipelineError, Refresher};
 use crate::fetch::FetchError;
 use crate::sources::SourceError;
 pub use crate::store::Sign;
-use crate::store::{FetchState, MONTH, StoreError};
+use crate::store::{FeedError, FetchState, MONTH, StoreError};
 
-const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+const DAY: SignedDuration = SignedDuration::from_hours(24);
 /// For how long a stopped feed is asked each day: see `next_try`. Less than three days, because each try is
 /// a little later than a day after the last.
 const TRIES: SignedDuration = SignedDuration::from_hours(3 * 24 - 1);
@@ -43,25 +43,53 @@ pub fn sign_of(error: &PipelineError) -> Option<Sign> {
     }
 }
 
+/// Whether a failure may be only of this moment, or of the network of the user, so that it says little about
+/// the feed: a server with trouble, a login page, or an ad blocker.
+fn says_little(error: &PipelineError) -> bool {
+    matches!(
+        error,
+        PipelineError::Fetch(
+            FetchError::Status(429 | 500..=599)
+                | FetchError::Network
+                | FetchError::Timeout
+                | FetchError::BlockedAddress
+        ) | PipelineError::Source(SourceError::NotAFeed)
+    )
+}
+
 /// When a stopped feed is asked again after a failure: in a month, or the next day when the answer says
 /// little about the feed. That is on three days at most, and then it waits for its month again. Meanwhile
 /// `Failing::counted_at`, which no day needs any more, has the first of these tries.
 pub(super) fn next_try(state: &mut FetchState, error: &PipelineError, now: Timestamp) -> Duration {
-    let says_little = matches!(
-        error,
-        PipelineError::Fetch(FetchError::Status(429) | FetchError::Network | FetchError::Timeout)
-            | PipelineError::Source(SourceError::NotAFeed)
-    );
-    if says_little {
+    if says_little(error) {
         let first = state.failing.last_counted(now);
         let first = first.filter(|first| now.duration_since(*first) < MONTH / 2);
         let first = first.unwrap_or(now);
         state.failing.counted_at = Some(first);
         if now.duration_since(first) < TRIES {
-            return DAY;
+            return DAY.unsigned_abs();
         }
     }
     MONTH.unsigned_abs()
+}
+
+/// Takes back the start of the daily tries, if it was the failure that is taken back now. They are a day
+/// apart, so an earlier start is from another one.
+pub(super) fn forget_try(state: &mut FetchState, now: Timestamp) {
+    let first = state.failing.last_counted(now);
+    if state.stopped_at.is_some() && first.is_some_and(|first| now.duration_since(first) < DAY) {
+        state.failing.counted_at = None;
+    }
+}
+
+/// Why a feed is shown to fail. Whether a stopped one is another feed by now stays the question, until an
+/// answer says more.
+pub(super) fn reason(state: &FetchState, error: &PipelineError) -> FeedError {
+    let is_asked = state.stopped_at.is_some() && state.last_error == Some(FeedError::OtherFeed);
+    match is_asked && says_little(error) {
+        true => FeedError::OtherFeed,
+        false => error.into(),
+    }
 }
 
 impl Refresher {

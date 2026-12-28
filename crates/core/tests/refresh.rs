@@ -4023,10 +4023,10 @@ async fn a_stopped_feed_that_leads_to_another_one_still_gets_the_question() {
 }
 
 /// A WordPress counts its posts from 1 on, and their numbers are the IDs.
-fn wordpress(posts: std::ops::Range<u32>, name: &str, link: Option<&str>, days: i64) -> String {
+fn wordpress(posts: std::ops::Range<u32>, name: &str, link: Option<&str>, at: Timestamp) -> String {
     let posts = posts.map(|n| {
         let id = format!("https://blog.example/?p={n}");
-        let date = common::days_ago(days).strftime("%a, %d %b %Y %H:%M:%S +0000");
+        let date = at.strftime("%a, %d %b %Y %H:%M:%S +0000");
         let more = match link {
             Some("id") => format!("<link>{id}</link><pubDate>{date}</pubDate>"),
             Some(path) => {
@@ -4054,11 +4054,13 @@ async fn a_new_blog_with_the_numbers_of_the_old_one_is_another_feed() {
         let mut world = World::new();
         let is_sold = Arc::new(AtomicBool::new(false));
         let sold = is_sold.clone();
+        // Once, because each answer has to give the same dates.
+        let (then, now) = (common::days_ago(90), common::days_ago(1));
         let blog = world
             .public("blog.example", move |_| {
                 ok(&match sold.load(Ordering::SeqCst) {
-                    false => wordpress(31..41, "Tea", before, 90),
-                    true => wordpress(36..46, "Casino", after, 1),
+                    false => wordpress(31..41, "Tea", before, then),
+                    true => wordpress(36..46, "Casino", after, now),
                 })
             })
             .await;
@@ -4173,26 +4175,137 @@ async fn a_dead_feed_that_is_due_alone_finds_a_witness() {
     assert_eq!(world.hits("dead.example"), 7);
 }
 
-/// A login page answers each of them.
+/// In a hotel. Good feeds must not look like failing ones, nor look for witnesses themselves.
 #[tokio::test(flavor = "multi_thread")]
-async fn at_most_three_feeds_are_asked_for_a_witness() {
-    let mut world = World::new();
-    let page = |_: &str| login_page();
-    let dead = world.public("dead.example", |_| status(404)).await;
-    let hosts = [
-        "a.example",
-        "b.example",
-        "c.example",
-        "d.example",
-        "e.example",
-    ];
-    for host in hosts {
-        let feed = world.public(host, page).await;
-        plan(&world, feed, 600);
+async fn a_feed_that_is_asked_as_a_witness_never_fails() {
+    // The dead one gets the page of the hotel, or no answer at all.
+    for is_silent in [false, true] {
+        let mut world = World::new();
+        let is_home = Arc::new(AtomicBool::new(false));
+        let page = move |_: &str| match is_silent {
+            true => broken(),
+            false => login_page(),
+        };
+        let dead = world.public("dead.example", page).await;
+        let hosts = [
+            "a.example",
+            "b.example",
+            "c.example",
+            "d.example",
+            "e.example",
+        ];
+        let mut good = vec![];
+        for host in hosts {
+            let is_home = is_home.clone();
+            let answer = move |_: &str| match is_home.load(Ordering::SeqCst) {
+                true => ok(&rss(&["News"])),
+                false => login_page(),
+            };
+            let feed = world.public(host, answer).await;
+            plan(&world, feed, 20);
+            good.push(feed);
+        }
+        let states =
+            |world: &World| -> Vec<_> { good.iter().map(|feed| world.state(*feed)).collect() };
+        let before = states(&world);
+        let refresher = world.refresher_of_all();
+        run(&refresher, Which::Due).await;
+        let asked: usize = hosts.iter().map(|host| world.hits(host)).sum();
+        assert_eq!((asked, world.counted(dead)), (3, (0, 0)), "{is_silent}");
+        assert_eq!(states(&world), before, "{is_silent}");
+        // Nothing is due, so nothing is asked.
+        run(&refresher, Which::Due).await;
+        let again: usize = hosts.iter().map(|host| world.hits(host)).sum();
+        assert_eq!(again, 3);
+        is_home.store(true, Ordering::SeqCst);
+        world.next_day(dead);
+        run(&world.refresher_of_all(), Which::Due).await;
+        assert_eq!(world.counted(dead), (1, 0), "{is_silent}");
     }
+}
+
+/// What a server asks for holds, whoever asked it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_witness_that_wants_a_pause_gets_it() {
+    let mut world = World::new();
+    let dead = world.public("dead.example", |_| status(404)).await;
+    let good = world.public("busy.example", |_| busy()).await;
+    plan(&world, good, 20);
+    let before = world.state(good);
     run(&world.refresher_of_all(), Which::Due).await;
-    let asked: usize = hosts.iter().map(|host| world.hits(host)).sum();
-    assert_eq!((asked, world.counted(dead)), (3, (0, 0)));
+    let state = world.state(good);
+    assert!(state.paused_until.is_some());
+    let expected = FetchState {
+        paused_until: state.paused_until,
+        ..before
+    };
+    assert_eq!(state, expected);
+    // After a restart, too.
+    world.pace = Arc::new(Pace::new());
+    world.next_day(dead);
+    run(&world.refresher_of_all(), Which::Due).await;
+    assert_eq!(world.hits("busy.example"), 1);
+}
+
+/// They say nothing about the feed, so its three days begin when there is a network again.
+#[tokio::test(flavor = "multi_thread")]
+async fn days_without_a_network_use_up_no_try_of_a_stopped_feed() {
+    let mut world = World::new();
+    let is_online = Arc::new(AtomicBool::new(false));
+    let online = is_online.clone();
+    let answer = move |_: &str| match online.load(Ordering::SeqCst) {
+        true => login_page(),
+        false => broken(),
+    };
+    let feed = world.public("dead.example", answer).await;
+    world.stop(feed, -1);
+    change(&world.t, feed, |state| {
+        state.failing.counted_at = Some(common::days_ago(30));
+    });
+    for _ in 0..4 {
+        run(&world.refresher_of_all(), Which::Due).await;
+        assert_eq!(due_in(&world.t, feed), 5);
+        world.next_day(feed);
+    }
+    is_online.store(true, Ordering::SeqCst);
+    run(&world.refresher_of_all(), Which::Due).await;
+    assert_eq!(due_in(&world.t, feed), 24 * 60);
+}
+
+/// Or the user could not say "Follow it anyway" any more.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_question_stays_when_an_answer_says_little() {
+    let mut world = World::new();
+    let answers: [fn() -> ResponseTemplate; 3] = [|| status(429), || status(503), || status(404)];
+    let count = AtomicUsize::new(0);
+    let answer = move |_: &str| answers[count.fetch_add(1, Ordering::SeqCst)]();
+    let feed = world.public("sold.example", answer).await;
+    world.stop(feed, MONTH);
+    change(&world.t, feed, |state| {
+        state.last_error = Some(FeedError::OtherFeed);
+    });
+    for error in [
+        FeedError::OtherFeed,
+        FeedError::OtherFeed,
+        FeedError::NotFound,
+    ] {
+        let refresher = world.refresher_of_all();
+        refresher.retry(feed, false).await.unwrap_err();
+        assert_eq!(world.state(feed).last_error, Some(error));
+    }
+}
+
+/// It never worked, but it was not followed just now either.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_feed_that_never_worked_and_leads_to_another_one_gets_the_question() {
+    let mut world = World::new();
+    let (_, first, other) = leads_to_stopped(&mut world, || ok(&rss(&["Casino"]))).await;
+    world.stop(first, -1);
+    change(&world.t, first, |state| state.interval = None);
+    run(&world.refresher(vec![]), Which::Due).await;
+    assert_eq!(world.state(first).last_error, Some(FeedError::OtherFeed));
+    assert!(world.is_stopped(first) && world.is_stopped(other));
+    assert!(!world.titles().contains(&"Casino".into()));
 }
 
 /// The app may be closed before a refresh with many silent feeds ends.
@@ -4221,10 +4334,15 @@ async fn a_day_counts_before_the_refresh_ends() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_monthly_try_that_says_little_is_repeated_for_three_days() {
     const DAY: i64 = 24 * 60;
-    let answers: [(fn() -> ResponseTemplate, bool); 5] = [
+    let answers: [(fn() -> ResponseTemplate, bool); 8] = [
         (|| status(429).insert_header("retry-after", "60"), true),
         (login_page, true),
         (broken, true),
+        (|| status(503), true),
+        // The official answer of a login page.
+        (|| status(511), true),
+        // An ad blocker in the network.
+        (|| redirect("http://10.0.0.1/"), true),
         (|| status(404), false),
         (|| ok(&rss(&["Casino"])), false),
     ];

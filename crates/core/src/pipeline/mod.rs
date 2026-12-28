@@ -27,6 +27,7 @@ use crate::fetch::{FetchError, Fetcher, Request, Response};
 use crate::sources::podcasts::{FoundPodcast, read_results};
 use crate::sources::{ApplePodcasts, ParsedFeed, Source, SourceError, Sources};
 use crate::store::{FeedError, FetchState, MONTH, Store, StoreError};
+use refresh::Errand;
 
 pub use pace::{Pace, Turn};
 pub use page::{load_full, needs_page};
@@ -172,6 +173,8 @@ struct Asker<'a> {
     /// Set when the user asks for a stopped feed: whether to take it also when it seems to be another
     /// one now.
     retry: Option<bool>,
+    /// Why it asks.
+    errand: Errand,
 }
 
 /// What reaches this host and port on a private network. Only the feed that the user allowed it for
@@ -196,6 +199,7 @@ impl<'a> Asker<'a> {
             in_refresh: false,
             clicked: Some(Instant::now()),
             retry: None,
+            errand: Errand::Turn,
         }
     }
 
