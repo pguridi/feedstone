@@ -46,3 +46,8 @@ rusqlite = { version = "0.44", default-features = false, features = ["hooks"] }
 tokio = { version = "1", features = ["io-util"] }
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 wiremock = "0.6"
+
+# Its tests hold when a feed counts as dead.
+[[example]]
+name = "catalogue"
+test = true

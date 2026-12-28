@@ -19,6 +19,7 @@ Work top to bottom. Each phase gets its own plan in `docs/superpowers/plans/`.
 - [x] 1b, the app: Tauri shell, translation files, Home, both layouts, the reader
 - [ ] Original pages are kept: compressed, for 30 days, and permanently for saved articles
 - [x] 1c, all sources: the remaining built-in sources, starter lists, merging across sources, OPML, search
+- [x] The catalogue: checked feeds by topic, as data and a tool. See `docs/catalogue.md`. No screen shows it yet
 - [ ] 1d, daily use: audio, menu bar, background refresh
 - [ ] Discover: a catalogue of feeds by topic, with suggestions, and followed feeds that die are noticed
 - [ ] Icons and thumbnails: each feed with the icon of its site, and articles in lists with their picture
