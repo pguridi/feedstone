@@ -30,6 +30,23 @@ Core read each feed and then its newest episode, in the way that WebKit asks: tw
 - Every server sent parts of a file. The first part took 2 to 5 s, with all counters, and a jump 0.3 to 4 s. Several podcasts were read at the same time, so alone it may be faster.
 - One address in Apple's directory answered 404. Another entry for the same podcast worked.
 
+## Feeds of 30 MB
+
+Measured on 2026-12-28 with the release build on a busy Mac, from a server on the same Mac: the highest footprint of the process, in MB. Six feeds is as many as a refresh asks at a time.
+
+| Feed | One of 30 MB | Six of 10 MB, the old limit | Six of 30 MB at once | Six of 30 MB, read one at a time |
+|---|---|---|---|---|
+| An ordinary podcast | 90 | 226 | 552 | 456 |
+| One entry with all of it, `<p>a` again and again | 411 | 586 | 1,430 | 1,478 |
+| Characters of an old encoding that become three times as long | 494 | 1,009 | 2,791 | 1,114 |
+| 500 entries full of `<b>a</b>c` | 240 | 874 | 1,418 | 611 |
+| JSON, 500 entries full of `<p>a` | 244 | 799 | 1,212 | 489 |
+
+- **Processor:** at most 7.3 s for one feed, and 0.5 s for the podcast. 18 other kinds, such as millions of empty entries or unknown elements, took less memory than the worst of these.
+- **Much of it is not in use.** macOS keeps large pieces of memory that a program gave back. Without that (`MallocLargeCache=0`) the last column is 270, 338, 742, not measured and 287.
+- **It also grows that way:** each full read of a changed feed of 30 MB left about 29 MB more, up to 635 MB after 20, while the program itself used 3 MB. With 9.9 MB it was 10 MB each time, so this is not new. A feed that did not change is not read. After 20 s without work it had given back a part once, and nothing in other runs.
+- **Time:** a feed must arrive within 30 s. The server of The Daily does not compress, so its 20.8 MB need a line of about 6 Mbit/s, and 30 MB need 8. It sends an `ETag`, so it is loaded only after a change.
+
 ## One hour without a window
 
 The app started with `--hidden`, with 120 feeds from a server on the same Mac, each due every 15 minutes, so about 8 at each look. Half of them had 3 new articles each time. The Mac was on mains power and other programs were building and testing meanwhile.
@@ -79,4 +96,4 @@ Made with the code of version 10: 300 feeds, 100,200 articles, 782 MB. The relea
 
 - The steps for the owner: sound, media keys, headphones, sleep, full screen, a video with Space and P, and a real login.
 - The new text for `docs/security.md`, which waits for the owner.
-- The limit for feeds, and the points of Hacker News.
+- The limit for feeds, and the points of Hacker News. Decided since: 30 MB, and one request for all points. See `docs/decisions.md`.

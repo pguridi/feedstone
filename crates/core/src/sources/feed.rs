@@ -25,7 +25,8 @@ use crate::fetch::{Request, Response, is_web};
 use crate::hash::fnv1a;
 use crate::store::is_spelling_of;
 
-const MAX_BYTES: usize = 10_000_000;
+/// The feed of a daily podcast can have more than 20 MB.
+const MAX_BYTES: usize = 30_000_000;
 /// Longest address that relative links in content are resolved against, in bytes. Every such link
 /// repeats it.
 const MAX_BASE: usize = 500;
