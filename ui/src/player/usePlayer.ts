@@ -5,6 +5,7 @@ import { articleName } from "@/home/name";
 import { usePlayerTrack } from "./context";
 import { showInSession } from "./mediaSession";
 import { createPlayer } from "./player";
+import { soundName } from "./soundName";
 
 /** The one player of the app, for as long as the window is there. */
 export function usePlayer() {
@@ -28,7 +29,8 @@ export function usePlayer() {
     const show = () => {
       const { track, isOn, isNewest } = player.state.get();
       // While a video plays, the keys belong to it.
-      showInSession(player, track && isNewest ? { title: articleName(track.title, t), site: track.site, isOn } : null);
+      const site = track && [soundName(track, t), track.site].filter(Boolean).join(" · ");
+      showInSession(player, track && isNewest ? { title: articleName(track.title, t), site: site!, isOn } : null);
     };
     show();
     const stop = player.state.subscribe(show);

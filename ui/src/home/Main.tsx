@@ -1,4 +1,4 @@
-import { createElement, memo, useState } from "react";
+import { createElement, memo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Interval, ListId } from "@/api";
 import { Toaster } from "@/components/ui/sonner";
@@ -80,6 +80,13 @@ export const Main = memo(function Main({ layout, interval, closedFolders, onClos
     if (!view) setScreen("home");
     selection.openCard(track.card);
   };
+  const sidebar = useRef<HTMLElement>(null);
+  const closePlayer = () => {
+    // Every screen has its name there. A list or an article then takes the focus from it.
+    sidebar.current!.querySelector<HTMLElement>("[aria-current=page]")?.focus();
+    if (view) selection.refocus();
+    player.close();
+  };
   const adding = useAddFeed(() => void reload());
   /** Feeds were added. Who still sees the form for the first ones goes to their articles. */
   const onAdded = (isLeaving: boolean) => {
@@ -106,7 +113,7 @@ export const Main = memo(function Main({ layout, interval, closedFolders, onClos
     <UnreadContext value={unread}>
       <PlayerContext value={player}>
         <div className="flex h-screen overflow-hidden">
-          <Sidebar screen={screen} commands={commands} tree={source} onOpenMenu={openMenu} />
+          <Sidebar ref={sidebar} screen={screen} commands={commands} tree={source} onOpenMenu={openMenu} />
           <div className="flex min-w-0 flex-1 flex-col">
             <div className="relative flex min-h-0 flex-1">
               <main className="flex min-w-0 flex-1">
@@ -137,6 +144,7 @@ export const Main = memo(function Main({ layout, interval, closedFolders, onClos
                 track={track}
                 commands={commands}
                 onOpen={openPlaying}
+                onClose={closePlayer}
                 onOpenOriginal={() => openOriginal(track.articleId)}
               />
             )}

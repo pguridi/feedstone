@@ -121,6 +121,8 @@ export function useSelection({ slot, key, priority, rest, refreshed, markRead }:
       openAt(Math.max(index, 0), card);
     },
     close,
+    /** Gives the focus back to the reader or the list after something that had it went away. */
+    refocus: () => setFocus({ on: isReading ? "reader" : "list" }),
     /** The search field has the focus, and what arrives in the list must not take it. */
     stayInField: () => {
       setAwaited(null);

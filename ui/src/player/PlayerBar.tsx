@@ -1,7 +1,7 @@
 import { cn } from "cn";
 import { Loader2Icon, PauseIcon, PlayIcon, XIcon } from "lucide-react";
 import { Slider } from "radix-ui";
-import { useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Command, Commands } from "@/commands/commands";
 import { Button } from "@/components/ui/button";
@@ -16,23 +16,31 @@ import { failureKey } from "./failures";
 import { BACK, FORWARD } from "./mediaSession";
 import type { Player } from "./player";
 import { clockTime, spokenTime } from "./time";
+import { soundName } from "./soundName";
 import type { Track } from "./tracks";
+import { useKeepFocus } from "./useKeepFocus";
 import { useSpeed } from "./useSpeed";
 
 const speeds = [0.75, 1, 1.25, 1.5, 1.75, 2];
 
+/** What gets the focus when the slider or the failure had it and goes away. */
+type Next = RefObject<HTMLButtonElement | null>;
+
 /** What plays, below the lists and the reader. It takes its room from them, so it covers nothing. */
-export function PlayerBar({ player, track, commands, onOpen, onOpenOriginal }: {
+export function PlayerBar({ player, track, commands, onOpen, onOpenOriginal, onClose }: {
   player: Player;
   track: Track;
   commands: Commands;
   /** Opens the article. */
   onOpen: () => void;
   onOpenOriginal: () => void;
+  onClose: () => void;
 }) {
   const { t } = useTranslation();
   const { isOn, isWaiting, failure } = usePlayerState(player);
   const title = articleName(track.title, t);
+  const sound = soundName(track, t);
+  const playPause = useRef<HTMLButtonElement>(null);
   return (
     <section
       aria-label={t("player.title")}
@@ -40,7 +48,7 @@ export function PlayerBar({ player, track, commands, onOpen, onOpenOriginal }: {
     >
       <div className="flex items-center gap-0.5">
         <Skip command={commands.skip_back} name={t("commands.names.skip_back")} seconds={BACK} />
-        <PlayPause isOn={isOn} isWaiting={isWaiting} command={commands.play_pause} />
+        <PlayPause ref={playPause} isOn={isOn} isWaiting={isWaiting} command={commands.play_pause} />
         <Skip command={commands.skip_forward} name={t("commands.names.skip_forward")} seconds={FORWARD} />
       </div>
       <p role="status" className="sr-only">{isWaiting && t("player.loading")}</p>
@@ -49,18 +57,19 @@ export function PlayerBar({ player, track, commands, onOpen, onOpenOriginal }: {
           <button type="button" title={title} onClick={onOpen} className="min-w-0 cursor-default rounded-sm text-start hover:underline">
             <span dir="auto" className="block truncate font-medium">{title}</span>
           </button>
+          {sound && <span className="shrink-0 text-xs text-muted-foreground">{sound}</span>}
           {track.site && <span dir="auto" className="max-w-[35%] shrink-0 truncate text-xs text-muted-foreground">{track.site}</span>}
         </div>
         {failure === null ? (
           // Another file is another slider, or a move of this one would end there.
-          <Progress key={`${track.articleId} ${track.item}`} player={player} track={track} />
+          <Progress key={`${track.articleId} ${track.item}`} player={player} track={track} next={playPause} />
         ) : (
-          <Failure text={t(failureKey(failure))} onRetry={player.resume} onOpenOriginal={track.hasOriginal ? onOpenOriginal : null} />
+          <Failure next={playPause} text={t(failureKey(failure))} onRetry={player.resume} onOpenOriginal={track.hasOriginal ? onOpenOriginal : null} />
         )}
       </div>
       <div className="flex items-center gap-0.5">
         <Speed player={player} />
-        <Button variant="ghost" size="icon-sm" title={t("player.close")} aria-label={t("player.close")} onClick={player.close}>
+        <Button variant="ghost" size="icon-sm" title={t("player.close")} aria-label={t("player.close")} onClick={onClose}>
           <XIcon className="text-muted-foreground" />
         </Button>
       </div>
@@ -68,11 +77,12 @@ export function PlayerBar({ player, track, commands, onOpen, onOpenOriginal }: {
   );
 }
 
-function PlayPause({ isOn, isWaiting, command }: { isOn: boolean; isWaiting: boolean; command: Command }) {
+function PlayPause({ ref, isOn, isWaiting, command }: { ref: Next; isOn: boolean; isWaiting: boolean; command: Command }) {
   const { t } = useTranslation();
   const name = t(isOn ? "player.pause" : "player.play");
   return (
     <Button
+      ref={ref}
       variant="ghost"
       size="icon"
       title={t("commands.with_key", { name, key: shortcutLabel(command.keys[0]!) })}
@@ -110,7 +120,8 @@ function Skip({ command, name, seconds }: { command: Command; name: string; seco
 const SETTLE = 400;
 
 /** The slider with both times. It seeks when it is let go, and until then only the shown time changes. */
-function Progress({ player, track }: { player: Player; track: Track }) {
+function Progress({ player, track, next }: { player: Player; track: Track; next: Next }) {
+  const element = useKeepFocus<HTMLDivElement>(next);
   const { t, i18n } = useTranslation();
   const { second, length } = usePlayerTime(player);
   /** Where the slider is while the user moves it. */
@@ -139,7 +150,7 @@ function Progress({ player, track }: { player: Player; track: Track }) {
 
   const max = length ?? 0;
   return (
-    <div className="flex h-5 items-center gap-2.5 text-xs text-muted-foreground tabular-nums">
+    <div ref={element} className="flex h-5 items-center gap-2.5 text-xs text-muted-foreground tabular-nums">
       <span>{clockTime(shown)}</span>
       {max > 0 && (
         <>
@@ -147,7 +158,11 @@ function Progress({ player, track }: { player: Player; track: Track }) {
             value={[Math.min(shown, max)]}
             max={max}
             step={max > 600 ? 5 : 1}
-            onPointerDown={() => (isHeld.current = true)}
+            onPointerDown={(event) => {
+              // The menu of the system takes the end of such a click.
+              if (event.button !== 0 || event.ctrlKey) event.preventDefault();
+              else isHeld.current = true;
+            }}
             onPointerUp={seek}
             onPointerCancel={() => {
               isHeld.current = false;
@@ -181,10 +196,11 @@ function Progress({ player, track }: { player: Player; track: Track }) {
   );
 }
 
-function Failure({ text, onRetry, onOpenOriginal }: { text: string; onRetry: () => void; onOpenOriginal: (() => void) | null }) {
+function Failure({ next, text, onRetry, onOpenOriginal }: { next: Next; text: string; onRetry: () => void; onOpenOriginal: (() => void) | null }) {
   const { t } = useTranslation();
+  const element = useKeepFocus<HTMLDivElement>(next);
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+    <div ref={element} className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
       <p role="alert" className="text-pretty text-muted-foreground">{text}</p>
       <div className="flex flex-wrap gap-1.5">
         <Button variant="outline" size="xs" onClick={onRetry}>{t("reader.retry")}</Button>

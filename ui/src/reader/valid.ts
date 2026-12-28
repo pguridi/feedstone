@@ -83,11 +83,13 @@ function comment(value: unknown): Comment | null {
 
 const seconds = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null);
 
-/** Its hash becomes a part of an address. */
+/** A hash becomes a part of an address. Empty when it is not one. */
+const hash = (value: unknown) => (/^[0-9a-f]{8}$/.test(string(value)) ? string(value) : "");
+
 function episode(value: unknown): Episode | null {
-  const { hash, seconds: length, position } = fields(value);
-  if (!/^[0-9a-f]{8}$/.test(string(hash))) return null;
-  return { hash: string(hash), seconds: seconds(length), position: seconds(position) ?? 0 };
+  const { hash: received, seconds: length, position } = fields(value);
+  if (!hash(received)) return null;
+  return { hash: hash(received), seconds: seconds(length), position: seconds(position) ?? 0 };
 }
 
 /** A cell that is not one stays as an empty cell, or the rest of its row would move. */
@@ -111,11 +113,11 @@ export function validArticle(article: ArticleView): ArticleView {
     pageError: optional(article.pageError) as PageError | null,
     blocks: blocks(article.blocks),
     comment: comment(article.comment),
-    // All positions stay: a discussion, link or image is opened by its number.
+    // All positions stay: a discussion, link, image or file is opened by its number.
     sources: list(article.sources).map(source),
     links: list(article.links).map(string),
     images: list(article.images).map(string),
     episode: episode(article.episode),
-    media: list(article.media).map(string),
+    media: list(article.media).map(hash),
   };
 }

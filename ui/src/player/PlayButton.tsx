@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { useHeard, usePlayerState } from "./context";
 import type { Player } from "./player";
+import { soundName } from "./soundName";
 import { clockTime, roughTime } from "./time";
 import type { Track } from "./tracks";
 
@@ -13,11 +14,18 @@ export function PlayButton({ player, track, position = 0 }: { player: Player; tr
   const heard = useHeard(player, track.articleId);
   const isPlaying = isOn && player.isCurrent(track);
   const from = track.item === "episode" ? (heard ?? position) : 0;
+  const label = isPlaying ? t("player.pause") : from > 0 ? t("player.continue", { time: clockTime(from) }) : t("player.play");
+  const sound = soundName(track, t);
   const Icon = isPlaying ? PauseIcon : PlayIcon;
   return (
-    <Button variant="outline" size="sm" onClick={() => (isPlaying ? player.pause() : player.play(track, from))}>
+    <Button
+      variant="outline"
+      size="sm"
+      aria-label={sound ? t("player.which", { label, sound }) : undefined}
+      onClick={() => (isPlaying ? player.pause() : player.play(track, from))}
+    >
       <Icon aria-hidden className="fill-current" />
-      {isPlaying ? t("player.pause") : from > 0 ? t("player.continue", { time: clockTime(from) }) : t("player.play")}
+      {label}
       {!isPlaying && from === 0 && track.seconds !== null && (
         <>
           {" "}

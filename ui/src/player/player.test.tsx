@@ -33,6 +33,10 @@ const clip = sample("clip", "A clip", {
   ],
 });
 const plain = sample("plain", "No sound", {});
+const mixed = sample("mixed", "Many sounds", {
+  episode: { seconds: 600 },
+  blocks: [{ id: 0, kind: { Audio: {} } }, ...clip.blocks.slice(1), { id: 3, kind: { Audio: {} } }],
+});
 
 async function show(changes: Partial<Api> = {}, articles = [one, two, clip, plain]) {
   const base = createSampleApi(articles);
@@ -66,6 +70,21 @@ async function listen(user: User, title = "First episode", length = 3600) {
   await user.click(await inArticle(/^(Play|Continue)/));
   await waitFor(() => expect(media.sources).toHaveLength(before + 1));
   await media.arrives(length);
+}
+
+/** Opens "A clip" and plays its video. */
+async function watch(user: User) {
+  await open(user, "A clip");
+  await user.click((await screen.findAllByRole("button", { name: "Play" })).at(-1)!);
+  await waitFor(() => expect(media.newest().tagName).toBe("VIDEO"));
+  await media.arrives(60);
+  return media.newest();
+}
+
+/** Goes to a button as somebody without a mouse does. */
+async function tabTo(user: User, button: () => HTMLElement) {
+  for (let i = 0; i < 80 && document.activeElement !== button(); i++) await user.tab();
+  expect(button()).toHaveFocus();
 }
 
 test("nothing plays or loads before the user presses Play", async () => {
@@ -355,7 +374,7 @@ describe("the position", () => {
   test("is not kept for a sound in the text", async () => {
     const { api, user } = await show();
     await open(user, "A clip");
-    await user.click((await screen.findAllByRole("button", { name: "Play" }))[0]!);
+    await user.click(await inArticle("Play, Audio in the text"));
     await waitFor(() => expect(media.urls()).toEqual(["feedstone-media://localhost/1/clip/0/00000000"]));
     await media.arrives();
     await media.goesTo(40);
@@ -367,14 +386,6 @@ describe("the position", () => {
 });
 
 describe("a video", () => {
-  async function watch(user: User) {
-    await open(user, "A clip");
-    await user.click((await screen.findAllByRole("button", { name: "Play" })).at(-1)!);
-    await waitFor(() => expect(media.newest().tagName).toBe("VIDEO"));
-    await media.arrives(60);
-    return media.newest();
-  }
-
   test("takes the place of the podcast, which goes on at the same second with a new load", async () => {
     const { api, user } = await show();
     await listen(user);
@@ -538,14 +549,19 @@ describe("the slider", () => {
     expect(saved(api)).toEqual([["one", 765]]);
   });
 
-  test("seeks once with the mouse, when it is let go", async () => {
+  /** Sends an event of the mouse to the slider, which is 100 pixels wide. */
+  function pointer() {
     Object.assign(Element.prototype, { setPointerCapture: () => {}, releasePointerCapture: () => {}, hasPointerCapture: () => true });
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 100, 10));
+    const track = slider().closest("[data-orientation]")!.parentElement!.closest("[data-orientation]") ?? slider();
+    return (type: string, x: number, more: MouseEventInit = {}) =>
+      fireEvent(track, Object.assign(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, ...more }), { pointerId: 1 }));
+  }
+
+  test("seeks once with the mouse, when it is let go", async () => {
     const { api, user } = await show();
     await listen(user);
-    const track = slider().closest("[data-orientation]")!.parentElement!.closest("[data-orientation]") ?? slider();
-    const at = (type: string, x: number) =>
-      fireEvent(track, Object.assign(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x }), { pointerId: 1 }));
+    const at = pointer();
     at("pointerdown", 25);
     at("pointermove", 40);
     at("pointermove", 50);
@@ -556,6 +572,32 @@ describe("the slider", () => {
     at("pointerup", 50);
     expect(saved(api)).toEqual([["one", 1800]]);
     expect(media.newest().currentTime).toBe(1800);
+  });
+
+  test("goes back when the system takes the mouse away", async () => {
+    const { api, user } = await show();
+    await listen(user);
+    await media.goesTo(3);
+    const at = pointer();
+    at("pointerdown", 25);
+    at("pointermove", 50);
+    at("pointercancel", 50);
+    expect(within(bar()).getByText("0:03")).toBeVisible();
+    expect(saved(api)).toEqual([]);
+  });
+
+  // The menu of the system takes the end of such a click.
+  test.each([["a right click", { button: 2 }], ["Ctrl and a click", { ctrlKey: true }]])("still works after %s", async (_name, how) => {
+    const { user } = await show();
+    await listen(user);
+    pointer()("pointerdown", 50, how);
+    expect(within(bar()).getByText("0:00")).toBeVisible();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    act(() => slider().focus());
+    press("ArrowRight", 1);
+    await act(async () => void vi.runAllTimers());
+    vi.useRealTimers();
+    expect(media.newest().currentTime).toBe(5);
   });
 
   test("does not say each second while it has the focus", async () => {
@@ -659,12 +701,21 @@ test("waiting is shown and said once, and not each second", async () => {
   expect(within(bar()).getByRole("status")).toHaveTextContent("Loading");
 });
 
-test("media keys get the title and the site, and lose them with the bar", async () => {
-  const handlers: Record<string, (() => void) | null> = {};
-  const session = { metadata: null as unknown, playbackState: "none", setActionHandler: (name: string, run: (() => void) | null) => void (handlers[name] = run) };
-  vi.stubGlobal("MediaMetadata", class { constructor(values: object) { Object.assign(this, values); } });
-  Object.defineProperty(navigator, "mediaSession", { configurable: true, value: session });
-  try {
+describe("the media keys", () => {
+  let handlers: Record<string, (() => void) | null>;
+  let session: { metadata: unknown; playbackState: string };
+  beforeEach(() => {
+    handlers = {};
+    session = {
+      metadata: null, playbackState: "none",
+      setActionHandler: (name: string, run: (() => void) | null) => void (handlers[name] = run),
+    } as typeof session;
+    vi.stubGlobal("MediaMetadata", class { constructor(values: object) { Object.assign(this, values); } });
+    Object.defineProperty(navigator, "mediaSession", { configurable: true, value: session });
+    return () => void Reflect.deleteProperty(navigator, "mediaSession");
+  });
+
+  test("get the title and the site, and lose them with the bar", async () => {
     const { user } = await show();
     await listen(user);
     expect(session.metadata).toMatchObject({ title: "First episode", artist: "Desk Software" });
@@ -676,9 +727,44 @@ test("media keys get the title and the site, and lose them with the bar", async 
     await user.click(inBar("Close the player"));
     expect(session.metadata).toBeNull();
     expect(handlers.play).toBeNull();
-  } finally {
-    Reflect.deleteProperty(navigator, "mediaSession");
-  }
+  });
+
+  test("belong to a video while it is the newest, and go back to the bar with it, which stays quiet", async () => {
+    const { user } = await show();
+    await listen(user);
+    const audio = media.newest();
+    await media.goesTo(200);
+    await watch(user);
+    expect(session.metadata).toBeNull();
+    expect(handlers.play).toBeNull();
+    await user.keyboard("{Escape}");
+    expect(session.metadata).toMatchObject({ title: "First episode" });
+    expect(session.playbackState).toBe("paused");
+    expect(media.isPlaying(audio)).toBe(false);
+    expect(media.sources).toHaveLength(2);
+    await act(async () => handlers.play!());
+    await waitFor(() => expect(media.sources).toHaveLength(3));
+    await media.arrives();
+    expect(media.isPlaying(audio)).toBe(true);
+    expect(audio.currentTime).toBe(200);
+  });
+
+  test("stay away when a video goes and the bar is closed", async () => {
+    const { user } = await show();
+    await listen(user);
+    await watch(user);
+    await user.click(inBar("Close the player"));
+    await user.keyboard("{Escape}");
+    expect(session.metadata).toBeNull();
+    expect(handlers.play).toBeNull();
+  });
+
+  test("say which sound of an article plays", async () => {
+    const { user } = await show({}, [mixed]);
+    await open(user, "Many sounds");
+    await user.click(await inArticle("Play, Audio 2 in the text"));
+    expect(session.metadata).toMatchObject({ title: "Many sounds", artist: "Audio 2 in the text · Desk Software" });
+  });
 });
 
 test.each([
@@ -696,7 +782,7 @@ test("the sound in the words of a feed does not play under the name of the other
   const comment = { feed: "Some blog", host: "blog.example", language: "en", blocks: [{ id: 0, kind: { Audio: {} } }] };
   const { user } = await show({}, [{ ...plain, comment }]);
   await open(user, "No sound");
-  await user.click(await inArticle("Play"));
+  await user.click(await inArticle("Play, Audio in the text"));
   await waitFor(() => expect(media.urls()).toEqual(["feedstone-media://localhost/1/plain/0/00000000"]));
   expect(bar()).toHaveTextContent("Some blog");
   expect(bar()).toHaveTextContent("blog.example");
@@ -709,7 +795,7 @@ test("nothing can be played when the blocks and their hashes do not fit together
   const { user } = await show({ openArticle: async (id, asked) => ({ ...(await base.openArticle(id, asked)), media: ["00000000"] }) });
   await open(user, "A clip");
   expect(screen.getByText("Audio")).toBeVisible();
-  expect(screen.queryByRole("button", { name: "Play" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Play/ })).toBeNull();
 });
 
 test.each([
@@ -722,4 +808,279 @@ test.each([
   const { user } = await show({ openArticle });
   await open(user, "First episode");
   expect(screen.queryByRole("button", { name: /^Play/ })).toBeNull();
+});
+
+describe("a sound in the text", () => {
+  test("has a mark in the bar and in the name of its button, and the episode has none", async () => {
+    const { user } = await show({}, [{ ...mixed, blocks: mixed.blocks.slice(0, 1) }]);
+    await open(user, "Many sounds");
+    await user.click(await inArticle("Play 10 min"));
+    await waitFor(() => expect(media.sources).toHaveLength(1));
+    expect(bar()).not.toHaveTextContent("in the text");
+    await user.click(await inArticle("Play, Audio in the text"));
+    expect(bar()).toHaveTextContent("Audio in the text");
+    expect(await inArticle("Pause, Audio in the text")).toBeVisible();
+    expect(await inArticle("Play 10 min")).toBeVisible();
+  });
+
+  test("has a number when there are several", async () => {
+    const { user } = await show({}, [mixed]);
+    await open(user, "Many sounds");
+    // The same number stands beside the block.
+    expect(within(screen.getByRole("article")).getByText("Audio 2")).toBeVisible();
+    await user.click(await inArticle("Play, Audio 1 in the text"));
+    expect(bar()).toHaveTextContent("Audio 1 in the text");
+    await user.click(await inArticle("Play, Audio 2 in the text"));
+    expect(bar()).toHaveTextContent("Audio 2 in the text");
+    await waitFor(() => expect(media.urls().at(-1)).toBe("feedstone-media://localhost/2/mixed/2/00000002"));
+  });
+
+  test.each(["../../x", 5, null])("with the hash %j cannot be played, and the others keep their numbers", async (hash) => {
+    const base = createSampleApi([mixed]);
+    const openArticle = async (id: string, asked: boolean) =>
+      ({ ...(await base.openArticle(id, asked)), media: [hash, "00000001", "00000002"] }) as unknown as ArticleView;
+    const { user } = await show({ openArticle }, [mixed]);
+    await open(user, "Many sounds");
+    expect(await inArticle("Play")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /Audio 1/ })).toBeNull();
+    await user.click(await inArticle("Play, Audio 2 in the text"));
+    await waitFor(() => expect(media.urls()).toEqual(["feedstone-media://localhost/1/mixed/2/00000002"]));
+  });
+});
+
+describe("the focus", () => {
+  const closing = async (user: User) => {
+    await tabTo(user, () => inBar("Close the player"));
+    await user.keyboard("{Enter}");
+    noBar();
+  };
+
+  test.each(["one_list", "three_panes"] as const)("goes to the reader and to the list when the bar closes, in %s", async (layout) => {
+    const base = createSampleApi([one, two, clip, plain]);
+    await base.saveSettings({ ...(await base.settings()), layout });
+    const { user } = await show(base);
+    await listen(user);
+    await closing(user);
+    expect(await openReader()).toHaveFocus();
+    await listen(user);
+    await user.keyboard("{Escape}");
+    await closing(user);
+    expect(selectedRow()).toHaveFocus();
+    expect(selectedRow()).toHaveTextContent("First episode");
+  });
+
+  test.each(["Settings", "Feeds"])("goes to the name of the screen in %s", async (name) => {
+    const { user } = await show();
+    await listen(user);
+    await user.click(screen.getByRole("button", { name }));
+    await closing(user);
+    expect(screen.getByRole("button", { name })).toHaveFocus();
+    expect(screen.getByRole("heading", { level: 1, name })).toBeVisible();
+  });
+
+  test("goes to the name of the screen when its list is empty", async () => {
+    const { user } = await show();
+    await listen(user);
+    await user.click(screen.getByRole("button", { name: "Saved" }));
+    await waitFor(() => expect(screen.queryAllByRole("listitem")).toEqual([]));
+    await closing(user);
+    expect(screen.getByRole("button", { name: "Saved" })).toHaveFocus();
+  });
+
+  test("goes the same way after a click", async () => {
+    const { user } = await show();
+    await listen(user);
+    await user.click(inBar("Close the player"));
+    expect(await openReader()).toHaveFocus();
+  });
+
+  test("goes to Play and Pause after Try again", async () => {
+    const { user } = await show({ mediaProblem: async () => "network" });
+    await listen(user);
+    await media.fails();
+    await tabTo(user, () => inBar("Try again"));
+    await user.keyboard("{Enter}");
+    expect(inBar("Pause")).toHaveFocus();
+    await waitFor(() => expect(media.sources).toHaveLength(2));
+    await media.arrives();
+    await user.keyboard(" ");
+    expect(media.isPlaying()).toBe(false);
+    expect(inBar("Play")).toHaveFocus();
+  });
+
+  test("goes there too when the slider gives way to a failure", async () => {
+    const { user } = await show({ mediaProblem: async () => "network" });
+    await listen(user);
+    await tabTo(user, slider);
+    await media.fails();
+    expect(inBar("Play")).toHaveFocus();
+  });
+
+  test("goes back to a video that is tried again", async () => {
+    const { user } = await show({ mediaProblem: async () => "network" });
+    const video = await watch(user);
+    await media.fails(video);
+    await tabTo(user, () => within(screen.getByRole("article")).getByRole("button", { name: "Try again" }));
+    await user.keyboard("{Enter}");
+    expect(video).toHaveFocus();
+  });
+});
+
+describe("what comes late or at the wrong time", () => {
+  test("the reason of the episode before does not show on the next", async () => {
+    const late = later<ErrorCode | null>();
+    const { user } = await show({ mediaProblem: () => late.promise });
+    await listen(user);
+    await media.fails();
+    await listen(user, "Second episode");
+    await act(async () => late.resolve("network"));
+    expect(within(bar()).queryByRole("alert")).toBeNull();
+    expect(media.isPlaying()).toBe(true);
+    expect(media.sources).toHaveLength(2);
+  });
+
+  test("the article of the episode before loads nothing", async () => {
+    const base = createSampleApi([one, two]);
+    const late = later<void>();
+    let isLate = false;
+    const openArticle = async (id: string, asked: boolean) => {
+      if (isLate && id === "one") await late.promise;
+      return base.openArticle(id, asked);
+    };
+    const { api, user } = await show({ openArticle, mediaProblem: async () => "network" });
+    await listen(user);
+    await media.fails();
+    isLate = true;
+    await user.click(inBar("Try again"));
+    await listen(user, "Second episode");
+    await act(async () => late.resolve());
+    expect(media.urls()).toEqual([
+      "feedstone-media://localhost/1/one/episode/00000000", "feedstone-media://localhost/2/two/episode/00000000",
+    ]);
+    expect(api.nextMediaLoad).toHaveBeenCalledTimes(2);
+  });
+
+  test("a changed file stays quiet when the user paused before the reason came", async () => {
+    const late = later<ErrorCode | null>();
+    const { user } = await show({ mediaProblem: () => late.promise });
+    await listen(user);
+    await media.fails();
+    await user.keyboard("p");
+    await act(async () => late.resolve("changed"));
+    await waitFor(() => expect(media.sources).toHaveLength(2));
+    await media.arrives();
+    expect(media.isPlaying()).toBe(false);
+  });
+
+  test("closing while it loads saves nothing", async () => {
+    const { api, user } = await show();
+    await open(user, "First episode");
+    await user.click(await inArticle(/^Play/));
+    await waitFor(() => expect(media.sources).toHaveLength(1));
+    await user.click(inBar("Close the player"));
+    expect(api.savePosition).not.toHaveBeenCalled();
+  });
+
+  test("a second before the length is known does not lose the place", async () => {
+    const base = createSampleApi([one]);
+    await base.savePosition("one", 754);
+    const { user } = await show({ openArticle: base.openArticle });
+    await open(user, "First episode");
+    await user.click(await inArticle("Continue at 12:34"));
+    await waitFor(() => expect(media.sources).toHaveLength(1));
+    await media.goesTo(0);
+    expect(within(bar()).getByText("12:34")).toBeVisible();
+    await media.arrives();
+    expect(media.newest().currentTime).toBe(754);
+  });
+
+  test("a play event of the podcast after a video took over does not bring it back", async () => {
+    const { user } = await show();
+    await listen(user);
+    const audio = media.newest();
+    const video = await watch(user);
+    await media.fire(audio, "play");
+    expect(media.sources).toHaveLength(2);
+    expect(media.isPlaying(video)).toBe(true);
+  });
+
+  test("a sound that the system does not allow shows Play again", async () => {
+    const { user } = await show();
+    await open(user, "First episode");
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockRejectedValue(new DOMException("", "NotAllowedError"));
+    await user.click(await inArticle(/^Play/));
+    await waitFor(() => expect(media.sources).toHaveLength(1));
+    expect(inBar("Play")).toBeVisible();
+    expect(within(bar()).getByRole("status")).toBeEmptyDOMElement();
+  });
+
+  test("a clock that is set back does not stop the saving", async () => {
+    const { api, user } = await show();
+    await listen(user);
+    clock -= 3_600_000;
+    await media.goesTo(5);
+    expect(saved(api)).toEqual([["one", 5]]);
+  });
+
+  test("a failure keeps the second, also when the bar closes while it loads again", async () => {
+    const { api, user } = await show({ mediaProblem: async () => "network" });
+    await listen(user);
+    await media.goesTo(200);
+    await media.fails();
+    expect(saved(api)).toEqual([["one", 200]]);
+    await user.click(inBar("Try again"));
+    await user.click(inBar("Close the player"));
+    expect(saved(api).at(-1)).toEqual(["one", 200]);
+  });
+
+  test("closing empties the element, so that nothing more is loaded", async () => {
+    const { user } = await show();
+    await listen(user);
+    const audio = media.newest();
+    const load = vi.spyOn(audio, "load");
+    await user.click(inBar("Close the player"));
+    expect(audio).not.toHaveAttribute("src");
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  test("nothing listens to a video whose article is closed", async () => {
+    const added = vi.spyOn(HTMLVideoElement.prototype, "addEventListener");
+    const removed = vi.spyOn(HTMLVideoElement.prototype, "removeEventListener");
+    const { user } = await show();
+    const video = await watch(user);
+    const ours = (spy: typeof added | typeof removed) =>
+      spy.mock.calls.filter((_, i) => spy.mock.contexts[i] === video).map(([name, run]) => ({ name, run }));
+    const before = ours(added);
+    expect(before.map(({ name }) => name)).toContain("timeupdate");
+    await user.keyboard("{Escape}");
+    const gone = ours(removed);
+    expect(gone.length).toBeGreaterThan(5);
+    for (const one of before.filter(({ name, run }) => (run as () => void).name === name)) {
+      expect(gone).toContainEqual(one);
+    }
+  });
+
+  test("a block that moved in the article has its new number", async () => {
+    const base = createSampleApi([clip]);
+    let hasMoved = false;
+    const openArticle = async (id: string, asked: boolean) =>
+      ({ ...(await base.openArticle(id, asked)), media: hasMoved ? ["0000000b", "0000000a"] : ["0000000a", "0000000b"] });
+    const { user } = await show({ openArticle, mediaProblem: async () => "not_found" });
+    await open(user, "A clip");
+    await user.click(await inArticle("Play, Audio in the text"));
+    await waitFor(() => expect(media.sources).toHaveLength(1));
+    hasMoved = true;
+    await media.fails();
+    await user.click(await within(bar()).findByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(media.urls().at(-1)).toBe("feedstone-media://localhost/2/clip/1/0000000a"));
+  });
+
+  test("the button knows a newer second than the article on the screen", async () => {
+    const base = createSampleApi([one]);
+    const { user } = await show({ openArticle: base.openArticle, savePosition: async () => {} });
+    await listen(user);
+    await media.goesTo(300);
+    await user.click(inBar("Close the player"));
+    expect(await inArticle("Continue at 5:00")).toBeVisible();
+  });
 });

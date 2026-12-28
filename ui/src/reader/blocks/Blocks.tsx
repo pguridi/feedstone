@@ -142,7 +142,9 @@ function Media({ block, kind, icon: Icon }: { block: Block; kind: "audio" | "vid
   const row = (action?: ReactNode) => (
     <OwnWords className="flex flex-wrap items-center gap-3 rounded-lg border px-4 py-3 font-sans text-sm">
       <Icon aria-hidden className="size-4 text-muted-foreground" />
-      <span className="me-auto font-medium">{t(`reader.${kind}`)}</span>
+      <span className="me-auto font-medium">
+        {typeof track?.place === "number" ? t("player.audio_number", { number: track.place }) : t(`reader.${kind}`)}
+      </span>
       {action}
       <OpenOriginal />
     </OwnWords>

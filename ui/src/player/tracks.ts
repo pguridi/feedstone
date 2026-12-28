@@ -9,6 +9,8 @@ export type Track = Media & {
   /** Of an article or a feed, so it can be anything, also empty. */
   title: string;
   site: string;
+  /** Which sound of the text it is, from 1, or the only one. Null for an episode, and for a video. */
+  place: number | "only" | null;
   /** How long the feed says that it is. */
   seconds: number | null;
   hasOriginal: boolean;
@@ -22,7 +24,7 @@ const cardOf = ({ id, title, opening, site, authors, published, tags, saved, don
 
 const trackOf = (article: ArticleView, media: Pick<Media, "item" | "hash">, seconds: number | null = null): Track => {
   const card = cardOf(article);
-  return { articleId: article.id, ...media, title: card.title, site: article.site, seconds, hasOriginal: article.url !== null, card };
+  return { articleId: article.id, ...media, title: card.title, site: article.site, place: null, seconds, hasOriginal: article.url !== null, card };
 };
 
 export const episodeOf = (article: ArticleView): Track | null =>
@@ -39,18 +41,30 @@ function mediaIn(blocks: Block[]): Block[] {
   return found;
 }
 
-/** What the blocks of an article play. Empty when it is not sure which file belongs to which block. */
+const isSound = ({ kind }: Block) => typeof kind !== "string" && "Audio" in kind;
+
+/**
+ * What the blocks of an article play. Empty when it is not sure which file belongs to which block. One
+ * whose hash is broken is left out, and the others keep their numbers.
+ */
 export function tracksOf(article: ArticleView): Map<Block, Track> {
   const { blocks, comment, media } = article;
   const own = mediaIn(blocks);
   const all = [...own, ...mediaIn(comment?.blocks ?? [])];
   if (all.length !== media.length) return new Map();
-  return new Map(all.map((block, item) => {
-    const track = trackOf(article, { item, hash: media[item]! });
-    if (item < own.length || !comment) return [block, track];
+  const sounds = all.filter(isSound);
+  const tracks = new Map<Block, Track>();
+  all.forEach((block, item) => {
+    const hash = media[item]!;
+    if (!hash) return;
+    const place: Track["place"] = !isSound(block) ? null : sounds.length === 1 ? "only" : sounds.indexOf(block) + 1;
+    const track: Track = { ...trackOf(article, { item, hash }), place };
     // The words of a feed never stand under the name of the other site, and neither does its sound.
-    return [block, { ...track, title: comment.feed, site: comment.host ?? "", hasOriginal: false }];
-  }));
+    tracks.set(block, item < own.length || !comment
+      ? track
+      : { ...track, title: comment.feed, site: comment.host ?? "", hasOriginal: false });
+  });
+  return tracks;
 }
 
 /** The same file as it is in the article now: a feed can give it a new address with each refresh. */

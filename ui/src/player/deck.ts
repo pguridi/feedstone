@@ -108,6 +108,8 @@ export function createDeck(element: HTMLMediaElement, { api, onChange, onStart, 
 
   async function fail(failed: Media) {
     const mine = wish;
+    // It may be closed before it loads again.
+    deck.keep();
     const { articleId, item, hash } = failed;
     const code = await api.mediaProblem(articleId, String(item), hash).catch(() => null);
     if (mine !== wish) return;
@@ -144,7 +146,8 @@ export function createDeck(element: HTMLMediaElement, { api, onChange, onStart, 
     },
     // The controls of a video, the system and headphones can also do these two.
     play() {
-      if (stage === "replaced" && media) {
+      // It can come late, after another deck took over.
+      if (stage === "replaced" && media && !element.paused) {
         mayRepeat = true;
         void start(media, true);
       } else if (isLive() && !element.paused) set({ isOn: true });

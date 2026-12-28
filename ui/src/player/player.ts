@@ -6,7 +6,7 @@ import type { Media, Track } from "./tracks";
 /** `track` is null while there is no bar. */
 export type PlayerState = DeckState & {
   track: Track | null;
-  /** Whether the last thing that played was this, and not a video. */
+  /** Whether the last thing that played was this, and not a video that is still there. */
   isNewest: boolean;
 };
 
@@ -66,6 +66,8 @@ export function createPlayer(api: Api) {
   /** How far each episode was heard since the app started. The article on the screen may be older. */
   const heard = createStore<ReadonlyMap<string, number>>(new Map());
   const decks = new Set<Deck>();
+  /** The one that started last. */
+  let newest: Deck | null = null;
   const tell = createReport(api);
   /** Tells whether anything plays. At the start this also replaces what was true before the page was loaded anew. */
   const report = () => void tell([...decks].some((deck) => deck.isOn()));
@@ -80,6 +82,7 @@ export function createPlayer(api: Api) {
       },
       onStart: () => {
         for (const other of decks) if (other !== deck) other.giveWay();
+        newest = deck;
         options.onStart();
       },
     });
@@ -154,6 +157,8 @@ export function createPlayer(api: Api) {
         leave: () => {
           video.leave();
           decks.delete(video);
+          // The media keys go back to the bar. Nothing starts by itself.
+          if (newest === video) change({ isNewest: state.get().track !== null });
         },
       };
     },

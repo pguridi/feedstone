@@ -41,6 +41,11 @@ function Screen({ player, track }: Props) {
     return video.leave;
   }, [player, first]);
 
+  // "Try again" is gone, and it had the focus.
+  useEffect(() => {
+    if (failure === null && document.activeElement === document.body) element.current!.focus({ preventScroll: true });
+  }, [failure]);
+
   return (
     <div className="relative aspect-video min-h-44 w-full overflow-hidden rounded-lg border bg-muted">
       <video
