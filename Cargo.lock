@@ -977,6 +977,7 @@ dependencies = [
  "dom_smoothie",
  "encoding_rs",
  "feed-rs",
+ "flate2",
  "jiff",
  "quick-xml",
  "reqwest",

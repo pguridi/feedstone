@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{TestStore, item, sourced, url};
+use common::{TestStore, item, paragraph, sourced, url};
 use feedstone_core::extract::metadata::{ArticleDate, Origin};
 use feedstone_core::fetch::{FetchError, Fetcher, Request, Response};
 use feedstone_core::images::Images;
@@ -385,6 +385,29 @@ fn assert_home(t: &TestStore, expected: &[(&str, bool)]) {
         .collect();
     shown.sort();
     assert_eq!(shown, expected);
+}
+
+/// The saved text stays behind with the old feed, and the article that is in Saved now has its own.
+#[test]
+fn the_text_that_stands_for_a_saved_one_is_never_dropped() {
+    let t = TestStore::new();
+    let (old, new) = both(&t);
+    let version = |text: &str| {
+        let blocks = paragraph(text.into());
+        NewItem {
+            text: text.into(),
+            blocks,
+            ..item(new, "saved")
+        }
+    };
+    let id = t.created(version("One lamp."));
+    let saved = t.created(item(old, "saved"));
+    t.store.set_saved(saved, true).unwrap();
+    settle(&t, old, "https://a.example/feed");
+    t.store.save_item(version("Two lamps.")).unwrap();
+    let kept = t.store.kept_versions(id).unwrap();
+    assert_eq!(kept.len(), 1);
+    assert!(kept[0].is_saved);
 }
 
 #[test]

@@ -131,7 +131,7 @@ It also ends a price that `docs/decisions.md` names: a saved article whose feed 
 **[call]** For each article and source: 30 versions and 3 MB compressed, not counting protected ones.
 
 - **Protected:** the first one, each one that the user read, and each one that was saved. "Read" means that the user opened the article while it was shown. A text that changes under an open article is not read by that, or a feed could make protected versions all night.
-- **Which go:** above a limit, the unprotected one with the shortest time to the one before it, until it fits. A feed that changes at each refresh thins out itself, and a text that stood for a week stays.
+- **Which go:** above a limit, the unprotected one that stood for the shortest time before the next one, until it fits. (This said "the shortest time to the one before it". Then a correction made minutes after the first text went before the quick changes of an attacker, though it had stood for a week.) The newest one never goes, because it can be a text that waits and that nothing else has any more. So it may come on top of the limits. A feed that changes at each refresh thins out itself, and a text that stood for a week stays.
 - **The same text again** (a feed that switches between two) is kept once, by its hash.
 - **Bytes of versions count** in the 50 MB of a feed in 24 hours and in the 2 GB of all, with their compressed size. What goes over is left out as today.
 - **Old articles:** there is no clean-up of articles, the design says "blocks and text forever". Versions live as long as their article (`ON DELETE CASCADE`). A later clean-up has to leave articles with protected versions alone, beyond the first.
@@ -273,47 +273,10 @@ Variant A. Nothing is there for an article with one version.
 
 ## Contracts
 
-```sql
--- 013_versions.sql
--- When this device first saw the text that is shown.
-ALTER TABLE article_content ADD COLUMN seen_at TEXT;
-UPDATE article_content SET seen_at = (SELECT first_seen FROM article WHERE id = article_id);
+The tables are in `crates/core/src/store/sql/013_versions.sql`. Building Task 2 added to what was planned here:
 
--- The texts of an article that are not shown: earlier ones, and newer ones that wait.
-CREATE TABLE article_version (
-    id           BLOB PRIMARY KEY,
-    article_id   BLOB NOT NULL REFERENCES article (id) ON DELETE CASCADE,
-    source       TEXT NOT NULL,
-    -- As in article_content.
-    feed_version INTEGER NOT NULL,
-    entry        TEXT,
-    origin       TEXT,
-    metadata     TEXT NOT NULL,
-    block_format INTEGER NOT NULL,
-    is_excerpt   INTEGER NOT NULL,
-    lacks_pictures INTEGER NOT NULL,
-    -- {"blocks": [...], "tags": [...]} as JSON, deflated, and its size before that.
-    content      BLOB NOT NULL,
-    size         INTEGER NOT NULL,
-    -- Of the plain text, in bytes, for the rule of the half.
-    text_length  INTEGER NOT NULL,
-    -- SHA-256 of title, authors and blocks.
-    hash         BLOB NOT NULL,
-    seen_at      TEXT NOT NULL,
-    is_first     INTEGER NOT NULL DEFAULT 0,
-    UNIQUE (article_id, source, hash)
-) STRICT;
-
-CREATE TABLE article_version_state (
-    id         BLOB PRIMARY KEY,
-    version_id BLOB NOT NULL UNIQUE REFERENCES article_version (id) ON DELETE CASCADE,
-    read_at    TEXT,
-    saved_at   TEXT,
-    updated_at TEXT NOT NULL,
-    device_id  BLOB NOT NULL,
-    deleted_at TEXT
-) STRICT;
-```
+- `article_content_state`: whether the user read or saved the text that is **shown**. Only replaced texts had a place for that, and the times of the article do not tell it: joining a story takes "read" back, and a page is loaded after the article was opened. The marks go along when the text becomes a version. `next_read_at` there is for the one page that opening an article loads.
+- `article_content.text_of`: today's rule for a cut text shows the longer one under the title of the new one. That mixture is never kept. Both texts are kept whole instead, and this names the one whose words are shown. Task 4 ends the mixture, and no longer needs it.
 
 ```rust
 // changes.rs: pure, no store, no clock.
@@ -380,7 +343,7 @@ Each command takes the article **and** the version. A version that is not in the
 
 All of today's rules for what is shown stay. Texts that they refuse today are kept too: the page that `keeps_saved_page` refuses, and the shorter one that `keep_longer_text` drops.
 
-- [ ] Failing tests in `crates/core/tests/versions.rs`:
+- [x] Failing tests in `crates/core/tests/versions.rs`:
   - `a_replaced_text_is_kept_whole`: title, authors, tags, blocks, origin and time, for a feed and for a page
   - `an_unchanged_entry_writes_nothing`, `a_changed_counter_keeps_nothing`
   - `a_refused_page_is_kept`, `a_cut_text_is_kept`
@@ -388,15 +351,22 @@ All of today's rules for what is shown stay. Texts that they refuse today are ke
   - `a_text_that_was_read_is_marked`, `a_change_under_an_open_article_is_not_read`
   - `a_saved_text_is_marked_when_it_is_replaced`
   - `the_first_the_read_and_the_saved_stay`, `the_fastest_changes_go_first`
-  - `a_feed_that_changes_each_time_stays_within_its_limits`: 10,000 saves, then the size of the table
+  - `a_feed_that_changes_each_time_stays_within_its_limits`: 2,000 saves, then the size of the table. The limits are reached after 33, and 10,000 took half a minute
   - `versions_count_in_the_limit_of_a_feed`
   - `an_error_keeps_the_old_state`: the text and its version are written in one transaction or not at all
   - `an_old_database_gets_versions`: from each released migration
-- [ ] Migration, and the hash in `a_released_migration_never_changes`.
-- [ ] `versions::keep(tx, outgoing)`, called by `save_version` before its `INSERT OR REPLACE`. The row goes in, then `thin(tx, article, source)`.
-- [ ] Unpacking stops at `size` and at the most that a text may have, so a damaged row cannot fill the memory.
-- [ ] Measure a refresh of the 48 starter feeds before and after with the example `read` or a test, and write both times here.
-- [ ] `simplify`, tests, commit: `feat: keep the text that a new version replaces`
+- [x] Migration, and the hash in `a_released_migration_never_changes`.
+- [x] `versions::keep(tx, outgoing)`, called by `save_version` before its `INSERT OR REPLACE`. The row goes in, then `thin(tx, article, source)`.
+- [x] Unpacking stops at `size` and at the most that a text may have, so a damaged row cannot fill the memory.
+- [x] Measure a refresh of the 48 starter feeds before and after with the example `read` or a test, and write both times here.
+- [x] `simplify`, tests, commit: `feat: keep the text that a new version replaces`
+
+**For Task 4:**
+- `Store::kept_versions` gives all texts of an article, also those of other sites. The history must leave these out by their `origin`. That is stored with each version, also when it had to be worked out, because the feed and the link can lead elsewhere later.
+- `covers_feed` stores a whole text of the feed as an excerpt while a saved page is shown. A version made of it says so too. The rule "an excerpt is left out when there is a whole text" would hide such a version, so it must not trust `is_excerpt` of versions from before Task 4.
+- A text whose row is damaged cannot be read, so it is replaced without a version, as before.
+- When a text comes back, its version stays, so the shown text can also be a row of `article_version`. The history must not list it twice.
+- A saved text is kept also when only a counter changed, once. Today's rules replace it then. In Task 4 it is not touched any more.
 
 ## Part B: show
 

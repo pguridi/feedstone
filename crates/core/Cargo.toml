@@ -18,6 +18,8 @@ dom_smoothie = "0.20"
 encoding_rs = "0.8"
 # `sanitize` stays off: extract::convert is the only path from HTML to blocks.
 feed-rs = "3.1"
+# Packs the earlier versions of an article.
+flate2 = "1"
 # Core needs no time zone data, because every time is stored in UTC. `feed-rs` turns it on anyway.
 jiff = { version = "1.1", default-features = false, features = ["serde", "std"] }
 quick-xml = "0.42"

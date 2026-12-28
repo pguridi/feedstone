@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::sync::atomic::Ordering;
 
 use jiff::{SignedDuration, Timestamp};
-use rusqlite::types::{Assign, ToSql};
+use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef};
 use rusqlite::{
     Connection, OptionalExtension, Params, Row, Transaction, TransactionBehavior, params,
 };
@@ -18,7 +18,7 @@ use super::feeds::{own_title, public_site, title_of};
 use super::merge::{self, BeforePage, Shown, Use};
 use super::{
     Id, Json, Link, Store, StoreError, Time, collect_readable, is_spelling_of, not_found,
-    or_missing, readable, search, states, to_sql_error,
+    or_missing, readable, search, states, to_sql_error, versions,
 };
 use crate::blocks::{
     BLOCK_FORMAT, Block, descriptions, plain_text, remove_forced_direction, remove_links,
@@ -123,10 +123,10 @@ pub enum ContentSource {
 /// The default is that of no article.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FeedVersion {
-    fingerprint: i64,
+    pub(super) fingerprint: i64,
     /// Missing for a page that was already outdated in an older version of the app, and when it is
     /// damaged.
-    story: Option<Story>,
+    pub(super) story: Option<Story>,
     /// The article whose entry it is, when that is known. A page belongs only to this one, also when
     /// another article of its group is shown by then.
     article: Option<Uuid>,
@@ -134,7 +134,7 @@ pub struct FeedVersion {
 
 /// What tells one story from another.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-struct Story {
+pub(super) struct Story {
     /// Normalized.
     link: Option<String>,
     title_key: Option<String>,
@@ -425,7 +425,7 @@ impl Store {
             }
         }
         let mut stored = match &known {
-            Some(_) => readable(version(&tx, id, ContentSource::Feed))?.flatten(),
+            Some(_) => readable(stored_version(&tx, id, ContentSource::Feed))?.flatten(),
             None => None,
         };
         let is_unchanged = matches!(saved, Saved::Unchanged(_));
@@ -493,19 +493,28 @@ impl Store {
                 is_excerpt: item.is_excerpt,
                 lacks_pictures: item.lacks_pictures,
                 origin: item.origin,
+                text_of: None,
             };
-            if let Some(stored) = stored.filter(|_| is_same_story || is_unchanged) {
+            if let Some(mut stored) = stored.filter(|_| is_same_story || is_unchanged) {
                 let site = |version: &Version| {
                     merge::origin_or_own(&tx, item.feed_id, version.origin.clone())
                 };
-                if is_same_host(site(&version)?, site(&stored)?) {
-                    version.keep_longer_text(stored);
+                if is_much_shorter(version.content.length(), stored.content.length())
+                    && is_same_host(site(&version)?, site(&stored)?)
+                {
+                    for text in [&mut stored, &mut version] {
+                        text.remove_links(&is_own);
+                        text.remove_forced_direction();
+                    }
+                    let source = ContentSource::Feed;
+                    let text_of = versions::keep_cut(&tx, id, source, &stored, &version)?;
+                    version.keep_longer_text(stored, text_of);
                 }
             }
             // Or the reader would take it for a correction of the page.
             version.is_excerpt |= covers_feed;
             version.remove_links(&is_own);
-            save_version(&tx, id, ContentSource::Feed, &mut version)?;
+            save_version(&tx, id, ContentSource::Feed, &mut version, &is_own)?;
         }
 
         let audio = item.audio.filter(|audio| !is_own(&audio.url));
@@ -610,12 +619,8 @@ impl Store {
             true => &page.text,
             false => "",
         };
-        if keeps_saved_page(&tx, article, replacement)? {
-            keep_page(&tx, article, page.loaded_for.fingerprint)?;
-            tx.commit()?;
-            return Ok(());
-        }
-        let before = BeforePage::of(&tx, article)?;
+        let keeps_page = keeps_saved_page(&tx, article, replacement)?;
+        let source = ContentSource::Page;
         let mut version = Version {
             entry: page.loaded_for,
             metadata: page.metadata,
@@ -628,8 +633,17 @@ impl Store {
             is_excerpt: false,
             lacks_pictures: false,
             origin: Some(without_login(page.final_url)),
+            text_of: None,
         };
-        save_version(&tx, article, ContentSource::Page, &mut version)?;
+        if keeps_page {
+            versions::keep_refused(&tx, article, source, &mut version)?;
+            keep_page(&tx, article, version.entry.fingerprint)?;
+            tx.commit()?;
+            return Ok(());
+        }
+        let before = BeforePage::of(&tx, article)?;
+        save_version(&tx, article, source, &mut version, &|_| false)?;
+        versions::page_came(&tx, article)?;
         merge::page_changed(&tx, article, &before)?;
         let mut changed = match feed_of(&tx, article)? {
             Some(feed) => merge::place(&tx, feed, &[article])?,
@@ -766,10 +780,10 @@ fn stored_as(
     shown: Shown,
 ) -> Result<Option<Stored>, StoreError> {
     let id = shown.article;
-    let Some(mut feed) = version(conn, id, ContentSource::Feed)? else {
+    let Some(mut feed) = stored_version(conn, id, ContentSource::Feed)? else {
         return Ok(None);
     };
-    let page = readable(version(conn, id, ContentSource::Page))?.flatten();
+    let page = readable(stored_version(conn, id, ContentSource::Page))?.flatten();
     let page_outdated = page
         .as_ref()
         .is_some_and(|page| page.entry.fingerprint != feed.entry.fingerprint);
@@ -865,7 +879,7 @@ fn comment(conn: &Connection, article: Uuid, site: &Url) -> rusqlite::Result<Opt
     let Some(feed) = feed_of(conn, article)? else {
         return Ok(None);
     };
-    let Some(version) = version(conn, article, ContentSource::Feed)? else {
+    let Some(version) = stored_version(conn, article, ContentSource::Feed)? else {
         return Ok(None);
     };
     Ok(Some(Comment {
@@ -1465,21 +1479,23 @@ fn find_with_other_query(
 }
 
 /// What a feed or a page says about an article, as it was given.
-struct Version {
+pub(super) struct Version {
     /// The feed's entry. For a page, the one it was loaded for.
-    entry: FeedVersion,
-    metadata: Metadata,
-    tags: Vec<PublisherTag>,
-    block_format: u32,
-    content: Extracted,
+    pub(super) entry: FeedVersion,
+    pub(super) metadata: Metadata,
+    pub(super) tags: Vec<PublisherTag>,
+    pub(super) block_format: u32,
+    pub(super) content: Extracted,
     /// Whether `content` is probably only part of the article, or a saved page stays before it. Never for a
     /// page.
-    is_excerpt: bool,
+    pub(super) is_excerpt: bool,
     /// Whether the feed left out pictures of `content`. Never for a page.
-    lacks_pictures: bool,
+    pub(super) lacks_pictures: bool,
     /// The site that answered with the feed, or the address of the page. `None` when that was not
     /// stored: see `merge::origin_or_own`.
-    origin: Option<Url>,
+    pub(super) origin: Option<Url>,
+    /// The version that `content` is from, when a much shorter text came since: see `keep_longer_text`.
+    pub(super) text_of: Option<Uuid>,
 }
 
 impl Version {
@@ -1497,7 +1513,7 @@ impl Version {
     }
 
     /// See `blocks::remove_forced_direction`.
-    fn remove_forced_direction(&mut self) -> bool {
+    pub(super) fn remove_forced_direction(&mut self) -> bool {
         let has_any = remove_forced_direction(&mut self.content.blocks);
         if has_any {
             self.content.text = plain_text(&self.content.blocks);
@@ -1506,15 +1522,14 @@ impl Version {
     }
 
     /// Keeps the stored text when less than half of it is left: the feed probably cut it. Only for a
-    /// text from the same host: see `is_same_host`.
-    fn keep_longer_text(&mut self, stored: Version) {
-        if is_much_shorter(self.content.length(), stored.content.length()) {
-            self.metadata.word_count = count_words(&stored.content.text);
-            self.block_format = stored.block_format;
-            self.content = stored.content;
-            self.is_excerpt = stored.is_excerpt;
-            self.lacks_pictures = stored.lacks_pictures;
-        }
+    /// text from the same host: see `is_same_host`. `text_of` is the version that has it.
+    fn keep_longer_text(&mut self, stored: Version, text_of: Uuid) {
+        self.metadata.word_count = count_words(&stored.content.text);
+        self.block_format = stored.block_format;
+        self.content = stored.content;
+        self.is_excerpt = stored.is_excerpt;
+        self.lacks_pictures = stored.lacks_pictures;
+        self.text_of = Some(text_of);
     }
 }
 
@@ -1566,7 +1581,7 @@ fn keep_page(tx: &Transaction, id: Uuid, fingerprint: i64) -> rusqlite::Result<(
 
 /// Whether the reader shows the text of an article's page, and not a whole text of the feed. Reads both.
 fn reader_shows_page(conn: &Connection, id: Uuid) -> Result<bool, StoreError> {
-    let page = readable(version(conn, id, ContentSource::Page))?.flatten();
+    let page = readable(stored_version(conn, id, ContentSource::Page))?.flatten();
     let article = read_alone(conn, id)?;
     Ok(page.zip(article).is_some_and(|(page, article)| {
         plain_text(&article.blocks) == plain_text(&page.content.blocks)
@@ -1594,20 +1609,31 @@ pub(super) fn text_length(
     Ok(length.map_or(0, |length| length.unsigned_abs() as usize))
 }
 
-/// Saves one version of an article over the one of the same source. The signs that force a direction go
+/// Saves one version of an article over the one of the same source, which is kept when it said something
+/// else: see `versions`. That one loses the links that `goes` picks. The signs that force a direction go
 /// only here, and not where an entry is parsed: its text can be all that tells it from others.
 fn save_version(
     tx: &Transaction,
     id: Uuid,
     source: ContentSource,
     version: &mut Version,
+    goes: &dyn Fn(&Url) -> bool,
 ) -> Result<(), StoreError> {
     version.remove_forced_direction();
+    let seen_at = match readable(stored_version(tx, id, source))?.flatten() {
+        Some(mut old) => {
+            // Older versions of the app left them in.
+            old.remove_links(goes);
+            old.remove_forced_direction();
+            versions::replace(tx, id, source, &old, version)?
+        }
+        None => Timestamp::now(),
+    };
     tx.prepare_cached(
         "INSERT OR REPLACE INTO article_content (
              article_id, source, feed_version, metadata, block_format, blocks, text, is_excerpt,
-             entry, lacks_pictures, origin
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+             entry, lacks_pictures, origin, seen_at, text_of
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
     )?
     .execute(params![
         Id(id),
@@ -1620,9 +1646,12 @@ fn save_version(
         version.is_excerpt,
         version.entry.story.as_ref().map(Json),
         version.lacks_pictures,
-        version.origin.as_ref().map(Url::as_str)
+        version.origin.as_ref().map(Url::as_str),
+        Time(seen_at),
+        version.text_of.map(Id)
     ])
     .map_err(not_found)?;
+    versions::thin(tx, id, source)?;
 
     tx.prepare_cached("DELETE FROM article_tag WHERE article_id = ?1 AND source = ?2")?
         .execute(params![Id(id), source])?;
@@ -1642,7 +1671,8 @@ pub(super) fn is_saved(conn: &Connection, id: Uuid) -> rusqlite::Result<bool> {
 }
 
 /// Records what the feed says about an article as new content, and returns how many bytes the feed
-/// added within `CONTENT_WINDOW`. An article counts once, however often it changes.
+/// added within `CONTENT_WINDOW`. An article counts once, however often it changes, with the versions that
+/// were kept of it meanwhile.
 fn count_new_content(tx: &Transaction, feed: &Id, article: Uuid) -> Result<u64, StoreError> {
     let now = Timestamp::now();
     tx.prepare_cached("DELETE FROM recent_content WHERE feed_id = ?1 AND saved_at < ?2")?
@@ -1660,6 +1690,10 @@ fn count_new_content(tx: &Transaction, feed: &Id, article: Uuid) -> Result<u64, 
                 FROM article_tag WHERE article_id = ?2 AND source = ?4)
              + (SELECT ifnull(sum(octet_length(name)), 0)
                 FROM article_author WHERE article_id = ?2)
+             + (SELECT ifnull(sum(
+                    octet_length(content) + octet_length(metadata) + ifnull(octet_length(entry), 0)
+                ), 0)
+                FROM article_version WHERE article_id = ?2 AND id BETWEEN ?5 AND ?6)
              -- Most of an item is also in an index.
              + (SELECT sum(
                     -- Also in the key of its article, and in the index of that.
@@ -1674,7 +1708,14 @@ fn count_new_content(tx: &Transaction, feed: &Id, article: Uuid) -> Result<u64, 
                 FROM (SELECT * FROM item WHERE article_id = ?2 ORDER BY id DESC LIMIT 100))
          FROM article_content WHERE article_id = ?2 AND source = ?4",
     )?
-    .execute(params![feed, Id(article), Time(now), ContentSource::Feed])
+    .execute(params![
+        feed,
+        Id(article),
+        Time(now),
+        ContentSource::Feed,
+        Id(versions::first_id_at(now - CONTENT_WINDOW)),
+        Id(versions::first_id_at(now + SignedDuration::from_secs(1)))
+    ])
     .map_err(not_found)?;
     let bytes: i64 = tx
         .prepare_cached("SELECT sum(bytes) FROM recent_content WHERE feed_id = ?1")?
@@ -1825,7 +1866,7 @@ fn lists_are_readable(conn: &Connection, id: Uuid) -> rusqlite::Result<bool> {
     Ok(readable(read)?.is_some())
 }
 
-fn version(
+pub(super) fn stored_version(
     conn: &Connection,
     id: Uuid,
     source: ContentSource,
@@ -1833,7 +1874,7 @@ fn version(
     let tags = tags(conn, id, source)?;
     conn.prepare_cached(
         "SELECT feed_version, entry, metadata, blocks, text, block_format, is_excerpt,
-             lacks_pictures, origin
+             lacks_pictures, origin, text_of
          FROM article_content
          WHERE article_id = ?1 AND source = ?2",
     )?
@@ -1851,6 +1892,7 @@ fn version(
             is_excerpt: row.get(6)?,
             lacks_pictures: row.get(7)?,
             origin: or_missing(row, 8)?.map(|Link(origin)| origin),
+            text_of: or_missing(row, 9)?.map(|Id(version)| version),
         })
     })
     .optional()
@@ -2002,6 +2044,16 @@ impl ToSql for ContentSource {
             ContentSource::Page => "page",
         };
         name.to_sql(to)
+    }
+}
+
+impl FromSql for ContentSource {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        match value.as_str()? {
+            "feed" => Ok(ContentSource::Feed),
+            "page" => Ok(ContentSource::Page),
+            _ => Err(FromSqlError::InvalidType),
+        }
     }
 }
 

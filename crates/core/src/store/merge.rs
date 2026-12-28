@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use url::Url;
 use uuid::Uuid;
@@ -1064,8 +1065,14 @@ pub(super) fn replace(tx: &Transaction, article: Uuid, other: Uuid) -> rusqlite:
     if place.is_waiting && members(tx, story)?.len() > 1 {
         return Ok(());
     }
+    let was_saved = is_saved(tx, article).optional()?.unwrap_or(false);
     states::keep_news(tx, article, story)?;
-    hand_over(tx, article, story)
+    hand_over(tx, article, story)?;
+    if was_saved {
+        // The text that was saved stays behind, and this one stands for it now.
+        super::versions::mark_shown(tx, story, true, None, Some(Timestamp::now()))?;
+    }
+    Ok(())
 }
 
 /// Keeps an article without a group so. For one that stays at an address that goes: when the others of
