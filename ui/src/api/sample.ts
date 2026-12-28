@@ -4,7 +4,7 @@ import type {
 import { type SampleArticle, sampleArticles, sampleFeed, sampleFeeds, walk } from "./sample-articles";
 import { createSampleFolders } from "./sample-folders";
 import { isErrorCode } from "./errors";
-import { readerLimits } from "./types";
+import { readerLimits, speedLimits } from "./types";
 
 const PAGE = 100;
 const PICKS = 10;
@@ -49,22 +49,32 @@ function matches(article: SampleArticle, query: string) {
   return words.length > 0 && words.every((word) => text.includes(word));
 }
 
+/** No sample can be played, so any hash is as good. */
+const sampleHash = (position: number) => position.toString(16).padStart(8, "0");
+
 /** The addresses and number of words in an article, which Rust works out in the real app. */
 function describe({ blocks, comment }: SampleArticle) {
   const links = new Set<string>();
   const images = new Set<string>();
+  const media: string[] = [];
   let wordCount = 0;
   // Those of the comment come last.
   walk([blocks, comment?.blocks], (object) => {
-    const { Link, Image } = object as { Link?: { url: string; text?: unknown }; Image?: { src: string } };
+    const { Link, Image, Audio, File } = object as {
+      Link?: { url: string; text?: unknown };
+      Image?: { src: string };
+      Audio?: unknown;
+      File?: unknown;
+    };
     // A video can also be a `Link`, but without text: it opens the original page.
     if (Link?.text) links.add(Link.url);
     if (Image) images.add(Image.src);
+    if (Audio || File) media.push(sampleHash(media.length));
   });
   walk(blocks, ({ Text }) => {
     if (typeof Text === "string") wordCount += Text.split(/\s+/).filter(Boolean).length;
   });
-  return { links: [...links], images: [...images], wordCount };
+  return { links: [...links], images: [...images], media, wordCount };
 }
 
 /**
@@ -85,7 +95,7 @@ export function createSampleApi(
   const feeds = sampleFeeds.map((feed) => ({ ...feed }));
   const removed = new Set<string>();
   const items = articles
-    .map((article) => ({ ...article, read: false, saved: false, done: false }))
+    .map((article) => ({ ...article, read: false, saved: false, done: false, position: 0 }))
     .sort((a, b) => b.date.localeCompare(a.date));
   type Item = (typeof items)[number];
   const folders = createSampleFolders();
@@ -102,7 +112,11 @@ export function createSampleApi(
     reading: [],
     interval: "automatic",
     closed_folders: [],
+    keep_running: true,
+    playback_speed: 1,
   };
+  let opensAtLogin = false;
+  let lastLoad = 0;
 
   const feedOf = (item: Item) => feeds.find((feed) => feed.id === item.feed)!;
   const copies = (item: Item) => (item.also ? [item, item.also] : [item]);
@@ -233,6 +247,7 @@ export function createSampleApi(
         missing: item.without?.missing ?? null,
         sources: sourcesOf(item),
         comment: item.comment ?? null,
+        episode: item.episode ? { hash: sampleHash(0), seconds: item.episode.seconds, position: item.position } : null,
         ...describe(item),
       };
     },
@@ -359,6 +374,7 @@ export function createSampleApi(
           width: clamp(reader.width, readerLimits.width),
           spacing: clamp(reader.spacing, readerLimits.spacing),
         },
+        playback_speed: clamp(next.playback_speed, speedLimits),
       });
       return structuredClone(settings);
     },
@@ -370,8 +386,20 @@ export function createSampleApi(
     updateInfo: async () => updateInfo,
     checkForUpdates: async () => updateInfo,
     restartToUpdate: () => Promise.reject("unavailable"),
+    savePosition: async (articleId, seconds) => {
+      // On the way to Rust these become null, which is refused.
+      if (!Number.isFinite(seconds)) return fail("unknown");
+      return change(items, articleId, { position: clamp(Math.trunc(seconds), [0, 2 ** 32 - 1]) });
+    },
+    mediaProblem: async () => null,
+    setPlaying: async () => {},
+    launchAtLogin: async () => opensAtLogin,
+    setLaunchAtLogin: async (on) => (opensAtLogin = on),
+    closeMedia: async () => {},
+    nextMediaLoad: async () => ++lastLoad,
     onUpdateChanged: () => () => {},
     onCheckUpdatesChosen: () => () => {},
+    onPauseChosen: () => () => {},
   };
 }
 

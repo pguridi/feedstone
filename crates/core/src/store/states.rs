@@ -78,6 +78,11 @@ impl Store {
         if state == before && !is_damaged {
             return Ok(());
         }
+        // What is shown beside or without a sound depends on whether the story is saved.
+        let shown = match before.saved_at.is_some() && state.saved_at.is_none() {
+            true => merge::before_not_saved(&tx, id)?,
+            false => None,
+        };
         tx.prepare_cached(
             "INSERT INTO item_state (
                  id, article_id, read_at, done_at, saved_at, updated_at, device_id
@@ -99,6 +104,9 @@ impl Store {
             state.saved_at.map(Time),
             Time(now)
         ])?;
+        if let Some(shown) = shown {
+            merge::not_saved(&tx, id, shown)?;
+        }
         tx.commit()?;
         Ok(())
     }

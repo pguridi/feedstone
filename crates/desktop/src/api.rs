@@ -11,7 +11,8 @@ use feedstone_core::{
     settings::{Interval, ReadingLanguage},
     store::{FeedError, StoreError},
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer, ser::Error};
+use serde_json::Value;
 #[cfg(test)]
 use ts_rs::TS;
 
@@ -110,6 +111,7 @@ pub struct ArticleView {
     pub missing: Option<Missing>,
     /// The feeds that have it. The UI opens a discussion by its position here.
     pub sources: Vec<ArticleSource>,
+    #[serde(serialize_with = "without_sounds")]
     pub blocks: Vec<Block>,
     /// What a feed says itself about this text of another site.
     pub comment: Option<Comment>,
@@ -117,6 +119,42 @@ pub struct ArticleView {
     pub links: Vec<String>,
     /// The same for images. The UI loads one by its position here.
     pub images: Vec<String>,
+    /// The episode of a podcast. Its address stays in Rust, because it may hold a token.
+    pub episode: Option<Episode>,
+    /// The hashes of the addresses of the blocks `Audio` and `Video` with a file, in their order and
+    /// also inside other blocks, those of the comment last. The UI plays one by its position here.
+    pub media: Vec<String>,
+}
+
+/// The blocks without the addresses of sounds, which can be that of the episode. The UI plays them by
+/// their position in `media`.
+fn without_sounds<S: Serializer>(blocks: &[Block], serializer: S) -> Result<S::Ok, S::Error> {
+    fn remove(value: &mut Value) {
+        match value {
+            Value::Array(values) => values.iter_mut().for_each(remove),
+            Value::Object(fields) => {
+                if let Some(Value::Object(audio)) = fields.get_mut("Audio") {
+                    audio.remove("src");
+                }
+                fields.values_mut().for_each(remove);
+            }
+            _ => {}
+        }
+    }
+    let mut blocks = serde_json::to_value(blocks).map_err(S::Error::custom)?;
+    remove(&mut blocks);
+    blocks.serialize(serializer)
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct Episode {
+    /// That of its address, with 8 hex digits. It changes when the address does.
+    pub hash: String,
+    /// How long the feed says that it is.
+    pub seconds: Option<u32>,
+    /// How many seconds of it the user heard.
+    pub position: u32,
 }
 
 /// The own words of a feed, which are never those of the site that the article is on.
@@ -129,6 +167,7 @@ pub struct Comment {
     /// `null` for a feed that the user marked as private, or one at home.
     pub host: Option<String>,
     pub language: Option<String>,
+    #[serde(serialize_with = "without_sounds")]
     pub blocks: Vec<Block>,
 }
 
@@ -298,6 +337,12 @@ pub enum ErrorCode {
     NotAllowed,
     /// The user just refused something, so nothing was asked. In a few seconds it is again.
     TooSoon,
+    /// The server does not send parts of a file, so it cannot be played here.
+    NoRanges,
+    /// The file is neither sound nor video.
+    NotMedia,
+    /// The article has another file there by now.
+    Changed,
     /// Anything else, such as a call that Tauri itself refuses.
     Unknown,
 }
@@ -440,7 +485,7 @@ mod tests {
     use feedstone_core::{
         blocks::{BlockKind, Cell, Inline, VideoRef},
         fetch::FetchError,
-        settings::{SIZE, SPACING, Settings, WIDTH},
+        settings::{SIZE, SPACING, SPEED, Settings, WIDTH},
         sources::SourceError,
     };
     use ts_rs::{Config, TS};
@@ -458,6 +503,7 @@ mod tests {
             Reason::decl(&config),
             ArticleView::decl(&config),
             Comment::decl(&config),
+            Episode::decl(&config),
             Missing::decl(&config),
             ArticleSource::decl(&config),
             FeedInfo::decl(&config),
@@ -495,6 +541,8 @@ mod tests {
             "export const readerLimits = {{\n{}}} as const;\n",
             limits.concat()
         );
+        let (slowest, fastest) = SPEED;
+        file += &format!("export const speedLimits = [{slowest}, {fastest}] as const;\n");
         file
     }
 

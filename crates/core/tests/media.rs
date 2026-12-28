@@ -31,6 +31,24 @@ fn sound(length: usize) -> Vec<u8> {
     bytes
 }
 
+/// How a file of each type begins that is played.
+const PLAYED: [(&[u8], &str); 11] = [
+    (b"ID3\x03\0\0\0\0\0\0", "audio/mpeg"),
+    (b"\xff\xfb\x90\x64\0\0", "audio/mpeg"),
+    (b"\xff\xf3\x40\xc0\0\0", "audio/mpeg"),
+    (b"\0\0\0\x20ftypM4A \0\0\0\0", "audio/mp4"),
+    (b"\0\0\0\x20ftypM4B \0\0\0\0", "audio/mp4"),
+    (b"\0\0\0\x20ftypisom\0\0\0\0", "video/mp4"),
+    (b"\xff\xf1\x50\x80\0\0", "audio/aac"),
+    (b"\xff\xf9\x50\x80\0\0", "audio/aac"),
+    (b"OggS\0\x02", "audio/ogg"),
+    (b"fLaC\0\0", "audio/flac"),
+    (b"RIFF\x24\0\0\0WAVEfmt ", "audio/wav"),
+];
+
+/// A place in a movie that names another file.
+const THERE: &[u8] = b"\0\0\0\x20rdrf\0\0\0\0url \0\0\0\x0chttp://a/b\0";
+
 /// The same up to the type, and nothing else.
 fn other_sound(length: usize) -> Vec<u8> {
     [&sound(10)[..], &vec![0xaa; length - 10]].concat()
@@ -610,37 +628,29 @@ async fn the_type_comes_from_the_bytes() {
         let units = text.encode_utf16().flat_map(u16::to_le_bytes);
         [0xff, 0xfe].into_iter().chain(units).collect()
     };
-    for (start, expected) in [
-        (&b"ID3\x03\0\0\0\0\0\0"[..], Some("audio/mpeg")),
-        (b"\xff\xfb\x90\x64\0\0", Some("audio/mpeg")),
-        (b"\xff\xf3\x40\xc0\0\0", Some("audio/mpeg")),
-        (b"\0\0\0\x20ftypM4A \0\0\0\0", Some("audio/mp4")),
-        (b"\0\0\0\x20ftypM4B \0\0\0\0", Some("audio/mp4")),
-        (b"\0\0\0\x20ftypisom\0\0\0\0", Some("video/mp4")),
-        (b"\xff\xf1\x50\x80\0\0", Some("audio/aac")),
-        (b"\xff\xf9\x50\x80\0\0", Some("audio/aac")),
-        (b"OggS\0\x02", Some("audio/ogg")),
-        (b"fLaC\0\0", Some("audio/flac")),
-        (b"RIFF\x24\0\0\0WAVEfmt ", Some("audio/wav")),
-        (b"<!DOCTYPE html><title>Log in</title>", None),
-        (b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>", None),
-        (b"#EXTM3U\n#EXTINF:9,\nhttp://127.0.0.1/a.ts", None),
-        (b"\xef\xbb\xbf#EXTM3U\nhttp://127.0.0.1/a.ts", None),
-        (b"<?xml version=\"1.0\"?><MPD></MPD>", None),
-        (b"[playlist]\nFile1=http://127.0.0.1/a.mp3", None),
+    let refused = [
+        &b"<!DOCTYPE html><title>Log in</title>"[..],
+        b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+        b"#EXTM3U\n#EXTINF:9,\nhttp://127.0.0.1/a.ts",
+        b"\xef\xbb\xbf#EXTM3U\nhttp://127.0.0.1/a.ts",
+        b"<?xml version=\"1.0\"?><MPD></MPD>",
+        b"[playlist]\nFile1=http://127.0.0.1/a.mp3",
         // They begin like sound, whose version, rate or kind does not exist.
-        (&utf16("#EXTM3U\nhttp://127.0.0.1/a.ts"), None),
-        (&utf16("<html>"), None),
-        (b"\xff\xfb\xff\xff\0\0", None),
-        (b"RIFF\x24\0\0\0WEBPVP8 ", None),
+        &utf16("#EXTM3U\nhttp://127.0.0.1/a.ts"),
+        &utf16("<html>"),
+        b"\xff\xfb\xff\xff\0\0",
+        b"RIFF\x24\0\0\0WEBPVP8 ",
         // Pictures, and a file that can only name others.
-        (b"\0\0\0\x1cftypavif\0\0\0\0", None),
-        (b"\0\0\0\x1cftypheic\0\0\0\0", None),
-        (b"\0\0\0\x14ftypqt  \0\0\0\0qt  ", None),
-        (b"ID3", None),
-        (b"\xff", None),
-        (b"\0\0\0\x20ftyp", None),
-    ] {
+        b"\0\0\0\x1cftypavif\0\0\0\0",
+        b"\0\0\0\x1cftypheic\0\0\0\0",
+        b"\0\0\0\x14ftypqt  \0\0\0\0qt  ",
+        b"ID3",
+        b"\xff",
+        b"\0\0\0\x20ftyp",
+    ];
+    let played = PLAYED.map(|(start, mime)| (start, Some(mime)));
+    let refused = refused.map(|start| (start, None));
+    for (start, expected) in played.into_iter().chain(refused) {
         for claimed in ["audio/mpeg", "text/html"] {
             let end = start.len() - 1;
             let honest = ResponseTemplate::new(206)
@@ -657,6 +667,154 @@ async fn the_type_comes_from_the_bytes() {
     let empty = serving(File::new(vec![], None)).await;
     let error = first_read(&address(&empty)).await.err();
     assert_eq!(error, Some(MediaError::OutOfRange));
+}
+
+/// AVFoundation would ask the server that such a file names.
+#[tokio::test]
+async fn a_file_that_names_another_is_refused_wherever_it_does_so() {
+    let start = b"\0\0\0\x10ftypisom\0\0\0\0";
+    let mp4 = |place: usize| {
+        let mut file = vec![0xaa; 3 * CHUNK];
+        file[..start.len()].copy_from_slice(start);
+        file[place..place + THERE.len()].copy_from_slice(THERE);
+        file
+    };
+    let places = [
+        20,
+        CHUNK - 31,
+        CHUNK - 10,
+        CHUNK,
+        CHUNK + 5,
+        2 * CHUNK - 7,
+        3 * CHUNK - 40,
+    ];
+    for place in places {
+        // Forwards, and with the later parts first.
+        for order in [[0, 1, 2], [2, 1, 0]] {
+            let server = serving(File::new(mp4(place), None)).await;
+            let (media, key) = opened(&address(&server));
+            let mut got = vec![0; 3 * CHUNK];
+            for number in order {
+                let start = number * CHUNK;
+                let read = media.read(1, &key, start as u64, Some((start + CHUNK - 1) as u64));
+                match read.await {
+                    Ok(part) => got[start..start + CHUNK].copy_from_slice(&part.bytes),
+                    Err(error) => assert_eq!(error, MediaError::NotMedia, "{place}"),
+                }
+            }
+            assert!(
+                got[place..place + THERE.len()] != THERE[..],
+                "{place} {order:?}"
+            );
+            assert_eq!(media.problem(&key), Some(MediaError::NotMedia), "{place}");
+        }
+    }
+}
+
+/// The player decides by itself what a file is, whatever we call it.
+#[tokio::test]
+async fn every_type_that_is_played_is_searched() {
+    for (start, mime) in PLAYED {
+        let mut file = vec![0; 2 * CHUNK];
+        file[..start.len()].copy_from_slice(start);
+        // Far from the ends of a chunk, which are looked at once more with the next one.
+        let place = CHUNK + 1_000;
+        file[place..place + THERE.len()].copy_from_slice(THERE);
+        let server = serving(File::new(file, None)).await;
+        let (media, key) = opened(&address(&server));
+        let read = media.read(1, &key, 0, Some(9)).await;
+        assert_eq!(read.unwrap().mime, mime);
+        let read = media.read(1, &key, CHUNK as u64, None).await;
+        assert_eq!(read.err(), Some(MediaError::NotMedia), "{mime}");
+    }
+}
+
+/// A file that is too long to be built: zeros, but for some places.
+struct Sparse {
+    length: u64,
+    places: Vec<(u64, Vec<u8>)>,
+}
+
+impl Respond for Sparse {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        let (start, end) = range(&header(request, "range").unwrap());
+        let end = end.min(self.length as usize - 1);
+        let mut part = vec![0; end + 1 - start];
+        for (place, bytes) in &self.places {
+            for (at, byte) in (*place as usize..).zip(bytes) {
+                if (start..=end).contains(&at) {
+                    part[at - start] = *byte;
+                }
+            }
+        }
+        ResponseTemplate::new(206)
+            .insert_header(
+                "content-range",
+                format!("bytes {start}-{end}/{}", self.length),
+            )
+            .set_body_bytes(part)
+    }
+}
+
+/// The first four bytes of a movie are the size of its first box, and they can be those of sound.
+/// AVFoundation then plays the movie, and asks for the file that it names.
+#[tokio::test]
+async fn a_movie_that_begins_like_sound_is_refused() {
+    let movie = [b"\0\0\0\x30rmra\0\0\0\x28rmda", THERE].concat();
+    let moov = [b"\0\0\0\x38moov", &movie[..]].concat();
+    for start in [
+        *b"ID3\x03",
+        *b"ID3\0",
+        *b"OggS",
+        *b"fLaC",
+        *b"RIFF",
+        *b"\xff\xfb\x90\0",
+        *b"\xff\xf1\x50\x80",
+    ] {
+        let size = u64::from(u32::from_be_bytes(start));
+        let more: &[u8] = if start == *b"RIFF" { b"WAVE" } else { b"" };
+        let begin = |name: &[u8]| [&start, name, more].concat();
+        // The movie in the first box, and in the one after it.
+        let inside = Sparse {
+            length: size,
+            places: vec![(0, [begin(b"moov"), movie.clone()].concat())],
+        };
+        let after = |name| Sparse {
+            length: size + moov.len() as u64,
+            places: vec![(0, begin(name)), (size, moov.clone())],
+        };
+        let shown = start.escape_ascii();
+        for file in [inside, after(b"free")] {
+            let error = first_read(&address(&serving(file).await)).await.err();
+            assert_eq!(error, Some(MediaError::NotMedia), "{shown}");
+        }
+        // Nothing tells at the start of this one, but the search finds the name.
+        let server = serving(after(b"abcd")).await;
+        let (media, key) = opened(&address(&server));
+        assert!(media.read(1, &key, 0, Some(9)).await.is_ok(), "{shown}");
+        let read = media.read(1, &key, size, None).await;
+        assert_eq!(read.err(), Some(MediaError::NotMedia), "{shown}");
+    }
+}
+
+/// Also what was loaded before, and without asking the server again.
+#[tokio::test]
+async fn a_file_that_names_another_is_not_read_any_more() {
+    let mut file = sound(3 * CHUNK);
+    file[CHUNK..CHUNK + THERE.len()].copy_from_slice(THERE);
+    let file = File::new(file, None);
+    let server = serving(file.clone()).await;
+    let (media, key) = opened(&address(&server));
+    // This also reads the second chunk, ahead.
+    let _ = media.read(1, &key, 0, Some(9)).await;
+    file.served(2).await;
+    let read = media.read(1, &key, CHUNK as u64, None).await;
+    assert_eq!(read.err(), Some(MediaError::NotMedia));
+    for start in [0, 2 * CHUNK as u64] {
+        let read = media.read(1, &key, start, Some(start + 9)).await;
+        assert_eq!(read.err(), Some(MediaError::NotMedia), "{start}");
+    }
+    file.served(2).await;
 }
 
 #[tokio::test]
@@ -1011,6 +1169,30 @@ async fn a_newer_load_takes_the_place_of_an_older_one() {
     assert!(media.read(6, &key(2), 0, None).await.is_ok());
     assert_eq!(media.problem(&key(2)), None);
     assert_eq!(media.problem(&key(1)), None);
+}
+
+#[tokio::test]
+async fn all_loads_end_together() {
+    let silent = raw(|_, _| (vec![], Then::Hang)).await;
+    let media = Arc::new(Media::new(Arc::new(allowing(&silent))));
+    // Nothing was given out yet.
+    media.close_all();
+    let [open, given] = [0; 2].map(|_| media.next_load());
+    media.open(open, key(1), silent.clone(), None).unwrap();
+    let waiting = tokio::spawn({
+        let media = media.clone();
+        async move { media.read(open, &key(1), 0, None).await.err() }
+    });
+    tokio::task::yield_now().await;
+    media.close_all();
+    let replaced = Some(MediaError::Replaced);
+    assert_eq!(waiting.await.unwrap(), replaced);
+    for load in [open, given] {
+        let error = media.open(load, key(1), silent.clone(), None).err();
+        assert_eq!(error, replaced, "{load}");
+    }
+    let next = media.next_load();
+    assert_eq!(media.open(next, key(1), silent, None), Ok(()));
 }
 
 /// Otherwise the highest number would lock the player until the app starts again.

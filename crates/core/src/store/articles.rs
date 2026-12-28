@@ -15,7 +15,7 @@ use url::Url;
 use uuid::Uuid;
 
 use super::feeds::{own_title, public_site, title_of};
-use super::merge::{self, Shown, Use};
+use super::merge::{self, BeforePage, Shown, Use};
 use super::{
     Id, Json, Link, Store, StoreError, Time, collect_readable, is_spelling_of, not_found,
     or_missing, readable, search, states, to_sql_error,
@@ -33,6 +33,7 @@ use crate::extract::tags::{PublisherTag, clean_tags};
 use crate::extract::words::count_words;
 use crate::hash::fnv1a;
 use crate::home::Reason;
+use crate::sources::Audio;
 
 /// The longest name that an article without a title gets from its text.
 const MAX_OPENING: usize = 200;
@@ -69,6 +70,8 @@ pub struct NewItem {
     pub discussion: Option<Url>,
     /// What readers gave it there. `None` when it is not known now: the last ones stay.
     pub points: Option<u32>,
+    /// The episode. Its address goes no further than `Article`, because it may hold a secret.
+    pub audio: Option<Audio>,
     /// The site that answered with the feed: see `site_of`.
     pub origin: Option<Url>,
 }
@@ -185,10 +188,14 @@ pub struct Article {
     pub done: bool,
     /// The feeds that have it.
     pub sources: Vec<ArticleSource>,
+    /// The episode of the entry that is shown, and never that of another one. Nothing of another site
+    /// stands beside it.
+    pub audio: Option<Audio>,
     /// Whether the page is there and up to date, but the feed's whole text is shown instead, though
     /// pictures or the full page were wanted.
     pub page_unused: bool,
-    /// Whether the page must not be fetched, because one of its feeds does not allow it.
+    /// Whether the page must not be fetched, because one of its feeds does not allow it, or it would
+    /// not be shown beside the episode.
     pub no_pages: bool,
     /// Whether the user always wants the full page for one of its feeds.
     pub full_page: bool,
@@ -286,6 +293,7 @@ impl Store {
         for item in &mut items {
             item.link = item.link.take().map(without_login);
             item.discussion = item.discussion.take().map(without_login);
+            item.audio = item.audio.take().and_then(Audio::checked);
             if let Some(image) = &mut item.metadata.image {
                 image.value = without_login(image.value.clone());
             }
@@ -311,6 +319,7 @@ impl Store {
         let mut document = Document {
             own: &own,
             others: None,
+            sounds: vec![],
         };
         let articles: Vec<_> = items.iter().map(|item| &item.metadata).collect();
         let old = states::old_ones(&self.conn(), feed, &articles)?;
@@ -325,8 +334,16 @@ impl Store {
         let stored: Vec<_> = saved.iter().filter_map(Saved::article).collect();
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut changed = BTreeSet::new();
+        for (row, article, audio) in &document.sounds {
+            let before = Shown::alone(&tx, *article)?.how;
+            if save_sound(&tx, *row, *article, audio.as_ref(), before)? {
+                changed.insert(*article);
+            }
+        }
+        changed.append(&mut merge::place(&tx, feed, &stored)?);
         // Later, because hundreds can come together at once, and everything waits for the store.
-        search::mark(&tx, &merge::place(&tx, feed, &stored)?)?;
+        search::mark(&tx, &changed)?;
         tx.commit()?;
         Ok(saved)
     }
@@ -491,6 +508,8 @@ impl Store {
             save_version(&tx, id, ContentSource::Feed, &mut version)?;
         }
 
+        let audio = item.audio.filter(|audio| !is_own(&audio.url));
+        let before = Shown::alone(&tx, id)?.how;
         // The link may differ even in an unchanged entry, in what `normalize_link` removes. The
         // discussion and its points are no change of the entry.
         let written = tx
@@ -528,6 +547,20 @@ impl Store {
                 item.points
             ])
             .map_err(not_found)?;
+        // The address of an episode may have a new token each time, which is no change of the entry. Those
+        // of a whole document are written together, because each commit may wait for the disk.
+        let is_shown_anew = match own_row {
+            Some(row) if is_unchanged => {
+                if !has_audio(&tx, row, audio.as_ref())? {
+                    document.sounds.push((row, id, audio));
+                }
+                false
+            }
+            _ => {
+                let row = own_row.unwrap_or_else(|| tx.last_insert_rowid());
+                save_sound(&tx, row, id, audio.as_ref(), before)?
+            }
+        };
         // An ID that is new at each refresh adds an item, even when nothing else changes.
         if !is_unchanged || own_row.is_none() {
             let new_content = count_new_content(&tx, &feed, id)?;
@@ -553,7 +586,7 @@ impl Store {
             merge::edited(&tx, id)?;
         }
         // Last, because the names and the site-wide tags of its feeds come through its items.
-        if is_written {
+        if is_written || is_shown_anew {
             search::index(&tx, id)?;
         }
         tx.commit()?;
@@ -582,7 +615,7 @@ impl Store {
             tx.commit()?;
             return Ok(());
         }
-        let had_left = merge::has_left_its_page(&tx, article)?;
+        let before = BeforePage::of(&tx, article)?;
         let mut version = Version {
             entry: page.loaded_for,
             metadata: page.metadata,
@@ -597,7 +630,7 @@ impl Store {
             origin: Some(without_login(page.final_url)),
         };
         save_version(&tx, article, ContentSource::Page, &mut version)?;
-        merge::page_changed(&tx, article, had_left)?;
+        merge::page_changed(&tx, article, &before)?;
         let mut changed = match feed_of(&tx, article)? {
             Some(feed) => merge::place(&tx, feed, &[article])?,
             None => BTreeSet::new(),
@@ -660,6 +693,45 @@ struct Document<'a> {
     own: &'a [&'a Url],
     /// What the other feeds added in the last day. Read once, when something is new.
     others: Option<u64>,
+    /// The new episodes of unchanged entries, each with its row in `item` and its article.
+    sounds: Vec<(i64, Uuid, Option<Audio>)>,
+}
+
+/// Whether a row of `item` has exactly this episode, or none as well.
+fn has_audio(conn: &Connection, row: i64, audio: Option<&Audio>) -> rusqlite::Result<bool> {
+    conn.prepare_cached("SELECT 1 FROM item WHERE id = ?1 AND audio IS ?2 AND audio_seconds IS ?3")?
+        .exists(params![
+            row,
+            audio.map(|audio| audio.url.as_str()),
+            audio.and_then(|audio| audio.seconds)
+        ])
+}
+
+/// Stores the episode of an entry in its row. When the article is then shown in another way than
+/// `before` the entry was saved, its lists are written again, and the answer is true.
+fn save_sound(
+    tx: &Transaction,
+    row: i64,
+    article: Uuid,
+    audio: Option<&Audio>,
+    before: Use,
+) -> Result<bool, StoreError> {
+    tx.prepare_cached("UPDATE item SET audio = ?2, audio_seconds = ?3 WHERE id = ?1")?
+        .execute(params![
+            row,
+            audio.map(|audio| audio.url.as_str()),
+            audio.and_then(|audio| audio.seconds)
+        ])?;
+    if Shown::alone(tx, article)?.how == before {
+        let lead = merge::lead(tx, article)?;
+        let shown = merge::stored_choice(tx, lead, &merge::members(tx, lead)?)?;
+        merge::note_sound(tx, &shown)?;
+        return Ok(false);
+    }
+    update_lists(tx, &BTreeSet::from([article]))?;
+    // A page that is not shown any more does not tell where the article leads, and the other way round.
+    merge::edited(tx, article)?;
+    Ok(true)
 }
 
 /// What is stored about an article, before it is combined.
@@ -744,6 +816,16 @@ fn stored_as(
     }
     let place = members.iter().position(|member| *member == id);
     let newest = items[place.unwrap_or_default()].clone();
+    // Unlike that of a group, the page of an entry with sound is only shown when it is of the same site. A
+    // saved group that shows the sound keeps it.
+    if !no_pages
+        && let Some(link) = &newest.link
+        && (members.len() < 2 || merge::keeps_sound(conn, id)?)
+    {
+        let shows_own_page = page.is_some() && shown.how == Use::Own;
+        let is_sound = newest.audio.as_ref().is_some_and(|audio| audio.is_at(link));
+        no_pages |= !shows_own_page && (is_sound || !merge::may_show_page(conn, id, link)?);
+    }
     let (saved, done) = conn
         .prepare_cached("SELECT saved, done FROM article_card WHERE id = ?1")?
         .query_row([Id(lead)], |row| Ok((row.get(0)?, row.get(1)?)))?;
@@ -812,7 +894,7 @@ fn first_comment(article: &Article, comments: Vec<Comment>) -> Option<Comment> {
 /// The newest item has the ID that the feed uses now.
 fn newest_item(conn: &Connection, article: Uuid) -> rusqlite::Result<Newest> {
     conn.prepare_cached(
-        "SELECT feed_id, item_key, link, discussion, points, url, title, name,
+        "SELECT feed_id, item_key, link, discussion, points, audio, audio_seconds, url, title, name,
              no_pages AND subscription.id IS NOT NULL AND deleted_at IS NULL AS no_pages,
              ifnull(full_page AND deleted_at IS NULL, 0) AS full_page
          FROM item
@@ -837,8 +919,11 @@ fn newest_item(conn: &Connection, article: Uuid) -> rusqlite::Result<Newest> {
             discussion: or_missing(row, "discussion")?.map(|Link(link)| link),
             points: or_missing(row, "points")?,
         };
+        let seconds = or_missing(row, "audio_seconds")?;
+        let audio = or_missing(row, "audio")?.map(|Link(url)| Audio { url, seconds });
         Ok(Newest {
             source,
+            audio,
             item_key: row.get("item_key")?,
             link: row.get::<_, Option<Link>>("link")?.map(|Link(link)| link),
             feed_title,
@@ -865,6 +950,8 @@ impl Stored {
             done,
         } = self;
         let full_page = items.iter().any(|item| item.full_page);
+        // A page is shown alone without the sound of a stranger, which would stand under its name.
+        let audio = newest.audio.filter(|_| shown.how.has_feed());
         // What another site says about the story is never all of it.
         let is_own = matches!(shown.how, Use::Own | Use::FeedAlone);
         let feed_is_excerpt = feed.is_excerpt || !is_own;
@@ -877,7 +964,8 @@ impl Stored {
             None => (ContentSource::Feed, feed.metadata, feed.content),
             Some(_) if !shown.how.has_page() => {
                 let is_wanted = !feed_is_excerpt && (full_page || feed_lacks_pictures);
-                page_unused = is_wanted && !page_outdated;
+                // Beside an episode it is left out on purpose.
+                page_unused = is_wanted && !page_outdated && audio.is_none();
                 (ContentSource::Page, feed.metadata, feed.content)
             }
             Some(page) if shown.how == Use::PageAlone => {
@@ -932,6 +1020,7 @@ impl Stored {
             saved,
             done,
             sources: items.into_iter().map(|item| item.source).collect(),
+            audio,
             page_unused,
             no_pages,
             full_page,
@@ -945,6 +1034,7 @@ impl Stored {
 #[derive(Clone)]
 struct Newest {
     source: ArticleSource,
+    audio: Option<Audio>,
     item_key: String,
     link: Option<Url>,
     feed_title: String,
@@ -1575,6 +1665,7 @@ fn count_new_content(tx: &Transaction, feed: &Id, article: Uuid) -> Result<u64, 
                     -- Also in the key of its article, and in the index of that.
                     3 * ifnull(octet_length(link), 0)
                     + ifnull(octet_length(discussion), 0)
+                    + ifnull(octet_length(audio), 0)
                     + 2 * octet_length(item_key)
                     + 2 * ifnull(octet_length(normalized_link), 0)
                     + 2 * ifnull(octet_length(title_key), 0)
@@ -1622,13 +1713,16 @@ pub(super) fn update_lists(tx: &Transaction, articles: &BTreeSet<Uuid>) -> Resul
     }
     // Last, because their date is the newest of the group.
     for lead in leads {
-        let own = own_metadata(tx, lead)?;
+        let alone = Shown::alone(tx, lead)?;
+        let own = shown_metadata(tx, &alone)?;
         let members = merge::members(tx, lead)?;
         if members.len() < 2 {
+            merge::note_sound(tx, &alone)?;
             write_lists(tx, lead, &own, &own, None)?;
             continue;
         }
         let shown = merge::choose(tx, lead, &members)?;
+        merge::note_sound(tx, &shown)?;
         let other = Some(shown.article).filter(|article| *article != lead);
         let metadata = shown_metadata(tx, &shown)?;
         write_lists(tx, lead, &metadata, &own, other)?;
@@ -1929,6 +2023,7 @@ mod tests {
             lacks_pictures: false,
             discussion: None,
             points: None,
+            audio: None,
             origin: None,
         };
         let of = |format| fingerprint(format, &item, None).unwrap();

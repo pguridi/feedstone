@@ -34,6 +34,7 @@ These hold for every change. If a task seems to need an exception, stop and ask 
 - `docs/security.md`: threat model. Read before touching fetching, parsing, commands, AI, keys, media or dependencies.
 - `docs/decisions.md`: what was decided and why. Read before proposing a different approach.
 - `docs/releases.md`: channels, versions, and how a release is made, signed and undone.
+- `docs/taxonomy.md`: the topics and how to choose one. `docs/catalogue.md`: the feeds that ship with the app. Read before changing either.
 - `docs/glossary.md`: the project's words. Read before naming a type, table, command or label.
 
 ## Commands
@@ -43,6 +44,7 @@ These hold for every change. If a task seems to need an exception, stop and ask 
 - In `ui/`: `pnpm install` once, then `pnpm test`, `pnpm lint` and `pnpm typecheck`.
 - `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `scripts/check-rules.sh`: the other checks CI runs.
 - `cargo run -p feedstone-core --example read -- <link>`: subscribes to a real site and prints its newest articles.
+- `cargo run -p feedstone-core --example catalogue -- check`: asks every feed of the catalogue whether it still answers. Never in CI for a pull request.
 - In `ui/`, `pnpm tauri dev`: runs the app as `feedstone Local`, with its data in `~/Library/Application Support/dev.feedstone.app.local`. The installed apps use other folders: leave those alone.
 - In `ui/`, `pnpm tauri build -- --locked`: builds that same local app and its dmg into `target/release/bundle/`.
 - `node --test scripts/release.test.mjs scripts/workflows.test.mjs` and `scripts/test-publish.sh`: the tests of the release scripts and of `release.yml`.

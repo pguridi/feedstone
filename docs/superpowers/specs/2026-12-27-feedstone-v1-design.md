@@ -99,7 +99,7 @@ UI: draws blocks, calls a short list of commands
 | `crates/desktop` | Tauri shell: commands, menu bar, credential store, media protocol, player page (paused, section 13) | Contain business logic |
 | `ui/` | Rendering and input | Reach the network, files, SQL or keys |
 
-Core modules: `sources`, `fetch`, `extract`, `store`, `search`, `embed`, `ai`, `rank`. Only `store` contains SQL. Secrets reach core through a trait. On macOS `desktop` implements it with Keychain; other platforms and the server supply their own.
+Core modules: `sources`, `fetch`, `extract`, `media`, `store`, `search`, `embed`, `ai`, `rank`. Only `store` contains SQL. Secrets reach core through a trait. On macOS `desktop` implements it with Keychain; other platforms and the server supply their own.
 
 ## 6. Sources
 
@@ -136,7 +136,11 @@ Outside plugins are not loaded in v1. **[call]** The plan for them:
 - **Private feeds** (such as paid podcasts with a token in the URL) are supported. Their URLs are treated as secrets: redacted from logs, never in shareable data, and left out of OPML exports unless the user includes them. Likely tokens are detected, and the user can mark any feed private. **[call]**
 - **Starter lists:** on first run the user picks topics and is subscribed to a bundled list of good public feeds for each, in the languages they read.
 
-Fetching continues in the menu bar after the window closes, with optional launch at login. It catches up after sleep. Gaps while the Mac is off are accepted.
+Fetching continues in the menu bar after the window closes. Gaps while the Mac is off are accepted.
+- Closing the window hides it, and its icon leaves the Dock. The setting "Keep running" is on at first; without it, closing ends the app. Cmd+Q always does.
+- "Open at login" is off until the user turns it on, and then the app starts without a window. Only a packaged app of a channel has it.
+- The app looks for feeds that are due every minute. After sleep it looks every 10 seconds for 2 minutes while feeds wait for the network. **[call]**
+- A second copy of the app on the same data ends by itself.
 
 ## 7. From page to blocks
 
@@ -162,7 +166,7 @@ If extraction fails or a page is paywalled, show the excerpt and a link. A page 
 - Each value records where it came from. When several places give one, the order is: article data in JSON-LD, page `meta` tags, the feed, then visible markup. **[call]**
 - Values are checked. A link is not an author name, an updated date before the published date is dropped, and a published date in the future is not used for sorting. **[call]**
 - An article without a title, such as a post on Mastodon or Bluesky, is named by the first words of what is shown of it, or else by what its first picture shows. The title itself stays empty. **[call]**
-- Nothing of one site stands under the name of another. When the loaded page is on another site than the one that answered with the feed, and it has at least 8 words, the page is shown alone: its text, title or first words, site, author, dates, picture and tags, and nothing of the feed. It stays, and opens at its own address, also when the entry leads elsewhere, until the page of the new link is loaded. Only an entry that changes both its title and its date may be another story, and then the feed speaks again. What a saved story shows now stays, until the story's own site corrects it. So it keeps the page that it shows, whatever its entry says and wherever that leads, and only a text of the same site with at least half the length takes its place. A shorter one may be a login page or an excerpt that is not marked, which cannot be told from a story that the site cut on purpose. The entry whose page or whole text is shown also stays in the story, because the text would leave with it. Known gaps, in which the page stays stored but may not be shown: the user changes whether the feed gets full pages, or two addresses of one feed turn out to be the same. A page with fewer than 8 words, such as a menu or "Loading…", is not used at all, and everything stays the feed's, with the feed's name. Only the place in the lists may come from a feed: when the page does not say when it was published, or when several feeds have the story, because the newest of their dates counts. So a link list shows a story by the page's own name and words once that was loaded. A feed on another host than its site, such as FeedBurner or `feeds.` before the name, is treated the same way, because nothing safe tells it from a hostile one. **[call]**
+- Nothing of one site stands under the name of another. When the loaded page is on another site than the one that answered with the feed, and it has at least 8 words, the page is shown alone: its text, title or first words, site, author, dates, picture and tags, and nothing of the feed. It stays, and opens at its own address, also when the entry leads elsewhere, until the page of the new link is loaded. Only an entry that changes both its title and its date may be another story, and then the feed speaks again. What a saved story shows now stays, until the story's own site corrects it. So it keeps the page that it shows, whatever its entry says and wherever that leads, and only a text of the same site with at least half the length takes its place. A shorter one may be a login page or an excerpt that is not marked, which cannot be told from a story that the site cut on purpose. The entry whose page, whole text or episode is shown also stays in the story, because it would leave with it. Known gap: an excerpt of another site without sound goes when its own feed moves its link or lists it twice, and the story then shows what the others say. Known gaps, in which the page stays stored but may not be shown: the user changes whether the feed gets full pages, or two addresses of one feed turn out to be the same. A page with fewer than 8 words, such as a menu or "Loading…", is not used at all, and everything stays the feed's, with the feed's name. Only the place in the lists may come from a feed: when the page does not say when it was published, or when several feeds have the story, because the newest of their dates counts. So a link list shows a story by the page's own name and words once that was loaded. A feed on another host than its site, such as FeedBurner or `feeds.` before the name, is treated the same way, because nothing safe tells it from a hostile one. An entry with sound is the exception: its page on another site is neither loaded nor shown, and everything stays the feed's, so that no sound stands under the name of another site. A story of several feeds shows the page without the sound. A saved story stays with the one of the two that it showed, and the other is only hidden: `shows_sound` in `article` says which one the lists showed last. **[call]**
 - What a feed says itself about a text of another site is its comment. The reader shows it in a box before the title, see Reader. It is worked out each time from what is stored, so articles from before have it too.
   - It is there only beside a whole text, and only for a feed that answered from another site than that of the story. If nobody knows where the feed's text came from, or whose it is on a known shared host, there is none.
   - When the entry leads to another page than the one that is still shown, its words are about that other page, so there is no comment until it is loaded. A saved article keeps its page, and then has none.
@@ -185,7 +189,7 @@ The central rule: **facts about an article and facts about the user live in sepa
 | Group | Tables (indicative) |
 |---|---|
 | About articles | `feed`, `article`, `article_content`, `label`, `summary`, `embedding` |
-| About the user | `subscription`, `folder`, `folder_feed`, `item_state`, `feedback`, `interest`, `setting` |
+| About the user | `subscription`, `folder`, `folder_feed`, `item_state`, `listening`, `feedback`, `interest`, `setting` |
 | Local only | `raw_page`, `image_cache`, `job`, `ai_usage` |
 
 - `label`, `summary` and `embedding` record the model, prompt version and time. Summaries are keyed by language. Translations will use the same pattern and stay private, because a full translation is a copy of someone's work.
@@ -271,6 +275,9 @@ Layouts are separate views over the same data, selection and commands, registere
 
 **Media:** an audio player with speed control and remembered position. YouTube plays inline (section 13), which is paused: videos open the original page. No downloads or transcripts.
 - Audio streams through Rust with seeking, temporary buffering and its own limits, so the UI never contacts the network. Direct video files play the same way. Video from other sites opens in the browser. **[call]**
+- One player stands below the lists and the reader, and goes on when the screen changes or the window closes. It has the title, play and pause, back 15 seconds, forward 30, a slider, the speed and close. Speed is one setting for all podcasts. **[call]**
+- The position of an episode is kept, and an episode that was heard to the end stays in the lists. Sound in the text of an article plays in the same place, without a position. **[call]**
+- Nothing is loaded before the user presses Play. A server that cannot send parts of a file is not played, and the original page is offered. **[call]**
 
 ## 12. Languages and platforms
 

@@ -1,6 +1,7 @@
 import { cn } from "cn";
 import { CommandIcon, type LucideIcon, RotateCwIcon } from "lucide-react";
 import { SCROLLER } from "@/components/scroller";
+import type { Ref } from "react";
 import { useTranslation } from "react-i18next";
 import type { Commands } from "../commands/commands";
 import { shortcutLabel } from "../keyboard/shortcuts";
@@ -43,7 +44,8 @@ function Item({ icon: Icon, name, hint, isCurrent, onClick }: {
  * Moves between the screens, the folders and the feeds. Only those scroll, so the rest is always in
  * view. In a narrow window only the icons stay, and the Feeds screen has the tree.
  */
-export function Sidebar({ screen, commands, tree, onOpenMenu }: {
+export function Sidebar({ ref, screen, commands, tree, onOpenMenu }: {
+  ref: Ref<HTMLElement>;
   screen: Screen | OpenList;
   commands: Commands;
   tree: TreeSource;
@@ -65,6 +67,7 @@ export function Sidebar({ screen, commands, tree, onOpenMenu }: {
   );
   return (
     <nav
+      ref={ref}
       aria-label={t("home.navigation")}
       className="flex w-52 shrink-0 flex-col gap-0.5 overflow-auto bg-sidebar px-2.5 py-3.5 text-[13px] max-[1000px]:w-13"
     >

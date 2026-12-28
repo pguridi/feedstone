@@ -196,9 +196,59 @@ fn the_commands_of_feeds_and_folders_answer_with_data_or_a_code() {
             Ok(json!(null)),
         ),
         ("undo_done_all", json!({ "at": "nonsense" }), not_found()),
+        (
+            "save_position",
+            json!({ "articleId": id, "seconds": 5 }),
+            not_found(),
+        ),
+        (
+            "save_position",
+            json!({ "articleId": "../x", "seconds": 5 }),
+            not_found(),
+        ),
+        (
+            "media_problem",
+            json!({ "articleId": id, "item": "episode", "hash": "00000000" }),
+            Ok(json!(null)),
+        ),
+        (
+            "media_problem",
+            json!({ "articleId": id, "item": "episode", "hash": "https://a.example/" }),
+            not_found(),
+        ),
+        // Until these do their work.
+        ("set_playing", json!({ "playing": true }), Ok(json!(null))),
+        // This is no installed app.
+        ("launch_at_login", json!({}), Err(json!("not_allowed"))),
+        (
+            "set_launch_at_login",
+            json!({ "on": true }),
+            Err(json!("not_allowed")),
+        ),
+        ("close_media", json!({ "load": 0 }), Ok(json!(null))),
+        (
+            "close_media",
+            json!({ "load": 9_007_199_254_740_991_u64 }),
+            Ok(json!(null)),
+        ),
+        (
+            "close_media",
+            json!({ "load": 9_007_199_254_740_992_u64 }),
+            not_found(),
+        ),
+        ("close_media", json!({ "load": u64::MAX }), not_found()),
     ] {
         let shown = format!("{command} {args}");
         assert_eq!(call(&window, command, args), expected, "{shown}");
+    }
+    for load in [json!(-1), json!(1.5), json!(1e300), json!("1"), json!(null)] {
+        let result = call(&window, "close_media", json!({ "load": load }));
+        let refusal = result.unwrap_err().to_string();
+        assert!(refusal.contains("invalid args `load`"), "{load} {refusal}");
+    }
+    // The UI must not make them itself.
+    for load in 1..=3 {
+        assert_eq!(call(&window, "next_media_load", json!({})), Ok(json!(load)));
     }
     let topics = call(&window, "starter_topics", json!({})).unwrap();
     assert!(topics[0]["feeds"][0]["title"].is_string(), "{topics}");

@@ -956,6 +956,7 @@ pub(super) fn save_feed(
             lacks_pictures: item.lacks_pictures,
             discussion: item.discussion,
             points: item.points,
+            audio: item.audio,
             origin: origin.clone(),
         });
         for saved in s.save_items(items.collect(), Some(&response.final_url))? {

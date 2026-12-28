@@ -1,0 +1,46 @@
+# The catalogue
+
+The feeds that come with the app, by topic, in English, Spanish and Portuguese, for browsing and for suggestions. The data is `crates/core/src/starter/catalogue.json`, one feed on each line. The topics are in `docs/taxonomy.md`. No screen shows it yet. The starter lists of the first run (`lists.json`) are separate and stay as they are.
+
+## What the file says about a feed
+
+`crates/core/src/catalogue.rs` has every field and value. These rules are not in the code:
+
+- The description is one line in our own words, in the three languages. No text or picture is copied from a site.
+- The country is that of the publisher. It is empty when the feed belongs to none or it is not clear.
+- About two feeds for each first-level topic and language are offered on the first run.
+
+## How a feed gets in
+
+- **Quality and activity before size.** 400 to 600 feeds, and at least a third in Spanish and Portuguese together. To add one when the file is full, take a weaker one out.
+- **It works in feedstone.** It answers over https to the app's own fetcher, its articles can be read, and it posted within the time that its rhythm allows. No login.
+- **Its texts were read**, and the topics come from them and not from its name.
+- **News is balanced** between left, middle and right, between countries, and with public broadcasters. The file names no lean. A change here is for the owner to see.
+- **Never:** hate, conspiracy, gambling, adult content, miracle cures, content farms, or mainly advertising. YouTube is paused.
+
+## Sources and licences
+
+Nearly all feeds were found by hand. Two public lists helped, and `origin` marks the feeds that they have too:
+
+| List | Licence |
+|---|---|
+| [awesome-rss-feeds](https://github.com/plenaryapp/awesome-rss-feeds) | CC0-1.0 |
+| [awesome-tech-rss](https://github.com/tuan3w/awesome-tech-rss) | CC0-1.0 |
+
+Hacker News is read through hnrss.org, a service of others, although the app has a source of its own for `news.ycombinator.com/rss`. Whoever follows both has two feeds.
+
+Only take a list under a licence that fits AGPL-3.0-or-later, and add it here. Directories without such a licence may give ideas, but no list is copied from them. The source and data of Chaski and Folo stay unopened.
+
+## Checking it
+
+`crates/core/tests/catalogue.rs` holds the form of the file and never uses the network. Whether the feeds still answer is checked by hand:
+
+```sh
+cargo run -p feedstone-core --example catalogue -- check --report report.md
+```
+
+It asks each feed once, one at a time for each host, and says which are dead, stopped or moved, which refused to answer, and which post differently from what the file says. It changes nothing. When more than a quarter fails, it ends with an error.
+
+One bad day proves nothing. With `--history days.json` it remembers on which days a feed failed, and with `--remove-after 3` it removes the feeds that failed on three different days with no good answer between them. When more than a quarter fails at once, the network is the likely reason, and nothing is remembered or removed. A refusal (401, 403, 429 or an error of the server) never counts: many sites refuse the computers of a data centre and answer everybody else. Somebody still reads the change: the tests fail when a topic runs out of feeds in a language.
+
+`probe ADDRESSES OUTPUT` reads candidates for new feeds. What it writes is outside content.

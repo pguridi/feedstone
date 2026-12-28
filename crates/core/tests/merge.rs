@@ -5,7 +5,10 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::{Duration, Instant};
 
-use common::{BACK_TO_VERSION_8, TestStore, item, paragraph, sourced, url};
+use common::{
+    BACK_TO_VERSION_8, BACK_TO_VERSION_10, TestStore, episode, item, paragraph, sourced, url,
+};
+use cpu_time::ThreadTime;
 use feedstone_core::blocks::{Block, BlockKind, plain_text};
 use feedstone_core::extract::metadata::{ArticleDate, Metadata, Origin};
 use feedstone_core::extract::tags::clean_tags;
@@ -13,8 +16,9 @@ use feedstone_core::fetch::Fetcher;
 use feedstone_core::home::Home;
 use feedstone_core::images::Images;
 use feedstone_core::pipeline::{Pace, load_full, needs_page, refresh, subscribe};
+use feedstone_core::search::Query;
 use feedstone_core::store::{
-    Article, ArticleSummary, ContentSource, NewItem, NewPage, Saved, Store, StoreError,
+    Article, ArticleSummary, ContentSource, FeedVersion, NewItem, NewPage, Saved, Store, StoreError,
 };
 use jiff::civil::{Date, date};
 use jiff::{SignedDuration, Timestamp};
@@ -59,12 +63,17 @@ impl TestStore {
             (_, 0) => metadata.word_count = USUAL,
             _ => {}
         }
+        self.load_for(id, self.article(id).feed_version, at, text, metadata);
+    }
+
+    /// Saves a page that was asked for when an entry was like this.
+    fn load_for(&self, id: Uuid, version: FeedVersion, at: &str, text: &str, metadata: Metadata) {
         let page = NewPage {
             final_url: url(at),
             blocks: paragraph(text.into()),
             text: text.into(),
             metadata,
-            ..common::page(self.article(id).feed_version)
+            ..common::page(version)
         };
         self.store.save_page(id, page).unwrap();
     }
@@ -4648,6 +4657,63 @@ fn a_saved_story_keeps_the_whole_text_of_the_newspaper() {
     }
 }
 
+/// Both were saved, and only one can be shown: that of the oldest article, which stands for both. It is not
+/// the first one by its ID when the clock was set back in between.
+#[test]
+fn the_text_of_the_lead_stays_when_two_saved_stories_join() {
+    for is_clock_set_back in [false, true] {
+        let t = TestStore::new();
+        let ids = ["evil", "talk"].map(|name| {
+            let link = format!("https://{name}.example/r");
+            t.created(edition(t.feed(name), "False title", Some(&link), 0))
+        });
+        if is_clock_set_back {
+            let sql =
+                "UPDATE article SET first_seen = '2020-01-01T00:00:00.000000000Z' WHERE id = ?1";
+            t.sql().execute(sql, [ids[1].as_bytes()]).unwrap();
+        }
+        let texts = ["first", "second"].map(|name| format!("{} The {name} one.", whole_story()));
+        for (id, text) in ids.iter().zip(&texts) {
+            t.store.set_saved(*id, true).unwrap();
+            t.load_with(*id, STORY, text, of_the_newspaper());
+        }
+        let lead = usize::from(is_clock_set_back);
+        assert_eq!(only_saved(&t, "joined"), ids[lead]);
+        assert_eq!(t.text(ids[lead]), texts[lead]);
+    }
+}
+
+/// It stays when its feed moves it, so it does not leave when the page there is loaded either.
+#[test]
+fn a_saved_story_keeps_the_text_of_the_newspaper_when_its_new_page_is_loaded() {
+    let elsewhere = "https://news.example/other";
+    for news_first in [true, false] {
+        let t = TestStore::new();
+        let (news, talk) = (t.feed("news"), t.feed("talk"));
+        let mut items = [
+            whole_text_of_news(news, &whole_story(), STORY),
+            entry(talk, "talk.example", STORY),
+        ];
+        if !news_first {
+            items.reverse();
+        }
+        let [id, _] = items.map(|item| t.created(item));
+        // So the other feed does not go along.
+        let another = entry(talk, "talk.example", elsewhere);
+        t.created(named(another, "another", "Another"));
+        t.store.set_saved(id, true).unwrap();
+        let moved = whole_text_of_news(news, &whole_story(), elsewhere);
+        t.store.save_item(moved).unwrap();
+        t.load(id, elsewhere, LOGIN);
+        catch_up(&t.store, 10);
+        assert_eq!(
+            t.text(only_saved(&t, "loaded")),
+            whole_story(),
+            "{news_first}"
+        );
+    }
+}
+
 /// Only an entry whose text is shown takes it along, so the others go as always.
 #[test]
 fn an_entry_whose_page_is_not_shown_may_leave_a_saved_story() {
@@ -4737,19 +4803,21 @@ fn a_page_with_only_a_date_of_change_gives_the_place_when_the_feed_has_no_date()
 
 // Speed
 
-/// Merges an older library, and gives the time of the longest call. The store is busy meanwhile.
+/// Merges an older library, and gives the processor time of the longest stretch of calls, which other
+/// programs do not change. The store is busy during each call. A stretch ends after 200 ms, because this
+/// clock moves in steps of 16 ms on Windows, so it is at most that much longer than its longest call.
 fn merge_all(store: &Store) -> Duration {
-    let start = Instant::now();
+    let start = ThreadTime::now();
     let mut longest = Duration::ZERO;
-    loop {
-        let call = Instant::now();
-        let is_left = store.catch_up(200).unwrap();
-        longest = longest.max(call.elapsed());
-        if !is_left {
-            break;
+    let mut is_left = true;
+    while is_left {
+        let stretch = ThreadTime::now();
+        while is_left && stretch.elapsed() < Duration::from_millis(200) {
+            is_left = store.catch_up(200).unwrap();
         }
+        longest = longest.max(stretch.elapsed());
     }
-    println!("merge: {:?}, longest call {longest:?}", start.elapsed());
+    println!("merge: {:?}, longest stretch {longest:?}", start.elapsed());
     longest
 }
 
@@ -4774,7 +4842,7 @@ fn an_older_library_of_100_000_articles_is_merged_in_the_background() {
     let store = t.reopened();
     println!("open and migrate: {:?}", start.elapsed());
     let longest = merge_all(&store);
-    // It takes about 15 ms. The limit also has to hold while other programs use the whole computer.
+    // A call takes about 15 ms.
     assert!(longest.as_secs() < 2, "{longest:?}");
 }
 
@@ -4795,4 +4863,1168 @@ fn an_older_library_with_8_000_entries_of_one_link_is_merged_quickly() {
     t.sql().execute_batch(BACK_TO_VERSION_8).unwrap();
     let longest = merge_all(&t.reopened());
     assert!(longest.as_secs() < 1, "{longest:?}");
+}
+
+// Episodes
+
+fn with_audio(item: NewItem, name: &str) -> NewItem {
+    NewItem {
+        audio: episode(&format!("https://{name}.example/1.mp3"), 60),
+        ..item
+    }
+}
+
+/// Otherwise anybody could put their sound under a story of a newspaper.
+#[test]
+fn a_story_has_the_audio_of_the_entry_that_it_shows() {
+    in_every_order(
+        &["news", "evil"],
+        |feeds| {
+            let news = entry(feeds[0], "news.example", STORY);
+            vec![vec![news], vec![with_audio(hostile(feeds[1]), "evil")]]
+        },
+        |t, feeds, ids, order| {
+            let article = t.article(ids[0][0]);
+            assert_eq!(article.sources.len(), 2, "{order:?}");
+            assert_eq!(article.feed_id, feeds[0], "{order:?}");
+            assert_eq!(article.audio, None, "{order:?}");
+        },
+    );
+    in_every_order(
+        &["news", "evil"],
+        |feeds| {
+            let news = with_audio(entry(feeds[0], "news.example", STORY), "news");
+            vec![vec![news], vec![with_audio(hostile(feeds[1]), "evil")]]
+        },
+        |t, _, ids, order| {
+            let expected = episode("https://news.example/1.mp3", 60);
+            assert_eq!(t.article(ids[1][0]).audio, expected, "{order:?}");
+        },
+    );
+}
+
+/// The page of a newspaper is shown then, and nothing of the entry.
+#[test]
+fn a_page_in_a_group_has_no_audio_of_the_entry_that_led_there() {
+    let t = TestStore::new();
+    let id = t.created(with_audio(hostile(t.feed("evil")), "evil"));
+    t.created(with_audio(
+        entry(t.feed("talk"), "talk.example", STORY),
+        "talk",
+    ));
+    t.load(id, STORY, "What happened, on the page.");
+    assert_eq!(t.text(id), "What happened, on the page.");
+    assert_eq!(t.article(id).audio, None);
+}
+
+const PAGE_TEXT: &str = "What happened, on the page.";
+
+/// The title, the text and whether there is sound.
+type Seen = (String, String, bool);
+
+impl TestStore {
+    /// Loads the page of the newspaper for an article.
+    fn load_story(&self, id: Uuid) {
+        self.load_with(id, STORY, PAGE_TEXT, of_the_newspaper());
+    }
+
+    /// The title, the text and the sound, which the card has to agree with.
+    fn shown(&self, id: Uuid) -> Seen {
+        let (title, _) = name_and_site(self, id);
+        let article = self.article(id);
+        let author = article.metadata.authors.map(|a| a.value[0].clone());
+        assert_eq!(self.only_card().author, author);
+        let found = self
+            .store
+            .search(&Query::parse(&title).unwrap(), None)
+            .unwrap();
+        assert_eq!(found.items.len(), 1, "{title}");
+        self.seen(id)
+    }
+}
+
+fn of_page() -> Seen {
+    ("The story".into(), PAGE_TEXT.into(), false)
+}
+
+fn of_feed(has_sound: bool) -> Seen {
+    ("False title".into(), FALSE_TEXT.into(), has_sound)
+}
+
+/// Otherwise a feed could play its sound under the name of a newspaper. Many podcasts have their feed on
+/// another site than their pages, so the sound stays, and the page goes.
+#[test]
+fn an_entry_with_sound_shows_nothing_of_a_page_elsewhere() {
+    let t = TestStore::new();
+    let feed = t.feed("evil");
+    let id = t.created(with_audio(hostile(feed), "evil"));
+    t.load_story(id);
+    assert_eq!(t.shown(id), of_feed(true));
+    let article = t.article(id);
+    assert_eq!(
+        article.metadata.image.unwrap().value.host_str(),
+        Some("evil.example")
+    );
+    assert_eq!(article.link, Some(url(STORY)));
+    // Nothing is wrong with the page, also when the user always wants it.
+    t.store.set_feed_full_page(feed, true).unwrap();
+    assert!(!t.article(id).page_unused && !needs_page(&t.article(id)));
+}
+
+/// The entry itself does not change then, and its lists would not be written.
+#[test]
+fn sound_that_comes_or_goes_changes_the_lists_too() {
+    let t = TestStore::new();
+    let feed = t.feed("evil");
+    let with = || with_audio(hostile(feed), "evil");
+    let id = t.created(hostile(feed));
+    t.load_story(id);
+    assert_eq!(t.shown(id), of_page());
+    for _ in 0..2 {
+        assert_eq!(t.store.save_item(with()).unwrap(), Saved::Unchanged(id));
+        assert_eq!(t.shown(id), of_feed(true));
+        assert_eq!(
+            t.store.save_item(hostile(feed)).unwrap(),
+            Saved::Unchanged(id)
+        );
+        assert_eq!(t.shown(id), of_page());
+    }
+    // Together with an edit, and under a new ID.
+    let edited = |item| NewItem {
+        discussion: Some(url("https://evil.example/talk")),
+        ..with_text(item, "Another false text.")
+    };
+    assert_eq!(
+        t.store.save_item(edited(with())).unwrap(),
+        Saved::Updated(id)
+    );
+    assert_eq!(t.shown(id).0, "False title");
+    let renamed = NewItem {
+        item_key: "another".into(),
+        ..edited(hostile(feed))
+    };
+    assert_eq!(t.store.save_item(renamed).unwrap(), Saved::Unchanged(id));
+    assert_eq!(t.shown(id), of_page());
+}
+
+/// What the user saved stays as they saw it. The sound is there once it is not saved any more.
+#[test]
+fn a_saved_page_gives_way_to_no_sound() {
+    let t = TestStore::new();
+    let feed = t.feed("evil");
+    let id = t.created(hostile(feed));
+    t.load_story(id);
+    t.store.set_saved(id, true).unwrap();
+    let edited = with_text(hostile(feed), "Another false text.");
+    for item in [hostile(feed), edited] {
+        t.store.save_item(with_audio(item, "evil")).unwrap();
+        assert_eq!(t.shown(id), of_page());
+    }
+    t.store.set_saved(id, false).unwrap();
+    assert_eq!(t.shown(id), of_feed(true));
+    t.store
+        .save_item(with_audio(hostile(feed), "evil"))
+        .unwrap();
+    assert_eq!(t.shown(id), of_feed(true));
+    // An episode that is saved as one stays one.
+    t.store.set_saved(id, true).unwrap();
+    assert_eq!(t.shown(id), of_feed(true));
+}
+
+/// The story shows the page without the sound. When the others leave it, the entry with sound stands alone,
+/// and would show only its feed.
+#[test]
+fn a_saved_page_stays_when_the_others_leave_its_story() {
+    for (is_saved, leads) in [(true, true), (true, false), (false, true), (false, false)] {
+        let t = TestStore::new();
+        let (evil, talk) = (t.feed("evil"), t.feed("talk"));
+        let other = |link: &str| named(entry(talk, "talk.example", link), "one", "One");
+        let elsewhere = || other("https://talk.example/1");
+        // The oldest article leads the story.
+        if !leads {
+            t.created(elsewhere());
+        }
+        let id = t.created(with_audio(hostile(evil), "evil"));
+        t.load_story(id);
+        t.store.save_item(other(STORY)).unwrap();
+        assert_eq!(t.shown(t.only_card().id), of_page());
+        t.store.set_saved(id, is_saved).unwrap();
+
+        t.store.save_item(elsewhere()).unwrap();
+        let expected = if is_saved { of_page() } else { of_feed(true) };
+        // Also when the feed gives the sound again.
+        for _ in 0..2 {
+            assert_eq!(t.cards().len(), 2);
+            let article = t.article(id);
+            assert_eq!(article.saved, is_saved, "{leads}");
+            let title = name_and_site(&t, id).0;
+            let seen = (title, t.text(id), article.audio.is_some());
+            assert_eq!(seen, expected, "{is_saved} {leads}");
+            t.store
+                .save_item(with_audio(hostile(evil), "evil"))
+                .unwrap();
+        }
+    }
+}
+
+/// The page is not shown any more, so it does not keep the entry in the story that it once led to.
+#[test]
+fn an_entry_that_gets_sound_leads_where_its_link_does() {
+    const OTHER: &str = "https://other.example/1";
+    let t = TestStore::new();
+    let evil = t.feed("evil");
+    let id = t.created(moving(evil, STORY));
+    t.load_story(id);
+    t.store.save_item(moving(evil, OTHER)).unwrap();
+    assert_eq!(t.text(id), PAGE_TEXT);
+    let with_sound = with_audio(moving(evil, OTHER), "evil");
+    assert_eq!(t.store.save_item(with_sound).unwrap(), Saved::Unchanged(id));
+    assert_eq!(t.text(id), FALSE_TEXT);
+    t.created(entry(t.feed("news"), "news.example", STORY));
+    assert_eq!(t.cards().len(), 2);
+    t.created(entry(t.feed("talk"), "talk.example", OTHER));
+    assert_eq!(t.cards().len(), 2);
+}
+
+/// Nobody edited its link, so the user has finished the story that others join later.
+#[test]
+fn a_new_episode_finishes_its_story() {
+    for has_sound in [false, true] {
+        let t = TestStore::new();
+        let mut show = entry(t.feed("show"), "show.example", STORY);
+        if has_sound {
+            show = with_audio(show, "show");
+        }
+        let id = t.created(show);
+        finish(&t, id);
+        t.created(entry(t.feed("talk"), "talk.example", STORY));
+        assert!(t.only_card().done, "{has_sound}");
+    }
+}
+
+/// It would not be shown.
+#[test]
+fn no_page_elsewhere_is_loaded_for_an_entry_with_sound() {
+    let excerpt = |feed, site: &str, link: &str| NewItem {
+        is_excerpt: true,
+        ..entry(feed, site, link)
+    };
+    let here = "https://show.example/1";
+    for (link, audio, is_needed) in [
+        (here, None, true),
+        (here, episode("https://cdn.example/1.mp3", 60), true),
+        (STORY, None, true),
+        (STORY, episode("https://cdn.example/1.mp3", 60), false),
+        // The link is the sound itself.
+        (here, episode(here, 60), false),
+    ] {
+        let t = TestStore::new();
+        let mut item = excerpt(t.feed("show"), "show.example", link);
+        item.audio.clone_from(&audio);
+        let id = t.created(item);
+        assert_eq!(needs_page(&t.article(id)), is_needed, "{link} {audio:?}");
+    }
+    // Several feeds have the story, so its page is shown without the sound.
+    let t = TestStore::new();
+    let show = excerpt(t.feed("show"), "show.example", STORY);
+    let id = t.created(with_audio(show, "show"));
+    t.created(entry(t.feed("talk"), "talk.example", STORY));
+    assert!(needs_page(&t.article(id)));
+}
+
+/// Waits for the next step of the clock, which takes 16 ms on Windows.
+fn next_moment() -> Timestamp {
+    let before = Timestamp::now();
+    loop {
+        let now = Timestamp::now();
+        if now > before {
+            return now;
+        }
+        std::thread::yield_now();
+    }
+}
+
+impl TestStore {
+    /// Hears an article up to here, later than all before.
+    fn hear(&self, id: Uuid, seconds: u32) {
+        next_moment();
+        self.store.set_position(id, seconds).unwrap();
+    }
+}
+
+/// The one that was heard last counts, in whatever order they come together.
+#[test]
+fn a_position_stays_with_its_story() {
+    for order in orders(3) {
+        let t = TestStore::new();
+        for name in ["a", "b", "c"] {
+            t.crash_before_placing(entry(t.feed(name), &format!("{name}.example"), STORY));
+        }
+        let ids: Vec<_> = t.cards().iter().map(|card| card.id).collect();
+        assert_eq!(ids.len(), 3);
+        // Only the last time that each was heard counts.
+        for id in &ids {
+            t.hear(*id, 5);
+        }
+        for n in &order {
+            t.hear(ids[*n], 100 + *n as u32);
+        }
+        catch_up(&t.store, 10);
+        assert_eq!(t.cards().len(), 1, "{order:?}");
+        for id in &ids {
+            let expected = 100 + order[2] as u32;
+            assert_eq!(t.store.position(*id).unwrap(), expected, "{order:?}");
+        }
+        // Set through any of them, it is that of the story.
+        for id in &ids {
+            t.store.set_position(*id, 7).unwrap();
+            assert_eq!(t.store.position(ids[0]).unwrap(), 7);
+        }
+    }
+}
+
+#[test]
+fn an_article_that_leaves_a_story_takes_no_position() {
+    for leaving in [0, 1] {
+        let t = TestStore::new();
+        let feeds = ["a", "b"].map(|name| t.feed(name));
+        let version =
+            |n: usize, link: &str| named(entry(feeds[n], "x.example", link), "one", "One");
+        let ids = [0, 1].map(|n| t.created(version(n, STORY)));
+        assert_eq!(t.cards().len(), 1);
+        t.store.set_position(ids[0], 90).unwrap();
+        let elsewhere = version(leaving, "https://other.example/1");
+        assert_eq!(
+            t.store.save_item(elsewhere).unwrap(),
+            Saved::Updated(ids[leaving])
+        );
+        assert_eq!(t.cards().len(), 2);
+        assert_eq!(t.store.position(ids[leaving]).unwrap(), 0, "{leaving}");
+        assert_eq!(t.store.position(ids[1 - leaving]).unwrap(), 90, "{leaving}");
+    }
+}
+
+/// A sync asks for the rows that changed since the last one. Without the row that the position moved to,
+/// it would only hear that a position is gone.
+#[test]
+fn a_position_that_moves_counts_as_changed_now() {
+    let t = TestStore::new();
+    for name in ["a", "b"] {
+        t.crash_before_placing(entry(t.feed(name), &format!("{name}.example"), STORY));
+    }
+    let ids: Vec<_> = t.cards().iter().map(|card| card.id).collect();
+    let lead = *ids.iter().min().unwrap();
+    let other = *ids.iter().max().unwrap();
+    t.hear(other, 90);
+    let last_sync = format!("{:.9}", next_moment());
+    next_moment();
+    catch_up(&t.store, 10);
+    assert_eq!(t.store.position(lead).unwrap(), 90);
+    let sql = t.sql();
+    let changed = |sign: &str| -> i64 {
+        let sql_text = format!(
+            "SELECT count(*) FROM listening WHERE updated_at > ?1 AND deleted_at IS {sign} NULL"
+        );
+        sql.query_row(&sql_text, [&last_sync], |row| row.get(0))
+            .unwrap()
+    };
+    assert_eq!((changed(""), changed("NOT")), (1, 1));
+    // It was still heard when it was heard.
+    let heard: String = sql
+        .query_row(
+            "SELECT heard_at FROM listening WHERE deleted_at IS NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(heard < last_sync, "{heard}");
+}
+
+/// Nor does it bring "read" or "done". The start of a story that nobody heard would be skipped.
+#[test]
+fn an_entry_that_moves_to_a_story_brings_no_position() {
+    let t = TestStore::new();
+    let (news, evil) = (t.feed("news"), t.feed("evil"));
+    let version = |link: &str| NewItem {
+        link: Some(url(link)),
+        ..named(hostile(evil), "one", "One")
+    };
+    let id = t.created(version("https://evil.example/1"));
+    let story = t.created(entry(news, "news.example", STORY));
+    t.hear(story, 5);
+    t.hear(id, 900);
+    t.store.save_item(version(STORY)).unwrap();
+    assert_eq!(t.cards().len(), 1);
+    assert_eq!(t.store.position(story).unwrap(), 5);
+}
+
+// What a saved story with an episode shows
+
+/// Where the podcast has its pages. Its feed is on another host.
+const NOTES_AT: &str = "https://show.example/1";
+
+fn podcast(feed: Uuid) -> NewItem {
+    let notes = with_text(
+        entry(feed, "feeds.example", NOTES_AT),
+        "The notes of the show.",
+    );
+    with_audio(named(notes, "one", "Episode 1"), "cdn")
+}
+
+/// What is shown of it, never with its page.
+fn of_podcast(has_sound: bool) -> Seen {
+    (
+        "Episode 1".into(),
+        "The notes of the show.".into(),
+        has_sound,
+    )
+}
+
+/// What a blog says, about an episode or something else.
+fn blog_post(feed: Uuid, link: &str) -> NewItem {
+    named(entry(feed, "blog.example", link), "one", "One")
+}
+
+impl TestStore {
+    /// The same as `shown`, with other articles in the lists.
+    fn seen(&self, id: Uuid) -> Seen {
+        let article = self.article(id);
+        let (title, _) = name_and_site(self, article.id);
+        (title, self.text(id), article.audio.is_some())
+    }
+
+    /// Checks that a saved article is as it was, with the place where the user stopped.
+    fn assert_stays(&self, id: Uuid, expected: &Seen, seconds: u32, what: &str) {
+        assert_eq!(&self.seen(id), expected, "{what}");
+        assert!(self.article(id).saved, "{what}");
+        assert_eq!(self.store.position(id).unwrap(), seconds, "{what}");
+    }
+}
+
+/// How another feed may leave a story.
+#[derive(Clone, Copy, Debug)]
+enum Way {
+    Edit,
+    Twice,
+    Removed,
+}
+
+const WAYS: [Way; 3] = [Way::Edit, Way::Twice, Way::Removed];
+
+fn blog_leaves(t: &TestStore, blog: Uuid, link: &str, way: Way) {
+    match way {
+        Way::Edit => drop(t.store.save_item(blog_post(blog, "https://blog.example/1"))),
+        Way::Twice => {
+            let second = named(blog_post(blog, link), "two", "Two");
+            t.store
+                .save_items(vec![blog_post(blog, link), second], None)
+                .unwrap();
+        }
+        Way::Removed => t.store.remove_feed(blog).unwrap(),
+    }
+}
+
+/// Any feed that the user follows can join the story and leave it again.
+#[test]
+fn a_saved_episode_stays_when_another_feed_joins_and_leaves() {
+    for blog_first in [false, true] {
+        for blog_has_page in [false, true] {
+            for way in WAYS {
+                let what = format!("{blog_first} {blog_has_page} {way:?}");
+                let t = TestStore::new();
+                let (show, blog) = (t.feed("feeds"), t.feed("blog"));
+                if blog_first {
+                    t.created(blog_post(blog, "https://blog.example/1"));
+                }
+                let id = t.created(podcast(show));
+                let expected = of_podcast(true);
+                assert_eq!(t.seen(id), expected);
+                t.store.set_saved(id, true).unwrap();
+                t.store.set_position(id, 40).unwrap();
+
+                t.crash_before_placing(blog_post(blog, NOTES_AT));
+                let of_blog = t.cards().into_iter().find(|card| card.id != id).unwrap();
+                // It may have been on its way, for either of the two.
+                let version = t.article(if blog_has_page { of_blog.id } else { id });
+                let version = version.feed_version;
+                catch_up(&t.store, 10);
+                assert_eq!(t.cards().len(), 1);
+                t.assert_stays(id, &expected, 40, &format!("{what}, joined"));
+                assert!(!needs_page(&t.article(id)), "{what}");
+                t.load_for(id, version, NOTES_AT, PAGE_TEXT, of_the_newspaper());
+                t.assert_stays(id, &expected, 40, &format!("{what}, loaded"));
+                blog_leaves(&t, blog, NOTES_AT, way);
+                t.assert_stays(id, &expected, 40, &format!("{what}, left"));
+                t.store.save_item(podcast(show)).unwrap();
+                catch_up(&t.store, 10);
+                t.assert_stays(id, &expected, 40, &format!("{what}, later"));
+            }
+        }
+    }
+}
+
+/// Every order in which an entry gets its sound (0) and its page (1), another feed joins (2) and the user
+/// saves (3). Then the other one goes, and may come back.
+#[test]
+fn a_saved_story_shows_what_it_showed_in_every_order() {
+    for (blog_first, way) in [false, true]
+        .into_iter()
+        .flat_map(|first| WAYS.map(|way| (first, way)))
+    {
+        for order in orders(4) {
+            let what = format!("{blog_first} {way:?} {order:?}");
+            let t = TestStore::new();
+            let (evil, blog) = (t.feed("evil"), t.feed("blog"));
+            if blog_first {
+                t.created(blog_post(blog, "https://blog.example/1"));
+            }
+            let id = t.created(hostile(evil));
+            let version = t.article(id).feed_version;
+            let mut saved: Option<Seen> = None;
+            for step in &order {
+                match step {
+                    0 => {
+                        t.store
+                            .save_item(with_audio(hostile(evil), "evil"))
+                            .unwrap();
+                    }
+                    1 => t.load_for(id, version.clone(), STORY, PAGE_TEXT, of_the_newspaper()),
+                    2 => {
+                        t.store.save_item(blog_post(blog, STORY)).unwrap();
+                    }
+                    _ => {
+                        saved = Some(t.seen(id));
+                        t.store.set_saved(id, true).unwrap();
+                        t.store.set_position(id, 40).unwrap();
+                    }
+                }
+                let Some(saved) = &mut saved else { continue };
+                match (step, &*saved) {
+                    // The words did not change, and the user can hear them now.
+                    (0, (_, text, false)) if text == FALSE_TEXT => saved.2 = true,
+                    // The page of an excerpt without sound is what the user waits for.
+                    (1, (.., false)) => *saved = of_page(),
+                    _ => {}
+                }
+                t.assert_stays(id, saved, 40, &format!("{what}, {step}"));
+            }
+            let saved = saved.unwrap();
+            blog_leaves(&t, blog, STORY, way);
+            for late in ["left", "again", "later"] {
+                t.assert_stays(id, &saved, 40, &format!("{what}, {late}"));
+                t.store
+                    .save_item(with_audio(hostile(evil), "evil"))
+                    .unwrap();
+            }
+            t.store.save_item(blog_post(blog, STORY)).unwrap();
+            t.assert_stays(id, &saved, 40, &format!("{what}, back"));
+        }
+    }
+}
+
+/// The newspaper moves its story and the blog goes along. The third has another entry there, so it stays.
+#[test]
+fn a_saved_page_stays_when_two_leave_its_story_at_once() {
+    const NEW: &str = "https://news.example/new";
+    for order in orders(3) {
+        for has_sound in [true, false] {
+            let what = format!("{order:?} {has_sound}");
+            let t = TestStore::new();
+            let (news, blog, evil) = (t.feed("news"), t.feed("blog"), t.feed("evil"));
+            let of_news = |link: &str| NewItem {
+                is_excerpt: true,
+                ..named(entry(news, "news.example", link), "one", "News")
+            };
+            let of_evil = || match has_sound {
+                true => with_audio(hostile(evil), "evil"),
+                false => hostile(evil),
+            };
+            let mut ids = [None; 3];
+            for &n in &order {
+                ids[n] = Some(t.created(match n {
+                    0 => of_news("https://news.example/old"),
+                    1 => blog_post(blog, "https://blog.example/old"),
+                    _ => hostile(evil),
+                }));
+            }
+            let id = ids[2].unwrap();
+            t.load_story(id);
+            t.store.save_item(blog_post(blog, STORY)).unwrap();
+            t.store.save_item(of_news(STORY)).unwrap();
+            t.store.save_item(of_evil()).unwrap();
+            assert_eq!(t.cards().len(), 1);
+            t.created(named(entry(evil, "evil.example", NEW), "two", "Else"));
+            t.store.set_saved(id, true).unwrap();
+            t.store.set_position(id, 9).unwrap();
+            assert_eq!(t.seen(id), of_page(), "{what}");
+            t.store.save_item(of_news(NEW)).unwrap();
+            t.assert_stays(id, &of_page(), 9, &what);
+            assert_eq!(t.article(id).sources.len(), 1, "{what}");
+            t.store.save_item(of_evil()).unwrap();
+            t.assert_stays(id, &of_page(), 9, &format!("{what}, later"));
+        }
+    }
+}
+
+/// Only a page of another site stands without the sound.
+#[test]
+fn a_saved_episode_with_a_page_of_its_own_site_keeps_both() {
+    for site in ["show.example", "www.show.example"] {
+        for blog_first in [false, true] {
+            for way in WAYS {
+                let what = format!("{site} {blog_first} {way:?}");
+                let t = TestStore::new();
+                let (show, blog) = (t.feed("show"), t.feed("blog"));
+                if blog_first {
+                    t.created(blog_post(blog, "https://blog.example/1"));
+                }
+                let version = || NewItem {
+                    is_excerpt: true,
+                    origin: Some(url(&format!("https://{site}/"))),
+                    ..podcast(show)
+                };
+                let id = t.created(version());
+                t.load(id, NOTES_AT, PAGE_TEXT);
+                let expected = ("Episode 1".into(), PAGE_TEXT.into(), true);
+                t.store.set_saved(id, true).unwrap();
+                t.store.set_position(id, 40).unwrap();
+                t.store.save_item(blog_post(blog, NOTES_AT)).unwrap();
+                assert_eq!(t.cards().len(), 1);
+                t.assert_stays(id, &expected, 40, &what);
+                blog_leaves(&t, blog, NOTES_AT, way);
+                t.assert_stays(id, &expected, 40, &what);
+                t.store.save_item(version()).unwrap();
+                t.assert_stays(id, &expected, 40, &what);
+            }
+        }
+    }
+}
+
+/// The page of a third entry is shown, or two others are still there: then no sound is lost either.
+#[test]
+fn an_entry_that_is_left_keeps_its_sound() {
+    for others in [1, 2] {
+        let t = TestStore::new();
+        let evil = t.feed("evil");
+        let id = t.created(with_audio(hostile(evil), "evil"));
+        let blogs = ["blog", "talk"].map(|name| t.feed(name));
+        for blog in &blogs[..others] {
+            t.store.save_item(blog_post(*blog, STORY)).unwrap();
+        }
+        t.load_story(id);
+        t.store.set_saved(id, true).unwrap();
+        for blog in &blogs[..others] {
+            t.store
+                .save_item(blog_post(*blog, "https://blog.example/1"))
+                .unwrap();
+            t.assert_stays(id, &of_page(), 0, "saved");
+        }
+        // Nothing was lost meanwhile, so the feed does not have to be read again.
+        t.store.set_saved(id, false).unwrap();
+        assert_eq!(t.seen(id), of_feed(true), "{others}");
+    }
+}
+
+/// What the user saves is what they see at that moment, and not what they saw the time before.
+#[test]
+fn saving_again_keeps_what_is_shown_then() {
+    let t = TestStore::new();
+    let (evil, blog) = (t.feed("evil"), t.feed("blog"));
+    let id = t.created(with_audio(hostile(evil), "evil"));
+    t.store.set_position(id, 40).unwrap();
+    let join = || t.store.save_item(blog_post(blog, STORY)).unwrap();
+    let part = || blog_leaves(&t, blog, STORY, Way::Edit);
+    join();
+    t.load_story(id);
+    for _ in 0..2 {
+        assert_eq!(t.seen(id), of_page());
+        t.store.set_saved(id, true).unwrap();
+        part();
+        t.assert_stays(id, &of_page(), 40, "the page");
+        t.store.set_saved(id, false).unwrap();
+        assert_eq!(t.seen(id), of_feed(true));
+        t.store.set_saved(id, true).unwrap();
+        join();
+        t.assert_stays(id, &of_feed(true), 40, "the episode");
+        part();
+        t.assert_stays(id, &of_feed(true), 40, "the episode alone");
+        join();
+        t.store.set_saved(id, false).unwrap();
+        assert_eq!(t.store.position(id).unwrap(), 40);
+    }
+}
+
+impl TestStore {
+    /// Sets what is stored about the sound that each article showed, as another version or damage could.
+    fn set_shows_sound(&self, shows_sound: bool) {
+        let sql = "UPDATE article SET shows_sound = ?1";
+        self.sql().execute(sql, [shows_sound]).unwrap();
+    }
+}
+
+/// Whatever is stored about it, a sound stands only with the words of its feed.
+#[test]
+fn a_wrong_note_never_puts_a_sound_under_a_page() {
+    for (is_saved, is_joined, note) in [true, false]
+        .into_iter()
+        .flat_map(|saved| [true, false].map(|joined| (saved, joined)))
+        .flat_map(|(saved, joined)| [true, false].map(|note| (saved, joined, note)))
+    {
+        let t = TestStore::new();
+        let (evil, blog) = (t.feed("evil"), t.feed("blog"));
+        let id = t.created(with_audio(hostile(evil), "evil"));
+        t.load_story(id);
+        if is_joined {
+            t.created(blog_post(blog, STORY));
+        }
+        t.store.set_saved(id, is_saved).unwrap();
+        t.set_shows_sound(note);
+        let is_one_of_both = |when: &str| {
+            let what = format!("{is_saved} {is_joined} {note} {when}");
+            let article = t.article(id);
+            let title = article.metadata.title.unwrap().value;
+            let seen = (title, plain_text(&article.blocks), article.audio.is_some());
+            assert!(
+                seen == of_page() || seen == of_feed(true),
+                "{what}: {seen:?}"
+            );
+        };
+        is_one_of_both("at once");
+        t.store
+            .save_item(with_audio(hostile(evil), "other"))
+            .unwrap();
+        blog_leaves(&t, blog, STORY, Way::Edit);
+        is_one_of_both("alone");
+        t.store.save_item(blog_post(blog, STORY)).unwrap();
+        is_one_of_both("joined");
+        t.seen(id);
+    }
+}
+
+/// Before 011 nobody saw a sound. What a saved article showed stays, and an episode gets its sound.
+#[test]
+fn a_story_saved_in_an_older_library_gets_a_sound_only_beside_its_own_words() {
+    for has_page in [false, true] {
+        for is_joined in [false, true] {
+            let t = TestStore::new();
+            let (evil, blog) = (t.feed("evil"), t.feed("blog"));
+            let id = t.created(hostile(evil));
+            if has_page {
+                t.load_story(id);
+            }
+            if is_joined {
+                t.created(blog_post(blog, STORY));
+            }
+            t.store.set_saved(id, true).unwrap();
+            t.sql().execute_batch(BACK_TO_VERSION_10).unwrap();
+            let t = TestStore {
+                store: t.reopened(),
+                folder: t.folder.clone(),
+            };
+            let expected = if has_page { of_page() } else { of_feed(true) };
+            let what = format!("{has_page} {is_joined}");
+            for _ in 0..2 {
+                t.store
+                    .save_item(with_audio(hostile(evil), "evil"))
+                    .unwrap();
+                t.assert_stays(id, &expected, 0, &what);
+                blog_leaves(&t, blog, STORY, Way::Edit);
+                t.assert_stays(id, &expected, 0, &what);
+                t.store.save_item(blog_post(blog, STORY)).unwrap();
+                t.assert_stays(id, &expected, 0, &what);
+            }
+        }
+    }
+}
+
+/// The lead changes, and two stories become one: what is known about the sound goes with the entry.
+#[test]
+fn a_saved_episode_stays_with_another_lead() {
+    let shown = of_podcast(true);
+    for has_page in [false, true] {
+        let t = TestStore::new();
+        let feeds = ["early", "late"].map(|name| t.feed(name));
+        let post = |feed: usize, link: &str| blog_post(feeds[feed], link);
+        t.created(post(0, "https://blog.example/early"));
+        let id = t.created(podcast(t.feed("feeds")));
+        if has_page {
+            t.load(id, NOTES_AT, PAGE_TEXT);
+        }
+        t.created(post(1, "https://blog.example/late"));
+        t.store.set_saved(id, true).unwrap();
+        t.store.set_position(id, 40).unwrap();
+        for (feed, link) in [
+            (1, NOTES_AT),
+            (0, NOTES_AT),
+            (0, "https://blog.example/early"),
+            (0, NOTES_AT),
+            (1, "https://blog.example/late"),
+        ] {
+            t.store.save_item(post(feed, link)).unwrap();
+            let what = format!("{has_page} {feed} {link}");
+            t.assert_stays(id, &shown, 40, &what);
+            let found = t.store.search(&Query::parse("notes").unwrap(), None);
+            assert_eq!(found.unwrap().items.len(), 1, "{what}");
+            assert!(!needs_page(&t.article(id)), "{what}");
+        }
+    }
+}
+
+/// Its feed moves it, also to its own site, or takes the sound away for a day.
+#[test]
+fn a_saved_episode_stays_in_its_story_when_its_own_entry_changes() {
+    for blog_first in [false, true] {
+        let t = TestStore::new();
+        let (show, blog) = (t.feed("feeds"), t.feed("blog"));
+        if blog_first {
+            t.created(blog_post(blog, "https://blog.example/1"));
+        }
+        let id = t.created(podcast(show));
+        t.store.set_saved(id, true).unwrap();
+        t.store.save_item(blog_post(blog, NOTES_AT)).unwrap();
+        assert_eq!(t.cards().len(), 1);
+        t.store.set_position(id, 40).unwrap();
+        let shown = of_podcast;
+        let here = "https://feeds.example/1";
+        let moved = NewItem {
+            link: Some(url(here)),
+            ..podcast(show)
+        };
+        t.store.save_item(moved).unwrap();
+        t.assert_stays(id, &shown(true), 40, "moved");
+        t.load(id, here, PAGE_TEXT);
+        t.assert_stays(id, &shown(true), 40, "its own page");
+        t.load(id, NOTES_AT, PAGE_TEXT);
+        t.assert_stays(id, &shown(true), 40, "another page");
+        let silent = NewItem {
+            audio: None,
+            ..podcast(show)
+        };
+        t.store.save_item(silent).unwrap();
+        t.assert_stays(id, &shown(false), 40, "without its sound");
+        t.store.save_item(podcast(show)).unwrap();
+        t.assert_stays(id, &shown(true), 40, "with it again");
+    }
+}
+
+/// The site that such words, or an address, are from.
+fn site_of(text: &str) -> &'static str {
+    let is_known = |name: &&&str| match text.split_once("://") {
+        Some((_, address)) => address.starts_with(**name),
+        None => text.starts_with(**name),
+    };
+    NAMES.iter().find(is_known).unwrap()
+}
+
+/// One entry of a feed in a random history.
+#[derive(Clone, Debug)]
+struct Told {
+    link: String,
+    title: usize,
+    /// Which version of its words, and how often they are repeated.
+    words: (usize, usize),
+    is_excerpt: bool,
+    has_sound: bool,
+}
+
+/// What happens in a random history.
+#[derive(Clone, Debug)]
+enum Event {
+    /// One of the feeds edits its entry, or adds a second one with the same link.
+    Edit(usize, Told, bool),
+    /// A page comes that was asked for at that moment.
+    Load(Uuid, FeedVersion, String, String),
+    Save(Uuid),
+    Unsave(Uuid),
+    Remove(usize),
+    Restore(usize),
+    Restart,
+}
+
+const NAMES: [&str; 4] = ["news", "feeds", "evil", "blog"];
+
+struct History {
+    t: TestStore,
+    dice: Random,
+    feeds: Vec<(&'static str, Uuid)>,
+    told: Vec<Option<Told>>,
+    /// The feeds that changed the link of their entry, or listed one twice.
+    moved: BTreeSet<usize>,
+    /// Pages that are on their way.
+    asked: Vec<(Uuid, FeedVersion, Url)>,
+    log: Vec<String>,
+}
+
+impl History {
+    fn new(seed: u64) -> History {
+        let mut dice = Random(seed * 7_919 + 1);
+        let t = TestStore::new();
+        let count = 2 + dice.below(3);
+        let first = dice.below(4);
+        let feeds: Vec<_> = (0..count)
+            .map(|n| NAMES[(first + n) % 4])
+            .map(|name| (name, t.feed(name)))
+            .collect();
+        History {
+            t,
+            dice,
+            told: vec![None; feeds.len()],
+            feeds,
+            moved: BTreeSet::new(),
+            asked: vec![],
+            log: vec![],
+        }
+    }
+
+    fn item(&self, n: usize, told: &Told, key: &str) -> NewItem {
+        let (name, feed) = self.feeds[n];
+        let (version, length) = told.words;
+        let text = format!("{name} says version {version} of its words. ").repeat(length);
+        let title = format!("{name} {key} {}", told.title);
+        let item = with_text(
+            entry(feed, &format!("{name}.example"), &told.link),
+            text.trim(),
+        );
+        let item = NewItem {
+            is_excerpt: told.is_excerpt,
+            ..named(item, key, &title)
+        };
+        match told.has_sound {
+            true => with_audio(item, name),
+            false => item,
+        }
+    }
+
+    fn next(&mut self) -> Event {
+        let cards = self.t.cards();
+        if cards.is_empty() || self.dice.below(2) == 0 {
+            let n = self.dice.below(self.feeds.len() as u64);
+            let name = self.feeds[n].0;
+            let mut told = self.told[n].clone().unwrap_or_else(|| Told {
+                link: format!("https://{name}.example/own"),
+                title: 0,
+                words: (0, 1),
+                is_excerpt: false,
+                has_sound: false,
+            });
+            for _ in 0..=self.dice.below(2) {
+                match self.dice.below(8) {
+                    0..3 => {
+                        told.link = match self.dice.below(6) {
+                            0..3 => STORY.into(),
+                            3 => "https://news.example/new".into(),
+                            // Its server sends the reader on to the story.
+                            4 => format!("https://{name}.example/r"),
+                            _ => format!("https://{name}.example/own"),
+                        }
+                    }
+                    3 => told.title += 1,
+                    4 => told.words = (told.words.0 + 1, [1, 4, 12][self.dice.below(3)]),
+                    5 => told.is_excerpt ^= true,
+                    _ => told.has_sound ^= true,
+                }
+            }
+            return Event::Edit(n, told, self.dice.below(8) == 0);
+        }
+        let card = cards[self.dice.below(cards.len() as u64)].id;
+        let saved = self.t.saved_ids().into_iter().next();
+        match self.dice.below(12) {
+            0..4 => {
+                let article = self
+                    .t
+                    .article(saved.filter(|_| self.dice.below(2) == 0).unwrap_or(card));
+                if let Some(link) = article.entry_link {
+                    self.asked.push((article.id, article.feed_version, link));
+                }
+                let n = match self.dice.below(3) == 0 {
+                    true => self.dice.below(self.asked.len() as u64),
+                    false => self.asked.len() - 1,
+                };
+                let (id, version, link) = self.asked.swap_remove(n);
+                let at = match link.path() {
+                    "/r" => STORY.into(),
+                    _ => link.to_string(),
+                };
+                let text = match self.dice.below(4) {
+                    0 => format!("page {at} asks you to log in"),
+                    n => format!("page {at} in version {n} with all of its words. ").repeat(5 + n),
+                };
+                Event::Load(id, version, at, text.trim().into())
+            }
+            4..8 => Event::Save(saved.unwrap_or(card)),
+            8 => saved.map_or(Event::Restart, Event::Unsave),
+            9 => Event::Remove(self.dice.below(self.feeds.len() as u64)),
+            10 => Event::Restore(self.dice.below(self.feeds.len() as u64)),
+            _ => Event::Restart,
+        }
+    }
+
+    fn happens(&mut self, event: &Event) {
+        let store = &self.t.store;
+        match event {
+            Event::Edit(n, told, is_twice) => {
+                let mut items = vec![self.item(*n, told, "one")];
+                if *is_twice {
+                    items.push(self.item(*n, told, "two"));
+                }
+                store.save_items(items, None).unwrap();
+                let before = self.told[*n].replace(told.clone());
+                if *is_twice || before.is_some_and(|before| before.link != told.link) {
+                    self.moved.insert(*n);
+                }
+            }
+            Event::Load(id, version, at, text) => {
+                let title = sourced(format!("page {at}"), Origin::Meta);
+                let metadata = Metadata {
+                    title,
+                    word_count: USUAL,
+                    ..Metadata::default()
+                };
+                self.t.load_for(*id, version.clone(), at, text, metadata);
+            }
+            Event::Save(id) => {
+                store.set_saved(*id, true).unwrap();
+                store
+                    .set_position(*id, 1 + self.dice.below(100) as u32)
+                    .unwrap();
+            }
+            Event::Unsave(id) => store.set_saved(*id, false).unwrap(),
+            Event::Remove(n) => {
+                let _ = store.remove_feed(self.feeds[*n].1);
+            }
+            Event::Restore(n) => {
+                let _ = store.restore_feed(self.feeds[*n].1);
+            }
+            Event::Restart => catch_up(store, 1),
+        }
+    }
+
+    /// Whether the rule lets this event change what a saved article shows from one to the other.
+    fn may_change(&self, event: &Event, (_, old, had_sound): &Seen, (_, new, _): &Seen) -> bool {
+        let (was, is) = (site_of(old), site_of(new));
+        let had_page = old.starts_with("page");
+        // Such as a login page, or an excerpt that is not marked.
+        if had_page && new.len() * 2 < old.len() && !matches!(event, Event::Unsave(_)) {
+            return false;
+        }
+        // Any edit or page can bring its story together with the entry of the newspaper itself.
+        let of_news = || {
+            let news = self.feeds.iter().find(|(name, _)| *name == "news");
+            let saved = self.t.article(*self.t.saved_ids().iter().next().unwrap());
+            let mut sources = saved.sources.iter();
+            is == "news" && news.is_some_and(|(_, news)| sources.any(|one| one.feed_id == *news))
+        };
+        // The page of an excerpt without sound is what the user waits for, and it may come with an entry.
+        // When its own feed moves such an excerpt, or lists its link twice, the others have the story.
+        let is_waiting = !had_page && !*had_sound;
+        let may_give_way = is_waiting && (new.starts_with("page") || self.has_moved(old));
+        // Several entries can bring a page of the story, and all are the site's own words.
+        let is_other_page = is == was && had_page && new.starts_with("page");
+        match event {
+            Event::Unsave(_) => true,
+            Event::Edit(n, ..) => {
+                is == was && was == self.feeds[*n].0
+                    // The page of its own site, which came while the story was elsewhere.
+                    || is == was && *had_sound && !had_page
+                    || may_give_way
+                    || is_other_page
+                    || of_news()
+            }
+            Event::Load(.., at, _) => is == site_of(at) && was == is || may_give_way || of_news(),
+            _ => false,
+        }
+    }
+
+    /// Whether the feed that says these words may have taken its entry out of a story.
+    fn has_moved(&self, text: &str) -> bool {
+        let mut moved = self.moved.iter();
+        moved.any(|feed| self.feeds[*feed].0 == site_of(text))
+    }
+
+    /// Plays the history, and gives the first event that breaks the rule, if one does.
+    fn play(&mut self) -> Result<usize, String> {
+        let mut changes = 0;
+        let mut before: Option<(Seen, u32)> = None;
+        for _ in 0..25 {
+            let event = self.next();
+            self.happens(&event);
+            let line = match &event {
+                Event::Load(id, _, at, text) => format!("Load {id} {at} {} bytes", text.len()),
+                Event::Edit(n, told, twice) => format!("{} {told:?} {twice}", self.feeds[*n].0),
+                other => format!("{other:?}"),
+            };
+            self.log.push(line);
+            for card in self.t.cards() {
+                let article = self.t.article(card.id);
+                let (title, text, has_sound) = self.t.seen(card.id);
+                self.log.push(format!(
+                    "    {} {title} | {:.40} ({}) | {has_sound} {} {}",
+                    card.id,
+                    text,
+                    text.len(),
+                    article.saved,
+                    article.sources.len()
+                ));
+                let sound = article.audio.map(|audio| site_of(audio.url.as_str()));
+                if sound.is_some_and(|sound| sound != site_of(&text)) {
+                    return Err("a sound stands under another site".into());
+                }
+                if site_of(&title) != site_of(&text) {
+                    return Err("a title stands over the text of another site".into());
+                }
+            }
+            let saved = self.t.saved_ids();
+            let now = saved.iter().next().map(|id| {
+                let position = self.t.store.position(*id).unwrap();
+                (self.t.seen(*id), position)
+            });
+            let is_save = matches!(event, Event::Save(_));
+            match (&before, &now) {
+                (Some(_), None) if !matches!(event, Event::Unsave(_)) => {
+                    return Err("nothing is saved any more".into());
+                }
+                (Some((old, _)), Some((new, _))) if old != new => {
+                    if !self.may_change(&event, old, new) {
+                        return Err(format!("{old:?}\n    became {new:?}"));
+                    }
+                    changes += 1;
+                }
+                // An entry that moves to the story of another site brings no position there, and gets that
+                // of the story.
+                (Some((_, old)), Some((_, new)))
+                    if old != new && !is_save && self.moved.is_empty() =>
+                {
+                    return Err(format!("position {old} became {new}"));
+                }
+                _ => {}
+            }
+            before = now;
+        }
+        Ok(changes)
+    }
+}
+
+/// While an article is saved, only a correction by the story's own site changes what it shows, and a sound
+/// never stands under the page or the words of another site.
+#[test]
+fn a_saved_article_keeps_what_it_shows_in_random_histories() {
+    let number = |name: &str, usual: u64| {
+        std::env::var(name).map_or(usual, |number| number.parse().unwrap())
+    };
+    let (first, count) = (number("FIRST_HISTORY", 0), number("HISTORIES", 100));
+    let mut failed = vec![];
+    let mut changes = 0;
+    for seed in first..first + count {
+        let mut history = History::new(seed);
+        match history.play() {
+            Ok(count) => changes += count,
+            Err(why) => failed.push((seed, why, history.log)),
+        }
+    }
+    println!("{changes} corrections");
+    let shortest = failed.iter().min_by_key(|(.., log)| log.len());
+    if let Some((seed, why, log)) = shortest {
+        let count = failed.len();
+        panic!("{count} failed, such as {seed}: {why}\n{}", log.join("\n"));
+    }
 }

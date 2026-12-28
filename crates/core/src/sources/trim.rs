@@ -6,7 +6,7 @@
 //! item with all others, and reads nested categories with recursion.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::iter;
 
 use super::SourceError;
@@ -29,6 +29,15 @@ const MAX_ATTRIBUTES: usize = 100;
 const SHORT_TAG: usize = 2_000;
 /// `feed-rs` ignores a longer `xml:base`, in bytes.
 const MAX_XML_BASE: usize = 1_024;
+/// How far the end of a duration may be, in characters, and how many digits each of its numbers has.
+const MAX_DURATION: usize = 100;
+const MAX_DIGITS: usize = 9;
+const ITUNES: &str = "http://www.itunes.com/dtds/podcast-1.0.dtd";
+/// Written before the duration that iTunes gives of an item. `feed-rs` drops all of iTunes, also the
+/// cover, without a title or a summary beside it. Nobody reads this title, and it says itself that it is
+/// not that of the item.
+const KEEPS_DURATION: &str =
+    "<i:title xmlns:i=\"http://www.itunes.com/dtds/podcast-1.0.dtd\">-</i:title>";
 /// How many `&` are escaped in a whole feed. Each becomes five times as long.
 const MAX_REPAIRS: usize = 250_000;
 /// Written before a `guid` that is not an address, because `feed-rs` drops the attribute that says
@@ -38,7 +47,7 @@ pub(super) const NOT_AN_ADDRESS: char = '\u{1}';
 /// How many elements with one name are read in an item, or in the feed outside its items.
 fn limit(name: &str) -> Option<usize> {
     match name {
-        "group" | "thumbnail" | "text" | "credit" => Some(16),
+        "group" | "thumbnail" | "text" | "credit" | "duration" => Some(16),
         "category" | "author" | "creator" | "contributor" | "managingEditor" | "webMaster"
         | "owner" => Some(100),
         _ if has_address(name) => Some(100),
@@ -100,7 +109,8 @@ pub(super) struct Trimmed {
 /// `base` is the length of the feed's address.
 pub(super) fn trim_xml(xml: &str, base: usize) -> Result<Trimmed, SourceError> {
     let mut out = Writer {
-        xml: String::with_capacity(xml.len()),
+        // Also for one duration in each item.
+        xml: String::with_capacity(xml.len() + MAX_ITEMS * KEEPS_DURATION.len()),
         repairs: 0,
     };
     let mut open: Vec<Open> = Vec::new();
@@ -110,7 +120,8 @@ pub(super) fn trim_xml(xml: &str, base: usize) -> Result<Trimmed, SourceError> {
     let mut items = 0;
     // How often each limited name was seen since the last item started.
     let mut seen: HashMap<&str, usize> = HashMap::new();
-    let mut prefixes: HashSet<&str> = HashSet::new();
+    // Each with its last namespace.
+    let mut prefixes: HashMap<&str, &str> = HashMap::new();
     // How many elements are open where an item starts.
     let mut item_depth = 1;
     // How many elements were open when the part being left out started.
@@ -166,7 +177,7 @@ pub(super) fn trim_xml(xml: &str, base: usize) -> Result<Trimmed, SourceError> {
         if markup.contains("xml") {
             for attribute in attributes(markup) {
                 if let Some(prefix) = attribute.name.strip_prefix("xmlns:") {
-                    prefixes.insert(prefix);
+                    prefixes.insert(prefix, attribute.value);
                 } else if attribute.name == "xml:base" {
                     longest_base = longest_base.max(attribute.value.len().min(MAX_XML_BASE));
                 }
@@ -190,7 +201,7 @@ pub(super) fn trim_xml(xml: &str, base: usize) -> Result<Trimmed, SourceError> {
             false
         };
         // `feed-rs` would take `media:title` for `title`. Deeper elements belong to an article.
-        let is_undeclared = prefix.is_some_and(|prefix| !prefixes.contains(prefix))
+        let is_undeclared = prefix.is_some_and(|prefix| !prefixes.contains_key(prefix))
             && (1..=item_depth + 1).contains(&open.len());
 
         let parent = open.last();
@@ -210,6 +221,9 @@ pub(super) fn trim_xml(xml: &str, base: usize) -> Result<Trimmed, SourceError> {
             "group" => Part::LeftOut,
             // Nobody reads these.
             "text" | "credit" if is_media => Part::LeftOut,
+            // A web page, whose address `feed-rs` would take for that of the file around it.
+            "player" if is_media => Part::LeftOut,
+            "duration" if is_media && !is_duration(rest) => Part::LeftOut,
             _ => Part::Kept,
         };
         let is_empty = markup.ends_with("/>");
@@ -218,6 +232,12 @@ pub(super) fn trim_xml(xml: &str, base: usize) -> Result<Trimmed, SourceError> {
                 Part::Kept => {
                     if has_address(name) {
                         addresses += longest_base + ADDRESS_SIZE;
+                    }
+                    let is_of_item = is_rss && open.len() == item_depth + 1;
+                    let is_itunes =
+                        prefix.is_some_and(|prefix| prefixes.get(prefix) == Some(&ITUNES));
+                    if name == "duration" && is_of_item && is_itunes {
+                        out.xml.push_str(KEEPS_DURATION);
                     }
                     out.push_tag(markup, name);
                 }
@@ -244,6 +264,38 @@ pub(super) fn trim_xml(xml: &str, base: usize) -> Result<Trimmed, SourceError> {
         }),
         false => Err(SourceError::NotAFeed),
     }
+}
+
+/// Whether an element holds the length of an episode as Apple allows it: seconds, `MM:SS` or
+/// `HH:MM:SS`. `rest` is what follows its start tag. `feed-rs` would take the first number in any text,
+/// also that of "-5", and 59 for more minutes or seconds.
+fn is_duration(rest: &str) -> bool {
+    // An element that never ends must not be searched to the end of the feed.
+    let end = rest.char_indices().nth(MAX_DURATION);
+    let Some((text, _)) = rest[..end.map_or(rest.len(), |(end, _)| end)].split_once("</") else {
+        return false;
+    };
+    let text = text.trim();
+    let inner = text.strip_prefix("<![CDATA[");
+    let inner = inner.and_then(|text| text.strip_suffix("]]>"));
+    let text = inner.unwrap_or(text).trim();
+    let is_number = |part: &str| {
+        (1..=MAX_DIGITS).contains(&part.len()) && part.bytes().all(|c| c.is_ascii_digit())
+    };
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, "0"));
+    let parts: Vec<_> = whole.split(':').collect();
+    let is_known = match parts.len() {
+        1 | 3 => true,
+        // `feed-rs` knows no fraction after `MM:SS`.
+        2 => !text.contains('.'),
+        _ => false,
+    };
+    is_known
+        && is_number(fraction)
+        && parts.iter().all(|part| is_number(part))
+        && parts[1..]
+            .iter()
+            .all(|part| part.len() == 2 && *part < "60")
 }
 
 /// The trimmed feed as it is written.
