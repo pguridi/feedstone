@@ -134,7 +134,7 @@ fn is_custom(name: &str) -> bool {
 }
 
 /// Dropped with everything inside.
-fn is_dropped(name: &str) -> bool {
+pub(super) fn is_dropped(name: &str) -> bool {
     matches!(
         name,
         "applet"
@@ -157,7 +157,7 @@ fn is_dropped(name: &str) -> bool {
 }
 
 /// Tags whose text stands apart from the text around them.
-fn is_separate(name: &str) -> bool {
+pub(super) fn is_separate(name: &str) -> bool {
     matches!(
         name,
         "address"
@@ -382,7 +382,7 @@ struct Converter<'a> {
 
 /// Visits everything inside `root` without recursion, because the depth is up to the page. `enter`
 /// gets the depth and returns what `leave` needs, or `None` to skip what is inside.
-fn walk<S, L>(
+pub(super) fn walk<S, L>(
     root: NodeRef,
     state: &mut S,
     enter: impl Fn(&mut S, NodeRef, usize) -> Option<L>,

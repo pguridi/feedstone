@@ -1,4 +1,4 @@
-//! A hash for stored values.
+//! A hash for stored values, and for comparing texts on one page.
 
 /// The FNV-1a hash. Article fingerprints and long item keys are stored with it, so it may never
 /// change, and Rust's own hasher may. It does not resist forgery: a feed could only hide its own
