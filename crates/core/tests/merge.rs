@@ -2989,6 +2989,70 @@ fn a_damaged_article_does_not_stop_the_merging() {
     assert_eq!(cards.iter().filter(|card| card.feeds.len() == 2).count(), 5);
 }
 
+/// Damage to one entry of a story is no reason to lose what the other feeds of the story say.
+#[test]
+fn a_damaged_entry_of_a_story_does_not_stop_the_others() {
+    for damage in [
+        "UPDATE item SET feed_id = x'00' WHERE feed_id = ?1",
+        "UPDATE item SET article_id = x'00' WHERE feed_id = ?1",
+        "UPDATE item SET article_id = zeroblob(16) WHERE feed_id = ?1",
+        "UPDATE article SET lead_id = x'00'
+         WHERE id = (SELECT article_id FROM item WHERE feed_id = ?1)",
+        "UPDATE article SET lead_id = zeroblob(16)
+         WHERE id = (SELECT article_id FROM item WHERE feed_id = ?1)",
+        "UPDATE article SET id = x'00'
+         WHERE id = (SELECT article_id FROM item WHERE feed_id = ?1)",
+    ] {
+        // Which of the three stands for the story, is damaged, and is saved.
+        for broken in 0..3 {
+            let t = TestStore::new();
+            let feeds = ["a", "b", "c"].map(|name| t.feed(name));
+            let story = |n: usize, title: &str, link: &str| {
+                let site = ["a.example", "b.example", "c.example"][n];
+                named(entry(feeds[n], site, link), "one", title)
+            };
+            let link = "https://a.example/story";
+            for n in 0..3 {
+                t.store
+                    .save_items(vec![story(n, "Old", link)], None)
+                    .unwrap();
+            }
+            let sql = t.sql();
+            sql.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+            let count = sql.execute(damage, [feeds[broken].as_bytes()]).unwrap();
+            assert_eq!(count, 1, "{damage}");
+            let case = format!("{broken} {damage}");
+            for n in (0..3).filter(|n| *n != broken) {
+                for (title, link) in [
+                    ("Old", link),
+                    ("New", link),
+                    ("New", "https://a.example/other"),
+                    ("New", link),
+                ] {
+                    let saved = t.store.save_items(vec![story(n, title, link)], None);
+                    let saved = saved.unwrap_or_else(|error| panic!("{case}: {n} {error:?}"));
+                    let id = id(&saved[0]);
+                    let titles = "SELECT count(*) FROM article_content
+                        WHERE article_id = ?1 AND metadata LIKE '%' || ?2 || '%'";
+                    let is_stored: bool = sql
+                        .query_row(titles, (id.as_bytes(), title), |row| row.get(0))
+                        .unwrap();
+                    assert!(is_stored, "{case}: {n} {title}");
+                }
+            }
+            catch_up(&t.store, 10);
+            // The two are still one story.
+            let leads = "SELECT count(DISTINCT ifnull(lead_id, article.id))
+                FROM article JOIN item ON article_id = article.id
+                WHERE feed_id IN (?1, ?2)";
+            let whole: Vec<_> = (0..3).filter(|n| *n != broken).collect();
+            let whole = [whole[0], whole[1]].map(|n| *feeds[n].as_bytes());
+            let leads: u32 = sql.query_row(leads, whole, |row| row.get(0)).unwrap();
+            assert_eq!(leads, 1, "{case}");
+        }
+    }
+}
+
 // Data from before
 
 /// A database of version 8 with 50 articles, 5 of them in two feeds. Few, because each is written

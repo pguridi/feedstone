@@ -1370,7 +1370,9 @@ fn write_lists(
              )),
              title = ?4,
              site_name = ?5,
-             shown_id = ?6
+             shown_id = ?6,
+             -- As `merge::lead` reads a damaged one. SQLite would refuse to write this row with it.
+             lead_id = (SELECT id FROM article AS lead WHERE lead.id = article.lead_id)
          WHERE id = ?1",
     )?
     .execute(params![
@@ -1528,9 +1530,9 @@ fn without_site_wide(
 pub(super) fn feed_of(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<Uuid>> {
     let feed = conn
         .prepare_cached("SELECT feed_id FROM item WHERE article_id = ?1 LIMIT 1")?
-        .query_row([Id(article)], |row| row.get(0))
+        .query_row([Id(article)], |row| or_missing(row, 0))
         .optional()?;
-    Ok(feed.map(|Id(feed)| feed))
+    Ok(feed.flatten().map(|Id(feed)| feed))
 }
 
 /// The feeds that have the story of a lead, in the order in which they brought it.

@@ -17,7 +17,7 @@ use uuid::Uuid;
 use super::address::is_followed;
 use super::articles::{ContentSource, feed_of, metadata, shows_page, update_lists};
 use super::feeds::address;
-use super::{Id, Link, StoreError, home, or_missing, readable, search, states};
+use super::{Id, Link, StoreError, collect_readable, home, or_missing, readable, search, states};
 use crate::extract::metadata::{
     Metadata, has_own_fragment, is_home, is_on_site, same_owner, same_page, story_key, value,
 };
@@ -53,10 +53,13 @@ impl Shown {
 }
 
 /// The article that stands for this one in lists, which has the states of the user. An unknown ID
-/// stands for itself.
+/// stands for itself, and so does an article whose lead does not exist, as after damage.
 pub(super) fn lead(conn: &Connection, article: Uuid) -> rusqlite::Result<Uuid> {
     let lead = conn
-        .prepare_cached("SELECT ifnull(lead_id, id) FROM article WHERE id = ?1")?
+        .prepare_cached(
+            "SELECT ifnull((SELECT id FROM article AS lead WHERE lead.id = article.lead_id), id)
+             FROM article WHERE id = ?1",
+        )?
         .query_row([Id(article)], |row| row.get(0))
         .optional()?;
     Ok(lead.map_or(article, |Id(lead)| lead))
@@ -70,12 +73,12 @@ pub(super) fn shown(conn: &Connection, lead: Uuid) -> rusqlite::Result<Uuid> {
 
 /// All articles of a group, oldest first, so the lead is the first one.
 pub(super) fn members(conn: &Connection, lead: Uuid) -> rusqlite::Result<Vec<Uuid>> {
-    conn.prepare_cached(
+    let mut statement = conn.prepare_cached(
         "SELECT id FROM article WHERE id = ?1 OR lead_id = ?1
          ORDER BY lead_id IS NOT NULL, first_seen, id",
-    )?
-    .query_map([Id(lead)], |row| Ok(row.get::<_, Id>(0)?.0))?
-    .collect()
+    )?;
+    let members = statement.query_map([Id(lead)], |row| Ok(row.get::<_, Id>(0)?.0))?;
+    Ok(collect_readable(members)?.0)
 }
 
 /// The last place in the list of `choose`.
@@ -434,7 +437,7 @@ pub(super) fn backlog(conn: &mut Connection, limit: u32) -> Result<bool, StoreEr
     let mut feeds = BTreeMap::<Uuid, Vec<Uuid>>::new();
     for (row, article) in waiting(limit)? {
         if let Some(Id(article)) = article
-            && let Some(feed) = readable(feed_of(&tx, article))?.flatten()
+            && let Some(feed) = feed_of(&tx, article)?
         {
             feeds.entry(feed).or_default().push(article);
         } else {
@@ -601,27 +604,27 @@ fn settle(
         is_grouped: bool,
         is_edited: bool,
     }
-    // Oldest first.
-    let found: Vec<_> = tx
-        .prepare_cached(
-            "SELECT DISTINCT article.id, feed_id, ifnull(lead_id, article.id),
+    // Oldest first. A damaged entry stays where it is, and the others go on without it.
+    let mut statement = tx.prepare_cached(
+        "SELECT DISTINCT article.id, feed_id,
+                 ifnull((SELECT id FROM article AS lead WHERE lead.id = article.lead_id), article.id),
                  lead_id IS NOT NULL
                      OR EXISTS (SELECT 1 FROM article AS member WHERE member.lead_id = article.id),
                  page_key <> ?1
              FROM article JOIN item ON article_id = article.id
              WHERE page_key IN (?1, '!' || ?1)
              ORDER BY first_seen, article.id",
-        )?
-        .query_map([key], |row| {
-            Ok(Found {
-                article: row.get::<_, Id>(0)?.0,
-                feed: row.get::<_, Id>(1)?.0,
-                lead: row.get::<_, Id>(2)?.0,
-                is_grouped: row.get(3)?,
-                is_edited: row.get(4)?,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
+    )?;
+    let found = statement.query_map([key], |row| {
+        Ok(Found {
+            article: row.get::<_, Id>(0)?.0,
+            feed: row.get::<_, Id>(1)?.0,
+            lead: row.get::<_, Id>(2)?.0,
+            is_grouped: row.get(3)?,
+            is_edited: row.get(4)?,
+        })
+    })?;
+    let (found, _) = collect_readable(found)?;
     let mut counts = BTreeMap::new();
     for one in &found {
         *counts.entry(one.feed).or_insert(0) += 1;
