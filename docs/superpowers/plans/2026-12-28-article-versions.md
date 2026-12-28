@@ -365,7 +365,8 @@ All of today's rules for what is shown stay. Texts that they refuse today are ke
 - [x] Unpacking stops at `size` and at the most that a text may have, so a damaged row cannot fill the memory.
 - [x] Measure a refresh of the 48 starter feeds before and after with the example `read` or a test, and write both times here.
   - Measured without the network, with made-up entries in a release build: 48 feeds of 30 entries, about 7 KB of text each. The best of the last three runs, on a busy Mac. Nothing changed: 0.11 s before and after. Every entry changed, which no real refresh does: 1.65 s before, 1.83 s after.
-  - Migration 13 took 1.3 s for 20,000 articles in a file of 202 MB. It writes every row of `article_content` again, so its time grows with the library.
+  - Migration 13 took 4.4 s for 100,000 articles in a file of 1 GB, on a busy Mac. Most of that is the backup.
+  - 2,025 random histories against the code before: no text and no mark was lost, and all that one sees was the same. The histories have no address with a new owner.
 - [x] `simplify`, tests, commit: `feat: keep the text that a new version replaces`
 
 **For Task 4:**

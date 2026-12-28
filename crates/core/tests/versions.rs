@@ -266,7 +266,8 @@ fn a_refused_page_is_kept() {
             assert!(!kept.is_first && !kept.is_saved);
         }
         assert!(!needs_page(&t.store.article(id).unwrap().unwrap()));
-        // The same text as the shown one is no version.
+        // The same text as the shown one is no version, also when it is refused.
+        t.load(id, "https://login.example/", &long("The end."));
         t.load(id, STORY, &long("The end."));
         assert_eq!(t.kept_texts(id), ["Please log in."]);
     }
@@ -306,6 +307,11 @@ fn a_cut_text_is_kept() {
     assert_eq!(kept(), expected);
     let first = t.with_text(id, &long("The end."));
     assert!(first.is_first && first.is_read);
+
+    // Its words are as old as before, also under another title, so the short one is newer and waits.
+    let shown = "SELECT seen_at FROM article_content";
+    let shown: String = t.sql().query_row(shown, [], |row| row.get(0)).unwrap();
+    assert_eq!(first.seen_at, shown.parse().unwrap());
 
     // What was shown meanwhile is no text of its own, but it was read and saved.
     t.store.set_saved(id, true).unwrap();
@@ -605,7 +611,8 @@ fn versions_count_in_the_limit_of_a_feed() {
         assert_eq!(counted(), (shown, versions_of_a_day(&t)));
     }
     // Those of another day do not count.
-    let old = Uuid::from_u128(1);
+    let two_days_ago = (Timestamp::now() - 2 * DAY).as_millisecond() as u64;
+    let old = uuid::Builder::from_unix_timestamp_millis(two_days_ago, &[0; 10]).into_uuid();
     let first = t.with_text(id, &long("One.")).id;
     let sql = "UPDATE article_version SET id = ?2 WHERE id = ?1";
     let changed = t.sql().execute(sql, (first.as_bytes(), old.as_bytes()));
@@ -1103,4 +1110,57 @@ fn first_texts_cannot_fill_the_disk() {
     t.created(entry_of(feed, "two", "Three lamps."));
     t.change("UPDATE recent_content SET saved_at = '2026-01-01T00:00:00.000000000Z'");
     assert_eq!(next(), Saved::Updated(id));
+}
+
+/// Or the line in the reader would say that the text was updated, and a text that waits would be older than
+/// the shown one.
+#[test]
+fn the_time_of_a_text_stays_until_another_one_is_shown() {
+    let t = TestStore::new();
+    let feed = t.feed("news");
+    let id = t.created(entry(feed, &long("The end.")));
+    let first = Timestamp::now();
+    t.pass(DAY);
+    let mut counter = entry(feed, &long("The end."));
+    counter.blocks.extend(paragraph("93 points".into()));
+    counter.text = plain_text(&counter.blocks);
+    t.save(counter);
+    t.pass(DAY);
+    t.save(entry(feed, "It is over."));
+    let shown = "SELECT seen_at FROM article_content";
+    let shown: String = t.sql().query_row(shown, [], |row| row.get(0)).unwrap();
+    let shown: Timestamp = shown.parse().unwrap();
+    assert!(shown <= first - 2 * DAY);
+    let kept = t.kept(id);
+    assert_eq!(kept.len(), 2);
+    assert_eq!(kept[0].seen_at, shown);
+    assert!(kept[1].last_seen_at > shown, "it waits");
+}
+
+/// The page was there already when the user opened the article.
+#[test]
+fn a_page_that_comes_later_is_not_read() {
+    let t = TestStore::new();
+    let feed = t.feed("news");
+    let id = t.created(excerpt(feed, "What happened."));
+    t.load(id, STORY, &long("One."));
+    t.store.mark_read(id).unwrap();
+    t.load(id, STORY, &long("Two."));
+    t.load(id, STORY, &long("Three."));
+    assert!(t.with_text(id, &long("One.")).is_read);
+    assert!(!t.with_text(id, &long("Two.")).is_read);
+}
+
+#[test]
+fn reading_a_saved_article_saves_no_other_text() {
+    let t = TestStore::new();
+    let feed = t.feed("news");
+    let id = t.created(entry(feed, "One lamp."));
+    t.store.set_saved(id, true).unwrap();
+    t.save(entry(feed, "Two lamps."));
+    t.store.mark_read(id).unwrap();
+    t.save(entry(feed, "Three lamps."));
+    assert!(t.with_text(id, "One lamp.").is_saved);
+    let second = t.with_text(id, "Two lamps.");
+    assert!(second.is_read && !second.is_saved);
 }
