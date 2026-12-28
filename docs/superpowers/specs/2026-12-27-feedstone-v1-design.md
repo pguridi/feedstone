@@ -125,6 +125,7 @@ Outside plugins are not loaded in v1. **[call]** The plan for them:
 | YouTube channels | Paused by the owner, see "Later" in the roadmap. A YouTube feed that somebody pastes works as an ordinary feed |
 
 - Podcast search by name uses Apple's public search. **[call]**
+- All feeds together may add 2 GB in 24 hours, and then 250 KB each. At most 2 requests at a time go to one host. **[call]**
 - One feed may add at most 50 MB in 24 hours, counting all that is stored of its entries. What is above that comes in later, and nothing is deleted. **[call]**
 - Respect ETag, Last-Modified and Retry-After. arXiv: one request per 3 seconds. **[call]**
 - How often feeds are checked is a setting: "Automatic" by default, or a fixed interval, and each feed can have its own. Automatic adapts to how often a feed posts, between 15 minutes and 24 hours. A pause that a server asks for and the backoff after failures always win. The feed shows the interval in use.
@@ -232,7 +233,9 @@ Modern and minimal, in the spirit of Linear. Light and dark. Everything reachabl
 
 The daily set is stored, not recalculated on every refresh. It is picked at the first open of each local day, and fills up to 10 until the first refresh of that day has ended. **[call]** In phase 1, before AI ranking, picks come from feeds and keywords marked important.
 
-**Folders** hold feeds and other folders. A feed is subscribed once and may stand in several. The Feeds screen shows the tree, and choosing a folder shows its articles, newest first and without what is done, in the chosen layout.
+**Folders** hold feeds and other folders. A feed is subscribed once and may stand in several. The tree of folders and feeds stands in the sidebar, under Home, Saved and Search, with its own scrolling, so that Settings is always visible. A window with only icons there has it on the Feeds screen. Choosing a folder or a feed opens its list, newest first and without what is done, in the chosen layout. Esc goes from an article to its list, and from there to Home. "Mark all as done" works on such a list, with Undo.
+
+**Old articles.** What was published more than 7 days before the user added its feed is no news: it does not count as unread and is not in Home, but stays in the list of its feed.
 
 **Two layouts, chosen in settings:**
 - **One list** (default): opening an article takes over the main area.
