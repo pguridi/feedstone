@@ -175,6 +175,57 @@ fn how(conn: &Connection, article: Uuid, rank: u8) -> rusqlite::Result<Use> {
     })
 }
 
+/// The articles whose feed may comment on what is shown for a lead, oldest first, each with the site
+/// that its text came from. That is another one than the site of the story. When nobody knows it, the
+/// words have no name to stand under. A feed that was removed is silent, unless the user follows none of
+/// them any more: then the article is there because it was saved, with these words.
+pub(super) fn commenters(
+    conn: &Connection,
+    lead: Uuid,
+    shown: &Shown,
+) -> rusqlite::Result<Vec<(Uuid, Url)>> {
+    let members = members(conn, lead)?;
+    let key = match members.len() {
+        // The entry leads to its page: see `Shown::alone`.
+        1 if shown.how == Use::PageAlone => page_origin(conn, lead)?.as_ref().map(page_key),
+        1 => None,
+        _ => key_of(conn, &members)?,
+    };
+    let Some(key) = key else {
+        return Ok(vec![]);
+    };
+    let (mut followed, mut removed) = (vec![], vec![]);
+    for member in &members {
+        let is_followed = match feed_of(conn, *member)? {
+            Some(feed) => is_followed(conn, feed)?,
+            None => false,
+        };
+        let found = if is_followed {
+            &mut followed
+        } else {
+            &mut removed
+        };
+        found.push(*member);
+    }
+    let speaking = if followed.is_empty() {
+        removed
+    } else {
+        followed
+    };
+    let mut commenters = vec![];
+    for member in speaking {
+        // One that waits may lead elsewhere by now.
+        let is_there = members.len() == 1 || !place_of(conn, member)?.is_waiting;
+        if let Some(site) = feed_origin(conn, member)?
+            && is_there
+            && !is_on_site(&key, &site)
+        {
+            commenters.push((member, site));
+        }
+    }
+    Ok(commenters)
+}
+
 /// The place of an article in the list of `choose`. What the feed says about its site or its page
 /// never counts, only who answered.
 fn rank(conn: &Connection, article: Uuid, key: &str) -> rusqlite::Result<u8> {

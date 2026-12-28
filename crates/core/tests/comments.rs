@@ -1,0 +1,351 @@
+//! What a feed says itself about a page of another site: when it is shown, and as whose words.
+
+mod common;
+
+use common::{TestStore, item, paragraph, sourced, url};
+use feedstone_core::blocks::{Block, BlockKind, plain_text};
+use feedstone_core::extract::metadata::{Metadata, Origin};
+use feedstone_core::search::Query;
+use feedstone_core::store::{Article, Comment, NewItem, NewPage, Saved};
+use uuid::Uuid;
+
+const STORY: &str = "https://news.example/story";
+const TRUTH: &str = "On Monday the council voted to light the old lamp again, after a long argument about the price.";
+const COMMENT: &str = "I took that ferry as a child, and nobody told me that the light was gone.";
+
+impl TestStore {
+    fn article(&self, id: Uuid) -> Article {
+        self.store.article(id).unwrap().unwrap()
+    }
+
+    fn comment(&self, id: Uuid) -> Option<Comment> {
+        self.article(id).comment
+    }
+
+    /// The name and host of the comment that is shown, and its text.
+    fn says(&self, id: Uuid) -> Option<(String, Option<String>, String)> {
+        let comment = self.comment(id)?;
+        Some((comment.feed, comment.host, plain_text(&comment.blocks)))
+    }
+
+    /// Saves the page that a load of this article would bring from `at`.
+    fn load(&self, id: Uuid, at: &str, text: &str) {
+        let page = NewPage {
+            final_url: url(at),
+            blocks: paragraph(text.into()),
+            text: text.into(),
+            metadata: of_the_newspaper(),
+            ..common::page(self.article(id).feed_version)
+        };
+        self.store.save_page(id, page).unwrap();
+    }
+
+    /// An article that one feed has, with the page of the newspaper.
+    fn loaded(&self, item: NewItem) -> Uuid {
+        let id = self.created(item);
+        self.load(id, STORY, TRUTH);
+        id
+    }
+}
+
+fn of_the_newspaper() -> Metadata {
+    Metadata {
+        title: sourced("The light returns".into(), Origin::Meta),
+        site_name: sourced("The Newspaper".into(), Origin::Meta),
+        description: sourced(
+            "A vote in the town hall ends ten dark years at the pier.".into(),
+            Origin::Meta,
+        ),
+        ..Metadata::default()
+    }
+}
+
+/// What the feed of a site says about the story.
+fn entry(feed: Uuid, site: &str, text: &str) -> NewItem {
+    let mut item = NewItem {
+        link: Some(url(STORY)),
+        origin: Some(url(&format!("https://{site}/"))),
+        blocks: paragraph(text.into()),
+        text: text.into(),
+        ..item(feed, STORY)
+    };
+    item.metadata.title = sourced("A light".into(), Origin::Feed);
+    item
+}
+
+fn said(feed: &str, text: &str) -> Option<(String, Option<String>, String)> {
+    Some((feed.into(), Some(format!("{feed}.example")), text.into()))
+}
+
+#[test]
+fn a_comment_stands_beside_the_page_and_changes_nothing_of_it() {
+    let t = TestStore::new();
+    let mut item = entry(t.feed("blog"), "blog.example", COMMENT);
+    item.metadata.language = sourced("es".into(), Origin::Feed);
+    let id = t.created(item);
+    assert_eq!(
+        t.comment(id),
+        None,
+        "it is the article until the page is there"
+    );
+    t.load(id, STORY, TRUTH);
+    assert_eq!(t.says(id), said("blog", COMMENT));
+    let article = t.article(id);
+    assert_eq!(article.comment.unwrap().language.as_deref(), Some("es"));
+    assert_eq!(plain_text(&article.blocks), TRUTH);
+    assert_eq!(article.metadata, of_the_newspaper());
+    assert_eq!(article.site, "The Newspaper");
+    let card = &t.store.latest(1).unwrap()[0];
+    assert_eq!(card.title.as_deref(), Some("The light returns"));
+    assert_eq!(card.site, "The Newspaper");
+}
+
+#[test]
+fn a_text_that_the_page_has_too_is_no_comment() {
+    for text in [
+        TRUTH,
+        "On Monday the council voted to light the old lamp again…",
+        "The light returns",
+        "A vote in the town hall ends ten dark years at the pier.",
+        "",
+    ] {
+        let t = TestStore::new();
+        let id = t.loaded(entry(t.feed("blog"), "blog.example", text));
+        assert_eq!(t.comment(id), None, "{text}");
+    }
+}
+
+#[test]
+fn a_feed_of_the_same_site_or_owner_gives_no_comment() {
+    for (origin, story, expected) in [
+        ("https://news.example/", STORY, false),
+        ("https://www.news.example/", STORY, false),
+        (
+            "https://gitlab.com/ana",
+            "https://gitlab.com/ana/app/1",
+            false,
+        ),
+        (
+            "https://gitlab.com/evil",
+            "https://gitlab.com/ana/app/1",
+            true,
+        ),
+    ] {
+        let t = TestStore::new();
+        let mut item = entry(t.feed("a"), "a.example", COMMENT);
+        (item.origin, item.link) = (Some(url(origin)), Some(url(story)));
+        item.is_excerpt = true;
+        let id = t.created(item);
+        t.load(id, story, TRUTH);
+        assert_eq!(t.comment(id).is_some(), expected, "{origin}");
+    }
+}
+
+/// A page without words is not shown, so the feed's text is the article already.
+#[test]
+fn there_is_no_comment_without_a_page() {
+    let t = TestStore::new();
+    let id = t.created(entry(t.feed("blog"), "blog.example", COMMENT));
+    t.load(id, STORY, "");
+    assert_eq!(t.comment(id), None);
+    assert_eq!(plain_text(&t.article(id).blocks), COMMENT);
+}
+
+/// It can call itself anything, so its host is always told, and it is the one that answered.
+#[test]
+fn a_hostile_feed_cannot_hide_who_speaks() {
+    let t = TestStore::new();
+    let address = url("https://news.example.evil.example/feed");
+    let feed = t.store.add_feed(&address, "The Newspaper", None).unwrap();
+    let mut item = entry(feed, "evil.example", COMMENT);
+    item.metadata.site_name = sourced("The Newspaper".into(), Origin::Feed);
+    let id = t.loaded(item);
+    let comment = t.comment(id).unwrap();
+    assert_eq!(comment.feed, "The Newspaper");
+    assert_eq!(comment.host.as_deref(), Some("evil.example"));
+    assert!(!format!("{:?}", t.article(id).blocks).contains("ferry"));
+
+    // Nobody knows who wrote it when the feed moved and that was not stored.
+    t.change("UPDATE article_content SET origin = NULL WHERE source = 'feed'");
+    let moved = "INSERT OR REPLACE INTO fetch_state (feed_id, failures, moved_to)
+        SELECT id, 0, 'https://other.example/' FROM feed";
+    t.sql().execute(moved, []).unwrap();
+    assert_eq!(t.comment(id), None);
+}
+
+#[test]
+fn a_comment_follows_the_edits_of_its_feed() {
+    let t = TestStore::new();
+    let feed = t.feed("blog");
+    let id = t.loaded(entry(feed, "blog.example", COMMENT));
+    let edited = format!("{COMMENT} Update: I was wrong about the ferry, it was the other one.");
+    let save = |text: &str| {
+        t.store
+            .save_item(entry(feed, "blog.example", text))
+            .unwrap()
+    };
+    assert_eq!(save(&edited), Saved::Updated(id));
+    assert_eq!(t.says(id), said("blog", &edited));
+}
+
+/// What an entry says about another page is no comment on this one.
+#[test]
+fn a_comment_goes_when_the_entry_leads_elsewhere() {
+    let t = TestStore::new();
+    let feed = t.feed("blog");
+    let id = t.loaded(entry(feed, "blog.example", COMMENT));
+    let mut item = entry(feed, "blog.example", COMMENT);
+    item.link = Some(url("https://other.example/2"));
+    t.store.save_item(item).unwrap();
+    assert_eq!(t.comment(id), None);
+}
+
+#[test]
+fn a_private_feed_and_one_at_home_show_no_host() {
+    for (address, is_private) in [
+        ("https://letters.example/feed?token=secret", true),
+        ("https://letters.example/feed", true),
+        ("http://192.168.1.7/feed", false),
+        ("http://nas.local/feed", false),
+    ] {
+        let t = TestStore::new();
+        let address = url(address);
+        let feed = t.store.add_feed(&address, "Letters", None).unwrap();
+        t.store.set_feed_private(feed, is_private).unwrap();
+        let mut item = entry(feed, "letters.example", COMMENT);
+        item.origin = Some(address.join("/").unwrap());
+        let id = t.loaded(item);
+        assert_eq!(t.says(id), Some(("Letters".into(), None, COMMENT.into())));
+        let shown = format!("{:?}", t.comment(id));
+        assert!(
+            !shown.contains("secret") && !shown.contains("letters.example"),
+            "{shown}"
+        );
+    }
+}
+
+#[test]
+fn the_name_is_the_one_that_the_user_gave() {
+    let t = TestStore::new();
+    let feed = t.feed("blog");
+    let id = t.loaded(entry(feed, "blog.example", COMMENT));
+    t.store.set_feed_name(feed, Some("My friend")).unwrap();
+    assert_eq!(t.comment(id).unwrap().feed, "My friend");
+}
+
+/// The page stays when the user no longer always wants it, and so does the comment.
+#[test]
+fn a_comment_is_in_sight_whether_full_pages_are_wanted_or_not() {
+    let t = TestStore::new();
+    let feed = t.feed("blog");
+    t.store.set_feed_full_page(feed, true).unwrap();
+    let id = t.loaded(entry(feed, "blog.example", COMMENT));
+    assert_eq!(t.says(id), said("blog", COMMENT));
+    t.store.set_feed_full_page(feed, false).unwrap();
+    assert_eq!(t.says(id), said("blog", COMMENT));
+    assert_eq!(plain_text(&t.article(id).blocks), TRUTH);
+}
+
+/// As it is stored in a library from before the box.
+#[test]
+fn an_article_that_was_loaded_earlier_has_its_comment() {
+    let t = TestStore::new();
+    let id = t.loaded(entry(t.feed("blog"), "blog.example", COMMENT));
+    t.change("UPDATE article_content SET origin = NULL");
+    let article = t.reopened().article(id).unwrap().unwrap();
+    assert_eq!(plain_text(&article.comment.unwrap().blocks), COMMENT);
+}
+
+// Stories of several feeds
+
+#[test]
+fn the_first_comment_of_a_followed_feed_is_shown() {
+    let t = TestStore::new();
+    let [links, blog, late] = ["links", "blog", "late"].map(|name| t.feed(name));
+    let id = t.loaded(entry(links, "links.example", "The light returns"));
+    t.created(entry(blog, "blog.example", COMMENT));
+    let other = "Nobody asked the birds, and they were there before all of us.";
+    t.created(entry(late, "late.example", other));
+    assert_eq!(t.store.latest(10).unwrap().len(), 1);
+    assert_eq!(t.says(id), said("blog", COMMENT));
+
+    t.store.remove_feed(blog).unwrap();
+    assert_eq!(t.says(id), said("late", other), "a removed feed is silent");
+    t.store.restore_feed(blog).unwrap();
+    assert_eq!(t.says(id), said("blog", COMMENT));
+}
+
+/// The user saved the article with these words.
+#[test]
+fn a_saved_article_keeps_the_comment_of_its_removed_feed() {
+    let t = TestStore::new();
+    let feed = t.feed("blog");
+    let id = t.loaded(entry(feed, "blog.example", COMMENT));
+    t.store.set_saved(id, true).unwrap();
+    t.store.remove_feed(feed).unwrap();
+    assert_eq!(t.says(id), said("blog", COMMENT));
+}
+
+/// The newspaper's own feed gives the article then, and the blog still has something to say.
+#[test]
+fn a_comment_stands_beside_the_newspapers_own_text() {
+    for blog_is_first in [true, false] {
+        let t = TestStore::new();
+        let (news, blog) = (t.feed("news"), t.feed("blog"));
+        let mut items = vec![
+            entry(blog, "blog.example", COMMENT),
+            entry(news, "news.example", TRUTH),
+        ];
+        if !blog_is_first {
+            items.reverse();
+        }
+        let ids: Vec<_> = items.into_iter().map(|item| t.created(item)).collect();
+        assert_eq!(t.says(ids[0]), said("blog", COMMENT));
+        assert_eq!(t.article(ids[0]).site, "news");
+        assert_eq!(plain_text(&t.article(ids[0]).blocks), TRUTH);
+    }
+}
+
+/// Beside an excerpt, nobody can tell a comment from the rest of the article.
+#[test]
+fn an_excerpt_has_no_comment() {
+    let t = TestStore::new();
+    let mut excerpt = entry(
+        t.feed("news"),
+        "news.example",
+        "On Monday the council voted…",
+    );
+    excerpt.is_excerpt = true;
+    let id = t.created(excerpt);
+    t.created(entry(t.feed("blog"), "blog.example", COMMENT));
+    assert_eq!(t.comment(id), None);
+    t.load(id, STORY, TRUTH);
+    assert_eq!(t.says(id), said("blog", COMMENT));
+}
+
+/// The card does not show the words of the box, so a search could not say why it found it.
+#[test]
+fn a_search_does_not_find_a_comment() {
+    let t = TestStore::new();
+    t.loaded(entry(t.feed("blog"), "blog.example", COMMENT));
+    let found = |words: &str| {
+        let query = Query::parse(words).unwrap();
+        t.store.search(&query, None).unwrap().items.len()
+    };
+    assert_eq!((found("council"), found("ferry")), (1, 0));
+}
+
+/// All of its formatting is kept, as in any article.
+#[test]
+fn a_comment_keeps_its_blocks() {
+    let t = TestStore::new();
+    let mut item = entry(t.feed("blog"), "blog.example", COMMENT);
+    let quote = BlockKind::Quote {
+        blocks: paragraph(TRUTH.into()),
+    };
+    item.blocks.push(Block { id: 0, kind: quote });
+    item.text = plain_text(&item.blocks);
+    let blocks = item.blocks.clone();
+    let id = t.loaded(item);
+    assert_eq!(t.comment(id).unwrap().blocks, blocks);
+}

@@ -1,5 +1,5 @@
 import type {
-  Api, ArticleSource, ArticleView, Block, Card, ErrorCode, FeedInfo, Interval, ListId, Podcast, Settings, StarterTopic, UpdateInfo,
+  Api, ArticleSource, ArticleView, Card, ErrorCode, FeedInfo, Interval, ListId, Podcast, Settings, StarterTopic, UpdateInfo,
 } from ".";
 import { type SampleArticle, sampleArticles, sampleFeed, sampleFeeds, walk } from "./sample-articles";
 import { createSampleFolders } from "./sample-folders";
@@ -50,20 +50,19 @@ function matches(article: SampleArticle, query: string) {
 }
 
 /** The addresses and number of words in an article, which Rust works out in the real app. */
-function describe(blocks: Block[]) {
+function describe({ blocks, comment }: SampleArticle) {
   const links = new Set<string>();
   const images = new Set<string>();
   let wordCount = 0;
-  walk(blocks, (object) => {
-    const { Text, Link, Image } = object as {
-      Text?: string;
-      Link?: { url: string; text?: unknown };
-      Image?: { src: string };
-    };
-    if (Text) wordCount += Text.split(/\s+/).filter(Boolean).length;
+  // Those of the comment come last.
+  walk([blocks, comment?.blocks], (object) => {
+    const { Link, Image } = object as { Link?: { url: string; text?: unknown }; Image?: { src: string } };
     // A video can also be a `Link`, but without text: it opens the original page.
     if (Link?.text) links.add(Link.url);
     if (Image) images.add(Image.src);
+  });
+  walk(blocks, ({ Text }) => {
+    if (typeof Text === "string") wordCount += Text.split(/\s+/).filter(Boolean).length;
   });
   return { links: [...links], images: [...images], wordCount };
 }
@@ -233,7 +232,8 @@ export function createSampleApi(
         pageError: item.without?.pageError ?? null,
         missing: item.without?.missing ?? null,
         sources: sourcesOf(item),
-        ...describe(blocks),
+        comment: item.comment ?? null,
+        ...describe(item),
       };
     },
     setDone: (id, done) => change(items, id, { done }),
@@ -241,7 +241,7 @@ export function createSampleApi(
     openOriginal: (id) => change(items, id, {}),
     openLink: async (articleId, link, url) => {
       const item = items.find((entry) => entry.id === articleId);
-      if (!item || describe(item.blocks).links[link] !== url) return fail("not_found");
+      if (!item || describe(item).links[link] !== url) return fail("not_found");
     },
     feeds: async () => present().map(info),
     addFeed: async (link) => {

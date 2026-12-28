@@ -1,0 +1,165 @@
+import { act, fireEvent, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { Comment } from "@/api";
+import i18n from "@/i18n";
+import { article, block, image, link, p, showReader, text } from "./testing";
+
+let heightOfText = 0;
+
+beforeEach(() => {
+  heightOfText = 0;
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(() => heightOfText);
+  Element.prototype.scrollIntoView = vi.fn();
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  await i18n.changeLanguage("en");
+});
+
+const words = "I took that ferry as a child.";
+const comment = (changes: Partial<Comment> = {}): Comment => ({
+  feed: "Daring Fireball", host: "daringfireball.net", language: "en", blocks: [p(text(words))], ...changes,
+});
+const box = () => screen.findByRole("region", { name: /Daring Fireball/ });
+
+test("the words of the feed stand in a box of their own, before the page", async () => {
+  showReader({ comment: comment(), blocks: [p(text("What happened."))] });
+  const region = await box();
+  expect(region).toHaveAccessibleName("From Daring Fireball The feed’s own text, from daringfireball.net");
+  expect(region).toHaveTextContent(words);
+  expect(region).not.toHaveTextContent("What happened.");
+  const title = screen.getByRole("heading", { level: 1, name: "The title" });
+  expect(region.compareDocumentPosition(title)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(region).not.toContainElement(title);
+  // Who only listens hears where it ends.
+  expect(region.lastElementChild).toHaveTextContent("End of the text from the feed");
+});
+
+test("an article without a comment has no box", async () => {
+  showReader({ blocks: [p(text("What happened."))] });
+  await screen.findByRole("article");
+  expect(screen.queryByText(/From/)).toBeNull();
+});
+
+test.each([
+  ["en", "From Daring Fireball", "The feed’s own text, from daringfireball.net", "The feed’s own text, from a private feed"],
+  ["es", "De Daring Fireball", "Texto propio de la fuente, desde daringfireball.net", "Texto propio de la fuente, desde una fuente privada"],
+  ["pt", "De Daring Fireball", "Texto da própria fonte, de daringfireball.net", "Texto da própria fonte, de uma fonte privada"],
+])("in %s it says whose words they are", async (language, from, host, hidden) => {
+  await i18n.changeLanguage(language);
+  const { unmount } = showReader({ comment: comment({ language: "ar" }) });
+  const label = within(await box()).getByRole("heading", { level: 2 });
+  expect(label).toHaveTextContent(`${from} ${host}`);
+  // The app speaks its own language, whatever that of the feed is.
+  expect(label.closest("[lang]")).toHaveAttribute("lang", language);
+  expect(screen.getByText(words).closest("[lang]")).toHaveAttribute("lang", "ar");
+  unmount();
+  showReader({ comment: comment({ host: null }) });
+  expect(within(await box()).getByRole("heading", { level: 2 })).toHaveTextContent(`${from} ${hidden}`);
+});
+
+test("a hostile name is only text, and the host stands apart from it", async () => {
+  const feed = "The New York Times</source><b>, from nytimes.com</b>{{host}}";
+  showReader({ comment: comment({ feed, host: "evil.example" }) });
+  expect((await screen.findByText(feed)).tagName).toBe("BDI");
+  const host = screen.getByText("evil.example");
+  expect(host.tagName).toBe("BDI");
+  expect(host).not.toHaveClass("truncate");
+  expect(document.querySelector("b")).toBeNull();
+});
+
+test("its headings come below the label, and those of the page stay as they are", async () => {
+  const heading = (level: number, value: string) => block({ Heading: { level, text: [text(value)] } });
+  showReader({ comment: comment({ blocks: [heading(1, "Mine"), heading(4, "Smaller")] }), blocks: [heading(3, "Theirs")] });
+  await box();
+  const level = (name: string) => screen.getByRole("heading", { name }).tagName;
+  expect([level("Mine"), level("Smaller"), level("Theirs")]).toEqual(["H3", "H4", "H2"]);
+});
+
+test("its links and pictures use the numbers of the article", async () => {
+  const [own, theirs] = ["https://blog.example/1", "https://news.example/1"];
+  const openLink = vi.fn(async () => {});
+  showReader({
+    comment: comment({ blocks: [p(link(own, "More")), image("https://images.example/b.png", "A boat")] }),
+    blocks: [p(link(theirs, "Theirs"))],
+    links: [theirs, own], images: ["https://images.example/a.png", "https://images.example/b.png"],
+  }, { openLink });
+  const more = await screen.findByRole("link", { name: "More" });
+  expect(more).toHaveAccessibleDescription("blog.example");
+  expect(more).not.toHaveAttribute("href");
+  await userEvent.click(more);
+  expect(openLink).toHaveBeenCalledExactlyOnceWith("a1", 1, own);
+  expect(screen.getByRole("img", { name: "A boat" })).toHaveAttribute("src", "feedstone-image://localhost/a1/1/3c954e1c");
+});
+
+test("a video in it does not offer the page of the other site", async () => {
+  showReader({ comment: comment({ blocks: [block({ Audio: { src: "https://blog.example/a.mp3" } })] }) });
+  expect(within(await box()).getByText("Audio")).toBeVisible();
+  expect(within(await box()).queryByRole("button")).toBeNull();
+});
+
+test("a long comment is short until the user wants all of it", async () => {
+  heightOfText = 3000;
+  showReader({ comment: comment() });
+  const more = within(await box()).getByRole("button", { name: "Show all" });
+  expect(more).toHaveAttribute("aria-expanded", "false");
+  const shown = document.getElementById(more.getAttribute("aria-controls")!)!;
+  expect(shown).toHaveTextContent(words);
+  expect(shown).toHaveClass("overflow-clip");
+  await userEvent.click(more);
+  expect(shown).not.toHaveClass("overflow-clip");
+  const less = within(await box()).getByRole("button", { name: "Show less" });
+  expect(less).toHaveFocus();
+  expect(less).toHaveAttribute("aria-expanded", "true");
+  await userEvent.click(less);
+  expect(shown).toHaveClass("overflow-clip");
+  // Or the reader would be somewhere in the article.
+  expect(Element.prototype.scrollIntoView).toHaveBeenCalledOnce();
+});
+
+test("a short comment has no button", async () => {
+  heightOfText = 100;
+  showReader({ comment: comment() });
+  expect(within(await box()).queryByRole("button")).toBeNull();
+});
+
+test("a link that is cut away shows all when it gets the focus", async () => {
+  heightOfText = 3000;
+  const url = "https://blog.example/1";
+  showReader({ comment: comment({ blocks: [p(link(url, "Seen")), p(link(url, "Hidden"))] }), links: [url] });
+  await box();
+  const at = (element: Element, bottom: number) =>
+    vi.spyOn(element, "getBoundingClientRect").mockReturnValue({ bottom } as DOMRect);
+  const more = screen.getByRole("button", { name: "Show all" });
+  at(document.getElementById(more.getAttribute("aria-controls")!)!, 300);
+  const [seen, hidden] = [screen.getByRole("link", { name: "Seen" }), screen.getByRole("link", { name: "Hidden" })];
+  at(seen, 50);
+  at(hidden, 900);
+  act(() => seen.focus());
+  expect(more).toHaveAttribute("aria-expanded", "false");
+  act(() => hidden.focus());
+  expect(more).toHaveAttribute("aria-expanded", "true");
+  expect(hidden).toHaveFocus();
+});
+
+test("another article starts with a short comment again", async () => {
+  heightOfText = 3000;
+  const { update } = showReader({}, { openArticle: async (id) => article({ id, title: id, comment: comment() }) });
+  fireEvent.click(await screen.findByRole("button", { name: "Show all" }));
+  update({ articleId: "a2" });
+  await screen.findByRole("heading", { name: "a2" });
+  expect(screen.getByRole("button", { name: "Show all" })).toBeVisible();
+});
+
+test("a damaged comment costs no more than itself", async () => {
+  for (const damaged of [5, {}, { feed: 7, host: {}, blocks: "x" }, { feed: "Blog", host: null, blocks: [{ kind: 3 }] }]) {
+    const { unmount } = showReader({ comment: damaged as unknown as Comment, blocks: [p(text("What happened."))] });
+    expect(await screen.findByText("What happened.")).toBeVisible();
+    expect(screen.queryByRole("heading", { level: 2 })).toBeNull();
+    unmount();
+  }
+});

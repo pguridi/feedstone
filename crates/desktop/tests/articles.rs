@@ -5,6 +5,11 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::{Setup, html, item, rss, until, xml};
+use feedstone_core::{
+    blocks::{Block, BlockKind, Inline},
+    extract::metadata::Metadata,
+    store::NewPage,
+};
 use serde_json::{Value, json};
 use wiremock::ResponseTemplate;
 
@@ -371,4 +376,50 @@ fn a_failure_is_told_only_while_the_page_is_needed() {
     open_and_wait(&setup, &article);
     assert!(has(&look_again(&setup, &article), "spiral"));
     assert_eq!(setup.hits("/post"), 2);
+}
+
+/// What a link blog says about the page of another site. Its links open by number, as all others.
+#[test]
+fn a_comment_stands_beside_the_page_and_its_links_open() {
+    let setup = Setup::new();
+    let comment = "I took that ferry as a child, and nobody told me that the light was gone. \
+        <a href='https://blog.example/ferry'>More about it</a>.";
+    let link = "https://news.example/post";
+    setup.add("/feed", &rss("Blog", &item("Light", link, comment)));
+    let article = setup.article("Light");
+    let store = setup.store();
+    let id = article.parse().unwrap();
+    let text = "On Monday the council voted to light the old lamp again.";
+    let page = NewPage {
+        loaded_for: store.article(id).unwrap().unwrap().feed_version,
+        final_url: link.parse().unwrap(),
+        metadata: Metadata::default(),
+        tags: vec![],
+        blocks: vec![Block {
+            id: 0,
+            kind: BlockKind::Paragraph {
+                text: vec![Inline::Text(text.into())],
+            },
+        }],
+        text: text.into(),
+    };
+    store.save_page(id, page).unwrap();
+
+    let view = look_again(&setup, &article);
+    assert!(has(&view, "council") && !has(&view, "ferry"));
+    assert_eq!(view["site"], "news.example");
+    let comment = &view["comment"];
+    assert_eq!(comment["feed"], "Blog");
+    // The feed is on this computer.
+    assert_eq!(comment["host"], json!(null));
+    assert!(has(comment, "ferry") && !has(comment, "council"));
+    assert_eq!(view["links"], json!(["https://blog.example/ferry"]));
+    let open = |url: &str| {
+        let args = json!({ "articleId": article, "link": 0, "url": url });
+        setup.call("open_link", args)
+    };
+    assert_eq!(open("https://evil.example/").unwrap_err(), "not_found");
+    open("https://blog.example/ferry").unwrap();
+    let opened = setup.opened.lock().unwrap().clone();
+    assert_eq!(opened, ["https://blog.example/ferry"]);
 }

@@ -35,8 +35,8 @@ use uuid::Uuid;
 
 pub(crate) use address::is_spelling_of;
 pub use articles::{
-    Article, ArticleSource, ArticleSummary, ContentSource, FeedVersion, NewItem, NewPage, Saved,
-    normalize_link,
+    Article, ArticleSource, ArticleSummary, Comment, ContentSource, FeedVersion, NewItem, NewPage,
+    Saved, normalize_link,
 };
 pub use counts::Unread;
 pub(crate) use feeds::shown_site;

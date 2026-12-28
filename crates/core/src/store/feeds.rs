@@ -567,6 +567,26 @@ pub(super) fn is_at_home(url: &Url, allowed: &HashSet<String>) -> bool {
     })
 }
 
+/// The host of the site that answered with a feed. `None` when the feed is private or at home.
+pub(super) fn public_host(
+    conn: &Connection,
+    feed: Uuid,
+    site: &Url,
+) -> rusqlite::Result<Option<String>> {
+    let allowed = allowed_hosts(conn)?;
+    let is_hidden = conn
+        .prepare_cached(
+            "SELECT url, private FROM feed LEFT JOIN subscription ON feed_id = feed.id
+             WHERE feed.id = ?1",
+        )?
+        .query_row([Id(feed)], |row| {
+            let Link(url) = row.get("url")?;
+            let is_at_home = [&url, site].iter().any(|url| is_at_home(url, &allowed));
+            Ok(is_at_home || is_private(row, &url)?)
+        })?;
+    Ok(site.host_str().filter(|_| !is_hidden).map(String::from))
+}
+
 /// The hosts that the user allowed for any feed, for `is_at_home`.
 pub(super) fn allowed_hosts(conn: &Connection) -> rusqlite::Result<HashSet<String>> {
     let mut statement = conn.prepare_cached("SELECT DISTINCT host FROM allowed_host")?;
