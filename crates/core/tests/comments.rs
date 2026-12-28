@@ -325,6 +325,11 @@ fn a_shared_host_is_shown_with_the_owner_of_the_pages() {
             "https://uni.example/~evil",
             "uni.example/~evil",
         ),
+        (
+            "https://medium.com./feed/@evil",
+            "https://medium.com./@evil",
+            "medium.com/@evil",
+        ),
         // Signs that turn the text around stay encoded.
         (
             "https://medium.com/feed/@a\u{202e}b",
@@ -367,6 +372,40 @@ fn a_shared_host_is_shown_with_the_owner_of_the_pages() {
         assert_eq!(shown().as_deref(), Some(expected));
         t.store.set_feed_private(feed, true).unwrap();
         assert_eq!(shown(), None);
+    }
+}
+
+/// Anybody can put a feed there, and the host alone would look like that of the story.
+#[test]
+fn a_feed_of_nobody_on_a_shared_host_has_no_box() {
+    let story = "https://gitlab.com/ana/lamp/1";
+    for (followed, answered, expected) in [
+        (
+            "https://gitlab.com/-/snippets/1/raw/feed.xml",
+            "https://gitlab.com/",
+            None,
+        ),
+        (
+            "https://gitlab.com./-/snippets/1/raw/feed.xml",
+            "https://gitlab.com./",
+            None,
+        ),
+        ("https://medium.com/feed", "https://medium.com/", None),
+        (
+            "https://gitlab.com/evil.atom",
+            "https://gitlab.com/evil",
+            Some("gitlab.com/evil"),
+        ),
+    ] {
+        let t = TestStore::new();
+        let feed = t.store.add_feed(&url(followed), "Ana", None).unwrap();
+        let mut item = entry(feed, "blog.example", COMMENT);
+        (item.origin, item.link) = (Some(url(answered)), Some(url(story)));
+        let id = t.created(item);
+        t.load(id, story, TRUTH);
+        assert_eq!(plain_text(&t.article(id).blocks), TRUTH);
+        let host = || t.comment(id).map(|comment| comment.host.unwrap());
+        assert_eq!(host().as_deref(), expected, "{followed}");
     }
 }
 

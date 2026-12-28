@@ -21,8 +21,8 @@ use super::articles::{
 use super::feeds::address;
 use super::{Id, Link, StoreError, collect_readable, home, or_missing, readable, search, states};
 use crate::extract::metadata::{
-    Metadata, has_own_fragment, is_home, is_on_site, page_key, same_owner, same_page, story_key,
-    value,
+    Metadata, has_own_fragment, has_owner, is_home, is_on_site, page_key, same_owner, same_page,
+    story_key, value,
 };
 use crate::extract::words::MIN_SENTENCE;
 use crate::sources::is_service;
@@ -186,9 +186,10 @@ fn how(conn: &Connection, article: Uuid, rank: u8) -> rusqlite::Result<Use> {
 const MAX_COMMENTERS: usize = 10;
 
 /// The articles whose feed may comment on what is shown for a lead, each with the site that its text came
-/// from. That is another one than the site of the story. When nobody knows it, the words have no name to
-/// stand under. The oldest of a followed feed is first. Those of removed feeds come after them in a saved
-/// article, which was saved with these words, and are silent in any other that a followed feed has.
+/// from. That is another one than the site of the story. When nobody knows the site, or its owner on a
+/// shared host, the words have no name to stand under. The oldest of a followed feed is first. Those of
+/// removed feeds come after them in a saved article, which was saved with these words, and are silent in
+/// any other that a followed feed has.
 pub(super) fn commenters(
     conn: &Connection,
     lead: Uuid,
@@ -217,6 +218,7 @@ pub(super) fn commenters(
     let mut commenters = vec![];
     for member in speaking {
         if let Some(site) = feed_origin(conn, member)?
+            && has_owner(&site)
             && !is_on_site(&key, &site)
             // One that leads elsewhere, or may by now, speaks about another page than the one shown.
             && (members.len() == 1 || !place_of(conn, member)?.is_waiting)

@@ -18,7 +18,9 @@ use super::{
     Id, Link, Store, StoreError, Time, collect_readable, is_spelling_of, not_found, or_missing,
     readable, search,
 };
-use crate::extract::metadata::{page_key, plain, site_of, without_login, without_tracking};
+use crate::extract::metadata::{
+    host_of, page_key, plain, site_of, without_login, without_tracking,
+};
 use crate::fetch::is_private_ip;
 use crate::opml::clean_name;
 use crate::settings::{Interval, in_use};
@@ -596,7 +598,7 @@ pub(super) fn public_site(
     if is_marked == Some(true) || [&url, site].iter().any(|url| is_at_home(url, &allowed)) {
         return Ok(None);
     }
-    let host = site.host_str().unwrap_or_default();
+    let host = host_of(site);
     let owner = site_of(site).and_then(|site| plain(site.path().trim_end_matches('/'), MAX_OWNER));
     Ok(Some(format!("{host}{}", owner.unwrap_or_default())))
 }

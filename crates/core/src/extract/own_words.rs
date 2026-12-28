@@ -21,6 +21,9 @@ const MAX_COPIED: u32 = 4;
 /// How a sentence ends, also in Arabic, Urdu, Hindi, Japanese and Chinese.
 const ENDS: [char; 11] = ['.', '!', '?', '。', '！', '？', '؟', '۔', '।', '｡', '．'];
 
+/// What can stand around an address.
+const BRACKETS: [(char, char); 4] = [('(', ')'), ('[', ']'), ('<', '>'), ('（', '）')];
+
 /// Whether a block is a quote, or has nothing but links, such as "Comments".
 fn is_quote_or_link(block: &Block) -> bool {
     match &block.kind {
@@ -63,7 +66,10 @@ impl Page {
         let length = text.len();
         // Too long to be compared with anything.
         let text = if length > MAX_COMPARED { "" } else { text };
-        let lines: Vec<_> = text.lines().map(|line| hashes(&words(line))).collect();
+        let lines: Vec<_> = text
+            .lines()
+            .map(|line| hashes(&words(&without_addresses(line))))
+            .collect();
         let all = lines.concat();
         Page {
             length,
@@ -84,11 +90,12 @@ impl Page {
         }
         let (mut own, mut copied) = (0, 0);
         for line in said.iter().flat_map(|text| text.lines()) {
-            let words = words(line);
+            let line = without_addresses(line);
+            let words = words(&line);
             let new = self.lacks(&words);
             let count = count_words(&new.join(" "));
             copied += count_words(&words.join(" ")) - count;
-            if count >= MIN_SENTENCE || ends_as_sentence(line) {
+            if count >= MIN_SENTENCE || ends_as_sentence(&line) {
                 own += count;
             }
         }
@@ -111,29 +118,34 @@ impl Page {
     }
 }
 
-/// Words in lower case, without signs and addresses. A character of Japanese or Chinese is a word here.
+/// Words in lower case, without signs. A character of Japanese or Chinese is a word here.
 fn words(line: &str) -> Vec<String> {
     let mut spaced = String::with_capacity(line.len());
-    for part in line.split_whitespace() {
-        let (before, after) = around_address(part);
-        // An accent can be a character of its own.
-        for c in before.chars().chain([' ']).chain(after.chars()).nfc() {
-            if is_unspaced(c) {
-                spaced.extend([' ', c, ' ']);
-            } else if c.is_alphanumeric() {
-                spaced.extend(c.to_lowercase());
-            } else if !matches!(c, '\'' | '’') {
-                // An apostrophe has several forms, and is inside a word.
-                spaced.push(' ');
-            }
+    // An accent can be a character of its own.
+    for c in line.chars().nfc() {
+        if is_unspaced(c) {
+            spaced.extend([' ', c, ' ']);
+        } else if c.is_alphanumeric() {
+            spaced.extend(c.to_lowercase());
+        } else if !matches!(c, '\'' | '’') {
+            // An apostrophe has several forms, and is inside a word.
+            spaced.push(' ');
         }
-        spaced.push(' ');
     }
     spaced.split_whitespace().map(String::from).collect()
 }
 
+/// A line without the addresses in it, which are no words. How it ends is then how its last sentence does.
+fn without_addresses(line: &str) -> String {
+    let mut rest = String::with_capacity(line.len());
+    for part in line.split_whitespace() {
+        let (before, after) = around_address(part);
+        rest.extend([before, " ", after, " "]);
+    }
+    rest
+}
+
 /// What stands before and after the address in a part of a line without spaces, or all of it and nothing.
-/// The address ends at the first character that is not of ASCII, because Japanese has no spaces.
 fn around_address(part: &str) -> (&str, &str) {
     let start = match part.find("://") {
         Some(end) => part[..end]
@@ -145,8 +157,14 @@ fn around_address(part: &str) -> (&str, &str) {
     if !address.contains("://") && !address.starts_with("www.") {
         return (part, "");
     }
-    let end = address.find(|c: char| !c.is_ascii());
-    (before, end.map_or("", |end| &address[end..]))
+    // What follows a bracket around it belongs to the sentence again.
+    let closing = BRACKETS.iter().find(|(open, _)| before.ends_with(*open));
+    if let Some((_, after)) = closing.and_then(|(_, close)| address.rsplit_once(*close)) {
+        return (before, after);
+    }
+    // Japanese and Chinese have no space after it. Any sign there belongs to it, or tells that it was cut.
+    let end = address.find(is_unspaced).unwrap_or(address.len());
+    (before, &address[end..])
 }
 
 fn hashes(words: &[String]) -> Vec<u64> {
@@ -288,12 +306,48 @@ mod tests {
         for text in [
             "(www.talk.example/one-two-three-four-five-six-seven-eight)",
             "HTTPS://talk.example/one-two-three-four-five-six-seven-eight",
+            // Letters outside ASCII, also with accents that are characters of their own.
+            "https://müller.example/größe-und-gewicht-der-neuen-lampe-für-den-alten-turm",
+            "https://talk.example/cafe\u{301}-one-two-three-four-five-six-seven-eight",
+            "https://talk.example/маяк-снова-светит-над-старым-портом-после-десяти-лет",
         ] {
             assert!(!says(vec![paragraph(text)]), "{text}");
         }
-        assert!(says(vec![paragraph("Finally! https://talk.example/1.")]));
         // No space ends them in Japanese and Chinese.
         assert!(says(vec![paragraph("https://talk.example/1を見て。")]));
+    }
+
+    /// The end of the sentence is before the address, whatever stands after that.
+    #[test]
+    fn a_short_comment_can_have_an_address_after_it() {
+        for (text, expected) in [
+            ("Worth your time. https://news.example/story", true),
+            ("Worth your time. https://news.example/story.", true),
+            ("Worth your time. https://news.example/2026/the-li…", true),
+            ("Worth your time. (https://news.example/story)", true),
+            ("Worth your time (https://news.example/story).", true),
+            ("Worth your time [https://news.example/a_(b)_c].", true),
+            (
+                "Finally! www.news.example/story https://news.example/2",
+                true,
+            ),
+            ("これは必読。 https://news.example/story", true),
+            ("これは必読（https://news.example/story）。", true),
+            ("Worth your time: https://news.example/story", false),
+            ("Worth your time… https://news.example/story", false),
+            ("Link: https://news.example/story.", false),
+            ("Link: https://news.example/story!", false),
+            ("Link: https://news.example/story。", false),
+            ("(https://news.example/story).", false),
+        ] {
+            assert_eq!(says(vec![paragraph(text)]), expected, "{text}");
+            // The address is a link, as most feeds have it.
+            let start = text.find("www.").or(text.find("https://")).unwrap();
+            let (before, address) = text.split_at(start);
+            let text = vec![Inline::Text(before.into()), link(address)];
+            let linked = vec![BlockKind::Paragraph { text }];
+            assert_eq!(says(linked), expected, "{before} and a link");
+        }
     }
 
     /// An accent can be a character of its own.
