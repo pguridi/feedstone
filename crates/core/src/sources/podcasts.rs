@@ -3,12 +3,13 @@
 //! Apple only tells where the feed of a show is. The feed is on the show's own host, and
 //! `FeedSource` reads it.
 
+use serde::Deserialize;
 use serde_json::Value;
 use url::Url;
 
 use super::{Resolution, Source, SourceError};
-use crate::fetch::{Request, Response, is_web};
-use crate::opml::clean_name;
+use crate::fetch::{Request, Response};
+use crate::opml::{clean_name, web_address};
 
 const MAX_BYTES: usize = 1_000_000;
 /// Longest text to search for, in characters.
@@ -29,7 +30,10 @@ impl Source for ApplePodcasts {
             link.host_str(),
             Some("podcasts.apple.com" | "itunes.apple.com")
         );
-        let mut path = link.path_segments().filter(|_| is_apple)?;
+        if !is_apple {
+            return None;
+        }
+        let mut path = link.path_segments()?;
         path.find(|part| *part == "podcast")?;
         let id: u64 = path.next_back()?.strip_prefix("id")?.parse().ok()?;
         let id = id.to_string();
@@ -109,20 +113,20 @@ fn request(path: &str, parameters: &[(&str, &str)]) -> Option<Request> {
     })
 }
 
+/// Each show is read by itself, so that a damaged one does not hide the others.
+#[derive(Deserialize)]
+struct Answer {
+    results: Vec<Value>,
+}
+
 fn results(answer: &Response) -> Result<Vec<Value>, SourceError> {
     // The body of an error is empty, so it is malformed too.
-    let mut answer: Value =
-        serde_json::from_str(&answer.body).map_err(|_| SourceError::Malformed)?;
-    match answer.get_mut("results").map(Value::take) {
-        Some(Value::Array(mut shows)) => {
-            shows.truncate(MAX_FOUND);
-            Ok(shows)
-        }
-        _ => Err(SourceError::Malformed),
-    }
+    let answer: Answer = serde_json::from_str(&answer.body).map_err(|_| SourceError::Malformed)?;
+    let mut shows = answer.results;
+    shows.truncate(MAX_FOUND);
+    Ok(shows)
 }
 
 fn feed_of(show: &Value) -> Option<Url> {
-    let feed = Url::parse(show["feedUrl"].as_str()?).ok()?;
-    is_web(&feed).then_some(feed)
+    web_address(show["feedUrl"].as_str()?)
 }

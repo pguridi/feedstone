@@ -22,18 +22,23 @@ impl Source for Arxiv {
 
     /// The list of a category, such as `/list/cs.CL/recent`.
     fn resolve(&self, link: &Url) -> Option<Resolution> {
-        let mut path = link.path_segments().filter(|_| is_arxiv(link))?;
-        let category = path
-            .next()
-            .filter(|part| *part == "list")
-            .and(path.next())?;
+        if !is_arxiv(link) {
+            return None;
+        }
+        let mut path = link.path_segments()?;
+        if path.next()? != "list" {
+            return None;
+        }
+        let category = path.next()?;
         let is_name = category.starts_with(|c: char| c.is_ascii_alphabetic())
             && category
                 .chars()
                 .all(|c| c.is_ascii_alphabetic() || matches!(c, '.' | '-'));
-        let feed = format!("https://rss.arxiv.org/rss/{category}");
-        let feed = is_name.then(|| Url::parse(&feed).ok())?;
-        feed.map(Resolution::Feed)
+        if !is_name {
+            return None;
+        }
+        let feed = Url::parse(&format!("https://rss.arxiv.org/rss/{category}")).ok()?;
+        Some(Resolution::Feed(feed))
     }
 
     /// Every feed there, also at the older addresses: the gap is for the whole site.
@@ -46,7 +51,7 @@ impl Source for Arxiv {
         let mut seen = HashSet::new();
         feed.items.retain_mut(|item| {
             // The feed also has new versions of older papers, which are no news.
-            let is_replaced = take_heading(item).is_some_and(|kind| kind.starts_with("replace"));
+            let is_replaced = take_heading(item) == Some(true);
             if let Some(paper) = paper(&item.key) {
                 item.key = format!("arxiv:{paper}");
             }
@@ -76,9 +81,9 @@ fn paper(key: &str) -> Option<&str> {
     (!paper.is_empty()).then_some(paper)
 }
 
-/// Takes the line `arXiv:2203.01250v1 Announce Type: new` from the start of an item, and gives the
-/// type.
-fn take_heading(item: &mut ParsedItem) -> Option<String> {
+/// Takes the line `arXiv:2203.01250v1 Announce Type: new` from the start of an item, and tells
+/// whether the paper only replaces an older version.
+fn take_heading(item: &mut ParsedItem) -> Option<bool> {
     let first = item.blocks.first_mut()?;
     let BlockKind::Paragraph { text } = &mut first.kind else {
         return None;
@@ -87,7 +92,7 @@ fn take_heading(item: &mut ParsedItem) -> Option<String> {
         return None;
     };
     let (kind, rest) = split_heading(start)?;
-    let kind = kind.to_string();
+    let is_replaced = kind.starts_with("replace");
     *start = rest.to_string();
     if start.is_empty() {
         text.remove(0);
@@ -106,7 +111,7 @@ fn take_heading(item: &mut ParsedItem) -> Option<String> {
         }
         (!description.value.is_empty()).then_some(description)
     });
-    Some(kind)
+    Some(is_replaced)
 }
 
 /// The type in the first line of a text, and what follows the line.

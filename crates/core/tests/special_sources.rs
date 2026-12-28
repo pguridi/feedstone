@@ -515,6 +515,13 @@ fn names_of_podcasts_are_short_plain_text() {
 }
 
 #[test]
+fn a_podcast_with_a_very_long_address_is_left_out() {
+    let long = "x".repeat(3_000);
+    let show = format!(r#"{{"collectionName": "A", "feedUrl": "https://a.example/{long}"}}"#);
+    assert_eq!(found(&show), []);
+}
+
+#[test]
 fn no_more_podcasts_are_read_than_were_asked_for() {
     let one = r#"{"collectionName": "A", "feedUrl": "https://a.example/rss"}"#;
     assert_eq!(found(&vec![one; 5_000].join(",")).len(), 25);

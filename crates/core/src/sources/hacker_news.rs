@@ -25,9 +25,10 @@ impl Source for HackerNews {
         if self.reads(link) {
             return Some(Resolution::Feed(link.clone()));
         }
-        let is_front = is_here(link) && matches!(link.path(), "/" | "/news");
-        let feed = is_front.then(|| Url::parse(FEED).ok())?;
-        feed.map(Resolution::Feed)
+        if !is_here(link) || !matches!(link.path(), "/" | "/news") {
+            return None;
+        }
+        Url::parse(FEED).ok().map(Resolution::Feed)
     }
 
     fn reads(&self, feed: &Url) -> bool {
@@ -87,10 +88,10 @@ fn is_here(url: &Url) -> bool {
 
 /// The number in the address of a discussion, `/item?id=1`.
 fn story_id(link: &Url) -> Option<u64> {
-    let mut values = link
-        .query_pairs()
-        .filter(|_| is_here(link) && link.path() == "/item");
-    let (_, id) = values.find(|(name, _)| name == "id")?;
+    if !is_here(link) || link.path() != "/item" {
+        return None;
+    }
+    let (_, id) = link.query_pairs().find(|(name, _)| name == "id")?;
     id.parse().ok()
 }
 
