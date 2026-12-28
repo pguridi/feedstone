@@ -23,20 +23,19 @@ impl Store {
     ) -> Result<Home, StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if cursor.is_none() {
-            fill(&tx, now, local_day)?;
-        }
-        self.load_home(tx, local_day, cursor)
+        let is_exhausted = cursor.is_none() && fill(&tx, now, local_day)?.is_exhausted;
+        self.load_home(tx, local_day, cursor, is_exhausted)
     }
 
     /// Adds up to 10 picks to the daily set. As the first call of a day it only starts the day.
     pub fn more_priority(&self, now: Timestamp, local_day: Date) -> Result<Home, StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if fill(&tx, now, local_day)? {
-            pick(&tx, now, local_day, PICKS)?;
+        let mut filled = fill(&tx, now, local_day)?;
+        if filled.had_started && !filled.is_exhausted {
+            filled.is_exhausted = pick(&tx, now, local_day, PICKS)?;
         }
-        self.load_home(tx, local_day, None)
+        self.load_home(tx, local_day, None, filled.is_exhausted)
     }
 
     /// Tells that a refresh of all feeds has ended, also when some failed. `local_day` is the day
@@ -88,6 +87,7 @@ impl Store {
         tx: Transaction,
         today: Date,
         cursor: Option<Cursor>,
+        is_exhausted: bool,
     ) -> Result<Home, StoreError> {
         let (priority, skipped) = cards(
             &tx,
@@ -110,9 +110,9 @@ impl Store {
              ORDER BY sort_date DESC, id DESC",
             params![start_date(cursor), start_id(cursor), Day(today)],
         )?;
-        // Without anything in Home there is nothing to pick, and looking takes long exactly then.
+        // Looking takes longest when nothing is left. With nothing in Home, nothing is.
         let is_empty = cursor.is_none() && rest.items.is_empty() && skipped_rest == 0;
-        let can_show_more = !is_empty && !candidates(&tx, today, 1)?.is_empty();
+        let can_show_more = !is_exhausted && !is_empty && !candidates(&tx, today, 1)?.is_empty();
         tx.commit()?;
         self.skipped_articles
             .store(skipped + skipped_rest, Ordering::Relaxed);
@@ -131,19 +131,25 @@ fn set_size(tx: &Transaction, day: Date) -> rusqlite::Result<u32> {
         .query_row([Day(day)], |row| row.get(0))
 }
 
+struct Filled {
+    had_started: bool,
+    /// Whether nothing is left that could be picked. Known only after looking for it.
+    is_exhausted: bool,
+}
+
 /// Starts the set of `today` with what is unfinished, and fills it up. Does nothing once the day
-/// has started and is closed. Returns whether it had started before.
-fn fill(tx: &Transaction, now: Timestamp, today: Date) -> rusqlite::Result<bool> {
+/// has started and is closed.
+fn fill(tx: &Transaction, now: Timestamp, today: Date) -> rusqlite::Result<Filled> {
     let size = set_size(tx, today)?;
     let is_started = size > 0;
     if is_started {
         let is_closed = tx
             .prepare_cached("SELECT 1 FROM closed_day WHERE day = ?1 AND deleted_at IS NULL")?
             .exists([Day(today)])?;
-        if !is_closed {
-            pick(tx, now, today, PICKS.saturating_sub(size))?;
-        }
-        return Ok(true);
+        return Ok(Filled {
+            had_started: true,
+            is_exhausted: !is_closed && pick(tx, now, today, PICKS.saturating_sub(size))?,
+        });
     }
     // Sets of later days come from a wrong clock, and are left for their day.
     let mut unfinished = tx.prepare_cached(
@@ -158,21 +164,21 @@ fn fill(tx: &Transaction, now: Timestamp, today: Date) -> rusqlite::Result<bool>
     for (article, first_day) in &unfinished {
         add(tx, now, today, article, first_day)?;
     }
-    pick(
-        tx,
-        now,
-        today,
-        PICKS.saturating_sub(unfinished.len() as u32),
-    )?;
-    Ok(false)
+    let missing = PICKS.saturating_sub(unfinished.len() as u32);
+    Ok(Filled {
+        had_started: false,
+        is_exhausted: pick(tx, now, today, missing)?,
+    })
 }
 
-/// Adds up to `count` new picks to the set of `today`.
-fn pick(tx: &Transaction, now: Timestamp, today: Date, count: u32) -> rusqlite::Result<()> {
-    for article in candidates(tx, today, count)? {
-        add(tx, now, today, &article, &Day(today))?;
+/// Adds up to `count` new picks to the set of `today`. Returns whether there were fewer, so that
+/// nothing is left.
+fn pick(tx: &Transaction, now: Timestamp, today: Date, count: u32) -> rusqlite::Result<bool> {
+    let found = candidates(tx, today, count)?;
+    for article in &found {
+        add(tx, now, today, article, &Day(today))?;
     }
-    Ok(())
+    Ok(found.len() < count as usize)
 }
 
 fn add(
