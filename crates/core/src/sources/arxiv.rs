@@ -70,13 +70,10 @@ impl Source for Arxiv {
             }
             item.is_excerpt = item.blocks.is_empty();
             item.metadata.description = None;
-            for name in item
-                .metadata
-                .authors
-                .iter_mut()
-                .flat_map(|authors| &mut authors.value)
-            {
-                *name = with_accents(name);
+            if let Some(authors) = &mut item.metadata.authors {
+                for name in &mut authors.value {
+                    *name = with_accents(name);
+                }
             }
             !is_replaced && seen.insert(item.key.clone())
         });
@@ -104,12 +101,18 @@ fn is_arxiv(url: &Url) -> bool {
 ///
 /// It knows only how arXiv writes its feed. Anything else stays as it is.
 fn papers_as_html(body: &str) -> String {
-    let papers = without_replaced(body);
-    let html = change_each(&papers, "<description>", "</description>", |text| {
-        text.replace("&amp;", "&amp;amp;")
-            .replace("&lt;", "&amp;lt;")
-            .replace("&#", "&amp;#")
-    });
+    // The text is decoded twice, as XML and as HTML, so each reference needs one more level. A `&`
+    // without one needs none, and writing it longer would let a hostile feed grow five times.
+    let html = change_each(
+        &without_replaced(body),
+        "<description>",
+        "</description>",
+        |text| {
+            text.replace("&amp;", "&amp;amp;")
+                .replace("&lt;", "&amp;lt;")
+                .replace("&#", "&amp;#")
+        },
+    );
     // The separator is long. This limits how much it adds; `FeedSource` reads no more names.
     let mut creators = 0;
     change_each(&html, "<dc:creator>", "</dc:creator>", |names| {
@@ -121,23 +124,19 @@ fn papers_as_html(body: &str) -> String {
     })
 }
 
+/// A feed without its replaced papers. It knows only RSS, the form that a link leads to: in Atom they
+/// count for the limit, and `parse` leaves them out later.
 fn without_replaced(body: &str) -> String {
-    const END: &str = "</item>";
-    let mut kept = String::with_capacity(body.len());
-    let mut parts = body.split("<item>");
-    kept.push_str(parts.next().unwrap_or_default());
-    for part in parts {
-        let end = part.find(END).map_or(0, |end| end + END.len());
-        let (item, rest) = part.split_at(end);
+    let is_replaced = |item: &str| {
         let text = item.split_once("<description>");
-        if text.is_some_and(|(_, text)| matches!(split_heading(text), Some((true, _)))) {
-            kept.push_str(rest);
-        } else {
-            kept.push_str("<item>");
-            kept.push_str(part);
-        }
-    }
-    kept
+        text.is_some_and(|(_, text)| matches!(split_heading(text), Some((true, _))))
+    };
+    let parts = body.split_inclusive("</item>");
+    let kept = parts.map(|part| match part.rsplit_once("<item>") {
+        Some((before, item)) if is_replaced(item) => before,
+        _ => part,
+    });
+    kept.collect()
 }
 
 /// Changes what stands between each `start` and the `end` after it.
