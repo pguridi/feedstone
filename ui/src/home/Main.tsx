@@ -1,6 +1,6 @@
 import { createElement, memo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { ListId } from "@/api";
+import type { Interval, ListId } from "@/api";
 import { Toaster } from "@/components/ui/sonner";
 import { CommandMenu } from "../commands/CommandMenu";
 import { FeedsScreen } from "../feeds/FeedsScreen";
@@ -31,8 +31,10 @@ import { UnreadContext, useUnreadCounts } from "./useUnread";
  * The window: the sidebar, and the chosen screen in the chosen layout. The settings change with
  * each step of a slider, and only those who use them should render then.
  */
-export const Main = memo(function Main({ layout, closedFolders, onClosedFolders }: {
+export const Main = memo(function Main({ layout, interval, closedFolders, onClosedFolders }: {
   layout?: string;
+  /** That of the app, as it is stored. */
+  interval?: Interval;
   /** Those that were closed when the app ended. */
   closedFolders?: string[];
   onClosedFolders?: (ids: string[]) => void;
@@ -48,7 +50,7 @@ export const Main = memo(function Main({ layout, closedFolders, onClosedFolders 
   const folders = useTree(() => void reload(), closedFolders, onClosedFolders);
   const { tree, inFolders } = folders;
   const { unread, reload: countAgain } = useUnreadCounts(articles.changes, inFolders);
-  const feeds = useFeeds(() => void reload());
+  const feeds = useFeeds(() => void reload(), interval);
   /** For every change that shows in more than one place. */
   const reload = (options?: { isStale: boolean }) => {
     countAgain();

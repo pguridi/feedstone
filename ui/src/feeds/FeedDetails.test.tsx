@@ -16,9 +16,9 @@ async function show(changes: Partial<FeedInfo>, interval: Settings["interval"] =
   return container;
 }
 
-test("only an interval that somebody chose is shown", async () => {
+test("only the interval that was chosen for this feed is shown", async () => {
   expect(await show({ interval: "h3" })).toHaveTextContent(/^Every 3 hours$/);
-  expect(await show({ interval: null }, "h3")).toHaveTextContent(/^Every 3 hours$/);
+  expect(await show({ interval: null }, "h3")).toBeEmptyDOMElement();
   expect(await show({ interval: "automatic" }, "h3")).toBeEmptyDOMElement();
   expect(await show({ interval: null })).toBeEmptyDOMElement();
 });

@@ -37,10 +37,11 @@ function keepSame(old: FeedInfo[] | null, next: FeedInfo[]): FeedInfo[] {
 /**
  * The feeds, with the user's changes shown before they are stored. Called once, in `Main`, for the
  * whole window. `onStored` loads them again, with everything else that shows them.
+ * So does another `interval` of the app, because a feed says how often it is checked now.
  */
-export function useFeeds(onStored: () => void) {
+export function useFeeds(onStored: () => void, interval?: Interval) {
   const api = useApi();
-  const { value: feeds, failed, load, run } = useStored(api.feeds, keepSame, onStored);
+  const { value: feeds, failed, load, run } = useStored(api.feeds, keepSame, onStored, interval);
   return {
     /** Null until they are loaded. */
     feeds,

@@ -7,9 +7,10 @@ type Update<T> = (value: T) => T;
  * Something that Rust keeps, with the user's changes shown before they are stored. It is asked for
  * again after each change to the articles. `ask` and `keep` must stay the same between renders:
  * `keep` gives back the old value, or parts of it, where nothing changed, so that little renders.
- * `onStored` loads it again, with everything else that shows it, once no more changes wait.
+ * `onStored` loads it again, with everything else that shows it, once no more changes wait. It is
+ * also asked for again when `basis` changes, which is something else that it depends on.
  */
-export function useStored<T>(ask: () => Promise<T>, keep: (old: T | null, next: T) => T, onStored: () => void) {
+export function useStored<T>(ask: () => Promise<T>, keep: (old: T | null, next: T) => T, onStored: () => void, basis?: string) {
   const api = useApi();
   const [stored, setStored] = useState<T | null>(null);
   /** The changes on their way. They show over any answer that arrives meanwhile. */
@@ -39,7 +40,7 @@ export function useStored<T>(ask: () => Promise<T>, keep: (old: T | null, next: 
   useEffect(() => {
     void load();
     return api.onArticlesChanged(() => void load());
-  }, [api, load]);
+  }, [api, load, basis]);
 
   /** Rejects when it is not stored, after taking the change back. */
   async function run(update: Update<T>, write: () => Promise<void>) {

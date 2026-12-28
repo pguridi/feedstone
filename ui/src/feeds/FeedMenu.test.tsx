@@ -2,7 +2,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, test, vi } from "vitest";
 import { App } from "../App";
-import type { Api, FeedInfo } from "../api";
+import type { Api, FeedInfo, Interval } from "../api";
 import { ApiContext } from "../api/context";
 import { createSampleApi } from "../api/sample";
 import { feed, later, setUpBrowser, setWide } from "../home/testing";
@@ -241,13 +241,42 @@ test.each(languages)("in %s, every action has its text", async (language, texts)
   expect(await screen.findByRole("menuitemradio", { name: texts.settings.interval.h12 })).toBeVisible();
 });
 
-test("the interval of the app is named beside its choice", async () => {
-  setWide(false);
-  const base = { ...createSampleApi(), folders: async () => [] };
-  await base.saveSettings({ ...(await base.settings()), interval: "h3", language: "en" });
-  render(<ApiContext value={base}><App /></ApiContext>);
-  await userEvent.click(await screen.findByRole("button", { name: "Feeds" }));
-  await userEvent.click(await options("Query Plan"));
-  await userEvent.click(item("How often to check"));
-  expect(await screen.findByRole("menuitemradio", { name: "As in the app (every 3 hours)" })).toBeVisible();
+describe("the choices for how often say what is in use", () => {
+  async function names(changes: Partial<FeedInfo>, interval: Interval, language: "en" | "es" | "pt" = "en") {
+    setWide(false);
+    const base = { ...createSampleApi(), folders: async () => [], feeds: async () => [feed({ id: "a", title: "A feed", ...changes })] };
+    await base.saveSettings({ ...(await base.settings()), interval, language });
+    await i18n.changeLanguage(language);
+    render(<ApiContext value={base}><App /></ApiContext>);
+    await userEvent.click(await screen.findByRole("button", { name: i18n.t("home.views.feeds") }));
+    await userEvent.click(await options("A feed"));
+    await userEvent.click(item(i18n.t("feeds.menu.interval")));
+    return (await screen.findAllByRole("menuitemradio")).slice(0, 2).map(({ textContent }) => textContent);
+  }
+
+  test("a fixed one of the app", async () => {
+    expect(await names({ checkedEvery: 180 }, "h3")).toEqual(["As in the app (every 3 hours)", "Automatic"]);
+  });
+
+  test.each([
+    ["en", 30, "As in the app (automatic, now every 30 minutes)"],
+    ["en", 47, "As in the app (automatic, now every 47 minutes)"],
+    ["en", 60, "As in the app (automatic, now every hour)"],
+    ["en", 100, "As in the app (automatic, now every 1.5 hours)"],
+    ["es", 30, "Como en la app (automático, ahora cada 30 minutos)"],
+    ["es", 100, "Como en la app (automático, ahora cada 1,5 horas)"],
+    ["pt", 30, "Como no app (automático, agora a cada 30 minutos)"],
+    ["pt", 300, "Como no app (automático, agora a cada 5 horas)"],
+  ] as const)("in %s, automatic with %s minutes", async (language, checkedEvery, text) => {
+    expect((await names({ checkedEvery }, "automatic", language))[0]).toBe(text);
+  });
+
+  test("automatic for this feed only", async () => {
+    expect(await names({ interval: "automatic", checkedEvery: 30 }, "h3"))
+      .toEqual(["As in the app (every 3 hours)", "Automatic, now every 30 minutes"]);
+  });
+
+  test("the minutes of a fixed one are not those of automatic", async () => {
+    expect(await names({ interval: "h12", checkedEvery: 720 }, "automatic")).toEqual(["As in the app (automatic)", "Automatic"]);
+  });
 });

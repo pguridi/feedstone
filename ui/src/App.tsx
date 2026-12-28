@@ -18,9 +18,12 @@ export function App() {
   // Then the whole window says so, instead of a message.
   const isTooNew = failure === "too_new";
   const updates = useStoredUpdates();
-  /** As they were stored at the start. Each save gives a new list, and the window has to render for none. */
-  const [closedFolders, setClosedFolders] = useState<string[]>();
-  if (settings && !closedFolders) setClosedFolders(settings.closed_folders ?? []);
+  /**
+   * As they were stored at the start, or null when that failed: then nothing replaces them. Each save gives a new list, and the
+   * window has to render for none.
+   */
+  const [closedFolders, setClosedFolders] = useState<string[] | null>();
+  if (closedFolders === undefined && (settings || failure)) setClosedFolders(settings ? (settings.closed_folders ?? []) : null);
   const keepClosed = useStable((ids: string[]) => stored.change({ closed_folders: ids }));
 
   // Only when it changes: setting it renders every text again, and settings change with each step
@@ -47,7 +50,7 @@ export function App() {
         <TooNew />
       ) : (
         <SettingsContext value={stored}>
-          <Main layout={settings?.layout} closedFolders={closedFolders} onClosedFolders={keepClosed} />
+          <Main layout={settings?.layout} interval={stored.storedInterval} closedFolders={closedFolders ?? undefined} onClosedFolders={closedFolders ? keepClosed : undefined} />
         </SettingsContext>
       )}
     </UpdatesContext>

@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test } from "vitest";
 import { App } from "../App";
@@ -25,6 +25,24 @@ test("closed folders are closed after a restart too", async () => {
   unmount();
   await start(api);
   expect(outline().slice(0, 2)).toEqual(["Programming", "Databases"]);
+});
+
+test("settings that did not load at the start keep their closed folders", async () => {
+  const base = createSampleApi();
+  await base.saveSettings({ ...(await base.settings()), closed_folders: ["databases"] });
+  let isBroken = true;
+  const { user } = await start({ ...base, settings: () => (isBroken ? Promise.reject("storage") : base.settings()) });
+  isBroken = false;
+  await user.click(toggle(await row("Programming")));
+  expect(await row("Programming")).toHaveAttribute("aria-expanded", "false");
+  // Now they are known, but not which folders to add to them.
+  await user.click(screen.getByRole("button", { name: "Settings" }));
+  await user.click(await screen.findByRole("button", { name: "Try again" }));
+  await screen.findByRole("radio", { name: /^Dark/ });
+  await user.click(toggle(await row("Programming")));
+  await user.click(toggle(await row("Programming")));
+  await act(async () => {});
+  expect(await base.settings()).toMatchObject({ closed_folders: ["databases"] });
 });
 
 test("a folder that is gone is not remembered", async () => {

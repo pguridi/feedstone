@@ -9,6 +9,7 @@ import {
 import type { FeedInfo, Interval, ListId } from "../api";
 import { useSettings } from "../settings/context";
 import { intervals } from "../settings/interval";
+import { choiceNames } from "./interval";
 import { nameOf } from "./name";
 import type { FeedChange } from "./useFeeds";
 
@@ -29,7 +30,7 @@ function Items({ feed, onChange, onDoneAll, onRename, onRemove, folderItems }: P
   const { t, i18n } = useTranslation();
   const { settings } = useSettings();
   const id = useId();
-  const ofApp = settings && t(`settings.interval.${settings.interval}`);
+  const names = choiceNames(feed, settings?.interval, t, i18n.language);
   return (
     <>
       <DropdownMenuItem inset onSelect={onRename}>{t("feeds.menu.rename")}</DropdownMenuItem>
@@ -39,20 +40,18 @@ function Items({ feed, onChange, onDoneAll, onRename, onRemove, folderItems }: P
       <DropdownMenuSub>
         <DropdownMenuSubTrigger inset>{t("feeds.menu.interval")}</DropdownMenuSubTrigger>
         <DropdownMenuPortal>
-          <DropdownMenuSubContent>
+          {/* A long name would leave a narrow window. */}
+          <DropdownMenuSubContent className="max-w-(--radix-dropdown-menu-content-available-width)">
             <DropdownMenuRadioGroup
               value={feed.interval ?? AS_APP}
               onValueChange={(value) => onChange({ interval: value === AS_APP ? null : (value as Interval) })}
             >
               <DropdownMenuRadioItem value={AS_APP}>
-                {ofApp
-                  // It stands inside a sentence there.
-                  ? t("feeds.menu.as_app_now", { every: ofApp.charAt(0).toLocaleLowerCase(i18n.language) + ofApp.slice(1) })
-                  : t("feeds.menu.as_app")}
+                {names.asApp}
               </DropdownMenuRadioItem>
               {intervals.map((interval) => (
                 <DropdownMenuRadioItem key={interval} value={interval}>
-                  {t(`settings.interval.${interval}`)}
+                  {interval === "automatic" ? names.automatic : t(`settings.interval.${interval}`)}
                 </DropdownMenuRadioItem>
               ))}
             </DropdownMenuRadioGroup>

@@ -89,11 +89,17 @@ test("feeds are checked automatically until another interval is chosen", async (
   expect(screen.getByRole("group", { name: interval.title })).toHaveAccessibleDescription(/A feed can have its own/);
   await user.click(choice("Every 3 hours"));
   await waitFor(async () => expect(await api.settings()).toMatchObject({ interval: "h3" }));
-  // The feeds without a choice of their own follow it.
-  await user.click(screen.getByRole("button", { name: "Feeds" }));
-  const list = within(await screen.findByRole("tree", { name: en.feeds.yours }));
-  expect(list.getAllByRole("treeitem", { name: /^Query Plan/ })[0]).toHaveTextContent(/Every 3 hours/);
-  expect(screen.queryByText(/automatic/)).toBeNull();
+});
+
+test("the menu of a feed says what is in use after the interval of the app changed", async () => {
+  const api = createSampleApi();
+  await api.saveSettings({ ...(await api.settings()), interval: "h3" });
+  const user = await showSettings(api);
+  await user.click(choice("Automatic"));
+  await waitFor(async () => expect(await api.settings()).toMatchObject({ interval: "automatic" }));
+  await user.click((await screen.findAllByRole("button", { name: "Options for Query Plan" }))[0]!);
+  await user.click(screen.getByRole("menuitem", { name: en.feeds.menu.interval }));
+  expect(await screen.findByRole("menuitemradio", { name: "As in the app (automatic, now every 30 minutes)" })).toBeChecked();
 });
 
 test("a change keeps the reading settings that were stored meanwhile", async () => {

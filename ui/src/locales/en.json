@@ -236,6 +236,10 @@
       "none": "No podcast was found with this name. Check the spelling, or paste its address.",
       "failed": "The search for podcasts did not work. Check your internet connection, then try again."
     },
+    "every_minutes_one": "Every {{count, number}} minute",
+    "every_minutes_other": "Every {{count, number}} minutes",
+    "every_hours_one": "Every {{count, number}} hour",
+    "every_hours_other": "Every {{count, number}} hours",
     "menu": {
       "open": "Options for {{title}}",
       "rename": "Rename…",
@@ -245,6 +249,7 @@
       "interval": "How often to check",
       "as_app": "As in the app",
       "as_app_now": "As in the app ({{every}})",
+      "automatic_now": "Automatic, now {{every}}",
       "important": "Important feed",
       "remove": "Remove feed"
     },
@@ -435,6 +440,7 @@
   "search": {
     "label": "Search articles",
     "searching": "Searching",
+    "still_searching": "Still searching",
     "found_one": "{{count, number}} article found",
     "found_other": "{{count, number}} articles found",
     "found_many_more": "Many articles found",

@@ -242,6 +242,12 @@
       "none": "Nenhum podcast foi encontrado com este nome. Veja se ele está escrito certo, ou cole o endereço dele.",
       "failed": "A busca de podcasts não funcionou. Verifique sua conexão com a internet e tente de novo."
     },
+    "every_minutes_one": "A cada {{count, number}} minuto",
+    "every_minutes_many": "A cada {{count, number}} minutos",
+    "every_minutes_other": "A cada {{count, number}} minutos",
+    "every_hours_one": "A cada {{count, number}} hora",
+    "every_hours_many": "A cada {{count, number}} horas",
+    "every_hours_other": "A cada {{count, number}} horas",
     "menu": {
       "open": "Opções de {{title}}",
       "rename": "Renomear…",
@@ -251,6 +257,7 @@
       "interval": "Com que frequência verificar",
       "as_app": "Como no app",
       "as_app_now": "Como no app ({{every}})",
+      "automatic_now": "Automático, agora {{every}}",
       "important": "Fonte importante",
       "remove": "Remover fonte"
     },
@@ -447,6 +454,7 @@
   "search": {
     "label": "Buscar artigos",
     "searching": "Buscando",
+    "still_searching": "Ainda buscando",
     "found_one": "{{count, number}} artigo encontrado",
     "found_many": "{{count, number}} de artigos encontrados",
     "found_other": "{{count, number}} artigos encontrados",

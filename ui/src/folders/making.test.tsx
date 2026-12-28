@@ -1,7 +1,8 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import { createSampleApi } from "../api/sample";
-import { announce, later, setUpBrowser, title } from "../home/testing";
+import en from "../locales/en.json";
+import { announce, goFeeds, later, setUpBrowser, title } from "../home/testing";
 import { choose, focused, focusOn, item, named, optionsOf, outline, row, show } from "./testing";
 
 setUpBrowser();
@@ -82,4 +83,31 @@ test("it shows once, also when the store announces it before it answers", async 
   expect(await named("SQLite")).toHaveLength(1);
   await finish();
   await waitFor(() => expect(outline().filter((name) => name === "-SQLite")).toHaveLength(1));
+});
+
+test("clicking it or Enter opens nothing", async () => {
+  const base = createSampleApi();
+  const articlesIn = vi.fn(base.articlesIn);
+  const answer = later<string>();
+  const { user } = await show({ articlesIn, createFolder: () => answer.promise }, "one_list", base);
+  await choose(user, "Databases", "New folder inside…");
+  await user.type(await screen.findByRole("textbox", { name: "Name" }), "SQLite{Enter}");
+  await user.click(await row("SQLite"));
+  await focusOn("SQLite");
+  await user.keyboard("{Enter} ");
+  expect(articlesIn).not.toHaveBeenCalled();
+});
+
+test("a new folder stays when it cannot be put first", async () => {
+  const base = createSampleApi();
+  const moveNode = vi.fn(() => Promise.reject("storage"));
+  const { user } = await show({ moveNode }, "one_list", base);
+  await user.click(goFeeds());
+  await user.click(await screen.findByRole("button", { name: "New folder" }));
+  await user.type(await screen.findByRole("textbox", { name: "Name" }), "Later{Enter}");
+  await waitFor(() => expect(moveNode).toHaveBeenCalledOnce());
+  await waitFor(async () => expect((await base.folders()).at(-1)).toMatchObject({ name: "Later" }));
+  await waitFor(async () => expect(await named("Later")).toHaveLength(1));
+  expect(await row("Later")).not.toHaveAttribute("aria-disabled");
+  expect(screen.queryByText(en.home.not_stored)).toBeNull();
 });

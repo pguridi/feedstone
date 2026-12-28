@@ -2,7 +2,6 @@ import { LockIcon, TriangleAlertIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { FeedInfo } from "../api";
 import { toErrorCode } from "../api/errors";
-import { useSettings } from "../settings/context";
 import { domainOf } from "./address";
 import { nameOf } from "./name";
 
@@ -21,16 +20,14 @@ function pauseEnd(until: string | null, language: string): string | null {
   return format.format(time);
 }
 
-/** What stands below the name of a feed: its site, how often it is checked, and what is wrong with it. */
+/** What stands below the name of a feed: its site, how often it is checked when that was chosen for it, and what is wrong with it. */
 export function FeedDetails({ feed }: { feed: FeedInfo }) {
   const { t, i18n } = useTranslation();
-  const { settings } = useSettings();
   const { interval, pausedUntil, lastError } = feed;
   const domain = domainOf(feed.site);
   const site = domain !== nameOf(feed, t) && domain;
-  // The usual says nothing.
-  const chosen = interval ?? settings?.interval ?? "automatic";
-  const every = chosen !== "automatic" && t(`settings.interval.${chosen}`);
+  // What is usual or holds for all feeds says nothing here.
+  const every = interval && interval !== "automatic" && t(`settings.interval.${interval}`);
   const time = pauseEnd(pausedUntil, i18n.language);
   return (
     <>
