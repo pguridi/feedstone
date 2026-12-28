@@ -17,8 +17,8 @@ use crate::store::{NewFeed, Outline};
 
 /// The largest file, in bytes. Whoever reads one from disk stops there.
 pub const MAX_FILE: usize = 5_000_000;
-/// How deep folders may be inside each other.
-const MAX_LEVELS: usize = 32;
+/// How deep folders may be inside each other. The store needs the same limit.
+pub(crate) const MAX_LEVELS: usize = 32;
 const MAX_OUTLINES: usize = 20_000;
 /// Different feeds. One in several folders counts once.
 const MAX_FEEDS: usize = 5_000;
@@ -27,7 +27,7 @@ const MAX_TAG: usize = 20_000;
 /// The longest address, in bytes.
 const MAX_ADDRESS: usize = 2_048;
 /// The longest name, in characters.
-const MAX_NAME: usize = 500;
+pub(crate) const MAX_NAME: usize = 500;
 /// The longest reference to a character, such as `&#x10FFFF;`, in bytes.
 const MAX_REFERENCE: usize = 12;
 
@@ -117,6 +117,7 @@ struct Folder {
 }
 
 /// The first name and site of a feed, which may stand in several places.
+#[derive(Default)]
 struct Known {
     name: Option<String>,
     site: Option<Url>,
@@ -203,11 +204,7 @@ impl Tree {
             .and_then(|site| web_address(&site))
             .filter(|site| !is_address_of(site, &url))
             .map(without_login);
-        let known = self.feeds.entry(url.clone());
-        let known = known.or_insert(Known {
-            name: None,
-            site: None,
-        });
+        let known = self.feeds.entry(url.clone()).or_default();
         known.name = known.name.take().or(name);
         known.site = known.site.take().or(site);
         if let Some(folder) = self.folders.last_mut()
@@ -304,7 +301,7 @@ fn web_address(address: &str) -> Option<Url> {
 }
 
 /// A name as it can stand in a file: one line, cut at its limit. Empty when it is blank.
-fn clean_name(name: &str) -> String {
+pub(crate) fn clean_name(name: &str) -> String {
     let is_bad = |c: char| c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}');
     let name = name.chars().take(MAX_NAME);
     let name: String = name.map(|c| if is_bad(c) { ' ' } else { c }).collect();
@@ -364,10 +361,10 @@ pub fn write(outlines: &[Outline]) -> String {
 fn write_all(file: &mut String, outlines: &[Outline], level: usize) {
     let indent = "  ".repeat(level);
     for outline in outlines {
+        file.push_str(&indent);
+        file.push_str("<outline");
         match outline {
             Outline::Folder { name, children } => {
-                file.push_str(&indent);
-                file.push_str("<outline");
                 write_name(file, name);
                 if children.is_empty() {
                     file.push_str("/>\n");
@@ -379,8 +376,7 @@ fn write_all(file: &mut String, outlines: &[Outline], level: usize) {
                 file.push_str("</outline>\n");
             }
             Outline::Feed(feed) => {
-                file.push_str(&indent);
-                file.push_str(r#"<outline type="rss""#);
+                write_attribute(file, "type", "rss");
                 write_name(file, feed.name.as_deref().unwrap_or_default());
                 write_attribute(file, "xmlUrl", feed.url.as_str());
                 if let Some(site) = &feed.site {
