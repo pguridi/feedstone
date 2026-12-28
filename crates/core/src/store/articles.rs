@@ -38,8 +38,8 @@ const MIN_ITEMS: u32 = 10;
 /// How much new content one feed may add in `CONTENT_WINDOW`, in bytes of all that is stored of its
 /// entries. It is kept forever, so a hostile feed could otherwise fill the disk.
 const MAX_NEW_CONTENT: u64 = 50_000_000;
-/// The same for all feeds together. After that, each may still add `MAX_LATE_CONTENT`, so that none
-/// is silenced by the others.
+/// The same for all feeds together. After that, a feed may still add something as long as it added
+/// no more than `MAX_LATE_CONTENT` in the same time, so that small ones are not silenced by the others.
 const MAX_ALL_CONTENT: u64 = 2_000_000_000;
 const MAX_LATE_CONTENT: u64 = 250_000;
 const CONTENT_WINDOW: SignedDuration = SignedDuration::from_hours(24);
@@ -284,6 +284,7 @@ impl Store {
             own: &own,
             arrival: states::Arrival::of(&self.conn(), feed)?,
             others: None,
+            moved: BTreeSet::new(),
         };
         let saved = items
             .into_iter()
@@ -293,7 +294,7 @@ impl Store {
         let stored: Vec<_> = saved.iter().filter_map(Saved::article).collect();
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        merge::place(&tx, feed, &stored)?;
+        merge::place_moved(&tx, feed, &stored, &document.moved)?;
         tx.commit()?;
         Ok(saved)
     }
@@ -476,6 +477,7 @@ impl Store {
         let leads_elsewhere = written > 0 && merge::link(&tx, id)? != led_to;
         if leads_elsewhere || (is_written && showed_page != shows_page(&tx, id)?) {
             merge::forget_key(&tx, id)?;
+            document.moved.insert(id);
         }
         // Last, because the names and the site-wide tags of its feeds come through its items.
         if is_written {
@@ -563,6 +565,8 @@ struct Document<'a> {
     arrival: states::Arrival,
     /// What the other feeds added in the last day. Read once, when something is new.
     others: Option<u64>,
+    /// The articles that an edit made lead elsewhere.
+    moved: BTreeSet<Uuid>,
 }
 
 /// What is stored about an article, before it is combined.
@@ -694,11 +698,13 @@ impl Stored {
             None => (ContentSource::Feed, feed.metadata, feed.content),
             Some(page) if shown.how == Use::PageAlone => {
                 is_excerpt = false;
-                // The link of the feed may lead elsewhere by now.
-                if link.as_ref().and_then(story_key) != page.origin.as_ref().and_then(story_key) {
-                    link = page.origin.clone().or(link);
+                // The page may be elsewhere than the link of the feed. An older version of the app did
+                // not store where.
+                let address = page.origin.or_else(|| page.entry.link());
+                if link.as_ref().and_then(story_key) != address.as_ref().and_then(story_key) {
+                    link = address.clone().or(link);
                 }
-                let metadata = page_alone(page.metadata, page.origin.as_ref());
+                let metadata = page_alone(page.metadata, address.as_ref());
                 (ContentSource::Page, metadata, page.content)
             }
             Some(page) => {
@@ -947,6 +953,11 @@ fn have_changed<T: PartialEq>(old: &Option<T>, new: &Option<T>) -> bool {
 }
 
 impl FeedVersion {
+    /// The link that the entry had, without what only tracks.
+    pub(super) fn link(&self) -> Option<Url> {
+        Url::parse(self.story.as_ref()?.link.as_ref()?).ok()
+    }
+
     /// Whether a page that was loaded for another version may be shown with this one. Never the
     /// page of what may be another story. The same title and date are the same story also at another
     /// address, which may not work.
@@ -1242,7 +1253,7 @@ pub(super) fn update_lists(tx: &Transaction, articles: &BTreeSet<Uuid>) -> Resul
             Use::PageAlone => {
                 let page = metadata(tx, shown.article, ContentSource::Page)?;
                 let page = page.map(|(_, page)| page).unwrap_or_default();
-                page_alone(page, merge::page_origin(tx, shown.article)?.as_ref())
+                page_alone(page, merge::page_address(tx, shown.article)?.as_ref())
             }
             Use::Own | Use::Excerpt if other.is_none() => own.clone(),
             Use::Own | Use::Excerpt => own_metadata(tx, shown.article)?,

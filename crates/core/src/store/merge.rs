@@ -13,7 +13,7 @@ use uuid::Uuid;
 use super::articles::{ContentSource, feed_of, metadata, shows_page, update_lists};
 use super::feeds::address;
 use super::{Id, Link, StoreError, home, or_missing, search, states};
-use crate::extract::metadata::{is_home, is_on_site, same_site, story_key, value};
+use crate::extract::metadata::{Metadata, is_home, is_on_site, same_site, story_key, value};
 
 /// How the content of an article is shown for its group. Whoever may be false never has the last
 /// word: any feed can link to a newspaper's article and give another text for it.
@@ -128,13 +128,7 @@ fn how(rank: u8) -> Use {
 /// The place of an article in the list of `choose`. What the feed says about its site or its page
 /// never counts, only who answered.
 fn rank(conn: &Connection, article: Uuid, key: &str) -> rusqlite::Result<u8> {
-    let is_on_site = |url: Option<Url>| url.is_some_and(|url| is_on_site(key, &url));
-    let has_page = shows_page(conn, article)? && {
-        let origin = page_origin(conn, article)?;
-        // An older version of the app did not store where a page came from. The key was made from
-        // what is known.
-        origin.is_none() || is_on_site(origin)
-    };
+    let has_page = page_address(conn, article)?.is_some_and(|address| is_on_site(key, &address));
     let is_own = is_from_site(conn, article, key)?;
     let is_excerpt = conn
         .prepare_cached(
@@ -152,9 +146,26 @@ fn rank(conn: &Connection, article: Uuid, key: &str) -> rusqlite::Result<u8> {
     })
 }
 
-/// The address of an article's page, if it is stored.
-pub(super) fn page_origin(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<Url>> {
-    origin(conn, article, ContentSource::Page)
+/// The address of the page that an article is shown with. `None` when that was loaded for another link
+/// than the entry has now: the page then says nothing about where this one leads.
+pub(super) fn page_address(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<Url>> {
+    Ok(followed_page(conn, article)?.map(|(address, _)| address))
+}
+
+fn followed_page(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<(Url, Metadata)>> {
+    if !shows_page(conn, article)? {
+        return Ok(None);
+    }
+    let Some((loaded_for, page)) = metadata(conn, article, ContentSource::Page)? else {
+        return Ok(None);
+    };
+    let followed = loaded_for.link();
+    if followed.as_ref().and_then(story_key) != link(conn, article)? {
+        return Ok(None);
+    }
+    // An older version of the app did not store where a page came from.
+    let address = origin(conn, article, ContentSource::Page)?.or(followed);
+    Ok(address.map(|address| (address, page)))
 }
 
 /// Whether the feed's text of an article came from the site of the page with this key.
@@ -236,24 +247,16 @@ pub(super) fn link(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<
     Ok(link.flatten().and_then(|Link(link)| story_key(&link)))
 }
 
-/// Where the page of an article is, when the article is shown with it. The page may name another
-/// address on its own site.
+/// Where the page of an article is, when its link led there. The page may name another address on its
+/// own site.
 fn page(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<String>> {
-    if !shows_page(conn, article)? {
+    let Some((address, page)) = followed_page(conn, article)? else {
         return Ok(None);
-    }
-    let address = page_origin(conn, article)?;
-    let page = metadata(conn, article, ContentSource::Page)?;
-    // Checked against the address of the page when it was loaded, also when that was not stored.
-    let canonical = page
-        .and_then(|(_, page)| value(&page.canonical).cloned())
+    };
+    let canonical = value(&page.canonical)
         .filter(|link| !is_home(link))
-        .filter(|link| {
-            address
-                .as_ref()
-                .is_none_or(|address| same_site(link, address))
-        });
-    Ok(canonical.or(address).as_ref().and_then(story_key))
+        .filter(|link| same_site(link, &address));
+    Ok(story_key(canonical.unwrap_or(&address)))
 }
 
 /// Puts up to `limit` articles in their groups that an older version of the app saved, or whose link
@@ -279,7 +282,19 @@ pub(super) fn backlog(conn: &mut Connection, limit: u32) -> Result<bool, StoreEr
 /// Puts articles of one feed in their groups. Called once after a whole document is saved, with each
 /// of its articles that is stored, changed or not, and after a page is saved, with its article.
 pub(super) fn place(tx: &Transaction, feed: Uuid, articles: &[Uuid]) -> Result<(), StoreError> {
-    let changed = group(tx, feed, articles)?;
+    place_moved(tx, feed, articles, &BTreeSet::new())
+}
+
+/// `place` with the articles that an edit made lead elsewhere. Such a one does not close the story
+/// that it joins, unless the story is of its own site. Otherwise a hostile feed could move an entry
+/// that the user finished from story to story, and all of them would be done.
+pub(super) fn place_moved(
+    tx: &Transaction,
+    feed: Uuid,
+    articles: &[Uuid],
+    moved: &BTreeSet<Uuid>,
+) -> Result<(), StoreError> {
+    let changed = group(tx, feed, articles, moved)?;
     update_lists(tx, &changed)?;
     for article in changed {
         search::index(tx, article)?;
@@ -289,7 +304,12 @@ pub(super) fn place(tx: &Transaction, feed: Uuid, articles: &[Uuid]) -> Result<(
 
 /// `place` without what follows from it. Gives each article that joined or left a group, and each
 /// lead whose group or key changed.
-fn group(tx: &Transaction, feed: Uuid, articles: &[Uuid]) -> rusqlite::Result<BTreeSet<Uuid>> {
+fn group(
+    tx: &Transaction,
+    feed: Uuid,
+    articles: &[Uuid],
+    moved: &BTreeSet<Uuid>,
+) -> rusqlite::Result<BTreeSet<Uuid>> {
     let mut places = BTreeSet::new();
     let mut changed = BTreeSet::new();
     for article in articles {
@@ -304,7 +324,7 @@ fn group(tx: &Transaction, feed: Uuid, articles: &[Uuid]) -> rusqlite::Result<BT
     }
     for (feed, key) in &places {
         if !key.is_empty() {
-            settle(tx, *feed, key, &mut changed)?;
+            settle(tx, *feed, key, moved, &mut changed)?;
         }
     }
     Ok(changed)
@@ -393,6 +413,7 @@ fn settle(
     tx: &Transaction,
     feed: Uuid,
     key: &str,
+    moved: &BTreeSet<Uuid>,
     changed: &mut BTreeSet<Uuid>,
 ) -> rusqlite::Result<()> {
     struct Found {
@@ -439,6 +460,11 @@ fn settle(
     };
     let former: BTreeSet<_> = alike.iter().map(|one| one.lead).collect();
     if former.len() > 1 || !former.contains(&oldest) {
+        for one in alike.iter().filter(|one| !one.is_grouped) {
+            if moved.contains(&one.article) && !is_from_site(tx, one.article, key)? {
+                states::reopen(tx, one.article)?;
+            }
+        }
         join(tx, oldest, &former, changed)?;
     }
     Ok(())
@@ -533,7 +559,8 @@ mod tests {
             let story = "https://news.example/story";
             let [first, second, third] =
                 [0, 1, 2].map(|n| add(&tx, feeds[n], n as u128 + 1, story));
-            let place = |n: usize, article| group(&tx, feeds[n], &[article]).unwrap();
+            let place =
+                |n: usize, article| group(&tx, feeds[n], &[article], &BTreeSet::new()).unwrap();
             let nothing = BTreeSet::new();
             assert_eq!(place(1, second), nothing, "alone");
             assert_eq!(place(2, third), BTreeSet::from([second, third]));

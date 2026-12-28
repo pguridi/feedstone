@@ -147,6 +147,18 @@ pub(super) fn mark_old(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> 
     Ok(())
 }
 
+/// Takes back that an article was read and done, because it is about something else now. What the
+/// user saved stays saved.
+pub(super) fn reopen(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
+    tx.prepare_cached(
+        "UPDATE item_state SET
+             read_at = NULL, done_at = NULL, updated_at = ?2, device_id = (SELECT id FROM device)
+         WHERE article_id = ?1 AND deleted_at IS NULL",
+    )?
+    .execute(params![Id(article), Time(Timestamp::now())])?;
+    Ok(())
+}
+
 /// Adds the states of an article to those of another one, which now stands for both. The older time
 /// of two is kept, and the story is old only when both are. What is left is only whether the first
 /// one is old by itself.

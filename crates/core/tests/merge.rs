@@ -470,6 +470,118 @@ fn a_redirect_that_changes_cannot_join_the_stories_of_others() {
     assert_ne!(t.article(first).id, t.article(second).id);
 }
 
+/// The page of an old link proves nothing about where the new one leads, also when the page is shown
+/// again after the title went back to what it was.
+#[test]
+fn a_page_of_an_older_link_does_not_take_a_story_along() {
+    for (at, late) in [
+        ("https://evil.example/x", false),
+        ("https://evil.example/x", true),
+        ("https://paper.example/other", false),
+        ("https://paper.example/other", true),
+    ] {
+        let t = TestStore::new();
+        let (news, paper, evil) = (t.feed("news"), t.feed("paper"), t.feed("evil"));
+        let save_news = || t.created(entry(news, "news.example", STORY));
+        t.created(entry(paper, "paper.example", "https://paper.example/other"));
+        let early = (!late).then(save_news);
+        let version = |link: &str, title: &str| {
+            let mut item = hostile(evil);
+            item.link = Some(url(link));
+            item.item_key = "one".into();
+            item.metadata.title = sourced(title.into(), Origin::Feed);
+            published(item, Timestamp::UNIX_EPOCH + days(20_000))
+        };
+        let id = t.created(version("https://evil.example/x", "False title"));
+        t.load(id, at, FALSE_TEXT);
+        let story = early.unwrap_or_else(save_news);
+        for title in ["False title", "Tmp", "False title"] {
+            let saved = t.store.save_item(version(STORY, title)).unwrap();
+            assert_eq!(saved, Saved::Updated(id));
+        }
+        assert_eq!(t.cards().len(), 2, "{at} {late}");
+        assert_eq!(t.text(story), format!("Text of {STORY}"));
+        let card = |id| {
+            t.cards()
+                .into_iter()
+                .find(|card| card.id == t.article(id).id)
+        };
+        assert!(card(story).unwrap().feeds.contains(&news));
+        assert_ne!(card(story).unwrap().title.unwrap(), "False title");
+    }
+}
+
+/// Nobody noted where a page of an older version came from. The link may lead elsewhere since.
+#[test]
+fn a_page_of_an_older_library_is_not_the_newspapers_after_an_edit() {
+    for canonical in [None, Some(STORY)] {
+        let t = TestStore::new();
+        let (news, evil, talk) = (t.feed("news"), t.feed("evil"), t.feed("talk"));
+        let version = |link: &str| {
+            let mut item = hostile(evil);
+            item.link = Some(url(link));
+            item.item_key = "one".into();
+            published(item, Timestamp::UNIX_EPOCH + days(20_000))
+        };
+        let id = t.created(version("https://evil.example/x"));
+        let metadata = Metadata {
+            canonical: canonical.and_then(|link| sourced(url(link), Origin::Meta)),
+            ..Metadata::default()
+        };
+        t.load_with(id, "https://evil.example/x", FALSE_TEXT, metadata);
+        t.sql().execute_batch(BACK_TO_VERSION_8).unwrap();
+        let store = t.reopened();
+        while store.catch_up(200).unwrap() {}
+        t.created(entry(talk, "talk.example", STORY));
+        let mut excerpt = genuine(news);
+        excerpt.is_excerpt = true;
+        let story = t.created(excerpt);
+        assert_eq!(t.text(story), "What happened.", "before the edit");
+        t.store.save_item(version(STORY)).unwrap();
+        assert_eq!(t.text(story), "What happened.", "{canonical:?}");
+        assert_nothing_false(&t, story);
+    }
+}
+
+#[test]
+fn a_page_of_an_older_library_names_its_own_site() {
+    let t = TestStore::new();
+    let id = t.created(hostile(t.feed("evil")));
+    t.created(entry(t.feed("talk"), "talk.example", STORY));
+    t.load(id, STORY, "What happened, on the page.");
+    t.change("UPDATE article_content SET origin = NULL WHERE source = 'page'");
+    assert_eq!(t.text(id), "What happened, on the page.");
+    assert_eq!(t.article(id).link, Some(url(STORY)));
+    assert_nothing_false(&t, id);
+}
+
+/// Or one entry that the user finished could close the stories of all others, one after another.
+#[test]
+fn an_entry_that_moves_to_another_story_does_not_close_it() {
+    let t = TestStore::new();
+    let (news, evil) = (t.feed("news"), t.feed("evil"));
+    let link = |n: usize| format!("https://news.example/{n}");
+    let version = |link: &str| {
+        let mut item = hostile(evil);
+        item.link = Some(url(link));
+        item.item_key = "one".into();
+        item
+    };
+    // The first is also older than the stories, so it would stand for them.
+    let id = t.created(version("https://evil.example/x"));
+    let stories = [0, 1, 2].map(|n| t.created(entry(news, "news.example", &link(n))));
+    t.store.mark_read(id).unwrap();
+    t.store.set_done(id, true).unwrap();
+    t.store.set_saved(id, true).unwrap();
+    for n in [0, 1, 2] {
+        t.store.save_item(version(&link(n))).unwrap();
+        assert_eq!(t.article(id).id, t.article(stories[n]).id);
+        assert_eq!(t.home().rest.items.len(), 3, "{n}");
+        assert_eq!(t.unread(news), 3, "{n}");
+        assert!(t.article(id).saved, "what the user saved is kept");
+    }
+}
+
 #[test]
 fn an_edit_stays_in_its_group() {
     in_every_order(
