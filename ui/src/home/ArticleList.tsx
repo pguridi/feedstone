@@ -210,7 +210,7 @@ function Rows({ list, selection, commands, compact = false }: Parameters<typeof 
                   <span className="truncate text-muted-foreground">{t("home.left", { count: cards.length })}</span>
                 )}
                 {(id === "everything_else" || id === "results" || id === "list") && (
-                  <span className="min-w-16 shrink-[99] truncate text-muted-foreground">{t("home.newest_first")}</span>
+                  <span className="min-w-0 shrink-[99] truncate text-muted-foreground">{t("home.newest_first")}</span>
                 )}
               </div>
               <ul role="list">

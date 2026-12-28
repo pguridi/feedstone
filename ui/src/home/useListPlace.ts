@@ -1,5 +1,5 @@
 import type { Virtualizer } from "@tanstack/react-virtual";
-import { type PointerEvent, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
+import { type PointerEvent, type RefObject, useLayoutEffect, useRef } from "react";
 import type { Selection } from "./useSelection";
 
 type Row = { kind: string; key: string };
@@ -76,7 +76,8 @@ export function useListPlace({ rows, current, selection, scroller, virtual, head
   useLayoutEffect(() => {
     latest.current = { followScroll, keepInView, reveal };
   });
-  useEffect(() => {
+  // It ends together with the list: a moment later it would still hear that the list lost its size.
+  useLayoutEffect(() => {
     // Not every new size draws the list again.
     const observer = new ResizeObserver(() => latest.current.keepInView());
     observer.observe(scroller.current!);
