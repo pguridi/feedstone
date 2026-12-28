@@ -3,7 +3,7 @@ import { sampleApi } from "./sample";
 import { tauriApi } from "./tauri";
 import type {
   ArticleView, DoneAll, ExportReport, FeedInfo, Home, ImportReport, Interval, ListId, Page, Podcast,
-  ReadingLanguage, Settings, StarterTopic, TreeNode, Unread, UpdateInfo,
+  ReadingLanguage, SearchPage, Settings, StarterTopic, TreeNode, Unread, UpdateInfo,
 } from "./types";
 
 export type * from "./types";
@@ -42,7 +42,7 @@ export interface Api {
   allowPrivateFeed(link: string): Promise<FeedInfo | null>;
   unread(): Promise<Unread>;
   /** Also finds what is done. */
-  search(query: string, cursor: string | null): Promise<Page>;
+  search(query: string, cursor: string | null): Promise<SearchPage>;
   findPodcasts(text: string): Promise<Podcast[]>;
   starterTopics(): Promise<StarterTopic[]>;
   /** Answers with how many feeds are new. */

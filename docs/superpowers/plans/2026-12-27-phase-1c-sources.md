@@ -188,8 +188,8 @@ With three Rust workspaces, start 5, 4 and 7, because 9 waits for 5 and 7, and 4
 | 1 Contracts | Everything it changes, until it is merged | **008** |
 | 2 Link sources | `sources/{bluesky,mastodon,github,substack,medium}.rs`, `tests/link_sources.rs` | |
 | 3 arXiv, Hacker News, podcasts | `sources/{arxiv,hacker_news,podcasts}.rs`, `tests/special_sources.rs` | |
-| 4 Refresh and intervals | `pipeline/{mod,landing,refresh,subscribe,pace}.rs`, `store/{schedule,settings,address}.rs`, `settings.rs`, `sources/feed.rs`, `desktop/src/{refresh,backend}.rs` until Task 10, `tests/refresh.rs` | |
-| 5 Merging and old articles | `store/{articles,merge,states,home,feeds,images}.rs`, `extract/{metadata,choose}.rs`, `tests/merge.rs` | **009** |
+| 4 Refresh and intervals | `pipeline/{mod,landing,refresh,subscribe,pace}.rs`, `store/{schedule,settings,address}.rs`, `settings.rs`, `sources/feed.rs`, `desktop/src/{refresh,backend,updates}.rs` until Task 10, `tests/refresh.rs` | |
+| 5 Merging and old articles | `store/{articles,merge,states,home,feeds,images}.rs`, `store/counts.rs` until Task 9, `extract/{metadata,choose}.rs`, `tests/merge.rs` | **009** |
 | 6 Full pages | `pipeline/page.rs`, `extract/words.rs`, `tests/pages.rs` | |
 | 7 Search | `search.rs`, `store/{search,mod}.rs`, `tests/search.rs` | **010** |
 | 8 OPML and starter lists | `opml.rs`, `starter.rs`, `starter/lists.json`, `examples/starters.rs`, `tests/{opml,starter}.rs` | |
@@ -304,6 +304,7 @@ impl Store {
     pub fn set_feed_full_page(&self, id: Uuid, full_page: bool) -> Result<(), StoreError>;
     pub fn allow_host(&self, id: Uuid, host: &str, port: u16) -> Result<(), StoreError>;
     pub fn set_no_pages(&self, id: Uuid, no_pages: bool) -> Result<(), StoreError>;       // what the feed says
+    pub fn fill_feed(&self, id: Uuid, title: &str, site: Option<&Url>) -> Result<(), StoreError>; // only while the title is empty
     pub fn catch_up(&self, limit: u32) -> Result<bool, StoreError>;                 // merge, then index; true while work is left
     pub fn search(&self, query: &Query, cursor: Option<Cursor>) -> Result<Page, StoreError>;
     pub fn save_page(&self, article: Uuid, page: NewPage) -> Result<(), StoreError>;
@@ -314,6 +315,8 @@ pub struct NewPage { pub loaded_for: FeedVersion, pub final_url: Url, pub metada
 ```
 
 **Adding and restoring.** `add_feed` of a feed that is present changes no choice. For one that is new or was removed, it sets `added_at`, clears the name and the choices, deletes the permission in `allowed_host`, and marks its places as deleted. It writes no place. `restore_feed` keeps everything.
+
+`start_subscription(tx, feed)` in `store/feeds.rs` does this inside a transaction, for `add_outlines` too.
 
 **A feed without a place** is shown at the end of the top level, by `Node::Feed` with the ID of the feed itself as `id`. The functions that take a place accept that ID, and the row that they write for it has it too. A deleted row with that ID comes back instead of a second one.
 
@@ -327,7 +330,9 @@ pub enum Interval { #[default] Automatic, M15, M30, H1, H3, H12, H24 }
 pub fn in_use(feed: Option<Interval>, app: Interval, measured: Option<Duration>) -> Duration;
 ```
 
-`merge::lead(conn, article)` and `merge::shown(conn, lead)`, both `-> rusqlite::Result<Uuid>`, give the article that stands for one in lists, and the one whose content is shown. Until Task 5 both give the same ID back. Two hooks are empty functions at first. `merge::place(tx, feed, articles)` is called once after a whole document is saved, in a transaction of its own, with every article of it that is stored, changed or not. It is also called after a page is saved, in the same transaction, once for each feed of the article. `search::index(tx, article)` is called last by `update_lists`; for an article that is no lead it removes the row, and `place` calls it again for each lead that it changed.
+`merge::lead(conn, article)` and `merge::shown(conn, lead)`, both `-> rusqlite::Result<Uuid>`, give the article that stands for one in lists, and the one whose content is shown. Until Task 5 both give the same ID back. Two hooks are empty functions at first. `merge::place(tx, feed, articles)` is called once after a whole document is saved, in a transaction of its own, with every article of it that is stored, changed or not. It is also called after a page is saved, in the same transaction, once for each feed of the article. `search::index(tx, article)` is called last by `save_one`, after the item is there, because the names and the site-wide tags of the feeds come through it, and last by `save_page`; for an article that is no lead it removes the row, and `place` calls it again for each lead that it changed.
+
+`catch_up` calls `merge::backlog(conn, limit)` and then `search::backlog(conn, limit)`, both `-> Result<bool, StoreError>` with a `&mut Connection`, so Tasks 5 and 7 each fill their own. `articles::read(conn, id)` is `Store::article` for code that has the connection already: inside a hook, `Store::article` would wait for itself for ever.
 
 ### Pipeline
 
@@ -342,9 +347,15 @@ impl Refresher {
     pub async fn refresh(&self, which: Which, day: impl Fn(Timestamp) -> Date, news: impl Fn()) -> Result<(), StoreError>;
     /// The turn to refresh, or `None` while a round runs. Adding a feed holds it, as today.
     pub fn try_start(&self) -> Option<impl Drop + '_>;
+    /// Waits for the round that runs. The restart of an update holds it.
+    pub async fn wait(&self) -> impl Drop + '_;
     pub async fn subscribe(&self, link: &Url, allowed: Option<(String, u16)>) -> Result<Uuid, PipelineError>;
 }
 pub enum Which { Due, All }
+impl Fetcher {
+    /// The host and port of an address on a private network, as `allow_host` takes them. `None` for a public one.
+    pub async fn private_host(&self, url: &Url) -> Option<(String, u16)>;
+}
 /// In `pace.rs`. The app makes one, and everything that asks for feeds or pages shares it.
 pub struct Pace { /* what runs for each host, and when each source was last asked */ }
 impl Pace {
@@ -365,14 +376,14 @@ Each request for a feed, for `more` or for a page takes a turn first and calls t
 ### Rust and the UI
 
 ```ts
-search(query: string, cursor: string | null): Promise<Page>;
+search(query: string, cursor: string | null): Promise<SearchPage>;  // a Page with `indexing: boolean`, while `catch_up` has work left
 findPodcasts(text: string): Promise<Podcast[]>;           // { title, author, link }
 starterTopics(): Promise<StarterTopic[]>;                 // { id, feeds: { title, language }[] }
 addStarter(topics: string[], languages: ReadingLanguage[]): Promise<number>;
 importFeeds(): Promise<ImportReport | null>;              // { added, present, skipped }; null when cancelled
 exportFeeds(includePrivate: boolean): Promise<{ leftOut: number } | null>;  // null when cancelled
 openDiscussion(articleId: string, source: number, url: string): Promise<void>;  // like `openLink`: `not_found` when it changed
-allowPrivateFeed(link: string): Promise<FeedInfo | null>; // asks in a native dialog; null when refused
+allowPrivateFeed(link: string): Promise<FeedInfo | null>; // asks in a native dialog; null when refused. Only for the host of the link itself
 setFeedPrivate(id: string, isPrivate: boolean): Promise<void>;
 setFeedFullPage(id: string, fullPage: boolean): Promise<void>;
 setFeedInterval(id: string, interval: Interval | null): Promise<void>;
@@ -540,7 +551,7 @@ pub fn read_results(answer: &Response) -> Result<Vec<FoundPodcast>, SourceError>
 
 ### Task 4: One function for a whole refresh
 
-**Files:** `pipeline/{mod,landing,refresh,subscribe,pace}.rs`, `store/{schedule,settings,address}.rs`, `settings.rs`, `sources/feed.rs`, `crates/desktop/src/{refresh,backend}.rs`; test `tests/refresh.rs`.
+**Files:** `pipeline/{mod,landing,refresh,subscribe,pace}.rs`, `store/{schedule,settings,address}.rs`, `settings.rs`, `sources/feed.rs`, `crates/desktop/src/{refresh,backend,updates}.rs`; test `tests/refresh.rs`.
 
 **Interfaces:** Consumes `Sources`, `FeedOptions`. Produces `Refresher`, `set_feed_interval` and `settle_address`. The desktop crate keeps only the timer, the local day and the event.
 
@@ -553,7 +564,7 @@ pub fn read_results(answer: &Response) -> Result<Vec<FoundPodcast>, SourceError>
   - "Automatic": posts 2 hours apart give 30 minutes; 10 minutes apart 15 minutes; a week apart 24 hours; fewer than 3 dates 30 minutes; dates in the future do not count; a 304 keeps the last interval.
   - The order: a feed on `H1` in an app on `H24` is checked after 1 hour; a feed on `Automatic` in an app on `H24` by its posts; without a choice of its own, after 24 hours. With `M15`, `Retry-After: 7200` gives 2 hours, also when the user refreshes, and a 500 gives 30 minutes, then 1 hour. `checked_every` stays 15 minutes meanwhile, and `paused_until` tells of the pause.
   - Changing the choice of the app from `H24` to `M15` makes a feed due within 15 minutes, but not one that is paused or failing, nor one with its own choice. From `M15` to `H24`, `next_at` stays.
-  - A feed whose stored title is empty, as after an import, takes its title and site from its first answer, and its name stays. Later answers change neither, as today.
+  - A feed whose stored title is empty, as after an import, takes its title and site from its first answer, with `fill_feed`, and its name stays. Later answers change neither, as today.
   - 100 feeds whose servers never answer, with a time limit of 1 second, and 60 that work: those that work are asked first. A refresh that the user asks for in the middle begins after the round that runs, the day is closed before the 100 are through, and each is asked once.
   - 20 feeds on one host: never more than 2 requests at a time there, also for `more` and for `load_full` from another task, and at most 4 of them in a round. Feeds on other hosts do not wait for them. A page goes before the feeds that wait. With a time limit of 1 second and a host that never answers, each request fails 1 second after its turn, not after it began to wait. Images of that host load at once.
   - `settle_address`: `http` that redirects to `https` changes the address; when that is a feed already, it gets the places, the importance and a missing name, in both orders of fetching; the same for a last slash. Nothing happens for another host, another path, a port that is not the usual one, `https` to `http`, or two addresses without a redirect. Pasting the other spelling of a feed gives the feed that is there.
@@ -564,9 +575,9 @@ pub fn read_results(answer: &Response) -> Result<Vec<FoundPodcast>, SourceError>
 
 ### Task 5: Merging and old articles
 
-**Files:** `store/{merge,articles,states,home,feeds,images}.rs`, `extract/{metadata,choose}.rs`, `store/sql/009_merge.sql`; test `tests/merge.rs`.
+**Files:** `store/{merge,articles,states,home,feeds,images,counts}.rs`, `extract/{metadata,choose}.rs`, `store/sql/009_merge.sql`; test `tests/merge.rs`.
 
-**Interfaces:** Produces `merge::place`, `Article::no_pages`, `Article::full_page`, `merge::lead`, `merge::shown` and `merge::backlog(conn, limit) -> bool`. Every method of `Store` that takes an article's ID accepts that of any member and acts on its lead.
+**Interfaces:** Produces `merge::place`, `Article::no_pages`, `Article::full_page`, `merge::lead`, `merge::shown` and `merge::backlog`. Every method of `Store` that takes an article's ID accepts that of any member and acts on its lead.
 
 **How it works.** Each feed keeps its own article, exactly as in 1a, so `save_one` still never matches another feed. Articles that lead to the same page form a group. The oldest is the lead, by `first_seen` and then ID. Its row holds what lists show, and the user's states belong to it.
 
@@ -684,7 +695,7 @@ A Substack or Medium publication on its own domain is recognised only from its o
 
 **Files:** `search.rs`, `store/{search,mod}.rs`, `store/sql/010_search.sql`; test `tests/search.rs`.
 
-**Interfaces:** Produces `Query::parse(text: &str) -> Option<Query>` (`None` when nothing is left to search), `search::fold(&str) -> String`, `Store::search`, `search::index(tx, lead)`, and `search::backlog(conn, limit) -> bool`.
+**Interfaces:** Produces `Query::parse(text: &str) -> Option<Query>` (`None` when nothing is left to search), `search::fold(&str) -> String`, `Store::search`, `search::index(tx, lead)`, and `search::backlog`.
 
 ```sql
 CREATE TABLE search_row (
@@ -773,9 +784,9 @@ pub trait Dialogs: Send + Sync {
 pub enum Question { AllowAddress { host: String, port: u16 }, ExportPrivate { count: u32 } }
 ```
 
-- [ ] **Step 1:** Write failing tests: each new command maps errors to one code and never returns an address or a path; a refused or cancelled dialog changes nothing; `allow_private_feed` asks with the host and port that will be contacted, also for `http://[::1]:8080/`, and never asks for a public address; `export_feeds(true)` asks before it writes, and the file is readable only by its owner; an import of 2,000 feeds in 300 folders answers within 2 seconds and fetches in the background; every change to folders or intervals tells the UI, and one that is not allowed gives `not_allowed`; the starter feeds go to the top level; `export_feeds` tells how many private feeds it left out; `restore_folder` works once, and gives `not_found` for a folder that was not removed since the start; `done_all` and its undo tell the UI once; `open_discussion` opens only the address stored at that position; a search from the UI with 1 MB of text is cut; `find_podcasts` waits at least 3 seconds between two calls and has a time limit; the capability file has no permission of the dialog or file system plugin.
+- [ ] **Step 1:** Write failing tests: each new command maps errors to one code and never returns an address or a path; a refused or cancelled dialog changes nothing; `allow_private_feed` asks with the host and port that will be contacted, also for `http://[::1]:8080/`, and never asks for a public address: `Fetcher::private_host` tells, for the host of the link itself. When a public link leads to a private address, nothing is asked and the answer is `blocked_address`; `export_feeds(true)` asks before it writes, and the file is readable only by its owner; an import of 2,000 feeds in 300 folders answers within 2 seconds and fetches in the background; every change to folders or intervals tells the UI, and one that is not allowed gives `not_allowed`; the starter feeds go to the top level; `export_feeds` tells how many private feeds it left out; `restore_folder` works once, and gives `not_found` for a folder that was not removed since the start; `done_all` and its undo tell the UI once; `open_discussion` opens only the address stored at that position; a search from the UI with 1 MB of text is cut; `find_podcasts` waits at least 3 seconds between two calls and has a time limit; the capability file has no permission of the dialog or file system plugin.
 - [ ] **Step 2:** Implement with `tauri-plugin-dialog`, called from Rust only, never on the main thread: `blocking_pick_file`, `blocking_save_file`, `blocking_show`. It brings the file system plugin with it, which stays unregistered. Texts of dialogs are under `dialogs` in the locale files, read as those of the menu are.
-- [ ] **Step 3:** After the start, call `catch_up(200)` on another thread until nothing is left, with a pause of 50 ms between calls, then tell the UI.
+- [ ] **Step 3:** After the start, call `catch_up(200)` on another thread until nothing is left, with a pause of 50 ms between calls, then tell the UI. Until then, `search` answers with `indexing`.
 - [ ] **Step 4:** Write failing tests for `missing` in `tests/articles.rs`, for what its table in `view.rs` needs from the rest:
   - An excerpt whose old full page is shown while the new one fails gives `update`, not `article`.
   - A page that loads without usable pictures gives `pictures` with `unusable`, also after the app was started again.

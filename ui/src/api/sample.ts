@@ -33,6 +33,11 @@ const topics: StarterTopic[] = [
 const fail = (code: ErrorCode) => Promise.reject(code);
 const clamp = (value: number, [min, max]: readonly [number, number]) => Math.min(max, Math.max(min, value));
 
+function webUrl(link: string): URL | null {
+  const url = URL.parse(link);
+  return url && /^https?:$/.test(url.protocol) ? url : null;
+}
+
 /** Whether an article has every word, whatever their case. */
 function matches(article: SampleArticle, query: string) {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
@@ -153,14 +158,12 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
 
   /** Whether it is new. */
   function subscribe(id: string, title: string, site = id) {
-    const isNew = removed.has(id) || !feeds.some((feed) => feed.id === id);
-    if (!feeds.some((feed) => feed.id === id)) feeds.push(sampleFeed(id, title, { site }));
-    removed.delete(id);
-    return isNew;
+    const isKnown = feeds.some((feed) => feed.id === id);
+    if (!isKnown) feeds.push(sampleFeed(id, title, { site }));
+    return removed.delete(id) || !isKnown;
   }
 
-  function addFeed(link: string) {
-    const url = URL.parse(link)!;
+  function addFeed(url: URL) {
     const id = feeds.find((feed) => feed.site === `${url.origin}/`)?.id ?? `${url.origin}/`;
     subscribe(id, url.hostname);
     announce();
@@ -181,8 +184,8 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
     if (!present().some(({ id }) => id === list.id)) throw "not_found" satisfies ErrorCode;
     return new Set([list.id]);
   }
-  const countUnread = (inside: Set<string>) =>
-    items.filter((item) => isListed(item) && !item.read && inside.has(item.feed)).length;
+  const listedIn = (inside: Set<string>) => items.filter((item) => isListed(item) && inside.has(item.feed));
+  const countUnread = (inside: Set<string>) => listedIn(inside).filter((item) => !item.read).length;
 
   return {
     home: async (cursor) => home(cursor),
@@ -218,12 +221,12 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
     },
     feeds: async () => present().map(info),
     addFeed: async (link) => {
-      const url = URL.parse(link);
-      if (!url || !/^https?:$/.test(url.protocol)) return fail("invalid_link");
+      const url = webUrl(link);
+      if (!url) return fail("invalid_link");
       if (url.hostname === "localhost") return fail("blocked_address");
       const code = url.hostname.split(".")[0]!.replaceAll("-", "_");
       if (isErrorCode(code)) return fail(code);
-      return addFeed(link);
+      return addFeed(url);
     },
     removeFeed: async (id) => {
       removed.add(id);
@@ -243,8 +246,10 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
       return changeFeed(id, { title: title || own, named: Boolean(title) });
     },
     // The dialog is always accepted.
-    allowPrivateFeed: async (link) =>
-      /^https?:$/.test(URL.parse(link)?.protocol ?? "") ? addFeed(link) : fail("invalid_link"),
+    allowPrivateFeed: async (link) => {
+      const url = webUrl(link);
+      return url ? addFeed(url) : fail("invalid_link");
+    },
     unread: async () => {
       const counts: Record<string, number> = {};
       const count = (nodes: ReturnType<typeof listFolders>) => {
@@ -258,8 +263,10 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
       const own = present().map(({ id }) => [id, countUnread(new Set([id]))]);
       return { feeds: Object.fromEntries(own), folders: counts, unchecked: 0 };
     },
-    search: async (query, cursor) =>
-      page(cursor, (item) => (item.saved || !removed.has(item.feed)) && matches(item, query)),
+    search: async (query, cursor) => ({
+      ...page(cursor, (item) => (item.saved || !removed.has(item.feed)) && matches(item, query)),
+      indexing: false,
+    }),
     findPodcasts: async (text) => {
       const wanted = text.trim().toLowerCase();
       return podcasts.filter(({ title, author }) => wanted && `${title}\n${author}`.toLowerCase().includes(wanted));
@@ -298,8 +305,7 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
       return page(cursor, (item) => isListed(item) && inside.has(item.feed));
     },
     doneAll: async (list) => {
-      const inside = feedsIn(list);
-      const done = items.filter((item) => isListed(item) && inside.has(item.feed));
+      const done = listedIn(feedsIn(list));
       done.forEach((item) => (item.done = true));
       const at = new Date().toISOString();
       doneTogether.set(at, [...(doneTogether.get(at) ?? []), ...done]);

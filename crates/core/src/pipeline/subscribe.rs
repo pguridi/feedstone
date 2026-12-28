@@ -7,10 +7,10 @@ use url::Url;
 use uuid::Uuid;
 
 use super::refresh::save_feed;
-use super::{PipelineError, feed_request, parse_feed, read_feed, successful};
+use super::{PipelineError, parse_feed, read_feed, successful};
 use crate::fetch::{Fetcher, Response};
-use crate::sources::ParsedFeed;
 use crate::sources::discover::find_feeds;
+use crate::sources::{FeedSource, ParsedFeed, Source};
 use crate::store::Store;
 
 /// How many of the feeds that a page names are tried.
@@ -18,7 +18,7 @@ const MAX_CANDIDATES: usize = 5;
 
 /// Subscribes to a feed, or to the first feed that a page names, and saves its items.
 pub async fn subscribe(link: &Url, f: &Fetcher, s: &Store) -> Result<Uuid, PipelineError> {
-    let response = Arc::new(successful(f.get(feed_request(link)).await?)?);
+    let response = Arc::new(successful(f.get(FeedSource.plan(link)).await?)?);
     let error = match parse_feed(&response).await {
         Ok(parsed) => return add_feed(link, parsed, &response, s),
         Err(error) => error,
@@ -28,7 +28,7 @@ pub async fn subscribe(link: &Url, f: &Fetcher, s: &Store) -> Result<Uuid, Pipel
     let (candidates, declared) = found.unwrap_or_default();
     let mut reason = None;
     for (n, link) in candidates.iter().take(MAX_CANDIDATES).enumerate() {
-        let fetched = match f.get(feed_request(link)).await {
+        let fetched = match f.get(FeedSource.plan(link)).await {
             Ok(response) => read_feed(response).await,
             Err(error) => Err(error.into()),
         };

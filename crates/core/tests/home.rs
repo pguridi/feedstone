@@ -4,14 +4,14 @@ mod common;
 
 use common::{TestStore, url};
 use feedstone_core::blocks::{Block, BlockKind};
-use feedstone_core::extract::metadata::{ArticleDate, Metadata, Origin, Sourced};
+use feedstone_core::extract::metadata::{ArticleDate, Origin, Sourced};
 use feedstone_core::extract::tags::clean_tags;
 use feedstone_core::home::{Cursor, Home, PAGE, Page, Reason};
 use feedstone_core::settings::{
     Background, Font, Interval, Language, Layout, ReaderSettings, ReadingLanguage, Settings, Theme,
 };
 use feedstone_core::store::{
-    ArticleSummary, FeedError, FeedInfo, FetchState, NewItem, NewPage, Saved, Store, StoreError,
+    ArticleSummary, FeedError, FetchState, NewItem, NewPage, Saved, Store, StoreError,
 };
 use jiff::civil::{Date, date};
 use jiff::{SignedDuration, Timestamp};
@@ -47,12 +47,9 @@ impl TestStore {
         let saved = self.store.save_page(
             id,
             NewPage {
-                loaded_for: entry,
-                final_url: url("https://page.example/"),
-                metadata: Metadata::default(),
-                tags: vec![],
                 blocks,
                 text,
+                ..common::page(entry)
             },
         );
         saved.unwrap();
@@ -88,11 +85,6 @@ impl TestStore {
 
     fn done(&self, id: Uuid) {
         self.store.set_done(id, true).unwrap();
-    }
-
-    fn info(&self, feed: Uuid) -> FeedInfo {
-        let infos = self.store.feed_infos().unwrap();
-        infos.into_iter().find(|one| one.feed.id == feed).unwrap()
     }
 }
 
@@ -640,12 +632,11 @@ fn an_article_is_an_excerpt_only_while_it_shows_one() {
         let saved = t.store.save_page(
             id,
             NewPage {
-                loaded_for: version,
-                final_url: url("https://page.example/"),
                 metadata: page.metadata,
                 tags: page.tags,
                 blocks: page.blocks,
                 text: page.text,
+                ..common::page(version)
             },
         );
         saved.unwrap();

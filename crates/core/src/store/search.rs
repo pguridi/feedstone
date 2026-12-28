@@ -1,9 +1,9 @@
 //! The search index and its queries.
 
-use rusqlite::Transaction;
+use rusqlite::{Connection, Transaction};
 use uuid::Uuid;
 
-use super::{Store, StoreError};
+use super::{Store, StoreError, merge};
 use crate::home::{Cursor, Page};
 use crate::search::Query;
 
@@ -15,12 +15,18 @@ impl Store {
 
     /// Does a part of the work that an older version of the app left: merges up to `limit` articles,
     /// or indexes them when all are merged. True while work is left.
-    pub fn catch_up(&self, _limit: u32) -> Result<bool, StoreError> {
-        Ok(false)
+    pub fn catch_up(&self, limit: u32) -> Result<bool, StoreError> {
+        let mut conn = self.conn();
+        Ok(merge::backlog(&mut conn, limit)? || backlog(&mut conn, limit)?)
     }
 }
 
-/// Indexes an article as it is shown now. For one that is no lead, removes it from the index.
+/// Indexes up to `limit` articles that are not in the index. True while more are left.
+fn backlog(_conn: &mut Connection, _limit: u32) -> Result<bool, StoreError> {
+    Ok(false)
+}
+
+/// Indexes an article as it is shown now: see `articles::read`. For one that is no lead, removes it from the index.
 pub(super) fn index(_tx: &Transaction, _article: Uuid) -> Result<(), StoreError> {
     Ok(())
 }

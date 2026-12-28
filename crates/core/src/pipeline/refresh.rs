@@ -10,12 +10,12 @@ use tokio::sync::Mutex;
 use url::Url;
 use uuid::Uuid;
 
-use super::{Pace, PipelineError, blocking, feed_request, read_feed, subscribe};
+use super::{Pace, PipelineError, blocking, read_feed, subscribe};
 use crate::blocks::plain_text;
 use crate::extract::metadata::{same_site, web_link};
 use crate::extract::tags::clean_tags;
 use crate::fetch::{FetchError, Fetcher, Request, Response};
-use crate::sources::{ParsedFeed, Sources};
+use crate::sources::{FeedSource, ParsedFeed, Source, Sources};
 use crate::store::{FeedError, FetchState, NewItem, Saved, Store, StoreError};
 
 /// Between two fetches of a feed that works, and after its first failure.
@@ -109,6 +109,11 @@ impl Refresher {
         self.last.try_lock().ok()
     }
 
+    /// Waits for the refresh that runs, and keeps others from starting while the result lives.
+    pub async fn wait(&self) -> impl Drop + '_ {
+        self.last.lock().await
+    }
+
     /// Subscribes to the feed behind a link. `allowed` is the host and port on a private network that
     /// the user confirmed for it. For now nothing makes use of it, so such a feed is still refused.
     pub async fn subscribe(
@@ -136,7 +141,7 @@ pub async fn refresh(feed: Uuid, f: &Fetcher, s: &Store) -> Result<Refresh, Pipe
     let request = Request {
         etag: state.etag.clone(),
         last_modified: state.last_modified.clone(),
-        ..feed_request(&link)
+        ..FeedSource.plan(&link)
     };
     let answer = f.get(request).await.map_err(PipelineError::from);
     let asked = answer.as_ref().ok().and_then(|answer| answer.retry_after);

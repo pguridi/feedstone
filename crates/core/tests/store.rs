@@ -18,13 +18,6 @@ use jiff::{SignedDuration, Timestamp};
 use uuid::Uuid;
 
 impl TestStore {
-    fn created(&self, item: NewItem) -> Uuid {
-        match self.store.save_item(item).unwrap() {
-            Saved::Created(id) => id,
-            other => panic!("expected a new article, got {other:?}"),
-        }
-    }
-
     fn article(&self, id: Uuid) -> Article {
         self.store.article(id).unwrap().unwrap()
     }
@@ -48,12 +41,11 @@ impl TestStore {
             .save_page(
                 id,
                 NewPage {
-                    loaded_for: version,
-                    final_url: url("https://page.example/"),
                     metadata,
                     tags: tags(page_tags),
                     blocks,
                     text,
+                    ..common::page(version)
                 },
             )
             .unwrap();
@@ -356,12 +348,9 @@ fn saving_pages_never_changes_which_tags_are_site_wide() {
             .save_page(
                 id,
                 NewPage {
-                    loaded_for: version,
-                    final_url: url("https://page.example/"),
                     metadata,
                     tags: page_tags,
-                    blocks: vec![],
-                    text: String::new(),
+                    ..common::page(version)
                 },
             )
             .unwrap();
@@ -1647,17 +1636,7 @@ fn unknown_ids_are_not_found() {
     let state = FetchState::default();
     for result in [
         t.store.mark_read(id),
-        t.store.save_page(
-            id,
-            NewPage {
-                loaded_for: version,
-                final_url: url("https://page.example/"),
-                metadata: Metadata::default(),
-                tags: vec![],
-                blocks: vec![],
-                text: String::new(),
-            },
-        ),
+        t.store.save_page(id, common::page(version)),
         t.store.save_item(item(id, "a")).map(|_| ()),
         t.store.fetch_state(id).map(|_| ()),
         t.store.set_fetch_state(id, &state),

@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use super::{Id, Store, StoreError};
 
-/// Articles that are neither read nor done.
+/// Articles that are neither read nor done, and were news when they arrived.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Unread {
     /// For each feed that the user is subscribed to.
@@ -26,7 +26,8 @@ impl Store {
                  FROM item
                  LEFT JOIN item_state ON item_state.article_id = item.article_id
                      AND item_state.deleted_at IS NULL
-                 WHERE item.feed_id = subscription.feed_id AND read_at IS NULL AND done_at IS NULL
+                 WHERE item.feed_id = subscription.feed_id
+                     AND read_at IS NULL AND done_at IS NULL AND NOT ifnull(is_old, 0)
              )
              FROM subscription
              WHERE deleted_at IS NULL",

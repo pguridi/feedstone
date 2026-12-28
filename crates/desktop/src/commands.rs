@@ -11,7 +11,7 @@ use tauri::{AppHandle, Runtime, State};
 use crate::{
     api::{
         ArticleView, DoneAll, ErrorCode, ExportReport, FeedInfo, Home, ImportReport, ListId, Page,
-        Podcast, StarterTopic, TreeNode, Unread, UpdateError, UpdateInfo,
+        Podcast, SearchPage, StarterTopic, TreeNode, Unread, UpdateError, UpdateInfo,
     },
     backend::{backend, local_day, parse_id},
     menu,
@@ -167,7 +167,7 @@ fn not_yet<T>(_arguments: impl Sized) -> Answer<T> {
 }
 
 #[tauri::command(async)]
-pub fn search(query: String, cursor: Option<String>) -> Answer<Page> {
+pub fn search(query: String, cursor: Option<String>) -> Answer<SearchPage> {
     not_yet((query, cursor))
 }
 

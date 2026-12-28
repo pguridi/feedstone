@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use feedstone_core::blocks::{Block, BlockKind, Inline, plain_text};
 use feedstone_core::extract::metadata::{Metadata, Origin, Sourced};
-use feedstone_core::store::{NewItem, Store};
+use feedstone_core::store::{FeedInfo, FeedVersion, NewItem, NewPage, Saved, Store};
 use rusqlite::Connection;
 use url::Url;
 use uuid::Uuid;
@@ -29,6 +29,20 @@ impl TestStore {
         Store::open(&self.folder.join("test.db")).unwrap()
     }
 
+    #[allow(dead_code, reason = "not every test uses it")]
+    pub fn created(&self, item: NewItem) -> Uuid {
+        match self.store.save_item(item).unwrap() {
+            Saved::Created(id) => id,
+            other => panic!("expected a new article, got {other:?}"),
+        }
+    }
+
+    #[allow(dead_code, reason = "not every test uses it")]
+    pub fn info(&self, feed: Uuid) -> FeedInfo {
+        let infos = self.store.feed_infos().unwrap();
+        infos.into_iter().find(|one| one.feed.id == feed).unwrap()
+    }
+
     /// The database itself, to make what the app does not, such as damage.
     pub fn sql(&self) -> Connection {
         Connection::open(self.folder.join("test.db")).unwrap()
@@ -42,6 +56,19 @@ impl TestStore {
     pub fn feed(&self, name: &str) -> Uuid {
         let link = url(&format!("https://{name}.example/feed"));
         self.store.add_feed(&link, name, None).unwrap()
+    }
+}
+
+/// The page of an article without anything in it.
+#[allow(dead_code, reason = "not every test uses it")]
+pub fn page(loaded_for: FeedVersion) -> NewPage {
+    NewPage {
+        loaded_for,
+        final_url: url("https://page.example/"),
+        metadata: Metadata::default(),
+        tags: vec![],
+        blocks: vec![],
+        text: String::new(),
     }
 }
 

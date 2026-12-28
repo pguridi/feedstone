@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use rusqlite::types::{Assign, FromSql, FromSqlResult, ToSql, ValueRef};
-use rusqlite::{Connection, OptionalExtension, Params, Row, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OptionalExtension, Params, Row, Transaction, TransactionBehavior, params,
+};
 use url::Url;
 use uuid::Uuid;
 
@@ -143,34 +145,19 @@ impl Store {
             ],
             |row| row.get(0),
         )?;
-        let now = Time(Timestamp::now());
-        let starts = tx.execute(
-            "INSERT INTO subscription (id, feed_id, updated_at, added_at, device_id)
-             VALUES (?1, ?2, ?3, ?3, (SELECT id FROM device))
-             ON CONFLICT (feed_id) DO UPDATE SET
-                 updated_at = excluded.updated_at,
-                 added_at = excluded.added_at,
-                 device_id = excluded.device_id,
-                 deleted_at = NULL,
-                 important = 0,
-                 private = NULL,
-                 full_page = 0,
-                 name = NULL,
-                 check_interval = NULL
-             WHERE deleted_at IS NOT NULL",
-            params![Id(Uuid::now_v7()), feed, now],
-        )?;
-        if starts > 0 {
-            tx.execute("DELETE FROM allowed_host WHERE feed_id = ?1", [&feed])?;
-            tx.execute(
-                "UPDATE folder_feed SET
-                     deleted_at = ?2, updated_at = ?2, device_id = (SELECT id FROM device)
-                 WHERE feed_id = ?1 AND deleted_at IS NULL",
-                params![feed, now],
-            )?;
-        }
+        start_subscription(&tx, feed.0)?;
         tx.commit()?;
         Ok(feed.0)
+    }
+
+    /// Gives a feed its first title and site, when it was added without a title. Later ones change
+    /// neither.
+    pub fn fill_feed(&self, id: Uuid, title: &str, site: Option<&Url>) -> Result<(), StoreError> {
+        self.conn().execute(
+            "UPDATE feed SET title = ?2, site = ?3 WHERE id = ?1 AND title = '' AND ?2 <> ''",
+            params![Id(id), title, site.map(Url::as_str)],
+        )?;
+        Ok(())
     }
 
     /// Unsubscribes from a feed. Its articles leave Home, and the saved ones stay in the saved
@@ -244,10 +231,17 @@ impl Store {
 
     /// Stores what a feed says about the pages of its articles: see `ParsedFeed::no_pages`.
     pub fn set_no_pages(&self, id: Uuid, no_pages: bool) -> Result<(), StoreError> {
-        self.change_subscription(
-            "UPDATE feed SET no_pages = ?2 WHERE id = ?1",
-            params![Id(id), no_pages],
-        )
+        let conn = self.conn();
+        let stored: Option<bool> = conn
+            .prepare_cached("SELECT no_pages FROM feed WHERE id = ?1")?
+            .query_row([Id(id)], |row| row.get(0))
+            .optional()?;
+        // It is asked after each fetch, and nearly never changes.
+        if stored.ok_or(StoreError::NotFound)? != no_pages {
+            let sql = "UPDATE feed SET no_pages = ?2 WHERE id = ?1";
+            conn.execute(sql, params![Id(id), no_pages])?;
+        }
+        Ok(())
     }
 
     /// Lets a feed reach one host and port on a private network, in place of the one before. Only
@@ -284,7 +278,7 @@ impl Store {
         options.optional()?.ok_or(StoreError::NotFound)
     }
 
-    /// Runs an update of one subscription or feed, which must exist.
+    /// Runs an update of one subscription, which must exist.
     pub(super) fn change_subscription(
         &self,
         sql: &str,
@@ -388,6 +382,38 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+}
+
+/// Subscribes to a stored feed. One that was removed starts anew, without its places and what was
+/// chosen for it. One that is present stays as it is, and the answer is false.
+pub(super) fn start_subscription(tx: &Transaction, feed: Uuid) -> rusqlite::Result<bool> {
+    let now = Time(Timestamp::now());
+    let starts = tx.execute(
+        "INSERT INTO subscription (id, feed_id, updated_at, added_at, device_id)
+         VALUES (?1, ?2, ?3, ?3, (SELECT id FROM device))
+         ON CONFLICT (feed_id) DO UPDATE SET
+             updated_at = excluded.updated_at,
+             added_at = excluded.added_at,
+             device_id = excluded.device_id,
+             deleted_at = NULL,
+             important = 0,
+             private = NULL,
+             full_page = 0,
+             name = NULL,
+             check_interval = NULL
+         WHERE deleted_at IS NOT NULL",
+        params![Id(Uuid::now_v7()), Id(feed), now],
+    )?;
+    if starts > 0 {
+        tx.execute("DELETE FROM allowed_host WHERE feed_id = ?1", [Id(feed)])?;
+        tx.execute(
+            "UPDATE folder_feed SET
+                 deleted_at = ?2, updated_at = ?2, device_id = (SELECT id FROM device)
+             WHERE feed_id = ?1 AND deleted_at IS NULL",
+            params![Id(feed), now],
+        )?;
+    }
+    Ok(starts > 0)
 }
 
 /// Never more of the address than its host, because the rest may hold a token.

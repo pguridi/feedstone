@@ -8,6 +8,12 @@ next: string | null, canShowMore: boolean, };
 
 export type Page = { items: Array<Card>, next: string | null, };
 
+export type SearchPage = { items: Array<Card>, next: string | null, 
+/**
+ * Whether articles from before are still being indexed, so that some may be missing.
+ */
+indexing: boolean, };
+
 export type Card = { id: string, title: string, site: string, author: string | null, date: string, tags: Array<string>, read: boolean, saved: boolean, reason: Reason | null, 
 /**
  * The IDs of the feeds that have it.

@@ -14,10 +14,9 @@ use std::sync::Arc;
 
 use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::task::{block_in_place, spawn_blocking};
-use url::Url;
 
 use crate::extract::ExtractError;
-use crate::fetch::{FetchError, Request, Response};
+use crate::fetch::{FetchError, Response};
 use crate::sources::{FeedSource, ParsedFeed, Source, SourceError};
 use crate::store::{FeedError, StoreError};
 
@@ -95,10 +94,6 @@ fn blocking<T>(work: impl FnOnce() -> T) -> T {
         RuntimeFlavor::MultiThread => block_in_place(work),
         _ => work(),
     }
-}
-
-fn feed_request(link: &Url) -> Request {
-    FeedSource.plan(link)
 }
 
 fn successful(response: Response) -> Result<Response, FetchError> {

@@ -3,9 +3,12 @@
 use jiff::Timestamp;
 use rusqlite::params;
 use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef};
+use serde::Deserialize;
+use serde::de::IntoDeserializer;
+use serde::de::value::{Error as ValueError, StrDeserializer};
 use uuid::Uuid;
 
-use super::{Id, Store, StoreError, Time};
+use super::{Id, Store, StoreError, Time, to_sql_error};
 use crate::settings::Interval;
 
 impl Store {
@@ -24,32 +27,17 @@ impl Store {
     }
 }
 
+/// As the text that serde gives it, which the settings have too.
 impl ToSql for Interval {
     fn to_sql(&self, to: Assign) -> rusqlite::Result<()> {
-        let name = match self {
-            Interval::Automatic => "automatic",
-            Interval::M15 => "m15",
-            Interval::M30 => "m30",
-            Interval::H1 => "h1",
-            Interval::H3 => "h3",
-            Interval::H12 => "h12",
-            Interval::H24 => "h24",
-        };
-        name.to_sql(to)
+        let name = serde_json::to_value(self).map_err(to_sql_error)?;
+        name.as_str().to_sql(to)
     }
 }
 
 impl FromSql for Interval {
     fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
-        Ok(match value.as_str()? {
-            "automatic" => Interval::Automatic,
-            "m15" => Interval::M15,
-            "m30" => Interval::M30,
-            "h1" => Interval::H1,
-            "h3" => Interval::H3,
-            "h12" => Interval::H12,
-            "h24" => Interval::H24,
-            _ => return Err(FromSqlError::InvalidType),
-        })
+        let name: StrDeserializer<ValueError> = value.as_str()?.into_deserializer();
+        Interval::deserialize(name).map_err(|_| FromSqlError::InvalidType)
     }
 }

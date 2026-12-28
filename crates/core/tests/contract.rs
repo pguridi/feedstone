@@ -18,8 +18,8 @@ use feedstone_core::sources::{
     CONTRACT_VERSION, ParsedFeed, Resolution, Source, SourceError, Sources, looks_private,
 };
 use feedstone_core::store::{
-    Added, ArticleSource, FeedInfo, FeedOptions, FetchState, ListId, NewFeed, Node, Outline, Saved,
-    Store, StoreError,
+    Added, ArticleSource, FeedOptions, FetchState, ListId, NewFeed, Node, Outline, Saved, Store,
+    StoreError,
 };
 use jiff::civil::date;
 use jiff::{SignedDuration, Timestamp};
@@ -30,11 +30,6 @@ use wiremock::matchers::path;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 impl TestStore {
-    fn info(&self, feed: Uuid) -> FeedInfo {
-        let infos = self.store.feed_infos().unwrap();
-        infos.into_iter().find(|one| one.feed.id == feed).unwrap()
-    }
-
     fn options(&self, feed: Uuid) -> FeedOptions {
         self.store.feed_options(feed).unwrap()
     }
@@ -89,9 +84,11 @@ const VERSION_7: [&str; 7] = [
     include_str!("../src/store/sql/007_missing_pictures.sql"),
 ];
 
-/// Opens a database of version 7 that has the same data as `t`.
-fn from_version_7(t: &TestStore) -> Store {
-    let path = t.folder.join("old.db");
+/// Opens a database of version 7 that has the same data as `t`, in a folder inside its folder.
+fn from_version_7(t: &TestStore) -> TestStore {
+    let folder = t.folder.join("old");
+    fs::create_dir(&folder).unwrap();
+    let path = folder.join("test.db");
     let old = Connection::open(&path).unwrap();
     for migration in VERSION_7 {
         old.execute_batch(migration).unwrap();
@@ -113,7 +110,8 @@ fn from_version_7(t: &TestStore) -> Store {
         old.execute(&copy, []).unwrap();
     }
     drop(old);
-    Store::open(&path).unwrap()
+    let store = Store::open(&path).unwrap();
+    TestStore { folder, store }
 }
 
 #[test]
@@ -125,13 +123,7 @@ fn a_version_7_database_keeps_everything() {
     });
     t.store.set_feed_important(feeds[0], true).unwrap();
     let articles: Vec<_> = (0..30)
-        .map(|n| {
-            let saved = t.store.save_item(item(feeds[n % 3], &format!("a{n}")));
-            let Saved::Created(id) = saved.unwrap() else {
-                panic!("it is new");
-            };
-            id
-        })
+        .map(|n| t.created(item(feeds[n % 3], &format!("a{n}"))))
         .collect();
     t.store.mark_read(articles[0]).unwrap();
     t.store.set_done(articles[3], true).unwrap();
@@ -161,18 +153,10 @@ fn a_version_7_database_keeps_everything() {
     };
     let before = all(&t.store);
     assert_eq!(before.2.priority.len(), 9);
-    let store = from_version_7(&t);
-    assert_eq!(all(&store), before);
+    let moved = from_version_7(&t);
+    assert_eq!(all(&moved.store), before);
 
     // Each feed has one place, by name, the removed one too.
-    let moved = TestStore {
-        folder: t.folder.join("moved"),
-        store,
-    };
-    fs::create_dir(&moved.folder).unwrap();
-    fs::copy(t.folder.join("old.db"), moved.folder.join("test.db")).unwrap();
-    let wal = t.folder.join("old.db-wal");
-    fs::copy(wal, moved.folder.join("test.db-wal")).unwrap();
     assert_eq!(moved.places(), [feeds[1], feeds[2], feeds[0]]);
     assert_eq!(moved.added_at(feeds[0]), None);
     moved.store.restore_feed(feeds[2]).unwrap();
@@ -249,6 +233,26 @@ fn the_moment_a_feed_was_added_is_kept() {
     t.store.remove_feed(feed).unwrap();
     t.feed("a");
     assert!(t.added_at(feed).unwrap() > first);
+}
+
+#[test]
+fn a_feed_takes_its_title_and_site_once() {
+    let t = TestStore::new();
+    let link = url("https://a.example/feed");
+    let feed = t.store.add_feed(&link, "", None).unwrap();
+    t.store.set_feed_name(feed, Some("Mine")).unwrap();
+    let site = url("https://site.example/");
+    let shown = || (t.info(feed).own_title, t.info(feed).site);
+    t.store.fill_feed(feed, "First", Some(&site)).unwrap();
+    assert_eq!(shown(), ("First".into(), Some(site.clone())));
+    let other = url("https://other.example/");
+    t.store.fill_feed(feed, "Second", Some(&other)).unwrap();
+    assert_eq!(shown(), ("First".into(), Some(site)));
+    assert_eq!(t.info(feed).title, "Mine");
+    // One that was removed in the meantime stays removed.
+    t.store.remove_feed(feed).unwrap();
+    t.store.fill_feed(feed, "Third", None).unwrap();
+    assert!(t.store.feeds().unwrap().is_empty());
 }
 
 fn chosen() -> FeedOptions {
@@ -504,9 +508,7 @@ fn new_points_are_stored_without_a_change_of_the_article() {
 fn an_article_and_its_card_tell_about_its_feed() {
     let t = TestStore::new();
     let feed = t.feed("a");
-    let Saved::Created(id) = t.store.save_item(item(feed, "one")).unwrap() else {
-        panic!("it is new");
-    };
+    let id = t.created(item(feed, "one"));
     assert_eq!(t.store.latest(1).unwrap()[0].feeds, [feed]);
     let flags = || {
         let article = t.store.article(id).unwrap().unwrap();
@@ -525,18 +527,23 @@ fn an_article_and_its_card_tell_about_its_feed() {
 fn unread_articles_are_counted_for_each_feed() {
     let t = TestStore::new();
     let (a, b, removed) = (t.feed("a"), t.feed("b"), t.feed("c"));
-    let save = |feed, key: &str| match t.store.save_item(item(feed, key)).unwrap() {
-        Saved::Created(id) => id,
-        other => panic!("{other:?}"),
-    };
+    let save = |feed, key: &str| t.created(item(feed, key));
     let articles = ["1", "2", "3", "4"].map(|key| save(a, key));
     save(removed, "5");
     t.store.mark_read(articles[0]).unwrap();
     t.store.set_done(articles[1], true).unwrap();
     t.store.set_saved(articles[2], true).unwrap();
     t.store.remove_feed(removed).unwrap();
+    // The last one was old when it arrived.
+    t.sql()
+        .execute(
+            "INSERT INTO item_state (id, article_id, is_old, updated_at, device_id)
+             VALUES (?1, ?1, 1, '', x'01')",
+            [articles[3].as_bytes()],
+        )
+        .unwrap();
     let unread = t.store.unread().unwrap();
-    assert_eq!(unread.feeds, [(a, 2), (b, 0)].into());
+    assert_eq!(unread.feeds, [(a, 1), (b, 0)].into());
     assert_eq!((unread.folders.len(), unread.unchecked), (0, 0));
 }
 
@@ -829,6 +836,9 @@ async fn a_refresher_fetches_what_is_due() {
 
     let turn = refresher.try_start();
     assert!(turn.is_some() && refresher.try_start().is_none());
+    drop(turn);
+    let turn = refresher.wait().await;
+    assert!(refresher.try_start().is_none());
     drop(turn);
     let link = url(&server.uri()).join("/a").unwrap();
     assert_eq!(refresher.subscribe(&link, None).await.unwrap(), due);

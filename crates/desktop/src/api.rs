@@ -34,6 +34,16 @@ pub struct Page {
     pub next: Option<String>,
 }
 
+/// Like `Page`, for a search.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct SearchPage {
+    pub items: Vec<Card>,
+    pub next: Option<String>,
+    /// Whether articles from before are still being indexed, so that some may be missing.
+    pub indexing: bool,
+}
+
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(TS))]
 pub struct Card {
@@ -391,6 +401,7 @@ mod tests {
         let types = [
             Home::decl(&config),
             Page::decl(&config),
+            SearchPage::decl(&config),
             Card::decl(&config),
             Reason::decl(&config),
             ArticleView::decl(&config),
