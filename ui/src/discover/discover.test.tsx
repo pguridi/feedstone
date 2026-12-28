@@ -299,7 +299,7 @@ test("the latest articles open below the feed, as plain text, and say who was as
   await user.click(button);
   expect(button).toHaveAttribute("aria-expanded", "true");
   expect(await within(row("Tide Tables")).findByText("<b>Not</b> bold")).toBeVisible();
-  expect(within(row("Tide Tables")).getByRole("status")).toHaveTextContent("feedstone asked tide-tables.example for these. Nothing was stored.");
+  expect(within(row("Tide Tables")).getByRole("status")).toHaveTextContent("feedstone asked the feed of tide-tables.example for these. Nothing was stored.");
   expect(row("Tide Tables").querySelector("a, b")).toBeNull();
   await user.click(button);
   expect(within(row("Tide Tables")).queryByText("<b>Not</b> bold")).toBeNull();
@@ -310,7 +310,7 @@ test("a look that arrives after it was closed stays closed, and is not asked for
   const lookAtCatalogue = vi.fn(() => answer.promise);
   const { user } = await showAll({ lookAtCatalogue });
   await user.click(inRow("Tide Tables", "Latest articles"));
-  expect(within(row("Tide Tables")).getByRole("status")).toHaveTextContent("Asking tide-tables.example");
+  expect(within(row("Tide Tables")).getByRole("status")).toHaveTextContent("Asking the feed of tide-tables.example");
   await user.click(inRow("Tide Tables", "Latest articles"));
   await act(async () => answer.resolve([{ title: "It came late", published: null }]));
   expect(screen.queryByText("It came late")).toBeNull();
@@ -394,7 +394,7 @@ test("a look that failed says so in its place, and trying again keeps the focus 
   let fails = true;
   const { user } = await showAll({ lookAtCatalogue: (id) => (fails ? Promise.reject("timeout") : base.lookAtCatalogue(id)) }, base);
   await user.click(inRow("Tide Tables", "Latest articles"));
-  expect(await within(row("Tide Tables")).findByRole("alert")).toHaveTextContent("tide-tables.example did not answer as expected.");
+  expect(await within(row("Tide Tables")).findByRole("alert")).toHaveTextContent("No answer came from the feed of tide-tables.example in time.");
   await user.click(inRow("Tide Tables", "Try again"));
   expect(await screen.findByText("It failed again.")).toBeVisible();
   expect(inRow("Tide Tables", "Try again")).toHaveFocus();
@@ -402,6 +402,35 @@ test("a look that failed says so in its place, and trying again keeps the focus 
   await user.click(inRow("Tide Tables", "Try again"));
   expect(await screen.findByText("Where to begin")).toBeVisible();
   expect(inRow("Tide Tables", "Latest articles")).toHaveFocus();
+});
+
+test.each([
+  ["network", "could not be reached. Check your internet connection"],
+  // It may have waited only for its turn.
+  ["timeout", "in time. Try again later."],
+  // Also when the host asked for a pause, and nobody asked it now.
+  ["refused", "does not let feedstone in right now"],
+  ["server", "has a problem of its own"],
+  ["not_found", "did not answer as expected"],
+  ["gone", "did not answer as expected"],
+  ["not_a_feed", "did not answer as expected"],
+  ["blocked_address", "did not answer as expected"],
+  ["storage", null],
+  ["unknown", null],
+  [new Error("no code"), null],
+])("a look that fails with %s blames the site only for what it did", async (error, text) => {
+  const { user } = await showAll({ lookAtCatalogue: () => Promise.reject(error) });
+  await user.click(inRow("Tide Tables", "Latest articles"));
+  const alert = await within(row("Tide Tables")).findByRole("alert");
+  if (text) expect(alert).toHaveTextContent(`feed of tide-tables.example ${text}`);
+  else expect(alert).toHaveTextContent(/^The latest articles could not be loaded/);
+});
+
+test("a feed without articles says so, and that it was asked", async () => {
+  const { user } = await showAll({ lookAtCatalogue: async () => [] });
+  await user.click(inRow("Tide Tables", "Latest articles"));
+  await waitFor(() => expect(within(row("Tide Tables")).getByRole("status"))
+    .toHaveTextContent("feedstone asked the feed of tide-tables.example. It has no articles right now."));
 });
 
 test("a long list shows 50 feeds, and more with a button that hands on the focus", async () => {

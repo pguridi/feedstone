@@ -9,7 +9,7 @@ use feedstone_core::{
     fetch::FetchError,
     home::InvalidCursor,
     opml::OpmlError,
-    pipeline::PipelineError,
+    pipeline::{self, PipelineError},
     settings::{Interval, ReadingLanguage},
     store::{FeedError, StoreError},
 };
@@ -315,11 +315,21 @@ pub struct Suggestion {
 }
 
 /// An article that a feed has now, as plain text and without its link.
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[cfg_attr(test, derive(TS))]
 pub struct LookEntry {
+    /// Its first words when it has no title. Empty when it has neither.
     pub title: String,
     pub published: Option<String>,
+}
+
+impl From<pipeline::LookEntry> for LookEntry {
+    fn from(entry: pipeline::LookEntry) -> Self {
+        LookEntry {
+            title: entry.title,
+            published: entry.published.map(|at| at.to_string()),
+        }
+    }
 }
 
 /// How many articles are unread, by the ID of the feed or folder.

@@ -197,3 +197,16 @@ fn a_private_feed_with_a_token_never_reaches_the_answer() {
         assert!(!text.contains(secret), "{secret}");
     }
 }
+
+#[test]
+fn a_look_asks_only_a_feed_of_the_catalogue_and_stores_nothing() {
+    let setup = Setup::offline();
+    for id in ["", "LWN", "https://lwn.net/", "' OR 1"] {
+        let answer = setup.call("look_at_catalogue", json!({ "id": id }));
+        assert_eq!(answer, Err(json!("not_found")), "{id}");
+    }
+    let answer = setup.call("look_at_catalogue", json!({ "id": "lwn" }));
+    assert_eq!(answer, Err(json!("timeout")));
+    assert_eq!(setup.call("feeds", json!({})), Ok(json!([])));
+    assert_eq!(setup.changes(), 0);
+}

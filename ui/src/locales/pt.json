@@ -472,10 +472,17 @@
     "follow_named": "Seguir {{title}}",
     "unfollow_named": "Deixar de seguir {{title}}",
     "latest": "Últimos artigos",
-    "asking": "Consultando {{host}}",
-    "asked": "O feedstone pediu estes artigos a {{host}}. Nada foi salvo.",
-    "asked_none": "O feedstone consultou {{host}}. Ainda não há artigos.",
-    "look_failed": "{{host}} não respondeu como esperado.",
+    "asking": "Consultando a fonte de {{host}}",
+    "asked": "O feedstone pediu estes artigos à fonte de {{host}}. Nada foi salvo.",
+    "asked_none": "O feedstone consultou a fonte de {{host}}. No momento ela não tem artigos.",
+    "look_errors": {
+      "network": "Não foi possível acessar a fonte de {{host}}. Verifique sua conexão com a internet e tente de novo.",
+      "timeout": "Nenhuma resposta da fonte de {{host}} chegou a tempo. Tente de novo mais tarde.",
+      "refused": "A fonte de {{host}} não deixa o feedstone entrar neste momento. Tente de novo mais tarde.",
+      "server": "A fonte de {{host}} está com um problema próprio. Tente de novo mais tarde.",
+      "unexpected": "A fonte de {{host}} não respondeu como esperado.",
+      "own": "Não foi possível carregar os últimos artigos. Tente de novo, ou encerre o feedstone e abra outra vez."
+    },
     "none": "Nenhuma fonte foi encontrada. Tente outra palavra.",
     "more_in_other_languages": "Há mais em outros idiomas.",
     "rhythm": {

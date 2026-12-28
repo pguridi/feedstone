@@ -459,10 +459,17 @@
     "follow_named": "Follow {{title}}",
     "unfollow_named": "Stop following {{title}}",
     "latest": "Latest articles",
-    "asking": "Asking {{host}}",
-    "asked": "feedstone asked {{host}} for these. Nothing was stored.",
-    "asked_none": "feedstone asked {{host}}. There are no articles yet.",
-    "look_failed": "{{host}} did not answer as expected.",
+    "asking": "Asking the feed of {{host}}",
+    "asked": "feedstone asked the feed of {{host}} for these. Nothing was stored.",
+    "asked_none": "feedstone asked the feed of {{host}}. It has no articles right now.",
+    "look_errors": {
+      "network": "The feed of {{host}} could not be reached. Check your internet connection, then try again.",
+      "timeout": "No answer came from the feed of {{host}} in time. Try again later.",
+      "refused": "The feed of {{host}} does not let feedstone in right now. Try again later.",
+      "server": "The feed of {{host}} has a problem of its own. Try again later.",
+      "unexpected": "The feed of {{host}} did not answer as expected.",
+      "own": "The latest articles could not be loaded. Try again, or quit feedstone and open it again."
+    },
     "none": "No feed was found. Try another word.",
     "more_in_other_languages": "There are more in other languages.",
     "rhythm": {
