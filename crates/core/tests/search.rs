@@ -636,17 +636,16 @@ fn a_damaged_index_stops_no_saving_and_is_made_again() {
 #[test]
 fn a_damaged_index_stops_neither_a_search_nor_the_backlog() {
     for damage in DAMAGE {
-        let (t, _, store) = damaged(damage);
+        let (_t, _, store) = damaged(damage);
         let found = search(&store, "common").items.len();
         // Without its lists of rows the index looks whole, only empty. Nothing can tell.
         assert!(found == 30 || found == 0, "{damage}: {found}");
 
-        let (t2, feed, store) = damaged(damage);
+        let (t, feed, store) = damaged(damage);
         store.set_feed_name(feed, Some("Renamed")).unwrap();
         while store.catch_up(10).unwrap() {}
-        assert_eq!(t2.waiting(), 0);
+        assert_eq!(t.waiting(), 0);
         assert_eq!(search(&store, "renamed common").items.len(), 30, "{damage}");
-        drop(t);
     }
 }
 
@@ -656,13 +655,9 @@ fn destroy(t: &TestStore, table: &str) {
     let number = |query: &str| -> i64 { sql.query_row(query, [], |row| row.get(0)).unwrap() };
     number("PRAGMA wal_checkpoint(TRUNCATE)");
     let size = number("PRAGMA page_size");
-    let page: i64 = sql
-        .query_row(
-            "SELECT rootpage FROM sqlite_schema WHERE name = ?1",
-            [table],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let page = number(&format!(
+        "SELECT rootpage FROM sqlite_schema WHERE name = '{table}'"
+    ));
     let mut file = OpenOptions::new()
         .write(true)
         .open(t.folder.join("test.db"))

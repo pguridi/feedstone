@@ -104,8 +104,7 @@ pub fn fold(text: &str) -> String {
             folded[start..].make_ascii_lowercase();
         } else {
             // Before the accents, which may stand behind one of them.
-            let shown: String = word.chars().filter(|c| !is_hidden(*c)).collect();
-            for c in tags::key(&shown).chars() {
+            for c in tags::key(&word.replace(is_hidden, "")).chars() {
                 match plain_letters(c) {
                     Some(letters) => folded.push_str(letters),
                     None => folded.push(plain_sign(c)),

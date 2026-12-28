@@ -27,7 +27,7 @@ use crate::search::{Query, fold_fields, index_text};
 
 /// How long one search may compare articles.
 const MAX_TIME: Duration = Duration::from_secs(2);
-/// How long one step of the backlog may take, as nothing else can use the main connection meanwhile.
+/// How long one step of the backlog may index, as nothing else can use the main connection meanwhile.
 const MAX_STEP: Duration = Duration::from_millis(50);
 
 /// The connection for searches, which run one at a time. A new one ends the one before.
@@ -88,11 +88,7 @@ impl Store {
         let is_newest = || *self.searches.newest() == number;
         let mut page = find(&mut conn, query, cursor, end, &is_newest);
         if page.as_ref().is_err_and(is_index_damaged) {
-            let mut main = self.conn();
-            let tx = main.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            empty(&tx)?;
-            tx.commit()?;
-            drop(main);
+            self.empty_index()?;
             page = find(&mut conn, query, cursor, end, &is_newest);
         }
         match page {
@@ -105,10 +101,19 @@ impl Store {
         }
     }
 
+    /// For a search, whose own connection cannot write.
+    fn empty_index(&self) -> Result<(), StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        empty(&tx)?;
+        Ok(tx.commit()?)
+    }
+
     /// Does a part of the work that waits: merges up to `limit` articles that an older version of the
     /// app left, or indexes them, and those of renamed feeds, when all are merged. True while work is
-    /// left. To be called at the start, and after a feed was added or renamed. Indexing also ends
-    /// after about 50 ms, with at least one article done.
+    /// left. To be called at the start, after a feed was added or renamed, and now and then, because a
+    /// search or a save that finds the index damaged leaves all of it to this. A step also ends when
+    /// it has indexed for about 50 ms, with at least one article done.
     pub fn catch_up(&self, limit: u32) -> Result<bool, StoreError> {
         self.catch_up_for(MAX_STEP, limit)
     }
@@ -336,39 +341,43 @@ fn whole(conn: &Connection, id: Uuid) -> Result<Option<Article>, StoreError> {
     }
 }
 
-/// Indexes up to `limit` articles, or as many as it can in this time: those that are outdated, and
-/// then those that are not in the index, the newest first. True while more are left.
+/// Does one step of the indexing that waits. True while more is left.
 fn backlog(conn: &mut Connection, time: Duration, limit: u32) -> Result<bool, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let is_left = mending(&tx, || {
-        let start = Instant::now();
-        // The extra one tells whether more are left.
-        let most = i64::from(limit) + 1;
-        let mut waiting = ids(
-            &tx,
-            "SELECT article_id FROM search_row WHERE outdated ORDER BY id DESC LIMIT ?1",
-            [most],
-        )?;
-        waiting.extend(ids(
-            &tx,
-            "SELECT id FROM article_card
-             WHERE NOT EXISTS (SELECT 1 FROM search_row WHERE article_id = article_card.id)
-             ORDER BY sort_date DESC, id DESC
-             LIMIT ?1",
-            [most - waiting.len() as i64],
-        )?);
-        let mut done = 0;
-        for &article in waiting.iter().take(limit as usize) {
-            if done > 0 && start.elapsed() >= time {
-                break;
-            }
-            write(&tx, article)?;
-            done += 1;
-        }
-        Ok(done < waiting.len())
-    })?;
+    let is_left = mending(&tx, || step(&tx, time, limit))?;
     tx.commit()?;
     Ok(is_left)
+}
+
+/// Indexes up to `limit` articles, or as many as it can in this time: those that are outdated, and
+/// then those that are not in the index, the newest first. True while more are left.
+fn step(tx: &Transaction, time: Duration, limit: u32) -> Result<bool, StoreError> {
+    // The extra one tells whether more are left.
+    let most = i64::from(limit) + 1;
+    let mut waiting = ids(
+        tx,
+        "SELECT article_id FROM search_row WHERE outdated ORDER BY id DESC LIMIT ?1",
+        [most],
+    )?;
+    waiting.extend(ids(
+        tx,
+        "SELECT id FROM article_card
+         WHERE NOT EXISTS (SELECT 1 FROM search_row WHERE article_id = article_card.id)
+         ORDER BY sort_date DESC, id DESC
+         LIMIT ?1",
+        [most - waiting.len() as i64],
+    )?);
+    // Only now: finding them takes longer the more are indexed, and would leave time for one each.
+    let start = Instant::now();
+    let mut done = 0;
+    for &article in waiting.iter().take(limit as usize) {
+        if done > 0 && start.elapsed() >= time {
+            break;
+        }
+        write(tx, article)?;
+        done += 1;
+    }
+    Ok(done < waiting.len())
 }
 
 /// Does work that writes to the index. When the index is damaged, empties it and does the work once
