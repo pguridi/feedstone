@@ -332,13 +332,14 @@ pub(crate) fn with_cut_end(page: Extracted, feed: Extracted, own: Option<&Url>) 
         .try_fold(lines.as_slice(), |rest, line| find_line(rest, line, false));
     // Many pages have a line that begins with the same few words, when there is nothing else to compare.
     let may_be_cut = !whole.is_empty() || count_words(&text) >= MIN_SENTENCE;
-    let has_all = rest.is_some_and(|rest| find_line(rest, &last, may_be_cut).is_some());
-    // A page that ends a line that the feed cut is the article. Otherwise it may be a login wall that
-    // begins with all that the feed has.
-    let is_whole = || rest.is_some_and(|rest| find_line(rest, &last, false).is_some());
+    let has_last =
+        |may_be_cut| rest.is_some_and(|rest| find_line(rest, &last, may_be_cut).is_some());
     let adds_little = || count_words(&page.text) < count_words(&text) + MIN_ADDED;
     let loses_media = || has_media(&feed.blocks) && !has_media(&page.blocks);
-    if has_all && !(loses_media() && adds_little() && is_whole()) {
+    // A login wall can begin with all that the feed has. A page that ends a line that the feed cut is
+    // the article.
+    let may_be_wall = || loses_media() && adds_little() && has_last(false);
+    if has_last(may_be_cut) && !may_be_wall() {
         page
     } else {
         feed

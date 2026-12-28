@@ -446,10 +446,7 @@ impl Store {
                 }
             }
             version.remove_links(&is_own);
-            // Not before the entry is compared, and not where it is parsed: its text can be all that
-            // tells it from others.
-            version.remove_forced_direction();
-            save_version(&tx, id, ContentSource::Feed, &version)?;
+            save_version(&tx, id, ContentSource::Feed, &mut version)?;
         }
 
         // The link may differ even in an unchanged entry, in what `normalize_link` removes. The
@@ -545,8 +542,7 @@ impl Store {
             lacks_pictures: false,
             origin: Some(without_login(page.final_url)),
         };
-        version.remove_forced_direction();
-        save_version(&tx, article, ContentSource::Page, &version)?;
+        save_version(&tx, article, ContentSource::Page, &mut version)?;
         merge::page_changed(&tx, article)?;
         let mut changed = match feed_of(&tx, article)? {
             Some(feed) => merge::place(&tx, feed, &[article])?,
@@ -1204,13 +1200,15 @@ impl Version {
     }
 }
 
-/// Saves one version of an article over the one of the same source.
+/// Saves one version of an article over the one of the same source. The signs that force a direction go
+/// only here, and not where an entry is parsed: its text can be all that tells it from others.
 fn save_version(
     tx: &Transaction,
     id: Uuid,
     source: ContentSource,
-    version: &Version,
+    version: &mut Version,
 ) -> Result<(), StoreError> {
+    version.remove_forced_direction();
     tx.prepare_cached(
         "INSERT OR REPLACE INTO article_content (
              article_id, source, feed_version, metadata, block_format, blocks, text, is_excerpt,
@@ -1361,6 +1359,7 @@ fn write_lists(
         .prepare_cached("SELECT first_seen FROM article WHERE id = ?1")?
         .query_row([Id(id)], |row| row.get(0));
     let first_seen = readable(first_seen)?.map_or_else(Timestamp::now, |Time(time)| time);
+    // The lead is as `merge::lead` reads it: SQLite would refuse to write a row whose lead does not exist.
     tx.prepare_cached(
         "UPDATE article SET
              first_seen = ?2,
@@ -1371,7 +1370,6 @@ fn write_lists(
              title = ?4,
              site_name = ?5,
              shown_id = ?6,
-             -- As `merge::lead` reads a damaged one. SQLite would refuse to write this row with it.
              lead_id = (SELECT id FROM article AS lead WHERE lead.id = article.lead_id)
          WHERE id = ?1",
     )?

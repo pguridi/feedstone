@@ -432,15 +432,21 @@ fn a_feed_that_keeps_its_name_is_not_indexed_again() {
 
 // Pages.
 
+/// Articles with the word "common", each newer than the one before.
+fn many(t: &TestStore, feed: Uuid, count: usize) -> Vec<Uuid> {
+    let first = t.created(dated(story(feed, "Story-0", "common"), 0));
+    let all = t.repeat(first, "Story", 0..count);
+    while t.store.catch_up(1_000).unwrap() {}
+    all
+}
+
 #[test]
 fn pages_give_each_article_once_while_new_ones_arrive() {
     let t = TestStore::new();
     let feed = t.feed("a");
     let save = |n: i64| t.created(dated(story(feed, &format!("Story {n}"), "common"), n));
-    let first = t.created(dated(story(feed, "Story-0", "common"), 0));
-    let mut all = t.repeat(first, "Story", 0..250);
+    let mut all = many(&t, feed, 250);
     all.reverse();
-    while t.store.catch_up(1_000).unwrap() {}
     let query = Query::parse("common").unwrap();
     let mut found = vec![];
     let mut cursor = None;
@@ -459,9 +465,7 @@ fn pages_give_each_article_once_while_new_ones_arrive() {
 fn exactly_one_page_has_no_next_one() {
     let t = TestStore::new();
     let feed = t.feed("a");
-    let first = t.created(dated(story(feed, "Story-0", "common"), 0));
-    t.repeat(first, "Story", 0..100);
-    while t.store.catch_up(1_000).unwrap() {}
+    many(&t, feed, 100);
     t.created(dated(story(feed, "Another", "rare"), -1));
     let page = search(&t.store, "common");
     assert_eq!((page.items.len(), page.next), (100, None));
@@ -1342,10 +1346,13 @@ const DAMAGE: [&str; 6] = [
 fn thirty() -> (TestStore, Uuid) {
     let t = TestStore::new();
     let feed = t.feed("a");
-    for n in 0..30 {
+    let entry = |n| {
         let text = format!("common word{n}");
-        t.created(dated(story(feed, &format!("Story {n}"), &text), n));
-    }
+        dated(story(feed, &format!("Story {n}"), &text), n)
+    };
+    t.store
+        .save_items((0..30).map(entry).collect(), None)
+        .unwrap();
     (t, feed)
 }
 

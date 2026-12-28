@@ -604,7 +604,8 @@ fn settle(
         is_grouped: bool,
         is_edited: bool,
     }
-    // Oldest first. A damaged entry stays where it is, and the others go on without it.
+    // Oldest first. A damaged entry stays where it is, and the others go on without it. The
+    // lead is read as in `lead`.
     let mut statement = tx.prepare_cached(
         "SELECT DISTINCT article.id, feed_id,
                  ifnull((SELECT id FROM article AS lead WHERE lead.id = article.lead_id), article.id),
@@ -687,7 +688,7 @@ fn join(
 /// another link there. The same while the other entry is in a group and waits for its place: it is then still in the story
 /// that it may be about to leave.
 pub(super) fn replace(tx: &Transaction, article: Uuid, other: Uuid) -> rusqlite::Result<()> {
-    if members(tx, lead(tx, article)?)?.len() > 1 {
+    if is_grouped(tx, article)? {
         return Ok(());
     }
     let place = current_place(tx, other)?;
@@ -709,33 +710,35 @@ pub(super) fn replace(tx: &Transaction, article: Uuid, other: Uuid) -> rusqlite:
 /// its feed have moved, it looks like the only one for its page. A page of it changes nothing: see
 /// `page_changed`. The mark of an edit stays, because the user can follow the address again.
 ///
-/// One that waits in a group is placed first, or it would join another story later. Gives what `place`
-/// does.
-#[must_use = "search must hear of it"]
+/// One that waits in a group is placed first, or it would join another story later. The lists still
+/// have to hear of what changed.
 pub(super) fn stay_alone(
     tx: &Transaction,
     feed: Uuid,
     article: Uuid,
-) -> Result<BTreeSet<Uuid>, StoreError> {
-    let is_grouped = || Ok::<_, StoreError>(members(tx, lead(tx, article)?)?.len() > 1);
-    let mut changed = BTreeSet::new();
+    changed: &mut BTreeSet<Uuid>,
+) -> rusqlite::Result<()> {
     let mut place = place_of(tx, article)?;
     let mut others = vec![];
-    if place.is_waiting && is_grouped()? {
-        others = move_article(tx, article, feed, place, &mut changed)?;
+    if place.is_waiting && is_grouped(tx, article)? {
+        others = move_article(tx, article, feed, place, changed)?;
         place = place_of(tx, article)?;
     }
-    if !is_grouped()? {
+    if !is_grouped(tx, article)? {
         place.key.clear();
         place.is_waiting = false;
         place.write(tx, article)?;
     }
     // Those that went along join the story there. Not the feed that goes, which has its turn.
     for (other, key) in others.iter().filter(|(other, _)| *other != feed) {
-        settle(tx, *other, key, &mut changed)?;
+        settle(tx, *other, key, changed)?;
     }
-    update_lists(tx, &changed)?;
-    Ok(changed)
+    Ok(())
+}
+
+/// Whether another article is in the story of this one.
+fn is_grouped(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
+    Ok(members(conn, lead(conn, article)?)?.len() > 1)
 }
 
 /// Takes back what must not pass to a story of others. What the user saved stays saved.

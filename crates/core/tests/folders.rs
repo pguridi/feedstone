@@ -582,12 +582,13 @@ fn a_login_without_a_mark_keeps_out_only_its_own_feed() {
 #[test]
 fn a_tracking_parameter_without_a_mark_keeps_out_only_its_own_feed() {
     let open = "https://open.example/feed";
-    for parameter in ["utm_token=x", "utm_key=1", "a=1&UTM_secret=x"] {
+    for (query, parameter) in [
+        ("", "utm_token=x"),
+        ("", "utm_key=1"),
+        ("?a=1", "a=1&UTM_secret=x"),
+    ] {
         let t = TestStore::new();
-        let own = match parameter.starts_with("a=1") {
-            true => format!("{open}?a=1"),
-            false => open.to_owned(),
-        };
+        let own = format!("{open}{query}");
         t.store.add_feed(&url(&own), "Open", None).unwrap();
         let imported = format!("{open}?{parameter}").replace('&', "&amp;");
         t.import(&format!("<outline text='X' xmlUrl='{imported}'/>"));

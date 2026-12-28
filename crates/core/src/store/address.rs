@@ -7,6 +7,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use url::Url;
 use uuid::Uuid;
 
+use super::articles::update_lists;
 use super::feeds::address;
 use super::position::between;
 use super::{Id, Store, StoreError, Time, collect_readable, merge, or_missing, search};
@@ -169,8 +170,9 @@ fn move_articles(tx: &Transaction, feed: Uuid, other: Uuid) -> Result<(), StoreE
         if let Some(new) = new {
             merge::replace(tx, *old, *new)?;
         }
-        changed.extend(merge::stay_alone(tx, feed, *old)?);
+        merge::stay_alone(tx, feed, *old, &mut changed)?;
     }
+    update_lists(tx, &changed)?;
     let mut move_item = tx.prepare("UPDATE item SET feed_id = ?2 WHERE id = ?1")?;
     let mut moved = vec![];
     for old in olds.iter().filter(|old| !known.contains_key(&old.article)) {

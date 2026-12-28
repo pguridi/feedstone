@@ -3063,7 +3063,8 @@ fn a_damaged_entry_of_a_story_does_not_stop_the_others() {
             let count = sql.execute(damage, [feeds[broken].as_bytes()]).unwrap();
             assert_eq!(count, 1, "{damage}");
             let case = format!("{broken} {damage}");
-            for n in (0..3).filter(|n| *n != broken) {
+            let others = [[1, 2], [0, 2], [0, 1]][broken];
+            for n in others {
                 for (title, link) in [
                     ("Old", link),
                     ("New", link),
@@ -3086,9 +3087,8 @@ fn a_damaged_entry_of_a_story_does_not_stop_the_others() {
             let leads = "SELECT count(DISTINCT ifnull(lead_id, article.id))
                 FROM article JOIN item ON article_id = article.id
                 WHERE feed_id IN (?1, ?2)";
-            let whole: Vec<_> = (0..3).filter(|n| *n != broken).collect();
-            let whole = [whole[0], whole[1]].map(|n| *feeds[n].as_bytes());
-            let leads: u32 = sql.query_row(leads, whole, |row| row.get(0)).unwrap();
+            let others = others.map(|n| *feeds[n].as_bytes());
+            let leads: u32 = sql.query_row(leads, others, |row| row.get(0)).unwrap();
             assert_eq!(leads, 1, "{case}");
         }
     }
