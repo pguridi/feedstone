@@ -3,11 +3,13 @@
 mod common;
 
 use std::{
+    collections::HashSet,
     fs, thread,
     time::{Duration, Instant},
 };
 
 use common::{Folder, Setup, call, html, item, options, rss, until, xml};
+use feedstone_core::fetch::Fetcher;
 use feedstone_core::store::{FeedError, FetchState, Store};
 use feedstone_desktop::Options;
 use jiff::{SignedDuration, Timestamp};
@@ -127,6 +129,41 @@ fn a_second_click_at_once_starts_nothing() {
             assert_eq!(call(&window, "refresh", json!({})), Ok(json!(null)));
         }
         assert_eq!(store.fetch_state(feed).unwrap().failures, count);
+    }
+}
+
+/// Otherwise "Try again" would answer that all is well, and nothing would have run.
+#[test]
+fn after_a_failure_or_without_a_network_a_second_click_runs() {
+    let folder = Folder::new();
+    let options = Options {
+        refresh_wait: Duration::from_secs(3600),
+        // Each request fails at once.
+        fetcher: Fetcher::new(HashSet::new()).https_only(Duration::ZERO),
+        ..options(&folder.0)
+    };
+    let app = feedstone_desktop::build(mock_builder(), options).unwrap();
+    let window = WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let file = folder.0.join("feedstone.db");
+    let store = Store::open(&file).unwrap();
+    let link = "https://a.example/feed".parse().unwrap();
+    let feed = store.add_feed(&link, "", None).unwrap();
+    let refresh = || call(&window, "refresh", json!({}));
+    let change = |sql: &str| {
+        let conn = rusqlite::Connection::open(&file).unwrap();
+        conn.execute_batch(sql).unwrap();
+    };
+    change("ALTER TABLE subscription RENAME TO away");
+    assert_eq!(refresh(), Err(json!("storage")));
+    change("ALTER TABLE away RENAME TO subscription");
+    for _ in 0..2 {
+        assert_eq!(refresh(), Ok(json!(null)));
+        let state = store.fetch_state(feed).unwrap();
+        assert!(state.last_error.is_some() && state.failures == 0);
+        // Only a refresh that runs sets it again.
+        store.set_fetch_state(feed, &FetchState::default()).unwrap();
     }
 }
 
@@ -252,16 +289,18 @@ fn a_dead_feed_waits_longer_each_time_also_when_only_it_is_due() {
     // It failed before any feed was reached, so it gets one early try.
     assert_eq!(minutes_left(&states(&setup)[0]), 5);
 
+    // Not its first failure any more: another one so soon would count as the same.
     let state = FetchState {
         next_at: None,
+        failures: 2,
         ..states(&setup)[0].clone()
     };
     setup.store().set_fetch_state(dead, &state).unwrap();
     let before = setup.hits("/alive");
     feedstone_desktop::start(setup.app.handle());
-    until("it fails again", || states(&setup)[0].failures == 2);
+    until("it fails again", || states(&setup)[0].failures == 3);
     until("the refresh ends", || {
-        minutes_left(&states(&setup)[0]) == 60
+        minutes_left(&states(&setup)[0]) == 120
     });
     // The other one was reached a moment ago, so nobody has to ask it whether this computer is online.
     assert_eq!(setup.hits("/alive"), before);

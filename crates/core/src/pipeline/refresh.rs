@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use jiff::civil::Date;
@@ -96,6 +97,7 @@ pub struct Refresher {
     requested: watch::Sender<Vec<Instant>>,
     /// Told when there may be new feeds, for the refresh that runs.
     added: Notify,
+    was_offline: AtomicBool,
 }
 
 /// What was asked since the app started.
@@ -104,6 +106,8 @@ pub(super) struct Asks {
     last: HashMap<Uuid, Asked>,
     /// When a feed was last reached.
     reached: Option<Timestamp>,
+    /// When feeds that worked before failed for the first time since then.
+    failed: HashMap<Uuid, Timestamp>,
 }
 
 impl Asks {
@@ -310,11 +314,17 @@ impl Refresher {
             asks: Mutex::default(),
             requested: watch::Sender::default(),
             added: Notify::new(),
+            was_offline: AtomicBool::new(false),
         }
     }
 
+    /// Whether the last refresh found this computer offline.
+    pub fn was_offline(&self) -> bool {
+        self.was_offline.load(Ordering::Relaxed)
+    }
+
     /// Refreshes feeds, and closes the day as soon as those that worked the last time had their first
-    /// turn. It ends when each had one. One that works is asked again when it is due again before the
+    /// turn. Without a network the day stays open: nothing new could come. It ends when each had one. One that works is asked again when it is due again before the
     /// others are through. A feed that fails keeps its error for the list of feeds. `day` gives the
     /// local day of the moment when the refresh begins. `news` is called at most every 3 seconds while
     /// articles arrive or new feeds are checked, and not at the end: the caller tells the UI once more
@@ -340,6 +350,8 @@ impl Refresher {
         // Until one feed is reached, this computer may be offline.
         let mut is_online = false;
         let mut unreached = HashMap::new();
+        // Whether feeds waited for the network before this refresh asked any.
+        let mut waited = None;
         let mut asks = self.turn(run).await;
         let today = day(Timestamp::now());
         // It only helps after the clock was wrong, so the refresh goes on without it.
@@ -379,7 +391,11 @@ impl Refresher {
                 let waiting = left.working.iter();
                 let mut kinds = waiting.chain(asking.feeds.values().map(|feed| &feed.next));
                 if kinds.all(|next| next.kind != Kind::First) {
-                    closed = Some(blocking(|| self.store.close_day(today)));
+                    // Without an answer the others decide, or the end.
+                    let may_close = is_online
+                        || unreached.is_empty()
+                            && !*waited.get_or_insert_with(|| blocking(|| self.has_offline()));
+                    closed = may_close.then(|| blocking(|| self.store.close_day(today)));
                 }
             }
             if asking.feeds.is_empty() {
@@ -407,6 +423,8 @@ impl Refresher {
                     is_online |= ended.reached;
                     if !is_online {
                         unreached.insert(ended.feed, ended.start);
+                    } else if !ended.reached {
+                        blocking(|| self.settle(ended.feed, ended.start, true, &mut asks));
                     }
                 }
                 Ok(None) => {}
@@ -414,6 +432,7 @@ impl Refresher {
             }
         }
         let is_any = asks.last.values().any(|last| last.at >= asked);
+        let mut is_offline = false;
         if !unreached.is_empty() {
             let now = Timestamp::now();
             is_online |= asks.reached.is_some_and(|time| is_recent(time, now));
@@ -437,24 +456,42 @@ impl Refresher {
                     is_online = !blocking(|| self.failed_together(&unreached))?;
                 }
             }
+            is_offline = !is_online;
             blocking(|| {
                 for (feed, start) in unreached {
-                    // Another refresh may have asked again meanwhile, and knows better.
-                    let last = asks.last.get_mut(&feed).filter(|last| last.at <= start);
-                    let Some(last) = last else { continue };
-                    let is_soon = match is_online {
-                        true => retry_soon(feed, &self.store),
-                        false => forgive_failure(feed, &self.store).map(|()| true),
-                    };
-                    // A feed that was removed meanwhile has no state to mend.
-                    if is_soon.unwrap_or_default() {
-                        last.time = None;
-                    }
+                    self.settle(feed, start, is_online, &mut asks);
                 }
             });
         }
+        self.was_offline.store(is_offline, Ordering::Relaxed);
+        if closed.is_none() && is_online {
+            closed = Some(blocking(|| self.store.close_day(today)));
+        }
         closed.unwrap_or(Ok(()))?;
         Ok(is_any)
+    }
+
+    /// Plans the next try soon for a feed that was not reached, if the network may be the reason.
+    fn settle(&self, feed: Uuid, start: Instant, is_online: bool, asks: &mut Asks) {
+        // Another refresh may have asked again meanwhile, and knows better.
+        let last = asks.last.get_mut(&feed).filter(|last| last.at <= start);
+        let Some(last) = last else { return };
+        let is_soon = match is_online {
+            true => retry_soon(feed, &mut asks.failed, &self.store),
+            false => forgive_failure(feed, &self.store).map(|()| true),
+        };
+        // A feed that was removed meanwhile has no state to mend.
+        if is_soon.unwrap_or_default() {
+            last.time = None;
+        }
+    }
+
+    /// Whether a feed waits for the network since a refresh found this computer offline.
+    fn has_offline(&self) -> bool {
+        // After an error the day closes, as with a network.
+        self.states().is_ok_and(|mut states| {
+            states.any(|(_, state)| state.failures == 0 && is_unreached(state.last_error))
+        })
     }
 
     fn request(&self, at: Instant) -> Requested<'_> {
@@ -580,8 +617,7 @@ impl Refresher {
                 failures: state.failures.saturating_sub(u32::from(is_new)),
                 ..state.clone()
             };
-            let error = before.last_error;
-            has_worked(&before) && matches!(error, Some(FeedError::Network | FeedError::Timeout))
+            has_worked(&before) && is_unreached(before.last_error)
         });
         let hosts: HashSet<_> = failed.map(|(feed, _)| Host::of(&feed.url)).collect();
         Ok(hosts.len() > 1)
@@ -840,6 +876,11 @@ pub fn was_reached(refreshed: &Result<Refresh, PipelineError>) -> bool {
     !matches!(refreshed, Err(PipelineError::Fetch(error)) if unreached.contains(error))
 }
 
+/// The same for the error that is kept of a feed.
+fn is_unreached(error: Option<FeedError>) -> bool {
+    matches!(error, Some(FeedError::Network | FeedError::Timeout))
+}
+
 /// Takes back the failure that `refresh` has just stored for a feed that was not reached, because no
 /// other feed was either: this computer is offline. The error stays, and the feed is due again soon.
 pub fn forgive_failure(feed: Uuid, s: &Store) -> Result<(), StoreError> {
@@ -853,15 +894,39 @@ pub fn forgive_failure(feed: Uuid, s: &Store) -> Result<(), StoreError> {
 }
 
 /// Plans the next try soon for a feed that worked before and failed for the first time, because the
-/// network may not have been back when it was asked. The failure counts. Tells whether it did.
-fn retry_soon(feed: Uuid, s: &Store) -> Result<bool, StoreError> {
-    let state = s.fetch_state(feed)?;
-    if state.failures != 1 || state.interval.is_none() {
+/// network may not have been back when it was asked. The failure counts, and `failed` keeps its time.
+/// Tells whether it did.
+fn retry_soon(
+    feed: Uuid,
+    failed: &mut HashMap<Uuid, Timestamp>,
+    s: &Store,
+) -> Result<bool, StoreError> {
+    let (state, now) = (s.fetch_state(feed)?, Timestamp::now());
+    let is_first = state.failures == 1;
+    let is_same = state.failures == 2 && is_same_failure(failed.get(&feed).copied(), now);
+    if state.interval.is_none() || !is_first && !is_same {
         return Ok(false);
     }
-    let next_at = Some(after(OFFLINE_WAIT));
-    s.set_fetch_state(feed, &FetchState { next_at, ..state })?;
+    if is_first {
+        failed.insert(feed, now);
+    }
+    let state = FetchState {
+        failures: 1,
+        next_at: Some(after(OFFLINE_WAIT)),
+        ..state
+    };
+    s.set_fetch_state(feed, &state)?;
     Ok(true)
+}
+
+/// Whether another failure counts as the first one. After sleep a feed is asked every 10 seconds, and
+/// must not wait for hours because the network took a minute. A server that is down gains no more
+/// than the tries of these 5 minutes.
+fn is_same_failure(first: Option<Timestamp>, now: Timestamp) -> bool {
+    first.is_some_and(|first| {
+        let age = now.duration_since(first).unsigned_abs();
+        first <= now && age < OFFLINE_WAIT
+    })
 }
 
 /// Saves the items, and then when to fetch again. `started` is the state that the fetch started from.
@@ -986,6 +1051,17 @@ mod tests {
             // Also when its state could not be saved, and it still looks due.
             assert_eq!(open(Some(last(later(2), 14)), true), None);
         }
+    }
+
+    #[test]
+    fn failures_count_as_one_for_5_minutes_after_the_first() {
+        let now = Timestamp::now();
+        let is_same = |ago: i64| is_same_failure(Some(now - SignedDuration::from_secs(ago)), now);
+        assert!(is_same(0) && is_same(299));
+        assert!(!is_same(300) && !is_same(86_400));
+        // The clock was set back.
+        assert!(!is_same(-60));
+        assert!(!is_same_failure(None, now));
     }
 
     /// No task begins, because the test never waits, so nothing is asked.

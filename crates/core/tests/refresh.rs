@@ -1508,6 +1508,77 @@ async fn the_day_on_which_a_refresh_began_is_closed() {
     assert_eq!(closed_days(&world), [TODAY.to_string()]);
 }
 
+/// Otherwise Priority would keep what is old, seconds before the new articles come. Somebody who is
+/// offline all day still has a list from what is there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refresh_without_a_network_leaves_the_day_open() {
+    let mut world = World::new();
+    let is_online = Arc::new(AtomicBool::new(false));
+    let online = is_online.clone();
+    let answer = move |_: &str| match online.load(Ordering::SeqCst) {
+        true => ok(&rss(&["New"])),
+        false => broken(),
+    };
+    let link = world.server(answer).await;
+    let feed = world.follow_working(&link);
+    open_home(&world, feed);
+    let refresher = world.refresher(vec![]);
+    let priority = || {
+        let home = world.store.home(Timestamp::now(), TODAY, None).unwrap();
+        home.priority.len()
+    };
+    // The second time nothing is due, but the feed still waits for the network.
+    for is_any in [true, false] {
+        assert_eq!(run(&refresher, Which::Due).await, is_any);
+        assert!(closed_days(&world).is_empty(), "{is_any}");
+        assert_eq!(priority(), 1);
+    }
+    run(&refresher, Which::All).await;
+    assert!(refresher.was_offline());
+    is_online.store(true, Ordering::SeqCst);
+    run(&refresher, Which::All).await;
+    assert!(!refresher.was_offline());
+    assert_eq!(closed_days(&world), [TODAY.to_string()]);
+    assert_eq!(priority(), 2);
+}
+
+/// The day stays open then, but nobody gets more than the 10 picks.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_day_without_a_network_has_one_set() {
+    let mut world = World::new();
+    let link = world.server(|_| broken()).await;
+    let feed = world.follow_working(&link);
+    world.store.set_feed_important(feed, true).unwrap();
+    for n in 0..15 {
+        world.t.created(item(feed, &n.to_string()));
+    }
+    let refresher = world.refresher(vec![]);
+    let picks = || {
+        let home = world.store.home(Timestamp::now(), TODAY, None).unwrap();
+        home.priority.iter().map(|card| card.id).collect::<Vec<_>>()
+    };
+    let first = picks();
+    assert_eq!(first.len(), 10);
+    for done in 0..10 {
+        world.store.hasten_offline().unwrap();
+        run(&refresher, Which::Due).await;
+        assert_eq!(picks(), first[done..]);
+        world.store.set_done(first[done], true).unwrap();
+    }
+    assert!(picks().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_look_that_finds_nothing_due_closes_the_day() {
+    let mut world = World::new();
+    let link = world.feed(rss(&["One"]), 0).await;
+    let feed = world.follow_working(&link);
+    plan(&world, feed, 20);
+    open_home(&world, feed);
+    assert!(!run(&world.refresher(vec![]), Which::Due).await);
+    assert_eq!(closed_days(&world).len(), 1);
+}
+
 /// Picks an article of this feed for today. Without one there is no day to close.
 fn open_home(world: &World, feed: Uuid) {
     world.store.set_feed_important(feed, true).unwrap();
@@ -3004,7 +3075,44 @@ async fn after_waking_offline_feeds_are_asked_again_soon() {
     assert_eq!(world.store.hasten_offline().unwrap(), 0);
 }
 
-/// Its failures count, so a server that never answers gains nothing.
+/// The login page of a hotel answers one feed, and the others still have no network.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_feed_that_fails_after_another_was_reached_waits_for_the_network_too() {
+    let mut world = World::new();
+    let login = world.feed(rss(&["Login"]), 0).await;
+    world.follow_working(&login);
+    let is_online = Arc::new(AtomicBool::new(false));
+    let mut held = vec![];
+    for _ in 0..3 {
+        let is_online = is_online.clone();
+        let answer = move |_: &str| match is_online.load(Ordering::SeqCst) {
+            true => answer("application/rss+xml", rss(&["One"]).as_bytes()),
+            false => vec![],
+        };
+        held.push(world.held("", answer).await);
+    }
+    let feeds = [0, 1, 2].map(|n: usize| world.follow_working(&held[n].feed));
+    let refresher = world.refresher(vec![]);
+    let refresh = spawn(&refresher, Which::Due);
+    until(|| world.titles() == ["Login"] && world.waiting.now() == 3).await;
+    held.iter().for_each(Held::open);
+    refresh.await.unwrap();
+    for round in 0..4 {
+        for feed in feeds {
+            assert_eq!((world.state(feed).failures, due_in(&world.t, feed)), (1, 5));
+        }
+        assert_eq!(world.store.hasten_offline().unwrap(), 3);
+        is_online.store(round == 3, Ordering::SeqCst);
+        run(&refresher, Which::Due).await;
+    }
+    for feed in feeds {
+        let state = world.state(feed);
+        assert_eq!((state.failures, state.last_error), (0, None));
+    }
+    assert_eq!(world.store.hasten_offline().unwrap(), 0);
+}
+
+/// What it gains ends with the 5 minutes after its first failure: see `is_same_failure`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_dead_server_is_not_asked_more_often_after_sleep() {
     let mut world = World::new();
@@ -3012,25 +3120,35 @@ async fn a_dead_server_is_not_asked_more_often_after_sleep() {
     world.follow_working(&healthy);
     let dead = world.server(|_| broken()).await;
     let feed = world.follow_working(&dead);
+    let seen = || (world.state(feed).failures, due_in(&world.t, feed));
     let refresher = world.refresher(vec![]);
     run(&refresher, Which::Due).await;
-    assert_eq!(world.state(feed).failures, 1);
-    for (failures, error, wait) in [
-        (1, FeedError::Network, 5),
-        (1, FeedError::Timeout, 30),
-        (4, FeedError::Network, 240),
+    assert_eq!(seen(), (1, 5));
+    assert_eq!(world.store.hasten_offline().unwrap(), 1);
+    // A new one does not know when it failed first, as if that was long ago.
+    let refresher = world.refresher(vec![]);
+    run(&refresher, Which::Due).await;
+    assert_eq!(seen(), (2, 60));
+    let asked = world.asked(&dead).len();
+    for (failures, error, has_worked) in [
+        (2, FeedError::Network, true),
+        (4, FeedError::Timeout, true),
+        // It never worked.
+        (1, FeedError::Network, false),
         // Not for want of a network.
-        (0, FeedError::Server, 30),
+        (0, FeedError::Server, true),
+        (1, FeedError::Server, true),
     ] {
         change(&world.t, feed, |state| {
             state.failures = failures;
             state.last_error = Some(error);
+            state.interval = has_worked.then_some(Duration::from_mins(30));
         });
-        plan(&world, feed, wait);
+        plan(&world, feed, 20);
         assert_eq!(world.store.hasten_offline().unwrap(), 0, "{error:?}");
-        assert_eq!(due_in(&world.t, feed), wait);
+        assert_eq!(due_in(&world.t, feed), 20);
         run(&refresher, Which::Due).await;
-        assert_eq!(world.asked(&dead).len(), 1);
+        assert_eq!(world.asked(&dead).len(), asked);
     }
 }
 

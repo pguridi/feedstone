@@ -53,7 +53,7 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
                     let _ = spawn_blocking(move || backend.clean(now)).await;
                 }
             }
-            while !waking.wait(&app).await {}
+            while !waking.wait(&System, || backend(&app)).await {}
         }
     });
 }
@@ -63,6 +63,24 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
 fn slept(planned: Duration, passed: SignedDuration) -> bool {
     let planned = SignedDuration::try_from(planned).unwrap_or(SignedDuration::MAX);
     passed.saturating_sub(planned) > SLEPT
+}
+
+/// The clock and the pauses of the loop. A test has its own, so that it does not wait.
+trait Clock {
+    fn now(&self) -> Timestamp;
+    fn pause(&self, length: Duration) -> impl Future<Output = ()> + Send;
+}
+
+struct System;
+
+impl Clock for System {
+    fn now(&self) -> Timestamp {
+        Timestamp::now()
+    }
+
+    fn pause(&self, length: Duration) -> impl Future<Output = ()> + Send {
+        sleep(length)
+    }
 }
 
 /// How often the loop looks.
@@ -78,13 +96,17 @@ impl Waking {
     }
 
     /// Waits for the next look. False when it is left out, because no feed waits for the network.
-    async fn wait<R: Runtime>(&mut self, app: &AppHandle<R>) -> bool {
-        let (pause, start) = (self.pause(), Timestamp::now());
-        sleep(pause).await;
-        let has_slept = slept(pause, Timestamp::now().duration_since(start));
+    async fn wait(
+        &mut self,
+        clock: &impl Clock,
+        backend: impl FnOnce() -> Result<Arc<Backend>, ErrorCode>,
+    ) -> bool {
+        let (pause, start) = (self.pause(), clock.now());
+        clock.pause(pause).await;
+        let has_slept = slept(pause, clock.now().duration_since(start));
         let mut offline = 0;
         if (has_slept || self.left > 0)
-            && let Ok(backend) = backend(app)
+            && let Ok(backend) = backend()
         {
             // After an error the feeds come as planned.
             let hastened = spawn_blocking(move || backend.store.hasten_offline().unwrap_or(0));
@@ -130,11 +152,17 @@ impl Clicks {
         }
         may
     }
+
+    /// Lets the next one start at once, because the one from this moment brought nothing.
+    fn forget(&mut self, started: Instant) {
+        self.last = self.last.filter(|last| *last != started);
+    }
 }
 
 impl Backend {
     /// Refreshes all feeds because the user asked, unless the last time was just now: see
-    /// [`Clicks`]. The answer is the same then.
+    /// [`Clicks`]. The answer is the same then. After an error and without a network the user may try
+    /// again at once.
     pub async fn refresh_asked(self: &Arc<Self>) -> Result<(), ErrorCode> {
         self.refresh_asked_at(Instant::now()).await
     }
@@ -143,7 +171,11 @@ impl Backend {
         if !lock(&self.clicks).may_refresh(now) {
             return Ok(());
         }
-        self.refresh(Which::All).await
+        let refreshed = self.refresh(Which::All).await;
+        if refreshed.is_err() || self.refresher.was_offline() {
+            lock(&self.clicks).forget(now);
+        }
+        refreshed
     }
 
     /// Refreshes feeds and tells the UI, also while articles still arrive. A feed that fails keeps
@@ -164,9 +196,12 @@ impl Backend {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
+    use std::{collections::HashSet, path::PathBuf, sync::Mutex};
 
-    use feedstone_core::{fetch::Fetcher, store::Store};
+    use feedstone_core::{
+        fetch::Fetcher,
+        store::{FeedError, FetchState, Store},
+    };
     use uuid::Uuid;
 
     use super::*;
@@ -216,24 +251,91 @@ mod tests {
         assert_eq!(waking.pause(), LOOK);
     }
 
-    /// A script in the UI could call it without pause.
-    #[test]
-    fn refresh_asked_starts_at_most_every_10_seconds() {
+    /// With one feed, which is refused before anything is sent, and the folder, which the test removes.
+    fn with_feed() -> (Arc<Backend>, Uuid, PathBuf) {
         let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
         std::fs::create_dir(&folder).unwrap();
         let store = Arc::new(Store::open(&folder.join("test.db")).unwrap());
-        // It is refused before anything is sent, and each time counts.
         let link = "http://127.0.0.1:1/feed".parse().unwrap();
         let feed = store.add_feed(&link, "", None).unwrap();
-        let backend = Arc::new(Backend::new(
-            store.clone(),
+        let backend = Backend::new(
+            store,
             folder.join("images"),
             Arc::new(Fetcher::new(HashSet::new())),
             Arc::new(|_| Ok(())),
             Arc::new(Nobody),
             Box::new(|| ()),
             REFRESH_WAIT,
-        ));
+        );
+        (Arc::new(backend), feed, folder)
+    }
+
+    /// Each pause takes no time, but the clock goes on by its length and what the computer slept.
+    struct Fake {
+        now: Mutex<Timestamp>,
+        sleeps: Mutex<SignedDuration>,
+        pauses: Mutex<Vec<Duration>>,
+    }
+
+    impl Clock for Fake {
+        fn now(&self) -> Timestamp {
+            *lock(&self.now)
+        }
+
+        async fn pause(&self, length: Duration) {
+            lock(&self.pauses).push(length);
+            let slept = std::mem::take(&mut *lock(&self.sleeps));
+            *lock(&self.now) += SignedDuration::try_from(length).unwrap() + slept;
+        }
+    }
+
+    /// What joins the parts: the clock, the store and how often the loop looks.
+    #[test]
+    fn after_sleep_feeds_that_wait_for_the_network_are_due_at_each_look() {
+        let (backend, feed, folder) = with_feed();
+        let clock = Fake {
+            now: Mutex::new(Timestamp::now()),
+            sleeps: Mutex::default(),
+            pauses: Mutex::default(),
+        };
+        let store = backend.store.clone();
+        let later = Timestamp::now() + SignedDuration::from_mins(5);
+        let fails = |error| {
+            let state = FetchState {
+                next_at: Some(later),
+                last_error: error,
+                ..FetchState::default()
+            };
+            store.set_fetch_state(feed, &state).unwrap();
+        };
+        let mut waking = Waking::default();
+        // Whether it looks, whether the feed is due then, and how long the pause was.
+        let mut wait = |slept: i64| {
+            *lock(&clock.sleeps) = seconds(slept);
+            let looks = waking.wait(&clock, || Ok(backend.clone()));
+            let looks = tauri::async_runtime::block_on(looks);
+            let is_due = store.fetch_state(feed).unwrap().next_at < Some(later);
+            (looks, is_due, lock(&clock.pauses).pop().unwrap())
+        };
+        fails(Some(FeedError::Network));
+        assert_eq!(wait(0), (true, false, LOOK), "nobody slept");
+        assert_eq!(wait(3600), (true, true, LOOK));
+        for _ in 0..2 {
+            fails(Some(FeedError::Network));
+            assert_eq!(wait(0), (true, true, SOON));
+        }
+        fails(None);
+        assert_eq!(wait(0), (false, false, SOON), "none waits any more");
+        assert_eq!(wait(0), (true, false, LOOK));
+        drop((backend, store));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A script in the UI could call it without pause.
+    #[test]
+    fn refresh_asked_starts_at_most_every_10_seconds() {
+        let (backend, feed, folder) = with_feed();
+        let store = backend.store.clone();
         let start = Instant::now();
         for (after, count) in [
             (0, 1),
