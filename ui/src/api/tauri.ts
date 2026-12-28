@@ -69,6 +69,7 @@ export const tauriApi: Api = {
   launchAtLogin: () => call("launch_at_login"),
   setLaunchAtLogin: (on) => call("set_launch_at_login", { on }),
   closeMedia: (load) => call("close_media", { load }),
+  nextMediaLoad: () => call("next_media_load"),
   onArticlesChanged: (callback) => hear("articles-changed", callback),
   onUpdateChanged: (callback) => hear("update-changed", callback),
   onCheckUpdatesChosen: (callback) => hear("check-updates-chosen", callback),

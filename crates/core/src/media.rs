@@ -3,9 +3,11 @@
 //! The server is hostile: it may send another file for each part, too much, too little, or never end.
 //! What it sent once must be the same when it is asked again.
 //!
-//! Playlists are refused, because the player of the system would fetch what they name by itself.
+//! Playlists, and movies that name other files, are refused, because the player of the system may
+//! fetch what they name by itself: see `outside.rs`.
 
 mod format;
+mod outside;
 mod traffic;
 mod turns;
 
@@ -22,6 +24,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::fetch::{FetchError, Fetcher, PartFault, PartRequest, PartResponse};
+use outside::{Edges, names_a_file, names_a_file_across};
 use traffic::Traffic;
 use turns::{Turn, Turns};
 
@@ -234,6 +237,13 @@ impl Media {
         }
     }
 
+    /// Ends every load that was given out, for a page that begins anew and knows none of them.
+    pub fn close_all(&self) {
+        // On its own line, or it would still be locked for `close`.
+        let last = lock(&self.opened).given;
+        self.close(last);
+    }
+
     /// Reads from `start` to `end`, which is included, as in HTTP. `None` is the end of the file, but
     /// the answer is then cut to 1 MB: an index of a file must arrive whole, and is asked with its end.
     /// Needs a Tokio runtime.
@@ -317,8 +327,8 @@ struct State {
 #[derive(Default)]
 struct Load {
     number: u64,
-    /// Whether the server had another file since it began.
-    has_changed: bool,
+    /// Why nothing more is read: the server had another file since it began, or the file names others.
+    ended: Option<MediaError>,
     /// The chunks that are loaded now, so that others wait for the same request.
     loading: HashMap<u64, Loading>,
     /// The last chunk that was read ahead. It is not tried again and again when that fails.
@@ -334,8 +344,15 @@ struct Content {
     last: Option<Url>,
     /// The least used one first.
     kept: Vec<(u64, Chunk)>,
-    /// The SHA-256 of each chunk that was loaded, also of those that are not kept.
-    hashes: HashMap<u64, [u8; 32]>,
+    /// Each chunk that was loaded, also those that are not kept.
+    seen: HashMap<u64, Seen>,
+}
+
+/// What stays known of a chunk.
+struct Seen {
+    /// The SHA-256.
+    hash: [u8; 32],
+    edges: Edges,
 }
 
 #[derive(Clone)]
@@ -351,6 +368,14 @@ type Chunk = Arc<Vec<u8>>;
 type Loading = watch::Receiver<Option<Result<Chunk, MediaError>>>;
 
 impl Content {
+    /// Whether a new chunk names another file together with one beside it.
+    fn leads_outside(&self, number: u64, edges: &Edges) -> bool {
+        let seen = |number| self.seen.get(&number).map(|seen| &seen.edges);
+        let before = number.checked_sub(1).and_then(seen);
+        before.is_some_and(|before| names_a_file_across(before, edges))
+            || seen(number + 1).is_some_and(|after| names_a_file_across(edges, after))
+    }
+
     fn chunk(&mut self, number: u64) -> Option<Chunk> {
         let place = self.kept.iter().position(|(kept, _)| *kept == number)?;
         let found = self.kept.remove(place);
@@ -389,10 +414,7 @@ impl State {
         if self.load.number != load {
             return Err(MediaError::Replaced);
         }
-        match self.load.has_changed {
-            true => Err(MediaError::Changed),
-            false => Ok(()),
-        }
+        self.load.ended.map_or(Ok(()), Err)
     }
 
     /// Forgets the file that the server had.
@@ -401,7 +423,7 @@ impl State {
         self.former = old.known.map(|known| known.total);
         self.load = Load {
             number: self.load.number,
-            has_changed: true,
+            ended: Some(MediaError::Changed),
             ..Load::default()
         };
         MediaError::Changed
@@ -542,13 +564,24 @@ impl File {
 
     async fn load(&self, number: u64, load: u64) -> Result<Chunk, MediaError> {
         let part = self.ask(number * CHUNK, load).await?;
+        // These take some time, so not while the state is locked.
         let hash = Sha256::digest(&part.bytes).into();
+        let edges = Edges::of(&part.bytes);
+        let names_a_file = names_a_file(&part.bytes);
         let mut state = lock(&self.state);
         state.check(load)?;
         self.learn(&mut state, &part)?;
-        let known = state.content.hashes.insert(number, hash);
-        if known.is_some_and(|known| known != hash) {
-            return Err(state.change());
+        match state.content.seen.get(&number) {
+            Some(seen) if seen.hash != hash => return Err(state.change()),
+            Some(_) => {}
+            // The player never gets this chunk, so it never has the whole name.
+            None if names_a_file || state.content.leads_outside(number, &edges) => {
+                state.load.ended = Some(MediaError::NotMedia);
+                return Err(MediaError::NotMedia);
+            }
+            None => {
+                state.content.seen.insert(number, Seen { hash, edges });
+            }
         }
         state.content.last = Some(part.final_url).filter(|url| *url != self.first);
         let chunk = Arc::new(part.bytes);

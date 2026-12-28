@@ -206,12 +206,17 @@ fn the_commands_of_feeds_and_folders_answer_with_data_or_a_code() {
             json!({ "articleId": "../x", "seconds": 5 }),
             not_found(),
         ),
-        // Until these do their work.
         (
             "media_problem",
             json!({ "articleId": id, "item": "episode", "hash": "00000000" }),
             Ok(json!(null)),
         ),
+        (
+            "media_problem",
+            json!({ "articleId": id, "item": "episode", "hash": "https://a.example/" }),
+            not_found(),
+        ),
+        // Until these do their work.
         ("set_playing", json!({ "playing": true }), Ok(json!(null))),
         ("launch_at_login", json!({}), Ok(json!(false))),
         (
@@ -239,6 +244,10 @@ fn the_commands_of_feeds_and_folders_answer_with_data_or_a_code() {
         let result = call(&window, "close_media", json!({ "load": load }));
         let refusal = result.unwrap_err().to_string();
         assert!(refusal.contains("invalid args `load`"), "{load} {refusal}");
+    }
+    // The UI must not make them itself.
+    for load in 1..=3 {
+        assert_eq!(call(&window, "next_media_load", json!({})), Ok(json!(load)));
     }
     let topics = call(&window, "starter_topics", json!({})).unwrap();
     assert!(topics[0]["feeds"][0]["title"].is_string(), "{topics}");
