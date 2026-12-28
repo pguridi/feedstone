@@ -432,7 +432,7 @@ pub(super) fn start_subscription(tx: &Transaction, feed: Uuid) -> rusqlite::Resu
 }
 
 /// `Store::change_subscription` for code that has the connection already.
-fn change_subscription(
+pub(super) fn change_subscription(
     conn: &Connection,
     sql: &str,
     params: impl Params,
@@ -467,31 +467,30 @@ fn is_private(row: &Row, url: &Url) -> rusqlite::Result<bool> {
 }
 
 /// From the column `interval_s`. A damaged one is measured again.
-fn measured(row: &Row) -> rusqlite::Result<Option<Duration>> {
+pub(super) fn measured(row: &Row) -> rusqlite::Result<Option<Duration>> {
     let seconds: Option<u32> = or_missing(row, "interval_s")?;
     Ok(seconds.map(|seconds| Duration::from_secs(seconds.into())))
 }
 
 fn fetch_state(conn: &Connection, feed: Uuid) -> Result<FetchState, StoreError> {
-    let state = conn.query_row(
+    let mut statement = conn.prepare_cached(
         "SELECT etag, last_modified, next_at, coalesce(failures, 0), moved_to, last_error,
              paused_until, interval_s
          FROM feed LEFT JOIN fetch_state ON feed_id = id
          WHERE id = ?1",
-        [Id(feed)],
-        |row| {
-            Ok(FetchState {
-                etag: row.get(0)?,
-                last_modified: row.get(1)?,
-                next_at: row.get::<_, Option<Time>>(2)?.map(|time| time.0),
-                failures: row.get(3)?,
-                moved_to: row.get::<_, Option<Link>>(4)?.map(|link| link.0),
-                last_error: row.get(5)?,
-                paused_until: row.get::<_, Option<Time>>(6)?.map(|time| time.0),
-                interval: measured(row)?,
-            })
-        },
-    );
+    )?;
+    let state = statement.query_row([Id(feed)], |row| {
+        Ok(FetchState {
+            etag: row.get(0)?,
+            last_modified: row.get(1)?,
+            next_at: row.get::<_, Option<Time>>(2)?.map(|time| time.0),
+            failures: row.get(3)?,
+            moved_to: row.get::<_, Option<Link>>(4)?.map(|link| link.0),
+            last_error: row.get(5)?,
+            paused_until: row.get::<_, Option<Time>>(6)?.map(|time| time.0),
+            interval: measured(row)?,
+        })
+    });
     state.optional()?.ok_or(StoreError::NotFound)
 }
 
