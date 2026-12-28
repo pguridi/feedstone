@@ -172,6 +172,38 @@ test.each([
   expect(await screen.findByText(reason)).toBeVisible();
 });
 
+const noPictures = "The pictures of this article could not be loaded";
+
+test.each<[PageError, string]>([
+  ["network", `${noPictures}: the site could not be reached.`],
+  ["not_found", `${noPictures}: its page no longer exists.`],
+  ["refused", `${noPictures}: the site did not provide its page.`],
+  ["too_large", `${noPictures}: its page is too large.`],
+  ["home_page", `${noPictures}: the site showed its home page instead.`],
+  ["other_page", `${noPictures}: the site showed another page instead, perhaps one to sign in.`],
+  ["not_a_page", `${noPictures}: the link leads to a file, such as a PDF.`],
+  ["server", `${noPictures}.`],
+])("when only the pictures are missing because of %s, the line says that and offers the original", async (pageError, reason) => {
+  const openOriginal = vi.fn(async () => {});
+  const blocks = [p(text("the whole text"))];
+  showReader({ pageError, onlyPictures: true, wordCount: 1000, blocks }, { openOriginal });
+  expect((await screen.findByText(reason)).closest("header")).not.toBeNull();
+  expect(screen.queryByText(/full article|excerpt/)).toBeNull();
+  expect(screen.getByText("the whole text")).toBeVisible();
+  expect(screen.getByText("5 min read")).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Open the original page" }));
+  expect(openOriginal).toHaveBeenCalledWith("a1");
+});
+
+test.each([
+  ["es", "No se pudieron cargar las imágenes de este artículo: su página ya no existe."],
+  ["pt", "Não foi possível carregar as imagens deste artigo: a página dele não existe mais."],
+])("missing pictures are told in the language of the app: %s", async (language, reason) => {
+  await i18n.changeLanguage(language);
+  showReader({ pageError: "not_found", onlyPictures: true });
+  expect(await screen.findByText(reason)).toBeVisible();
+});
+
 test("without an address the original page is not offered", async () => {
   showReader({ isExcerpt: true, url: null });
   expect(await screen.findByText(/only an excerpt/)).toBeVisible();

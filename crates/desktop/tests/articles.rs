@@ -90,6 +90,7 @@ fn a_page_that_fails_leaves_the_article_and_says_why_once() {
         let view = look_again(&setup, &article);
         assert!(has(&view, "The excerpt."));
         assert_eq!(view["pageError"], "server");
+        assert_eq!(view["onlyPictures"], false);
         assert!(!view["pageError"].to_string().contains("secret"));
     }
     std::thread::sleep(Duration::from_millis(300));
@@ -271,18 +272,32 @@ fn a_page_is_loaded_for_the_pictures_that_the_feed_left_out() {
 }
 
 #[test]
-fn a_whole_text_does_not_complain_when_its_pictures_cannot_be_loaded() {
+fn a_whole_text_says_when_only_its_pictures_could_not_be_loaded() {
     let (setup, article) = setup(&without_picture());
     setup.serve("/post", ResponseTemplate::new(503));
-    open_and_wait(&setup, &article);
+    assert_eq!(open(&setup, &article)["onlyPictures"], false, "it loads");
+    until("the page fails", || {
+        !look_again(&setup, &article)["pageError"].is_null()
+    });
     let view = look_again(&setup, &article);
     assert!(has(&view, "Every evening"));
-    // The UI would say that the article is missing.
     assert_eq!(
-        (&view["isExcerpt"], &view["pageError"]),
-        (&json!(false), &json!(null))
+        (
+            &view["isExcerpt"],
+            &view["pageError"],
+            &view["onlyPictures"]
+        ),
+        (&json!(false), &json!("server"), &json!(true))
     );
     assert_eq!(setup.hits("/post"), 1);
+
+    setup.serve("/post", html(&page_with_picture()));
+    open_and_wait(&setup, &article);
+    let view = look_again(&setup, &article);
+    assert_eq!(
+        (images(&view), &view["pageError"], &view["onlyPictures"]),
+        (1, &json!(null), &json!(false))
+    );
 }
 
 #[test]
@@ -300,4 +315,5 @@ fn a_corrected_text_is_shown_and_a_page_that_fails_to_follow_is_told() {
     let view = look_again(&setup, &article);
     assert!(has(&view, "It was corrected."));
     assert_eq!((&view["pageError"], images(&view)), (&json!("server"), 0));
+    assert_eq!(view["onlyPictures"], true);
 }

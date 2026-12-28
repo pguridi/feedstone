@@ -13,5 +13,6 @@ const pageReasons: Partial<Record<PageError, "offline" | "missing" | "withheld" 
   home_page: "home_page", other_page: "other_page", not_a_page: "not_a_page",
 };
 
-/** Why only an excerpt is there. It stands above text that can be read, so it asks for nothing. */
-export const pageReasonKey = (code: PageError) => `reader.pageError.${pageReasons[code] ?? "other"}` as const;
+/** Why only an excerpt is there, or no pictures. It stands above text that can be read, so it asks for nothing. */
+export const pageReasonKey = (code: PageError, onlyPictures: boolean) =>
+  `reader.${onlyPictures ? "picturesError" : "pageError"}.${pageReasons[code] ?? "other"}` as const;

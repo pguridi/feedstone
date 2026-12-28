@@ -151,7 +151,7 @@ Blocks: paragraph, heading, list, quote, code, image with caption, table, divide
 
 ammonia is not used: no HTML survives this step, so there is nothing to sanitize. **[call]**
 
-If extraction fails or a page is paywalled, show the excerpt and a link. "View original" always opens the default browser.
+If extraction fails or a page is paywalled, show the excerpt and a link. When the feed has the whole text and only its pictures are missing, the reader says that instead, with the reason. "View original" always opens the default browser.
 
 **Metadata.** Every article has one structured record: title, authors, published, updated, description, main image, language, site name, section, kind (such as article or video), canonical link, and word count. Tags are kept beside it.
 - Each value records where it came from. When several places give one, the order is: article data in JSON-LD, page `meta` tags, the feed, then visible markup. **[call]**
