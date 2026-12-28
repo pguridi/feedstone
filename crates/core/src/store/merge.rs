@@ -262,7 +262,8 @@ pub(super) fn origin_or_own(
     }
 }
 
-/// The key that the articles of a group share. One whose link just changed has none.
+/// The key that the articles of a group share. One that waits may not lead there any more, so it does
+/// not count.
 fn key_of(conn: &Connection, members: &[Uuid]) -> rusqlite::Result<Option<String>> {
     for member in members {
         let place = place_of(conn, *member)?;
@@ -280,7 +281,7 @@ fn key_of(conn: &Connection, members: &[Uuid]) -> rusqlite::Result<Option<String
 struct Place {
     /// Empty for an article that never joins others.
     key: String,
-    /// The key is from before a change, and has to be worked out again.
+    /// The key is that of its group, or from before a change, and has to be worked out again.
     is_waiting: bool,
     /// An edit led the article there, and it joined no story since.
     is_edited: bool,
@@ -530,13 +531,10 @@ fn move_article(
         };
         if !key.is_empty() && (has_moved || is_followed) && !has_another(tx, its_feed, &key)? {
             // One that waits for an edit of its own goes on waiting, unless it is the same edit.
-            let place = place_of(tx, other)?;
-            let is_waiting = place.is_waiting && !is_followed;
-            let place = Place {
-                key: key.clone(),
-                is_waiting,
-                is_edited: place.is_edited && is_waiting,
-            };
+            let mut place = place_of(tx, other)?;
+            place.key.clone_from(&key);
+            place.is_waiting &= !is_followed;
+            place.is_edited &= place.is_waiting;
             place.write(tx, other)?;
             found.push((its_feed, key.clone()));
             leaving.push(other);
@@ -663,20 +661,21 @@ fn join(
 /// Gives what the user did with an article, whose feed is about to be removed, to the same entry of the
 /// feed that stays. Nothing passes, and all stays where the user left it, when an article of another
 /// feed is in its story, also of a removed one, or when `may_finish` says no: one ID and title can have
-/// another link there. The same while the other entry waits for its place: it is then still in the story
+/// another link there. The same while the other entry is in a group and waits for its place: it is then still in the story
 /// that it may be about to leave.
 pub(super) fn replace(tx: &Transaction, article: Uuid, other: Uuid) -> rusqlite::Result<()> {
     if members(tx, lead(tx, article)?)?.len() > 1 {
         return Ok(());
     }
-    let key = current_place(tx, other)?.key;
+    let place = current_place(tx, other)?;
     // Two places without a key can still differ.
-    let is_elsewhere = key.is_empty() && !is_same_link(&link(tx, article)?, &link(tx, other)?);
-    if is_elsewhere || !may_finish(tx, article, &key)? {
+    let is_elsewhere =
+        place.key.is_empty() && !is_same_link(&link(tx, article)?, &link(tx, other)?);
+    if is_elsewhere || !may_finish(tx, article, &place.key)? {
         return Ok(());
     }
     let story = lead(tx, other)?;
-    if place_of(tx, other)?.is_waiting && members(tx, story)?.len() > 1 {
+    if place.is_waiting && members(tx, story)?.len() > 1 {
         return Ok(());
     }
     states::keep_news(tx, article, story)?;

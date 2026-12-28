@@ -2374,7 +2374,7 @@ fn a_merge_while_the_other_address_is_saved_closes_no_story() {
         settle(&t, feeds);
         assert!(!t.article(story).done, "{is_newer} {has_crashed}");
         if has_crashed {
-            t.store.catch_up(100).unwrap();
+            assert!(!t.store.catch_up(200).unwrap());
         } else {
             t.store.save_item(post(feeds[1], "one", own)).unwrap();
         }
@@ -2425,11 +2425,15 @@ fn a_story_that_moves_does_not_forget_an_edit() {
         t.store
             .save_item(of_news("https://news.example/moved"))
             .unwrap();
-        t.store.catch_up(100).unwrap();
+        assert!(!t.store.catch_up(200).unwrap());
         assert_eq!(t.cards().len(), 2, "{is_newer} {has_third}");
         let sources = t.article(story).sources.len();
-        assert_eq!(sources, 1 + usize::from(has_third), "{is_newer}");
-        assert!(t.article(story).done, "it stays finished: {is_newer}");
+        assert_eq!(
+            sources,
+            1 + usize::from(has_third),
+            "{is_newer} {has_third}"
+        );
+        assert!(t.article(story).done, "{is_newer} {has_third}");
         assert!(!t.article(other).done, "{is_newer} {has_third}");
     }
 }
