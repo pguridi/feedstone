@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use url::Url;
 use uuid::Uuid;
@@ -492,6 +493,16 @@ pub(super) fn may_forbid_pages(
 pub(super) fn is_from_site(conn: &Connection, article: Uuid, key: &str) -> rusqlite::Result<bool> {
     let origin = feed_origin(conn, article)?;
     Ok(origin.is_some_and(|origin| is_on_site(key, &origin)))
+}
+
+/// Whether this address is surely on another site than the one that the feed's text came from.
+pub(super) fn is_from_elsewhere(
+    conn: &Connection,
+    article: Uuid,
+    address: &Url,
+) -> rusqlite::Result<bool> {
+    let origin = feed_origin(conn, article)?;
+    Ok(origin.is_some_and(|origin| !is_on_site(&page_key(address), &origin)))
 }
 
 /// The site that the feed's text of an article came from, if that is known.
@@ -1064,8 +1075,14 @@ pub(super) fn replace(tx: &Transaction, article: Uuid, other: Uuid) -> rusqlite:
     if place.is_waiting && members(tx, story)?.len() > 1 {
         return Ok(());
     }
+    let was_saved = is_saved(tx, article).optional()?.unwrap_or(false);
     states::keep_news(tx, article, story)?;
-    hand_over(tx, article, story)
+    hand_over(tx, article, story)?;
+    if was_saved {
+        // The text that was saved stays behind, and this one stands for it now.
+        super::versions::mark_shown(tx, story, true, None, Some(Timestamp::now()))?;
+    }
+    Ok(())
 }
 
 /// Keeps an article without a group so. For one that stays at an address that goes: when the others of

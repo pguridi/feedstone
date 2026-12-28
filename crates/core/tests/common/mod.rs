@@ -193,26 +193,51 @@ pub fn days_ago(days: i64) -> Timestamp {
     Timestamp::now() - SignedDuration::from_hours(24 * days)
 }
 
-/// Takes back migration 12.
-macro_rules! take_back_12 {
+/// Takes back migration 13.
+macro_rules! take_back_13 {
     () => {
         "
+    DROP TABLE article_content_state;
+    DROP TABLE article_version_state;
+    DROP TABLE article_version;
+    DROP INDEX recent_content_by_time;
+    CREATE INDEX recent_content_by_time ON recent_content (feed_id, saved_at, bytes);
+    ALTER TABLE recent_content DROP COLUMN kept_bytes;
+    ALTER TABLE recent_content DROP COLUMN loose_bytes;
+    ALTER TABLE article_content DROP COLUMN seen_at;
+    ALTER TABLE article_content DROP COLUMN is_covered;
+    ALTER TABLE feed DROP COLUMN new_owner_at;
+    ALTER TABLE article_content DROP COLUMN text_of;"
+    };
+}
+
+#[allow(dead_code, reason = "not every test uses it")]
+pub const BACK_TO_VERSION_12: &str = concat!(take_back_13!(), "PRAGMA user_version = 12;");
+
+/// Takes back migrations 12 and later.
+macro_rules! take_back_12_and_later {
+    () => {
+        concat!(
+            take_back_13!(),
+            "
     ALTER TABLE fetch_state DROP COLUMN failing_since;
     ALTER TABLE fetch_state DROP COLUMN failing_days;
     ALTER TABLE fetch_state DROP COLUMN gone_days;
     ALTER TABLE fetch_state DROP COLUMN counted_at;
     ALTER TABLE fetch_state DROP COLUMN stopped_at;"
+        )
     };
 }
 
 #[allow(dead_code, reason = "not every test uses it")]
-pub const BACK_TO_VERSION_11: &str = concat!(take_back_12!(), "PRAGMA user_version = 11;");
+pub const BACK_TO_VERSION_11: &str =
+    concat!(take_back_12_and_later!(), "PRAGMA user_version = 11;");
 
 /// Takes back migrations 11 and later. The view reads `item`, but none of its new columns.
 macro_rules! take_back_11_and_later {
     () => {
         concat!(
-            take_back_12!(),
+            take_back_12_and_later!(),
             "
     DROP TABLE listening;
     ALTER TABLE item DROP COLUMN audio;

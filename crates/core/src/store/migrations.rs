@@ -25,6 +25,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("sql/010_search.sql"),
     include_str!("sql/011_audio.sql"),
     include_str!("sql/012_stopped.sql"),
+    include_str!("sql/013_versions.sql"),
 ];
 
 /// How many backups are kept.
@@ -207,7 +208,7 @@ mod tests {
     /// migration, and write a new one. A new migration adds its own line.
     #[test]
     fn a_released_migration_never_changes() {
-        let released: [u64; 12] = [
+        let released: [u64; 13] = [
             0x68f0_de12_69c5_940e,
             0x8818_3723_8495_ef9f,
             0x3013_80b5_d12a_35c8,
@@ -220,6 +221,7 @@ mod tests {
             0x6590_4811_c17d_ae7e,
             0x1e8c_35a7_e470_ebd4,
             0x6def_ab77_dcc3_091c,
+            0x04ac_c874_97cb_9f82,
         ];
         let hashes: Vec<_> = MIGRATIONS.iter().map(|sql| fingerprint(sql)).collect();
         assert_eq!(hashes, released);
@@ -323,6 +325,72 @@ mod tests {
         assert_eq!(columns(), before + 5);
         let state = store.fetch_state(old.feed).unwrap();
         assert_eq!((state.failures, state.stopped_at), (40, None));
+    }
+
+    /// With an article that was read, from each version that people have.
+    #[test]
+    fn an_old_database_gets_versions() {
+        let seen = "2026-01-02T03:04:05.000000000Z";
+        for version in 1..13 {
+            let old = Old::new();
+            drop(Store::open_with(&old.path, &MIGRATIONS[..version]).unwrap());
+            let conn = Connection::open(&old.path).unwrap();
+            conn.execute_batch(
+                "INSERT INTO article (id, first_seen, sort_date)
+                     VALUES (x'01', '2026-01-02T03:04:05.000000000Z', '');
+                 INSERT INTO article_content (article_id, source, feed_version, metadata,
+                         block_format, blocks, text)
+                     VALUES (x'01', 'feed', 0, '{}', 1, '[]', '');
+                 INSERT INTO item_state (id, article_id, read_at, updated_at, device_id)
+                     VALUES (x'02', x'01', '2026-01-02T03:04:05.000000000Z', '', x'03');",
+            )
+            .unwrap();
+            drop(conn);
+            let store = Store::open(&old.path).unwrap();
+            let found: (String, String, bool, u32) = store
+                .conn()
+                .query_row(
+                    "SELECT ifnull(seen_at, first_seen), read_at, saved_at IS NOT NULL,
+                         (SELECT count(*) FROM article_version)
+                     FROM article_content JOIN article_content_state USING (article_id, source)
+                         JOIN article ON article.id = article_id",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .unwrap();
+            assert_eq!(found, (seen.into(), seen.into(), false, 0), "{version}");
+        }
+    }
+
+    /// It would never open again.
+    #[test]
+    fn a_damaged_library_gets_versions_too() {
+        let opens_after = |damage: &str| {
+            let old = Old::new();
+            drop(Store::open_with(&old.path, &MIGRATIONS[..12]).unwrap());
+            let conn = Connection::open(&old.path).unwrap();
+            conn.execute_batch(
+                "PRAGMA foreign_keys = OFF;
+                 INSERT INTO article (id, first_seen, sort_date) VALUES (x'01', '', ''), (x'02', '', '');
+                 INSERT INTO article_content (article_id, source, feed_version, metadata,
+                         block_format, blocks, text)
+                     VALUES (x'01', 'feed', 0, '{}', 1, '[]', ''),
+                         (x'02', 'feed', 0, '{}', 1, '[]', ''),
+                         (x'03', 'feed', 0, '{}', 1, '[]', '');
+                 INSERT INTO item_state (id, article_id, read_at, updated_at, device_id)
+                     VALUES (x'01', x'01', 'read', '', x'03'), (x'02', x'02', 'read', '', x'03');",
+            )
+            .unwrap();
+            conn.execute_batch(damage).unwrap();
+            drop(conn);
+            Store::open(&old.path).unwrap_or_else(|error| panic!("{damage}: {error}"));
+        };
+        // Two stories show the same article.
+        opens_after("UPDATE article SET shown_id = x'01' WHERE id = x'02'");
+        // One shows an article that is gone, but whose text is not.
+        opens_after("UPDATE article SET shown_id = x'03' WHERE id = x'02'");
+        opens_after("UPDATE item_state SET article_id = x'09' WHERE id = x'02'");
+        opens_after("DELETE FROM article_content");
     }
 
     #[test]

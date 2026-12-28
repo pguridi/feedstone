@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{TestStore, item, sourced, url};
+use common::{TestStore, item, paragraph, sourced, url};
+use feedstone_core::blocks::plain_text;
 use feedstone_core::extract::metadata::{ArticleDate, Origin};
 use feedstone_core::fetch::{FetchError, Fetcher, Request, Response};
 use feedstone_core::images::Images;
@@ -385,6 +386,71 @@ fn assert_home(t: &TestStore, expected: &[(&str, bool)]) {
         .collect();
     shown.sort();
     assert_eq!(shown, expected);
+}
+
+/// The saved text stays behind with the old feed, and the article that is in Saved now has its own.
+#[test]
+fn the_text_that_stands_for_a_saved_one_is_never_dropped() {
+    let t = TestStore::new();
+    let (old, new) = both(&t);
+    // Without a link, or both would be one story before the feeds are one.
+    let version = |feed: Uuid, text: &str| NewItem {
+        text: text.into(),
+        blocks: paragraph(text.into()),
+        link: None,
+        ..item(feed, "saved")
+    };
+    let id = t.created(version(new, "One lamp."));
+    let saved = t.created(version(old, "What the old feed said."));
+    t.store.set_saved(saved, true).unwrap();
+    assert!(!t.store.article(id).unwrap().unwrap().saved);
+    settle(&t, old, "https://a.example/feed");
+    assert!(t.store.article(id).unwrap().unwrap().saved);
+    t.store.save_item(version(new, "Two lamps.")).unwrap();
+    let kept = t.store.kept_versions(id).unwrap();
+    assert_eq!(kept.len(), 1);
+    assert!(kept[0].is_saved);
+}
+
+#[test]
+fn a_new_owner_is_remembered_when_two_feeds_become_one() {
+    let t = TestStore::new();
+    let (old, new) = both(&t);
+    let noted = |feed: Uuid| -> Option<String> {
+        let sql = "SELECT new_owner_at FROM feed WHERE id = ?1";
+        t.sql()
+            .query_row(sql, [feed.as_bytes()], |row| row.get(0))
+            .unwrap()
+    };
+    // Following again a feed that works is no new owner.
+    add(&t, "http://a.example/feed");
+    assert_eq!(noted(old), None);
+    change(&t, old, |state| state.stopped_at = Some(Timestamp::now()));
+    add(&t, "http://a.example/feed");
+    let at = noted(old);
+    assert!(at.is_some() && noted(new).is_none());
+    settle(&t, old, "https://a.example/feed");
+    assert_eq!(noted(new), at);
+}
+
+/// The other article was only read, so nobody saved this text.
+#[test]
+fn a_text_that_stands_for_one_that_was_not_saved_has_no_mark() {
+    let t = TestStore::new();
+    let (old, new) = both(&t);
+    let version = |feed: Uuid, text: &str| NewItem {
+        text: text.into(),
+        blocks: paragraph(text.into()),
+        link: None,
+        ..item(feed, "read")
+    };
+    let id = t.created(version(new, "One lamp."));
+    let read = t.created(version(old, "What the old feed said."));
+    t.store.mark_read(read).unwrap();
+    settle(&t, old, "https://a.example/feed");
+    t.store.save_item(version(new, "Two lamps.")).unwrap();
+    let kept = t.store.kept_versions(id).unwrap();
+    assert!(kept.len() == 1 && !kept[0].is_saved);
 }
 
 #[test]
@@ -3800,6 +3866,121 @@ async fn another_feed_at_the_address_is_not_saved() {
         assert!(!world.is_stopped(feed));
         assert_eq!(world.titles().len(), 1 + titles.len());
     }
+}
+
+/// A new owner lists an old story again, with the same ID, link and title, and answers from the same address.
+/// The user follows it all the same, by either way. What they saved stays on show.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_owner_never_replaces_a_saved_text() {
+    let entry = |text: &str, day: u32| {
+        ok(&format!(
+            "<rss version='2.0'><channel><title>Blog</title><item>
+             <title>The harbour</title><guid isPermaLink='false'>7</guid>
+             <link>https://blog.example/harbour</link>
+             <pubDate>0{day} Jan 2026 10:00:00 GMT</pubDate>
+             <description>{text}</description></item></channel></rss>"
+        ))
+    };
+    let honest = "The council voted, and the lamp in the harbour stays where it is.";
+    // The short one would otherwise put its own title over the old words.
+    for (by_pasting, is_saved, lie) in [
+        (
+            false,
+            true,
+            "The casino is open, and the lamp in the harbour was sold to it.",
+        ),
+        (
+            true,
+            true,
+            "The casino is open, and the lamp in the harbour was sold to it.",
+        ),
+        (false, true, "Casino!"),
+        (
+            false,
+            false,
+            "The casino is open, and the lamp in the harbour was sold to it.",
+        ),
+        (false, false, "Casino!"),
+    ] {
+        let mut world = World::new();
+        let is_sold = Arc::new(AtomicBool::new(false));
+        let sold = is_sold.clone();
+        let blog = world
+            .public("blog.example", move |_| match sold.load(Ordering::SeqCst) {
+                false => entry(honest, 1),
+                true => entry(lie, 5),
+            })
+            .await;
+        run(&world.refresher_of_all(), Which::Due).await;
+        let id = world.store.latest(9).unwrap()[0].id;
+        world.store.set_saved(id, is_saved).unwrap();
+        let shown = |world: &World| {
+            let article = world.store.article(id).unwrap().unwrap();
+            plain_text(&article.blocks)
+        };
+        assert_eq!(shown(&world), honest);
+
+        is_sold.store(true, Ordering::SeqCst);
+        world.stop(blog, -1);
+        let refresher = world.refresher_of_all();
+        match by_pasting {
+            true => {
+                let url = world.store.feed(blog).unwrap().unwrap().url;
+                world.store.add_feed(&url, "Blog", None).unwrap();
+                run(&refresher, Which::Due).await;
+            }
+            false => refresher.retry(blog, true).await.unwrap(),
+        }
+        assert!(!world.is_stopped(blog));
+        let expected = if is_saved { honest } else { lie };
+        assert_eq!(shown(&world), expected, "{by_pasting} {lie}");
+        // The other one is not lost.
+        let kept = world.store.kept_versions(id).unwrap();
+        let other = if is_saved { lie } else { honest };
+        assert_eq!(kept.len(), 1);
+        assert_eq!(plain_text(&kept[0].blocks), other);
+    }
+}
+
+/// The blog moves to its own domain, and its old address redirects there. Nobody else is involved.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_feed_that_moved_goes_on_correcting_a_saved_text() {
+    let entry = |text: &str| {
+        ok(&format!(
+            "<rss version='2.0'><channel><title>Blog</title><item>
+             <title>The harbour</title><guid isPermaLink='false'>7</guid>
+             <link>https://blog.example/harbour</link>
+             <pubDate>01 Jan 2026 10:00:00 GMT</pubDate>
+             <description>{text}</description></item></channel></rss>"
+        ))
+    };
+    let mut world = World::new();
+    let has_moved = Arc::new(AtomicBool::new(false));
+    let moved = has_moved.clone();
+    let first = "The council voted, and the lamp in the harbour stays where it is.";
+    let fixed = "The council voted again, and the lamp in the harbour goes away now.";
+    let blog = world
+        .public("blog.example", move |_| {
+            match moved.load(Ordering::SeqCst) {
+                false => entry(first),
+                true => entry(fixed),
+            }
+        })
+        .await;
+    run(&world.refresher_of_all(), Which::Due).await;
+    let id = world.store.latest(9).unwrap()[0].id;
+    world.store.set_saved(id, true).unwrap();
+    let sql = "UPDATE article_content SET origin = 'https://old-home.example/'";
+    assert_eq!(world.t.sql().execute(sql, []).unwrap(), 1);
+    has_moved.store(true, Ordering::SeqCst);
+    for _ in 0..3 {
+        plan(&world, blog, -1);
+        run(&world.refresher_of_all(), Which::All).await;
+    }
+    assert_eq!(world.state(blog).last_error, None);
+    assert_eq!(world.hits("blog.example"), 4);
+    let article = world.store.article(id).unwrap().unwrap();
+    assert_eq!(plain_text(&article.blocks), fixed);
 }
 
 /// A new owner could say so once, and send anything the next day.

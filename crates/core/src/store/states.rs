@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use uuid::Uuid;
 
 use super::lists::came_back;
-use super::{Id, Store, StoreError, Time, merge, or_missing, readable};
+use super::{Id, Store, StoreError, Time, merge, or_missing, readable, versions};
 use crate::extract::metadata::{Metadata, date_of};
 
 /// What was published longer than this before its feed was added is no news.
@@ -104,6 +104,12 @@ impl Store {
             state.saved_at.map(Time),
             Time(now)
         ])?;
+        // Before the lists change: this is what the user saw.
+        let read_at = state.read_at.filter(|_| state.read_at != before.read_at);
+        let saved_at = state.saved_at.filter(|_| before.saved_at.is_none());
+        if read_at.is_some() || saved_at.is_some() {
+            versions::mark_shown(&tx, id, state.saved_at.is_some(), read_at, saved_at)?;
+        }
         if let Some(shown) = shown {
             merge::not_saved(&tx, id, shown)?;
         }

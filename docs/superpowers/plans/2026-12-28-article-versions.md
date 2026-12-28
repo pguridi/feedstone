@@ -89,6 +89,11 @@ Left out are:
 - plain paragraphs and captions with a digit and without the end of a sentence, such as dates, counters, reading times and "93 points",
 - addresses of links and pictures, dates, tags, and authors.
 
+Found while building Task 1:
+- Only a line of at most 100 characters can be a counter, and none in Thai or Lao, which end no sentence with a mark. Otherwise a long paragraph without a full stop would change without a trace.
+- When neither text has any other line, and no title, the lines left out are compared after all. "12 dead in the harbour" can be a whole post.
+- Code is compared with its marks and capitals, because `!a` is not `a`.
+
 A number in a title, a heading, a list or a sentence counts: "12 dead" and "15 dead" are two versions.
 
 When nothing that counts has changed, the new text takes the place of the old one and no version is made. The price: such a change leaves no trace. A saved article is not touched at all then.
@@ -126,9 +131,10 @@ It also ends a price that `docs/decisions.md` names: a saved article whose feed 
 **[call]** For each article and source: 30 versions and 3 MB compressed, not counting protected ones.
 
 - **Protected:** the first one, each one that the user read, and each one that was saved. "Read" means that the user opened the article while it was shown. A text that changes under an open article is not read by that, or a feed could make protected versions all night.
-- **Which go:** above a limit, the unprotected one with the shortest time to the one before it, until it fits. A feed that changes at each refresh thins out itself, and a text that stood for a week stays.
+- **Which go:** above a limit, the unprotected one that stood for the shortest time before the next one, until it fits. A text can come back: then its longest time counts, or a feed could bring it back for a minute to push it out. One that is over the limit by itself goes first, so that no other has to go for it. (This said "the shortest time to the one before it". Then a correction made minutes after the first text went before the quick changes of an attacker, though it had stood for a week.) The newest one never goes, because it can be a text that waits and that nothing else has any more. The same for the one that was written last, which is another one when the clock was set back. So it may come on top of the limits. A feed that changes at each refresh thins out itself, and a text that stood for a week stays.
 - **The same text again** (a feed that switches between two) is kept once, by its hash.
-- **Bytes of versions count** in the 50 MB of a feed in 24 hours and in the 2 GB of all, with their compressed size. What goes over is left out as today.
+- **Bytes of versions count** in the 50 MB of a feed in 24 hours and in the 2 GB of all, with their compressed size. Above that, versions of the feed that are not protected go before a new text is left out, first those of the article that has the most. Protected ones never keep an article from being updated, unless they alone take 50 MB in a day: a feed could otherwise fill the disk with huge first texts. So a feed can add at most 100 MB in a day, half of it protected versions. Without versions, a feed at its limit behaves as before.
+- **Feeds of up to 30 MB** change none of these numbers, but such a feed reaches them sooner. If it changes most of its texts, the second time in a day can already be over the 50 MB, with or without versions, and then its new texts are left out until the next day. Its old versions go before that. What stays of it are the first texts and what the user read or saved. A single text of over 3 MB compressed is kept only as the first, the newest, or a read or saved one.
 - **Old articles:** there is no clean-up of articles, the design says "blocks and text forever". Versions live as long as their article (`ON DELETE CASCADE`). A later clean-up has to leave articles with protected versions alone, beyond the first.
 - Pictures of earlier versions follow the usual 30 days, and are fetched only when somebody opens that version.
 
@@ -268,47 +274,16 @@ Variant A. Nothing is there for an article with one version.
 
 ## Contracts
 
-```sql
--- 013_versions.sql
--- When this device first saw the text that is shown.
-ALTER TABLE article_content ADD COLUMN seen_at TEXT;
-UPDATE article_content SET seen_at = (SELECT first_seen FROM article WHERE id = article_id);
+The tables are in `crates/core/src/store/sql/013_versions.sql`. Building Task 2 added to what was planned here:
 
--- The texts of an article that are not shown: earlier ones, and newer ones that wait.
-CREATE TABLE article_version (
-    id           BLOB PRIMARY KEY,
-    article_id   BLOB NOT NULL REFERENCES article (id) ON DELETE CASCADE,
-    source       TEXT NOT NULL,
-    -- As in article_content.
-    feed_version INTEGER NOT NULL,
-    entry        TEXT,
-    origin       TEXT,
-    metadata     TEXT NOT NULL,
-    block_format INTEGER NOT NULL,
-    is_excerpt   INTEGER NOT NULL,
-    lacks_pictures INTEGER NOT NULL,
-    -- {"blocks": [...], "tags": [...]} as JSON, deflated, and its size before that.
-    content      BLOB NOT NULL,
-    size         INTEGER NOT NULL,
-    -- Of the plain text, in bytes, for the rule of the half.
-    text_length  INTEGER NOT NULL,
-    -- SHA-256 of title, authors and blocks.
-    hash         BLOB NOT NULL,
-    seen_at      TEXT NOT NULL,
-    is_first     INTEGER NOT NULL DEFAULT 0,
-    UNIQUE (article_id, source, hash)
-) STRICT;
-
-CREATE TABLE article_version_state (
-    id         BLOB PRIMARY KEY,
-    version_id BLOB NOT NULL UNIQUE REFERENCES article_version (id) ON DELETE CASCADE,
-    read_at    TEXT,
-    saved_at   TEXT,
-    updated_at TEXT NOT NULL,
-    device_id  BLOB NOT NULL,
-    deleted_at TEXT
-) STRICT;
-```
+- `article_content_state`: whether the user read or saved the text that is **shown**. Only replaced texts had a place for that, and the times of the article do not tell it: joining a story takes "read" back, and a page is loaded after the article was opened. The marks go along when the text becomes a version. `next_read_at` there is for the one page that opening an article loads.
+- `article_content.seen_at` is empty for texts from before, because filling it wrote the whole library again. `versions::seen_at` is the one place that reads it, and Part B uses that too.
+- `article_version.last_seen_at`: when a text came back. The newest one has the latest, and **one that waits is one with a later time than `seen_at` of the shown text**. `stood` is the longest time that a text stood, for "Which go".
+- `article_content.is_covered`: whether a text is whole and only called an excerpt because a saved page stays before it (`covers_feed`). `article_version.is_excerpt` has what the feed said.
+- `recent_content.kept_bytes` and `loose_bytes`: what the versions of a day take, protected and not.
+- `article_version.was_shown`: whether the text was once the one that the reader could show. Otherwise it only waited: it was refused, much shorter, or behind a saved page. An excerpt beside its page counts as shown. A version is marked when another text takes its place, so one that is shown now can still say "only waited".
+- `feed.new_owner_at`: when the user chose "Follow it anyway", or added the address of a stopped feed again.
+- `article_content.text_of`: today's rule for a cut text shows the longer one under the title of the new one. That mixture is never kept. Both texts are kept whole instead, and this names the one whose words are shown. Task 4 ends the mixture, and no longer needs it.
 
 ```rust
 // changes.rs: pure, no store, no clock.
@@ -364,10 +339,10 @@ Each command takes the article **and** the version. A version that is not in the
 
 **Files:** create `crates/core/src/changes.rs`; add it to `lib.rs`.
 
-- [ ] Failing tests, one for each rule: `spaces_and_quotes_are_no_change`, `a_counter_is_no_change`, `a_line_of_links_is_no_change`, `a_new_address_of_a_picture_is_no_change`, `a_number_in_the_title_is_a_change`, `a_number_in_a_sentence_is_a_change`, `a_removed_paragraph_is_a_change`, `another_order_of_paragraphs_is_a_change`, `text_without_spaces_between_words_is_compared` (Japanese, Chinese, Thai).
-- [ ] `a_huge_text_is_read_once`: 5 MB of one line and of 500,000 lines, each under a second in a debug build.
-- [ ] Write `is_new_version`. It compares line by line and builds no difference.
-- [ ] `simplify`, tests, commit: `feat: tell a changed article from a changed counter`
+- [x] Failing tests, one for each rule: `spaces_and_quotes_are_no_change`, `a_counter_is_no_change`, `a_line_of_links_is_no_change`, `a_new_address_of_a_picture_is_no_change`, `a_number_in_the_title_is_a_change`, `a_number_in_a_sentence_is_a_change`, `a_removed_paragraph_is_a_change`, `another_order_of_paragraphs_is_a_change`, `text_without_spaces_between_words_is_compared` (Japanese, Chinese, Thai).
+- [x] `a_huge_text_is_read_once`: 5 MB of one line and of 500,000 lines, each under a second in a debug build.
+- [x] Write `is_new_version`. It compares line by line and builds no difference.
+- [x] `simplify`, tests, commit: `feat: tell a changed article from a changed counter`
 
 ### Task 2: Keep the text that is replaced
 
@@ -375,7 +350,7 @@ Each command takes the article **and** the version. A version that is not in the
 
 All of today's rules for what is shown stay. Texts that they refuse today are kept too: the page that `keeps_saved_page` refuses, and the shorter one that `keep_longer_text` drops.
 
-- [ ] Failing tests in `crates/core/tests/versions.rs`:
+- [x] Failing tests in `crates/core/tests/versions.rs`:
   - `a_replaced_text_is_kept_whole`: title, authors, tags, blocks, origin and time, for a feed and for a page
   - `an_unchanged_entry_writes_nothing`, `a_changed_counter_keeps_nothing`
   - `a_refused_page_is_kept`, `a_cut_text_is_kept`
@@ -383,15 +358,31 @@ All of today's rules for what is shown stay. Texts that they refuse today are ke
   - `a_text_that_was_read_is_marked`, `a_change_under_an_open_article_is_not_read`
   - `a_saved_text_is_marked_when_it_is_replaced`
   - `the_first_the_read_and_the_saved_stay`, `the_fastest_changes_go_first`
-  - `a_feed_that_changes_each_time_stays_within_its_limits`: 10,000 saves, then the size of the table
+  - `a_feed_that_changes_each_time_stays_within_its_limits`: 2,000 saves, then the size of the table. The limits are reached after 33, and 10,000 took half a minute
   - `versions_count_in_the_limit_of_a_feed`
   - `an_error_keeps_the_old_state`: the text and its version are written in one transaction or not at all
   - `an_old_database_gets_versions`: from each released migration
-- [ ] Migration, and the hash in `a_released_migration_never_changes`.
-- [ ] `versions::keep(tx, outgoing)`, called by `save_version` before its `INSERT OR REPLACE`. The row goes in, then `thin(tx, article, source)`.
-- [ ] Unpacking stops at `size` and at the most that a text may have, so a damaged row cannot fill the memory.
-- [ ] Measure a refresh of the 48 starter feeds before and after with the example `read` or a test, and write both times here.
-- [ ] `simplify`, tests, commit: `feat: keep the text that a new version replaces`
+- [x] Migration, and the hash in `a_released_migration_never_changes`.
+- [x] `versions::keep(tx, outgoing)`, called by `save_version` before its `INSERT OR REPLACE`. The row goes in, then `thin(tx, article, source)`.
+- [x] Unpacking stops at `size` and at the most that a text may have, so a damaged row cannot fill the memory.
+- [x] Measure a refresh of the 48 starter feeds before and after with the example `read` or a test, and write both times here.
+  - Measured without the network, with made-up entries in a release build: 48 feeds of 30 entries, about 7 KB of text each. The best of the last three runs, on a busy Mac. Nothing changed: 0.11 s before and after. Every entry changed, which no real refresh does: 1.65 s before, 1.83 s after.
+  - Migration 13 took 1.7 s for 100,000 articles in a file of 1 GB, with the backup, and 4.4 s on a busy Mac.
+  - 4,503 random histories against the code before: no text and no mark was lost, and all that one sees was the same. They have no address with a new owner.
+  - 1,674 more after the second review, with clocks that jump, feeds that moved (433) and new owners (418). No text and no mark was lost, and in the 1,256 without new owners all that one sees was the same as before. In two with new owners a saved article showed the text of one: once through the second feed of a site (see "For Task 4"), once through an address that was added again (see "Known, and left as it is").
+- [x] `simplify`, tests, commit: `feat: keep the text that a new version replaces`
+
+**For Task 4:**
+- `Store::kept_versions` gives all texts of an article, also those of other sites. The history must leave these out by their `origin`, but not those with `was_shown`: a blog that moved to its own domain keeps its texts from before. The origin is stored with each version, also when it had to be worked out, because the feed and the link can lead elsewhere later.
+- `covers_feed` stores a whole text of the feed as an excerpt while a saved page is shown. `is_covered` tells that, and versions have the true value. Only of a text that was stored before migration 13 nobody knows it.
+- The shown text has no hash in its row. To leave its version out of the history, work the hash out, once for each article that is opened.
+- An entry from a new owner of the address no longer takes the place of the words that a saved article shows. It is kept as a version, and its link, discussion, points and sound do not count either. No page is loaded from the site of the feed for such an article, and one that was on its way waits. A page on another site is not of the new owner, and is loaded. `place` has to keep all that. A feed that only answers from another site has no new owner, and goes on correcting.
+- **A second feed of the same site can bring in the text of the new owner**, when a saved story is in both and only one was followed anyway. Develop chose the same text. "A saved one goes on showing the saved text" has to cover this: test `a_second_feed_brings_no_text_of_a_new_owner`.
+- **One site is not enough for the history.** A new owner answers from the same address, so `origin` is the same. A version that was first seen before `feed.new_owner_at` is from the old owner, and a later one from the new one.
+- A text whose row is damaged cannot be read, so it is replaced without a version, as before.
+- **After "saved" is taken away, a refused text does not show by itself** until the feed changes the entry again. It is there as a version, so `a_story_no_longer_saved_shows_its_newest_text` has to cover a text that was refused before Part B, but never show one of a new owner without a word.
+- When a text comes back, its version stays, so the shown text can also be a row of `article_version`. The history must not list it twice.
+- A saved text is kept also when only a counter changed, once. Today's rules replace it then. In Task 4 it is not touched any more.
 
 ## Part B: show
 
@@ -424,6 +415,7 @@ Waits for the answers to questions 1 and 2.
 **Files:** `crates/desktop/src/{backend,commands}.rs`, the generated types.
 
 - [ ] Failing tests: `a_version_of_another_article_is_not_found`, `a_version_of_another_site_is_not_found`, `links_of_an_old_version_open`, `pictures_of_an_old_version_load_only_when_it_is_open`, `a_link_that_is_in_no_version_is_refused`, `comparing_does_not_hold_the_store`.
+- [ ] The list and `History` read the rows without `content`. `Store::kept_versions` unpacks every text at once, up to 200 MB each, so it is only for tests.
 - [ ] The four commands. `compareVersions` reads under the lock and compares on a blocking thread. A second call stops waiting for the first one.
 - [ ] `openVersion` marks the version as read. It does not mark the article.
 - [ ] `UPDATE_TYPES=1`, `simplify`, tests, commit: `feat: commands for the versions of an article`
@@ -468,6 +460,12 @@ Follow the mockup, variant A.
 ## What docs/security.md would need
 
 Proposed to the coordinator as a separate text, not approved yet: one row for the threat (a site changes its text to hide something, to fill the disk, or to put a text under another name), the accepted risks (lines that do not count, quick versions that thin out, texts that a site took back), and a line under "Privacy" (versions stay on this computer and are in no export).
+
+## Known, and left as it is
+
+- **A wrong clock can mix up the old and the new owner**, because `new_owner_at` is a time. With a clock that was ahead, a saved text is not corrected until that date has passed, or a new owner is not noticed. The saved text then stays as a version.
+- **`stood` is too short when the clock was set back** while a text was shown. It can then go before others. Only for texts that nobody read or saved.
+- **An address that is added again has a new owner only if its feed had stopped.** One that was removed while it worked, or that became another spelling of a feed that is followed, counts as the same blog, and its texts take the place of saved ones.
 
 ## Later
 
