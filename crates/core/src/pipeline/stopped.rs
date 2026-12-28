@@ -53,8 +53,7 @@ pub(super) fn next_try(state: &mut FetchState, error: &PipelineError, now: Times
             | PipelineError::Source(SourceError::NotAFeed)
     );
     if says_little {
-        // A later time is from a clock that was ahead.
-        let first = state.failing.counted_at.map(|first| first.min(now));
+        let first = state.failing.last_counted(now);
         let first = first.filter(|first| now.duration_since(*first) < MONTH / 2);
         let first = first.unwrap_or(now);
         state.failing.counted_at = Some(first);

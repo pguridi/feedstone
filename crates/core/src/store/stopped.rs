@@ -7,7 +7,9 @@ use uuid::Uuid;
 
 use super::address::is_followed;
 use super::articles::title_key;
-use super::feeds::{FetchState, address, allowed_hosts, fetch_state, is_at_home, set_fetch_state};
+use super::feeds::{
+    Failing, FetchState, address, allowed_hosts, fetch_state, is_at_home, set_fetch_state,
+};
 use super::{Id, Store, StoreError, Time, normalize_link};
 use crate::extract::metadata::{is_home, without_login};
 
@@ -30,12 +32,19 @@ pub enum Sign {
 }
 
 /// What tells an entry of a feed from the others.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct Traits<'a> {
     pub key: &'a str,
     pub link: Option<&'a Url>,
     pub title: Option<&'a str>,
     pub published: Option<Timestamp>,
+}
+
+impl Failing {
+    /// When a day was last counted. A later time than now is from a clock that was ahead.
+    pub(crate) fn last_counted(&self, now: Timestamp) -> Option<Timestamp> {
+        self.counted_at.map(|counted_at| counted_at.min(now))
+    }
 }
 
 impl Store {
@@ -52,10 +61,9 @@ impl Store {
         let mut state = stored.clone();
         let is_new_day = is_new_day(&stored, sign, now);
         let failing = &mut state.failing;
-        // A later time is from a clock that was ahead.
-        let past = |time: Timestamp| time.min(now);
-        let since = past(failing.since.unwrap_or(now));
-        let before = failing.counted_at.map(past);
+        // Not later than now, for the same reason as in `last_counted`.
+        let since = failing.since.unwrap_or(now).min(now);
+        let before = failing.last_counted(now);
         failing.since = Some(since);
         failing.days = failing.days.saturating_add(is_new_day.into());
         failing.gone_days = match sign {
@@ -170,7 +178,6 @@ fn is_new_day(state: &FetchState, sign: Sign, now: Timestamp) -> bool {
         Sign::Gone => GONE_DAY,
         Sign::Failed => DAY,
     };
-    let counted_at = state.failing.counted_at;
-    // A later time is from a clock that was ahead.
-    counted_at.is_none_or(|counted_at| now.duration_since(counted_at.min(now)) >= day)
+    let last = state.failing.last_counted(now);
+    last.is_none_or(|last| now.duration_since(last) >= day)
 }

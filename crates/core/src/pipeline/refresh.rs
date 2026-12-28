@@ -22,7 +22,7 @@ use super::{
     longest_wait, successful,
 };
 use crate::blocks::plain_text;
-use crate::extract::metadata::{date_of, same_site, site_of};
+use crate::extract::metadata::{date_of, same_site, site_of, value};
 use crate::extract::tags::clean_tags;
 use crate::fetch::{FetchError, Fetcher, Request, Response};
 use crate::settings::{NOT_MEASURED, automatic};
@@ -158,6 +158,17 @@ struct Next {
     kind: Kind,
     /// Whether it was never asked before.
     is_unchecked: bool,
+}
+
+impl Next {
+    /// One that is asked out of turn.
+    fn again((feed, state): (Feed, FetchState)) -> Next {
+        Next {
+            feed,
+            kind: Kind::Again,
+            is_unchecked: state.next_at.is_none(),
+        }
+    }
 }
 
 /// Why a feed is open to a refresh.
@@ -577,25 +588,23 @@ impl Refresher {
             if !hosts.contains(host) && self.store.would_count(*feed, *sign, now)? {
                 hosts.insert(host);
             }
+            // One of two is always on another host.
+            if hosts.len() == 2 {
+                break;
+            }
         }
         if hosts.is_empty() {
             return Ok(None);
         }
         let is_at_home = self.store.homes()?;
-        let mut others = self.states()?.filter(|(feed, state)| {
-            let host = Host::of(&feed.url);
+        let mut others = self.spare(asked, asks)?.filter(|(feed, state)| {
+            let is_other = |host: Host| hosts.iter().any(|dead| **dead != host);
             has_worked(state)
-                && state.last_error.is_none()
-                && asks.is_left(feed.id, asked)
-                && hosts.iter().any(|dead| **dead != host)
+                && is_other(Host::of(&feed.url))
                 && !is_at_home(&feed.url)
                 && self.is_free(feed, state, now, None)
         });
-        Ok(others.next().map(|(feed, _)| Next {
-            feed,
-            kind: Kind::Again,
-            is_unchecked: false,
-        }))
+        Ok(others.next().map(Next::again))
     }
 
     /// Plans the next try soon for a feed that was not reached, if the network may be the reason.
@@ -708,21 +717,26 @@ impl Refresher {
         None
     }
 
+    /// The feeds without an error that this refresh, which began at `asked`, has not asked.
+    fn spare(
+        &self,
+        asked: Instant,
+        asks: &Asks,
+    ) -> Result<impl Iterator<Item = (Feed, FetchState)>, StoreError> {
+        let states = self.states()?;
+        Ok(states.filter(move |(feed, state)| {
+            asks.is_left(feed.id, asked) && state.last_error.is_none()
+        }))
+    }
+
     /// Some feeds that worked and are not due. `None` when there are such feeds, but nobody may be
     /// asked, because each wants a pause.
     fn probes(&self, asked: Instant, asks: &Asks) -> Result<Option<Vec<Next>>, StoreError> {
         let now = Timestamp::now();
-        let worked = self
-            .states()?
-            .filter(|(feed, state)| asks.is_left(feed.id, asked) && state.last_error.is_none());
-        let mut worked = worked.peekable();
+        let mut worked = self.spare(asked, asks)?.peekable();
         let is_any = worked.peek().is_some();
         let free = worked.filter(|(feed, state)| self.is_free(feed, state, now, None));
-        let probes = free.take(PROBES).map(|(feed, state)| Next {
-            feed,
-            kind: Kind::Again,
-            is_unchecked: state.next_at.is_none(),
-        });
+        let probes = free.take(PROBES).map(Next::again);
         let probes: Vec<_> = probes.collect();
         Ok((!is_any || !probes.is_empty()).then_some(probes))
     }
@@ -996,8 +1010,8 @@ impl Asker<'_> {
         let entries = entries.map(|item| Traits {
             key: &item.key,
             link: item.link.as_ref(),
-            title: item.metadata.title.as_ref().map(|title| &*title.value),
-            published: item.metadata.published.as_ref().map(|date| date.value.at),
+            title: value(&item.metadata.title).map(String::as_str),
+            published: value(&item.metadata.published).map(|date| date.at),
         });
         let entries: Vec<_> = entries.collect();
         blocking(|| {

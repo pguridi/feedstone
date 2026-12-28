@@ -430,7 +430,8 @@ fn a_feed_with_many_alike_entries_takes_little_time() {
     t.repeat(first, "a", 0..3_000);
     t.change("UPDATE item SET normalized_link = 'https://news.example/a'");
     let link = url(link);
-    let titles: Vec<_> = (0..3_000).map(|n| format!("new {n}")).collect();
+    // As many as an answer may have.
+    let titles: Vec<_> = (0..500).map(|n| format!("new {n}")).collect();
     let new = titles.iter().map(|title| Traits {
         key: "new",
         link: Some(&link),

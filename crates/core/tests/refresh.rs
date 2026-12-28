@@ -1304,6 +1304,11 @@ fn status(status: u16) -> ResponseTemplate {
     ResponseTemplate::new(status)
 }
 
+/// As in a hotel.
+fn login_page() -> ResponseTemplate {
+    status(200).set_body_raw("<html><body>Room number?</body></html>", "text/html")
+}
+
 /// What a feed gives that cannot be reached: an answer that breaks off counts the same.
 fn broken() -> ResponseTemplate {
     status(200).insert_header("content-encoding", "zstd")
@@ -3514,8 +3519,7 @@ async fn offline_days_do_not_count() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_login_page_for_every_site_does_not_count() {
     let mut world = World::new();
-    let page =
-        |_: &str| status(200).set_body_raw("<html><body>Room number?</body></html>", "text/html");
+    let page = |_: &str| login_page();
     let feeds = [
         world.public("a.example", page).await,
         world.public("b.example", page).await,
@@ -3813,7 +3817,7 @@ async fn a_stopped_feed_that_is_pasted_during_a_pause_is_asked_after_it() {
 async fn leads_to_stopped(
     world: &mut World,
     answer: impl Fn() -> ResponseTemplate + Send + Sync + 'static,
-) -> (Url, Uuid) {
+) -> (Url, Uuid, Uuid) {
     let works = world
         .server(move |path| match path {
             "/feed" => redirect("/feed/"),
@@ -3825,7 +3829,7 @@ async fn leads_to_stopped(
     let stopped = world.follow_working(&works.join("/feed/").unwrap());
     world.t.created(item(stopped, "Old"));
     world.stop(stopped, MONTH);
-    (works, stopped)
+    (works, id, stopped)
 }
 
 /// Its address has just answered.
@@ -3837,7 +3841,7 @@ async fn a_304_through_another_feed_makes_a_stopped_one_due() {
         0 => status(304),
         _ => ok(&rss(&["Old", "New"])),
     };
-    let (_, stopped) = leads_to_stopped(&mut world, answer).await;
+    let (_, _, stopped) = leads_to_stopped(&mut world, answer).await;
     // It may be asked in the same refresh already.
     for _ in 0..2 {
         run(&world.refresher(vec![]), Which::Due).await;
@@ -3853,7 +3857,7 @@ async fn a_stopped_feed_comes_back_through_another_one_only_with_a_known_entry()
     for (title, comes_back) in [("Old", true), ("Mine", true), ("Casino", false)] {
         let mut world = World::new();
         let answer = move || ok(&rss(&[title, "New"]));
-        let (_, stopped) = leads_to_stopped(&mut world, answer).await;
+        let (_, _, stopped) = leads_to_stopped(&mut world, answer).await;
         run(&world.refresher(vec![]), Which::Due).await;
         assert_eq!(followed(&world.t), [stopped]);
         assert_eq!(world.is_stopped(stopped), !comes_back, "{title}");
@@ -3868,9 +3872,7 @@ async fn a_stopped_feed_comes_back_through_another_one_only_with_a_known_entry()
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_feed_that_leads_to_a_stopped_one_brings_it_back() {
     let mut world = World::new();
-    let (_, stopped) = leads_to_stopped(&mut world, || ok(&rss(&["New"]))).await;
-    let feeds = followed(&world.t);
-    let new = *feeds.iter().find(|feed| **feed != stopped).unwrap();
+    let (_, new, stopped) = leads_to_stopped(&mut world, || ok(&rss(&["New"]))).await;
     change(&world.t, new, |state| *state = FetchState::default());
     run(&world.refresher(vec![]), Which::Due).await;
     assert_eq!(followed(&world.t), [stopped]);
@@ -3882,9 +3884,8 @@ async fn a_new_feed_that_leads_to_a_stopped_one_brings_it_back() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stopped_feed_that_leads_to_another_one_still_gets_the_question() {
     let mut world = World::new();
-    let (works, other) = leads_to_stopped(&mut world, || ok(&rss(&["Casino"]))).await;
+    let (works, first, other) = leads_to_stopped(&mut world, || ok(&rss(&["Casino"]))).await;
     let feeds = followed(&world.t);
-    let first = *feeds.iter().find(|feed| **feed != other).unwrap();
     world.stop(first, -1);
     run(&world.refresher(vec![]), Which::Due).await;
     assert_eq!(world.asked(&works).len(), 2, "with the redirect");
@@ -4049,7 +4050,7 @@ async fn a_dead_feed_that_is_due_alone_finds_a_witness() {
 #[tokio::test(flavor = "multi_thread")]
 async fn at_most_three_feeds_are_asked_for_a_witness() {
     let mut world = World::new();
-    let page = |_: &str| status(200).set_body_raw("<html><body>Room?</body></html>", "text/html");
+    let page = |_: &str| login_page();
     let dead = world.public("dead.example", |_| status(404)).await;
     let hosts = [
         "a.example",
@@ -4093,10 +4094,9 @@ async fn a_day_counts_before_the_refresh_ends() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_monthly_try_that_says_little_is_repeated_for_three_days() {
     const DAY: i64 = 24 * 60;
-    let page = || status(200).set_body_raw("<html><body>Room?</body></html>", "text/html");
     let answers: [(fn() -> ResponseTemplate, bool); 5] = [
         (|| status(429).insert_header("retry-after", "60"), true),
-        (page, true),
+        (login_page, true),
         (broken, true),
         (|| status(404), false),
         (|| ok(&rss(&["Casino"])), false),
