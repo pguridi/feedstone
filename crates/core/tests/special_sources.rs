@@ -517,20 +517,11 @@ fn only_a_discussion_on_hacker_news_is_asked_about() {
 /// Only the number that was read gets into the address.
 #[test]
 fn nothing_of_the_feed_gets_into_the_question_as_text() {
-    for (written, number) in [
-        ("007", "story_7)"),
-        ("%2B7", "story_7)"),
-        ("7&tags=x", "story_7)"),
-    ] {
+    for written in ["007", "%2B7", "7&amp;tags=x"] {
         let comments = format!("https://news.ycombinator.com/item?id={written}");
-        let feed = front(&story(
-            "https://site.example/a",
-            &comments.replace('&', "&amp;"),
-        ));
-        let search = HackerNews.more(&feed).remove(0).url;
-        let tags = search.query_pairs().filter(|(name, _)| name == "tags");
-        let tags: Vec<_> = tags.map(|(_, value)| value.into_owned()).collect();
-        assert_eq!(tags, [format!("story,({number}")], "{written}");
+        let feed = front(&story("https://site.example/a", &comments));
+        let request = HackerNews.more(&feed).remove(0);
+        assert_eq!(parameter(&request, "tags"), "story,(story_7)", "{written}");
     }
 }
 

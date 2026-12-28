@@ -275,7 +275,6 @@ impl Sources {
 }
 /// Whether an address probably holds a secret.
 pub fn looks_private(url: &Url) -> bool;
-pub const MAX_MORE: usize = 1;                                     // 30 until Hacker News gave all points in one answer
 ```
 
 Most sources are feeds at an address made from a link, so they write only `id`, `resolve` and `reads`. `built_in()` asks in this order: Bluesky, GitHub, Substack, Medium, arXiv, Hacker News, Apple Podcasts, Mastodon, `FeedSource`. Mastodon is on any host, so it comes after those that know theirs. `Sources::resolve` gives `None` for a link that is not http or https, before it asks any source; an ordinary link is `Feed` with the same address, which may be a page that names a feed. `Resolution` has no `Debug`, because the address may be a secret. `FeedSource` sets `no_pages` from the generator "Substack" or "Medium", which is all that tells for a publication with its own domain, and `discussion` from the feed's comments link, without a login and never the feed's own address, so their sources need not. When the comments link is the item's link too, `feed-rs` drops it and `discussion` is `None`: a source that needs it takes `link`.

@@ -172,7 +172,7 @@ impl Turn<'_> {
     /// Waits until no other large feed is read, if this answer is large. Until the turn ends, no other
     /// one is.
     pub(super) async fn wait_to_read(&mut self, answer: &Response) {
-        if answer.body.len() > LARGE && self.alone.is_none() {
+        if answer.body.len() > LARGE {
             self.alone = Some(self.pace.large.lock().await);
         }
     }

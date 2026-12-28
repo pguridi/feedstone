@@ -71,7 +71,8 @@ pub trait Source: Send + Sync {
     fn parse(&self, response: &Response) -> Result<ParsedFeed, SourceError> {
         FeedSource.parse(response)
     }
-    /// What else to fetch for a feed. Core makes at most [`MAX_MORE`] of these requests.
+    /// What else to fetch for a feed. Core makes only the first of these requests: no source needs
+    /// another.
     fn more(&self, _feed: &ParsedFeed) -> Vec<Request> {
         vec![]
     }
@@ -82,9 +83,6 @@ pub trait Source: Send + Sync {
         Duration::ZERO
     }
 }
-
-/// How many further requests a source may make for one feed. No source needs more than one.
-pub const MAX_MORE: usize = 1;
 
 /// In the order in which they are asked. [`FeedSource`] is last and reads everything.
 pub struct Sources(Vec<Box<dyn Source>>);

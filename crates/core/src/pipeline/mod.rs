@@ -23,7 +23,7 @@ use url::Url;
 use crate::extract::ExtractError;
 use crate::fetch::{FetchError, Fetcher, Request, Response};
 use crate::sources::podcasts::{FoundPodcast, read_results};
-use crate::sources::{ApplePodcasts, MAX_MORE, ParsedFeed, Source, SourceError, Sources};
+use crate::sources::{ApplePodcasts, ParsedFeed, Source, SourceError, Sources};
 use crate::store::{FeedError, Store, StoreError};
 
 pub use pace::{Pace, Turn};
@@ -84,9 +84,6 @@ impl From<&PipelineError> for FeedError {
         }
     }
 }
-
-/// After this time no more is asked for one feed. See `Source::more`.
-const MORE_TIME: Duration = Duration::from_secs(30);
 
 /// Parses on another thread. `crashed` is the error when the parser panics.
 async fn off_thread<T: Send + 'static, E: Send + 'static>(
@@ -249,28 +246,16 @@ impl<'a> Asker<'a> {
         // It reads what the feed says, so it can panic like a parser. Then there is no more to ask.
         let more = AssertUnwindSafe(|| source.more(&parsed));
         let requests = blocking(|| catch_unwind(more)).unwrap_or_default();
-        if requests.is_empty() {
+        let Some(request) = requests.into_iter().next() else {
             return (parsed, Some(turn));
-        }
+        };
         drop(turn);
-        let start = Instant::now();
-        let mut answers = Vec::new();
-        for request in requests.into_iter().take(MAX_MORE) {
-            let turn = self.turn(source, &request.url).await;
-            let Some((answer, _)) = self.ask_unless_paused(turn, request).await else {
-                break;
-            };
-            match answer {
-                Ok(answer) if wanted_pause(&answer).is_some() => break,
-                Ok(answer) => answers.push(answer),
-                // It would not answer the others either.
-                Err(FetchError::Network | FetchError::Timeout) => break,
-                Err(_) => {}
-            }
-            if start.elapsed() > MORE_TIME {
-                break;
-            }
-        }
+        let turn = self.turn(source, &request.url).await;
+        let answer = self.ask_unless_paused(turn, request).await;
+        let answers: Vec<_> = answer
+            .and_then(|(answer, _)| answer.ok())
+            .into_iter()
+            .collect();
         // Whatever was added before a panic is as good as what comes without one.
         let add = AssertUnwindSafe(|| source.parse_more(&mut parsed, &answers));
         let _ = blocking(|| catch_unwind(add));

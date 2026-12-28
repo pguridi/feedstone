@@ -3101,9 +3101,9 @@ async fn a_large_feed_that_asks_for_more_stops_no_others() {
         more: vec![api.clone()],
         ..Test::of(&feeds)
     };
-    let refresh = spawn(&world.refresher(vec![source]), Which::Due);
-    let ended = timeout(NEVER, refresh).await;
-    assert!(ended.expect("it ends").unwrap());
+    let refresher = world.refresher(vec![source]);
+    let ended = timeout(NEVER, run(&refresher, Which::Due)).await;
+    assert!(ended.expect("it ends"));
     assert_eq!(world.asked(&api).len(), 8);
 }
 
@@ -3115,7 +3115,7 @@ async fn a_very_large_page_is_not_searched_for_feeds() {
     let page = |size| {
         let link = format!("<link rel=alternate type=application/rss+xml href={feed}>");
         let page = format!("<html><head>{link}</head><body>{}", "x".repeat(size));
-        ResponseTemplate::new(200).set_body_raw(page, "text/html")
+        status(200).set_body_raw(page, "text/html")
     };
     let (small, large) = (page(1_000), page(10_000_000));
     let site = world.server(move |path| match path {
