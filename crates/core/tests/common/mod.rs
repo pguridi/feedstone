@@ -48,6 +48,7 @@ impl TestStore {
         Connection::open(self.folder.join("test.db")).unwrap()
     }
 
+    #[allow(dead_code, reason = "not every test uses it")]
     /// Changes the file from outside the app, as damage or another version of the app could.
     pub fn change(&self, sql: &str) {
         assert!(self.sql().execute(sql, []).unwrap() > 0, "{sql}");

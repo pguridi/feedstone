@@ -6,13 +6,10 @@
 use url::Url;
 
 use crate::blocks::{Block, BlockKind, Inline, push_inlines};
-use crate::extract::words::count_words;
+use crate::extract::words::{MIN_SENTENCE, count_words};
 
 /// A text with as many words is whole, unless it says that it is cut.
 const MIN_WORDS: u32 = 150;
-/// Words beside the links of a paragraph that make it a sentence. The line that WordPress adds, "The
-/// post A appeared first on B", has fewer.
-const MIN_SENTENCE: u32 = 8;
 /// Words that content may add to a description that it repeats, such as who took the photo.
 const MAX_ADDED: u32 = 15;
 /// Lines and paragraphs at the end that may say that the text is cut. Some feeds add a link to the
@@ -79,6 +76,7 @@ impl ItemText<'_> {
         }
         let beside_links = words_beside_links(self.blocks);
         let has_links = beside_links.is_some();
+        // The line that WordPress adds, "The post A appeared first on B", is no sentence.
         let is_whole = self.has_own_content(has_links)
             || (self.words > 0 && !self.has_title)
             || beside_links >= Some(MIN_SENTENCE);

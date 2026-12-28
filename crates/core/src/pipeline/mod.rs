@@ -191,17 +191,7 @@ impl<'a> Asker<'a> {
         mut turn: Turn<'a>,
         request: Request,
     ) -> (Result<Response, FetchError>, Turn<'a>) {
-        let start = Instant::now();
-        let answer = self.fetcher.get(request).await;
-        // Before others get the turn.
-        if let Ok(answer) = &answer {
-            if let Some(pause) = wanted_pause(answer) {
-                self.pace.pause(&answer.final_url, pause);
-            } else if !matches!(answer.status, 429 | 503) {
-                self.pace.resume(&answer.final_url, start);
-            }
-        }
-        turn.answered();
+        let answer = turn.ask(self.fetcher, request).await;
         (answer, turn)
     }
 

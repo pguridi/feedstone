@@ -383,6 +383,22 @@ impl Store {
             None => None,
         };
         let is_unchanged = matches!(saved, Saved::Unchanged(_));
+        // Whether only an update of the app made a difference, by counting words in another way.
+        let recounted = match (&saved, &known, &stored) {
+            (Saved::Updated(_), Some(known), Some(stored))
+                if stored.metadata.word_count != item.metadata.word_count =>
+            {
+                let metadata = Metadata {
+                    word_count: stored.metadata.word_count,
+                    ..item.metadata.clone()
+                };
+                let link = story.link.as_deref();
+                let before =
+                    fingerprint_with(BLOCK_FORMAT, &item, &metadata, stored.is_excerpt, link)?;
+                (before == known.fingerprint).then_some(before)
+            }
+            _ => None,
+        };
         // Older versions of the app stored them.
         let had_own = is_unchanged
             && stored
@@ -421,6 +437,14 @@ impl Store {
             }
             version.remove_links(&is_own);
             save_version(&tx, id, ContentSource::Feed, &version)?;
+        }
+        if let Some(before) = recounted {
+            // The feed changed nothing, so the page is as good as it was.
+            tx.prepare_cached(
+                "UPDATE article_content SET feed_version = ?3
+                 WHERE article_id = ?1 AND source = ?2 AND feed_version = ?4",
+            )?
+            .execute(params![Id(id), ContentSource::Page, fingerprint, before])?;
         }
 
         // The link may differ even in an unchanged entry, in what `normalize_link` removes. The
@@ -722,7 +746,10 @@ impl Stored {
                 let (content, is_wanted) = match (feed_is_excerpt, feed_lacks_pictures) {
                     // The feed may have corrected what the page still says.
                     (false, _) if page_outdated => (feed.content, false),
-                    (false, _) if full_page => (with_cut_end(page.content, feed.content), true),
+                    (false, _) if full_page => (
+                        with_cut_end(page.content, feed.content, link.as_ref()),
+                        true,
+                    ),
                     (false, true) => (with_pictures(page.content, feed.content), true),
                     _ => (more_complete(page.content, feed.content), false),
                 };
@@ -855,13 +882,25 @@ fn fingerprint(
     item: &NewItem,
     normalized_link: Option<&str>,
 ) -> rusqlite::Result<i64> {
+    let (metadata, is_excerpt) = (&item.metadata, item.is_excerpt);
+    fingerprint_with(block_format, item, metadata, is_excerpt, normalized_link)
+}
+
+/// The fingerprint that an item has with these instead of its own.
+fn fingerprint_with(
+    block_format: u32,
+    item: &NewItem,
+    metadata: &Metadata,
+    is_excerpt: bool,
+    normalized_link: Option<&str>,
+) -> rusqlite::Result<i64> {
     let entry = (
         block_format,
         normalized_link,
-        &item.metadata,
+        metadata,
         &item.tags,
         &item.blocks,
-        item.is_excerpt,
+        is_excerpt,
     );
     let mut json = serde_json::to_vec(&entry).map_err(to_sql_error)?;
     if item.lacks_pictures {

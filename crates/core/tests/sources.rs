@@ -395,7 +395,10 @@ fn text_with_end(end: &str) -> String {
     let words = text
         .split_whitespace()
         .filter(|word| word.contains(char::is_alphanumeric));
-    assert_eq!(item.metadata.word_count as usize, words.count());
+    // Japanese and Chinese count in another way: see `count_words`.
+    if !text.contains(|c| c >= '\u{3040}') {
+        assert_eq!(item.metadata.word_count as usize, words.count());
+    }
     text
 }
 

@@ -278,6 +278,8 @@ fn a_substack_publication_has_a_feed() {
             ("https://name.substack.com", feed),
             ("http://name.substack.com/?utm_source=x", feed),
             ("https://name.substack.com/p/post", feed),
+            // Only the path says that a link is a feed: anything else is a page, which is not asked.
+            ("https://name.substack.com/p/post?format=amp", feed),
         ],
     );
     ignores(
@@ -306,6 +308,10 @@ fn medium_has_feeds_for_people_tags_and_publications() {
         &Medium,
         &[
             ("https://medium.com/@ev", "https://medium.com/feed/@ev"),
+            (
+                "https://medium.com/@ev?format=json",
+                "https://medium.com/feed/@ev",
+            ),
             (
                 "https://www.medium.com/@ev?source=x",
                 "https://medium.com/feed/@ev",
@@ -470,20 +476,8 @@ fn an_address_that_may_be_a_file_or_a_feed_stays() {
             "https://any.example/tags/rust/?feed=rss2",
         ],
     );
-    ignores(
-        &Substack,
-        &[
-            "https://name.substack.com/sitemap.xml",
-            "https://name.substack.com/?format=rss",
-        ],
-    );
-    ignores(
-        &Medium,
-        &[
-            "https://medium.com/@ev?format=json",
-            "https://ev.medium.com/feed.xml",
-        ],
-    );
+    ignores(&Substack, &["https://name.substack.com/sitemap.xml"]);
+    ignores(&Medium, &["https://ev.medium.com/feed.xml"]);
 }
 
 /// A login, a port or a token is for the address in the link, and must not get into another.

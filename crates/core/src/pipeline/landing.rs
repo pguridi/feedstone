@@ -11,6 +11,7 @@ use url::{Url, form_urlencoded};
 
 use super::PipelineError;
 use crate::extract::metadata::{Metadata, is_home, same_page, same_site, stem, value};
+use crate::sources::allows_only_feeds;
 
 /// Shorter words are in most texts, so they do not show that two have the same subject.
 const MIN_WORD: usize = 4;
@@ -22,6 +23,15 @@ const NEVER_ARTICLES: [&str; 13] = [
     "signup", "sso", "wplogin",
 ];
 
+/// Refuses a page that turned out to be on Substack or Medium, such as behind a shortener. Only the
+/// answer tells, so the request was made by then.
+pub(super) fn check_service(url: &Url) -> Result<(), PipelineError> {
+    match allows_only_feeds(url) {
+        true => Err(PipelineError::PagesNotAllowed),
+        false => Ok(()),
+    }
+}
+
 /// Refuses an address that cannot be the article's. Otherwise tells whether the link was redirected
 /// within its site, so that the page itself has to be checked too. `is_own` tells the feed's site.
 pub(super) fn check_address(
@@ -29,6 +39,7 @@ pub(super) fn check_address(
     url: &Url,
     is_own: impl Fn(&Url) -> bool,
 ) -> Result<bool, PipelineError> {
+    check_service(url)?;
     // A site that sends its own readers elsewhere has lost the page. A link to a third site may
     // pass through a shortener or a feed service, so there the last address is the right one.
     if is_own(link) && !is_own(url) {
@@ -132,4 +143,31 @@ fn words(text: &str) -> HashSet<String> {
         .filter(|word| word.chars().count() >= MIN_WORD && word.chars().all(|c| c < '\u{e00}'))
         .map(String::from)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Such as by a shortener, or from another site. The request was made by then.
+    #[test]
+    fn a_page_that_turns_out_to_be_on_medium_is_refused() {
+        let check = |link: &str, url: &str| {
+            let (link, url): (Url, Url) = (link.parse().unwrap(), url.parse().unwrap());
+            check_address(&link, &url, |url| same_site(url, &link))
+        };
+        for link in ["https://short.example/a", "https://medium.com/a"] {
+            for url in [
+                "https://medium.com/@name/one",
+                "https://name.substack.com/p/one",
+            ] {
+                let checked = check(link, url);
+                assert!(
+                    matches!(checked, Err(PipelineError::PagesNotAllowed)),
+                    "{link} {url}: {checked:?}"
+                );
+            }
+        }
+        assert!(check("https://news.example/a", "https://news.example/b").unwrap());
+    }
 }
