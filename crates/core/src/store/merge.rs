@@ -139,23 +139,26 @@ pub(super) fn choose(conn: &Connection, lead: Uuid, members: &[Uuid]) -> rusqlit
     }
     let mut best = (LEAD, lead);
     if let Some(key) = key_of(conn, members)? {
+        let now = shown(conn, lead)?;
+        let mut rank_now = LEAD;
         for member in members {
             let rank = rank(conn, *member, &key)?;
+            if *member == now {
+                rank_now = rank;
+            }
             if rank < best.0 {
                 best = (rank, *member);
             }
         }
-        let now = shown(conn, lead)?;
-        if best.0 == 1 && best.1 != now && members.contains(&now) && is_saved(conn, lead)? {
-            let rank = rank(conn, now, &key)?;
-            if rank <= 2
-                && is_much_shorter(
-                    shown_length(conn, best.1, 1)?,
-                    shown_length(conn, now, rank)?,
-                )
-            {
-                best = (rank, now);
-            }
+        if best.1 != now
+            && rank_now <= 2
+            && is_saved(conn, lead)?
+            && is_much_shorter(
+                shown_length(conn, best.1, best.0)?,
+                shown_length(conn, now, rank_now)?,
+            )
+        {
+            best = (rank_now, now);
         }
     }
     Ok(Shown {
@@ -869,6 +872,21 @@ pub(super) fn mend(tx: &Transaction, article: Uuid) -> rusqlite::Result<bool> {
     Ok(is_mended > 0)
 }
 
+/// What a saved one of these stories shows, for `choose`. That of `lead` comes first.
+fn saved_choice(
+    conn: &Connection,
+    lead: Uuid,
+    former: &BTreeSet<Uuid>,
+) -> rusqlite::Result<Option<Uuid>> {
+    let of_lead = former.get(&lead).into_iter();
+    for &story in of_lead.chain(former) {
+        if is_saved(conn, story)? {
+            return shown(conn, story).map(Some);
+        }
+    }
+    Ok(None)
+}
+
 /// Makes one group of several, each named by its lead.
 fn join(
     tx: &Transaction,
@@ -876,6 +894,7 @@ fn join(
     former: &BTreeSet<Uuid>,
     changed: &mut BTreeSet<Uuid>,
 ) -> rusqlite::Result<()> {
+    let shown_now = saved_choice(tx, lead, former)?;
     tx.prepare_cached("UPDATE article SET lead_id = NULL WHERE id = ?1")?
         .execute([Id(lead)])?;
     for &other in former.iter().filter(|other| **other != lead) {
@@ -886,6 +905,10 @@ fn join(
         .execute([Id(lead), Id(other)])?;
         hand_over(tx, other, lead)?;
         changed.insert(other);
+    }
+    if let Some(shown) = shown_now {
+        tx.prepare_cached("UPDATE article SET shown_id = nullif(?2, id) WHERE id = ?1")?
+            .execute([Id(lead), Id(shown)])?;
     }
     changed.insert(lead);
     Ok(())
@@ -977,8 +1000,13 @@ fn leave(tx: &Transaction, article: Uuid, changed: &mut BTreeSet<Uuid>) -> rusql
     let Some(&next) = group.get(1) else {
         return Ok(());
     };
-    tx.prepare_cached("UPDATE article SET lead_id = iif(id = ?2, NULL, ?2) WHERE lead_id = ?1")?
-        .execute([Id(old), Id(next)])?;
+    // The next one shows the same, or a saved story would lose it.
+    tx.prepare_cached(
+        "UPDATE article SET lead_id = iif(id = ?2, NULL, ?2),
+             shown_id = iif(id = ?2, (SELECT nullif(shown_id, ?2) FROM article WHERE id = ?1), NULL)
+         WHERE lead_id = ?1",
+    )?
+    .execute([Id(old), Id(next)])?;
     hand_over(tx, old, next)?;
     changed.insert(next);
     Ok(())

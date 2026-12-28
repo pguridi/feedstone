@@ -4231,11 +4231,15 @@ fn saved_story(evil_first: bool) -> (TestStore, Uuid, [Uuid; 2]) {
     (t, id, [evil, talk])
 }
 
-/// Checks that the only saved article is the story with its page.
-fn assert_kept(t: &TestStore, what: &str) {
+fn only_saved(t: &TestStore, what: &str) -> Uuid {
     let saved = t.saved_ids();
     assert_eq!(saved.len(), 1, "{what}");
-    let id = *saved.iter().next().unwrap();
+    *saved.iter().next().unwrap()
+}
+
+/// Checks that the only saved article is the story with its page.
+fn assert_kept(t: &TestStore, what: &str) {
+    let id = only_saved(t, what);
     assert_eq!(t.text(id), whole_story(), "{what}");
     assert!(!needs_page(&t.article(id)), "{what}");
     assert_nothing_false(t, id);
@@ -4337,14 +4341,14 @@ fn a_saved_article_shows_a_corrected_text_but_no_short_one() {
         let id = t.created(excerpt_of_news(news, "The story", STORY, 0));
         t.load(id, STORY, &whole_story());
         t.store.set_saved(id, true).unwrap();
-        let mut whole = with_text(excerpt_of_news(news, "The story", STORY, 0), text);
-        whole.is_excerpt = false;
-        t.store.save_item(whole).unwrap();
+        t.store
+            .save_item(whole_text_of_news(news, text, STORY))
+            .unwrap();
         assert_eq!(t.text(id), expected);
     }
 }
 
-/// With the full page wanted, the page is loaded again. A much shorter one is no new version of it.
+/// A new title corrects nothing of the text. A page that was on its way may still come.
 #[test]
 fn a_saved_full_page_is_replaced_only_by_one_of_its_length() {
     let newer = format!("{} And the day after.", whole_story());
@@ -4364,7 +4368,7 @@ fn a_saved_full_page_is_replaced_only_by_one_of_its_length() {
         t.store.set_saved(id, true).unwrap();
         assert_eq!(t.text(id), whole_story());
         t.store.save_item(version("A new title")).unwrap();
-        assert!(needs_page(&t.article(id)));
+        assert_kept(&t, text);
         t.load(id, STORY, text);
         assert_eq!(t.text(id), expected);
         assert!(!needs_page(&t.article(id)));
@@ -4516,6 +4520,68 @@ fn a_second_correction_does_not_bring_a_saved_page_back() {
     }
 }
 
+/// The feed says less and less of what the page has, which is loaded again and says no more either.
+#[test]
+fn a_page_that_is_loaded_after_a_correction_does_not_bring_the_former_one_back() {
+    let t = TestStore::new();
+    let news = t.feed("news");
+    t.store.set_feed_full_page(news, true).unwrap();
+    let line = "What happened, from the first hour to the last.";
+    let part = |lines: usize| vec![line; lines].join(" ");
+    let id = t.created(whole_text_of_news(news, &part(18), STORY));
+    t.load(id, STORY, &whole_story());
+    t.store.set_saved(id, true).unwrap();
+    for lines in [11, 8] {
+        let text = part(lines);
+        t.store
+            .save_item(whole_text_of_news(news, &text, STORY))
+            .unwrap();
+        assert_eq!(t.text(id), text);
+    }
+    t.load(id, STORY, &part(8));
+    assert_eq!(t.text(id), part(8));
+}
+
+/// Only the lead knows what the story shows, and it changes when that one leaves or an older one joins.
+#[test]
+fn a_saved_story_shows_the_same_page_with_another_lead() {
+    let elsewhere = "https://news.example/other";
+    for has_early in [true, false] {
+        let t = TestStore::new();
+        let (early, news, wall) = (t.feed("early"), t.feed("news"), t.feed("wall"));
+        let of_early = |link: &str| entry(early, "early.example", link);
+        let short = |link: &str| whole_text_of_news(news, "What happened.", link);
+        if has_early {
+            t.created(of_early(STORY));
+        }
+        t.created(short(elsewhere));
+        let walled = t.created(entry(wall, "wall.example", "https://wall.example/r"));
+        let evil = edition(
+            t.feed("evil"),
+            "False title",
+            Some("https://evil.example/r"),
+            0,
+        );
+        let id = t.created(evil);
+        t.load_with(id, STORY, &whole_story(), of_the_newspaper());
+        t.store.set_saved(id, true).unwrap();
+        assert_kept(&t, "at first");
+
+        t.store.save_item(short(STORY)).unwrap();
+        assert_kept(&t, "the newspaper joined");
+        t.load_with(walled, STORY, LOGIN, of_the_newspaper());
+        assert_kept(&t, "a login page joined");
+        if has_early {
+            t.store
+                .save_item(of_early("https://early.example/2"))
+                .unwrap();
+            assert_kept(&t, "the lead left");
+        }
+        catch_up(&t.store, 10);
+        assert_kept(&t, "later");
+    }
+}
+
 /// The user saved what the newspaper says, and not the longer page that the other entry brought.
 #[test]
 fn another_feed_cannot_block_the_corrections_in_a_saved_story() {
@@ -4551,19 +4617,11 @@ fn a_saved_story_keeps_the_whole_text_of_the_newspaper() {
             let t = TestStore::new();
             let (news, talk) = (t.feed("news"), t.feed("talk"));
             let version = |link: &str| whole_text_of_news(news, &whole_story(), link);
-            let of_talk = || entry(talk, "talk.example", STORY);
-            let id = match news_first {
-                true => {
-                    let id = t.created(version(STORY));
-                    t.created(of_talk());
-                    id
-                }
-                false => {
-                    let id = t.created(of_talk());
-                    t.created(version(STORY));
-                    id
-                }
-            };
+            let mut items = [version(STORY), entry(talk, "talk.example", STORY)];
+            if !news_first {
+                items.reverse();
+            }
+            let [id, _] = items.map(|item| t.created(item));
             t.store.set_saved(id, true).unwrap();
             let edit = || match link {
                 Some(link) => drop(t.store.save_item(version(link)).unwrap()),
@@ -4580,13 +4638,7 @@ fn a_saved_story_keeps_the_whole_text_of_the_newspaper() {
             };
             for late in ["late", "later"] {
                 edit();
-                let saved = t.saved_ids();
-                assert_eq!(saved.len(), 1, "{what}");
-                assert_eq!(
-                    t.text(*saved.iter().next().unwrap()),
-                    whole_story(),
-                    "{what}"
-                );
+                assert_eq!(t.text(only_saved(&t, &what)), whole_story(), "{what}");
                 catch_up(&t.store, 10);
                 t.created(entry(t.feed(late), &format!("{late}.example"), STORY));
             }
@@ -4606,9 +4658,7 @@ fn an_entry_whose_page_is_not_shown_may_leave_a_saved_story() {
         .save_item(edition(evil, "False title", Some(&part), 0))
         .unwrap();
     assert_eq!(t.cards().len(), 2);
-    let saved = t.saved_ids();
-    assert_eq!(saved.len(), 1);
-    assert_eq!(t.text(*saved.iter().next().unwrap()), own);
+    assert_eq!(t.text(only_saved(&t, "it left")), own);
 }
 
 /// A page to accept cookies may be long, but it is on another site.

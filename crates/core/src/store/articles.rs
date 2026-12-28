@@ -448,14 +448,14 @@ impl Store {
             .execute(params![Id(id), ContentSource::Page, fingerprint, before])?;
         }
         if is_written {
-            let replacement = match item.is_excerpt {
+            // The same text as before corrects nothing.
+            let is_same_text =
+                (stored.as_ref()).is_some_and(|stored| stored.content.text == item.text);
+            let replacement = match item.is_excerpt || is_same_text {
                 true => "",
                 false => &item.text,
             };
-            // Not a page that the feed corrected before.
-            let keeps_page = known.is_some()
-                && may_keep_page(&tx, id, replacement)?
-                && reader_shows_page(&tx, id)?;
+            let keeps_page = known.is_some() && keeps_saved_page(&tx, id, replacement)?;
             if keeps_page {
                 keep_page(&tx, id, fingerprint)?;
             }
@@ -561,7 +561,7 @@ impl Store {
     }
 
     /// Saves what an article's page says, as it is: the feed's version is kept beside it. A saved
-    /// article may keep the one that it has: see `may_keep_page`.
+    /// article may keep the one that it has: see `keeps_saved_page`.
     /// The article may move in the lists: see `Cursor`.
     ///
     /// In a group it is stored for the article whose entry it was loaded for.
@@ -577,7 +577,7 @@ impl Store {
             true => &page.text,
             false => "",
         };
-        if may_keep_page(&tx, article, replacement)? {
+        if keeps_saved_page(&tx, article, replacement)? {
             keep_page(&tx, article, page.loaded_for.fingerprint)?;
             tx.commit()?;
             return Ok(());
@@ -1382,7 +1382,8 @@ struct Version {
     tags: Vec<PublisherTag>,
     block_format: u32,
     content: Extracted,
-    /// Whether `content` is probably only part of the article. Never for a page.
+    /// Whether `content` is probably only part of the article, or a saved page stays before it. Never for a
+    /// page.
     is_excerpt: bool,
     /// Whether the feed left out pictures of `content`. Never for a page.
     lacks_pictures: bool,
@@ -1427,11 +1428,11 @@ impl Version {
     }
 }
 
-/// Whether a saved article keeps its page, whatever its entry says and wherever that leads.
+/// Whether a saved article keeps the page that it shows, whatever its entry says and wherever that leads.
 ///
 /// On the site of the feed, a `replacement` that is not much shorter takes its place, because the site
 /// may correct its text. Another feed corrects nothing.
-fn may_keep_page(tx: &Transaction, id: Uuid, replacement: &str) -> rusqlite::Result<bool> {
+fn keeps_saved_page(tx: &Transaction, id: Uuid, replacement: &str) -> Result<bool, StoreError> {
     let keeps = match Shown::alone(tx, id)?.how {
         Use::PageAlone => true,
         Use::Own => {
@@ -1445,7 +1446,8 @@ fn may_keep_page(tx: &Transaction, id: Uuid, replacement: &str) -> rusqlite::Res
     }
     // Only an article whose lead exists tells whether it is saved.
     merge::mend(tx, id)?;
-    is_saved(tx, id)
+    // The feed may have corrected the page before.
+    Ok(is_saved(tx, id)? && reader_shows_page(tx, id)?)
 }
 
 /// Counts the page of an article as loaded for the version with this fingerprint. The story that it was
