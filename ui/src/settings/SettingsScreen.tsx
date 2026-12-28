@@ -2,6 +2,7 @@ import { useTranslation } from "react-i18next";
 import { LoadFailed } from "@/components/LoadFailed";
 import { ScreenBody } from "@/components/ScreenBody";
 import type { Settings } from "../api";
+import { intervals } from "../feeds/interval";
 import { languageIds } from "../i18n";
 import { layouts } from "../layouts";
 import { UpdateSettings } from "../updates/UpdateSettings";
@@ -46,6 +47,16 @@ export function SettingsScreen() {
               drawing: <LayoutDrawing layout={value} />,
             }))}
             onChange={(layout) => change({ layout })}
+          />
+          <Choices
+            title={t("settings.interval.title")}
+            text={t("settings.interval.text")}
+            value={settings.interval}
+            choices={intervals.map((value) => ({
+              value, name: t(`settings.interval.${value}`),
+              text: value === "automatic" ? t("settings.interval.automatic_text") : undefined,
+            }))}
+            onChange={(interval) => change({ interval })}
           />
         </>
       ) : (

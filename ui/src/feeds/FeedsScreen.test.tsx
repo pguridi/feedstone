@@ -8,19 +8,11 @@ import i18n from "../i18n";
 import en from "../locales/en.json";
 import es from "../locales/es.json";
 import pt from "../locales/pt.json";
+import { feedRow as row, field, news, showFeeds } from "./testing";
 
 setUpBrowser();
 
 const languages = [["en", en], ["es", es], ["pt", pt]] as const;
-
-async function showFeeds(...args: Parameters<typeof showMain>) {
-  const shown = showMain(...args);
-  await shown.user.click(screen.getByRole("button", { name: i18n.t("home.views.feeds") }));
-  return shown;
-}
-
-const field = () => screen.getByRole("textbox", { name: en.feeds.address });
-const row = async (title: string) => (await screen.findByText(title)).closest("li")!;
 
 test("pasting an address shows progress, then adds the feed", async () => {
   const answer = later<FeedInfo>();
@@ -31,13 +23,13 @@ test("pasting an address shows progress, then adds the feed", async () => {
   await user.click(field());
   await user.paste("  https://new.example/feed ");
   await user.keyboard("{Enter}");
-  expect(screen.getByRole("status")).toHaveTextContent(en.feeds.adding);
+  expect(news()).toHaveTextContent(en.feeds.adding);
   await user.keyboard("{Enter}");
   expect(addFeed).toHaveBeenCalledExactlyOnceWith("https://new.example/feed");
   feeds = [...feeds, added];
   await act(async () => answer.resolve(added));
   expect(await row("New feed")).toBeVisible();
-  expect(screen.getByRole("status")).toHaveTextContent("New feed was added.");
+  expect(news()).toHaveTextContent("New feed was added.");
   expect(field()).toHaveValue("");
   expect(field()).toHaveFocus();
 });
@@ -76,7 +68,7 @@ test.each([
   expect(addFeed).toHaveBeenCalledExactlyOnceWith(link);
 });
 
-test.each(["file:///etc/passwd", "javascript:alert(1)", "hello there", "", "user@site.example", "mailto:user@site.example"])(
+test.each(["file:///etc/passwd", "javascript:alert(1)", "", "user@site.example", "mailto:user@site.example"])(
   "%j is not an address, and stays there to be corrected",
   async (text) => {
     const { user } = await showFeeds();
@@ -103,7 +95,7 @@ test("adding a feed again says that it was there", async () => {
   const { user } = await showFeeds();
   await screen.findByText("Query Plan");
   await user.type(field(), "query-plan.example{Enter}");
-  await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Query Plan was already in your feeds."));
+  await waitFor(() => expect(news()).toHaveTextContent("Query Plan was already in your feeds."));
 });
 
 describe.each(languages)("in %s", (language, texts) => {
@@ -159,13 +151,13 @@ test("coming back while a feed is being added shows the progress, and then the f
   await user.type(field(), "a.example{Enter}");
   await user.click(goHome());
   await user.click(goFeeds());
-  expect(screen.getByRole("status")).toHaveTextContent(en.feeds.adding);
+  expect(news()).toHaveTextContent(en.feeds.adding);
   expect(field()).toHaveValue("a.example");
   const added = feed({ id: "new", title: "New feed" });
   feeds = [...feeds, added];
   await act(async () => answer.resolve(added));
   expect(await row("New feed")).toBeVisible();
-  expect(screen.getByRole("status")).toHaveTextContent("New feed was added.");
+  expect(news()).toHaveTextContent("New feed was added.");
   // It is no news the next time.
   await user.click(goHome());
   await user.click(goFeeds());
@@ -250,7 +242,7 @@ test("after removing the last feed, the focus goes to the field", async () => {
   let feeds = [feed({ title: "Only one" })];
   const { user } = await showFeeds({ feeds: async () => feeds, removeFeed: async () => void (feeds = []) });
   await user.click(await screen.findByRole("button", { name: "Remove Only one" }));
-  expect(await screen.findByText(en.feeds.none)).toBeVisible();
+  expect(await screen.findByText(en.starter.title)).toBeVisible();
   expect(field()).toHaveFocus();
 });
 
@@ -395,7 +387,7 @@ test("a list requested before a removal does not bring the feed back", async () 
 test("without feeds, the button in Home leads to the field, ready for an address", async () => {
   const { user } = showMain({ home: async () => home(), feeds: async () => [] });
   await user.click(await screen.findByRole("button", { name: "Add a feed" }));
-  expect(await screen.findByText(en.feeds.none)).toBeVisible();
+  expect(await screen.findByText(en.starter.title)).toBeVisible();
   expect(field()).toHaveFocus();
 });
 
@@ -452,7 +444,7 @@ test("a feed without a name goes by its domain, and never by its full address", 
   expect(screen.getAllByText("a.example")).toHaveLength(1);
   expect(screen.getByRole("button", { name: "Mark A feed without a name as important" })).toBeVisible();
   await user.type(field(), "a.example{Enter}");
-  await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("a.example was already in your feeds."));
+  await waitFor(() => expect(news()).toHaveTextContent("a.example was already in your feeds."));
   await user.click(screen.getByRole("button", { name: "Remove a.example" }));
   expect(await screen.findByText(/^a\.example was removed\./)).toBeVisible();
   expect(document.body).not.toHaveTextContent("secret");
@@ -468,5 +460,5 @@ test("the place for news is there before the news", async () => {
   await showFeeds();
   await screen.findByText("Query Plan");
   // A screen reader can miss the text of a region that was not displayed.
-  expect(screen.getByRole("status")).not.toHaveClass("empty:hidden");
+  expect(news()).not.toHaveClass("empty:hidden");
 });

@@ -187,9 +187,9 @@
     }
   },
   "feeds": {
-    "address": "Address of a site or feed",
+    "address": "Address, or the name of a podcast",
     "placeholder": "example.com",
-    "hint": "Paste the address of a site or of its feed. feedstone finds the feed for you.",
+    "hint": "Paste the address of a site, a feed or a podcast, or of a page on Bluesky, Mastodon, GitHub, arXiv, Substack, Medium or Hacker News. A name searches for podcasts.",
     "add": "Add",
     "adding": "Looking for the feed. This can take several seconds.",
     "added": "{{title}} was added.",
@@ -204,9 +204,71 @@
     "unmark_important": "Unmark {{title}} as important",
     "remove_named": "Remove {{title}}",
     "removed": "{{title}} was removed. Your saved articles stay.",
-    "none": "No feeds yet. Add the first one above.",
     "loading": "Loading your feeds",
     "load_failed": "Your feeds could not be loaded. Try again, or quit feedstone and open it again.",
+    "blocked": "This address is on your own computer or network. feedstone opens it only if you allow it, and only for this feed.",
+    "allow": "Allow this address",
+    "not_allowable": "This address leads to another one on your own computer or network, and that cannot be allowed from here. Paste the address that it leads to.",
+    "podcasts": {
+      "searching": "Searching for podcasts.",
+      "title": "Podcasts",
+      "from": "Found in the directory of Apple Podcasts, which sees what you search for.",
+      "add_named": "Add {{title}}",
+      "found_one": "{{count}} podcast found.",
+      "found_other": "{{count}} podcasts found.",
+      "none": "No podcast was found with this name. Check the spelling, or paste its address.",
+      "failed": "The search for podcasts did not work. Check your internet connection, then try again."
+    },
+    "menu": {
+      "open": "Options for {{title}}",
+      "rename": "Rename…",
+      "done_all": "Mark all as done",
+      "full_page": "Always load the full page",
+      "private": "Private feed",
+      "private_text": "Its address stays out of the files that you export, unless you include it.",
+      "interval": "Check for new articles",
+      "as_app": "As in the app"
+    },
+    "rename": {
+      "title": "Rename feed",
+      "name": "Name",
+      "own": "Its own name is {{title}}. Leave the field empty to go back to it.",
+      "use_own": "Use its own name",
+      "cancel": "Cancel",
+      "save": "Save"
+    },
+    "done_all_one": "{{count}} article marked as done",
+    "done_all_other": "{{count}} articles marked as done",
+    "done_all_none": "There was nothing left to mark as done",
+    "automatic": "{{every}}, automatic",
+    "every_minutes_one": "Every {{value}} minute",
+    "every_minutes_other": "Every {{value}} minutes",
+    "every_hours_one": "Every {{value}} hour",
+    "every_hours_other": "Every {{value}} hours",
+    "paused": "Paused until {{time}}, as the site asked",
+    "progress": "{{checked}} of {{total}} checked",
+    "progress_done": "All feeds were checked.",
+    "move": {
+      "title": "Import and export",
+      "text": "Bring your feeds and folders from another feed reader, or take them to one, in an OPML file.",
+      "import": "Import…",
+      "export": "Export…",
+      "private": "Include private feeds",
+      "private_text": "Their addresses can hold a password or a key. Whoever has the file can then read them.",
+      "added_one": "{{count}} feed was added.",
+      "added_other": "{{count}} feeds were added.",
+      "added_none": "No feed was added.",
+      "present_one": "{{count}} was there already.",
+      "present_other": "{{count}} were there already.",
+      "skipped_one": "{{count}} was left out, because it had no usable address or was over the limit.",
+      "skipped_other": "{{count}} were left out, because they had no usable address or were over the limit.",
+      "exported": "Your feeds were exported.",
+      "left_out_one": "{{count}} private feed was left out.",
+      "left_out_other": "{{count}} private feeds were left out.",
+      "too_large": "This file is too large. feedstone reads lists of feeds of up to 5 MB.",
+      "import_failed": "The file could not be imported. Try again, or export it from the other app once more.",
+      "export_failed": "The file could not be saved. Check that there is free disk space, or choose another folder."
+    },
     "adding_errors": {
       "not_a_feed": "No feed was found at this address. Try the main page of the site, or look there for a link called RSS or Atom.",
       "invalid_link": "This is not the address of a site. Copy it from your browser, for example https://example.com.",
@@ -240,6 +302,31 @@
       "unknown": "The last check failed for an unexpected reason. feedstone keeps trying."
     }
   },
+  "starter": {
+    "title": "Or start with what you like to read",
+    "text": "feedstone adds a few good feeds for each topic. You can remove any of them later.",
+    "languages": "Languages you read",
+    "topics_title": "Topics",
+    "topics": {
+      "programming": "Programming",
+      "web": "Web development",
+      "ai": "Artificial intelligence",
+      "security": "Security",
+      "linux": "Linux",
+      "tech_news": "Technology news",
+      "science": "Science",
+      "space": "Space"
+    },
+    "feeds_one": "{{count}} feed",
+    "feeds_other": "{{count}} feeds",
+    "none": "None in these languages",
+    "start": "Start",
+    "started_one": "{{count}} feed was added. Its articles are on their way.",
+    "started_other": "{{count}} feeds were added. Their articles are on their way.",
+    "loading": "Loading the topics",
+    "load_failed": "The topics could not be loaded. Try again, or paste an address above.",
+    "failed": "The feeds could not be added. Try again."
+  },
   "settings": {
     "language": {
       "title": "Language",
@@ -266,6 +353,18 @@
       "one_list_text": "The article takes the place of the list. More room to read.",
       "three_panes": "Three panes",
       "three_panes_text": "The article opens beside the list. You keep your place in sight."
+    },
+    "interval": {
+      "title": "Check for new articles",
+      "text": "How often feedstone visits your feeds. A feed can have its own choice, in its menu on the Feeds screen.",
+      "automatic": "Automatic",
+      "automatic_text": "Visits each feed as often as it tends to post, from every 15 minutes to once a day",
+      "m15": "Every 15 minutes",
+      "m30": "Every 30 minutes",
+      "h1": "Every hour",
+      "h3": "Every 3 hours",
+      "h12": "Every 12 hours",
+      "h24": "Every 24 hours"
     },
     "load_failed": "Your settings could not be loaded. Try again, or quit feedstone and open it again."
   },
