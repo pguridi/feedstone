@@ -32,13 +32,6 @@ export const inLanguages = (entries: Entry[], languages: ReadingLanguage[]) =>
 
 export const inTopic = (entries: Entry[], topic: string) => entries.filter(({ topics }) => topics.has(topic));
 
-/** How many feeds each topic has, with those of the topics below it. */
-export function countTopics(entries: Entry[]): Map<string, number> {
-  const counts = new Map<string, number>();
-  for (const { topics } of entries) for (const topic of topics) counts.set(topic, (counts.get(topic) ?? 0) + 1);
-  return counts;
-}
-
 /** The first letter or digit of a name, or null when it has none. */
 export function letterOf(name: string): string | null {
   const letter = /[\p{L}\p{N}]/u.exec(name.normalize("NFC"))?.[0];

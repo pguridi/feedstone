@@ -2,6 +2,7 @@ import { cn } from "cn";
 import { useTranslation } from "react-i18next";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useIsWide } from "../hooks/useIsWide";
+import { ALL } from "./place";
 
 /** One list to choose. `count` is how many feeds it has, and is left out where that says nothing. */
 export type TopicChoice = { id: string; name: string; count?: number; isBelow?: boolean };
@@ -47,7 +48,7 @@ export function TopicList({ choices, current, onChoose }: {
         {choices.map((choice, index) => (
           <li
             key={choice.id}
-            className={cn(choice.count !== undefined && index > 0 && choices[index - 1]!.id === "all" && "mt-2 border-t pt-2")}
+            className={cn(choices[index - 1]?.id === ALL && "mt-2 border-t pt-2")}
           >
             <button
               type="button"

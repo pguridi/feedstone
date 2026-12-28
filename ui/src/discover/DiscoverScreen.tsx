@@ -1,23 +1,23 @@
 import { cn } from "cn";
-import { SearchIcon } from "lucide-react";
-import { type KeyboardEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { LoadFailed } from "@/components/LoadFailed";
 import { ScreenBody } from "@/components/ScreenBody";
+import { SearchInput } from "@/components/SearchInput";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import type { CatalogueFeed, ReadingLanguage, Suggestion } from "../api";
+import type { CatalogueFeed, Suggestion } from "../api";
 import type { Commands } from "../commands/commands";
 import { shorten, shortName } from "../feeds/name";
 import type { TreeSource } from "../folders/Tree";
 import { useStableAll } from "../hooks/useStable";
 import { type Language, languageIds } from "../i18n";
-import { useSettings } from "../settings/context";
+import { useReadingLanguages } from "../settings/useReadingLanguages";
 import { FeedRow, type RowActions } from "./FeedRow";
-import { countTopics, type Entry, find, indexCatalogue, inLanguages, inTopic } from "./filter";
+import { type Entry, find, indexCatalogue, inLanguages, inTopic } from "./filter";
+import { ALL, FOR_YOU, PAGE, type Place, type View } from "./place";
 import { type TopicChoice, TopicList } from "./TopicList";
 import { useCatalogue } from "./useCatalogue";
-import { ALL, FOR_YOU, type Place } from "./usePlace";
 
 const none: Entry[] = [];
 
@@ -30,25 +30,24 @@ export function DiscoverScreen({ place, tree, commands, onStored }: {
   onStored: () => void;
 }) {
   const { t, i18n } = useTranslation();
-  const { settings } = useSettings();
   const { catalogue, failed, load, follow, unfollow, restore } = useCatalogue(onStored);
-  /** Null until the user changes them, for this visit only. */
-  const [ownLanguages, setOwnLanguages] = useState<ReadingLanguage[] | null>(null);
+  const [view, setView] = useState(place.view);
+  useEffect(() => place.keepView(view), [place, view]);
+  /** For this visit only. */
+  const { languages, toggle } = useReadingLanguages();
   /** Those of when the list was opened, so that one that is followed stays in its place. */
   const [suggestions, setSuggestions] = useState<Suggestion[] | null>(null);
   if (catalogue && !suggestions) setSuggestions(catalogue.suggestions);
 
-  const reading = settings?.reading.length ? settings.reading : [i18n.language as Language];
-  const languages = ownLanguages ?? reading;
   const entries = useMemo(() => (catalogue ? indexCatalogue(catalogue) : none), [catalogue]);
   const readable = inLanguages(entries, languages);
-  const isSearching = place.search.trim() !== "";
-  const chosen = place.topic ?? FOR_YOU;
+  const isSearching = view.search.trim() !== "";
+  const chosen = view.topic ?? FOR_YOU;
   const topic = isSearching || (chosen === FOR_YOU && !suggestions?.length) ? ALL : chosen;
   const isForYou = topic === FOR_YOU;
 
   const listOf = (all: Entry[]): Entry[] => {
-    if (isSearching) return find(all, place.search);
+    if (isSearching) return find(all, view.search);
     if (isForYou) return suggestions!.flatMap(({ id }) => all.find(({ feed }) => feed.id === id) ?? []);
     return topic === ALL ? all : inTopic(all, topic);
   };
@@ -59,13 +58,12 @@ export function DiscoverScreen({ place, tree, commands, onStored }: {
   const nameOf = (id: string) => topics.find((one) => one.id === id)?.name[i18n.language as Language] ?? id;
   /** The topic on the first level whose second level is shown. */
   const opened = topics.find(({ id }) => id === topic)?.parent ?? topic;
-  const counts = countTopics(readable);
   const choices: TopicChoice[] = [
     ...(isForYou || catalogue?.suggestions.length ? [{ id: FOR_YOU, name: t("discover.for_you") }] : []),
     { id: ALL, name: t("discover.all"), count: readable.length },
     ...topics
       .filter(({ parent }) => parent === null || parent === opened)
-      .map(({ id, parent }) => ({ id, name: nameOf(id), count: counts.get(id) ?? 0, isBelow: parent !== null })),
+      .map(({ id, parent }) => ({ id, name: nameOf(id), count: inTopic(readable, id).length, isBelow: parent !== null })),
   ];
 
   const because = (id: string): string | undefined => {
@@ -80,14 +78,13 @@ export function DiscoverScreen({ place, tree, commands, onStored }: {
   const body = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const isThere = catalogue !== null;
-  const { keepScroll, lastScroll } = place;
   useLayoutEffect(() => {
-    if (isThere) scroller.current!.scrollTop = lastScroll();
-  }, [isThere, lastScroll]);
+    if (isThere) scroller.current!.scrollTop = place.top();
+  }, [isThere, place]);
 
   /** Another list begins at its top, without moving the topics beside it. */
-  const show = (next: Parameters<Place["show"]>[0]) => {
-    place.show(next);
+  const show = (next: Partial<View>) => {
+    setView({ ...view, ...next, count: PAGE });
     const top = Math.max(0, (body.current?.offsetTop ?? 0) - 24);
     if (scroller.current!.scrollTop > top) scroller.current!.scrollTop = top;
   };
@@ -96,13 +93,11 @@ export function DiscoverScreen({ place, tree, commands, onStored }: {
     show({ topic: id, search: "" });
   };
 
-  /** The row that gets the focus once it is drawn, because the button may be gone. */
-  const next = useRef<number | null>(null);
-  useLayoutEffect(() => {
-    if (next.current === null) return;
-    (list.current?.children[next.current] as HTMLElement | undefined)?.focus({ preventScroll: true });
-    next.current = null;
-  });
+  /** The first new row gets the focus, because the button may be gone. */
+  const showMore = () => {
+    flushSync(() => setView({ ...view, count: view.count + PAGE }));
+    (list.current!.children[view.count] as HTMLElement).focus({ preventScroll: true });
+  };
 
   const actions = useStableAll<RowActions>({
     follow: ({ id }) => tree.orSay(follow(id)),
@@ -115,8 +110,7 @@ export function DiscoverScreen({ place, tree, commands, onStored }: {
   });
 
   const onKeyDown = (event: KeyboardEvent) => {
-    // 229: in WebKit, the key that ends a composition comes after it.
-    if (event.key !== "Escape" || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key !== "Escape") return;
     event.preventDefault();
     commands.back.run();
   };
@@ -124,17 +118,13 @@ export function DiscoverScreen({ place, tree, commands, onStored }: {
   return (
     <ScreenBody
       title={t("discover.title")} text={t("discover.text")} isWide
-      scroller={scroller} onScroll={() => isThere && keepScroll(scroller.current!.scrollTop)}
+      scroller={scroller} onScroll={() => isThere && place.keepTop(scroller.current!.scrollTop)}
     >
       <div role="search" className="flex flex-wrap items-center gap-3">
-        <div className="relative min-w-64 flex-1">
-          <SearchIcon aria-hidden className="pointer-events-none absolute inset-y-0 start-2.5 my-auto size-4 text-muted-foreground" />
-          <Input
-            role="searchbox" dir="auto" className="ps-8.5"
-            aria-label={t("discover.search")} placeholder={t("discover.search")}
-            value={place.search} onChange={(event) => show({ search: event.target.value })} onKeyDown={onKeyDown}
-          />
-        </div>
+        <SearchInput
+          label={t("discover.search")} className="min-w-64 flex-1"
+          value={view.search} onChange={(event) => show({ search: event.target.value })} onKeyDown={onKeyDown}
+        />
         <div role="group" aria-label={t("discover.languages.title")} className="flex gap-1">
           {languageIds.map((language) => {
             const isOn = languages.includes(language);
@@ -142,7 +132,7 @@ export function DiscoverScreen({ place, tree, commands, onStored }: {
               <button
                 key={language} type="button" aria-pressed={isOn}
                 onClick={() => {
-                  setOwnLanguages(isOn ? languages.filter((one) => one !== language) : [...languages, language]);
+                  toggle(language);
                   show({});
                 }}
                 className={cn(
@@ -171,18 +161,12 @@ export function DiscoverScreen({ place, tree, commands, onStored }: {
               </p>
             </div>
             <ul ref={list} data-feeds aria-labelledby="discover-list">
-              {found.slice(0, place.count).map(({ feed }) => (
+              {found.slice(0, view.count).map(({ feed }) => (
                 <FeedRow key={feed.id} feed={feed} because={isForYou ? because(feed.id) : undefined} actions={actions} />
               ))}
             </ul>
-            {found.length > place.count && (
-              <Button
-                size="sm" variant="outline" className="mt-3"
-                onClick={() => {
-                  next.current = place.count;
-                  place.showMore();
-                }}
-              >
+            {found.length > view.count && (
+              <Button size="sm" variant="outline" className="mt-3" onClick={showMore}>
                 {t("home.show_more")}
               </Button>
             )}

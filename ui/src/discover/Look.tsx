@@ -44,18 +44,18 @@ export function Look({ id, host, state, onRetry }: {
   onRetry: () => Promise<void>;
 }) {
   const { t, i18n } = useTranslation();
-  const entries = state.is === "there" ? state.entries : [];
-  const asked = entries.length > 0 ? "discover.asked" : "discover.asked_none";
+  const answer = state.is === "there" ? state : null;
+  const hasEntries = answer !== null && answer.entries.length > 0;
   return (
     <div id={id} className="mt-2 mb-0.5 border-s-2 ps-3 text-xs">
       {state.is === "failed" && <LoadFailed isQuiet text={t("discover.look_failed", { host })} onRetry={onRetry} />}
-      {entries.length > 0 && (
+      {hasEntries && (
         <ul className="mb-2 flex flex-col gap-1">
-          {entries.map(({ title, published }, index) => (
+          {answer.entries.map(({ title, published }, index) => (
             <li key={index} className="flex gap-3">
               <span dir="auto" title={title} className="min-w-0 flex-1 truncate">{articleName(title, t)}</span>
-              {state.is === "there" && published && (
-                <span className="shrink-0 text-muted-foreground">{timeAgo(published, state.at, i18n.language)}</span>
+              {published && (
+                <span className="shrink-0 text-muted-foreground">{timeAgo(published, answer.at, i18n.language)}</span>
               )}
             </li>
           ))}
@@ -64,7 +64,7 @@ export function Look({ id, host, state, onRetry }: {
       {/* Always there, because screen readers can miss the text of a region that just appeared. */}
       <p role="status" className="text-pretty break-words text-muted-foreground">
         {state.is === "asking" && t("discover.asking", { host })}
-        {state.is === "there" && t(asked, { host })}
+        {answer && t(hasEntries ? "discover.asked" : "discover.asked_none", { host })}
       </p>
     </div>
   );

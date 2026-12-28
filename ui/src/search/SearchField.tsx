@@ -1,7 +1,6 @@
-import { SearchIcon } from "lucide-react";
 import { type KeyboardEvent, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { Input } from "@/components/ui/input";
+import { SearchInput } from "@/components/SearchInput";
 import type { ListData } from "../home/list";
 import type { Selection } from "../home/useSelection";
 
@@ -34,8 +33,6 @@ export function SearchField({ search, selection }: {
   });
 
   const onKeyDown = (event: KeyboardEvent) => {
-    // 229: in WebKit, the Enter that ends a composition comes after it.
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape" && openId !== null) {
       // The article beside it goes, and the text stays.
       event.preventDefault();
@@ -51,29 +48,21 @@ export function SearchField({ search, selection }: {
 
   return (
     <div role="search" className="shrink-0 px-5 pt-3.5">
-      <div className="relative">
-        <SearchIcon aria-hidden className="pointer-events-none absolute inset-y-0 start-2.5 my-auto size-4 text-muted-foreground" />
-        <Input
-          ref={field}
-          // Not of the type "search": Escape would empty it.
-          role="searchbox"
-          dir="auto"
-          aria-label={t("search.label")}
-          placeholder={t("search.label")}
-          value={text}
-          onChange={(event) => {
-            isWaiting.current = false;
-            stayInField();
-            type(event.target.value);
-          }}
-          onFocus={stayInField}
-          onBlur={() => {
-            isWaiting.current = false;
-          }}
-          onKeyDown={onKeyDown}
-          className="ps-8.5"
-        />
-      </div>
+      <SearchInput
+        ref={field}
+        label={t("search.label")}
+        value={text}
+        onChange={(event) => {
+          isWaiting.current = false;
+          stayInField();
+          type(event.target.value);
+        }}
+        onFocus={stayInField}
+        onBlur={() => {
+          isWaiting.current = false;
+        }}
+        onKeyDown={onKeyDown}
+      />
       {/* Always displayed, because screen readers can miss the text of a region that just appeared. */}
       <p role="status" className="mt-1.5 min-h-4 text-xs text-pretty text-muted-foreground">
         {isSearching ? (

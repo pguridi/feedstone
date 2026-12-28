@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import type { Catalogue, CatalogueFeed } from "../api";
 import { sampleCatalogue, sampleTopics } from "../api/sample-catalogue";
-import { countTopics, find, indexCatalogue, inLanguages, inTopic, letterOf } from "./filter";
+import { find, indexCatalogue, inLanguages, inTopic, letterOf } from "./filter";
 
 const index = (feeds: CatalogueFeed[] = sampleCatalogue) => indexCatalogue({ topics: sampleTopics, feeds, suggestions: [] } satisfies Catalogue);
 const ids = (entries: ReturnType<typeof index>) => entries.map(({ feed }) => feed.id);
@@ -38,7 +38,6 @@ test("a topic has the feeds of those below it, each once", () => {
   const feeds = [like({ id: "both", topics: ["databases", "programming"] }), like({ id: "below", topics: ["databases"] }), like({ id: "above" })];
   expect(ids(inTopic(index(feeds), "programming"))).toEqual(["both", "below", "above"]);
   expect(ids(inTopic(index(feeds), "databases"))).toEqual(["both", "below"]);
-  expect(Object.fromEntries(countTopics(index(feeds)))).toEqual({ databases: 2, programming: 3 });
 });
 
 test("a feed is also under its other topics and those above them", () => {

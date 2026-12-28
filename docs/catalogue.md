@@ -1,6 +1,6 @@
 # The catalogue
 
-The feeds that come with the app, by topic, in English, Spanish and Portuguese, for browsing and for suggestions. The data is `crates/core/src/starter/catalogue.json`, one feed on each line. The topics are in `docs/taxonomy.md`. No screen shows it yet. The starter lists of the first run (`lists.json`) are separate and stay as they are.
+The feeds that come with the app, by topic, in English, Spanish and Portuguese, for browsing and for suggestions. The data is `crates/core/src/starter/catalogue.json`, one feed on each line. The topics are in `docs/taxonomy.md`. Discover shows it: `ui/src/discover/`. The starter lists of the first run (`lists.json`) are separate and stay as they are.
 
 ## What the file says about a feed
 

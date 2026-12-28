@@ -4,7 +4,7 @@ import type { Interval, ListId } from "@/api";
 import { Toaster } from "@/components/ui/sonner";
 import { CommandMenu } from "../commands/CommandMenu";
 import { DiscoverScreen } from "../discover/DiscoverScreen";
-import { usePlace } from "../discover/usePlace";
+import { makePlace } from "../discover/place";
 import { FeedsScreen } from "../feeds/FeedsScreen";
 import { nameOf } from "../feeds/name";
 import { useAddFeed } from "../feeds/useAddFeed";
@@ -99,7 +99,7 @@ export const Main = memo(function Main({ layout, interval, closedFolders, onClos
   };
   const moving = useMoveFeeds(onAdded);
   const starting = useStart(onAdded);
-  const discover = usePlace();
+  const [discover] = useState(makePlace);
   const openMenu = () => setMenuOpen(true);
   useShortcuts(commands, openMenu);
 

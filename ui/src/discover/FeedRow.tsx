@@ -44,11 +44,10 @@ export const FeedRow = memo(function FeedRow({ feed, because, actions }: {
     if (event.repeat) event.preventDefault();
   };
   const onRetry = async () => {
-    const row = latest.current?.closest("li");
     await ask();
     // The button that was pressed goes away when it worked.
     requestAnimationFrame(() => {
-      if (row?.isConnected && document.activeElement === document.body) latest.current?.focus({ preventScroll: true });
+      if (document.activeElement === document.body) latest.current?.focus({ preventScroll: true });
     });
   };
 
