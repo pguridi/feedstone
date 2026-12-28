@@ -541,6 +541,7 @@
       "timeout": "No llegó a tiempo ninguna respuesta de la fuente de {{host}}. Vuelve a intentarlo más tarde.",
       "refused": "La fuente de {{host}} no deja entrar a feedstone en este momento. Vuelve a intentarlo más tarde.",
       "server": "La fuente de {{host}} tiene un problema propio. Vuelve a intentarlo más tarde.",
+      "blocked_address": "La fuente de {{host}} lleva a una red privada, y feedstone no la abre.",
       "unexpected": "La fuente de {{host}} no respondió como se esperaba.",
       "own": "No se pudieron cargar los últimos artículos. Reintenta, o sal de feedstone y vuelve a abrirlo."
     },

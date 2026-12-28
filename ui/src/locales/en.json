@@ -524,6 +524,7 @@
       "timeout": "No answer came from the feed of {{host}} in time. Try again later.",
       "refused": "The feed of {{host}} does not let feedstone in right now. Try again later.",
       "server": "The feed of {{host}} has a problem of its own. Try again later.",
+      "blocked_address": "The feed of {{host}} leads to a private network, so feedstone does not open it.",
       "unexpected": "The feed of {{host}} did not answer as expected.",
       "own": "The latest articles could not be loaded. Try again, or quit feedstone and open it again."
     },

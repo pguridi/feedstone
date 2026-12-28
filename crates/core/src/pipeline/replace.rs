@@ -72,7 +72,11 @@ impl Refresher {
             return Err(FetchError::Status(429).into());
         }
         let asker = Asker::new(&self.fetcher, &self.sources, &self.pace, &self.store);
-        Subscriber::new(asker, None, None).replace(old, &link).await
+        let replaced = Subscriber::new(asker, None, None).replace(old, &link).await;
+        if let Err(PipelineError::Fetch(error)) = &replaced {
+            self.rest(&link, error);
+        }
+        replaced
     }
 }
 

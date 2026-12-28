@@ -11,6 +11,7 @@ use feedstone_core::{
     pipeline::{Look, PipelineError},
     store::Replaced,
 };
+use jiff::Timestamp;
 use tokio::{sync::Semaphore, time::timeout};
 use url::Url;
 use uuid::Uuid;
@@ -20,8 +21,9 @@ use crate::{
     backend::{Backend, lock, parse_id},
 };
 
-/// How many looks ask at a time.
-const AT_A_TIME: usize = 2;
+/// How many looks ask at a time. Fewer would let two silent sites hold up all others, and `Pace` keeps
+/// them from being too many for one host.
+const AT_A_TIME: usize = 6;
 /// How many looks are remembered, and for how long.
 const REMEMBERED: usize = 20;
 const FRESH: Duration = Duration::from_secs(10 * 60);
@@ -31,7 +33,23 @@ const TIME: Duration = Duration::from_secs(60);
 type Answer<T> = Result<T, ErrorCode>;
 
 /// The last answer for a key. Whoever asks holds the lock, and others wait for it.
-type Last<T> = Arc<tokio::sync::Mutex<Option<(Instant, Answer<T>)>>>;
+type Last<T> = Arc<tokio::sync::Mutex<Option<Given<T>>>>;
+
+struct Given<T> {
+    answer: Answer<T>,
+    /// Tells whether a click came before it.
+    at: Instant,
+    /// The same by the clock, which goes on while the computer sleeps.
+    time: Timestamp,
+}
+
+impl<T> Given<T> {
+    /// A time ahead of the clock is from a wrong one.
+    fn is_fresh(&self) -> bool {
+        let age = Duration::try_from(Timestamp::now().duration_since(self.time));
+        self.answer.is_ok() && age.is_ok_and(|age| age < FRESH)
+    }
+}
 
 /// The looks since the app started. Only in memory.
 pub(crate) struct Looks<K, T> {
@@ -58,10 +76,10 @@ impl<K: Copy + PartialEq, T: Clone> Looks<K, T> {
         let clicked = Instant::now();
         let last = self.last(key);
         let mut last = last.lock().await;
-        if let Some((at, answer)) = &*last
-            && (*at >= clicked || answer.is_ok() && at.elapsed() < FRESH)
+        if let Some(given) = &*last
+            && (given.at >= clicked || given.is_fresh())
         {
-            return answer.clone();
+            return given.answer.clone();
         }
         let ask = async {
             // It is never closed.
@@ -72,7 +90,11 @@ impl<K: Copy + PartialEq, T: Clone> Looks<K, T> {
             Ok(answer) => answer.map_err(ErrorCode::from),
             Err(_) => Err(ErrorCode::Timeout),
         };
-        *last = Some((Instant::now(), answer.clone()));
+        *last = Some(Given {
+            answer: answer.clone(),
+            at: Instant::now(),
+            time: Timestamp::now(),
+        });
         answer
     }
 
@@ -83,10 +105,12 @@ impl<K: Copy + PartialEq, T: Clone> Looks<K, T> {
         all.push((key, last.clone()));
         if all.len() > REMEMBERED {
             // Not one that is asked now, or a click on it would ask again.
-            let idle = all
-                .iter()
-                .position(|(_, last)| Arc::strong_count(last) == 1);
-            idle.map(|at| all.remove(at));
+            let mut surplus = all.len() - REMEMBERED;
+            all.retain(|(_, last)| {
+                let goes = surplus > 0 && Arc::strong_count(last) == 1;
+                surplus -= usize::from(goes);
+                !goes
+            });
         }
         last
     }
@@ -320,20 +344,41 @@ mod tests {
         site.look("b").await.unwrap();
         assert_eq!(site.hits().await, 22);
 
-        let old = Instant::now().checked_sub(FRESH);
-        // A computer that has just started has no such moment.
-        if let Some(old) = old {
-            site.looks.last("a").lock().await.as_mut().unwrap().0 = old;
-            site.look("a").await.unwrap();
-            assert_eq!(site.hits().await, 23);
+        // By the clock, which goes on while the computer sleeps.
+        let old = Timestamp::now() - FRESH;
+        site.looks.last("a").lock().await.as_mut().unwrap().time = old;
+        site.look("a").await.unwrap();
+        assert_eq!(site.hits().await, 23);
+        // Nor does one from a clock that was ahead stay for longer.
+        let ahead = Timestamp::now() + FRESH;
+        site.looks.last("a").lock().await.as_mut().unwrap().time = ahead;
+        site.look("a").await.unwrap();
+        assert_eq!(site.hits().await, 24);
+    }
+
+    /// Or a click on it would ask again. After many clicks at once only twenty stay.
+    #[tokio::test]
+    async fn a_look_that_is_asked_now_is_never_forgotten() {
+        let site = Site::new(ok()).await;
+        let asked: Vec<_> = IDS.iter().map(|id| site.looks.last(id)).collect();
+        for (id, last) in IDS.iter().zip(&asked) {
+            assert!(Arc::ptr_eq(last, &site.looks.last(id)), "{id}");
         }
+        drop(asked);
+        site.looks.last("a");
+        assert_eq!(lock(&site.looks.last).len(), REMEMBERED);
     }
 
     #[tokio::test]
     async fn a_look_that_waits_too_long_gives_up_and_leaves_its_place() {
         let mut site = Site::new(ok()).await;
         site.looks.time = Duration::from_millis(100);
-        let places = site.looks.places.acquire_many(2).await.unwrap();
+        let places = site
+            .looks
+            .places
+            .acquire_many(AT_A_TIME as u32)
+            .await
+            .unwrap();
         assert_eq!(site.look("a").await.err(), Some(ErrorCode::Timeout));
         assert_eq!(site.hits().await, 0);
         drop(places);

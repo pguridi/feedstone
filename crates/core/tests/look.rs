@@ -306,6 +306,34 @@ async fn a_page_of_a_service_that_allows_only_feeds_is_not_asked() {
     assert!(matches!(look, Err(PipelineError::PagesNotAllowed)));
 }
 
+/// Such as one that is asked by many clicks on "Try again".
+#[tokio::test]
+async fn a_host_that_says_too_many_rests_for_a_while_without_a_time_too() {
+    let busy = || ResponseTemplate::new(429);
+    for answer in [busy(), busy().insert_header("retry-after", "0")] {
+        let (site, dead) = Site::with_page(page("")).await;
+        site.serve("/feed", answer).await;
+        for _ in 0..20 {
+            let error = site.look().await.err().unwrap();
+            assert!(matches!(
+                error,
+                PipelineError::Fetch(FetchError::Status(429))
+            ));
+        }
+        assert_eq!(site.hits().await, 1);
+        assert!(site.refresher.find_on_site(dead).await.is_err());
+        assert_eq!(site.hits().await, 1);
+    }
+    // The same after a click on Replace.
+    let (site, dead) = Site::with_page(page("")).await;
+    site.serve("/new", busy()).await;
+    for _ in 0..5 {
+        let replaced = site.refresher.replace(dead, &site.url("/new")).await;
+        assert!(replaced.is_err());
+    }
+    assert_eq!(site.hits().await, 1);
+}
+
 // Another feed for one that stopped
 
 /// With a token, which nobody else may see.

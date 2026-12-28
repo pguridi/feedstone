@@ -2,6 +2,7 @@
 
 use std::cmp::Reverse;
 use std::sync::Arc;
+use std::time::Duration;
 
 use jiff::Timestamp;
 use url::Url;
@@ -17,6 +18,9 @@ use crate::store::{StoreError, is_spelling_of, start_of_descriptions, start_of_w
 
 /// How many entries a look has.
 const MAX_ENTRIES: usize = 5;
+/// How long a host is left alone that says "too many requests" without a time. A feed that is followed
+/// waits longer after each failure, but a click on "Try again" would ask at once.
+const REST: Duration = Duration::from_secs(5 * 60);
 
 /// What a feed has now. All of it is outside content, as plain text.
 pub struct Look {
@@ -63,12 +67,22 @@ impl Refresher {
         let asked = asker.ask_unless_paused(turn, source.plan(feed)).await;
         let (answer, mut turn) = asked.ok_or_else(paused)?;
         let answer = answer.and_then(successful);
-        let answer = Arc::new(answer.map_err(|error| failed(error.into()))?);
+        let answer = Arc::new(answer.map_err(|error| {
+            self.rest(feed, &error);
+            failed(error.into())
+        })?);
         match asker.read(feed, &answer, &mut turn).await {
             Ok(parsed) => Ok(blocking(|| {
                 Look::new(feed.clone(), parsed, Timestamp::now())
             })),
             Err(error) => Err((error.into(), Some(answer))),
+        }
+    }
+
+    /// Lets the host of a link rest when it had too many requests, unless it said for how long.
+    pub(super) fn rest(&self, link: &Url, error: &FetchError) {
+        if *error == FetchError::Status(429) && !self.pace.is_paused(link, None) {
+            self.pace.pause(link, REST);
         }
     }
 
@@ -108,5 +122,64 @@ impl LookEntry {
             title: title.unwrap_or_default(),
             published: date_of(&item.metadata).map(|date| date.min(now)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+    use std::time::Duration;
+
+    use tokio::time::timeout;
+    use wiremock::matchers::any;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::*;
+    use crate::fetch::{Fetcher, Response};
+    use crate::pipeline::Pace;
+    use crate::sources::{FeedSource, Sources};
+    use crate::store::Store;
+
+    /// Two of them at once could take all the memory.
+    #[tokio::test]
+    async fn a_look_at_a_large_feed_waits_while_another_one_is_read() {
+        let server = MockServer::builder().start().await;
+        let feed = format!(
+            "<rss version=\"2.0\"><channel><title>Pier</title><!--{}--></channel></rss>",
+            "x".repeat(5_000_001)
+        );
+        let feed = ResponseTemplate::new(200).set_body_raw(feed, "application/rss+xml");
+        Mock::given(any()).respond_with(feed).mount(&server).await;
+        let folder = std::env::temp_dir().join(format!("feedstone-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir(&folder).unwrap();
+        let place = ("127.0.0.1".to_owned(), server.address().port());
+        let pace = Arc::new(Pace::new());
+        let refresher = Refresher::new(
+            Arc::new(Store::open(&folder.join("test.db")).unwrap()),
+            Arc::new(Fetcher::new(HashSet::from([place]))),
+            Arc::new(Sources::built_in()),
+            pace.clone(),
+        );
+        let link: Url = server.uri().parse().unwrap();
+
+        let other: Url = "https://other.example/feed".parse().unwrap();
+        let mut reads = pace.turn(&other, Some(&FeedSource)).await;
+        let large = Response {
+            final_url: other,
+            status: 200,
+            content_type: None,
+            body: " ".repeat(5_000_001),
+            etag: None,
+            last_modified: None,
+            retry_after: None,
+        };
+        reads.wait_to_read(&large).await;
+        let mut look = std::pin::pin!(refresher.look(&link));
+        let early = timeout(Duration::from_millis(1_500), &mut look).await;
+        assert!(early.is_err(), "it did not wait");
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        drop(reads);
+        assert_eq!(look.await.unwrap().title, "Pier");
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }
