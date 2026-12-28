@@ -44,7 +44,7 @@ export const sampleFeeds: FeedInfo[] = [
   sampleFeed("old_tree", "Old Tree", {
     host: "old-tree.example", lastError: "gone",
     stopped: {
-      since: "2026-11-02T08:00:00Z", canLook: false,
+      since: "2026-11-02T08:00:00Z", canLook: true,
       replacement: { title: "The B-Tree", host: "b-tree.example", link: "https://b-tree.example/feed" },
     },
   }),

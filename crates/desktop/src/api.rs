@@ -650,6 +650,7 @@ mod tests {
         settings::{SIZE, SPACING, SPEED, Settings, WIDTH},
         sources::SourceError,
     };
+    use serde::de::DeserializeOwned;
     use ts_rs::{Config, TS};
 
     use super::*;
@@ -773,6 +774,20 @@ mod tests {
             let name = format!("{error:?}");
             assert_eq!(ErrorCode::from(error), code, "{name}");
         }
+    }
+
+    /// The UI has the same words for a feed of the catalogue as its file.
+    #[test]
+    fn each_kind_and_rhythm_of_core_keeps_its_name() {
+        fn check<Core: DeserializeOwned, Ui: From<Core> + Serialize + TS>() {
+            // Every name that the UI knows, such as `"blog" | "podcast"`.
+            for name in Ui::inline(&Config::default()).split(" | ") {
+                let of_core: Core = serde_json::from_str(name).unwrap();
+                assert_eq!(serde_json::to_string(&Ui::from(of_core)).unwrap(), name);
+            }
+        }
+        check::<catalogue::Kind, Kind>();
+        check::<catalogue::Rhythm, Rhythm>();
     }
 
     #[test]

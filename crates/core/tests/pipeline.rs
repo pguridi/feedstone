@@ -1532,6 +1532,29 @@ async fn an_old_failure_does_not_stop_a_feed_that_starts_anew() {
     assert_waits(&state, 30 * MINUTE);
 }
 
+/// The items may be a mix of both answers, so the next fetch has to read everything.
+#[tokio::test]
+async fn a_failure_forgets_the_etag_of_a_fetch_that_ended_meanwhile() {
+    let (site, feed) = Site::subscribed(&rss("")).await;
+    let other = FetchState {
+        etag: Some("\"new\"".into()),
+        last_modified: Some("today".into()),
+        ..site.state(feed)
+    };
+    site.reset().await;
+    let store = Store::open(&site.folder.join("test.db")).unwrap();
+    let answer = move |_: &wiremock::Request| {
+        store.set_fetch_state(feed, &other).unwrap();
+        ResponseTemplate::new(500)
+    };
+    let mock = Mock::given(path("/feed")).respond_with(answer);
+    mock.mount(&site.server).await;
+    site.refresh(feed).await.unwrap_err();
+    let state = site.state(feed);
+    assert_eq!((state.etag, state.last_modified), (None, None));
+    assert_eq!(state.failures, 1);
+}
+
 #[tokio::test]
 async fn an_etag_is_stored_only_after_the_items() {
     let (site, feed) = Site::subscribed(&rss("")).await;

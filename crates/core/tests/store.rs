@@ -2025,6 +2025,24 @@ fn after_011_every_feed_is_read_in_full() {
     assert_eq!(store.position(id).unwrap(), 5);
 }
 
+/// As one that a later migration adds, for a part of the app that this one does not know.
+#[test]
+fn saving_the_state_of_a_fetch_keeps_a_column_that_it_does_not_name() {
+    let t = TestStore::new();
+    let feed = t.feed("one");
+    let mut state = FetchState::default();
+    t.store.set_fetch_state(feed, &state).unwrap();
+    let later =
+        "ALTER TABLE fetch_state ADD COLUMN later TEXT; UPDATE fetch_state SET later = 'kept'";
+    t.sql().execute_batch(later).unwrap();
+    state.failures = 3;
+    t.store.set_fetch_state(feed, &state).unwrap();
+    let sql = "SELECT later FROM fetch_state";
+    let kept: Option<String> = t.sql().query_row(sql, [], |row| row.get(0)).unwrap();
+    assert_eq!(kept.as_deref(), Some("kept"));
+    assert_eq!(t.store.fetch_state(feed).unwrap(), state);
+}
+
 /// An old library may have many feeds, and some that failed for long: nobody knows on how many days.
 #[test]
 fn after_012_a_failing_feed_starts_to_count_from_now() {

@@ -684,7 +684,7 @@ pub(super) fn measured(row: &Row) -> rusqlite::Result<Option<Duration>> {
 }
 
 /// A time that the rest of its row can do without.
-fn time(row: &Row, column: &str) -> rusqlite::Result<Option<Timestamp>> {
+pub(super) fn time(row: &Row, column: &str) -> rusqlite::Result<Option<Timestamp>> {
     Ok(or_missing(row, column)?.map(|Time(time)| time))
 }
 
@@ -732,35 +732,50 @@ pub(super) fn fetch_state(conn: &Connection, feed: Uuid) -> Result<FetchState, S
         .ok_or(StoreError::NotFound)
 }
 
+/// Leaves alone what a `FetchState` does not hold.
 pub(super) fn set_fetch_state(
     conn: &Connection,
     feed: Uuid,
     s: &FetchState,
 ) -> Result<(), StoreError> {
-    let saved = conn.execute(
-        "INSERT OR REPLACE INTO fetch_state (
+    let mut statement = conn.prepare_cached(
+        "INSERT INTO fetch_state (
              feed_id, etag, last_modified, next_at, failures, moved_to, last_error,
              paused_until, interval_s,
              failing_since, failing_days, gone_days, counted_at, stopped_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
-        params![
-            Id(feed),
-            s.etag,
-            s.last_modified,
-            s.next_at.map(Time),
-            s.failures,
-            s.moved_to.as_ref().map(Url::as_str),
-            s.last_error,
-            s.paused_until.map(Time),
-            s.interval
-                .map(|interval| u32::try_from(interval.as_secs()).unwrap_or(u32::MAX)),
-            s.failing.since.map(Time),
-            s.failing.days,
-            s.failing.gone_days,
-            s.failing.counted_at.map(Time),
-            s.stopped_at.map(Time),
-        ],
-    );
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+         ON CONFLICT (feed_id) DO UPDATE SET
+             etag = excluded.etag,
+             last_modified = excluded.last_modified,
+             next_at = excluded.next_at,
+             failures = excluded.failures,
+             moved_to = excluded.moved_to,
+             last_error = excluded.last_error,
+             paused_until = excluded.paused_until,
+             interval_s = excluded.interval_s,
+             failing_since = excluded.failing_since,
+             failing_days = excluded.failing_days,
+             gone_days = excluded.gone_days,
+             counted_at = excluded.counted_at,
+             stopped_at = excluded.stopped_at",
+    )?;
+    let saved = statement.execute(params![
+        Id(feed),
+        s.etag,
+        s.last_modified,
+        s.next_at.map(Time),
+        s.failures,
+        s.moved_to.as_ref().map(Url::as_str),
+        s.last_error,
+        s.paused_until.map(Time),
+        s.interval
+            .map(|interval| u32::try_from(interval.as_secs()).unwrap_or(u32::MAX)),
+        s.failing.since.map(Time),
+        s.failing.days,
+        s.failing.gone_days,
+        s.failing.counted_at.map(Time),
+        s.stopped_at.map(Time),
+    ]);
     saved.map_err(not_found)?;
     Ok(())
 }
