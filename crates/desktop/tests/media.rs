@@ -100,13 +100,12 @@ mod macos {
                     ),
                 ]
             });
-            let files = serve(|request: &Request| {
-                let name = &request.url.path()[1..];
-                let hostile = HOSTILE.get().unwrap().iter();
-                let found = hostile.clone().find(|(hostile, _)| *hostile == name);
-                let bytes = found.map_or_else(silence, |(_, bytes)| bytes.clone());
-                part_of(&bytes, &request.headers)
-            });
+            let files = serve(
+                |request: &Request| match hostile(&request.url.path()[1..]) {
+                    Some(bytes) => part_of(bytes, &request.headers),
+                    None => part_of(&silence(), &request.headers),
+                },
+            );
 
             let folder = Folder::new();
             let article = save(&folder, &files);
@@ -319,47 +318,48 @@ mod macos {
         }
     }
 
-    /// The first and the last byte that a request asks for, or all of them.
-    fn range(headers: &HeaderMap, total: usize) -> (usize, usize) {
+    fn hostile(name: &str) -> Option<&'static [u8]> {
+        let mut files = HOSTILE.get().unwrap().iter();
+        files
+            .find(|(hostile, _)| *hostile == name)
+            .map(|(_, bytes)| &bytes[..])
+    }
+
+    /// The part of a file that a request asks for, or all of it, and its `Content-Range`.
+    fn cut<'a>(bytes: &'a [u8], headers: &HeaderMap) -> (String, &'a [u8]) {
+        let last = bytes.len() - 1;
         let range = headers.get("range").and_then(|range| {
             let range = range.to_str().ok()?.strip_prefix("bytes=")?;
             let (start, end) = range.split_once('-')?;
-            Some((start.parse().ok()?, end.parse().unwrap_or(total)))
+            Some((start.parse().ok()?, end.parse().unwrap_or(last)))
         });
-        let (start, end) = range.unwrap_or((0, total));
-        (start.min(total - 1), end.min(total - 1))
+        let (start, end) = range.unwrap_or((0, last));
+        let (start, end) = (last.min(start), last.min(end));
+        let range = format!("bytes {start}-{end}/{}", bytes.len());
+        (range, &bytes[start..=end])
     }
 
     fn part_of(bytes: &[u8], headers: &HeaderMap) -> ResponseTemplate {
-        let (start, end) = range(headers, bytes.len());
+        let (range, part) = cut(bytes, headers);
         ResponseTemplate::new(206)
-            .insert_header(
-                "content-range",
-                format!("bytes {start}-{end}/{}", bytes.len()),
-            )
+            .insert_header("content-range", range)
             .insert_header("accept-ranges", "bytes")
-            .set_body_raw(&bytes[start..=end], "audio/mpeg")
+            .set_body_raw(part, "audio/mpeg")
     }
 
     pub fn unchecked(path: &str, headers: &HeaderMap) -> Response<Vec<u8>> {
-        let mut hostile = HOSTILE.get().unwrap().iter();
-        let found = hostile.find(|(name, _)| path[1..] == **name);
-        let bytes = found.map(|(_, bytes)| &bytes[..]).unwrap_or(b"none");
-        let (start, end) = range(headers, bytes.len());
-        let kind = if bytes.starts_with(b"#") {
-            "audio/mpeg"
-        } else {
-            "video/mp4"
-        };
+        let bytes = hostile(&path[1..]).unwrap_or(b"none");
+        let is_text = bytes.starts_with(b"#");
+        let (range, part) = cut(bytes, headers);
         Response::builder()
             .status(206)
-            .header("content-type", kind)
-            .header("accept-ranges", "bytes")
             .header(
-                "content-range",
-                format!("bytes {start}-{end}/{}", bytes.len()),
+                "content-type",
+                if is_text { "audio/mpeg" } else { "video/mp4" },
             )
-            .body(bytes[start..=end].to_vec())
+            .header("accept-ranges", "bytes")
+            .header("content-range", range)
+            .body(part.to_vec())
             .unwrap()
     }
 

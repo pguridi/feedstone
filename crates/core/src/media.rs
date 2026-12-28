@@ -24,7 +24,8 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::fetch::{FetchError, Fetcher, PartFault, PartRequest, PartResponse};
-use outside::{EDGE, names_a_file};
+use format::is_mp4;
+use outside::{Edges, names_a_file};
 use traffic::Traffic;
 use turns::{Turn, Turns};
 
@@ -320,8 +321,8 @@ struct State {
 #[derive(Default)]
 struct Load {
     number: u64,
-    /// Whether the server had another file since it began.
-    has_changed: bool,
+    /// Why nothing more is read: the server had another file since it began, or the file names others.
+    ended: Option<MediaError>,
     /// The chunks that are loaded now, so that others wait for the same request.
     loading: HashMap<u64, Loading>,
     /// The last chunk that was read ahead. It is not tried again and again when that fails.
@@ -345,20 +346,7 @@ struct Content {
 struct Seen {
     /// The SHA-256.
     hash: [u8; 32],
-    /// The first and the last bytes, for what lies across two chunks.
-    start: Vec<u8>,
-    end: Vec<u8>,
-}
-
-impl Seen {
-    fn new(hash: [u8; 32], bytes: &[u8]) -> Seen {
-        let edge = bytes.len().min(EDGE);
-        Seen {
-            hash,
-            start: bytes[..edge].to_vec(),
-            end: bytes[bytes.len() - edge..].to_vec(),
-        }
-    }
+    edges: Edges,
 }
 
 #[derive(Clone)]
@@ -377,24 +365,10 @@ impl Content {
     /// Whether a new chunk names another file, alone or together with those beside it. Then the player
     /// never gets it, so it never has the whole name.
     fn leads_outside(&self, number: u64, bytes: &[u8]) -> bool {
-        let is_mp4 = self
-            .known
-            .as_ref()
-            .is_some_and(|known| known.mime.ends_with("/mp4"));
-        if !is_mp4 {
-            return false;
-        }
-        let before = number
-            .checked_sub(1)
-            .and_then(|before| self.seen.get(&before));
-        let before = before.map_or(&[][..], |seen| &seen.end);
-        let after = self.seen.get(&(number + 1));
-        let after = after.map_or(&[][..], |seen| &seen.start);
-        let Seen { start, end, .. } = Seen::new([0; 32], bytes);
-        // The whole chunk is too long to be copied.
-        [bytes, &[before, &start].concat(), &[&end, after].concat()]
-            .into_iter()
-            .any(names_a_file)
+        let edges = |number| self.seen.get(&number).map(|seen| &seen.edges);
+        let before = number.checked_sub(1).and_then(edges);
+        let is_mp4 = self.known.as_ref().is_some_and(|known| is_mp4(known.mime));
+        is_mp4 && names_a_file(before, bytes, edges(number + 1))
     }
 
     fn chunk(&mut self, number: u64) -> Option<Chunk> {
@@ -435,10 +409,7 @@ impl State {
         if self.load.number != load {
             return Err(MediaError::Replaced);
         }
-        match self.load.has_changed {
-            true => Err(MediaError::Changed),
-            false => Ok(()),
-        }
+        self.load.ended.map_or(Ok(()), Err)
     }
 
     /// Forgets the file that the server had.
@@ -447,7 +418,7 @@ impl State {
         self.former = old.known.map(|known| known.total);
         self.load = Load {
             number: self.load.number,
-            has_changed: true,
+            ended: Some(MediaError::Changed),
             ..Load::default()
         };
         MediaError::Changed
@@ -596,11 +567,12 @@ impl File {
             Some(seen) if seen.hash != hash => return Err(state.change()),
             Some(_) => {}
             None if state.content.leads_outside(number, &part.bytes) => {
+                state.load.ended = Some(MediaError::NotMedia);
                 return Err(MediaError::NotMedia);
             }
             None => {
-                let seen = Seen::new(hash, &part.bytes);
-                state.content.seen.insert(number, seen);
+                let edges = Edges::of(&part.bytes);
+                state.content.seen.insert(number, Seen { hash, edges });
             }
         }
         state.content.last = Some(part.final_url).filter(|url| *url != self.first);

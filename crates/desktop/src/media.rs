@@ -3,8 +3,6 @@
 //! `ArticleView::media`, and the hash is that of its address: see `images.rs`. An address may hold a
 //! secret, so it is in no answer: whoever asks for a file hears only that it is not there.
 
-use std::sync::Arc;
-
 use feedstone_core::{
     media::{Item, Key, Media, MediaError, Part},
     pipeline::PipelineError,
@@ -83,21 +81,17 @@ async fn read<R: Runtime>(
     if !matches!(read, Err(MediaError::NotOpen)) {
         return read;
     }
-    open(app, media.clone(), load, key.clone()).await?;
+    open(app, load, key.clone()).await?;
     media.read(load, key, start, end).await
 }
 
-async fn open<R: Runtime>(
-    app: &AppHandle<R>,
-    media: Arc<Media>,
-    load: u64,
-    key: Key,
-) -> Result<(), MediaError> {
+async fn open<R: Runtime>(app: &AppHandle<R>, load: u64, key: Key) -> Result<(), MediaError> {
     let app = app.clone();
     // The store blocks.
     let open = spawn_blocking(move || {
         let backend = backend(&app).map_err(|_| MediaError::NotOpen)?;
         let (url, allowed) = backend.media(&key).ok_or(MediaError::NotOpen)?;
+        let media = &app.state::<Connection>().media;
         media.open(load, key, url, allowed)
     });
     open.await.unwrap_or(Err(MediaError::NotOpen))
@@ -191,7 +185,13 @@ fn code(error: MediaError) -> Option<ErrorCode> {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashSet, fs, path::PathBuf, time::Duration};
+    use std::{
+        collections::HashSet,
+        fs,
+        path::PathBuf,
+        sync::{Arc, LazyLock},
+        time::Duration,
+    };
 
     use feedstone_core::{
         blocks::{Block, BlockKind},
@@ -216,13 +216,24 @@ mod tests {
     const LENGTH: usize = 1_200_000;
 
     /// An MP3 as far as anybody looks, in which no two places are alike.
-    fn sound() -> Vec<u8> {
+    static SOUND: LazyLock<Vec<u8>> = LazyLock::new(|| {
         let bytes = (0..LENGTH as u32).map(|n| (n.wrapping_mul(0x9e37_79b1) >> 24) as u8);
         [b"ID3\x04".to_vec(), bytes.skip(4).collect()].concat()
+    });
+
+    fn options(folder: PathBuf, fetcher: Fetcher) -> Options {
+        Options {
+            folder: Some(folder),
+            fetcher,
+            browser: Arc::new(|_| Ok(())),
+            dialogs: Some(Arc::new(Nobody)),
+            updates: UpdateOptions::new(Fetcher::new(HashSet::new())),
+            refresh_wait: Duration::ZERO,
+        }
     }
 
     /// Serves parts of these bytes.
-    fn in_parts(bytes: Vec<u8>) -> impl Fn(&wiremock::Request) -> ResponseTemplate {
+    fn in_parts(bytes: &'static [u8]) -> impl Fn(&wiremock::Request) -> ResponseTemplate {
         move |request| {
             let range = request.headers["range"].to_str().unwrap();
             let (start, end) = range[6..].split_once('-').unwrap();
@@ -260,14 +271,8 @@ mod tests {
             let server = MockServer::builder().start().await;
             let place = ("127.0.0.1".to_owned(), server.address().port());
             let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
-            let options = Options {
-                folder: Some(folder.clone()),
-                fetcher: Fetcher::new(HashSet::from_iter(reaches_server.then_some(place))),
-                browser: Arc::new(|_| Ok(())),
-                dialogs: Some(Arc::new(Nobody)),
-                updates: UpdateOptions::new(Fetcher::new(HashSet::new())),
-                refresh_wait: Duration::ZERO,
-            };
+            let fetcher = Fetcher::new(HashSet::from_iter(reaches_server.then_some(place)));
+            let options = options(folder.clone(), fetcher);
             let app = crate::build(mock_builder(), options).unwrap();
             let store = &backend(app.handle()).unwrap().store;
             // The app looks for work when it starts. This address is refused, so nothing is asked.
@@ -280,8 +285,8 @@ mod tests {
                 feed,
                 article: Uuid::nil(),
             };
-            setup.serve("/episode", in_parts(sound())).await;
-            setup.serve("/block", in_parts(sound())).await;
+            setup.serve("/episode", in_parts(&SOUND)).await;
+            setup.serve("/block", in_parts(&SOUND)).await;
             setup.article = setup.save(feed, "a", "/episode?key=secret", &["/block"]);
             setup
         }
@@ -418,7 +423,7 @@ mod tests {
         );
         assert_eq!(response.headers()["accept-ranges"], "bytes");
         assert_eq!(response.headers()["content-type"], "audio/mpeg");
-        assert!(*response.body() == sound()[start..=end], "{what}");
+        assert!(*response.body() == SOUND[start..=end], "{what}");
     }
 
     #[tokio::test]
@@ -691,7 +696,7 @@ mod tests {
         let old = setup.episode();
         let load = media.next_load();
         assert_part(&setup.get(load, &old, "bytes=0-1").await, 0, 1, "before");
-        setup.serve("/new", in_parts(sound())).await;
+        setup.serve("/new", in_parts(&SOUND)).await;
         assert_eq!(setup.save(setup.feed, "a", "/new", &[]), setup.article);
         let answer = setup.get(load, &old, "bytes=1100000-1100001").await;
         assert_part(&answer, 1_100_000, 1_100_001, "it goes on");
@@ -861,14 +866,7 @@ mod tests {
         let setup = Setup::new().await;
         let folder = setup.folder.join("file");
         fs::write(&folder, "").unwrap();
-        let options = Options {
-            folder: Some(folder),
-            fetcher: Fetcher::new(HashSet::new()),
-            browser: Arc::new(|_| Ok(())),
-            dialogs: Some(Arc::new(Nobody)),
-            updates: UpdateOptions::new(Fetcher::new(HashSet::new())),
-            refresh_wait: Duration::ZERO,
-        };
+        let options = options(folder, Fetcher::new(HashSet::new()));
         let app = crate::build(mock_builder(), options).unwrap();
         let load = app.state::<Connection>().media.next_load();
         let request = Request::builder().uri(at(&format!("{load}/{}", setup.episode())));

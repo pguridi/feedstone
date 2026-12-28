@@ -416,21 +416,24 @@ impl Backend {
     /// may be reached for it. It asks the store, which blocks.
     pub fn media(&self, key: &Key) -> Option<(Url, Option<(String, u16)>)> {
         let article = self.store.article(key.article).ok()??;
-        let (url, is_of_feed) = match key.item {
+        let (url, may_use_allowed) = match key.item {
             Item::Episode => (&article.audio.as_ref()?.url, true),
             Item::Block(number) => {
                 // A page, or another feed in its comment, must not use what the user allowed for this
                 // one.
-                let is_feed = article.content_source == ContentSource::Feed;
+                let is_from_feed =
+                    article.content_source == ContentSource::Feed && article.comment.is_none();
                 let url = *Addresses::of(&article).media.get(number)?;
-                (url, is_feed && article.comment.is_none())
+                (url, is_from_feed)
             }
         };
         if hash_of(url.as_str()) != key.hash {
             return None;
         }
-        let options = is_of_feed.then(|| self.store.feed_options(article.feed_id).ok());
-        let allowed = options.flatten().and_then(|options| options.allowed_host);
+        let allowed = match may_use_allowed {
+            true => self.store.feed_options(article.feed_id).ok()?.allowed_host,
+            false => None,
+        };
         Some((url.clone(), allowed))
     }
 }

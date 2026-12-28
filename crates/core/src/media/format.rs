@@ -26,6 +26,11 @@ pub(super) fn mime(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// Whether a type from `mime` is that of an MP4 file.
+pub(super) fn is_mp4(mime: &str) -> bool {
+    mime.ends_with("/mp4")
+}
+
 /// From the start of a tag, or of the first frame.
 fn mpeg(start: [u8; 4]) -> Option<&'static str> {
     match start {

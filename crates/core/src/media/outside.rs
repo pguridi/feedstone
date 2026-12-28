@@ -5,7 +5,7 @@
 //! can be built so that the player follows them in another way.
 
 /// How much from before and after a chunk is needed to see what lies across its ends.
-pub(super) const EDGE: usize = 128;
+const EDGE: usize = 128;
 
 /// The boxes looked for are much smaller. The same letters in the middle of sound have any number before
 /// them, and this tells the two apart.
@@ -14,9 +14,33 @@ const MAX_BOX: u32 = 1 << 20;
 /// As many files as a `dref` may list, which all have to be this one. Usually it is one.
 const MAX_FILES: u32 = 8;
 
-/// Whether these bytes of an MP4 file name another file. What is cut off at an end is not judged: it is
-/// seen when the bytes beside it are there.
-pub(super) fn names_a_file(bytes: &[u8]) -> bool {
+/// The first and the last bytes of a chunk, for what lies across two of them.
+pub(super) struct Edges {
+    start: Vec<u8>,
+    end: Vec<u8>,
+}
+
+impl Edges {
+    pub(super) fn of(bytes: &[u8]) -> Edges {
+        let edge = bytes.len().min(EDGE);
+        Edges {
+            start: bytes[..edge].to_vec(),
+            end: bytes[bytes.len() - edge..].to_vec(),
+        }
+    }
+}
+
+/// Whether a chunk of an MP4 file names another file, alone or together with the chunks beside it that are
+/// known. What is cut off is not judged: it is seen when the chunk after it comes.
+pub(super) fn names_a_file(before: Option<&Edges>, bytes: &[u8], after: Option<&Edges>) -> bool {
+    let own = Edges::of(bytes);
+    let across = |a: &Edges, b: &Edges| has_name([&a.end[..], &b.start].concat().as_slice());
+    has_name(bytes)
+        || before.is_some_and(|before| across(before, &own))
+        || after.is_some_and(|after| across(&own, after))
+}
+
+fn has_name(bytes: &[u8]) -> bool {
     let names = bytes.windows(4).enumerate();
     let mut names = names.filter(|(_, name)| name[0].is_ascii_lowercase());
     names.any(|(place, name)| match name {
@@ -115,7 +139,7 @@ mod tests {
                 .to_vec(),
             vec![],
         ] {
-            assert!(!names_a_file(&good), "{}", good.escape_ascii());
+            assert!(!has_name(&good), "{}", good.escape_ascii());
         }
     }
 
@@ -150,7 +174,7 @@ mod tests {
             large(b"dcom", b"zlib"),
         ] {
             let inside = [&[0xaa; 50], &bad[..], &[0xaa; 50]].concat();
-            assert!(names_a_file(&inside), "{}", bad.escape_ascii());
+            assert!(has_name(&inside), "{}", bad.escape_ascii());
         }
     }
 
@@ -166,9 +190,17 @@ mod tests {
         let bytes = [&[0xaa; 300], &bad[..], &[0xaa; 300]].concat();
         // Wherever a chunk ends.
         for end in 250..450 {
-            let across = &bytes[end - EDGE..end + EDGE];
-            let sides = [&bytes[..end], &bytes[end..], across];
-            assert!(sides.into_iter().any(names_a_file), "{end}");
+            let (first, second) = bytes.split_at(end);
+            let (before, after) = (Edges::of(first), Edges::of(second));
+            // Whichever comes first.
+            assert!(
+                has_name(first) || names_a_file(Some(&before), second, None),
+                "{end}"
+            );
+            assert!(
+                has_name(second) || names_a_file(None, first, Some(&after)),
+                "{end}"
+            );
         }
     }
 }
