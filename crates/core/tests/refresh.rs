@@ -4207,16 +4207,19 @@ async fn a_feed_that_is_asked_as_a_witness_never_fails() {
         }
         let states =
             |world: &World| -> Vec<_> { good.iter().map(|feed| world.state(*feed)).collect() };
+        let asked = |world: &World| hosts.iter().map(|host| world.hits(host)).sum::<usize>();
         let before = states(&world);
         let refresher = world.refresher_of_all();
         run(&refresher, Which::Due).await;
-        let asked: usize = hosts.iter().map(|host| world.hits(host)).sum();
-        assert_eq!((asked, world.counted(dead)), (3, (0, 0)), "{is_silent}");
+        assert_eq!(
+            (asked(&world), world.counted(dead)),
+            (3, (0, 0)),
+            "{is_silent}"
+        );
         assert_eq!(states(&world), before, "{is_silent}");
         // Nothing is due, so nothing is asked.
         run(&refresher, Which::Due).await;
-        let again: usize = hosts.iter().map(|host| world.hits(host)).sum();
-        assert_eq!(again, 3);
+        assert_eq!(asked(&world), 3);
         is_home.store(true, Ordering::SeqCst);
         world.next_day(dead);
         run(&world.refresher_of_all(), Which::Due).await;

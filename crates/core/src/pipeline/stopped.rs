@@ -5,7 +5,7 @@ use std::time::Duration;
 use jiff::{SignedDuration, Timestamp};
 use uuid::Uuid;
 
-use super::refresh::is_paused;
+use super::refresh::{Errand, is_paused};
 use super::{Asker, PipelineError, Refresher};
 use crate::fetch::FetchError;
 use crate::sources::SourceError;
@@ -112,7 +112,7 @@ impl Refresher {
             // For its host this is no click, or trying many feeds would ask a host that wants a pause for
             // each of them.
             clicked: None,
-            retry: Some(accept),
+            errand: Errand::Retry { accept },
             ..Asker::new(&self.fetcher, &self.sources, &self.pace, &self.store)
         };
         let turn = asker.turn(self.sources.of(&link), &link).await;

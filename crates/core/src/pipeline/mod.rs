@@ -170,9 +170,6 @@ struct Asker<'a> {
     in_refresh: bool,
     /// When the user asked for this, or `None` when the app did by itself: see `Pace::is_paused`.
     clicked: Option<Instant>,
-    /// Set when the user asks for a stopped feed: whether to take it also when it seems to be another
-    /// one now.
-    retry: Option<bool>,
     /// Why it asks.
     errand: Errand,
 }
@@ -198,7 +195,6 @@ impl<'a> Asker<'a> {
             store,
             in_refresh: false,
             clicked: Some(Instant::now()),
-            retry: None,
             errand: Errand::Turn,
         }
     }

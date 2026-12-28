@@ -258,7 +258,7 @@ impl<P: Deref<Target = Pace>> Drop for InQueue<P> {
 
 impl Pace {
     /// Notes whether a host wants a pause, from its answer to a request that began at `start`.
-    pub(super) fn heard(&self, asked: &Url, answer: &Response, start: std::time::Instant) {
+    fn heard(&self, asked: &Url, answer: &Response, start: std::time::Instant) {
         let answered = &answer.final_url;
         // A site may send each request from one of its names to another.
         let asked = Some(asked).filter(|asked| same_site(asked, answered));
@@ -272,7 +272,7 @@ impl Pace {
     }
 
     /// Keeps automatic requests from a host for this long, but no longer than a day.
-    fn pause(&self, url: &Url, wait: Duration) {
+    pub(super) fn pause(&self, url: &Url, wait: Duration) {
         let pause = Pause {
             asked: std::time::Instant::now(),
             end: after(wait, MAX_WAIT),

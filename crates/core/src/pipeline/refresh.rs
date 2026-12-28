@@ -156,16 +156,18 @@ impl Drop for Requested<'_> {
 struct Next {
     feed: Feed,
     kind: Kind,
+    errand: Errand,
     /// Whether it was never asked before.
     is_unchecked: bool,
 }
 
 impl Next {
     /// One that is asked out of turn.
-    fn again((feed, state): (Feed, FetchState)) -> Next {
+    fn again((feed, state): (Feed, FetchState), errand: Errand) -> Next {
         Next {
             feed,
             kind: Kind::Again,
+            errand,
             is_unchecked: state.next_at.is_none(),
         }
     }
@@ -197,6 +199,8 @@ impl Kind {
 pub(super) enum Errand {
     /// It is its turn.
     Turn,
+    /// The user asks for a stopped feed. `accept` also takes one that seems to be another feed now.
+    Retry { accept: bool },
     /// To find out whether this computer is offline.
     Probe,
     /// To find out whether others fail by themselves: see `Refresher::find_witness`.
@@ -204,11 +208,13 @@ pub(super) enum Errand {
 }
 
 impl Errand {
-    /// Whether a failure is one of the feed. Behind the login page of a hotel each feed that is asked out
+    /// Whether a failure is kept, as one of the feed. A click without a network must not hide why the feed
+    /// stopped, nor put off its next try. Behind the login page of a hotel each feed that is asked out
     /// of turn would look like a dead one. A probe without an answer is forgiven with the others.
     fn may_fail(self, reached: bool) -> bool {
         match self {
             Errand::Turn => true,
+            Errand::Retry { .. } => reached,
             Errand::Probe => !reached,
             Errand::Witness => false,
         }
@@ -245,7 +251,6 @@ impl Left {
 /// A feed that stands in line or is asked.
 struct UnderWay {
     next: Next,
-    errand: Errand,
     host: Host,
     asked: Asked,
 }
@@ -310,15 +315,9 @@ impl Asking {
             // A panic stops no other feed.
             Some(Err(error)) => (error.id(), None),
         };
-        let Some(under_way) = self.feeds.remove(&id) else {
+        let Some(UnderWay { next, host, asked }) = self.feeds.remove(&id) else {
             return Ok(None);
         };
-        let UnderWay {
-            next,
-            errand,
-            host,
-            asked,
-        } = under_way;
         let (feed, start) = (next.feed.id, asked.at);
         if matches!(outcome, None | Some(Outcome::Asked(_))) {
             asks.last.insert(feed, asked);
@@ -335,7 +334,7 @@ impl Asking {
                         asks.worked.insert(host, worked);
                     }
                     Err(error) => {
-                        if errand.may_fail(reached)
+                        if next.errand.may_fail(reached)
                             && let Some(sign) = sign_of(error)
                         {
                             self.signs.insert(feed, (host, sign));
@@ -513,11 +512,11 @@ impl Refresher {
             is_online |= asks.reached.is_some_and(|time| is_recent(time, now, AGAIN));
             if !is_online {
                 if let Some(probes) = blocking(|| self.probes(asked, &asks))? {
-                    let is_at_home = self.store.homes()?;
+                    let is_at_home = blocking(|| self.store.homes())?;
                     let outside = probes.iter().filter(|next| !is_at_home(&next.feed.url));
                     tries = tries.saturating_sub(outside.count());
                     for next in probes {
-                        self.start(next, &mut asks, &mut asking, run, Errand::Probe);
+                        self.start(next, &mut asks, &mut asking, run);
                     }
                     let mut probed = Vec::new();
                     while !asking.feeds.is_empty() {
@@ -602,7 +601,7 @@ impl Refresher {
             let Some(next) = blocking(|| self.witness(run.asked, asks, &asking.signs))? else {
                 break;
             };
-            self.start(next, asks, asking, run, Errand::Witness);
+            self.start(next, asks, asking, run);
             asking.ended(left, asks, teller).await?;
             blocking(|| self.count(&mut asking.signs, asks, Timestamp::now()));
         }
@@ -640,7 +639,9 @@ impl Refresher {
                 && self.is_free(feed, state, now, None)
         });
         let last = |(feed, _): &(Feed, _)| asks.last.get(&feed.id).map(|last| last.at);
-        Ok(others.min_by_key(last).map(Next::again))
+        Ok(others
+            .min_by_key(last)
+            .map(|feed| Next::again(feed, Errand::Witness)))
     }
 
     /// Plans the next try soon for a feed that was not reached, if the network may be the reason.
@@ -686,7 +687,7 @@ impl Refresher {
             while !asking.is_full(kind)
                 && let Some(next) = self.pick(left.of(kind), asking, run)
             {
-                self.start(next, asks, asking, run, Errand::Turn);
+                self.start(next, asks, asking, run);
             }
         }
     }
@@ -716,6 +717,7 @@ impl Refresher {
             let next = Next {
                 feed,
                 kind,
+                errand: Errand::Turn,
                 is_unchecked: state.next_at.is_none(),
             };
             match kind {
@@ -772,7 +774,9 @@ impl Refresher {
         let mut worked = self.spare(asked, asks)?.peekable();
         let is_any = worked.peek().is_some();
         let free = worked.filter(|(feed, state)| self.is_free(feed, state, now, None));
-        let probes = free.take(PROBES).map(Next::again);
+        let probes = free
+            .take(PROBES)
+            .map(|feed| Next::again(feed, Errand::Probe));
         let probes: Vec<_> = probes.collect();
         Ok((!is_any || !probes.is_empty()).then_some(probes))
     }
@@ -815,8 +819,8 @@ impl Refresher {
 
     /// Lets a feed stand in line, and asks it when it has its turn. One that is due leaves the line when
     /// somebody else goes before its refresh.
-    fn start(&self, next: Next, asks: &mut Asks, asking: &mut Asking, run: Run, errand: Errand) {
-        let feed = next.feed.id;
+    fn start(&self, next: Next, asks: &mut Asks, asking: &mut Asking, run: Run) {
+        let (feed, errand) = (next.feed.id, next.errand);
         let asked = Asked {
             at: Instant::now(),
             time: Some(Timestamp::now()),
@@ -863,7 +867,6 @@ impl Refresher {
         let under_way = UnderWay {
             host: Host::of(&next.feed.url),
             next,
-            errand,
             asked,
         };
         asking.feeds.insert(task.id(), under_way);
@@ -994,16 +997,12 @@ impl Asker<'_> {
             Ok(answer) => asker.read_and_save(feed, &link, &state, answer, turn).await,
             Err(error) => Err(error.into()),
         };
-        // A click without a network must not hide why the feed stopped, nor put off its next try.
         let reached = was_reached(&refreshed);
-        let is_kept = self.retry.is_some() && !reached;
-        if let Err(error) = &refreshed
-            && !is_kept
-        {
+        if let Err(error) = &refreshed {
             if self.errand.may_fail(reached) {
                 s.fail_fetch(feed, &state, |now| failed(now, error, asked))?;
-            } else if let Some(pause) = asked {
-                let paused_until = Some(after(pause, MAX_WAIT));
+            } else if asked.is_some() {
+                let paused_until = pause_until(asked);
                 s.change_fetch(feed, |state| {
                     Some(FetchState {
                         paused_until,
@@ -1053,7 +1052,7 @@ impl Asker<'_> {
         started: &FetchState,
         parsed: &ParsedFeed,
     ) -> Result<(), PipelineError> {
-        if started.stopped_at.is_none() || self.retry == Some(true) {
+        if started.stopped_at.is_none() || self.errand == (Errand::Retry { accept: true }) {
             return Ok(());
         }
         let entries = parsed.items.iter();
@@ -1235,6 +1234,11 @@ pub(super) fn save_feed(
     })
 }
 
+/// The end of the pause that a server asked for.
+fn pause_until(asked: Option<Duration>) -> Option<Timestamp> {
+    asked.map(|pause| after(pause, MAX_WAIT))
+}
+
 /// The state after a fetch that worked. `wait` is the interval in use, and `asked` the pause that the
 /// server asked for.
 fn worked(state: FetchState, wait: Duration, asked: Option<Duration>) -> FetchState {
@@ -1244,7 +1248,7 @@ fn worked(state: FetchState, wait: Duration, asked: Option<Duration>) -> FetchSt
         failing: Failing::default(),
         stopped_at: None,
         next_at: Some(after(wait.max(asked.unwrap_or_default()), MAX_WAIT)),
-        paused_until: asked.map(|pause| after(pause, MAX_WAIT)),
+        paused_until: pause_until(asked),
         ..state
     }
 }
@@ -1265,7 +1269,7 @@ fn failed(mut state: FetchState, error: &PipelineError, asked: Option<Duration>)
             wait.max(asked.unwrap_or_default()),
             longest_wait(&state),
         )),
-        paused_until: asked.map(|pause| after(pause, MAX_WAIT)),
+        paused_until: pause_until(asked),
         ..state
     }
 }
@@ -1407,16 +1411,7 @@ mod tests {
         add("https://failed.example/", failed);
         add("https://new.example/", new);
         let (_, wants_pause) = add("https://busy.example/", good.clone());
-        let pause = Response {
-            body: String::new(),
-            final_url: wants_pause.clone(),
-            status: 429,
-            content_type: None,
-            etag: None,
-            last_modified: None,
-            retry_after: Some(OFFLINE_WAIT),
-        };
-        refresher.pace.heard(&wants_pause, &pause, Instant::now());
+        refresher.pace.pause(&wants_pause, OFFLINE_WAIT);
         let (a, _) = add("https://a.example/", good.clone());
         let (b, _) = add("https://b.example/", good.clone());
         let (c, _) = add("https://c.example/", good);
@@ -1481,6 +1476,7 @@ mod tests {
                     title: String::new(),
                 },
                 kind,
+                errand: Errand::Turn,
                 is_unchecked: false,
             };
             (0..count).map(feed).collect::<VecDeque<_>>()
