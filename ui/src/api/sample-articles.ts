@@ -28,6 +28,7 @@ export type SampleArticle = {
 export const sampleFeed = (id: string, title: string, changes: Partial<FeedInfo> = {}): FeedInfo => ({
   id, title, ownTitle: title, named: false, site: `https://${id}.example/`, important: false, private: false, atHome: false, host: null,
   fullPage: false, canLoadPages: true, interval: null, checkedEvery: 30, pausedUntil: null, lastError: null,
+  stopped: null,
   ...changes,
 });
 
@@ -40,6 +41,21 @@ export const sampleFeeds: FeedInfo[] = [
   sampleFeed("cafe", "Café com Bytes", { important: true, fullPage: true }),
   sampleFeed("oficina", "Oficina Digital", { private: true }),
   sampleFeed("daftar", "دفتر البرمجة"),
+  sampleFeed("old_tree", "Old Tree", {
+    host: "old-tree.example", lastError: "gone",
+    stopped: {
+      since: "2026-11-02T08:00:00Z", canLook: false,
+      replacement: { title: "The B-Tree", host: "b-tree.example", link: "https://b-tree.example/feed" },
+    },
+  }),
+  sampleFeed("paper_boats", "Paper Boats", {
+    host: "paper-boats.example", lastError: "not_found",
+    stopped: { since: "2026-10-19T08:00:00Z", canLook: true, replacement: null },
+  }),
+  sampleFeed("molino", "El Molino", {
+    host: "molino.example", lastError: "other_feed",
+    stopped: { since: "2026-09-30T08:00:00Z", canLook: true, replacement: null },
+  }),
 ];
 
 type Text = string | Inline | (string | Inline)[];

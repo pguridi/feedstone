@@ -1,5 +1,6 @@
 //! What the tests of the store share.
 
+use jiff::{SignedDuration, Timestamp};
 use std::fs;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -175,25 +176,49 @@ pub fn page(loaded_for: FeedVersion) -> NewPage {
     }
 }
 
-/// Takes back migration 11. The view reads `item`, but none of its new columns.
-macro_rules! take_back_11 {
+#[allow(dead_code, reason = "not every test uses it")]
+pub fn days_ago(days: i64) -> Timestamp {
+    Timestamp::now() - SignedDuration::from_hours(24 * days)
+}
+
+/// Takes back migration 12.
+macro_rules! take_back_12 {
     () => {
         "
-    DROP TABLE listening;
-    ALTER TABLE item DROP COLUMN audio;
-    ALTER TABLE item DROP COLUMN audio_seconds;
-    ALTER TABLE article DROP COLUMN shows_sound;"
+    ALTER TABLE fetch_state DROP COLUMN failing_since;
+    ALTER TABLE fetch_state DROP COLUMN failing_days;
+    ALTER TABLE fetch_state DROP COLUMN gone_days;
+    ALTER TABLE fetch_state DROP COLUMN counted_at;
+    ALTER TABLE fetch_state DROP COLUMN stopped_at;"
     };
 }
 
 #[allow(dead_code, reason = "not every test uses it")]
-pub const BACK_TO_VERSION_10: &str = concat!(take_back_11!(), "PRAGMA user_version = 10;");
+pub const BACK_TO_VERSION_11: &str = concat!(take_back_12!(), "PRAGMA user_version = 11;");
+
+/// Takes back migrations 11 and later. The view reads `item`, but none of its new columns.
+macro_rules! take_back_11_and_later {
+    () => {
+        concat!(
+            take_back_12!(),
+            "
+    DROP TABLE listening;
+    ALTER TABLE item DROP COLUMN audio;
+    ALTER TABLE item DROP COLUMN audio_seconds;
+    ALTER TABLE article DROP COLUMN shows_sound;"
+        )
+    };
+}
+
+#[allow(dead_code, reason = "not every test uses it")]
+pub const BACK_TO_VERSION_10: &str =
+    concat!(take_back_11_and_later!(), "PRAGMA user_version = 10;");
 
 /// Takes back migrations 9 and later. The view is only there to be dropped again.
 macro_rules! take_back_9_and_later {
     () => {
         concat!(
-            take_back_11!(),
+            take_back_11_and_later!(),
             "
     DROP TABLE search_index;
     DROP TABLE search_row;

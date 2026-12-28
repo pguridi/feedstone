@@ -15,7 +15,7 @@ use feedstone_core::pipeline::{
 };
 use feedstone_core::sources::SourceError;
 use feedstone_core::store::{
-    Article, ContentSource, FeedError, FetchState, NewItem, Saved, Store, StoreError,
+    Article, ContentSource, Failing, FeedError, FetchState, NewItem, Saved, Store, StoreError,
 };
 use jiff::{SignedDuration, Timestamp};
 use url::Url;
@@ -434,7 +434,7 @@ async fn every_failure_is_remembered_until_the_feed_works() {
     let good = || feed_response(&rss(&item("one", "Light", EXCERPT)));
     let answers = [
         (ResponseTemplate::new(404), FeedError::NotFound),
-        (ResponseTemplate::new(410), FeedError::NotFound),
+        (ResponseTemplate::new(410), FeedError::Gone),
         (ResponseTemplate::new(403), FeedError::Refused),
         (ResponseTemplate::new(429), FeedError::Refused),
         (ResponseTemplate::new(503), FeedError::Server),
@@ -1445,6 +1445,74 @@ async fn an_unchanged_feed_ends_a_row_of_failures() {
     site.refresh(feed).await.unwrap();
     assert_eq!(site.state(feed).failures, 0);
     assert_waits(&site.state(feed), 30 * MINUTE);
+}
+
+/// Makes it a feed that failed for so long that it stopped.
+async fn stop(site: &Site, feed: Uuid) -> FetchState {
+    let ago = |days: i64| Some(Timestamp::now() - SignedDuration::from_hours(24 * days));
+    let state = FetchState {
+        failures: 12,
+        last_error: Some(FeedError::NotFound),
+        failing: Failing {
+            since: ago(40),
+            days: 12,
+            gone_days: 2,
+            counted_at: ago(1),
+        },
+        stopped_at: ago(3),
+        ..site.state(feed)
+    };
+    site.store.set_fetch_state(feed, &state).unwrap();
+    site.reset().await;
+    state
+}
+
+#[tokio::test]
+async fn a_success_clears_what_was_counted() {
+    let (site, feed) = Site::subscribed(&rss("")).await;
+    for works in [feed_response(&rss("")), ResponseTemplate::new(304)] {
+        stop(&site, feed).await;
+        site.serve("/feed", works).await;
+        site.refresh(feed).await.unwrap();
+        let state = site.state(feed);
+        assert_eq!((state.failing, state.stopped_at), Default::default());
+        assert_eq!((state.failures, state.last_error), (0, None));
+    }
+}
+
+#[tokio::test]
+async fn a_failure_keeps_what_was_counted() {
+    let (site, feed) = Site::subscribed(&rss("")).await;
+    let before = stop(&site, feed).await;
+    site.serve("/feed", ResponseTemplate::new(410)).await;
+    site.refresh(feed).await.unwrap_err();
+    forgive_failure(feed, &site.store).unwrap();
+    let state = site.state(feed);
+    assert_eq!(state.last_error, Some(FeedError::Gone));
+    assert_eq!(state.failing, before.failing);
+    assert_eq!(state.stopped_at, before.stopped_at);
+}
+
+/// It started from the state of the feed that stopped, and ends after the user followed it again.
+#[tokio::test]
+async fn an_old_failure_does_not_stop_a_feed_that_starts_anew() {
+    let (site, feed) = Site::subscribed(&rss("")).await;
+    stop(&site, feed).await;
+    let again = Store::open(&site.folder.join("test.db")).unwrap();
+    let link = site.url("/feed");
+    let answer = move |_: &wiremock::Request| {
+        again.remove_feed(feed).unwrap();
+        again.add_feed(&link, "Harbour", None).unwrap();
+        ResponseTemplate::new(500)
+    };
+    let mock = Mock::given(path("/feed")).respond_with(answer);
+    mock.mount(&site.server).await;
+    site.refresh(feed).await.unwrap_err();
+    let state = site.state(feed);
+    assert_eq!((state.failing, state.stopped_at), Default::default());
+    assert_eq!(state.last_error, Some(FeedError::Server));
+    assert_eq!(state.failures, 1);
+    assert_waits(&state, 30 * MINUTE);
 }
 
 #[tokio::test]

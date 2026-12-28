@@ -79,6 +79,15 @@ export function createSampleFolders() {
       const end = before === null ? target.length : target.findIndex((other) => other.id === before);
       target.splice(end, 0, node);
     },
+    /** Gives a feed the places of another, which keeps them for when it comes back. */
+    copyPlaces(from: string, to: string) {
+      const copy = (nodes: TreeNode[]) => {
+        for (const node of nodes) if (node.type === "folder") copy(node.children);
+        const index = nodes.findIndex((node) => node.type === "feed" && node.feedId === from);
+        if (index >= 0 && !holds(nodes, to)) nodes.splice(index + 1, 0, place(`place-${++made}`, to));
+      };
+      copy(roots);
+    },
     removePlace(id: string) {
       const { siblings, index, node } = locate(id);
       if (node.type === "folder") return refuse("not_found");

@@ -55,6 +55,12 @@
     "allow-set-launch-at-login",
     "allow-close-media",
     "allow-next-media-load",
+    "allow-catalogue",
+    "allow-follow-catalogue",
+    "allow-look-at-catalogue",
+    "allow-retry-feed",
+    "allow-find-replacement",
+    "allow-replace-feed",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]
