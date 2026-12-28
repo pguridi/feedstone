@@ -536,10 +536,12 @@ fn a_chain_of_two_replacements_is_undone_in_any_order() {
         let two = t.store.replace_feed(c, &link, "Dead", None).unwrap();
         assert_eq!(two.new, a);
         assert_eq!(t.info(a).title, "My music");
+        assert!(t.owner(a).is_some());
         let mut done = vec![one, two];
         t.store.undo_one_of(&mut done, first).unwrap();
         t.store.undo_one_of(&mut done, 0).unwrap();
         assert_eq!(t.seen(), before, "{first}");
+        assert_eq!(t.owner(a), None, "{first}");
     }
 }
 
@@ -636,4 +638,108 @@ fn a_followed_feed_that_waits_for_an_answer_never_takes_the_place() {
     let before = t.seen();
     is_not_found(t.replace(dead));
     assert_eq!(t.seen(), before);
+}
+
+// A new owner of the address
+
+impl TestStore {
+    /// Since when the address may have another owner.
+    fn owner(&self, feed: Uuid) -> Option<String> {
+        let sql = "SELECT new_owner_at FROM feed WHERE id = ?1";
+        let owner = self
+            .sql()
+            .query_row(sql, [feed.as_bytes()], |row| row.get(0));
+        owner.unwrap()
+    }
+
+    fn set_owner(&self, feed: Uuid, at: &str) {
+        let sql = "UPDATE feed SET new_owner_at = ?2 WHERE id = ?1";
+        let sql = self.sql().execute(sql, (feed.as_bytes(), at));
+        assert_eq!(sql.unwrap(), 1);
+    }
+}
+
+const EARLIER: &str = "2026-02-01T10:00:00.000000000Z";
+
+/// Nobody was asked whether the feed is still the same.
+#[test]
+fn undo_takes_back_the_new_owner_that_the_replacement_noted() {
+    for was_there in [false, true] {
+        for earlier in [None, Some(EARLIER)] {
+            let of = format!("{was_there} {earlier:?}");
+            let t = TestStore::new();
+            let dead = t.dead();
+            let new = t.new_feed("new");
+            if let Some(at) = earlier {
+                t.set_owner(new, at);
+            }
+            t.stop(new, days_ago(1));
+            if !was_there {
+                t.store.remove_feed(new).unwrap();
+            }
+            let replaced = t.replace(dead).unwrap();
+            assert!(t.owner(new).as_deref() > earlier, "{of}");
+            t.store.undo_replacement(&replaced).unwrap();
+            assert_eq!(t.owner(new).as_deref(), earlier, "{of}");
+        }
+    }
+}
+
+#[test]
+fn undo_leaves_a_new_owner_that_was_noted_since() {
+    type Change = fn(&TestStore, Uuid);
+    let changes: [(&str, Change); 3] = [
+        ("follow it anyway", |t, new| {
+            t.set_owner(new, "2999-01-01T00:00:00.000000000Z");
+        }),
+        ("removed", |t, new| t.store.remove_feed(new).unwrap()),
+        ("removed and followed again", |t, new| {
+            t.store.remove_feed(new).unwrap();
+            assert_eq!(t.new_feed("new"), new);
+        }),
+    ];
+    for (name, change) in changes {
+        for was_there in [false, true] {
+            let t = TestStore::new();
+            let dead = t.dead();
+            let new = t.new_feed("new");
+            t.stop(new, days_ago(1));
+            if !was_there {
+                t.store.remove_feed(new).unwrap();
+            }
+            let replaced = t.replace(dead).unwrap();
+            change(&t, new);
+            let noted = t.owner(new);
+            t.store.undo_replacement(&replaced).unwrap();
+            assert!(noted.is_some());
+            assert_eq!(t.owner(new), noted, "{name} {was_there}");
+        }
+    }
+}
+
+/// The second one notes another only when the feed stopped once more in between.
+#[test]
+fn the_new_owner_goes_with_the_last_of_several_undos() {
+    for stops_again in [false, true] {
+        for first in [0, 1] {
+            let of = format!("{stops_again} {first}");
+            let t = TestStore::new();
+            let a = t.dead();
+            let b = t.new_feed("other");
+            t.stop(b, days_ago(1));
+            t.store.set_feed_private(b, true).unwrap();
+            let new = t.new_feed("new");
+            t.set_owner(new, EARLIER);
+            t.stop(new, days_ago(1));
+            let one = t.replace(a).unwrap();
+            if stops_again {
+                t.stop(new, days_ago(0));
+            }
+            let mut done = vec![one, t.replace(b).unwrap()];
+            t.store.undo_one_of(&mut done, first).unwrap();
+            assert!(t.owner(new).as_deref() > Some(EARLIER), "{of}");
+            t.store.undo_one_of(&mut done, 0).unwrap();
+            assert_eq!(t.owner(new).as_deref(), Some(EARLIER), "{of}");
+        }
+    }
 }

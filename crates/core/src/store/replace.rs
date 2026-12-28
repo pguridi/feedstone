@@ -23,6 +23,7 @@ pub struct Replaced {
     /// `None` when the user followed the new one already.
     came: Option<Came>,
     made_private: Option<MadePrivate>,
+    noted_owner: Option<NotedOwner>,
 }
 
 /// That the replacement brought the new feed.
@@ -41,6 +42,17 @@ struct MadePrivate {
     before: Option<bool>,
     /// When its choices last changed, as it is stored. Another time is from the user, or may be.
     at: Option<String>,
+}
+
+/// That the replacement noted a new owner of the address, because the feed had stopped: see
+/// `stopped::has_new_owner`. All times are as they are stored.
+#[derive(Clone, Debug)]
+struct NotedOwner {
+    /// The one that was noted before.
+    before: Option<String>,
+    at: Option<String>,
+    /// As in `Came`, also for a feed that the user followed already.
+    added_at: Option<String>,
 }
 
 /// What a removed feed had, for the Undo of its removal.
@@ -98,6 +110,10 @@ impl Store {
             Some(new) if there.is_none() => removed(&tx, new)?,
             _ => None,
         };
+        let owner_before = match known {
+            Some(new) => new_owner(&tx, new)?,
+            None => None,
+        };
         let new = match there {
             Some(new) if fetch_state(&tx, new)?.waits_for_user() => {
                 return Err(StoreError::NotFound);
@@ -121,12 +137,19 @@ impl Store {
         }
         unfollow(&tx, old, &now)?;
         let (added_at, at) = times(&tx, new)?;
+        let owner = new_owner(&tx, new)?;
         tx.commit()?;
+        let noted_owner = (owner != owner_before).then(|| NotedOwner {
+            before: owner_before,
+            at: owner,
+            added_at: added_at.clone(),
+        });
         Ok(Replaced {
             old,
             new,
             came: there.is_none().then_some(Came { added_at, removed }),
             made_private: makes_private.then_some(MadePrivate { before, at }),
+            noted_owner,
         })
     }
 
@@ -143,6 +166,16 @@ impl Store {
             && made.at == changed_at
         {
             set_private(&tx, new, made.before, &now)?;
+        }
+        // One that the user removed or followed again since then keeps it: that is the careful side.
+        if let Some(noted) = &replaced.noted_owner
+            && noted.added_at == added_at
+            && is_followed(&tx, new)?
+        {
+            tx.execute(
+                "UPDATE feed SET new_owner_at = ?2 WHERE id = ?1 AND new_owner_at IS ?3",
+                params![Id(new), noted.before, noted.at],
+            )?;
         }
         if let Some(came) = &replaced.came
             && came.added_at == added_at
@@ -178,6 +211,11 @@ impl Store {
         if let Some(heir) = done[at..].iter_mut().find(|later| later.new == undone.new) {
             heir.made_private = heir.made_private.take().or(undone.made_private);
             heir.came = heir.came.take().or(undone.came);
+            match (&mut heir.noted_owner, undone.noted_owner) {
+                (Some(later), Some(one)) if later.before == one.at => later.before = one.before,
+                (Some(_), _) => {}
+                (none, one) => *none = one,
+            }
         }
         Ok(())
     }
@@ -197,6 +235,12 @@ fn times(tx: &Transaction, feed: Uuid) -> rusqlite::Result<(Option<String>, Opti
         [Id(feed)],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )
+}
+
+/// When the feed may have got another owner, as it is stored.
+fn new_owner(tx: &Transaction, feed: Uuid) -> rusqlite::Result<Option<String>> {
+    let sql = "SELECT new_owner_at FROM feed WHERE id = ?1";
+    tx.query_row(sql, [Id(feed)], |row| row.get(0))
 }
 
 /// What a removed feed has. `None` for one that was never followed.
