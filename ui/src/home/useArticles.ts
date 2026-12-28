@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Api, Card, Home, ListId, Page } from "../api";
 import { useApi } from "../api/context";
+import { useStable } from "../hooks/useStable";
 
 export type View = "home" | "saved" | "search" | ListId;
 
@@ -58,10 +59,13 @@ function sourceOf(api: Api, view: View, query: string): Source {
 }
 
 /** Adds a page. An item can come twice when the list changed between two pages. */
-function append(lists: Loaded, page: Home): Loaded {
+function append(lists: Loaded, page: Loaded): Loaded {
   const known = new Set([...lists.priority, ...lists.rest].map(({ id }) => id));
-  return { ...lists, rest: [...lists.rest, ...page.rest.filter(({ id }) => !known.has(id))], next: page.next };
+  return { ...lists, rest: [...lists.rest, ...page.rest.filter(({ id }) => !known.has(id))], next: page.next, indexing: page.indexing };
 }
+
+/** How many articles to load again. After an end without any, those that a later page may have now. */
+const countOf = ({ rest, next }: Loaded) => (next ? rest.length : Math.max(1, rest.length));
 
 /** An article as the user left it. */
 const withChange = (card: Card, change?: Change): Card =>
@@ -85,6 +89,8 @@ export function useArticles(view: View, query: string) {
   const shown = useRef<{ [slot in Slot]?: { key: string; count: number } }>({});
   /** The lists that are known to be wrong. Each goes when it cannot be loaded again. */
   const stale = useRef(new Set<Slot>());
+  /** Whether the search on the screen is asked for, from its first page on. */
+  const isSearchLoading = useRef(false);
   /** The list on the screen, for work that ends after it changed. */
   const visible = useRef(source);
 
@@ -107,13 +113,15 @@ export function useArticles(view: View, query: string) {
         if (request !== newest.current[of]) return;
         // A page that was asked for meanwhile belongs to the list that goes now.
         newest.current[of]++;
-        shown.current[of] = { key, count: lists.rest.length };
+        shown.current[of] = { key, count: countOf(lists) };
         stale.current.delete(of);
+        if (of === "search") isSearchLoading.current = false;
         patch(of, { ...empty, lists, key });
       } catch (error) {
         if (request !== newest.current[of]) return;
         // A page that was loading before was dropped for this request, so all of them are.
         newest.current[of]++;
+        if (of === "search") isSearchLoading.current = false;
         patch(of, { more: "idle" });
         throw error;
       }
@@ -123,6 +131,7 @@ export function useArticles(view: View, query: string) {
 
   const load = useCallback(async () => {
     const from = visible.current;
+    isSearchLoading.current = from.slot === "search";
     await replace(from, from.page(null)).catch((error: unknown) => {
       const isGone = from.slot === "list" && error === "not_found";
       if (isGone) return patch(from.slot, { gone: from });
@@ -130,15 +139,32 @@ export function useArticles(view: View, query: string) {
     });
   }, [patch, replace]);
 
-  useEffect(() => {
-    visible.current = source;
-    void load();
-    return api.onArticlesChanged(() => void load());
-  }, [api, load, source]);
-
   const state = states[slot];
   const { more } = state;
   const isOwn = state.key === source.key;
+  /** Whether the search has only had empty pages, with a next one: it looks through old articles. */
+  const isUndecided = view === "search" && isOwn && Boolean(state.lists?.next) && state.lists?.rest.length === 0;
+
+  // A search can take seconds, and news comes every few seconds. So the news waits for its end:
+  // otherwise it would begin again each time, and never get there.
+  const hasNews = useRef(false);
+  const begin = useStable(() => {
+    // One that was left before its end goes on.
+    hasNews.current = isUndecided;
+    if (!isUndecided) void load();
+  });
+  const onNews = useStable(() => {
+    hasNews.current = isUndecided || isSearchLoading.current;
+    if (!hasNews.current) void load();
+  });
+  useEffect(() => {
+    visible.current = source;
+    begin();
+    return api.onArticlesChanged(onNews);
+  }, [api, begin, onNews, source]);
+  useEffect(() => {
+    if (hasNews.current) onNews();
+  });
   const isBlank = view === "search" && !query;
   const hasFailed = !isOwn && !isBlank && state.failed === source.key;
   /** The results of the search before stay meanwhile. That it had none says nothing about this one. */
@@ -192,7 +218,7 @@ export function useArticles(view: View, query: string) {
       // A newer list has its own pages.
       if (request !== newest.current[slot]) return;
       const longer = append(lists, page);
-      shown.current[slot] = { key: source.key, count: longer.rest.length };
+      shown.current[slot] = { key: source.key, count: countOf(longer) };
       patch(slot, { lists: longer, more: "idle" });
     } catch {
       if (request === newest.current[slot]) patch(slot, { more: "failed" });
@@ -208,6 +234,8 @@ export function useArticles(view: View, query: string) {
     key: (!isBlank && lists && state.key) || source.key,
     /** Whether the results are still those of the search before, or none. */
     isSearching: view === "search" && !isOwn && !isBlank && !hasFailed,
+    /** Whether nothing is found so far, and there is more to look through with `loadMore`. */
+    isUndecided,
     /** Whether some articles cannot be found yet. */
     isIndexing: lists?.indexing ?? false,
     /** Whether the folder or feed is no longer there. */

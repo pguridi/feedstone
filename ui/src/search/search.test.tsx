@@ -375,3 +375,143 @@ test("Escape in the field beside an open article closes the article", async () =
   expect(field()).toHaveFocus();
   expect(field()).toHaveValue("article");
 });
+
+describe("while the store only has empty pages with a next one", () => {
+  const status = () => within(screen.getByRole("search")).getByRole("status");
+  const pending = (next: string | null = "more") => found([], { next, indexing: true });
+
+  test.each([
+    ["en", "Still searching"], ["es", "Todavía buscando"], ["pt", "Ainda buscando"],
+  ])("it asks for the next one by itself, and says so in %s", async (language, text) => {
+    await i18n.changeLanguage(language);
+    const last = later<SearchPage>();
+    const search = vi.fn<Api["search"]>(async (_, cursor) =>
+      cursor === null ? pending("1") : cursor === "1" ? pending("2") : last.promise);
+    const { user } = await showSearch({ search });
+    await user.keyboard("old{Enter}");
+    await waitFor(() => expect(search.mock.calls).toEqual([["old", null], ["old", "1"], ["old", "2"]]));
+    expect(status()).toHaveTextContent(new RegExp(`^${text}$`));
+    expect(screen.queryByText(i18n.t("search.none.title"))).toBeNull();
+    expect(field()).toHaveFocus();
+    await act(async () => last.resolve(found([card("old")])));
+    expect(status()).not.toHaveTextContent(text);
+    // Enter was pressed for this one.
+    expect(selectedRow()).toHaveTextContent("Title old");
+    expect(selectedRow()).toHaveFocus();
+  });
+
+  test("it says that nothing was found only after the last one", async () => {
+    const last = later<SearchPage>();
+    await showSearch({ search: async (_, cursor) => (cursor ? last.promise : pending()) });
+    await searchFor("a");
+    expect(screen.queryByText(/No articles found/)).toBeNull();
+    await act(async () => last.resolve(found([])));
+    expect(screen.getByText(/No articles found/)).toBeVisible();
+    expect(status()).toBeEmptyDOMElement();
+  });
+
+  test("a new text ends it", async () => {
+    const page = later<SearchPage>();
+    const search = vi.fn<Api["search"]>(async (query, cursor) =>
+      query === "new" ? found([card("new")]) : cursor ? page.promise : pending("1"));
+    await showSearch({ search });
+    await searchFor("old");
+    await searchFor("new");
+    await act(async () => page.resolve(pending("2")));
+    expect(screen.getByText("Title new")).toBeVisible();
+    expect(search).not.toHaveBeenCalledWith("old", "2");
+  });
+
+  test.each([["Home", goHome], ["Settings", () => screen.getByRole("button", { name: "Settings" })]])(
+    "going to %s ends it, and coming back goes on", async (_, target) => {
+      const page = later<SearchPage>();
+      const search = vi.fn<Api["search"]>(async (_, cursor) =>
+        cursor === "2" ? found([card("old")]) : cursor ? page.promise : pending("1"));
+      const { user } = await showSearch({ search });
+      await searchFor("old");
+      await user.click(target());
+      await act(async () => page.resolve(pending("2")));
+      expect(search).not.toHaveBeenCalledWith("old", "2");
+      await user.click(goSearch());
+      expect(await screen.findByText("Title old")).toBeVisible();
+    });
+
+  test("news does not start it again, and is loaded at its end", async () => {
+    const page = later<SearchPage>();
+    let hasNews = false;
+    const search = vi.fn<Api["search"]>(async (_, cursor) =>
+      cursor ? page.promise : hasNews ? found([card("news"), card("old")]) : pending());
+    const { api } = await showSearch({ search });
+    await searchFor("a");
+    hasNews = true;
+    await announce(api);
+    await announce(api);
+    expect(search).toHaveBeenCalledTimes(2);
+    await act(async () => page.resolve(found([card("old")])));
+    expect(await screen.findByText("Title news")).toBeVisible();
+    expect(search).toHaveBeenCalledTimes(3);
+  });
+
+  test("news after an end without results does not take that back meanwhile", async () => {
+    let page = Promise.resolve(found([]));
+    const { api } = await showSearch({ search: async (_, cursor) => (cursor ? page : pending()) });
+    await searchFor("a");
+    const next = later<SearchPage>();
+    page = next.promise;
+    await announce(api);
+    expect(screen.getByText(/No articles found/)).toBeVisible();
+    expect(screen.queryByText("Still searching")).toBeNull();
+    await act(async () => next.resolve(found([card("new")])));
+    expect(screen.getByText("Title new")).toBeVisible();
+  });
+
+  test("news waits for the search that it started, so that only one runs at a time", async () => {
+    let page = Promise.resolve(found([]));
+    const search = vi.fn<Api["search"]>(async (_, cursor) => (cursor ? page : pending()));
+    const { api } = await showSearch({ search });
+    await searchFor("a");
+    search.mockClear();
+    const next = later<SearchPage>();
+    page = next.promise;
+    for (let i = 0; i < 3; i++) await announce(api);
+    expect(search.mock.calls).toEqual([["a", null], ["a", "more"]]);
+    await act(async () => next.resolve(found([])));
+    // Once more, for all that came meanwhile.
+    expect(search).toHaveBeenCalledTimes(4);
+  });
+
+  test("news after a failure does not begin again", async () => {
+    const search = vi.fn<Api["search"]>(async (_, cursor) => (cursor ? Promise.reject("storage") : pending()));
+    const { api, user } = await showSearch({ search });
+    await searchFor("a");
+    await announce(api);
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("alert")).toBeVisible();
+    // Enter tries again, as after any failure.
+    search.mockResolvedValueOnce(found([card("old")]));
+    await user.keyboard("{Enter}");
+    expect(await screen.findByText("Title old")).toBeVisible();
+    expect(search.mock.calls[2]).toEqual(["a", "more"]);
+  });
+
+  test("a failure says so, and trying again goes on from there", async () => {
+    const search = vi.fn<Api["search"]>(async (_, cursor) => (cursor ? found([card("old")]) : pending("1")));
+    search.mockResolvedValueOnce(pending("1")).mockRejectedValueOnce("storage");
+    const { user } = await showSearch({ search });
+    await searchFor("a");
+    expect(screen.getByRole("alert")).toHaveTextContent("The search did not work");
+    expect(screen.queryByText("Still searching")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Title old")).toBeVisible();
+    expect(search.mock.calls).toEqual([["a", null], ["a", "1"], ["a", "1"]]);
+  });
+
+  test("the sample can do that too", async () => {
+    const base = createSampleApi(manyArticles(3), { emptyPages: 2 });
+    const search = vi.fn(base.search);
+    await showSearch({ search }, "one_list", base);
+    await searchFor("article number");
+    await waitFor(() => expect(rows()).toHaveLength(3));
+    expect(search).toHaveBeenCalledTimes(3);
+  });
+});

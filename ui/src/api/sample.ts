@@ -76,9 +76,12 @@ function describe(blocks: Block[]) {
  *
  * With `isSilent`, only `refresh` announces a change. Then a screen that forgets to load again what
  * it changed itself shows the old state.
+ *
+ * With `emptyPages`, a search first gives that many pages without results, as the store does while
+ * it looks through old articles that are not indexed yet.
  */
 export function createSampleApi(
-  articles: SampleArticle[] = sampleArticles, { isSilent = false }: { isSilent?: boolean } = {},
+  articles: SampleArticle[] = sampleArticles, { isSilent = false, emptyPages = 0 }: { isSilent?: boolean; emptyPages?: number } = {},
 ): Api {
   const feeds = sampleFeeds.map((feed) => ({ ...feed }));
   const removed = new Set<string>();
@@ -281,10 +284,14 @@ export function createSampleApi(
       const own = present().map(({ id }) => [id, countUnread(new Set([id]))]);
       return { feeds: Object.fromEntries(own), folders: counts, unchecked: 0 };
     },
-    search: async (query, cursor) => ({
-      ...page(cursor, (item) => (item.saved || isFollowed(item)) && matches(item, query)),
-      indexing: false,
-    }),
+    search: async (query, cursor) => {
+      const looked = /^empty (\d+)$/.exec(cursor ?? "empty 0")?.[1];
+      if (looked && Number(looked) < emptyPages) return { items: [], next: `empty ${Number(looked) + 1}`, indexing: true };
+      return {
+        ...page(looked ? null : cursor, (item) => (item.saved || isFollowed(item)) && matches(item, query)),
+        indexing: emptyPages > 0,
+      };
+    },
     findPodcasts: async (text) => {
       const wanted = text.trim().toLowerCase();
       return podcasts.filter(({ title, author }) => wanted && `${title}\n${author}`.toLowerCase().includes(wanted));

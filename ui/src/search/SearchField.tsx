@@ -15,7 +15,7 @@ export function SearchField({ search, selection }: {
 }) {
   const { t } = useTranslation();
   const field = useRef<HTMLInputElement>(null);
-  const { text, type, submit, isSearching, isIndexing, hasNext, found } = search;
+  const { text, type, submit, isSearching, isStillSearching, isIndexing, hasNext, found } = search;
   const { focus, openId, stayInField, close } = selection;
 
   useEffect(() => {
@@ -78,6 +78,8 @@ export function SearchField({ search, selection }: {
       <p role="status" className="mt-1.5 min-h-4 text-xs text-pretty text-muted-foreground">
         {isSearching ? (
           <span className="animate-in delay-300 fill-mode-both fade-in-0">{t("search.searching")}</span>
+        ) : isStillSearching ? (
+          t("search.still_searching")
         ) : (
           isIndexing && t("search.indexing")
         )}

@@ -16,8 +16,8 @@ export type Empty =
 export type ListData = Pick<
   Articles, "view" | "key" | "status" | "canShowMore" | "hasNext" | "more" | "loadMore"
 > & {
-  /** Loads the feeds and folders too, because Home says other things without them. */
-  reload: () => Promise<unknown>;
+  /** Tries again what failed. */
+  retry: () => Promise<unknown>;
   sections: Section[];
   /** The name of the folder or feed. Null for the other lists. */
   name: string | null;
@@ -30,6 +30,8 @@ export type ListData = Pick<
   checkTotal: number | null;
   /** The field above the results. Null for the other lists. */
   search: (Pick<Search, "text" | "type" | "submit"> & Pick<Articles, "isSearching" | "isIndexing" | "hasNext"> & {
+    /** Whether it had only empty pages so far, and goes on. */
+    isStillSearching: boolean;
     /** How many articles are there for what is typed. Null until that is known. */
     found: number | null;
   }) | null;
@@ -58,7 +60,8 @@ function whyEmpty(
 }
 
 export function useListData(
-  articles: Omit<Articles, "reload"> & Pick<ListData, "reload">,
+  /** Its `reload` loads the feeds and folders too, because Home says other things without them. */
+  articles: Omit<Articles, "reload"> & { reload: () => Promise<unknown> },
   search: Search,
   name: string | null,
   { feeds, failed: haveFeedsFailed }: Pick<Feeds, "feeds" | "failed">,
@@ -66,13 +69,18 @@ export function useListData(
   checkTotal: number,
 ): ListData {
   const {
-    view, key, priority, rest, canShowMore, hasNext, more, loadMore, reload, isSearching, isIndexing,
+    view, key, priority, rest, canShowMore, hasNext, more, loadMore, reload, isSearching, isUndecided, isIndexing,
   } = articles;
   // The feeds tell why a list is empty, and what to say above it.
   const needsFeeds = view === "home" || typeof view === "object";
-  const status = needsFeeds && articles.status === "ready" && !feeds && !haveFeedsFailed ? "loading" : articles.status;
+  const isStuck = isUndecided && more === "failed";
+  const status = isStuck
+    ? "failed"
+    : needsFeeds && articles.status === "ready" && !feeds && !haveFeedsFailed ? "loading" : articles.status;
+  // What was looked through already stays.
+  const retry = isStuck ? loadMore : reload;
   const isEmpty = status === "ready" && priority.length + rest.length === 0 && !hasNext && !canShowMore;
-  const isShown = status === "ready" && !isEmpty;
+  const isShown = status === "ready" && !isEmpty && !isUndecided;
   // Stays the same while only the selection moves, so that a list does not lay out every row again.
   const sections = useMemo((): Section[] => {
     if (!isShown) return [];
@@ -87,10 +95,10 @@ export function useListData(
   const submit = () => {
     search.submit();
     // The same words would not be searched again.
-    if (status === "failed" && text.trim() === query) void reload();
+    if (status === "failed" && text.trim() === query) void retry();
   };
   return {
-    view, key, status, canShowMore, hasNext, more, loadMore, reload,
+    view, key, status, canShowMore, hasNext, more, loadMore, retry,
     sections,
     name,
     empty: isEmpty ? whyEmpty(view, feeds, inFolders, query, failure) : null,
@@ -100,7 +108,8 @@ export function useListData(
     search: view === "search"
       ? {
           text, type, submit, isSearching, isIndexing, hasNext,
-          found: status === "ready" && query && !isSearching && text.trim() === query ? rest.length : null,
+          isStillSearching: isUndecided && !isStuck,
+          found: status === "ready" && query && !isSearching && !isUndecided && text.trim() === query ? rest.length : null,
         }
       : null,
   };

@@ -63,6 +63,10 @@ export function ArticleList(props: Pick<LayoutProps, "list" | "selection" | "com
   const { list, selection, commands } = props;
   const { view, search } = list;
   const unread = useUnread();
+  // Nothing to scroll yet. It ends when the list goes, or another search begins.
+  useEffect(() => {
+    if (search?.isStillSearching) void list.loadMore();
+  });
   const content = (
     <>
       <h1 className="sr-only">{typeof view === "object" ? list.name : t(screenNames[view])}</h1>
@@ -71,7 +75,7 @@ export function ArticleList(props: Pick<LayoutProps, "list" | "selection" | "com
       )}
       {list.status === "failed" && (
         <Message isAlert text={t(search ? "search.failed" : "home.error")}>
-          <Button size="sm" onClick={() => void list.reload()}>{t("home.try_again")}</Button>
+          <Button size="sm" onClick={() => void list.retry()}>{t("home.try_again")}</Button>
         </Message>
       )}
       {list.empty && <EmptyList list={list} reason={list.empty} commands={commands} />}
