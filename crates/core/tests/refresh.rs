@@ -21,7 +21,7 @@ use jiff::{SignedDuration, Timestamp};
 use rusqlite::{OptionalExtension, params};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::watch;
+use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 use url::Url;
@@ -1036,14 +1036,20 @@ const TODAY: Date = date(2026, 12, 27);
 /// them, however slow the computer is.
 struct Held {
     feed: Url,
-    is_open: watch::Sender<bool>,
+    /// One for each answer that may go. Once it is closed, all may.
+    gate: Arc<Semaphore>,
     /// How many requests wait for an answer now, and the most that ever did.
     waiting: Arc<Mutex<(usize, usize)>>,
 }
 
 impl Held {
     fn open(&self) {
-        self.is_open.send_replace(true);
+        self.gate.close();
+    }
+
+    /// Lets one answer go, the one that waits longest.
+    fn answer_one(&self) {
+        self.gate.add_permits(1);
     }
 }
 
@@ -1138,16 +1144,16 @@ impl World {
         self.ports.insert(("127.0.0.1".into(), port));
         let held = Held {
             feed: url(&format!("http://127.0.0.1:{port}/feed")),
-            is_open: watch::Sender::new(false),
+            gate: Arc::new(Semaphore::new(0)),
             waiting: Arc::default(),
         };
         let (log, answer) = (self.log.clone(), Arc::new(answer));
-        let (is_open, waiting) = (held.is_open.clone(), held.waiting.clone());
+        let (gate, waiting) = (held.gate.clone(), held.waiting.clone());
         // It ends with the runtime of the test.
         tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
                 let (log, answer) = (log.clone(), answer.clone());
-                let (mut is_open, waiting) = (is_open.subscribe(), waiting.clone());
+                let (gate, waiting) = (gate.clone(), waiting.clone());
                 tokio::spawn(async move {
                     let Some(path) = asked_path(&mut stream).await else {
                         return;
@@ -1162,7 +1168,9 @@ impl World {
                             waiting.1 = waiting.1.max(waiting.0);
                         }
                         log.lock().unwrap().push(place);
-                        is_open.wait_for(|is_open| *is_open).await.unwrap();
+                        if let Ok(permit) = gate.acquire().await {
+                            permit.forget();
+                        }
                         // Before the answer, after which the next one may come.
                         waiting.lock().unwrap().0 -= 1;
                     }
@@ -1984,6 +1992,13 @@ async fn one_host_is_asked_twice_at_a_time_and_holds_nobody_back() {
     let fetcher = world.fetcher();
     let folder = world.t.folder.join("images");
     let images = Images::new(folder, world.store.clone(), fetcher.clone());
+    let port = slow.feed.port().unwrap().to_string();
+    // What the slow host was asked for, in that order.
+    let paths = || -> Vec<String> {
+        let log = world.log.lock().unwrap();
+        let paths = log.iter().filter_map(|(_, path)| path.strip_prefix(&port));
+        paths.map(str::to_owned).collect()
+    };
     let refresh = spawn(&refresher, Which::Due);
     // All of this happens while the slow host answers nothing but images.
     until(|| world.asked(&slow.feed).len() == 2).await;
@@ -1995,24 +2010,25 @@ async fn one_host_is_asked_twice_at_a_time_and_holds_nobody_back() {
     // The page stands in the queue from the first look at the future.
     let mut load = Box::pin(load_full(article, &fetcher, &world.pace, &world.store));
     assert!(waits(&mut load).await);
+    // Only one turn is free now, so only one request can come, and nothing can overtake it.
+    slow.answer_one();
+    tokio::select! {
+        loaded = &mut load => panic!("its answer is held: {loaded:?}"),
+        () = until(|| paths().len() == 4) => {}
+    }
+    assert_eq!(paths().last().unwrap(), "/page", "it goes before the feeds");
     slow.open();
     load.await.unwrap();
     assert!(refresh.await.unwrap());
 
     assert_eq!(slow.waiting.lock().unwrap().1, 2);
-    let log = world.log.lock().unwrap().clone();
-    let port = slow.feed.port().unwrap().to_string();
-    let paths: Vec<_> = log
-        .iter()
-        .filter_map(|(_, path)| path.strip_prefix(&port))
-        .filter(|path| *path != "/image")
+    let paths: Vec<_> = paths()
+        .into_iter()
+        .filter(|path| path != "/image")
         .collect();
     assert_eq!(paths.len(), 41);
-    // Two feeds ran when it came. Those that waited may arrive just before it.
-    let page = paths.iter().position(|path| *path == "/page").unwrap();
-    assert!(page <= 3, "{page}");
     // Four in a round: each of them, and what they ask next, comes before the next four.
-    let feeds: Vec<_> = paths.iter().filter(|path| **path != "/page").collect();
+    let feeds: Vec<_> = paths.iter().filter(|path| *path != "/page").collect();
     for round in feeds.chunks(8) {
         let first = round.iter().filter(|path| path.starts_with("/feed"));
         assert_eq!(first.count(), 4);
