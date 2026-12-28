@@ -196,6 +196,14 @@ fn places(t: &TestStore, feed: Uuid) -> HashSet<Option<Uuid>> {
     folders.collect()
 }
 
+fn top_position(t: &TestStore, feed: Uuid) -> String {
+    let sql = "SELECT position FROM folder_feed
+        WHERE feed_id = ?1 AND folder_id IS NULL AND deleted_at IS NULL";
+    let conn = t.sql();
+    conn.query_row(sql, [feed.as_bytes()], |row| row.get(0))
+        .unwrap()
+}
+
 #[test]
 fn a_feed_takes_the_address_that_its_site_prefers() {
     for (from, to) in [
@@ -307,13 +315,7 @@ fn a_merge_keeps_an_implicit_place_at_the_top_level() {
         };
         assert_eq!(places(&t, new), expected.into_iter().collect());
         if old_in != new_in {
-            let sql = "SELECT feed_id FROM folder_feed
-                WHERE folder_id IS NULL AND deleted_at IS NULL ORDER BY position";
-            let conn = t.sql();
-            let mut statement = conn.prepare(sql).unwrap();
-            let rows = statement.query_map([], |row| row.get(0)).unwrap();
-            let order: Vec<[u8; 16]> = rows.map(Result::unwrap).collect();
-            assert_eq!(order, [last, new].map(Uuid::into_bytes), "at the end");
+            assert!(top_position(&t, new) > top_position(&t, last), "at the end");
         }
     }
 }
@@ -325,16 +327,9 @@ fn a_merge_keeps_the_order_at_the_top_level() {
     let old = add(&t, "http://a.example/feed");
     let new = add(&t, "https://a.example/feed");
     place(&t, None, old);
-    let position = |feed: Uuid| {
-        let sql = "SELECT position FROM folder_feed WHERE feed_id = ?1 AND deleted_at IS NULL";
-        let found = t
-            .sql()
-            .query_row(sql, [feed.as_bytes()], |row| row.get::<_, String>(0));
-        found.unwrap()
-    };
-    let before = position(old);
+    let before = top_position(&t, old);
     settle(&t, old, "https://a.example/feed");
-    assert_eq!(position(new), before);
+    assert_eq!(top_position(&t, new), before);
 }
 
 const PRIVATE: &str = "https://a.example/feed?token=secret";

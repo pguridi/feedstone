@@ -61,14 +61,8 @@ fn spelling(conn: &Connection, feed: Uuid, answered: &Url) -> Result<Option<Url>
 /// they may differ in one last slash, and by https in place of http, with their usual ports. The
 /// site itself redirected from one to the other, so both are the same feed.
 pub(crate) fn other_spelling(feed: &Url, answered: &Url) -> Option<Url> {
-    let is_safer = (feed.scheme(), answered.scheme()) == ("http", "https");
-    // `Url` leaves out a port that is the usual one.
-    let same_server = feed.host() == answered.host()
-        && feed.port() == answered.port()
-        && (feed.scheme() == answered.scheme() || (is_safer && feed.port().is_none()));
-    let same_path = same_path(feed, answered);
-    let same_rest = feed.query() == answered.query() && feed.fragment() == answered.fragment();
-    if !(same_server && same_path && same_rest) {
+    let is_less_safe = (feed.scheme(), answered.scheme()) == ("https", "http");
+    if !is_spelling_of(answered, feed) || is_less_safe || feed.fragment() != answered.fragment() {
         return None;
     }
     let mut url = answered.clone();
@@ -86,10 +80,10 @@ fn same_path(a: &Url, b: &Url) -> bool {
 /// Whether a link is only the address of the feed itself, which may hold a token, in any spelling
 /// that the feed can have had before: see `other_spelling`. The login and the fragment do not matter.
 pub(crate) fn is_spelling_of(link: &Url, feed: &Url) -> bool {
-    let is_usual = |url: &Url| is_web(url) && url.port().is_none();
-    let same_server = link.host() == feed.host()
-        && link.port() == feed.port()
-        && (link.scheme() == feed.scheme() || (is_usual(link) && is_usual(feed)));
+    // `Url` leaves out a port that is the usual one.
+    let same_scheme =
+        link.scheme() == feed.scheme() || (link.port().is_none() && is_web(link) && is_web(feed));
+    let same_server = link.host() == feed.host() && link.port() == feed.port() && same_scheme;
     same_server && same_path(link, feed) && link.query() == feed.query()
 }
 
@@ -156,11 +150,8 @@ fn merge(tx: &Transaction, feed: Uuid, other: Uuid) -> Result<(), StoreError> {
 /// The new places have IDs of their own, because the old rows stay as deleted ones. A feed without a
 /// place is shown at the top level, so when only one of the two has places, `other` gets one there.
 fn move_places(tx: &Transaction, feed: Uuid, other: Uuid, now: &Time) -> rusqlite::Result<()> {
-    let has_places = |feed: Uuid| {
-        let sql = "SELECT 1 FROM folder_feed WHERE feed_id = ?1 AND deleted_at IS NULL";
-        tx.prepare_cached(sql)?.exists([Id(feed)])
-    };
-    let is_one_implicit = has_places(feed)? != has_places(other)?;
+    let sql = "SELECT 1 FROM folder_feed WHERE feed_id = ?1 AND deleted_at IS NULL";
+    let other_has_places = tx.prepare_cached(sql)?.exists([Id(other)])?;
     let places: Vec<Id> = tx
         .prepare(
             "UPDATE folder_feed SET
@@ -170,6 +161,7 @@ fn move_places(tx: &Transaction, feed: Uuid, other: Uuid, now: &Time) -> rusqlit
         )?
         .query_map(params![Id(feed), now], |row| row.get(0))?
         .collect::<Result<_, _>>()?;
+    let is_one_implicit = places.is_empty() == other_has_places;
     for place in places {
         // Nothing where it stands already.
         tx.execute(
@@ -181,7 +173,8 @@ fn move_places(tx: &Transaction, feed: Uuid, other: Uuid, now: &Time) -> rusqlit
         )?;
     }
     if is_one_implicit {
-        // A longer text comes after its start, so this is after the last one.
+        // A longer text comes after its start, so this is after the last one. SQLite needs the
+        // `WHERE` to read what follows it. Task 9 brings `position::between` for this.
         tx.execute(
             "INSERT INTO folder_feed (id, folder_id, feed_id, position, updated_at, device_id)
              SELECT ?1, NULL, ?2, ifnull(max(position), '') || 'V', ?3, (SELECT id FROM device)
