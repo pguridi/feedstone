@@ -1,4 +1,4 @@
-//! Knows a page that says it is only for subscribers and visibly ends before its article does. Only
+//! Knows a page that says it is only for subscribers and ends before its article does. Only
 //! says so: what the page hides in its HTML stays hidden.
 //!
 //! Many sites say that every article is for subscribers and still send some of them whole. So what
@@ -15,12 +15,15 @@ use url::Url;
 use super::Document;
 use super::around::MAX_CLASS;
 use super::choose::{count, hides, is_shown, letters};
-use super::convert::convert;
+use super::convert::{convert, is_dropped, walk};
 use super::metadata::{LinkedData, Page, json_ld, start_of, values};
 use crate::blocks::plain_text;
 
 /// A hidden part with fewer letters may be only the box that asks to subscribe.
 const MIN_HIDDEN: usize = 300;
+/// The same when the text ends in a whole sentence, so that it may be a complete note. Boxes of
+/// offers are shorter. In Chinese, Japanese and Korean this many signs are an even longer text.
+const MIN_HIDDEN_AFTER_SENTENCE: usize = 2_000;
 /// A longer text that ends in "…" may be complete.
 const MAX_TEASER: usize = 1_500;
 /// How many lines after the end of the text a notice can stand.
@@ -95,13 +98,15 @@ fn ends_at_notice(page: &Document, url: &Url, text: &str) -> bool {
 }
 
 /// Whether the page names a part that is not free, and hides more in it than it shows. It may be a
-/// box of offers, so this counts only after a text that stops.
+/// box of offers, so it has to be long if the text does not break off.
 fn hides_locked_part(page: &Document, url: &Url, text: &str) -> bool {
     let end = text.lines().rev().find(|line| !is_notice(line));
     // With nothing to read, it is no complete note.
-    if !end.is_none_or(stops) {
-        return false;
-    }
+    let least = if end.is_none_or(stops) {
+        MIN_HIDDEN
+    } else {
+        MIN_HIDDEN_AFTER_SENTENCE
+    };
     let roots = json_ld(page);
     let data = LinkedData::new(&roots);
     let article = data.article(url, Page::new(page).canonical(url).as_ref());
@@ -112,7 +117,7 @@ fn hides_locked_part(page: &Document, url: &Url, text: &str) -> bool {
     let locked = parts.filter(|part| is_free(part) == Some(false));
     let names = locked.filter_map(|part| part.get("cssSelector")?.as_str());
     let names: HashSet<_> = names.take(MAX_PARTS).collect();
-    let found = count(text).max(MIN_HIDDEN);
+    let found = count(text).max(least);
     names.iter().any(|name| hidden_letters(page, name) > found)
 }
 
@@ -179,8 +184,23 @@ fn hidden_letters(page: &Document, selector: &str) -> usize {
             continue;
         }
         if hides(&node) || node.ancestors_it(None).any(|parent| hides(&parent)) {
-            most = most.max(count(&node.text()));
+            most = most.max(article_letters(node));
         }
     }
     most
+}
+
+/// The letters in an element, counted like those of the text that is shown.
+fn article_letters(node: NodeRef) -> usize {
+    let mut letters = 0;
+    let enter = |letters: &mut usize, node: NodeRef, _| {
+        if node.is_text() {
+            *letters += count(&node.text());
+        }
+        let skips = |name: &str| is_dropped(name) || name == "noscript";
+        let inside = !node.node_name().is_some_and(|name| skips(&name));
+        inside.then_some(())
+    };
+    walk(node, &mut letters, enter, |_, ()| ());
+    letters
 }

@@ -212,10 +212,10 @@ fn only_a_part_that_is_hidden_can_be_missing() {
         )
     };
     assert_free(&locked(".paywall", &part("", 3)));
-    // This one is all there is, and has more letters only because of a script.
+    // This one is all there is, and has more letters only because of the comments.
     let shown = format!("{}<p>{STOPS}</p>", long_text());
-    let script = format!("<script>{}</script>", long_text().repeat(3));
-    let body = format!("<div class='paywall'>{shown}{script}</div>");
+    let comments = format!("<div class='comments'>{}</div>", long_text().repeat(3));
+    let body = format!("<div class='paywall'>{shown}{comments}</div>");
     assert_free(&locked(".paywall", &body));
     assert_free(&locked(".paywall", &part("hidden", 1)));
     assert_paywalled(&locked(".paywall", &part("hidden", 3)));
@@ -245,14 +245,36 @@ fn a_named_part_must_be_locked_and_long() {
 
 #[test]
 fn a_complete_note_with_a_hidden_box_of_offers_is_not_paywalled() {
-    let offers =
-        "<p>Read everything for one euro a month, stop when you want, on every screen.</p>"
-            .repeat(9);
+    let offer =
+        "<li>Read everything for one euro a month, stop when you want, on every screen.</li>";
+    let chinese_offer = "<li>每月只需一元即可阅读全部内容，随时可以取消，支持所有设备。</li>";
     let chinese = "港口在风暴后关闭了一个星期，现在又重新开放了。";
-    for note in [TEASER, chinese] {
+    // This is not text that is missing.
+    let code = "let offer = 1;".repeat(500);
+    let script =
+        format!("<script>{code}</script><noscript><p>{code}</p></noscript><button>{code}</button>");
+    for (note, offer) in [(TEASER, offer), (chinese, chinese_offer), (chinese, offer)] {
+        let offers = offer.repeat(20) + &script;
         let body = format!("<p>{note}</p><div class='paywall-locker' hidden>{offers}</div>");
         assert_keeps(&locked(".paywall-locker", &body), note);
     }
+}
+
+#[test]
+fn a_long_locked_part_is_missing_also_after_a_whole_sentence() {
+    let html = |hidden: usize, shown: usize| {
+        let rest = "word ".repeat(hidden / 4);
+        let shown = "<p>The harbour is open, and all ships are back.</p>".repeat(shown);
+        let body = format!("<p>{TEASER}</p>{shown}<div class='paywall' hidden><p>{rest}</p></div>");
+        locked(".paywall", &body)
+    };
+    assert_paywalled(&html(2_100, 0));
+    assert_keeps(&html(1_900, 0), TEASER);
+    // The page shows more than it hides.
+    assert_keeps(&html(2_100, 80), TEASER);
+    // It says that the article is free.
+    let free = html(2_100, 0).replacen("Free\": false", "Free\": true", 1);
+    assert_keeps(&free, TEASER);
 }
 
 #[test]

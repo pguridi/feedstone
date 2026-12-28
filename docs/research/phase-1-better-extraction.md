@@ -71,16 +71,17 @@ Cloudflare: 8 pages and their feed were fetched once. Every line of the feed is 
 
 ## Paywalled pages
 
-A page is marked only if its text visibly stops **and** the page says why:
+A page is marked only if the page says why its text ends, in one of two ways:
 
 - it ends in "…", is short, and a known sentence such as "Subscribe to continue reading" stands right after that, not in a quote;
-- or it ends in "…", names a part as locked in its data (JSON-LD), and hides that part, which is longer than what it shows. Without the "…", the hidden part may be a box of offers under a complete note.
+- or it names a part as locked in its data (JSON-LD) and hides that part, which is longer than what it shows. The part has at least 300 letters if the text ends in "…", and at least 2,000 if it ends in a whole sentence, because the part may be a box of offers under a complete note. Scripts in it do not count.
 
 Saying "not free" is not enough: 19 of the pages here say so and send the whole text. Since the review, a short text or a number of words is no sign either. Sites count scripts and comments too, and Chinese has no spaces. The hidden part is only counted, never shown.
 
-- **False alarms: none** on all pages above, also not on the 247 of the review and the 72 of risky kinds.
-- **Marked: none.** No page here with a hidden part ends in "…". Before the last review, `abc.es`, `diariovasco.com` and `elcorreo.com` were marked. They stop after a whole sentence, so they are missed now. Asking for at least 1,000 or 2,000 hidden letters instead of the "…" would mark two of the three, with no false alarm on the 247 and 72 pages. But a longer box of offers would then mark a complete note.
-- **Missed:** `elespectador.com`, `haaretz.com`, `elnorte.com`, `reforma.com`, and also `slowboring.com` (two pages) and `repubblica.it`, which the first version marked.
+- **False alarms: none** on the 495 pages measured: 319 of the first two rows above, 74 tuning and holdout, 48 new, 29 development and 25 with a paywall.
+- **Marked:** `abc.es` and `diariovasco.com`. Both end in a whole sentence and hide the rest.
+- **Missed:** `elcorreo.com`, because it hides fewer than 1,000 letters; `elespectador.com`, `haaretz.com`, `elnorte.com`, `reforma.com`, and also `slowboring.com` (two pages) and `repubblica.it`, which the first version marked.
+- **Risk that is left:** a complete note is marked if the page names its box of offers as the locked part, and that box has more than 2,000 letters and more than the note. No page here has one. The boxes in the tests have about 1,300. The reader then shows the excerpt and a link, so the text is one click away. 2,000 signs of Chinese, Japanese or Korean are even more text, so these languages have no rule of their own.
 
 ## What is still wrong
 
