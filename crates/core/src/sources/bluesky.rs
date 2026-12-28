@@ -29,9 +29,15 @@ impl Source for Bluesky {
     }
 
     fn parse(&self, response: &Response) -> Result<ParsedFeed, SourceError> {
+        // Not `..response.clone()`, which would copy the old body too.
         FeedSource.parse(&Response {
+            final_url: response.final_url.clone(),
+            status: response.status,
+            content_type: response.content_type.clone(),
             body: posts_as_html(&response.body),
-            ..response.clone()
+            etag: response.etag.clone(),
+            last_modified: response.last_modified.clone(),
+            retry_after: response.retry_after,
         })
     }
 }
@@ -42,25 +48,37 @@ fn parts(link: &Url) -> Option<Vec<&str>> {
     (link.host_str() == Some("bsky.app")).then(|| parts.collect())
 }
 
+/// What stands for a sign of a post, and what it becomes so that HTML shows the same. The first
+/// that fits is used.
+const ESCAPES: [(&str, &str); 4] = [
+    ("&#xA;&#xA;", "&lt;p&gt;"),
+    ("&#xA;", "&lt;br&gt;"),
+    ("&amp;", "&amp;amp;"),
+    ("&lt;", "&amp;lt;"),
+];
+
 /// Posts are plain text, but the description of an RSS item is read as HTML: a post about `<b>`
 /// would lose it, and all lines would become one. This writes the text of each as HTML.
 ///
 /// It knows only how Bluesky writes its feed. Anything else stays as it is, and is read as HTML.
 fn posts_as_html(body: &str) -> String {
     const START: &str = "<description>";
+    let mut html = String::with_capacity(body.len());
     let mut parts = body.split(START);
-    let mut html = parts.next().unwrap_or_default().to_string();
+    html.push_str(parts.next().unwrap_or_default());
     for part in parts {
-        let end = part.find("</description>").unwrap_or(0);
-        let (text, rest) = part.split_at(end);
         html.push_str(START);
-        html.push_str(
-            &text
-                .replace("&amp;", "&amp;amp;")
-                .replace("&lt;", "&amp;lt;")
-                .replace("&#xA;&#xA;", "&lt;p&gt;")
-                .replace("&#xA;", "&lt;br&gt;"),
-        );
+        let end = part.find("</description>").unwrap_or(0);
+        let (mut text, rest) = part.split_at(end);
+        while let Some(at) = text.find('&') {
+            html.push_str(&text[..at]);
+            text = &text[at..];
+            let known = ESCAPES.iter().find(|(sign, _)| text.starts_with(sign));
+            let (sign, escaped) = known.unwrap_or(&("&", "&"));
+            html.push_str(escaped);
+            text = &text[sign.len()..];
+        }
+        html.push_str(text);
         html.push_str(rest);
     }
     html

@@ -34,8 +34,10 @@ impl Source for Substack {
     }
 
     fn parse(&self, response: &Response) -> Result<ParsedFeed, SourceError> {
-        let mut feed = FeedSource.parse(response)?;
-        feed.no_pages = true;
-        Ok(feed)
+        let feed = FeedSource.parse(response)?;
+        Ok(ParsedFeed {
+            no_pages: true,
+            ..feed
+        })
     }
 }

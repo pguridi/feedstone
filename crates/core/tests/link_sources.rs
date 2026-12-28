@@ -33,8 +33,8 @@ fn ignores(source: &dyn Source, links: &[&str]) {
     }
 }
 
-fn parse_from(source: &dyn Source, from: &str, body: &str) -> ParsedFeed {
-    let response = Response {
+fn answer(from: &str, body: &str) -> Response {
+    Response {
         final_url: url(from),
         status: 200,
         content_type: None,
@@ -42,8 +42,11 @@ fn parse_from(source: &dyn Source, from: &str, body: &str) -> ParsedFeed {
         etag: None,
         last_modified: None,
         retry_after: None,
-    };
-    source.parse(&response).unwrap()
+    }
+}
+
+fn parse_from(source: &dyn Source, from: &str, body: &str) -> ParsedFeed {
+    source.parse(&answer(from, body)).unwrap()
 }
 
 fn rss(channel: &str) -> String {
@@ -408,16 +411,7 @@ fn a_bluesky_feed_in_another_shape_is_still_safe() {
     }
     // Cut in the middle of a post.
     let body = rss("<item><description>a &lt;b").replace("</channel></rss>", "");
-    let response = Response {
-        final_url: url("https://bsky.app/profile/x/rss"),
-        status: 200,
-        content_type: None,
-        body,
-        etag: None,
-        last_modified: None,
-        retry_after: None,
-    };
-    let _ = Bluesky.parse(&response);
+    let _ = Bluesky.parse(&answer("https://bsky.app/profile/x/rss", &body));
 }
 
 #[test]

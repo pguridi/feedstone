@@ -34,16 +34,16 @@ impl Source for Medium {
         if parts.first() == Some(&"feed") || parts.last() == Some(&"feed") {
             return None;
         }
-        let feed = match (host, &parts[..]) {
-            ("medium.com" | "www.medium.com", ["tag", tag, ..]) => {
-                format!("https://medium.com/feed/tag/{tag}")
+        let feed = if matches!(host, "medium.com" | "www.medium.com") {
+            match parts[..] {
+                ["tag", tag, ..] => format!("https://medium.com/feed/tag/{tag}"),
+                [name, ..] if !PAGES.contains(&name) => format!("https://medium.com/feed/{name}"),
+                _ => return None,
             }
-            ("medium.com" | "www.medium.com", [name, ..]) if !PAGES.contains(name) => {
-                format!("https://medium.com/feed/{name}")
-            }
-            ("medium.com" | "www.medium.com", _) => return None,
-            _ if host.ends_with(".medium.com") => format!("https://{host}/feed"),
-            _ => return None,
+        } else if host.ends_with(".medium.com") {
+            format!("https://{host}/feed")
+        } else {
+            return None;
         };
         Url::parse(&feed).ok().map(Resolution::Feed)
     }
@@ -54,8 +54,10 @@ impl Source for Medium {
     }
 
     fn parse(&self, response: &Response) -> Result<ParsedFeed, SourceError> {
-        let mut feed = FeedSource.parse(response)?;
-        feed.no_pages = true;
-        Ok(feed)
+        let feed = FeedSource.parse(response)?;
+        Ok(ParsedFeed {
+            no_pages: true,
+            ..feed
+        })
     }
 }
