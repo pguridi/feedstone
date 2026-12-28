@@ -233,7 +233,6 @@
     "menu": {
       "open": "Options for {{title}}",
       "rename": "Rename…",
-      "done_all": "Mark all as done",
       "full_page": "Always load the full page",
       "private": "Private feed",
       "private_text": "Its address stays out of the files that you export, unless you include it.",

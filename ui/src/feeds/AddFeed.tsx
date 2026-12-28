@@ -8,20 +8,18 @@ import { nameOf } from "./name";
 import type { AddingFeed } from "./useAddFeed";
 
 /** Adds a feed by an address, or a podcast by its name. */
-export function AddFeed({ feeds, adding, field: ownField, isLeaving = false }: {
+export function AddFeed({ feeds, adding, field, isLeaving = false }: {
   feeds: FeedInfo[] | null;
   adding: AddingFeed;
-  field?: RefObject<HTMLInputElement | null>;
+  field: RefObject<HTMLInputElement | null>;
   /** Whether this goes away once a feed was added, so that a message has to tell it. */
   isLeaving?: boolean;
 }) {
   const { t } = useTranslation();
   const id = useId();
-  const innerField = useRef<HTMLInputElement>(null);
-  const field = ownField ?? innerField;
   const { text, state, podcasts, failure, type, show, submit, addPodcast, allow } = adding;
   const isAdding = state.is === "adding";
-  useEffect(() => show(!isLeaving), [show, isLeaving]);
+  useEffect(() => show(isLeaving ? "leaves" : "stays"), [show, isLeaving]);
 
   // Someone without feeds came here to add one. Others may be about to press a key.
   const hasArrived = useRef(false);

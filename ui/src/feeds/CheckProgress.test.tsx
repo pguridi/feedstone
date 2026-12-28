@@ -4,15 +4,15 @@ import { goHome, goFeeds, announce, pass, setUpBrowser, showMain } from "../home
 import i18n from "../i18n";
 import en from "../locales/en.json";
 import { CheckProgress } from "./CheckProgress";
-import { useCheckProgress } from "./useCheckProgress";
+import { useCheckTotal } from "./useCheckTotal";
 
 setUpBrowser();
 afterEach(() => act(() => i18n.changeLanguage("en")));
 
 function show() {
   function Progress({ unchecked }: { unchecked: number | undefined }) {
-    const progress = useCheckProgress(unchecked);
-    return progress && <CheckProgress {...progress} />;
+    const total = useCheckTotal(unchecked);
+    return unchecked !== undefined && <CheckProgress unchecked={unchecked} total={total} />;
   }
   const { container, rerender } = render(<Progress unchecked={undefined} />);
   return { container, set: (unchecked: number) => rerender(<Progress unchecked={unchecked} />) };

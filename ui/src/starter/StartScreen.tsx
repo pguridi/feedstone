@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { ScreenBody } from "@/components/ScreenBody";
@@ -16,9 +17,10 @@ const none: FeedInfo[] = [];
  */
 export function StartScreen({ adding, onStarted }: { adding: AddingFeed; onStarted: () => void }) {
   const { t } = useTranslation();
+  const field = useRef<HTMLInputElement>(null);
   return (
     <ScreenBody title={t(screenNames.home)}>
-      <AddFeed feeds={none} adding={adding} isLeaving />
+      <AddFeed feeds={none} adding={adding} field={field} isLeaving />
       <FirstRun onStarted={onStarted} />
       <MoveFeeds
         hasFeeds={false}

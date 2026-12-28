@@ -37,6 +37,8 @@ type Writes = {
   stored: { [key in Stored]?: boolean };
 };
 
+export const keyOf = (list: ListId) => `${list.type} ${list.id}`;
+
 /** The pages of a list without Priority. */
 const plain =
   (load: (cursor: string | null) => Promise<Page & { indexing?: boolean }>): Source["page"] =>
@@ -52,7 +54,7 @@ function sourceOf(api: Api, view: View, query: string): Source {
     const page = plain(async (cursor) => (query ? api.search(query, cursor) : { items: [], next: null }));
     return { slot: view, key: `search ${query}`, page };
   }
-  return { slot: "list", key: `${view.type} ${view.id}`, page: plain((cursor) => api.articlesIn(view, cursor)) };
+  return { slot: "list", key: keyOf(view), page: plain((cursor) => api.articlesIn(view, cursor)) };
 }
 
 /** Adds a page. An item can come twice when the list changed between two pages. */

@@ -91,7 +91,7 @@ describe("Mark all as done", () => {
   test("says how many, and Undo brings them back", async () => {
     const { api, user } = await openMenu("Query Plan");
     const before = (await api.articlesIn({ type: "feed", id: "query" }, null)).items.length;
-    await user.click(item(menu.done_all));
+    await user.click(item(en.commands.names.done_all));
     expect(await screen.findByText(`${before} articles marked as done`)).toBeVisible();
     expect((await api.articlesIn({ type: "feed", id: "query" }, null)).items).toHaveLength(0);
     await user.click(screen.getByRole("button", { name: "Undo" }));
@@ -102,7 +102,7 @@ describe("Mark all as done", () => {
 
   test("has nothing to undo when there was nothing", async () => {
     const { user } = await openMenu("Query Plan", { doneAll: async () => ({ at: "now", count: 0 }) });
-    await user.click(item(menu.done_all));
+    await user.click(item(en.commands.names.done_all));
     expect(await screen.findByText(en.home.all_done_none)).toBeVisible();
     expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
   });
@@ -111,14 +111,25 @@ describe("Mark all as done", () => {
     const doneAll = vi.fn<Api["doneAll"]>(async () => ({ at: "now", count: 1234 }));
     const { user, api } = await openMenu("Query Plan", { doneAll, onArticlesChanged: () => () => {} });
     const home = vi.spyOn(api, "home");
-    await user.click(item(menu.done_all));
+    await user.click(item(en.commands.names.done_all));
     expect(await screen.findByText("1,234 articles marked as done")).toBeVisible();
     expect(home).toHaveBeenCalled();
   });
 
+  test("does not wait for another feed, but runs once for each", async () => {
+    const doneAll = vi.fn<Api["doneAll"]>(() => new Promise(() => {}));
+    const { user } = await openMenu("Query Plan", { doneAll });
+    await user.click(item(en.commands.names.done_all));
+    for (const title of ["Desk Software", "Query Plan"]) {
+      await user.click(await options(title));
+      await user.click(item(en.commands.names.done_all));
+    }
+    expect(doneAll.mock.calls.map(([list]) => list.id)).toEqual(["query", "desk"]);
+  });
+
   test("says when it failed", async () => {
     const { user } = await openMenu("Query Plan", { doneAll: () => Promise.reject("storage") });
-    await user.click(item(menu.done_all));
+    await user.click(item(en.commands.names.done_all));
     expect(await screen.findByText(en.home.not_stored)).toBeVisible();
   });
 });
@@ -206,7 +217,7 @@ test("hostile names are ordinary text in the menu and in the dialog", async () =
 test.each(languages)("in %s, every action has its text", async (language, texts) => {
   await i18n.changeLanguage(language);
   const { user } = await openMenu("Query Plan");
-  for (const name of [texts.feeds.menu.rename, texts.feeds.menu.done_all, texts.feeds.menu.interval]) {
+  for (const name of [texts.feeds.menu.rename, texts.commands.names.done_all, texts.feeds.menu.interval]) {
     expect(item(name)).toBeVisible();
   }
   for (const name of [texts.feeds.menu.full_page, texts.feeds.menu.private]) expect(check(name)).toBeVisible();

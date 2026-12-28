@@ -238,7 +238,6 @@
     "menu": {
       "open": "Opções de {{title}}",
       "rename": "Renomear…",
-      "done_all": "Marcar tudo como concluído",
       "full_page": "Sempre carregar a página completa",
       "private": "Fonte privada",
       "private_text": "O endereço dela não vai nos arquivos que você exporta, a menos que você o inclua.",

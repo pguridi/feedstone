@@ -6,7 +6,8 @@ import { useApi } from "../api/context";
 import { type Commands, makeCommands } from "../commands/commands";
 import { useUpdates } from "../updates/useUpdates";
 import { type OpenList, type Screen, viewOf } from "./screens";
-import type { Articles } from "./useArticles";
+import { type Articles, keyOf } from "./useArticles";
+import { useStable } from "./useStable";
 import type { Selection } from "./useSelection";
 import { type OfferUndo, useUndo } from "./useUndo";
 
@@ -25,13 +26,14 @@ export function useHomeCommands(
   selection: Selection,
   screen: Screen | OpenList,
   setScreen: (screen: Screen) => void,
-): { commands: Commands; offerUndo: OfferUndo; markAllDone: (list: ListId) => void } {
+): { commands: Commands; offerUndo: OfferUndo; markAllDone: (list: ListId) => Promise<void> } {
   const api = useApi();
   const { t, i18n } = useTranslation();
   const updates = useUpdates();
   const { offerUndo, canUndo, undoLast, fail } = useUndo();
   const [refreshing, setRefreshing] = useState(false);
-  const [markingAll, setMarkingAll] = useState(false);
+  /** The lists that are being marked as done. */
+  const [marking, setMarking] = useState<string[]>([]);
   /** An undo can run long after it was offered, when another article or list is shown. */
   const latest = useLatest(selection);
 
@@ -59,9 +61,11 @@ export function useHomeCommands(
   }
 
   /** For any list, also one that is not shown. */
-  async function markAllDone(list: ListId) {
-    if (markingAll) return;
-    setMarkingAll(true);
+  const markAllDone = useStable(async (list: ListId) => {
+    const key = keyOf(list);
+    if (marking.includes(key)) return;
+    if (openList && keyOf(openList) === key) selection.close();
+    setMarking((all) => [...all, key]);
     try {
       const { at, count } = await api.doneAll(list);
       if (count === 0) return void toast(t("home.all_done_none"));
@@ -71,9 +75,9 @@ export function useHomeCommands(
     } catch {
       fail(t("home.not_stored"));
     } finally {
-      setMarkingAll(false);
+      setMarking((all) => all.filter((other) => other !== key));
     }
-  }
+  });
 
   async function refresh() {
     setRefreshing(true);
@@ -115,11 +119,8 @@ export function useHomeCommands(
     },
     done: { enabled: target !== null, run: () => target && void markDone(target) },
     done_all: {
-      enabled: openList !== null && !markingAll && (selection.current !== null || articles.hasNext),
-      run: () => {
-        selection.close();
-        if (openList) void markAllDone(openList);
-      },
+      enabled: openList !== null && !marking.includes(keyOf(openList)) && (selection.current !== null || articles.hasNext),
+      run: () => openList && void markAllDone(openList),
     },
     undo: { enabled: canUndo, run: undoLast },
     save: {
@@ -149,5 +150,5 @@ export function useHomeCommands(
       },
     },
   });
-  return { commands, offerUndo, markAllDone: (list) => void markAllDone(list) };
+  return { commands, offerUndo, markAllDone };
 }

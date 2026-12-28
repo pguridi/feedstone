@@ -4,7 +4,7 @@ import { Toaster } from "@/components/ui/sonner";
 import { CommandMenu } from "../commands/CommandMenu";
 import { FeedsScreen } from "../feeds/FeedsScreen";
 import { useAddFeed } from "../feeds/useAddFeed";
-import { useCheckProgress } from "../feeds/useCheckProgress";
+import { useCheckTotal } from "../feeds/useCheckTotal";
 import { useShortcuts } from "../keyboard/useShortcuts";
 import { layoutFor } from "../layouts";
 import { Reader } from "../reader/Reader";
@@ -33,7 +33,7 @@ export const Main = memo(function Main({ layout }: { layout?: string }) {
   const selection = useSelection(articles);
   const { unread, inFolders } = useUnreadCounts(articles.changes);
   const list = useListData(articles, search, typeof screen === "object" ? screen.name : null, inFolders);
-  const progress = useCheckProgress(unread?.unchecked);
+  const checkTotal = useCheckTotal(unread?.unchecked);
   const { commands, offerUndo, markAllDone } = useHomeCommands(articles, selection, screen, setScreen);
   const adding = useAddFeed(() => void articles.reload());
   const openMenu = () => setMenuOpen(true);
@@ -46,6 +46,8 @@ export const Main = memo(function Main({ layout }: { layout?: string }) {
   // Nobody loses the article that they are reading: then Home comes when it is closed.
   if (articles.isGone && selection.openId === null) setScreen("home");
 
+  // Nobody loses the article that they are reading.
+  const needsFeeds = view === "home" && list.empty && articles.feeds?.length === 0 && selection.openId === null;
   /** The first feeds were chosen, and their articles are on their way. */
   const onStarted = () => {
     commands.home.run();
@@ -57,14 +59,14 @@ export const Main = memo(function Main({ layout }: { layout?: string }) {
       <div className="flex h-screen overflow-hidden">
         <Sidebar screen={screen} commands={commands} openList={openList} onOpenMenu={openMenu} />
         <main className="flex min-w-0 flex-1">
-          {view === "home" && list.empty === "no_feeds" && selection.openId === null ? (
+          {needsFeeds ? (
             <StartScreen adding={adding} onStarted={onStarted} />
           ) : view ? (
             createElement(layoutFor(layout), { list, selection, commands, Reader })
           ) : screen === "feeds" ? (
             <FeedsScreen
               adding={adding}
-              progress={progress}
+              checkTotal={checkTotal}
               offerUndo={offerUndo}
               onDoneAll={markAllDone}
               onStarted={onStarted}

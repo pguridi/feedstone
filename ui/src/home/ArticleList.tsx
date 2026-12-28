@@ -71,8 +71,7 @@ export function ArticleList(props: Pick<LayoutProps, "list" | "selection" | "com
           <Button size="sm" onClick={() => void list.reload()}>{t("home.try_again")}</Button>
         </Message>
       )}
-      {/* Without feeds, `Main` shows how to get some. */}
-      {list.empty && list.empty !== "no_feeds" && <EmptyList list={list} reason={list.empty} commands={commands} />}
+      {list.empty && <EmptyList list={list} reason={list.empty} commands={commands} />}
       {list.sections.length > 0 && <Rows key={list.key} {...props} />}
     </>
   );
@@ -87,7 +86,7 @@ export function ArticleList(props: Pick<LayoutProps, "list" | "selection" | "com
 
 function EmptyList({ list, reason, commands }: {
   list: ListData;
-  reason: Exclude<NonNullable<ListData["empty"]>, "no_feeds">;
+  reason: NonNullable<ListData["empty"]>;
   commands: Commands;
 }) {
   const { t } = useTranslation();

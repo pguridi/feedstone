@@ -8,7 +8,7 @@ export type Section = { id: "priority" | "everything_else" | "saved" | "results"
 
 /** Why there is nothing to show. */
 export type Empty =
-  | "no_feeds" | "offline" | "feeds_failing" | "no_articles" | "nothing_saved" | "no_query" | "no_results"
+  | "offline" | "feeds_failing" | "no_articles" | "nothing_saved" | "no_query" | "no_results"
   | "nothing_here" | "feed_failing" | "folder_failing";
 
 /** The articles as a layout shows them. */
@@ -39,12 +39,13 @@ function whyAllFail(feeds: FeedInfo[]): "offline" | "feeds_failing" | null {
 function whyEmpty(
   view: View, feeds: FeedInfo[] | null, inFolders: FeedsInFolders | null, query: string, failure: ErrorCode | null,
 ): Empty {
-  if (view === "home") return feeds?.length === 0 ? "no_feeds" : (feeds && whyAllFail(feeds)) ?? "no_articles";
+  const all = feeds ?? [];
+  if (view === "home") return whyAllFail(all) ?? "no_articles";
   if (view === "saved") return "nothing_saved";
   if (view === "search") return query ? "no_results" : "no_query";
   if (view.type === "feed") return failure ? "feed_failing" : "nothing_here";
   const inside = inFolders?.get(view.id);
-  const why = whyAllFail(feeds?.filter(({ id }) => inside?.has(id)) ?? []);
+  const why = whyAllFail(all.filter(({ id }) => inside?.has(id)));
   return why === "feeds_failing" ? "folder_failing" : (why ?? "nothing_here");
 }
 

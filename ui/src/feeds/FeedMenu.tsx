@@ -30,7 +30,7 @@ function Items({ feed, onChange, onDoneAll, folderItems, onRename }: Props & { o
   return (
     <>
       <DropdownMenuItem inset onSelect={onRename}>{t("feeds.menu.rename")}</DropdownMenuItem>
-      <DropdownMenuItem inset onSelect={() => onDoneAll({ type: "feed", id: feed.id })}>{t("feeds.menu.done_all")}</DropdownMenuItem>
+      <DropdownMenuItem inset onSelect={() => onDoneAll({ type: "feed", id: feed.id })}>{t("commands.names.done_all")}</DropdownMenuItem>
       {folderItems}
       <DropdownMenuSeparator />
       <DropdownMenuSub>

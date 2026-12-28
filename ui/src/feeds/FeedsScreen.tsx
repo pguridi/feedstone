@@ -1,11 +1,12 @@
 import { StarIcon } from "lucide-react";
-import { type MouseEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { type MouseEvent, useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { LoadFailed } from "@/components/LoadFailed";
 import { ScreenBody } from "@/components/ScreenBody";
 import type { FeedInfo, ListId } from "../api";
 import { useApi } from "../api/context";
+import { useStable } from "../home/useStable";
 import type { OfferUndo } from "../home/useUndo";
 import { useUnread } from "../home/useUnread";
 import { FirstRun } from "../starter/FirstRun";
@@ -15,23 +16,15 @@ import { FeedRow } from "./FeedRow";
 import { MoveFeeds } from "./MoveFeeds";
 import { nameOf, shortName } from "./name";
 import type { AddingFeed } from "./useAddFeed";
-import type { Progress } from "./useCheckProgress";
 import { type FeedChange, useFeeds } from "./useFeeds";
 
-/** The same function for as long as the screen is there, which calls the newest `run`. */
-function useStable<Args extends unknown[], Result>(run: (...args: Args) => Result) {
-  const latest = useRef(run);
-  useLayoutEffect(() => {
-    latest.current = run;
-  });
-  return useCallback((...args: Args) => latest.current(...args), []);
-}
-
 /** Adds feeds, shows how each one does, and changes or removes them. */
-export function FeedsScreen({ adding, progress, offerUndo, onDoneAll, onStarted }: {
+export function FeedsScreen({ adding, checkTotal, offerUndo, onDoneAll, onStarted }: {
   adding: AddingFeed;
-  progress: Progress;
+  /** The number that `CheckProgress` counts to. */
+  checkTotal: number;
   offerUndo: OfferUndo;
+  /** It must stay the same between renders. */
   onDoneAll: (list: ListId) => void;
   /** The first feeds were chosen, and their articles are on their way. */
   onStarted: () => void;
@@ -52,7 +45,6 @@ export function FeedsScreen({ adding, progress, offerUndo, onDoneAll, onStarted 
     return feeds?.toSorted((a, b) => compare(nameOf(a, t), nameOf(b, t)));
   }, [feeds, i18n.language, t]);
 
-  const markAllDone = useStable(onDoneAll);
   const onChange = useStable((id: string, values: FeedChange) =>
     void change(id, values).catch(() => toast.error(t("home.not_stored"))));
   const onRemove = useStable((event: MouseEvent<HTMLButtonElement>, feed: FeedInfo) => {
@@ -70,7 +62,7 @@ export function FeedsScreen({ adding, progress, offerUndo, onDoneAll, onStarted 
       <AddFeed feeds={feeds} adding={adding} field={field} />
       {failed && <LoadFailed text={t("feeds.load_failed")} onRetry={load} />}
       {!failed && !sorted && <p role="status" className="text-muted-foreground">{t("feeds.loading")}</p>}
-      {progress && <CheckProgress {...progress} />}
+      {unread && <CheckProgress unchecked={unread.unchecked} total={checkTotal} />}
       {sorted?.length === 0 && <FirstRun onStarted={onStarted} />}
       {sorted && sorted.length > 0 && (
         <section aria-labelledby="your-feeds">
@@ -87,7 +79,7 @@ export function FeedsScreen({ adding, progress, offerUndo, onDoneAll, onStarted 
                 unread={unread?.feeds[feed.id] ?? 0}
                 onChange={onChange}
                 onRemove={onRemove}
-                onDoneAll={markAllDone}
+                onDoneAll={onDoneAll}
               />
             ))}
           </ul>

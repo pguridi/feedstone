@@ -98,6 +98,16 @@ export const opened = () => screen.queryByRole("article");
 /** The open article with its toolbar. It scrolls and takes the focus. */
 export const openReader = async () => (await screen.findByRole("article")).closest("section")!;
 
+/** The title of the screen. */
+export const title = () => within(screen.getByRole("main")).getByRole("heading", { level: 1 });
+
+/** The sample data before any feed was added. */
+export async function withoutFeeds() {
+  const api = createSampleApi([]);
+  for (const { id } of await api.feeds()) await api.removeFeed(id);
+  return api;
+}
+
 /** The part of the list that scrolls. */
 export const scroller = () => screen.getAllByRole("region")[0]!.parentElement!.parentElement!;
 

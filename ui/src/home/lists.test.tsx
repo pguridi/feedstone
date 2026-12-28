@@ -5,7 +5,7 @@ import { createSampleApi } from "../api/sample";
 import i18n from "../i18n";
 import type { Sidebar } from "./Sidebar";
 import {
-  announce, card, feed, goHome, goSaved, home, later, manyArticles, manyCards, opened, openMenu, openReader, pass, press, ready, rows, selectedRow, setUpBrowser, showMain,
+  announce, card, feed, goHome, goSaved, home, later, manyArticles, manyCards, opened, openMenu, openReader, pass, press, ready, rows, selectedRow, setUpBrowser, showMain, title,
 } from "./testing";
 import { useUnread } from "./useUnread";
 
@@ -34,7 +34,6 @@ vi.mock("./Sidebar", async (original) => {
 setUpBrowser();
 
 const openList = (name: string) => fireEvent.click(screen.getByText(`list ${name}`));
-const title = () => within(screen.getByRole("main")).getByRole("heading", { level: 1 });
 async function runCommand(user: ReturnType<typeof showMain>["user"], name: string) {
   await user.keyboard(openMenu);
   await user.keyboard(name);

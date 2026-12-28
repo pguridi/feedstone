@@ -1,22 +1,18 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import type { Api } from "../api";
-import { createSampleApi } from "../api/sample";
 import { field } from "../feeds/testing";
-import { goFeeds, goHome, goSaved, setUpBrowser, showMain } from "../home/testing";
+import { goFeeds, goHome, goSaved, setUpBrowser, showMain, title, withoutFeeds } from "../home/testing";
 import i18n from "../i18n";
 import en from "../locales/en.json";
 
 setUpBrowser();
 
 async function showStart(changes: Partial<Api> = {}, layout = "one_list") {
-  const base = createSampleApi([]);
-  for (const { id } of await base.feeds()) await base.removeFeed(id);
-  const shown = showMain(changes, layout, base);
+  const shown = showMain(changes, layout, await withoutFeeds());
   await screen.findByRole("heading", { level: 2, name: i18n.t("starter.title") });
   return shown;
 }
-const title = () => within(screen.getByRole("main")).getByRole("heading", { level: 1 });
 const topics = () => screen.queryByRole("heading", { name: en.starter.title });
 
 test.each(["one_list", "three_panes"])("in %s, Home without feeds offers topics, an address and the import", async (layout) => {

@@ -3,7 +3,7 @@ import { describe, expect, test, vi } from "vitest";
 import type { Api } from "../api";
 import { createSampleApi } from "../api/sample";
 import { field, showFeeds } from "../feeds/testing";
-import { setUpBrowser } from "../home/testing";
+import { setUpBrowser, withoutFeeds } from "../home/testing";
 import i18n from "../i18n";
 import en from "../locales/en.json";
 import es from "../locales/es.json";
@@ -11,11 +11,8 @@ import pt from "../locales/pt.json";
 
 setUpBrowser();
 
-/** The sample data before anything was added. */
 async function showFirstRun(changes: Partial<Api> = {}) {
-  const base = createSampleApi([]);
-  for (const { id } of await base.feeds()) await base.removeFeed(id);
-  const shown = await showFeeds(changes, "one_list", base);
+  const shown = await showFeeds(changes, "one_list", await withoutFeeds());
   await screen.findByRole("heading", { name: i18n.t("starter.title") });
   return shown;
 }

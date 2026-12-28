@@ -22,7 +22,8 @@ const idle: State = { is: "idle" };
 
 /**
  * Adding a feed takes a while, so this lives above the Feeds screen, which people can leave
- * meanwhile. Then a message tells how it ended. `onAdded` also runs for a feed that was there.
+ * meanwhile. Then a message tells how it ended. `onAdded` makes a form go
+ * away that is only there until a feed was added.
  */
 export function useAddFeed(onAdded: () => void) {
   const api = useApi();
@@ -31,18 +32,16 @@ export function useAddFeed(onAdded: () => void) {
   const [state, setState] = useState<State>(idle);
   /** What the search for a name found. */
   const [podcasts, setPodcasts] = useState<Podcast[] | null>(null);
-  const isShown = useRef(false);
-  /** Whether the form is still there after a feed was added. */
-  const staysShown = useRef(false);
+  /** Whether the form is shown, and is still there after a feed was added. */
+  const form = useRef<"stays" | "leaves" | null>(null);
   /** Only the search for the text in the field may show its results. */
   const newestSearch = useRef(0);
 
   /** For an effect of the form, from which the result can be read. */
-  const show = useCallback((stays: boolean) => {
-    isShown.current = true;
-    staysShown.current = stays;
+  const show = useCallback((how: "stays" | "leaves") => {
+    form.current = how;
     return () => {
-      isShown.current = false;
+      form.current = null;
       // Good news is read once. A failure stays, with the address to correct.
       setState((now) => (now.is === "added" || now.is === "already_added" ? idle : now));
     };
@@ -80,8 +79,8 @@ export function useAddFeed(onAdded: () => void) {
       const is = known?.some(({ id }) => id === feed.id) ? "already_added" : "added";
       setText("");
       setPodcasts(null);
-      onAdded();
-      if (isShown.current && staysShown.current) {
+      if (form.current === "leaves") onAdded();
+      if (form.current === "stays") {
         setState({ is, feed });
       } else {
         setState(idle);
@@ -91,7 +90,7 @@ export function useAddFeed(onAdded: () => void) {
       const reason = toErrorCode(error);
       const failure = reason === "blocked_address" ? blocked : { reason };
       setState({ is: "failed", ...failure });
-      if (!isShown.current) {
+      if (form.current === null) {
         // Only the domain: the rest of an address can hold a secret.
         toast.error(t("feeds.not_added", { site: domainOf(link) }), { description: messageOf(failure) });
       }
