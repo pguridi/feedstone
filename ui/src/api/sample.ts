@@ -1,7 +1,8 @@
 import type {
-  Api, ArticleSource, ArticleView, Card, ErrorCode, FeedInfo, Interval, ListId, Podcast, Settings, StarterTopic, UpdateInfo,
+  Api, ArticleSource, CatalogueFeed, ArticleView, Card, ErrorCode, FeedInfo, Interval, ListId, Podcast, Replacement, Settings, StarterTopic, UpdateInfo,
 } from ".";
 import { type SampleArticle, sampleArticles, sampleFeed, sampleFeeds, walk } from "./sample-articles";
+import { followedAtFirst, sampleCatalogue, sampleLook, sampleSuggestions, sampleTopics, silentSite } from "./sample-catalogue";
 import { createSampleFolders } from "./sample-folders";
 import { isErrorCode } from "./errors";
 import { readerLimits, speedLimits } from "./types";
@@ -29,6 +30,9 @@ const topics: StarterTopic[] = [
   { id: "science", feeds: [{ title: "Lab Letters", language: "en" }, { title: "Cartas del Laboratorio", language: "es" }] },
   { id: "space", feeds: [{ title: "Orbit Report", language: "en" }] },
 ];
+
+/** What the site of `paper_boats` names once it is asked. */
+const found: Replacement = { title: "Paper Boats, New Harbour", host: "new.paper-boats.example", link: "https://new.paper-boats.example/feed" };
 
 const fail = (code: ErrorCode) => Promise.reject(code);
 const clamp = (value: number, [min, max]: readonly [number, number]) => Math.min(max, Math.max(min, value));
@@ -197,6 +201,22 @@ export function createSampleApi(
     return removed.delete(id) || !isKnown;
   }
 
+  /** The ID that a feed of the catalogue has when it is followed. */
+  const idOf = ({ id }: CatalogueFeed) => (Object.hasOwn(followedAtFirst, id) ? followedAtFirst[id]! : `catalogue:${id}`);
+  const isPresent = (id: string) => present().some((feed) => feed.id === id);
+  const inCatalogue = (id: string) => sampleCatalogue.find((feed) => feed.id === id);
+  function follow(feed: CatalogueFeed) {
+    return subscribe(idOf(feed), feed.title, `https://${feed.host}/`);
+  }
+
+  /** What `findReplacement` answered. */
+  const offered = new Map<string, Replacement>();
+  function stoppedFeed(id: string) {
+    const feed = present().find((one) => one.id === id && one.stopped);
+    if (!feed) throw "not_found" satisfies ErrorCode;
+    return feed;
+  }
+
   function addFeed(url: URL) {
     const id = feeds.find((feed) => feed.site === `${url.origin}/`)?.id ?? `${url.origin}/`;
     subscribe(id, url.hostname);
@@ -215,7 +235,7 @@ export function createSampleApi(
 
   function feedsIn(list: ListId): Set<string> {
     if (list.type === "folder") return folders.feedsOf(list.id);
-    if (!present().some(({ id }) => id === list.id)) throw "not_found" satisfies ErrorCode;
+    if (!isPresent(list.id)) throw "not_found" satisfies ErrorCode;
     return new Set([list.id]);
   }
   const isListedIn = (item: Item, inside: Set<string>) =>
@@ -313,6 +333,56 @@ export function createSampleApi(
     findPodcasts: async (text) => {
       const wanted = text.trim().toLowerCase();
       return podcasts.filter(({ title, author }) => wanted && `${title}\n${author}`.toLowerCase().includes(wanted));
+    },
+    catalogue: async () => structuredClone({
+      topics: sampleTopics,
+      feeds: sampleCatalogue.map((feed) => ({ ...feed, followed: isPresent(idOf(feed)) ? idOf(feed) : null })),
+      suggestions: sampleSuggestions
+        .filter(({ id }) => !isPresent(idOf(inCatalogue(id)!)))
+        .map(({ id, because }) => ({ id, because: because.filter(isPresent) }))
+        .filter(({ because }) => because.length > 0),
+    }),
+    followCatalogue: async (ids) => {
+      const added = ids.flatMap((id) => inCatalogue(id) ?? []).filter(follow);
+      if (added.length > 0) announce();
+      return added.length;
+    },
+    lookAtCatalogue: async (id) => {
+      const feed = inCatalogue(id);
+      if (!feed) return fail("not_found");
+      return id === silentSite ? fail("timeout") : sampleLook(feed);
+    },
+    retryFeed: async (id, accept) => {
+      const feed = stoppedFeed(id);
+      if (feed.lastError !== "other_feed" || !accept) return fail(feed.lastError ?? "unknown");
+      await changeFeed(id, { stopped: null, lastError: null });
+      return info(feed);
+    },
+    findReplacement: async (id) => {
+      const { stopped } = stoppedFeed(id);
+      const replacement = id === "paper_boats" ? found : stopped!.replacement;
+      if (replacement) offered.set(id, replacement);
+      return structuredClone(replacement);
+    },
+    replaceFeed: async (id, link) => {
+      const old = stoppedFeed(id);
+      const next = [old.stopped!.replacement, offered.get(id)].find((one) => one?.link === link);
+      if (!next) return fail("not_found");
+      const known = sampleCatalogue.find(({ host }) => host === next.host);
+      const newId = known ? idOf(known) : `replacement:${next.host}`;
+      const wasThere = !subscribe(newId, next.title, `https://${next.host}/`);
+      const feed = feeds.find((one) => one.id === newId)!;
+      if (!wasThere) {
+        const { important, interval, fullPage, named } = old;
+        Object.assign(feed, {
+          important, interval, fullPage, named, private: old.private, title: named ? old.title : feed.ownTitle,
+        });
+        listFolders();
+        folders.copyPlaces(id, newId);
+      }
+      removed.add(id);
+      announce();
+      return { feed: info(feed), wasThere };
     },
     starterTopics: async () => structuredClone(topics),
     addStarter: async (ids, languages) => {

@@ -4,6 +4,7 @@
 mod alert;
 mod api;
 mod backend;
+mod catalogue;
 mod catch_up;
 mod changes;
 mod channel;
@@ -18,6 +19,7 @@ mod moving;
 mod package;
 mod podcasts;
 mod refresh;
+mod replace;
 mod texts;
 mod tray;
 #[cfg(feature = "update-trial")]
@@ -171,6 +173,12 @@ pub fn build_as<R: Runtime>(
             commands::set_launch_at_login,
             commands::close_media,
             commands::next_media_load,
+            commands::catalogue,
+            commands::follow_catalogue,
+            commands::look_at_catalogue,
+            commands::retry_feed,
+            commands::find_replacement,
+            commands::replace_feed,
         ])
         .build(context)?;
     #[cfg(target_os = "macos")]

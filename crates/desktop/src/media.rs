@@ -4,6 +4,7 @@
 //! secret, so it is in no answer: whoever asks for a file hears only that it is not there.
 
 use feedstone_core::{
+    fetch::FetchError,
     media::{Item, Key, Media, MediaError, Part},
     pipeline::PipelineError,
 };
@@ -179,7 +180,7 @@ pub fn problem(
 
 fn code(error: MediaError) -> Option<ErrorCode> {
     Some(match error {
-        MediaError::NotOpen => ErrorCode::NotFound,
+        MediaError::NotOpen | MediaError::Fetch(FetchError::Status(410)) => ErrorCode::NotFound,
         // The user has chosen something else, so nothing is wrong.
         MediaError::Replaced => return None,
         MediaError::NoRanges => ErrorCode::NoRanges,
@@ -846,6 +847,7 @@ mod tests {
             (part("524288", b"<htm"), ErrorCode::NotMedia),
             (part("9999999999", b"ID3\x04"), ErrorCode::TooLarge),
             (ResponseTemplate::new(404), ErrorCode::NotFound),
+            (ResponseTemplate::new(410), ErrorCode::NotFound),
             (ResponseTemplate::new(403), ErrorCode::Refused),
             (ResponseTemplate::new(500), ErrorCode::Server),
             (

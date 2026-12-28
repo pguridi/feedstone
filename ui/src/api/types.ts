@@ -152,7 +152,85 @@ checkedEvery: number,
 /**
  * Until when its server asked for no more visits. `null` when there is no pause.
  */
-pausedUntil: string | null, lastError: ErrorCode | null, };
+pausedUntil: string | null, lastError: ErrorCode | null, 
+/**
+ * Set when it failed for so long that it is asked only once a month.
+ */
+stopped: Stopped | null, };
+
+export type Stopped = { 
+/**
+ * When it began to fail.
+ */
+since: string, 
+/**
+ * Whether `findReplacement` has a site to look at.
+ */
+canLook: boolean, 
+/**
+ * A feed of the catalogue from the same site.
+ */
+replacement: Replacement | null, };
+
+export type Replacement = { title: string, host: string, 
+/**
+ * For `replaceFeed`.
+ */
+link: string, };
+
+export type Replaced = { feed: FeedInfo, 
+/**
+ * Whether the user followed it already, so Undo must not remove it.
+ */
+wasThere: boolean, };
+
+export type Catalogue = { 
+/**
+ * Each one stands behind its parent.
+ */
+topics: Array<CatalogueTopic>, feeds: Array<CatalogueFeed>, suggestions: Array<Suggestion>, };
+
+export type CatalogueTopic = { id: string, 
+/**
+ * `null` on the first of the two levels.
+ */
+parent: string | null, name: Texts, };
+
+export type CatalogueFeed = { id: string, title: string, 
+/**
+ * That of its site. The UI never gets the address.
+ */
+host: string, description: Texts, 
+/**
+ * The main one first.
+ */
+topics: Array<string>, language: ReadingLanguage, 
+/**
+ * As in ISO 3166-1, when it matters to a reader.
+ */
+country: string | null, kind: Kind, rhythm: Rhythm, text: "whole" | "excerpts", 
+/**
+ * Whether it is offered on the first run.
+ */
+firstRun: boolean, 
+/**
+ * The ID of the feed when the user follows it.
+ */
+followed: string | null, };
+
+export type Texts = { en: string, es: string, pt: string, };
+
+export type Kind = "newspaper" | "magazine" | "blog" | "podcast" | "institution" | "newsletter" | "community";
+
+export type Rhythm = "many_daily" | "daily" | "weekly" | "monthly" | "rarely";
+
+export type Suggestion = { id: string, 
+/**
+ * One or two feeds that the user follows, by the ID of the feed.
+ */
+because: Array<string>, };
+
+export type LookEntry = { title: string, published: string | null, };
 
 export type Unread = { feeds: Record<string, number>, folders: Record<string, number>, 
 /**
@@ -230,7 +308,7 @@ export type Interval = "automatic" | "m15" | "m30" | "h1" | "h3" | "h12" | "h24"
 
 export type ReadingLanguage = "en" | "es" | "pt";
 
-export type ErrorCode = "not_a_feed" | "invalid_link" | "blocked_address" | "not_found" | "network" | "timeout" | "too_large" | "refused" | "server" | "storage" | "too_new" | "not_opml" | "not_allowed" | "too_soon" | "no_ranges" | "not_media" | "changed" | "unknown";
+export type ErrorCode = "not_a_feed" | "invalid_link" | "blocked_address" | "not_found" | "gone" | "other_feed" | "network" | "timeout" | "too_large" | "refused" | "server" | "storage" | "too_new" | "not_opml" | "not_allowed" | "too_soon" | "no_ranges" | "not_media" | "changed" | "unknown";
 
 export type UpdateInfo = { version: string, channel: "stable" | "dev" | "local", 
 /**
