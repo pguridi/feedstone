@@ -19,7 +19,9 @@ Use these words in code, docs and the interface.
 | Comment | What a feed says in its own words about a page of another site. Shown in a box with the feed's name and who answered |
 | Interval | How often a feed is checked: automatic, or a fixed time chosen for the app or for one feed |
 | Old article | One that was older than 7 days, or had no date, when its feed was first read. It counts as read and is no news. The newest one of a new feed is never old |
-| Topic | A label from the fixed list that ships with the app |
+| Topic | A label from the fixed list that ships with the app. It has two levels: see `docs/taxonomy.md` |
+| Catalogue | The feeds that ship with the app, by topic, for browsing and suggestions: see `docs/catalogue.md` |
+| Rhythm | How often a feed posts, from many times a day to rarely |
 | Tag | A free-form label on an article, from AI or from the publisher |
 | Publisher tag | A tag the site or feed put on its own article |
 | Site-wide tag | A publisher tag on most of a feed's items. Stored, but not shown or used |
