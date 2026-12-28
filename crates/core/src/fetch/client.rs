@@ -752,7 +752,9 @@ mod tests {
                 line.sleep();
             }
         };
-        tokio::join!(ask_twice(client), ask_twice(http2));
+        // With the usual pings, which come too late to help.
+        let slow_http2 = || client().http2_prior_knowledge();
+        tokio::join!(ask_twice(client), ask_twice(slow_http2));
     }
 
     #[tokio::test]
