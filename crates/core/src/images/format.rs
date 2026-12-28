@@ -1,7 +1,12 @@
 //! Recognises an image by its bytes, which are hostile: everything read here may be a lie.
 
+/// The type of a file with several sizes of an icon. The reader does not show it.
+pub(crate) const ICO: &str = "image/x-icon";
+/// Icon files with more sizes are refused. Real ones have about ten at most.
+const MAX_ICO_SIZES: usize = 64;
+
 /// The type of an image and the width and height it declares, or `None` for anything else.
-pub(super) fn inspect(bytes: &[u8]) -> Option<(&'static str, (u32, u32))> {
+pub(crate) fn inspect(bytes: &[u8]) -> Option<(&'static str, (u32, u32))> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") && array(bytes, 12)? == *b"IHDR" {
         let (width, height) = (array(bytes, 16)?, array(bytes, 20)?);
         let size = (u32::from_be_bytes(width), u32::from_be_bytes(height));
@@ -14,6 +19,8 @@ pub(super) fn inspect(bytes: &[u8]) -> Option<(&'static str, (u32, u32))> {
         Some(("image/webp", webp_size(bytes)?))
     } else if array(bytes, 4)? == *b"ftyp" && is_avif(bytes) {
         Some(("image/avif", avif_size(bytes)?))
+    } else if bytes.starts_with(&[0, 0, 1, 0]) {
+        Some((ICO, largest_in_ico(bytes)?.0))
     } else {
         None
     }
@@ -74,6 +81,27 @@ fn webp_size(bytes: &[u8]) -> Option<(u32, u32)> {
         }
         _ => None,
     }
+}
+
+/// The largest size in the list of an icon file, and the bytes of that picture, which may say
+/// something else. Of two with the same size it is the one with more colors.
+pub(crate) fn largest_in_ico(bytes: &[u8]) -> Option<((u32, u32), &[u8])> {
+    let count = usize::from(u16::from_le_bytes(array(bytes, 4)?));
+    if count > MAX_ICO_SIZES {
+        return None;
+    }
+    let picture = |n: usize| {
+        let entry: [u8; 16] = array(bytes, 6 + 16 * n)?;
+        // One byte cannot hold 256.
+        let side = |side: u8| if side == 0 { 256 } else { u32::from(side) };
+        let place = |at| Some(u32::from_le_bytes(array(&entry, at)?) as usize);
+        let data = bytes.get(place(12)?..)?.get(..place(8)?)?;
+        Some((side(entry[0]), side(entry[1]), le(array(&entry, 6)?), data))
+    };
+    let pictures: Option<Vec<_>> = (0..count).map(picture).collect();
+    let largest = pictures?.into_iter();
+    let largest = largest.max_by_key(|(width, height, colors, _)| (width * height, *colors));
+    largest.map(|(width, height, _, data)| ((width, height), data))
 }
 
 /// Whether the file says it is AVIF, in its main brand or in the list after it.

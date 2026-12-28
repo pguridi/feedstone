@@ -8,6 +8,7 @@ pub mod home;
 pub mod images;
 pub mod media;
 pub mod opml;
+mod pictures;
 pub mod pipeline;
 pub mod search;
 pub mod settings;
