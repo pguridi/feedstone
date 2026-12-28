@@ -194,6 +194,7 @@ macro_rules! take_back_13 {
     ALTER TABLE recent_content DROP COLUMN loose_bytes;
     ALTER TABLE article_content DROP COLUMN seen_at;
     ALTER TABLE article_content DROP COLUMN is_covered;
+    ALTER TABLE feed DROP COLUMN new_owner_at;
     ALTER TABLE article_content DROP COLUMN text_of;"
     };
 }

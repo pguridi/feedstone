@@ -48,6 +48,8 @@ pub(crate) use feeds::shown_site;
 pub use feeds::{Failing, Feed, FeedError, FeedInfo, FeedOptions, FetchState, Stopped};
 pub use folders::{Added, NewFeed, Node, Outline, RemovedFolder};
 pub use lists::ListId;
+pub(crate) use stopped::MONTH;
+pub use stopped::{Sign, Traits};
 pub use versions::KeptVersion;
 
 /// How long `open` waits for another process that is creating the database. The same as the wait

@@ -281,6 +281,7 @@ The tables are in `crates/core/src/store/sql/013_versions.sql`. Building Task 2 
 - `article_version.last_seen_at`: when a text came back. The newest one has the latest, and **one that waits is one with a later time than `seen_at` of the shown text**. `stood` is the longest time that a text stood, for "Which go".
 - `article_content.is_covered`: whether a text is whole and only called an excerpt because a saved page stays before it (`covers_feed`). `article_version.is_excerpt` has what the feed said.
 - `recent_content.kept_bytes` and `loose_bytes`: what the versions of a day take, protected and not.
+- `feed.new_owner_at`: when the user chose "Follow it anyway", or added the address of a stopped feed again.
 - `article_content.text_of`: today's rule for a cut text shows the longer one under the title of the new one. That mixture is never kept. Both texts are kept whole instead, and this names the one whose words are shown. Task 4 ends the mixture, and no longer needs it.
 
 ```rust
@@ -365,15 +366,16 @@ All of today's rules for what is shown stay. Texts that they refuse today are ke
 - [x] Unpacking stops at `size` and at the most that a text may have, so a damaged row cannot fill the memory.
 - [x] Measure a refresh of the 48 starter feeds before and after with the example `read` or a test, and write both times here.
   - Measured without the network, with made-up entries in a release build: 48 feeds of 30 entries, about 7 KB of text each. The best of the last three runs, on a busy Mac. Nothing changed: 0.11 s before and after. Every entry changed, which no real refresh does: 1.65 s before, 1.83 s after.
-  - Migration 13 took 4.4 s for 100,000 articles in a file of 1 GB, on a busy Mac. Most of that is the backup.
-  - 2,025 random histories against the code before: no text and no mark was lost, and all that one sees was the same. The histories have no address with a new owner.
+  - Migration 13 took 1.7 s for 100,000 articles in a file of 1 GB, with the backup, and 4.4 s on a busy Mac.
+  - 4,503 random histories against the code before: no text and no mark was lost, and all that one sees was the same. They have no address with a new owner.
 - [x] `simplify`, tests, commit: `feat: keep the text that a new version replaces`
 
 **For Task 4:**
 - `Store::kept_versions` gives all texts of an article, also those of other sites. The history must leave these out by their `origin`. That is stored with each version, also when it had to be worked out, because the feed and the link can lead elsewhere later.
 - `covers_feed` stores a whole text of the feed as an excerpt while a saved page is shown. `is_covered` tells that, and versions have the true value. Only of a text that was stored before migration 13 nobody knows it.
 - The shown text has no hash in its row. To leave its version out of the history, work the hash out, once for each article that is opened.
-- An entry from another site no longer takes the place of the words that a saved article shows, for example after "Follow it anyway" for an address with a new owner. It is kept as a version of that other site. `place` has to keep that. The sound of such an entry still takes the place of the old one.
+- An entry from another site, or from a new owner of the address, no longer takes the place of the words that a saved article shows. It is kept as a version. `place` has to keep that. The sound of such an entry still takes the place of the old one, and a saved excerpt that was never opened still loads its page from the new owner.
+- **One site is not enough for the history.** A new owner answers from the same address, so `origin` is the same. A version that was first seen before `feed.new_owner_at` is from the old owner, and a later one from the new one.
 - A text whose row is damaged cannot be read, so it is replaced without a version, as before.
 - When a text comes back, its version stays, so the shown text can also be a row of `article_version`. The history must not list it twice.
 - A saved text is kept also when only a counter changed, once. Today's rules replace it then. In Task 4 it is not touched any more.

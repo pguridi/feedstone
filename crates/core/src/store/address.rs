@@ -125,6 +125,13 @@ fn swap_addresses(tx: &Transaction, feed: Uuid, other: Uuid) -> rusqlite::Result
 /// "full page".
 fn merge_feeds(tx: &Transaction, feed: Uuid, other: Uuid) -> Result<(), StoreError> {
     let now = Time(Timestamp::now());
+    tx.execute(
+        "UPDATE feed AS new SET
+             new_owner_at = coalesce(max(new.new_owner_at, old.new_owner_at), new.new_owner_at,
+                 old.new_owner_at)
+         FROM feed AS old WHERE old.id = ?1 AND new.id = ?2",
+        params![Id(feed), Id(other)],
+    )?;
     // With two values, `max` and `min` are null when one of them is. Without `added_at`, a feed is
     // from before that was stored.
     tx.execute(

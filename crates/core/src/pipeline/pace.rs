@@ -10,7 +10,7 @@ use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard, Notify};
 use tokio::time::{Instant, sleep_until};
 use url::Url;
 
-use super::{after, has_come, wanted_pause};
+use super::{MAX_WAIT, after, has_come, wanted_pause};
 use crate::extract::metadata::same_site;
 use crate::fetch::{FetchError, Fetcher, Request, Response};
 use crate::sources::Source;
@@ -71,7 +71,7 @@ struct Pause {
 
 impl Pause {
     fn holds(&self, now: Timestamp) -> bool {
-        !has_come(Some(self.end), now)
+        !has_come(Some(self.end), now, MAX_WAIT)
     }
 }
 
@@ -272,10 +272,10 @@ impl Pace {
     }
 
     /// Keeps automatic requests from a host for this long, but no longer than a day.
-    fn pause(&self, url: &Url, wait: Duration) {
+    pub(super) fn pause(&self, url: &Url, wait: Duration) {
         let pause = Pause {
             asked: std::time::Instant::now(),
-            end: after(wait),
+            end: after(wait, MAX_WAIT),
         };
         let now = Timestamp::now();
         let mut state = self.state();

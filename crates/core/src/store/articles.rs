@@ -18,7 +18,7 @@ use super::feeds::{own_title, public_site, title_of};
 use super::merge::{self, BeforePage, Shown, Use};
 use super::{
     Id, Json, Link, Store, StoreError, Time, collect_readable, is_spelling_of, not_found,
-    or_missing, readable, search, states, to_sql_error, versions,
+    or_missing, readable, search, states, stopped, to_sql_error, versions,
 };
 use crate::blocks::{
     BLOCK_FORMAT, Block, descriptions, plain_text, remove_forced_direction, remove_links,
@@ -487,14 +487,18 @@ impl Store {
             version.remove_links(&is_own);
             let site =
                 |version: &Version| merge::origin_or_own(&tx, item.feed_id, version.origin.clone());
+            let source = ContentSource::Feed;
+            let has_new_owner =
+                stopped::has_new_owner(&tx, item.feed_id, versions::seen_at(&tx, id, source)?)?;
             let is_refused = match &stored {
                 Some(stored) if !is_unchanged => {
-                    !is_same_site(site(&version)?, site(stored)?) && shows_saved_text(&tx, id)?
+                    (has_new_owner || !is_same_site(site(&version)?, site(stored)?))
+                        && shows_saved_text(&tx, id)?
                 }
                 _ => false,
             };
             if is_refused {
-                versions::keep_refused(&tx, id, ContentSource::Feed, &mut version)?;
+                versions::keep_refused(&tx, id, source, &mut version)?;
             } else {
                 // The same text as before corrects nothing.
                 let is_same_text = (stored.as_ref())
@@ -508,7 +512,8 @@ impl Store {
                     keep_page(&tx, id, fingerprint)?;
                 }
                 let covers_feed = keeps_page && Shown::alone(&tx, id)?.how == Use::Own;
-                if let Some(mut stored) = stored.filter(|_| is_same_story || is_unchanged)
+                let is_kin = (is_same_story && !has_new_owner) || is_unchanged;
+                if let Some(mut stored) = stored.filter(|_| is_kin)
                     && is_much_shorter(version.content.length(), stored.content.length())
                     && is_same_host(site(&version)?, site(&stored)?)
                 {
@@ -516,14 +521,13 @@ impl Store {
                     for text in [&mut stored, &mut version] {
                         text.remove_forced_direction();
                     }
-                    let source = ContentSource::Feed;
                     let text_of = versions::keep_cut(&tx, id, source, &stored, &version)?;
                     version.keep_longer_text(stored, text_of);
                 }
                 // Or the reader would take it for a correction of the page.
                 version.is_covered |= covers_feed && !version.is_excerpt;
                 version.is_excerpt |= covers_feed;
-                save_version(&tx, id, ContentSource::Feed, &mut version, &is_own)?;
+                save_version(&tx, id, source, &mut version, &is_own)?;
             }
         }
 
@@ -1205,7 +1209,7 @@ pub(super) fn shown_tags(
 }
 
 /// The title as compared between items, or `None` when nothing is left of it.
-fn title_key(title: &str) -> Option<String> {
+pub(super) fn title_key(title: &str) -> Option<String> {
     let words: Vec<_> = title.split_whitespace().collect();
     (!words.is_empty()).then(|| words.join(" ").to_lowercase())
 }
@@ -1568,8 +1572,8 @@ fn keeps_saved_page(tx: &Transaction, id: Uuid, replacement: &str) -> Result<boo
     Ok(is_saved(tx, id)? && reader_shows_page(tx, id)?)
 }
 
-/// Whether an article is what its saved story shows, with the words of its feed. An address can get another
-/// owner, and only the site that the words came from may replace them then.
+/// Whether an article is what its saved story shows, with the words of its feed. Only those that the words
+/// came from may replace them: an address can lead to another site, or get a new owner.
 fn shows_saved_text(tx: &Transaction, id: Uuid) -> Result<bool, StoreError> {
     // Only an article whose lead exists tells whether it is saved.
     merge::mend(tx, id)?;

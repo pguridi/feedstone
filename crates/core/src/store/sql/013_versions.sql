@@ -6,6 +6,10 @@ ALTER TABLE article_content ADD COLUMN seen_at TEXT;
 ALTER TABLE article_content ADD COLUMN text_of BLOB;
 -- Whether `is_excerpt` is set only because a saved page stays before this text, which is whole.
 ALTER TABLE article_content ADD COLUMN is_covered INTEGER NOT NULL DEFAULT 0;
+-- When the user followed an address that somebody else may have by now: one of a feed that had stopped, and
+-- that answered with nothing that was known, or that was added again. What was first seen before that is
+-- from the old owner, also when the new one lists the same story at the same address.
+ALTER TABLE feed ADD COLUMN new_owner_at TEXT;
 
 -- The texts of an article that are not shown: earlier ones, and newer ones that did not take their place.
 CREATE TABLE article_version (
