@@ -118,6 +118,7 @@ export function createSampleApi(
     closed_folders: [],
     keep_running: true,
     playback_speed: 1,
+    list_pictures: true,
   };
   let opensAtLogin = false;
   let lastLoad = 0;
@@ -149,6 +150,8 @@ export function createSampleApi(
     done: item.done,
     reason: picks.has(item.id) ? { code: "important_feed" } : null,
     feeds: feedIds(item),
+    icon: feedOf(item).icon,
+    thumbnail: settings.list_pictures ? item.thumbnail : null,
   });
 
   /** The cursor is the last item of the page before, which may have left the list since then. */
@@ -205,7 +208,7 @@ export function createSampleApi(
     if (!removed.delete(id)) return false;
     // It starts anew, without what was chosen for it. Only a private one stays private.
     Object.assign(known, sampleFeed(id, known.ownTitle, {
-      site: known.site, host: known.host, canLoadPages: known.canLoadPages, private: known.private,
+      site: known.site, host: known.host, canLoadPages: known.canLoadPages, private: known.private, icon: known.icon,
     }));
     folders.forgetPlaces(id);
     return true;
@@ -277,6 +280,7 @@ export function createSampleApi(
         missing: item.without?.missing ?? null,
         sources: sourcesOf(item),
         comment: item.comment ?? null,
+        icon: feedOf(item).icon,
         episode: item.episode ? { hash: sampleHash(0), seconds: item.episode.seconds, position: item.position } : null,
         ...describe(item),
       };

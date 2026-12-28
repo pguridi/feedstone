@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::{Duration, Instant};
 
 use common::{
-    BACK_TO_VERSION_8, BACK_TO_VERSION_10, TestStore, episode, item, paragraph, sourced, url,
+    BACK_TO_VERSION_8, BACK_TO_VERSION_10, BACK_TO_VERSION_13, TestStore, episode, item, paragraph,
+    sourced, url,
 };
 use cpu_time::ThreadTime;
 use feedstone_core::blocks::{Block, BlockKind, plain_text};
@@ -15,13 +16,16 @@ use feedstone_core::extract::tags::clean_tags;
 use feedstone_core::fetch::Fetcher;
 use feedstone_core::home::Home;
 use feedstone_core::images::Images;
+use feedstone_core::pictures::FileKey;
 use feedstone_core::pipeline::{Pace, load_full, needs_page, refresh, subscribe};
 use feedstone_core::search::Query;
 use feedstone_core::store::{
-    Article, ArticleSummary, ContentSource, FeedVersion, NewItem, NewPage, Saved, Store, StoreError,
+    Article, ArticleSummary, ContentSource, FeedVersion, ListId, NewItem, NewPage, Saved, Store,
+    StoreError,
 };
 use jiff::civil::{Date, date};
 use jiff::{SignedDuration, Timestamp};
+use sha2::{Digest, Sha256};
 use url::Url;
 use uuid::Uuid;
 use wiremock::matchers::path;
@@ -6026,5 +6030,497 @@ fn a_saved_article_keeps_what_it_shows_in_random_histories() {
     if let Some((seed, why, log)) = shortest {
         let count = failed.len();
         panic!("{count} failed, such as {seed}: {why}\n{}", log.join("\n"));
+    }
+}
+
+// Whose icon and whose picture stand beside a title
+
+/// The file of a small copy, as a number that says whose it is.
+fn file(number: u8) -> FileKey {
+    [number; 32]
+}
+
+/// The icon of the feed, and the pictures that it and the page name.
+const ICON: u8 = 1;
+const OF_FEED: u8 = 2;
+const OF_PAGE: u8 = 3;
+const NOBODYS: (Option<u8>, Option<u8>) = (None, None);
+
+impl TestStore {
+    /// As after the worker found it.
+    fn has_icon(&self, feed: Uuid, number: u8) {
+        let sql = "INSERT INTO feed_icon (feed_id, file) VALUES (?1, ?2)
+            ON CONFLICT DO UPDATE SET file = excluded.file";
+        let icon = (feed.as_bytes(), file(number));
+        self.sql().execute(sql, icon).unwrap();
+    }
+
+    fn has_picture(&self, article: Uuid, source: &str, number: u8, address: &str) {
+        let sql = "INSERT OR REPLACE INTO thumbnail
+                (article_id, source, version, asked, address, file, made_at)
+            VALUES (?1, ?2, 0, x'', ?3, ?4, ?5)";
+        let address: [u8; 32] = Sha256::digest(address).into();
+        let now = format!("{:.9}", Timestamp::now());
+        let picture = (article.as_bytes(), source, address, file(number), now);
+        self.sql().execute(sql, picture).unwrap();
+    }
+
+    fn has_both_pictures(&self, article: Uuid) {
+        self.has_picture(article, "feed", OF_FEED, "https://feed.example/a.png");
+        self.has_picture(article, "page", OF_PAGE, "https://page.example/a.png");
+    }
+
+    /// The icon and the picture on the card of an article. The reader has the same icon.
+    fn beside(&self, id: Uuid) -> (Option<u8>, Option<u8>) {
+        let article = self.article(id);
+        let cards = self.cards();
+        let card = cards.iter().find(|card| card.id == article.id).unwrap();
+        assert_eq!((card.icon, &card.site), (article.icon, &article.site));
+        self.on_card(id)
+    }
+
+    fn on_card(&self, id: Uuid) -> (Option<u8>, Option<u8>) {
+        let id = self.article(id).id;
+        let cards = self.cards();
+        let card = cards.iter().find(|card| card.id == id).unwrap();
+        let number = |file: Option<FileKey>| file.map(|file| file[0]);
+        (number(card.icon), number(card.thumbnail))
+    }
+}
+
+#[test]
+fn the_picture_follows_the_text() {
+    let both = (Some(ICON), Some(OF_FEED));
+    let start = |name: &str, item: fn(Uuid) -> NewItem| {
+        let t = TestStore::new();
+        let feed = t.feed(name);
+        let id = t.created(item(feed));
+        assert_eq!(t.beside(id), NOBODYS, "nothing was made yet");
+        t.has_icon(feed, ICON);
+        t.has_both_pictures(id);
+        assert_eq!(t.beside(id), both, "{name}");
+        (t, id)
+    };
+    // `Own`: the page is on the site of the feed.
+    let (t, id) = start("news", genuine);
+    t.change("DELETE FROM thumbnail WHERE source = 'feed'");
+    assert_eq!(t.beside(id), (Some(ICON), Some(OF_PAGE)));
+    t.load_with(id, STORY, PAGE_TEXT, of_the_newspaper());
+    t.has_both_pictures(id);
+    assert_eq!(t.beside(id), both);
+    // `PageAlone`: nothing of the feed stands beside the name of the newspaper.
+    let (t, id) = start("evil", hostile);
+    t.load_story(id);
+    assert_eq!(t.article(id).site, "The Newspaper");
+    assert_eq!(t.beside(id), NOBODYS, "that of the former page is gone too");
+    t.has_both_pictures(id);
+    assert_eq!(t.beside(id), (None, Some(OF_PAGE)));
+    // `FeedAlone`: the page of the newspaper has no words, or would stand beside sound.
+    let (t, id) = start("evil", hostile);
+    t.load_with(id, STORY, "", of_the_newspaper());
+    t.has_both_pictures(id);
+    assert_eq!(t.beside(id), both);
+    t.change("DELETE FROM thumbnail WHERE source = 'feed'");
+    assert_eq!(t.beside(id), (Some(ICON), None));
+    let (t, id) = start("evil", |feed| with_audio(hostile(feed), "evil"));
+    t.load_story(id);
+    t.has_both_pictures(id);
+    assert_eq!(t.beside(id), both);
+    // `Excerpt`: two feeds of other sites, until the page is there.
+    let (t, id) = start("evil", hostile);
+    t.created(entry(t.feed("talk"), "talk.example", STORY));
+    assert_eq!(t.beside(id), both);
+    t.load_story(id);
+    t.has_both_pictures(id);
+    assert_eq!(t.beside(id), (None, Some(OF_PAGE)));
+}
+
+/// Whatever happens to a story, and in whichever order.
+#[test]
+fn the_icon_of_a_feed_never_stands_beside_the_name_of_another_site() {
+    let names = ["news", "talk", "evil"];
+    let named = |feed: Uuid, name: &str, mut item: NewItem| {
+        item.feed_id = feed;
+        item.metadata.site_name = sourced(name.into(), Origin::Feed);
+        item
+    };
+    in_every_order(
+        &names,
+        |feeds| {
+            let talk = entry(feeds[1], "talk.example", STORY);
+            vec![
+                vec![named(feeds[0], "news", genuine(feeds[0]))],
+                vec![named(feeds[1], "talk", talk)],
+                vec![named(feeds[2], "evil", hostile(feeds[2]))],
+            ]
+        },
+        |t, feeds, ids, order| {
+            for (number, feed) in (1..).zip(feeds) {
+                t.has_icon(*feed, number);
+            }
+            let check = |what: &str| {
+                for card in t.cards() {
+                    let (icon, _) = t.beside(card.id);
+                    let whose = names.iter().position(|name| card.site == *name);
+                    let allowed = match whose {
+                        Some(place) => vec![Some(place as u8 + 1)],
+                        // The newspaper, whose own feed may have its icon there.
+                        None => vec![None, Some(1)],
+                    };
+                    assert!(
+                        allowed.contains(&icon),
+                        "{what}: {icon:?} {} {order:?}",
+                        card.site
+                    );
+                }
+            };
+            check("as they came");
+            t.store.remove_feed(feeds[0]).unwrap();
+            check("without the newspaper");
+            for id in ids.concat() {
+                t.load_story(id);
+                check("with a page");
+            }
+            // Each leads to a story of its own, or back.
+            for link in ["https://news.example/other", STORY] {
+                for (n, id) in ids.concat().into_iter().enumerate() {
+                    let item = match n {
+                        0 => genuine(feeds[0]),
+                        1 => entry(feeds[1], "talk.example", STORY),
+                        _ => hostile(feeds[2]),
+                    };
+                    let mut item = named(feeds[n], names[n], item);
+                    item.link = Some(url(link));
+                    t.store.save_item(item).unwrap();
+                    check("after an edit");
+                    t.load_with(id, link, "", of_the_newspaper());
+                    check("with an empty page");
+                }
+            }
+        },
+    );
+}
+
+#[test]
+fn in_a_story_of_two_feeds_the_picture_and_icon_are_of_the_one_that_is_shown() {
+    in_every_order(
+        &["news", "talk"],
+        |feeds| {
+            vec![
+                vec![genuine(feeds[0])],
+                vec![entry(feeds[1], "talk.example", STORY)],
+            ]
+        },
+        |t, feeds, ids, order| {
+            for (number, (feed, article)) in (1..).zip(feeds.iter().zip(ids.concat())) {
+                t.has_icon(*feed, number);
+                t.has_picture(article, "feed", number + 10, "https://a.example/a.png");
+            }
+            let id = t.only_card().id;
+            assert_eq!(id, ids[order[0]][0]);
+            assert_eq!(t.beside(id), (Some(1), Some(11)), "{order:?}");
+        },
+    );
+}
+
+#[test]
+fn a_page_shown_alone_keeps_its_picture_when_the_entry_changes() {
+    let t = TestStore::new();
+    let evil = t.feed("evil");
+    let id = t.created(hostile(evil));
+    t.load_story(id);
+    t.has_icon(evil, ICON);
+    t.has_both_pictures(id);
+    let mut edited = with_text(hostile(evil), "Other false words.");
+    edited.metadata.image = sourced(url("https://evil.example/b.png"), Origin::Feed);
+    assert_eq!(t.store.save_item(edited).unwrap(), Saved::Updated(id));
+    assert_eq!(t.beside(id), (None, Some(OF_PAGE)));
+}
+
+#[test]
+fn another_page_takes_the_old_picture_away_at_once() {
+    const PICTURE: &str = "https://news.example/a.png";
+    let with_image = |address: &str| Metadata {
+        image: sourced(url(address), Origin::Meta),
+        ..of_the_newspaper()
+    };
+    let t = TestStore::new();
+    let id = t.created(hostile(t.feed("evil")));
+    t.load_with(id, STORY, PAGE_TEXT, with_image(PICTURE));
+    t.has_picture(id, "page", OF_PAGE, PICTURE);
+    // The same picture again, so nothing has to be loaded.
+    t.load_with(id, STORY, "Corrected words.", with_image(PICTURE));
+    assert_eq!(t.beside(id), (None, Some(OF_PAGE)));
+    let other = "https://other.example/story";
+    t.load_with(
+        id,
+        other,
+        PAGE_TEXT,
+        with_image("https://other.example/a.png"),
+    );
+    assert_eq!(t.beside(id), NOBODYS);
+    t.has_picture(id, "page", OF_PAGE, PICTURE);
+    t.load_with(id, STORY, PAGE_TEXT, of_the_newspaper());
+    assert_eq!(t.beside(id), NOBODYS, "a page without a picture");
+}
+
+/// The page of what may be another story by now is not shown, so its picture is not either.
+#[test]
+fn a_page_that_is_outdated_shows_no_picture() {
+    let t = TestStore::new();
+    let news = t.feed("news");
+    let edition = |title: &str, link: &str, hour| {
+        let mut item = genuine(news);
+        item.metadata.published = edition(news, title, Some(link), hour).metadata.published;
+        named(item, "1", title)
+    };
+    let id = t.created(edition("The story", STORY, 0));
+    t.load_with(id, STORY, PAGE_TEXT, of_the_newspaper());
+    t.has_icon(news, ICON);
+    t.has_picture(id, "page", OF_PAGE, "https://news.example/a.png");
+    assert_eq!(t.beside(id), (Some(ICON), Some(OF_PAGE)));
+    let other = edition("Another title", STORY, 5);
+    assert_eq!(t.store.save_item(other).unwrap(), Saved::Updated(id));
+    assert_eq!(t.article(id).metadata.site_name, None);
+    assert_eq!(t.beside(id), (Some(ICON), None));
+}
+
+#[test]
+fn a_library_from_before_014_shows_no_wrong_icon_while_the_backlog_runs() {
+    let t = TestStore::new();
+    let (news, evil) = (t.feed("news"), t.feed("evil"));
+    let own = t.created(genuine(news));
+    let mut alone = hostile(evil);
+    alone.link = Some(url("https://news.example/alone"));
+    let alone = t.created(alone);
+    t.load_with(
+        alone,
+        "https://news.example/alone",
+        PAGE_TEXT,
+        of_the_newspaper(),
+    );
+    // In a group, whose member shows what the lead has.
+    let talk = t.feed("talk");
+    let member = t.created(entry(talk, "talk.example", STORY));
+    catch_up(&t.store, 100);
+    let before: Vec<_> = t.cards();
+    t.sql().execute_batch(BACK_TO_VERSION_13).unwrap();
+    let t = TestStore {
+        store: t.reopened(),
+        folder: t.folder.clone(),
+    };
+    for (feed, number) in [(news, 1), (evil, 9), (talk, 9)] {
+        t.has_icon(feed, number);
+    }
+    for id in [own, alone, member] {
+        t.has_both_pictures(id);
+    }
+    let marked = "SELECT count(*) FROM search_row WHERE outdated";
+    let marked = || -> u32 { t.sql().query_row(marked, [], |row| row.get(0)).unwrap() };
+    let allowed = [
+        (own, (Some(ICON), Some(OF_FEED))),
+        (alone, (None, Some(OF_PAGE))),
+    ];
+    for (id, _) in allowed {
+        assert_eq!(t.on_card(id), NOBODYS);
+    }
+    let mut steps = 0;
+    while t.store.catch_up(1).unwrap() {
+        steps += 1;
+        assert!(steps < 100, "it ends");
+        // Nothing else changed, so nothing is indexed again.
+        assert_eq!(marked(), 0);
+        for (id, expected) in allowed {
+            assert!([NOBODYS, expected].contains(&t.on_card(id)));
+        }
+    }
+    assert!(steps >= 2, "in small steps");
+    for (id, expected) in allowed {
+        assert_eq!(t.beside(id), expected);
+    }
+    let without = |mut card: ArticleSummary| {
+        (card.icon, card.thumbnail) = (None, None);
+        card
+    };
+    let after: Vec<_> = t.cards().into_iter().map(without).collect();
+    assert_eq!(after, before);
+}
+
+impl TestStore {
+    /// As after the feed failed for a month.
+    fn stop(&self, feed: Uuid) {
+        let sql = "INSERT INTO fetch_state (feed_id, failures, stopped_at) VALUES (?1, 40, ?2)
+            ON CONFLICT DO UPDATE SET stopped_at = excluded.stopped_at";
+        let now = format!("{:.9}", Timestamp::now());
+        self.sql().execute(sql, (feed.as_bytes(), now)).unwrap();
+    }
+
+    fn icon_of(&self, feed: Uuid) -> Option<u8> {
+        self.info(feed).icon.map(|file| file[0])
+    }
+}
+
+/// What the user saved is from the old owner of the address, and the icon there is now that of the new one.
+#[test]
+fn the_icon_of_a_new_owner_does_not_stand_beside_what_the_old_one_wrote() {
+    let t = TestStore::new();
+    let feed = t.feed("news");
+    let old = t.created(genuine(feed));
+    t.store.set_saved(old, true).unwrap();
+    t.has_icon(feed, ICON);
+    t.has_picture(old, "feed", OF_FEED, "https://news.example/a.png");
+    t.stop(feed);
+    assert_eq!((t.icon_of(feed), t.beside(old).0), (Some(ICON), Some(ICON)));
+    // The user follows the address again.
+    t.new_feed("news");
+    assert_eq!(t.icon_of(feed), None, "that of the old owner is gone");
+    t.has_icon(feed, 7);
+    let mut new = named(genuine(feed), "new", "Casino");
+    new.link = Some(url("https://news.example/casino"));
+    let new = t.created(new);
+    // The same story again: its words are refused.
+    t.store
+        .save_item(with_text(genuine(feed), "Buy now."))
+        .unwrap();
+    assert_eq!(t.text(old), "What happened.");
+    assert_eq!(t.icon_of(feed), Some(7));
+    assert_eq!(t.beside(new), (Some(7), None));
+    assert_eq!(
+        t.beside(old),
+        (None, Some(OF_FEED)),
+        "its picture was made before"
+    );
+}
+
+/// Without being saved, the article gets the words of the new owner, and no picture of the old one.
+#[test]
+fn a_new_owner_of_an_address_takes_no_picture_over() {
+    let t = TestStore::new();
+    let feed = t.feed("news");
+    let id = t.created(genuine(feed));
+    t.has_both_pictures(id);
+    t.stop(feed);
+    t.new_feed("news");
+    t.has_icon(feed, 7);
+    assert_eq!(t.beside(id).0, None);
+    let new = with_text(genuine(feed), "Buy now.");
+    assert_eq!(t.store.save_item(new).unwrap(), Saved::Updated(id));
+    assert_eq!(t.beside(id), (Some(7), None));
+}
+
+/// A redirect to another site is the same: its words come, and the picture of the first one goes.
+#[test]
+fn a_feed_that_moves_to_another_site_takes_no_picture_along() {
+    let t = TestStore::new();
+    let feed = t.feed("news");
+    let id = t.created(genuine(feed));
+    t.has_both_pictures(id);
+    let mut moved = with_text(genuine(feed), "Other words.");
+    moved.origin = Some(url("https://other.example/"));
+    t.store.save_item(moved).unwrap();
+    assert_eq!(t.text(id), "Other words.");
+    assert_eq!(t.beside(id), NOBODYS);
+}
+
+/// The feed that replaces another is a feed of its own.
+#[test]
+fn a_replacement_has_its_own_icon_and_the_old_articles_keep_theirs() {
+    let t = TestStore::new();
+    let old = t.feed("news");
+    let saved = t.created(genuine(old));
+    t.store.set_saved(saved, true).unwrap();
+    t.has_icon(old, ICON);
+    let new = t.new_feed("new");
+    t.store.remove_feed(old).unwrap();
+    assert_eq!(t.icon_of(new), None);
+    assert_eq!(t.beside(saved).0, Some(ICON));
+    t.has_icon(new, 7);
+    assert_eq!(t.beside(saved).0, Some(ICON));
+}
+
+#[test]
+fn a_feed_that_names_another_site_loses_its_icon() {
+    let t = TestStore::new();
+    let link = url("https://feeds.example/news");
+    let add = |site: &str| {
+        let site = Some(url(site));
+        t.store.add_feed(&link, "News", site.as_ref()).unwrap()
+    };
+    let feed = add("https://news.example/");
+    t.has_icon(feed, ICON);
+    add("https://news.example/");
+    assert_eq!(t.icon_of(feed), Some(ICON));
+    add("https://other.example/");
+    assert_eq!(t.icon_of(feed), None);
+}
+
+#[test]
+fn a_comment_has_the_icon_of_its_feed() {
+    let t = TestStore::new();
+    let talk = t.feed("talk");
+    let words = "We tried this for a year, and the harbour never closed on a single day of it.";
+    let id = t.created(with_text(entry(talk, "talk.example", STORY), words));
+    t.load_story(id);
+    let icon = || t.article(id).comment.unwrap().icon;
+    assert_eq!(icon(), None);
+    t.has_icon(talk, ICON);
+    assert_eq!(icon(), Some(file(ICON)));
+    assert_eq!(t.article(id).icon, None, "the newspaper has none");
+    t.change("UPDATE feed SET new_owner_at = '9999-01-01T00:00:00.000000000Z'");
+    assert_eq!(icon(), None);
+}
+
+#[test]
+fn without_pictures_in_lists_a_card_has_only_its_icon() {
+    let t = TestStore::new();
+    let news = t.feed("news");
+    let id = t.created(genuine(news));
+    t.has_icon(news, ICON);
+    t.has_both_pictures(id);
+    let mut settings = t.store.settings().unwrap();
+    assert!(settings.list_pictures);
+    settings.list_pictures = false;
+    t.store.save_settings(&settings).unwrap();
+    assert_eq!(t.beside(id), (Some(ICON), None));
+    settings.list_pictures = true;
+    t.store.save_settings(&settings).unwrap();
+    assert_eq!(t.beside(id), (Some(ICON), Some(OF_FEED)));
+}
+
+/// Otherwise a damaged name of a file would hide an article or a feed.
+#[test]
+fn a_damaged_name_of_a_picture_costs_only_the_picture() {
+    let t = TestStore::new();
+    let news = t.feed("news");
+    let id = t.created(genuine(news));
+    t.has_icon(news, ICON);
+    t.has_both_pictures(id);
+    t.change("UPDATE feed_icon SET file = x'00'");
+    t.change("UPDATE thumbnail SET file = x'00'");
+    assert_eq!(t.beside(id), NOBODYS);
+    assert_eq!(t.icon_of(news), None);
+}
+
+/// All lists have them, also that of a folder, which reads fewer columns.
+#[test]
+fn every_list_has_icons_and_pictures() {
+    let t = TestStore::new();
+    let news = t.feed("news");
+    let id = t.created(genuine(news));
+    t.store.set_saved(id, true).unwrap();
+    t.has_icon(news, ICON);
+    t.has_both_pictures(id);
+    let found = Query::parse("story").unwrap();
+    let lists = [
+        t.cards(),
+        t.home().rest.items,
+        t.store.saved(None).unwrap().items,
+        t.store.articles_in(ListId::Feed(news), None).unwrap().items,
+        t.store.search(&found, None).unwrap().items,
+    ];
+    for (n, list) in lists.iter().enumerate() {
+        assert_eq!(list.len(), 1, "{n}");
+        let expected = (Some(file(ICON)), Some(file(OF_FEED)));
+        assert_eq!((list[0].icon, list[0].thumbnail), expected, "{n}");
     }
 }

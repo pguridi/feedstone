@@ -588,3 +588,46 @@ test("a feed that is there already keeps its own choices when it replaces anothe
   const { feed, wasThere } = await api.replaceFeed(gone.id, gone.stopped!.replacement!.link);
   expect([feed.important, wasThere]).toEqual([false, true]);
 });
+
+const isFile = expect.stringMatching(/^[0-9a-f]{64}$/);
+
+/** All cards of Home, page after page. */
+async function allCards(api: ReturnType<typeof createSampleApi>) {
+  const { priority, rest, next } = await api.home(null);
+  const cards = [...priority, ...rest];
+  for (let cursor = next; cursor;) {
+    const page = await api.home(cursor);
+    cards.push(...page.rest);
+    cursor = page.next;
+  }
+  return cards;
+}
+
+test("one feed has no icon and one article has no picture", async () => {
+  const api = createSampleApi();
+  const feeds = await api.feeds();
+  const without = feeds.filter(({ icon }) => icon === null);
+  expect(without).toHaveLength(1);
+  const icons = feeds.flatMap(({ icon }) => icon ?? []);
+  for (const icon of icons) expect(icon).toEqual(isFile);
+  expect(new Set(icons).size).toBe(icons.length);
+  const cards = await allCards(api);
+  expect(cards).toHaveLength(sampleArticles.length);
+  expect(cards.filter(({ thumbnail }) => thumbnail === null)).toHaveLength(1);
+  for (const { thumbnail } of cards) if (thumbnail !== null) expect(thumbnail).toEqual(isFile);
+  // Everywhere the icon is that of the feed whose name stands beside it.
+  for (const { id, site, icon } of cards) {
+    expect(icon).toBe(feeds.find(({ title }) => title === site)!.icon);
+    const { comment, ...article } = await api.openArticle(id, false);
+    expect(article.icon).toBe(icon);
+    if (comment) expect(comment.icon).toBe(feeds.find(({ title }) => title === comment.feed)!.icon);
+  }
+});
+
+test("without pictures in lists the cards keep their icons", async () => {
+  const api = createSampleApi();
+  await api.saveSettings({ ...(await api.settings()), list_pictures: false });
+  const cards = await allCards(api);
+  expect(cards.every(({ thumbnail }) => thumbnail === null)).toBe(true);
+  expect(cards.some(({ icon }) => icon !== null)).toBe(true);
+});

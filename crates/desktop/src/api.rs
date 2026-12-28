@@ -75,6 +75,11 @@ pub struct Card {
     pub reason: Option<Reason>,
     /// The IDs of the feeds that have it.
     pub feeds: Vec<String>,
+    /// The icon of the feed whose words are shown, never beside the name of another site.
+    /// A file of 64 hex digits, whose address is `feedstone-image://localhost/small/<file>`. `null` for a letter.
+    pub icon: Option<String>,
+    /// The same for its picture. `null` when it has none, when it was not made yet, and when the user wants none.
+    pub thumbnail: Option<String>,
 }
 
 /// Why an article is in Priority.
@@ -117,6 +122,8 @@ pub struct ArticleView {
     pub blocks: Vec<Block>,
     /// What a feed says itself about this text of another site.
     pub comment: Option<Comment>,
+    /// As in `Card`.
+    pub icon: Option<String>,
     /// Each distinct address once, also those of the comment. The UI opens a link by its position here.
     pub links: Vec<String>,
     /// The same for images. The UI loads one by its position here.
@@ -171,6 +178,8 @@ pub struct Comment {
     pub language: Option<String>,
     #[serde(serialize_with = "without_sounds")]
     pub blocks: Vec<Block>,
+    /// That of the feed, as in `Card`.
+    pub icon: Option<String>,
 }
 
 /// What the reader lacks without the page of the article.
@@ -228,6 +237,8 @@ pub struct FeedInfo {
     pub last_error: Option<ErrorCode>,
     /// Set when it failed for so long that it is asked only once a month.
     pub stopped: Option<Stopped>,
+    /// As in `Card`.
+    pub icon: Option<String>,
 }
 
 /// What the user is told of a feed that stopped, and what they can do.

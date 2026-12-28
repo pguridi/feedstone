@@ -14,6 +14,7 @@ use url::{Host, Url};
 use uuid::Uuid;
 
 use super::address::is_followed;
+use super::pictures::site_changed;
 use super::stopped::note_new_owner;
 use super::{
     Id, Link, Store, StoreError, Time, collect_readable, is_spelling_of, not_found, or_missing,
@@ -24,6 +25,7 @@ use crate::extract::metadata::{
 };
 use crate::fetch::is_private_ip;
 use crate::opml::clean_name;
+use crate::pictures::FileKey;
 use crate::settings::{Interval, in_use};
 use crate::sources::looks_private;
 
@@ -86,6 +88,8 @@ pub struct FeedInfo {
     pub last_error: Option<FeedError>,
     /// `None` for one that works, or has not failed for long enough.
     pub stopped: Option<Stopped>,
+    /// `None` for a letter: it has none, or not yet.
+    pub icon: Option<FileKey>,
 }
 
 /// A feed that failed on so many days that it is asked only once a month.
@@ -174,26 +178,26 @@ impl Store {
         let site = site.and_then(|site| shown_site(site, url));
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let known: Option<Id> = tx
+        let site = site.as_ref().map(Url::as_str);
+        let known: Option<(Id, bool)> = tx
             .query_row(
-                "SELECT id FROM feed WHERE url = ?1",
-                [url.as_str()],
-                |row| row.get(0),
+                "SELECT id, site IS NOT ?2 FROM feed WHERE url = ?1",
+                params![url.as_str(), site],
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        let before = known.map(|feed| title_of(&tx, feed.0)).transpose()?;
+        let before = known.as_ref().map(|(feed, _)| title_of(&tx, feed.0));
+        let before = before.transpose()?;
         let feed: Id = tx.query_row(
             "INSERT INTO feed (id, url, title, site) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (url) DO UPDATE SET title = excluded.title, site = excluded.site
              RETURNING id",
-            params![
-                Id(Uuid::now_v7()),
-                url.as_str(),
-                title,
-                site.as_ref().map(Url::as_str)
-            ],
+            params![Id(Uuid::now_v7()), url.as_str(), title, site],
             |row| row.get(0),
         )?;
+        if known.is_some_and(|(_, has_moved)| has_moved) {
+            site_changed(&tx, feed.0)?;
+        }
         start_subscription(&tx, feed.0)?;
         // Otherwise all its articles would be indexed again for nothing.
         if before.is_some() && before != Some(title_of(&tx, feed.0)?) {
@@ -216,6 +220,7 @@ impl Store {
             params![Id(id), title, site.as_ref().map(Url::as_str)],
         )?;
         if filled > 0 {
+            site_changed(&tx, id)?;
             search::renamed(&tx, id)?;
         }
         tx.commit()?;
@@ -377,10 +382,11 @@ impl Store {
         let allowed = allowed_hosts(&conn)?;
         let mut statement = conn.prepare_cached(
             "SELECT feed.id, url, title, site, no_pages, important, private, full_page, name,
-                 check_interval, interval_s, paused_until, last_error, stopped_at, failing_since
+                 check_interval, interval_s, paused_until, last_error, stopped_at, failing_since, file
              FROM feed
              JOIN subscription ON subscription.feed_id = feed.id
              LEFT JOIN fetch_state ON fetch_state.feed_id = feed.id
+             LEFT JOIN feed_icon ON feed_icon.feed_id = feed.id
              WHERE deleted_at IS NULL
              ORDER BY feed.id",
         )?;
@@ -405,6 +411,7 @@ impl Store {
                 paused_until: time(row, "paused_until")?,
                 last_error: row.get("last_error")?,
                 stopped: stopped(row)?,
+                icon: or_missing(row, "file")?,
                 feed,
             })
         })?;

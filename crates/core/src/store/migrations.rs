@@ -26,6 +26,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("sql/011_audio.sql"),
     include_str!("sql/012_stopped.sql"),
     include_str!("sql/013_versions.sql"),
+    include_str!("sql/014_pictures.sql"),
 ];
 
 /// How many backups are kept.
@@ -208,7 +209,7 @@ mod tests {
     /// migration, and write a new one. A new migration adds its own line.
     #[test]
     fn a_released_migration_never_changes() {
-        let released: [u64; 13] = [
+        let released: [u64; 14] = [
             0x68f0_de12_69c5_940e,
             0x8818_3723_8495_ef9f,
             0x3013_80b5_d12a_35c8,
@@ -222,6 +223,7 @@ mod tests {
             0x1e8c_35a7_e470_ebd4,
             0x6def_ab77_dcc3_091c,
             0x1623075f7aab9246,
+            0x55793afe43878a63,
         ];
         let hashes: Vec<_> = MIGRATIONS.iter().map(|sql| fingerprint(sql)).collect();
         assert_eq!(hashes, released);
@@ -321,8 +323,9 @@ mod tests {
             assert!(Store::open_with(&old.path, &migrations).is_err());
             assert_eq!((version(&conn).unwrap(), columns()), (11, before));
         }
-        let store = Store::open(&old.path).unwrap();
+        drop(Store::open_with(&old.path, &MIGRATIONS[..12]).unwrap());
         assert_eq!(columns(), before + 5);
+        let store = Store::open(&old.path).unwrap();
         let state = store.fetch_state(old.feed).unwrap();
         assert_eq!((state.failures, state.stopped_at), (40, None));
     }
@@ -359,6 +362,131 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(found, (seen.into(), seen.into(), false, 0), "{version}");
+        }
+    }
+
+    /// What a library of version 13 has that this migration reads or changes.
+    const BEFORE_PICTURES: &str = "
+        PRAGMA foreign_keys = OFF;
+        INSERT INTO article (id, first_seen, sort_date, title, site_name)
+            VALUES (x'01', '', '', 'One', 'A'), (x'02', '', '', 'Two', 'A');
+        INSERT INTO article_content (article_id, source, feed_version, metadata, block_format, blocks, text)
+            VALUES (x'01', 'feed', 0, '{}', 1, '[]', ''), (x'02', 'feed', 0, '{}', 1, '[]', '');
+        INSERT INTO item (feed_id, item_key, article_id, fingerprint)
+            SELECT id, 'one', x'01', 0 FROM feed;
+        INSERT INTO fetch_state (feed_id, etag, last_modified, failures) SELECT id, 'e', 'm', 3 FROM feed;";
+
+    /// All that the file says about its tables, and how much is in them.
+    fn state_of(conn: &Connection) -> (usize, String, u32, u32) {
+        let count = |sql: &str| conn.query_row(sql, [], |row| row.get(0)).unwrap();
+        let schema = "SELECT group_concat(sql, ';') FROM sqlite_schema";
+        let schema = conn.query_row(schema, [], |row| row.get(0)).unwrap();
+        let asked = "SELECT count(*) FROM fetch_state WHERE etag = 'e' AND last_modified = 'm'";
+        let articles = "SELECT count(*) FROM article";
+        (
+            version(conn).unwrap(),
+            schema,
+            count(articles),
+            count(asked),
+        )
+    }
+
+    /// Whichever statement it comes in, and also when the disk is full there.
+    #[test]
+    fn a_migration_to_014_that_ends_early_leaves_the_library_as_it_was() {
+        let old = Old::new();
+        drop(Store::open_with(&old.path, &MIGRATIONS[..13]).unwrap());
+        let conn = Connection::open(&old.path).unwrap();
+        conn.execute_batch(BEFORE_PICTURES).unwrap();
+        let before = state_of(&conn);
+        assert_eq!((before.0, before.2, before.3), (13, 2, 1));
+        let sql = MIGRATIONS[13];
+        let mut ends = vec![];
+        for begun in "CREATE ALTER DROP UPDATE ".split_inclusive(' ') {
+            let lines = sql.match_indices(begun);
+            ends.extend(lines.map(|(start, begun)| format!("{} ", &sql[..start + begun.len()])));
+        }
+        assert!(ends.len() >= 11, "{}", ends.len());
+        // The file may not grow by a single page.
+        let full_disk = "PRAGMA max_page_count = 1;";
+        ends.push([full_disk, sql].concat());
+        for end in &ends {
+            let mut migrations = MIGRATIONS[..13].to_vec();
+            migrations.push(end);
+            let result = Store::open_with(&old.path, &migrations);
+            assert!(result.is_err(), "{:.60} … {}", end, end.len());
+            assert_eq!(state_of(&conn), before);
+        }
+        let store = Store::open(&old.path).unwrap();
+        let state = store.fetch_state(old.feed).unwrap();
+        assert_eq!(
+            (state.etag, state.last_modified, state.failures),
+            (None, None, 3)
+        );
+    }
+
+    /// With an article and a feed from each version that people have: nobody's picture stands anywhere yet.
+    #[test]
+    fn an_old_database_gets_pictures() {
+        for version in 1..14 {
+            let old = Old::new();
+            drop(Store::open_with(&old.path, &MIGRATIONS[..version]).unwrap());
+            let conn = Connection::open(&old.path).unwrap();
+            conn.execute_batch(
+                "INSERT INTO article (id, first_seen, sort_date) VALUES (x'01', '', '');
+                 INSERT INTO item (feed_id, item_key, article_id, fingerprint)
+                     SELECT id, 'one', x'01', 0 FROM feed;
+                 INSERT INTO fetch_state (feed_id, etag, failures) SELECT id, 'e', 3 FROM feed;",
+            )
+            .unwrap();
+            drop(conn);
+            let store = Store::open(&old.path).unwrap();
+            let conn = store.conn();
+            let found: (Option<String>, u32, u32) = conn
+                .query_row(
+                    "SELECT etag, failures, (SELECT count(*) FROM feed_icon) FROM fetch_state",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(found, (None, 3, 0), "{version}");
+            let nobodys = "SELECT icon IS NULL AND thumbnail IS NULL FROM article_card";
+            assert!(
+                conn.query_row(nobodys, [], |row| row.get::<_, bool>(0))
+                    .unwrap()
+            );
+        }
+    }
+
+    /// It would never open again.
+    #[test]
+    fn a_damaged_library_gets_pictures_too() {
+        let damages = "UPDATE article SET shown_id = x'09', lead_id = x'08' WHERE id = x'02';
+             UPDATE article SET id = x'' WHERE id = x'02';
+             UPDATE item SET article_id = x'09', feed_id = x'09';
+             UPDATE fetch_state SET feed_id = x'09', etag = '';
+             UPDATE article_content SET metadata = 'junk', blocks = 'junk';
+             DELETE FROM article_content;
+             DELETE FROM feed";
+        for damage in damages.split(";\n") {
+            let old = Old::new();
+            drop(Store::open_with(&old.path, &MIGRATIONS[..13]).unwrap());
+            let conn = Connection::open(&old.path).unwrap();
+            conn.execute_batch(BEFORE_PICTURES).unwrap();
+            conn.execute_batch(damage).unwrap();
+            drop(conn);
+            let store = Store::open(&old.path).unwrap_or_else(|error| panic!("{damage}: {error}"));
+            let mut calls = 0;
+            while store
+                .catch_up(1)
+                .unwrap_or_else(|error| panic!("{damage}: {error}"))
+            {
+                calls += 1;
+                assert!(calls < 100, "{damage}: it ends");
+            }
+            store
+                .latest(10)
+                .unwrap_or_else(|error| panic!("{damage}: {error}"));
         }
     }
 

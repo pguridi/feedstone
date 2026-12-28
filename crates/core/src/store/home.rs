@@ -449,7 +449,7 @@ mod tests {
         list("list of 50 feeds", 745_000, some);
         list("list of all feeds", 790_000, all);
         measure("unread", 2_350_000, &|| drop(store.unread().unwrap()));
-        measure("feeds", 33_000, &|| drop(store.feed_infos().unwrap()));
+        measure("feeds", 46_000, &|| drop(store.feed_infos().unwrap()));
         measure("settings", 1_000, &|| {
             let changed = Settings {
                 interval: Interval::H24,

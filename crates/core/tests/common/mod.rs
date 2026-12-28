@@ -140,10 +140,10 @@ impl TestStore {
 /// Makes the articles of `copy` from the first one, whose name they replace wherever it stands. The
 /// index has not read them yet, and what tells whether the feed changed them is still that of the first.
 const COPY: &str = "
-    INSERT INTO article (id, first_seen, sort_date, title, site_name, page_key)
+    INSERT INTO article (id, first_seen, sort_date, title, site_name, page_key, pictures_of)
         SELECT copy.id, first_seen,
             strftime('%Y-%m-%dT%H:%M:%S.000000000Z', sort_date, minutes || ' minutes'),
-            replace(title, old, name), site_name, replace(page_key, old, name)
+            replace(title, old, name), site_name, replace(page_key, old, name), pictures_of
         FROM copy JOIN article ON article.id = first;
     INSERT INTO article_content (article_id, source, feed_version, metadata, block_format, blocks,
             text, is_excerpt, entry, lacks_pictures, origin)
@@ -181,10 +181,31 @@ pub fn days_ago(days: i64) -> Timestamp {
     Timestamp::now() - SignedDuration::from_hours(24 * days)
 }
 
-/// Takes back migration 13.
-macro_rules! take_back_13 {
+/// Takes back migration 14. The view is only there to be dropped again.
+macro_rules! take_back_14 {
     () => {
         "
+    DROP VIEW article_card;
+    DROP VIEW entry_icon;
+    DROP TABLE feed_icon;
+    DROP TABLE thumbnail;
+    DROP TABLE picture_request;
+    DROP INDEX article_without_pictures_of;
+    ALTER TABLE article DROP COLUMN pictures_of;
+    ALTER TABLE fetch_state DROP COLUMN no_page_pictures_until;
+    CREATE VIEW article_card AS SELECT id FROM article;"
+    };
+}
+
+#[allow(dead_code, reason = "not every test uses it")]
+pub const BACK_TO_VERSION_13: &str = concat!(take_back_14!(), "PRAGMA user_version = 13;");
+
+/// Takes back migrations 13 and later.
+macro_rules! take_back_13_and_later {
+    () => {
+        concat!(
+            take_back_14!(),
+            "
     DROP TABLE article_content_state;
     DROP TABLE article_version_state;
     DROP TABLE article_version;
@@ -196,17 +217,19 @@ macro_rules! take_back_13 {
     ALTER TABLE article_content DROP COLUMN is_covered;
     ALTER TABLE feed DROP COLUMN new_owner_at;
     ALTER TABLE article_content DROP COLUMN text_of;"
+        )
     };
 }
 
 #[allow(dead_code, reason = "not every test uses it")]
-pub const BACK_TO_VERSION_12: &str = concat!(take_back_13!(), "PRAGMA user_version = 12;");
+pub const BACK_TO_VERSION_12: &str =
+    concat!(take_back_13_and_later!(), "PRAGMA user_version = 12;");
 
 /// Takes back migrations 12 and later.
 macro_rules! take_back_12_and_later {
     () => {
         concat!(
-            take_back_13!(),
+            take_back_13_and_later!(),
             "
     ALTER TABLE fetch_state DROP COLUMN failing_since;
     ALTER TABLE fetch_state DROP COLUMN failing_days;

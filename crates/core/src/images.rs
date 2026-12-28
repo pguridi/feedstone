@@ -15,6 +15,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::fetch::{FetchError, Fetcher, Request};
+use crate::pictures::file_name;
 use crate::store::{Store, StoreError};
 
 const MAX_BYTES: usize = 10_000_000;
@@ -151,7 +152,7 @@ impl Images {
             .store
             .expire_images(now - KEPT_FOR)?
             .into_iter()
-            .map(file_name)
+            .map(|key| file_name(&key))
             .collect();
         let files = match fs::read_dir(&self.folder) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -178,7 +179,7 @@ impl Images {
     }
 
     fn path(&self, key: ImageKey) -> PathBuf {
-        self.folder.join(file_name(key))
+        self.folder.join(file_name(&key))
     }
 
     fn loading(&self) -> std::sync::MutexGuard<'_, HashMap<ImageKey, Loading>> {
@@ -193,10 +194,6 @@ async fn blocking<T: Send + 'static>(
     tokio::task::spawn_blocking(work)
         .await
         .unwrap_or(Err(ImageError::Storage))
-}
-
-fn file_name(key: ImageKey) -> String {
-    key.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn is_ours(name: &str) -> bool {

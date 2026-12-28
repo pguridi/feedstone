@@ -112,7 +112,7 @@ impl Store {
     }
 
     /// Does a part of the work that waits: merges up to `limit` articles that an older version of the
-    /// app left, or indexes some that are new in a group, or whose feed got another name, when all are
+    /// app left, works out whose pictures so many may show, or indexes some that are new in a group, or whose feed got another name, when all are
     /// merged. True while work is left. To be called at the start, after each refresh, after a feed was
     /// added, renamed or moved to another address, and now and then, because a search or a save that
     /// finds the index damaged leaves all of it to this. A step also ends after `MAX_STEP`, with at

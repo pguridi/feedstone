@@ -297,7 +297,8 @@ fn cards_of(conn: &Connection, found: &[Cursor]) -> rusqlite::Result<(Vec<Articl
     let ids = found.iter().map(|place| place.id.simple().to_string());
     cards(
         conn,
-        "SELECT id, title, site, author, sort_date, read, saved, done FROM article_card
+        "SELECT id, title, site, author, sort_date, read, saved, done, icon, thumbnail
+         FROM article_card
          WHERE id IN (SELECT unhex(value) FROM json_each(?1))
          ORDER BY sort_date DESC, id DESC",
         [Json(ids.collect::<Vec<_>>())],

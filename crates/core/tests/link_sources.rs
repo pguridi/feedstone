@@ -3,7 +3,8 @@
 use feedstone_core::blocks::{BlockKind, plain_text};
 use feedstone_core::fetch::Response;
 use feedstone_core::sources::{
-    Bluesky, GitHub, Mastodon, Medium, ParsedFeed, Resolution, Source, Sources, Substack,
+    ApplePodcasts, Bluesky, GitHub, Mastodon, Medium, ParsedFeed, Resolution, Source, Sources,
+    Substack,
 };
 use url::Url;
 
@@ -802,4 +803,25 @@ fn a_medium_story_for_members_is_an_excerpt() {
         </div>]]></description><guid isPermaLink="false">https://medium.com/p/1a2b</guid></item>"#);
     let feed = parse_from(&Medium, "https://medium.com/feed/tag/rust", &body);
     assert!(feed.items[0].is_excerpt);
+}
+
+/// On these the icon of the site is that of the service, and not that of who writes there.
+#[test]
+fn many_people_share_the_hosts_of_a_service() {
+    let sources = Sources::built_in();
+    for (feed, is_shared) in [
+        ("https://ana.substack.com/feed", true),
+        ("https://medium.com/feed/@ana", true),
+        ("https://ana.medium.com/feed", true),
+        ("https://social.example/@ana.rss", true),
+        ("https://bsky.app/profile/ana.example/rss", true),
+        ("https://github.com/ana/tool/releases.atom", false),
+        ("https://rss.arxiv.org/rss/cs.AI", false),
+        ("https://news.ycombinator.com/rss", false),
+        ("https://hnrss.org/frontpage", false),
+        ("https://site.example/feed", false),
+    ] {
+        assert_eq!(sources.of(&url(feed)).is_shared(), is_shared, "{feed}");
+    }
+    assert!(!ApplePodcasts.is_shared());
 }

@@ -10,6 +10,7 @@ use super::articles::title_key;
 use super::feeds::{
     Failing, FetchState, address, allowed_hosts, fetch_state, is_at_home, set_fetch_state,
 };
+use super::pictures::forget_icon;
 use super::{Id, Store, StoreError, Time, normalize_link};
 use crate::extract::metadata::{is_home, without_login};
 
@@ -167,6 +168,7 @@ impl Store {
 
 /// `Store::note_new_owner` for code that has the connection already.
 pub(super) fn note_new_owner(conn: &Connection, feed: Uuid) -> rusqlite::Result<usize> {
+    forget_icon(conn, feed)?;
     conn.prepare_cached("UPDATE feed SET new_owner_at = ?2 WHERE id = ?1")?
         .execute(params![Id(feed), Time(Timestamp::now())])
 }
