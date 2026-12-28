@@ -6,9 +6,10 @@ export type Shortcut = string;
 /** The way to write a shortcut on this platform. */
 export function shortcutLabel(shortcut: Shortcut): string {
   const mac = isMac();
-  const names: Record<string, string> = mac
-    ? { mod: "⌘", enter: "↵", escape: "Esc" }
-    : { mod: "Ctrl", enter: "Enter", escape: "Esc" };
+  const names: Record<string, string> = {
+    escape: "Esc", arrowup: "↑", arrowdown: "↓",
+    ...(mac ? { mod: "⌘", alt: "⌥", enter: "↵" } : { mod: "Ctrl", alt: "Alt", enter: "Enter" }),
+  };
   return shortcut
     .split("+")
     .map((part) => names[part] ?? part.toUpperCase())

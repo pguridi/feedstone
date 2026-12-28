@@ -5,10 +5,13 @@ import type { Commands } from "../commands/commands";
 import { shortcutLabel } from "../keyboard/shortcuts";
 import { MENU_KEY } from "../keyboard/useShortcuts";
 import { useUpdates } from "../updates/useUpdates";
-import type { ListId } from "../api";
+import { SCROLLER, Tree, type TreeSource } from "../folders/Tree";
+import { useIsWide } from "../hooks/useIsWide";
 import { type OpenList, type Screen, screenNames } from "./screens";
 
-const screens = Object.keys(screenNames) as Screen[];
+/** What stands above the folders and feeds, and what stands below them. */
+const above: Screen[] = ["home", "saved", "search"];
+const below: Screen[] = ["feeds", "settings"];
 
 function Item({ icon: Icon, name, hint, isCurrent, onClick }: {
   icon: LucideIcon;
@@ -24,7 +27,7 @@ function Item({ icon: Icon, name, hint, isCurrent, onClick }: {
       aria-current={isCurrent ? "page" : undefined}
       onClick={onClick}
       className={cn(
-        "flex h-8 w-full cursor-default items-center gap-2.5 rounded-md px-2 text-start max-[1000px]:justify-center",
+        "flex h-8 w-full shrink-0 cursor-default items-center gap-2.5 rounded-md px-2 text-start max-[1000px]:justify-center",
         isCurrent ? "bg-foreground/9 font-semibold" : "hover:bg-foreground/7",
       )}
     >
@@ -35,33 +38,43 @@ function Item({ icon: Icon, name, hint, isCurrent, onClick }: {
   );
 }
 
-/** Moves between the screens. In a narrow window only the icons stay. */
-export function Sidebar({ screen, commands, onOpenMenu }: {
+/**
+ * Moves between the screens, the folders and the feeds. Only those scroll, so the rest is always in
+ * view. In a narrow window only the icons stay, and the Feeds screen has the tree.
+ */
+export function Sidebar({ screen, commands, tree, onOpenMenu }: {
   screen: Screen | OpenList;
   commands: Commands;
-  /** Shows the list of a folder or feed. For the tree. */
-  openList: (list: ListId, name: string) => void;
+  tree: TreeSource;
   onOpenMenu: () => void;
 }) {
   const { t } = useTranslation();
   const { info, progress, restart } = useUpdates();
   // Settings says why it failed.
   const restartOrExplain = () => void restart().then(commands.settings.run);
+  const hasTree = useIsWide() && Boolean(tree.feeds.feeds?.length) && (tree.folders.tree !== null || tree.folders.failed);
+  const item = (id: Screen) => (
+    <Item
+      key={id}
+      icon={commands[id].icon}
+      name={t(screenNames[id])}
+      isCurrent={screen === id}
+      onClick={commands[id].run}
+    />
+  );
   return (
     <nav
       aria-label={t("home.navigation")}
       className="flex w-52 shrink-0 flex-col gap-0.5 overflow-auto bg-sidebar px-2.5 py-3.5 text-[13px] max-[1000px]:w-13"
     >
-      {screens.map((id) => (
-        <Item
-          key={id}
-          icon={commands[id].icon}
-          name={t(screenNames[id])}
-          isCurrent={screen === id}
-          onClick={commands[id].run}
-        />
-      ))}
-      <span className="flex-1" />
+      {above.map(item)}
+      {hasTree && (
+        <div {...{ [SCROLLER]: "" }} className="-me-2 my-2 min-h-14 flex-1 overflow-auto pe-2">
+          <Tree source={tree} list={typeof screen === "object" ? screen.list : null} aria-label={t("folders.tree")} />
+        </div>
+      )}
+      {below.map(item)}
+      {!hasTree && <span className="flex-1" />}
       {info?.ready && progress.is !== "restarting" && (
         <Item icon={RotateCwIcon} name={t("updates.restart")} onClick={restartOrExplain} />
       )}

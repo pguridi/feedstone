@@ -3,7 +3,7 @@ import { describe, expect, test, vi } from "vitest";
 import type { FeedInfo, Unread } from "../api";
 import { errorCodes as codes } from "../api/errors";
 import { createSampleApi } from "../api/sample";
-import { feed, goFeeds, goHome, goSaved, later, rows, setUpBrowser, showMain } from "../home/testing";
+import { feed, goFeeds, goHome, goSaved, later, rows, setUpBrowser, setWide, showMain, title } from "../home/testing";
 import i18n from "../i18n";
 import en from "../locales/en.json";
 import { feedRow as row, field, languages, news, showFeeds } from "./testing";
@@ -213,7 +213,8 @@ test("a feed can be removed, and the message brings it back as it was", async ()
   expect(screen.queryByText("Query Plan")).toBeNull();
   expect((await api.feeds()).map(({ id }) => id)).not.toContain("query");
   // The focus stays in the list.
-  expect(document.activeElement).toHaveAccessibleName(/^Remove /);
+  expect(document.activeElement).toHaveAttribute("role", "treeitem");
+  expect(document.activeElement).toHaveTextContent("Lowlevel Notes");
   await user.click(await screen.findByRole("button", { name: "Undo" }));
   expect(within(await row("Query Plan")).getByRole("button", { name: /^Unmark / })).toBeVisible();
   expect(await api.feeds()).toEqual(before);
@@ -225,13 +226,14 @@ test("the message names the removed feed", async () => {
   expect(await screen.findByText("Query Plan was removed. Your saved articles stay.")).toBeVisible();
 });
 
-test("a key that is still held does not remove the next feed too", async () => {
-  await showFeeds();
-  const button = await screen.findByRole("button", { name: "Remove Query Plan" });
-  // Not prevented means that the browser clicks the button.
-  expect(fireEvent.keyDown(button, { key: "Enter", repeat: true })).toBe(false);
-  expect(fireEvent.keyDown(button, { key: "Enter" })).toBe(true);
-  expect(fireEvent.keyDown(button, { key: "Tab", repeat: true })).toBe(true);
+test("a key that is still held does nothing to the next feed", async () => {
+  const { user } = await showFeeds();
+  await user.click(await screen.findByRole("button", { name: "Remove Query Plan" }));
+  const next = await row("Lowlevel Notes");
+  expect(next).toHaveFocus();
+  expect(fireEvent.keyDown(next, { key: "Enter", repeat: true })).toBe(false);
+  expect(next).toBeVisible();
+  expect(title()).toHaveTextContent("Feeds");
 });
 
 test("after removing the last feed, the focus goes to the field", async () => {
@@ -345,7 +347,8 @@ test("after a change that fails, the list shows what is stored now", async () =>
 });
 
 test("Z undoes the last change, whether it was to a feed or an article", async () => {
-  const { api, user } = showMain();
+  const { api, user } = showMain({ folders: async () => [] });
+  setWide(false);
   await screen.findAllByRole("listitem");
   await user.keyboard("e");
   await user.click(goFeeds());
@@ -396,11 +399,11 @@ test("feeds that fail to load can be tried again", async () => {
   expect(await row("Query Plan")).toBeVisible();
 });
 
-test("feeds are sorted by name, without regard to case and accents", async () => {
+test("feeds stand in the order of the store", async () => {
   await showFeeds({ feeds: async () => ["Zeta", "ábaco", "beta"].map((title) => feed({ id: title, title })) });
   await screen.findByText("Zeta");
-  const titles = rows().map((item) => item.textContent);
-  expect(titles.map((text) => text!.slice(0, 4))).toEqual(["ábac", "beta", "Zeta"]);
+  const titles = screen.getAllByRole("treeitem").map((item) => item.textContent);
+  expect(titles.map((text) => text.slice(0, 4))).toEqual(["Zeta", "ábac", "beta"]);
 });
 
 test("hostile names and sites are ordinary text, and only the real domain shows", async () => {
@@ -413,7 +416,7 @@ test("hostile names and sites are ordinary text, and only the real domain shows"
     expect(side).toHaveAttribute("dir", "auto");
     // WebKit keeps the side of the parent without it.
     expect(side).toHaveClass("text-start");
-    expect(side.contains((await row(title)).querySelector("p + p"))).toBe(true);
+    expect(side.contains((await row(title)).querySelector("p + div p"))).toBe(true);
     expect(screen.getByRole("button", { name: `Remove ${title}` })).toBeInTheDocument();
   }
   expect(await row(titles[0]!)).not.toHaveTextContent("javascript");
@@ -456,19 +459,20 @@ test("a change to one feed does not render the others again", async () => {
   const { user } = await showFeeds();
   const mark = within(await row("Desk Software")).getByRole("button", { name: /important/ });
   // Each row asks for the name of its feed once more when it renders.
+  // The row that was clicked becomes the stop for Tab, so the first one renders too.
   const texts = vi.spyOn(i18n.services.interpolator, "interpolate");
   await user.click(mark);
   await waitFor(() => expect(mark).toHaveAccessibleName(/^Unmark/));
   await user.type(field(), "new.example");
   const asked = texts.mock.calls.map(([, data]) => (data as { title?: string }).title);
   expect(asked).toContain("Desk Software");
-  expect(asked).not.toContain("Query Plan");
+  expect(asked).not.toContain("El Faro Técnico");
 });
 
 test("a private feed says so in its row", async () => {
   await showFeeds({ feeds: async () => [feed({ title: "Mine", private: true }), feed({ id: "g", title: "Open" })] });
-  expect((await screen.findByText("Mine")).closest("li")).toHaveTextContent("Private feed");
-  expect(screen.getByText("Open").closest("li")).not.toHaveTextContent("Private feed");
+  expect((await screen.findByText("Mine")).closest("[role=treeitem]")).toHaveTextContent("Private feed");
+  expect(screen.getByText("Open").closest("[role=treeitem]")).not.toHaveTextContent("Private feed");
 });
 
 test("the number of unread articles is written as in the language", async () => {

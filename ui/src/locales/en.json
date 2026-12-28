@@ -218,6 +218,7 @@
     "unmark_important": "Unmark {{title}} as important",
     "remove_named": "Remove {{title}}",
     "removed": "{{title}} was removed. Your saved articles stay.",
+    "removed_everywhere": "{{title}} was removed from all its folders. Your saved articles stay.",
     "loading": "Loading your feeds",
     "load_failed": "Your feeds could not be loaded. Try again, or quit feedstone and open it again.",
     "blocked": "This address is on your own computer or network. feedstone opens it only if you allow it, and only for this feed.",
@@ -241,7 +242,9 @@
       "private_text": "Its address stays out of the files that you export, unless you include it.",
       "interval": "How often to check",
       "as_app": "As in the app",
-      "as_app_now": "As in the app ({{every}})"
+      "as_app_now": "As in the app ({{every}})",
+      "important": "Important feed",
+      "remove": "Remove feed"
     },
     "rename": {
       "title": "Rename feed",
@@ -313,6 +316,26 @@
       "not_opml": "This file is not a list of feeds. Export your feeds from the other app as OPML, then choose that file.",
       "not_allowed": "This change is not possible, so everything stays as it was.",
       "unknown": "The last check failed for an unexpected reason. feedstone keeps trying."
+    }
+  },
+  "folders": {
+    "tree": "Folders and feeds",
+    "untitled": "Untitled",
+    "new": "New folder",
+    "new_inside": "New folder inside…",
+    "create": "Create",
+    "rename": "Rename folder",
+    "remove": "Remove folder",
+    "removed": "{{name}} was removed. Its feeds stay.",
+    "move_up": "Move up",
+    "move_down": "Move down",
+    "move_to": "Move to…",
+    "remove_place": "Remove from this folder",
+    "move": {
+      "title": "Move {{title}} to",
+      "placeholder": "Find a folder",
+      "empty": "No matching folders",
+      "top": "Top level"
     }
   },
   "starter": {

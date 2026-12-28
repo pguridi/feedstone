@@ -7,9 +7,7 @@ import {
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { shortcutLabel } from "../keyboard/shortcuts";
 import type { Command, Commands } from "./commands";
-
-/** Without accents, so that "inicio" finds "Início". */
-const plain = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "");
+import { plain } from "./plain";
 
 /** Every action by name. */
 export function CommandMenu({ commands, open, onOpenChange }: {

@@ -5,7 +5,7 @@ import { App } from "../App";
 import type { Api, FeedInfo } from "../api";
 import { ApiContext } from "../api/context";
 import { createSampleApi } from "../api/sample";
-import { feed, later, setUpBrowser } from "../home/testing";
+import { feed, later, setUpBrowser, setWide } from "../home/testing";
 import i18n from "../i18n";
 import en from "../locales/en.json";
 import { feedRow, languages, options, showFeeds } from "./testing";
@@ -18,7 +18,7 @@ async function openMenu(title: string, ...args: Parameters<typeof showFeeds>) {
   const shown = await showFeeds(...args);
   const trigger = await options(title);
   await shown.user.click(trigger);
-  return { ...shown, trigger };
+  return { ...shown, row: trigger.closest("[role=treeitem]") };
 }
 
 const item = (name: string) => screen.getByRole("menuitem", { name });
@@ -30,7 +30,7 @@ describe("the name", () => {
   test("is asked for in a dialog, and shows at once", async () => {
     const answer = later<void>();
     const renameFeed = vi.fn(() => answer.promise);
-    const { user, trigger } = await openMenu("Query Plan", { renameFeed });
+    const { user, row } = await openMenu("Query Plan", { renameFeed });
     await user.click(item(menu.rename));
     const dialog = within(await screen.findByRole("dialog", { name: rename.title }));
     const field = dialog.getByRole("textbox", { name: rename.name });
@@ -41,7 +41,7 @@ describe("the name", () => {
     expect(renameFeed).toHaveBeenCalledExactlyOnceWith("query", "Plans");
     expect(await feedRow("Plans")).toBeVisible();
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(trigger).toHaveFocus();
+    await waitFor(() => expect(row).toHaveFocus());
     await act(async () => answer.resolve());
   });
 
@@ -80,14 +80,14 @@ describe("the name", () => {
 
   test("stays when the dialog is cancelled", async () => {
     const renameFeed = vi.fn(async () => {});
-    const { user, trigger } = await openMenu("Query Plan", { renameFeed });
+    const { user, row } = await openMenu("Query Plan", { renameFeed });
     await user.click(item(menu.rename));
     await screen.findByRole("dialog");
     await user.keyboard("Other{Escape}");
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(await feedRow("Query Plan")).toBeVisible();
     expect(renameFeed).not.toHaveBeenCalled();
-    expect(trigger).toHaveFocus();
+    await waitFor(() => expect(row).toHaveFocus());
   });
 });
 
@@ -242,7 +242,8 @@ test.each(languages)("in %s, every action has its text", async (language, texts)
 });
 
 test("the interval of the app is named beside its choice", async () => {
-  const base = createSampleApi();
+  setWide(false);
+  const base = { ...createSampleApi(), folders: async () => [] };
   await base.saveSettings({ ...(await base.settings()), interval: "h3", language: "en" });
   render(<ApiContext value={base}><App /></ApiContext>);
   await userEvent.click(await screen.findByRole("button", { name: "Feeds" }));

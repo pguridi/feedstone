@@ -24,6 +24,8 @@ export type ListData = Pick<
   failure: ErrorCode | null;
   /** What Priority says when it has no articles. */
   priorityNote: "no_important_feeds" | "caught_up";
+  /** What `CheckProgress` counts to above this list. Null for all but Home. */
+  checkTotal: number | null;
   /** The field above the results. Null for the other lists. */
   search: (Pick<Search, "text" | "type" | "submit"> & Pick<Articles, "isSearching" | "isIndexing" | "hasNext"> & {
     /** How many articles are there for what is typed. Null until that is known. */
@@ -59,6 +61,7 @@ export function useListData(
   name: string | null,
   { feeds, failed: haveFeedsFailed }: Pick<Feeds, "feeds" | "failed">,
   inFolders: FeedsInFolders | null,
+  checkTotal: number,
 ): ListData {
   const {
     view, key, priority, rest, canShowMore, hasNext, more, loadMore, reload, isSearching, isIndexing,
@@ -91,6 +94,7 @@ export function useListData(
     empty: isEmpty ? whyEmpty(view, feeds, inFolders, query, failure) : null,
     failure,
     priorityNote: feeds && !feeds.some(({ important }) => important) ? "no_important_feeds" : "caught_up",
+    checkTotal: view === "home" ? checkTotal : null,
     search: view === "search"
       ? {
           text, type, submit, isSearching, isIndexing, hasNext,

@@ -5,11 +5,10 @@ import { createSampleApi } from "../api/sample";
 import i18n from "../i18n";
 import type { Sidebar } from "./Sidebar";
 import {
-  announce, card, feed, goHome, goSaved, home, later, manyArticles, manyCards, opened, openMenu, openReader, pass, press, ready, rows, selectedRow, setUpBrowser, showMain, title,
+  announce, card, feed, goHome, goSaved, home, later, manyArticles, manyCards, opened, openMenu, openReader, pass, press, ready, rows, selectedRow, setUpBrowser, showMain, title, treeRows,
 } from "./testing";
 import { useUnread } from "./useUnread";
 
-// The tree will open the lists. Until then, buttons in its place do.
 const lists: [string, ListId][] = [
   ["Programming", { type: "folder", id: "code" }],
   ["Databases", { type: "folder", id: "databases" }],
@@ -22,9 +21,6 @@ vi.mock("./Sidebar", async (original) => {
     Sidebar: (props: Parameters<typeof Sidebar>[0]) => (
       <>
         <real.Sidebar {...props} />
-        {lists.map(([name, list]) => (
-          <button key={name} onClick={() => props.openList(list, name)}>{`list ${name}`}</button>
-        ))}
         <pre data-counts>{JSON.stringify(useUnread())}</pre>
       </>
     ),
@@ -33,7 +29,7 @@ vi.mock("./Sidebar", async (original) => {
 
 setUpBrowser();
 
-const openList = (name: string) => fireEvent.click(screen.getByText(`list ${name}`));
+const openList = async (name: string) => fireEvent.click((await treeRows(name))[0]!);
 async function runCommand(user: ReturnType<typeof showMain>["user"], name: string) {
   await user.keyboard(openMenu);
   await user.keyboard(name);
@@ -45,7 +41,7 @@ describe.each(["one_list", "three_panes"])("in %s", (layout) => {
     const base = createSampleApi();
     const { api, user } = showMain({}, layout, base);
     await ready(api);
-    openList("Databases");
+    await openList("Databases");
     await waitFor(() => expect(title()).toHaveTextContent("Databases"));
     expect(await screen.findByRole("heading", { level: 2, name: "Databases" })).toBeVisible();
     const { items } = await base.articlesIn(lists[1]![1], null);
@@ -66,7 +62,7 @@ describe.each(["one_list", "three_panes"])("in %s", (layout) => {
   test("Escape goes from the article to the list, to Home, and then nowhere", async () => {
     const { api, user } = showMain({}, layout);
     const cards = await ready(api);
-    openList("Query Plan");
+    await openList("Query Plan");
     await screen.findByRole("heading", { level: 2, name: "Query Plan" });
     await user.keyboard("{Enter}");
     await openReader();
@@ -84,21 +80,21 @@ describe.each(["one_list", "three_panes"])("in %s", (layout) => {
   test("a list that was removed meanwhile gives way to Home", async () => {
     const { api } = showMain({}, layout);
     await ready(api);
-    openList("Query Plan");
+    await openList("Query Plan");
     await screen.findByRole("heading", { level: 2, name: "Query Plan" });
     await act(() => api.removeFeed("query"));
     await waitFor(() => expect(title()).toHaveTextContent("Home"));
     expect((await screen.findAllByRole("listitem")).length).toBeGreaterThan(5);
     // It opens again once it is back.
     await act(() => api.restoreFeed("query"));
-    openList("Query Plan");
+    await openList("Query Plan");
     expect(await screen.findByRole("heading", { level: 2, name: "Query Plan" })).toBeVisible();
   });
 
   test("an article stays open when its list is removed, and closing it leads to Home", async () => {
     const { api, user } = showMain({}, layout);
     await ready(api);
-    openList("Query Plan");
+    await openList("Query Plan");
     await screen.findByRole("heading", { level: 2, name: "Query Plan" });
     await user.keyboard("{Enter}");
     await openReader();
@@ -112,7 +108,7 @@ describe.each(["one_list", "three_panes"])("in %s", (layout) => {
     const base = createSampleApi();
     const { api, user } = showMain({}, layout, base);
     await ready(api);
-    openList("Databases");
+    await openList("Databases");
     await screen.findByRole("heading", { level: 2, name: "Databases" });
     const count = rows().length;
     await runCommand(user, "Mark all as done");
@@ -162,7 +158,7 @@ test("a list that was left while reading, and came back, opens at the first clic
   });
   const { api, user } = showMain({ articlesIn }, "one_list", base);
   await ready(api);
-  openList("Query Plan");
+  await openList("Query Plan");
   await screen.findByRole("heading", { level: 2, name: "Query Plan" });
   await user.keyboard("{Enter}");
   await openReader();
@@ -170,7 +166,7 @@ test("a list that was left while reading, and came back, opens at the first clic
   await announce(api);
   await user.click(goHome());
   isThere = true;
-  openList("Query Plan");
+  await openList("Query Plan");
   await act(async () => {});
   expect(title()).toHaveTextContent("Query Plan");
 });
@@ -180,7 +176,7 @@ test("Mark all as done runs once at a time", async () => {
   const doneAll = vi.fn(() => answer.promise);
   const { api, user } = showMain({ doneAll });
   await ready(api);
-  openList("Databases");
+  await openList("Databases");
   await screen.findByRole("heading", { level: 2, name: "Databases" });
   await runCommand(user, "mark all");
   await runCommand(user, "mark all");
@@ -200,10 +196,10 @@ test("Mark all as done is only possible in a list with articles, and has no key"
     return offered;
   };
   expect(await isOffered()).toBe(false);
-  openList("Programming");
+  await openList("Programming");
   await screen.findByText("Title a");
   expect(await isOffered()).toBe(true);
-  openList("Databases");
+  await openList("Databases");
   await waitFor(() => expect(rows()).toHaveLength(0));
   expect(await isOffered()).toBe(false);
 });
@@ -216,7 +212,7 @@ test.each([
   await i18n.changeLanguage(language);
   const { api, user } = showMain({ doneAll: async () => ({ at: "x", count: 1 }) });
   await ready(api);
-  openList("Databases");
+  await openList("Databases");
   await screen.findByRole("heading", { level: 2, name: "Databases" });
   await runCommand(user, i18n.t("commands.names.done_all"));
   expect(await screen.findByText(text)).toBeVisible();
@@ -230,7 +226,7 @@ test("marking all that fails says so, and so does its undo", async () => {
     undoDoneAll: () => Promise.reject("storage"),
   }, "one_list", base);
   await ready(api);
-  openList("Databases");
+  await openList("Databases");
   await screen.findByRole("heading", { level: 2, name: "Databases" });
   const count = rows().length;
   await runCommand(user, "Mark all as done");
@@ -250,12 +246,12 @@ test("a list never shows the articles of the one before", async () => {
       list.id === "code" ? { items: [card("code")], next: null } : slow[list.id as "query"].promise,
   });
   await ready(api);
-  openList("Programming");
+  await openList("Programming");
   await screen.findByText("Title code");
-  openList("Databases");
+  await openList("Databases");
   expect(screen.queryByText("Title code")).toBeNull();
   expect(screen.getByRole("status")).toHaveTextContent("Loading your articles");
-  openList("Query Plan");
+  await openList("Query Plan");
   await act(async () => slow.databases.resolve({ items: [card("databases")], next: null }));
   expect(rows()).toHaveLength(0);
   await act(async () => slow.query.resolve({ items: [card("query")], next: null }));
@@ -270,9 +266,9 @@ test("a page of the list before is not added to the next one", async () => {
       cursor ? slow.promise : { items: manyCards(3, `${list.id} `), next: list.id === "code" ? "more" : null },
   });
   await ready(api);
-  openList("Programming");
+  await openList("Programming");
   await screen.findByText("Title code 0");
-  openList("Databases");
+  await openList("Databases");
   await screen.findByText("Title databases 0");
   await act(async () => slow.resolve({ items: [card("late")], next: null }));
   expect(rows()).toHaveLength(3);
@@ -282,14 +278,14 @@ test("a page of the list before is not added to the next one", async () => {
 test("the last list keeps its place, and another one starts at the top", async () => {
   const { api, user } = showMain({}, "one_list", createSampleApi());
   await ready(api);
-  openList("Programming");
+  await openList("Programming");
   await screen.findByRole("heading", { level: 2, name: "Programming" });
   await user.keyboard("jjj");
   const kept = selectedRow()!.textContent;
   await user.click(goHome());
-  openList("Programming");
+  await openList("Programming");
   await waitFor(() => expect(selectedRow()?.textContent).toBe(kept));
-  openList("Databases");
+  await openList("Databases");
   await screen.findByRole("heading", { level: 2, name: "Databases" });
   expect(selectedRow()).toBe(within(screen.getByRole("main")).getAllByRole("listitem")[0]!.querySelector("button"));
 });
@@ -302,7 +298,7 @@ test.each([
   await i18n.changeLanguage(language);
   showMain({ articlesIn: async () => ({ items: [], next: null }) });
   await screen.findAllByRole("listitem");
-  openList("Databases");
+  await openList("Databases");
   expect(await screen.findByText(text)).toBeVisible();
   expect(within(screen.getByRole("main")).getAllByText("Databases").length).toBeGreaterThan(1);
 });
@@ -310,10 +306,10 @@ test.each([
 test("an empty list of a feed that fails says why", async () => {
   const { user } = showMain({
     articlesIn: async () => ({ items: [], next: null }),
-    feeds: async () => [feed({ id: "desk", lastError: "server" }), feed()],
+    feeds: async () => [feed({ id: "desk", lastError: "server" }), feed({ title: "Other" })],
   });
   await screen.findAllByRole("listitem");
-  openList("Desk Software");
+  await openList("A feed");
   expect(await screen.findByText(/The site has a problem of its own/)).toBeVisible();
   expect(screen.queryByText(/Nothing left/)).toBeNull();
   await user.click(screen.getByRole("button", { name: "See your feeds" }));
@@ -328,7 +324,7 @@ describe("an empty folder", () => {
     const shown = showMain({ articlesIn: async () => ({ items: [], next: null }), feeds }, "one_list", base);
     await screen.findAllByRole("listitem");
     await waitFor(() => expect(counts()).not.toBeNull());
-    openList("Databases");
+    await openList("Databases");
     return shown;
   };
 
@@ -359,7 +355,7 @@ test("a list that fails can be tried again", async () => {
   const articlesIn = vi.fn(base.articlesIn).mockRejectedValueOnce("storage");
   const { api, user } = showMain({ articlesIn }, "one_list", base);
   await ready(api);
-  openList("Databases");
+  await openList("Databases");
   expect(await screen.findByRole("alert")).toHaveTextContent("Your articles could not be loaded");
   await user.click(screen.getByRole("button", { name: "Try again" }));
   expect((await screen.findAllByRole("listitem")).length).toBeGreaterThan(2);
@@ -369,7 +365,7 @@ test("a long or hostile name of a list is ordinary text on one line", async () =
   const name = "<img src=x onerror=alert(1)>".repeat(20);
   showMain({ folders: async () => [{ type: "folder", id: "code", name, children: [] }] });
   await screen.findAllByRole("listitem");
-  openList("Programming");
+  await openList("<img");
   const heading = await screen.findByRole("heading", { level: 2, name });
   expect(heading).toHaveClass("truncate");
   expect(heading).toHaveAttribute("dir", "auto");
@@ -486,7 +482,7 @@ test("the counts of the Feeds screen are the same ones", async () => {
   await user.keyboard("{Enter}");
   await openReader();
   await user.click(screen.getByRole("button", { name: "Feeds" }));
-  expect(await screen.findByText("2 unread")).toBeVisible();
+  expect(await within(screen.getByRole("main")).findByText("2 unread")).toBeVisible();
   expect(unread).toHaveBeenCalledOnce();
   await user.click(goSaved());
 });
@@ -511,7 +507,7 @@ test("a folder counts an article of two of its feeds once", async () => {
 test("Mark all as done closes the open article", async () => {
   const { user } = showMain({}, "three_panes");
   await screen.findAllByRole("listitem");
-  openList("Databases");
+  await openList("Databases");
   await screen.findByRole("heading", { level: 2, name: "Databases" });
   await user.keyboard("{Enter}");
   await openReader();
@@ -524,7 +520,7 @@ describe("when the store announces nothing by itself", () => {
     const base = createSampleApi(undefined, { isSilent: true });
     const { user } = showMain({}, "one_list", base);
     await screen.findAllByRole("listitem");
-    openList("Databases");
+    await openList("Databases");
     await screen.findByRole("heading", { level: 2, name: "Databases" });
     const before = rows().length;
     const unread = counts().folders.databases!;
@@ -543,7 +539,7 @@ test("articles that were marked do not stay when the list cannot be loaded again
   const articlesIn = vi.fn(base.articlesIn);
   const { user } = showMain({ articlesIn }, "one_list", base);
   await screen.findAllByRole("listitem");
-  openList("Databases");
+  await openList("Databases");
   await screen.findByRole("heading", { level: 2, name: "Databases" });
   articlesIn.mockRejectedValueOnce("storage");
   await runCommand(user, "mark all");
@@ -556,11 +552,11 @@ test("articles that were marked do not stay when the list cannot be loaded again
 test("an open list has the new name after its folder or feed was renamed", async () => {
   const { api } = showMain();
   await screen.findAllByRole("listitem");
-  openList("Databases");
+  await openList("Databases");
   await waitFor(() => expect(title()).toHaveTextContent("Databases"));
   await act(() => api.renameFolder("databases", "Storage"));
   await waitFor(() => expect(title()).toHaveTextContent("Storage"));
-  openList("Query Plan");
+  await openList("Query Plan");
   await waitFor(() => expect(title()).toHaveTextContent("Query Plan"));
   await act(() => api.renameFeed("query", "Plans"));
   await waitFor(() => expect(title()).toHaveTextContent("Plans"));

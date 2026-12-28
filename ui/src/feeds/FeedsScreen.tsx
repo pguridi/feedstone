@@ -1,88 +1,87 @@
-import { StarIcon } from "lucide-react";
-import { type MouseEvent, useMemo, useRef } from "react";
+import { FolderPlusIcon, StarIcon } from "lucide-react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { LoadFailed } from "@/components/LoadFailed";
+import { NameDialog } from "@/components/NameDialog";
 import { ScreenBody } from "@/components/ScreenBody";
-import type { FeedInfo, ListId } from "../api";
-import { useStable } from "../hooks/useStable";
-import type { OfferUndo } from "../home/useUndo";
+import { Button } from "@/components/ui/button";
+import type { FeedInfo } from "../api";
+import { Tree, type TreeSource } from "../folders/Tree";
 import { useUnread } from "../home/useUnread";
 import { FirstRun } from "../starter/FirstRun";
 import type { Starting } from "../starter/useStart";
 import { AddFeed } from "./AddFeed";
 import { CheckProgress } from "./CheckProgress";
-import { FeedRow } from "./FeedRow";
+import { FeedDetails } from "./FeedDetails";
 import { MoveFeeds } from "./MoveFeeds";
-import { nameOf, shortName } from "./name";
 import type { AddingFeed } from "./useAddFeed";
-import type { FeedChange, Feeds } from "./useFeeds";
 import type { MovingFeeds } from "./useMoveFeeds";
 
-/** Adds feeds, shows how each one does, and changes or removes them. */
-export function FeedsScreen({
-  feeds: { feeds, failed, load, change, remove, restore }, adding, moving, starting, checkTotal, offerUndo, onDoneAll,
-}: {
-  feeds: Feeds;
+const details = (feed: FeedInfo) => <FeedDetails feed={feed} />;
+
+/** Adds feeds, shows how each one does, and changes or removes them. The tree is that of the sidebar. */
+export function FeedsScreen({ tree, adding, moving, starting, checkTotal }: {
+  tree: TreeSource;
   adding: AddingFeed;
   moving: MovingFeeds;
   starting: Starting;
   /** The number that `CheckProgress` counts to. */
   checkTotal: number;
-  offerUndo: OfferUndo;
-  /** It must stay the same between renders. */
-  onDoneAll: (list: ListId) => void;
 }) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const unread = useUnread();
   const field = useRef<HTMLInputElement>(null);
+  const newFolder = useRef<HTMLButtonElement>(null);
+  const [isNaming, setNaming] = useState(false);
+  const { feeds, failed, load } = tree.feeds;
+  const { folders } = tree;
+  const isLoading = !failed && (!feeds || (!folders.tree && !folders.failed));
+  const isEmpty = feeds?.length === 0;
 
-  const sorted = useMemo(() => {
-    const { compare } = new Intl.Collator(i18n.language);
-    return feeds?.toSorted((a, b) => compare(nameOf(a, t), nameOf(b, t)));
-  }, [feeds, i18n.language, t]);
-
-  const onChange = useStable((id: string, values: FeedChange) =>
-    void change(id, values).catch(() => toast.error(t("home.not_stored"))));
-  const onRemove = useStable((event: MouseEvent<HTMLButtonElement>, feed: FeedInfo) => {
-    // The button goes away. The next one takes the focus, or the field when there is none.
-    const row = event.currentTarget.closest("li");
-    const next = row?.nextElementSibling ?? row?.previousElementSibling;
-    (next?.querySelector<HTMLElement>("[data-remove]") ?? field.current)?.focus();
-    const removal = remove(feed.id);
-    const undo = () => removal.then(() => restore(feed.id));
-    removal.catch(offerUndo(t("feeds.removed", { title: shortName(feed, t) }), undo));
-  });
+  // The last feed went away with what had the focus.
+  const wasEmpty = useRef(isEmpty);
+  useLayoutEffect(() => {
+    if (isEmpty && wasEmpty.current === false && document.activeElement === document.body) field.current?.focus();
+    wasEmpty.current = isEmpty;
+  }, [isEmpty]);
 
   return (
     <ScreenBody title={t("home.views.feeds")}>
       <AddFeed feeds={feeds} adding={adding} field={field} />
       {failed && <LoadFailed text={t("feeds.load_failed")} onRetry={load} />}
-      {!failed && !sorted && <p role="status" className="text-muted-foreground">{t("feeds.loading")}</p>}
+      {isLoading && <p role="status" className="text-muted-foreground">{t("feeds.loading")}</p>}
       {unread && <CheckProgress unchecked={unread.unchecked} total={checkTotal} />}
-      {sorted?.length === 0 && <FirstRun starting={starting} />}
-      {sorted && sorted.length > 0 && (
+      {isEmpty && <FirstRun starting={starting} />}
+      {!isLoading && feeds && !isEmpty && (
         <section aria-labelledby="your-feeds">
-          <h2 id="your-feeds" className="text-[15px] font-semibold">{t("feeds.yours")}</h2>
+          <div className="flex items-center justify-between gap-4">
+            <h2 id="your-feeds" className="text-[15px] font-semibold">{t("feeds.yours")}</h2>
+            <Button ref={newFolder} size="sm" variant="outline" onClick={() => setNaming(true)}>
+              <FolderPlusIcon />
+              {t("folders.new")}
+            </Button>
+          </div>
           <p className="mt-1 text-pretty text-muted-foreground">
             <StarIcon aria-hidden className="me-1.5 inline size-3.5 -translate-y-px" />
             {t("feeds.important_note")}
           </p>
-          <ul role="list" className="-mx-3 mt-2">
-            {sorted.map((feed) => (
-              <FeedRow
-                key={feed.id}
-                feed={feed}
-                unread={unread?.feeds[feed.id] ?? 0}
-                onChange={onChange}
-                onRemove={onRemove}
-                onDoneAll={onDoneAll}
-              />
-            ))}
-          </ul>
+          <div className="-mx-3 mt-2">
+            <Tree source={tree} details={details} aria-labelledby="your-feeds" />
+          </div>
         </section>
       )}
-      <MoveFeeds moving={moving} hasFeeds={Boolean(sorted?.length)} />
+      {isNaming && (
+        <NameDialog
+          title={t("folders.new")}
+          initial=""
+          save={t("folders.create")}
+          onSave={(name) => void folders.create(null, name).catch(() => toast.error(t("home.not_stored")))}
+          onClose={() => setNaming(false)}
+          returnFocus={() => newFolder.current?.focus({ preventScroll: true })}
+        />
+      )}
+      <MoveFeeds moving={moving} hasFeeds={Boolean(feeds?.length)} />
     </ScreenBody>
   );
 }

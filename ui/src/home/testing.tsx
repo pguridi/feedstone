@@ -40,10 +40,26 @@ export async function resize({ window = 800, row = 50 }: { window?: number; row?
   });
 }
 
+const width = Object.assign(new EventTarget(), { isWide: true });
+
+/** Whether the window has 1000 pixels, so that the sidebar has room for names. */
+export const setWide = (isWide: boolean) =>
+  act(() => {
+    width.isWide = isWide;
+    width.dispatchEvent(new Event("change"));
+  });
+
 /** Adds what jsdom lacks, and puts language and messages back after each test. */
 export function setUpBrowser() {
   beforeAll(() => {
     vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      get matches() {
+        return query === "(min-width: 1000px)" && width.isWide;
+      },
+      addEventListener: width.addEventListener.bind(width),
+      removeEventListener: width.removeEventListener.bind(width),
+    }));
     // A window of 800 pixels, with rows of 50.
     const sizes: Record<string, (this: HTMLElement) => number> = {
       clientHeight: () => 800,
@@ -66,6 +82,7 @@ export function setUpBrowser() {
     vi.useRealTimers();
     vi.restoreAllMocks();
     observers.clear();
+    width.isWide = true;
     act(() => void toast.dismiss());
     await act(() => i18n.changeLanguage("en"));
   });
@@ -181,3 +198,7 @@ export function pagedHome(count: number, size: number): Api["home"] {
 
 export const feed = (changes: Partial<FeedInfo> = {}): FeedInfo =>
   sampleFeed("f", "A feed", { site: null, important: true, ...changes });
+
+/** The rows of the tree in the sidebar whose name starts like this. A feed can stand in several folders. */
+export const treeRows = (name: string) =>
+  within(screen.getByRole("navigation")).findAllByRole("treeitem", { name: (own) => own.startsWith(name) });

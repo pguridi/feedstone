@@ -223,6 +223,7 @@
     "unmark_important": "Dejar de marcar {{title}} como importante",
     "remove_named": "Quitar {{title}}",
     "removed": "Se quitó {{title}}. Tus artículos guardados siguen aquí.",
+    "removed_everywhere": "Se quitó {{title}} de todas sus carpetas. Tus artículos guardados siguen aquí.",
     "loading": "Cargando tus fuentes",
     "load_failed": "No se pudieron cargar tus fuentes. Reintenta, o cierra feedstone y vuelve a abrirlo.",
     "blocked": "Esta dirección está en tu propia computadora o red. feedstone la abre solo si lo permites, y solo para esta fuente.",
@@ -247,7 +248,9 @@
       "private_text": "Su dirección no va en los archivos que exportas, salvo que la incluyas.",
       "interval": "Cada cuánto revisar",
       "as_app": "Como en la app",
-      "as_app_now": "Como en la app ({{every}})"
+      "as_app_now": "Como en la app ({{every}})",
+      "important": "Fuente importante",
+      "remove": "Quitar fuente"
     },
     "rename": {
       "title": "Cambiar el nombre de la fuente",
@@ -325,6 +328,26 @@
       "not_opml": "Este archivo no es una lista de fuentes. Exporta tus fuentes desde la otra aplicación como OPML y elige ese archivo.",
       "not_allowed": "Este cambio no es posible, así que todo queda como estaba.",
       "unknown": "La última revisión falló por un motivo inesperado. feedstone lo sigue intentando."
+    }
+  },
+  "folders": {
+    "tree": "Carpetas y fuentes",
+    "untitled": "Sin título",
+    "new": "Nueva carpeta",
+    "new_inside": "Nueva carpeta dentro…",
+    "create": "Crear",
+    "rename": "Cambiar el nombre de la carpeta",
+    "remove": "Quitar carpeta",
+    "removed": "Se quitó {{name}}. Sus fuentes siguen aquí.",
+    "move_up": "Subir",
+    "move_down": "Bajar",
+    "move_to": "Mover a…",
+    "remove_place": "Quitar de esta carpeta",
+    "move": {
+      "title": "Mover {{title}} a",
+      "placeholder": "Buscar una carpeta",
+      "empty": "Ninguna carpeta coincide",
+      "top": "Nivel superior"
     }
   },
   "starter": {

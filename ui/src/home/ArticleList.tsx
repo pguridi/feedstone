@@ -12,6 +12,8 @@ import type { ListData, Section } from "./list";
 import { Message } from "./Message";
 import { toErrorCode } from "../api/errors";
 import { screenNames } from "./screens";
+import { CheckProgress } from "../feeds/CheckProgress";
+import { useUnread } from "./useUnread";
 import { useListPlace } from "./useListPlace";
 import { LIST } from "./useSelection";
 
@@ -60,6 +62,7 @@ export function ArticleList(props: Pick<LayoutProps, "list" | "selection" | "com
   const { t } = useTranslation();
   const { list, selection, commands } = props;
   const { view, search } = list;
+  const unread = useUnread();
   const content = (
     <>
       <h1 className="sr-only">{typeof view === "object" ? list.name : t(screenNames[view])}</h1>
@@ -75,10 +78,12 @@ export function ArticleList(props: Pick<LayoutProps, "list" | "selection" | "com
       {list.sections.length > 0 && <Rows key={list.key} {...props} />}
     </>
   );
-  if (!search) return content;
   return (
     <div className="flex h-full flex-col">
-      <SearchField search={search} selection={selection} />
+      {search && <SearchField search={search} selection={selection} />}
+      {list.checkTotal !== null && unread && (
+        <CheckProgress unchecked={unread.unchecked} total={list.checkTotal} className="px-5 pt-3.5" />
+      )}
       <div className="min-h-0 flex-1">{content}</div>
     </div>
   );

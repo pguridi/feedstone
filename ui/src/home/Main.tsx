@@ -9,6 +9,7 @@ import { useAddFeed } from "../feeds/useAddFeed";
 import { useCheckTotal } from "../feeds/useCheckTotal";
 import { useFeeds } from "../feeds/useFeeds";
 import { useMoveFeeds } from "../feeds/useMoveFeeds";
+import type { TreeSource } from "../folders/Tree";
 import { folderName, useTree } from "../folders/useTree";
 import { useShortcuts } from "../keyboard/useShortcuts";
 import { layoutFor } from "../layouts";
@@ -38,13 +39,14 @@ export const Main = memo(function Main({ layout }: { layout?: string }) {
   const search = useSearch();
   const articles = useArticles(view ?? "home", search.query);
   const selection = useSelection(articles);
-  const { tree, inFolders, load: loadTree } = useTree();
+  const folders = useTree(() => void reload());
+  const { tree, inFolders } = folders;
   const { unread, reload: countAgain } = useUnreadCounts(articles.changes, inFolders);
   const feeds = useFeeds(() => void reload());
   /** For every change that shows in more than one place. */
   const reload = (options?: { isStale: boolean }) => {
     countAgain();
-    return Promise.all([articles.reload(options), feeds.load(), loadTree()]);
+    return Promise.all([articles.reload(options), feeds.load(), folders.load()]);
   };
 
   /** The name of an open list as it is now. One that is just gone keeps the last one. */
@@ -53,8 +55,8 @@ export const Main = memo(function Main({ layout }: { layout?: string }) {
     const feed = feeds.feeds?.find(({ id }) => id === list.id);
     return feed ? nameOf(feed, t) : name;
   };
-  const list = useListData(articles, search, typeof screen === "object" ? nameNow(screen) : null, feeds, inFolders);
   const checkTotal = useCheckTotal(unread?.unchecked);
+  const list = useListData(articles, search, typeof screen === "object" ? nameNow(screen) : null, feeds, inFolders, checkTotal);
   const { commands, offerUndo, markAllDone } = useHomeCommands(articles, selection, screen, setScreen, reload);
   const adding = useAddFeed(() => void reload());
   /** Feeds were added. Who still sees the form for the first ones goes to their articles. */
@@ -71,6 +73,7 @@ export const Main = memo(function Main({ layout }: { layout?: string }) {
     selection.close();
     setScreen({ list, name });
   };
+  const source: TreeSource = { folders, feeds, offerUndo, onDoneAll: markAllDone, onOpen: openList };
   // Nobody loses the article that they are reading: then Home comes when it is closed.
   if (articles.isGone && selection.openId === null) setScreen("home");
 
@@ -80,7 +83,7 @@ export const Main = memo(function Main({ layout }: { layout?: string }) {
   return (
     <UnreadContext value={unread}>
       <div className="flex h-screen overflow-hidden">
-        <Sidebar screen={screen} commands={commands} openList={openList} onOpenMenu={openMenu} />
+        <Sidebar screen={screen} commands={commands} tree={source} onOpenMenu={openMenu} />
         <main className="flex min-w-0 flex-1">
           {needsFeeds ? (
             <StartScreen adding={adding} moving={moving} starting={starting} />
@@ -88,13 +91,11 @@ export const Main = memo(function Main({ layout }: { layout?: string }) {
             createElement(layoutFor(layout), { list, selection, commands, Reader })
           ) : screen === "feeds" ? (
             <FeedsScreen
-              feeds={feeds}
+              tree={source}
               adding={adding}
               moving={moving}
               starting={starting}
               checkTotal={checkTotal}
-              offerUndo={offerUndo}
-              onDoneAll={markAllDone}
             />
           ) : (
             <SettingsScreen />

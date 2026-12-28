@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import type { Api } from "../api";
 import { field } from "../feeds/testing";
@@ -43,7 +43,7 @@ test("an address that was added is announced, also without news of articles", as
   expect(await screen.findByText("new.example was added.")).toBeVisible();
   await waitFor(() => expect(topics()).toBeNull());
   await user.click(goFeeds());
-  expect(await screen.findByText("new.example")).toBeVisible();
+  expect(await within(screen.getByRole("main")).findByText("new.example")).toBeVisible();
 });
 
 test("an address that fails says so once, beside the field", async () => {

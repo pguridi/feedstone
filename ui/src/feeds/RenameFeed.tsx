@@ -1,8 +1,5 @@
-import { type RefObject, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
+import { NameDialog } from "@/components/NameDialog";
 import type { FeedInfo } from "../api";
 import { nameOf } from "./name";
 
@@ -11,63 +8,23 @@ export function RenameFeed({ feed, onRename, onClose, returnFocus }: {
   feed: FeedInfo;
   onRename: (name: string | null) => void;
   onClose: () => void;
-  returnFocus: RefObject<HTMLElement | null>;
+  returnFocus: () => void;
 }) {
   const { t } = useTranslation();
-  const id = useId();
-  const [text, setText] = useState(feed.title);
-
-  function rename(name: string | null) {
+  const rename = (name: string | null) => {
     if (name === null ? feed.named : name !== feed.title) onRename(name);
-    onClose();
-  }
-
+  };
   return (
-    <Dialog open onOpenChange={onClose}>
-      <DialogContent
-        showCloseButton={false}
-        className="sm:max-w-md"
-        onCloseAutoFocus={(event) => {
-          event.preventDefault();
-          returnFocus.current?.focus();
-        }}
-      >
-        <DialogTitle className="text-[15px]">{t("feeds.rename.title")}</DialogTitle>
-        <form
-          className="grid gap-4"
-          onSubmit={(event) => {
-            event.preventDefault();
-            rename(text.trim() || null);
-          }}
-        >
-          <div>
-            <label htmlFor={id} className="font-medium">{t("feeds.rename.name")}</label>
-            <Input
-              id={id}
-              dir="auto"
-              value={text}
-              aria-describedby={feed.named ? `${id}-own` : undefined}
-              onChange={(event) => setText(event.target.value)}
-              onFocus={(event) => event.target.select()}
-              className="mt-2"
-            />
-            {feed.named && (
-              <DialogDescription id={`${id}-own`} className="mt-2 line-clamp-4 wrap-anywhere">
-                {t("feeds.rename.own", { title: nameOf({ ...feed, title: feed.ownTitle }, t) })}
-              </DialogDescription>
-            )}
-          </div>
-          <DialogFooter>
-            {feed.named && (
-              <Button type="button" variant="ghost" size="sm" className="sm:me-auto sm:-ms-3" onClick={() => rename(null)}>
-                {t("feeds.rename.use_own")}
-              </Button>
-            )}
-            <Button type="button" variant="outline" size="sm" onClick={onClose}>{t("feeds.rename.cancel")}</Button>
-            <Button type="submit" size="sm">{t("feeds.rename.save")}</Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+    <NameDialog
+      title={t("feeds.rename.title")}
+      initial={feed.title}
+      save={t("feeds.rename.save")}
+      isOptional
+      description={feed.named && t("feeds.rename.own", { title: nameOf({ ...feed, title: feed.ownTitle }, t) })}
+      extra={feed.named ? { text: t("feeds.rename.use_own"), run: () => rename(null) } : undefined}
+      onSave={(name) => rename(name || null)}
+      onClose={onClose}
+      returnFocus={returnFocus}
+    />
   );
 }

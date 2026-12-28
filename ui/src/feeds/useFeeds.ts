@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Api, FeedInfo, Interval } from "../api";
 import { useApi } from "../api/context";
+import { useStored } from "../hooks/useStored";
 
 /** What the user can choose for a feed. A name of `null` is the feed's own. */
 export type FeedChange =
@@ -36,64 +36,17 @@ function keepSame(old: FeedInfo[] | null, next: FeedInfo[]): FeedInfo[] {
   return old?.length === feeds.length && feeds.every((feed, index) => feed === old[index]) ? old : feeds;
 }
 
-type Update = (feeds: FeedInfo[]) => FeedInfo[];
-
 /**
  * The feeds, with the user's changes shown before they are stored. Called once, in `Main`, for the
  * whole window. `onStored` loads them again, with everything else that shows them.
  */
 export function useFeeds(onStored: () => void) {
   const api = useApi();
-  const [stored, setStored] = useState<FeedInfo[] | null>(null);
-  /** The changes on their way. They show over any list that arrives meanwhile. */
-  const [pending, setPending] = useState<Update[]>([]);
-  const [failed, setFailed] = useState(false);
-  /** Only the newest request may replace the list. */
-  const newest = useRef(0);
-  /** Changes are sent in turn, so that the last one wins in the store too. */
-  const last = useRef<Promise<unknown>>(Promise.resolve());
-
-  const load = useCallback(() => {
-    const request = ++newest.current;
-    return api.feeds().then(
-      (next) => {
-        if (request !== newest.current) return;
-        setStored((old) => keepSame(old, next));
-        setFailed(false);
-      },
-      () => {
-        if (request === newest.current) setFailed(true);
-      },
-    );
-  }, [api]);
-
-  useEffect(() => {
-    void load();
-    return api.onArticlesChanged(() => void load());
-  }, [api, load]);
-
-  /** Rejects when it is not stored, after taking the change back. */
-  async function run(update: Update, write: () => Promise<void>) {
-    setPending((all) => [...all, update]);
-    const turn = last.current.then(write);
-    last.current = turn.catch(() => {});
-    try {
-      await turn;
-      setStored((all) => all && update(all));
-      onStored();
-    } catch (error) {
-      void load();
-      throw error;
-    } finally {
-      setPending((all) => all.filter((other) => other !== update));
-    }
-  }
-
-  const feeds = useMemo(() => stored && pending.reduce((all, update) => update(all), stored), [stored, pending]);
+  const { value: feeds, failed, load, run } = useStored(api.feeds, keepSame, onStored);
   return {
     /** Null until they are loaded. */
     feeds,
-    failed: failed && feeds === null,
+    failed,
     load,
     change: (id: string, change: FeedChange) =>
       run(

@@ -1,17 +1,15 @@
-import { EllipsisIcon } from "lucide-react";
-import { type ReactNode, useId, useRef, useState } from "react";
+import { type ReactNode, useId } from "react";
 import { useTranslation } from "react-i18next";
-import { Button } from "@/components/ui/button";
+import { RowMenu, type RowMenuProps } from "@/components/RowMenu";
 import {
-  DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal,
-  DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuSub,
-  DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger,
+  DropdownMenuCheckboxItem, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRadioGroup,
+  DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { FeedInfo, Interval, ListId } from "../api";
 import { useSettings } from "../settings/context";
 import { intervals } from "../settings/interval";
 import { nameOf } from "./name";
-import { RenameFeed } from "./RenameFeed";
 import type { FeedChange } from "./useFeeds";
 
 const AS_APP = "as_app";
@@ -20,12 +18,14 @@ type Props = {
   feed: FeedInfo;
   onChange: (change: FeedChange) => void;
   onDoneAll: (list: ListId) => void;
+  onRename: () => void;
+  onRemove: () => void;
   /** What can be done with its place in the folders. */
   folderItems?: ReactNode;
 };
 
 /** Apart from the menu, so that a list of closed ones does not make them. */
-function Items({ feed, onChange, onDoneAll, folderItems, onRename }: Props & { onRename: () => void }) {
+function Items({ feed, onChange, onDoneAll, onRename, onRemove, folderItems }: Props) {
   const { t, i18n } = useTranslation();
   const { settings } = useSettings();
   const id = useId();
@@ -59,6 +59,9 @@ function Items({ feed, onChange, onDoneAll, folderItems, onRename }: Props & { o
           </DropdownMenuSubContent>
         </DropdownMenuPortal>
       </DropdownMenuSub>
+      <DropdownMenuCheckboxItem checked={feed.important} onCheckedChange={(important) => onChange({ important })}>
+        {t("feeds.menu.important")}
+      </DropdownMenuCheckboxItem>
       {feed.canLoadPages && (
         <DropdownMenuCheckboxItem checked={feed.fullPage} onCheckedChange={(fullPage) => onChange({ fullPage })}>
           {t("feeds.menu.full_page")}
@@ -77,38 +80,18 @@ function Items({ feed, onChange, onDoneAll, folderItems, onRename }: Props & { o
           </span>
         </span>
       </DropdownMenuCheckboxItem>
+      <DropdownMenuSeparator />
+      <DropdownMenuItem inset onSelect={onRemove}>{t("feeds.menu.remove")}</DropdownMenuItem>
     </>
   );
 }
 
 /** What can be chosen for one feed. */
-export function FeedMenu(props: Props) {
-  const { feed, onChange } = props;
+export function FeedMenu({ feed, onChange, onDoneAll, onRename, onRemove, folderItems, ...menu }: Props & RowMenuProps) {
   const { t } = useTranslation();
-  const trigger = useRef<HTMLButtonElement>(null);
-  const [isRenaming, setRenaming] = useState(false);
-  const name = t("feeds.menu.open", { title: nameOf(feed, t) });
-
   return (
-    <>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button ref={trigger} variant="ghost" size="icon-sm" title={name} aria-label={name} className="text-muted-foreground">
-            <EllipsisIcon />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-72">
-          <Items {...props} onRename={() => setRenaming(true)} />
-        </DropdownMenuContent>
-      </DropdownMenu>
-      {isRenaming && (
-        <RenameFeed
-          feed={feed}
-          onRename={(next) => onChange({ name: next })}
-          onClose={() => setRenaming(false)}
-          returnFocus={trigger}
-        />
-      )}
-    </>
+    <RowMenu title={nameOf(feed, t)} width="w-72" {...menu}>
+      <Items {...{ feed, onChange, onDoneAll, onRename, onRemove, folderItems }} />
+    </RowMenu>
   );
 }

@@ -223,6 +223,7 @@
     "unmark_important": "Desmarcar {{title}} como importante",
     "remove_named": "Remover {{title}}",
     "removed": "{{title}} foi removida. Seus artigos salvos continuam aqui.",
+    "removed_everywhere": "{{title}} foi removida de todas as suas pastas. Seus artigos salvos continuam aqui.",
     "loading": "Carregando suas fontes",
     "load_failed": "Não foi possível carregar suas fontes. Tente de novo, ou feche o feedstone e abra outra vez.",
     "blocked": "Este endereço fica no seu próprio computador ou rede. O feedstone só o abre se você permitir, e só para esta fonte.",
@@ -247,7 +248,9 @@
       "private_text": "O endereço dela não vai nos arquivos que você exporta, a menos que você o inclua.",
       "interval": "Com que frequência verificar",
       "as_app": "Como no app",
-      "as_app_now": "Como no app ({{every}})"
+      "as_app_now": "Como no app ({{every}})",
+      "important": "Fonte importante",
+      "remove": "Remover fonte"
     },
     "rename": {
       "title": "Renomear a fonte",
@@ -325,6 +328,26 @@
       "not_opml": "Este arquivo não é uma lista de fontes. Exporte suas fontes do outro aplicativo como OPML e escolha esse arquivo.",
       "not_allowed": "Esta mudança não é possível, então tudo fica como estava.",
       "unknown": "A última verificação falhou por um motivo inesperado. O feedstone continua tentando."
+    }
+  },
+  "folders": {
+    "tree": "Pastas e fontes",
+    "untitled": "Sem título",
+    "new": "Nova pasta",
+    "new_inside": "Nova pasta dentro…",
+    "create": "Criar",
+    "rename": "Renomear a pasta",
+    "remove": "Remover pasta",
+    "removed": "{{name}} foi removida. As fontes dela continuam aqui.",
+    "move_up": "Mover para cima",
+    "move_down": "Mover para baixo",
+    "move_to": "Mover para…",
+    "remove_place": "Remover desta pasta",
+    "move": {
+      "title": "Mover {{title}} para",
+      "placeholder": "Procurar uma pasta",
+      "empty": "Nenhuma pasta corresponde",
+      "top": "Nível superior"
     }
   },
   "starter": {
