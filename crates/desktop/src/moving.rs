@@ -64,16 +64,14 @@ impl Backend {
         include_private: bool,
     ) -> Result<Option<ExportReport>, ErrorCode> {
         self.ask(move |this, dialogs| {
-            let (public, private) = this.store.export(false)?;
-            let outlines = if include_private && private > 0 {
-                let all = this.store.export(true)?.0;
+            let (mut outlines, private) = this.store.export(false)?;
+            if include_private && private > 0 {
+                // Before the question, which says how many are in it.
+                outlines = this.store.export(true)?.0;
                 if !dialogs.confirm(Question::ExportPrivate { count: private }) {
                     return Ok(None);
                 }
-                all
-            } else {
-                public
-            };
+            }
             let Some(path) = dialogs.save_opml() else {
                 return Ok(None);
             };

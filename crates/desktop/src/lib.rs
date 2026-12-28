@@ -70,7 +70,9 @@ pub fn build_as<R: Runtime>(
         .manage(changes::Missed::default())
         .setup(|app| {
             start(app.handle());
-            Ok(window::open(app)?)
+            window::open(app)?;
+            catch_up(app.handle());
+            Ok(())
         })
         .on_window_event(|window, event| {
             if let WindowEvent::Focused(true) = event {
@@ -135,6 +137,14 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
     }
     refresh::start(app);
     updates::start(app);
+}
+
+/// Does what an earlier version of the app or a crash left. After the window is open, so that it does
+/// not wait.
+pub fn catch_up<R: Runtime>(app: &AppHandle<R>) {
+    if let Ok(backend) = backend(app) {
+        backend.catch_up();
+    }
 }
 
 pub fn run() {

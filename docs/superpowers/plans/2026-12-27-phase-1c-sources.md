@@ -849,7 +849,7 @@ pub(super) fn run_between(after: Option<&str>, before: Option<&str>, count: usiz
 - What stands in a folder that sync deleted keeps its position, now among those of the top level.
 - The lists: a feed that is not followed, and an unknown folder, are `NotFound`.
 - `done_all` uses a moment that no clock of Windows or macOS gives, because `undo_done_all` knows its articles only by that.
-- The moment of a list is a number, not a time: triggers in memory number each article that is new, joins or leaves a story, is led elsewhere by an edit, or comes from another address of its feed. A clock can stand still for 16 ms or go back. It holds until the store is closed. A feed that the user moves into the folder meanwhile counts as seen.
+- The moment of a list is a number, not a time: triggers in memory number each article that is new, joins or leaves a story, is led elsewhere by an edit, comes from another address of its feed, belongs to a feed that got a place in a folder, or is in a story that a merge opened again. A clock can stand still for 16 ms or go back. It holds until the store is closed. A feed that the user moves into the folder meanwhile counts as seen.
 - `done_all` leaves out what is too damaged for the list to show, and does not tell it in its number. `unread` still counts it, because looking at each card would take too long there.
 - An export leaves nothing out because of its size, because other readers may take it. It can be larger than `opml::MAX_FILE`, which the app sees by the length of the text.
 - An export has no name for a feed without one and without a title, instead of the host: importing it would make that its name for ever.
@@ -884,9 +884,9 @@ pub enum Question { AllowAddress { host: String, port: u16 }, ExportPrivate { co
 **As built:**
 - `Options.dialogs` is `None` for the dialogs of the system, and only then the plugin is registered. So a test can open none, even by mistake.
 - One dialog at a time: a call that comes while one is open ends as if the user had cancelled it.
-- `catch_up.rs` runs one task on the runtime, and each step where it may block. It looks for work when the store is opened, after each look for feeds that are due, after every change of feeds or folders, and after a page was loaded. The UI hears of its end only when there was work, or when a search was told `indexing`.
+- `catch_up.rs` runs one task on the runtime, and each step where it may block. It looks for work once the window is open, after each look for feeds that are due, after every change of feeds or folders, and after a page was loaded. The UI hears once that the first look ended, because that may have joined stories, and later only of work that took several steps.
 - `moving.rs` has the import, the export and the starter feeds. An export is written beside its file first and then takes its place, so a failure leaves the old one.
-- `podcasts.rs` counts 3 seconds from the end of the last search. A search ends after 20 seconds, its wait included. The country is that of the system.
+- A podcast search takes its turn in `Pace`, like the lookup of a pasted Apple link, so the two share the gap of 3 seconds and a pause that Apple asks for. It ends after 20 seconds, its wait included. The country is that of the system.
 - `texts.rs` reads the language files for the menu and the dialogs.
 - Starter feeds get no name, so they show the host of their address until they were fetched.
 - An excerpt that follows a full text has at least half of its length in the test of Step 4: core keeps the full text otherwise.

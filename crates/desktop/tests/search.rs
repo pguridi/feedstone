@@ -7,17 +7,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use common::{Setup, item, rss, until, xml};
+use common::{Setup, item, rss, titles, until, xml};
 use serde_json::{Value, json};
 
 fn search(setup: &Setup, text: &str) -> Value {
     let args = json!({ "query": text, "cursor": null });
     setup.call("search", args).unwrap()
-}
-
-fn titles(page: &Value) -> Vec<&str> {
-    let items = page["items"].as_array().unwrap().iter();
-    items.map(|card| card["title"].as_str().unwrap()).collect()
 }
 
 fn until_all_is_indexed(setup: &Setup) {
@@ -84,11 +79,11 @@ fn a_renamed_feed_is_found_by_its_new_name() {
     assert!(titles(&search(&setup, "pier")).is_empty());
 }
 
-/// 120 articles take three steps, and the UI hears once that they are done.
+/// Enough steps that a busy computer does not miss them. The UI hears once of its end.
 #[test]
 fn old_articles_are_prepared_after_the_start_and_the_ui_hears_once() {
     let setup = Setup::new();
-    setup.add("/feed", &rss("Pier", &many(120)));
+    setup.add("/feed", &rss("Pier", &many(2_000)));
     until_all_is_indexed(&setup);
     make_old(&setup);
     let setup = setup.restart();
@@ -97,10 +92,26 @@ fn old_articles_are_prepared_after_the_start_and_the_ui_hears_once() {
     until("the UI hears of it", || setup.changes() > 0);
     thread::sleep(Duration::from_millis(300));
     assert_eq!(setup.changes(), 1);
-    assert_eq!(
-        search(&setup, "lamp")["items"].as_array().unwrap().len(),
-        100
-    );
+    assert_eq!(titles(&search(&setup, "lamp")).len(), 100);
+}
+
+/// Work that takes one step can still change what the lists show.
+#[test]
+fn the_ui_hears_of_the_first_look_also_when_little_was_left() {
+    let setup = Setup::new();
+    let same = item("Light", "https://news.example/light", "Text");
+    setup.add("/one", &rss("One", &same));
+    setup.add("/two", &rss("Two", &same));
+    assert_eq!(setup.titles(), ["Light"]);
+    until_all_is_indexed(&setup);
+    let file = setup.folder.0.join("feedstone.db");
+    let conn = rusqlite::Connection::open(file).unwrap();
+    conn.busy_timeout(Duration::from_secs(10)).unwrap();
+    let apart = "UPDATE article SET page_key = NULL, lead_id = NULL, shown_id = NULL";
+    conn.execute_batch(apart).unwrap();
+    let setup = setup.restart();
+    until("they are one again", || setup.titles() == ["Light"]);
+    until("the UI hears of it", || setup.changes() == 1);
 }
 
 /// Each leaves work, so each must begin it again: not only the start does.

@@ -1,7 +1,7 @@
 //! What the commands and the image scheme work with, once the store is open.
 
 use std::{
-    collections::{HashMap, hash_map::Entry},
+    collections::HashMap,
     fs::DirBuilder,
     io,
     path::{Path, PathBuf},
@@ -29,7 +29,7 @@ use crate::{
     changes,
     dialogs::{Dialogs, Native, Question},
     images::hash_of,
-    podcasts::Podcasts,
+    podcasts,
     updates::UpdateOptions,
     view::{Addresses, discussion, original},
 };
@@ -98,7 +98,6 @@ impl Connection {
             Box::new(move || changes::tell(&app)),
         ));
         *backend = Some(opened.clone());
-        opened.catch_up();
         Ok(opened)
     }
 }
@@ -133,7 +132,6 @@ pub struct Backend {
     pub(crate) dialogs: Arc<dyn Dialogs>,
     /// Held while a dialog is open.
     pub(crate) asking: tokio::sync::Mutex<()>,
-    podcasts: Podcasts,
     pub(crate) catch_up: Mutex<CatchUp>,
     /// The folders that were removed since the start, for Undo.
     removed: Mutex<HashMap<Uuid, RemovedFolder>>,
@@ -163,7 +161,6 @@ impl Backend {
             browser,
             dialogs,
             asking: Default::default(),
-            podcasts: Podcasts::default(),
             catch_up: Mutex::default(),
             removed: Mutex::default(),
             changed,
@@ -174,6 +171,12 @@ impl Backend {
     /// Tells the UI that articles or feeds changed.
     pub fn changed(&self) {
         (self.changed)();
+    }
+
+    /// To be called after what `Store::catch_up` names.
+    fn wrote(self: &Arc<Self>) {
+        self.changed();
+        self.catch_up();
     }
 
     pub fn feeds(&self) -> Result<Vec<FeedInfo>, ErrorCode> {
@@ -210,13 +213,12 @@ impl Backend {
         allowed: Option<(String, u16)>,
     ) -> Result<FeedInfo, ErrorCode> {
         let feed = self.refresher.subscribe(link, allowed).await?;
-        self.changed();
-        self.catch_up();
+        self.wrote();
         self.feed(feed)
     }
 
     pub async fn find_podcasts(&self, text: &str) -> Result<Vec<api::Podcast>, ErrorCode> {
-        self.podcasts.find(&self.fetcher, text).await
+        podcasts::find(&self.fetcher, &self.pace, text).await
     }
 
     fn feed(&self, id: Uuid) -> Result<FeedInfo, ErrorCode> {
@@ -278,8 +280,7 @@ impl Backend {
             Ok(()) => lock(&self.pages).remove(&id),
             Err(error) => lock(&self.pages).insert(id, Some(error)),
         };
-        self.changed();
-        self.catch_up();
+        self.wrote();
     }
 
     async fn fetch_page(&self, id: Uuid) -> Result<(), PageError> {
@@ -299,8 +300,7 @@ impl Backend {
         change: impl FnOnce(&Store) -> Result<T, StoreError>,
     ) -> Result<T, ErrorCode> {
         let answer = change(&self.store)?;
-        self.changed();
-        self.catch_up();
+        self.wrote();
         Ok(answer)
     }
 
@@ -322,12 +322,11 @@ impl Backend {
 
     /// Works once for each removal since the start.
     pub fn restore_folder(self: &Arc<Self>, id: &str) -> Result<(), ErrorCode> {
+        let id = parse_id(id)?;
         let mut all = lock(&self.removed);
-        let Entry::Occupied(removed) = all.entry(parse_id(id)?) else {
-            return Err(ErrorCode::NotFound);
-        };
-        self.change(|store| store.restore_folder(removed.get()))?;
-        removed.remove();
+        let removed = all.get(&id).ok_or(ErrorCode::NotFound)?;
+        self.change(|store| store.restore_folder(removed))?;
+        all.remove(&id);
         Ok(())
     }
 
@@ -340,10 +339,8 @@ impl Backend {
     /// article may have changed since the UI got it.
     pub fn open_link(&self, article: &str, number: usize, url: &str) -> Result<(), ErrorCode> {
         let article = self.article(article)?;
-        match Addresses::of(&article.blocks).links.get(number) {
-            Some(link) if link.as_str() == url => self.open(link),
-            _ => Err(ErrorCode::NotFound),
-        }
+        let links = Addresses::of(&article.blocks).links;
+        self.open_same(links.get(number).copied(), url)
     }
 
     /// The same for the discussion of a position in `ArticleView::sources`.
@@ -354,8 +351,11 @@ impl Backend {
         url: &str,
     ) -> Result<(), ErrorCode> {
         let sources = self.article(article)?.sources;
-        let discussion = sources.get(number).and_then(discussion);
-        let same = discussion.filter(|discussion| discussion.as_str() == url);
+        self.open_same(sources.get(number).and_then(discussion), url)
+    }
+
+    fn open_same(&self, found: Option<&Url>, url: &str) -> Result<(), ErrorCode> {
+        let same = found.filter(|found| found.as_str() == url);
         self.open(same.ok_or(ErrorCode::NotFound)?)
     }
 

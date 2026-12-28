@@ -116,7 +116,14 @@ pub struct Setup {
 
 impl Setup {
     pub fn new() -> Setup {
-        Self::open(Folder::new(), || Ok(()))
+        Self::open(Folder::new(), || Ok(())).settled()
+    }
+
+    /// After its first look for work, of which the UI hears once.
+    fn settled(self) -> Setup {
+        until("the first look ends", || self.changes() == 1);
+        self.changes.store(0, Ordering::SeqCst);
+        self
     }
 
     /// Starts the app on a folder that may have data already.
@@ -129,7 +136,7 @@ impl Setup {
     /// The app without a network: each request fails at once.
     pub fn offline() -> Setup {
         let fetcher = Fetcher::new(HashSet::new()).https_only(Duration::ZERO);
-        Self::with(Folder::new(), fetcher, new_server(), || Ok(()))
+        Self::with(Folder::new(), fetcher, new_server(), || Ok(())).settled()
     }
 
     fn with(
@@ -160,6 +167,7 @@ impl Setup {
         let window = WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
             .unwrap();
+        feedstone_desktop::catch_up(app.handle());
         Setup {
             window,
             app,
@@ -228,10 +236,8 @@ impl Setup {
     }
 
     pub fn titles(&self) -> Vec<String> {
-        let home = self.home();
-        let cards = home["rest"].as_array().unwrap().iter();
-        let titles = cards.map(|card| card["title"].as_str().unwrap().to_owned());
-        titles.collect()
+        let rest = json!({ "items": self.home()["rest"] });
+        titles(&rest).into_iter().map(str::to_owned).collect()
     }
 
     /// The ID of the article with this title.
@@ -241,6 +247,12 @@ impl Setup {
         let card = cards.iter().find(|card| card["title"] == title).unwrap();
         card["id"].as_str().unwrap().to_owned()
     }
+}
+
+/// The titles on a page of a list or a search.
+pub fn titles(page: &Value) -> Vec<&str> {
+    let items = page["items"].as_array().unwrap().iter();
+    items.map(|card| card["title"].as_str().unwrap()).collect()
 }
 
 /// A server of its own for each app. `MockServer::start` gives the address of an earlier one again,

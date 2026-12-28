@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{Setup, item, rss, xml};
+use common::{Setup, item, rss, titles, xml};
 use serde_json::{Value, json};
 
 fn create(setup: &Setup, parent: Value, name: &str) -> String {
@@ -18,11 +18,6 @@ fn tree(setup: &Setup) -> Value {
 fn list(setup: &Setup, list: &Value) -> Value {
     let args = json!({ "list": list, "cursor": null });
     setup.call("articles_in", args).unwrap()
-}
-
-fn titles(page: &Value) -> Vec<&str> {
-    let items = page["items"].as_array().unwrap().iter();
-    items.map(|card| card["title"].as_str().unwrap()).collect()
 }
 
 /// The answer to a call, after which the UI must have heard so many times that something changed.
