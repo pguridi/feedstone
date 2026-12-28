@@ -1,5 +1,7 @@
 //! What the user searches for, and how it is compared with text. The queries are in `store`.
 
+use std::collections::BTreeSet;
+
 use unicode_normalization::char::is_combining_mark;
 
 use crate::extract::tags;
@@ -7,8 +9,10 @@ use crate::extract::tags;
 /// How much of a query counts, in characters.
 const MAX_LENGTH: usize = 200;
 const MAX_TERMS: usize = 10;
-/// Shorter terms have to be whole words, and are not in the index.
+/// How many characters each entry of the index has. Shorter terms have to be whole words.
 const TRIGRAM: usize = 3;
+/// Fills up the entry of a short word. No folded text has it.
+const FILLER: &str = "\u{1}";
 
 /// A search that was read from text, and has something to find.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,7 +25,7 @@ impl Query {
     /// Splits the text at spaces. Words in quotes are one term, also before the second quote is
     /// written. `None` when nothing is left to search.
     pub fn parse(text: &str) -> Option<Query> {
-        let text: String = text.chars().take(MAX_LENGTH).collect();
+        let text: String = text.chars().take(MAX_LENGTH).map(plain_sign).collect();
         let mut terms = Vec::new();
         let mut rest = text.trim_start_matches(is_gap);
         while !rest.is_empty() && terms.len() < MAX_TERMS {
@@ -46,18 +50,47 @@ impl Query {
         })
     }
 
-    /// Every three characters in a row of the longer terms. A text that matches has all of them.
-    pub(crate) fn trigrams(&self) -> impl Iterator<Item = String> {
-        let long = self.terms.iter().filter(|term| !is_short(term));
-        long.flat_map(|term| {
-            let chars: Vec<_> = term.chars().collect();
-            let trigrams = chars.windows(TRIGRAM).map(String::from_iter);
-            trigrams.collect::<Vec<_>>()
-        })
+    /// The entries of the index that every article with a match has. None when the index cannot help,
+    /// as with two characters of a script that joins its words.
+    pub(crate) fn entries(&self) -> BTreeSet<String> {
+        let mut entries = BTreeSet::new();
+        for term in &self.terms {
+            if is_short(term) {
+                entries.extend(short_words(term).into_iter().map(filled_up));
+            } else {
+                let chars: Vec<_> = term.chars().collect();
+                entries.extend(chars.windows(TRIGRAM).map(String::from_iter));
+            }
+        }
+        entries
     }
 }
 
-/// Text as it is compared: lower case without accents, with one space between words.
+/// What the index gets of a text made by `fold_fields`. It cuts all of it into pieces of three
+/// characters, so each short word is added once more, filled up to be a piece of its own. Otherwise
+/// "UE" could only be looked for in every article with "que".
+pub(crate) fn index_text(mut fields: String) -> String {
+    let words: Vec<_> = short_words(&fields).into_iter().map(filled_up).collect();
+    fields.push('\n');
+    fields.extend(words);
+    fields
+}
+
+/// The whole words that are shorter than an entry, each once. A short term that is somewhere in a
+/// text as a whole word has none that the text does not have.
+fn short_words(text: &str) -> BTreeSet<&str> {
+    let words = text.split(|c| !is_in_word(c));
+    words
+        .filter(|word| !word.is_empty() && is_short(word))
+        .collect()
+}
+
+fn filled_up(word: &str) -> String {
+    FILLER.repeat(TRIGRAM - word.chars().count()) + word
+}
+
+/// Text as it is compared: lower case without accents, with one space between words, and with one
+/// shape for each kind of quote and dash.
 pub fn fold(text: &str) -> String {
     let mut folded = String::with_capacity(text.len());
     for word in text.split(is_gap) {
@@ -70,7 +103,7 @@ pub fn fold(text: &str) -> String {
             folded.push_str(word);
             folded[start..].make_ascii_lowercase();
         } else {
-            folded.push_str(&tags::key(word));
+            folded.extend(tags::key(word).chars().map(plain_sign));
         }
         if folded.len() == start {
             folded.truncate(before);
@@ -84,6 +117,16 @@ pub fn fold(text: &str) -> String {
 pub(crate) fn fold_fields<'a>(fields: impl IntoIterator<Item = &'a str>) -> String {
     let fields: Vec<_> = fields.into_iter().map(fold).collect();
     fields.join("\n")
+}
+
+/// The sign on a keyboard for one that writing programs put in its place.
+fn plain_sign(c: char) -> char {
+    match c {
+        '\u{2018}'..='\u{201b}' | '\u{2032}' | '\u{2bc}' | '\u{b4}' | '\u{ff07}' => '\'',
+        '\u{201c}'..='\u{201f}' | '\u{2033}' | '«' | '»' | '\u{ff02}' => '"',
+        '\u{2010}'..='\u{2015}' | '\u{2212}' | '\u{fe58}' | '\u{fe63}' | '\u{ff0d}' => '-',
+        c => c,
+    }
 }
 
 /// Control characters too: SQLite would end a query at a zero.

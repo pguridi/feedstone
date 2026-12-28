@@ -1,9 +1,9 @@
 //! The search index and its queries.
 //!
-//! The index tells which articles have all trigrams of a query. That is not yet a match, because it
+//! The index tells which articles have all pieces of three characters of a query. That is not yet a match, because it
 //! does not tell where they are, so each of these articles is compared with the query here.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -22,7 +22,7 @@ use super::{
 use crate::blocks::plain_text;
 use crate::extract::tags::PublisherTag;
 use crate::home::{Cursor, PAGE, Page};
-use crate::search::{Query, fold_fields};
+use crate::search::{Query, fold_fields, index_text};
 
 /// How long one search may compare articles.
 const MAX_TIME: Duration = Duration::from_secs(2);
@@ -180,13 +180,13 @@ fn scan(
     Ok((found, None))
 }
 
-/// The query for the index, or `None` when it has only short terms. Each trigram is a string of
-/// FTS5, so nothing in it has a meaning there.
+/// The query for the index, or `None` when it cannot help. Each entry is a string of FTS5, so nothing
+/// in it has a meaning there.
 fn index_query(query: &Query) -> Option<String> {
-    let trigrams: BTreeSet<_> = query.trigrams().collect();
-    let strings: Vec<_> = trigrams
+    let strings: Vec<_> = query
+        .entries()
         .iter()
-        .map(|trigram| ["\"", &trigram.replace('"', "\"\""), "\""].concat())
+        .map(|entry| ["\"", &entry.replace('"', "\"\""), "\""].concat())
         .collect();
     (!strings.is_empty()).then(|| strings.join(" AND "))
 }
@@ -396,7 +396,10 @@ pub(super) fn index(tx: &Transaction, article: Uuid) -> Result<(), StoreError> {
             .query_row([Id(article)], |row| row.get(0))?,
     };
     tx.prepare_cached("INSERT INTO search_index (rowid, text) VALUES (?1, ?2)")?
-        .execute(params![row, Fields::of(tx, article, names)?.folded()])?;
+        .execute(params![
+            row,
+            index_text(Fields::of(tx, article, names)?.folded())
+        ])?;
     Ok(())
 }
 
@@ -475,7 +478,7 @@ mod tests {
     fn a_search_without_time_goes_on_at_the_last_article_it_checked() {
         let texts = (0..9).map(|n| format!("{} {n}", ["on", "off", "none"][n % 3]));
         let library = Library::new(texts);
-        for (query, count) in [("on", 3), ("off", 3), ("zz", 0), ("on 3", 1)] {
+        for (query, count) in [("on", 3), ("off", 3), ("none", 3), ("日本", 0)] {
             let query = Query::parse(query).unwrap();
             let (mut found, mut cursor, mut pages) = (HashSet::new(), None, 0);
             loop {
@@ -492,8 +495,8 @@ mod tests {
                 }
             }
             assert_eq!(found.len(), count);
-            // Only the candidates of the index count, and it has no short terms.
-            assert_eq!(pages, if query.trigrams().count() > 0 { 3 } else { 9 });
+            // Only what the index names is checked, and it cannot help with the last one.
+            assert_eq!(pages, if count > 0 { 3 } else { 9 });
         }
     }
 
@@ -502,7 +505,7 @@ mod tests {
         // Slow enough that the first search is still running at the end.
         let library = Library::new((0..100).map(|n| format!("{n} {}", "é ".repeat(8_000))));
         let store = &library.store;
-        let endless = Query::parse("zz").unwrap();
+        let endless = Query::parse("日本").unwrap();
         let other = Query::parse("feed").unwrap();
         let search = |query| store.search_for(Duration::from_secs(600), query, None);
         thread::scope(|scope| {

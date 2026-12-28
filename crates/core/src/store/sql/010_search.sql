@@ -7,7 +7,8 @@ CREATE TABLE search_row (
     outdated   INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 CREATE INDEX outdated_search_row ON search_row (id) WHERE outdated;
--- Holds no text, only which trigrams a row has.
+-- Holds no text, only which trigrams a row has. All of it can be made again: a later migration that
+-- changes the indexed text empties both tables.
 CREATE VIRTUAL TABLE search_index USING fts5 (
     text, content = '', contentless_delete = 1, detail = none, tokenize = 'trigram'
 );

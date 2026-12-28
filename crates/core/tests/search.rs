@@ -81,6 +81,26 @@ fn accents_and_capitals_do_not_matter() {
 }
 
 #[test]
+fn the_shape_of_quotes_and_dashes_does_not_matter() {
+    for (query, text) in [
+        ("don't", "I don’t know"),
+        ("don’t", "I don't know"),
+        ("\"don't know\"", "I donʼt know"),
+        ("O´Brien", "O'Brien"),
+        ("well-known", "a well‑known fact"),
+        ("2020-2024", "2020–2024"),
+        ("\"yes - no\"", "yes — no"),
+        ("“exact words”", "some exact words"),
+        ("«exact words»", "some exact words"),
+        ("x\"y", "x”y"),
+    ] {
+        assert!(is_match(query, text), "{query} in {text}");
+    }
+    assert!(!is_match("“words exact”", "some exact words"));
+    assert!(!is_match("dont", "don’t"));
+}
+
+#[test]
 fn languages_without_spaces_are_found_inside_a_text() {
     for query in ["日本語", "日本", "語", "本語の記"] {
         assert!(is_match(query, "これは日本語の記事"), "{query}");
@@ -404,19 +424,15 @@ fn a_query_is_cut() {
 #[test]
 #[cfg_attr(debug_assertions, ignore = "measures a release build")]
 fn a_huge_article_is_indexed_fast() {
-    let t = TestStore::new();
-    let feed = t.feed("a");
-    for letter in ["a", "é", "\u{301}", "\u{3099}"] {
-        let text = letter.repeat(5_000_000 / letter.len());
-        let new = story(feed, letter, &text);
-        t.created(new);
-        let start = Instant::now();
-        t.store
-            .set_feed_name(feed, Some(&format!("{letter}2")))
-            .unwrap();
-        println!("{letter}: {:?}", start.elapsed());
-        assert!(start.elapsed().as_millis() < 1000, "{:?}", start.elapsed());
+    for piece in ["a", "é", "\u{301}", "\u{3099}", "a é", "“"] {
+        let t = TestStore::new();
+        let text = piece.repeat(5_000_000 / piece.len());
+        t.created(story(t.feed("a"), "title", &text));
         t.sql().execute_batch(NO_INDEX).unwrap();
+        let start = Instant::now();
+        assert!(!t.store.catch_up(1).unwrap());
+        println!("{piece}: {:?}", start.elapsed());
+        assert!(start.elapsed().as_millis() < 1000, "{:?}", start.elapsed());
     }
 }
 
@@ -628,7 +644,8 @@ fn a_search_is_fast_with_100_000_articles() {
         ("a large feed", "feed-0", 300),
         ("without results", "xylophone", 300),
         ("common trigrams", &false_friend, 2300),
-        ("two letters", "qq", 2300),
+        ("two letters", "qq", 300),
+        ("two Japanese letters", "日本", 2300),
         ("two letters that are common", "on", 300),
     ] {
         let times: Vec<_> = (0..3)
