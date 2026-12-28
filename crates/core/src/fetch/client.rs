@@ -38,6 +38,7 @@ pub struct Fetcher {
     /// Connects anywhere. Only for `allowed_private_hosts`.
     unrestricted: Client,
     timeout: Duration,
+    https_only: bool,
 }
 
 impl Fetcher {
@@ -54,6 +55,17 @@ impl Fetcher {
             public: build(client().dns_resolver(PublicOnly)),
             unrestricted: build(client()),
             timeout: TIMEOUT,
+            https_only: false,
+        }
+    }
+
+    /// Refuses http, also after a redirect, and sets another time limit for the whole fetch. The
+    /// allowed private hosts may still use http.
+    pub fn https_only(self, timeout: Duration) -> Fetcher {
+        Fetcher {
+            timeout,
+            https_only: true,
+            ..self
         }
     }
 
@@ -123,6 +135,9 @@ impl Fetcher {
                 .contains(&(host.to_owned(), port))
         {
             return Ok(&self.unrestricted);
+        }
+        if self.https_only && url.scheme() != "https" {
+            return Err(FetchError::BadScheme);
         }
         match url.host() {
             Some(Host::Domain(_)) => Ok(&self.public), // checked by PublicOnly

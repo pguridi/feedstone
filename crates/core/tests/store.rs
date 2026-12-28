@@ -1660,3 +1660,18 @@ fn a_file_that_is_not_a_database_is_refused_and_kept() {
     assert!(matches!(Store::open(&path), Err(StoreError::Database(_))));
     assert_eq!(fs::read_to_string(&path).unwrap(), text);
 }
+
+#[test]
+fn nothing_is_written_while_the_store_is_held() {
+    use std::{sync::Arc, sync::mpsc, thread, time::Duration};
+
+    let t = TestStore::new();
+    let store = Arc::new(Store::open(&t.folder.join("test.db")).unwrap());
+    let held = store.hold();
+    let (send, saved) = mpsc::channel();
+    let writer = store.clone();
+    thread::spawn(move || send.send(writer.save_settings(&Default::default()).is_ok()));
+    assert!(saved.recv_timeout(Duration::from_millis(200)).is_err());
+    drop(held);
+    assert_eq!(saved.recv_timeout(Duration::from_secs(10)), Ok(true));
+}
