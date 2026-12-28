@@ -1206,7 +1206,7 @@ fn a_page_stays_until_another_one_is_loaded() {
         assert!(article.page_outdated, "{what}");
         name_and_site(&t, id);
     }
-    t.load_with(id, other, "Something else.", Metadata::default());
+    t.load(id, other, "Something else.");
     let article = t.article(id);
     assert_eq!(t.text(id), "Something else.");
     assert_eq!(
@@ -1257,12 +1257,7 @@ fn a_saved_article_keeps_its_page() {
             check(link);
         }
         // Such as one that was loading when the user saved the article.
-        t.load_with(
-            id,
-            "https://evil.example/3",
-            FALSE_TEXT,
-            Metadata::default(),
-        );
+        t.load(id, "https://evil.example/3", FALSE_TEXT);
         check("a late page");
         t.store.set_saved(id, false).unwrap();
         check("not saved any more");
@@ -1329,11 +1324,7 @@ fn a_page_of_a_changed_link_does_not_finish_another_story() {
             .save_item(edition(evil, "False title", Some(other), 0))
             .unwrap();
         let open = t.created(entry(talk, "talk.example", other));
-        let page = NewPage {
-            final_url: url(other),
-            ..common::page(t.article(id).feed_version)
-        };
-        t.store.save_page(id, page).unwrap();
+        t.load(id, other, "Something else.");
         let story = t.article(open);
         assert_eq!(story.sources.len(), 2);
         assert!(!story.done, "{joined}");
@@ -4004,6 +3995,32 @@ fn a_story_stays_saved_when_the_article_that_stands_for_it_is_damaged() {
             assert_eq!(t.saved_ids(), HashSet::new(), "{case}");
         }
     }
+}
+
+/// The user saved the story, and what is left of it still has the page.
+#[test]
+fn a_damaged_story_that_shows_a_page_alone_blocks_no_edit() {
+    let t = TestStore::new();
+    let (talk, evil) = (t.feed("talk"), t.feed("evil"));
+    let first = t.created(entry(talk, "talk.example", STORY));
+    let second = t.created(edition(evil, "False title", Some(STORY), 0));
+    let page = NewPage {
+        final_url: url(STORY),
+        blocks: paragraph("What happened.".into()),
+        text: "What happened.".into(),
+        ..common::page(t.store.article(first).unwrap().unwrap().feed_version)
+    };
+    t.store.save_page(first, page).unwrap();
+    t.change("UPDATE article_content SET article_id = (SELECT id FROM article WHERE lead_id IS NOT NULL) WHERE source = 'page'");
+    t.store.set_saved(first, true).unwrap();
+    let sql = t.sql();
+    sql.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+    let damage = "UPDATE article SET id = x'00' WHERE id = ?1";
+    assert_eq!(sql.execute(damage, [first.as_bytes()]).unwrap(), 1);
+    let moved = edition(evil, "False title", Some("https://evil.example/2"), 0);
+    t.store.save_item(moved).unwrap();
+    assert_eq!(t.text(second), "What happened.");
+    assert!(t.article(second).saved && !needs_page(&t.article(second)));
 }
 
 /// Its new link leads to no story, so there is no other entry that it could join.

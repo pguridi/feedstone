@@ -433,9 +433,9 @@ impl Store {
             .execute(params![Id(id), ContentSource::Page, fingerprint, before])?;
         }
         if is_written {
-            keep_saved_page(&tx, id, fingerprint)?;
-        }
-        if is_written {
+            if known.is_some() {
+                keep_saved_page(&tx, id, fingerprint)?;
+            }
             let mut version = Version {
                 entry: FeedVersion {
                     fingerprint,
@@ -1341,7 +1341,12 @@ impl Version {
 /// the user saved. The story that the page was loaded for stays, because it tells where the page is from.
 /// Returns whether that was so.
 fn keep_saved_page(tx: &Transaction, id: Uuid, fingerprint: i64) -> rusqlite::Result<bool> {
-    if Shown::alone(tx, id)?.how != Use::PageAlone || !is_saved(tx, id)? {
+    if Shown::alone(tx, id)?.how != Use::PageAlone {
+        return Ok(false);
+    }
+    // Only an article whose lead exists tells whether it is saved.
+    merge::mend(tx, id)?;
+    if !is_saved(tx, id)? {
         return Ok(false);
     }
     tx.prepare_cached(

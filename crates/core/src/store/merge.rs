@@ -208,19 +208,19 @@ fn rank(conn: &Connection, article: Uuid, key: &str) -> rusqlite::Result<u8> {
 /// The page that tells where an article leads, and its address. `None` when that was loaded for another
 /// link than the entry has now, unless it is still shown: the article then stays in its story.
 fn followed_page(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<(Url, Metadata)>> {
-    // While an edit is saved, the link is still the old one.
-    let is_alone = Shown::alone(conn, article)?.how == Use::PageAlone;
-    if !is_alone && !shows_page(conn, article)? {
-        return Ok(None);
-    }
     let Some((loaded_for, page)) = metadata(conn, article, ContentSource::Page)? else {
         return Ok(None);
     };
+    // Asked last, because it takes longer.
+    let is_alone = || Shown::alone(conn, article).map(|shown| shown.how == Use::PageAlone);
+    // While an edit is saved, the link is still the old one, so the page may not be shown with it.
     // The links themselves, because that to a first page has no key. What a script shows for a
     // fragment is not the page that core loaded.
     let is_followed = match (loaded_for.link(), link(conn, article)?) {
-        (Some(followed), Some(link)) if same_page(&followed, &link) => !has_own_fragment(&link),
-        (Some(_), _) => is_alone,
+        (Some(followed), Some(link)) if same_page(&followed, &link) => {
+            !has_own_fragment(&link) && (shows_page(conn, article)? || is_alone()?)
+        }
+        (Some(_), _) => is_alone()?,
         _ => false,
     };
     if !is_followed {
