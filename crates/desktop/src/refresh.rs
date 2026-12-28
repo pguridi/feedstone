@@ -135,7 +135,7 @@ impl Waking {
 
 /// When the user may ask for a refresh.
 pub struct Clicks {
-    /// The least time between two that start.
+    /// How long the next one waits, unless the last one brought nothing.
     wait: Duration,
     /// When the last one started, and how long the next one waits after it.
     last: Option<(Instant, Duration)>,
@@ -148,8 +148,9 @@ impl Clicks {
 
     /// Whether one may start now, which then counts as started.
     fn may_refresh(&mut self, now: Instant) -> bool {
-        let last = self.last;
-        let may = last.is_none_or(|(last, wait)| now.saturating_duration_since(last) >= wait);
+        let may = self
+            .last
+            .is_none_or(|(started, wait)| now.saturating_duration_since(started) >= wait);
         if may {
             self.last = Some((now, self.wait));
         }
@@ -180,6 +181,7 @@ impl Backend {
         }
         let refreshed = self.refresh(Which::All).await;
         if refreshed.is_err() {
+            // The user sees "Try again", and a click that is ignored would answer that all is well.
             lock(&self.clicks).shorten(now, Duration::ZERO);
         } else if self.refresher.was_offline() {
             lock(&self.clicks).shorten(now, OFFLINE_REFRESH_WAIT);
@@ -260,7 +262,7 @@ mod tests {
         assert_eq!(waking.pause(), LOOK);
     }
 
-    /// Refused before anything is sent, and each time counts.
+    /// Refused before anything is sent.
     const REFUSED: &str = "http://127.0.0.1:1/feed";
 
     /// With one feed, and the folder, which the test removes.
@@ -342,45 +344,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
-    /// A script in the UI could call it without pause.
-    #[test]
-    fn refresh_asked_starts_at_most_every_10_seconds() {
-        let (backend, feed, folder) = with_feed(REFUSED, Fetcher::new(HashSet::new()));
+    /// Asks at these times, in milliseconds, and tells which of them ran.
+    fn check_clicks(link: &str, fetcher: Fetcher, steps: &[(u64, bool)]) {
+        let (backend, feed, folder) = with_feed(link, fetcher);
         let store = backend.store.clone();
         let start = Instant::now();
-        for (after, count) in [
-            (0, 1),
-            (0, 1),
-            (9_999, 1),
-            (10_000, 2),
-            (19_999, 2),
-            (20_000, 3),
-        ] {
-            let at = start + Duration::from_millis(after);
-            let answer = tauri::async_runtime::block_on(backend.refresh_asked_at(at));
-            assert!(answer.is_ok());
-            assert_eq!(store.fetch_state(feed).unwrap().failures, count, "{after}");
-        }
-        drop((backend, store));
-        let _ = std::fs::remove_dir_all(&folder);
-    }
-
-    /// The user may try again soon, but a script still cannot call it without pause.
-    #[test]
-    fn without_a_network_refresh_asked_starts_at_most_every_2_seconds() {
-        // Each request fails at once.
-        let fetcher = Fetcher::new(HashSet::new()).https_only(Duration::ZERO);
-        let (backend, feed, folder) = with_feed("https://a.example/feed", fetcher);
-        let store = backend.store.clone();
-        let start = Instant::now();
-        for (after, runs) in [
-            (0, true),
-            (0, false),
-            (1_999, false),
-            (2_000, true),
-            (3_999, false),
-            (4_000, true),
-        ] {
+        for &(after, runs) in steps {
             // Only a refresh that runs sets it again.
             store.set_fetch_state(feed, &FetchState::default()).unwrap();
             let at = start + Duration::from_millis(after);
@@ -391,5 +360,35 @@ mod tests {
         }
         drop((backend, store));
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A script in the UI could call it without pause.
+    #[test]
+    fn refresh_asked_starts_at_most_every_10_seconds() {
+        let steps = [
+            (0, true),
+            (0, false),
+            (9_999, false),
+            (10_000, true),
+            (19_999, false),
+            (20_000, true),
+        ];
+        check_clicks(REFUSED, Fetcher::new(HashSet::new()), &steps);
+    }
+
+    /// The user may try again soon, but a script still cannot call it without pause.
+    #[test]
+    fn without_a_network_refresh_asked_starts_at_most_every_2_seconds() {
+        // Each request fails at once.
+        let fetcher = Fetcher::new(HashSet::new()).https_only(Duration::ZERO);
+        let steps = [
+            (0, true),
+            (0, false),
+            (1_999, false),
+            (2_000, true),
+            (3_999, false),
+            (4_000, true),
+        ];
+        check_clicks("https://a.example/feed", fetcher, &steps);
     }
 }
