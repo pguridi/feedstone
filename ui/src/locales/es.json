@@ -376,7 +376,7 @@
       "invalid_link": "Esta no es la dirección de un sitio. Cópiala de tu navegador, por ejemplo https://example.com.",
       "blocked_address": "Esta dirección está en tu propia computadora o red, y feedstone no abre esas direcciones. Usa una dirección pública.",
       "not_found": "No hay ninguna página en esta dirección. Revisa que esté bien escrita, o prueba con la página principal del sitio.",
-      "gone": "El sitio dice que esta fuente ya no existe.",
+      "gone": "El sitio dice que esta fuente ya no existe. Prueba con la página principal del sitio.",
       "other_feed": "Su dirección vuelve a responder, pero con nada que feedstone conozca de antes. Quizá ahora sea de otra persona.",
       "network": "No se pudo llegar al sitio. Revisa la dirección y tu conexión a internet, y vuelve a intentarlo.",
       "timeout": "El sitio tardó demasiado en responder. Espera un momento y vuelve a intentarlo.",
