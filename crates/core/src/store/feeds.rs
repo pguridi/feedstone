@@ -12,8 +12,10 @@ use rusqlite::{
 use url::Url;
 use uuid::Uuid;
 
-use super::{Id, Link, Store, StoreError, Time, collect_readable, not_found, or_missing, search};
-use crate::extract::metadata::is_address_of;
+use super::{
+    Id, Link, Store, StoreError, Time, collect_readable, is_spelling_of, not_found, or_missing,
+    search,
+};
 use crate::settings::{Interval, in_use};
 use crate::sources::looks_private;
 
@@ -132,7 +134,7 @@ impl Store {
     /// Subscribes to a feed. One with the same address is kept, with the new title and site. One
     /// that was removed starts anew: only `restore_feed` keeps its places and what was chosen for it.
     pub fn add_feed(&self, url: &Url, title: &str, site: Option<&Url>) -> Result<Uuid, StoreError> {
-        let site = site.filter(|site| !is_address_of(site, url));
+        let site = site.filter(|site| !is_spelling_of(site, url));
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let feed: Id = tx.query_row(
@@ -159,7 +161,7 @@ impl Store {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let own = address(&tx, id)?;
-        let is_own = |site: &&Url| own.as_ref().is_some_and(|own| is_address_of(site, own));
+        let is_own = |site: &&Url| own.as_ref().is_some_and(|own| is_spelling_of(site, own));
         let site = site.filter(|site| !is_own(site));
         let filled = tx.execute(
             "UPDATE feed SET title = ?2, site = ?3 WHERE id = ?1 AND title = '' AND ?2 <> ''",
@@ -389,7 +391,8 @@ impl Store {
     ) -> Result<(), StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if fetch_state(&tx, feed)? != *started {
+        // One that cannot be read is replaced.
+        if fetch_state(&tx, feed).ok().as_ref() != Some(started) {
             s.etag = None;
             s.last_modified = None;
         }
