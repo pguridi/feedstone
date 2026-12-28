@@ -56,7 +56,7 @@ export const Main = memo(function Main({ layout }: { layout?: string }) {
     return feed ? nameOf(feed, t) : name;
   };
   const checkTotal = useCheckTotal(unread?.unchecked);
-  const list = useListData(articles, search, typeof screen === "object" ? nameNow(screen) : null, feeds, inFolders, checkTotal);
+  const list = useListData({ ...articles, reload }, search, typeof screen === "object" ? nameNow(screen) : null, feeds, inFolders, checkTotal);
   const { commands, offerUndo, markAllDone } = useHomeCommands(articles, selection, screen, setScreen, reload);
   const adding = useAddFeed(() => void reload());
   /** Feeds were added. Who still sees the form for the first ones goes to their articles. */

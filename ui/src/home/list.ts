@@ -14,8 +14,10 @@ export type Empty =
 
 /** The articles as a layout shows them. */
 export type ListData = Pick<
-  Articles, "view" | "key" | "status" | "canShowMore" | "hasNext" | "more" | "loadMore" | "reload"
+  Articles, "view" | "key" | "status" | "canShowMore" | "hasNext" | "more" | "loadMore"
 > & {
+  /** Loads the feeds and folders too, because Home says other things without them. */
+  reload: () => Promise<unknown>;
   sections: Section[];
   /** The name of the folder or feed. Null for the other lists. */
   name: string | null;
@@ -56,7 +58,7 @@ function whyEmpty(
 }
 
 export function useListData(
-  articles: Articles,
+  articles: Omit<Articles, "reload"> & Pick<ListData, "reload">,
   search: Search,
   name: string | null,
   { feeds, failed: haveFeedsFailed }: Pick<Feeds, "feeds" | "failed">,
