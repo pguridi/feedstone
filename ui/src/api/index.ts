@@ -91,6 +91,11 @@ export interface Api {
   launchAtLogin(): Promise<boolean>;
   /** Answers with what is true now. */
   setLaunchAtLogin(on: boolean): Promise<boolean>;
+  /**
+   * Ends the load with this number and all before it, and frees what the player loaded. Does nothing
+   * when there is a newer one. The number is whole, from 0, and higher for each source.
+   */
+  closeMedia(load: number): Promise<void>;
   /** Each of these returns a function that stops listening. */
   onArticlesChanged(callback: () => void): () => void;
   /** An update became ready, or is no longer offered. */

@@ -167,6 +167,14 @@
     "points_only_other": "{{count, number}} puntos",
     "discussion_only": "Conversación",
     "points_many": "<source/>, {{count, number}} de puntos",
+    "comment": {
+      "from": "De <source/>",
+      "host": "Texto propio de la fuente, desde <host>{{host}}</host>",
+      "private": "Texto propio de la fuente, desde una fuente privada",
+      "end": "Fin del texto de la fuente",
+      "showAll": "Mostrar todo",
+      "showLess": "Mostrar menos"
+    },
     "code": "Código",
     "table": "Tabla",
     "imageMissing": "Imagen no disponible",

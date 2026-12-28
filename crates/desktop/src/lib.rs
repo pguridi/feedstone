@@ -70,6 +70,7 @@ pub fn build_as<R: Runtime>(
         browser,
         dialogs,
         updates,
+        refresh_wait,
     } = options;
     if dialogs.is_none() {
         // For Rust only too. It would bring the plugin for files, which stays out.
@@ -77,7 +78,13 @@ pub fn build_as<R: Runtime>(
     }
     // A new command also goes in `build.rs` and `capabilities/main.json`.
     images::serve(builder)
-        .manage(Connection::new(folder, fetcher, browser, dialogs))
+        .manage(Connection::new(
+            folder,
+            fetcher,
+            browser,
+            dialogs,
+            refresh_wait,
+        ))
         .manage(updates::Updates::new(updates))
         .manage(changes::Missed::default())
         .manage(window::Life::default())
@@ -143,6 +150,7 @@ pub fn build_as<R: Runtime>(
             commands::set_playing,
             commands::launch_at_login,
             commands::set_launch_at_login,
+            commands::close_media,
         ])
         .build(context)
 }
@@ -249,6 +257,7 @@ fn real_options(config: &Config) -> Options {
         browser: Arc::new(open_in_browser),
         dialogs: None,
         updates: UpdateOptions::new(Fetcher::new(update_hosts(config))),
+        refresh_wait: refresh::REFRESH_WAIT,
     }
 }
 
@@ -263,7 +272,7 @@ use trial::update_hosts;
 
 #[cfg(test)]
 mod tests {
-    use std::{env, net::TcpListener, process::Command};
+    use std::{env, net::TcpListener, process::Command, time::Duration};
 
     use feedstone_core::fetch::{FetchError, Request};
     use serde_json::json;
@@ -290,6 +299,12 @@ mod tests {
         assert_eq!(answer.map(|_| ()), Err(FetchError::BlockedAddress));
         let answer = options.updates.fetcher.get(request).await;
         assert_eq!(answer.map(|_| ()), Err(FetchError::BadScheme));
+    }
+
+    #[test]
+    fn the_real_app_refreshes_on_a_click_at_most_every_10_seconds() {
+        let options = real_options(context::<MockRuntime>().config());
+        assert_eq!(options.refresh_wait, Duration::from_secs(10));
     }
 
     #[test]

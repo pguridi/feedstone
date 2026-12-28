@@ -6,7 +6,7 @@
 //! item with all others, and reads nested categories with recursion.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::iter;
 
 use super::SourceError;
@@ -32,8 +32,10 @@ const MAX_XML_BASE: usize = 1_024;
 /// How far the end of a duration may be, in characters, and how many digits each of its numbers has.
 const MAX_DURATION: usize = 100;
 const MAX_DIGITS: usize = 9;
-/// Written before the duration of an item. `feed-rs` drops one without a title or a summary beside it.
-/// Nobody reads this title, and it says itself that it is not that of the item.
+const ITUNES: &str = "http://www.itunes.com/dtds/podcast-1.0.dtd";
+/// Written before the duration that iTunes gives of an item. `feed-rs` drops all of iTunes, also the
+/// cover, without a title or a summary beside it. Nobody reads this title, and it says itself that it is
+/// not that of the item.
 const KEEPS_DURATION: &str =
     "<i:title xmlns:i=\"http://www.itunes.com/dtds/podcast-1.0.dtd\">-</i:title>";
 /// How many `&` are escaped in a whole feed. Each becomes five times as long.
@@ -118,7 +120,8 @@ pub(super) fn trim_xml(xml: &str, base: usize) -> Result<Trimmed, SourceError> {
     let mut items = 0;
     // How often each limited name was seen since the last item started.
     let mut seen: HashMap<&str, usize> = HashMap::new();
-    let mut prefixes: HashSet<&str> = HashSet::new();
+    // Each with its last namespace.
+    let mut prefixes: HashMap<&str, &str> = HashMap::new();
     // How many elements are open where an item starts.
     let mut item_depth = 1;
     // How many elements were open when the part being left out started.
@@ -174,7 +177,7 @@ pub(super) fn trim_xml(xml: &str, base: usize) -> Result<Trimmed, SourceError> {
         if markup.contains("xml") {
             for attribute in attributes(markup) {
                 if let Some(prefix) = attribute.name.strip_prefix("xmlns:") {
-                    prefixes.insert(prefix);
+                    prefixes.insert(prefix, attribute.value);
                 } else if attribute.name == "xml:base" {
                     longest_base = longest_base.max(attribute.value.len().min(MAX_XML_BASE));
                 }
@@ -198,7 +201,7 @@ pub(super) fn trim_xml(xml: &str, base: usize) -> Result<Trimmed, SourceError> {
             false
         };
         // `feed-rs` would take `media:title` for `title`. Deeper elements belong to an article.
-        let is_undeclared = prefix.is_some_and(|prefix| !prefixes.contains(prefix))
+        let is_undeclared = prefix.is_some_and(|prefix| !prefixes.contains_key(prefix))
             && (1..=item_depth + 1).contains(&open.len());
 
         let parent = open.last();
@@ -228,7 +231,10 @@ pub(super) fn trim_xml(xml: &str, base: usize) -> Result<Trimmed, SourceError> {
                     if has_address(name) {
                         addresses += longest_base + ADDRESS_SIZE;
                     }
-                    if name == "duration" && is_rss && open.len() == item_depth + 1 {
+                    let is_of_item = is_rss && open.len() == item_depth + 1;
+                    let is_itunes =
+                        prefix.is_some_and(|prefix| prefixes.get(prefix) == Some(&ITUNES));
+                    if name == "duration" && is_of_item && is_itunes {
                         out.xml.push_str(KEEPS_DURATION);
                     }
                     out.push_tag(markup, name);
@@ -260,7 +266,7 @@ pub(super) fn trim_xml(xml: &str, base: usize) -> Result<Trimmed, SourceError> {
 
 /// Whether an element holds the length of an episode as Apple allows it: seconds, `MM:SS` or
 /// `HH:MM:SS`. `rest` is what follows its start tag. `feed-rs` would take the first number in any text,
-/// also that of "-5".
+/// also that of "-5", and 59 for more minutes or seconds.
 fn is_duration(rest: &str) -> bool {
     // An element that never ends must not be searched to the end of the feed.
     let end = rest.char_indices().nth(MAX_DURATION);
@@ -285,7 +291,9 @@ fn is_duration(rest: &str) -> bool {
     is_known
         && is_number(fraction)
         && parts.iter().all(|part| is_number(part))
-        && parts[1..].iter().all(|part| part.len() == 2)
+        && parts[1..]
+            .iter()
+            .all(|part| part.len() == 2 && *part < "60")
 }
 
 /// The trimmed feed as it is written.

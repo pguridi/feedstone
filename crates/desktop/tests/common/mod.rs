@@ -107,7 +107,8 @@ impl Dialogs for Answers {
     }
 }
 
-/// An app that keeps its data in this folder, reaches no private address and opens no browser.
+/// An app that keeps its data in this folder, reaches no private address and opens no browser. It
+/// refreshes on each click, however soon.
 pub fn options(folder: &Path) -> Options {
     Options {
         folder: Some(folder.to_owned()),
@@ -115,6 +116,7 @@ pub fn options(folder: &Path) -> Options {
         browser: Arc::new(|_: &Url| Ok(())),
         dialogs: Some(Arc::new(Answers::default())),
         updates: UpdateOptions::new(Fetcher::new(HashSet::new())),
+        refresh_wait: Duration::ZERO,
     }
 }
 

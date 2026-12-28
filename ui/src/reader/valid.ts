@@ -1,4 +1,4 @@
-import type { ArticleSource, ArticleView, Block, BlockKind, Cell, Inline, PageError, VideoRef } from "@/api";
+import type { ArticleSource, ArticleView, Block, BlockKind, Cell, Comment, Inline, PageError, VideoRef } from "@/api";
 
 // The types promise all of this, but an article can be stored by one version and read by another.
 // One bad value must cost no more than itself.
@@ -63,7 +63,7 @@ function blockKind(value: unknown): BlockKind | undefined {
     const src = fields(Video).src;
     return typeof src === "object" && src ? { Video: { src: src as VideoRef } } : undefined;
   }
-  if (Audio) return { Audio: { src: string(fields(Audio).src) } };
+  if (Audio) return { Audio: {} };
 }
 
 function source(value: unknown): ArticleSource {
@@ -72,6 +72,14 @@ function source(value: unknown): ArticleSource {
     title: string(title), discussion: optional(discussion),
     points: typeof points === "number" && Number.isFinite(points) ? points : null,
   };
+}
+
+/** Words without a name or a text are nobody's. */
+function comment(value: unknown): Comment | null {
+  const { feed, host, language, blocks: received } = fields(value);
+  const said = blocks(received);
+  if (!string(feed) || said.length === 0) return null;
+  return { feed: string(feed), host: optional(host), language: optional(language), blocks: said };
 }
 
 /** A cell that is not one stays as an empty cell, or the rest of its row would move. */
@@ -94,6 +102,7 @@ export function validArticle(article: ArticleView): ArticleView {
     wordCount: Number.isFinite(article.wordCount) ? article.wordCount : 0,
     pageError: optional(article.pageError) as PageError | null,
     blocks: blocks(article.blocks),
+    comment: comment(article.comment),
     // All positions stay: a discussion, link or image is opened by its number.
     sources: list(article.sources).map(source),
     links: list(article.links).map(string),

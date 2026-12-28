@@ -9,6 +9,9 @@ CREATE TABLE listening (
     id         BLOB PRIMARY KEY,
     article_id BLOB NOT NULL UNIQUE REFERENCES article (id),
     seconds    INTEGER NOT NULL,
+    -- When the user was there. Of two positions the later one counts.
+    heard_at   TEXT NOT NULL,
+    -- When this row changed, also because stories came together. A sync asks for it.
     updated_at TEXT NOT NULL,
     device_id  BLOB NOT NULL,
     deleted_at TEXT

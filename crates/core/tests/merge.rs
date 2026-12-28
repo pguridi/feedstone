@@ -13,6 +13,7 @@ use feedstone_core::fetch::Fetcher;
 use feedstone_core::home::Home;
 use feedstone_core::images::Images;
 use feedstone_core::pipeline::{Pace, load_full, needs_page, refresh, subscribe};
+use feedstone_core::search::Query;
 use feedstone_core::store::{
     Article, ArticleSummary, ContentSource, NewItem, NewPage, Saved, Store, StoreError,
 };
@@ -4316,18 +4317,161 @@ fn a_page_in_a_group_has_no_audio_of_the_entry_that_led_there() {
     assert_eq!(t.article(id).audio, None);
 }
 
-/// Many podcasts have their feed on another site than their pages.
+const PAGE_TEXT: &str = "What happened, on the page.";
+
+impl TestStore {
+    /// Loads the page of the newspaper for an article.
+    fn load_story(&self, id: Uuid) {
+        self.load_with(id, STORY, PAGE_TEXT, of_the_newspaper());
+    }
+
+    /// The title, the text and the sound, which the card has to agree with.
+    fn shown(&self, id: Uuid) -> (String, String, bool) {
+        let (title, _) = name_and_site(self, id);
+        let article = self.article(id);
+        let author = article.metadata.authors.map(|a| a.value[0].clone());
+        assert_eq!(self.only_card().author, author);
+        let found = self
+            .store
+            .search(&Query::parse(&title).unwrap(), None)
+            .unwrap();
+        assert_eq!(found.items.len(), 1, "{title}");
+        (title, self.text(id), article.audio.is_some())
+    }
+}
+
+fn of_page() -> (String, String, bool) {
+    ("The story".into(), PAGE_TEXT.into(), false)
+}
+
+fn of_feed(has_sound: bool) -> (String, String, bool) {
+    ("False title".into(), FALSE_TEXT.into(), has_sound)
+}
+
+/// Otherwise a feed could play its sound under the name of a newspaper. Many podcasts have their feed on
+/// another site than their pages, so the sound stays, and the page goes.
 #[test]
-fn an_episode_that_stands_alone_keeps_its_audio_with_its_page() {
+fn an_entry_with_sound_shows_nothing_of_a_page_elsewhere() {
     let t = TestStore::new();
-    let show = entry(t.feed("host"), "host.example", "https://show.example/1");
-    let id = t.created(with_audio(show, "host"));
-    t.load(id, "https://show.example/1", "The notes of the episode.");
-    assert_eq!(t.text(id), "The notes of the episode.");
+    let feed = t.feed("evil");
+    let id = t.created(with_audio(hostile(feed), "evil"));
+    t.load_story(id);
+    assert_eq!(t.shown(id), of_feed(true));
+    let article = t.article(id);
     assert_eq!(
-        t.article(id).audio,
-        episode("https://host.example/1.mp3", 60)
+        article.metadata.image.unwrap().value.host_str(),
+        Some("evil.example")
     );
+    assert_eq!(article.link, Some(url(STORY)));
+    // Nothing is wrong with the page, also when the user always wants it.
+    t.store.set_feed_full_page(feed, true).unwrap();
+    assert!(!t.article(id).page_unused && !needs_page(&t.article(id)));
+}
+
+/// The entry itself does not change then, and its lists would not be written.
+#[test]
+fn sound_that_comes_or_goes_changes_the_lists_too() {
+    let t = TestStore::new();
+    let feed = t.feed("evil");
+    let with = || with_audio(hostile(feed), "evil");
+    let id = t.created(hostile(feed));
+    t.load_story(id);
+    assert_eq!(t.shown(id), of_page());
+    for _ in 0..2 {
+        assert_eq!(t.store.save_item(with()).unwrap(), Saved::Unchanged(id));
+        assert_eq!(t.shown(id), of_feed(true));
+        assert_eq!(
+            t.store.save_item(hostile(feed)).unwrap(),
+            Saved::Unchanged(id)
+        );
+        assert_eq!(t.shown(id), of_page());
+    }
+    // Together with an edit, and under a new ID.
+    let edited = |item| NewItem {
+        discussion: Some(url("https://evil.example/talk")),
+        ..with_text(item, "Another false text.")
+    };
+    assert_eq!(
+        t.store.save_item(edited(with())).unwrap(),
+        Saved::Updated(id)
+    );
+    assert_eq!(t.shown(id).0, "False title");
+    let renamed = NewItem {
+        item_key: "another".into(),
+        ..edited(hostile(feed))
+    };
+    assert_eq!(t.store.save_item(renamed).unwrap(), Saved::Unchanged(id));
+    assert_eq!(t.shown(id), of_page());
+}
+
+/// What the user saved stays as they saw it. The sound comes once it is not saved any more.
+#[test]
+fn a_saved_page_gives_way_to_no_sound() {
+    let t = TestStore::new();
+    let feed = t.feed("evil");
+    let id = t.created(hostile(feed));
+    t.load_story(id);
+    t.store.set_saved(id, true).unwrap();
+    let edited = with_text(hostile(feed), "Another false text.");
+    for item in [hostile(feed), edited] {
+        t.store.save_item(with_audio(item, "evil")).unwrap();
+        assert_eq!(t.shown(id), of_page());
+    }
+    t.store.set_saved(id, false).unwrap();
+    assert_eq!(t.shown(id), of_page());
+    t.store
+        .save_item(with_audio(hostile(feed), "evil"))
+        .unwrap();
+    assert_eq!(t.shown(id), of_feed(true));
+    // An episode that is saved as one stays one.
+    t.store.set_saved(id, true).unwrap();
+    assert_eq!(t.shown(id), of_feed(true));
+}
+
+/// Nobody edited its link, so the user has finished the story that others join later.
+#[test]
+fn a_new_episode_finishes_its_story() {
+    for has_sound in [false, true] {
+        let t = TestStore::new();
+        let mut show = entry(t.feed("show"), "show.example", STORY);
+        if has_sound {
+            show = with_audio(show, "show");
+        }
+        let id = t.created(show);
+        finish(&t, id);
+        t.created(entry(t.feed("talk"), "talk.example", STORY));
+        assert!(t.only_card().done, "{has_sound}");
+    }
+}
+
+/// It would not be shown.
+#[test]
+fn no_page_elsewhere_is_loaded_for_an_entry_with_sound() {
+    let excerpt = |feed, site: &str, link: &str| NewItem {
+        is_excerpt: true,
+        ..entry(feed, site, link)
+    };
+    let here = "https://show.example/1";
+    for (link, audio, is_needed) in [
+        (here, None, true),
+        (here, episode("https://cdn.example/1.mp3", 60), true),
+        (STORY, None, true),
+        (STORY, episode("https://cdn.example/1.mp3", 60), false),
+        // The link is the sound itself.
+        (here, episode(here, 60), false),
+    ] {
+        let t = TestStore::new();
+        let mut item = excerpt(t.feed("show"), "show.example", link);
+        item.audio.clone_from(&audio);
+        let id = t.created(item);
+        assert_eq!(needs_page(&t.article(id)), is_needed, "{link} {audio:?}");
+    }
+    // Several feeds have the story, so its page is shown without the sound.
+    let t = TestStore::new();
+    let show = excerpt(t.feed("show"), "show.example", STORY);
+    let id = t.created(with_audio(show, "show"));
+    t.created(entry(t.feed("talk"), "talk.example", STORY));
+    assert!(needs_page(&t.article(id)));
 }
 
 impl TestStore {
@@ -4335,7 +4479,7 @@ impl TestStore {
     fn hear(&self, id: Uuid, seconds: u32, hour: i64) {
         self.store.set_position(id, seconds).unwrap();
         let at = Timestamp::UNIX_EPOCH + SignedDuration::from_hours(hour);
-        let sql = "UPDATE listening SET updated_at = ?1 WHERE article_id = ?2";
+        let sql = "UPDATE listening SET heard_at = ?1, updated_at = ?1 WHERE article_id = ?2";
         let changed = self.sql().execute(sql, (format!("{at:.9}"), id.as_bytes()));
         assert_eq!(changed.unwrap(), 1);
     }
@@ -4386,6 +4530,41 @@ fn an_article_that_leaves_a_story_takes_no_position() {
         assert_eq!(t.store.position(ids[leaving]).unwrap(), 0, "{leaving}");
         assert_eq!(t.store.position(ids[1 - leaving]).unwrap(), 90, "{leaving}");
     }
+}
+
+/// A sync asks for the rows that changed since the last one. Without the row that the position moved to,
+/// it would only hear that a position is gone.
+#[test]
+fn a_position_that_moves_counts_as_changed_now() {
+    let t = TestStore::new();
+    for name in ["a", "b"] {
+        t.crash_before_placing(entry(t.feed(name), &format!("{name}.example"), STORY));
+    }
+    let ids: Vec<_> = t.cards().iter().map(|card| card.id).collect();
+    let lead = *ids.iter().min().unwrap();
+    let other = *ids.iter().max().unwrap();
+    t.hear(other, 90, 1);
+    let last_sync = format!("{:.9}", Timestamp::now() - SignedDuration::from_hours(1));
+    catch_up(&t.store, 10);
+    assert_eq!(t.store.position(lead).unwrap(), 90);
+    let sql = t.sql();
+    let changed = |sign: &str| -> i64 {
+        let sql_text = format!(
+            "SELECT count(*) FROM listening WHERE updated_at > ?1 AND deleted_at IS {sign} NULL"
+        );
+        sql.query_row(&sql_text, [&last_sync], |row| row.get(0))
+            .unwrap()
+    };
+    assert_eq!((changed(""), changed("NOT")), (1, 1));
+    // It was still heard when it was heard.
+    let heard: String = sql
+        .query_row(
+            "SELECT heard_at FROM listening WHERE deleted_at IS NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(heard.starts_with("1970-01-01T01:00:00"), "{heard}");
 }
 
 /// Nor does it bring "read" or "done". The start of a story that nobody heard would be skipped.

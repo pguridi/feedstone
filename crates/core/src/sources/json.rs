@@ -50,8 +50,6 @@ struct JsonItem {
     author: FirstOf<JsonAuthor>,
     authors: FirstOf<JsonAuthor>,
     tags: FirstOf<JsonText>,
-    #[serde(skip_serializing, deserialize_with = "files")]
-    attachments: Vec<JsonFile>,
 }
 
 /// A file of an item. The type and the length are as they are written.
@@ -63,13 +61,46 @@ pub(super) struct JsonFile {
     pub duration_in_seconds: JsonText,
 }
 
-/// The first files of an item. When one is no object, the item has none, and the feed stays.
-fn files<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<JsonFile>, D::Error> {
-    let written = <&RawValue>::deserialize(deserializer)?;
-    let files: FirstOf<JsonFile> = serde_json::from_str(written.get()).unwrap_or_default();
-    let mut files = files.values;
-    files.truncate(MAX_FILES);
-    Ok(files)
+/// The files of each item. They are read by themselves, so that a mistake in them costs no text.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct JsonFiles {
+    items: FirstOf<ItemFiles>,
+}
+
+/// The first files of an item. When one is no object, the item has none. The last of several lists
+/// counts, as for most readers of JSON.
+#[derive(Default)]
+struct ItemFiles(Vec<JsonFile>);
+
+impl<'de> Deserialize<'de> for ItemFiles {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(ItemFilesVisitor)
+    }
+}
+
+struct ItemFilesVisitor;
+
+impl<'de> Visitor<'de> for ItemFilesVisitor {
+    type Value = ItemFiles;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("an item")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<Self::Value, A::Error> {
+        let mut files = FirstOf::<JsonFile>::default();
+        while let Some(name) = fields.next_key::<String>()? {
+            if name == "attachments" {
+                let written: &RawValue = fields.next_value()?;
+                files = serde_json::from_str(written.get()).unwrap_or_default();
+                files.values.truncate(MAX_FILES);
+            } else {
+                fields.next_value::<IgnoredAny>()?;
+            }
+        }
+        Ok(ItemFiles(files.values))
+    }
 }
 
 /// A JSON Feed within the limits, and what `feed-rs` would lose or mix up.
@@ -109,11 +140,11 @@ pub(super) fn trim_json(json: &str) -> Result<TrimmedJson, SourceError> {
     }
     let trimmed = serde_json::to_string(&feed).map_err(|_| SourceError::Malformed)?;
     let names = feed.author.values.into_iter().chain(feed.authors.values);
-    let items = feed.items.values.into_iter();
+    let files: JsonFiles = serde_json::from_str(json).unwrap_or_default();
     Ok(TrimmedJson {
         json: trimmed,
         authors: names.filter_map(|author| author.name.0).collect(),
-        files: items.map(|item| item.attachments).collect(),
+        files: files.items.values.into_iter().map(|item| item.0).collect(),
     })
 }
 

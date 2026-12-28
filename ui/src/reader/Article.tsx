@@ -8,6 +8,7 @@ import { Blocks, OpenOriginal, spaced } from "./blocks/Blocks";
 import { visibleAddress } from "./blocks/address";
 import { type ArticleActions, ArticleContext, describeArticle, useArticle, useDirection } from "./blocks/context";
 import { OpenLink } from "./blocks/Inlines";
+import { Comment } from "./Comment";
 import { keepIds } from "./keepIds";
 import { OwnWords } from "./OwnWords";
 import { pageReasonKey } from "./reasons";
@@ -22,7 +23,8 @@ export function Article({ article: received, titleId, reading, actions }: Props)
   const [{ from, article }, setShown] = useState(() => ({ from: received, article: validArticle(received) }));
   if (from !== received) {
     const next = validArticle(received);
-    setShown({ from: received, article: { ...next, blocks: keepIds(article.blocks, next.blocks) } });
+    const comment = next.comment && { ...next.comment, blocks: keepIds(article.comment?.blocks ?? [], next.comment.blocks) };
+    setShown({ from: received, article: { ...next, comment, blocks: keepIds(article.blocks, next.blocks) } });
   }
   const context = useMemo(() => ({ ...describeArticle(article), ...actions }), [article, actions]);
   return (
@@ -34,6 +36,7 @@ export function Article({ article: received, titleId, reading, actions }: Props)
           style={textStyle(reading)}
           className="mx-auto wrap-anywhere"
         >
+          {article.comment && <Comment key={article.id} comment={article.comment} />}
           <Header article={article} titleId={titleId} />
           <Body article={article} />
           {article.isExcerpt && !article.pageError && (

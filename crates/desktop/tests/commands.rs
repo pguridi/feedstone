@@ -219,9 +219,26 @@ fn the_commands_of_feeds_and_folders_answer_with_data_or_a_code() {
             json!({ "on": true }),
             Ok(json!(false)),
         ),
+        ("close_media", json!({ "load": 0 }), Ok(json!(null))),
+        (
+            "close_media",
+            json!({ "load": 9_007_199_254_740_991_u64 }),
+            Ok(json!(null)),
+        ),
+        (
+            "close_media",
+            json!({ "load": 9_007_199_254_740_992_u64 }),
+            not_found(),
+        ),
+        ("close_media", json!({ "load": u64::MAX }), not_found()),
     ] {
         let shown = format!("{command} {args}");
         assert_eq!(call(&window, command, args), expected, "{shown}");
+    }
+    for load in [json!(-1), json!(1.5), json!(1e300), json!("1"), json!(null)] {
+        let result = call(&window, "close_media", json!({ "load": load }));
+        let refusal = result.unwrap_err().to_string();
+        assert!(refusal.contains("invalid args `load`"), "{load} {refusal}");
     }
     let topics = call(&window, "starter_topics", json!({})).unwrap();
     assert!(topics[0]["feeds"][0]["title"].is_string(), "{topics}");

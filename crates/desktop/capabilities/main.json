@@ -53,6 +53,7 @@
     "allow-set-playing",
     "allow-launch-at-login",
     "allow-set-launch-at-login",
+    "allow-close-media",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

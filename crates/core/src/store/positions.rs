@@ -29,10 +29,11 @@ impl Store {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let lead = merge::lead(&tx, article)?;
         tx.prepare_cached(
-            "INSERT INTO listening (id, article_id, seconds, updated_at, device_id)
-             VALUES (?1, ?2, ?3, ?4, (SELECT id FROM device))
+            "INSERT INTO listening (id, article_id, seconds, heard_at, updated_at, device_id)
+             VALUES (?1, ?2, ?3, ?4, ?4, (SELECT id FROM device))
              ON CONFLICT (article_id) DO UPDATE SET
                  seconds = excluded.seconds,
+                 heard_at = excluded.heard_at,
                  updated_at = excluded.updated_at,
                  device_id = excluded.device_id,
                  deleted_at = NULL",
@@ -50,20 +51,26 @@ impl Store {
 }
 
 /// Moves the position of an article to the one that stands for it now, unless that one was heard
-/// later. It keeps its time, because more articles may come together at once.
+/// later. The row that gets it changes now, or a sync would not see it.
 pub(super) fn hand_over(tx: &Transaction, from: Uuid, to: Uuid) -> rusqlite::Result<()> {
     tx.prepare_cached(
-        "INSERT INTO listening (id, article_id, seconds, updated_at, device_id)
-         SELECT ?1, ?3, seconds, updated_at, device_id
+        "INSERT INTO listening (id, article_id, seconds, heard_at, updated_at, device_id)
+         SELECT ?1, ?3, seconds, heard_at, ?4, (SELECT id FROM device)
          FROM listening WHERE article_id = ?2 AND deleted_at IS NULL
          ON CONFLICT (article_id) DO UPDATE SET
              seconds = excluded.seconds,
+             heard_at = excluded.heard_at,
              updated_at = excluded.updated_at,
              device_id = excluded.device_id,
              deleted_at = NULL
-         WHERE deleted_at IS NOT NULL OR updated_at < excluded.updated_at",
+         WHERE deleted_at IS NOT NULL OR heard_at < excluded.heard_at",
     )?
-    .execute(params![Id(Uuid::now_v7()), Id(from), Id(to)])?;
+    .execute(params![
+        Id(Uuid::now_v7()),
+        Id(from),
+        Id(to),
+        Time(Timestamp::now())
+    ])?;
     forget(tx, from)
 }
 

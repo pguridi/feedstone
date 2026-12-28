@@ -9,8 +9,9 @@ use std::time::Duration;
 use url::Url;
 
 use crate::blocks::Block;
-use crate::extract::metadata::{Metadata, without_login};
+use crate::extract::metadata::{Metadata, host_of, without_login};
 use crate::fetch::{Request, Response, is_web};
+use crate::store::is_spelling_of;
 
 pub mod arxiv;
 pub mod bluesky;
@@ -160,10 +161,7 @@ fn ends_like_feed(parts: &[&str]) -> bool {
 
 /// Whether an address is on this site or on a name below it.
 fn is_under(url: &Url, site: &str) -> bool {
-    // The same host can be written with a dot at the end.
-    let host = url.host_str().unwrap_or_default();
-    let host = host.strip_suffix('.').unwrap_or(host);
-    let name = host.strip_suffix(site);
+    let name = host_of(url).strip_suffix(site);
     name.is_some_and(|name| name.is_empty() || name.ends_with('.'))
 }
 
@@ -284,6 +282,11 @@ impl Audio {
         let url = without_login(self.url);
         let is_kept = is_web(&url) && url.as_str().len() <= MAX_AUDIO;
         is_kept.then_some(Audio { url, ..self })
+    }
+
+    /// Whether a link is only the address of the episode, in any spelling.
+    pub fn is_at(&self, link: &Url) -> bool {
+        is_spelling_of(link, &self.url)
     }
 }
 

@@ -356,6 +356,11 @@ test("one article has an episode, which goes on where it was left", async () => 
   expect(view!.episode).toEqual({ hash: expect.stringMatching(/^[0-9a-f]{8}$/), seconds: 3723, position: 0 });
   await api.savePosition(view!.id, 754.9);
   expect((await api.openArticle(view!.id, false)).episode!.position).toBe(754);
+  await api.savePosition(view!.id, -3.5);
+  expect((await api.openArticle(view!.id, false)).episode!.position).toBe(0);
+  await api.savePosition(view!.id, 1e300);
+  expect((await api.openArticle(view!.id, false)).episode!.position).toBe(2 ** 32 - 1);
+  for (const seconds of [NaN, Infinity]) await expect(api.savePosition(view!.id, seconds)).rejects.toBe("unknown");
   await expect(api.savePosition("none", 1)).rejects.toBe("not_found");
   await expect(api.mediaProblem(view!.id, "episode", view!.episode!.hash)).resolves.toBeNull();
 });

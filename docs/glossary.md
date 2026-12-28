@@ -14,6 +14,7 @@ Use these words in code, docs and the interface.
 | Metadata | The structured facts about an article: authors, dates, language, site and so on |
 | Lead | The article that stands for a story when several feeds have it. The others keep their own data |
 | Discussion | Where people talk about an article, such as its page on Hacker News |
+| Comment | What a feed says in its own words about a page of another site. Shown in a box with the feed's name and who answered |
 | Interval | How often a feed is checked: automatic, or a fixed time chosen for the app or for one feed |
 | Old article | One that was older than 7 days, or had no date, when its feed was first read. It counts as read and is no news. The newest one of a new feed is never old |
 | Topic | A label from the fixed list that ships with the app |

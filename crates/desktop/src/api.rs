@@ -11,7 +11,8 @@ use feedstone_core::{
     settings::{Interval, ReadingLanguage},
     store::{FeedError, StoreError},
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer, ser::Error};
+use serde_json::Value;
 #[cfg(test)]
 use ts_rs::TS;
 
@@ -110,16 +111,39 @@ pub struct ArticleView {
     pub missing: Option<Missing>,
     /// The feeds that have it. The UI opens a discussion by its position here.
     pub sources: Vec<ArticleSource>,
+    #[serde(serialize_with = "without_sounds")]
     pub blocks: Vec<Block>,
-    /// Each distinct address once. The UI opens a link by its position here.
+    /// What a feed says itself about this text of another site.
+    pub comment: Option<Comment>,
+    /// Each distinct address once, also those of the comment. The UI opens a link by its position here.
     pub links: Vec<String>,
-    /// Each distinct address once. The UI loads an image by its position here.
+    /// The same for images. The UI loads one by its position here.
     pub images: Vec<String>,
     /// The episode of a podcast. Its address stays in Rust, because it may hold a token.
     pub episode: Option<Episode>,
     /// The hashes of the addresses of the blocks `Audio` and `Video` with a file, in their order and
-    /// also inside other blocks. The UI plays one by its position here.
+    /// also inside other blocks, those of the comment last. The UI plays one by its position here.
     pub media: Vec<String>,
+}
+
+/// The blocks without the addresses of sounds, which can be that of the episode. The UI plays them by
+/// their position in `media`.
+fn without_sounds<S: Serializer>(blocks: &[Block], serializer: S) -> Result<S::Ok, S::Error> {
+    fn remove(value: &mut Value) {
+        match value {
+            Value::Array(values) => values.iter_mut().for_each(remove),
+            Value::Object(fields) => {
+                if let Some(Value::Object(audio)) = fields.get_mut("Audio") {
+                    audio.remove("src");
+                }
+                fields.values_mut().for_each(remove);
+            }
+            _ => {}
+        }
+    }
+    let mut blocks = serde_json::to_value(blocks).map_err(S::Error::custom)?;
+    remove(&mut blocks);
+    blocks.serialize(serializer)
 }
 
 #[derive(Debug, Serialize)]
@@ -131,6 +155,20 @@ pub struct Episode {
     pub seconds: Option<u32>,
     /// How many seconds of it the user heard.
     pub position: u32,
+}
+
+/// The own words of a feed, which are never those of the site that the article is on.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct Comment {
+    /// The name of the feed, which can call itself anything.
+    pub feed: String,
+    /// The host that answered with the feed, with the owner on a shared one, such as `medium.com/@ana`.
+    /// `null` for a feed that the user marked as private, or one at home.
+    pub host: Option<String>,
+    pub language: Option<String>,
+    #[serde(serialize_with = "without_sounds")]
+    pub blocks: Vec<Block>,
 }
 
 /// What the reader lacks without the page of the article.
@@ -467,6 +505,7 @@ mod tests {
             Card::decl(&config),
             Reason::decl(&config),
             ArticleView::decl(&config),
+            Comment::decl(&config),
             Episode::decl(&config),
             Missing::decl(&config),
             ArticleSource::decl(&config),

@@ -16,9 +16,7 @@ use crate::{
         UpdateInfo,
     },
     backend::{backend, local_day, parse_id, parse_list, parse_optional_id},
-    changes, moving,
-    refresh::Which,
-    tray,
+    changes, moving, tray,
     updates::Updates,
     window,
 };
@@ -122,7 +120,7 @@ pub fn set_feed_important<R: Runtime>(
 
 #[tauri::command]
 pub async fn refresh<R: Runtime>(app: AppHandle<R>) -> Answer<()> {
-    backend(&app)?.refresh(Which::All).await
+    backend(&app)?.refresh_asked().await
 }
 
 #[tauri::command(async)]
@@ -389,4 +387,16 @@ pub fn launch_at_login() -> bool {
 pub fn set_launch_at_login(on: bool) -> bool {
     let _ = on;
     false
+}
+
+/// The UI counts with the numbers of JavaScript, which are exact only up to here.
+const MAX_LOAD: u64 = (1 << 53) - 1;
+
+/// The player closed the source with this number, and all before it. Nothing is kept for it yet.
+#[tauri::command(async)]
+pub fn close_media(load: u64) -> Answer<()> {
+    if load > MAX_LOAD {
+        return Err(ErrorCode::NotFound);
+    }
+    Ok(())
 }

@@ -1,5 +1,5 @@
 import type {
-  Api, ArticleSource, ArticleView, Block, Card, ErrorCode, FeedInfo, Interval, ListId, Podcast, Settings, StarterTopic, UpdateInfo,
+  Api, ArticleSource, ArticleView, Card, ErrorCode, FeedInfo, Interval, ListId, Podcast, Settings, StarterTopic, UpdateInfo,
 } from ".";
 import { type SampleArticle, sampleArticles, sampleFeed, sampleFeeds, walk } from "./sample-articles";
 import { createSampleFolders } from "./sample-folders";
@@ -53,24 +53,26 @@ function matches(article: SampleArticle, query: string) {
 const sampleHash = (position: number) => position.toString(16).padStart(8, "0");
 
 /** The addresses and number of words in an article, which Rust works out in the real app. */
-function describe(blocks: Block[]) {
+function describe({ blocks, comment }: SampleArticle) {
   const links = new Set<string>();
   const images = new Set<string>();
   const media: string[] = [];
   let wordCount = 0;
-  walk(blocks, (object) => {
-    const { Text, Link, Image, Audio, File } = object as {
-      Text?: string;
+  // Those of the comment come last.
+  walk([blocks, comment?.blocks], (object) => {
+    const { Link, Image, Audio, File } = object as {
       Link?: { url: string; text?: unknown };
       Image?: { src: string };
       Audio?: unknown;
       File?: unknown;
     };
-    if (Text) wordCount += Text.split(/\s+/).filter(Boolean).length;
     // A video can also be a `Link`, but without text: it opens the original page.
     if (Link?.text) links.add(Link.url);
     if (Image) images.add(Image.src);
     if (Audio || File) media.push(sampleHash(media.length));
+  });
+  walk(blocks, ({ Text }) => {
+    if (typeof Text === "string") wordCount += Text.split(/\s+/).filter(Boolean).length;
   });
   return { links: [...links], images: [...images], media, wordCount };
 }
@@ -243,8 +245,9 @@ export function createSampleApi(
         pageError: item.without?.pageError ?? null,
         missing: item.without?.missing ?? null,
         sources: sourcesOf(item),
+        comment: item.comment ?? null,
         episode: item.episode ? { hash: sampleHash(0), seconds: item.episode.seconds, position: item.position } : null,
-        ...describe(blocks),
+        ...describe(item),
       };
     },
     setDone: (id, done) => change(items, id, { done }),
@@ -252,7 +255,7 @@ export function createSampleApi(
     openOriginal: (id) => change(items, id, {}),
     openLink: async (articleId, link, url) => {
       const item = items.find((entry) => entry.id === articleId);
-      if (!item || describe(item.blocks).links[link] !== url) return fail("not_found");
+      if (!item || describe(item).links[link] !== url) return fail("not_found");
     },
     feeds: async () => present().map(info),
     addFeed: async (link) => {
@@ -382,11 +385,16 @@ export function createSampleApi(
     updateInfo: async () => updateInfo,
     checkForUpdates: async () => updateInfo,
     restartToUpdate: () => Promise.reject("unavailable"),
-    savePosition: (articleId, seconds) => change(items, articleId, { position: Math.floor(seconds) }),
+    savePosition: async (articleId, seconds) => {
+      // On the way to Rust these become null, which is refused.
+      if (!Number.isFinite(seconds)) return fail("unknown");
+      return change(items, articleId, { position: clamp(Math.trunc(seconds), [0, 2 ** 32 - 1]) });
+    },
     mediaProblem: async () => null,
     setPlaying: async () => {},
     launchAtLogin: async () => opensAtLogin,
     setLaunchAtLogin: async (on) => (opensAtLogin = on),
+    closeMedia: async () => {},
     onUpdateChanged: () => () => {},
     onCheckUpdatesChosen: () => () => {},
     onPauseChosen: () => () => {},

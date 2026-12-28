@@ -1275,6 +1275,10 @@ fn a_false_duration_is_dropped() {
         ("12:34.5", None),
         (":30", None),
         ("5<b>9</b>", None),
+        ("59:59", Some(3_599)),
+        ("12:60", None),
+        ("1:60:00", None),
+        ("99:99:99", None),
     ] {
         let item = rss_item(&format!(
             r#"<enclosure url="{EPISODE}" type="audio/mpeg"/>
@@ -1309,6 +1313,44 @@ fn a_false_duration_is_dropped() {
     for duration in ["604801", "-5", "x", "18446744073709551615"] {
         assert_eq!(media(duration), Some((EPISODE.to_string(), None)));
     }
+}
+
+/// `feed-rs` leaves out the picture beside a duration of iTunes when there is nothing else of iTunes. The
+/// title that keeps the duration also keeps the picture, and stands only where it is needed.
+#[test]
+fn an_episode_with_a_duration_keeps_its_cover() {
+    let cover = r#"<itunes:image href="https://a.example/cover.png"/>"#;
+    let image = |time: &str| {
+        let item = rss_item(&format!("{cover}{time}"));
+        item.metadata.image.map(|image| image.value.to_string())
+    };
+    let time = "<itunes:duration>62:03</itunes:duration>";
+    let expected = Some("https://a.example/cover.png".to_string());
+    assert_eq!(image(time), expected);
+    let without = image("");
+    for time in [
+        "<duration>62:03</duration>",
+        "<media:duration>62:03</media:duration>",
+        r#"<itunes:duration xmlns:itunes="https://other.example/">62:03</itunes:duration>"#,
+    ] {
+        assert_eq!(image(time), without, "{time}");
+    }
+}
+
+/// The last one counts, and the feed is read as if it had only that.
+#[test]
+fn an_item_with_two_lists_of_files_stays() {
+    let file = |n: u8| {
+        format!(
+            r#""attachments": [{{"url": "https://a.example/{n}.mp3", "mime_type": "audio/mpeg"}}]"#
+        )
+    };
+    let twice = format!(r#"{{"id": "1", {}, "title": "One", {}}}"#, file(1), file(2));
+    let feed = parse(&json(&format!(r#"{twice}, {{"id": "2", {}}}"#, file(3)))).unwrap();
+    assert_eq!(feed.items[0].metadata.title, text("One"));
+    let found: Vec<_> = feed.items.into_iter().map(audio).collect();
+    let expected = [2, 3].map(|n| Some((format!("https://a.example/{n}.mp3"), None)));
+    assert_eq!(found, expected);
 }
 
 #[test]

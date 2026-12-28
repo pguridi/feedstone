@@ -23,8 +23,8 @@ use super::{
     Id, Link, StoreError, collect_readable, home, or_missing, positions, readable, search, states,
 };
 use crate::extract::metadata::{
-    Metadata, has_own_fragment, is_home, is_on_site, page_key, same_owner, same_page, story_key,
-    value,
+    Metadata, has_own_fragment, has_owner, is_home, is_on_site, page_key, same_owner, same_page,
+    story_key, value,
 };
 use crate::extract::words::MIN_SENTENCE;
 use crate::sources::is_service;
@@ -40,7 +40,7 @@ pub(super) enum Use {
     /// entry leads elsewhere, until another page is loaded: nothing of the entry stands beside it.
     PageAlone,
     /// Only what its feed says, because its page is on another site and has hardly any words, or the
-    /// entry may be another story by now.
+    /// entry has sound, which would stand under the name of that site, or may be another story by now.
     FeedAlone,
     /// The same for a story on another site, as an excerpt whatever the feed says about that.
     Excerpt,
@@ -81,6 +81,7 @@ impl Shown {
         };
         let how = match page_origin(conn, article)? {
             Some(address) if is_from_site(conn, article, &page_key(&address))? => Use::Own,
+            Some(address) if !may_show_page(conn, article, &address)? => Use::FeedAlone,
             Some(_) if entry.keeps_page_of(&loaded_for) && has_words(conn, article)? => {
                 Use::PageAlone
             }
@@ -89,6 +90,21 @@ impl Shown {
         };
         Ok(Shown { article, how })
     }
+}
+
+/// Whether the page at this address may be shown for an entry that stands alone. Beside sound only one
+/// of its own site may, because the sound would stand under the name of the other.
+pub(super) fn may_show_page(
+    conn: &Connection,
+    article: Uuid,
+    address: &Url,
+) -> rusqlite::Result<bool> {
+    let audio = newest_address(
+        conn,
+        article,
+        "SELECT audio FROM item WHERE article_id = ?1 ORDER BY id DESC LIMIT 1",
+    )?;
+    Ok(audio.is_none() || is_from_site(conn, article, &page_key(address))?)
 }
 
 /// The article that stands for this one in lists, which has the states of the user. An unknown ID
@@ -181,6 +197,58 @@ fn how(conn: &Connection, article: Uuid, rank: u8) -> rusqlite::Result<Use> {
         2 => Use::PageAlone,
         _ => Use::Excerpt,
     })
+}
+
+/// The most feeds that are asked for a comment on one story. Each costs a comparison with the whole page
+/// whenever the article is opened.
+const MAX_COMMENTERS: usize = 10;
+
+/// The articles whose feed may comment on what is shown for a lead, each with the site that its text came
+/// from. That is another one than the site of the story. When nobody knows the site, or its owner on a
+/// shared host, the words have no name to stand under. The oldest of a followed feed is first. Those of
+/// removed feeds come after them in a saved article, which was saved with these words, and are silent in
+/// any other that a followed feed has.
+pub(super) fn commenters(
+    conn: &Connection,
+    lead: Uuid,
+    shown: &Shown,
+    is_saved: bool,
+) -> rusqlite::Result<Vec<(Uuid, Url)>> {
+    let members = members(conn, lead)?;
+    let key = match members.len() {
+        1 if shown.how == Use::PageAlone => page_origin(conn, lead)?.as_ref().map(page_key),
+        1 => None,
+        _ => key_of(conn, &members)?,
+    };
+    let Some(key) = key else {
+        return Ok(vec![]);
+    };
+    let (mut speaking, mut removed) = (vec![], vec![]);
+    for member in &members {
+        match feed_of(conn, *member)? {
+            Some(feed) if is_followed(conn, feed)? => speaking.push(*member),
+            _ => removed.push(*member),
+        }
+    }
+    if speaking.is_empty() || is_saved {
+        speaking.extend(removed);
+    }
+    let mut commenters = vec![];
+    for member in speaking {
+        if let Some(site) = feed_origin(conn, member)?
+            && has_owner(&site)
+            && !is_on_site(&key, &site)
+            // One that leads elsewhere, or may by now, speaks about another page than the one shown.
+            && (members.len() == 1 || !place_of(conn, member)?.is_waiting)
+            && !has_left_its_page(conn, member)?
+        {
+            commenters.push((member, site));
+        }
+        if commenters.len() == MAX_COMMENTERS {
+            break;
+        }
+    }
+    Ok(commenters)
 }
 
 /// The place of an article in the list of `choose`. What the feed says about its site or its page
@@ -459,11 +527,20 @@ pub(super) fn page_changed(
 
 /// The link that the feed uses now for an article, which the newest item has.
 pub(super) fn link(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<Url>> {
-    let link = conn
-        .prepare_cached("SELECT link FROM item WHERE article_id = ?1 ORDER BY id DESC LIMIT 1")?
+    newest_address(
+        conn,
+        article,
+        "SELECT link FROM item WHERE article_id = ?1 ORDER BY id DESC LIMIT 1",
+    )
+}
+
+/// An address that `sql` finds for an article. A damaged one is missing.
+fn newest_address(conn: &Connection, article: Uuid, sql: &str) -> rusqlite::Result<Option<Url>> {
+    let address = conn
+        .prepare_cached(sql)?
         .query_row([Id(article)], |row| or_missing(row, 0))
         .optional()?;
-    Ok(link.flatten().map(|Link(link)| link))
+    Ok(address.flatten().map(|Link(address)| address))
 }
 
 /// Whether two links of an entry lead to the same place, so that an edit from one to the other moved
