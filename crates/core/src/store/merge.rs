@@ -130,7 +130,8 @@ const LEAD: u8 = 5;
 /// 5. the lead.
 ///
 /// In a saved story, 2 comes before 1 when that one has a much shorter text, because what is saved stays.
-/// The page is of the site of the story too, so no other feed can use that.
+/// The page is of the site of the story too, so no other feed can use that. Also when the short text was
+/// shown when the user saved it.
 ///
 /// An article without a group is shown as in `Shown::alone`. `members` are those of the lead.
 pub(super) fn choose(conn: &Connection, lead: Uuid, members: &[Uuid]) -> rusqlite::Result<Shown> {
@@ -145,14 +146,14 @@ pub(super) fn choose(conn: &Connection, lead: Uuid, members: &[Uuid]) -> rusqlit
             if rank < best.0 {
                 best = (rank, *member);
             }
-            if rank == 2 && page.is_none() {
-                page = Some(*member);
+            if rank == 2 {
+                page.get_or_insert(*member);
             }
         }
     }
     if let (1, Some(page)) = (best.0, page)
         && is_much_shorter(
-            longest_text(conn, best.1)?,
+            shown_length(conn, best.1)?,
             text_length(conn, page, ContentSource::Page)?,
         )
         && is_saved(conn, lead)?
@@ -165,9 +166,15 @@ pub(super) fn choose(conn: &Connection, lead: Uuid, members: &[Uuid]) -> rusqlit
     })
 }
 
-fn longest_text(conn: &Connection, article: Uuid) -> rusqlite::Result<usize> {
+/// How long the text of an article is that has the first place in the list of `choose`.
+fn shown_length(conn: &Connection, article: Uuid) -> rusqlite::Result<usize> {
     let of_feed = text_length(conn, article, ContentSource::Feed)?;
-    Ok(of_feed.max(text_length(conn, article, ContentSource::Page)?))
+    Ok(
+        match how(conn, article, 1)?.has_page() && shows_page(conn, article)? {
+            true => of_feed.max(text_length(conn, article, ContentSource::Page)?),
+            false => of_feed,
+        },
+    )
 }
 
 /// What `choose` gave when the lists were last written, so that an article opens as its card shows
@@ -244,7 +251,7 @@ fn followed_page(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<(U
                 && (shows_page(conn, article)? || is_alone()?)
         }
         // The page of a saved article counts as loaded for each edit.
-        (Some(_), _) => is_alone()? || leads_to_page(conn, article)?,
+        (Some(_), _) => leads_to_page(conn, article)? || is_alone()?,
         _ => false,
     };
     if !is_followed {

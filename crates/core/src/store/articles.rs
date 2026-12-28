@@ -1330,7 +1330,7 @@ impl Version {
     /// Keeps the stored text when less than half of it is left: the feed probably cut it. Only for a
     /// text from the same host: see `is_same_host`.
     fn keep_longer_text(&mut self, stored: Version) {
-        if self.content.length() * 2 < stored.content.length() {
+        if is_much_shorter(self.content.length(), stored.content.length()) {
             self.metadata.word_count = count_words(&stored.content.text);
             self.block_format = stored.block_format;
             self.content = stored.content;
@@ -1375,9 +1375,10 @@ fn keep_saved_page(
     Ok(true)
 }
 
-/// Whether a text of this length is no new version of the `saved` one, but an excerpt or a login page.
-pub(super) fn is_much_shorter(length: usize, saved: usize) -> bool {
-    length * 2 < saved
+/// Whether a text of this length is probably no new version of the `stored` one, but an excerpt or a
+/// login page. Both have to be measured in the same way.
+pub(super) fn is_much_shorter(length: usize, stored: usize) -> bool {
+    length * 2 < stored
 }
 
 /// In bytes, without reading the text. 0 without one.

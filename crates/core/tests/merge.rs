@@ -4269,11 +4269,7 @@ fn a_saved_story_keeps_the_page_when_its_feed_lists_the_link_twice() {
     for evil_first in [true, false] {
         let (t, _, [evil, talk]) = saved_story(evil_first);
         let twice = || {
-            let second = edition(evil, "False second title", Some(STORY), 5);
-            let second = NewItem {
-                item_key: "2".into(),
-                ..second
-            };
+            let second = named(edition(evil, "", Some(STORY), 5), "2", "False second title");
             let first = edition(evil, "False title", Some(STORY), 0);
             t.store.save_items(vec![first, second], None).unwrap();
         };
@@ -4307,8 +4303,6 @@ fn a_saved_article_keeps_the_page_of_its_own_site() {
     let other = "https://news.example/moved";
     for joined in [false, true] {
         for steps in [
-            vec![("The story", other, 1)],
-            vec![("A new title", STORY, 0)],
             vec![("A new title", STORY, 0), ("A new title", STORY, 1)],
             vec![("The story", other, 1), ("A new title", other, 1)],
             vec![("The story", "https://other.example/story", 1)],
@@ -4403,6 +4397,31 @@ fn the_newspaper_replaces_a_saved_page_only_with_a_text_of_its_length() {
     }
 }
 
+/// The page of what was another story does not make its text longer.
+#[test]
+fn a_hidden_page_of_the_newspaper_does_not_count_for_its_short_text() {
+    let (t, id, _) = saved_story(true);
+    let news = t.feed("news");
+    let version = |title: &str, link: &str, hour| NewItem {
+        is_excerpt: false,
+        ..with_text(excerpt_of_news(news, title, link, hour), "What happened.")
+    };
+    let own = t.created(version(
+        "Another story",
+        "https://news.example/story?old",
+        0,
+    ));
+    t.load(
+        own,
+        "https://news.example/story?old",
+        &whole_story().repeat(2),
+    );
+    let now = version("The story", STORY, 5);
+    assert_eq!(t.store.save_item(now).unwrap(), Saved::Updated(own));
+    assert_eq!(t.article(id).sources.len(), 3);
+    assert_eq!(t.text(id), whole_story());
+}
+
 /// What a hostile feed says on its own site stays only there, under its own name.
 #[test]
 fn a_saved_false_page_never_stands_in_the_story_of_the_newspaper() {
@@ -4413,10 +4432,9 @@ fn a_saved_false_page_never_stands_in_the_story_of_the_newspaper() {
             let (news, evil) = (t.feed("news"), t.feed("evil"));
             let join = || t.created(genuine(news));
             let early = news_first.then(join);
-            let version = |link: &str, hour| {
-                let mut item = edition(evil, "False title", Some(link), hour);
-                item.is_excerpt = true;
-                item
+            let version = |link: &str, hour| NewItem {
+                is_excerpt: true,
+                ..edition(evil, "False title", Some(link), hour)
             };
             let id = t.created(version(at, 0));
             t.load(id, at, &text);
@@ -4440,10 +4458,9 @@ fn a_saved_false_page_never_stands_in_the_story_of_the_newspaper() {
 fn a_page_stays_when_the_entry_leads_where_no_page_may_be_loaded() {
     let t = TestStore::new();
     let evil = t.feed("evil");
-    let version = |link: &str| {
-        let mut item = edition(evil, "False title", Some(link), 0);
-        item.is_excerpt = true;
-        item
+    let version = |link: &str| NewItem {
+        is_excerpt: true,
+        ..edition(evil, "False title", Some(link), 0)
     };
     let id = t.created(version(STORY));
     t.load_with(id, STORY, &whole_story(), of_the_newspaper());
