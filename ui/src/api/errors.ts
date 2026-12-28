@@ -5,6 +5,8 @@ const codes: Record<ErrorCode, true> = {
   invalid_link: true,
   blocked_address: true,
   not_found: true,
+  gone: true,
+  other_feed: true,
   network: true,
   timeout: true,
   too_large: true,

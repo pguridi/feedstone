@@ -24,6 +24,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("sql/009_merge.sql"),
     include_str!("sql/010_search.sql"),
     include_str!("sql/011_audio.sql"),
+    include_str!("sql/012_stopped.sql"),
 ];
 
 /// How many backups are kept.
@@ -206,7 +207,7 @@ mod tests {
     /// migration, and write a new one. A new migration adds its own line.
     #[test]
     fn a_released_migration_never_changes() {
-        let released: [u64; 11] = [
+        let released: [u64; 12] = [
             0x68f0_de12_69c5_940e,
             0x8818_3723_8495_ef9f,
             0x3013_80b5_d12a_35c8,
@@ -218,6 +219,7 @@ mod tests {
             0x3995_ac53_56f9_e462,
             0x6590_4811_c17d_ae7e,
             0x1e8c_35a7_e470_ebd4,
+            0x6def_ab77_dcc3_091c,
         ];
         let hashes: Vec<_> = MIGRATIONS.iter().map(|sql| fingerprint(sql)).collect();
         assert_eq!(hashes, released);
@@ -294,6 +296,33 @@ mod tests {
             version(&old.open_with(ADDS_COLUMN).unwrap().conn()).unwrap(),
             2
         );
+    }
+
+    /// A crash ends the transaction like an error does, whichever statement it comes in.
+    #[test]
+    fn a_crash_in_the_middle_of_012_leaves_the_library_as_it_was() {
+        let old = Old::new();
+        drop(Store::open_with(&old.path, &MIGRATIONS[..11]).unwrap());
+        let failing = "INSERT INTO fetch_state (feed_id, failures) SELECT id, 40 FROM feed";
+        let conn = Connection::open(&old.path).unwrap();
+        conn.execute(failing, []).unwrap();
+        let columns = || -> u32 {
+            let sql = "SELECT count(*) FROM pragma_table_info('fetch_state')";
+            conn.query_row(sql, [], |row| row.get(0)).unwrap()
+        };
+        let before = columns();
+        let starts: Vec<_> = MIGRATIONS[11].match_indices("ALTER TABLE").collect();
+        assert_eq!(starts.len(), 5);
+        for (start, begun) in starts {
+            let mut migrations = MIGRATIONS[..11].to_vec();
+            migrations.push(&MIGRATIONS[11][..start + begun.len()]);
+            assert!(Store::open_with(&old.path, &migrations).is_err());
+            assert_eq!((version(&conn).unwrap(), columns()), (11, before));
+        }
+        let store = Store::open(&old.path).unwrap();
+        assert_eq!(columns(), before + 5);
+        let state = store.fetch_state(old.feed).unwrap();
+        assert_eq!((state.failures, state.stopped_at), (40, None));
     }
 
     #[test]

@@ -15,3 +15,4 @@ pub mod settings;
 pub mod sources;
 pub mod starter;
 pub mod store;
+pub mod suggest;

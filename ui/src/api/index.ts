@@ -2,8 +2,8 @@ import { isTauri } from "@tauri-apps/api/core";
 import { sampleApi } from "./sample";
 import { tauriApi } from "./tauri";
 import type {
-  ArticleView, DoneAll, ErrorCode, ExportReport, FeedInfo, Home, ImportReport, Interval, ListId, ListPage, Page, Podcast,
-  ReadingLanguage, SearchPage, Settings, StarterTopic, TreeNode, Unread, UpdateInfo,
+  ArticleView, Catalogue, DoneAll, ErrorCode, ExportReport, FeedInfo, Home, ImportReport, Interval, ListId, ListPage, LookEntry, Page,
+  Podcast, ReadingLanguage, Replaced, Replacement, SearchPage, Settings, StarterTopic, TreeNode, Unread, UpdateInfo,
 } from "./types";
 
 export type * from "./types";
@@ -44,6 +44,24 @@ export interface Api {
   /** Also finds what is done. */
   search(query: string, cursor: string | null): Promise<SearchPage>;
   findPodcasts(text: string): Promise<Podcast[]>;
+  /** Asks nobody. Feeds that stopped on this computer are left out. */
+  catalogue(): Promise<Catalogue>;
+  /** Answers with how many feeds are new. Unknown IDs are left out. `removeFeed` is the way back. */
+  followCatalogue(ids: string[]): Promise<number>;
+  /** The newest titles of a feed of the catalogue, at most 5. Asks its site, so only after a click. */
+  lookAtCatalogue(id: string): Promise<LookEntry[]>;
+  /**
+   * Asks a stopped feed now. It rejects with `other_feed` when nothing in it is known from before,
+   * unless the user accepts that.
+   */
+  retryFeed(id: string, accept: boolean): Promise<FeedInfo>;
+  /** Asks the site of a stopped feed for another one. `null` when it names none. */
+  findReplacement(id: string): Promise<Replacement | null>;
+  /**
+   * Follows another feed in the place of a stopped one. `link` must be from `Stopped.replacement` or
+   * `findReplacement`. To take it back, remove the new one unless `wasThere`, and restore the old one.
+   */
+  replaceFeed(id: string, link: string): Promise<Replaced>;
   starterTopics(): Promise<StarterTopic[]>;
   /** Answers with how many feeds are new. */
   addStarter(topics: string[], languages: ReadingLanguage[]): Promise<number>;

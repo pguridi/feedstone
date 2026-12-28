@@ -5,10 +5,12 @@ mod common;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use common::{TestStore, is_not_found, item, url};
+use common::{TestStore, days_ago, is_not_found, item, url};
 use feedstone_core::opml::{self, MAX_FILE, OpmlError};
 use feedstone_core::search::Query;
-use feedstone_core::store::{Added, FetchState, NewFeed, Node, Outline, RemovedFolder, StoreError};
+use feedstone_core::store::{
+    Added, Failing, FeedError, FetchState, NewFeed, Node, Outline, RemovedFolder, StoreError,
+};
 use jiff::Timestamp;
 use rusqlite::params;
 use uuid::Uuid;
@@ -298,6 +300,83 @@ fn a_removed_feed_comes_back_only_at_the_places_of_the_file() {
     // Only "private" stays: forgetting it would show the address to others.
     let info = t.info(feed);
     assert_eq!((info.important, info.private), (false, true));
+}
+
+/// With all that was counted, and what would let a new owner of its address say that nothing changed.
+fn stop(t: &TestStore, feed: Uuid) -> FetchState {
+    let state = FetchState {
+        etag: Some("old".into()),
+        last_modified: Some("yesterday".into()),
+        next_at: Some(Timestamp::now() + Duration::from_secs(9_000)),
+        failures: 12,
+        last_error: Some(FeedError::Gone),
+        failing: Failing {
+            since: Some(days_ago(40)),
+            days: 12,
+            gone_days: 3,
+            counted_at: Some(days_ago(1)),
+        },
+        stopped_at: Some(days_ago(3)),
+        ..FetchState::default()
+    };
+    t.store.set_fetch_state(feed, &state).unwrap();
+    state
+}
+
+fn starts_anew(t: &TestStore, feed: Uuid) {
+    let state = t.store.fetch_state(feed).unwrap();
+    assert_eq!((state.failing, state.stopped_at), Default::default());
+    assert_eq!(
+        (state.next_at, state.etag, state.last_modified),
+        Default::default()
+    );
+    assert_eq!(t.info(feed).stopped, None);
+}
+
+#[test]
+fn a_stopped_feed_that_is_followed_again_starts_anew() {
+    let t = library();
+    let feed = t.feed_id("a");
+    let link = t.info(feed).feed.url;
+    for is_removed in [true, false] {
+        for is_import in [true, false] {
+            stop(&t, feed);
+            if is_removed {
+                t.store.remove_feed(feed).unwrap();
+            }
+            if is_import {
+                t.import(&line("a"));
+            } else {
+                assert_eq!(t.store.add_feed(&link, "a", None).unwrap(), feed);
+            }
+            starts_anew(&t, feed);
+        }
+    }
+}
+
+#[test]
+fn undo_brings_a_stopped_feed_back_as_it_was() {
+    let t = library();
+    let feed = t.feed_id("a");
+    let state = stop(&t, feed);
+    t.store.remove_feed(feed).unwrap();
+    t.store.restore_feed(feed).unwrap();
+    assert_eq!(t.store.fetch_state(feed).unwrap(), state);
+    assert!(t.info(feed).stopped.is_some());
+}
+
+/// Importing a file each day must not ask all feeds again, nor take back the days that were counted.
+#[test]
+fn a_feed_that_only_fails_stays_as_it_is_when_it_is_imported_again() {
+    let t = library();
+    let feed = t.feed_id("a");
+    let state = FetchState {
+        stopped_at: None,
+        ..stop(&t, feed)
+    };
+    t.store.set_fetch_state(feed, &state).unwrap();
+    t.import(&line("a"));
+    assert_eq!(t.store.fetch_state(feed).unwrap(), state);
 }
 
 #[test]

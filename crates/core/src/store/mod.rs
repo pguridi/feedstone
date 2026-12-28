@@ -2,6 +2,7 @@
 
 mod address;
 mod articles;
+mod catalogue;
 mod counts;
 mod feeds;
 mod folders;
@@ -13,10 +14,12 @@ mod merge;
 mod migrations;
 mod position;
 mod positions;
+mod replace;
 mod schedule;
 mod search;
 mod settings;
 mod states;
+mod stopped;
 
 use std::path::Path;
 use std::str::FromStr;
@@ -41,7 +44,7 @@ pub use articles::{
 };
 pub use counts::Unread;
 pub(crate) use feeds::shown_site;
-pub use feeds::{Feed, FeedError, FeedInfo, FeedOptions, FetchState};
+pub use feeds::{Failing, Feed, FeedError, FeedInfo, FeedOptions, FetchState, Stopped};
 pub use folders::{Added, NewFeed, Node, Outline, RemovedFolder};
 pub use lists::ListId;
 

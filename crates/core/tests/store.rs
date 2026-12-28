@@ -6,16 +6,16 @@ use std::fs;
 use std::time::Duration;
 
 use common::{
-    BACK_TO_VERSION_4, BACK_TO_VERSION_10, TestStore, episode, is_not_found, item, paragraph,
-    sourced, url,
+    BACK_TO_VERSION_4, BACK_TO_VERSION_10, BACK_TO_VERSION_11, TestStore, days_ago, episode,
+    is_not_found, item, paragraph, sourced, url,
 };
 use feedstone_core::blocks::{Block, plain_text};
 use feedstone_core::extract::convert::convert_html;
 use feedstone_core::extract::metadata::{ArticleDate, Metadata, Origin};
 use feedstone_core::extract::tags::{PublisherTag, clean_tags};
 use feedstone_core::store::{
-    Article, ContentSource, Feed, FeedError, FeedVersion, FetchState, NewItem, NewPage, Saved,
-    Skipped, Store, StoreError, normalize_link,
+    Article, ContentSource, Failing, Feed, FeedError, FeedVersion, FetchState, NewItem, NewPage,
+    Saved, Skipped, Store, StoreError, normalize_link,
 };
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
@@ -1751,6 +1751,13 @@ fn fetch_state_reads_back_equal() {
         moved_to: Some(url("https://new.example/")),
         last_error: Some(FeedError::Timeout),
         interval: Some(Duration::from_secs(1234)),
+        failing: Failing {
+            since: Some(days_ago(31)),
+            days: 12,
+            gone_days: 2,
+            counted_at: Some(Timestamp::now() - SignedDuration::from_hours(5)),
+        },
+        stopped_at: Some(Timestamp::now()),
     };
     for state in [full, FetchState::default()] {
         t.store.set_fetch_state(feed, &state).unwrap();
@@ -2016,4 +2023,60 @@ fn after_011_every_feed_is_read_in_full() {
     assert_eq!(store.article(id).unwrap().unwrap().audio, None);
     store.set_position(id, 5).unwrap();
     assert_eq!(store.position(id).unwrap(), 5);
+}
+
+/// As one that a later migration adds, for a part of the app that this one does not know.
+#[test]
+fn saving_the_state_of_a_fetch_keeps_a_column_that_it_does_not_name() {
+    let t = TestStore::new();
+    let feed = t.feed("one");
+    let mut state = FetchState::default();
+    t.store.set_fetch_state(feed, &state).unwrap();
+    let later =
+        "ALTER TABLE fetch_state ADD COLUMN later TEXT; UPDATE fetch_state SET later = 'kept'";
+    t.sql().execute_batch(later).unwrap();
+    state.failures = 3;
+    t.store.set_fetch_state(feed, &state).unwrap();
+    let sql = "SELECT later FROM fetch_state";
+    let kept: Option<String> = t.sql().query_row(sql, [], |row| row.get(0)).unwrap();
+    assert_eq!(kept.as_deref(), Some("kept"));
+    assert_eq!(t.store.fetch_state(feed).unwrap(), state);
+}
+
+/// An old library may have many feeds, and some that failed for long: nobody knows on how many days.
+#[test]
+fn after_012_a_failing_feed_starts_to_count_from_now() {
+    let t = TestStore::new();
+    let feed = t.feed("dead");
+    let state = FetchState {
+        etag: Some("e".into()),
+        next_at: Some(Timestamp::now()),
+        failures: 40,
+        last_error: Some(FeedError::NotFound),
+        interval: Some(Duration::from_secs(1234)),
+        ..FetchState::default()
+    };
+    t.store.set_fetch_state(feed, &state).unwrap();
+    let many = "
+        WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+        INSERT INTO feed (id, url, title) SELECT randomblob(16), 'https://' || i || '.example/', i FROM n;
+        INSERT INTO subscription (id, feed_id, updated_at, device_id)
+            SELECT randomblob(16), feed.id, '2026-01-01T00:00:00Z', device.id FROM feed, device
+            WHERE true ON CONFLICT DO NOTHING;
+        INSERT INTO fetch_state (feed_id, etag, next_at, failures, last_error, interval_s)
+            SELECT feed.id, etag, next_at, failures, last_error, interval_s FROM feed, fetch_state
+            WHERE true ON CONFLICT DO NOTHING;";
+    t.sql().execute_batch(many).unwrap();
+    t.sql().execute_batch(BACK_TO_VERSION_11).unwrap();
+    let store = t.reopened();
+    let infos = store.feed_infos().unwrap();
+    assert_eq!(infos.len(), 5001);
+    for info in infos {
+        assert_eq!(info.stopped, None);
+        assert_eq!(info.last_error, Some(FeedError::NotFound));
+    }
+    for feed in store.feeds().unwrap().iter().step_by(500) {
+        // Also `failing`, which is all zero.
+        assert_eq!(store.fetch_state(feed.id).unwrap(), state);
+    }
 }
