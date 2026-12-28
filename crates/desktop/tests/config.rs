@@ -181,6 +181,12 @@ fn the_finished_app_uses_its_protections() {
     assert!(run.contains("real_options(context.config())"));
     assert!(run.contains("run_one_copy(app, PATIENCE,"));
     assert!(run.contains("tray::start(app, Language::Auto)"));
+    // Without an icon in the menu bar, the one in the Dock comes back.
+    assert!(run.contains("app.set_activation_policy(ActivationPolicy::Regular)"));
+    // No test starts with `--hidden`, so none would see a window at each login.
+    assert!(lib.contains("is_hidden: login::is_hidden(env::args_os()),"));
+    assert!(lib.contains("builder.activate_ignoring_other_apps(false)"));
+    assert!(lib.contains("app.set_activation_policy(ActivationPolicy::Accessory)"));
     assert!(source("main.rs").contains("feedstone_desktop::run()"));
     // Tauri's own restart would pass on `--hidden`, and end this test.
     let updates = source("updates.rs");

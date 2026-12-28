@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, test, vi } from "vitest";
 import { App } from "../App";
@@ -107,6 +107,41 @@ test("while it changes, another click does nothing", async () => {
   expect(await login()).toBeChecked();
   await user.click(await login());
   expect(setLaunchAtLogin).toHaveBeenCalledOnce();
+  await act(async () => answer.resolve(true));
+  expect(await login()).toBeChecked();
+});
+
+test("a change from outside shows when the window has the focus again", async () => {
+  let isOn = true;
+  const { section, login } = await show({ launchAtLogin: async () => isOn });
+  expect(await login()).toBeChecked();
+  isOn = false;
+  fireEvent.focus(window);
+  await waitFor(() => expect(section.getByRole("checkbox", { name: texts.login })).not.toBeChecked());
+});
+
+test("an answer from before a click does not undo it", async () => {
+  const old = later<boolean>();
+  const launchAtLogin = vi.fn(async () => false);
+  const setLaunchAtLogin = vi.fn(async () => true);
+  const { user, login } = await show({ launchAtLogin, setLaunchAtLogin });
+  await login();
+  launchAtLogin.mockReturnValueOnce(old.promise);
+  fireEvent.focus(window);
+  await user.click(await login());
+  expect(await login()).toBeChecked();
+  await act(async () => old.resolve(false));
+  expect(await login()).toBeChecked();
+});
+
+test("while it changes, the focus asks nothing", async () => {
+  const answer = later<boolean>();
+  const launchAtLogin = vi.fn(async () => false);
+  const { user, login } = await show({ launchAtLogin, setLaunchAtLogin: () => answer.promise });
+  await user.click(await login());
+  launchAtLogin.mockClear();
+  fireEvent.focus(window);
+  expect(launchAtLogin).not.toHaveBeenCalled();
   await act(async () => answer.resolve(true));
   expect(await login()).toBeChecked();
 });
