@@ -125,7 +125,7 @@ Outside plugins are not loaded in v1. **[call]** The plan for them:
 | YouTube channels | Paused by the owner, see "Later" in the roadmap. A YouTube feed that somebody pastes works as an ordinary feed |
 
 - Podcast search by name uses Apple's public search. **[call]**
-- All feeds together may add 2 GB in 24 hours, and then 250 KB each. At most 2 requests at a time go to one host. **[call]**
+- All feeds together may add 2 GB in 24 hours, and then 250 KB each. At most 2 requests for feeds and pages at a time go to one host; images are not counted. **[call]**
 - One feed may add at most 50 MB in 24 hours, counting all that is stored of its entries. What is above that comes in later, and nothing is deleted. **[call]**
 - Respect ETag, Last-Modified and Retry-After. arXiv: one request per 3 seconds. **[call]**
 - How often feeds are checked is a setting: "Automatic" by default, or a fixed interval, and each feed can have its own. Automatic adapts to how often a feed posts, between 15 minutes and 24 hours. A pause that a server asks for and the backoff after failures always win. The feed shows the interval in use.
@@ -150,6 +150,8 @@ Fetching continues in the menu bar after the window closes, with optional launch
 The target is 80% of test pages rated good in each language. Phase 0 reached 58% overall with `dom_smoothie` alone. Phase 1a, measured more strictly, reaches 70% on pages the rules were not tuned on, so the target is still missed.
 
 Blocks: paragraph, heading, list, quote, code, image with caption, table, divider, collapsible section, video, audio. Formulas are kept as text. Inline: text, strong, emphasis, code, link, line break, subscript, superscript. Each block has a stable ID within its article version, for later translation. Block format has a version number. **[call]**
+
+When a feed is set to always load the full page and gives a whole text, the page is shown only if no line of the feed is missing on it. An older full page that stays while a new one fails is called an older version, not a missing article.
 
 ammonia is not used: no HTML survives this step, so there is nothing to sanitize. **[call]**
 

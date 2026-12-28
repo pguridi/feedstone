@@ -22,16 +22,16 @@
 | GitHub releases | Through `releases.atom`, which each releases page advertises but no GitHub document that we found describes, and which `robots.txt` closes to crawlers. **By the coordinator, owner to confirm.** The alternative is GitHub's documented REST API, also without a key, but limited per hour and address |
 | Merging | Articles are grouped under a lead, and nothing is moved. Decided by the owner |
 | Folders | Real and nested, so that OPML maps one to one, up to 32 levels. Decided by the owner. A feed is subscribed once and may stand in several folders, because exports of other readers have that. **That part by the coordinator, owner to confirm.** The schema fits both answers |
-| The sidebar | The tree of folders and feeds stands under Home, Saved and Search, and scrolls by itself, so that Settings is always visible. A click on a folder or a feed opens its list. A narrow window, with icons only, reaches the tree through the Feeds screen. Decided by the owner |
+| The sidebar | The tree of folders and feeds stands under Home, Saved and Search, and scrolls by itself, so that Settings is always visible. A click on a folder or a feed opens its list. A narrow window, with icons only, reaches the tree through the Feeds screen. Decided by the owner. The Feeds screen has the same tree in every window, with the details of each feed. **By the coordinator** |
 | Escape | In an article it goes back to its list, and in the list of a folder or feed to Home. **By the coordinator** |
 | Removing a folder | Its feeds and folders move one level up, with Undo. Nothing is unsubscribed. **By the coordinator** |
 | Left out of 1c | Original pages and their migration, changing addresses in OPML, "Also show in", and "Also unsubscribe". **By the coordinator** |
 | Added to 1c | "Mark all as done" for a feed and a folder, with Undo; "120 of 800 checked" after an import; articles that are old when their feed is added are no news. See "Old articles". **By the coordinator** |
-| Limits | One daily limit for all feeds together, and at most 2 requests at a time for each host. **By the coordinator** |
+| Limits | One daily limit for all feeds together, and at most 2 requests at a time for each host, images not counted. **By the coordinator** |
 | Two addresses of one feed | `http` and `https`, or with and without a last slash, are one feed only when the site itself redirects one to the other. **By the coordinator** |
 | Backups of the database | The newest two are kept. **By the coordinator** |
 | How often feeds are checked | A setting of the app, "Automatic" by default, and an override for each feed. Decided by the owner. See "Intervals" |
-| "Always load the full page" | A switch for each feed, for those that cut their text without a sign. Decided by the owner. Migration 007 already loads the page when a feed says that it left out pictures |
+| "Always load the full page" | A switch for each feed, for those that cut their text without a sign. Decided by the owner. The page is shown only when no line of the feed is missing on it, the rule that also holds for pictures. **By the coordinator**. Migration 007 already loads the page when a feed says that it left out pictures |
 
 ## Open choices
 
@@ -55,8 +55,7 @@ The design leaves these open. Each is the simplest that works. None stops Task 1
 | 14 | Things are moved with a menu and with Option and the arrow keys | Dragging as well, which needs a library and still a way without a mouse |
 | 15 | Importing adds and never moves: a folder with the same name in the same place is used again, and what is there keeps its place | Put each import in a new folder, so that a second import doubles everything |
 | 16 | The fixed intervals are 15 and 30 minutes, 1, 3, 12 and 24 hours | Any number of minutes, which needs a field and its errors |
-| 17 | The Feeds screen shows the same tree in every window, with the details of each feed, such as its address, its interval and why it fails | Only in a narrow window, and the details in a dialog of their own |
-| 18 | "Mark all as done" also marks what arrived after the list was shown | Leave out what came in the last seconds, which needs the time of the list in each call |
+| 17 | "Mark all as done" also marks what arrived after the list was shown | Leave out what came in the last seconds, which needs the time of the list in each call |
 
 ## Sources: is access allowed, free and without a key?
 
@@ -84,7 +83,7 @@ Checked on 2026-12-27. "Answered" means that a request with the user agent `feed
 - Work branches from `develop` and goes back there.
 - A migration is frozen from the moment it reaches `develop`, because dev builds have users too. 001 to 006 are frozen, and 007 is taken by `pguridi/feed-without-pictures`. A mistake found later gets a new migration.
 - A source gets no fetcher, store or key. It names requests, and core makes them under the usual limits.
-- Limits: 50 MB per feed in 24 hours, as today. All feeds together 2 GB in 24 hours; after that, each feed may still add 250 KB a day, so that none is silenced by others. 6 requests at a time, and 2 for each host; automatic checks between 15 minutes and 24 hours; arXiv one request per 3 seconds.
+- Limits: 50 MB per feed in 24 hours, as today. All feeds together 2 GB in 24 hours; after that, each feed may still add 250 KB a day, so that none is silenced by others. 6 requests at a time, and 2 for each host, which means a name with its port. Images count for neither; automatic checks between 15 minutes and 24 hours; arXiv one request per 3 seconds.
 - Hacker News points are looked up only for items that came from Hacker News.
 - User agent `feedstone/0.1`. No personal details in any request.
 - `pnpm tauri dev` uses the data of the installed app. Never run a branch there whose migration is not in `develop` yet: it can still change. Give `Options::folder` another folder.
@@ -135,6 +134,8 @@ An old article does not count as unread, is shown as read, and is neither in Hom
 
 This needs no rule about "the first refresh", so it also holds for a feed that answers for the first time weeks after an import. Articles that appear while the app is closed for two weeks are news as before. Feeds from before migration 008 have no old articles.
 
+**For the sync, later:** `is_old` can create a row in `item_state`, with a new update time. A row that has nothing but `is_old` must never win over one from another device, or it would undo "saved" there.
+
 ## Two addresses
 
 After a fetch, the final address may differ from the feed's only by `http` and `https`, with their usual ports, or by one last slash. Then the site itself says that both are the same, on the same host. If no other feed has the final address, this one takes it. If one has it, that feed keeps its choices and gets the places of this one, its importance, and its name when it has none, and this one is removed. A change from `https` to `http` is never taken. Nothing is guessed without such a redirect: some sites answer differently.
@@ -144,7 +145,9 @@ After a fetch, the final address may differ from the feed's only by `http` and `
 A server that never answers takes 30 seconds, so 1,000 of them would block everything for more than an hour. A refresh therefore works in rounds, and lets go of its turn between them.
 
 1. First the feeds that worked the last time, up to 50 in a round.
-2. Then those that were never checked or failed, up to 12 in a round, which take at most a minute.
+2. Then those that were never checked or failed, up to 12 in a round.
+
+A round takes at most 4 feeds of one host, and the others wait for the next. With 2 requests at a time for each host and 30 seconds for each, a slow host then holds a round for about a minute, not for three.
 
 After each round the list of what is due is made again, and a refresh that the user asked for goes next. The day is closed when all feeds of the first kind were asked, so an import does not hold it back. A feed that waits for its host or its source holds none of the 6 places.
 
@@ -164,7 +167,7 @@ A shorter choice counts from now, and a longer one from the next check. Refreshi
 ## Order and ownership
 
 ```
-007 (feed-without-pictures) ──> Task 1 ──> 2, 3, 4, 5, 6, 7, 8 ──> 9 ──> 10 ──> 11, 12 ──> 13 ──> 14
+007 (feed-without-pictures) ──> Task 1 ──> 2, 3, 4, 5, 7, 8 ──> 6, 9 ──> 10 ──> 11, 12 ──> 13 ──> 14
                                  008       5 (009), then 7 (010)
 ```
 
@@ -173,12 +176,12 @@ This is the order in which work reaches `develop`. It can be built like this:
 | Step | At the same time | Needs |
 |---|---|---|
 | 1 | Task 1 alone | 007 in `develop` |
-| 2 | 2, 3, 4, 5, 6, 7 and 8 in core; 11 and 12 in the UI, against the sample API | Task 1 |
-| 3 | 9 | 5, 7 and 8: groups, the connection for counts, and OPML for its tests |
+| 2 | 2, 3, 4, 5, 7 and 8 in core; 11 and 12 in the UI, against the sample API | Task 1 |
+| 3 | 6 and 9 | 6 needs 5, which fills `no_pages`, `full_page` and `origin`. 9 needs 5, 7 and 8: groups, the connection for counts, and OPML for its tests |
 | 4 | 10; 13, against the sample API | 10 needs 2 to 9. 13 needs 11 and 12 |
 | 5 | 14 | All |
 
-With three Rust workspaces, start 5, 4 and 7, because 9 waits for 5 and 7, and 4 is the longest that 10 waits for, then 8, 3, 2 and 6. Tasks 11 to 13 reach `develop` only after 10: otherwise a dev build would show buttons that do nothing. The tests of 7 about groups are written once 5 is merged. A file has one owner after Task 1. Whoever needs a change in another's file asks for it.
+With three Rust workspaces, start 5, 4 and 7, because 9 waits for 5 and 7, and 4 is the longest that 10 waits for, then 8, 3 and 2, and 6 and 9 last. Tasks 11 to 13 reach `develop` only after 10: otherwise a dev build would show buttons that do nothing. The tests of 7 about groups are written once 5 is merged. A file has one owner after Task 1. Whoever needs a change in another's file asks for it.
 
 | Task | Owns | Migration |
 |---|---|---|
@@ -303,7 +306,7 @@ impl Store {
 }
 ```
 
-`Article` gains `sources: Vec<ArticleSource>`, `no_pages`, true when any member's feed has it, and `full_page`, true when any member's feed has that. A card gains `feeds: Vec<Uuid>`, those of all members. `FetchState` gains `interval: Option<Duration>`, and `set_fetch_state` writes it: today's `INSERT OR REPLACE` would erase a column that it does not name. `FeedInfo` loses `unread`, and gains `private`, `full_page`, `no_pages`, `interval: Option<Interval>`, `checked_every: Duration`, which is what is in use, and `paused_until`. Its title is the user's name for the feed, else the feed's title, else the host of its address. `Settings` gains `reading: Vec<ReadingLanguage>` (`En`, `Es`, `Pt`), empty by default, and `interval: Interval`. `StoreError` gains `NotAllowed`, for a folder moved into itself or below level 32, an empty name, and the last place of a feed, and `Superseded`, for a search that a newer one ended.
+`Article` gains `sources: Vec<ArticleSource>`, `page_unused`, true when the page is there and up to date but the feed's whole text is shown instead, though pictures or the full page were wanted, `no_pages`, true when any member's feed has it, and `full_page`, true when any member's feed has that. A card gains `feeds: Vec<Uuid>`, those of all members. `FetchState` gains `interval: Option<Duration>`, and `set_fetch_state` writes it: today's `INSERT OR REPLACE` would erase a column that it does not name. `FeedInfo` loses `unread`, and gains `private`, `full_page`, `no_pages`, `interval: Option<Interval>`, `checked_every: Duration`, which is what is in use, `paused_until`, `own_title`, and `named`, which tells whether the user or a file gave it a name. `title` is that name, else `own_title`, which is the feed's title, else the host of its address. `Settings` gains `reading: Vec<ReadingLanguage>` (`En`, `Es`, `Pt`), empty by default, and `interval: Interval`. `StoreError` gains `NotAllowed`, for a folder moved into itself or below level 32, an empty name, and the last place of a feed, and `Superseded`, for a search that a newer one ended.
 
 ```rust
 /// In `settings.rs`. Stored as text, in the settings and for a feed. An unknown name counts as not chosen.
@@ -322,7 +325,7 @@ pub fn in_use(feed: Option<Interval>, app: Interval, measured: Option<Duration>)
 ```rust
 pub struct Refresher { /* store, sources, fetcher, when each feed was last fetched */ }
 impl Refresher {
-    pub fn new(store: Arc<Store>, fetcher: Arc<Fetcher>, sources: Arc<Sources>) -> Refresher;
+    pub fn new(store: Arc<Store>, fetcher: Arc<Fetcher>, sources: Arc<Sources>, pace: Arc<Pace>) -> Refresher;
     /// `day` gives the local day of the moment when the refresh begins. `news` is called at most
     /// every 3 seconds while articles arrive.
     pub async fn refresh(&self, which: Which, day: impl Fn(Timestamp) -> Date, news: impl Fn()) -> Result<(), StoreError>;
@@ -331,9 +334,20 @@ impl Refresher {
     pub async fn subscribe(&self, link: &Url, allowed: Option<(String, u16)>) -> Result<Uuid, PipelineError>;
 }
 pub enum Which { Due, All }
+/// In `pace.rs`. The app makes one, and everything that asks for feeds or pages shares it.
+pub struct Pace { /* what runs for each host, and when each source was last asked */ }
+impl Pace {
+    pub fn new() -> Pace;
+    /// Waits for the host of `url` and the gap of `source`, which is `None` for a page. Both are
+    /// held until the result is dropped.
+    pub async fn turn(&self, url: &Url, source: Option<&dyn Source>) -> impl Drop + '_;
+}
+pub async fn load_full(article: Uuid, fetcher: &Fetcher, pace: &Pace, store: &Store) -> Result<(), PipelineError>;
 // `PipelineError` gains `PagesNotAllowed`, which the UI gets as `refused`.
 pub fn needs_page(article: &Article) -> bool;   // moves from desktop
 ```
+
+Each request for a feed, for `more` or for a page takes a turn first and calls the fetcher only then, so that its 30 seconds begin after the wait. A page goes before the feeds that wait for the same host, because somebody is reading. The host is that of the address that is asked, not those that it redirects to. Images take no turn: a page with many pictures would be slow. Until Task 4, `turn` never waits.
 
 ### Rust and the UI
 
@@ -344,6 +358,7 @@ starterTopics(): Promise<StarterTopic[]>;                 // { id, feeds: { titl
 addStarter(topics: string[], languages: ReadingLanguage[]): Promise<number>;
 importFeeds(): Promise<ImportReport | null>;              // { added, present, skipped }; null when cancelled
 exportFeeds(includePrivate: boolean): Promise<{ leftOut: number } | null>;  // null when cancelled
+openDiscussion(articleId: string, source: number, url: string): Promise<void>;  // like `openLink`: `not_found` when it changed
 allowPrivateFeed(link: string): Promise<FeedInfo | null>; // asks in a native dialog; null when refused
 setFeedPrivate(id: string, isPrivate: boolean): Promise<void>;
 setFeedFullPage(id: string, fullPage: boolean): Promise<void>;
@@ -362,13 +377,22 @@ renameFeed(id: string, name: string | null): Promise<void>;
 unread(): Promise<{ feeds: Record<string, number>; folders: Record<string, number>; unchecked: number }>;
 ```
 
-`ArticleView` gains `sources: { title, discussion: string | null, points: number | null }[]`. A card gains `feeds: string[]`. `FeedInfo` loses `unread`, and gains `private`, `fullPage`, `canLoadPages`, `interval`, `checkedEvery` in minutes, and `pausedUntil`. `ErrorCode` gains `"not_opml"` and `"not_allowed"`. The UI never sends or receives a path.
+`ArticleView` gains `sources: { title, discussion: string | null, points: number | null }[]`. A card gains `feeds: string[]`. `FeedInfo` loses `unread`, and gains `private`, `fullPage`, `canLoadPages`, `interval`, `checkedEvery` in minutes, `pausedUntil`, `ownTitle` and `named`. `ErrorCode` gains `"not_opml"` and `"not_allowed"`. The UI never sends or receives a path.
+
+**What is missing in the reader.** In `ArticleView`, `missing` takes the place of `onlyPictures`, and is `null` exactly when `pageError` is. `PageError` gains `"unusable"`, for an article with `page_unused`. The first that applies:
+
+| `missing` | When |
+|---|---|
+| `article` | What is shown is an excerpt |
+| `update` | The feed gives an excerpt, and an older full page is shown because the new one could not be loaded |
+| `pictures` | The feed's whole text is shown, without the pictures that it left out |
+| `page` | The feed's whole text is shown, though "Always load the full page" is on |
 
 ---
 
 ### Task 1: Contracts, schema and split
 
-**Files:** Create `store/sql/008_sources.sql`, `store/{merge,search,folders,position,lists,counts,schedule,address}.rs`, `extract/words.rs`, `search.rs`, `opml.rs`, `starter.rs`, the eight source files, `pipeline/{mod,subscribe,refresh,page,pace}.rs`; modify `sources/{mod,feed}.rs`, `store/{mod,feeds,articles,migrations}.rs`, `settings.rs`, both `Cargo.toml`, `Cargo.lock`, `crates/desktop/{build.rs,capabilities/main.json,src/{api,commands,lib,view}.rs}`, `ui/src/api/`, `ui/src/feeds/FeedRow.tsx`, which takes the unread count from `unread()`, the three locale files. Test: `tests/contract.rs`.
+**Files:** Create `store/sql/008_sources.sql`, `store/{merge,search,folders,position,lists,counts,schedule,address}.rs`, `extract/words.rs`, `search.rs`, `opml.rs`, `starter.rs`, the eight source files, `pipeline/{mod,subscribe,refresh,page,pace}.rs`; modify `sources/{mod,feed}.rs`, `store/{mod,feeds,articles,migrations}.rs`, `settings.rs`, both `Cargo.toml`, `Cargo.lock`, `crates/desktop/{build.rs,capabilities/main.json,src/{api,commands,lib,view}.rs}`, `ui/src/api/`, `desktop/src/backend.rs`, `ui/src/feeds/FeedRow.tsx`, which takes the unread count from `unread()`, `ui/src/reader/{Article.tsx,reasons.ts}`, which take `missing`, the three locale files. Test: `tests/contract.rs`.
 
 **Interfaces:** Produces everything under "Contracts". A source file starts as a type whose `resolve` gives `None` and `reads` gives `false`. A new command answers `unknown`. The sample API gives plausible data for each new call, so Tasks 11 to 13 need no Rust.
 
@@ -509,7 +533,7 @@ pub fn read_results(answer: &Response) -> Result<Vec<FoundPodcast>, SourceError>
 
 - [ ] **Step 1:** Move the tests of `desktop/src/refresh.rs` that need no window to core, against `Refresher`: at most 6 at once; a panic stops no other feed; offline detection with 3 probes; a server's pause holds on request; two refreshes never run at once; the day on which it began is closed.
 - [ ] **Step 2:** Write failing tests, with a source of the test that points to `wiremock`:
-  - A source with a gap of 300 ms and seven feeds: its requests are at least 300 ms apart and never overlap, while six other feeds run at the same time. Subscribing waits its turn too.
+  - A source with a gap of 300 ms and seven feeds, each on a server of its own: its requests are at least 300 ms apart and never overlap, while six other feeds run at the same time. Subscribing waits its turn too.
   - The answers to `more` are used; when they fail, the items are saved without them.
   - A link resolved by a source other than `FeedSource` that gives 404 or no feed is tried again as an ordinary link. An address of a YouTube feed is read by `FeedSource`.
   - A feed with `allowed_host` reaches that host and port. Another feed that redirects there gets `BlockedAddress`. The permission covers no second private host.
@@ -518,10 +542,10 @@ pub fn read_results(answer: &Response) -> Result<Vec<FoundPodcast>, SourceError>
   - Changing the choice of the app from `H24` to `M15` makes a feed due within 15 minutes, but not one that is paused or failing, nor one with its own choice. From `M15` to `H24`, `next_at` stays.
   - A feed whose stored title is empty, as after an import, takes its title and site from its first answer, and its name stays. Later answers change neither, as today.
   - 100 feeds whose servers never answer, with a time limit of 1 second, and 60 that work: those that work are asked first. A refresh that the user asks for in the middle begins after the round that runs, the day is closed before the 100 are through, and each is asked once.
-  - 20 feeds on one host: never more than 2 requests at a time there, also for `more` and for pages, and feeds on other hosts do not wait for them.
+  - 20 feeds on one host: never more than 2 requests at a time there, also for `more` and for `load_full` from another task, and at most 4 of them in a round. Feeds on other hosts do not wait for them. A page goes before the feeds that wait. With a time limit of 1 second and a host that never answers, each request fails 1 second after its turn, not after it began to wait. Images of that host load at once.
   - `settle_address`: `http` that redirects to `https` changes the address; when that is a feed already, it gets the places, the importance and a missing name, in both orders of fetching; the same for a last slash. Nothing happens for another host, another path, a port that is not the usual one, `https` to `http`, or two addresses without a redirect. Pasting the other spelling of a feed gives the feed that is there.
 - [ ] **Step 3:** Write a failing test for memory: in a feed of 30 items, each `<li>a` repeated to 330 KB, the items after the 80 MB are used have no blocks, still have their title, link and date, and keep their keys when it is read again.
-- [ ] **Step 4:** Implement. `save_settings` and `set_feed_interval` set `next_at` to the earlier of what it is and now plus the interval in use, only for feeds without failures or a pause. The gap is held per source ID in `pace.rs`. An allowed host gets a `Fetcher` of its own, made for that one feed. In `Channel::item`, convert nothing when `*room` is under 1,000 bytes.
+- [ ] **Step 4:** Implement. `save_settings` and `set_feed_interval` set `next_at` to the earlier of what it is and now plus the interval in use, only for feeds without failures or a pause. `Pace` holds the gap for each source ID. An allowed host gets a `Fetcher` of its own, made for that one feed. In `Channel::item`, convert nothing when `*room` is under 1,000 bytes.
 - [ ] **Step 5:** Measure the peak memory of that feed in a release build, as in the memory report, and write it in the commit. Expected: about 220 MB instead of 632.
 - [ ] **Step 6:** Run every test of core and of the desktop crate. Expected: PASS. Commit `feat: refresh all feeds from core`.
 
@@ -601,11 +625,11 @@ The two indexes decide whether Home is quick. With `article_by_lead` over all ro
 
 **The key.** The item's link, or, once its page was loaded, `final_url`. The page's canonical link replaces it only on the same site as `final_url`. The key ignores the scheme, `www.`, a last slash, the fragment, tracking parameters, and `source=rss-…` on Medium. The first page of a site has no key, and a canonical link to it is ignored. `page_key` in `extract/metadata.rs` does most of this already. Add only Medium's parameter and the rule for first pages, and leave `normalize_link` as it is, because stored links were made with it.
 
-**Joining.** `place` runs after the whole document is saved, so the order inside it does not matter. It works out the keys, and then, for each key of that feed: with one article of the feed, it joins the group with that key; with two or more, all of that feed's articles leave it. Only the feed that is joining is looked at, so a feed that lists a link twice keeps itself out and nobody else. An article that leaves takes a copy of the states with it, and when it was the lead, the next oldest becomes it. An edit of an entry never leaves a group. Two groups that turn out to be one join under the older lead. If the app is closed between saving and `place`, `catch_up` finds the articles without a key.
+**Joining.** `place` runs after the whole document is saved, so the order inside it does not matter. It works out the keys, and then, for each key of that feed: with one article of the feed, it joins the group with that key; with two or more, all of that feed's articles leave it. Only the feed that is joining is looked at, so a feed that lists a link twice keeps itself out and nobody else. An article that leaves takes a copy of the states with it. When it was the lead, the next oldest becomes it, and gets the states and the picks of the day too. An edit of an entry never leaves a group. When its link changes, the same write sets `page_key` to null, so that `place` works it out again, or `catch_up` after a crash. Two groups that turn out to be one join under the older lead. If the app is closed between saving and `place`, `catch_up` finds the articles without a key.
 
-**Content.** Each member's own content is chosen between its feed and its page as today, including `with_pictures`. Among the members, the first that exists: a member whose text came from the site of the key, with full text or a loaded page; any member with a loaded page, showing the page alone; such an own-site member with an excerpt; the lead, marked as an excerpt whatever its feed says. Where a text came from is stored with it, in `article_content.origin`, when it is saved. A longer text that is kept from before keeps its origin too. What the feed says about its site never counts, nor does `moved_to`: a feed could serve a false text first and redirect to the newspaper later. For text from before migration 009, the site is that of the feed's address if the feed has no `moved_to`, and otherwise unknown.
+**Content.** Each member's own content is chosen between its feed and its page as today, including `with_pictures`. Among the members, the first that exists: a member whose text came from the site of the key, with full text or a loaded page; any member with a loaded page, showing the page alone; such an own-site member with an excerpt; the lead, marked as an excerpt whatever its feed says. Where a text came from is stored with it, in `article_content.origin`, when it is saved. `keep_longer_text` keeps a longer text from before only when the old and the new origin are the same host, by `http` or `https`; otherwise the new version replaces all of the old one. If only the text stayed, a hostile feed could redirect to the newspaper first, and then put a false title and image on the newspaper's text. What the feed says about its site never counts, nor does `moved_to`: a feed could serve a false text first and redirect to the newspaper later. For text from before migration 009, the site is that of the feed's address if the feed has no `moved_to`, and otherwise unknown.
 
-**Pages.** When any member has `no_pages`, no page is loaded for the group, or Hacker News would be a way around it. When any member has `full_page`, the page is loaded and shown.
+**Pages.** When any member has `no_pages`, no page is loaded for the group, or Hacker News would be a way around it. When any member has `full_page`, the page is loaded. Beside a whole text of the feed, it is shown only when it has every line of the feed, whole and in the same order: `has_lines`, as for pictures, but without counting pictures. Otherwise the feed's text stays, and `page_unused` says so. A feed that is cut in the middle of a line, without a sign, therefore keeps its own text. Beside an excerpt, the more complete one is shown, as today.
 
 **Old articles** follow "Old articles" above. In a group, `is_old` holds only when it does for all members.
 
@@ -622,19 +646,21 @@ The two indexes decide whether Home is quick. With `article_by_lead` over all ro
 | `?id=1` and `?id=2` | Two cards |
 | The same entry in two arXiv categories | One card |
 
-- [ ] **Step 2:** Write failing tests for content: with the newspaper's feed and a hostile feed with a longer, false text, title, text, image, authors and tags are the newspaper's, whichever arrived first; with only the hostile feed and Hacker News, the article is an excerpt, and after the page is loaded nothing of the hostile text is left; a hostile feed that names `news.example` as its site gains nothing; one that serves a false text and then redirects once to the real feed of `news.example` gains nothing, also after a 304 and with a longer text; with Hacker News and a Substack on its own domain, no page is loaded; `full_page` shows the page even when the feed's text is longer, but not when extraction failed; removing the newspaper's feed keeps its text.
-- [ ] **Step 3:** Write failing tests for states: read in one, saved in the other, done in a third give all three; the older time is kept; a pick of the day follows to the lead, once; images of a saved article stay after cleaning; a call with the ID of a member changes the lead; reading it lowers the unread count of both feeds; an article from an important feed and another is important; `KnownItem::kinship` sees that a member is saved when its lead is.
+- [ ] **Step 2:** Write failing tests for content: with the newspaper's feed and a hostile feed with a longer, false text, title, text, image, authors and tags are the newspaper's, whichever arrived first; with only the hostile feed and Hacker News, the article is an excerpt, and after the page is loaded nothing of the hostile text is left; a hostile feed that names `news.example` as its site gains nothing; one that serves a false text and then redirects once to the real feed of `news.example` gains nothing, also after a 304 and with a longer text; nor does one that redirects to the real feed first, and then serves the same link and date with a false title and image and a short text: nothing of the old version is left, and the newspaper's own is shown; a feed that cuts its own text later keeps the longer one, also after it moved from `http` to `https`; with Hacker News and a Substack on its own domain, no page is loaded; `full_page` shows a page that has every line of the feed and more, also without pictures; with one line missing, changed or in another place, and when extraction failed, the feed's text stays; `page_unused` is true for a page with a line missing, and for one without pictures when the feed left some out, and false when the feed changed since; removing the newspaper's feed keeps its text.
+- [ ] **Step 3:** Write failing tests for states: read in one, saved in the other, done in a third give all three; the older time is kept; a pick of the day follows to the lead, once, and to the next lead when the lead leaves; images of a saved article stay after cleaning; a call with the ID of a member changes the lead; reading it lowers the unread count of both feeds; an article from an important feed and another is important; `KnownItem::kinship` sees that a member is saved when its lead is.
 - [ ] **Step 4:** Write failing tests for old articles: published 8 days before the feed was added, 6 days before, and without a date in the first and in the second answer; a feed that answers for the first time 3 weeks after an import; a feed that was removed and added again; an old one is shown as read, is neither in Home nor picked for the day, and is not counted; one that Hacker News also has today is in Home. And for the daily limit of all feeds: when 2 GB came in, a feed may still add 250 KB, the rest comes in later, and nothing is deleted. The sum of the day is read once for each document.
-- [ ] **Step 5:** Write failing tests for old data: a version 8 database with 1,000 articles, 100 of them twice, is merged by repeated `catch_up(200)`; stopping after any call and opening again continues; running it twice changes nothing.
+- [ ] **Step 5:** Write failing tests for old data: a version 8 database with 1,000 articles, 100 of them twice, is merged by repeated `catch_up(200)`; stopping after any call and opening again continues; running it twice changes nothing; an entry whose link changed just before a crash gets its new key.
 - [ ] **Step 6:** Run `cargo test -p feedstone-core --test merge`. Expected: FAIL. Implement. `update_lists` writes a lead's row from the member that is shown, with the newest `sort_date` of all members.
 - [ ] **Step 7:** Run `cargo test -p feedstone-core`, and the release test of Home, now with 100,000 articles, as it is and with everything done. Expected: PASS within 200 ms. The search for picks starts from the important feeds, or it reads every article when none is left.
 - [ ] **Step 8:** Commit `feat: show a story once, with all its sources`.
 
 ### Task 6: Full pages
 
+**Needs Task 5 merged.**
+
 **Files:** `pipeline/page.rs`, `extract/words.rs`; test `tests/pages.rs`.
 
-- [ ] **Step 1:** Write failing tests for `needs_page` and `load_full`: never for an article with `no_pages`, nor for a link on `substack.com`, `*.substack.com`, `medium.com` or `*.medium.com` from any feed, which answers `PagesNotAllowed`; as today when the feed gave an excerpt or left out pictures; always with `full_page`; a page keeps the final address in `origin`.
+- [ ] **Step 1:** Write failing tests for `needs_page` and `load_full`: never for an article with `no_pages`, nor for a link on `substack.com`, `*.substack.com`, `medium.com` or `*.medium.com` from any feed, which answers `PagesNotAllowed`; as today when the feed gave an excerpt or left out pictures; always with `full_page`, but not again while its page is up to date, also when that is not used; a page keeps the final address in `origin`.
 - [ ] **Step 2:** Write a failing test for `count_words`: Japanese and Chinese count one word for every two characters, so that a feed with 400 characters is not an excerpt for being short. English, Spanish and Portuguese give the same number as before.
 - [ ] **Step 3:** Run `cargo test -p feedstone-core --test pages`. Expected: FAIL. Implement, run again. Expected: PASS.
 - [ ] **Step 4:** Commit `feat: load full pages where a feed asks for it`.
@@ -721,7 +747,7 @@ pub(super) fn run_after(last: Option<&str>, count: usize) -> Vec<String>;
 
 **Needs Tasks 2 to 9 merged.**
 
-**Files:** `crates/desktop/src/{backend,commands,lib,api,view,menu}.rs`, new `src/dialogs.rs`; `ui/src/api/{index,tauri,types}.ts`; tests `tests/{sources,opml,search,folders}.rs`.
+**Files:** `crates/desktop/src/{backend,commands,lib,api,view,menu}.rs`, new `src/dialogs.rs`; `ui/src/api/{index,tauri,types}.ts`; tests `tests/{sources,opml,search,folders,articles}.rs`.
 
 **Interfaces:** Consumes all of core. Produces the real commands. `dialogs.rs` has a trait, so that tests answer instead of a person:
 
@@ -737,14 +763,18 @@ pub enum Question { AllowAddress { host: String, port: u16 }, ExportPrivate { co
 - [ ] **Step 1:** Write failing tests: each new command maps errors to one code and never returns an address or a path; a refused or cancelled dialog changes nothing; `allow_private_feed` asks with the host and port that will be contacted, also for `http://[::1]:8080/`, and never asks for a public address; `export_feeds(true)` asks before it writes, and the file is readable only by its owner; an import of 2,000 feeds in 300 folders answers within 2 seconds and fetches in the background; every change to folders or intervals tells the UI, and one that is not allowed gives `not_allowed`; the starter feeds go to the top level; `export_feeds` tells how many private feeds it left out; `restore_folder` works once, and gives `not_found` for a folder that was not removed since the start; `done_all` and its undo tell the UI once; `open_discussion` opens only the address stored at that position; a search from the UI with 1 MB of text is cut; `find_podcasts` waits at least 3 seconds between two calls and has a time limit; the capability file has no permission of the dialog or file system plugin.
 - [ ] **Step 2:** Implement with `tauri-plugin-dialog`, called from Rust only, never on the main thread: `blocking_pick_file`, `blocking_save_file`, `blocking_show`. It brings the file system plugin with it, which stays unregistered. Texts of dialogs are under `dialogs` in the locale files, read as those of the menu are.
 - [ ] **Step 3:** After the start, call `catch_up(200)` on another thread until nothing is left, with a pause of 50 ms between calls, then tell the UI.
-- [ ] **Step 4:** Run `cargo test -p feedstone-desktop`. Expected: PASS. Commit `feat: connect sources, OPML and search to the app`.
+- [ ] **Step 4:** Write failing tests for `missing` in `tests/articles.rs`, one for each row of its table, and implement it in `view.rs`:
+  - An excerpt whose old full page is shown while the new one fails gives `update`, not `article`.
+  - A page that loads without usable pictures gives `pictures` with `unusable`, also after the app was started again.
+  - The filter in `open_article`: a load fails, then the feed gives the full text, and `pageError` and `missing` are `null`. When the feed gives an excerpt again, the failure is back without another request, until the user asks.
+- [ ] **Step 5:** Run `cargo test -p feedstone-desktop`. Expected: PASS. Commit `feat: connect sources, OPML and search to the app`.
 
 ### Task 11: UI: search, lists and sources in the reader
 
 **Files:** `ui/src/search/`, `ui/src/{home,commands,reader,keyboard,layouts}/`, `ui/src/api/sample*.ts`; tests beside them.
 
 - [ ] **Step 1:** Write failing tests against `sampleApi`, in both layouts: `/` and "Search" in the command menu open the Search screen with the focus in its field; results come 200 ms after typing stops, and an older answer never replaces a newer one; J, K, Enter, E and S work in the results, Escape goes from the article to the results and then to the field; empty, no results, failed and still indexing each have a text in three languages; the text and the place are kept when coming back.
-- [ ] **Step 2:** Write failing tests for the reader: with several sources it lists them, "Hacker News, 123 points" opens the discussion, and points use the plural and number format of the language; one source without a discussion adds nothing; an article that disappears from the list because it merged stays open, and E and S still work.
+- [ ] **Step 2:** Write failing tests for the reader: with several sources it lists them, "Hacker News, 123 points" opens the discussion, and points use the plural and number format of the language; one source without a discussion adds nothing; an article that disappears from the list because it merged stays open, and E and S still work. And for what is missing, in three languages, where Task 10 has the tests in Rust: `update` says that this may be an older version, and never that the full article is missing; `pictures` with `unusable` says that the page has no pictures that fit this text; `page` says that this is the feed's text because the full page could not be used; `article` and the other reasons for `pictures` stay as they are.
 - [ ] **Step 3:** Write failing tests for the list of a folder or feed, in both layouts: it has the name as its title; J, K, Enter, E and S work, and what is done leaves it; Escape goes from the article to the list and then to Home, and in Home does nothing; a folder or feed that was removed meanwhile goes to Home; an empty one has a text in three languages, and one whose feed fails says so; another list never shows the articles of the one before. "Mark all as done" is a command there, without a key of its own; it says how many, Undo brings them back, and a failure says so.
 - [ ] **Step 4:** Implement. In `useArticles`, a `View` is `home`, `saved`, `search`, or a `ListId`, so that lists and keys are shared. Only the last search and the last list are kept. `Main` holds the list that is open, with the function `openList(list: ListId, name: string)`. Task 13 gives it to the tree. `useUnread` asks at most every 5 seconds, and lowers the counts itself, by the `feeds` of the card, when an article is read or done.
 - [ ] **Step 5:** Run `pnpm test`, `pnpm lint` and `pnpm typecheck`. Expected: PASS. Commit `feat: add search, and lists of folders and feeds`.
@@ -753,11 +783,11 @@ pub enum Question { AllowAddress { host: String, port: u16 }, ExportPrivate { co
 
 **Files:** `ui/src/{feeds,starter,settings}/`; tests beside them.
 
-**Interfaces:** Produces for Task 13 `FeedMenu`, the menu of a feed, which takes `folderItems?: ReactNode`, `FeedDetails`, the second line of a feed with its address, interval and failure, `FirstRun`, and `MoveFeeds`, the part with "Import" and "Export".
+**Interfaces:** Produces for Task 13 `FeedMenu`, the menu of a feed, which takes `folderItems?: ReactNode`, `FeedDetails`, the second line of a feed with its address, interval and failure, `FirstRun`, `MoveFeeds`, the part with "Import" and "Export", and `CheckProgress`, which takes `unchecked: number`.
 
-- [ ] **Step 1:** Write failing tests: without feeds, the first screen offers topics and reading languages, chosen from the language of the app, and still lets the user paste an address or import a file; each topic shows how many feeds it has in the chosen languages; "Start" with nothing chosen is not possible; afterwards Home shows that articles are on their way. After an import and after "Start", "120 of 800 checked" is shown in Home and on the Feeds screen until all were: the first number is what `unchecked` fell from its highest value since it was 0, and it is told to a screen reader only at the end.
+- [ ] **Step 1:** Write failing tests: without feeds, the first screen offers topics and reading languages, chosen from the language of the app, and still lets the user paste an address or import a file; each topic shows how many feeds it has in the chosen languages; "Start" with nothing chosen is not possible; afterwards Home shows that articles are on their way. `CheckProgress` shows "120 of 800 checked" until all were, and then nothing: the first number is what `unchecked` fell from its highest value since it was 0, and it is told to a screen reader only at the end.
 - [ ] **Step 2:** Write failing tests for adding: text that is no address searches podcasts and shows titles and authors, only after Enter; `blocked_address` offers "Allow this address", which calls `allowPrivateFeed`; the hint names what can be pasted.
-- [ ] **Step 3:** Write failing tests for the menu of a feed: "Rename", where an empty name goes back to the feed's own title and says which that is; "Mark all as done"; "Always load the full page", missing when `canLoadPages` is false; "Private feed", with one sentence on what it does; "Check for new articles", with "As in the app", "Automatic" and the fixed intervals; and for "Import" and "Export" with "Include private feeds": both reports use plurals, that of an export says how many private feeds were left out, and cancelling shows nothing.
+- [ ] **Step 3:** Write failing tests for the menu of a feed: "Rename", where an empty name goes back to `ownTitle` and says which that is, and the way back is offered only when the feed is `named`; "Mark all as done"; "Always load the full page", missing when `canLoadPages` is false; "Private feed", with one sentence on what it does; "Check for new articles", with "As in the app", "Automatic" and the fixed intervals; and for "Import" and "Export" with "Include private feeds": both reports use plurals, that of an export says how many private feeds were left out, and cancelling shows nothing.
 - [ ] **Step 4:** Write failing tests for intervals: each feed shows the one in use, such as "Every 30 minutes", with "automatic" when it is; a paused feed shows until when, in the format of the language; Settings has "Check for new articles" with "Automatic" chosen at first, one sentence on what it does, and a note that a feed can have its own.
 - [ ] **Step 5:** Implement, run the three checks of `ui/`. Expected: PASS. Commit `feat: add starter lists, podcasts, OPML and intervals`.
 
@@ -767,9 +797,9 @@ pub enum Question { AllowAddress { host: String, port: u16 }, ExportPrivate { co
 
 **Files:** `ui/src/folders/{Tree,TreeRow,FolderMenu,MoveTo}.tsx`, `ui/src/folders/useTree.ts`, `ui/src/home/{Sidebar.tsx,Main.tsx,screens.ts}`, `ui/src/feeds/{FeedsScreen.tsx,useFeeds.ts}`, `ui/src/api/sample*.ts`; tests beside them.
 
-**Interfaces:** Consumes `FeedMenu`, `FeedDetails`, `FirstRun`, `MoveFeeds`, `openList` and `useUnread`. Produces `Tree`, which takes `onOpen(list: ListId, name: string)` and `details?: (feed: FeedInfo) => ReactNode`. The sidebar uses it without details, and the Feeds screen with them.
+**Interfaces:** Consumes `FeedMenu`, `FeedDetails`, `FirstRun`, `MoveFeeds`, `CheckProgress`, `openList` and `useUnread`. Produces `Tree`, which takes `onOpen(list: ListId, name: string)` and `details?: (feed: FeedInfo) => ReactNode`. The sidebar uses it without details, and the Feeds screen with them.
 
-- [ ] **Step 1:** Write failing tests for the places: in the sidebar, Home, Saved, Search, the tree, Feeds, Settings, and the menu of commands, in this order; with 500 feeds in a window 600 pixels high, the tree scrolls and all the others stay in view, "Restart" of an update too; the row of the open list is marked and scrolled into view; below 1000 pixels the sidebar has no tree and only icons, and the Feeds screen has it; without feeds there is no tree.
+- [ ] **Step 1:** Write failing tests for the places: in the sidebar, Home, Saved, Search, the tree, Feeds, Settings, and the menu of commands, in this order; with 500 feeds in a window 600 pixels high, the tree scrolls and all the others stay in view, "Restart" of an update too; the row of the open list is marked and scrolled into view; below 1000 pixels the sidebar has no tree and only icons, and the Feeds screen has it; without feeds there is no tree. After an import and after "Start", `CheckProgress` stands above the list of Home, also when that is empty, and on the Feeds screen, with `unchecked` from `useUnread`.
 - [ ] **Step 2:** Write failing tests for the tree: nested, in the order of the store; a feed in two folders is in both, and both rows are marked when it is open; a folder opens and closes with `aria-expanded`, all are open at first, and that is the same in both places until the app is closed; a folder without a name shows "Untitled"; the indent stops growing after the sixth level; counts of 0 are not shown, and one above 999 is "999+"; 1,000 feeds render without a delay that is felt.
 - [ ] **Step 3:** Write failing tests for the keyboard: the tree is one stop for Tab, and remembers its row; Up and Down move between rows, Right and Left open and close a folder, Enter opens the list of the row and not the selected article, Option with Up or Down moves the row among its neighbours, and the focus follows it. The tree handles these itself, because `pressedShortcut` ignores Option. J, K and E still work on the articles. The menu of a row opens with the key for menus and with Shift and F10, and has "Move up" and "Move down".
 - [ ] **Step 4:** Write failing tests for changes: "New folder" and "Rename" ask for a name in a dialog, and an empty one cannot be stored for a folder; "Move to" lists the folders with their path and "Top level", can be searched, and leaves out what is not allowed; "Remove from this folder" is there only for a feed with more than one place; "Mark all as done" is in the menu of a folder; a change shows at once, and goes back with a message when it is not stored.
@@ -801,8 +831,8 @@ Its text is the owner's to approve. This plan does not change it.
 
 - **OPML files:** limits on size, depth, outlines and tags; no document types or external entities; only http and https; an import never allows a private address. A tree has at most 32 levels, and reading it ends whatever sync brings.
 - **Answers of sources:** a source's request goes through the same fetcher and limits; an address found in an answer is as hostile as any link. A source may make at most 30 further requests for a feed.
-- **Limits for all feeds:** 2 GB a day together, then 250 KB for each feed, and 2 requests at a time for each host, so that a file with thousands of addresses can neither fill the disk nor be aimed at one server.
-- **Article hijacking:** the exact rule of Task 5: a text counts as the site's own only by the address that answered when it was saved. New accepted risk: when no source is on the article's own site, a hostile feed's title and excerpt can show until the page is loaded, with that feed's name beside them.
+- **Limits for all feeds:** 2 GB a day together, then 250 KB for each feed, and 2 requests at a time for each host, images not counted, so that a file with thousands of addresses can neither fill the disk nor be aimed at one server.
+- **Article hijacking:** the exact rule of Task 5: a text counts as the site's own only by the address that answered when it was saved, and is never kept beside the title of another. New accepted risk: when no source is on the article's own site, a hostile feed's title and excerpt can show until the page is loaded, with that feed's name beside them.
 - **Private addresses:** allowed for one feed, one host and one port, after a native dialog, with a fetcher of its own. The permission is stored on the device and never synced. Images there stay blocked.
 - **Private feeds:** how likely secrets are detected, that this can miss some, and that an export with them asks in a native dialog.
 - **Search:** terms are quoted and passed as parameters; limits on length, terms and time.
