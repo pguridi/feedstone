@@ -281,7 +281,7 @@ pub fn more_complete(page: Extracted, feed: Extracted) -> Extracted {
 
 /// Longer texts of a page and a feed together, in bytes, are not compared: it would take long each time
 /// the article is opened. That is about 80,000 words.
-const MAX_COMPARED: usize = 500_000;
+pub(super) const MAX_COMPARED: usize = 500_000;
 /// How many lines of a page one line of a feed can be. Without a limit, a page of many equal lines
 /// would take long.
 const MAX_JOINED: usize = 50;

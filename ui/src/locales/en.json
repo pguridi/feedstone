@@ -156,6 +156,14 @@
     "points_only_one": "{{count, number}} point",
     "points_only_other": "{{count, number}} points",
     "discussion_only": "Discussion",
+    "comment": {
+      "from": "From <source/>",
+      "host": "The feed’s own text, from <host>{{host}}</host>",
+      "private": "The feed’s own text, from a private feed",
+      "end": "End of the text from the feed",
+      "showAll": "Show all",
+      "showLess": "Show less"
+    },
     "code": "Code",
     "table": "Table",
     "imageMissing": "Image not available",

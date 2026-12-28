@@ -6,6 +6,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
 };
 
 use feedstone_core::{
@@ -30,6 +31,7 @@ use crate::{
     dialogs::{Dialogs, Native, Patient, Question},
     images::hash_of,
     podcasts,
+    refresh::Clicks,
     updates::UpdateOptions,
     view::{Addresses, discussion, original},
 };
@@ -47,6 +49,9 @@ pub struct Options {
     /// `None` is those of the system. A test must have its own: nobody may be there to close them.
     pub dialogs: Option<Arc<dyn Dialogs>>,
     pub updates: UpdateOptions,
+    /// The least time between two refreshes that the user asks for. Fixed in the real app: nothing
+    /// that the user or the UI can change.
+    pub refresh_wait: Duration,
 }
 
 /// Opens the store when it is first needed. After a failure the next command tries again, and the
@@ -56,6 +61,7 @@ pub struct Connection {
     fetcher: Arc<Fetcher>,
     browser: Browser,
     dialogs: Option<Arc<dyn Dialogs>>,
+    refresh_wait: Duration,
     backend: Mutex<Option<Arc<Backend>>>,
 }
 
@@ -65,12 +71,14 @@ impl Connection {
         fetcher: Fetcher,
         browser: Browser,
         dialogs: Option<Arc<dyn Dialogs>>,
+        refresh_wait: Duration,
     ) -> Self {
         Connection {
             folder,
             fetcher: Arc::new(fetcher),
             browser,
             dialogs,
+            refresh_wait,
             backend: Mutex::new(None),
         }
     }
@@ -96,6 +104,7 @@ impl Connection {
             self.browser.clone(),
             dialogs,
             Box::new(move || changes::tell(&app)),
+            self.refresh_wait,
         ));
         *backend = Some(opened.clone());
         Ok(opened)
@@ -136,6 +145,7 @@ pub struct Backend {
     /// The folders that were removed since the start, for Undo.
     removed: Mutex<HashMap<Uuid, RemovedFolder>>,
     changed: Box<dyn Fn() + Send + Sync>,
+    pub(crate) clicks: Mutex<Clicks>,
     /// Why the page of an article could not be loaded, or `None` while it loads. Without the pages
     /// that arrived.
     pages: Mutex<HashMap<Uuid, Option<PageError>>>,
@@ -149,6 +159,7 @@ impl Backend {
         browser: Browser,
         dialogs: Arc<dyn Dialogs>,
         changed: Box<dyn Fn() + Send + Sync>,
+        refresh_wait: Duration,
     ) -> Self {
         let pace = Arc::new(Pace::new());
         let sources = Arc::new(Sources::built_in());
@@ -164,6 +175,7 @@ impl Backend {
             catch_up: Mutex::default(),
             removed: Mutex::default(),
             changed,
+            clicks: Mutex::new(Clicks::new(refresh_wait)),
             pages: Mutex::default(),
         }
     }
@@ -344,7 +356,7 @@ impl Backend {
     /// article may have changed since the UI got it.
     pub fn open_link(&self, article: &str, number: usize, url: &str) -> Result<(), ErrorCode> {
         let article = self.article(article)?;
-        let links = Addresses::of(&article.blocks).links;
+        let links = Addresses::of(&article).links;
         self.open_same(links.get(number).copied(), url)
     }
 
@@ -387,7 +399,7 @@ impl Backend {
         // The store blocks.
         let src = spawn_blocking(move || {
             let article = store.article(article).ok()??;
-            let images = Addresses::of(&article.blocks).images;
+            let images = Addresses::of(&article).images;
             let src = images.get(number).copied();
             src.filter(|src| hash_of(src.as_str()) == hash).cloned()
         });

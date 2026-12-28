@@ -15,8 +15,8 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::api::{
-    ArticleSource, ArticleView, Card, Episode, ErrorCode, FeedInfo, Home, Instead, ListPage,
-    Missing, Page, PageError, Reason, TreeNode, Unread,
+    ArticleSource, ArticleView, Card, Comment, Episode, ErrorCode, FeedInfo, Home, Instead,
+    ListPage, Missing, Page, PageError, Reason, TreeNode, Unread,
 };
 use crate::images::hash_of;
 
@@ -34,9 +34,20 @@ pub struct Addresses<'a> {
 }
 
 impl<'a> Addresses<'a> {
-    pub fn of(blocks: &'a [Block]) -> Self {
+    /// Those of its comment come last.
+    pub fn of(article: &'a Article) -> Self {
+        let comment = article.comment.as_ref();
+        Self::in_texts(&[
+            &article.blocks,
+            comment.map_or(&[], |comment| &comment.blocks),
+        ])
+    }
+
+    fn in_texts(texts: &[&'a [Block]]) -> Self {
         let mut addresses = Self::default();
-        addresses.add_blocks(blocks);
+        for blocks in texts {
+            addresses.add_blocks(blocks);
+        }
         for list in [&mut addresses.links, &mut addresses.images] {
             let mut seen = HashSet::new();
             list.retain(|url| seen.insert(*url));
@@ -130,7 +141,7 @@ impl ArticleView {
     /// the episode.
     pub fn new(article: Article, position: u32, page_error: Option<PageError>) -> Self {
         let texts = |urls: Vec<&Url>| urls.into_iter().map(Url::to_string).collect();
-        let addresses = Addresses::of(&article.blocks);
+        let addresses = Addresses::of(&article);
         let (links, images) = (texts(addresses.links), texts(addresses.images));
         let hash = |url: &Url| format!("{:08x}", hash_of(url.as_str()));
         let media = addresses.media.into_iter().map(hash).collect();
@@ -163,6 +174,7 @@ impl ArticleView {
             missing,
             sources: article.sources.into_iter().map(source).collect(),
             blocks: article.blocks,
+            comment: article.comment.map(comment),
             links,
             images,
             episode,
@@ -181,6 +193,15 @@ fn source(source: store::ArticleSource) -> ArticleSource {
         discussion: discussion(&source).map(Url::to_string),
         title: source.title,
         points: source.points,
+    }
+}
+
+fn comment(comment: store::Comment) -> Comment {
+    Comment {
+        feed: comment.feed,
+        host: comment.host,
+        language: comment.language,
+        blocks: comment.blocks,
     }
 }
 
@@ -449,7 +470,7 @@ mod tests {
                 ],
             }),
         ];
-        let addresses = Addresses::of(&blocks);
+        let addresses = Addresses::in_texts(&[&blocks]);
         let links = [
             "https://a.example/1",
             "https://a.example/2",
@@ -490,7 +511,7 @@ mod tests {
                 },
             }),
         ];
-        let addresses = Addresses::of(&blocks);
+        let addresses = Addresses::in_texts(&[&blocks]);
         assert!(addresses.links.is_empty() && addresses.images.is_empty());
         assert!(addresses.media.is_empty());
     }
@@ -530,7 +551,10 @@ mod tests {
             "file:///etc/passwd",
             "https://m.example/3.mp4",
         ];
-        assert_eq!(Addresses::of(&blocks).media, expected.map(url).each_ref());
+        assert_eq!(
+            Addresses::in_texts(&[&blocks]).media,
+            expected.map(url).each_ref()
+        );
         let view = ArticleView::new(
             Article {
                 blocks: blocks.into(),
@@ -586,6 +610,7 @@ mod tests {
             page_unused: false,
             no_pages: false,
             full_page: false,
+            comment: None,
         }
     }
 
@@ -635,6 +660,7 @@ mod tests {
                 "alt": "",
                 "caption": [{ "Link": { "url": "https://a.example/1", "text": [{ "Text": "x" }] } }],
             } } }],
+            "comment": null,
             "links": ["https://a.example/1"],
             "images": ["https://i.example/1"],
             // Never its address.
@@ -642,6 +668,38 @@ mod tests {
             "media": [],
         });
         assert_eq!(shown, expected);
+    }
+
+    /// After those of the article, whose numbers stay the same when a comment comes or goes.
+    #[test]
+    fn a_comment_adds_its_own_addresses() {
+        let mut article = article(Metadata::default());
+        article.comment = Some(store::Comment {
+            feed: "A blog".into(),
+            host: Some("blog.example".into()),
+            language: Some("es".into()),
+            blocks: vec![image(
+                "https://i.example/2",
+                vec![
+                    link("https://blog.example/1"),
+                    link("https://a.example/1"),
+                    link("javascript:alert(1)"),
+                ],
+            )],
+        });
+        let view = ArticleView::new(article, 0, None);
+        assert_eq!(
+            view.links,
+            ["https://a.example/1", "https://blog.example/1"]
+        );
+        assert_eq!(view.images, ["https://i.example/1", "https://i.example/2"]);
+        let comment = view.comment.unwrap();
+        assert_eq!(
+            (comment.feed.as_str(), comment.host.as_deref()),
+            ("A blog", Some("blog.example"))
+        );
+        assert_eq!(comment.language.as_deref(), Some("es"));
+        assert_eq!(comment.blocks.len(), 1);
     }
 
     #[test]

@@ -166,6 +166,7 @@ mod tests {
                     Arc::new(|_: &url::Url| Ok(())),
                     Arc::new(crate::dialogs::Nobody),
                     Box::new(|| {}),
+                    std::time::Duration::ZERO,
                 ),
                 folder,
                 server,

@@ -160,6 +160,14 @@
     "points_only_other": "{{count, number}} pontos",
     "discussion_only": "Discussão",
     "points_many": "<source/>, {{count, number}} de pontos",
+    "comment": {
+      "from": "De <source/>",
+      "host": "Texto da própria fonte, de <host>{{host}}</host>",
+      "private": "Texto da própria fonte, de uma fonte privada",
+      "end": "Fim do texto da fonte",
+      "showAll": "Mostrar tudo",
+      "showLess": "Mostrar menos"
+    },
     "code": "Código",
     "table": "Tabela",
     "imageMissing": "Imagem indisponível",
