@@ -25,8 +25,8 @@ use crate::blocks::{
 };
 use crate::extract::choose::{Extracted, more_complete, with_cut_end, with_pictures};
 use crate::extract::metadata::{
-    Metadata, is_hidden, is_visible, merge as merge_metadata, page_alone, plain, same_owner,
-    same_page, sort_date, story_key, value, without_login, without_tracking,
+    Metadata, date_of, is_hidden, is_visible, merge as merge_metadata, page_alone, plain,
+    same_owner, same_page, sort_date, value, without_login, without_tracking,
 };
 use crate::extract::tags::{PublisherTag, clean_tags};
 use crate::extract::words::count_words;
@@ -156,7 +156,10 @@ pub struct Article {
     pub feed_id: Uuid,
     /// The entry's ID within its feed.
     pub item_key: String,
+    /// Where what is shown can be opened.
     pub link: Option<Url>,
+    /// Where the entry leads now, which is what to load. Another page may still be shown: see `Use`.
+    pub entry_link: Option<Url>,
     pub content_source: ContentSource,
     /// The feed's entry is not the one the page was loaded for, so load the page again. When it may
     /// be another story, the article is shown as if it had no page.
@@ -430,6 +433,9 @@ impl Store {
             .execute(params![Id(id), ContentSource::Page, fingerprint, before])?;
         }
         if is_written {
+            if known.is_some() {
+                keep_saved_page(&tx, id, fingerprint)?;
+            }
             let mut version = Version {
                 entry: FeedVersion {
                     fingerprint,
@@ -528,7 +534,8 @@ impl Store {
         Ok(saved)
     }
 
-    /// Saves what an article's page says, as it is: the feed's version is kept beside it.
+    /// Saves what an article's page says, as it is: the feed's version is kept beside it. A saved
+    /// article that shows a page alone keeps that one.
     /// The article may move in the lists: see `Cursor`.
     ///
     /// In a group it is stored for the article whose entry it was loaded for.
@@ -539,6 +546,12 @@ impl Store {
             return Err(StoreError::NotFound);
         }
         let article = page.loaded_for.article.unwrap_or(article);
+        // The user may have saved it meanwhile.
+        if keep_saved_page(&tx, article, page.loaded_for.fingerprint)? {
+            tx.commit()?;
+            return Ok(());
+        }
+        let had_left = merge::has_left_its_page(&tx, article)?;
         let mut version = Version {
             entry: page.loaded_for,
             metadata: page.metadata,
@@ -553,7 +566,7 @@ impl Store {
             origin: Some(without_login(page.final_url)),
         };
         save_version(&tx, article, ContentSource::Page, &mut version)?;
-        merge::page_changed(&tx, article)?;
+        merge::page_changed(&tx, article, had_left)?;
         let mut changed = match feed_of(&tx, article)? {
             Some(feed) => merge::place(&tx, feed, &[article])?,
             None => BTreeSet::new(),
@@ -594,7 +607,7 @@ pub(super) fn read(conn: &Connection, id: Uuid) -> Result<Option<Article>, Store
 /// An article as it would be shown without the others of its group.
 pub(super) fn read_alone(conn: &Connection, id: Uuid) -> Result<Option<Article>, StoreError> {
     let lead = merge::lead(conn, id)?;
-    Ok(stored_as(conn, lead, &[id], Shown::alone(id))?.map(Stored::combine))
+    Ok(stored_as(conn, lead, &[id], Shown::alone(conn, id)?)?.map(Stored::combine))
 }
 
 /// What all items of one document share while they are saved.
@@ -613,8 +626,6 @@ struct Stored {
     feed: Version,
     page: Option<Version>,
     page_outdated: bool,
-    /// Set when the page is on another site than the feed.
-    elsewhere: Option<Elsewhere>,
     opening: Option<String>,
     tags: Vec<PublisherTag>,
     /// The newest item of each article of the group, and that of the one that is shown.
@@ -647,22 +658,32 @@ fn stored_as(
         .as_ref()
         .is_some_and(|page| page.entry.fingerprint != feed.entry.fingerprint);
     // The page of what may be another story counts as not loaded.
-    let page = page.filter(|page| feed.entry.shows_page_of(&page.entry));
-    let elsewhere = match &page {
-        Some(page) if shown.how != Use::PageAlone => Elsewhere::of(conn, id, &page.metadata)?,
-        _ => None,
+    let mut page =
+        page.filter(|page| shown.how == Use::PageAlone || feed.entry.shows_page_of(&page.entry));
+    // A damaged page has nothing to show. What its feed says is then no more than an excerpt.
+    let shown = match (&page, shown.how) {
+        (None, Use::PageAlone) => Shown {
+            how: Use::Excerpt,
+            ..shown
+        },
+        _ => shown,
     };
+    if let (Some(page), Use::PageAlone) = (&mut page, shown.how)
+        && page.origin.is_none()
+    {
+        page.origin = merge::page_origin(conn, id)?;
+    }
     // A list reads the same words, and most articles have a title.
     let has_title = |version: &Version| version.metadata.title.is_some();
     let opening = match has_title(&feed) && page.as_ref().is_none_or(has_title) {
         true => None,
-        false => opening(conn, &shown, elsewhere.as_ref())?,
+        false => opening(conn, &shown)?,
     };
-    let mut tags = std::mem::take(&mut feed.tags);
-    if let Some(page) = &page {
-        if shown.how == Use::PageAlone {
-            tags.clear();
-        }
+    let mut tags = match shown.how.has_feed() {
+        true => std::mem::take(&mut feed.tags),
+        false => vec![],
+    };
+    if let Some(page) = page.as_ref().filter(|_| shown.how.has_page()) {
         tags.extend_from_slice(&page.tags);
     }
     let tags = without_site_wide(
@@ -688,7 +709,6 @@ fn stored_as(
         feed,
         page,
         page_outdated,
-        elsewhere,
         opening,
         tags,
         items,
@@ -746,7 +766,6 @@ impl Stored {
             feed,
             page,
             page_outdated,
-            elsewhere,
             opening,
             tags,
             items,
@@ -757,33 +776,33 @@ impl Stored {
         } = self;
         let full_page = items.iter().any(|item| item.full_page);
         // What another site says about the story is never all of it.
-        let is_own = shown.how == Use::Own;
+        let is_own = matches!(shown.how, Use::Own | Use::FeedAlone);
         let feed_is_excerpt = feed.is_excerpt || !is_own;
         let feed_lacks_pictures = feed.lacks_pictures && is_own;
         let mut is_excerpt = feed_is_excerpt;
         let mut page_unused = false;
-        let mut link = newest.link;
+        let entry_link = newest.link;
+        let mut link = entry_link.clone();
         let (content_source, metadata, content) = match page {
             None => (ContentSource::Feed, feed.metadata, feed.content),
+            Some(_) if !shown.how.has_page() => {
+                let is_wanted = !feed_is_excerpt && (full_page || feed_lacks_pictures);
+                page_unused = is_wanted && !page_outdated;
+                (ContentSource::Page, feed.metadata, feed.content)
+            }
             Some(page) if shown.how == Use::PageAlone => {
                 is_excerpt = false;
-                // The page may be elsewhere than the link of the feed. An older version of the app did
-                // not store where.
-                let address = page.origin.or_else(|| page.entry.link());
-                if link.as_ref().and_then(story_key) != address.as_ref().and_then(story_key) {
-                    link = address.clone().or(link);
+                let metadata = page_alone(page.metadata, page.origin.as_ref());
+                // The page may be elsewhere than the link of the feed.
+                let is_there =
+                    |address: &Url| link.as_ref().is_some_and(|link| same_page(link, address));
+                if let Some(address) = page.origin.filter(|address| !is_there(address)) {
+                    link = Some(address);
                 }
-                let metadata = page_alone(page.metadata, address.as_ref());
                 (ContentSource::Page, metadata, page.content)
             }
             Some(page) => {
-                let mut metadata = combined(
-                    &page.entry,
-                    page.metadata,
-                    &feed.entry,
-                    feed.metadata,
-                    elsewhere.as_ref(),
-                );
+                let mut metadata = combined(&page.entry, page.metadata, &feed.entry, feed.metadata);
                 let page_text = page.content.text.clone();
                 let (content, is_wanted) = match (feed_is_excerpt, feed_lacks_pictures) {
                     // The feed may have corrected what the page still says.
@@ -809,6 +828,7 @@ impl Stored {
             feed_id: newest.source.feed_id,
             item_key: newest.item_key,
             link,
+            entry_link,
             content_source,
             page_outdated,
             feed_version: feed.entry,
@@ -887,7 +907,7 @@ fn card(
         id,
         opening: match title {
             Some(_) => None,
-            None => opening_in_list(conn, &shown)?,
+            None => opening(conn, &shown)?,
         },
         title,
         site: row.get("site")?,
@@ -903,33 +923,17 @@ fn card(
     })
 }
 
-fn opening_in_list(conn: &Connection, shown: &Shown) -> rusqlite::Result<Option<String>> {
-    let id = shown.article;
-    let elsewhere = match shows_page(conn, id)? {
-        // The page has no title either, or the card would have it.
-        true => Elsewhere::of(conn, id, &Metadata::default())?,
-        false => None,
-    };
-    opening(conn, shown, elsewhere.as_ref())
-}
-
 /// The first words of what is shown, for an article without a title. Those of the feed stay when its
-/// page was loaded too, so that a post keeps its name, unless the page is on another site: see
-/// `combined`.
-fn opening(
-    conn: &Connection,
-    shown: &Shown,
-    elsewhere: Option<&Elsewhere>,
-) -> rusqlite::Result<Option<String>> {
+/// page was loaded too, so that a post keeps its name.
+fn opening(conn: &Connection, shown: &Shown) -> rusqlite::Result<Option<String>> {
     let id = shown.article;
     if shown.how == Use::PageAlone {
         return first_words(conn, id, ContentSource::Page);
     }
-    if let Some(words) = elsewhere.and_then(|page| page.words.clone()) {
-        return Ok(Some(words));
-    }
     match first_words(conn, id, ContentSource::Feed)? {
-        None if shows_page(conn, id)? => first_words(conn, id, ContentSource::Page),
+        None if shown.how.has_page() && shows_page(conn, id)? => {
+            first_words(conn, id, ContentSource::Page)
+        }
         words => Ok(words),
     }
 }
@@ -985,13 +989,16 @@ pub(super) fn shown_tags(
     shown: &Shown,
     site_wide: &mut HashMap<Uuid, HashSet<String>>,
 ) -> rusqlite::Result<Vec<PublisherTag>> {
-    let mut tags = match shown.how {
-        Use::PageAlone => vec![],
-        Use::Own | Use::Excerpt => tags(conn, shown.article, ContentSource::Feed)?,
+    let mut tags = match shown.how.has_feed() {
+        true => tags(conn, shown.article, ContentSource::Feed)?,
+        false => vec![],
     };
-    // Those of a damaged page come back when it is loaded again.
-    let page = readable(self::tags(conn, shown.article, ContentSource::Page))?.unwrap_or_default();
-    if !page.is_empty() && shows_page(conn, shown.article)? {
+    let page = match shown.how.has_page() {
+        // Those of a damaged page come back when it is loaded again.
+        true => readable(self::tags(conn, shown.article, ContentSource::Page))?.unwrap_or_default(),
+        false => vec![],
+    };
+    if !page.is_empty() && (shown.how == Use::PageAlone || shows_page(conn, shown.article)?) {
         tags.extend(page);
     }
     let feed = feed_of(conn, shown.article)?;
@@ -1150,55 +1157,30 @@ impl FeedVersion {
             is_same || (place != Some(Place::OtherPage) && !old.may_differ_from(new, place))
         })
     }
-}
 
-/// The page that an article is shown with, when it is on another site than the feed that led to it.
-struct Elsewhere {
-    address: Url,
-    /// Its first ones, which name it. `None` when it has a title.
-    words: Option<String>,
-}
+    /// The same for a page of another site, which is shown alone. Nothing of this version then stands
+    /// beside it, so it only has to be the same story, wherever that leads.
+    pub(super) fn keeps_page_of(&self, loaded_for: &FeedVersion) -> bool {
+        self.fingerprint == loaded_for.fingerprint
+            || (loaded_for.story.as_ref().zip(self.story.as_ref()))
+                .is_some_and(|(old, new)| !old.may_differ_from(new, Some(Place::SamePage)))
+    }
 
-impl Elsewhere {
-    fn of(
-        conn: &Connection,
-        article: Uuid,
-        page: &Metadata,
-    ) -> rusqlite::Result<Option<Elsewhere>> {
-        let Some(address) = merge::page_elsewhere(conn, article)? else {
-            return Ok(None);
-        };
-        let words = match page.title {
-            Some(_) => None,
-            None => first_words(conn, article, ContentSource::Page)?,
-        };
-        Ok(Some(Elsewhere { address, words }))
+    /// Whether the link still leads to the page that was loaded for another version.
+    fn leads_to_page_of(&self, loaded_for: &FeedVersion) -> bool {
+        self.fingerprint == loaded_for.fingerprint
+            || (self.link().zip(loaded_for.link())).is_some_and(|(new, old)| same_page(&new, &old))
     }
 }
 
-/// Combines what a page and the feed say. The title of a page that was loaded for another title
-/// would hide the new one.
-///
-/// The name of an article and the site beside it come from the same place. A feed could otherwise put
-/// its own title beside the name of a newspaper.
+/// Combines what a page and a feed of the same site say: see `Use`. The title of a page that was
+/// loaded for another title would hide the new one.
 fn combined(
     loaded_for: &FeedVersion,
     mut page: Metadata,
     entry: &FeedVersion,
     feed: Metadata,
-    elsewhere: Option<&Elsewhere>,
 ) -> Metadata {
-    if let Some(Elsewhere { address, words }) = elsewhere {
-        let named = match page.title.is_some() || words.is_some() {
-            true => page_alone(page.clone(), Some(address)),
-            false => feed.clone(),
-        };
-        return Metadata {
-            title: named.title,
-            site_name: named.site_name,
-            ..merge_metadata(page, feed)
-        };
-    }
     let title = |version: &FeedVersion| version.story.as_ref()?.title_key.clone();
     // The same version has the same title, also when one of the two is damaged.
     if loaded_for.fingerprint != entry.fingerprint && title(loaded_for) != title(entry) {
@@ -1354,6 +1336,26 @@ impl Version {
     }
 }
 
+/// Lets a saved article that shows a page alone keep it, whatever its entry says and wherever that leads:
+/// the page counts as loaded for the version with this fingerprint. A feed could otherwise replace what
+/// the user saved. The story that the page was loaded for stays, because it tells where the page is from.
+/// Returns whether that was so.
+fn keep_saved_page(tx: &Transaction, id: Uuid, fingerprint: i64) -> rusqlite::Result<bool> {
+    if Shown::alone(tx, id)?.how != Use::PageAlone {
+        return Ok(false);
+    }
+    // Only an article whose lead exists tells whether it is saved.
+    merge::mend(tx, id)?;
+    if !is_saved(tx, id)? {
+        return Ok(false);
+    }
+    tx.prepare_cached(
+        "UPDATE article_content SET feed_version = ?3 WHERE article_id = ?1 AND source = ?2",
+    )?
+    .execute(params![Id(id), ContentSource::Page, fingerprint])?;
+    Ok(true)
+}
+
 /// Saves one version of an article over the one of the same source. The signs that force a direction go
 /// only here, and not where an entry is parsed: its text can be all that tells it from others.
 fn save_version(
@@ -1473,17 +1475,14 @@ pub(super) fn update_lists(tx: &Transaction, articles: &BTreeSet<Uuid>) -> Resul
     // Last, because their date is the newest of the group.
     for lead in leads {
         let own = own_metadata(tx, lead)?;
-        let shown = merge::choose(tx, lead, &merge::members(tx, lead)?)?;
+        let members = merge::members(tx, lead)?;
+        if members.len() < 2 {
+            write_lists(tx, lead, &own, &own, None)?;
+            continue;
+        }
+        let shown = merge::choose(tx, lead, &members)?;
         let other = Some(shown.article).filter(|article| *article != lead);
-        let metadata = match shown.how {
-            Use::PageAlone => {
-                let page = metadata(tx, shown.article, ContentSource::Page)?;
-                let page = page.map(|(_, page)| page).unwrap_or_default();
-                page_alone(page, merge::page_address(tx, shown.article)?.as_ref())
-            }
-            Use::Own | Use::Excerpt if other.is_none() => own.clone(),
-            Use::Own | Use::Excerpt => own_metadata(tx, shown.article)?,
-        };
+        let metadata = shown_metadata(tx, &shown)?;
         write_lists(tx, lead, &metadata, &own, other)?;
     }
     Ok(())
@@ -1491,18 +1490,32 @@ pub(super) fn update_lists(tx: &Transaction, articles: &BTreeSet<Uuid>) -> Resul
 
 /// What an article says by itself, without the others of its group.
 pub(super) fn own_metadata(conn: &Connection, id: Uuid) -> rusqlite::Result<Metadata> {
+    shown_metadata(conn, &Shown::alone(conn, id)?)
+}
+
+/// The details in `Article`, without reading its texts.
+fn shown_metadata(conn: &Connection, shown: &Shown) -> rusqlite::Result<Metadata> {
+    let id = shown.article;
+    let page = match shown.how.has_page() {
+        true => metadata(conn, id, ContentSource::Page)?,
+        false => None,
+    };
+    if shown.how == Use::PageAlone {
+        let page = page.map(|(_, page)| page).unwrap_or_default();
+        return Ok(page_alone(page, merge::page_origin(conn, id)?.as_ref()));
+    }
     let (entry, feed) = metadata(conn, id, ContentSource::Feed)?.unwrap_or_default();
-    Ok(match metadata(conn, id, ContentSource::Page)? {
+    Ok(match page {
         Some((loaded_for, page)) if entry.shows_page_of(&loaded_for) => {
-            let elsewhere = Elsewhere::of(conn, id, &page)?;
-            combined(&loaded_for, page, &entry, feed, elsewhere.as_ref())
+            combined(&loaded_for, page, &entry, feed)
         }
         _ => feed,
     })
 }
 
 /// Writes the row of an article for the lists: what is `shown`, which may come from another article
-/// of its group, and the newest date of its `own` and those of the group.
+/// of its group, and the newest date of its `own` and those of the group. A page that is shown alone may
+/// not say when it was published, but the article needs a place, so that is then the one of the feed.
 fn write_lists(
     tx: &Transaction,
     id: Uuid,
@@ -1514,6 +1527,12 @@ fn write_lists(
         .prepare_cached("SELECT first_seen FROM article WHERE id = ?1")?
         .query_row([Id(id)], |row| row.get(0));
     let first_seen = readable(first_seen)?.map_or_else(Timestamp::now, |Time(time)| time);
+    let of_feed = match own.published {
+        Some(_) => None,
+        None => metadata(tx, id, ContentSource::Feed)?
+            .map(|(_, feed)| feed)
+            .filter(|feed| feed.published.is_some() || date_of(own).is_none()),
+    };
     // SQLite would refuse to write a row whose lead does not exist.
     merge::mend(tx, id)?;
     tx.prepare_cached(
@@ -1531,7 +1550,7 @@ fn write_lists(
     .execute(params![
         Id(id),
         Time(first_seen),
-        Time(sort_date(own, first_seen)),
+        Time(sort_date(of_feed.as_ref().unwrap_or(own), first_seen)),
         value(&shown.title),
         value(&shown.site_name),
         other.map(Id)
@@ -1606,6 +1625,21 @@ fn feed_version(row: &Row, first: usize, article: Uuid) -> rusqlite::Result<Feed
 
 /// Whether the article is shown with what its page says. Not when either is missing or damaged.
 pub(super) fn shows_page(conn: &Connection, id: Uuid) -> rusqlite::Result<bool> {
+    let versions = versions(conn, id)?;
+    Ok(versions.is_some_and(|(entry, loaded_for)| entry.shows_page_of(&loaded_for)))
+}
+
+/// Whether what the feed says now leads to the page of an article, or to a part of it.
+pub(super) fn leads_to_page(conn: &Connection, id: Uuid) -> rusqlite::Result<bool> {
+    let versions = versions(conn, id)?;
+    Ok(versions.is_some_and(|(entry, loaded_for)| entry.leads_to_page_of(&loaded_for)))
+}
+
+/// What the feed says, and what it said when the page was loaded. The stories only when they differ.
+pub(super) fn versions(
+    conn: &Connection,
+    id: Uuid,
+) -> rusqlite::Result<Option<(FeedVersion, FeedVersion)>> {
     // `entry` comes after the whole text in the file, so it is read only when it matters.
     let versions = conn
         .prepare_cached(
@@ -1620,8 +1654,7 @@ pub(super) fn shows_page(conn: &Connection, id: Uuid) -> rusqlite::Result<bool> 
             |row| Ok((feed_version(row, 0, id)?, feed_version(row, 2, id)?)),
         )
         .optional();
-    let versions = readable(versions)?.flatten();
-    Ok(versions.is_some_and(|(entry, loaded_for)| entry.shows_page_of(&loaded_for)))
+    Ok(readable(versions)?.flatten())
 }
 
 /// With the entry that it belongs to. `None` when it is missing or damaged.

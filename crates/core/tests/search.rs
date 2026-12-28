@@ -346,6 +346,7 @@ fn the_metadata_of_a_page_is_searched() {
     let id = t.created(story(t.feed("a"), "Title", "text"));
     let version = t.store.article(id).unwrap().unwrap().feed_version;
     let mut loaded = page(version);
+    loaded.final_url = common::url("https://a.example/page");
     loaded.metadata = Metadata {
         authors: sourced(vec!["Zoe".into()], Origin::JsonLd),
         ..Metadata::default()
@@ -670,16 +671,30 @@ fn a_story_is_found_by_the_page_of_any_of_its_feeds() {
     }
 }
 
-/// The newspaper gives an excerpt, so the page that the other loaded is shown. By itself that one
-/// would show its own long text.
+/// Alone and in a story, the page of another site hides what the feed says, however long that is. The
+/// newspaper's own text is found beside the page, though the story does not show it.
 #[test]
 fn a_story_is_found_by_a_page_that_only_the_story_shows() {
     let t = TestStore::new();
     let long = "a zebra talks. ".repeat(50);
-    let talk = entry(t.feed("talk"), "talk.example", STORY, "Seen", &long);
+    let mut talk = entry(t.feed("talk"), "talk.example", STORY, "Seen", &long);
+    talk.metadata.authors = sourced(vec!["Pelican".into()], Origin::Feed);
+    talk.tags = clean_tags(["Walrus".to_owned()]);
     let lead = t.created(talk);
+    let of_talk = ["zebra", "pelican", "walrus", "seen"];
+    for text in of_talk {
+        assert_eq!(found_both_ways(&t, text), [lead], "{text}");
+    }
     t.load(lead, STORY, "the page has an elephant", "Page");
-    assert!(found_both_ways(&t, "elephant").is_empty());
+    let check = |found: &[&str]| {
+        for text in found {
+            assert_eq!(found_both_ways(&t, text), [lead], "{text}");
+        }
+        for text in of_talk {
+            assert!(found_both_ways(&t, text).is_empty(), "{text}");
+        }
+    };
+    check(&["elephant", "page"]);
     let mut news = entry(
         t.feed("news"),
         "news.example",
@@ -691,9 +706,7 @@ fn a_story_is_found_by_a_page_that_only_the_story_shows() {
     t.created(news);
     let shown = t.store.article(lead).unwrap().unwrap();
     assert!(format!("{:?}", shown.blocks).contains("elephant"));
-    for text in ["elephant", "zebra", "giraffe"] {
-        assert_eq!(found_both_ways(&t, text), [lead], "{text}");
-    }
+    check(&["elephant", "page", "giraffe", "morning"]);
 }
 
 #[test]
@@ -1378,7 +1391,9 @@ fn a_damaged_index_stops_no_saving_and_is_made_again() {
             .save_item(dated(story(feed, "New", "common zebra"), 99))
             .unwrap_or_else(|error| panic!("{damage}: {error:?}"));
         let version = store.article(id).unwrap().unwrap().feed_version;
-        store.save_page(id, page(version)).unwrap();
+        let mut empty = page(version);
+        empty.metadata.word_count = 0;
+        store.save_page(id, empty).unwrap();
         // All are found while the index is made again, and it is emptied only once.
         assert_eq!(search(&store, "common").items.len(), 31, "{damage}");
         let left = t.outdated();

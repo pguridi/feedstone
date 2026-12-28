@@ -351,6 +351,7 @@ fn saving_pages_never_changes_which_tags_are_site_wide() {
             .save_page(
                 id,
                 NewPage {
+                    final_url: url("https://a.example/page"),
                     metadata,
                     tags: page_tags,
                     ..common::page(version)
@@ -1122,6 +1123,7 @@ fn with_page(t: &TestStore, entry: NewItem) -> Uuid {
 fn save_long_page(t: &TestStore, id: Uuid, loaded_for: FeedVersion) {
     let page = Metadata {
         title: sourced("Title of the page".into(), Origin::Meta),
+        word_count: 600,
         ..Metadata::default()
     };
     t.save_page_as(id, loaded_for, page, &["page tag"], long_page());
@@ -1578,7 +1580,7 @@ fn damage_to_what_matches_entries_blocks_nothing() {
     ] {
         let t = TestStore::new();
         let feed = t.feed("a");
-        let entry = || story(feed, "Story", "https://n.example/a", MONDAY);
+        let entry = || story(feed, "Story", "https://a.example/a", MONDAY);
         let id = with_page(&t, entry());
         let shown = |article: Article| (article.blocks, article.metadata, article.tags);
         let before = shown(t.article(id));

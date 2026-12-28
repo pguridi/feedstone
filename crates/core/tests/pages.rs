@@ -107,7 +107,7 @@ fn a_page_is_needed_when_the_feed_has_less_than_it_or_the_user_wants_it() {
 #[test]
 fn a_wanted_page_is_loaded_once_for_each_version_of_the_entry() {
     let t = TestStore::new();
-    let feed = t.feed("a");
+    let feed = t.feed("news");
     t.store.set_feed_full_page(feed, true).unwrap();
     let id = t.created(item(feed, "one"));
     t.save_text(id, "Text of one\nMore.");
@@ -129,7 +129,7 @@ fn a_wanted_page_is_loaded_once_for_each_version_of_the_entry() {
 #[test]
 fn a_page_stays_when_only_the_count_of_words_changed() {
     let t = TestStore::new();
-    let feed = t.feed("a");
+    let feed = t.feed("news");
     let entry = |text: &str, words, is_excerpt| {
         let mut entry = NewItem {
             blocks: paragraph(text.into()),
@@ -614,7 +614,7 @@ fn is_page_shown(feed_text: &str, links: &[&str], page_text: &str) -> bool {
 
 fn is_page_shown_for(blocks: Vec<Block>, page_text: &str) -> bool {
     let t = TestStore::new();
-    let feed = t.feed("a");
+    let feed = t.feed("news");
     t.store.set_feed_full_page(feed, true).unwrap();
     let id = t.created(NewItem {
         text: plain_text(&blocks),

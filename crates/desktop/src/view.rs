@@ -487,6 +487,7 @@ mod tests {
             feed_id: Uuid::nil(),
             item_key: "secret-key".into(),
             link: Some(url("https://a.example/post")),
+            entry_link: Some(url("https://a.example/post")),
             content_source: ContentSource::Page,
             page_outdated: false,
             feed_version: FeedVersion::default(),
