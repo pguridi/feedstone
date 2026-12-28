@@ -6,12 +6,16 @@ import { resolveLanguage } from "./i18n";
 import { SettingsContext } from "./settings/context";
 import { useStoredSettings } from "./settings/useStoredSettings";
 import { applyTheme } from "./theme";
+import { TooNew } from "./updates/TooNew";
+import { UpdatesContext, useStoredUpdates } from "./updates/useUpdates";
 
 /** Applies the settings around the main window. */
 export function App() {
   const { t, i18n } = useTranslation();
   const stored = useStoredSettings();
-  const { settings, failed } = stored;
+  const { settings, failure } = stored;
+  const failed = failure !== undefined;
+  const updates = useStoredUpdates();
 
   // Only when it changes: setting it renders every text again, and settings change with each step
   // of a slider.
@@ -32,8 +36,14 @@ export function App() {
   // Without settings the defaults do. Before they arrive, the layout is not known.
   if (!settings && !failed) return null;
   return (
-    <SettingsContext value={stored}>
-      <Main layout={settings?.layout} />
-    </SettingsContext>
+    <UpdatesContext value={updates}>
+      {failure === "too_new" ? (
+        <TooNew />
+      ) : (
+        <SettingsContext value={stored}>
+          <Main layout={settings?.layout} />
+        </SettingsContext>
+      )}
+    </UpdatesContext>
   );
 }

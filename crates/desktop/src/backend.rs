@@ -27,6 +27,7 @@ use crate::{
     changes,
     images::hash_of,
     refresh::Refreshes,
+    updates::UpdateOptions,
     view::{Addresses, original},
 };
 
@@ -40,6 +41,7 @@ pub struct Options {
     pub fetcher: Fetcher,
     /// Normally [`open_in_browser`].
     pub browser: Browser,
+    pub updates: UpdateOptions,
 }
 
 /// Opens the store when it is first needed. After a failure the next command tries again, and the
@@ -52,11 +54,11 @@ pub struct Connection {
 }
 
 impl Connection {
-    pub fn new(options: Options) -> Self {
+    pub fn new(folder: Option<PathBuf>, fetcher: Fetcher, browser: Browser) -> Self {
         Connection {
-            folder: options.folder,
-            fetcher: Arc::new(options.fetcher),
-            browser: options.browser,
+            folder,
+            fetcher: Arc::new(fetcher),
+            browser,
             backend: Mutex::new(None),
         }
     }
@@ -100,7 +102,7 @@ fn create_private(folder: &Path) -> io::Result<()> {
 }
 
 /// A panic elsewhere left the value whole: each change is one step.
-fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+pub fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap_or_else(PoisonError::into_inner)
 }
 

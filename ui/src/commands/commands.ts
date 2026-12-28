@@ -1,6 +1,6 @@
 import type { LucideIcon } from "lucide-react";
 import {
-  ArrowDownIcon, ArrowLeftIcon, ArrowUpIcon, BookmarkIcon, CheckIcon, ExternalLinkIcon, HouseIcon,
+  ArrowDownIcon, ArrowLeftIcon, ArrowUpIcon, BookmarkIcon, CheckIcon, DownloadIcon, ExternalLinkIcon, HouseIcon,
   ListPlusIcon, RefreshCwIcon, RssIcon, SettingsIcon, TextIcon, Undo2Icon,
 } from "lucide-react";
 import type { Shortcut } from "../keyboard/shortcuts";
@@ -41,6 +41,7 @@ const fixed: Record<CommandId, Fixed> = {
   saved: { icon: BookmarkIcon, keys: [] },
   feeds: { icon: RssIcon, keys: [] },
   settings: { icon: SettingsIcon, keys: ["mod+,"] },
+  check_updates: { icon: DownloadIcon, keys: [] },
 };
 
 const commandIds = Object.keys(fixed) as CommandId[];

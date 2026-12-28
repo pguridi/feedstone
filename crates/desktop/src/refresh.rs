@@ -57,6 +57,11 @@ impl Refreshes {
     pub fn try_start(&self) -> Option<impl Drop + '_> {
         self.0.try_lock().ok()
     }
+
+    /// Waits for the refresh that runs, and keeps others from starting while the result lives.
+    pub async fn wait(&self) -> impl Drop + '_ {
+        self.0.lock().await
+    }
 }
 
 /// What came of fetching a feed.

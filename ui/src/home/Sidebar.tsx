@@ -1,9 +1,10 @@
 import { cn } from "cn";
-import { CommandIcon, type LucideIcon } from "lucide-react";
+import { CommandIcon, type LucideIcon, RotateCwIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { Commands } from "../commands/commands";
 import { shortcutLabel } from "../keyboard/shortcuts";
 import { MENU_KEY } from "../keyboard/useShortcuts";
+import { useUpdates } from "../updates/useUpdates";
 import { type Screen, screenNames } from "./screens";
 
 const screens = Object.keys(screenNames) as Screen[];
@@ -40,6 +41,9 @@ export function Sidebar({ screen, commands, onOpenMenu }: {
   onOpenMenu: () => void;
 }) {
   const { t } = useTranslation();
+  const { info, progress, restart } = useUpdates();
+  // Settings says why it failed.
+  const restartOrExplain = () => void restart().then(commands.settings.run);
   return (
     <nav
       aria-label={t("home.navigation")}
@@ -55,6 +59,14 @@ export function Sidebar({ screen, commands, onOpenMenu }: {
         />
       ))}
       <span className="flex-1" />
+      {info?.ready && progress.is !== "restarting" && (
+        <Item icon={RotateCwIcon} name={t("updates.restart")} onClick={restartOrExplain} />
+      )}
+      {progress.is === "restarting" && (
+        <p role="status" className="px-2 py-1 text-pretty text-muted-foreground max-[1000px]:sr-only">
+          {t("updates.restarting")}
+        </p>
+      )}
       <Item icon={CommandIcon} name={t("commands.title")} hint={shortcutLabel(MENU_KEY)} onClick={onOpenMenu} />
     </nav>
   );

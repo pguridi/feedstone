@@ -21,6 +21,8 @@ pub fn open<R: Runtime>(app: &App<R>) -> tauri::Result<()> {
     let dev_url = config.build.dev_url.clone().filter(|_| tauri::is_dev());
 
     let mut window = WebviewWindowBuilder::from_config(app, &config.app.windows[0])?
+        // `feedstone Dev` in that app.
+        .title(&app.package_info().name)
         .initialization_script_for_all_frames(NO_NETWORK)
         .on_new_window(|_, _| NewWindowResponse::Deny);
     // A proxy that does not exist stops what no CSP covers, such as `<link rel=preconnect>`. The

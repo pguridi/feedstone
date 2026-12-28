@@ -1,6 +1,7 @@
 {
   "menu": {
     "about": "Acerca de feedstone",
+    "checkUpdates": "Buscar actualizaciones…",
     "services": "Servicios",
     "hide": "Ocultar feedstone",
     "hideOthers": "Ocultar otros",
@@ -114,7 +115,8 @@
       "home": "Ir a Inicio",
       "saved": "Ir a Guardados",
       "feeds": "Ir a Fuentes",
-      "settings": "Ir a Ajustes"
+      "settings": "Ir a Ajustes",
+      "check_updates": "Buscar actualizaciones"
     },
     "unsave": "Quitar de guardados"
   },
@@ -208,6 +210,7 @@
       "refused": "El sitio no dejó entrar a feedstone. Busca en el sitio un enlace a su fuente. Si esta dirección ya era la de su fuente, vuelve a intentarlo más tarde.",
       "server": "El problema está en el sitio, no en tu conexión. Vuelve a intentarlo más tarde.",
       "storage": "No se pudo guardar la fuente en esta computadora. Comprueba que haya espacio libre en el disco y vuelve a intentarlo.",
+      "too_new": "Los usó por última vez una versión más nueva de feedstone, así que esta no los toca. Instala la versión más reciente para continuar.",
       "unknown": "Ocurrió algo inesperado. Vuelve a intentarlo, o cierra feedstone y ábrelo de nuevo."
     },
     "failing_errors": {
@@ -221,6 +224,7 @@
       "refused": "El sitio no deja entrar a feedstone. Si sigue así, busca otra fuente en el sitio.",
       "server": "El problema está en el sitio, no en tu conexión. feedstone lo sigue intentando, no tienes que hacer nada.",
       "storage": "No se pudieron guardar los artículos nuevos en esta computadora. Comprueba que haya espacio libre en el disco.",
+      "too_new": "Los usó por última vez una versión más nueva de feedstone, así que esta no los toca. Instala la versión más reciente para continuar.",
       "unknown": "La última revisión falló por un motivo inesperado. feedstone lo sigue intentando."
     }
   },
@@ -252,5 +256,29 @@
       "three_panes_text": "El artículo se abre junto a la lista. No pierdes de vista dónde estabas."
     },
     "load_failed": "No se pudieron cargar tus ajustes. Reintenta, o cierra feedstone y vuelve a abrirlo."
+  },
+  "updates": {
+    "version": "Versión {{version}}.",
+    "title": "Actualizaciones",
+    "stable": "Canal estable. Recibes las versiones publicadas.",
+    "dev": "Canal de desarrollo. Recibes una versión nueva tras cada cambio, y algunas tienen errores.",
+    "local": "Compilada en este ordenador. No se actualiza.",
+    "automatic": "Buscar actualizaciones automáticamente",
+    "automatic_text": "Al iniciar y cada pocas horas. feedstone pregunta a GitHub, que ve tu dirección de internet y nada más sobre ti.",
+    "checking": "Buscando actualizaciones. Una descarga puede tardar unos minutos.",
+    "up_to_date": "Tienes la versión más reciente.",
+    "ready": "La versión {{version}} está lista. Reinicia feedstone cuando te venga bien.",
+    "restart": "Reiniciar para actualizar",
+    "restarting": "feedstone se reinicia en cuanto termine lo que está haciendo.",
+    "errors": {
+      "offline": "No se pudo conectar con GitHub. Comprueba tu conexión a internet e inténtalo de nuevo.",
+      "unavailable": "Ahora no se pudo encontrar ninguna actualización. Inténtalo más tarde.",
+      "refused": "La actualización no se instaló, porque feedstone no pudo confirmar que es auténtica. Tu app sigue como está. Inténtalo más tarde.",
+      "not_installed": "La actualización no se pudo instalar. Comprueba que feedstone está en la carpeta Aplicaciones y que puedes modificarla, e inténtalo de nuevo."
+    }
+  },
+  "too_new": {
+    "title": "Esta versión es demasiado antigua para tus artículos",
+    "text": "Los usó por última vez una versión más nueva de feedstone, así que esta no los toca. Instala la versión más reciente para continuar."
   }
 }

@@ -4,6 +4,7 @@ import { ScreenBody } from "@/components/ScreenBody";
 import type { Settings } from "../api";
 import { languageIds } from "../i18n";
 import { layouts } from "../layouts";
+import { UpdateSettings } from "../updates/UpdateSettings";
 import { Choices } from "./Choices";
 import { useSettings } from "./context";
 import { LayoutDrawing } from "./LayoutDrawing";
@@ -50,6 +51,7 @@ export function SettingsScreen() {
       ) : (
         <LoadFailed text={t("settings.load_failed")} onRetry={reload} />
       )}
+      <UpdateSettings />
     </ScreenBody>
   );
 }

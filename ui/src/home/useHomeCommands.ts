@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Card } from "../api";
 import { useApi } from "../api/context";
 import { type Commands, makeCommands } from "../commands/commands";
+import { useUpdates } from "../updates/useUpdates";
 import { type Screen, viewOf } from "./screens";
 import type { Articles } from "./useArticles";
 import type { Selection } from "./useSelection";
@@ -14,7 +15,7 @@ function useLatest<T>(value: T): () => T {
   useEffect(() => {
     latest.current = value;
   });
-  return () => latest.current;
+  return useCallback(() => latest.current, []);
 }
 
 /** Every action of the app, for the keys, the menu and the buttons. */
@@ -26,6 +27,7 @@ export function useHomeCommands(
 ): { commands: Commands; offerUndo: OfferUndo } {
   const api = useApi();
   const { t } = useTranslation();
+  const updates = useUpdates();
   const { offerUndo, canUndo, undoLast, fail } = useUndo();
   const [refreshing, setRefreshing] = useState(false);
   /** An undo can run long after it was offered, when another article or list is shown. */
@@ -70,6 +72,11 @@ export function useHomeCommands(
     },
   });
 
+  const settings = go("settings");
+  // The menu of the system has the same command, and Settings shows how it goes.
+  const showSettings = useLatest(settings.run);
+  useEffect(() => api.onCheckUpdatesChosen(() => showSettings()()), [api, showSettings]);
+
   const commands = makeCommands({
     next: { enabled: hasList && selection.canMove(1), run: () => selection.move(1) },
     previous: { enabled: hasList && selection.canMove(-1), run: () => selection.move(-1) },
@@ -94,7 +101,14 @@ export function useHomeCommands(
     home: go("home"),
     saved: go("saved"),
     feeds: go("feeds"),
-    settings: go("settings"),
+    settings,
+    check_updates: {
+      enabled: updates.info !== undefined && updates.info.channel !== "local",
+      run: () => {
+        settings.run();
+        updates.check();
+      },
+    },
   });
   return { commands, offerUndo };
 }
