@@ -3,6 +3,7 @@
 mod common;
 
 use std::{
+    collections::HashSet,
     env, fs,
     path::PathBuf,
     process::{Command, Stdio},
@@ -14,11 +15,13 @@ use std::{
     time::Duration,
 };
 
-use common::{Folder, Killed, Setup, call, context_without_icon, item, options, rss, until, xml};
-use feedstone_core::store::Store;
+use common::{
+    Folder, Killed, Setup, call, context_without_icon, item, options, rss, titles, until, xml,
+};
+use feedstone_core::{fetch::Fetcher, store::Store};
 use feedstone_desktop::{
     Dialogs, Options, Question, hide, icon_chosen, icon_is_there, is_shown, on_event, run_one_copy,
-    show, take_lock,
+    show, start, take_lock,
 };
 use serde_json::{Value, json};
 use tauri::{
@@ -393,4 +396,151 @@ fn the_lock_is_free_after_a_crash() {
     assert!(take_lock(&folder.0, Duration::ZERO).unwrap().is_none());
     drop(child);
     assert!(take_lock(&folder.0, LONG).unwrap().is_some());
+}
+
+/// An app that was opened at login. Until it is shown it has no window.
+struct Hidden {
+    app: AppHandle<MockRuntime>,
+    ended: Receiver<()>,
+}
+
+impl Hidden {
+    fn start(options: Options, has_icon: bool) -> Hidden {
+        let options = Options {
+            is_hidden: true,
+            ..options
+        };
+        let (app, ended) = run(options, move |app| {
+            // As if it had its icon in the menu bar, which the real app makes before this event.
+            if has_icon {
+                icon_is_there(app.handle());
+            }
+            app.run(on_event);
+        });
+        let hidden = Hidden { app, ended };
+        // The main thread does this only after the app has started.
+        hidden.on_main_thread(|_| ());
+        hidden
+    }
+
+    fn on_main_thread(&self, act: impl FnOnce(&AppHandle<MockRuntime>) + Send + 'static) {
+        let (send, done) = mpsc::channel();
+        let app = self.app.clone();
+        let act = move || {
+            act(&app);
+            let _ = send.send(());
+        };
+        self.app.run_on_main_thread(act).unwrap();
+        done.recv_timeout(LONG).unwrap();
+    }
+
+    fn choose(&self, id: &'static str) {
+        self.on_main_thread(move |app| icon_chosen(app, MenuEvent { id: id.into() }));
+    }
+
+    fn has_window(&self) -> bool {
+        self.app.get_webview_window("main").is_some()
+    }
+
+    /// Opens it as a person does.
+    fn open(self) -> Running {
+        self.choose("icon-open");
+        let window = self.app.get_webview_window("main").expect("it opens");
+        let Hidden { app, ended } = self;
+        Running { app, window, ended }
+    }
+}
+
+/// Also at the first start ever, without any feed.
+#[test]
+fn an_app_that_starts_hidden_has_no_window_until_it_is_opened() {
+    let folder = Folder::new();
+    let hidden = Hidden::start(options(&folder.0), true);
+    assert!(!hidden.has_window());
+    assert!(!is_shown(&hidden.app));
+    assert!(hidden.ended.try_recv().is_err());
+
+    let running = hidden.open();
+    assert!(is_shown(&running.app));
+    assert_eq!(running.call("feeds", json!({})), Ok(json!([])));
+    running.close();
+    assert!(!is_shown(&running.app));
+    show(&running.app).unwrap();
+    assert!(is_shown(&running.app));
+    assert_eq!(running.app.webview_windows().len(), 1);
+    assert!(running.ended.try_recv().is_err());
+}
+
+/// Nobody would find the app.
+#[test]
+fn without_an_icon_an_app_that_starts_hidden_opens_its_window() {
+    let folder = Folder::new();
+    let hidden = Hidden::start(options(&folder.0), false);
+    assert!(hidden.has_window());
+    assert!(is_shown(&hidden.app));
+}
+
+/// "Open at login" says that it starts without a window, so it stays until the user has seen one.
+#[test]
+fn without_keep_running_a_hidden_app_stays_until_its_window_was_closed() {
+    let folder = Folder::new();
+    let store = Store::open(&folder.0.join("feedstone.db")).unwrap();
+    let mut settings = store.settings().unwrap();
+    settings.keep_running = false;
+    store.save_settings(&settings).unwrap();
+    drop(store);
+    let hidden = Hidden::start(options(&folder.0), true);
+    // Again, and here, so that the setting is known afterwards.
+    start(&hidden.app);
+    hidden.on_main_thread(|_| ());
+    assert!(hidden.ended.try_recv().is_err());
+    let running = hidden.open();
+    running.close();
+    running.ended.recv_timeout(LONG).expect("the app ends");
+}
+
+/// The first look of the day, and all others, while nobody has seen the window.
+#[test]
+fn what_arrives_before_the_first_window_waits_for_it() {
+    let setup = Setup::new();
+    let feed = setup.add("/feed", &pier(1));
+    let args = json!({ "id": feed, "important": true });
+    setup.call("set_feed_important", args).unwrap();
+    setup.serve("/feed", xml(&pier(4)));
+    let port = setup.server.address().port();
+    let fetcher = Fetcher::new(HashSet::from([("127.0.0.1".into(), port)]));
+    let options = Options {
+        fetcher,
+        ..options(&setup.folder.0)
+    };
+    let hidden = Hidden::start(options, true);
+    let store = setup.store();
+    until("the articles arrive", || {
+        hidden.choose("icon-refresh");
+        store.latest(10).unwrap().len() == 4
+    });
+    assert!(!hidden.has_window());
+    let running = hidden.open();
+    let home = running.call("home", json!({ "cursor": null })).unwrap();
+    let priority = json!({ "items": home["priority"] });
+    let mut seen = titles(&priority);
+    seen.sort_unstable();
+    let expected = ["Article 0", "Article 1", "Article 2", "Article 3"];
+    assert_eq!(seen, expected);
+}
+
+/// The system can open the app at login, and the user or the system once more.
+#[test]
+fn a_second_hidden_copy_ends_without_a_window() {
+    let folder = Folder::new();
+    let _first = take_lock(&folder.0, Duration::ZERO).unwrap().unwrap();
+    let options = Options {
+        is_hidden: true,
+        ..options(&folder.0)
+    };
+    let run_it = |app| run_one_copy(app, Duration::ZERO, on_event);
+    let (app, ended) = run(options, run_it);
+    ended.recv_timeout(LONG).expect("the second copy ends");
+    assert!(app.get_webview_window("main").is_none());
+    assert!(!folder.0.join("feedstone.db").exists());
 }

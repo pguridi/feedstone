@@ -218,11 +218,12 @@ fn the_commands_of_feeds_and_folders_answer_with_data_or_a_code() {
         ),
         // Until these do their work.
         ("set_playing", json!({ "playing": true }), Ok(json!(null))),
-        ("launch_at_login", json!({}), Ok(json!(false))),
+        // This is no installed app.
+        ("launch_at_login", json!({}), Err(json!("not_allowed"))),
         (
             "set_launch_at_login",
             json!({ "on": true }),
-            Ok(json!(false)),
+            Err(json!("not_allowed")),
         ),
         ("close_media", json!({ "load": 0 }), Ok(json!(null))),
         (

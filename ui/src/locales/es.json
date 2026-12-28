@@ -505,6 +505,15 @@
       "h12": "Cada 12 horas",
       "h24": "Cada 24 horas"
     },
+    "background": {
+      "title": "En segundo plano",
+      "keep_running": "Seguir en marcha al cerrar la ventana",
+      "keep_running_text": "Tus fuentes se mantienen al día y el sonido continúa. El icono de la barra de menús vuelve a mostrar la ventana.",
+      "login": "Abrir al iniciar sesión",
+      "login_text": "Se abre sin ventana, solo con el icono en la barra de menús. En Ajustes del Sistema también se puede desactivar, y feedstone no puede saberlo.",
+      "login_failed": "No se pudo cambiar. Inténtalo de nuevo o cámbialo en Ajustes del Sistema, en Ítems de inicio.",
+      "login_move": "feedstone no puede abrirse al iniciar sesión desde donde está ahora. Muévelo a la carpeta Aplicaciones, ábrelo desde allí e inténtalo de nuevo."
+    },
     "load_failed": "No se pudieron cargar tus ajustes. Reintenta, o sal de feedstone y vuelve a abrirlo."
   },
   "updates": {

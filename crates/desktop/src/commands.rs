@@ -16,7 +16,9 @@ use crate::{
         UpdateInfo,
     },
     backend::{Connection, backend, local_day, parse_id, parse_list, parse_optional_id},
-    changes, media, moving, tray,
+    changes,
+    login::AtLogin,
+    media, moving, tray,
     updates::Updates,
     window,
 };
@@ -380,17 +382,16 @@ pub fn set_playing<R: Runtime>(app: AppHandle<R>, playing: bool) {
     tray::set_playing(&app, playing);
 }
 
-/// Whether the app opens when the user logs in. It cannot yet.
+/// Whether the app opens when the user logs in. `not_allowed` where it cannot.
 #[tauri::command(async)]
-pub fn launch_at_login() -> bool {
-    false
+pub fn launch_at_login(login: State<AtLogin>) -> Answer<bool> {
+    login.is_on()
 }
 
 /// Answers with what is true afterwards.
 #[tauri::command(async)]
-pub fn set_launch_at_login(on: bool) -> bool {
-    let _ = on;
-    false
+pub fn set_launch_at_login(login: State<AtLogin>, on: bool) -> Answer<bool> {
+    login.set(on)
 }
 
 /// The UI counts with the numbers of JavaScript, which are exact only up to here.

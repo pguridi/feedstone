@@ -491,6 +491,15 @@
       "h12": "Every 12 hours",
       "h24": "Every 24 hours"
     },
+    "background": {
+      "title": "In the background",
+      "keep_running": "Keep running when the window is closed",
+      "keep_running_text": "Your feeds stay fresh and sound goes on. The icon in the menu bar brings the window back.",
+      "login": "Open at login",
+      "login_text": "Starts without a window, only with the icon in the menu bar. System Settings can also turn this off, and feedstone cannot see that.",
+      "login_failed": "This could not be changed. Try again, or change it in System Settings, under Login Items.",
+      "login_move": "feedstone cannot open at login from where it is now. Move it to your Applications folder, open it there, and try again."
+    },
     "load_failed": "Your settings could not be loaded. Try again, or quit feedstone and open it again."
   },
   "updates": {
