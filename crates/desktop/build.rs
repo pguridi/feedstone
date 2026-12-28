@@ -47,6 +47,7 @@ const COMMANDS: &[&str] = &[
     "set_playing",
     "launch_at_login",
     "set_launch_at_login",
+    "close_media",
 ];
 
 fn main() {

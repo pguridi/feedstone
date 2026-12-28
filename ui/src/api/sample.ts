@@ -387,6 +387,7 @@ export function createSampleApi(
     setPlaying: async () => {},
     launchAtLogin: async () => opensAtLogin,
     setLaunchAtLogin: async (on) => (opensAtLogin = on),
+    closeMedia: async () => {},
     onUpdateChanged: () => () => {},
     onCheckUpdatesChosen: () => () => {},
     onPauseChosen: () => () => {},

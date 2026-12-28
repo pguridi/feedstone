@@ -387,3 +387,15 @@ pub fn set_launch_at_login(on: bool) -> bool {
     let _ = on;
     false
 }
+
+/// The UI counts with the numbers of JavaScript, which are exact only up to here.
+const MAX_LOAD: u64 = (1 << 53) - 1;
+
+/// The player closed the source with this number. Nothing is kept for it yet.
+#[tauri::command(async)]
+pub fn close_media(load: u64) -> Answer<()> {
+    if load > MAX_LOAD {
+        return Err(ErrorCode::NotFound);
+    }
+    Ok(())
+}

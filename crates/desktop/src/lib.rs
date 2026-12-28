@@ -132,6 +132,7 @@ pub fn build_as<R: Runtime>(
             commands::set_playing,
             commands::launch_at_login,
             commands::set_launch_at_login,
+            commands::close_media,
         ])
         .build(context)
 }
