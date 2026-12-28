@@ -439,7 +439,8 @@ impl PrivateAddresses {
     }
 
     /// Those at home count only as a whole link, because "10" and "localhost" are ordinary names too.
-    /// So is "me@home", unless a feed is there. `shown_name` looks for secrets in whole links.
+    /// So is "me@home", unless a feed is there. A whole link with a secret is not decided here: it can be
+    /// the address of a feed that the user made public, and `shown_name` hides it as a name.
     fn has(&self, url: &Url, is_link: bool) -> bool {
         let page = page_key(url);
         self.pages.contains(&page)

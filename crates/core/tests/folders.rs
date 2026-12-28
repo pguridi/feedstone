@@ -718,8 +718,13 @@ fn a_secret_does_not_leave_in_a_name_without_a_scheme() {
         "Private",
     ];
     for name in [&secrets[..], &shown[..]].concat() {
+        let is_secret = name.contains("SEKRET");
         // The feed with the secret is there, was removed, or never was.
-        for state in ["followed", "removed", "unknown"] {
+        let states: &[&str] = match is_secret {
+            true => &["followed", "removed", "unknown"],
+            false => &["unknown"],
+        };
+        for &state in states {
             let t = TestStore::new();
             let add = |link: &str, title: &str| t.store.add_feed(&url(link), title, None).unwrap();
             // The open feed has that name too: a spelling of its own address is never shown for it.
@@ -728,8 +733,7 @@ fn a_secret_does_not_leave_in_a_name_without_a_scheme() {
             t.store.set_feed_name(other, Some(name)).unwrap();
             let folder = t.folder(None, name);
             t.store.move_node(other, Some(folder), None).unwrap();
-            let is_secret = name.contains("SEKRET");
-            if is_secret && state != "unknown" {
+            if state != "unknown" {
                 let link = format!("https://{}", name.trim_start_matches("feed:"));
                 let private = add(&link, "Secret");
                 assert_ne!(private, feed);
@@ -740,11 +744,7 @@ fn a_secret_does_not_leave_in_a_name_without_a_scheme() {
             let (shared, left_out) = t.store.export(false).unwrap();
             let file = opml::write(&shared);
             let case = format!("{name}, {state}: {file}");
-            assert_eq!(
-                left_out,
-                u32::from(is_secret && state == "followed"),
-                "{case}"
-            );
+            assert_eq!(left_out, u32::from(state == "followed"), "{case}");
             assert!(
                 file.contains(open) && file.contains("other.example"),
                 "{case}"

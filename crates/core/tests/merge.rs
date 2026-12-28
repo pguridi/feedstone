@@ -3149,6 +3149,37 @@ fn a_story_stays_saved_when_the_article_that_stands_for_it_is_damaged() {
     }
 }
 
+/// Its new link leads to no story, so there is no other entry that it could join.
+#[test]
+fn an_entry_that_leaves_a_damaged_story_for_no_other_is_in_the_lists() {
+    for is_damaged_first in [true, false] {
+        let t = TestStore::new();
+        let feeds = ["a", "b"].map(|name| t.feed(name));
+        let first = t.created(entry(feeds[0], "a.example", STORY));
+        let of_b = |link: &str| named(entry(feeds[1], "b.example", link), "one", "One");
+        let second = t.created(of_b(STORY));
+        t.store.set_saved(first, true).unwrap();
+        let damage = || {
+            let sql = t.sql();
+            sql.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+            let damage = "UPDATE article SET id = x'00' WHERE id = ?1";
+            assert_eq!(sql.execute(damage, [first.as_bytes()]).unwrap(), 1);
+        };
+        let moved = of_b("https://b.example/");
+        if is_damaged_first {
+            damage();
+            t.store.save_item(moved).unwrap();
+        } else {
+            t.crash_before_placing(moved);
+            damage();
+            catch_up(&t.store, 200);
+        }
+        let cards: Vec<_> = t.cards().iter().map(|card| card.id).collect();
+        assert_eq!(cards, [second], "{is_damaged_first}");
+        assert_eq!(t.saved_ids(), HashSet::from([second]), "{is_damaged_first}");
+    }
+}
+
 // Data from before
 
 /// A database of version 8 with 50 articles, 5 of them in two feeds. Few, because each is written

@@ -1359,7 +1359,8 @@ fn write_lists(
         .prepare_cached("SELECT first_seen FROM article WHERE id = ?1")?
         .query_row([Id(id)], |row| row.get(0));
     let first_seen = readable(first_seen)?.map_or_else(Timestamp::now, |Time(time)| time);
-    // The lead is as `merge::lead` reads it: SQLite would refuse to write a row whose lead does not exist.
+    // SQLite would refuse to write a row whose lead does not exist.
+    merge::mend(tx, id)?;
     tx.prepare_cached(
         "UPDATE article SET
              first_seen = ?2,
@@ -1369,8 +1370,7 @@ fn write_lists(
              )),
              title = ?4,
              site_name = ?5,
-             shown_id = ?6,
-             lead_id = (SELECT id FROM article AS lead WHERE lead.id = article.lead_id)
+             shown_id = ?6
          WHERE id = ?1",
     )?
     .execute(params![

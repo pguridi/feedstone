@@ -519,6 +519,9 @@ fn move_article(
     before: Place,
     changed: &mut BTreeSet<Uuid>,
 ) -> rusqlite::Result<Vec<(Uuid, String)>> {
+    if mend(tx, article)? {
+        changed.insert(article);
+    }
     let key = find_key(tx, article)?;
     let group = members(tx, lead(tx, article)?)?;
     let others: Vec<_> = group.iter().filter(|other| **other != article).collect();
@@ -613,8 +616,7 @@ fn settle(
                  lead_id IS NOT NULL
                      OR EXISTS (SELECT 1 FROM article AS member WHERE member.lead_id = article.id),
                  page_key <> ?1,
-                 lead_id IS NOT NULL
-                     AND NOT EXISTS (SELECT 1 FROM article AS lead WHERE lead.id = article.lead_id)
+                 lead_id IS NOT (SELECT id FROM article AS lead WHERE lead.id = article.lead_id)
              FROM article JOIN item ON article_id = article.id
              WHERE page_key IN (?1, '!' || ?1)
              ORDER BY first_seen, article.id",
@@ -631,10 +633,7 @@ fn settle(
     })?;
     let (found, _) = collect_readable(found)?;
     for one in found.iter().filter(|one| one.has_lost_lead) {
-        states::keep_saved(tx, one.article)?;
-        // So that this happens once.
-        tx.prepare_cached("UPDATE article SET lead_id = NULL WHERE id = ?1")?
-            .execute([Id(one.article)])?;
+        mend(tx, one.article)?;
         changed.insert(one.article);
     }
     let mut counts = BTreeMap::new();
@@ -669,6 +668,21 @@ fn settle(
         join(tx, oldest, &former, changed)?;
     }
     Ok(())
+}
+
+/// Lets an article stand for itself when its lead does not exist, as after damage. It stays saved then.
+/// Returns whether that was so.
+pub(super) fn mend(tx: &Transaction, article: Uuid) -> rusqlite::Result<bool> {
+    // This finds the old lead by the article, so it comes first.
+    states::keep_saved(tx, article)?;
+    let is_mended = tx
+        .prepare_cached(
+            "UPDATE article SET lead_id = NULL
+             WHERE id = ?1 AND lead_id IS NOT NULL
+                 AND NOT EXISTS (SELECT 1 FROM article AS lead WHERE lead.id = article.lead_id)",
+        )?
+        .execute([Id(article)])?;
+    Ok(is_mended > 0)
 }
 
 /// Makes one group of several, each named by its lead.

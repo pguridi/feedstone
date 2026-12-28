@@ -230,14 +230,16 @@ pub(super) fn hand_over(tx: &Transaction, from: Uuid, to: Uuid) -> rusqlite::Res
     clear(tx, from)
 }
 
-/// Saves an article whose lead does not exist, as after damage, when that one was saved. What was read or
-/// done stays behind: nobody can tell any more whether it may pass to what is left of the story.
+/// Saves an article whose lead does not exist, as after damage, when that one was saved. Does nothing
+/// for any other. What was read or done stays behind: nobody can tell any more whether it may pass to
+/// what is left of the story.
 pub(super) fn keep_saved(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
     tx.prepare_cached(
         "INSERT INTO item_state (id, article_id, saved_at, updated_at, device_id)
          SELECT ?1, article.id, saved_at, ?3, (SELECT id FROM device)
          FROM article JOIN item_state ON article_id = lead_id
          WHERE article.id = ?2 AND saved_at IS NOT NULL AND deleted_at IS NULL
+             AND NOT EXISTS (SELECT 1 FROM article AS lead WHERE lead.id = article.lead_id)
          ON CONFLICT (article_id) DO UPDATE SET
              read_at = iif(deleted_at IS NULL, read_at, NULL),
              done_at = iif(deleted_at IS NULL, done_at, NULL),
