@@ -25,7 +25,7 @@ use crate::blocks::{
 };
 use crate::extract::choose::{Extracted, more_complete, with_cut_end, with_pictures};
 use crate::extract::metadata::{
-    Metadata, date_of, is_hidden, is_visible, merge as merge_metadata, page_alone, plain,
+    Metadata, date_of, is_hidden, is_visible, merge as merge_metadata, page_alone, page_key, plain,
     same_owner, same_page, sort_date, value, without_login, without_tracking,
 };
 use crate::extract::own_words::Page;
@@ -465,9 +465,18 @@ impl Store {
             .execute(params![Id(id), ContentSource::Page, fingerprint, before])?;
         }
         if is_written {
-            if known.is_some() {
-                keep_saved_page(&tx, id, fingerprint)?;
+            // The same text as before corrects nothing.
+            let is_same_text =
+                (stored.as_ref()).is_some_and(|stored| stored.content.text == item.text);
+            let replacement = match item.is_excerpt || is_same_text {
+                true => "",
+                false => &item.text,
+            };
+            let keeps_page = known.is_some() && keeps_saved_page(&tx, id, replacement)?;
+            if keeps_page {
+                keep_page(&tx, id, fingerprint)?;
             }
+            let covers_feed = keeps_page && Shown::alone(&tx, id)?.how == Use::Own;
             let mut version = Version {
                 entry: FeedVersion {
                     fingerprint,
@@ -493,6 +502,8 @@ impl Store {
                     version.keep_longer_text(stored);
                 }
             }
+            // Or the reader would take it for a correction of the page.
+            version.is_excerpt |= covers_feed;
             version.remove_links(&is_own);
             save_version(&tx, id, ContentSource::Feed, &mut version)?;
         }
@@ -583,7 +594,7 @@ impl Store {
     }
 
     /// Saves what an article's page says, as it is: the feed's version is kept beside it. A saved
-    /// article that shows a page alone keeps that one.
+    /// article may keep the one that it has: see `keeps_saved_page`.
     /// The article may move in the lists: see `Cursor`.
     ///
     /// In a group it is stored for the article whose entry it was loaded for.
@@ -595,7 +606,12 @@ impl Store {
         }
         let article = page.loaded_for.article.unwrap_or(article);
         // The user may have saved it meanwhile.
-        if keep_saved_page(&tx, article, page.loaded_for.fingerprint)? {
+        let replacement = match merge::is_from_site(&tx, article, &page_key(&page.final_url))? {
+            true => &page.text,
+            false => "",
+        };
+        if keeps_saved_page(&tx, article, replacement)? {
+            keep_page(&tx, article, page.loaded_for.fingerprint)?;
             tx.commit()?;
             return Ok(());
         }
@@ -703,7 +719,7 @@ fn save_sound(
     before: Use,
 ) -> Result<bool, StoreError> {
     let audio = match before {
-        Use::PageAlone if is_saved_page(tx, article)? => None,
+        Use::PageAlone if keeps_saved_page(tx, article, "")? => None,
         _ => audio,
     };
     tx.prepare_cached("UPDATE item SET audio = ?2, audio_seconds = ?3 WHERE id = ?1")?
@@ -1455,7 +1471,8 @@ struct Version {
     tags: Vec<PublisherTag>,
     block_format: u32,
     content: Extracted,
-    /// Whether `content` is probably only part of the article. Never for a page.
+    /// Whether `content` is probably only part of the article, or a saved page stays before it. Never for a
+    /// page.
     is_excerpt: bool,
     /// Whether the feed left out pictures of `content`. Never for a page.
     lacks_pictures: bool,
@@ -1490,7 +1507,7 @@ impl Version {
     /// Keeps the stored text when less than half of it is left: the feed probably cut it. Only for a
     /// text from the same host: see `is_same_host`.
     fn keep_longer_text(&mut self, stored: Version) {
-        if self.content.length() * 2 < stored.content.length() {
+        if is_much_shorter(self.content.length(), stored.content.length()) {
             self.metadata.word_count = count_words(&stored.content.text);
             self.block_format = stored.block_format;
             self.content = stored.content;
@@ -1500,29 +1517,80 @@ impl Version {
     }
 }
 
-/// Whether the user saved an article that shows a page alone.
-fn is_saved_page(tx: &Transaction, id: Uuid) -> rusqlite::Result<bool> {
-    if Shown::alone(tx, id)?.how != Use::PageAlone {
+/// Whether a saved article keeps the page that it shows, whatever its entry says and wherever that leads.
+///
+/// On the site of the feed, a `replacement` that is not much shorter takes its place, because the site
+/// may correct its text. Another feed corrects nothing.
+fn keeps_saved_page(tx: &Transaction, id: Uuid, replacement: &str) -> Result<bool, StoreError> {
+    let keeps = match Shown::alone(tx, id)?.how {
+        Use::PageAlone => true,
+        Use::Own => {
+            shows_page(tx, id)?
+                && is_much_shorter(replacement.len(), text_length(tx, id, ContentSource::Page)?)
+        }
+        Use::FeedAlone | Use::Excerpt => false,
+    };
+    if !keeps {
         return Ok(false);
     }
     // Only an article whose lead exists tells whether it is saved.
     merge::mend(tx, id)?;
-    is_saved(tx, id)
+    // The feed may have corrected the page before.
+    Ok(is_saved(tx, id)? && reader_shows_page(tx, id)?)
 }
 
-/// Lets a saved article that shows a page alone keep it, whatever its entry says and wherever that leads:
-/// the page counts as loaded for the version with this fingerprint. A feed could otherwise replace what
-/// the user saved. The story that the page was loaded for stays, because it tells where the page is from.
-/// Returns whether that was so.
-fn keep_saved_page(tx: &Transaction, id: Uuid, fingerprint: i64) -> rusqlite::Result<bool> {
-    if !is_saved_page(tx, id)? {
-        return Ok(false);
-    }
+/// Counts the page of an article as loaded for the version with this fingerprint. The story that it was
+/// loaded for stays, because it tells where the page is from.
+fn keep_page(tx: &Transaction, id: Uuid, fingerprint: i64) -> rusqlite::Result<()> {
+    // An older version of the app may not have stored the entry. The link is still the old one, and after
+    // this edit nobody could tell where the page is from.
+    let loaded_for = Story {
+        link: merge::link(tx, id)?.as_ref().map(normalize_link),
+        title_key: None,
+        published: None,
+    };
     tx.prepare_cached(
-        "UPDATE article_content SET feed_version = ?3 WHERE article_id = ?1 AND source = ?2",
+        "UPDATE article_content
+         SET feed_version = ?3, entry = coalesce(entry, ?4)
+         WHERE article_id = ?1 AND source = ?2",
     )?
-    .execute(params![Id(id), ContentSource::Page, fingerprint])?;
-    Ok(true)
+    .execute(params![
+        Id(id),
+        ContentSource::Page,
+        fingerprint,
+        Json(&loaded_for)
+    ])?;
+    Ok(())
+}
+
+/// Whether the reader shows the text of an article's page, and not a whole text of the feed. Reads both.
+fn reader_shows_page(conn: &Connection, id: Uuid) -> Result<bool, StoreError> {
+    let page = readable(version(conn, id, ContentSource::Page))?.flatten();
+    let article = read_alone(conn, id)?;
+    Ok(page.zip(article).is_some_and(|(page, article)| {
+        plain_text(&article.blocks) == plain_text(&page.content.blocks)
+    }))
+}
+
+/// Whether a text of this length is probably no new version of the `stored` one, but an excerpt or a
+/// login page. Both have to be measured in the same way.
+pub(super) fn is_much_shorter(length: usize, stored: usize) -> bool {
+    length * 2 < stored
+}
+
+/// In bytes, without reading the text. 0 without one.
+pub(super) fn text_length(
+    conn: &Connection,
+    id: Uuid,
+    source: ContentSource,
+) -> rusqlite::Result<usize> {
+    let length: Option<i64> = conn
+        .prepare_cached(
+            "SELECT octet_length(text) FROM article_content WHERE article_id = ?1 AND source = ?2",
+        )?
+        .query_row(params![Id(id), source], |row| row.get(0))
+        .optional()?;
+    Ok(length.map_or(0, |length| length.unsigned_abs() as usize))
 }
 
 /// Saves one version of an article over the one of the same source. The signs that force a direction go
