@@ -761,7 +761,11 @@ mod tests {
         let last = without(LINES, &ids(&["two"])).unwrap();
         assert_eq!(last, format!("[\n{}\n]\n", lines[1].trim_end_matches(',')));
         assert!(without(LINES, &ids(&["three"])).is_err());
-        assert_eq!(without(FEEDS, &ids(&[])).unwrap(), FEEDS);
+        // Git on Windows may end the lines of a file with \r\n.
+        let feeds = FEEDS.replace("\r\n", "\n");
+        for text in [feeds.clone(), feeds.replace('\n', "\r\n")] {
+            assert_eq!(without(&text, &ids(&[])).unwrap(), feeds);
+        }
     }
 
     #[test]
