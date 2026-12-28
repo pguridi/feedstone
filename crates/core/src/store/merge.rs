@@ -15,9 +15,7 @@ use url::Url;
 use uuid::Uuid;
 
 use super::address::is_followed;
-use super::articles::{
-    ContentSource, feed_of, is_loaded_for_entry, metadata, shows_page, update_lists,
-};
+use super::articles::{ContentSource, feed_of, leads_to_page, metadata, shows_page, update_lists};
 use super::feeds::address;
 use super::{Id, Link, StoreError, collect_readable, home, or_missing, readable, search, states};
 use crate::extract::metadata::{
@@ -40,6 +38,23 @@ pub(super) enum Use {
     FeedAlone,
     /// The same for a story on another site, as an excerpt whatever the feed says about that.
     Excerpt,
+}
+
+impl Use {
+    pub fn has_feed(self) -> bool {
+        match self {
+            Use::Own | Use::FeedAlone | Use::Excerpt => true,
+            Use::PageAlone => false,
+        }
+    }
+
+    /// Whether the page counts, if there is one.
+    pub fn has_page(self) -> bool {
+        match self {
+            Use::Own | Use::PageAlone => true,
+            Use::FeedAlone | Use::Excerpt => false,
+        }
+    }
 }
 
 /// The article of a group whose content is shown.
@@ -163,7 +178,8 @@ fn how(conn: &Connection, article: Uuid, rank: u8) -> rusqlite::Result<Use> {
 /// The place of an article in the list of `choose`. What the feed says about its site or its page
 /// never counts, only who answered.
 fn rank(conn: &Connection, article: Uuid, key: &str) -> rusqlite::Result<u8> {
-    let has_page = page_address(conn, article)?.is_some_and(|address| is_on_site(key, &address));
+    let has_page =
+        followed_page(conn, article)?.is_some_and(|(address, _)| is_on_site(key, &address));
     let origin = feed_origin(conn, article)?;
     let is_own = origin.as_ref().is_some_and(|site| is_on_site(key, site));
     let is_excerpt = conn
@@ -183,12 +199,8 @@ fn rank(conn: &Connection, article: Uuid, key: &str) -> rusqlite::Result<u8> {
     })
 }
 
-/// The address of the page that an article is shown with. `None` when that was loaded for another link
+/// The page that an article is shown with, and its address. `None` when that was loaded for another link
 /// than the entry has now: the page then says nothing about where this one leads.
-pub(super) fn page_address(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<Url>> {
-    Ok(followed_page(conn, article)?.map(|(address, _)| address))
-}
-
 fn followed_page(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<(Url, Metadata)>> {
     if !shows_page(conn, article)? {
         return Ok(None);
@@ -217,23 +229,9 @@ pub(super) fn page_origin(conn: &Connection, article: Uuid) -> rusqlite::Result<
     // An older version of the app did not store it.
     let page = metadata(conn, article, ContentSource::Page)?;
     match page.and_then(|(loaded_for, _)| loaded_for.link()) {
-        None if is_loaded_for_entry(conn, article)? => link(conn, article),
+        None if leads_to_page(conn, article)? => link(conn, article),
         followed => Ok(followed),
     }
-}
-
-/// Whether the entry of an article leads to its page: it is the one that this was loaded for, or it has
-/// a link to the same page, or to a part of that.
-fn leads_to_page(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
-    if is_loaded_for_entry(conn, article)? {
-        return Ok(true);
-    }
-    let page = metadata(conn, article, ContentSource::Page)?;
-    let followed = page.and_then(|(loaded_for, _)| loaded_for.link());
-    Ok(match (followed, link(conn, article)?) {
-        (Some(followed), Some(link)) => same_page(&followed, &link),
-        _ => false,
-    })
 }
 
 /// Whether the page of an article has any text. Its length is known without reading it.

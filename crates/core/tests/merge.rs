@@ -1727,6 +1727,17 @@ impl Web {
     }
 }
 
+/// The page of the newspaper, long enough to be found.
+fn lamp_page() -> ResponseTemplate {
+    let words = "The keepers climbed the stairs every evening and cleaned the glass of the lamp. ";
+    let html = format!(
+        "<html><head><title>The lamp</title></head><body><article><h1>The lamp</h1><p>{}</p>\
+         </article></body></html>",
+        words.repeat(8)
+    );
+    ResponseTemplate::new(200).set_body_raw(html, "text/html")
+}
+
 async fn serve(server: &MockServer, at: &str, answer: ResponseTemplate) {
     server.reset().await;
     Mock::given(path(at))
@@ -1814,13 +1825,7 @@ async fn a_refresh_stores_the_site_that_answered_and_a_page_its_address() {
     let site = format!("{}/", web.news.uri());
     assert_eq!(origins(), [Some(site.clone())]);
 
-    let words = "The keepers climbed the stairs every evening and cleaned the glass of the lamp. ";
-    let html = format!(
-        "<html><body><article><h1>Paper</h1><p>{}</p></article>",
-        words.repeat(8)
-    );
-    let page = ResponseTemplate::new(200).set_body_raw(html, "text/html");
-    serve(&web.news, "/story", page).await;
+    serve(&web.news, "/story", lamp_page()).await;
     load_full(id, &web.fetcher, &Pace::new(), &web.t.store)
         .await
         .unwrap();
@@ -1833,12 +1838,6 @@ async fn a_refresh_stores_the_site_that_answered_and_a_page_its_address() {
 /// The comment is what a feed leaves for a picture that it cannot show, so the page is loaded.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_real_feed_cannot_put_its_text_under_the_name_of_the_newspaper() {
-    let words = "The keepers climbed the stairs every evening and cleaned the glass of the lamp. ";
-    let html = format!(
-        "<html><head><title>The lamp</title></head><body><article><h1>The lamp</h1><p>{}</p>\
-         </article></body></html>",
-        words.repeat(8)
-    );
     let false_text = "False claims go on and on here. ".repeat(40);
     let author = "<author>false@evil.example (False Person)</author>";
     for (first, later) in [
@@ -1857,8 +1856,7 @@ async fn a_real_feed_cannot_put_its_text_under_the_name_of_the_newspaper() {
             )
         };
         serve(&web.evil, "/feed", answer(&first)).await;
-        let page = ResponseTemplate::new(200).set_body_raw(html.clone(), "text/html");
-        serve(&web.news, "/story", page).await;
+        serve(&web.news, "/story", lamp_page()).await;
         let evil = web.follow(&web.evil).await;
         let id = web.t.only_card().id;
         assert!(needs_page(&web.t.article(id)), "{first}");
