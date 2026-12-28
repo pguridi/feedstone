@@ -2,13 +2,13 @@
 CREATE TABLE search_row (
     id         INTEGER PRIMARY KEY,
     article_id BLOB NOT NULL UNIQUE REFERENCES article (id) ON DELETE CASCADE,
-    -- Whether its feed got another name since. It is compared without the index until it is indexed
-    -- again.
+    -- Whether the index is out of date for it, as after its feed got another name. It is compared
+    -- without the index until it is indexed again.
     outdated   INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 CREATE INDEX outdated_search_row ON search_row (id) WHERE outdated;
 -- Holds no text, only which trigrams a row has. All of it can be made again: a later migration that
--- changes the indexed text empties both tables.
+-- changes the indexed text marks all rows as outdated.
 CREATE VIRTUAL TABLE search_index USING fts5 (
     text, content = '', contentless_delete = 1, detail = none, tokenize = 'trigram'
 );

@@ -708,13 +708,13 @@ A Substack or Medium publication on its own domain is recognised only from its o
 CREATE TABLE search_row (
     id         INTEGER PRIMARY KEY,
     article_id BLOB NOT NULL UNIQUE REFERENCES article (id) ON DELETE CASCADE,
-    -- Whether its feed got another name since. It is compared without the index until it is indexed
-    -- again.
+    -- Whether the index is out of date for it, as after its feed got another name. It is compared
+    -- without the index until it is indexed again.
     outdated   INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 CREATE INDEX outdated_search_row ON search_row (id) WHERE outdated;
 -- Holds no text, only which trigrams a row has. All of it can be made again: a later migration that
--- changes the indexed text empties both tables.
+-- changes the indexed text marks all rows as outdated.
 CREATE VIRTUAL TABLE search_index USING fts5 (
     text, content = '', contentless_delete = 1, detail = none, tokenize = 'trigram'
 );
@@ -726,7 +726,7 @@ CREATE VIRTUAL TABLE search_index USING fts5 (
 
 **Names.** Articles are found by the name of their feed that is shown now: the user's name, else the title of the feed. `search::renamed(tx, feed)` only marks the lead of every article of the feed as outdated, 31 ms for 5,000 articles. `backlog` indexes them again in small steps. Until then a search compares them without the index, so they are found by their text and by the new name at once, and never by the old one. So `catch_up` is also needed after a rename, not only at the start. `add_feed` and `set_feed_name` call `renamed` only when the name that is shown changed. Task 9 calls it in `add_outlines` for a feed that comes back.
 
-**Rebuilding.** All of the index can be made again from the stored articles. A later migration that changes the indexed text or `fold` empties `search_row` and `search_index`, and `backlog` fills them.
+**Rebuilding.** All of the index can be made again from the stored articles. A later migration that changes the indexed text or `fold` marks all of `search_row` as outdated, and `backlog` does the rest. Until then everything is still found, only slower.
 
 **Groups.** `search::index` for an article that is no lead removes its row and indexes its lead. `place` calls it for each article that joins or leaves a group, and for each lead whose content or sources changed. Search asks `feeds_of` for the feeds of a lead, so that has to give those of all members. Task 9 calls it in `add_outlines` for a feed that comes back.
 

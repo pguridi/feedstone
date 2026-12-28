@@ -590,6 +590,21 @@ fn add_directly(conn: &Connection, feed: Uuid, n: usize, text: &str) {
     }
 }
 
+fn time_catching_up(store: &Store, step: u32) {
+    let all = Instant::now();
+    let mut slowest = Duration::ZERO;
+    let mut is_left = true;
+    while is_left {
+        let start = Instant::now();
+        is_left = store.catch_up(step).unwrap();
+        slowest = slowest.max(start.elapsed());
+    }
+    println!(
+        "catching up in steps of {step}: {:?}, slowest {slowest:?}",
+        all.elapsed()
+    );
+}
+
 #[test]
 #[cfg_attr(debug_assertions, ignore = "measures a release build")]
 fn a_search_is_fast_with_100_000_articles() {
@@ -613,20 +628,7 @@ fn a_search_is_fast_with_100_000_articles() {
     }
     tx.commit().unwrap();
 
-    let start = Instant::now();
-    let mut slowest = Duration::ZERO;
-    loop {
-        let start = Instant::now();
-        let is_left = t.store.catch_up(200).unwrap();
-        slowest = slowest.max(start.elapsed());
-        if !is_left {
-            break;
-        }
-    }
-    println!(
-        "catching up: {:?}, slowest step {slowest:?}",
-        start.elapsed()
-    );
+    time_catching_up(&t.store, 200);
     let bytes = |sql: &str| -> i64 { conn.query_row(sql, [], |row| row.get(0)).unwrap() };
     println!(
         "index: {} MB for {} MB of text",
@@ -673,20 +675,7 @@ fn a_search_is_fast_with_100_000_articles() {
         println!("{text} after the rename: {:?}", start.elapsed());
         assert!(start.elapsed().as_millis() < 1000);
     }
-    let start = Instant::now();
-    let mut slowest = Duration::ZERO;
-    loop {
-        let start = Instant::now();
-        let is_left = t.store.catch_up(20).unwrap();
-        slowest = slowest.max(start.elapsed());
-        if !is_left {
-            break;
-        }
-    }
-    println!(
-        "indexing them in steps of 20: {:?}, slowest {slowest:?}",
-        start.elapsed()
-    );
+    time_catching_up(&t.store, 20);
     let mut times: Vec<_> = (0..1000)
         .map(|n| {
             let text = words.text(400);

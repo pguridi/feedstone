@@ -25,19 +25,19 @@ impl Query {
     /// Splits the text at spaces. Words in quotes are one term, also before the second quote is
     /// written. `None` when nothing is left to search.
     pub fn parse(text: &str) -> Option<Query> {
-        let text: String = text.chars().take(MAX_LENGTH).map(plain_sign).collect();
+        let text = fold(&text.chars().take(MAX_LENGTH).collect::<String>());
         let mut terms = Vec::new();
-        let mut rest = text.trim_start_matches(is_gap);
+        let mut rest = text.as_str();
         while !rest.is_empty() && terms.len() < MAX_TERMS {
             let (term, after) = match rest.strip_prefix('"') {
                 Some(phrase) => phrase.split_once('"').unwrap_or((phrase, "")),
-                None => rest.split_at(rest.find(is_gap).unwrap_or(rest.len())),
+                None => rest.split_once(' ').unwrap_or((rest, "")),
             };
-            let term = fold(term);
+            let term = term.trim();
             if !term.is_empty() {
-                terms.push(term);
+                terms.push(term.to_owned());
             }
-            rest = after.trim_start_matches(is_gap);
+            rest = after.trim_start();
         }
         (!terms.is_empty()).then_some(Query { terms })
     }
@@ -56,7 +56,7 @@ impl Query {
         let mut entries = BTreeSet::new();
         for term in &self.terms {
             if is_short(term) {
-                entries.extend(short_words(term).into_iter().map(filled_up));
+                entries.extend(short_entries(term));
             } else {
                 let chars: Vec<_> = term.chars().collect();
                 entries.extend(chars.windows(TRIGRAM).map(String::from_iter));
@@ -70,23 +70,22 @@ impl Query {
 /// characters, so each short word is added once more, filled up to be a piece of its own. Otherwise
 /// "UE" could only be looked for in every article with "que".
 pub(crate) fn index_text(mut fields: String) -> String {
-    let words: Vec<_> = short_words(&fields).into_iter().map(filled_up).collect();
+    let words = short_entries(&fields);
     fields.push('\n');
     fields.extend(words);
     fields
 }
 
-/// The whole words that are shorter than an entry, each once. A short term that is somewhere in a
-/// text as a whole word has none that the text does not have.
-fn short_words(text: &str) -> BTreeSet<&str> {
+/// The entries of the whole words that are shorter than one, each filled up. A short term that is
+/// somewhere in a text as a whole word has none that the text does not have.
+fn short_entries(text: &str) -> Vec<String> {
     let words = text.split(|c| !is_in_word(c));
-    words
+    // Each once before anything is copied: a huge article may repeat one all the time.
+    let words: BTreeSet<_> = words
         .filter(|word| !word.is_empty() && is_short(word))
-        .collect()
-}
-
-fn filled_up(word: &str) -> String {
-    FILLER.repeat(TRIGRAM - word.chars().count()) + word
+        .collect();
+    let fill_up = |word: &str| FILLER.repeat(TRIGRAM - word.chars().count()) + word;
+    words.into_iter().map(fill_up).collect()
 }
 
 /// Text as it is compared: lower case without accents, with one space between words, and with one

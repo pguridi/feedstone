@@ -1,7 +1,8 @@
 //! The search index and its queries.
 //!
-//! The index tells which articles have all pieces of three characters of a query. That is not yet a match, because it
-//! does not tell where they are, so each of these articles is compared with the query here.
+//! The index tells which articles have all entries of a query: see `Query::entries`. That is not yet a
+//! match, because it does not tell where they are, so each of these articles is compared with the query
+//! here. So is each one whose entry is outdated.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard};
@@ -94,8 +95,9 @@ impl Store {
         }
     }
 
-    /// Does a part of the work that an older version of the app left: merges up to `limit` articles,
-    /// or indexes them when all are merged. True while work is left.
+    /// Does a part of the work that waits: merges up to `limit` articles that an older version of the
+    /// app left, or indexes them, and those of renamed feeds, when all are merged. True while work is
+    /// left. To be called at the start, and after a feed was added or renamed.
     pub fn catch_up(&self, limit: u32) -> Result<bool, StoreError> {
         let mut conn = self.conn();
         Ok(merge::backlog(&mut conn, limit)? || backlog(&mut conn, limit)?)
@@ -330,16 +332,14 @@ fn backlog(conn: &mut Connection, limit: u32) -> Result<bool, StoreError> {
         "SELECT article_id FROM search_row WHERE outdated ORDER BY id DESC LIMIT ?1",
         [most],
     )?;
-    if waiting.len() <= limit as usize {
-        waiting.extend(ids(
-            &tx,
-            "SELECT id FROM article_card
-             WHERE NOT EXISTS (SELECT 1 FROM search_row WHERE article_id = article_card.id)
-             ORDER BY sort_date DESC, id DESC
-             LIMIT ?1",
-            [most - waiting.len() as i64],
-        )?);
-    }
+    waiting.extend(ids(
+        &tx,
+        "SELECT id FROM article_card
+         WHERE NOT EXISTS (SELECT 1 FROM search_row WHERE article_id = article_card.id)
+         ORDER BY sort_date DESC, id DESC
+         LIMIT ?1",
+        [most - waiting.len() as i64],
+    )?);
     for &article in waiting.iter().take(limit as usize) {
         index(&tx, article)?;
     }
