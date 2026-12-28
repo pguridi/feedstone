@@ -2,7 +2,7 @@
 
 Work top to bottom. Each phase gets its own plan in `docs/superpowers/plans/`.
 
-**Now:** the v1 design is approved. Phase 0 is done; see `docs/research/`. Phase 1 is split into four parts, each with its own plan. Parts 1a, the core pipeline, 1b, the app, and 1c, all sources, are built; `docs/research/phase-1c-first-use.md` says how the first use went and what is left. Next is 1d, which has no plan yet.
+**Now:** the v1 design is approved. Phase 0 is done; see `docs/research/`. Phase 1 is split into four parts, each with its own plan. Parts 1a, the core pipeline, 1b, the app, and 1c, all sources, are built; `docs/research/phase-1c-first-use.md` says how the first use went and what is left. Next is 1d, whose plan the owner approved on 2026-12-28: `docs/superpowers/plans/2026-12-28-phase-1d.md`.
 
 ## v1
 
@@ -40,7 +40,7 @@ Work top to bottom. Each phase gets its own plan in `docs/superpowers/plans/`.
 1. Newsletters over IMAP
 2. Sites without feeds
 3. Questions across the library, including chat with articles
-4. FreshRSS and Miniflux sync
+4. Sync with FreshRSS, Miniflux and other servers through the Google Reader API: feeds, folders, read and saved. Asked for by the owner. Needs a security design first, because it keeps a login. Our own server can offer the same API to other readers, see 5
 5. Server, self-hosted or cloud: cross-device sync and 24x7 fetching. Logging in uploads existing local data
 6. Community: Mastodon sharing and a list directory first, then shared labels, then evaluating BitTorrent
 

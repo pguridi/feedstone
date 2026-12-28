@@ -195,8 +195,8 @@ impl Updates {
         }
     }
 
-    /// Installs the update that is ready, and starts the app again. It waits for the round of
-    /// a refresh that runs, and for a write to end. Returns only when it fails.
+    /// Installs the update that is ready, and starts the app again. It waits for the feeds
+    /// that a refresh asks, and for a write to end. Returns only when it fails.
     pub async fn restart<R: Runtime>(&self, app: &AppHandle<R>) -> Result<(), UpdateError> {
         let _turn = self.restarting.lock().await;
         let ready = self.ready().ok_or(UpdateError::Unavailable)?;

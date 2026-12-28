@@ -127,7 +127,7 @@ Outside plugins are not loaded in v1. **[call]** The plan for them:
 - Podcast search by name uses Apple's public search. **[call]**
 - All feeds together may add 2 GB in 24 hours, and then 250 KB each. At most 2 requests for feeds and pages at a time go to one host; images are not counted. **[call]**
 - One feed may add at most 50 MB in 24 hours, counting all that is stored of its entries. What is above that comes in later, and nothing is deleted. **[call]**
-- Feeds that are new, or that failed the last time, are checked in rounds of at most 12, 6 at once, and a round ends with its slowest feed. A file with many dead sites takes minutes, while the app stays usable. **[call]**
+- Six feeds are checked at a time, and the next one starts as soon as one ends, so a dead site holds one of six places for up to 30 seconds. Feeds that worked the last time go first. A file with many dead sites still takes minutes, while the app stays usable. **[call]**
 - Respect ETag, Last-Modified and Retry-After. arXiv: one request per 3 seconds. **[call]**
 - How often feeds are checked is a setting: "Automatic" by default, or a fixed interval, and each feed can have its own. Automatic adapts to how often a feed posts, between 15 minutes and 24 hours. A pause that a server asks for and the backoff after failures always win. The row of a feed shows only an interval that was chosen for it. Its menu says what is in use, such as "As in the app (automatic, now every 30 minutes)".
 - YouTube feeds hold about 15 items and sometimes return 404, so retry before showing an error. This waits for YouTube as a source, which is paused.
