@@ -2020,10 +2020,9 @@ async fn a_failure_is_taken_back_by_the_refresh_that_asked_last() {
         feeds.push(world.follow(&feed));
     }
     let refresher = world.refresher(vec![]);
-    let first = spawn(&refresher, Which::Due);
-    until(|| refresher.try_start().is_none()).await;
-    let second = spawn(&refresher, Which::All);
-    assert!(first.await.unwrap() && second.await.unwrap());
+    // The second one is asked for as soon as the first one waits for its first round.
+    let both = tokio::join!(run(&refresher, Which::Due), run(&refresher, Which::All));
+    assert_eq!(both, (true, true));
     let failures: Vec<_> = feeds.iter().map(|id| world.state(*id).failures).collect();
     // The first one asked twelve of them.
     assert_eq!(failures.iter().sum::<u32>(), 12, "{failures:?}");
