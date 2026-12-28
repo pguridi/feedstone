@@ -66,6 +66,11 @@ impl Answers {
         *self.file.lock().unwrap() = Some(file.into());
     }
 
+    /// Waits until the app asks again after a refusal.
+    pub fn rest(&self) {
+        thread::sleep(Duration::from_millis(5_100));
+    }
+
     pub fn agree(&self, agrees: bool) {
         self.agrees.store(agrees, Ordering::SeqCst);
     }
@@ -323,15 +328,7 @@ pub fn call_from(
     command: &str,
     args: Value,
 ) -> Result<Value, Value> {
-    let request = InvokeRequest {
-        cmd: command.into(),
-        callback: CallbackFn(0),
-        error: CallbackFn(1),
-        url: url.parse().unwrap(),
-        body: InvokeBody::Json(args),
-        headers: Default::default(),
-        invoke_key: INVOKE_KEY.to_string(),
-    };
+    let request = request_from(url, command, args);
     get_ipc_response(window, request).map(|body| body.deserialize().unwrap())
 }
 
@@ -341,10 +338,28 @@ pub fn call(
     command: &str,
     args: Value,
 ) -> Result<Value, Value> {
-    let url = if cfg!(windows) {
-        "http://tauri.localhost"
-    } else {
-        "tauri://localhost"
-    };
-    call_from(window, url, command, args)
+    call_from(window, UI, command, args)
+}
+
+/// The call of a command as the UI sends it.
+pub fn request(command: &str, args: Value) -> InvokeRequest {
+    request_from(UI, command, args)
+}
+
+const UI: &str = if cfg!(windows) {
+    "http://tauri.localhost"
+} else {
+    "tauri://localhost"
+};
+
+fn request_from(url: &str, command: &str, args: Value) -> InvokeRequest {
+    InvokeRequest {
+        cmd: command.into(),
+        callback: CallbackFn(0),
+        error: CallbackFn(1),
+        url: url.parse().unwrap(),
+        body: InvokeBody::Json(args),
+        headers: Default::default(),
+        invoke_key: INVOKE_KEY.to_string(),
+    }
 }

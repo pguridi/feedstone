@@ -22,7 +22,7 @@ export type SampleArticle = {
 };
 
 export const sampleFeed = (id: string, title: string, changes: Partial<FeedInfo> = {}): FeedInfo => ({
-  id, title, ownTitle: title, named: false, site: `https://${id}.example/`, important: false, private: false,
+  id, title, ownTitle: title, named: false, site: `https://${id}.example/`, important: false, private: false, atHome: false, host: null,
   fullPage: false, canLoadPages: true, interval: null, checkedEvery: 30, pausedUntil: null, lastError: null,
   ...changes,
 });

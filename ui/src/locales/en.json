@@ -27,10 +27,12 @@
     "allow_address": "Allow this address?",
     "allow_address_text": "feedstone will connect to {{host}}, port {{port}}. That is on your own computer or network. Allow it only if you know what is there.",
     "allow": "Allow",
+    "do_not_allow": "Don’t allow",
     "export_private": "Include private feeds?",
     "export_private_feed": "The file will have the address of 1 private feed, which can hold a password or a key. Whoever has the file can read it.",
     "export_private_feeds": "The file will have the addresses of {{count}} private feeds, which can hold a password or a key. Whoever has the file can read them.",
     "export": "Include",
+    "do_not_export": "Don’t include",
     "cancel": "Cancel"
   },
   "common": {
@@ -235,6 +237,7 @@
     "removed": "{{title}} was removed. Your saved articles stay.",
     "removed_everywhere": "{{title}} was removed from all its folders. Your saved articles stay.",
     "loading": "Loading your feeds",
+    "at_home": "Private: on your own network",
     "load_failed": "Your feeds could not be loaded. Try again, or quit feedstone and open it again.",
     "blocked": "This address is on your own computer or network. feedstone opens it only if you allow it, and only for this feed.",
     "allow": "Allow this address",
@@ -247,7 +250,11 @@
       "found_one": "{{count, number}} podcast found.",
       "found_other": "{{count, number}} podcasts found.",
       "none": "No podcast was found with this name. Check the spelling, or paste its address.",
-      "failed": "The search for podcasts did not work. Check your internet connection, then try again."
+      "errors": {
+        "network": "The search for podcasts did not work. Check your internet connection, then try again.",
+        "timeout": "The directory of podcasts took too long to answer. Wait a moment, then try again.",
+        "server": "The directory of podcasts has a problem of its own. Try again later, or paste the address of the podcast."
+      }
     },
     "every_minutes_one": "Every {{count, number}} minute",
     "every_minutes_other": "Every {{count, number}} minutes",

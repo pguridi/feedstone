@@ -152,6 +152,11 @@ pub struct FeedInfo {
     pub site: Option<String>,
     pub important: bool,
     pub private: bool,
+    /// Whether it is on this computer or the home network. Exports leave it out then, as if it were private.
+    pub at_home: bool,
+    /// The host of its address, only for a feed that fails and has no site to tell it from others. `null`
+    /// for one that is private or at home.
+    pub host: Option<String>,
     pub full_page: bool,
     /// Whether the feed allows to load the pages of its articles.
     pub can_load_pages: bool,

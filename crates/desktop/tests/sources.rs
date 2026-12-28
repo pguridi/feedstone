@@ -2,8 +2,20 @@
 
 mod common;
 
-use common::{Setup, item, new_server, rss, wait, xml};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use common::{Folder, Setup, call, item, new_server, options, rss, wait, xml};
+use feedstone_desktop::{Dialogs, Options, Question};
 use serde_json::{Value, json};
+use tauri::{WebviewWindowBuilder, test::mock_builder};
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
 
 /// A server on this computer that the app does not know.
@@ -41,6 +53,7 @@ fn a_private_address_is_reached_only_after_the_user_agrees() {
     assert_eq!((setup.changes(), hits(&server)), (before, 0));
     assert_eq!(setup.call("feeds", json!({})), Ok(json!([])));
 
+    setup.dialogs.rest();
     setup.dialogs.agree(true);
     let feed = allow(&setup, &link).unwrap();
     assert_eq!(
@@ -60,8 +73,6 @@ fn a_private_address_is_reached_only_after_the_user_agrees() {
 
 #[test]
 fn the_question_names_what_will_be_contacted() {
-    // Offline, no name would be found. Nothing is contacted, because nobody agrees.
-    let setup = Setup::new();
     for (link, asked) in [
         ("http://[::1]:8080/", "allow [::1] 8080"),
         (
@@ -71,9 +82,78 @@ fn the_question_names_what_will_be_contacted() {
         ("https://0x7f.1/", "allow 127.0.0.1 443"),
         ("http://localhost:631/", "allow localhost 631"),
     ] {
+        // Offline, no name would be found. Nothing is contacted, because nobody agrees.
+        let setup = Setup::new();
         assert_eq!(allow(&setup, link), Ok(json!(null)), "{link}");
         assert_eq!(setup.dialogs.take_asked(), [asked]);
     }
+}
+
+/// A broken window could otherwise ask until the user gives in, or cover the screen.
+#[test]
+fn a_flood_of_questions_opens_one_dialog_after_the_other_and_none_after_a_refusal() {
+    #[derive(Default)]
+    struct Slow {
+        open: AtomicUsize,
+        most: AtomicUsize,
+        questions: AtomicUsize,
+    }
+    impl Slow {
+        fn show(&self) {
+            let open = self.open.fetch_add(1, Ordering::SeqCst) + 1;
+            self.most.fetch_max(open, Ordering::SeqCst);
+            thread::sleep(Duration::from_millis(300));
+            self.open.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    impl Dialogs for Slow {
+        fn pick_opml(&self) -> Option<PathBuf> {
+            self.show();
+            None
+        }
+        fn save_opml(&self) -> Option<PathBuf> {
+            self.show();
+            None
+        }
+        fn confirm(&self, _: Question) -> bool {
+            self.questions.fetch_add(1, Ordering::SeqCst);
+            self.show();
+            false
+        }
+    }
+    let folder = Folder::new();
+    let slow = Arc::new(Slow::default());
+    let options = Options {
+        dialogs: Some(slow.clone()),
+        ..options(&folder.0)
+    };
+    let app = feedstone_desktop::build(mock_builder(), options).unwrap();
+    let window = WebviewWindowBuilder::new(&app, "main", Default::default());
+    let window = window.build().unwrap();
+    let start = Instant::now();
+    let link = json!({ "link": "http://192.168.0.1/" });
+    thread::scope(|scope| {
+        for n in 0..12 {
+            let (window, link) = (&window, &link);
+            scope.spawn(move || {
+                let (command, args) = match n % 3 {
+                    0 => ("import_feeds", json!({})),
+                    1 => ("export_feeds", json!({ "includePrivate": false })),
+                    _ => ("allow_private_feed", link.clone()),
+                };
+                assert_eq!(call(window, command, args), Ok(json!(null)));
+            });
+        }
+    });
+    for _ in 0..20 {
+        let answer = call(&window, "allow_private_feed", link.clone());
+        assert_eq!(answer, Ok(json!(null)));
+    }
+    // One for every 5 seconds, should the computer be that slow.
+    let most = 1 + start.elapsed().as_secs() as usize / 5;
+    let questions = slow.questions.load(Ordering::SeqCst);
+    assert!((1..=most).contains(&questions), "{questions}");
+    assert_eq!(slow.most.load(Ordering::SeqCst), 1);
 }
 
 #[test]

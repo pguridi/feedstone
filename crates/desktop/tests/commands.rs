@@ -2,10 +2,13 @@
 
 mod common;
 
-use common::{Folder, call, call_from, options};
+use std::{sync::mpsc, time::Duration};
+
+use common::{Folder, call, call_from, options, request};
 use serde_json::{Value, json};
 use tauri::{
-    WebviewWindow, WebviewWindowBuilder,
+    Webview, WebviewWindow, WebviewWindowBuilder,
+    ipc::InvokeResponse,
     test::{MockRuntime, mock_builder},
 };
 
@@ -236,6 +239,26 @@ fn undeclared_and_built_in_commands_are_refused() {
         let result = call(&window, command, json!({}));
         assert!(result.is_err(), "{command}: {result:?}");
     }
+}
+
+/// The page sends commands from the main thread, and the window stands still until that is free again.
+#[test]
+fn saving_the_settings_never_holds_up_the_window() {
+    let ((_app, folder), window) = window("main");
+    let settings = call(&window, "settings", json!({})).unwrap();
+    // Something long is written meanwhile, as when all is marked as done.
+    let other = rusqlite::Connection::open(folder.0.join("feedstone.db")).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let (send, answer) = mpsc::channel();
+    let request = request("save_settings", json!({ "settings": settings }));
+    let webview: &Webview<MockRuntime> = window.as_ref();
+    let respond = move |_, _, response, _, _| {
+        let _ = send.send(matches!(response, InvokeResponse::Ok(_)));
+    };
+    webview.clone().on_message(request, Box::new(respond));
+    assert!(answer.try_recv().is_err(), "it goes on without an answer");
+    other.execute_batch("COMMIT").unwrap();
+    assert!(answer.recv_timeout(Duration::from_secs(20)).unwrap());
 }
 
 #[test]

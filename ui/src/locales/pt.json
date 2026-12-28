@@ -27,10 +27,12 @@
     "allow_address": "Permitir este endereço?",
     "allow_address_text": "O feedstone vai se conectar a {{host}}, porta {{port}}. Isso fica no seu próprio computador ou rede. Permita só se você souber o que há lá.",
     "allow": "Permitir",
+    "do_not_allow": "Não permitir",
     "export_private": "Incluir as fontes privadas?",
     "export_private_feed": "O arquivo terá o endereço de 1 fonte privada, que pode conter uma senha ou uma chave. Quem tiver o arquivo poderá lê-lo.",
     "export_private_feeds": "O arquivo terá os endereços de {{count}} fontes privadas, que podem conter uma senha ou uma chave. Quem tiver o arquivo poderá lê-los.",
     "export": "Incluir",
+    "do_not_export": "Não incluir",
     "cancel": "Cancelar"
   },
   "common": {
@@ -240,6 +242,7 @@
     "removed": "{{title}} foi removida. Seus artigos salvos continuam aqui.",
     "removed_everywhere": "{{title}} foi removida de todas as suas pastas. Seus artigos salvos continuam aqui.",
     "loading": "Carregando suas fontes",
+    "at_home": "Privada: está na sua própria rede",
     "load_failed": "Não foi possível carregar suas fontes. Tente de novo, ou feche o feedstone e abra outra vez.",
     "blocked": "Este endereço fica no seu próprio computador ou rede. O feedstone só o abre se você permitir, e só para esta fonte.",
     "allow": "Permitir este endereço",
@@ -253,7 +256,11 @@
       "found_many": "{{count, number}} de podcasts encontrados.",
       "found_other": "{{count, number}} podcasts encontrados.",
       "none": "Nenhum podcast foi encontrado com este nome. Veja se ele está escrito certo, ou cole o endereço dele.",
-      "failed": "A busca de podcasts não funcionou. Verifique sua conexão com a internet e tente de novo."
+      "errors": {
+        "network": "A busca de podcasts não funcionou. Verifique sua conexão com a internet e tente de novo.",
+        "timeout": "O diretório de podcasts demorou demais para responder. Espere um momento e tente de novo.",
+        "server": "O diretório de podcasts está com um problema próprio. Tente de novo mais tarde, ou cole o endereço do podcast."
+      }
     },
     "every_minutes_one": "A cada {{count, number}} minuto",
     "every_minutes_many": "A cada {{count, number}} minutos",

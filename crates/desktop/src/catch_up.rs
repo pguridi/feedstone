@@ -75,3 +75,48 @@ impl Backend {
         lock(&self.catch_up).is_behind
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        collections::HashSet,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    use feedstone_core::{fetch::Fetcher, store::Store};
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::dialogs::Nobody;
+
+    /// Such work can come after the last look of the store and before its end.
+    #[test]
+    fn work_that_comes_meanwhile_gets_a_look_of_its_own() {
+        let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
+        std::fs::create_dir(&folder).unwrap();
+        let told = Arc::new(AtomicUsize::new(0));
+        let count = told.clone();
+        let backend = Arc::new(Backend::new(
+            Arc::new(Store::open(&folder.join("test.db")).unwrap()),
+            folder.join("images"),
+            Arc::new(Fetcher::new(HashSet::new())),
+            Arc::new(|_| Ok(())),
+            Arc::new(Nobody),
+            Box::new(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+            }),
+        ));
+        // As in the middle of a step.
+        lock(&backend.catch_up).is_running = true;
+        backend.catch_up();
+        let step = || tauri::async_runtime::block_on(backend.take_step());
+        assert!(!step(), "it goes on");
+        assert!(backend.is_indexing());
+        assert_eq!(told.load(Ordering::SeqCst), 0);
+        assert!(step(), "nothing came since");
+        assert!(!backend.is_indexing());
+        assert_eq!(told.load(Ordering::SeqCst), 1);
+        drop(backend);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+}

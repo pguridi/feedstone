@@ -78,7 +78,16 @@ title: string,
 /**
  * What the feed calls itself, or the host of its address.
  */
-ownTitle: string, named: boolean, site: string | null, important: boolean, private: boolean, fullPage: boolean, 
+ownTitle: string, named: boolean, site: string | null, important: boolean, private: boolean, 
+/**
+ * Whether it is on this computer or the home network. Exports leave it out then, as if it were private.
+ */
+atHome: boolean, 
+/**
+ * The host of its address, only for a feed that fails and has no site to tell it from others. `null`
+ * for one that is private or at home.
+ */
+host: string | null, fullPage: boolean, 
 /**
  * Whether the feed allows to load the pages of its articles.
  */

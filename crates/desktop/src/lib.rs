@@ -1,5 +1,7 @@
 //! The feedstone app: a window, and the short list of commands it may call.
 
+#[cfg(target_os = "macos")]
+mod alert;
 mod api;
 mod backend;
 mod catch_up;
@@ -21,6 +23,8 @@ mod view;
 mod window;
 
 pub use backend::{Browser, Options, open_in_browser};
+#[cfg(target_os = "macos")]
+pub use dialogs::alert_of;
 pub use dialogs::{Dialogs, Question};
 pub use menu::with_menu;
 pub use updates::{Restart, UpdateOptions};

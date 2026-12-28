@@ -122,9 +122,8 @@ pub fn settings<R: Runtime>(app: AppHandle<R>) -> Answer<Settings> {
     Ok(backend(&app)?.store.settings()?)
 }
 
-/// Runs on the main thread, unlike the others, so that settings are saved in the order they were
-/// sent. It is quick, and the menu can only change there.
-#[tauri::command]
+/// The UI sends one at a time and waits for its answer, so that they are saved in order.
+#[tauri::command(async)]
 pub fn save_settings<R: Runtime>(app: AppHandle<R>, settings: Settings) -> Answer<Settings> {
     let backend = backend(&app)?;
     let before = backend.store.settings()?.interval;
@@ -133,8 +132,12 @@ pub fn save_settings<R: Runtime>(app: AppHandle<R>, settings: Settings) -> Answe
         // Each feed says how often it is checked.
         backend.changed();
     }
-    // They are saved, whatever happens to the menu.
-    let _ = menu::translate(&app, settings.language);
+    // The menu can only change on the main thread. They are saved, whatever happens to it.
+    let language = settings.language;
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let _ = menu::translate(&handle, language);
+    });
     Ok(settings)
 }
 

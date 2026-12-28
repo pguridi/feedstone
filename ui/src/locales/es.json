@@ -27,10 +27,12 @@
     "allow_address": "¿Permitir esta dirección?",
     "allow_address_text": "feedstone se conectará a {{host}}, puerto {{port}}. Está en tu propia computadora o red. Permítelo solo si sabes qué hay allí.",
     "allow": "Permitir",
+    "do_not_allow": "No permitir",
     "export_private": "¿Incluir las fuentes privadas?",
     "export_private_feed": "El archivo tendrá la dirección de 1 fuente privada, que puede contener una contraseña o una clave. Quien tenga el archivo podrá leerla.",
     "export_private_feeds": "El archivo tendrá las direcciones de {{count}} fuentes privadas, que pueden contener una contraseña o una clave. Quien tenga el archivo podrá leerlas.",
     "export": "Incluir",
+    "do_not_export": "No incluir",
     "cancel": "Cancelar"
   },
   "common": {
@@ -240,6 +242,7 @@
     "removed": "Se quitó {{title}}. Tus artículos guardados siguen aquí.",
     "removed_everywhere": "Se quitó {{title}} de todas sus carpetas. Tus artículos guardados siguen aquí.",
     "loading": "Cargando tus fuentes",
+    "at_home": "Privada: está en tu propia red",
     "load_failed": "No se pudieron cargar tus fuentes. Reintenta, o cierra feedstone y vuelve a abrirlo.",
     "blocked": "Esta dirección está en tu propia computadora o red. feedstone la abre solo si lo permites, y solo para esta fuente.",
     "allow": "Permitir esta dirección",
@@ -253,7 +256,11 @@
       "found_many": "Se encontraron {{count, number}} podcasts.",
       "found_other": "Se encontraron {{count, number}} podcasts.",
       "none": "No se encontró ningún podcast con este nombre. Revisa cómo está escrito, o pega su dirección.",
-      "failed": "La búsqueda de podcasts no funcionó. Revisa tu conexión a internet y vuelve a intentarlo."
+      "errors": {
+        "network": "La búsqueda de podcasts no funcionó. Revisa tu conexión a internet y vuelve a intentarlo.",
+        "timeout": "El directorio de podcasts tardó demasiado en responder. Espera un momento y vuelve a intentarlo.",
+        "server": "El directorio de podcasts tiene un problema propio. Vuelve a intentarlo más tarde, o pega la dirección del podcast."
+      }
     },
     "every_minutes_one": "Cada {{count, number}} minuto",
     "every_minutes_many": "Cada {{count, number}} minutos",

@@ -32,7 +32,7 @@ impl Backend {
     ) -> Result<Option<T>, ErrorCode> {
         let this = self.clone();
         let asked = spawn_blocking(move || match this.asking.try_lock() {
-            Ok(_one) => work(&this, &*this.dialogs),
+            Ok(_one) => work(&this, &this.dialogs),
             Err(_) => Ok(None),
         });
         asked.await.unwrap_or(Err(ErrorCode::Unknown))
@@ -197,6 +197,21 @@ mod tests {
         assert_eq!(chosen(&topics, &[first.language]).len(), expected);
         assert!(chosen(&topics, &[]).is_empty());
         assert!(chosen(&[], &[first.language]).is_empty());
+    }
+
+    /// It would wait for ever, and no other dialog could open.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_is_not_read() {
+        let pipe = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        let (send, answer) = std::sync::mpsc::channel();
+        let path = pipe.clone();
+        std::thread::spawn(move || send.send(read(&path).map_err(|error| error.kind())));
+        let answer = answer.recv_timeout(std::time::Duration::from_secs(20));
+        fs::remove_file(&pipe).unwrap();
+        assert_eq!(answer, Ok(Err(io::ErrorKind::InvalidInput)));
     }
 
     #[test]

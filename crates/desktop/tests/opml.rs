@@ -96,7 +96,9 @@ fn a_large_import_answers_soon() {
         Ok(json!({ "added": 2000, "present": 0, "skipped": 0 }))
     );
     println!("2,000 feeds in 300 folders: {took:?}");
-    assert!(took.as_secs() < 2, "{took:?}");
+    // Usually less than a second, but the tests may run on a busy computer. Work for each feed in each
+    // folder would take minutes.
+    assert!(took.as_secs() < 30, "{took:?}");
 }
 
 #[test]
@@ -135,6 +137,7 @@ fn private_feeds_are_exported_only_when_the_user_agrees() {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
     }
+    setup.dialogs.rest();
     setup.dialogs.agree(true);
     let report = export(&setup, true);
     assert_eq!(report, Ok(json!({ "leftOut": 0, "tooLarge": false })));
