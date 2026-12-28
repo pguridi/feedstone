@@ -65,9 +65,7 @@ pub(crate) fn other_spelling(feed: &Url, answered: &Url) -> Option<Url> {
     let same_server = feed.host() == answered.host()
         && feed.port() == answered.port()
         && (feed.scheme() == answered.scheme() || (is_safer && feed.port().is_none()));
-    let (old, new) = (feed.path(), answered.path());
-    let same_path =
-        old == new || old.strip_suffix('/') == Some(new) || new.strip_suffix('/') == Some(old);
+    let same_path = same_path(feed, answered);
     let same_rest = feed.query() == answered.query() && feed.fragment() == answered.fragment();
     if !(same_server && same_path && same_rest) {
         return None;
@@ -77,6 +75,21 @@ pub(crate) fn other_spelling(feed: &Url, answered: &Url) -> Option<Url> {
     let _ = url.set_username(feed.username());
     let _ = url.set_password(feed.password());
     (url != *feed).then_some(url)
+}
+
+fn same_path(a: &Url, b: &Url) -> bool {
+    let (a, b) = (a.path(), b.path());
+    a == b || a.strip_suffix('/') == Some(b) || b.strip_suffix('/') == Some(a)
+}
+
+/// Whether a link is only the address of the feed itself, which may hold a token, in any spelling
+/// that the feed can have had before: see `other_spelling`. The login and the fragment do not matter.
+pub(crate) fn is_spelling_of(link: &Url, feed: &Url) -> bool {
+    let is_web = |url: &Url| ["http", "https"].contains(&url.scheme()) && url.port().is_none();
+    let same_server = link.host() == feed.host()
+        && link.port() == feed.port()
+        && (link.scheme() == feed.scheme() || (is_web(link) && is_web(feed)));
+    same_server && same_path(link, feed) && link.query() == feed.query()
 }
 
 fn is_followed(tx: &Transaction, feed: Uuid) -> rusqlite::Result<bool> {

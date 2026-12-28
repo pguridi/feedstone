@@ -283,6 +283,63 @@ fn two_addresses_of_one_feed_become_one() {
     assert_eq!(t.store.saved(None).unwrap().items[0].id, article);
 }
 
+const PRIVATE: &str = "https://a.example/feed?token=secret";
+
+/// A feed may go on to write the address that it had before.
+#[test]
+fn no_link_of_an_article_is_an_old_address_of_its_feed() {
+    let t = TestStore::new();
+    let feed = add(&t, "http://me:pass@a.example/feed/?token=secret");
+    assert_eq!(settle(&t, feed, PRIVATE), feed);
+    let link_of = |link: &str| {
+        let mut entry = item(feed, link);
+        entry.link = Some(url(link));
+        t.store
+            .save_items(vec![entry], Some(&url(PRIVATE)))
+            .unwrap();
+        let sql = "SELECT link FROM item WHERE item_key = ?1";
+        let found = t
+            .sql()
+            .query_row(sql, [link], |row| row.get::<_, Option<String>>(0));
+        found.unwrap()
+    };
+    for own in [
+        PRIVATE,
+        "http://a.example/feed?token=secret",
+        "http://a.example/feed/?token=secret",
+        "https://a.example/feed/?token=secret#top",
+        "http://a.example:80/feed?token=secret",
+    ] {
+        assert_eq!(link_of(own), None, "{own}");
+    }
+    for other in [
+        "https://a.example/feed?token=other",
+        "https://a.example/feed/1?token=secret",
+        "https://b.example/feed?token=secret",
+        "http://a.example:8080/feed?token=secret",
+    ] {
+        assert_eq!(link_of(other).as_deref(), Some(other));
+    }
+}
+
+#[test]
+fn neither_the_site_nor_the_comments_are_an_old_address_of_a_feed() {
+    for (old, is_own) in [
+        ("http://a.example/feed?token=secret", true),
+        ("https://a.example/feed/?token=secret", true),
+        ("https://a.example/about", false),
+    ] {
+        let item = format!("<item><title>T</title><comments>{old}</comments></item>");
+        let feed = parsed(
+            PRIVATE,
+            &format!("<title>Pier</title><link>{old}</link>{item}"),
+        );
+        let expected = (!is_own).then(|| url(old));
+        assert_eq!(feed.site, expected, "{old}");
+        assert_eq!(feed.items[0].discussion, expected, "{old}");
+    }
+}
+
 #[test]
 fn the_feed_that_stays_keeps_its_name() {
     let t = TestStore::new();
@@ -1499,10 +1556,16 @@ fn hostile_lists(inside: impl Fn(usize) -> String) -> ParsedFeed {
         format!("<item>{inside}<description><![CDATA[{n}{list}]]></description></item>")
     });
     let items: String = items.collect();
+    let channel = format!("<title>Pier</title>{items}");
+    parsed("https://a.example/feed", &channel)
+}
+
+/// An RSS feed that came from this address.
+fn parsed(address: &str, channel: &str) -> ParsedFeed {
     let answer = Response {
-        final_url: url("https://a.example/feed"),
+        final_url: url(address),
         status: 200,
-        body: format!("<rss version='2.0'><channel><title>Pier</title>{items}</channel></rss>"),
+        body: format!("<rss version='2.0'><channel>{channel}</channel></rss>"),
         content_type: None,
         etag: None,
         last_modified: None,

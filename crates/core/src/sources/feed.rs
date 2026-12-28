@@ -17,12 +17,12 @@ use crate::blocks::{Block, fit, plain_text};
 use crate::extract::convert::convert_html;
 use crate::extract::date::read_date;
 use crate::extract::metadata::{
-    ArticleDate, FeedValues, feed_link, feed_metadata, is_address_of, start_of, without_login,
-    without_tracking,
+    ArticleDate, FeedValues, feed_link, feed_metadata, start_of, without_login, without_tracking,
 };
 use crate::extract::words::count_words;
 use crate::fetch::{Request, Response, is_web};
 use crate::hash::fnv1a;
+use crate::store::is_spelling_of;
 
 const MAX_BYTES: usize = 10_000_000;
 /// Longest address that relative links in content are resolved against, in bytes. Every such link
@@ -135,7 +135,7 @@ impl Source for FeedSource {
         Ok(ParsedFeed {
             items,
             // Some feeds give their own address as the site's.
-            site: main_link(&feed.links, url).filter(|site| !is_address_of(site, url)),
+            site: main_link(&feed.links, url).filter(|site| !is_spelling_of(site, url)),
             title: channel.title,
             no_pages: feed.generator.as_ref().is_some_and(|generator| {
                 let name = generator.content.trim();
@@ -243,7 +243,7 @@ impl Channel<'_> {
         let discussion = links
             .find(|link| link.target == Some(LinkTarget::Comments))
             .and_then(|link| feed_link(self.url, &link.href))
-            .filter(|link| !is_address_of(link, self.url));
+            .filter(|link| !is_spelling_of(link, self.url));
         let raw_tags: Vec<_> = entry.categories.into_iter().map(|tag| tag.term).collect();
         if drop_repeats(&mut blocks, &metadata, link.as_ref(), &raw_tags) {
             metadata.word_count = count_words(&plain_text(&blocks));
