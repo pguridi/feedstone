@@ -140,6 +140,9 @@
       "original": "Abrir página original",
       "show_more": "Mostrar más en Prioridad",
       "refresh": "Buscar artículos nuevos",
+      "play_pause": "Reproducir o pausar",
+      "skip_back": "Retroceder 15 segundos",
+      "skip_forward": "Avanzar 30 segundos",
       "home": "Ir a Inicio",
       "saved": "Ir a Guardados",
       "search": "Buscar",
@@ -236,6 +239,37 @@
         "sans": "San Francisco",
         "mono": "Mono"
       }
+    }
+  },
+  "player": {
+    "title": "Reproductor",
+    "play": "Reproducir",
+    "pause": "Pausar",
+    "continue": "Continuar desde {{time}}",
+    "in_text": "Audio en el texto",
+    "in_text_number": "Audio {{number}} en el texto",
+    "audio_number": "Audio {{number}}",
+    "which": "{{label}}, {{sound}}",
+    "position": "Posición",
+    "speed": "Velocidad",
+    "speed_now": "Velocidad: {{speed}}×",
+    "times": "{{speed}}×",
+    "close": "Cerrar el reproductor",
+    "loading": "Cargando",
+    "error": {
+      "no_ranges": "El sitio no envía partes de un archivo, así que esto no se puede reproducir aquí.",
+      "not_media": "Este no es un archivo de audio o video que feedstone pueda reproducir.",
+      "too_large": "Este archivo es demasiado grande para reproducirlo aquí.",
+      "too_soon": "Ya se cargó mucho de este archivo. Más tarde volverá a funcionar.",
+      "not_found": "El archivo ya no está en su dirección.",
+      "network": "No se pudo contactar con el sitio. Revisa tu conexión a internet.",
+      "timeout": "El sitio tardó demasiado en responder.",
+      "refused": "El sitio no permite que feedstone reproduzca esto.",
+      "server": "El sitio tiene un problema propio. Reintenta más tarde.",
+      "blocked_address": "Esto lleva a una red privada, así que feedstone no lo reproduce.",
+      "storage": "No se pudieron leer tus artículos en esta computadora.",
+      "changed": "El archivo cambia una y otra vez en el sitio. Reintenta más tarde.",
+      "unknown": "No se pudo reproducir."
     }
   },
   "feeds": {

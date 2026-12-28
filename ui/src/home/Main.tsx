@@ -1,4 +1,4 @@
-import { createElement, memo, useState } from "react";
+import { createElement, memo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Interval, ListId } from "@/api";
 import { Toaster } from "@/components/ui/sonner";
@@ -14,6 +14,9 @@ import type { TreeSource } from "../folders/Tree";
 import { useTree } from "../folders/useTree";
 import { useShortcuts } from "../keyboard/useShortcuts";
 import { layoutFor } from "../layouts";
+import { PlayerContext } from "../player/context";
+import { PlayerBar } from "../player/PlayerBar";
+import { usePlayer } from "../player/usePlayer";
 import { Reader } from "../reader/Reader";
 import { useSearch } from "../search/useSearch";
 import { SettingsScreen } from "../settings/SettingsScreen";
@@ -68,7 +71,24 @@ export const Main = memo(function Main({ layout, interval, closedFolders, onClos
   };
   const checkTotal = useCheckTotal(unread?.unchecked);
   const list = useListData({ ...articles, reload }, search, typeof screen === "object" ? nameNow(screen) : null, feeds, inFolders, checkTotal);
-  const { commands, offerUndo, orSay, markAllDone } = useHomeCommands(articles, selection, screen, setScreen, reload);
+  const { player, track } = usePlayer();
+  const { commands, offerUndo, orSay, markAllDone, openOriginal } =
+    useHomeCommands(articles, selection, screen, setScreen, reload, track && player);
+  /** The other screens have no reader. They keep Home ready, so it is there. */
+  const openPlaying = () => {
+    if (!track) return;
+    if (!view) setScreen("home");
+    selection.openCard(track.card);
+  };
+  const sidebar = useRef<HTMLElement>(null);
+  const closePlayer = () => {
+    // The name of the screen, or the first one when the open folder or feed is not shown there. A list
+    // or an article then takes the focus from it.
+    const names = sidebar.current!;
+    (names.querySelector<HTMLElement>("[aria-current=page]") ?? names.querySelector("button")!).focus();
+    if (view) selection.refocus();
+    player.close();
+  };
   const adding = useAddFeed(() => void reload());
   /** Feeds were added. Who still sees the form for the first ones goes to their articles. */
   const onAdded = (isLeaving: boolean) => {
@@ -93,28 +113,46 @@ export const Main = memo(function Main({ layout, interval, closedFolders, onClos
 
   return (
     <UnreadContext value={unread}>
-      <div className="flex h-screen overflow-hidden">
-        <Sidebar screen={screen} commands={commands} tree={source} onOpenMenu={openMenu} />
-        <main className="flex min-w-0 flex-1">
-          {needsFeeds ? (
-            <StartScreen adding={adding} moving={moving} starting={starting} />
-          ) : view ? (
-            createElement(layoutFor(layout), { list, selection, commands, Reader })
-          ) : screen === "feeds" ? (
-            <FeedsScreen
-              tree={source}
-              adding={adding}
-              moving={moving}
-              starting={starting}
-              checkTotal={checkTotal}
-            />
-          ) : (
-            <SettingsScreen />
-          )}
-        </main>
-        <CommandMenu commands={commands} open={isMenuOpen} onOpenChange={setMenuOpen} />
-        <Toaster />
-      </div>
+      <PlayerContext value={player}>
+        <div className="flex h-screen overflow-hidden">
+          <Sidebar ref={sidebar} screen={screen} commands={commands} tree={source} onOpenMenu={openMenu} />
+          <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto]">
+            <main className="col-start-1 row-start-1 flex min-h-0 min-w-0">
+              {needsFeeds ? (
+                <StartScreen adding={adding} moving={moving} starting={starting} />
+              ) : view ? (
+                createElement(layoutFor(layout), { list, selection, commands, Reader })
+              ) : screen === "feeds" ? (
+                <FeedsScreen
+                  tree={source}
+                  adding={adding}
+                  moving={moving}
+                  starting={starting}
+                  checkTotal={checkTotal}
+                />
+              ) : (
+                <SettingsScreen />
+              )}
+            </main>
+            {track && (
+              <PlayerBar
+                player={player}
+                track={track}
+                commands={commands}
+                onOpen={openPlaying}
+                onClose={closePlayer}
+                onOpenOriginal={() => openOriginal(track.articleId)}
+              />
+            )}
+            {/* The messages stand over `main`, where `contain` keeps them, so that they do not cover the player.
+                They come after it, because Tab goes back from a message to where it came from. */}
+            <div className="pointer-events-none z-60 col-start-1 row-start-1 contain-layout [&_[data-sonner-toast]]:pointer-events-auto">
+              <Toaster />
+            </div>
+          </div>
+          <CommandMenu commands={commands} open={isMenuOpen} onOpenChange={setMenuOpen} />
+        </div>
+      </PlayerContext>
     </UnreadContext>
   );
 });
