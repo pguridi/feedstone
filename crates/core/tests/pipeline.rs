@@ -1314,6 +1314,7 @@ fn large_item(feed: Uuid, key: &str, size: usize) -> NewItem {
         lacks_pictures: false,
         discussion: None,
         points: None,
+        audio: None,
         origin: None,
     }
 }

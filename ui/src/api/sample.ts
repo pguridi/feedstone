@@ -4,7 +4,7 @@ import type {
 import { type SampleArticle, sampleArticles, sampleFeed, sampleFeeds, walk } from "./sample-articles";
 import { createSampleFolders } from "./sample-folders";
 import { isErrorCode } from "./errors";
-import { readerLimits } from "./types";
+import { readerLimits, speedLimits } from "./types";
 
 const PAGE = 100;
 const PICKS = 10;
@@ -49,23 +49,30 @@ function matches(article: SampleArticle, query: string) {
   return words.length > 0 && words.every((word) => text.includes(word));
 }
 
+/** No sample can be played, so any hash is as good. */
+const sampleHash = (position: number) => position.toString(16).padStart(8, "0");
+
 /** The addresses and number of words in an article, which Rust works out in the real app. */
 function describe(blocks: Block[]) {
   const links = new Set<string>();
   const images = new Set<string>();
+  const media: string[] = [];
   let wordCount = 0;
   walk(blocks, (object) => {
-    const { Text, Link, Image } = object as {
+    const { Text, Link, Image, Audio, File } = object as {
       Text?: string;
       Link?: { url: string; text?: unknown };
       Image?: { src: string };
+      Audio?: unknown;
+      File?: unknown;
     };
     if (Text) wordCount += Text.split(/\s+/).filter(Boolean).length;
     // A video can also be a `Link`, but without text: it opens the original page.
     if (Link?.text) links.add(Link.url);
     if (Image) images.add(Image.src);
+    if (Audio || File) media.push(sampleHash(media.length));
   });
-  return { links: [...links], images: [...images], wordCount };
+  return { links: [...links], images: [...images], media, wordCount };
 }
 
 /**
@@ -86,7 +93,7 @@ export function createSampleApi(
   const feeds = sampleFeeds.map((feed) => ({ ...feed }));
   const removed = new Set<string>();
   const items = articles
-    .map((article) => ({ ...article, read: false, saved: false, done: false }))
+    .map((article) => ({ ...article, read: false, saved: false, done: false, position: 0 }))
     .sort((a, b) => b.date.localeCompare(a.date));
   type Item = (typeof items)[number];
   const folders = createSampleFolders();
@@ -103,7 +110,10 @@ export function createSampleApi(
     reading: [],
     interval: "automatic",
     closed_folders: [],
+    keep_running: true,
+    playback_speed: 1,
   };
+  let opensAtLogin = false;
 
   const feedOf = (item: Item) => feeds.find((feed) => feed.id === item.feed)!;
   const copies = (item: Item) => (item.also ? [item, item.also] : [item]);
@@ -233,6 +243,7 @@ export function createSampleApi(
         pageError: item.without?.pageError ?? null,
         missing: item.without?.missing ?? null,
         sources: sourcesOf(item),
+        episode: item.episode ? { hash: sampleHash(0), seconds: item.episode.seconds, position: item.position } : null,
         ...describe(blocks),
       };
     },
@@ -359,6 +370,7 @@ export function createSampleApi(
           width: clamp(reader.width, readerLimits.width),
           spacing: clamp(reader.spacing, readerLimits.spacing),
         },
+        playback_speed: clamp(next.playback_speed, speedLimits),
       });
       return structuredClone(settings);
     },
@@ -370,8 +382,14 @@ export function createSampleApi(
     updateInfo: async () => updateInfo,
     checkForUpdates: async () => updateInfo,
     restartToUpdate: () => Promise.reject("unavailable"),
+    savePosition: (articleId, seconds) => change(items, articleId, { position: Math.floor(seconds) }),
+    mediaProblem: async () => null,
+    setPlaying: async () => {},
+    launchAtLogin: async () => opensAtLogin,
+    setLaunchAtLogin: async (on) => (opensAtLogin = on),
     onUpdateChanged: () => () => {},
     onCheckUpdatesChosen: () => () => {},
+    onPauseChosen: () => () => {},
   };
 }
 

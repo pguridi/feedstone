@@ -1106,6 +1106,241 @@ fn unsafe_links_are_dropped() {
     }
 }
 
+/// The address of an episode and how long it is.
+fn audio(item: ParsedItem) -> Option<(String, Option<u32>)> {
+    let audio = item.audio?;
+    Some((audio.url.into(), audio.seconds))
+}
+
+/// An episode in an Atom entry.
+fn atom_audio(attributes: &str) -> Option<(String, Option<u32>)> {
+    let link = format!(r#"<link rel="enclosure" {attributes}/>"#);
+    audio(only(&atom(&format!("<entry><id>1</id>{link}</entry>"))))
+}
+
+fn json_audio(attachment: &str) -> Option<(String, Option<u32>)> {
+    let item = format!(r#"{{"id": "1", "attachments": [{attachment}]}}"#);
+    audio(only(&json(&item)))
+}
+
+const EPISODE: &str = "https://a.example/1?token=x";
+
+#[test]
+fn an_enclosure_becomes_the_audio_of_an_item() {
+    let enclosure = format!(r#"<enclosure url="{EPISODE}" type="audio/mpeg" length="9"/>"#);
+    let time = "<itunes:duration>1:02:03</itunes:duration>";
+    let found = Some((EPISODE.to_string(), Some(3_723)));
+    assert_eq!(audio(rss_item(&format!("{enclosure}{time}"))), found);
+    // Its prefix may be known only there. The title is still that of the item.
+    let own =
+        r#"<p:duration xmlns:p="http://www.itunes.com/dtds/podcast-1.0.dtd">62:03</p:duration>"#;
+    for title in ["", "<title>One</title>"] {
+        let item = rss_item(&format!("{title}{enclosure}{own}"));
+        assert_eq!(item.metadata.title.is_some(), !title.is_empty());
+        assert_ne!(item.metadata.title, text("-"));
+        assert_eq!(audio(item), found);
+    }
+    // Beside a picture and files of Media RSS, which `feed-rs` puts together in other ways.
+    for other in [
+        r#"<media:thumbnail url="https://a.example/a.png"/>"#,
+        r#"<media:content url="https://a.example/a.png" type="image/png"/>"#,
+        "<itunes:episode>3</itunes:episode>",
+    ] {
+        let item = rss_item(&format!("{other}{time}{enclosure}"));
+        assert_eq!(audio(item), found, "{other}");
+    }
+    let media = format!(r#"<media:content url="{EPISODE}" type="audio/mpeg" duration="3723"/>"#);
+    assert_eq!(audio(rss_item(&media)), found);
+
+    let unknown = Some((EPISODE.to_string(), None));
+    assert_eq!(audio(rss_item(&enclosure)), unknown);
+    let link = format!(r#"href="{EPISODE}" type="audio/mpeg""#);
+    assert_eq!(atom_audio(&link), unknown);
+    let file = format!(r#""url": "{EPISODE}", "mime_type": "audio/mpeg""#);
+    assert_eq!(json_audio(&format!("{{{file}}}")), unknown);
+    let timed = json_audio(&format!(r#"{{{file}, "duration_in_seconds": 3723.4}}"#));
+    assert_eq!(timed, found);
+
+    let relative = r#"<enclosure url="/1.mp3" type="audio/mpeg"/>"#;
+    let at_home = Some(("https://site.example/1.mp3".to_string(), None));
+    assert_eq!(audio(rss_item(relative)), at_home);
+    assert_eq!(atom_audio(r#"href="/1.mp3""#), at_home);
+    assert_eq!(json_audio(r#"{"url": "/1.mp3"}"#), at_home);
+}
+
+#[test]
+fn only_audio_is_taken() {
+    let taken = |files: &[(&str, &str)]| {
+        let written = |start: &str| -> String {
+            let elements = files.iter().map(|(link, kind)| match *kind {
+                "" => format!(r#"<{start}="{link}"/>"#),
+                kind => format!(r#"<{start}="{link}" type="{kind}"/>"#),
+            });
+            elements.collect()
+        };
+        let of_rss = audio(rss_item(&written("enclosure url"))).map(|audio| audio.0);
+        let links = written(r#"link rel="enclosure" href"#);
+        let of_atom = audio(only(&atom(&format!("<entry><id>1</id>{links}</entry>"))));
+        assert_eq!(of_rss, of_atom.map(|audio| audio.0), "{files:?}");
+        let files = files
+            .iter()
+            .map(|(link, kind)| serde_json::json!({ "url": link, "mime_type": kind }).to_string());
+        let files = files.collect::<Vec<_>>().join(",");
+        assert_eq!(of_rss, json_audio(&files).map(|audio| audio.0), "{files}");
+        of_rss
+    };
+    let (one, two) = ("https://a.example/one", "https://a.example/two");
+    let (named, picture) = ("https://a.example/a.MP3?x=1", "https://a.example/a.png");
+    let long: &str = &format!("https://a.example/{}", "a".repeat(8_192));
+    for (files, expected) in [
+        (vec![(long, "audio/mpeg"), (two, "audio/mpeg")], Some(two)),
+        (vec![(one, "audio/mpeg"), (two, "audio/mpeg")], Some(one)),
+        (
+            vec![(picture, "image/png"), (two, "Audio/x-m4a")],
+            Some(two),
+        ),
+        // One that says what it is counts before one that only looks like it.
+        (vec![(named, ""), (two, "audio/mpeg")], Some(two)),
+        (vec![(one, ""), (named, "")], Some(named)),
+        (vec![(named, "application/octet-stream")], Some(named)),
+        (vec![(named, "nonsense")], Some(named)),
+        (vec![(one, ""), (picture, "")], None),
+        (vec![(named, "image/png")], None),
+        (vec![(named, "application/pdf")], None),
+        (vec![(named, "video/mp4")], None),
+        (vec![(named, "text/html")], None),
+        (vec![("file:///etc/a.mp3", "audio/mpeg")], None),
+        (vec![("data:audio/mpeg,x", "audio/mpeg")], None),
+        (vec![("javascript:a.mp3", "audio/mpeg")], None),
+        (
+            vec![("file:///a.mp3", "audio/mpeg"), (two, "audio/mpeg")],
+            Some(two),
+        ),
+        // The feed itself, whose address may be a secret.
+        (vec![(FEED, "audio/mpeg")], None),
+        (vec![], None),
+    ] {
+        assert_eq!(taken(&files).as_deref(), expected, "{files:?}");
+    }
+    for ending in ["mp3", "m4a", "aac", "ogg", "opus", "wav", "flac"] {
+        let link = format!("https://a.example/a.{ending}");
+        assert_eq!(taken(&[(&link, "")]), Some(link.clone()));
+    }
+    for name in ["mp3", "a.mp3.exe", "a.mp4", "a.mp3/", "?a.mp3", "#a.mp3"] {
+        let link = format!("https://a.example/{name}");
+        assert_eq!(taken(&[(&link, "")]), None, "{name}");
+    }
+    let login = r#"<enclosure url="https://ana:secret@a.example/1.mp3" type="audio/mpeg"/>"#;
+    let without = Some(("https://a.example/1.mp3".to_string(), None));
+    assert_eq!(audio(rss_item(login)), without);
+    // Nothing that it could be relative to.
+    let lost = r#"<enclosure xml:base="data:,x" url="1.mp3" type="audio/mpeg"/>"#;
+    assert_eq!(audio(rss_item(lost)), None);
+    // A page among the files of a JSON Feed is not the article.
+    let page =
+        r#"{"id": "1", "attachments": [{"url": "https://a.example/", "mime_type": "text/html"}]}"#;
+    assert_eq!(only(&json(page)).link, None);
+    // The usual links of an entry are no files.
+    let item = only(&atom(
+        r#"<entry><id>1</id><link href="https://a.example/a.mp3"/></entry>"#,
+    ));
+    assert_eq!(audio(item), None);
+}
+
+#[test]
+fn a_false_duration_is_dropped() {
+    let week = 7 * 24 * 3_600;
+    for (written, expected) in [
+        ("3723", Some(3_723)),
+        (" 62:03 ", Some(3_723)),
+        ("01:02:03.9", Some(3_723)),
+        ("59.5", Some(59)),
+        ("<![CDATA[1:02:03]]>", Some(3_723)),
+        ("168:00:00", Some(week)),
+        ("168:00:01", None),
+        ("604801", None),
+        ("99999999999999999999999", None),
+        ("99999999999999999999999:00:00", None),
+        ("0", None),
+        ("-5", None),
+        ("-1:02:03", None),
+        ("&#45;5", None),
+        ("", None),
+        ("NaN", None),
+        ("inf", None),
+        ("1e3", None),
+        ("about 12 minutes", None),
+        ("1:2:3", None),
+        ("1:02:03:04", None),
+        ("12:34.5", None),
+        (":30", None),
+        ("5<b>9</b>", None),
+    ] {
+        let item = rss_item(&format!(
+            r#"<enclosure url="{EPISODE}" type="audio/mpeg"/>
+            <itunes:duration>{written}</itunes:duration>"#
+        ));
+        let expected = Some((EPISODE.to_string(), expected));
+        assert_eq!(audio(item), expected, "{written}");
+    }
+    for (written, expected) in [
+        ("604800", Some(week)),
+        ("604801", None),
+        ("-5", None),
+        ("1e300", None),
+        ("0", None),
+        (r#""NaN""#, None),
+        (r#""long""#, None),
+        ("[5]", None),
+        ("null", None),
+    ] {
+        let file = format!(
+            r#"{{"url": "{EPISODE}", "mime_type": "audio/mpeg", "duration_in_seconds": {written}}}"#
+        );
+        let expected = Some((EPISODE.to_string(), expected));
+        assert_eq!(json_audio(&file), expected, "{written}");
+    }
+    let media = |duration: &str| {
+        let kind = r#"type="audio/mpeg""#;
+        audio(rss_item(&format!(
+            r#"<media:content url="{EPISODE}" {kind} duration="{duration}"/>"#
+        )))
+    };
+    for duration in ["604801", "-5", "x", "18446744073709551615"] {
+        assert_eq!(media(duration), Some((EPISODE.to_string(), None)));
+    }
+}
+
+#[test]
+fn thousands_of_files_do_not_make_a_feed_slow() {
+    let file = r#"<enclosure url="https://a.example/a.png" type="image/png"/>"#.repeat(200);
+    let last = format!(r#"<enclosure url="{EPISODE}" type="audio/mpeg"/>"#);
+    let items = format!("<item>{file}{last}</item>").repeat(500);
+    let feed = quickly(|| parse(&rss(&items))).unwrap();
+    assert_eq!(feed.items.len(), 500);
+    // Beyond the first hundred nothing is read.
+    assert!(feed.items.iter().all(|item| item.audio.is_none()));
+    let file = r#"{"url": "https://a.example/a.png", "mime_type": "image/png"},"#.repeat(200);
+    let last = format!(r#"{{"url": "{EPISODE}", "mime_type": "audio/mpeg"}}"#);
+    let items = vec![format!(r#"{{"attachments": [{file}{last}]}}"#); 500].join(",");
+    let feed = quickly(|| parse(&json(&items))).unwrap();
+    assert_eq!(feed.items.len(), 500);
+    assert!(feed.items.iter().all(|item| item.audio.is_none()));
+}
+
+#[test]
+fn the_address_of_an_episode_is_in_no_log() {
+    let item = rss_item(&format!(
+        r#"<enclosure url="{EPISODE}" type="audio/mpeg"/>"#
+    ));
+    assert_eq!(item.audio.as_ref().unwrap().url, url(EPISODE));
+    let shown = format!("{item:?}");
+    assert!(
+        shown.contains("Audio") && !shown.contains("token"),
+        "{shown}"
+    );
+}
+
 #[test]
 fn scripts_never_reach_blocks() {
     let script = "<p>Before</p><script>alert(1)</script><img src=x onerror=alert(2)>";

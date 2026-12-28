@@ -127,6 +127,11 @@ pub fn build_as<R: Runtime>(
             commands::undo_done_all,
             commands::rename_feed,
             commands::unread,
+            commands::save_position,
+            commands::media_problem,
+            commands::set_playing,
+            commands::launch_at_login,
+            commands::set_launch_at_login,
         ])
         .build(context)
 }

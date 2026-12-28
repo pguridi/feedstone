@@ -372,3 +372,52 @@ fn a_failure_is_told_only_while_the_page_is_needed() {
     assert!(has(&look_again(&setup, &article), "spiral"));
     assert_eq!(setup.hits("/post"), 2);
 }
+
+/// An item with an episode at this address.
+fn episode(address: &str) -> String {
+    let enclosure = format!(r#"<enclosure url="{address}" type="audio/mpeg"/></item>"#);
+    item("Light", "", "The notes.").replace("</item>", &enclosure)
+}
+
+/// The address may hold the token of somebody who pays, so not even the UI sees it.
+#[test]
+fn the_ui_never_gets_the_address_of_an_episode() {
+    let setup = Setup::new();
+    let address = "https://cdn.example/1.mp3?token=secret";
+    setup.add("/feed", &rss("Pier", &episode(address)));
+    let article = setup.article("Light");
+    let shown = open(&setup, &article);
+    let hash = shown["episode"]["hash"].as_str().unwrap();
+    assert_eq!(hash.len(), 8);
+    let expected = json!({ "hash": hash, "seconds": null, "position": 0 });
+    assert_eq!(shown["episode"], expected);
+    assert!(!shown.to_string().contains("cdn.example"), "{shown}");
+    assert!(!shown.to_string().contains("secret"), "{shown}");
+}
+
+#[test]
+fn an_episode_goes_on_where_it_was_left() {
+    let setup = Setup::new();
+    let feed = rss("Pier", &episode("https://cdn.example/1.mp3"));
+    setup.add("/feed", &feed);
+    let article = setup.article("Light");
+    let before = setup.changes();
+    // The player gives fractions, and may be wrong about an episode without an end.
+    for (seconds, kept) in [
+        (json!(754.9), 754),
+        (json!(12), 12),
+        (json!(-3.5), 0),
+        (json!(1e300), u32::MAX),
+        (json!(7), 7),
+    ] {
+        let args = json!({ "articleId": article, "seconds": seconds });
+        assert_eq!(setup.call("save_position", args), Ok(json!(null)));
+        assert_eq!(open(&setup, &article)["episode"]["position"], kept);
+    }
+    let nonsense = json!({ "articleId": article, "seconds": "x" });
+    assert!(setup.call("save_position", nonsense).is_err());
+    // It is saved every few seconds, and nothing in a list depends on it.
+    assert_eq!(setup.changes(), before);
+    let setup = setup.restart();
+    assert_eq!(open(&setup, &article)["episode"]["position"], 7);
+}

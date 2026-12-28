@@ -5,7 +5,10 @@ mod common;
 use std::fs;
 use std::time::Duration;
 
-use common::{BACK_TO_VERSION_4, TestStore, item, paragraph, sourced, url};
+use common::{
+    BACK_TO_VERSION_4, BACK_TO_VERSION_10, TestStore, episode, is_not_found, item, paragraph,
+    sourced, url,
+};
 use feedstone_core::blocks::{Block, plain_text};
 use feedstone_core::extract::convert::convert_html;
 use feedstone_core::extract::metadata::{ArticleDate, Metadata, Origin};
@@ -21,6 +24,12 @@ use uuid::Uuid;
 impl TestStore {
     fn article(&self, id: Uuid) -> Article {
         self.store.article(id).unwrap().unwrap()
+    }
+
+    /// How much new content is counted, in bytes.
+    fn counted(&self) -> i64 {
+        let sql = "SELECT coalesce(sum(bytes), 0) FROM recent_content";
+        self.sql().query_row(sql, [], |row| row.get(0)).unwrap()
     }
 
     /// Saves the page of an article, as when it is opened.
@@ -1421,12 +1430,6 @@ fn the_limit_of_a_feed_counts_all_that_is_stored() {
         let sql = "PRAGMA wal_checkpoint(TRUNCATE)";
         t.sql().query_row(sql, [], |_| Ok(())).unwrap();
     };
-    let counted = || {
-        let sql = "SELECT coalesce(sum(bytes), 0) FROM recent_content";
-        t.sql()
-            .query_row(sql, [], |row| row.get::<_, i64>(0))
-            .unwrap()
-    };
     let long = |n: usize, length: usize| format!("{n} {}", "x".repeat(length));
     let entry = |n: usize| {
         let mut entry = item(feed, "a");
@@ -1446,7 +1449,7 @@ fn the_limit_of_a_feed_counts_all_that_is_stored() {
     }
     checkpoint();
     let grown = size() - before;
-    let first = counted();
+    let first = t.counted();
     assert!(first as u64 > grown * 2 / 3, "{first} of {grown}");
 
     // An ID that changes at each refresh stores one more key and link each time.
@@ -1460,7 +1463,7 @@ fn the_limit_of_a_feed_counts_all_that_is_stored() {
             Ok(Saved::Unchanged(_))
         ));
     }
-    assert!(counted() > first + 5 * 2_000);
+    assert!(t.counted() > first + 5 * 2_000);
 }
 
 /// Without them nothing shows that it is the same story, except that nothing changed.
@@ -1826,4 +1829,159 @@ fn nothing_is_written_while_the_store_is_held() {
     assert!(saved.recv_timeout(Duration::from_millis(200)).is_err());
     drop(held);
     assert_eq!(saved.recv_timeout(Duration::from_secs(10)), Ok(true));
+}
+
+// Episodes
+
+const EPISODE: &str = "https://cdn.example/1.mp3?token=a";
+
+#[test]
+fn audio_reaches_an_entry_that_did_not_change() {
+    let t = TestStore::new();
+    let feed = t.feed("show");
+    let with = |audio| NewItem {
+        audio,
+        ..item(feed, "one")
+    };
+    let id = t.created(with(None));
+    let audio = || t.article(id).audio;
+    assert_eq!(audio(), None);
+    t.store.mark_read(id).unwrap();
+    t.store.set_done(id, true).unwrap();
+    let before = t.store.latest(10).unwrap();
+    for (link, seconds) in [
+        (EPISODE, 60),
+        ("https://cdn.example/1.mp3?token=b", 60),
+        ("https://cdn.example/1.mp3?token=b", 61),
+    ] {
+        let new = episode(link, seconds);
+        let saved = t.store.save_item(with(new.clone())).unwrap();
+        assert_eq!(saved, Saved::Unchanged(id));
+        assert_eq!(audio(), new);
+        assert_eq!(t.store.latest(10).unwrap(), before, "it is no news");
+    }
+    assert_eq!(t.reopened().article(id).unwrap().unwrap().audio, audio());
+}
+
+#[test]
+fn an_entry_that_loses_its_enclosure_loses_its_audio() {
+    let t = TestStore::new();
+    let feed = t.feed("show");
+    let with = |audio| NewItem {
+        audio,
+        ..item(feed, "one")
+    };
+    let id = t.created(with(episode(EPISODE, 60)));
+    let audio = || t.article(id).audio;
+    assert!(audio().is_some());
+    t.store.save_item(with(None)).unwrap();
+    assert_eq!(audio(), None);
+}
+
+/// A source gives them, and a later one may be less careful than that of feeds.
+#[test]
+fn a_false_episode_is_not_stored() {
+    let t = TestStore::new();
+    let feed = t.feed("show");
+    let start = "https://cdn.example/";
+    let long = |length: usize| format!("{start}{}", "a".repeat(length - start.len()));
+    let stored = |audio| {
+        let id = t.created(NewItem {
+            audio,
+            ..item(feed, &Uuid::now_v7().to_string())
+        });
+        t.article(id).audio
+    };
+    let longest = episode(&long(8_192), 60);
+    assert_eq!(stored(longest.clone()), longest);
+    for link in [
+        &long(8_193),
+        "file:///etc/a.mp3",
+        "data:audio/mpeg,x",
+        "https://show.example/feed",
+    ] {
+        assert_eq!(stored(episode(link, 60)), None, "{link:.40}");
+    }
+    let login = episode("https://ana:secret@cdn.example/1.mp3", 60);
+    assert_eq!(stored(login), episode("https://cdn.example/1.mp3", 60));
+}
+
+#[test]
+fn a_damaged_episode_does_not_hide_its_article() {
+    let t = TestStore::new();
+    let id = t.created(NewItem {
+        audio: episode(EPISODE, 60),
+        ..item(t.feed("show"), "one")
+    });
+    let audio = || t.article(id).audio;
+    t.change("UPDATE item SET audio_seconds = -1");
+    assert_eq!(audio().unwrap().seconds, None);
+    t.change("UPDATE item SET audio = 'nonsense'");
+    assert_eq!(audio(), None);
+}
+
+/// It could otherwise fill the disk with addresses that are new each time.
+#[test]
+fn the_address_of_an_episode_counts_as_content() {
+    let t = TestStore::new();
+    let feed = t.feed("show");
+    t.created(item(feed, "one"));
+    let alone = t.counted();
+    t.created(NewItem {
+        audio: episode(&format!("https://cdn.example/{}", "a".repeat(5_000)), 60),
+        ..item(feed, "two")
+    });
+    let both = t.counted();
+    assert!(both > 2 * alone + 5_000 - 100, "{alone} {both}");
+}
+
+#[test]
+fn a_position_is_kept() {
+    let t = TestStore::new();
+    let id = t.created(item(t.feed("show"), "one"));
+    assert_eq!(t.store.position(id).unwrap(), 0);
+    let before = t.store.latest(10).unwrap();
+    for seconds in [754, 12, 0, u32::MAX] {
+        t.store.set_position(id, seconds).unwrap();
+        assert_eq!(t.store.position(id).unwrap(), seconds);
+    }
+    assert_eq!(t.reopened().position(id).unwrap(), u32::MAX);
+    assert_eq!(t.store.latest(10).unwrap(), before);
+    is_not_found(t.store.position(Uuid::now_v7()));
+    is_not_found(t.store.set_position(Uuid::now_v7(), 5));
+    t.change("UPDATE listening SET seconds = -1");
+    assert_eq!(t.store.position(id).unwrap(), 0, "damaged");
+}
+
+/// The files of episodes are in the feeds that were read before, and an unchanged feed is not sent
+/// again.
+#[test]
+fn after_011_every_feed_is_read_in_full() {
+    let t = TestStore::new();
+    let feeds = ["one", "two"].map(|name| t.feed(name));
+    let state = FetchState {
+        etag: Some("e".into()),
+        last_modified: Some("yesterday".into()),
+        next_at: Some(Timestamp::now()),
+        failures: 2,
+        ..FetchState::default()
+    };
+    for feed in feeds {
+        t.store.set_fetch_state(feed, &state).unwrap();
+    }
+    let state = t.store.fetch_state(feeds[0]).unwrap();
+    let id = t.created(item(feeds[0], "one"));
+    t.sql().execute_batch(BACK_TO_VERSION_10).unwrap();
+    let store = t.reopened();
+    let expected = FetchState {
+        etag: None,
+        last_modified: None,
+        ..state
+    };
+    for feed in feeds {
+        assert_eq!(store.fetch_state(feed).unwrap(), expected);
+    }
+    assert_eq!(store.article(id).unwrap().unwrap().audio, None);
+    store.set_position(id, 5).unwrap();
+    assert_eq!(store.position(id).unwrap(), 5);
 }

@@ -19,7 +19,9 @@ use super::articles::{
     ContentSource, feed_of, leads_to_page, metadata, shows_page, update_lists, versions,
 };
 use super::feeds::address;
-use super::{Id, Link, StoreError, collect_readable, home, or_missing, readable, search, states};
+use super::{
+    Id, Link, StoreError, collect_readable, home, or_missing, positions, readable, search, states,
+};
 use crate::extract::metadata::{
     Metadata, has_own_fragment, is_home, is_on_site, page_key, same_owner, same_page, story_key,
     value,
@@ -847,12 +849,14 @@ fn is_grouped(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
 /// Takes back what must not pass to a story of others. What the user saved stays saved.
 fn take_back(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
     states::reopen(tx, article)?;
+    positions::forget(tx, article)?;
     home::drop_picks(tx, article)
 }
 
 /// Moves all that the user did with an article to the one that stands for it now.
 fn hand_over(tx: &Transaction, from: Uuid, to: Uuid) -> rusqlite::Result<()> {
     states::hand_over(tx, from, to)?;
+    positions::hand_over(tx, from, to)?;
     home::move_picks(tx, from, to)
 }
 

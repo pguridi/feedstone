@@ -115,6 +115,22 @@ pub struct ArticleView {
     pub links: Vec<String>,
     /// Each distinct address once. The UI loads an image by its position here.
     pub images: Vec<String>,
+    /// The episode of a podcast. Its address stays in Rust, because it may hold a token.
+    pub episode: Option<Episode>,
+    /// The hashes of the addresses of the blocks `Audio` and `Video` with a file, in their order and
+    /// also inside other blocks. The UI plays one by its position here.
+    pub media: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct Episode {
+    /// That of its address, with 8 hex digits. It changes when the address does.
+    pub hash: String,
+    /// How long the feed says that it is.
+    pub seconds: Option<u32>,
+    /// How many seconds of it the user heard.
+    pub position: u32,
 }
 
 /// What the reader lacks without the page of the article.
@@ -283,6 +299,15 @@ pub enum ErrorCode {
     NotAllowed,
     /// The user just refused something, so nothing was asked. In a few seconds it is again.
     TooSoon,
+    /// The server does not send parts of a file, so it cannot be played here.
+    #[allow(dead_code, reason = "the command that tells it comes later")]
+    NoRanges,
+    /// The file is neither sound nor video.
+    #[allow(dead_code, reason = "the command that tells it comes later")]
+    NotMedia,
+    /// The article has another file there by now.
+    #[allow(dead_code, reason = "the command that tells it comes later")]
+    Changed,
     /// Anything else, such as a call that Tauri itself refuses.
     Unknown,
 }
@@ -425,7 +450,7 @@ mod tests {
     use feedstone_core::{
         blocks::{BlockKind, Cell, Inline, VideoRef},
         fetch::FetchError,
-        settings::{SIZE, SPACING, Settings, WIDTH},
+        settings::{SIZE, SPACING, SPEED, Settings, WIDTH},
         sources::SourceError,
     };
     use ts_rs::{Config, TS};
@@ -442,6 +467,7 @@ mod tests {
             Card::decl(&config),
             Reason::decl(&config),
             ArticleView::decl(&config),
+            Episode::decl(&config),
             Missing::decl(&config),
             ArticleSource::decl(&config),
             FeedInfo::decl(&config),
@@ -479,6 +505,8 @@ mod tests {
             "export const readerLimits = {{\n{}}} as const;\n",
             limits.concat()
         );
+        let (slowest, fastest) = SPEED;
+        file += &format!("export const speedLimits = [{slowest}, {fastest}] as const;\n");
         file
     }
 

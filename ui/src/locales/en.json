@@ -325,6 +325,9 @@
       "not_opml": "This file is not a list of feeds. Export your feeds from the other app as OPML, then choose that file.",
       "not_allowed": "This change is not possible, so everything stays as it was.",
       "too_soon": "feedstone waits a few seconds after a no before it asks again. Try again in a moment.",
+      "no_ranges": "The site does not send parts of a file, so this cannot be played here. Open it in your browser.",
+      "not_media": "This is not a file with sound or video that feedstone can play.",
+      "changed": "This changed on the site in the meantime. Open the article again.",
       "unknown": "Something unexpected went wrong. Try again, or quit feedstone and open it again."
     },
     "failing_errors": {
@@ -342,6 +345,9 @@
       "not_opml": "This file is not a list of feeds. Export your feeds from the other app as OPML, then choose that file.",
       "not_allowed": "This change is not possible, so everything stays as it was.",
       "too_soon": "feedstone waits a few seconds after a no before it asks again. Try again in a moment.",
+      "no_ranges": "The site does not send parts of a file, so this cannot be played here. Open it in your browser.",
+      "not_media": "This is not a file with sound or video that feedstone can play.",
+      "changed": "This changed on the site in the meantime. Open the article again.",
       "unknown": "The last check failed for an unexpected reason. feedstone keeps trying."
     }
   },

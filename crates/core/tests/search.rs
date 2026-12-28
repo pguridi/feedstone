@@ -1185,6 +1185,7 @@ fn the_stories_of_an_old_library_are_found_all_the_time() {
     assert_eq!(found_both_ways(&t, "giraffe zebra"), [lead]);
 
     // With groups already, and without search.
+    t.sql().execute_batch(common::BACK_TO_VERSION_10).unwrap();
     t.sql()
         .execute_batch("DROP TABLE search_index; DROP TABLE search_row; PRAGMA user_version = 9;")
         .unwrap();

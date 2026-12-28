@@ -48,6 +48,11 @@
     "allow-undo-done-all",
     "allow-rename-feed",
     "allow-unread",
+    "allow-save-position",
+    "allow-media-problem",
+    "allow-set-playing",
+    "allow-launch-at-login",
+    "allow-set-launch-at-login",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

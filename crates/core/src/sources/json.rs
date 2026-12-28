@@ -7,9 +7,13 @@ use std::marker::PhantomData;
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{Deserializer, Error, IgnoredAny, IntoDeserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 
 use super::SourceError;
 use super::trim::{MAX_AUTHORS_READ, MAX_ITEMS};
+
+/// Files read of one item, as many as of one in XML.
+const MAX_FILES: usize = 100;
 
 /// The fields of a JSON Feed that are used. Reading only these, with their types, limits the memory
 /// that a hostile feed can take. `feed_url` is not here because `feed-rs` would give it as a link
@@ -46,10 +50,38 @@ struct JsonItem {
     author: FirstOf<JsonAuthor>,
     authors: FirstOf<JsonAuthor>,
     tags: FirstOf<JsonText>,
+    #[serde(skip_serializing, deserialize_with = "files")]
+    attachments: Vec<JsonFile>,
 }
 
-/// A JSON Feed within the limits, and the names of the feed's authors, which are taken out of it.
-pub(super) fn trim_json(json: &str) -> Result<(String, Vec<String>), SourceError> {
+/// A file of an item. The type and the length are as they are written.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub(super) struct JsonFile {
+    pub url: JsonText,
+    pub mime_type: JsonText,
+    pub duration_in_seconds: JsonText,
+}
+
+/// The first files of an item. When one is no object, the item has none, and the feed stays.
+fn files<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<JsonFile>, D::Error> {
+    let written = <&RawValue>::deserialize(deserializer)?;
+    let files: FirstOf<JsonFile> = serde_json::from_str(written.get()).unwrap_or_default();
+    let mut files = files.values;
+    files.truncate(MAX_FILES);
+    Ok(files)
+}
+
+/// A JSON Feed within the limits, and what `feed-rs` would lose or mix up.
+pub(super) struct TrimmedJson {
+    pub json: String,
+    /// The names of the feed's authors.
+    pub authors: Vec<String>,
+    /// The files of each item.
+    pub files: Vec<Vec<JsonFile>>,
+}
+
+pub(super) fn trim_json(json: &str) -> Result<TrimmedJson, SourceError> {
     const VERSION: &str = "https://jsonfeed.org/version/";
     let mut feed: JsonFeed =
         serde_json::from_str(json).map_err(|_| match json.contains(VERSION) {
@@ -77,12 +109,17 @@ pub(super) fn trim_json(json: &str) -> Result<(String, Vec<String>), SourceError
     }
     let trimmed = serde_json::to_string(&feed).map_err(|_| SourceError::Malformed)?;
     let names = feed.author.values.into_iter().chain(feed.authors.values);
-    Ok((trimmed, names.filter_map(|author| author.name.0).collect()))
+    let items = feed.items.values.into_iter();
+    Ok(TrimmedJson {
+        json: trimmed,
+        authors: names.filter_map(|author| author.name.0).collect(),
+        files: items.map(|item| item.attachments).collect(),
+    })
 }
 
 /// Text, or a number as text. Anything else counts as missing.
 #[derive(Default, Serialize)]
-struct JsonText(Option<String>);
+pub(super) struct JsonText(pub Option<String>);
 
 impl<'de> Deserialize<'de> for JsonText {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {

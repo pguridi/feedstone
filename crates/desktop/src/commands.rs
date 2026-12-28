@@ -350,3 +350,40 @@ pub fn undo_done_all<R: Runtime>(app: AppHandle<R>, at: String) -> Answer<()> {
     let at = at.parse().map_err(|_| ErrorCode::NotFound)?;
     backend(&app)?.change(|store| store.undo_done_all(at))
 }
+
+/// The player gives fractions of seconds. Below none it counts as none.
+#[tauri::command(async)]
+pub fn save_position<R: Runtime>(
+    app: AppHandle<R>,
+    article_id: String,
+    seconds: f64,
+) -> Answer<()> {
+    let article = parse_id(&article_id)?;
+    Ok(backend(&app)?.store.set_position(article, seconds as u32)?)
+}
+
+/// Why an episode, sound or video does not play. Nobody looks into that yet.
+#[tauri::command(async)]
+pub fn media_problem(article_id: String, item: String, hash: String) -> Answer<Option<ErrorCode>> {
+    let _ = (article_id, item, hash);
+    Ok(None)
+}
+
+/// For the menu of the icon, which is not there yet.
+#[tauri::command(async)]
+pub fn set_playing(playing: bool) {
+    let _ = playing;
+}
+
+/// Whether the app opens when the user logs in. It cannot yet.
+#[tauri::command(async)]
+pub fn launch_at_login() -> bool {
+    false
+}
+
+/// Answers with what is true afterwards.
+#[tauri::command(async)]
+pub fn set_launch_at_login(on: bool) -> bool {
+    let _ = on;
+    false
+}

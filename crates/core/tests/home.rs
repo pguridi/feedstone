@@ -1277,6 +1277,8 @@ fn changed_settings() -> Settings {
         reading: vec![ReadingLanguage::Es],
         interval: Interval::H3,
         closed_folders: vec!["b".into(), "a".into()],
+        keep_running: false,
+        playback_speed: 1.5,
     }
 }
 
@@ -1300,6 +1302,8 @@ fn settings_have_the_form_of_the_contract() {
         "reading": ["es"],
         "interval": "h3",
         "closed_folders": ["b", "a"],
+        "keep_running": false,
+        "playback_speed": 1.5,
     });
     assert_eq!(json, expected);
 }
@@ -1364,6 +1368,55 @@ fn reader_settings_stay_within_their_limits() {
         assert_eq!(t.store.save_settings(&given).unwrap(), kept);
         assert_eq!(t.store.settings().unwrap(), kept);
     }
+}
+
+#[test]
+fn speed_stays_in_its_limits() {
+    let t = TestStore::new();
+    let with = |playback_speed| Settings {
+        playback_speed,
+        ..Settings::default()
+    };
+    for (given, kept) in [
+        (0.0, 0.5),
+        (9.0, 3.0),
+        (-1.0, 0.5),
+        (1.25, 1.25),
+        (f64::INFINITY, 3.0),
+        (f64::NAN, 1.0),
+    ] {
+        assert_eq!(t.store.save_settings(&with(given)).unwrap(), with(kept));
+        assert_eq!(t.store.settings().unwrap(), with(kept));
+    }
+    // From before there was any, damaged, and from a UI that does not send them.
+    for (stored, speed, keeps_running) in [
+        (r#"{"theme": "dark"}"#, 1.0, true),
+        (
+            r#"{"theme": "dark", "playback_speed": 0, "keep_running": false}"#,
+            0.5,
+            false,
+        ),
+        (
+            r#"{"theme": "dark", "playback_speed": "fast", "keep_running": 1}"#,
+            1.0,
+            true,
+        ),
+    ] {
+        let sql = "UPDATE setting SET value = ?1";
+        assert_eq!(t.sql().execute(sql, [stored]).unwrap(), 1);
+        let expected = Settings {
+            theme: Theme::Dark,
+            keep_running: keeps_running,
+            ..with(speed)
+        };
+        assert_eq!(t.store.settings().unwrap(), expected);
+    }
+    let mut sent = serde_json::to_value(Settings::default()).unwrap();
+    for name in ["playback_speed", "keep_running"] {
+        sent.as_object_mut().unwrap().remove(name).unwrap();
+    }
+    let read: Settings = serde_json::from_value(sent).unwrap();
+    assert_eq!(read, Settings::default());
 }
 
 #[test]

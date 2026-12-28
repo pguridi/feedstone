@@ -149,8 +149,10 @@ fn a_version_7_database_keeps_everything() {
             store.settings().unwrap(),
         )
     };
-    let before = all(&t.store);
+    let mut before = all(&t.store);
     assert_eq!(before.2.priority.len(), 9);
+    // Every feed is read in full again: see 011.
+    before.5[1].etag = None;
     let moved = from_version_7(&t);
     assert_eq!(all(&moved.store), before);
 

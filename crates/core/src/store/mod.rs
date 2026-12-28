@@ -12,6 +12,7 @@ mod lists;
 mod merge;
 mod migrations;
 mod position;
+mod positions;
 mod schedule;
 mod search;
 mod settings;

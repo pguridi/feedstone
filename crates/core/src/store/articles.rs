@@ -32,6 +32,7 @@ use crate::extract::tags::{PublisherTag, clean_tags};
 use crate::extract::words::count_words;
 use crate::hash::fnv1a;
 use crate::home::Reason;
+use crate::sources::Audio;
 
 /// The longest name that an article without a title gets from its text.
 const MAX_OPENING: usize = 200;
@@ -68,6 +69,8 @@ pub struct NewItem {
     pub discussion: Option<Url>,
     /// What readers gave it there. `None` when it is not known now: the last ones stay.
     pub points: Option<u32>,
+    /// The episode. Its address goes no further than `Article`, because it may hold a secret.
+    pub audio: Option<Audio>,
     /// The site that answered with the feed: see `site_of`.
     pub origin: Option<Url>,
 }
@@ -184,6 +187,8 @@ pub struct Article {
     pub done: bool,
     /// The feeds that have it.
     pub sources: Vec<ArticleSource>,
+    /// The episode of the entry that is shown, and never that of another one.
+    pub audio: Option<Audio>,
     /// Whether the page is there and up to date, but the feed's whole text is shown instead, though
     /// pictures or the full page were wanted.
     pub page_unused: bool,
@@ -271,6 +276,7 @@ impl Store {
         for item in &mut items {
             item.link = item.link.take().map(without_login);
             item.discussion = item.discussion.take().map(without_login);
+            item.audio = item.audio.take().and_then(Audio::checked);
             if let Some(image) = &mut item.metadata.image {
                 image.value = without_login(image.value.clone());
             }
@@ -466,13 +472,15 @@ impl Store {
         }
 
         // The link may differ even in an unchanged entry, in what `normalize_link` removes. The
-        // discussion and its points are no change of the entry.
+        // discussion, its points and the episode are no change of the entry: the address of an episode
+        // may have a new token each time.
+        let audio = item.audio.filter(|audio| !is_own(&audio.url));
         let written = tx
             .prepare_cached(
                 "INSERT INTO item (
                  id, feed_id, item_key, article_id, link, normalized_link, title_key, published,
-                 fingerprint, discussion, points
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 fingerprint, discussion, points, audio, audio_seconds
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
              ON CONFLICT (id) DO UPDATE SET
                  link = excluded.link,
                  normalized_link = excluded.normalized_link,
@@ -480,10 +488,14 @@ impl Store {
                  published = excluded.published,
                  fingerprint = excluded.fingerprint,
                  discussion = excluded.discussion,
-                 points = ifnull(excluded.points, points)
+                 points = ifnull(excluded.points, points),
+                 audio = excluded.audio,
+                 audio_seconds = excluded.audio_seconds
              WHERE fingerprint <> excluded.fingerprint OR link IS NOT excluded.link
                  OR discussion IS NOT excluded.discussion
-                 OR points IS NOT ifnull(excluded.points, points)",
+                 OR points IS NOT ifnull(excluded.points, points)
+                 OR audio IS NOT excluded.audio
+                 OR audio_seconds IS NOT excluded.audio_seconds",
             )?
             .execute(params![
                 own_row,
@@ -499,7 +511,9 @@ impl Store {
                     .as_ref()
                     .filter(|link| !is_own(link))
                     .map(Url::as_str),
-                item.points
+                item.points,
+                audio.as_ref().map(|audio| audio.url.as_str()),
+                audio.as_ref().and_then(|audio| audio.seconds)
             ])
             .map_err(not_found)?;
         // An ID that is new at each refresh adds an item, even when nothing else changes.
@@ -722,7 +736,7 @@ fn stored_as(
 /// The newest item has the ID that the feed uses now.
 fn newest_item(conn: &Connection, article: Uuid) -> rusqlite::Result<Newest> {
     conn.prepare_cached(
-        "SELECT feed_id, item_key, link, discussion, points, url, title, name,
+        "SELECT feed_id, item_key, link, discussion, points, audio, audio_seconds, url, title, name,
              no_pages AND subscription.id IS NOT NULL AND deleted_at IS NULL AS no_pages,
              ifnull(full_page AND deleted_at IS NULL, 0) AS full_page
          FROM item
@@ -747,8 +761,11 @@ fn newest_item(conn: &Connection, article: Uuid) -> rusqlite::Result<Newest> {
             discussion: or_missing(row, "discussion")?.map(|Link(link)| link),
             points: or_missing(row, "points")?,
         };
+        let seconds = or_missing(row, "audio_seconds")?;
+        let audio = or_missing(row, "audio")?.map(|Link(url)| Audio { url, seconds });
         Ok(Newest {
             source,
+            audio,
             item_key: row.get("item_key")?,
             link: row.get::<_, Option<Link>>("link")?.map(|Link(link)| link),
             feed_title,
@@ -775,6 +792,12 @@ impl Stored {
             done,
         } = self;
         let full_page = items.iter().any(|item| item.full_page);
+        // Of a story of several feeds, a page is shown without anything of the entry that led to it:
+        // the sound could be that of a stranger under the name of a newspaper. An article that stands
+        // alone keeps it, because many podcasts have their feed on another site than their pages.
+        let audio = newest
+            .audio
+            .filter(|_| shown.how.has_feed() || items.len() == 1);
         // What another site says about the story is never all of it.
         let is_own = matches!(shown.how, Use::Own | Use::FeedAlone);
         let feed_is_excerpt = feed.is_excerpt || !is_own;
@@ -842,6 +865,7 @@ impl Stored {
             saved,
             done,
             sources: items.into_iter().map(|item| item.source).collect(),
+            audio,
             page_unused,
             no_pages,
             full_page,
@@ -854,6 +878,7 @@ impl Stored {
 #[derive(Clone)]
 struct Newest {
     source: ArticleSource,
+    audio: Option<Audio>,
     item_key: String,
     link: Option<Url>,
     feed_title: String,
@@ -1427,6 +1452,7 @@ fn count_new_content(tx: &Transaction, feed: &Id, article: Uuid) -> Result<u64, 
                     -- Also in the key of its article, and in the index of that.
                     3 * ifnull(octet_length(link), 0)
                     + ifnull(octet_length(discussion), 0)
+                    + ifnull(octet_length(audio), 0)
                     + 2 * octet_length(item_key)
                     + 2 * ifnull(octet_length(normalized_link), 0)
                     + 2 * ifnull(octet_length(title_key), 0)
@@ -1781,6 +1807,7 @@ mod tests {
             lacks_pictures: false,
             discussion: None,
             points: None,
+            audio: None,
             origin: None,
         };
         let of = |format| fingerprint(format, &item, None).unwrap();

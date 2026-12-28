@@ -196,6 +196,29 @@ fn the_commands_of_feeds_and_folders_answer_with_data_or_a_code() {
             Ok(json!(null)),
         ),
         ("undo_done_all", json!({ "at": "nonsense" }), not_found()),
+        (
+            "save_position",
+            json!({ "articleId": id, "seconds": 5 }),
+            not_found(),
+        ),
+        (
+            "save_position",
+            json!({ "articleId": "../x", "seconds": 5 }),
+            not_found(),
+        ),
+        // Until these do their work.
+        (
+            "media_problem",
+            json!({ "articleId": id, "item": "episode", "hash": "00000000" }),
+            Ok(json!(null)),
+        ),
+        ("set_playing", json!({ "playing": true }), Ok(json!(null))),
+        ("launch_at_login", json!({}), Ok(json!(false))),
+        (
+            "set_launch_at_login",
+            json!({ "on": true }),
+            Ok(json!(false)),
+        ),
     ] {
         let shown = format!("{command} {args}");
         assert_eq!(call(&window, command, args), expected, "{shown}");

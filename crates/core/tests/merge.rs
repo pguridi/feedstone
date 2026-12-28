@@ -5,7 +5,7 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::{Duration, Instant};
 
-use common::{BACK_TO_VERSION_8, TestStore, item, paragraph, sourced, url};
+use common::{BACK_TO_VERSION_8, TestStore, episode, item, paragraph, sourced, url};
 use feedstone_core::blocks::{Block, BlockKind, plain_text};
 use feedstone_core::extract::metadata::{ArticleDate, Metadata, Origin};
 use feedstone_core::extract::tags::clean_tags;
@@ -4262,4 +4262,146 @@ fn an_older_library_with_8_000_entries_of_one_link_is_merged_quickly() {
     t.sql().execute_batch(BACK_TO_VERSION_8).unwrap();
     let longest = merge_all(&t.reopened());
     assert!(longest.as_secs() < 1, "{longest:?}");
+}
+
+// Episodes
+
+fn with_audio(item: NewItem, name: &str) -> NewItem {
+    NewItem {
+        audio: episode(&format!("https://{name}.example/1.mp3"), 60),
+        ..item
+    }
+}
+
+/// Otherwise anybody could put their sound under a story of a newspaper.
+#[test]
+fn a_story_has_the_audio_of_the_entry_that_it_shows() {
+    in_every_order(
+        &["news", "evil"],
+        |feeds| {
+            let news = entry(feeds[0], "news.example", STORY);
+            vec![vec![news], vec![with_audio(hostile(feeds[1]), "evil")]]
+        },
+        |t, feeds, ids, order| {
+            let article = t.article(ids[0][0]);
+            assert_eq!(article.sources.len(), 2, "{order:?}");
+            assert_eq!(article.feed_id, feeds[0], "{order:?}");
+            assert_eq!(article.audio, None, "{order:?}");
+        },
+    );
+    in_every_order(
+        &["news", "evil"],
+        |feeds| {
+            let news = with_audio(entry(feeds[0], "news.example", STORY), "news");
+            vec![vec![news], vec![with_audio(hostile(feeds[1]), "evil")]]
+        },
+        |t, _, ids, order| {
+            let expected = episode("https://news.example/1.mp3", 60);
+            assert_eq!(t.article(ids[1][0]).audio, expected, "{order:?}");
+        },
+    );
+}
+
+/// The page of a newspaper is shown then, and nothing of the entry.
+#[test]
+fn a_page_in_a_group_has_no_audio_of_the_entry_that_led_there() {
+    let t = TestStore::new();
+    let id = t.created(with_audio(hostile(t.feed("evil")), "evil"));
+    t.created(with_audio(
+        entry(t.feed("talk"), "talk.example", STORY),
+        "talk",
+    ));
+    t.load(id, STORY, "What happened, on the page.");
+    assert_eq!(t.text(id), "What happened, on the page.");
+    assert_eq!(t.article(id).audio, None);
+}
+
+/// Many podcasts have their feed on another site than their pages.
+#[test]
+fn an_episode_that_stands_alone_keeps_its_audio_with_its_page() {
+    let t = TestStore::new();
+    let show = entry(t.feed("host"), "host.example", "https://show.example/1");
+    let id = t.created(with_audio(show, "host"));
+    t.load(id, "https://show.example/1", "The notes of the episode.");
+    assert_eq!(t.text(id), "The notes of the episode.");
+    assert_eq!(
+        t.article(id).audio,
+        episode("https://host.example/1.mp3", 60)
+    );
+}
+
+impl TestStore {
+    /// Hears an article up to here, at a time that is this many hours after another one.
+    fn hear(&self, id: Uuid, seconds: u32, hour: i64) {
+        self.store.set_position(id, seconds).unwrap();
+        let at = Timestamp::UNIX_EPOCH + SignedDuration::from_hours(hour);
+        let sql = "UPDATE listening SET updated_at = ?1 WHERE article_id = ?2";
+        let changed = self.sql().execute(sql, (format!("{at:.9}"), id.as_bytes()));
+        assert_eq!(changed.unwrap(), 1);
+    }
+}
+
+/// The one that was heard last counts, in whatever order they come together.
+#[test]
+fn a_position_stays_with_its_story() {
+    for hours in orders(3) {
+        let t = TestStore::new();
+        for name in ["a", "b", "c"] {
+            t.crash_before_placing(entry(t.feed(name), &format!("{name}.example"), STORY));
+        }
+        let ids: Vec<_> = t.cards().iter().map(|card| card.id).collect();
+        assert_eq!(ids.len(), 3);
+        for (id, hour) in ids.iter().zip(&hours) {
+            t.hear(*id, 100 + *hour as u32, *hour as i64);
+        }
+        catch_up(&t.store, 10);
+        assert_eq!(t.cards().len(), 1, "{hours:?}");
+        for id in &ids {
+            assert_eq!(t.store.position(*id).unwrap(), 102, "{hours:?}");
+        }
+        // Set through any of them, it is that of the story.
+        for id in &ids {
+            t.store.set_position(*id, 7).unwrap();
+            assert_eq!(t.store.position(ids[0]).unwrap(), 7);
+        }
+    }
+}
+
+#[test]
+fn an_article_that_leaves_a_story_takes_no_position() {
+    for leaving in [0, 1] {
+        let t = TestStore::new();
+        let feeds = ["a", "b"].map(|name| t.feed(name));
+        let version =
+            |n: usize, link: &str| named(entry(feeds[n], "x.example", link), "one", "One");
+        let ids = [0, 1].map(|n| t.created(version(n, STORY)));
+        assert_eq!(t.cards().len(), 1);
+        t.store.set_position(ids[0], 90).unwrap();
+        let elsewhere = version(leaving, "https://other.example/1");
+        assert_eq!(
+            t.store.save_item(elsewhere).unwrap(),
+            Saved::Updated(ids[leaving])
+        );
+        assert_eq!(t.cards().len(), 2);
+        assert_eq!(t.store.position(ids[leaving]).unwrap(), 0, "{leaving}");
+        assert_eq!(t.store.position(ids[1 - leaving]).unwrap(), 90, "{leaving}");
+    }
+}
+
+/// Nor does it bring "read" or "done". The start of a story that nobody heard would be skipped.
+#[test]
+fn an_entry_that_moves_to_a_story_brings_no_position() {
+    let t = TestStore::new();
+    let (news, evil) = (t.feed("news"), t.feed("evil"));
+    let version = |link: &str| NewItem {
+        link: Some(url(link)),
+        ..named(hostile(evil), "one", "One")
+    };
+    let id = t.created(version("https://evil.example/1"));
+    let story = t.created(entry(news, "news.example", STORY));
+    t.hear(story, 5, 1);
+    t.hear(id, 900, 2);
+    t.store.save_item(version(STORY)).unwrap();
+    assert_eq!(t.cards().len(), 1);
+    assert_eq!(t.store.position(story).unwrap(), 5);
 }

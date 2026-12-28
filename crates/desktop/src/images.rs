@@ -143,6 +143,7 @@ mod tests {
                 lacks_pictures: false,
                 discussion: None,
                 points: None,
+                audio: None,
                 origin: None,
                 feed_id: store.add_feed(&feed, "A", None).unwrap(),
                 item_key: "a".into(),

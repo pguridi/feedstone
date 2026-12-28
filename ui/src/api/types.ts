@@ -72,7 +72,30 @@ links: Array<string>,
 /**
  * Each distinct address once. The UI loads an image by its position here.
  */
-images: Array<string>, };
+images: Array<string>, 
+/**
+ * The episode of a podcast. Its address stays in Rust, because it may hold a token.
+ */
+episode: Episode | null, 
+/**
+ * The hashes of the addresses of the blocks `Audio` and `Video` with a file, in their order and
+ * also inside other blocks. The UI plays one by its position here.
+ */
+media: Array<string>, };
+
+export type Episode = { 
+/**
+ * That of its address, with 8 hex digits. It changes when the address does.
+ */
+hash: string, 
+/**
+ * How long the feed says that it is.
+ */
+seconds: number | null, 
+/**
+ * How many seconds of it the user heard.
+ */
+position: number, };
 
 export type Missing = "article" | "update" | "pictures" | "page";
 
@@ -178,13 +201,21 @@ interval: Interval,
 /**
  * The IDs of the folders that are closed in the tree, each once.
  */
-closed_folders: Array<string>, };
+closed_folders: Array<string>, 
+/**
+ * Whether the app stays open without a window, to look for new articles.
+ */
+keep_running: boolean, 
+/**
+ * How fast episodes play.
+ */
+playback_speed: number, };
 
 export type Interval = "automatic" | "m15" | "m30" | "h1" | "h3" | "h12" | "h24";
 
 export type ReadingLanguage = "en" | "es" | "pt";
 
-export type ErrorCode = "not_a_feed" | "invalid_link" | "blocked_address" | "not_found" | "network" | "timeout" | "too_large" | "refused" | "server" | "storage" | "too_new" | "not_opml" | "not_allowed" | "too_soon" | "unknown";
+export type ErrorCode = "not_a_feed" | "invalid_link" | "blocked_address" | "not_found" | "network" | "timeout" | "too_large" | "refused" | "server" | "storage" | "too_new" | "not_opml" | "not_allowed" | "too_soon" | "no_ranges" | "not_media" | "changed" | "unknown";
 
 export type UpdateInfo = { version: string, channel: "stable" | "dev" | "local", 
 /**
@@ -215,3 +246,4 @@ export const readerLimits = {
   width: [48, 90],
   spacing: [1.3, 2],
 } as const;
+export const speedLimits = [0.5, 3] as const;
