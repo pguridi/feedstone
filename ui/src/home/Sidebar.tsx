@@ -1,11 +1,12 @@
 import { cn } from "cn";
 import { CommandIcon, type LucideIcon, RotateCwIcon } from "lucide-react";
+import { SCROLLER } from "@/components/scroller";
 import { useTranslation } from "react-i18next";
 import type { Commands } from "../commands/commands";
 import { shortcutLabel } from "../keyboard/shortcuts";
 import { MENU_KEY } from "../keyboard/useShortcuts";
 import { useUpdates } from "../updates/useUpdates";
-import { SCROLLER, Tree, type TreeSource } from "../folders/Tree";
+import { Tree, type TreeSource } from "../folders/Tree";
 import { useIsWide } from "../hooks/useIsWide";
 import { type OpenList, type Screen, screenNames } from "./screens";
 

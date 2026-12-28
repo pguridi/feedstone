@@ -3,14 +3,13 @@ import { describe, expect, test, vi } from "vitest";
 import type { Api, ErrorCode, TreeNode } from "../api";
 import { createSampleApi } from "../api/sample";
 import { sampleFeed } from "../api/sample-articles";
+import { languages } from "../feeds/testing";
 import {
   announce, card, goFeeds, goHome, home, later, openMenu, opened, openReader, resize, selectedRow,
   setUpBrowser, setWide, showMain, title, withoutFeeds,
 } from "../home/testing";
 import i18n from "../i18n";
 import en from "../locales/en.json";
-import es from "../locales/es.json";
-import pt from "../locales/pt.json";
 import { manyFeeds, named, nameOf, optionsOf, outline, row, rows, sidebar, tree } from "./testing";
 
 setUpBrowser();
@@ -268,6 +267,22 @@ describe("the keys", () => {
     await waitFor(async () => expect((await base.folders())[0]).toMatchObject({ children: [{ id: "query" }, { id: "spanish" }, { id: "lowlevel" }] }));
   });
 
+  test("many moves in a row load everything again only once", async () => {
+    const base = createSampleApi(undefined, { isSilent: true });
+    const moveNode = vi.fn(base.moveNode);
+    const folders = vi.fn(base.folders);
+    const { user } = await show({ moveNode, folders }, "one_list", base);
+    await focusOn("Databases");
+    folders.mockClear();
+    const answer = later<void>();
+    moveNode.mockReturnValueOnce(answer.promise);
+    await user.keyboard("{Alt>}{ArrowDown}{ArrowDown}{ArrowDown}{/Alt}");
+    await act(async () => answer.resolve());
+    await waitFor(() => expect(moveNode).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(folders).toHaveBeenCalled());
+    expect(folders).toHaveBeenCalledOnce();
+  });
+
   test("J, K and E still work on the articles", async () => {
     const base = createSampleApi();
     const setDone = vi.fn(base.setDone);
@@ -497,6 +512,13 @@ test("the store that announces nothing shows a changed tree all the same", async
   await waitFor(() => expect(outline()).toEqual(all));
 });
 
+test("the list of a folder without a name has the title that the tree gives it", async () => {
+  const folders = async (): Promise<TreeNode[]> => [{ type: "folder", id: "none", name: " ", children: [] }];
+  const { user } = await show({ folders, articlesIn: async () => ({ items: [card("x")], next: null }) });
+  await user.click(await row("Untitled"));
+  await waitFor(() => expect(title()).toHaveTextContent("Untitled"));
+});
+
 test("a change from elsewhere keeps the row of the focus", async () => {
   const { api } = await show();
   await focusOn("Desk Software");
@@ -506,7 +528,7 @@ test("a change from elsewhere keeps the row of the focus", async () => {
   expect(focused()).toBe("Desk Software");
 });
 
-test.each([["en", en], ["es", es], ["pt", pt]] as const)("in %s, every action has its text", async (language, texts) => {
+test.each(languages)("in %s, every action has its text", async (language, texts) => {
   await i18n.changeLanguage(language);
   const { user } = await show();
   await user.click(optionsOf((await named("Query Plan"))[1]!));

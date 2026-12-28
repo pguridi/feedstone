@@ -3,29 +3,30 @@ import {
   type FocusEvent, type KeyboardEvent, type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
 import { NameDialog } from "@/components/NameDialog";
+import { SCROLLER } from "@/components/scroller";
 import type { FeedInfo, ListId, TreeNode } from "../api";
 import { nameOf, shorten, shortName } from "../feeds/name";
 import { RenameFeed } from "../feeds/RenameFeed";
 import type { Feeds } from "../feeds/useFeeds";
+import { keyOf } from "../home/useArticles";
 import type { OfferUndo } from "../home/useUndo";
 import { useUnread } from "../home/useUnread";
 import { useStableAll } from "../hooks/useStable";
 import { pressedShortcut } from "../keyboard/shortcuts";
 import { MoveTo } from "./MoveTo";
-import { findNode, layOut, type Row, stepTo, targetsFor, withFeeds } from "./nodes";
+import { NewFolder } from "./NewFolder";
+import { findNode, folderTitle, layOut, type Row, stepTo, targetsFor, withFeeds } from "./nodes";
 import { type Question, type TreeActions, TreeRow } from "./TreeRow";
 import type { Folders } from "./useTree";
-
-/** Marks the element that the tree scrolls in: its own in the sidebar, the whole screen in Feeds. */
-export const SCROLLER = "data-tree-scroller";
 
 /** What every tree in the window shows and changes. */
 export type TreeSource = {
   folders: Folders;
   feeds: Feeds;
   offerUndo: OfferUndo;
+  /** Says when a change was not stored. */
+  orSay: (stored: Promise<unknown>) => void;
   onDoneAll: (list: ListId) => void;
   /** Shows the list of a folder or feed. */
   onOpen: (list: ListId, name: string) => void;
@@ -63,7 +64,7 @@ export function Tree({ source, list = null, details, ...label }: {
   "aria-labelledby"?: string;
 }) {
   const { t } = useTranslation();
-  const { folders, feeds: { feeds, change, remove, restore }, offerUndo, onDoneAll, onOpen } = source;
+  const { folders, feeds: { feeds, change, remove, restore }, offerUndo, orSay, onDoneAll, onOpen } = source;
   const { tree: stored, closed, made } = folders;
   const unread = useUnread();
   const tree = useRef<HTMLDivElement>(null);
@@ -77,11 +78,8 @@ export function Tree({ source, list = null, details, ...label }: {
   const [menu, setMenu] = useState<string | null>(null);
   const [dialog, setDialog] = useState<Question | null>(null);
 
-  const isOpenList = (row: Row) => {
-    const own = listOf(row);
-    return own.type === list?.type && own.id === list.id;
-  };
-  const listKey = list && `${list.type} ${list.id}`;
+  const listKey = list && keyOf(list);
+  const isOpenList = (row: Row) => keyOf(listOf(row)) === listKey;
   /** What was last brought to the user's attention. */
   const [seen, setSeen] = useState<{ listKey: string | null; made: string | null }>({ listKey: null, made });
   const found = rows.findIndex(({ id }) => id === stop?.id);
@@ -98,7 +96,8 @@ export function Tree({ source, list = null, details, ...label }: {
 
   // What they are about went away. They must not come back together with it.
   if (menu !== null && !rows.some(({ id }) => id === menu)) setMenu(null);
-  if (dialog && !findNode(nodes, dialog.id)) setDialog(null);
+  const asked = dialog && findNode(nodes, dialog.id);
+  if (dialog && !asked) setDialog(null);
 
   const offset = useOffset(tree);
   // eslint-disable-next-line react-hooks/incompatible-library -- nothing from it is memoised here
@@ -106,7 +105,7 @@ export function Tree({ source, list = null, details, ...label }: {
     count: rows.length,
     getScrollElement: () => tree.current?.closest<HTMLElement>(`[${SCROLLER}]`) ?? null,
     getItemKey: useCallback((index: number) => rows[index]!.id, [rows]),
-    estimateSize: () => (details ? 54 : 28),
+    estimateSize: (index) => (!details ? 28 : rows[index]!.type === "folder" ? 36 : 54),
     overscan: 8,
     scrollMargin: offset,
     useFlushSync: false,
@@ -141,13 +140,11 @@ export function Tree({ source, list = null, details, ...label }: {
     setStop({ id: row.id, index });
   };
 
-  const orSay = (stored: Promise<unknown>) => void stored.catch(() => toast.error(t("home.not_stored")));
   /** Says what went away, and offers to bring it back. */
   const offer = (text: string, removal: Promise<unknown>, bringBack: () => Promise<unknown>) =>
     void removal.catch(offerUndo(text, () => removal.then(bringBack)));
 
-  const titleOf = (name: string) => name.trim() || t("folders.untitled");
-  const open = (row: Row) => onOpen(listOf(row), row.type === "feed" ? nameOf(row.feed, t) : titleOf(row.name));
+  const open = (row: Row) => onOpen(listOf(row), row.type === "feed" ? nameOf(row.feed, t) : folderTitle(row.name, t));
   const step = (id: string, by: 1 | -1) => {
     const next = stepTo(nodes, id, by);
     if (!next) return;
@@ -169,7 +166,7 @@ export function Tree({ source, list = null, details, ...label }: {
     doneAll: onDoneAll,
     removePlace: (id) => orSay(folders.removePlace(id)),
     removeFolder: (id, name) =>
-      offer(t("folders.removed", { name: shorten(titleOf(name)) }), folders.remove(id), () => folders.restore(id)),
+      offer(t("folders.removed", { name: shorten(folderTitle(name, t)) }), folders.remove(id), () => folders.restore(id)),
     changeFeed: (id, values) => orSay(change(id, values)),
     removeFeed: (feed, places) =>
       offer(
@@ -219,7 +216,8 @@ export function Tree({ source, list = null, details, ...label }: {
     if (!isInside(event)) return;
     hasFocus.current = true;
     const index = Number((event.target as Element).closest<HTMLElement>("[role=treeitem]")?.dataset.index);
-    if (rows[index]) setStop({ id: rows[index].id, index });
+    // The keys chose it already.
+    if (rows[index] && rows[index].id !== stop?.id) setStop({ id: rows[index].id, index });
   };
   const onBlur = (event: FocusEvent) => {
     if (isInside(event)) hasFocus.current = tree.current!.contains(event.relatedTarget);
@@ -259,13 +257,13 @@ export function Tree({ source, list = null, details, ...label }: {
           );
         })}
       </div>
-      {dialog && (
+      {dialog && asked && (
         <TreeDialog
           key={`${dialog.is} ${dialog.id}`}
-          {...dialog}
+          is={dialog.is}
+          node={asked}
           nodes={nodes}
           source={source}
-          orSay={orSay}
           onClose={() => setDialog(null)}
           returnFocus={actions.focus}
         />
@@ -275,32 +273,25 @@ export function Tree({ source, list = null, details, ...label }: {
 }
 
 /** What the menu of a row asks for: a name, or a place. */
-function TreeDialog({ is, id, nodes, source: { folders, feeds: { feeds, change } }, orSay, ...dialog }: Question & {
+function TreeDialog({ is, node, nodes, source, ...dialog }: {
+  is: Question["is"];
+  /** What it is about. */
+  node: TreeNode;
   nodes: TreeNode[];
   source: TreeSource;
-  /** Says when a change was not stored. */
-  orSay: (stored: Promise<unknown>) => void;
   onClose: () => void;
   returnFocus: () => void;
 }) {
   const { t } = useTranslation();
-  const node = findNode(nodes, id);
-  // It went away meanwhile.
-  if (!node) return null;
+  const { folders, feeds: { feeds, change }, orSay } = source;
+  const { id } = node;
   const feed = node.type === "feed" ? feeds!.find((other) => other.id === node.feedId)! : null;
   const name = node.type === "folder" ? node.name : "";
-  if (is === "create") {
-    return (
-      <NameDialog
-        title={t("folders.new")} initial="" save={t("folders.create")}
-        onSave={(name) => orSay(folders.create(id, name))} {...dialog}
-      />
-    );
-  }
+  if (is === "create") return <NewFolder source={source} parent={id} {...dialog} />;
   if (is === "move") {
     return (
       <MoveTo
-        title={shorten(feed ? nameOf(feed, t) : name.trim() || t("folders.untitled"))}
+        title={shorten(feed ? nameOf(feed, t) : folderTitle(name, t))}
         targets={targetsFor(nodes, id)} onMove={(folder) => orSay(folders.move(id, folder, null))} {...dialog}
       />
     );

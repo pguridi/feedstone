@@ -2,7 +2,6 @@ import { screen, waitFor, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import type { Api } from "../api";
 import { field } from "../feeds/testing";
-import { createSampleApi } from "../api/sample";
 import { goFeeds, goHome, goSaved, setUpBrowser, showMain, title, withoutFeeds } from "../home/testing";
 import i18n from "../i18n";
 import en from "../locales/en.json";
@@ -48,8 +47,7 @@ test("an address that was added is announced, also without news of articles", as
 });
 
 test("Try again loads the feeds too, so that Home offers to add the first one", async () => {
-  const base = createSampleApi([], { isSilent: true });
-  for (const { id } of await base.feeds()) await base.removeFeed(id);
+  const base = await withoutFeeds({ isSilent: true });
   let isBroken = true;
   const { user } = showMain({
     home: (cursor) => (isBroken ? Promise.reject("storage") : base.home(cursor)),

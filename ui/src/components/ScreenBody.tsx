@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { SCROLLER } from "../folders/Tree";
+import { SCROLLER } from "./scroller";
 
 /** A screen that is one column with a title, such as Feeds. */
 export function ScreenBody({ title, children }: { title: string; children: ReactNode }) {

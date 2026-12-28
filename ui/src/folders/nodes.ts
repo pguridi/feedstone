@@ -1,3 +1,4 @@
+import type { TFunction } from "i18next";
 import type { FeedInfo, TreeNode } from "../api";
 
 /** As deep as the store lets folders be. */
@@ -21,6 +22,9 @@ export type Row = {
   | { type: "feed"; feed: FeedInfo; /** In how many folders the feed stands. */ places: number }
 );
 
+/** What to call a folder. */
+export const folderTitle = (name: string, t: TFunction): string => name.trim() || t("folders.untitled");
+
 /** Changes the nodes beside each other, in every folder. `parent` is null for the top level. */
 function mapLevels(
   nodes: TreeNode[], change: (siblings: TreeNode[], parent: string | null) => TreeNode[], parent: string | null = null,
@@ -42,7 +46,7 @@ export function findNode(nodes: TreeNode[], id: string): TreeNode | undefined {
 }
 
 /** The nodes beside this one, and the folder that holds them. */
-export function neighbours(
+function neighbours(
   nodes: TreeNode[], id: string, parent: string | null = null,
 ): { siblings: TreeNode[]; index: number; parent: string | null } | null {
   const index = nodes.findIndex((node) => node.id === id);

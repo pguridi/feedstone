@@ -77,13 +77,3 @@ export function useTree(onStored: () => void) {
 }
 
 export type Folders = ReturnType<typeof useTree>;
-
-/** The name of a folder, or undefined when it is not there. */
-export function folderName(nodes: TreeNode[], id: string): string | undefined {
-  for (const node of nodes) {
-    if (node.type === "feed") continue;
-    const name = node.id === id ? node.name : folderName(node.children, id);
-    if (name !== undefined) return name;
-  }
-  return undefined;
-}

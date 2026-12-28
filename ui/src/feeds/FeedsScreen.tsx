@@ -1,12 +1,11 @@
 import { FolderPlusIcon, StarIcon } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
 import { LoadFailed } from "@/components/LoadFailed";
-import { NameDialog } from "@/components/NameDialog";
 import { ScreenBody } from "@/components/ScreenBody";
 import { Button } from "@/components/ui/button";
 import type { FeedInfo } from "../api";
+import { NewFolder } from "../folders/NewFolder";
 import { Tree, type TreeSource } from "../folders/Tree";
 import { useUnread } from "../home/useUnread";
 import { FirstRun } from "../starter/FirstRun";
@@ -72,11 +71,9 @@ export function FeedsScreen({ tree, adding, moving, starting, checkTotal }: {
         </section>
       )}
       {isNaming && (
-        <NameDialog
-          title={t("folders.new")}
-          initial=""
-          save={t("folders.create")}
-          onSave={(name) => void folders.create(null, name).catch(() => toast.error(t("home.not_stored")))}
+        <NewFolder
+          source={tree}
+          parent={null}
           onClose={() => setNaming(false)}
           returnFocus={() => newFolder.current?.focus({ preventScroll: true })}
         />

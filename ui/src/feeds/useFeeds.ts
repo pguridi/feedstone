@@ -1,5 +1,6 @@
 import type { Api, FeedInfo, Interval } from "../api";
 import { useApi } from "../api/context";
+import { isSame } from "../hooks/isSame";
 import { useStored } from "../hooks/useStored";
 
 /** What the user can choose for a feed. A name of `null` is the feed's own. */
@@ -22,9 +23,6 @@ const withChange = (feed: FeedInfo, change: FeedChange): FeedInfo =>
   "name" in change
     ? { ...feed, title: change.name ?? feed.ownTitle, named: change.name !== null }
     : { ...feed, ...change };
-
-const isSame = (a: FeedInfo, b: FeedInfo) =>
-  (Object.keys(b) as (keyof FeedInfo)[]).every((key) => a[key] === b[key]);
 
 /** The new list, with the old object for each feed that did not change, so that its row does not render. The old list when nothing did. */
 function keepSame(old: FeedInfo[] | null, next: FeedInfo[]): FeedInfo[] {

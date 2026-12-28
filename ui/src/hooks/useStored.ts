@@ -7,7 +7,7 @@ type Update<T> = (value: T) => T;
  * Something that Rust keeps, with the user's changes shown before they are stored. It is asked for
  * again after each change to the articles. `ask` and `keep` must stay the same between renders:
  * `keep` gives back the old value, or parts of it, where nothing changed, so that little renders.
- * `onStored` loads it again, with everything else that shows it.
+ * `onStored` loads it again, with everything else that shows it, once no more changes wait.
  */
 export function useStored<T>(ask: () => Promise<T>, keep: (old: T | null, next: T) => T, onStored: () => void) {
   const api = useApi();
@@ -19,6 +19,8 @@ export function useStored<T>(ask: () => Promise<T>, keep: (old: T | null, next: 
   const newest = useRef(0);
   /** Changes are sent in turn, so that the last one wins in the store too. */
   const last = useRef<Promise<unknown>>(Promise.resolve());
+  /** Whether a change was stored that nothing was loaded for yet. */
+  const isOwed = useRef(false);
 
   const load = useCallback(() => {
     const request = ++newest.current;
@@ -43,15 +45,19 @@ export function useStored<T>(ask: () => Promise<T>, keep: (old: T | null, next: 
   async function run(update: Update<T>, write: () => Promise<void>) {
     setPending((all) => [...all, update]);
     const turn = last.current.then(write);
-    last.current = turn.catch(() => {});
+    const own = turn.catch(() => {});
+    last.current = own;
     try {
       await turn;
+      isOwed.current = true;
       setStored((value) => value && update(value));
-      onStored();
-    } catch (error) {
-      void load();
-      throw error;
     } finally {
+      // A held key makes many changes. Only the last one loads again.
+      if (last.current === own) {
+        if (isOwed.current) onStored();
+        else void load();
+        isOwed.current = false;
+      }
       setPending((all) => all.filter((other) => other !== update));
     }
   }

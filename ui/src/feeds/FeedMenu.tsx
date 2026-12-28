@@ -21,7 +21,7 @@ type Props = {
   onRename: () => void;
   onRemove: () => void;
   /** What can be done with its place in the folders. */
-  folderItems?: ReactNode;
+  folderItems: ReactNode;
 };
 
 /** Apart from the menu, so that a list of closed ones does not make them. */

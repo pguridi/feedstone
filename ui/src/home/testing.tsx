@@ -119,8 +119,8 @@ export const openReader = async () => (await screen.findByRole("article")).close
 export const title = () => within(screen.getByRole("main")).getByRole("heading", { level: 1 });
 
 /** The sample data before any feed was added. */
-export async function withoutFeeds() {
-  const api = createSampleApi([]);
+export async function withoutFeeds(options?: Parameters<typeof createSampleApi>[1]) {
+  const api = createSampleApi([], options);
   for (const { id } of await api.feeds()) await api.removeFeed(id);
   return api;
 }

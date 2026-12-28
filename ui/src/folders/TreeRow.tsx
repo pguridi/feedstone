@@ -7,8 +7,9 @@ import type { FeedInfo, ListId } from "../api";
 import { FeedMenu } from "../feeds/FeedMenu";
 import { nameOf } from "../feeds/name";
 import type { FeedChange } from "../feeds/useFeeds";
+import { isSame } from "../hooks/isSame";
 import { FolderMenu, PlaceItems } from "./FolderMenu";
-import { MAX_LEVEL, type Row } from "./nodes";
+import { folderTitle, MAX_LEVEL, type Row } from "./nodes";
 
 /** What the menu of a row asks for in a dialog. A new folder is made inside of `id`. */
 export type Question = { is: "rename" | "create" | "move"; id: string };
@@ -38,32 +39,14 @@ const indent = (level: number) => (Math.min(level, 6) - 1) * 12;
 /** The most that a number beside a name says. */
 const MOST = 999;
 
-const isShallowlySame = (a: object, b: object) =>
-  Object.entries(b).every(([key, value]) => Object.is((a as Record<string, unknown>)[key], value));
-
-function Mark({ feed, title, onChange }: { feed: FeedInfo; title: string; onChange: TreeActions["changeFeed"] }) {
-  const { t } = useTranslation();
-  const { id, important } = feed;
-  const mark = t(important ? "feeds.unmark_important" : "feeds.mark_important", { title });
+/** It is no stop for Tab, because the tree is one. */
+function RowButton({ name, onClick, children }: { name: string; onClick: () => void; children: ReactNode }) {
   return (
     <Button
-      variant="ghost" size="icon-sm" tabIndex={-1} title={mark} aria-label={mark}
-      className="text-muted-foreground" onClick={() => onChange(id, { important: !important })}
+      variant="ghost" size="icon-sm" tabIndex={-1} title={name} aria-label={name}
+      className="text-muted-foreground" onClick={onClick}
     >
-      <StarIcon className={cn(important && "fill-primary text-primary")} />
-    </Button>
-  );
-}
-
-function Remove({ title, onRemove }: { title: string; onRemove: () => void }) {
-  const { t } = useTranslation();
-  const remove = t("feeds.remove_named", { title });
-  return (
-    <Button
-      variant="ghost" size="icon-sm" tabIndex={-1} title={remove} aria-label={remove}
-      className="text-muted-foreground" onClick={onRemove}
-    >
-      <XIcon />
+      {children}
     </Button>
   );
 }
@@ -90,7 +73,7 @@ export const TreeRow = memo(function TreeRow({
   const { t } = useTranslation();
   const uid = useId();
   const { id, level } = row;
-  const title = row.type === "feed" ? nameOf(row.feed, t) : row.name.trim() || t("folders.untitled");
+  const title = row.type === "feed" ? nameOf(row.feed, t) : folderTitle(row.name, t);
   const isWide = details !== undefined;
   const text = unread > 0 && t("feeds.unread", { count: unread });
 
@@ -190,7 +173,14 @@ export const TreeRow = memo(function TreeRow({
         />
       ) : (
         <>
-          {isWide && <Mark feed={row.feed} title={title} onChange={actions.changeFeed} />}
+          {isWide && (
+            <RowButton
+              name={t(row.feed.important ? "feeds.unmark_important" : "feeds.mark_important", { title })}
+              onClick={() => actions.changeFeed(row.feed.id, { important: !row.feed.important })}
+            >
+              <StarIcon className={cn(row.feed.important && "fill-primary text-primary")} />
+            </RowButton>
+          )}
           <FeedMenu
             {...menu}
             feed={row.feed}
@@ -201,9 +191,13 @@ export const TreeRow = memo(function TreeRow({
               <PlaceItems inset {...place} onRemovePlace={row.places > 1 ? () => actions.removePlace(id) : undefined} />
             }
           />
-          {isWide && <Remove title={title} onRemove={() => actions.removeFeed(row.feed, row.places)} />}
+          {isWide && (
+            <RowButton name={t("feeds.remove_named", { title })} onClick={() => actions.removeFeed(row.feed, row.places)}>
+              <XIcon />
+            </RowButton>
+          )}
         </>
       )}
     </div>
   );
-}, ({ row: before, ...old }, { row, ...next }) => isShallowlySame(old, next) && isShallowlySame(before, row));
+}, ({ row: before, ...old }, { row, ...next }) => isSame(old, next) && isSame(before, row));

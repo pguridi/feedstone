@@ -1,9 +1,8 @@
-import { defaultFilter } from "cmdk";
 import { useTranslation } from "react-i18next";
+import { matchName } from "@/components/search";
 import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { plain } from "../commands/plain";
-import type { Target } from "./nodes";
+import { folderTitle, type Target } from "./nodes";
 
 /** Asks where a folder or a feed should go. */
 export function MoveTo({ title, targets, onMove, onClose, returnFocus }: {
@@ -30,14 +29,14 @@ export function MoveTo({ title, targets, onMove, onClose, returnFocus }: {
         <DialogTitle className="truncate px-3 pt-3 pb-1 text-[13px] leading-normal text-muted-foreground">
           <bdi title={heading}>{heading}</bdi>
         </DialogTitle>
-        <Command loop filter={(_, search, words) => defaultFilter(plain(words?.join(" ") ?? ""), plain(search))}>
+        <Command loop filter={(_, search, words) => matchName(words?.join(" ") ?? "", search)}>
           <CommandInput placeholder={t("folders.move.placeholder")} />
           <CommandList className="max-h-[min(420px,60vh)] p-1.5">
             <CommandEmpty>{t("folders.move.empty")}</CommandEmpty>
             {targets.map((target) => {
               const names = target.id === null
                 ? [t("folders.move.top")]
-                : target.path.map((name) => name.trim() || t("folders.untitled"));
+                : target.path.map((name) => folderTitle(name, t));
               return (
                 <CommandItem
                   key={target.id}

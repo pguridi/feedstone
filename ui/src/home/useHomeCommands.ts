@@ -27,11 +27,18 @@ export function useHomeCommands(
   setScreen: (screen: Screen) => void,
   /** Loads again everything that a change of many articles shows in. Never rejects. */
   reload: (options?: { isStale: boolean }) => Promise<unknown>,
-): { commands: Commands; offerUndo: OfferUndo; markAllDone: (list: ListId) => Promise<void> } {
+): {
+  commands: Commands;
+  offerUndo: OfferUndo;
+  /** Says when a change was not stored. */
+  orSay: (stored: Promise<unknown>) => void;
+  markAllDone: (list: ListId) => Promise<void>;
+} {
   const api = useApi();
   const { t } = useTranslation();
   const updates = useUpdates();
   const { offerUndo, canUndo, undoLast, fail, tell } = useUndo();
+  const orSay = (stored: Promise<unknown>) => void stored.catch(() => fail(t("home.not_stored")));
   const [refreshing, setRefreshing] = useState(false);
   /** The lists that are being marked as done. */
   const [marking, setMarking] = useState<string[]>([]);
@@ -126,7 +133,7 @@ export function useHomeCommands(
     save: {
       enabled: target !== null,
       pressed: target?.saved ?? false,
-      run: () => target && articles.setSaved(target, !target.saved).catch(() => fail(t("home.not_stored"))),
+      run: () => target && orSay(articles.setSaved(target, !target.saved)),
     },
     original: {
       enabled: target !== null,
@@ -150,5 +157,5 @@ export function useHomeCommands(
       },
     },
   });
-  return { commands, offerUndo, markAllDone };
+  return { commands, offerUndo, orSay, markAllDone };
 }

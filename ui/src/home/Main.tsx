@@ -9,8 +9,9 @@ import { useAddFeed } from "../feeds/useAddFeed";
 import { useCheckTotal } from "../feeds/useCheckTotal";
 import { useFeeds } from "../feeds/useFeeds";
 import { useMoveFeeds } from "../feeds/useMoveFeeds";
+import { findNode, folderTitle } from "../folders/nodes";
 import type { TreeSource } from "../folders/Tree";
-import { folderName, useTree } from "../folders/useTree";
+import { useTree } from "../folders/useTree";
 import { useShortcuts } from "../keyboard/useShortcuts";
 import { layoutFor } from "../layouts";
 import { Reader } from "../reader/Reader";
@@ -51,13 +52,16 @@ export const Main = memo(function Main({ layout }: { layout?: string }) {
 
   /** The name of an open list as it is now. One that is just gone keeps the last one. */
   const nameNow = ({ list, name }: OpenList) => {
-    if (list.type === "folder") return (tree && folderName(tree, list.id)) ?? name;
+    if (list.type === "folder") {
+      const folder = tree && findNode(tree, list.id);
+      return folder?.type === "folder" ? folderTitle(folder.name, t) : name;
+    }
     const feed = feeds.feeds?.find(({ id }) => id === list.id);
     return feed ? nameOf(feed, t) : name;
   };
   const checkTotal = useCheckTotal(unread?.unchecked);
   const list = useListData({ ...articles, reload }, search, typeof screen === "object" ? nameNow(screen) : null, feeds, inFolders, checkTotal);
-  const { commands, offerUndo, markAllDone } = useHomeCommands(articles, selection, screen, setScreen, reload);
+  const { commands, offerUndo, orSay, markAllDone } = useHomeCommands(articles, selection, screen, setScreen, reload);
   const adding = useAddFeed(() => void reload());
   /** Feeds were added. Who still sees the form for the first ones goes to their articles. */
   const onAdded = (isLeaving: boolean) => {
@@ -73,7 +77,7 @@ export const Main = memo(function Main({ layout }: { layout?: string }) {
     selection.close();
     setScreen({ list, name });
   };
-  const source: TreeSource = { folders, feeds, offerUndo, onDoneAll: markAllDone, onOpen: openList };
+  const source: TreeSource = { folders, feeds, offerUndo, orSay, onDoneAll: markAllDone, onOpen: openList };
   // Nobody loses the article that they are reading: then Home comes when it is closed.
   if (articles.isGone && selection.openId === null) setScreen("home");
 
