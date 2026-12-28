@@ -85,11 +85,6 @@ fn the_commands_of_feeds_and_folders_answer_with_data_or_a_code() {
     let not_found = || Err(json!("not_found"));
     for (command, args, expected) in [
         ("find_podcasts", json!({ "text": " " }), Ok(json!([]))),
-        (
-            "add_starter",
-            json!({ "topics": ["nonsense"], "languages": ["en"] }),
-            Ok(json!(0)),
-        ),
         // No ID of the catalogue is a UUID, and none of these is one of the catalogue.
         ("follow_catalogue", json!({ "ids": [] }), Ok(json!(0))),
         (
@@ -295,9 +290,6 @@ fn the_commands_of_feeds_and_folders_answer_with_data_or_a_code() {
         assert!(catalogue[list].is_array(), "{list}");
     }
     assert!(!catalogue.to_string().contains("://"));
-    let topics = call(&window, "starter_topics", json!({})).unwrap();
-    assert!(topics[0]["feeds"][0]["title"].is_string(), "{topics}");
-    assert!(!topics.to_string().contains("http"));
 }
 
 #[test]

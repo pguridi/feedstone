@@ -498,27 +498,24 @@
   },
   "starter": {
     "title": "Ou comece com o que você gosta de ler",
-    "text": "O feedstone adiciona algumas boas fontes de cada tema. Você pode remover qualquer uma depois.",
+    "text": "O feedstone adiciona algumas boas fontes de cada tema, e só pede artigos a elas depois que você pressionar Começar. Você pode remover qualquer uma depois.",
     "languages": "Idiomas que você lê",
-    "topics_title": "Temas",
-    "topics": {
-      "programming": "Programação",
-      "web": "Desenvolvimento web",
-      "ai": "Inteligência artificial",
-      "security": "Segurança",
-      "linux": "Linux",
-      "tech_news": "Notícias de tecnologia",
-      "science": "Ciência",
-      "space": "Espaço"
+    "reads": {
+      "en": "English",
+      "es": "Español",
+      "pt": "Português"
     },
+    "topics_title": "Temas",
     "feeds_one": "{{count, number}} fonte",
     "feeds_many": "{{count, number}} de fontes",
     "feeds_other": "{{count, number}} fontes",
     "none": "Nenhuma nestes idiomas",
+    "choose": "Escolha um tema",
+    "chosen_one": "{{count, number}} fonte escolhida",
+    "chosen_many": "{{count, number}} de fontes escolhidas",
+    "chosen_other": "{{count, number}} fontes escolhidas",
     "start": "Começar",
-    "started_one": "{{count, number}} fonte foi adicionada. Os artigos dela estão a caminho.",
-    "started_many": "{{count, number}} de fontes foram adicionadas. Os artigos delas estão a caminho.",
-    "started_other": "{{count, number}} fontes foram adicionadas. Os artigos delas estão a caminho.",
+    "see_all": "Ver todas as fontes",
     "loading": "Carregando os temas",
     "load_failed": "Não foi possível carregar os temas. Tente de novo, ou cole um endereço aqui em cima.",
     "failed": "Não foi possível adicionar as fontes. Tente de novo."

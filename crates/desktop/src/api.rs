@@ -387,20 +387,6 @@ pub struct Podcast {
     pub link: String,
 }
 
-#[derive(Debug, Serialize)]
-#[cfg_attr(test, derive(TS))]
-pub struct StarterTopic {
-    pub id: String,
-    pub feeds: Vec<StarterFeed>,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(test, derive(TS))]
-pub struct StarterFeed {
-    pub title: String,
-    pub language: ReadingLanguage,
-}
-
 /// How many feeds of a file are new, were there, or could not be read.
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(TS))]
@@ -635,8 +621,6 @@ mod tests {
             TreeNode::decl(&config),
             DoneAll::decl(&config),
             Podcast::decl(&config),
-            StarterTopic::decl(&config),
-            StarterFeed::decl(&config),
             ImportReport::decl(&config),
             ExportReport::decl(&config),
             Settings::decl(&config),

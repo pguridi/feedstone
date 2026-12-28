@@ -145,8 +145,6 @@ pub fn build_as<R: Runtime>(
             commands::restart_to_update,
             commands::search,
             commands::find_podcasts,
-            commands::starter_topics,
-            commands::add_starter,
             commands::import_feeds,
             commands::export_feeds,
             commands::open_discussion,

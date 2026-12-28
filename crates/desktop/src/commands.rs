@@ -3,7 +3,7 @@
 use feedstone_core::{
     home::Cursor,
     search::Query,
-    settings::{Interval, ReadingLanguage, Settings},
+    settings::{Interval, Settings},
     store::Store,
 };
 use jiff::Timestamp;
@@ -12,13 +12,13 @@ use tauri::{AppHandle, Runtime, State};
 use crate::{
     api::{
         ArticleView, Catalogue, DoneAll, ErrorCode, ExportReport, FeedInfo, Home, ImportReport,
-        ListId, ListPage, LookEntry, Page, Podcast, Replaced, Replacement, SearchPage,
-        StarterTopic, TreeNode, Unread, UpdateError, UpdateInfo,
+        ListId, ListPage, LookEntry, Page, Podcast, Replaced, Replacement, SearchPage, TreeNode,
+        Unread, UpdateError, UpdateInfo,
     },
     backend::{Connection, backend, local_day, parse_id, parse_list, parse_optional_id},
     changes,
     login::AtLogin,
-    media, moving, tray,
+    media, tray,
     updates::Updates,
     window,
 };
@@ -241,20 +241,6 @@ pub async fn replace_feed<R: Runtime>(
     link: String,
 ) -> Answer<Replaced> {
     backend(&app)?.replace_feed(&id, &link).await
-}
-
-#[tauri::command(async)]
-pub fn starter_topics() -> Vec<StarterTopic> {
-    moving::starter_topics()
-}
-
-#[tauri::command(async)]
-pub fn add_starter<R: Runtime>(
-    app: AppHandle<R>,
-    topics: Vec<String>,
-    languages: Vec<ReadingLanguage>,
-) -> Answer<u32> {
-    backend(&app)?.add_starter(&topics, &languages)
 }
 
 #[tauri::command]
