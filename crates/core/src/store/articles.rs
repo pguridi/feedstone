@@ -297,7 +297,8 @@ impl Store {
         let stored: Vec<_> = saved.iter().filter_map(Saved::article).collect();
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        search::index_all(&tx, &merge::place(&tx, feed, &stored)?)?;
+        // Later, because hundreds can come together at once, and everything waits for the store.
+        search::mark(&tx, &merge::place(&tx, feed, &stored)?)?;
         tx.commit()?;
         Ok(saved)
     }
@@ -555,6 +556,12 @@ pub(super) fn read(conn: &Connection, id: Uuid) -> Result<Option<Article>, Store
     Ok(stored(conn, id)?.map(Stored::combine))
 }
 
+/// An article as it would be shown without the others of its group.
+pub(super) fn read_alone(conn: &Connection, id: Uuid) -> Result<Option<Article>, StoreError> {
+    let lead = merge::lead(conn, id)?;
+    Ok(stored_as(conn, lead, &[id], Shown::alone(id))?.map(Stored::combine))
+}
+
 /// What all items of one document share while they are saved.
 struct Document<'a> {
     /// The addresses of the feed itself.
@@ -584,6 +591,15 @@ fn stored(conn: &Connection, id: Uuid) -> Result<Option<Stored>, StoreError> {
     let lead = merge::lead(conn, id)?;
     let members = merge::members(conn, lead)?;
     let shown = merge::stored_choice(conn, lead, &members)?;
+    stored_as(conn, lead, &members, shown)
+}
+
+fn stored_as(
+    conn: &Connection,
+    lead: Uuid,
+    members: &[Uuid],
+    shown: Shown,
+) -> Result<Option<Stored>, StoreError> {
     let id = shown.article;
     let Some(mut feed) = version(conn, id, ContentSource::Feed)? else {
         return Ok(None);
@@ -611,7 +627,7 @@ fn stored(conn: &Connection, id: Uuid) -> Result<Option<Stored>, StoreError> {
     let items = items.collect::<rusqlite::Result<Vec<_>>>()?;
     let mut no_pages = false;
     for (member, item) in members.iter().zip(&items) {
-        no_pages |= item.no_pages && merge::may_forbid_pages(conn, *member, &members)?;
+        no_pages |= item.no_pages && merge::may_forbid_pages(conn, *member, members)?;
     }
     let place = members.iter().position(|member| *member == id);
     let newest = items[place.unwrap_or_default()].clone();
