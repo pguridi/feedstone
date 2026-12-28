@@ -187,7 +187,7 @@ The central rule: **facts about an article and facts about the user live in sepa
 - To sync later: subscriptions, folders, read and saved state, highlights once they exist, settings, AI results. Never API keys. One person per account.
 - Database migrations run in a transaction after an automatic backup. Two backups are kept: the one just made and the highest other one. **[call]**
 
-**Search:** full-text in v1 behind an interface. It uses the trigram tokenizer so Japanese and Chinese work, with a slower fallback for terms under three characters. **[call]** Vectors are stored as BLOBs in a normal table and scanned straight from SQLite in Rust. Measured at 40 ms for 100,000 articles with 384 dimensions. Storing them as 8-bit integers is faster and smaller, but its scale must first be chosen from real vectors.
+**Search:** full-text in v1 behind an interface. It uses the trigram tokenizer so Japanese and Chinese work, with a slower fallback for terms under three characters, which must be whole words and stop after 2 seconds. Results are newest first. **[call]** Vectors are stored as BLOBs in a normal table and scanned straight from SQLite in Rust. Measured at 40 ms for 100,000 articles with 384 dimensions. Storing them as 8-bit integers is faster and smaller, but its scale must first be chosen from real vectors.
 
 ## 9. Labels and ranking
 
