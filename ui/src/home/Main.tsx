@@ -51,7 +51,7 @@ export const Main = memo(function Main({ layout }: { layout?: string }) {
           {view ? (
             createElement(layoutFor(layout), { list, selection, commands, Reader })
           ) : screen === "feeds" ? (
-            <FeedsScreen adding={adding} offerUndo={offerUndo} />
+            <FeedsScreen adding={adding} offerUndo={offerUndo} onStarted={commands.home.run} />
           ) : (
             <SettingsScreen />
           )}

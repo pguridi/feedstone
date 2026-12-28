@@ -1,6 +1,39 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { FeedInfo } from "../api";
+import type { Api, FeedInfo, Interval } from "../api";
 import { useApi } from "../api/context";
+
+/** What the user can choose for a feed. A name of `null` is the feed's own. */
+export type FeedChange =
+  | { important: boolean }
+  | { private: boolean }
+  | { fullPage: boolean }
+  | { interval: Interval | null }
+  | { name: string | null };
+
+function store(api: Api, id: string, change: FeedChange): Promise<void> {
+  if ("important" in change) return api.setFeedImportant(id, change.important);
+  if ("private" in change) return api.setFeedPrivate(id, change.private);
+  if ("fullPage" in change) return api.setFeedFullPage(id, change.fullPage);
+  if ("interval" in change) return api.setFeedInterval(id, change.interval);
+  return api.renameFeed(id, change.name);
+}
+
+const withChange = (feed: FeedInfo, change: FeedChange): FeedInfo =>
+  "name" in change
+    ? { ...feed, title: change.name ?? feed.ownTitle, named: change.name !== null }
+    : { ...feed, ...change };
+
+const isSame = (a: FeedInfo, b: FeedInfo) =>
+  (Object.keys(b) as (keyof FeedInfo)[]).every((key) => a[key] === b[key]);
+
+/** The new list, with the old object for each feed that did not change, so that its row does not render. */
+function keepSame(old: FeedInfo[] | null, next: FeedInfo[]): FeedInfo[] {
+  const known = new Map(old?.map((feed) => [feed.id, feed]));
+  return next.map((feed) => {
+    const before = known.get(feed.id);
+    return before && isSame(before, feed) ? before : feed;
+  });
+}
 
 type Update = (feeds: FeedInfo[]) => FeedInfo[];
 
@@ -21,7 +54,7 @@ export function useFeeds() {
     return api.feeds().then(
       (next) => {
         if (request !== newest.current) return;
-        setStored(next);
+        setStored((old) => keepSame(old, next));
         setFailed(false);
       },
       () => {
@@ -36,7 +69,7 @@ export function useFeeds() {
   }, [api, load]);
 
   /** Rejects when it is not stored, after taking the change back. */
-  async function change(update: Update, write: () => Promise<void>) {
+  async function run(update: Update, write: () => Promise<void>) {
     setPending((all) => [...all, update]);
     const turn = last.current.then(write);
     last.current = turn.catch(() => {});
@@ -55,11 +88,11 @@ export function useFeeds() {
     feeds,
     failed: failed && feeds === null,
     load,
-    setImportant: (id: string, important: boolean) =>
-      change(
-        (all) => all.map((feed) => (feed.id === id ? { ...feed, important } : feed)),
-        () => api.setFeedImportant(id, important),
+    change: (id: string, change: FeedChange) =>
+      run(
+        (all) => all.map((feed) => (feed.id === id ? withChange(feed, change) : feed)),
+        () => store(api, id, change),
       ),
-    remove: (id: string) => change((all) => all.filter((feed) => feed.id !== id), () => api.removeFeed(id)),
+    remove: (id: string) => run((all) => all.filter((feed) => feed.id !== id), () => api.removeFeed(id)),
   };
 }

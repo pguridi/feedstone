@@ -32,7 +32,7 @@ test("the choices show what is set now", async () => {
   await api.saveSettings({ ...(await api.settings()), language: "en", theme: "light", layout: "three_panes" });
   await showSettings(api);
   for (const name of ["English", "Light", "Three panes"]) expect(choice(name)).toBeChecked();
-  expect(screen.getAllByRole("radio", { checked: true })).toHaveLength(3);
+  expect(screen.getAllByRole("radio", { checked: true })).toHaveLength(4);
 });
 
 test("the language changes at once and survives a restart", async () => {
@@ -78,6 +78,23 @@ test("the arrow keys move between choices", async () => {
   expect(isDark()).toBe(true);
 });
 
+test("feeds are checked automatically until another interval is chosen", async () => {
+  const api = createSampleApi();
+  const user = await showSettings(api);
+  const { interval } = en.settings;
+  const group = within(screen.getByRole("group", { name: interval.title }));
+  expect(group.getAllByRole("radio").map((radio) => (radio as HTMLInputElement).checked))
+    .toEqual([true, false, false, false, false, false, false]);
+  expect(group.getByRole("radio", { name: "Automatic" })).toHaveAccessibleDescription(interval.automatic_text);
+  expect(screen.getByRole("group", { name: interval.title })).toHaveAccessibleDescription(/A feed can have its own/);
+  await user.click(choice("Every 3 hours"));
+  await waitFor(async () => expect(await api.settings()).toMatchObject({ interval: "h3" }));
+  // The feeds without a choice of their own follow it.
+  await user.click(screen.getByRole("button", { name: "Feeds" }));
+  expect((await screen.findByText("Query Plan")).closest("li")).toHaveTextContent(/Every 3 hours/);
+  expect(screen.queryByText(/automatic/)).toBeNull();
+});
+
 test("a change keeps the reading settings that were stored meanwhile", async () => {
   const api = createSampleApi();
   const user = await showSettings(api);
@@ -102,7 +119,7 @@ test("settings that fail to load can be tried again", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent(en.settings.load_failed);
   expect(screen.queryByRole("radio")).toBeNull();
   await user.click(screen.getByRole("button", { name: "Try again" }));
-  await waitFor(() => expect(screen.getAllByRole("radio", { checked: true })).toHaveLength(3));
+  await waitFor(() => expect(screen.getAllByRole("radio", { checked: true })).toHaveLength(4));
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
@@ -127,8 +144,9 @@ describe.each([["en", en], ["es", es], ["pt", pt]] as const)("in %s", (language,
     const api = createSampleApi();
     await api.saveSettings({ ...(await api.settings()), language });
     await showSettings(api, home.views.settings);
-    const { theme, layout } = settings;
+    const { interval, theme, layout } = settings;
     const described = [
+      [interval.title, interval.automatic, interval.automatic_text],
       [theme.title, theme.auto, theme.auto_text],
       [theme.title, theme.light, theme.light_text],
       [theme.title, theme.dark, theme.dark_text],

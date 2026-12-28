@@ -7,6 +7,7 @@ import { layouts } from "../layouts";
 import { UpdateSettings } from "../updates/UpdateSettings";
 import { Choices } from "./Choices";
 import { useSettings } from "./context";
+import { intervals } from "./interval";
 import { LayoutDrawing } from "./LayoutDrawing";
 
 const languages = ["auto", ...languageIds] as const;
@@ -46,6 +47,16 @@ export function SettingsScreen() {
               drawing: <LayoutDrawing layout={value} />,
             }))}
             onChange={(layout) => change({ layout })}
+          />
+          <Choices
+            title={t("settings.interval.title")}
+            text={t("settings.interval.text")}
+            value={settings.interval}
+            choices={intervals.map((value) => ({
+              value, name: t(`settings.interval.${value}`),
+              text: value === "automatic" ? t("settings.interval.automatic_text") : undefined,
+            }))}
+            onChange={(interval) => change({ interval })}
           />
         </>
       ) : (
