@@ -6,6 +6,7 @@ use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use uuid::Uuid;
 
+use super::lists::came_back;
 use super::{Id, Store, StoreError, Time, merge, or_missing, readable};
 use crate::extract::metadata::{Metadata, date_of};
 
@@ -156,6 +157,7 @@ pub(super) fn mark_old(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> 
 /// Takes back that an article was read and done, because it became part of a story that the user may
 /// not know. What the user saved stays saved.
 pub(super) fn reopen(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
+    came_back(tx, article)?;
     tx.prepare_cached(
         "UPDATE item_state SET
              read_at = NULL, done_at = NULL, updated_at = ?2, device_id = (SELECT id FROM device)
@@ -222,6 +224,7 @@ pub(super) fn hand_over(tx: &Transaction, from: Uuid, to: Uuid) -> rusqlite::Res
 
 /// Takes back all that the user did with an article, because it belongs to another one now.
 fn clear(tx: &Transaction, article: Uuid) -> rusqlite::Result<()> {
+    came_back(tx, article)?;
     tx.prepare_cached(
         "UPDATE item_state SET
              read_at = NULL, done_at = NULL, saved_at = NULL, updated_at = ?2,

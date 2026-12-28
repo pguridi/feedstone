@@ -19,8 +19,9 @@ use crate::home::{Cursor, Moment, PAGE, Page};
 const WALK: usize = 2_000;
 
 /// Numbers each article that comes into a list: a new one, one that joins or leaves a story, one
-/// that an edit led elsewhere (see 009), and one that another address of its feed had. In memory, so
-/// only for as long as the store is open.
+/// that an edit led elsewhere (see 009), one that another address of its feed had, and all of a feed
+/// that got a place in a folder. `came_back` adds those that a merge opened again. In memory, so only
+/// for as long as the store is open.
 const WATCH: &str = "
     CREATE TEMP TABLE arrival (number INTEGER PRIMARY KEY, article_id BLOB NOT NULL) STRICT;
     CREATE INDEX temp.arrival_by_article ON arrival (article_id, number);
@@ -38,12 +39,37 @@ const WATCH: &str = "
     CREATE TEMP TRIGGER article_moved AFTER UPDATE OF feed_id ON main.item
     WHEN new.feed_id IS NOT old.feed_id BEGIN
         INSERT INTO arrival (article_id) VALUES (new.article_id);
+    END;
+    CREATE TEMP TRIGGER feed_placed AFTER INSERT ON main.folder_feed
+    WHEN new.deleted_at IS NULL BEGIN
+        INSERT INTO arrival (article_id) SELECT article_id FROM item WHERE feed_id = new.feed_id;
+    END;
+    CREATE TEMP TRIGGER feed_replaced
+    AFTER UPDATE OF folder_id, feed_id, deleted_at ON main.folder_feed
+    WHEN new.deleted_at IS NULL AND (
+        old.deleted_at IS NOT NULL
+        OR new.folder_id IS NOT old.folder_id OR new.feed_id IS NOT old.feed_id
+    ) BEGIN
+        INSERT INTO arrival (article_id) SELECT article_id FROM item WHERE feed_id = new.feed_id;
     END;";
 
 /// Starts to number what comes into the lists through this connection, which is the one that writes.
 pub(super) fn watch(conn: &Connection) -> rusqlite::Result<()> {
     conn.pragma_update(None, "temp_store", "MEMORY")?;
     conn.execute_batch(WATCH)
+}
+
+/// Numbers a story that is done and about to be open again without the user. To be called before that.
+pub(super) fn came_back(conn: &Connection, article: Uuid) -> rusqlite::Result<()> {
+    conn.prepare_cached(
+        "INSERT INTO arrival (article_id)
+         SELECT id FROM article WHERE (id = ?1 OR lead_id = ?1) AND EXISTS (
+             SELECT 1 FROM item_state
+             WHERE article_id = ?1 AND done_at IS NOT NULL AND deleted_at IS NULL
+         )",
+    )?
+    .execute([Id(article)])?;
+    Ok(())
 }
 
 /// What a list shows.
@@ -86,7 +112,7 @@ impl Store {
     /// how many articles that were. What came into the list after `seen` stays open, because the user
     /// did not see it. `None` is for a list that was not shown: all that it has now.
     ///
-    /// Known limit: a feed or folder that was moved into the folder since counts as seen.
+    /// Known limit: a folder that was moved into the folder since counts as seen.
     pub fn done_all(
         &self,
         list: ListId,

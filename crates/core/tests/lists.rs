@@ -449,6 +449,74 @@ fn marking_all_as_done_leaves_what_another_address_brought_since() {
     assert_eq!(t.titles(list), "from-old");
 }
 
+/// The user had finished these stories, and only a merge opened them again. The first list showed none.
+#[test]
+fn marking_all_as_done_closes_no_story_that_a_merge_opened_again() {
+    let link = |feed, key: &str, link: &str| {
+        let mut item = dated(feed, key, 1);
+        item.link = Some(url(link));
+        item
+    };
+    let (one, two) = ("https://news.example/one", "https://news.example/two");
+    type Case<'a> = (&'a str, &'a dyn Fn(&TestStore, Uuid, Uuid));
+    let cases: [Case; 2] = [
+        // Its feed has the page twice then, so neither stands for the story.
+        ("a lead that leaves", &|t, a, _| {
+            t.store.save_item(link(a, "second", one)).unwrap();
+        }),
+        // An edited entry must not finish the story of another feed.
+        ("a lead that was edited", &|t, _, b| {
+            t.store.save_item(link(b, "third", two)).unwrap();
+        }),
+    ];
+    for (n, (case, merge)) in cases.iter().enumerate() {
+        let t = TestStore::new();
+        let (a, b) = (t.feed("a"), t.feed("b"));
+        let lead = t.created(link(a, "first", one));
+        match n {
+            0 => t.store.save_item(link(b, "other", one)).unwrap(),
+            _ => t.store.save_item(link(a, "first", two)).unwrap(),
+        };
+        let list = ListId::Folder(t.folder_with(None, "F", &[a]));
+        t.store.set_done(lead, true).unwrap();
+        let shown = t.store.articles_in(list, None).unwrap();
+        assert!(shown.items.is_empty(), "{case}");
+        merge(&t, a, b);
+        assert!(t.all(list).contains(&lead), "{case}");
+        assert_eq!(t.store.done_all(list, shown.moment).unwrap().1, 0, "{case}");
+    }
+}
+
+/// Bringing back one of the list is no news: the user sees it there.
+#[test]
+fn marking_all_as_done_closes_what_the_user_opened_again() {
+    let t = TestStore::new();
+    let feed = t.feed("a");
+    let id = t.created(dated(feed, "one", 1));
+    let list = ListId::Feed(feed);
+    let moment = t.store.articles_in(list, None).unwrap().moment;
+    t.store.set_done(id, true).unwrap();
+    t.store.set_done(id, false).unwrap();
+    assert_eq!(t.store.done_all(list, moment).unwrap().1, 1);
+}
+
+/// The feed that stays gets the place of the one that goes, with all that it had elsewhere.
+#[test]
+fn marking_all_as_done_leaves_a_feed_that_came_into_the_folder_since() {
+    let t = TestStore::new();
+    let add = |link| t.store.add_feed(&url(link), "A", None).unwrap();
+    let (old, new) = (add("http://a.example/feed"), add("https://a.example/feed"));
+    t.created(dated(new, "one", 1));
+    t.created(dated(new, "two", 2));
+    let list = ListId::Folder(t.folder_with(None, "F", &[old]));
+    let shown = t.store.articles_in(list, None).unwrap();
+    assert!(shown.items.is_empty());
+    let settled = t.store.settle_address(old, &url("https://a.example/feed"));
+    assert_eq!(settled.unwrap(), new);
+    assert_eq!(t.titles(list), "two one");
+    assert_eq!(t.store.done_all(list, shown.moment).unwrap().1, 0);
+}
+
 #[test]
 fn marking_all_as_done_leaves_what_is_too_damaged_to_be_shown() {
     let t = TestStore::new();
