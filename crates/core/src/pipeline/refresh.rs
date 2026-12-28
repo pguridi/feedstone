@@ -210,7 +210,8 @@ pub(super) enum Errand {
 impl Errand {
     /// Whether a failure is kept, as one of the feed. A click without a network must not hide why the feed
     /// stopped, nor put off its next try. Behind the login page of a hotel each feed that is asked out
-    /// of turn would look like a dead one. A probe without an answer is forgiven with the others.
+    /// of turn would look like a dead one. A probe without an answer is
+    /// forgiven with the others, or gets its state back when another one has an answer.
     fn may_fail(self, reached: bool) -> bool {
         match self {
             Errand::Turn => true,
@@ -515,7 +516,12 @@ impl Refresher {
                     let is_at_home = blocking(|| self.store.homes())?;
                     let outside = probes.iter().filter(|next| !is_at_home(&next.feed.url));
                     tries = tries.saturating_sub(outside.count());
+                    let mut before = Vec::new();
                     for next in probes {
+                        let feed = next.feed.id;
+                        // One that cannot be read counts as none in a refresh, too.
+                        let state = blocking(|| self.store.fetch_state(feed)).unwrap_or_default();
+                        before.push((feed, state));
                         self.start(next, &mut asks, &mut asking, run);
                     }
                     let mut probed = Vec::new();
@@ -525,7 +531,13 @@ impl Refresher {
                         is_online |= probe.reached;
                         probed.push((probe.feed, probe.start));
                     }
-                    if !is_online {
+                    if is_online {
+                        // Like a witness, they were asked only for others, and it was not the network.
+                        for (feed, state) in before {
+                            asking.signs.remove(&feed);
+                            blocking(|| take_back(feed, state, &self.store));
+                        }
+                    } else {
                         unreached.extend(probed);
                     }
                 } else {
@@ -1142,6 +1154,16 @@ pub fn forgive_failure(feed: Uuid, s: &Store) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// Gives a feed the state from before a failure that `refresh` has just stored for it, unless something else
+/// changed it since then.
+fn take_back(feed: Uuid, before: FetchState, s: &Store) {
+    // If it cannot be saved, the feed shows an error until it is asked again.
+    let _ = s.change_fetch(feed, |now| {
+        let is_ours = now.failures == before.failures + 1 && is_unreached(now.last_error);
+        is_ours.then_some(before)
+    });
+}
+
 /// Plans the next try soon for a feed that worked before and failed for the first time, because the
 /// network may not have been back when it was asked. The failure counts, and `failed` keeps its time.
 /// Others count as the same one for 5 minutes: after sleep a feed is asked every 10 seconds, and must
@@ -1281,9 +1303,8 @@ fn failed(mut state: FetchState, error: &PipelineError, asked: Option<Duration>)
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use super::*;
+    use crate::pipeline::test::refresher;
 
     #[test]
     fn a_long_refresh_asks_a_feed_again_when_it_is_due_again() {
@@ -1318,7 +1339,7 @@ mod tests {
     /// Or a server that is down would be asked again and again after each sleep.
     #[test]
     fn failures_count_as_one_for_5_minutes_after_the_first() {
-        let (refresher, folder) = refresher();
+        let (refresher, folder) = refresher([].into());
         let store = refresher.store.clone();
         let feed = store.add_feed(&"https://a.example/".parse().unwrap(), "", None);
         let feed = feed.unwrap();
@@ -1347,9 +1368,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(folder);
     }
 
+    /// Somebody else can change it while the other probes are asked.
+    #[test]
+    fn only_the_failure_of_a_probe_is_taken_back() {
+        let (refresher, folder) = refresher([].into());
+        let store = refresher.store.clone();
+        let feed = store.add_feed(&"https://a.example/".parse().unwrap(), "", None);
+        let feed = feed.unwrap();
+        let before = FetchState {
+            etag: Some("one".into()),
+            ..FetchState::default()
+        };
+        let failed = |failures: u32, error: FeedError| FetchState {
+            failures,
+            last_error: Some(error),
+            ..before.clone()
+        };
+        for (now, is_ours) in [
+            (failed(1, FeedError::Timeout), true),
+            (failed(2, FeedError::Timeout), false),
+            (failed(1, FeedError::Gone), false),
+            // Followed again, or asked with success.
+            (FetchState::default(), false),
+        ] {
+            store.set_fetch_state(feed, &now).unwrap();
+            take_back(feed, before.clone(), &store);
+            let expected = if is_ours { &before } else { &now };
+            assert_eq!(store.fetch_state(feed).unwrap(), *expected);
+        }
+        drop((refresher, store));
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
     #[test]
     fn a_feed_is_a_witness_for_an_hour() {
-        let (refresher, folder) = refresher();
+        let (refresher, folder) = refresher([].into());
         let store = refresher.store.clone();
         let link = |name: &str| -> Url { format!("https://{name}.example/").parse().unwrap() };
         let (dead, now) = (link("dead"), Timestamp::now());
@@ -1385,7 +1438,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_witness_is_the_feed_that_was_asked_longest_ago() {
-        let (refresher, folder) = refresher();
+        let (refresher, folder) = refresher([].into());
         let store = refresher.store.clone();
         let add = |link: &str, state: FetchState| {
             let link: Url = link.parse().unwrap();
@@ -1445,7 +1498,7 @@ mod tests {
     /// anything is sent.
     #[tokio::test]
     async fn a_witness_from_before_does_not_count_a_failure_without_a_network() {
-        let (refresher, folder) = refresher();
+        let (refresher, folder) = refresher([].into());
         let fetcher = Fetcher::new([].into()).https_only(Duration::ZERO);
         let refresher = Refresher {
             fetcher: Arc::new(fetcher),
@@ -1470,7 +1523,7 @@ mod tests {
     /// No task begins, because the test never waits, so nothing is asked.
     #[tokio::test]
     async fn a_line_is_50_feeds_that_work_and_12_others_and_4_of_a_host() {
-        let (refresher, folder) = refresher();
+        let (refresher, folder) = refresher([].into());
         let feeds = |kind, count: usize, on_host: usize| {
             let feed = move |n| Next {
                 feed: Feed {
@@ -1513,24 +1566,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(folder);
     }
 
-    /// With the folder of its database, which the test removes.
-    fn refresher() -> (Refresher, PathBuf) {
-        let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
-        std::fs::create_dir_all(&folder).unwrap();
-        let refresher = Refresher::new(
-            Arc::new(Store::open(&folder.join("test.db")).unwrap()),
-            Arc::new(Fetcher::new([].into())),
-            Arc::new(Sources::built_in()),
-            Arc::default(),
-        );
-        (refresher, folder)
-    }
-
     /// Slow feeds that are due again before all had a turn: the refresh still gets to the others, and
     /// ends.
     #[test]
     fn feeds_that_are_due_again_keep_no_refresh_from_ending() {
-        let (refresher, folder) = refresher();
+        let (refresher, folder) = refresher([].into());
         let store = refresher.store.clone();
         let add = |link: &str| store.add_feed(&link.parse().unwrap(), "", None).unwrap();
         let (slow, new) = (add("https://slow.example/"), add("https://new.example/"));

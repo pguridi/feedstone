@@ -47,21 +47,38 @@ impl Store {
         let known = self.known_feeds()?;
         let row = known.iter().find(|row| row.id == dead);
         let row = row.ok_or(StoreError::NotFound)?;
-        let own = at_address(&row.url);
-        let site = row.site.as_ref().or(own.map(|feed| &feed.site));
-        let mut others: Vec<_> = of_site(site.unwrap_or(&row.url))
+        self.best_of(row, others(row), &known, &marks(&known))
+    }
+
+    /// The same for each feed that stopped and is followed, where there is one.
+    pub fn replacements(&self) -> Result<HashMap<Uuid, &'static CatalogueFeed>, StoreError> {
+        let known = self.known_feeds()?;
+        let stopped = known
             .iter()
-            .copied()
-            .filter(|feed| own.is_none_or(|own| own.id != feed.id))
-            .collect();
-        if others.is_empty() {
-            return Ok(None);
+            .filter(|row| row.is_followed && row.stopped_at.is_some());
+        let with_others = stopped.map(|row| (row, others(row)));
+        let with_others: Vec<_> = with_others.filter(|(_, all)| !all.is_empty()).collect();
+        // The marks take the longest, and few sites have several feeds.
+        if with_others.is_empty() {
+            return Ok(HashMap::new());
         }
-        let language = match own {
-            Some(feed) => Some(feed.language),
-            None => self.language_of(dead)?,
-        };
         let marks = marks(&known);
+        let mut found = HashMap::new();
+        for (row, others) in with_others {
+            let best = self.best_of(row, others, &known, &marks)?;
+            found.extend(best.map(|best| (row.id, best)));
+        }
+        Ok(found)
+    }
+
+    /// The best of `others` in the place of this feed.
+    fn best_of(
+        &self,
+        row: &KnownFeed,
+        mut others: Vec<&'static CatalogueFeed>,
+        known: &[KnownFeed],
+        marks: &HashMap<&'static str, Mark>,
+    ) -> Result<Option<&'static CatalogueFeed>, StoreError> {
         let mark = |feed: &CatalogueFeed| marks.get(&*feed.id).copied();
         let works = |feed: &CatalogueFeed| match mark(feed) {
             Some(Mark::Hidden) => false,
@@ -71,6 +88,11 @@ impl Store {
             _ => true,
         };
         others.retain(|feed| works(feed));
+        let language = match at_address(&row.url) {
+            Some(own) => Some(own.language),
+            None if others.len() > 1 => self.language_of(row.id)?,
+            None => None,
+        };
         // Of equal ones, the first.
         Ok(others.into_iter().min_by_key(|feed| {
             let is_followed = matches!(mark(feed), Some(Mark::Followed(_)));
@@ -117,6 +139,15 @@ impl Store {
         })?;
         Ok(collect_readable(rows)?.0)
     }
+}
+
+/// The other feeds of the catalogue from the site of this one.
+fn others(row: &KnownFeed) -> Vec<&'static CatalogueFeed> {
+    let own = at_address(&row.url);
+    let site = row.site.as_ref().or(own.map(|feed| &feed.site));
+    let all = of_site(site.unwrap_or(&row.url)).iter().copied();
+    all.filter(|feed| own.is_none_or(|own| own.id != feed.id))
+        .collect()
 }
 
 fn marks(known: &[KnownFeed]) -> HashMap<&'static str, Mark> {

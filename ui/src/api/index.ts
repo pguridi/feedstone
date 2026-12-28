@@ -59,9 +59,14 @@ export interface Api {
   findReplacement(id: string): Promise<Replacement | null>;
   /**
    * Follows another feed in the place of a stopped one. `link` must be from `Stopped.replacement` or
-   * `findReplacement`. To take it back, remove the new one unless `wasThere`, and restore the old one.
+   * `findReplacement`.
    */
   replaceFeed(id: string, link: string): Promise<Replaced>;
+  /**
+   * Takes back `replaceFeed` for this old feed in one step, as long as the app runs. What the user did
+   * since then stays. Can be repeated when it fails.
+   */
+  undoReplace(id: string): Promise<void>;
   /** This and the export ask for a file in a dialog of the system. `null` when it is cancelled. */
   importFeeds(): Promise<ImportReport | null>;
   exportFeeds(includePrivate: boolean): Promise<ExportReport | null>;

@@ -125,6 +125,8 @@ fn the_commands_of_feeds_and_folders_answer_with_data_or_a_code() {
             json!({ "id": id, "link": "file:///etc/passwd" }),
             not_found(),
         ),
+        ("undo_replace", json!({ "id": id }), not_found()),
+        ("undo_replace", json!({ "id": "../x" }), not_found()),
         ("import_feeds", json!({}), Ok(json!(null))),
         (
             "export_feeds",

@@ -173,6 +173,23 @@ pub(super) fn note_new_owner(conn: &Connection, feed: Uuid) -> rusqlite::Result<
         .execute(params![Id(feed), Time(Timestamp::now())])
 }
 
+/// When the address of a feed may have got another owner, as it is stored.
+pub(super) fn new_owner(conn: &Connection, feed: Uuid) -> rusqlite::Result<Option<String>> {
+    conn.prepare_cached("SELECT new_owner_at FROM feed WHERE id = ?1")?
+        .query_row([Id(feed)], |row| row.get(0))
+}
+
+/// Puts back what was noted `before`, unless another one was noted since `at`.
+pub(super) fn take_back_new_owner(
+    conn: &Connection,
+    feed: Uuid,
+    at: Option<&str>,
+    before: Option<&str>,
+) -> rusqlite::Result<usize> {
+    conn.prepare_cached("UPDATE feed SET new_owner_at = ?3 WHERE id = ?1 AND new_owner_at IS ?2")?
+        .execute(params![Id(feed), at, before])
+}
+
 /// Whether the address of a feed may have got another owner after this moment.
 pub(super) fn has_new_owner(
     conn: &Connection,

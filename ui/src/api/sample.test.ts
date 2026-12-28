@@ -504,9 +504,10 @@ test("a replacement takes the places and choices, and can be taken back", async 
   expect(wasThere).toBe(false);
   expect((await api.feeds()).map(({ id }) => id)).not.toContain(gone!.id);
   expect(outline(await api.folders())).toContainEqual({ Old: [feed.id] });
-  await api.removeFeed(feed.id);
-  await api.restoreFeed(gone!.id);
+  await api.undoReplace(gone!.id);
   expect([await api.feeds(), outline(await api.folders())]).toEqual(before);
+  await expect(api.undoReplace(gone!.id)).resolves.toBeUndefined();
+  await expect(api.undoReplace("nothing")).rejects.toBe("not_found");
 
   // One site names another feed, but only after it was asked for.
   const found = (await api.findReplacement(missing!.id))!;
@@ -585,8 +586,12 @@ test("a feed that is there already keeps its own choices when it replaces anothe
   await api.setFeedImportant(gone.id, true);
   const { id } = (await api.catalogue()).feeds.find(({ title }) => title === gone.stopped!.replacement!.title)!;
   await api.followCatalogue([id]);
+  await api.setFeedPrivate(gone.id, true);
+  const before = await api.feeds();
   const { feed, wasThere } = await api.replaceFeed(gone.id, gone.stopped!.replacement!.link);
-  expect([feed.important, wasThere]).toEqual([false, true]);
+  expect([feed.important, feed.private, wasThere]).toEqual([false, true, true]);
+  await api.undoReplace(gone.id);
+  expect(await api.feeds()).toEqual(before);
 });
 
 const isFile = expect.stringMatching(/^[0-9a-f]{64}$/);

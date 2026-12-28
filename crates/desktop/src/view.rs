@@ -4,11 +4,12 @@ use std::collections::{HashMap, HashSet};
 
 use feedstone_core::{
     blocks::{Block, BlockKind, Inline, VideoRef},
+    catalogue::CatalogueFeed,
     extract::metadata::{ArticleDate, Sourced},
     fetch::is_web,
     home,
     pictures::file_name,
-    pipeline::is_paused,
+    pipeline::{is_paused, may_ask_site},
     store::{self, Article, ArticleSummary, FetchState},
 };
 use jiff::{Timestamp, tz::TimeZone};
@@ -17,7 +18,7 @@ use uuid::Uuid;
 
 use crate::api::{
     ArticleSource, ArticleView, Card, Comment, Episode, ErrorCode, FeedInfo, Home, Instead,
-    ListPage, Missing, Page, PageError, Reason, Stopped, TreeNode, Unread,
+    ListPage, Missing, Page, PageError, Reason, Replacement, Stopped, TreeNode, Unread,
 };
 use crate::images::hash_of;
 
@@ -287,7 +288,12 @@ impl From<store::FeedInfo> for FeedInfo {
             ..FetchState::default()
         };
         let is_paused = is_paused(&pause, Timestamp::now());
-        let site = info.site.filter(is_web).map(String::from);
+        let stopped = info.stopped.map(|stopped| Stopped {
+            since: stopped.since.to_string(),
+            can_look: info.site.as_ref().is_some_and(may_ask_site),
+            // See `with_other`.
+            replacement: None,
+        });
         let is_hidden = info.private || info.at_home;
         let host = info.feed.url.host_str().filter(|_| !is_hidden);
         FeedInfo {
@@ -295,7 +301,7 @@ impl From<store::FeedInfo> for FeedInfo {
             title: info.title,
             own_title: info.own_title,
             named: info.named,
-            site,
+            site: info.site.filter(is_web).map(String::from),
             important: info.important,
             private: info.private,
             at_home: info.at_home,
@@ -309,13 +315,20 @@ impl From<store::FeedInfo> for FeedInfo {
                 .filter(|_| is_paused)
                 .map(|until| until.to_string()),
             last_error: info.last_error.map(ErrorCode::from),
-            stopped: info.stopped.map(|stopped| Stopped {
-                since: stopped.since.to_string(),
-                can_look: false,
-                replacement: None,
-            }),
+            stopped,
             icon: info.icon.map(file_name),
         }
+    }
+}
+
+impl FeedInfo {
+    /// With the feed of the catalogue that can take its place, if it has stopped.
+    pub fn with_other(info: store::FeedInfo, other: Option<&CatalogueFeed>) -> Self {
+        let mut feed = FeedInfo::from(info);
+        if let Some(stopped) = &mut feed.stopped {
+            stopped.replacement = other.map(Replacement::from);
+        }
+        feed
     }
 }
 
@@ -801,7 +814,7 @@ mod tests {
             "lastError": null,
             "stopped": {
                 "since": (now - SignedDuration::from_hours(24 * 40)).to_string(),
-                "canLook": false,
+                "canLook": true,
                 "replacement": null,
             },
             "icon": "1b".repeat(32),

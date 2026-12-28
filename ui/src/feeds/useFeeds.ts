@@ -29,7 +29,10 @@ function keepSame(old: FeedInfo[] | null, next: FeedInfo[]): FeedInfo[] {
   const known = new Map(old?.map((feed) => [feed.id, feed]));
   const feeds = next.map((feed) => {
     const before = known.get(feed.id);
-    return before && isSame(before, feed) ? before : feed;
+    // The one part that is an object, and a new one each time.
+    const isAsBefore = before && JSON.stringify(before.stopped) === JSON.stringify(feed.stopped)
+      && isSame(before, { ...feed, stopped: before.stopped });
+    return isAsBefore ? before : feed;
   });
   return old?.length === feeds.length && feeds.every((feed, index) => feed === old[index]) ? old : feeds;
 }

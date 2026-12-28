@@ -44,7 +44,7 @@ export function useLook(id: string) {
 /** Which text says why a look failed. It blames the site only for what the site did. */
 function reasonOf(error: ErrorCode) {
   switch (error) {
-    case "network": case "timeout": case "refused": case "server": return error;
+    case "network": case "timeout": case "refused": case "server": case "blocked_address": return error;
     case "storage": case "too_new": case "unknown": return "own";
     default: return "unexpected";
   }
