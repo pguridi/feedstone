@@ -21,11 +21,16 @@ fn page(word: &str) -> String {
     )
 }
 
-/// An app with one article whose page is at `/post`, and the ID of the article.
+/// A feed with one article, whose page is at `/post`.
+fn feed(setup: &Setup, text: &str) -> String {
+    let link = setup.url("/post?token=secret");
+    rss("Pier", &item("Light", &link, text))
+}
+
+/// An app with that feed, and the ID of the article.
 fn setup(text: &str) -> (Setup, String) {
     let setup = Setup::new();
-    let link = setup.url("/post?token=secret");
-    setup.add("/feed", &rss("Pier", &item("Light", &link, text)));
+    setup.add("/feed", &feed(&setup, text));
     let article = setup.article("Light");
     (setup, article)
 }
@@ -175,9 +180,7 @@ fn a_page_is_loaded_again_when_the_feed_changed_the_article() {
     until("the page arrives", || {
         has(&open(&setup, &article), "spiral")
     });
-    let link = setup.url("/post?token=secret");
-    let changed = rss("Pier", &item("Light", &link, "Another excerpt."));
-    setup.serve("/feed", xml(&changed));
+    setup.serve("/feed", xml(&feed(&setup, "Another excerpt.")));
     setup.serve("/post", html(&page("winding")));
     setup.call("refresh", json!({})).unwrap();
     until("the new page arrives", || {
@@ -290,8 +293,7 @@ fn a_corrected_text_is_shown_and_a_page_that_fails_to_follow_is_told() {
     assert_eq!(images(&look_again(&setup, &article)), 1);
 
     let text = without_picture() + " It was corrected.";
-    let link = setup.url("/post?token=secret");
-    setup.serve("/feed", xml(&rss("Pier", &item("Light", &link, &text))));
+    setup.serve("/feed", xml(&feed(&setup, &text)));
     setup.serve("/post", ResponseTemplate::new(503));
     setup.call("refresh", json!({})).unwrap();
     open_and_wait(&setup, &article);

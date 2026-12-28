@@ -395,13 +395,11 @@ fn a_last_line_that_repeats_the_tags_or_the_title_is_left_out() {
     let title = "<a href='/boats?utm_source=feed'><em>Two boats</em></a>";
     let site = "<a href='https://www.site.example/?utm_source=feed'>T</a>";
     let tags = "<p><b>Tags:</b> <a href='/tag/sea'>sea</a>, <a href='/tag/old'>Old Boats</a></p>";
-    let origin = format!(
-        "<p>-<br>La noticia\n <a href='/boats'><em> Two boats </em> </a> fue publicada originalmente \
-         en <a href='/'> T </a> por <a href='/ana'> Ana </a> . </p>"
-    );
+    let origin = "<p>-<br>La noticia\n <a href='/boats'><em> Two boats </em> </a> fue publicada \
+        originalmente en <a href='/'> T </a> por <a href='/ana'> Ana </a> . </p>";
     for end in [
         tags,
-        &origin,
+        origin,
         &format!("{tags}{origin}"),
         &format!("{origin}{tags}"),
         &format!("<p>The post {title} appeared first on {site}.</p>"),
@@ -474,6 +472,26 @@ fn a_last_line_that_says_more_stays() {
         description("<p><a href='/boats'>Two boats</a></p>")
     ));
     assert_eq!(plain_text(&item.blocks), "Two boats");
+}
+
+#[test]
+fn many_links_in_a_last_line_are_quick() {
+    let feed = |tag: &str, end: &str| {
+        rss(&format!(
+            "<item><title>Two boats</title><link>https://site.example/boats</link>
+             <category>{tag}</category><category>sea</category>{}</item>",
+            description(&format!("<p>They sailed.</p>{end}"))
+        ))
+    };
+    let long = "a".repeat(2_000_000);
+    let link = "<a href='/tag/sea'>sea</a> ";
+    for end in [
+        format!("<p>{}</p>", link.repeat(20_000)),
+        format!("<p>{link}</p>").repeat(20_000),
+    ] {
+        let feed = feed(&long, &end);
+        assert_eq!(quickly(|| only(&feed)).blocks.len(), 1);
+    }
 }
 
 #[test]

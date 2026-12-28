@@ -156,20 +156,18 @@ pub(crate) fn with_pictures(page: Extracted, feed: Extracted) -> Extracted {
 /// Whether `page` has the lines of `feed` in the same order. One in `LINES_PER_LOST` may be missing.
 fn has_lines(page: &str, feed: &str) -> bool {
     let page = letters(page);
-    let lines: Vec<_> = feed.lines().map(letters).collect();
-    let mut may_miss = (lines.len() / LINES_PER_LOST).min(MAX_LOST);
     let mut rest = page.as_str();
-    lines.iter().all(|line| match rest.split_once(line) {
+    let may_miss = (feed.lines().count() / LINES_PER_LOST).min(MAX_LOST);
+    let is_missing = |line: &String| match rest.split_once(line.as_str()) {
         Some((_, after)) => {
             rest = after;
-            true
+            false
         }
-        None => {
-            let is_allowed = may_miss > 0;
-            may_miss = may_miss.saturating_sub(1);
-            is_allowed
-        }
-    })
+        None => true,
+    };
+    let missing = feed.lines().map(letters).filter(is_missing);
+    // Stops at the first one too many.
+    missing.take(may_miss + 1).count() <= may_miss
 }
 
 /// Whether a page has a notice and almost nothing else.

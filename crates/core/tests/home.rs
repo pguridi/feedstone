@@ -41,6 +41,15 @@ impl TestStore {
         ids
     }
 
+    /// Saves a page with nothing but this, for the entry that is stored.
+    fn load_page(&self, id: Uuid, blocks: Vec<Block>, text: String) {
+        let entry = self.store.article(id).unwrap().unwrap().feed_version;
+        let saved = self
+            .store
+            .save_page(id, entry, Metadata::default(), vec![], blocks, text);
+        saved.unwrap();
+    }
+
     fn first_seen(&self, at: &str) {
         let sql = "UPDATE article SET first_seen = ?1";
         self.sql().execute(sql, [at]).unwrap();
@@ -655,6 +664,7 @@ fn a_full_text_that_is_kept_does_not_become_an_excerpt() {
     let feed = t.feed("a");
     let mut full = item(feed, "a", 0);
     full.text = "word ".repeat(100);
+    full.lacks_pictures = true;
     let id = t.save(full);
     // The feed now sends only the start, and the store keeps the full text.
     let mut cut = item(feed, "a", 0);
@@ -662,7 +672,9 @@ fn a_full_text_that_is_kept_does_not_become_an_excerpt() {
     cut.blocks.clear();
     cut.text = "word ".repeat(5);
     assert_eq!(t.store.save_item(cut).unwrap(), Saved::Updated(id));
-    assert!(!t.store.article(id).unwrap().unwrap().is_excerpt);
+    let article = t.store.article(id).unwrap().unwrap();
+    assert!(!article.is_excerpt && !article.feed_is_excerpt);
+    assert!(article.feed_lacks_pictures);
 }
 
 #[test]
@@ -722,12 +734,7 @@ fn shown_text(new: NewItem, page: Vec<Block>, page_text: String) -> &'static str
     };
     let feed = new.blocks.clone();
     let id = t.save(new);
-    let entry = t.store.article(id).unwrap().unwrap().feed_version;
-    let metadata = Metadata::default();
-    let saved = t
-        .store
-        .save_page(id, entry, metadata, vec![], page.clone(), page_text);
-    saved.unwrap();
+    t.load_page(id, page.clone(), page_text);
     let shown = t.store.article(id).unwrap().unwrap().blocks;
     match shown {
         shown if shown == feed => "feed",
@@ -783,23 +790,6 @@ fn an_excerpt_without_its_pictures_gives_way_to_a_longer_page() {
 }
 
 #[test]
-fn a_kept_text_still_lacks_its_pictures() {
-    let t = TestStore::new();
-    let feed = t.feed("a");
-    let mut full = item(feed, "a", 0);
-    full.text = paragraphs(0..60);
-    full.lacks_pictures = true;
-    let id = t.save(full);
-    // The feed now sends only the start, and the store keeps the full text.
-    let mut cut = item(feed, "a", 0);
-    cut.is_excerpt = true;
-    cut.text = paragraphs(0..1);
-    t.save(cut);
-    let article = t.store.article(id).unwrap().unwrap();
-    assert!(article.feed_lacks_pictures && !article.feed_is_excerpt);
-}
-
-#[test]
 fn a_corrected_text_is_not_hidden_by_its_old_page() {
     let t = TestStore::new();
     let feed = t.feed("a");
@@ -813,12 +803,8 @@ fn a_corrected_text_is_not_hidden_by_its_old_page() {
     let id = t.save(with_end("Twelve people died.", false));
     let article = || t.store.article(id).unwrap().unwrap();
     let load = || {
-        let (entry, text) = (article().feed_version, paragraphs(0..60));
-        let text = text + "Twelve people died. Two people died. More.";
-        let saved = t
-            .store
-            .save_page(id, entry, Metadata::default(), vec![], images(1), text);
-        saved.unwrap();
+        let text = paragraphs(0..60) + "Twelve people died. Two people died. More.";
+        t.load_page(id, images(1), text);
     };
     load();
     assert_eq!(article().blocks, images(1));

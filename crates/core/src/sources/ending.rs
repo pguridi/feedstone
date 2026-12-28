@@ -2,12 +2,14 @@
 //!
 //! Losing a real sentence is worse than leaving such a line, so every word of it has to be known.
 
+use std::collections::HashSet;
+
 use url::Url;
 
 use super::excerpt::{beside_links, inline_text, links};
 use crate::blocks::{Block, BlockKind, Inline};
 use crate::extract::choose::letters;
-use crate::extract::metadata::{Metadata, same_site, without_tracking};
+use crate::extract::metadata::{Metadata, same_site, value, without_tracking};
 
 /// Whole lines that say where an article is from, in lower case. `{title}` is a link to the article
 /// with its title, `{site}` one with the name of the feed, and `{author}` one with an author.
@@ -19,6 +21,8 @@ const ORIGINS: [&str; 6] = [
     "o post {title} apareceu primeiro em {site}",
     "la noticia {title} fue publicada originalmente en {site} por {author}",
 ];
+/// None of them has more links.
+const MAX_ORIGIN_LINKS: usize = 3;
 /// What may stand before the links to tags.
 const TAG_LABELS: [&str; 4] = ["", "tags", "etiquetas", "marcadores"];
 /// Folders in the address of the page of a tag.
@@ -47,58 +51,86 @@ pub(super) fn drop_repeats(
     let Some(link) = link else {
         return false;
     };
+    let known = Known::new(metadata, link, tags);
     let before = blocks.len();
     while blocks.len() > 1
         && let Some(BlockKind::Paragraph { text }) = blocks.last().map(|block| &block.kind)
-        && (is_origin(text, metadata, link) || is_tags(text, link, tags))
+        && (known.is_origin(text) || known.is_tags(text))
     {
         blocks.pop();
     }
     blocks.len() < before
 }
 
-fn is_origin(paragraph: &[Inline], metadata: &Metadata, link: &Url) -> bool {
-    let mut line = String::new();
-    for inline in paragraph {
-        let Inline::Link { url, text } = inline else {
-            line.push_str(&inline_text([inline]));
-            continue;
-        };
-        let text = letters(&inline_text(text));
-        let is = |value: &str| !text.is_empty() && letters(value) == text;
-        let title = metadata.title.as_ref();
-        let site = metadata.site_name.as_ref();
-        let mut authors = metadata.authors.iter().flat_map(|authors| &authors.value);
-        // The spaces around a link may be inside it.
-        line.push_str(if !same_site(url, link) {
-            return false;
-        } else if title.is_some_and(|title| is(&title.value))
-            && without_tracking(url) == without_tracking(link)
-        {
-            " {title} "
-        } else if site.is_some_and(|site| is(&site.value)) {
-            " {site} "
-        } else if authors.any(|author| is(author)) {
-            " {author} "
-        } else {
-            return false;
-        });
-    }
-    let words: Vec<_> = line.split_whitespace().collect();
-    let line = words.join(" ").to_lowercase();
-    ORIGINS.contains(&line.trim_matches(['-', '–', '—', '.', ' ']))
+/// What a last line may repeat. Names are only letters, worked out once for all links.
+struct Known<'a> {
+    link: &'a Url,
+    /// `link` without what tells where a reader came from.
+    page: Url,
+    title: String,
+    site: String,
+    authors: Vec<String>,
+    tags: HashSet<String>,
 }
 
-fn is_tags(paragraph: &[Inline], link: &Url, tags: &[String]) -> bool {
-    let is_tag = |(url, text): (&Url, &[Inline])| {
+impl<'a> Known<'a> {
+    fn new(metadata: &Metadata, link: &'a Url, tags: &[String]) -> Self {
+        let authors = value(&metadata.authors).into_iter().flatten();
+        Known {
+            link,
+            page: without_tracking(link),
+            title: value(&metadata.title).map_or(String::new(), |title| letters(title)),
+            site: value(&metadata.site_name).map_or(String::new(), |site| letters(site)),
+            authors: authors.map(|author| letters(author)).collect(),
+            tags: tags.iter().map(|tag| letters(tag)).collect(),
+        }
+    }
+
+    fn is_origin(&self, paragraph: &[Inline]) -> bool {
+        if links(paragraph).nth(MAX_ORIGIN_LINKS).is_some() {
+            return false;
+        }
+        let mut line = String::new();
+        for inline in paragraph {
+            match inline {
+                Inline::Link { url, text } => match self.placeholder(url, text) {
+                    Some(placeholder) => line.push_str(placeholder),
+                    None => return false,
+                },
+                other => line.push_str(&inline_text([other])),
+            }
+        }
+        let words: Vec<_> = line.split_whitespace().collect();
+        let line = words.join(" ").to_lowercase();
+        ORIGINS.contains(&line.trim_matches(['-', '–', '—', '.', ' ']))
+    }
+
+    /// What stands for a link in `ORIGINS`. The spaces around a link may be inside it.
+    fn placeholder(&self, url: &Url, text: &[Inline]) -> Option<&'static str> {
         let text = letters(&inline_text(text));
-        same_site(url, link) && is_tag_page(url) && tags.iter().any(|tag| letters(tag) == text)
-    };
-    let is_separator = |c: char| c.is_whitespace() || [',', '·', '|', '/', ':'].contains(&c);
-    let beside = beside_links(paragraph).to_lowercase();
-    TAG_LABELS.contains(&beside.trim_matches(is_separator))
-        && links(paragraph).next().is_some()
-        && links(paragraph).all(is_tag)
+        if text.is_empty() || !same_site(url, self.link) {
+            None
+        } else if text == self.title && without_tracking(url) == self.page {
+            Some(" {title} ")
+        } else if text == self.site {
+            Some(" {site} ")
+        } else {
+            self.authors.contains(&text).then_some(" {author} ")
+        }
+    }
+
+    fn is_tags(&self, paragraph: &[Inline]) -> bool {
+        let is_tag = |(url, text): (&Url, &[Inline])| {
+            same_site(url, self.link)
+                && is_tag_page(url)
+                && self.tags.contains(&letters(&inline_text(text)))
+        };
+        let is_separator = |c: char| c.is_whitespace() || [',', '·', '|', '/', ':'].contains(&c);
+        let beside = beside_links(paragraph).to_lowercase();
+        TAG_LABELS.contains(&beside.trim_matches(is_separator))
+            && links(paragraph).next().is_some()
+            && links(paragraph).all(is_tag)
+    }
 }
 
 fn is_tag_page(url: &Url) -> bool {
