@@ -124,6 +124,24 @@ fn an_article_with_double_breaks_in_a_table_is_found() {
     assert_eq!(found.text, [FIRST, MIDDLE, LAST].join("\n"));
 }
 
+#[test]
+fn comments_in_another_table_do_not_replace_the_article() {
+    let text = [FIRST, MIDDLE, LAST].repeat(2).join("<br><br>");
+    let comment = "I was there too, with my family, and it was a cold day, but a good one.";
+    let comments = paragraphs(&[comment; 6]);
+    for cell in ["td", "th"] {
+        let found = page(&format!(
+            "<html><head><title>The harbour</title></head><body>\
+             <table><tr><{cell}><p>{text}</p></{cell}></tr></table>\
+             <table><tr><td>{comments}</td></tr></table></body></html>"
+        ))
+        .unwrap();
+        for part in [FIRST, MIDDLE, LAST] {
+            assert!(found.text.contains(part), "{cell}: {}", found.text);
+        }
+    }
+}
+
 /// A page whose title and `introduction` stand apart from the text, so `dom_smoothie` alone
 /// loses them.
 fn with_introduction(introduction: &str) -> Extracted {
