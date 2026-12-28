@@ -7,7 +7,7 @@ import { ApiContext } from "../api/context";
 import { createSampleApi } from "../api/sample";
 import { sampleTopics } from "../api/sample-catalogue";
 import { field, showFeeds } from "../feeds/testing";
-import { goSearch, later, setUpBrowser, withoutFeeds } from "../home/testing";
+import { goFeeds, goHome, goSearch, later, setUpBrowser, withoutFeeds } from "../home/testing";
 import i18n from "../i18n";
 import en from "../locales/en.json";
 import es from "../locales/es.json";
@@ -98,11 +98,10 @@ test("Start follows the feeds of the first run, and says how many were new", asy
   expect(followCatalogue.mock.calls[0]![0].toSorted()).toEqual(
     ["cartas_laboratorio", "compiler_weekly", "lab_letters", "orbit_report", "query_plan", "semana_codigo"]);
   expect(await screen.findByText("6 feeds were added.")).toBeVisible();
-  const home = screen.getByRole("button", { name: "Home" });
-  expect(home).toHaveAttribute("aria-current", "page");
+  expect(goHome()).toHaveAttribute("aria-current", "page");
   // Start is gone.
   await waitFor(() => expect(screen.queryByText(en.starter.title)).toBeNull());
-  expect(home).toHaveFocus();
+  expect(goHome()).toHaveFocus();
 });
 
 test("no site is asked before Start", async () => {
@@ -139,7 +138,7 @@ test("the languages and topics stay while somebody looks at all feeds, which are
   expect(await pressed("Spanish")).toBe("true");
   expect(await pressed("Portuguese")).toBe("false");
   await user.click(screen.getByRole("button", { name: "Portuguese" }));
-  await user.click(screen.getByRole("button", { name: "Feeds" }));
+  await user.click(goFeeds());
   expect(await box("Science")).toBeChecked();
   expect(await box("Español")).toBeChecked();
   // What is switched in Discover is for that visit only.
@@ -255,7 +254,7 @@ describe("a slow Start", () => {
 
   test("cannot run twice", async () => {
     const { user, followCatalogue } = await leave();
-    await user.click(screen.getByRole("button", { name: "Feeds" }));
+    await user.click(goFeeds());
     await user.click(await box("Programming"));
     await user.click(start());
     expect(followCatalogue).toHaveBeenCalledOnce();

@@ -17,7 +17,7 @@ export function useStart(onStarted: (isLeaving: boolean) => void, seeAll: () => 
   const [state, setState] = useState<"idle" | "adding" | "failed">("idle");
   /** IDs of topics. */
   const [topics, setTopics] = useState<string[]>([]);
-  const [languages, setLanguages] = useState<ReadingLanguage[] | null>(null);
+  const languages: OwnLanguages = useState<ReadingLanguage[] | null>(null);
   const { show, shown } = useShown(() => setState((now) => (now === "failed" ? "idle" : now)));
 
   return {
@@ -26,8 +26,7 @@ export function useStart(onStarted: (isLeaving: boolean) => void, seeAll: () => 
     seeAll,
     topics,
     setTopics,
-    /** As `useReadingLanguages` takes them. */
-    languages: [languages, setLanguages] as OwnLanguages,
+    languages,
     /** Whether they were added. */
     start: async (ids: string[]): Promise<boolean> => {
       if (state === "adding") return false;
