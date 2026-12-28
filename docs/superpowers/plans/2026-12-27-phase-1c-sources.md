@@ -707,19 +707,26 @@ A Substack or Medium publication on its own domain is recognised only from its o
 ```sql
 CREATE TABLE search_row (
     id         INTEGER PRIMARY KEY,
-    article_id BLOB NOT NULL UNIQUE REFERENCES article (id) ON DELETE CASCADE
+    article_id BLOB NOT NULL UNIQUE REFERENCES article (id) ON DELETE CASCADE,
+    -- Whether its feed got another name since. It is compared without the index until it is indexed
+    -- again.
+    outdated   INTEGER NOT NULL DEFAULT 0
 ) STRICT;
--- Holds no text, only which trigrams a row has.
+CREATE INDEX outdated_search_row ON search_row (id) WHERE outdated;
+-- Holds no text, only which trigrams a row has. All of it can be made again: a later migration that
+-- changes the indexed text empties both tables.
 CREATE VIRTUAL TABLE search_index USING fts5 (
     text, content = '', contentless_delete = 1, detail = none, tokenize = 'trigram'
 );
 ```
 
-**How it works.** `fold` makes lower case and removes accents, as the keys of tags do, and composes what is left. The index gets the folded title, authors, tags and text of the lead, and the names of its sources. That is all that could be shown: the texts of the feed and of the page, and the site-wide tags too. What is really shown is compared later, so the index only has to hold enough. Working out what is shown for each article made a rename of a feed with 5,000 articles take 172 seconds instead of 2. A query is split at spaces; words in quotes stay together; all must match. Each term of three or more characters becomes its trigrams, joined with `AND`, each as a quoted FTS5 string. SQLite goes through the articles by date, newest first, and gives those that the index names; it never sorts them, which took up to 2 seconds for a common word. Rust checks each against its folded text until a page of 100 is full. A shorter term adds no condition to SQL. In scripts that separate words it must be a whole word. Korean does not count as one, because it joins particles to its words. The check stops after 2 seconds and gives what it has. `next` is then the last article that was checked, not the last one found, so that the next page goes on from there.
+**How it works.** `fold` makes lower case and removes accents, as the keys of tags do, and composes what is left. Straight and curly quotes and apostrophes are the same, and so are all dashes. The index gets the folded title, authors, tags and text of the lead, and the names of its sources. That is all that could be shown: the texts of the feed and of the page, and the site-wide tags too. What is really shown is compared later, so the index only has to hold enough. Working out what is shown takes up to 34 ms for an article of a large feed, instead of less than 1. A query is split at spaces; words in quotes stay together; all must match. Each term of three or more characters becomes its trigrams, joined with `AND`, each as a quoted FTS5 string. SQLite goes through the articles by date, newest first, and gives those that the index names; it never sorts them, which took up to 2 seconds for a common word. Rust checks each against its folded text until a page of 100 is full. The index also has each distinct word of one or two letters once more, filled up to three characters with U+0001, so that a rare one such as "UE" is found in 55 ms and not only among all articles with "que". It grew by 6 percent. A short term of a script without spaces between words adds no condition to SQL. In scripts that separate words it must be a whole word. Korean does not count as one, because it joins particles to its words. The check stops after 2 seconds and gives what it has. `next` is then the last article that was checked, not the last one found, so that the next page goes on from there.
 
 **Connections.** `Store` gets two more connections that can only read, one for searches and one for `unread`, so that opening an article never waits for them. A new search interrupts the one that runs, which answers `Superseded`, and the UI ignores that.
 
-**Names.** `search::renamed(tx, feed)` indexes the lead of every article of the feed again, with the name that is shown now: the user's name, else the title of the feed. It does so in the transaction that it gets, or an article would be found by a name that is gone. It changes nothing for articles that are not indexed yet, which `backlog` takes. It takes seconds for a large feed, so `add_feed` and `set_feed_name` call it only when the name that is shown changed.
+**Names.** Articles are found by the name of their feed that is shown now: the user's name, else the title of the feed. `search::renamed(tx, feed)` only marks the lead of every article of the feed as outdated, 31 ms for 5,000 articles. `backlog` indexes them again in small steps. Until then a search compares them without the index, so they are found by their text and by the new name at once, and never by the old one. So `catch_up` is also needed after a rename, not only at the start. `add_feed` and `set_feed_name` call `renamed` only when the name that is shown changed. Task 9 calls it in `add_outlines` for a feed that comes back.
+
+**Rebuilding.** All of the index can be made again from the stored articles. A later migration that changes the indexed text or `fold` empties `search_row` and `search_index`, and `backlog` fills them.
 
 **Groups.** `search::index` for an article that is no lead removes its row and indexes its lead. `place` calls it for each article that joins or leaves a group, and for each lead whose content or sources changed. Search asks `feeds_of` for the feeds of a lead, so that has to give those of all members. Task 9 calls it in `add_outlines` for a feed that comes back.
 
