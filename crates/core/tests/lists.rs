@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use common::{TestStore, is_not_found, item, url};
+use cpu_time::ThreadTime;
 use feedstone_core::extract::metadata::{ArticleDate, Origin};
 use feedstone_core::home::{Cursor, Moment, PAGE};
 use feedstone_core::store::{FeedError, FetchState, ListId, NewItem};
@@ -721,23 +722,42 @@ fn feeds_in_very_many_folders_are_counted_quickly() {
     t.change(
         "DELETE FROM search_row WHERE article_id IN (SELECT id FROM article WHERE lead_id > '')",
     );
-    let sql = "WITH RECURSIVE n(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM n WHERE n < 5000)
-        INSERT INTO folder (id, name, position, updated_at, device_id)
-        SELECT unhex(printf('%032x', n)), 'F', 'V', '', x'' FROM n";
-    t.change(sql);
-    for feed in feeds {
-        let sql =
-            "INSERT INTO folder_feed (id, folder_id, feed_id, position, updated_at, device_id)
-            SELECT randomblob(16), id, ?1, 'V', '', x'' FROM folder";
-        t.sql().execute(sql, [feed.as_bytes()]).unwrap();
+    let few = t.copy();
+    for (t, folders) in [(&t, 5_000), (&few, 5)] {
+        let sql = "WITH RECURSIVE n(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM n WHERE n < ?1)
+            INSERT INTO folder (id, name, position, updated_at, device_id)
+            SELECT unhex(printf('%032x', n)), 'F', 'V', '', x'' FROM n";
+        t.sql().execute(sql, [folders]).unwrap();
+        for feed in feeds {
+            let sql =
+                "INSERT INTO folder_feed (id, folder_id, feed_id, position, updated_at, device_id)
+                SELECT randomblob(16), id, ?1, 'V', '', x'' FROM folder";
+            t.sql().execute(sql, [feed.as_bytes()]).unwrap();
+        }
     }
-    let start = Instant::now();
     let unread = t.store.unread().unwrap();
-    let took = start.elapsed();
     assert_eq!(feeds.map(|feed| unread.feeds[&feed]), [2_000, 1_000]);
     assert_eq!(unread.folders.len(), 5_000);
     assert!(unread.folders.values().all(|count| *count == 2_000));
-    assert!(took < Duration::from_secs(2), "{took:?}");
+
+    // Processor time, and compared with a thousandth of the folders, so that neither other programs nor
+    // a slow computer change the result. It takes about 20 times as long, and more than 500 times when
+    // the folders are gone through for each story.
+    let time = |t: &TestStore| {
+        let (start, mut count) = (ThreadTime::now(), 0);
+        loop {
+            t.store.unread().unwrap();
+            count += 1;
+            // On Windows this clock moves in steps of 16 ms, longer than one call takes.
+            let took = start.elapsed();
+            if took >= Duration::from_millis(200) {
+                break took / count;
+            }
+        }
+    };
+    let (many, few) = (time(&t), time(&few));
+    println!("{many:?} and {few:?}");
+    assert!(many < few * 100, "{many:?} and {few:?}");
 }
 
 #[test]

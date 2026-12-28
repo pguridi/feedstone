@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::error::Error;
 use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use encoding_rs::{Encoding, UTF_8, WINDOWS_1252};
@@ -10,18 +11,28 @@ use jiff::Timestamp;
 use jiff::fmt::rfc2822::DateTimeParser;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::header::{
-    CONTENT_ENCODING, CONTENT_TYPE, ETAG, HeaderMap, HeaderName, IF_MODIFIED_SINCE, IF_NONE_MATCH,
-    LAST_MODIFIED, LOCATION, RETRY_AFTER,
+    ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_RANGE, CONTENT_TYPE, ETAG, HeaderMap, HeaderName,
+    IF_MODIFIED_SINCE, IF_NONE_MATCH, IF_RANGE, LAST_MODIFIED, LOCATION, RANGE, RETRY_AFTER,
 };
-use reqwest::{Client, ClientBuilder, redirect};
+use reqwest::{Client, ClientBuilder, RequestBuilder, redirect};
+use tokio::time::{Instant, timeout_at};
 use url::{Host, Url};
 
-use super::{FetchError, Request, Response, is_private_ip, is_public, is_web};
+use super::{
+    FetchError, PartFault, PartRequest, PartResponse, Request, Response, is_private_ip, is_public,
+    is_web,
+};
 
 const USER_AGENT: &str = "feedstone/0.1";
 /// For the whole fetch: every redirect, and reading the body.
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REDIRECTS: usize = 5;
+/// Podcasts often go through several counters.
+const MAX_PART_REDIRECTS: usize = 10;
+/// How long a connection may be silent before the server is asked whether it is there, and how long it
+/// has to say so.
+const PING_AFTER: Duration = Duration::from_secs(10);
+const PING_LIMIT: Duration = Duration::from_secs(5);
 /// The longest wait that is reported, about 136 years.
 const FOREVER: Duration = Duration::from_secs(u32::MAX as u64);
 /// How much of a page is searched for its encoding.
@@ -33,12 +44,28 @@ const COMPRESSIONS: [&str; 6] = ["gzip", "x-gzip", "deflate", "br", "zstd", "com
 /// Fetches links, refusing every address that is not public unless it was allowed.
 pub struct Fetcher {
     allowed_private_hosts: HashSet<(String, u16)>,
+    texts: Clients,
+    /// For parts of files. Made when the first one is asked, and again after a connection was silent.
+    parts: Mutex<Option<Arc<Clients>>>,
+    timeout: Duration,
+    https_only: bool,
+}
+
+struct Clients {
     /// Connects only to public addresses.
     public: Client,
     /// Connects anywhere. Only for `allowed_private_hosts`.
     unrestricted: Client,
-    timeout: Duration,
-    https_only: bool,
+}
+
+impl Clients {
+    fn new(client: impl Fn() -> ClientBuilder) -> Clients {
+        let build = |client: ClientBuilder| client.build().expect("TLS is available");
+        Clients {
+            public: build(client().dns_resolver(PublicOnly)),
+            unrestricted: build(client()),
+        }
+    }
 }
 
 impl Fetcher {
@@ -49,11 +76,10 @@ impl Fetcher {
     ///
     /// If the system cannot set up TLS.
     pub fn new(allowed_private_hosts: HashSet<(String, u16)>) -> Fetcher {
-        let build = |client: ClientBuilder| client.build().expect("TLS is available");
         Fetcher {
             allowed_private_hosts,
-            public: build(client().dns_resolver(PublicOnly)),
-            unrestricted: build(client()),
+            texts: Clients::new(client),
+            parts: Mutex::default(),
             timeout: TIMEOUT,
             https_only: false,
         }
@@ -88,9 +114,94 @@ impl Fetcher {
 
     /// Fetches anything, as the bytes that arrived, under the same rules.
     pub async fn get_bytes(&self, req: Request) -> Result<Response<Vec<u8>>, FetchError> {
-        tokio::time::timeout(self.timeout, self.follow(req))
+        let add = |url: &Url, mut request: RequestBuilder| {
+            // They describe the copy of the site that was asked. Another site must not learn
+            // them, and could wrongly answer that nothing changed.
+            if url.origin() == req.url.origin() {
+                if let Some(etag) = &req.etag {
+                    request = request.header(IF_NONE_MATCH, etag);
+                }
+                if let Some(last_modified) = &req.last_modified {
+                    request = request.header(IF_MODIFIED_SINCE, last_modified);
+                }
+            }
+            request
+        };
+        let fetch = async {
+            let (url, response) = self
+                .follow(&self.texts, &req.url, MAX_REDIRECTS, add)
+                .await?;
+            read(url, response, req.max_bytes).await
+        };
+        tokio::time::timeout(self.timeout, fetch)
             .await
             .unwrap_or(Err(FetchError::Timeout))
+    }
+
+    /// Fetches a part of a file under the same rules, except that it follows more redirects. A status
+    /// other than 206 comes without a body, which is not read.
+    ///
+    /// When no answer begins in a third of the time, it asks once more over a new connection: after
+    /// sleep, or when the network changed, the old ones may be silent forever.
+    pub async fn get_part(&self, req: PartRequest) -> Result<PartResponse, FetchError> {
+        let start = Instant::now();
+        let deadline = start + self.timeout;
+        let last = req.start.saturating_add((req.len as u64).saturating_sub(1));
+        let if_range = req.if_range.as_ref().filter(|tag| !tag.starts_with("W/"));
+        let add = |url: &Url, request: RequestBuilder| {
+            let request = request
+                // The places in a compressed file would be others.
+                .header(ACCEPT_ENCODING, "identity")
+                .header(RANGE, format!("bytes={}-{last}", req.start));
+            match if_range {
+                // As in `get_bytes`, only for the site that gave it.
+                Some(tag) if url.origin() == req.url.origin() => request.header(IF_RANGE, tag),
+                _ => request,
+            }
+        };
+        let ask = async |clients: &Clients, limit| {
+            let asked = self.follow(clients, &req.url, MAX_PART_REDIRECTS, &add);
+            let answer = timeout_at(limit, asked).await;
+            answer.unwrap_or(Err(FetchError::Timeout))
+        };
+        let mut clients = self.parts();
+        let mut answer = ask(&clients, start + self.timeout / 3).await;
+        if matches!(answer, Err(FetchError::Timeout)) {
+            self.leave(&clients);
+            clients = self.parts();
+            answer = ask(&clients, deadline).await;
+        }
+        if matches!(answer, Err(FetchError::Timeout)) {
+            self.leave(&clients);
+        }
+        let (final_url, response) = answer?;
+        let headers = response.headers();
+        let mut part = PartResponse {
+            final_url,
+            status: response.status().as_u16(),
+            total: None,
+            etag: header(headers, ETAG).map(str::to_owned),
+            bytes: Vec::new(),
+            fault: None,
+            retry_after: header(headers, RETRY_AFTER).and_then(wait),
+        };
+        if part.status == 206 {
+            part.total = total(headers, req.start, last);
+            part.fault = match part.total {
+                Some(total) => {
+                    // At most `len`, because `total` checked the range.
+                    let length = (last.min(total - 1) - req.start + 1) as usize;
+                    read_part(response, length, deadline, &mut part.bytes)
+                        .await
+                        .err()
+                }
+                None => Some(PartFault::Unfit),
+            };
+            if part.fault == Some(PartFault::Broken(FetchError::Timeout)) {
+                self.leave(&clients);
+            }
+        }
+        Ok(part)
     }
 
     /// The host and port of an address on a private network, as `Store::allow_host` takes them. `None`
@@ -111,24 +222,44 @@ impl Fetcher {
         is_private.then_some(place)
     }
 
-    async fn follow(&self, req: Request) -> Result<Response<Vec<u8>>, FetchError> {
-        let mut url = req.url.clone();
-        for _ in 0..=MAX_REDIRECTS {
-            let mut request = self.client_for(&url)?.get(url.clone());
-            // They describe the copy of the site that was asked. Another site must not learn
-            // them, and could wrongly answer that nothing changed.
-            if url.origin() == req.url.origin() {
-                if let Some(etag) = &req.etag {
-                    request = request.header(IF_NONE_MATCH, etag);
-                }
-                if let Some(last_modified) = &req.last_modified {
-                    request = request.header(IF_MODIFIED_SINCE, last_modified);
-                }
+    /// The clients for parts. Files are not unpacked: what is packed would not be counted, and has
+    /// other places.
+    fn parts(&self) -> Arc<Clients> {
+        let mut parts = self.parts.lock().unwrap_or_else(PoisonError::into_inner);
+        let new = || Arc::new(Clients::new(|| client().no_gzip()));
+        parts.get_or_insert_with(new).clone()
+    }
+
+    /// Gives up the connections of these clients, so that the next part gets a new one.
+    fn leave(&self, silent: &Arc<Clients>) {
+        let mut parts = self.parts.lock().unwrap_or_else(PoisonError::into_inner);
+        parts.take_if(|parts| Arc::ptr_eq(parts, silent));
+    }
+
+    /// Asks an address and those that it redirects to, and gives the last one with its answer. `add`
+    /// completes the request for each. It asks one of them once more when the connection turned out to
+    /// be dead before any answer.
+    async fn follow(
+        &self,
+        clients: &Clients,
+        first: &Url,
+        max_redirects: usize,
+        add: impl Fn(&Url, RequestBuilder) -> RequestBuilder,
+    ) -> Result<(Url, reqwest::Response), FetchError> {
+        let mut url = first.clone();
+        let mut may_repeat = true;
+        for _ in 0..=max_redirects {
+            let client = self.client_for(clients, &url)?;
+            let ask = || add(&url, client.get(url.clone())).send();
+            let mut answer = ask().await;
+            if may_repeat && answer.as_ref().is_err_and(is_dead) {
+                may_repeat = false;
+                answer = ask().await;
             }
-            let response = request.send().await.map_err(fetch_error)?;
+            let response = answer.map_err(fetch_error)?;
             let status = response.status().as_u16();
             if !matches!(status, 301 | 302 | 303 | 307 | 308) {
-                return read(url, response, req.max_bytes).await;
+                return Ok((url, response));
             }
             // Accents may arrive unescaped, which `HeaderValue::to_str` would refuse.
             url = response
@@ -143,7 +274,7 @@ impl Fetcher {
 
     /// Picks the client for one request, or refuses the address. An IP address written in the link
     /// never reaches the DNS resolver, so it is checked here.
-    fn client_for(&self, url: &Url) -> Result<&Client, FetchError> {
+    fn client_for<'a>(&self, clients: &'a Clients, url: &Url) -> Result<&'a Client, FetchError> {
         if !is_web(url) {
             return Err(FetchError::BadScheme);
         }
@@ -152,14 +283,14 @@ impl Fetcher {
                 .allowed_private_hosts
                 .contains(&(host.to_owned(), port))
         {
-            return Ok(&self.unrestricted);
+            return Ok(&clients.unrestricted);
         }
         if self.https_only && url.scheme() != "https" {
             return Err(FetchError::BadScheme);
         }
         match url.host() {
             // What a name leads to is checked by PublicOnly.
-            Some(host) if !is_private_ip(&host) => Ok(&self.public),
+            Some(host) if !is_private_ip(&host) => Ok(&clients.public),
             _ => Err(FetchError::BlockedAddress),
         }
     }
@@ -173,6 +304,14 @@ fn client() -> ClientBuilder {
         .redirect(redirect::Policy::none())
         // A proxy would connect for us and skip the address checks.
         .no_proxy()
+        // Only while an answer is awaited. HTTP/2 would use a dead connection for all that follows.
+        .http2_keep_alive_interval(PING_AFTER)
+        .http2_keep_alive_timeout(PING_LIMIT)
+}
+
+/// Whether a server did not even answer the pings of HTTP/2. No other time limit is set in the client.
+fn is_dead(error: &reqwest::Error) -> bool {
+    error.is_timeout() && !error.is_connect()
 }
 
 /// Resolves names to public addresses only. The client connects to exactly what this returns, so
@@ -254,6 +393,56 @@ async fn read(
         last_modified: owned(LAST_MODIFIED),
         retry_after: header(headers, RETRY_AFTER).and_then(wait),
     })
+}
+
+/// The length of the whole file, if the answer says that it holds just the bytes from `start` to `last`
+/// of it, or to its end.
+fn total(headers: &HeaderMap, start: u64, last: u64) -> Option<u64> {
+    if is_compressed(headers) {
+        return None;
+    }
+    let (unit, range) = header(headers, CONTENT_RANGE)?.split_once(' ')?;
+    let (range, total) = range.split_once('/')?;
+    let (from, to) = range.split_once('-')?;
+    let total = number(total)?;
+    let is_fit = unit.eq_ignore_ascii_case("bytes")
+        && number(from)? == start
+        && start < total
+        && number(to)? == last.min(total - 1);
+    is_fit.then_some(total)
+}
+
+/// Digits only: `parse` would also take a sign.
+fn number(text: &str) -> Option<u64> {
+    text.bytes()
+        .all(|c| c.is_ascii_digit())
+        .then(|| text.parse().ok())?
+}
+
+/// Adds exactly `length` bytes to `bytes`. After an error, those that came before it are there.
+async fn read_part(
+    mut response: reqwest::Response,
+    length: usize,
+    deadline: Instant,
+    bytes: &mut Vec<u8>,
+) -> Result<(), PartFault> {
+    bytes.reserve_exact(length);
+    let next = async |response: &mut reqwest::Response| {
+        let chunk = timeout_at(deadline, response.chunk()).await;
+        let chunk = chunk.map_or(Err(FetchError::Timeout), |chunk| chunk.map_err(fetch_error));
+        chunk.map_err(PartFault::Broken)
+    };
+    while let Some(chunk) = next(&mut response).await? {
+        let fitting = chunk.len().min(length - bytes.len());
+        bytes.extend_from_slice(&chunk[..fitting]);
+        if fitting < chunk.len() {
+            return Err(PartFault::Unfit);
+        }
+    }
+    match bytes.len() == length {
+        true => Ok(()),
+        false => Err(PartFault::Broken(FetchError::Network)),
+    }
 }
 
 fn is_compressed(headers: &HeaderMap) -> bool {
@@ -422,7 +611,12 @@ fn split_before(text: &str, matches: impl Fn(char) -> bool) -> (&str, &str) {
 
 #[cfg(test)]
 mod tests {
-    use wiremock::matchers::path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+    use tokio::net::{TcpListener, TcpStream};
+    use wiremock::matchers::{any, header_exists, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
@@ -448,6 +642,145 @@ mod tests {
         assert_eq!(answer(&[]), Ok(vec![]));
     }
 
+    /// A line to a server that goes silent for all connections that there are, as after sleep. New ones
+    /// work. Counts them.
+    struct Line {
+        url: Url,
+        sleeps: Arc<AtomicUsize>,
+        connections: Arc<AtomicUsize>,
+    }
+
+    impl Line {
+        async fn to(server: &MockServer) -> Line {
+            let to = *server.address();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/", listener.local_addr().unwrap());
+            let line = Line {
+                url: url.parse().unwrap(),
+                sleeps: Arc::default(),
+                connections: Arc::default(),
+            };
+            let (sleeps, connections) = (line.sleeps.clone(), line.connections.clone());
+            tokio::spawn(async move {
+                loop {
+                    let (near, _) = listener.accept().await.unwrap();
+                    connections.fetch_add(1, Ordering::SeqCst);
+                    let far = TcpStream::connect(to).await.unwrap();
+                    let (near, far) = (near.into_split(), far.into_split());
+                    for (from, to) in [(near.0, far.1), (far.0, near.1)] {
+                        tokio::spawn(carry(from, to, sleeps.clone()));
+                    }
+                }
+            });
+            line
+        }
+
+        fn sleep(&self) {
+            self.sleeps.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn fetcher(&self, timeout: Duration, client: fn() -> ClientBuilder) -> Fetcher {
+            let port = self.url.port().unwrap();
+            Fetcher {
+                timeout,
+                texts: Clients::new(client),
+                parts: Mutex::new(Some(Arc::new(Clients::new(client)))),
+                ..Fetcher::new(HashSet::from([("127.0.0.1".to_owned(), port)]))
+            }
+        }
+    }
+
+    async fn carry(mut from: OwnedReadHalf, mut to: OwnedWriteHalf, sleeps: Arc<AtomicUsize>) {
+        let start = sleeps.load(Ordering::SeqCst);
+        let mut bytes = vec![0; 65_536];
+        while let Ok(length @ 1..) = from.read(&mut bytes).await {
+            if sleeps.load(Ordering::SeqCst) != start {
+                // It stays open, so that nobody hears of it.
+                std::future::pending::<()>().await;
+            }
+            if to.write_all(&bytes[..length]).await.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// A server with a file, of which it sends parts, and texts.
+    async fn a_server() -> MockServer {
+        let server = MockServer::start().await;
+        let part = ResponseTemplate::new(206)
+            .insert_header("content-range", "bytes 0-1/2")
+            .set_body_string("ab");
+        let file = Mock::given(header_exists("range")).respond_with(part);
+        file.mount(&server).await;
+        let text = Mock::given(any()).respond_with(ResponseTemplate::new(200));
+        text.with_priority(9).mount(&server).await;
+        server
+    }
+
+    fn text_at(url: &Url) -> Request {
+        Request {
+            url: url.clone(),
+            max_bytes: 10,
+            etag: None,
+            last_modified: None,
+        }
+    }
+
+    /// Asks for pings soon, so that the test need not wait.
+    fn http2() -> ClientBuilder {
+        client()
+            .http2_prior_knowledge()
+            .http2_keep_alive_interval(Duration::from_secs(1))
+            .http2_keep_alive_timeout(Duration::from_secs(1))
+    }
+
+    #[tokio::test]
+    async fn after_sleep_a_part_comes_over_a_new_connection() {
+        let ask_twice = async |client| {
+            let server = a_server().await;
+            let line = Line::to(&server).await;
+            let fetcher = line.fetcher(Duration::from_secs(9), client);
+            for _ in 0..2 {
+                let request = PartRequest {
+                    url: line.url.clone(),
+                    start: 0,
+                    len: 2,
+                    if_range: None,
+                };
+                let part = fetcher.get_part(request).await.map_err(|_| "no answer");
+                assert_eq!(part.unwrap().bytes, b"ab");
+                line.sleep();
+            }
+        };
+        tokio::join!(ask_twice(client), ask_twice(http2));
+    }
+
+    #[tokio::test]
+    async fn after_sleep_a_feed_comes_over_a_new_connection_of_http2() {
+        let server = a_server().await;
+        let line = Line::to(&server).await;
+        let fetcher = line.fetcher(TIMEOUT, http2);
+        for expected in [1, 2] {
+            let answer = fetcher.get(text_at(&line.url)).await;
+            assert_eq!(answer.map(|answer| answer.status).ok(), Some(200));
+            assert_eq!(line.connections.load(Ordering::SeqCst), expected);
+            line.sleep();
+        }
+    }
+
+    /// Only a broken connection is a reason to ask for a feed again, and not a slow server.
+    #[tokio::test]
+    async fn a_silent_server_is_asked_once_for_a_feed() {
+        let silent = MockServer::start().await;
+        let never = ResponseTemplate::new(200).set_delay(Duration::from_secs(3_600));
+        Mock::given(any()).respond_with(never).mount(&silent).await;
+        let line = Line::to(&silent).await;
+        let fetcher = line.fetcher(Duration::from_secs(2), client);
+        let answer = fetcher.get(text_at(&line.url)).await;
+        assert_eq!(answer.err(), Some(FetchError::Timeout));
+        assert_eq!(line.connections.load(Ordering::SeqCst), 1);
+    }
+
     #[tokio::test]
     async fn the_time_limit_covers_all_redirects_together() {
         let server = MockServer::start().await;
@@ -466,12 +799,7 @@ mod tests {
             ..Fetcher::new(allowed)
         };
         let url = Url::parse(&format!("{}/0", server.uri())).unwrap();
-        let request = Request {
-            url,
-            max_bytes: 10,
-            etag: None,
-            last_modified: None,
-        };
+        let request = text_at(&url);
         assert_eq!(fetcher.get(request).await.err(), Some(FetchError::Timeout));
     }
 }

@@ -46,6 +46,46 @@ pub struct Response<Body = String> {
     pub retry_after: Option<Duration>,
 }
 
+/// A part of a file to fetch. It has no `Debug`, because the address may hold a secret.
+#[derive(Clone)]
+pub struct PartRequest {
+    pub url: Url,
+    /// The first byte.
+    pub start: u64,
+    /// How many bytes, or fewer where the file ends.
+    pub len: usize,
+    /// The `etag` of the file that the part must belong to. If the server has another file by now, it
+    /// sends that one whole, with status 200. A weak one is not sent, because it cannot be used here.
+    pub if_range: Option<String>,
+}
+
+/// What a server answered. `bytes` is exactly the part that was asked for if the status is 206 and
+/// there is no `fault`. It has no `Debug`, for the same reason as `PartRequest`.
+#[derive(Clone)]
+pub struct PartResponse {
+    /// The address after redirects, to ask for the next part. It may contain a password.
+    pub final_url: Url,
+    pub status: u16,
+    /// How long the whole file is. `None` unless the status is 206.
+    pub total: Option<u64>,
+    pub etag: Option<String>,
+    /// Empty unless the status is 206.
+    pub bytes: Vec<u8>,
+    /// Why `bytes` is not the part. What did arrive is there, so that it can be counted.
+    pub fault: Option<PartFault>,
+    /// As in `Response`.
+    pub retry_after: Option<Duration>,
+}
+
+/// Why a part did not arrive as it was asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PartFault {
+    /// The server says that it is another part, or sends more than it says.
+    Unfit,
+    /// It ended too early.
+    Broken(FetchError),
+}
+
 /// How many characters of a page without a type are searched for signs of a file.
 const FILE_SEARCH: usize = 1_500;
 
