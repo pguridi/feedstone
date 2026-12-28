@@ -521,23 +521,25 @@ Each row has one update time. When two devices change different things of one fe
 | Link | Result |
 |---|---|
 | `bsky.app/profile/bsky.app`, also with `/post/x`, or a `did:plc:…` | `Feed(…/profile/<name>/rss)` |
-| `any.example/@name` | `Feed(https://any.example/@name.rss)` |
+| `any.example/@name`, also with `/<digits>` for a post | `Feed(https://any.example/@name.rss)` |
 | `any.example/tags/rust` | `Feed(https://any.example/tags/rust.rss)` |
-| `any.example/@name@other.example` | `Feed(https://other.example/@name.rss)` |
+| `any.example/@name@other.example`, also with `/<digits>` | `Feed(https://other.example/@name.rss)` |
 | `github.com/rust-lang/rust`, also `/releases/tag/1` or `/issues` | `Feed(…/rust-lang/rust/releases.atom)` |
 | `github.com/rust-lang`, `/topics/rust`, `/settings/x` | `None` |
-| `name.substack.com`, also with `/p/post` | `Feed(https://name.substack.com/feed)` |
+| `name.substack.com`, also with `/p/post`, or `open.substack.com/pub/name`, also with more behind it | `Feed(https://name.substack.com/feed)`. The name is one plain label, and none of those below |
 | `substack.com/@name` | `None`, and not taken for Mastodon |
 | `youtube.com/@name`, also with `www.` or `m.` | `None`, and not taken for Mastodon: it stays an ordinary link |
 | `github.com.evil.example/a/b`, `evilsubstack.com` | `None` |
 | `medium.com/@ev`, `/tag/rust`, `/some-publication/post-1a2b` | `Feed` at `/feed/@ev`, `/feed/tag/rust`, `/feed/some-publication` |
 | `ev.medium.com` | `Feed(https://ev.medium.com/feed)` |
 | `github.com/o/r/commits/main.atom`, `/o/r/releases.atom`, `/o/r/tags.atom` | `None`: it is a feed already |
-| `api.substack.com/feed/podcast/1/private/<token>.rss`, `name.substack.com/feed` | `None`, the same. `api`, `www` and `open` are no publications |
+| `api.substack.com/feed/podcast/1/private/<token>.rss`, `name.substack.com/feed` | `None`, the same. `api`, `www`, `open` and `support` are no publications |
 | `medium.com/feed/@ev`, `ev.medium.com/feed` | `None`, the same |
 | `any.example/@name.rss`, `/tags/x.rss`, `bsky.app/profile/x/rss` | `None`, the same |
+| `github.com/o/r/raw/…`, `/releases/download/…`, `/releases/latest/download/…`, and other addresses of files there | `None`: a file may be a feed |
+| A path that ends in `.atom`, `.json`, `.rss` or `.xml`, or a query with `format` or `feed`, on Mastodon, Substack, Medium and, behind the repository, GitHub | `None`: it may be a feed |
 
-- [x] **Step 2:** Write failing tests for the answers: Substack and Medium set `no_pages`; a cut Substack post is an excerpt; a GitHub release named `1.101.0` gets the title `rust 1.101.0`, and one that already names the project stays; Bluesky's date `18 Dec 2026 18:27 +0000` is exact; script in any title or description comes out as text. Test through `Sources::built_in()` that each of the five gets its links, Mastodon on any host too: a source that is missing there breaks no other test.
+- [x] **Step 2:** Write failing tests for the answers: Substack and Medium set `no_pages`; a cut Substack post is an excerpt; a GitHub release named `1.101.0` gets the title `rust 1.101.0`, and one that already names the project stays; Bluesky's date `18 Dec 2026 18:27 +0000` is exact; a post there is never an excerpt, also when it ends in `…`, and has `no_pages`; script in any title or description comes out as text. Test through `Sources::built_in()` that each of the five gets its links, Mastodon on any host too: a source that is missing there breaks no other test.
 - [x] **Step 3:** Run `cargo test -p feedstone-core --test link_sources`. Expected: FAIL.
 - [x] **Step 4:** Implement. Hosts are compared whole, never by their end, except for `.substack.com` and `.medium.com` with the dot.
 - [x] **Step 5:** Run again. Expected: PASS. Commit `feat: follow profiles, publications and releases by link`.
