@@ -130,6 +130,29 @@ impl Sources {
     }
 }
 
+/// The parts of a path that are not empty.
+fn parts(link: &Url) -> Vec<&str> {
+    let parts = link.path_segments().into_iter().flatten();
+    parts.filter(|part| !part.is_empty()).collect()
+}
+
+/// Whether a part of a path is a plain name, which can stand in another address.
+fn is_name(part: &str) -> bool {
+    let is_allowed = |c: char| c.is_ascii_alphanumeric() || "_.-".contains(c);
+    part.chars().all(is_allowed) && part.contains(|c| c != '.')
+}
+
+/// Whether a link may be a feed already, by the ending of the last of these parts of its path or by
+/// what its query asks for. A source leaves such a link as it is.
+fn may_be_feed(link: &Url, parts: &[&str]) -> bool {
+    let ending = parts.last().and_then(|part| part.rsplit_once('.'));
+    let ending = ending.map(|(_, ending)| ending.to_ascii_lowercase());
+    matches!(ending.as_deref(), Some("atom" | "json" | "rss" | "xml"))
+        || link
+            .query_pairs()
+            .any(|(name, _)| matches!(&*name, "feed" | "format"))
+}
+
 /// A word that ends in one of these names a secret, such as `apikey`.
 const SECRET_ENDS: [&str; 4] = ["key", "password", "secret", "token"];
 /// These do so only as a whole word: many others end in them.
