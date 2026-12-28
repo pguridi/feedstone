@@ -52,7 +52,7 @@ export function MoveTo({ title, targets, onMove, onClose, returnFocus }: {
                 >
                   {names.length > 1 && (
                     // The end of a long path says more than its start, so this part is cut first.
-                    <span className="min-w-0 shrink-[99] truncate text-muted-foreground">
+                    <span className="min-w-0 shrink-[99] truncate whitespace-pre text-muted-foreground">
                       {names.slice(0, -1).map((name, index) => <bdi key={index}>{name}{" / "}</bdi>)}
                     </span>
                   )}

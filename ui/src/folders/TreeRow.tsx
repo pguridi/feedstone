@@ -135,7 +135,9 @@ export const TreeRow = memo(function TreeRow({
       style={{ top, paddingInlineStart: indent(level) + (isWide ? 12 : 8) }}
       className={cn(
         "group absolute inset-x-0 flex cursor-default",
-        isWide ? "items-start gap-1 rounded-[7px] py-2 pe-1.5" : "h-7 items-center rounded-md pe-2",
+        isWide ? "gap-1 rounded-[7px] pe-1.5" : "h-7 items-center rounded-md pe-2",
+        // A folder has one line, beside a button that is taller.
+        isWide && (row.type === "folder" ? "items-center py-0.5" : "items-start py-2"),
         isCurrent ? "bg-foreground/9 font-semibold" : isWide ? "hover:bg-foreground/4" : "hover:bg-foreground/7",
       )}
     >
@@ -152,7 +154,14 @@ export const TreeRow = memo(function TreeRow({
       )}
       {/* The name decides the direction, so that the details stay below it. WebKit needs the
           alignment too. */}
-      <div dir="auto" className="min-w-0 flex-1 text-start">
+      <div
+        dir="auto"
+        className={cn(
+          "min-w-0 flex-1 text-start",
+          // Room for the button of the menu, where no number keeps it free.
+          !isWide && !text && (isMenuOpen ? "pe-5" : "group-hover:pe-5 group-focus-visible:pe-5"),
+        )}
+      >
         <p className="flex items-baseline gap-2.5">
           <span id={`${uid}-name`} title={title} className={cn("truncate", isWide ? "text-[13.5px] font-medium" : "flex-1")}>{title}</span>
           {text && isWide && <bdi id={`${uid}-unread`} className="shrink-0 text-xs text-muted-foreground">{text}</bdi>}
