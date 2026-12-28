@@ -323,12 +323,43 @@ fn two_that_follow_each_other_are_undone_by_themselves() {
         moments.push(t.store.done_all(ListId::Feed(*feed)).unwrap().0);
     }
     assert_eq!(moments.iter().collect::<HashSet<_>>().len(), 20);
+    // No clock gives such a moment, so nothing else can be done at it.
+    assert!(moments.iter().all(|at| at.subsec_nanosecond() % 1_000 > 0));
     t.store.undo_done_all(moments[7]).unwrap();
     let left: Vec<_> = feeds
         .iter()
         .filter(|feed| !t.all(ListId::Feed(**feed)).is_empty())
         .collect();
     assert_eq!(left, [&feeds[7]]);
+}
+
+/// A small file can put a feed into thousands of folders. Not once for each article.
+#[test]
+fn feeds_in_very_many_folders_are_counted_quickly() {
+    let t = TestStore::new();
+    let feeds = [t.feed("a"), t.feed("b")];
+    for (feed, step) in feeds.into_iter().zip([1, 2]) {
+        let articles = (0..2_000).step_by(step);
+        let articles = articles.map(|n| dated(feed, &format!("s{n}"), n));
+        t.store.save_items(articles.collect(), None).unwrap();
+    }
+    let sql = "WITH RECURSIVE n(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM n WHERE n < 5000)
+        INSERT INTO folder (id, name, position, updated_at, device_id)
+        SELECT unhex(printf('%032x', n)), 'F', 'V', '', x'' FROM n";
+    t.change(sql);
+    for feed in feeds {
+        let sql =
+            "INSERT INTO folder_feed (id, folder_id, feed_id, position, updated_at, device_id)
+            SELECT randomblob(16), id, ?1, 'V', '', x'' FROM folder";
+        t.sql().execute(sql, [feed.as_bytes()]).unwrap();
+    }
+    let start = Instant::now();
+    let unread = t.store.unread().unwrap();
+    let took = start.elapsed();
+    assert_eq!(feeds.map(|feed| unread.feeds[&feed]), [2_000, 1_000]);
+    assert_eq!(unread.folders.len(), 5_000);
+    assert!(unread.folders.values().all(|count| *count == 2_000));
+    assert!(took < Duration::from_secs(2), "{took:?}");
 }
 
 #[test]

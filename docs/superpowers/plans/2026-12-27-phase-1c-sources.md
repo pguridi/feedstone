@@ -106,7 +106,7 @@ Checked on 2026-12-27. "Answered" means that a request with the user agent `feed
 - **Order.** Folders and feeds beside each other share one order, as in OPML. `position` is text that sorts byte by byte: the digits of a fraction, from `0-9A-Za-z`, never ending in `0`. There is always a position between two others, so a move changes one row, and two devices that sort at once do not overwrite each other. Equal positions, which only sync can bring, are ordered by ID; moving something between two of them gives the second a new one too.
 - **Reading never fails.** Sync may bring a parent that is deleted, or folders inside each other. A folder with a deleted parent is shown at the top level. A circle is broken at its folder with the lowest ID, which is shown at the top level with the others still inside it. So is a folder at level 33, with what it holds. A subscribed feed without a live place is shown at the end of the top level, in the order in which feeds were added. Each write first stores these repairs, so that the tree is as it was shown.
 - **Removing a folder** gives what it held to the folder above it, in the same order and in its place. A feed that already stands there keeps only that place. Undo brings back the folder, with what is still where the removal put it.
-- **Removing a feed** unsubscribes from it everywhere, and Undo brings back its places. Adding it later as a new one starts at the end of the top level.
+- **Removing a feed** unsubscribes from it everywhere, and Undo brings back its places. Adding it later as a new one starts at the end of the top level, without what was chosen for it. Only a feed that was private stays private, by hand or by an import, or an export would show its address without a word.
 - Two folders beside each other may have the same name, because OPML allows it.
 
 **In the app.** The tree stands in the sidebar between Search and Feeds, with its own scrolling. The name of a folder or a feed opens its list: newest first and without what is done. The list of a folder also has the articles of the folders inside it, each once. It is one more list for the layout that is in use, so neither layout changes: in One list an article takes over the main area, and in Three panes it opens beside the list. The sidebar marks the folder or feed that is open. Escape goes from the article to the list, and from there to Home. Below 1000 pixels the sidebar has only icons, and the Feeds screen has the same tree.
@@ -115,11 +115,11 @@ Checked on 2026-12-27. "Answered" means that a request with the user agent `feed
 
 **OPML.** Reading a file into an empty app and writing it again gives the same tree, order and names. This is not kept:
 
-- Private feeds, unless the user includes them, as the design asks. The app says how many were left out. Their folder stays, also when it is then empty.
+- Private feeds, unless the user includes them, as the design asks. The app says how many were left out. Their folder stays, also when it is then empty. Two more kinds count as private here, whatever the user chose for them: a feed whose address is another spelling of that of a private feed (see "Two addresses"), also when that one was removed, and a feed at an IP address on the home network or this computer. That is the check the fetcher makes for an address in a link. It asks no DNS, so a name such as `nas.local` or `localhost` does not count.
 - That a feed is marked as private, when its address does not look like it.
 - The head of the file, comments, and attributes other than `text`, `title`, `type`, `xmlUrl` and `htmlUrl`, such as categories and the settings of other readers. When `text` and `title` differ, `title` wins.
 - Characters in names that hide or reorder text, as in all other titles; those that join letters stay. A name that then shows nothing counts as none.
-- A name that is the address of the feed itself, also in the other spellings of "Two addresses", or another address with a login or a likely token. A site like that is left out too, and any site loses its login: the UI shows both.
+- A name that is the address of the feed itself, also in the other spellings of "Two addresses", or another address with a login or a likely token. A site like that is left out too, and any site loses its login and the part after `#`: the UI shows both. The same rules hold when a file is written, for what is stored already.
 - Outlines that are neither a feed nor a folder, such as links. An outline without an address or anything inside it counts as an empty folder.
 - Whatever is inside the outline of a feed, folders too: it moves behind that feed, in the same order. A feed that comes twice in one folder is there once, and a feed with two names keeps the first.
 - The spelling of the XML, and of an address where the rules for addresses allow several. No source changes an address: what a file calls a feed is asked as it is. An address that later turns out to be another spelling of the same feed is exported as that one; see "Two addresses".
@@ -828,8 +828,9 @@ pub(super) fn run_between(after: Option<&str>, before: Option<&str>, count: usiz
 - `store/forest.rs` holds the tree in memory: it is read and repaired at once, changed there, and then stored in one transaction. Without a change nothing is written.
 - A feed that moves to a folder where it already stands keeps its place there, and the other one is removed. Moving the ID of that one again brings it back, so that Undo works then too.
 - Undo of a removed folder takes back what is still in the folder above, in whatever order it stands there now. When that folder was removed as well, it takes it from where that removal put it.
+- When a feed in a removed folder was merged into another one before the Undo, the one that stays goes into the restored folder. It stays above when it already stood there before the merge, or when the merged feed also had a place there: nothing is lost then either.
 - What stands in a folder that sync deleted keeps its position, now among those of the top level.
-- `unread` and the lists of a feed: a feed that is not followed, and an unknown folder, are `NotFound`.
+- The lists: a feed that is not followed, and an unknown folder, are `NotFound`.
 - `done_all` uses a moment that no clock of Windows or macOS gives, because `undo_done_all` knows its articles only by that.
 - An export leaves nothing out because of its size, because other readers may take it. It can be larger than `opml::MAX_FILE`, which the app sees by the length of the text.
 - An export has no name for a feed without one and without a title, instead of the host: importing it would make that its name for ever.

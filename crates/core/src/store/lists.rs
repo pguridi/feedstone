@@ -64,7 +64,7 @@ impl Store {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let found = from_feeds(&tx, &feeds_in(&tx, list)?, None, usize::MAX)?;
-        let at = unused_moment(&tx)?;
+        let at = unused_moment(&tx, Timestamp::now())?;
         for article in &found {
             // As in `change_state`: a state that was deleted starts empty.
             tx.prepare_cached(
@@ -186,15 +186,45 @@ fn place(row: &rusqlite::Row) -> rusqlite::Result<Option<Cursor>> {
     }))
 }
 
-/// About now, but no moment at which anything else was done or will be: clocks stand still for up to
+/// About `now`, but no moment at which anything else was done or will be: clocks stand still for up to
 /// 16 ms, and count in steps of 100 ns or more on Windows and macOS.
-fn unused_moment(conn: &Connection) -> rusqlite::Result<Timestamp> {
+fn unused_moment(conn: &Connection, now: Timestamp) -> rusqlite::Result<Timestamp> {
     let step = SignedDuration::from_nanos(1);
-    let now = Timestamp::now();
     let mut at = now - SignedDuration::from_nanos((now.subsec_nanosecond() % 1_000).into()) + step;
     let mut statement = conn.prepare_cached("SELECT 1 FROM item_state WHERE done_at = ?1")?;
     while statement.exists([Time(at)])? {
         at += step;
     }
     Ok(at)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::TestStore;
+    use super::*;
+
+    /// The clock of a Mac is too fine to give the same moment twice, so it stands still here.
+    #[test]
+    fn a_moment_is_used_once() {
+        let store = TestStore::new();
+        let conn = store.conn();
+        conn.pragma_update(None, "foreign_keys", false).unwrap();
+        for now in [
+            "2026-12-28T10:00:00.1234567Z",
+            "2026-12-28T10:00:00.123456Z",
+        ] {
+            let now = now.parse().unwrap();
+            let moments = [(); 3].map(|()| {
+                let at = unused_moment(&conn, now).unwrap();
+                let sql = "INSERT INTO item_state (id, article_id, done_at, updated_at, device_id)
+                    VALUES (?1, ?1, ?2, ?2, x'')";
+                conn.execute(sql, params![Id(Uuid::now_v7()), Time(at)])
+                    .unwrap();
+                at.subsec_nanosecond()
+            });
+            let first = moments[0];
+            assert!(first > 123_456_000 && first < 123_456_010, "{first}");
+            assert_eq!(moments, [first, first + 1, first + 2]);
+        }
+    }
 }

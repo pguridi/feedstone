@@ -295,8 +295,9 @@ fn a_removed_feed_comes_back_only_at_the_places_of_the_file() {
     assert_eq!(t.feed_id("a"), feed);
     assert_eq!(t.store.fetch_state(feed).unwrap(), FetchState::default());
     assert_eq!(t.store.unread().unwrap().unchecked, 4);
+    // Only "private" stays: forgetting it would show the address to others.
     let info = t.info(feed);
-    assert_eq!((info.important, info.private), (false, false));
+    assert_eq!((info.important, info.private), (false, true));
 }
 
 #[test]
@@ -459,15 +460,135 @@ fn a_choice_about_private_decides_about_the_export() {
     assert_eq!(t.store.export(false).unwrap(), (vec![], 1));
 }
 
-/// As one may be stored that an older version of the app took from a feed.
+/// Until the two are merged, both have the address that the user called private.
 #[test]
-fn an_export_has_no_secret_in_a_site() {
+fn another_spelling_of_a_private_feed_is_private_in_an_export() {
+    let club = "https://club.example/feed";
+    for (other, is_shared) in [
+        ("http://club.example/feed", false),
+        ("https://club.example/feed/", false),
+        ("https://club.example/feed#x", false),
+        ("https://club.example/feed?a=1", true),
+        ("https://club.example/other", true),
+        ("https://club.example:8443/feed", true),
+        ("https://other.example/feed", true),
+    ] {
+        for (private, open) in [(club, other), (other, club)] {
+            let t = TestStore::new();
+            let private = t.store.add_feed(&url(private), "Private", None).unwrap();
+            t.store.set_feed_private(private, true).unwrap();
+            let open = t.store.add_feed(&url(open), "Open", None).unwrap();
+            // The user's word about one is not one about the other.
+            t.store.set_feed_private(open, false).unwrap();
+            let (outlines, left_out) = t.store.export(false).unwrap();
+            assert_eq!(outlines.len(), usize::from(is_shared), "{other}");
+            assert_eq!(left_out, 2 - u32::from(is_shared), "{other}");
+            assert_eq!(t.store.export(true).unwrap().0.len(), 2);
+            // One that is removed is not counted, and still has the same address.
+            t.store.remove_feed(private).unwrap();
+            let (outlines, left_out) = t.store.export(false).unwrap();
+            assert_eq!(outlines.len(), usize::from(is_shared), "{other}");
+            assert_eq!(left_out, 1 - u32::from(is_shared), "{other}");
+        }
+    }
+}
+
+#[test]
+fn a_private_feed_that_comes_back_is_private_still() {
+    let link = url("https://a.example/feed");
+    for by_hand in [true, false] {
+        let t = TestStore::new();
+        let feed = t.new_feed("a");
+        let come_back = || {
+            t.store.remove_feed(feed).unwrap();
+            if by_hand {
+                t.store.add_feed(&link, "a", None).unwrap();
+            } else {
+                t.import(&line("a"));
+            }
+            t.info(feed).private
+        };
+        t.store.set_feed_private(feed, true).unwrap();
+        assert!(come_back() && come_back());
+        assert_eq!(t.store.export(false).unwrap(), (vec![], 1));
+        t.store.set_feed_private(feed, false).unwrap();
+        assert!(!come_back());
+        assert_eq!(t.store.export(false).unwrap().1, 0);
+    }
+    // That one with a token is not private was a choice too, and starts anew.
     let t = TestStore::new();
-    t.import(&(line("a") + &line("b") + &line("c")));
+    let link = url("https://a.example/feed?token=x");
+    let feed = t.store.add_feed(&link, "a", None).unwrap();
+    t.store.set_feed_private(feed, false).unwrap();
+    t.store.remove_feed(feed).unwrap();
+    t.store.add_feed(&link, "a", None).unwrap();
+    assert!(t.info(feed).private);
+}
+
+#[test]
+fn an_address_at_home_is_in_no_export() {
+    for (host, is_shared) in [
+        ("192.168.1.20:8080", false),
+        ("10.0.0.1", false),
+        ("127.0.0.1:3000", false),
+        // The same one in the short form.
+        ("127.1", false),
+        ("169.254.1.1", false),
+        ("[::1]:8080", false),
+        ("[fd00::1]", false),
+        ("[::ffff:192.168.1.20]", false),
+        ("1.1.1.1", true),
+        ("[2606:4700::1111]", true),
+        ("home.example", true),
+    ] {
+        let t = TestStore::new();
+        let link = url(&format!("http://{host}/feed"));
+        let feed = t.store.add_feed(&link, "Home", None).unwrap();
+        for _ in 0..2 {
+            let (outlines, left_out) = t.store.export(false).unwrap();
+            assert_eq!(outlines.len(), usize::from(is_shared), "{host}");
+            assert_eq!(left_out, u32::from(!is_shared), "{host}");
+            // The app never showed it as private, so this is no word about that.
+            t.store.set_feed_private(feed, false).unwrap();
+        }
+        assert_eq!(t.store.export(true).unwrap().0.len(), 1);
+    }
+}
+
+/// The same names as `opml::read` leaves out, so that a file gives back what it was made from.
+#[test]
+fn an_export_has_no_secret_in_a_name() {
+    let t = TestStore::new();
+    let feed = |link: &str, title: &str| t.store.add_feed(&url(link), title, None).unwrap();
+    feed(
+        "https://p.example/feed",
+        "https://p.example/feed?token=SECRET",
+    );
+    feed("https://q.example/SECRET", "http://q.example/SECRET/");
+    let named = feed("https://r.example/feed", "Its title");
+    let name = Some("https://me:SECRET@r.example/");
+    t.store.set_feed_name(named, name).unwrap();
+    let folder = t.folder(None, "https://me:SECRET@x.example/");
+    t.store.move_node(named, Some(folder), None).unwrap();
+
+    let (shared, _) = t.store.export(false).unwrap();
+    let file = opml::write(&shared);
+    // The only one left is the address itself, which does not look private.
+    assert_eq!(file.matches("SECRET").count(), 1, "{file}");
+    assert!(file.contains("Its title"), "{file}");
+    assert_eq!(opml::read(file.as_bytes()).unwrap().outlines, shared);
+}
+
+/// As one may be stored that an older version of the app took from a feed. The UI gets none either.
+#[test]
+fn neither_an_export_nor_the_list_has_a_secret_in_a_site() {
+    let t = TestStore::new();
+    t.import(&(line("a") + &line("b") + &line("c") + &line("d")));
     for (feed, site) in [
         ("a", "https://a.example/?token=SECRET"),
         ("b", "https://me:SECRET@b.example/"),
         ("c", "https://c.example/"),
+        ("d", "https://d.example/home#access_token=SECRET"),
     ] {
         let sql = "UPDATE feed SET site = ?2 WHERE url = ?1";
         let link = format!("https://{feed}.example/feed");
@@ -477,6 +598,25 @@ fn an_export_has_no_secret_in_a_site() {
     assert!(!file.contains("SECRET"), "{file}");
     assert!(file.contains(r#"htmlUrl="https://b.example/""#), "{file}");
     assert!(file.contains(r#"htmlUrl="https://c.example/""#), "{file}");
+    assert!(
+        file.contains(r#"htmlUrl="https://d.example/home""#),
+        "{file}"
+    );
+    let sites = ["a", "b", "c", "d"].map(|name| t.info(t.feed_id(name)).site);
+    let shown = [
+        "https://b.example/",
+        "https://c.example/",
+        "https://d.example/home",
+    ];
+    assert_eq!(
+        sites,
+        [
+            None,
+            Some(url(shown[0])),
+            Some(url(shown[1])),
+            Some(url(shown[2]))
+        ]
+    );
 }
 
 #[test]
@@ -869,6 +1009,67 @@ fn an_error_halfway_changes_nothing() {
         .add_outlines(&outlines(&inside("New", &line("new"))))
         .unwrap_err();
     assert_eq!((t.rows(), t.store.feeds().unwrap()), (rows, feeds));
+}
+
+/// Those are in the order of their IDs, which only sync or damage can make.
+#[test]
+fn an_undone_removal_keeps_the_order_of_equal_positions() {
+    for name in ["A", "B", "C"] {
+        for body in ["", "a"] {
+            let t = TestStore::new();
+            for (n, name) in (1..).zip(["A", "B", "C"]) {
+                t.add_folder_row(Uuid::from_u128(n), None, name, "V");
+            }
+            if !body.is_empty() {
+                let feed = t.new_feed(body);
+                t.store.move_node(feed, Some(t.id(name)), None).unwrap();
+            }
+            let before = t.shown();
+            let removed = t.removed(name);
+            t.store.restore_folder(&removed).unwrap();
+            assert_eq!(t.shown(), before);
+        }
+    }
+}
+
+/// The merge gives the place to the feed that stays, with another ID.
+#[test]
+fn a_restored_folder_holds_a_feed_that_was_merged_meanwhile() {
+    let t = TestStore::new();
+    let (old, new) = ("http://z.example/feed", "https://z.example/feed");
+    t.import(
+        &(inside(
+            "A",
+            &inside("F", &format!("<outline text='z' xmlUrl='{old}'/>")),
+        ) + &line("d")),
+    );
+    let feed = t.feed_id("z");
+    t.store.add_feed(&url(new), "Z", None).unwrap();
+    let removed = t.removed("F");
+    // The one that stays also keeps the place that it had.
+    assert_ne!(t.store.settle_address(feed, &url(new)).unwrap(), feed);
+    assert_eq!(t.shown(), "A(z) d z");
+    t.store.restore_folder(&removed).unwrap();
+    assert_eq!(t.shown(), "A(F(z)) d z");
+
+    // A place that the user took away is not replaced by whatever stands there now.
+    let removed = t.removed("F");
+    let place = t.id("z");
+    t.store.move_node(place, None, None).unwrap();
+    t.store.move_node(t.id("d"), Some(t.id("A")), None).unwrap();
+    t.store.restore_folder(&removed).unwrap();
+    assert_eq!(t.shown(), "A(d F()) z");
+}
+
+#[test]
+fn an_old_place_of_a_removed_feed_cannot_be_moved() {
+    let t = library();
+    let (place, feed) = (t.ids("a")[1], t.feed_id("a"));
+    t.store.remove_place(place).unwrap();
+    t.store.remove_feed(feed).unwrap();
+    let rows = t.rows();
+    is_not_found(t.store.move_node(place, None, None));
+    assert_eq!(t.rows(), rows);
 }
 
 /// Always the same numbers, so that a failure comes back.

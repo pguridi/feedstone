@@ -7,10 +7,12 @@ use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use url::Url;
 use uuid::Uuid;
 
-use super::feeds::{chosen_name, is_private, shown_site, start_subscription, title_of};
+use super::address::is_followed;
+use super::feeds::{address, chosen_name, is_private, shown_site, start_subscription, title_of};
 use super::forest::{Forest, What};
-use super::{Id, Link, Store, StoreError, collect_readable, or_missing, search};
-use crate::opml::{MAX_LEVELS, clean_name};
+use super::{Id, Link, Store, StoreError, collect_readable, is_spelling_of, or_missing, search};
+use crate::fetch::is_private_ip;
+use crate::opml::{MAX_LEVELS, clean_name, shown_name};
 
 /// A feed to subscribe to, which is not fetched yet.
 #[derive(Clone, PartialEq, Eq)]
@@ -98,33 +100,43 @@ impl Store {
         })
     }
 
-    /// All folders and feeds, and how many private feeds were left out. After several imports it can
+    /// All folders and feeds, and how many private feeds were left out: those that are private, those
+    /// with another spelling of the address of a private one, though that one is removed, and those
+    /// at an IP address that is not public. After several imports it can
     /// be more than fits into a file that `opml::read` takes. Nothing is left out for that, because
     /// other readers may take it: compare the length of what `opml::write` gives with
     /// `opml::MAX_FILE`.
     pub fn export(&self, include_private: bool) -> Result<(Vec<Outline>, u32), StoreError> {
         let conn = self.conn();
         let mut statement = conn.prepare_cached(
-            "SELECT feed.id, url, title, site, name, private
-             FROM feed JOIN subscription ON feed_id = feed.id
-             WHERE deleted_at IS NULL",
+            "SELECT feed.id, url, title, site, name, private, deleted_at IS NULL AS is_followed
+             FROM feed JOIN subscription ON feed_id = feed.id",
         )?;
+        let mut private = PrivateAddresses::default();
         let feeds = statement.query_map([], |row| {
             let Link(url) = row.get("url")?;
-            let is_shared = include_private || !is_private(row, &url)?;
+            if is_private(row, &url)? {
+                private.add(&url);
+            }
             // Not the host of a feed without a title, which would be its name for ever.
-            let name: Option<String> = or_missing(row, "name")?.or(or_missing(row, "title")?);
-            let name = clean_name(&name.unwrap_or_default());
+            let names: [Option<String>; 2] = [or_missing(row, "name")?, or_missing(row, "title")?];
+            let mut names = names.iter().flatten();
             let site: Option<Link> = or_missing(row, "site")?;
             let feed = NewFeed {
-                name: (!name.is_empty()).then_some(name),
+                name: names.find_map(|name| shown_name(name, Some(&url))),
                 site: site.and_then(|Link(site)| shown_site(&site, &url)),
                 url,
             };
-            Ok((row.get::<_, Id>("id")?.0, is_shared.then_some(feed)))
+            let is_followed: bool = row.get("is_followed")?;
+            Ok(is_followed.then_some((row.get::<_, Id>("id")?.0, feed)))
         })?;
-        let feeds: HashMap<_, _> = collect_readable(feeds)?.0.into_iter().collect();
-        let left_out = feeds.values().filter(|feed| feed.is_none()).count();
+        let feeds = collect_readable(feeds)?.0.into_iter().flatten();
+        let mut feeds: HashMap<_, _> = feeds.collect();
+        let all = feeds.len();
+        if !include_private {
+            feeds.retain(|_, feed| !private.has(&feed.url));
+        }
+        let left_out = all - feeds.len();
         let tree = Forest::load(&conn)?.shown(None);
         Ok((to_outlines(tree, &feeds), left_out as u32))
     }
@@ -257,7 +269,16 @@ impl Store {
             let place = where_it_went(tx, forest, removed.parent)?;
             let mut back = vec![];
             for held in &removed.held {
-                if !forest.has(held.above) || forest.parent(held.above) != place {
+                if !forest.has(held.above) {
+                    if held.above == held.id
+                        && let Some(merged) = place_after_merge(tx, forest, held.id, place)?
+                    {
+                        forest.leave(merged);
+                        back.push(merged);
+                    }
+                    continue;
+                }
+                if forest.parent(held.above) != place {
                     continue;
                 }
                 if held.above == held.id {
@@ -272,7 +293,8 @@ impl Store {
             let parent = removed.parent.filter(|parent| forest.has(*parent));
             let beside = forest.inside(parent);
             let at = if parent == removed.parent {
-                beside.partition_point(|id| *forest.position(*id) < *removed.position)
+                let old = (&*removed.position, removed.id);
+                beside.partition_point(|id| (forest.position(*id), *id) < old)
             } else {
                 beside.len()
             };
@@ -307,6 +329,35 @@ fn folder_name(name: &str) -> Result<String, StoreError> {
     Ok(name)
 }
 
+/// The place in `folder` that a feed got from another one, when the two were found to be the same
+/// after `old` was removed with that other one. It is where `old` was.
+fn place_after_merge(
+    tx: &Transaction,
+    forest: &Forest,
+    old: Uuid,
+    folder: Option<Uuid>,
+) -> rusqlite::Result<Option<Uuid>> {
+    let row = tx
+        .prepare_cached("SELECT feed_id, position FROM folder_feed WHERE id = ?1")?
+        .query_row([Id(old)], |row| {
+            Ok((row.get(0)?, or_missing::<String>(row, 1)?))
+        })
+        .optional()?;
+    let Some((Id(feed), Some(position))) = row else {
+        return Ok(None);
+    };
+    let mut beside = forest.inside(folder).iter();
+    let Some(place) = beside.find(|id| *forest.position(**id) == *position) else {
+        return Ok(None);
+    };
+    let Some(other) = forest.feed_at(*place).filter(|other| *other != feed) else {
+        return Ok(None);
+    };
+    let addresses = address(tx, feed)?.zip(address(tx, other)?);
+    let is_same = addresses.is_some_and(|(feed, other)| is_spelling_of(&feed, &other));
+    Ok((is_same && !is_followed(tx, feed)?).then_some(*place))
+}
+
 /// Where the content of a folder is that may be gone: there, or when it was removed as well, in the
 /// first folder above it that is left.
 fn where_it_went(
@@ -329,14 +380,37 @@ fn where_it_went(
     Ok(None)
 }
 
-/// The tree without what `feeds` has not.
-fn to_outlines(tree: Vec<Node>, feeds: &HashMap<Uuid, Option<NewFeed>>) -> Vec<Outline> {
+/// The addresses that an export must not have.
+#[derive(Default)]
+struct PrivateAddresses(HashMap<String, Vec<Url>>);
+
+impl PrivateAddresses {
+    fn add(&mut self, url: &Url) {
+        self.0.entry(Self::key(url)).or_default().push(url.clone());
+    }
+
+    fn has(&self, url: &Url) -> bool {
+        let same = self.0.get(&Self::key(url)).into_iter().flatten();
+        url.host().is_some_and(|host| is_private_ip(&host))
+            || same.into_iter().any(|private| is_spelling_of(private, url))
+    }
+
+    /// Equal for all spellings of an address, so that each is compared with few others.
+    fn key(url: &Url) -> String {
+        let query = url.query().unwrap_or_default();
+        let path = url.path().trim_end_matches('/');
+        format!("{}{path}?{query}", url.host_str().unwrap_or_default())
+    }
+}
+
+/// The tree without the feeds that `feeds` has not.
+fn to_outlines(tree: Vec<Node>, feeds: &HashMap<Uuid, NewFeed>) -> Vec<Outline> {
     let outlines = tree.into_iter().filter_map(|node| match node {
         Node::Folder { name, children, .. } => Some(Outline::Folder {
-            name: clean_name(&name),
+            name: shown_name(&name, None).unwrap_or_default(),
             children: to_outlines(children, feeds),
         }),
-        Node::Feed { feed_id, .. } => feeds.get(&feed_id)?.clone().map(Outline::Feed),
+        Node::Feed { feed_id, .. } => feeds.get(&feed_id).cloned().map(Outline::Feed),
     });
     outlines.collect()
 }

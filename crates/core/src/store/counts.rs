@@ -45,11 +45,17 @@ impl Store {
         let feeds = statement.query_map([], |row| Ok((row.get::<_, Id>(0)?.0, 0)))?;
         unread.feeds = collect_readable(feeds)?.0.into_iter().collect();
 
-        for feeds in unread_stories(&tx)?.into_values() {
+        // A feed can stand in thousands of folders, so these are not gone through for each story.
+        let mut stories: HashMap<_, u32> = HashMap::new();
+        for mut feeds in unread_stories(&tx)?.into_values() {
+            feeds.sort_unstable();
+            *stories.entry(feeds).or_default() += 1;
+        }
+        for (feeds, stories) in stories {
             let mut folders: Vec<&Uuid> = vec![];
             for feed in &feeds {
                 if let Some(count) = unread.feeds.get_mut(feed) {
-                    *count += 1;
+                    *count += stories;
                     folders.extend(folders_of.get(feed).into_iter().flatten());
                 }
             }
@@ -58,7 +64,7 @@ impl Store {
                 folders.dedup();
             }
             for folder in folders {
-                *unread.folders.entry(*folder).or_default() += 1;
+                *unread.folders.entry(*folder).or_default() += stories;
             }
         }
         Ok(unread)
