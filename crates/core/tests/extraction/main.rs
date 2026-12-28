@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use feedstone_core::blocks::{Block, BlockKind};
 use feedstone_core::extract::ExtractError;
 use feedstone_core::extract::choose::{Extracted, Mode, extract, more_complete};
+use feedstone_core::extract::convert::convert_html;
 use url::Url;
 
 const FIRST: &str = "The first paragraph of the article explains, with several commas, what \
@@ -23,8 +24,11 @@ fn page(html: &str) -> Result<Extracted, ExtractError> {
 }
 
 fn page_in(html: &str, mode: Mode) -> Result<Extracted, ExtractError> {
-    let url = Url::parse("https://example.com/news/harbour").unwrap();
-    extract(html, &url, mode)
+    extract(html, &address(), mode)
+}
+
+fn address() -> Url {
+    Url::parse("https://example.com/news/harbour").unwrap()
 }
 
 /// Extracts a page with a menu, a title, `body` and a footer.
@@ -84,6 +88,38 @@ fn keeps_code_and_images_between_paragraphs() {
         kind,
         BlockKind::Image { .. }
     )));
+}
+
+#[test]
+fn double_breaks_are_the_same_as_in_a_feed() {
+    let link = "<a href='/boats'>all the boats</a>";
+    for html in [
+        format!("<p>It closed (see {link}.)<br><br>It opens with {link} again.</p>"),
+        format!("<p>It closed (see {link}.)<br> <!-- ad --> <br/>\n<br>It opens.<br>Soon.</p>"),
+        format!("<p><b>It closed (see {link}.)<br><br>It opens</b> with {link}.</p>"),
+        "<p><br><br>It closed.<br><br>It opens.<br><br></p>".into(),
+        // A poem.
+        "<p>The sea is wide<br>and grey<br><br>The boats are small<br>and gone</p>".into(),
+        "<p>Type <code>open<br><br>close</code> and wait.</p>".into(),
+        "<pre>open<br><br>close</pre>".into(),
+        "<address>The harbour<br><br>Example street</address>".into(),
+    ] {
+        let kinds = |blocks: Vec<Block>| blocks.into_iter().map(|block| block.kind);
+        let feed: Vec<_> = kinds(convert_html(&html, &address())).collect();
+        let around = long_text();
+        let found = article(&format!("{around}{html}{around}"));
+        // Without the text around it.
+        let page: Vec<_> = kinds(found.blocks).skip(6).take(feed.len()).collect();
+        assert_eq!(page, feed, "{html}\n{}", found.text);
+    }
+}
+
+/// Old pages have the whole article in one cell. There the breaks have to become paragraphs.
+#[test]
+fn an_article_with_double_breaks_in_a_table_is_found() {
+    let text = [FIRST, MIDDLE, LAST].join("<br><br>");
+    let found = article(&format!("<table><tr><td>{text}</td></tr></table>"));
+    assert_eq!(found.text, [FIRST, MIDDLE, LAST].join("\n"));
 }
 
 /// A page whose title and `introduction` stand apart from the text, so `dom_smoothie` alone
@@ -538,6 +574,18 @@ fn hostile_pages_do_not_take_long() {
         ("links", many("<a href='/a'>a</a> ", 5_000)),
         ("images", many("<img src='/a.jpg'>", 5_000)),
         ("lines", many("text<br><br>", 5_000)),
+        (
+            "lines in a paragraph",
+            format!("<p>{}", many("text<br><br>", 70_000)),
+        ),
+        (
+            "lines in nested tags",
+            format!("<p>{}{}", many("<i>", 100), many("<br>", 145_000)),
+        ),
+        (
+            "comments between lines",
+            format!("<p>{}", many("<br><!---->", 70_000)),
+        ),
         ("one word", many("a", 200_000)),
         ("nested", many("<div>text, ", 400)),
         ("no letters", many(". ", 400_000)),
