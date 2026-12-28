@@ -35,17 +35,18 @@ const TELL: Duration = Duration::from_secs(3);
 /// How many feeds stand in line or are asked that worked the last time, and how many of the others.
 /// More than there are places, because some wait for their host.
 const UNDER_WAY: (usize, usize) = (50, 12);
-/// How many feeds that work go before one that may never answer, but not more: slow ones must not keep
-/// new ones out for good.
-const BEFORE_UNSURE: u64 = 250;
-/// After how long the list of what is left is made again at the latest. It is, too, when a feed on it
-/// becomes due: this is for what changes otherwise, such as an interval.
-const LISTED: Duration = Duration::from_secs(60);
+/// How many of them may be on one host.
+const FROM_HOST: usize = 4;
+/// How many that come later go before a feed that may never answer. With those that stand in line
+/// already, at most 250 that work do: slow ones must not keep new ones out for good.
+const LATER: u64 = 200;
+/// The list of what is left is made again when another feed is due, but at least and at most this long
+/// after the last time: it reads each feed, and some things change without a sign.
+const LISTED: (SignedDuration, SignedDuration) =
+    (SignedDuration::from_secs(1), SignedDuration::from_secs(60));
 /// How long an automatic refresh leaves a feed alone that was asked: the shortest interval. It holds
 /// whatever the state of the feed says, which cannot be saved on a full disk.
 const AGAIN: SignedDuration = SignedDuration::from_mins(15);
-/// How many of them may be on one host.
-const FROM_HOST: usize = 4;
 /// How many feeds that are not due are asked when no other could be reached, to find out whether this
 /// computer is offline.
 const PROBES: usize = 3;
@@ -171,7 +172,7 @@ struct Left {
     /// Those that worked the last time.
     working: VecDeque<Next>,
     unsure: VecDeque<Next>,
-    /// When the next feed is due that was not yet.
+    /// When the next feed that works is due.
     next_due: Option<Timestamp>,
 }
 
@@ -193,17 +194,14 @@ impl Left {
 struct UnderWay {
     next: Next,
     host: Host,
-    start: Instant,
-    /// When it was asked before.
-    before: Option<Asked>,
+    asked: Asked,
 }
 
-/// What came of asking for a feed.
+/// A feed that was asked.
 struct Ended {
     feed: Uuid,
     start: Instant,
-    /// `None` when it was not asked, or a panic hides what came of it.
-    reached: Option<bool>,
+    reached: bool,
 }
 
 /// How the turn of a feed ended.
@@ -232,17 +230,18 @@ impl Asking {
         same.count() >= kind.most()
     }
 
-    /// Waits for the next feed that ends, and tells of new articles meanwhile. One that was not asked
-    /// may be asked later. `None` when nothing is under way, and an error when the database failed.
+    /// Waits for the next feed that ends, and tells of new articles meanwhile. `None` when nobody knows
+    /// whether a feed was reached: it was not asked, or its task panicked. An error when the database
+    /// could not tell whether to ask it.
     async fn ended(
         &mut self,
         left: &mut Left,
         asks: &mut Asks,
         teller: &mut Teller<impl Fn()>,
-    ) -> Option<Result<Ended, StoreError>> {
+    ) -> Result<Option<Ended>, StoreError> {
         let ended = loop {
             tokio::select! {
-                ended = self.tasks.join_next_with_id() => break ended?,
+                ended = self.tasks.join_next_with_id() => break ended,
                 () = sleep_until(teller.next.into()), if teller.is_news => {
                     (teller.news)();
                     teller.is_news = false;
@@ -251,18 +250,19 @@ impl Asking {
             }
         };
         let (id, outcome) = match ended {
-            Ok((id, outcome)) => (id, Some(outcome)),
+            None => return Ok(None),
+            Some(Ok((id, outcome))) => (id, Some(outcome)),
             // A panic stops no other feed.
-            Err(error) => (error.id(), None),
+            Some(Err(error)) => (error.id(), None),
         };
-        let UnderWay {
-            next,
-            start,
-            before,
-            ..
-        } = self.feeds.remove(&id)?;
-        let feed = next.feed.id;
-        let reached = match outcome {
+        let Some(UnderWay { next, asked, .. }) = self.feeds.remove(&id) else {
+            return Ok(None);
+        };
+        let (feed, start) = (next.feed.id, asked.at);
+        if matches!(outcome, None | Some(Outcome::Asked(_))) {
+            asks.last.insert(feed, asked);
+        }
+        match outcome {
             Some(Outcome::Asked(refreshed)) => {
                 let reached = was_reached(&refreshed);
                 if reached {
@@ -271,27 +271,19 @@ impl Asking {
                 // Whoever counts the new feeds hears of one that brings nothing, too.
                 teller.is_news |=
                     next.is_unchecked || refreshed.is_ok_and(|new| new.created + new.updated > 0);
-                Some(reached)
+                Ok(Some(Ended {
+                    feed,
+                    start,
+                    reached,
+                }))
             }
-            None => None,
-            Some(outcome) => {
-                match before {
-                    Some(before) => asks.last.insert(feed, before),
-                    None => asks.last.remove(&feed),
-                };
-                match outcome {
-                    Outcome::Failed(error) => return Some(Err(error)),
-                    Outcome::NotAsked => left.of(next.kind).push_front(next),
-                    Outcome::Asked(_) | Outcome::Removed => {}
-                }
-                None
+            Some(Outcome::NotAsked) => {
+                left.of(next.kind).push_front(next);
+                Ok(None)
             }
-        };
-        Some(Ok(Ended {
-            feed,
-            start,
-            reached,
-        }))
+            Some(Outcome::Failed(error)) => Err(error),
+            Some(Outcome::Removed) | None => Ok(None),
+        }
     }
 }
 
@@ -355,8 +347,6 @@ impl Refresher {
         let (mut left, mut asking) = (Left::default(), Asking::default());
         // When `left` is made again.
         let mut stale_at = asked;
-        // How many feeds that work were started since one of the others.
-        let mut in_a_row = 0;
         // After an error of the database no more are started, but those under way end.
         let mut failed = None;
         loop {
@@ -370,12 +360,11 @@ impl Refresher {
                 match blocking(|| self.left(run, &asks, &asking)) {
                     Ok(list) => {
                         left = list;
-                        let wait = left
-                            .next_due
-                            .map(|due| due.duration_since(Timestamp::now()));
-                        // One that is over is no `Duration`.
-                        let wait = wait.map_or(LISTED, |wait| wait.try_into().unwrap_or_default());
-                        stale_at = Instant::now() + wait.min(LISTED);
+                        let wait = left.next_due.map_or(LISTED.1, |due| {
+                            let wait = due.duration_since(Timestamp::now());
+                            wait.clamp(LISTED.0, LISTED.1)
+                        });
+                        stale_at = Instant::now() + wait.unsigned_abs();
                     }
                     Err(error) => {
                         failed = Some(error);
@@ -384,7 +373,7 @@ impl Refresher {
                 }
             }
             if goes_on {
-                self.fill(&mut left, &mut asks, &mut asking, run, &mut in_a_row);
+                self.fill(&mut left, &mut asks, &mut asking, run);
             }
             if closed.is_none() {
                 let waiting = left.working.iter();
@@ -414,18 +403,14 @@ impl Refresher {
                 () = sleep_until(stale_at.into()), if goes_on => continue,
             };
             match ended {
-                Some(Ok(Ended {
-                    feed,
-                    start,
-                    reached: Some(reached),
-                })) => {
-                    is_online |= reached;
+                Ok(Some(ended)) => {
+                    is_online |= ended.reached;
                     if !is_online {
-                        unreached.insert(feed, start);
+                        unreached.insert(ended.feed, ended.start);
                     }
                 }
-                Some(Err(error)) => failed = Some(error),
-                Some(Ok(_)) | None => {}
+                Ok(None) => {}
+                Err(error) => failed = Some(error),
             }
         }
         let is_any = asks.last.values().any(|last| last.at >= asked);
@@ -435,15 +420,14 @@ impl Refresher {
             if !is_online {
                 if let Some(probes) = blocking(|| self.probes(asked, &asks))? {
                     for next in probes {
-                        self.start(next, &mut asks, &mut asking, run, None);
+                        self.start(next, &mut asks, &mut asking, run, false);
                     }
                     let mut probed = Vec::new();
-                    while let Some(probe) = asking.ended(&mut left, &mut asks, &mut teller).await {
-                        let probe = probe?;
-                        is_online |= probe.reached == Some(true);
-                        if probe.reached.is_some() {
-                            probed.push((probe.feed, probe.start));
-                        }
+                    while !asking.feeds.is_empty() {
+                        let probe = asking.ended(&mut left, &mut asks, &mut teller).await?;
+                        let Some(probe) = probe else { continue };
+                        is_online |= probe.reached;
+                        probed.push((probe.feed, probe.start));
                     }
                     if !is_online {
                         unreached.extend(probed);
@@ -496,32 +480,13 @@ impl Refresher {
     }
 
     /// Lets as many feeds stand in line as may.
-    fn fill(
-        &self,
-        left: &mut Left,
-        asks: &mut Asks,
-        asking: &mut Asking,
-        run: Run,
-        in_a_row: &mut u64,
-    ) {
-        while !asking.is_full(Kind::First)
-            && let Some(next) = self.pick(&mut left.working, asking, run)
-        {
-            self.start(next, asks, asking, run, Some(0));
-            *in_a_row += 1;
-        }
-        let later = BEFORE_UNSURE.saturating_sub(*in_a_row);
-        // Those that wait outside a full line would be overtaken.
-        let mut outside = left.working.iter();
-        if later > 0 && asking.is_full(Kind::First) && outside.any(|next| next.kind == Kind::First)
-        {
-            return;
-        }
-        while !asking.is_full(Kind::Unsure)
-            && let Some(next) = self.pick(&mut left.unsure, asking, run)
-        {
-            self.start(next, asks, asking, run, Some(later));
-            *in_a_row = 0;
+    fn fill(&self, left: &mut Left, asks: &mut Asks, asking: &mut Asking, run: Run) {
+        for kind in [Kind::First, Kind::Unsure] {
+            while !asking.is_full(kind)
+                && let Some(next) = self.pick(left.of(kind), asking, run)
+            {
+                self.start(next, asks, asking, run, true);
+            }
         }
     }
 
@@ -536,11 +501,11 @@ impl Refresher {
                 continue;
             }
             let (is_due, has_worked) = (is_due(&state, now), has_worked(&state));
-            if !is_due {
+            if !is_due && has_worked {
                 left.next_due = left.next_due.into_iter().chain(state.next_at).min();
-                if run.which == Which::Due {
-                    continue;
-                }
+            }
+            if !is_due && run.which == Which::Due {
+                continue;
             }
             let last = asks.last.get(&feed.id);
             let Some(kind) = open(run, last, now, has_worked, is_due) else {
@@ -642,34 +607,31 @@ impl Refresher {
         !is_paused(state, now) && !self.pace.is_paused(&feed.url, clicked)
     }
 
-    /// Lets a feed stand in line, and asks it when it has its turn. `later` is how many that come later
-    /// may go first. Without it, the feed also stays in line when somebody else goes before its refresh.
-    fn start(
-        &self,
-        next: Next,
-        asks: &mut Asks,
-        asking: &mut Asking,
-        run: Run,
-        later: Option<u64>,
-    ) {
-        let (feed, start) = (next.feed.id, Instant::now());
-        let time = Some(Timestamp::now());
-        let before = asks.last.insert(feed, Asked { at: start, time });
+    /// Lets a feed stand in line, and asks it when it has its turn. With `gives_way` it leaves
+    /// the line when somebody else goes before its refresh.
+    fn start(&self, next: Next, asks: &mut Asks, asking: &mut Asking, run: Run, gives_way: bool) {
+        let feed = next.feed.id;
+        let asked = Asked {
+            at: Instant::now(),
+            time: Some(Timestamp::now()),
+        };
         let (store, fetcher) = (self.store.clone(), self.fetcher.clone());
         let (sources, pace) = (self.sources.clone(), self.pace.clone());
         // Here, because tasks begin in any order. A source that panics stops no other feed.
+        let later = if next.kind == Kind::Unsure { LATER } else { 0 };
         let line_up = AssertUnwindSafe(|| {
             let url = &next.feed.url;
-            pace.line_up(url, sources.of(url), later.unwrap_or_default())
+            pace.line_up(url, sources.of(url), later)
         });
         let Ok(place) = catch_unwind(line_up) else {
+            asks.last.insert(feed, asked);
             return;
         };
         let mut requested = self.requested.subscribe();
         let task = asking.tasks.spawn(async move {
             let turn = tokio::select! {
                 biased;
-                _ = requested.wait_for(|requested| !run.is_next(requested)), if later.is_some() => {
+                _ = requested.wait_for(|requested| !run.is_next(requested)), if gives_way => {
                     return Outcome::NotAsked;
                 }
                 turn = pace.start(place) => turn,
@@ -694,8 +656,7 @@ impl Refresher {
         let under_way = UnderWay {
             host: Host::of(&next.feed.url),
             next,
-            start,
-            before,
+            asked,
         };
         asking.feeds.insert(task.id(), under_way);
     }
@@ -993,6 +954,8 @@ fn failed(state: FetchState, error: FeedError, asked: Option<Duration>) -> Fetch
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     #[test]
@@ -1028,14 +991,12 @@ mod tests {
     /// No task begins, because the test never waits, so nothing is asked.
     #[tokio::test]
     async fn a_line_is_50_feeds_that_work_and_12_others_and_4_of_a_host() {
-        let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
-        std::fs::create_dir_all(&folder).unwrap();
-        let refresher = refresher(Store::open(&folder.join("test.db")).unwrap());
+        let (refresher, folder) = refresher();
         let feeds = |kind, count: usize, on_host: usize| {
             let feed = move |n| Next {
                 feed: Feed {
                     id: Uuid::now_v7(),
-                    url: format!("https://{}.example/{n}", n / on_host)
+                    url: format!("https://{kind:?}-{}.example/{n}", n / on_host)
                         .parse()
                         .unwrap(),
                     title: String::new(),
@@ -1049,48 +1010,46 @@ mod tests {
             which: Which::Due,
             asked: Instant::now(),
         };
-        // How many work, how many go before the others, and how many of each kind then stand in line.
-        for (working, on_host, before, expected) in [
-            (40, 1, 0, (40, 12)),
-            (50, 1, 0, (50, 12)),
-            (90, 1, 0, (50, 0)),
-            (90, 1, 200, (50, 12)),
-            (90, 45, 0, (8, 12)),
-        ] {
+        // So many that work go before one of the others at most: those in line, and those that come later.
+        assert_eq!(UNDER_WAY.0 as u64 + LATER, 250);
+        // How many work, how many of those are on a host, and how many of each kind then stand in line.
+        for (working, on_host, expected) in
+            [(40, 1, (40, 12)), (90, 1, (50, 12)), (90, 45, (8, 12))]
+        {
             let mut left = Left {
                 working: feeds(Kind::First, working, on_host),
-                unsure: feeds(Kind::Unsure, 1_000, 1),
+                unsure: feeds(Kind::Unsure, 20, 1),
                 next_due: None,
             };
-            left.unsure.drain(..100);
             let (mut asks, mut asking) = (Asks::default(), Asking::default());
-            let mut in_a_row = before;
-            refresher.fill(&mut left, &mut asks, &mut asking, run, &mut in_a_row);
+            refresher.fill(&mut left, &mut asks, &mut asking, run);
             let count = asking.feeds.len();
             let kinds = asking.feeds.values().map(|feed| feed.next.kind);
             let unsure = kinds.filter(|kind| *kind == Kind::Unsure).count();
-            assert_eq!((count - unsure, unsure), expected, "{working}, {before}");
+            assert_eq!((count - unsure, unsure), expected, "{working}");
         }
         drop(refresher);
         let _ = std::fs::remove_dir_all(folder);
     }
 
-    fn refresher(store: Store) -> Refresher {
-        Refresher::new(
-            Arc::new(store),
+    /// With the folder of its database, which the test removes.
+    fn refresher() -> (Refresher, PathBuf) {
+        let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let refresher = Refresher::new(
+            Arc::new(Store::open(&folder.join("test.db")).unwrap()),
             Arc::new(Fetcher::new([].into())),
             Arc::new(Sources::built_in()),
             Arc::default(),
-        )
+        );
+        (refresher, folder)
     }
 
     /// Slow feeds that are due again before all had a turn: the refresh still gets to the others, and
     /// ends.
     #[test]
     fn feeds_that_are_due_again_keep_no_refresh_from_ending() {
-        let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
-        std::fs::create_dir_all(&folder).unwrap();
-        let refresher = refresher(Store::open(&folder.join("test.db")).unwrap());
+        let (refresher, folder) = refresher();
         let store = refresher.store.clone();
         let add = |link: &str| store.add_feed(&link.parse().unwrap(), "", None).unwrap();
         let (slow, new) = (add("https://slow.example/"), add("https://new.example/"));

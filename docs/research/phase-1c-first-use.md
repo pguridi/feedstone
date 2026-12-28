@@ -53,9 +53,9 @@ Worth doing first:
 
   | Feeds | Dead | All checked, before | Now | Longest standstill now |
   |---|---|---|---|---|
-  | 60 | 6 | 152 s | 53 s | 10 s |
-  | 300 | 12 | 418 s | 106 s | 9 s |
-  | 300 | 60 | 768 s | 342 s | 22 s |
+  | 60 | 6 | 152 s | 56 s | 12 s |
+  | 300 | 12 | 418 s | 114 s | 10 s |
+  | 300 | 60 | 768 s | 344 s | 20 s |
 
   Before, the count stood still for up to 29 s. A feed that becomes due during an import of dead sites waited up to 57 s, and now 27 s. This was not tried again with the real feeds.
 - **Look at it on an unlocked screen:** the real window, scrolling, animations, the two native questions, and an export into Documents.
