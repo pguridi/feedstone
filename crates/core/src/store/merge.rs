@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::address::is_followed;
 use super::articles::{
-    ContentSource, feed_of, leads_to_page, metadata, shows_page, update_lists, versions,
+    ContentSource, feed_of, is_saved, leads_to_page, metadata, shows_page, update_lists, versions,
 };
 use super::feeds::address;
 use super::{
@@ -136,7 +136,9 @@ pub(super) fn members(conn: &Connection, lead: Uuid) -> rusqlite::Result<Vec<Uui
     Ok(collect_readable(members)?.0)
 }
 
-/// The last place in the list of `choose`.
+/// The place of a page that is shown alone, in the list of `choose`.
+const PAGE: u8 = 2;
+/// The last place there.
 const LEAD: u8 = 5;
 
 /// Chooses whose content a group shows: the first of these that there is, and the oldest of several.
@@ -194,7 +196,7 @@ fn how(conn: &Connection, article: Uuid, rank: u8) -> rusqlite::Result<Use> {
             // The feed is of the site of the story, so a page elsewhere is not the story.
             _ => Use::FeedAlone,
         },
-        2 => Use::PageAlone,
+        PAGE => Use::PageAlone,
         _ => Use::Excerpt,
     })
 }
@@ -268,7 +270,7 @@ fn rank(conn: &Connection, article: Uuid, key: &str) -> rusqlite::Result<u8> {
     Ok(match (is_own, has_page) {
         (true, true) => 1,
         (true, false) if !is_excerpt => 1,
-        (false, true) if has_words(conn, article)? => 2,
+        (false, true) if has_words(conn, article)? => PAGE,
         (true, false) => 3,
         (false, _) if origin.is_some_and(|site| is_service(&site, key)) => 4,
         (false, _) => LEAD,
@@ -941,12 +943,13 @@ fn hand_over(tx: &Transaction, from: Uuid, to: Uuid) -> rusqlite::Result<()> {
 /// next oldest one becomes it, and gets the states and the picks.
 fn leave(tx: &Transaction, article: Uuid, changed: &mut BTreeSet<Uuid>) -> rusqlite::Result<()> {
     let old = lead(tx, article)?;
+    let shown = shown(tx, old)?;
     changed.insert(article);
     if old != article {
         tx.prepare_cached("UPDATE article SET lead_id = NULL WHERE id = ?1")?
             .execute([Id(article)])?;
         changed.insert(old);
-        return Ok(());
+        return keep_page_without_sound(tx, old, shown);
     }
     let group = members(tx, old)?;
     let Some(&next) = group.get(1) else {
@@ -956,6 +959,23 @@ fn leave(tx: &Transaction, article: Uuid, changed: &mut BTreeSet<Uuid>) -> rusql
         .execute([Id(old), Id(next)])?;
     hand_over(tx, old, next)?;
     changed.insert(next);
+    keep_page_without_sound(tx, next, shown)
+}
+
+/// Lets a saved story go on with the page that it showed when the others have left it. If the entry that
+/// stays has sound, it would be shown without the page: see `may_show_page`. So the sound goes.
+fn keep_page_without_sound(tx: &Transaction, lead: Uuid, shown: Uuid) -> rusqlite::Result<()> {
+    if lead == shown
+        && !is_grouped(tx, lead)?
+        && is_saved(tx, lead)?
+        && rank(tx, lead, &place_of(tx, lead)?.key)? == PAGE
+    {
+        tx.prepare_cached(
+            "UPDATE item SET audio = NULL, audio_seconds = NULL
+             WHERE article_id = ?1 AND audio IS NOT NULL",
+        )?
+        .execute([Id(lead)])?;
+    }
     Ok(())
 }
 

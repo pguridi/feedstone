@@ -4428,6 +4428,61 @@ fn a_saved_page_gives_way_to_no_sound() {
     assert_eq!(t.shown(id), of_feed(true));
 }
 
+/// The story shows the page without the sound. When the others leave it, the entry with sound stands alone,
+/// and would show only its feed.
+#[test]
+fn a_saved_page_stays_when_the_others_leave_its_story() {
+    for (is_saved, leads) in [(true, true), (true, false), (false, true), (false, false)] {
+        let t = TestStore::new();
+        let (evil, talk) = (t.feed("evil"), t.feed("talk"));
+        let other = |link: &str| named(entry(talk, "talk.example", link), "one", "One");
+        let elsewhere = || other("https://talk.example/1");
+        // The oldest article leads the story.
+        if !leads {
+            t.created(elsewhere());
+        }
+        let id = t.created(with_audio(hostile(evil), "evil"));
+        t.load_story(id);
+        t.store.save_item(other(STORY)).unwrap();
+        assert_eq!(t.shown(t.only_card().id), of_page());
+        t.store.set_saved(id, is_saved).unwrap();
+
+        t.store.save_item(elsewhere()).unwrap();
+        let expected = if is_saved { of_page() } else { of_feed(true) };
+        // Also when the feed gives the sound again.
+        for _ in 0..2 {
+            assert_eq!(t.cards().len(), 2);
+            let article = t.article(id);
+            assert_eq!(article.saved, is_saved, "{leads}");
+            let title = name_and_site(&t, id).0;
+            let seen = (title, t.text(id), article.audio.is_some());
+            assert_eq!(seen, expected, "{is_saved} {leads}");
+            t.store
+                .save_item(with_audio(hostile(evil), "evil"))
+                .unwrap();
+        }
+    }
+}
+
+/// The page is not shown any more, so it does not keep the entry in the story that it once led to.
+#[test]
+fn an_entry_that_gets_sound_leads_where_its_link_does() {
+    const OTHER: &str = "https://other.example/1";
+    let t = TestStore::new();
+    let evil = t.feed("evil");
+    let id = t.created(moving(evil, STORY));
+    t.load_story(id);
+    t.store.save_item(moving(evil, OTHER)).unwrap();
+    assert_eq!(t.text(id), PAGE_TEXT);
+    let with_sound = with_audio(moving(evil, OTHER), "evil");
+    assert_eq!(t.store.save_item(with_sound).unwrap(), Saved::Unchanged(id));
+    assert_eq!(t.text(id), FALSE_TEXT);
+    t.created(entry(t.feed("news"), "news.example", STORY));
+    assert_eq!(t.cards().len(), 2);
+    t.created(entry(t.feed("talk"), "talk.example", OTHER));
+    assert_eq!(t.cards().len(), 2);
+}
+
 /// Nobody edited its link, so the user has finished the story that others join later.
 #[test]
 fn a_new_episode_finishes_its_story() {
@@ -4474,34 +4529,48 @@ fn no_page_elsewhere_is_loaded_for_an_entry_with_sound() {
     assert!(needs_page(&t.article(id)));
 }
 
+/// Waits for the next step of the clock, which takes 16 ms on Windows.
+fn next_moment() -> Timestamp {
+    let before = Timestamp::now();
+    loop {
+        let now = Timestamp::now();
+        if now > before {
+            return now;
+        }
+        std::thread::yield_now();
+    }
+}
+
 impl TestStore {
-    /// Hears an article up to here, at a time that is this many hours after another one.
-    fn hear(&self, id: Uuid, seconds: u32, hour: i64) {
+    /// Hears an article up to here, later than all before.
+    fn hear(&self, id: Uuid, seconds: u32) {
+        next_moment();
         self.store.set_position(id, seconds).unwrap();
-        let at = Timestamp::UNIX_EPOCH + SignedDuration::from_hours(hour);
-        let sql = "UPDATE listening SET heard_at = ?1, updated_at = ?1 WHERE article_id = ?2";
-        let changed = self.sql().execute(sql, (format!("{at:.9}"), id.as_bytes()));
-        assert_eq!(changed.unwrap(), 1);
     }
 }
 
 /// The one that was heard last counts, in whatever order they come together.
 #[test]
 fn a_position_stays_with_its_story() {
-    for hours in orders(3) {
+    for order in orders(3) {
         let t = TestStore::new();
         for name in ["a", "b", "c"] {
             t.crash_before_placing(entry(t.feed(name), &format!("{name}.example"), STORY));
         }
         let ids: Vec<_> = t.cards().iter().map(|card| card.id).collect();
         assert_eq!(ids.len(), 3);
-        for (id, hour) in ids.iter().zip(&hours) {
-            t.hear(*id, 100 + *hour as u32, *hour as i64);
+        // Only the last time that each was heard counts.
+        for id in &ids {
+            t.hear(*id, 5);
+        }
+        for n in &order {
+            t.hear(ids[*n], 100 + *n as u32);
         }
         catch_up(&t.store, 10);
-        assert_eq!(t.cards().len(), 1, "{hours:?}");
+        assert_eq!(t.cards().len(), 1, "{order:?}");
         for id in &ids {
-            assert_eq!(t.store.position(*id).unwrap(), 102, "{hours:?}");
+            let expected = 100 + order[2] as u32;
+            assert_eq!(t.store.position(*id).unwrap(), expected, "{order:?}");
         }
         // Set through any of them, it is that of the story.
         for id in &ids {
@@ -4543,8 +4612,9 @@ fn a_position_that_moves_counts_as_changed_now() {
     let ids: Vec<_> = t.cards().iter().map(|card| card.id).collect();
     let lead = *ids.iter().min().unwrap();
     let other = *ids.iter().max().unwrap();
-    t.hear(other, 90, 1);
-    let last_sync = format!("{:.9}", Timestamp::now() - SignedDuration::from_hours(1));
+    t.hear(other, 90);
+    let last_sync = format!("{:.9}", next_moment());
+    next_moment();
     catch_up(&t.store, 10);
     assert_eq!(t.store.position(lead).unwrap(), 90);
     let sql = t.sql();
@@ -4564,7 +4634,7 @@ fn a_position_that_moves_counts_as_changed_now() {
             |row| row.get(0),
         )
         .unwrap();
-    assert!(heard.starts_with("1970-01-01T01:00:00"), "{heard}");
+    assert!(heard < last_sync, "{heard}");
 }
 
 /// Nor does it bring "read" or "done". The start of a story that nobody heard would be skipped.
@@ -4578,8 +4648,8 @@ fn an_entry_that_moves_to_a_story_brings_no_position() {
     };
     let id = t.created(version("https://evil.example/1"));
     let story = t.created(entry(news, "news.example", STORY));
-    t.hear(story, 5, 1);
-    t.hear(id, 900, 2);
+    t.hear(story, 5);
+    t.hear(id, 900);
     t.store.save_item(version(STORY)).unwrap();
     assert_eq!(t.cards().len(), 1);
     assert_eq!(t.store.position(story).unwrap(), 5);
