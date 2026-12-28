@@ -336,7 +336,7 @@ fn move_places(tx: &Transaction, feed: Uuid, other: Uuid, now: &Time) -> rusqlit
         WHERE feed_id = ?1 AND folder_id IS NULL AND deleted_at IS NULL";
     if is_one_implicit && !tx.prepare_cached(sql)?.exists([Id(other)])? {
         // Its ID is that of the feed, as the list of folders shows such a place, unless that one was
-        // moved elsewhere. SQLite needs the `WHERE` to read what follows it.
+        // moved elsewhere.
         let last: Option<String> = tx.query_row(
             "SELECT max(position) FROM (
                  SELECT position FROM folder_feed WHERE folder_id IS NULL AND deleted_at IS NULL
@@ -348,10 +348,10 @@ fn move_places(tx: &Transaction, feed: Uuid, other: Uuid, now: &Time) -> rusqlit
         )?;
         tx.execute(
             "INSERT INTO folder_feed (id, folder_id, feed_id, position, updated_at, device_id)
-             SELECT
+             VALUES (
                  iif(EXISTS (SELECT 1 FROM folder_feed WHERE id = ?2 AND deleted_at IS NULL), ?1, ?2),
                  NULL, ?2, ?4, ?3, (SELECT id FROM device)
-             WHERE true
+             )
              ON CONFLICT (id) DO UPDATE SET
                  folder_id = NULL,
                  feed_id = excluded.feed_id,
