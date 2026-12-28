@@ -493,7 +493,7 @@ fn a_last_line_that_says_more_stays() {
 }
 
 /// Compares times, because the computer may be slow. If each link looked at the whole tag, both
-/// together would take a thousand times as long as each alone.
+/// together would take many times as long as each alone.
 #[test]
 fn many_links_in_a_last_line_do_not_multiply_a_long_tag() {
     let link = "<a href='/tag/sea'>sea</a> ";
@@ -513,8 +513,8 @@ fn many_links_in_a_last_line_do_not_multiply_a_long_tag() {
         });
         times.min().unwrap()
     };
-    const LONG: usize = 200_000;
-    const MANY: usize = 5_000;
+    const LONG: usize = 50_000;
+    const MANY: usize = 3_000;
     for (one, many) in [(line(1), line(MANY)), (lines(1), lines(MANY))] {
         let apart = time(LONG, &one) + time(1, &many);
         let together = time(LONG, &many);

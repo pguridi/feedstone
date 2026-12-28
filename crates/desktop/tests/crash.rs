@@ -57,6 +57,7 @@ fn count_articles(file: &Path) -> Option<u32> {
 #[test]
 fn a_crash_leaves_only_complete_articles() {
     let folder = Folder::new();
+    // Apart, because the other process deletes its folder when it fails.
     let logs = Folder::new();
     let log = logs.0.join("output.txt");
     let output = File::create(&log).unwrap();

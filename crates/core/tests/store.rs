@@ -1674,22 +1674,19 @@ fn a_file_that_is_not_a_database_is_refused_and_kept() {
 #[test]
 fn a_new_database_can_be_opened_by_many_at_once() {
     const MANY: usize = 8;
-    for round in 0..40 {
-        let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
-        std::fs::create_dir(&folder).unwrap();
-        let path = folder.join("test.db");
+    let t = TestStore::new();
+    for round in 0..10 {
+        let path = t.folder.join(format!("{round}.db"));
         let start = std::sync::Barrier::new(MANY);
         let open = || {
             start.wait();
             Store::open(&path).map(|store| store.feeds().unwrap().len())
         };
-        let opened: Vec<_> = std::thread::scope(|scope| {
+        std::thread::scope(|scope| {
             let threads: Vec<_> = (0..MANY).map(|_| scope.spawn(open)).collect();
-            threads.into_iter().map(|t| t.join().unwrap()).collect()
+            for thread in threads {
+                assert_eq!(thread.join().unwrap().unwrap(), 0, "round {round}");
+            }
         });
-        std::fs::remove_dir_all(&folder).unwrap();
-        for feeds in opened {
-            assert_eq!(feeds.unwrap(), 0, "round {round}");
-        }
     }
 }

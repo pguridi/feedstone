@@ -87,9 +87,7 @@ impl<'a> Known<'a> {
     }
 
     fn is_origin(&self, paragraph: &[Inline]) -> bool {
-        // Text with braces could pass for a placeholder.
-        if links(paragraph).nth(MAX_ORIGIN_LINKS).is_some() || beside_links(paragraph).contains('{')
-        {
+        if links(paragraph).nth(MAX_ORIGIN_LINKS).is_some() {
             return false;
         }
         let mut line = String::new();
@@ -99,7 +97,14 @@ impl<'a> Known<'a> {
                     Some(placeholder) => line.push_str(placeholder),
                     None => return false,
                 },
-                other => line.push_str(&inline_text([other])),
+                other => {
+                    let text = inline_text([other]);
+                    // It could pass for a placeholder.
+                    if text.contains('{') {
+                        return false;
+                    }
+                    line.push_str(&text);
+                }
             }
         }
         let words: Vec<_> = line.split_whitespace().collect();
@@ -137,15 +142,10 @@ impl<'a> Known<'a> {
 /// Whether an address ends at a tag, and not at a file or a story below it. `tag` is only letters.
 /// Its name there may be another, such as `ai`, but a dot could be that of a file.
 fn is_page_of(tag: &str, url: &Url) -> bool {
-    let url = without_tracking(url);
     let parts = url.path_segments().into_iter().flatten();
-    let parts: Vec<_> = parts.filter(|part| !part.is_empty()).collect();
-    match parts[..] {
-        [.., folder, name] => {
-            TAG_FOLDERS.contains(&folder)
-                && url.query().is_none()
-                && (!name.contains('.') || letters(name) == tag)
-        }
-        _ => false,
-    }
+    let mut parts = parts.filter(|part| !part.is_empty());
+    let (name, folder) = (parts.next_back(), parts.next_back());
+    folder.is_some_and(|folder| TAG_FOLDERS.contains(&folder))
+        && name.is_some_and(|name| !name.contains('.') || letters(name) == tag)
+        && without_tracking(url).query().is_none()
 }

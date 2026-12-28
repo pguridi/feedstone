@@ -194,9 +194,10 @@ pub(crate) fn letters(text: &str) -> String {
 
 /// Like `letters`, with the signs and spaces beside digits: `1.5` is not `15`, and `-3%` not `3`.
 fn letters_and_numbers(line: &str) -> String {
+    let words: Vec<_> = line.split_whitespace().collect();
     let (mut out, mut between) = (String::new(), String::new());
     let mut after_digit = false;
-    for c in line.trim().chars() {
+    for c in words.join(" ").chars() {
         if c.is_alphanumeric() {
             if after_digit || c.is_numeric() {
                 out.push_str(&between);
@@ -204,10 +205,8 @@ fn letters_and_numbers(line: &str) -> String {
             between.clear();
             out.extend(c.to_lowercase());
             after_digit = c.is_numeric();
-        } else if !c.is_whitespace() {
+        } else {
             between.push(c);
-        } else if !between.ends_with(' ') {
-            between.push(' ');
         }
     }
     if after_digit {
