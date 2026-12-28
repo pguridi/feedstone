@@ -6444,6 +6444,16 @@ fn a_feed_that_names_another_site_loses_its_icon() {
     assert_eq!(t.icon_of(feed), Some(ICON));
     add("https://other.example/");
     assert_eq!(t.icon_of(feed), None);
+    // A file can name the first site of a feed that was left.
+    let feed = t.feed("news");
+    t.has_icon(feed, ICON);
+    t.store.remove_feed(feed).unwrap();
+    let file = r#"<opml version="2.0"><body><outline text="News"
+        xmlUrl="https://news.example/feed" htmlUrl="https://www.news.example/"/></body></opml>"#;
+    let file = feedstone_core::opml::read(file.as_bytes()).unwrap();
+    t.store.add_outlines(&file.outlines).unwrap();
+    assert!(t.info(feed).site.is_some());
+    assert_eq!(t.icon_of(feed), None);
 }
 
 #[test]

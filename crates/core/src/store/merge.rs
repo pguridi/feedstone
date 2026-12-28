@@ -788,26 +788,30 @@ fn place_pictures(tx: &Transaction, limit: u32) -> Result<bool, StoreError> {
             .query_map([limit], |row| Ok((row.get(0)?, readable(row.get(1))?)))?
             .collect()
     };
-    // What search reads. Hardly any changes, and indexing all of them again would take minutes.
-    let shown = |article: Uuid| {
-        tx.prepare_cached("SELECT title, site_name, shown_id FROM article WHERE id = ?1")?
-            .query_row([Id(article)], |row| {
-                let texts: [Option<String>; 2] = [or_missing(row, 0)?, or_missing(row, 1)?];
-                Ok((texts, or_missing::<Id>(row, 2)?.map(|id| id.0)))
-            })
-            .optional()
-    };
-    let mut changed = BTreeSet::new();
-    for (row, article) in waiting(limit)? {
+    let waiting_now = waiting(limit)?;
+    let mut articles = BTreeSet::new();
+    for (_, article) in &waiting_now {
         if let Some(Id(article)) = article
-            && feed_of(tx, article)?.is_some()
+            && feed_of(tx, *article)?.is_some()
         {
-            let before = shown(article)?;
-            update_lists(tx, &BTreeSet::from([article]))?;
-            if shown(article)? != before {
-                changed.insert(article);
-            }
+            articles.insert(*article);
         }
+    }
+    // What search reads. Hardly any changes, and indexing all of them again would take minutes.
+    let mut before = vec![];
+    for &article in &articles {
+        for one in BTreeSet::from([article, lead(tx, article)?]) {
+            before.push((one, search::names_on_card(tx, one)?));
+        }
+    }
+    update_lists(tx, &articles)?;
+    let mut changed = BTreeSet::new();
+    for (article, names) in before {
+        if search::names_on_card(tx, article)? != names {
+            changed.insert(article);
+        }
+    }
+    for (row, _) in waiting_now {
         // A damaged one gets no pictures, or this would never end.
         tx.prepare_cached(
             "UPDATE article SET pictures_of = '' WHERE rowid = ?1 AND pictures_of IS NULL",

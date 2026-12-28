@@ -14,7 +14,6 @@ use url::{Host, Url};
 use uuid::Uuid;
 
 use super::address::is_followed;
-use super::pictures::site_changed;
 use super::stopped::note_new_owner;
 use super::{
     Id, Link, Store, StoreError, Time, collect_readable, is_spelling_of, not_found, or_missing,
@@ -178,26 +177,26 @@ impl Store {
         let site = site.and_then(|site| shown_site(site, url));
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let site = site.as_ref().map(Url::as_str);
-        let known: Option<(Id, bool)> = tx
+        let known: Option<Id> = tx
             .query_row(
-                "SELECT id, site IS NOT ?2 FROM feed WHERE url = ?1",
-                params![url.as_str(), site],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                "SELECT id FROM feed WHERE url = ?1",
+                [url.as_str()],
+                |row| row.get(0),
             )
             .optional()?;
-        let before = known.as_ref().map(|(feed, _)| title_of(&tx, feed.0));
-        let before = before.transpose()?;
+        let before = known.map(|feed| title_of(&tx, feed.0)).transpose()?;
         let feed: Id = tx.query_row(
             "INSERT INTO feed (id, url, title, site) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (url) DO UPDATE SET title = excluded.title, site = excluded.site
              RETURNING id",
-            params![Id(Uuid::now_v7()), url.as_str(), title, site],
+            params![
+                Id(Uuid::now_v7()),
+                url.as_str(),
+                title,
+                site.as_ref().map(Url::as_str)
+            ],
             |row| row.get(0),
         )?;
-        if known.is_some_and(|(_, has_moved)| has_moved) {
-            site_changed(&tx, feed.0)?;
-        }
         start_subscription(&tx, feed.0)?;
         // Otherwise all its articles would be indexed again for nothing.
         if before.is_some() && before != Some(title_of(&tx, feed.0)?) {
@@ -220,7 +219,6 @@ impl Store {
             params![Id(id), title, site.as_ref().map(Url::as_str)],
         )?;
         if filled > 0 {
-            site_changed(&tx, id)?;
             search::renamed(&tx, id)?;
         }
         tx.commit()?;

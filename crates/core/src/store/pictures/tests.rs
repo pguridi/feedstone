@@ -560,6 +560,11 @@ fn two_network_errors_are_tried_again_and_the_third_is_not() {
         t.finish(&Outcome::Failed);
     }
     assert!(t.wanted().is_empty());
+    // Nor after an edit that leaves it.
+    let mut edited = naming(entry(feed, 1), "https://a.example/a.png");
+    edited.text = "Corrected words.".into();
+    t.save(edited);
+    assert!(t.wanted().is_empty());
     // Another picture has its own tries.
     t.save(naming(entry(feed, 1), "https://a.example/b.png"));
     t.finish(&Outcome::Failed);

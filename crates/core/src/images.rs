@@ -152,7 +152,7 @@ impl Images {
             .store
             .expire_images(now - KEPT_FOR)?
             .into_iter()
-            .map(|key| file_name(&key))
+            .map(file_name)
             .collect();
         let files = match fs::read_dir(&self.folder) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -179,7 +179,7 @@ impl Images {
     }
 
     fn path(&self, key: ImageKey) -> PathBuf {
-        self.folder.join(file_name(&key))
+        self.folder.join(file_name(key))
     }
 
     fn loading(&self) -> std::sync::MutexGuard<'_, HashMap<ImageKey, Loading>> {

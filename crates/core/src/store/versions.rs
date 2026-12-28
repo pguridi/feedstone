@@ -519,8 +519,8 @@ pub(super) fn give_up(
     Ok(())
 }
 
-/// When this device first saw the text that is shown. The only place that reads the column, because it is
-/// empty for a text from before there were versions.
+/// When this device first saw the text that is shown. Only this and the view `entry_icon` read the
+/// column, because it is empty for a text from before there were versions.
 pub(super) fn seen_at(
     conn: &Connection,
     article: Uuid,

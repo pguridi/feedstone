@@ -102,6 +102,14 @@ pub(super) fn is_followed(conn: &Connection, feed: Uuid) -> rusqlite::Result<boo
     conn.prepare_cached(sql)?.exists([Id(feed)])
 }
 
+/// All that are followed.
+pub(super) fn followed(conn: &Connection) -> rusqlite::Result<Vec<Uuid>> {
+    let mut feeds =
+        conn.prepare_cached("SELECT feed_id FROM subscription WHERE deleted_at IS NULL")?;
+    let feeds = feeds.query_map([], |row| Ok(row.get::<_, Id>(0)?.0))?;
+    Ok(collect_readable(feeds)?.0)
+}
+
 fn set_address(tx: &Transaction, feed: Uuid, url: &str) -> rusqlite::Result<usize> {
     tx.prepare_cached("UPDATE feed SET url = ?2 WHERE id = ?1")?
         .execute(params![Id(feed), url])

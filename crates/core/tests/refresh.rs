@@ -2377,6 +2377,30 @@ async fn a_request_that_gets_no_answer_ends_and_lets_the_next_one_start() {
     assert_eq!(world.asked(&silent.feed).len(), 4);
 }
 
+/// Also of a feed that names none any more. Its icon is looked for later, from this address.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refresh_keeps_the_picture_that_the_feed_names() {
+    let mut world = World::new();
+    let asked = AtomicUsize::new(0);
+    let site = world
+        .server(move |_| {
+            let image = match asked.fetch_add(1, Ordering::SeqCst) {
+                0 => "<image><url>https://a.example/cover.png</url></image>",
+                _ => "",
+            };
+            ok(&rss(&["One"]).replacen("<item>", &format!("{image}<item>"), 1))
+        })
+        .await;
+    world.follow_working(&site);
+    let refresher = world.refresher(vec![]);
+    for expected in [Some("https://a.example/cover.png"), None] {
+        run(&refresher, Which::All).await;
+        let sql = "SELECT offered FROM feed_icon";
+        let offered: Option<String> = world.t.sql().query_row(sql, [], |row| row.get(0)).unwrap();
+        assert_eq!(offered.as_deref(), expected);
+    }
+}
+
 // Addresses that a site changes
 
 #[tokio::test(flavor = "multi_thread")]

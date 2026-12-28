@@ -6,7 +6,8 @@
 )]
 
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::hash::Hash;
 
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
@@ -15,7 +16,8 @@ use sha2::{Digest, Sha256};
 use url::Url;
 use uuid::Uuid;
 
-use super::articles::{ContentSource, is_from_old_owner};
+use super::address::followed;
+use super::articles::{ContentSource, PicturesOf, is_from_old_owner};
 use super::feeds::{FeedError, allowed_hosts, is_at_home, shown_site};
 use super::stopped::MONTH;
 use super::{
@@ -23,13 +25,15 @@ use super::{
     readable, settings,
 };
 use crate::blocks::{Block, first_images};
-use crate::extract::metadata::{Sourced, is_home, is_shared_host, page_key, without_login};
+use crate::extract::metadata::{
+    Sourced, feed_link, is_home, is_shared_host, page_key, without_login,
+};
 use crate::fetch::is_web;
 use crate::pictures::FileKey;
 use crate::sources::{Sources, allows_only_feeds};
 
 /// How many of the newest articles of a feed get a thumbnail, and keep it.
-const NEWEST: u32 = 20;
+const NEWEST: usize = 20;
 /// The most pictures in the text of a feed that are tried.
 const IN_TEXT: usize = 2;
 /// An address is a logo when at least so many of the newest articles share it, and more than a quarter.
@@ -116,21 +120,18 @@ impl Store {
         offered: Option<&Url>,
     ) -> Result<(), StoreError> {
         let mut conn = self.conn();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let before: Option<(Option<Link>, bool)> = tx
+        let (had, has_file): (Option<Link>, bool) = conn
             .prepare_cached("SELECT offered, file IS NOT NULL FROM feed_icon WHERE feed_id = ?1")?
             .query_row([Id(feed)], |row| Ok((or_missing(row, 0)?, row.get(1)?)))
-            .optional()?;
-        let had = before
-            .as_ref()
-            .map(|(offered, _)| offered.as_ref().map(|Link(url)| url));
+            .optional()?
+            .unwrap_or_default();
+        let had = had.map(|Link(url)| url);
         // It is told after each fetch, and nearly never changes.
-        if had == Some(offered) {
+        if had.as_ref() == offered {
             return Ok(());
         }
-        let is_first = had.flatten().is_none() && offered.is_some();
-        let has_file = before.as_ref().is_some_and(|(_, has_file)| *has_file);
-        let is_due = is_first && (!has_file || is_offered_first(&tx, feed)?);
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let is_due = had.is_none() && (!has_file || is_offered_first(&tx, feed)?);
         tx.prepare_cached(
             "INSERT INTO feed_icon (feed_id, offered) VALUES (?1, ?2)
              ON CONFLICT (feed_id) DO UPDATE SET
@@ -232,14 +233,13 @@ impl Store {
         }
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let allowed = allowed_hosts(&tx)?;
-        let is_waiting = |look: &Look| look.made_at.is_some_and(|at| run_began <= at && at <= now);
+        let mut newest = newest_by_feed(&tx)?;
         let mut jobs = vec![];
         for feed in followed(&tx)? {
-            let Some(feed) = Pages::of(&tx, feed, now)? else {
-                continue;
-            };
-            if !is_at_home(&feed.url, &allowed) {
-                jobs.append(&mut jobs_of(&tx, &feed, &allowed, now, &is_waiting)?);
+            if let Some(rules) = Rules::of(&tx, feed, &allowed, run_began, now)?
+                && let Some(newest) = newest.remove(&feed)
+            {
+                jobs.append(&mut jobs_of(&tx, &rules, &newest)?);
             }
         }
         tx.commit()?;
@@ -397,8 +397,10 @@ impl Store {
             [Time(before)],
         )?;
         let mut kept = HashMap::new();
+        let mut newest = newest_by_feed(&tx)?;
         for feed in followed(&tx)? {
-            kept.extend(newest(&tx, feed)?.into_iter().map(|article| (article, 1)));
+            let newest = newest.remove(&feed).unwrap_or_default();
+            kept.extend(newest.into_iter().map(|article| (article, 1)));
         }
         kept.extend(saved(&tx)?.into_iter().map(|article| (article, 2)));
         let mut made = made(&tx)?;
@@ -473,14 +475,6 @@ pub(super) fn forget_icon(conn: &Connection, feed: Uuid) -> rusqlite::Result<usi
         .execute([Id(feed)])
 }
 
-/// Looks for the icon again after a feed named another site.
-pub(super) fn site_changed(conn: &Connection, feed: Uuid) -> rusqlite::Result<usize> {
-    conn.prepare_cached(
-        "UPDATE feed_icon SET file = NULL, next_at = NULL, failures = 0 WHERE feed_id = ?1",
-    )?
-    .execute([Id(feed)])
-}
-
 /// Forgets the picture of an article whose words come from another site or owner now. That of a page that is
 /// still stored is not of the feed, so it stays.
 pub(super) fn words_moved(tx: &Transaction, article: Uuid) -> rusqlite::Result<usize> {
@@ -516,24 +510,31 @@ fn plain_host(host: &str) -> String {
     host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase()
 }
 
-fn followed(conn: &Connection) -> rusqlite::Result<Vec<Uuid>> {
-    let mut feeds =
-        conn.prepare_cached("SELECT feed_id FROM subscription WHERE deleted_at IS NULL")?;
-    let feeds = feeds.query_map([], |row| Ok(row.get::<_, Id>(0)?.0))?;
-    Ok(collect_readable(feeds)?.0)
-}
-
-/// The newest articles of a feed.
-fn newest(conn: &Connection, feed: Uuid) -> rusqlite::Result<Vec<Uuid>> {
-    let mut newest = conn.prepare_cached(
-        "SELECT article_id, sort_date FROM item JOIN article ON article.id = article_id
-         WHERE feed_id = ?1
-         GROUP BY article_id
-         ORDER BY sort_date DESC, article_id DESC
-         LIMIT ?2",
-    )?;
-    let newest = newest.query_map(params![Id(feed), NEWEST], |row| Ok(row.get::<_, Id>(0)?.0))?;
-    Ok(collect_readable(newest)?.0)
+/// The newest articles of each feed, the newest first. For all feeds at once, because that reads two indexes from
+/// one end to the other, and not a row for each article there is.
+fn newest_by_feed(conn: &Connection) -> rusqlite::Result<HashMap<Uuid, Vec<Uuid>>> {
+    let id = |row: &Row, column| Ok(row.get::<_, Id>(column)?.0);
+    let mut articles =
+        conn.prepare_cached("SELECT id FROM article ORDER BY sort_date DESC, id DESC")?;
+    let articles = collect_readable(articles.query_map([], |row| id(row, 0))?)?.0;
+    let places: HashMap<Uuid, usize> = articles.into_iter().zip(0..).collect();
+    let mut newest = HashMap::<Uuid, BTreeSet<(usize, Uuid)>>::new();
+    let mut items = conn.prepare_cached("SELECT feed_id, article_id FROM item")?;
+    let items = items.query_map([], |row| Ok((id(row, 0)?, id(row, 1)?)))?;
+    for (feed, article) in collect_readable(items)?.0 {
+        let Some(&place) = places.get(&article) else {
+            continue;
+        };
+        let newest = newest.entry(feed).or_default();
+        newest.insert((place, article));
+        if newest.len() > NEWEST {
+            newest.pop_last();
+        }
+    }
+    let articles = |newest: BTreeSet<_>| newest.into_iter().map(|(_, article)| article).collect();
+    Ok((newest.into_iter())
+        .map(|(feed, newest)| (feed, articles(newest)))
+        .collect())
 }
 
 /// Whether the picture that a feed names comes before the icon of its site: on a service that many share, and
@@ -543,12 +544,14 @@ fn is_offered_first(conn: &Connection, feed: Uuid) -> rusqlite::Result<bool> {
         .prepare_cached(
             "SELECT url, site, no_pages, ifnull((
                  SELECT count(audio) * 2 > count(*) FROM (
-                     SELECT audio FROM item WHERE feed_id = feed.id ORDER BY id DESC LIMIT ?2
+                     SELECT audio FROM item WHERE id IN (
+                         SELECT id FROM item WHERE feed_id = feed.id ORDER BY id DESC LIMIT ?2
+                     )
                  )
              ), 0)
              FROM feed WHERE id = ?1",
         )?
-        .query_row(params![Id(feed), NEWEST], |row| {
+        .query_row(params![Id(feed), NEWEST as i64], |row| {
             let urls: [Option<Link>; 2] = [or_missing(row, 0)?, or_missing(row, 1)?];
             Ok((urls, row.get::<_, bool>(2)?, row.get::<_, bool>(3)?))
         })
@@ -597,7 +600,9 @@ fn icon_job(
         .and_then(|site| shown_site(&site, &url))
         .filter(is_public);
     // Never more of the address of the feed than its host, because the rest may hold a token.
-    let site = site.unwrap_or_else(|| home_page(&url));
+    let Some(site) = site.or_else(|| feed_link(&url, "/")) else {
+        return Ok(None);
+    };
     Ok(Some(IconJob {
         feed,
         no_pages: no_pages || allows_only_feeds(&url) || allows_only_feeds(&site),
@@ -607,26 +612,28 @@ fn icon_job(
     }))
 }
 
-fn home_page(url: &Url) -> Url {
-    let mut home = without_login(url.clone());
-    home.set_path("/");
-    home.set_query(None);
-    home.set_fragment(None);
-    home
-}
-
-/// What decides about the pages of a feed.
-struct Pages {
+/// What decides about the pictures of a feed.
+struct Rules<'a> {
     feed: Uuid,
-    url: Url,
-    /// Whether they may be asked, as far as the feed and the last ones are concerned.
-    are_open: bool,
-    /// Whether the address may have another owner by now.
+    /// The hosts at home that the user allowed.
+    allowed: &'a HashSet<String>,
+    run_began: Timestamp,
+    now: Timestamp,
+    /// Whether the feed and its last pages allow to ask for more of them.
+    allows_pages: bool,
+    /// Whether the address may have another owner by now. Otherwise no article is asked for that.
     has_owners: bool,
 }
 
-impl Pages {
-    fn of(conn: &Connection, feed: Uuid, now: Timestamp) -> rusqlite::Result<Option<Pages>> {
+impl<'a> Rules<'a> {
+    /// `None` for a feed at home, and for one whose address is damaged.
+    fn of(
+        conn: &Connection,
+        feed: Uuid,
+        allowed: &'a HashSet<String>,
+        run_began: Timestamp,
+        now: Timestamp,
+    ) -> rusqlite::Result<Option<Self>> {
         let found = conn
             .prepare_cached(
                 "SELECT url, no_pages OR ifnull(no_page_pictures_until BETWEEN ?2 AND ?3, 0),
@@ -642,22 +649,20 @@ impl Pages {
         let Some((Some(url), is_closed, has_owners)) = found else {
             return Ok(None);
         };
-        Ok(Some(Pages {
+        Ok((!is_at_home(&url, allowed)).then(|| Rules {
             feed,
-            are_open: !is_closed && !allows_only_feeds(&url),
-            url,
+            allowed,
+            run_began,
+            now,
+            allows_pages: !is_closed && !allows_only_feeds(&url),
             has_owners,
         }))
     }
 
-    /// How many may be asked now: no more than could end it, because all jobs of one look are done.
-    fn most(&self, conn: &Connection) -> rusqlite::Result<usize> {
-        Ok(match self.are_open {
-            true => USELESS
-                .saturating_sub(useless_pages(conn, self.feed)?)
-                .max(1),
-            false => 0,
-        })
+    /// How many pages may be asked now: no more than could end it, because all jobs of one look are done.
+    fn most_pages(&self, conn: &Connection) -> rusqlite::Result<usize> {
+        let useless = useless_pages(conn, self.feed)?;
+        Ok(USELESS.saturating_sub(useless).max(1))
     }
 }
 
@@ -710,6 +715,34 @@ impl Look {
             has_file: row.get(first + 4)?,
         }))
     }
+
+    /// What it means for the same addresses.
+    fn settled(&self) -> Settled {
+        match self.failures {
+            0 if self.has_file => Settled::Found,
+            0 => Settled::Nothing {
+                is_named: self.asked != nothing_named(),
+            },
+            TRIES.. => Settled::Found,
+            _ => Settled::Ask,
+        }
+    }
+
+    /// The same without looking at the addresses. `None` when they have to be compared.
+    fn known(&self, version: i64, rules: &Rules) -> Option<Settled> {
+        if self.version != version {
+            return None;
+        }
+        let is_waiting = |at| rules.run_began <= at && at <= rules.now;
+        match self.settled() {
+            // It failed in this run.
+            Settled::Ask => self
+                .made_at
+                .is_some_and(is_waiting)
+                .then_some(Settled::Found),
+            settled => Some(settled),
+        }
+    }
 }
 
 /// One of the newest articles of a feed.
@@ -717,7 +750,7 @@ struct Newest {
     article: Uuid,
     sort_date: Timestamp,
     /// As in the column. `None` too for one that its story does not show.
-    pictures_of: Option<String>,
+    pictures_of: Option<PicturesOf>,
     /// The `feed_version` of what the feed says, and of the page.
     version: i64,
     page_version: Option<i64>,
@@ -725,153 +758,133 @@ struct Newest {
     of_page: Option<Look>,
 }
 
-fn newest_with_looks(conn: &Connection, feed: Uuid) -> rusqlite::Result<Vec<Newest>> {
-    let mut newest = conn.prepare_cached(
-        "WITH newest AS (
-             SELECT article_id, sort_date FROM item JOIN article ON article.id = article_id
-             WHERE feed_id = ?1
-             GROUP BY article_id
-             ORDER BY sort_date DESC, article_id DESC
-             LIMIT ?2
-         )
-         SELECT newest.article_id, newest.sort_date,
-             (SELECT story.pictures_of FROM article AS own
-              JOIN article AS story ON story.id = ifnull(own.lead_id, own.id)
-              WHERE own.id = newest.article_id AND ifnull(story.shown_id, story.id) = own.id),
+fn look_at(conn: &Connection, articles: &[Uuid]) -> rusqlite::Result<Vec<Newest>> {
+    let mut statement = conn.prepare_cached(
+        "SELECT own.sort_date,
+             (SELECT story.pictures_of FROM article AS story
+              WHERE story.id = ifnull(own.lead_id, own.id)
+                  AND ifnull(story.shown_id, story.id) = own.id),
              words.feed_version, page.feed_version,
              of_feed.version, of_feed.asked, of_feed.failures, of_feed.made_at, of_feed.file IS NOT NULL,
              of_page.version, of_page.asked, of_page.failures, of_page.made_at, of_page.file IS NOT NULL
-         FROM newest
+         FROM article AS own
          JOIN article_content AS words
-             ON words.article_id = newest.article_id AND words.source = 'feed'
+             ON words.article_id = own.id AND words.source = 'feed'
          LEFT JOIN article_content AS page
-             ON page.article_id = newest.article_id AND page.source = 'page'
+             ON page.article_id = own.id AND page.source = 'page'
          LEFT JOIN thumbnail AS of_feed
-             ON of_feed.article_id = newest.article_id AND of_feed.source = 'feed'
+             ON of_feed.article_id = own.id AND of_feed.source = 'feed'
          LEFT JOIN thumbnail AS of_page
-             ON of_page.article_id = newest.article_id AND of_page.source = 'page'",
+             ON of_page.article_id = own.id AND of_page.source = 'page'
+         WHERE own.id = ?1",
     )?;
-    let newest = newest.query_map(params![Id(feed), NEWEST], |row| {
-        Ok(Newest {
-            article: row.get::<_, Id>(0)?.0,
-            sort_date: row.get::<_, Time>(1)?.0,
-            pictures_of: or_missing(row, 2)?,
-            version: row.get(3)?,
-            page_version: row.get(4)?,
-            of_feed: Look::of(row, 5)?,
-            of_page: Look::of(row, 10)?,
-        })
-    })?;
-    Ok(collect_readable(newest)?.0)
+    let mut found = vec![];
+    for &article in articles {
+        let one = statement
+            .query_row([Id(article)], |row| {
+                Ok(Newest {
+                    article,
+                    sort_date: row.get::<_, Time>(0)?.0,
+                    pictures_of: or_missing(row, 1)?,
+                    version: row.get(2)?,
+                    page_version: row.get(3)?,
+                    of_feed: Look::of(row, 4)?,
+                    of_page: Look::of(row, 9)?,
+                })
+            })
+            .optional();
+        found.extend(readable(one)?.flatten());
+    }
+    Ok(found)
 }
 
-/// The jobs of one feed, each with the date of its article.
+/// The jobs for the newest articles of one feed, each with the date of its article.
 fn jobs_of(
     tx: &Transaction,
-    pages: &Pages,
-    allowed: &HashSet<String>,
-    now: Timestamp,
-    is_waiting: &dyn Fn(&Look) -> bool,
+    rules: &Rules,
+    newest: &[Uuid],
 ) -> rusqlite::Result<Vec<(Timestamp, ThumbnailJob)>> {
-    let newest = newest_with_looks(tx, pages.feed)?;
+    let newest = look_at(tx, newest)?;
     // What an unchanged article names is only needed for the logos of the others, so it is read later.
-    let mut named: Option<Named> = None;
+    let mut named: Option<HashMap<Uuid, Vec<Url>>> = None;
     let mut jobs = vec![];
     // How many pages may still be asked. Worked out for the first one, because that takes time.
     let mut pages_left: Option<usize> = None;
     for one in &newest {
-        let Some(pictures_of @ ("own" | "feed" | "page")) = one.pictures_of.as_deref() else {
+        let Some(pictures_of) = one.pictures_of else {
             continue;
         };
         // The addresses may be those of the new owner.
-        if pages.has_owners && is_from_old_owner(tx, one.article)? {
+        if rules.has_owners && is_from_old_owner(tx, one.article)? {
             continue;
         }
-        let job = |source, version, from| {
-            let job = ThumbnailJob {
-                article: one.article,
-                feed: pages.feed,
-                source,
-                version,
-                from,
-            };
-            (one.sort_date, job)
+        let job = |source, version, from| ThumbnailJob {
+            article: one.article,
+            feed: rules.feed,
+            source,
+            version,
+            from,
         };
-        // A picture that is there, or failed too often, ends the search.
         let mut feed_names_none = false;
-        if pictures_of != "page" {
-            let known = one
-                .of_feed
-                .as_ref()
-                .filter(|look| look.version == one.version);
-            let pictures = match known {
-                Some(look) if look.failures == 0 => None,
-                Some(look) if look.failures >= TRIES || is_waiting(look) => continue,
-                _ => {
+        if pictures_of != PicturesOf::Page {
+            let look = one.of_feed.as_ref();
+            let settled = match look.and_then(|look| look.known(one.version, rules)) {
+                Some(settled) => settled,
+                None => {
                     let named = match &mut named {
                         Some(named) => named,
-                        None => named.insert(Named::of(tx, &newest, allowed)?),
+                        None => named.insert(named_by_feed(tx, &newest, rules.allowed)?),
                     };
-                    Some(From::Pictures(named.without_logos(one.article)))
+                    let pictures = named.remove(&one.article).unwrap_or_default();
+                    let first = job(ContentSource::Feed, one.version, From::Pictures(pictures));
+                    let settled = settle(tx, &first, look, rules.now)?;
+                    if let Settled::Ask = settled {
+                        jobs.push((one.sort_date, first));
+                    }
+                    settled
                 }
             };
-            let nothing = nothing_named();
-            match (pictures, &one.of_feed) {
-                (None, Some(look)) if look.has_file => continue,
-                (None, look) => {
-                    feed_names_none = look.as_ref().is_some_and(|look| look.asked == nothing);
-                }
-                (Some(pictures), look) => {
-                    let first = job(ContentSource::Feed, one.version, pictures);
-                    match settle(tx, &first.1, look.as_ref(), now)? {
-                        Settled::Ask => {
-                            jobs.push(first);
-                            continue;
-                        }
-                        Settled::Found => continue,
-                        Settled::Nothing { is_named } => feed_names_none = !is_named,
-                    }
-                }
+            match settled {
+                Settled::Nothing { is_named } => feed_names_none = !is_named,
+                Settled::Ask | Settled::Found => continue,
             }
         }
-        if pictures_of == "feed" {
+        if pictures_of == PicturesOf::Feed {
             continue;
         }
         let look = one.of_page.as_ref();
         let version = one.page_version.unwrap_or(one.version);
-        if look.is_some_and(|look| {
-            look.version == version
-                && (look.failures == 0 || look.failures >= TRIES || is_waiting(look))
-        }) {
+        if look.is_some_and(|look| look.known(version, rules).is_some()) {
             continue;
         }
         if one.page_version.is_some() {
             let picture = picture_of_page(tx, one.article)?;
-            let picture = picture.filter(|url| can_ask(url, allowed));
+            let picture = picture.filter(|url| can_ask(url, rules.allowed));
             let from = From::Pictures(picture.into_iter().collect());
             let of_page = job(ContentSource::Page, version, from);
-            if let Settled::Ask = settle(tx, &of_page.1, look, now)? {
-                jobs.push(of_page);
+            if let Settled::Ask = settle(tx, &of_page, look, rules.now)? {
+                jobs.push((one.sort_date, of_page));
             }
         } else if feed_names_none
+            && rules.allows_pages
             && pages_left != Some(0)
-            && let Some(link) = page_to_ask(tx, one.article, allowed)?
+            && let Some(link) = page_to_ask(tx, one.article, rules.allowed)?
         {
             let page = job(ContentSource::Page, version, From::Page(link));
-            let left = match pages_left {
+            let left = match &mut pages_left {
                 Some(left) => left,
-                None => pages.most(tx)?,
+                None => pages_left.insert(rules.most_pages(tx)?),
             };
-            pages_left = Some(left);
-            if left > 0 && matches!(settle(tx, &page.1, look, now)?, Settled::Ask) {
-                pages_left = Some(left - 1);
-                jobs.push(page);
+            if let Settled::Ask = settle(tx, &page, look, rules.now)? {
+                *left -= 1;
+                jobs.push((one.sort_date, page));
             }
         }
     }
     Ok(jobs)
 }
 
+/// Whether a picture is still to be looked for.
 enum Settled {
     Ask,
     /// There is a picture, or it could not be loaded.
@@ -903,12 +916,7 @@ fn settle(
         )?
         .execute(params![Id(job.article), job.source, job.version])?;
     }
-    Ok(match look.failures {
-        0 if look.has_file => Settled::Found,
-        0 => Settled::Nothing { is_named: true },
-        TRIES.. => Settled::Found,
-        _ => Settled::Ask,
-    })
+    Ok(look.settled())
 }
 
 /// What stands in `asked` when nobody named a picture.
@@ -941,79 +949,70 @@ fn note(
     Ok(())
 }
 
-/// The pictures that the feed names for its newest articles, and those of them that are logos.
-struct Named {
-    pictures: HashMap<Uuid, Vec<Url>>,
-    logos: HashSet<Url>,
-}
-
-impl Named {
-    /// Thumbnails that turn out to be logos now are forgotten.
-    fn of(
-        tx: &Transaction,
-        newest: &[Newest],
-        allowed: &HashSet<String>,
-    ) -> rusqlite::Result<Named> {
-        let mut pictures = HashMap::new();
-        let mut counts = HashMap::<Url, usize>::new();
+/// The pictures that the feed names for its newest articles, without logos. Thumbnails that turn out to be logos
+/// now are forgotten.
+fn named_by_feed(
+    tx: &Transaction,
+    newest: &[Newest],
+    allowed: &HashSet<String>,
+) -> rusqlite::Result<HashMap<Uuid, Vec<Url>>> {
+    let mut named = HashMap::new();
+    for one in newest {
+        named.insert(one.article, pictures_of_feed(tx, one.article, allowed)?);
+    }
+    let logos = logos(named.values().flatten().cloned(), newest.len());
+    for logo in &logos {
         for one in newest {
-            let named = pictures_of_feed(tx, one.article, allowed)?;
-            for address in &named {
-                *counts.entry(address.clone()).or_default() += 1;
-            }
-            pictures.insert(one.article, named);
+            tx.prepare_cached(
+                "DELETE FROM thumbnail WHERE article_id = ?1 AND source = 'feed' AND address = ?2",
+            )?
+            .execute(params![Id(one.article), hash_of(logo.as_str())])?;
         }
-        let is_logo = |count: usize| is_logo(count, newest.len());
-        let logos: HashSet<_> = counts
-            .into_iter()
-            .filter_map(|(address, count)| is_logo(count).then_some(address))
-            .collect();
-        for logo in &logos {
-            for one in newest {
-                tx.prepare_cached(
-                    "DELETE FROM thumbnail
-                     WHERE article_id = ?1 AND source = 'feed' AND address = ?2",
-                )?
-                .execute(params![Id(one.article), hash_of(logo.as_str())])?;
-            }
-        }
-        Ok(Named { pictures, logos })
     }
-
-    fn without_logos(&self, article: Uuid) -> Vec<Url> {
-        let named = self.pictures.get(&article).into_iter().flatten();
-        let named = named.filter(|address| !self.logos.contains(*address));
-        named.cloned().collect()
+    for pictures in named.values_mut() {
+        pictures.retain(|address| !logos.contains(address));
     }
+    Ok(named)
 }
 
-fn is_logo(count: usize, newest: usize) -> bool {
-    count >= LOGO && count * 4 > newest
+/// Those that so many of the newest articles name that they are logos. Each article names one once.
+fn logos<T: Eq + Hash>(named: impl IntoIterator<Item = T>, newest: usize) -> HashSet<T> {
+    let mut counts = HashMap::<T, usize>::new();
+    for one in named {
+        *counts.entry(one).or_default() += 1;
+    }
+    let is_logo = |count| count >= LOGO && count * 4 > newest;
+    (counts.into_iter())
+        .filter_map(|(one, count)| is_logo(count).then_some(one))
+        .collect()
 }
 
 /// A logo that the pages of a feed name is no picture either. The rows stay, or the pages would be asked again.
 fn drop_logos_of_pages(tx: &Transaction, feed: Uuid) -> rusqlite::Result<()> {
-    let newest = newest(tx, feed)?;
-    let mut by_address = HashMap::<[u8; 32], Vec<Uuid>>::new();
-    for &article in &newest {
-        let address = tx
-            .prepare_cached(
-                "SELECT address FROM thumbnail WHERE article_id = ?1 AND source = 'page'",
-            )?
-            .query_row([Id(article)], |row| or_missing(row, 0))
-            .optional()?;
-        if let Some(address) = address.flatten() {
-            by_address.entry(address).or_default().push(article);
-        }
+    let mut pages = tx.prepare_cached(
+        "SELECT DISTINCT item.article_id, address
+         FROM item JOIN thumbnail ON thumbnail.article_id = item.article_id AND source = 'page'
+         WHERE feed_id = ?1 AND address IS NOT NULL",
+    )?;
+    let pages = pages.query_map([Id(feed)], |row| {
+        Ok((row.get::<_, Id>(0)?.0, row.get::<_, [u8; 32]>(1)?))
+    })?;
+    let mut pages = collect_readable(pages)?.0;
+    let addresses = |pages: &[(Uuid, [u8; 32])]| -> Vec<_> {
+        pages.iter().map(|(_, address)| *address).collect()
+    };
+    // Usually no address is there so often, and finding the newest articles takes time.
+    if logos(addresses(&pages), 0).is_empty() {
+        return Ok(());
     }
-    let logos = by_address
-        .into_values()
-        .filter(|articles| is_logo(articles.len(), newest.len()));
-    for article in logos.flatten() {
+    let newest = newest_by_feed(tx)?.remove(&feed).unwrap_or_default();
+    pages.retain(|(article, _)| newest.contains(article));
+    let logos = logos(addresses(&pages), newest.len());
+    for (article, _) in pages.iter().filter(|(_, address)| logos.contains(address)) {
         tx.prepare_cached(
             "UPDATE thumbnail SET file = NULL WHERE article_id = ?1 AND source = 'page'",
         )?
-        .execute([Id(article)])?;
+        .execute([Id(*article)])?;
     }
     Ok(())
 }
@@ -1106,7 +1105,7 @@ fn is_current(conn: &Connection, job: &ThumbnailJob) -> rusqlite::Result<bool> {
              WHERE own.id = ?1 AND ifnull(story.shown_id, story.id) = own.id",
         )?
         .query_row([Id(job.article)], |row| {
-            let pictures_of: Option<String> = or_missing(row, 0)?;
+            let pictures_of: Option<PicturesOf> = or_missing(row, 0)?;
             let versions: [Option<i64>; 2] = [row.get(1)?, row.get(2)?];
             Ok((pictures_of, versions))
         })
@@ -1117,19 +1116,19 @@ fn is_current(conn: &Connection, job: &ThumbnailJob) -> rusqlite::Result<bool> {
     let is_same = match (&job.from, job.source) {
         (From::Page(address), _) => {
             // The page that the user opened since then may be on another site.
-            pictures_of == "own"
+            pictures_of == PicturesOf::Own
                 && of_page.is_none()
                 && of_feed == Some(job.version)
                 && merge::link(conn, job.article)?.as_ref() == Some(address)
         }
-        (_, ContentSource::Feed) => pictures_of != "page" && of_feed == Some(job.version),
+        (_, ContentSource::Feed) => pictures_of != PicturesOf::Page && of_feed == Some(job.version),
         (From::Pictures(named), ContentSource::Page) => {
-            pictures_of != "feed"
+            pictures_of != PicturesOf::Feed
                 && of_page == Some(job.version)
                 && picture_of_page(conn, job.article)?.as_ref() == named.first()
         }
     };
-    Ok(is_same && !pictures_of.is_empty() && !is_from_old_owner(conn, job.article)?)
+    Ok(is_same && !is_from_old_owner(conn, job.article)?)
 }
 
 #[cfg(test)]

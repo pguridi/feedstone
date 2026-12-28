@@ -1,6 +1,6 @@
 -- Local only: never synced. A file is the SHA-256 of a small copy, which has it as its name.
 
--- One row for each feed that was read or asked for its icon since this migration. Without a row, a followed
+-- One row for each feed that named a picture or was asked for its icon since this migration. Without a row, a followed
 -- feed is due.
 CREATE TABLE feed_icon (
     feed_id  BLOB PRIMARY KEY REFERENCES feed (id) ON DELETE CASCADE,
@@ -13,6 +13,12 @@ CREATE TABLE feed_icon (
     -- In a row.
     failures INTEGER NOT NULL DEFAULT 0
 ) STRICT;
+
+-- Another site has another icon, whoever writes it.
+CREATE TRIGGER icon_of_another_site AFTER UPDATE OF site ON feed WHEN old.site IS NOT new.site
+BEGIN
+    UPDATE feed_icon SET file = NULL, next_at = NULL, failures = 0 WHERE feed_id = new.id;
+END;
 
 -- A row says that the article was looked at, also when nothing was found.
 CREATE TABLE thumbnail (

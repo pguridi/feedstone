@@ -176,7 +176,7 @@ impl ArticleView {
             sources: article.sources.into_iter().map(source).collect(),
             blocks: article.blocks,
             comment: article.comment.map(comment),
-            icon: article.icon.as_ref().map(file_name),
+            icon: article.icon.map(file_name),
             links,
             images,
             episode,
@@ -204,7 +204,7 @@ fn comment(comment: store::Comment) -> Comment {
         host: comment.host,
         language: comment.language,
         blocks: comment.blocks,
-        icon: comment.icon.as_ref().map(file_name),
+        icon: comment.icon.map(file_name),
     }
 }
 
@@ -224,8 +224,8 @@ impl From<ArticleSummary> for Card {
                 home::Reason::ImportantFeed => Reason::ImportantFeed,
             }),
             feeds: article.feeds.iter().map(Uuid::to_string).collect(),
-            icon: article.icon.as_ref().map(file_name),
-            thumbnail: article.thumbnail.as_ref().map(file_name),
+            icon: article.icon.map(file_name),
+            thumbnail: article.thumbnail.map(file_name),
         }
     }
 }
@@ -314,7 +314,7 @@ impl From<store::FeedInfo> for FeedInfo {
                 can_look: false,
                 replacement: None,
             }),
-            icon: info.icon.as_ref().map(file_name),
+            icon: info.icon.map(file_name),
         }
     }
 }

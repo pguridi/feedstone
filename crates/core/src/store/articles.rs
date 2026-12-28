@@ -1969,15 +1969,47 @@ fn shown_metadata(conn: &Connection, shown: &Shown) -> rusqlite::Result<Metadata
     })
 }
 
+/// Whose pictures may stand beside title and site. The view `article_card` reads it too.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PicturesOf {
+    /// Those of the feed, and then those of its page.
+    Own,
+    Feed,
+    Page,
+}
+
+impl ToSql for PicturesOf {
+    fn to_sql(&self, to: Assign) -> rusqlite::Result<()> {
+        let name = match self {
+            PicturesOf::Own => "own",
+            PicturesOf::Feed => "feed",
+            PicturesOf::Page => "page",
+        };
+        name.to_sql(to)
+    }
+}
+
+impl FromSql for PicturesOf {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        match value.as_str()? {
+            "own" => Ok(PicturesOf::Own),
+            "feed" => Ok(PicturesOf::Feed),
+            "page" => Ok(PicturesOf::Page),
+            // Empty for nobody's.
+            _ => Err(FromSqlError::InvalidType),
+        }
+    }
+}
+
 /// Whose pictures may stand beside what is shown, for the column `pictures_of`. A page that is stored but not
 /// shown, because it may be of another story, has none to give.
-fn pictures_of(conn: &Connection, shown: &Shown) -> rusqlite::Result<&'static str> {
+fn pictures_of(conn: &Connection, shown: &Shown) -> rusqlite::Result<PicturesOf> {
     Ok(match shown.how {
-        Use::PageAlone => "page",
-        Use::FeedAlone | Use::Excerpt => "feed",
+        Use::PageAlone => PicturesOf::Page,
+        Use::FeedAlone | Use::Excerpt => PicturesOf::Feed,
         Use::Own => match versions(conn, shown.article)? {
-            Some((entry, loaded_for)) if !entry.shows_page_of(&loaded_for) => "feed",
-            _ => "own",
+            Some((entry, loaded_for)) if !entry.shows_page_of(&loaded_for) => PicturesOf::Feed,
+            _ => PicturesOf::Own,
         },
     })
 }

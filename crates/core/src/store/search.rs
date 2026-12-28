@@ -263,12 +263,7 @@ impl Fields {
         members: &[Uuid],
         feeds: Vec<String>,
     ) -> rusqlite::Result<Fields> {
-        let mut names = strings(
-            conn,
-            "SELECT title FROM article WHERE id = ?1
-             UNION ALL SELECT name FROM article_author WHERE article_id = ?1",
-            lead,
-        )?;
+        let mut names = names_on_card(conn, lead)?;
         names.extend(feeds);
         let (mut tags, mut texts) = (vec![], vec![]);
         for &member in members {
@@ -295,6 +290,16 @@ impl Fields {
         let all = all.chain(self.texts.iter().flatten());
         fold_fields(all.map(String::as_str))
     }
+}
+
+/// The names of a story that `update_lists` writes: its title and its authors.
+pub(super) fn names_on_card(conn: &Connection, lead: Uuid) -> rusqlite::Result<Vec<String>> {
+    strings(
+        conn,
+        "SELECT title FROM article WHERE id = ?1
+         UNION ALL SELECT name FROM article_author WHERE article_id = ?1",
+        lead,
+    )
 }
 
 /// The values of a query about one article, without those that are missing or damaged.

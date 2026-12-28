@@ -199,6 +199,7 @@ macro_rules! take_back_14 {
         "
     DROP VIEW article_card;
     DROP VIEW entry_icon;
+    DROP TRIGGER icon_of_another_site;
     DROP TABLE feed_icon;
     DROP TABLE thumbnail;
     DROP TABLE picture_request;
