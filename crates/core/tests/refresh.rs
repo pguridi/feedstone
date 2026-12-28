@@ -881,6 +881,8 @@ struct Test {
     reads_panics: bool,
     /// Closed once the feeds may be read. Until then each is in the middle of that.
     reading: Option<Arc<Semaphore>>,
+    /// How many small and how many large feeds are read now.
+    read: [Arc<Waiting>; 2],
 }
 
 impl Test {
@@ -925,12 +927,16 @@ impl Source for Test {
         FeedSource.plan(feed)
     }
     fn parse(&self, response: &Response) -> Result<ParsedFeed, SourceError> {
+        let read = &self.read[usize::from(response.body.len() > LARGE)];
+        read.begin();
         if let Some(reading) = &self.reading {
             while !reading.is_closed() {
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
-        FeedSource.parse(response)
+        let parsed = FeedSource.parse(response);
+        read.end();
+        parsed
     }
     fn more(&self, _feed: &ParsedFeed) -> Vec<Request> {
         assert!(!self.more_panics, "a panic on purpose");
@@ -1787,14 +1793,43 @@ async fn the_further_answers_of_a_source_are_used() {
     let feed = [world.feed(rss(&["One", "Two"]), 0).await];
     let api = world.server(|_| status(200).set_body_string("2")).await;
     let source = Test {
-        // Only 30 are asked.
-        more: vec![api.clone(); 33],
+        // Only the first is asked.
+        more: vec![api.clone(); 3],
         ..Test::of(&feed)
     };
     let refresher = world.refresher(vec![source]);
     refresher.subscribe(&feed[0], None).await.unwrap();
-    assert_eq!(world.asked(&api).len(), 30);
-    assert_eq!(points(&world), [Some(60), Some(60)]);
+    assert_eq!(world.asked(&api).len(), 1);
+    assert_eq!(points(&world), [Some(2), Some(2)]);
+}
+
+/// Such as Hacker News, whose points are at another host.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_feed_that_did_not_change_asks_for_nothing_further() {
+    let mut world = World::new();
+    // What the feed and the other host answer now.
+    let state = Arc::new(Mutex::new((200, "7")));
+    let now = state.clone();
+    let feed = world.server(move |_| match now.lock().unwrap().0 {
+        200 => ok(&rss(&["One"])),
+        code => status(code),
+    });
+    let feed = [feed.await];
+    let now = state.clone();
+    let api = world.server(move |_| status(200).set_body_string(now.lock().unwrap().1));
+    let api = api.await;
+    let source = Test {
+        more: vec![api.clone()],
+        ..Test::of(&feed)
+    };
+    world.follow_working(&feed[0]);
+    let refresher = world.refresher(vec![source]);
+    for (answers, asked, known) in [((200, "7"), 1, 7), ((304, "8"), 1, 7), ((200, "8"), 2, 8)] {
+        *state.lock().unwrap() = answers;
+        run(&refresher, Which::All).await;
+        assert_eq!(world.asked(&api).len(), asked, "{answers:?}");
+        assert_eq!(points(&world), [Some(known)], "{answers:?}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1824,7 +1859,7 @@ async fn without_the_further_answers_the_items_are_saved() {
         let id = added.await.expect(case);
         assert_eq!(world.titles(), ["One"], "{case}");
         assert_eq!(world.state(id.unwrap()).last_error, None);
-        // A server that is silent is not asked 30 times.
+        // A server that is silent is not asked again.
         if case == "silent" {
             assert_eq!(world.asked(&more).len(), 1);
         }
@@ -3030,6 +3065,98 @@ async fn asking_for_more_takes_no_place_from_the_round() {
     let ended = timeout(NEVER, refresh).await;
     assert!(ended.expect("it ends").unwrap());
     assert_eq!(world.asked(&api).len(), 7);
+}
+
+/// From this size on, in bytes, a feed is read alone.
+const LARGE: usize = 5_000_000;
+
+/// A feed of more than that.
+fn large_rss(title: &str) -> String {
+    format!("{}<!--{}-->", rss(&[title]), "x".repeat(LARGE))
+}
+
+/// Six hostile ones of 30 MB would take 3 GB together.
+#[tokio::test(flavor = "multi_thread")]
+async fn large_feeds_are_read_one_at_a_time() {
+    let mut world = World::new();
+    let mut feeds = vec![];
+    for n in 0..6 {
+        let xml = if n % 2 == 0 {
+            large_rss("One")
+        } else {
+            rss(&["One"])
+        };
+        let feed = world.feed(xml, 0).await;
+        world.follow_working(&feed);
+        feeds.push(feed);
+    }
+    let reading = Arc::new(Semaphore::new(0));
+    let source = Test {
+        reading: Some(reading.clone()),
+        ..Test::of(&feeds)
+    };
+    let [small, large] = source.read.clone();
+    let refresh = spawn(&world.refresher(vec![source]), Which::Due);
+    // The small ones do not wait for the large one that is read.
+    until(|| world.times().len() == 6 && small.now() == 3 && large.now() == 1).await;
+    // Time for another one to begin, if it could.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    reading.close();
+    let ended = timeout(NEVER, refresh).await;
+    assert!(ended.expect("it ends").unwrap());
+    assert_eq!((small.most(), large.most()), (3, 1));
+    assert_eq!(world.titles().len(), 6);
+}
+
+/// One that kept the others from being read while it waits for a place would wait forever: they have
+/// all places.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_feed_that_asks_for_more_stops_no_others() {
+    let mut world = World::new();
+    let mut feeds = vec![];
+    for _ in 0..8 {
+        let feed = world.feed(large_rss("One"), 0).await;
+        world.follow_working(&feed);
+        feeds.push(feed);
+    }
+    let api = world.server(|_| status(200).set_body_string("1")).await;
+    let source = Test {
+        more: vec![api.clone()],
+        ..Test::of(&feeds)
+    };
+    let refresher = world.refresher(vec![source]);
+    let ended = timeout(NEVER, run(&refresher, Which::Due)).await;
+    assert!(ended.expect("it ends"));
+    assert_eq!(world.asked(&api).len(), 8);
+}
+
+/// The limit for feeds is higher than that for pages.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_very_large_page_is_not_searched_for_feeds() {
+    let mut world = World::new();
+    let feed = world.feed(rss(&["One"]), 0).await;
+    let page = |size| {
+        let link = format!("<link rel=alternate type=application/rss+xml href={feed}>");
+        let page = format!("<html><head>{link}</head><body>{}", "x".repeat(size));
+        status(200).set_body_raw(page, "text/html")
+    };
+    let (small, large) = (page(1_000), page(10_000_000));
+    let site = world.server(move |path| match path {
+        "/small" => small.clone(),
+        _ => large.clone(),
+    });
+    let site = site.await;
+    let refresher = world.refresher(vec![]);
+    let add = |path: &str| {
+        let (link, refresher) = (site.join(path).unwrap(), &refresher);
+        async move { refresher.subscribe(&link, None).await }
+    };
+    let refused = add("/large").await;
+    let too_large = PipelineError::Fetch(FetchError::TooLarge);
+    assert_eq!(refused.unwrap_err().to_string(), too_large.to_string());
+    assert!(world.titles().is_empty());
+    add("/small").await.unwrap();
+    assert_eq!(world.titles(), ["One"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

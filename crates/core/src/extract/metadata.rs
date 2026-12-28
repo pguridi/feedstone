@@ -176,9 +176,7 @@ pub fn page_metadata(doc: &Document, url: &Url, text: &str) -> Metadata {
         image: first(
             data.strings(article, "image", &["url", "contentUrl"])
                 .find_map(|link| web_link(url, link)),
-            page.meta_value(&["og:image", "og:image:url", "twitter:image"], |link| {
-                web_link(url, link)
-            }),
+            page.picture(url),
             || None,
         ),
         language: choose_language(declared, detect_language(text)),
@@ -698,6 +696,12 @@ pub(crate) fn is_on_site(page_key: &str, url: &Url) -> bool {
     rest.starts_with(['/', '?']) && is_same_owner(site(url).0, path, url.path())
 }
 
+/// The picture that a page names for links to it, which is also the one of its metadata unless its
+/// JSON-LD names another.
+pub(crate) fn named_picture(doc: &Document, url: &Url) -> Option<Url> {
+    Page::new(doc).picture(url)
+}
+
 /// What a page says about itself, without anything from a feed. Without a name of its site, that is
 /// the host of its address.
 pub(crate) fn page_alone(mut page: Metadata, address: Option<&Url>) -> Metadata {
@@ -743,6 +747,11 @@ impl<'a> Page<'a> {
 
     fn meta_text(&self, keys: &[&str], max: usize) -> Option<String> {
         self.meta_value(keys, |text| plain(text, max))
+    }
+
+    fn picture(&self, url: &Url) -> Option<Url> {
+        let keys = ["og:image", "og:image:url", "twitter:image"];
+        self.meta_value(&keys, |link| web_link(url, link))
     }
 
     /// The first canonical link on the same site as the page, without user name and password.
