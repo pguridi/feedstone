@@ -1,7 +1,9 @@
 //! The user's settings, their limits and defaults. `store` keeps them.
 
+use std::cmp::Reverse;
 use std::time::Duration;
 
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -84,9 +86,33 @@ pub enum Interval {
 }
 
 /// The automatic interval of a feed whose posts do not tell one.
-const NOT_MEASURED: Duration = Duration::from_mins(30);
+pub(crate) const NOT_MEASURED: Duration = Duration::from_mins(30);
 /// The limits of the automatic interval.
 const AUTOMATIC: (Duration, Duration) = (Duration::from_mins(15), Duration::from_hours(24));
+
+/// The fewest dated posts that tell how often a feed posts, and how many of the last are looked at.
+const POSTS: (usize, usize) = (3, 11);
+
+/// The automatic interval: a quarter of the usual gap between the last posts. `None` when too few
+/// have a date. Posts of one moment count once, and those of the future not at all.
+pub(crate) fn automatic(
+    posts: impl Iterator<Item = Timestamp>,
+    now: Timestamp,
+) -> Option<Duration> {
+    let (fewest, most) = POSTS;
+    let mut posts: Vec<_> = posts.filter(|at| *at <= now).collect();
+    posts.sort_unstable_by_key(|at| Reverse(*at));
+    posts.dedup();
+    posts.truncate(most);
+    if posts.len() < fewest {
+        return None;
+    }
+    let gaps = posts.windows(2).map(|pair| pair[1].duration_until(pair[0]));
+    let mut gaps: Vec<_> = gaps.map(SignedDuration::unsigned_abs).collect();
+    gaps.sort_unstable();
+    let (min, max) = AUTOMATIC;
+    Some((gaps[gaps.len() / 2] / 4).clamp(min, max))
+}
 
 /// The interval that applies to a feed: its own choice, or else that of the app. `measured` is the
 /// automatic one, when there is one. A pause and the wait after a failure are not part of this.
