@@ -10,15 +10,18 @@ mod page;
 mod refresh;
 mod subscribe;
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::task::{block_in_place, spawn_blocking};
+use url::Url;
 
 use crate::extract::ExtractError;
-use crate::fetch::{FetchError, Response};
-use crate::sources::{FeedSource, ParsedFeed, Source, SourceError};
-use crate::store::{FeedError, StoreError};
+use crate::fetch::{FetchError, Fetcher, Request, Response};
+use crate::sources::{MAX_MORE, ParsedFeed, Source, SourceError, Sources};
+use crate::store::{FeedError, Store, StoreError};
 
 pub use pace::{Pace, Turn};
 pub use page::{load_full, needs_page};
@@ -79,6 +82,9 @@ impl From<&PipelineError> for FeedError {
     }
 }
 
+/// After this time no more is asked for one feed. See `Source::more`.
+const MORE_TIME: Duration = Duration::from_secs(30);
+
 /// Parses on another thread. `crashed` is the error when the parser panics.
 async fn off_thread<T: Send + 'static, E: Send + 'static>(
     parse: impl FnOnce() -> Result<T, E> + Send + 'static,
@@ -103,16 +109,78 @@ fn successful(response: Response) -> Result<Response, FetchError> {
     }
 }
 
-async fn read_feed(response: Response) -> Result<(ParsedFeed, Arc<Response>), PipelineError> {
-    let response = Arc::new(successful(response)?);
-    Ok((parse_feed(&response).await?, response))
+/// What it takes to ask for a feed and read the answer.
+#[derive(Clone, Copy)]
+struct Asker<'a> {
+    fetcher: &'a Fetcher,
+    /// Shared, because answers are read on other threads.
+    sources: &'a Arc<Sources>,
+    pace: &'a Pace,
+    store: &'a Store,
+    /// Whether this is part of a round, which has few places.
+    in_round: bool,
 }
 
-/// Parses on another thread. The response is shared because it can be large.
-async fn parse_feed(response: &Arc<Response>) -> Result<ParsedFeed, SourceError> {
-    let response = Arc::clone(response);
-    // A parser that panics met a broken feed, which must wait like any other.
-    off_thread(move || FeedSource.parse(&response), SourceError::Malformed).await
+impl<'a> Asker<'a> {
+    /// Waits for the turn of a source and asks. The turn that is given back holds only the place in
+    /// the round, for as long as the answer is read.
+    async fn ask(
+        &self,
+        source: &dyn Source,
+        request: Request,
+    ) -> (Result<Response, FetchError>, Turn<'a>) {
+        let mut turn = match self.in_round {
+            true => self.pace.turn_in_round(&request.url, source).await,
+            false => self.pace.turn(&request.url, Some(source)).await,
+        };
+        let answer = self.fetcher.get(request).await;
+        turn.answered();
+        (answer, turn)
+    }
+
+    /// Reads a feed on another thread. The response is shared because it can be large.
+    async fn read(&self, feed: &Url, response: &Arc<Response>) -> Result<ParsedFeed, SourceError> {
+        let (sources, feed) = (Arc::clone(self.sources), feed.clone());
+        let response = Arc::clone(response);
+        // A parser that panics met a broken feed, which must wait like any other.
+        let parse = move || sources.of(&feed).parse(&response);
+        off_thread(parse, SourceError::Malformed).await
+    }
+
+    /// Asks for what else the source of a feed needs. Without an answer the feed stays as it is.
+    /// Takes the turn of the feed, because this waits for turns of its own, and gives it back when it
+    /// was not needed.
+    async fn add_more<'t>(
+        &self,
+        feed: &Url,
+        mut parsed: ParsedFeed,
+        turn: Turn<'t>,
+    ) -> (ParsedFeed, Option<Turn<'t>>) {
+        let source = self.sources.of(feed);
+        let requests = source.more(&parsed);
+        if requests.is_empty() {
+            return (parsed, Some(turn));
+        }
+        drop(turn);
+        let start = Instant::now();
+        let mut answers = Vec::new();
+        for request in requests.into_iter().take(MAX_MORE) {
+            let (answer, _) = self.ask(source, request).await;
+            match answer {
+                Ok(answer) => answers.push(answer),
+                // It would not answer the others either.
+                Err(FetchError::Network | FetchError::Timeout) => break,
+                Err(_) => {}
+            }
+            if start.elapsed() > MORE_TIME {
+                break;
+            }
+        }
+        // Whatever was added before a panic is as good as what comes without one.
+        let add = AssertUnwindSafe(|| source.parse_more(&mut parsed, &answers));
+        let _ = blocking(|| catch_unwind(add));
+        (parsed, None)
+    }
 }
 
 #[cfg(test)]
