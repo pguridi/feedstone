@@ -12,10 +12,10 @@ use std::{
 use feedstone_core::{
     fetch::{Fetcher, is_web},
     images::{Image, Images},
-    media::Media,
+    media::{Item, Key, Media},
     pipeline::{Pace, Refresher, load_full, needs_page},
     sources::Sources,
-    store::{Article, ListId, RemovedFolder, Store, StoreError},
+    store::{Article, ContentSource, ListId, RemovedFolder, Store, StoreError},
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use tauri::{
@@ -410,6 +410,28 @@ impl Backend {
         });
         let src = src.await.ok()??;
         self.images.get(article, &src).await.ok()
+    }
+
+    /// Where a file of sound or video is, if its address still has this hash, and the private host that
+    /// may be reached for it. It asks the store, which blocks.
+    pub fn media(&self, key: &Key) -> Option<(Url, Option<(String, u16)>)> {
+        let article = self.store.article(key.article).ok()??;
+        let (url, is_of_feed) = match key.item {
+            Item::Episode => (&article.audio.as_ref()?.url, true),
+            Item::Block(number) => {
+                // A page, or another feed in its comment, must not use what the user allowed for this
+                // one.
+                let is_feed = article.content_source == ContentSource::Feed;
+                let url = *Addresses::of(&article).media.get(number)?;
+                (url, is_feed && article.comment.is_none())
+            }
+        };
+        if hash_of(url.as_str()) != key.hash {
+            return None;
+        }
+        let options = is_of_feed.then(|| self.store.feed_options(article.feed_id).ok());
+        let allowed = options.flatten().and_then(|options| options.allowed_host);
+        Some((url.clone(), allowed))
     }
 }
 

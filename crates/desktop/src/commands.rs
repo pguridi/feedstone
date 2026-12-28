@@ -16,7 +16,7 @@ use crate::{
         UpdateInfo,
     },
     backend::{Connection, backend, local_day, parse_id, parse_list, parse_optional_id},
-    menu, moving,
+    media, menu, moving,
     updates::Updates,
 };
 
@@ -361,11 +361,15 @@ pub fn save_position<R: Runtime>(
     Ok(backend(&app)?.store.set_position(article, seconds as u32)?)
 }
 
-/// Why an episode, sound or video does not play. Nobody looks into that yet.
+/// Why an episode, sound or video does not play.
 #[tauri::command(async)]
-pub fn media_problem(article_id: String, item: String, hash: String) -> Answer<Option<ErrorCode>> {
-    let _ = (article_id, item, hash);
-    Ok(None)
+pub fn media_problem(
+    connection: State<Connection>,
+    article_id: String,
+    item: String,
+    hash: String,
+) -> Answer<Option<ErrorCode>> {
+    media::problem(&connection.media, &article_id, &item, &hash)
 }
 
 /// For the menu of the icon, which is not there yet.
@@ -390,12 +394,13 @@ pub fn set_launch_at_login(on: bool) -> bool {
 /// The UI counts with the numbers of JavaScript, which are exact only up to here.
 const MAX_LOAD: u64 = (1 << 53) - 1;
 
-/// The player closed the source with this number, and all before it. Nothing is kept for it yet.
+/// The player closed the source with this number, and all before it.
 #[tauri::command(async)]
-pub fn close_media(load: u64) -> Answer<()> {
+pub fn close_media(connection: State<Connection>, load: u64) -> Answer<()> {
     if load > MAX_LOAD {
         return Err(ErrorCode::NotFound);
     }
+    connection.media.close(load);
     Ok(())
 }
 

@@ -8,7 +8,8 @@ use common::{read, read_text};
 use serde_json::json;
 
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
-    img-src 'self' feedstone-image:; font-src 'self'; connect-src ipc: http://ipc.localhost";
+    img-src 'self' feedstone-image:; \
+    media-src feedstone-media: http://feedstone-media.localhost; font-src 'self'; connect-src ipc: http://ipc.localhost";
 
 /// The commands of the contract, as in `Api` in `ui/src/api/index.ts`.
 const COMMANDS: [&str; 49] = [

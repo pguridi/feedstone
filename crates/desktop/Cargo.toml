@@ -29,6 +29,10 @@ harness = false
 name = "window"
 harness = false
 
+[[test]]
+name = "media"
+harness = false
+
 [features]
 # Lets the app take updates from this computer over http, and restart without being asked. Only for
 # `scripts/try-updates.sh`: a release never has it, which `scripts/check-app.sh` checks.

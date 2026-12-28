@@ -10,6 +10,7 @@ mod channel;
 mod commands;
 mod dialogs;
 mod images;
+mod media;
 mod menu;
 mod moving;
 mod package;
@@ -69,7 +70,7 @@ pub fn build_as<R: Runtime>(
         builder = builder.plugin(tauri_plugin_dialog::init());
     }
     // A new command also goes in `build.rs` and `capabilities/main.json`.
-    images::serve(builder)
+    media::serve(images::serve(builder))
         .manage(Connection::new(
             folder,
             fetcher,

@@ -92,7 +92,7 @@ mod tests {
         [&[0, 0, 0, 1], name, &size, content].concat()
     }
 
-    fn dref(entries: &[Vec<u8>]) -> Vec<u8> {
+    fn dref(entries: &[&[u8]]) -> Vec<u8> {
         let count = (entries.len() as u32).to_be_bytes();
         boxed(b"dref", &[&[0; 4], &count[..], &entries.concat()].concat())
     }
@@ -105,9 +105,9 @@ mod tests {
     fn a_file_with_all_its_samples_is_good() {
         let here = boxed(b"url ", &[0, 0, 0, 1]);
         for good in [
-            dref(&[here.clone()]),
-            dref(&[boxed(b"alis", &[0, 0, 0, 1]), here.clone()]),
-            dref(&vec![here; 8]),
+            dref(&[&here]),
+            dref(&[&boxed(b"alis", &[0, 0, 0, 1]), &here]),
+            dref(&[&here[..]; 8]),
             // Only letters: in a text, and in the middle of sound.
             b"The boxes rmra, cmov, dcom, rdrf and dref of a url ".to_vec(),
             b"\x91\x02\x33\x04rmra\x91\x02\x33\x04".to_vec(),
@@ -123,21 +123,21 @@ mod tests {
     fn a_file_that_names_another_is_found() {
         let here = boxed(b"url ", &[0, 0, 0, 1]);
         let there = boxed(b"url ", b"\0\0\0\0http://127.0.0.1/a\0");
-        let mut claims_none = dref(&[there.clone()]);
+        let mut claims_none = dref(&[&there]);
         claims_none[15] = 0;
-        let mut claims_many = dref(&[here.clone(), there.clone()]);
+        let mut claims_many = dref(&[&here, &there]);
         claims_many[12..16].fill(0xff);
-        let mut huge = dref(&[there.clone()]);
+        let mut huge = dref(&[&there]);
         huge[0] = 0x40;
         for bad in [
-            dref(&[there.clone()]),
-            dref(&[here.clone(), there.clone()]),
-            dref(&[boxed(b"alis", b"\0\0\0\0alias")]),
+            dref(&[&there]),
+            dref(&[&here, &there]),
+            dref(&[&boxed(b"alis", b"\0\0\0\0alias")]),
             // The flag says that it is this file, but there is an address.
-            dref(&[boxed(b"url ", b"\0\0\0\x01http://127.0.0.1/a\0")]),
-            dref(&[large(b"url ", b"\0\0\0\0http://127.0.0.1/a\0")]),
-            dref(&vec![here; 9]),
-            large(b"dref", &dref(&[there])[8..]),
+            dref(&[&boxed(b"url ", b"\0\0\0\x01http://127.0.0.1/a\0")]),
+            dref(&[&large(b"url ", b"\0\0\0\0http://127.0.0.1/a\0")]),
+            dref(&[&here[..]; 9]),
+            large(b"dref", &dref(&[&there])[8..]),
             claims_none,
             claims_many,
             huge,
@@ -158,7 +158,8 @@ mod tests {
     fn what_the_edges_need_is_enough() {
         let here = boxed(b"url ", &[0, 0, 0, 1]);
         let last = boxed(b"url ", b"\0\0\0\0http://127.0.0.1/a\0");
-        let entries = [vec![here; 7], vec![last]].concat();
+        let mut entries = vec![&here[..]; 7];
+        entries.push(&last);
         let mut bad = dref(&entries);
         // So that only the last entry is wrong.
         bad[..4].copy_from_slice(&112_u32.to_be_bytes());

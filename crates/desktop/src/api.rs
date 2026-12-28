@@ -338,13 +338,10 @@ pub enum ErrorCode {
     /// The user just refused something, so nothing was asked. In a few seconds it is again.
     TooSoon,
     /// The server does not send parts of a file, so it cannot be played here.
-    #[allow(dead_code, reason = "the command that tells it comes later")]
     NoRanges,
     /// The file is neither sound nor video.
-    #[allow(dead_code, reason = "the command that tells it comes later")]
     NotMedia,
     /// The article has another file there by now.
-    #[allow(dead_code, reason = "the command that tells it comes later")]
     Changed,
     /// Anything else, such as a call that Tauri itself refuses.
     Unknown,
