@@ -3,7 +3,7 @@
 use url::Url;
 
 use super::{
-    FeedSource, ParsedFeed, Resolution, Source, SourceError, is_under, may_be_feed, parts,
+    FeedSource, ParsedFeed, Resolution, Source, SourceError, ends_like_feed, is_under, parts,
 };
 use crate::fetch::Response;
 
@@ -31,7 +31,7 @@ impl Source for Substack {
         // It becomes part of a host, so it must be one plain label.
         let is_allowed = |c: char| c.is_ascii_alphanumeric() || c == '-';
         let is_label = !name.is_empty() && name.chars().all(is_allowed);
-        if !is_label || PAGES.contains(&name.as_str()) || may_be_feed(link, &parts) {
+        if !is_label || PAGES.contains(&name.as_str()) || ends_like_feed(&parts) {
             return None;
         }
         let feed = format!("https://{name}.substack.com/feed");

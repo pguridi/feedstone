@@ -10,7 +10,7 @@ use common::{TestStore, item, paragraph, url};
 use feedstone_core::blocks::{Block, BlockKind, Inline, plain_text};
 use feedstone_core::fetch::{FetchError, Fetcher, Response};
 use feedstone_core::pipeline::{
-    Pace, PipelineError, Refresher, load_full, needs_page, refresh, subscribe,
+    Pace, PipelineError, Refresher, Which, load_full, needs_page, refresh, subscribe,
 };
 use feedstone_core::sources::{FeedSource, Resolution, Source, Sources};
 use feedstone_core::store::{Article, ContentSource, NewItem, NewPage};
@@ -481,6 +481,42 @@ async fn a_page_waits_for_its_turn() {
     );
 }
 
+/// Its feeds wait too, and a pause that one of them was told holds for the pages.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_that_wants_a_pause_is_asked_for_no_page() {
+    let site = Site::new().await;
+    let busy = ResponseTemplate::new(429).insert_header("retry-after", "3600");
+    site.serve("/busy", busy).await;
+    let (feed, id) = site.with_story().await;
+    let busy = site.t.created(NewItem {
+        link: Some(site.url("/busy")),
+        is_excerpt: true,
+        ..item(feed, "busy")
+    });
+    site.t
+        .store
+        .add_feed(&site.url("/feed"), "Pier", None)
+        .unwrap();
+    for id in [busy, busy, id] {
+        let error = site.load(id).await.unwrap_err();
+        let is_busy = matches!(error, PipelineError::Fetch(FetchError::Status(429)));
+        assert!(is_busy, "{error:?}");
+    }
+    assert_eq!(site.requests().await, 1);
+    assert!(site.t.needs_page(id));
+
+    let refresher = Refresher::new(
+        Arc::new(site.t.reopened()),
+        Arc::new(fetcher_for(&site.server)),
+        Arc::new(Sources::built_in()),
+        site.pace.clone(),
+    );
+    let day = |_| jiff::civil::date(2026, 12, 28);
+    refresher.refresh(Which::Due, day, || {}).await.unwrap();
+    let asked = site.server.received_requests().await.unwrap();
+    assert!(asked.iter().all(|request| request.url.path() != "/feed"));
+}
+
 /// The switch is for feeds that cut their text and do not say so.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_feed_that_cuts_its_text_shows_the_whole_page_when_the_user_wants_it() {
@@ -754,7 +790,13 @@ async fn a_link_to_a_service_that_allows_only_feeds_is_never_tried_as_a_page() {
         );
     }
     // No source knows these, and they are no feeds.
-    for link in ["http://substack.com/@name", "http://medium.com/about"] {
+    for link in [
+        "http://substack.com/@name",
+        "http://medium.com/about",
+        // Only the path of a link says that it is a feed.
+        "http://medium.com/@name/one-1a2b?format=amp",
+        "http://name.substack.com/p/one?feed=1",
+    ] {
         let error = subscribe(link, "/none").await;
         assert!(
             matches!(error, PipelineError::PagesNotAllowed),

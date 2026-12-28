@@ -9,7 +9,7 @@ use crate::extract::choose::{Extracted, Mode, extract};
 use crate::extract::metadata::{Metadata, page_metadata, same_site};
 use crate::extract::tags::{PublisherTag, page_tags};
 use crate::extract::{ExtractError, parse_page};
-use crate::fetch::{Fetcher, Request, Response};
+use crate::fetch::{FetchError, Fetcher, Request, Response};
 use crate::sources::allows_only_feeds;
 use crate::store::{Article, ContentSource, NewPage, Store, StoreError};
 
@@ -34,7 +34,8 @@ fn is_allowed(article: &Article) -> bool {
 }
 
 /// Loads the page of an article, unless the article already holds it. After an error the article
-/// is as it was. A page that must not be fetched gives `PagesNotAllowed`.
+/// is as it was. A page that must not be fetched gives `PagesNotAllowed`, and one on a host that wants
+/// a pause gives the status 429 without asking.
 ///
 /// The feed can change the entry in the meantime. Then the article has
 /// `page_outdated`, and the page has to be loaded again.
@@ -68,9 +69,12 @@ pub async fn load_full(
         etag: None,
         last_modified: None,
     };
-    let turn = pace.turn(&link, None).await;
-    let answer = f.get(request).await;
-    drop(turn);
+    let mut turn = pace.turn(&link, None).await;
+    // Opening an article is no wish to disturb the site, unlike a click on refresh.
+    if pace.is_paused(&link, None) {
+        return Err(FetchError::Status(429).into());
+    }
+    let answer = turn.ask(f, request).await;
     let response = successful(answer?)?;
     let url = response.final_url.clone();
     // The feed's own site has two addresses after it moved.

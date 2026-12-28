@@ -8,6 +8,7 @@ use tokio::task::spawn_blocking;
 use url::Url;
 use uuid::Uuid;
 
+use super::landing::check_service;
 use super::refresh::{Asks, is_paused, save_feed};
 use super::{Asker, Pace, PipelineError, blocking, fetcher_for, successful};
 use crate::fetch::{FetchError, Fetcher, Response};
@@ -98,8 +99,8 @@ impl<'a> Subscriber<'a> {
             Err((error, Some(page))) => (error, page),
             Err((error, None)) => return Err(error),
         };
-        let found = spawn_blocking(move || find_feeds(&page.body, &page.final_url)).await;
-        let (candidates, declared) = found.unwrap_or_default();
+        let found = spawn_blocking(move || named_feeds(&page)).await;
+        let (candidates, declared) = found.unwrap_or_else(|_| Ok(Default::default()))?;
         let mut reason = None;
         for (n, link) in candidates.iter().take(MAX_CANDIDATES).enumerate() {
             match self.add(link).await {
@@ -201,5 +202,42 @@ impl<'a> Subscriber<'a> {
             fetcher: own.map_or(self.asker.fetcher, |permission| &permission.fetcher),
             ..self.asker
         }
+    }
+}
+
+/// The feeds that a page names, and how many of them it declares as its own.
+fn named_feeds(page: &Response) -> Result<(Vec<Url>, usize), PipelineError> {
+    check_service(&page.final_url)?;
+    Ok(find_feeds(&page.body, &page.final_url))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Such as by a shortener. The request was made by then.
+    #[test]
+    fn a_page_that_turns_out_to_be_on_medium_names_no_feeds() {
+        let answered = |url: &str| {
+            let body = "<link rel=alternate type=application/rss+xml href=/rss>";
+            let answer = Response {
+                final_url: url.parse().unwrap(),
+                status: 200,
+                content_type: None,
+                body: body.into(),
+                etag: None,
+                last_modified: None,
+                retry_after: None,
+            };
+            named_feeds(&answer)
+        };
+        for url in ["https://medium.com/@name/one", "https://name.substack.com/"] {
+            let found = answered(url);
+            assert!(
+                matches!(found, Err(PipelineError::PagesNotAllowed)),
+                "{url}: {found:?}"
+            );
+        }
+        assert_eq!(answered("https://news.example/one").unwrap().1, 1);
     }
 }

@@ -145,12 +145,16 @@ fn is_name(part: &str) -> bool {
 /// Whether a link may be a feed already, by the ending of the last of these parts of its path or by
 /// what its query asks for. A source leaves such a link as it is.
 fn may_be_feed(link: &Url, parts: &[&str]) -> bool {
-    let ending = parts.last().and_then(|part| part.rsplit_once('.'));
-    let ending = ending.map(|(_, ending)| ending.to_ascii_lowercase());
-    matches!(ending.as_deref(), Some("atom" | "json" | "rss" | "xml"))
+    ends_like_feed(parts)
         || link
             .query_pairs()
             .any(|(name, _)| matches!(&*name, "feed" | "format"))
+}
+
+fn ends_like_feed(parts: &[&str]) -> bool {
+    let ending = parts.last().and_then(|part| part.rsplit_once('.'));
+    let ending = ending.map(|(_, ending)| ending.to_ascii_lowercase());
+    matches!(ending.as_deref(), Some("atom" | "json" | "rss" | "xml"))
 }
 
 /// Whether an address is on this site or on a name below it.
@@ -168,13 +172,14 @@ pub(crate) fn allows_only_feeds(url: &Url) -> bool {
     Substack.reads(url) || Medium.reads(url)
 }
 
-/// Whether a link leads to a page there, and not to a feed.
+/// Whether a link leads to a page there, and not to a feed. Only its path tells: a query can stand
+/// behind any page.
 pub(crate) fn is_closed_page(link: &Url) -> bool {
     let parts = parts(link);
     // `/feed/@name` and `/@name/feed` are both feeds of Medium.
     allows_only_feeds(link)
         && ![parts.first(), parts.last()].contains(&Some(&"feed"))
-        && !may_be_feed(link, &parts)
+        && !ends_like_feed(&parts)
 }
 
 /// Whether what answered from this site was written by a service for others, and may speak for the page
