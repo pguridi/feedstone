@@ -356,11 +356,12 @@ impl Refresher {
         let worked = self
             .states()?
             .filter(|(feed, state)| asks.is_left(feed.id, asked) && state.last_error.is_none());
-        let (free, paused): (Vec<_>, Vec<_>) =
-            worked.partition(|(feed, state)| self.is_free(feed, state, now, None));
-        let can_tell = !free.is_empty() || paused.is_empty();
-        let probes = free.into_iter().take(PROBES).map(|(feed, _)| feed.id);
-        Ok(can_tell.then(|| probes.collect()))
+        let worked: Vec<_> = worked.collect();
+        let free = worked
+            .iter()
+            .filter(|(feed, state)| self.is_free(feed, state, now, None));
+        let probes: Vec<_> = free.take(PROBES).map(|(feed, _)| feed.id).collect();
+        Ok((worked.is_empty() || !probes.is_empty()).then_some(probes))
     }
 
     /// Each feed that is followed, with its state.
