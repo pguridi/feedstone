@@ -135,7 +135,10 @@ impl<'a> Subscriber<'a> {
                 .map_err(|error| failed(error.into()))?;
             if let Some(held) = &held {
                 let state = s.fetch_state(feed).map_err(|error| failed(error.into()))?;
-                if held.is_err() || is_paused(&state, Timestamp::now()) {
+                // One that stopped is asked in any case, as a new one is: this is how the user says that it
+                // works.
+                let is_busy = held.is_err() || is_paused(&state, Timestamp::now());
+                if is_busy && state.stopped_at.is_none() {
                     return Ok(feed);
                 }
             }

@@ -26,13 +26,14 @@ use crate::extract::ExtractError;
 use crate::fetch::{FetchError, Fetcher, Request, Response};
 use crate::sources::podcasts::{FoundPodcast, read_results};
 use crate::sources::{ApplePodcasts, MAX_MORE, ParsedFeed, Source, SourceError, Sources};
-use crate::store::{FeedError, Store, StoreError};
+use crate::store::{FeedError, FetchState, MONTH, Store, StoreError};
 
 pub use pace::{Pace, Turn};
 pub use page::{load_full, needs_page};
 pub use refresh::{
     Refresh, Refresher, Which, forgive_failure, is_due, is_paused, refresh, was_reached,
 };
+pub use stopped::{Sign, sign_of};
 pub use subscribe::subscribe;
 
 #[derive(Debug, thiserror::Error)]
@@ -114,14 +115,24 @@ fn blocking<T>(work: impl FnOnce() -> T) -> T {
 
 /// The longest wait, whatever a server asks for.
 const MAX_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
+/// The same for the next try of a stopped feed: a month, and a day more.
+const MAX_WAIT_STOPPED: Duration = MONTH.unsigned_abs().saturating_add(MAX_WAIT);
 
-fn after(wait: Duration) -> Timestamp {
-    Timestamp::now() + wait.min(MAX_WAIT)
+/// The longest wait for the next try of a feed.
+fn longest_wait(state: &FetchState) -> Duration {
+    match state.stopped_at {
+        Some(_) => MAX_WAIT_STOPPED,
+        None => MAX_WAIT,
+    }
 }
 
-/// No wait is longer than a day, so a later time was set while the clock was wrong.
-fn has_come(time: Option<Timestamp>, now: Timestamp) -> bool {
-    time.is_none_or(|time| time <= now || time > now + MAX_WAIT)
+fn after(wait: Duration, limit: Duration) -> Timestamp {
+    Timestamp::now() + wait.min(limit)
+}
+
+/// No wait is longer than `limit`, so a later time was set while the clock was wrong.
+fn has_come(time: Option<Timestamp>, now: Timestamp, limit: Duration) -> bool {
+    time.is_none_or(|time| time <= now || time > now + limit)
 }
 
 /// For how long the server wants no more requests, because it has too much to do.
@@ -161,6 +172,9 @@ struct Asker<'a> {
     in_refresh: bool,
     /// When the user asked for this, or `None` when the app did by itself: see `Pace::is_paused`.
     clicked: Option<Instant>,
+    /// Set when the user asks for a stopped feed: whether to take it also when it seems to be another
+    /// one now.
+    retry: Option<bool>,
 }
 
 /// What reaches this host and port on a private network. Only the feed that the user allowed it for
@@ -184,6 +198,7 @@ impl<'a> Asker<'a> {
             store,
             in_refresh: false,
             clicked: Some(Instant::now()),
+            retry: None,
         }
     }
 

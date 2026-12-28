@@ -698,7 +698,7 @@ fn stopped(row: &Row) -> rusqlite::Result<Option<Stopped>> {
     }))
 }
 
-fn fetch_state(conn: &Connection, feed: Uuid) -> Result<FetchState, StoreError> {
+pub(super) fn fetch_state(conn: &Connection, feed: Uuid) -> Result<FetchState, StoreError> {
     let mut statement = conn.prepare_cached(
         "SELECT etag, last_modified, next_at, coalesce(failures, 0), moved_to, last_error,
              paused_until, interval_s,
@@ -732,7 +732,11 @@ fn fetch_state(conn: &Connection, feed: Uuid) -> Result<FetchState, StoreError> 
         .ok_or(StoreError::NotFound)
 }
 
-fn set_fetch_state(conn: &Connection, feed: Uuid, s: &FetchState) -> Result<(), StoreError> {
+pub(super) fn set_fetch_state(
+    conn: &Connection,
+    feed: Uuid,
+    s: &FetchState,
+) -> Result<(), StoreError> {
     let saved = conn.execute(
         "INSERT OR REPLACE INTO fetch_state (
              feed_id, etag, last_modified, next_at, failures, moved_to, last_error,

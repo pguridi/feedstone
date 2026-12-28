@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -856,6 +856,8 @@ struct Test {
     panics: bool,
     /// Whether it panics already when it is asked whether it reads one of these feeds.
     reads_panics: bool,
+    /// Hosts with a public name, and the port of this computer that answers for each.
+    names: HashMap<String, u16>,
     /// Closed once the feeds may be read. Until then each is in the middle of that.
     reading: Option<Arc<Semaphore>>,
 }
@@ -895,11 +897,14 @@ impl Source for Test {
     fn reads(&self, feed: &Url) -> bool {
         let reads = feed.port().is_some_and(|port| self.ports.contains(&port));
         assert!(!(reads && self.reads_panics), "a panic on purpose");
-        reads
+        reads || self.names.contains_key(feed.host_str().unwrap_or_default())
     }
     fn plan(&self, feed: &Url) -> Request {
         assert!(!self.panics, "a panic on purpose");
-        FeedSource.plan(feed)
+        match self.names.get(feed.host_str().unwrap_or_default()) {
+            Some(port) => FeedSource.plan(&url(&format!("http://127.0.0.1:{port}{}", feed.path()))),
+            None => FeedSource.plan(feed),
+        }
     }
     fn parse(&self, response: &Response) -> Result<ParsedFeed, SourceError> {
         if let Some(reading) = &self.reading {
@@ -1099,6 +1104,8 @@ struct World {
     pace: Arc<Pace>,
     servers: Vec<MockServer>,
     ports: HashSet<(String, u16)>,
+    /// See `World::public`.
+    names: HashMap<String, u16>,
     /// When each request arrived, and at which port and path.
     log: Arc<Mutex<Vec<(Instant, String)>>>,
     /// Those of all servers that hold their answers.
@@ -1116,6 +1123,7 @@ impl World {
             pace: Arc::new(Pace::new()),
             servers: vec![],
             ports: HashSet::new(),
+            names: HashMap::new(),
             log: Arc::default(),
             waiting: Arc::default(),
             limit: None,
@@ -3366,5 +3374,407 @@ async fn only_links_of_the_web_are_asked() {
         let added = world.refresher(vec![]).subscribe(&url(link), None).await;
         let is_refused = matches!(added, Err(PipelineError::Fetch(FetchError::BadScheme)));
         assert!(is_refused, "{link}: {added:?}");
+    }
+}
+
+// Feeds that stop, and come back
+
+/// What a server says about a feed that is gone for good.
+const GONE: u16 = 410;
+
+impl World {
+    /// A feed that worked before, at a host with a public name: one of this computer is at home, and
+    /// never stops.
+    async fn public(
+        &mut self,
+        host: &str,
+        answer: impl Fn(&str) -> ResponseTemplate + Send + Sync + 'static,
+    ) -> Uuid {
+        let port = self.server(answer).await.port().unwrap();
+        self.names.insert(host.into(), port);
+        self.follow_working(&url(&format!("https://{host}/feed")))
+    }
+
+    /// One that always works.
+    async fn witness(&mut self) -> Uuid {
+        self.public("witness.example", |_| ok(&rss(&["News"])))
+            .await
+    }
+
+    /// Reaches the feeds with public names, too.
+    fn refresher_of_all(&self) -> Arc<Refresher> {
+        let names = self.names.clone();
+        self.refresher(vec![Test {
+            names,
+            ..Test::with_gap(0)
+        }])
+    }
+
+    /// How often the server of a public host was asked.
+    fn hits(&self, host: &str) -> usize {
+        let port = self.names[host];
+        self.asked(&url(&format!("http://127.0.0.1:{port}/"))).len()
+    }
+
+    /// Lets a day pass for a feed, which is due then.
+    fn next_day(&self, feed: Uuid) {
+        let day = SignedDuration::from_hours(24);
+        change(&self.t, feed, |state| {
+            for time in [&mut state.failing.since, &mut state.failing.counted_at] {
+                *time = time.map(|time| time - day);
+            }
+            state.next_at = Some(Timestamp::now() - minutes(1));
+        });
+    }
+
+    /// Refreshes on so many days, each time as after a restart: a refresher leaves a feed alone that it
+    /// asked a moment ago.
+    async fn days(&self, feeds: &[Uuid], count: usize) {
+        for _ in 0..count {
+            feeds.iter().for_each(|feed| self.next_day(*feed));
+            run(&self.refresher_of_all(), Which::Due).await;
+        }
+    }
+
+    fn counted(&self, feed: Uuid) -> (u32, u32) {
+        let failing = self.state(feed).failing;
+        (failing.days, failing.gone_days)
+    }
+
+    fn is_stopped(&self, feed: Uuid) -> bool {
+        self.t.info(feed).stopped.is_some()
+    }
+
+    /// Makes a feed a stopped one, which is due when `next` minutes have passed.
+    fn stop(&self, feed: Uuid, next: i64) -> FetchState {
+        change(&self.t, feed, |state| {
+            state.etag = Some("\"old\"".into());
+            state.last_modified = Some("yesterday".into());
+            state.failures = 12;
+            state.last_error = Some(FeedError::Gone);
+            state.failing.since = Some(common::days_ago(40));
+            state.failing.days = 12;
+            state.failing.gone_days = 3;
+            state.failing.counted_at = Some(common::days_ago(1));
+            state.stopped_at = Some(common::days_ago(1));
+            state.next_at = Some(Timestamp::now() + minutes(next));
+        });
+        self.state(feed)
+    }
+}
+
+const MONTH: i64 = 30 * 24 * 60;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_feed_that_is_gone_stops_after_three_days_of_refreshes() {
+    let mut world = World::new();
+    let gone = world.public("gone.example", |_| status(GONE)).await;
+    let missing = world.public("missing.example", |_| status(404)).await;
+    let witness = world.witness().await;
+    let all = [gone, missing, witness];
+    world.days(&all, 2).await;
+    assert_eq!(
+        (world.counted(gone), world.is_stopped(gone)),
+        ((2, 2), false)
+    );
+    // Clicks add no day.
+    let refresher = world.refresher_of_all();
+    for _ in 0..5 {
+        run(&refresher, Which::All).await;
+    }
+    assert_eq!(world.counted(gone), (2, 2));
+    world.days(&all, 1).await;
+    assert!(world.is_stopped(gone));
+    assert_eq!(due_in(&world.t, gone), MONTH);
+    assert_eq!(
+        (world.counted(missing), world.is_stopped(missing)),
+        ((3, 0), false)
+    );
+    assert_eq!(world.counted(witness), (0, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn offline_days_do_not_count() {
+    let mut world = World::new();
+    let feeds = [
+        world.public("a.example", |_| broken()).await,
+        world.public("b.example", |_| broken()).await,
+    ];
+    world.days(&feeds, 3).await;
+    assert_eq!(world.hits("a.example"), 3);
+    for feed in feeds {
+        assert_eq!(
+            (world.counted(feed), world.is_stopped(feed)),
+            ((0, 0), false)
+        );
+    }
+}
+
+/// As in a hotel: each request is answered, but with a page.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_page_for_every_site_does_not_count() {
+    let mut world = World::new();
+    let page =
+        |_: &str| status(200).set_body_raw("<html><body>Room number?</body></html>", "text/html");
+    let feeds = [
+        world.public("a.example", page).await,
+        world.public("b.example", page).await,
+    ];
+    world.days(&feeds, 3).await;
+    assert_eq!(world.hits("a.example"), 3);
+    for feed in feeds {
+        assert_eq!(world.state(feed).last_error, Some(FeedError::NotAFeed));
+        assert_eq!(
+            (world.counted(feed), world.is_stopped(feed)),
+            ((0, 0), false)
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_only_feed_of_somebody_never_stops() {
+    let mut world = World::new();
+    let only = world.public("only.example", |_| status(GONE)).await;
+    world.days(&[only], 4).await;
+    assert_eq!(world.hits("only.example"), 4);
+    assert_eq!(
+        (world.counted(only), world.is_stopped(only)),
+        ((0, 0), false)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_feeds_on_one_host_are_no_witness_for_each_other() {
+    let mut world = World::new();
+    let answer = |path: &str| match path {
+        "/feed" => status(GONE),
+        _ => ok(&rss(&["One"])),
+    };
+    let gone = world.public("a.example", answer).await;
+    let works = world.follow_working(&url("https://a.example/works"));
+    world.days(&[gone, works], 1).await;
+    assert_eq!(world.state(works).last_error, None);
+    assert_eq!(world.counted(gone), (0, 0));
+    let witness = world.witness().await;
+    world.days(&[gone, works, witness], 1).await;
+    assert_eq!(world.counted(gone), (1, 1));
+}
+
+/// Such a server may be off for a holiday. That it works says nothing about the network outside, either.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_feed_at_home_never_stops_and_is_no_witness() {
+    let mut world = World::new();
+    let off = world.server(|_| status(GONE)).await;
+    let off = world.follow_working(&off);
+    let on = world.feed(rss(&["Home"]), 0).await;
+    let on = world.follow_working(&on);
+    let gone = world.public("gone.example", |_| status(GONE)).await;
+    world.days(&[off, on, gone], 4).await;
+    assert_eq!(world.state(on).last_error, None);
+    assert_eq!((world.counted(off), world.counted(gone)), ((0, 0), (0, 0)));
+    let witness = world.witness().await;
+    world.days(&[off, gone, witness], 4).await;
+    assert_eq!((world.counted(off), world.is_stopped(off)), ((0, 0), false));
+    assert!(world.is_stopped(gone));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_feed_is_asked_after_30_days_and_not_before() {
+    let mut world = World::new();
+    let dead = world.public("dead.example", |_| status(404)).await;
+    let witness = world.witness().await;
+    world.stop(dead, MONTH - 1);
+    for _ in 0..2 {
+        // As after a restart.
+        world.store = Arc::new(world.t.reopened());
+        let refresher = world.refresher_of_all();
+        for which in [Which::Due, Which::All] {
+            world.next_day(witness);
+            run(&refresher, which).await;
+        }
+    }
+    assert_eq!(
+        (world.hits("dead.example"), world.hits("witness.example")),
+        (0, 4)
+    );
+    plan(&world, dead, -1);
+    run(&world.refresher_of_all(), Which::All).await;
+    assert_eq!(
+        (world.hits("dead.example"), due_in(&world.t, dead)),
+        (1, MONTH)
+    );
+    assert_eq!(world.state(dead).last_error, Some(FeedError::NotFound));
+    assert!(world.is_stopped(dead));
+}
+
+/// The Mac woke up without a network on just that day.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_feed_is_asked_again_soon_when_this_computer_was_offline() {
+    let mut world = World::new();
+    let dead = world.public("dead.example", |_| broken()).await;
+    world.stop(dead, -1);
+    run(&world.refresher_of_all(), Which::Due).await;
+    assert_eq!((world.is_stopped(dead), due_in(&world.t, dead)), (true, 5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_feed_comes_back_with_a_known_entry() {
+    let mut world = World::new();
+    let feed = world
+        .public("back.example", |_| ok(&rss(&["Old", "New"])))
+        .await;
+    world.t.created(item(feed, "Old"));
+    world.stop(feed, -1);
+    run(&world.refresher_of_all(), Which::Due).await;
+    let state = world.state(feed);
+    assert_eq!((state.failures, state.last_error), (0, None));
+    assert_eq!((state.failing, state.stopped_at), Default::default());
+    assert_eq!(due_in(&world.t, feed), 30);
+    assert!(world.titles().contains(&"New".into()));
+}
+
+/// Somebody else may have bought the address.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_feed_at_the_address_is_not_saved() {
+    for titles in [&["Casino"][..], &[]] {
+        let mut world = World::new();
+        let more = world.server(|_| status(200).set_body_string("7")).await;
+        let feed = world
+            .public("sold.example", move |_| ok(&rss(titles)))
+            .await;
+        let saved = world.t.created(item(feed, "Old"));
+        world.store.set_saved(saved, true).unwrap();
+        world.stop(feed, -1);
+        let refresher = world.refresher(vec![Test {
+            names: world.names.clone(),
+            more: vec![more.clone()],
+            ..Test::with_gap(0)
+        }]);
+        run(&refresher, Which::Due).await;
+        assert_eq!(world.titles(), ["Old"]);
+        assert_eq!(world.store.saved(None).unwrap().items.len(), 1);
+        let state = world.state(feed);
+        assert_eq!(state.last_error, Some(FeedError::OtherFeed));
+        assert!(world.is_stopped(feed));
+        assert_eq!(due_in(&world.t, feed), MONTH);
+        assert!(world.asked(&more).is_empty(), "a stranger sends us nowhere");
+        // The user looks at it, and then agrees.
+        let answer = refresher.retry(feed, false).await;
+        assert!(
+            matches!(answer, Err(PipelineError::OtherFeed)),
+            "{answer:?}"
+        );
+        assert_eq!(world.titles(), ["Old"]);
+        refresher.retry(feed, true).await.unwrap();
+        assert!(!world.is_stopped(feed));
+        assert_eq!(world.titles().len(), 1 + titles.len());
+    }
+}
+
+/// A new owner could say so once, and send anything the next day.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_304_does_not_bring_it_back() {
+    let mut world = World::new();
+    let feed = world.public("sold.example", |_| status(304)).await;
+    world.t.created(item(feed, "Old"));
+    world.stop(feed, -1);
+    let refresher = world.refresher_of_all();
+    run(&refresher, Which::Due).await;
+    assert!(refresher.retry(feed, true).await.is_err());
+    assert!(world.is_stopped(feed));
+    assert_eq!(world.state(feed).last_error, Some(FeedError::Server));
+    let requests = world.servers[0].received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    for request in requests {
+        for header in ["if-none-match", "if-modified-since"] {
+            assert!(!request.headers.contains_key(header), "{header}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_asks_only_a_stopped_feed_that_is_followed() {
+    let mut world = World::new();
+    let feed = world.public("a.example", |_| ok(&rss(&["One"]))).await;
+    let refresher = world.refresher_of_all();
+    // It came back meanwhile.
+    refresher.retry(feed, false).await.unwrap();
+    assert_eq!(world.hits("a.example"), 0);
+    world.stop(feed, MONTH);
+    world.store.remove_feed(feed).unwrap();
+    for id in [feed, Uuid::now_v7()] {
+        common::is_not_found(
+            refresher
+                .retry(id, true)
+                .await
+                .map_err(|error| match error {
+                    PipelineError::Store(error) => error,
+                    other => panic!("{other:?}"),
+                }),
+        );
+    }
+    assert_eq!(world.hits("a.example"), 0);
+}
+
+/// Otherwise the reason would be lost, and with it the question whether to follow another feed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_without_a_network_changes_nothing() {
+    let mut world = World::new();
+    let feed = world.public("a.example", |_| broken()).await;
+    let state = world.stop(feed, 60);
+    let answer = world.refresher_of_all().retry(feed, true).await;
+    assert!(
+        matches!(answer, Err(PipelineError::Fetch(FetchError::Network))),
+        "{answer:?}"
+    );
+    assert_eq!(world.state(feed), state);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_keeps_the_pause_that_a_server_asked_for() {
+    let mut world = World::new();
+    let feed = world.public("a.example", |_| busy()).await;
+    world.stop(feed, 60);
+    let refresher = world.refresher_of_all();
+    for _ in 0..2 {
+        let answer = refresher.retry(feed, true).await;
+        assert!(matches!(
+            answer,
+            Err(PipelineError::Fetch(FetchError::Status(429)))
+        ));
+    }
+    assert_eq!(world.hits("a.example"), 1);
+}
+
+/// Following it again is how the user says that it works, so nobody asks whether it is another feed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_feed_that_is_pasted_or_imported_starts_fresh() {
+    for is_pasted in [true, false] {
+        let mut world = World::new();
+        let feed = world.feed(rss(&["Other"]), 0).await;
+        let id = world.follow_working(&feed);
+        world.t.created(item(id, "Old"));
+        world.stop(id, MONTH);
+        // Its last answer asked for a pause, and a refresh runs.
+        change(&world.t, id, |state| {
+            state.paused_until = Some(Timestamp::now() + minutes(60));
+        });
+        let slow = world.held_feed("Slow").await;
+        world.follow_working(&slow.feed);
+        let refresher = world.refresher(vec![]);
+        let refresh = spawn(&refresher, Which::Due);
+        until(|| world.waiting.now() == 1).await;
+        if is_pasted {
+            assert_eq!(refresher.subscribe(&feed, None).await.unwrap(), id);
+        } else {
+            world.follow(&feed);
+        }
+        slow.open();
+        refresh.await.unwrap();
+        run(&refresher, Which::Due).await;
+        assert!(!world.is_stopped(id));
+        assert_eq!(world.state(id).last_error, None);
+        assert_eq!(world.asked(&feed).len(), 1);
+        assert!(world.titles().contains(&"Other".into()));
     }
 }
