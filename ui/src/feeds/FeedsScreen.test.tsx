@@ -3,7 +3,7 @@ import { describe, expect, test, vi } from "vitest";
 import type { FeedInfo } from "../api";
 import { errorCodes as codes } from "../api/errors";
 import { createSampleApi } from "../api/sample";
-import { feed, goFeeds, goHome, goSaved, home, later, rows, setUpBrowser, showMain } from "../home/testing";
+import { feed, goFeeds, goHome, goSaved, later, rows, setUpBrowser, showMain } from "../home/testing";
 import i18n from "../i18n";
 import en from "../locales/en.json";
 import { feedRow as row, field, languages, news, showFeeds } from "./testing";
@@ -378,13 +378,6 @@ test("a list requested before a removal does not bring the feed back", async () 
   await user.click(screen.getByRole("button", { name: "Remove Query Plan" }));
   await act(async () => slow.resolve(old));
   expect(screen.queryByText("Query Plan")).toBeNull();
-});
-
-test("without feeds, the button in Home leads to the field, ready for an address", async () => {
-  const { user } = showMain({ home: async () => home(), feeds: async () => [] });
-  await user.click(await screen.findByRole("button", { name: "Add a feed" }));
-  expect(await screen.findByText(en.starter.title)).toBeVisible();
-  expect(field()).toHaveFocus();
 });
 
 test("with feeds, the field does not take the keys", async () => {

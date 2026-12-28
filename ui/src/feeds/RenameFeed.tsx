@@ -2,6 +2,7 @@ import { type RefObject, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import type { FeedInfo } from "../api";
 import { nameOf } from "./name";
 
@@ -41,16 +42,14 @@ export function RenameFeed({ feed, onRename, onClose, returnFocus }: {
         >
           <div>
             <label htmlFor={id} className="font-medium">{t("feeds.rename.name")}</label>
-            <input
+            <Input
               id={id}
-              type="text"
               dir="auto"
-              autoComplete="off"
               value={text}
               aria-describedby={feed.named ? `${id}-own` : undefined}
               onChange={(event) => setText(event.target.value)}
               onFocus={(event) => event.target.select()}
-              className="mt-2 h-9 w-full rounded-md border bg-background px-3"
+              className="mt-2"
             />
             {feed.named && (
               <DialogDescription id={`${id}-own`} className="mt-2 line-clamp-4 wrap-anywhere">

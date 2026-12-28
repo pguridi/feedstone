@@ -2,21 +2,26 @@ import { Loader2Icon } from "lucide-react";
 import { type RefObject, useEffect, useId, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import type { FeedInfo } from "../api";
 import { nameOf } from "./name";
 import type { AddingFeed } from "./useAddFeed";
 
 /** Adds a feed by an address, or a podcast by its name. */
-export function AddFeed({ feeds, adding, field }: {
+export function AddFeed({ feeds, adding, field: ownField, isLeaving = false }: {
   feeds: FeedInfo[] | null;
   adding: AddingFeed;
-  field: RefObject<HTMLInputElement | null>;
+  field?: RefObject<HTMLInputElement | null>;
+  /** Whether this goes away once a feed was added, so that a message has to tell it. */
+  isLeaving?: boolean;
 }) {
   const { t } = useTranslation();
   const id = useId();
+  const innerField = useRef<HTMLInputElement>(null);
+  const field = ownField ?? innerField;
   const { text, state, podcasts, failure, type, show, submit, addPodcast, allow } = adding;
   const isAdding = state.is === "adding";
-  useEffect(show, [show]);
+  useEffect(() => show(!isLeaving), [show, isLeaving]);
 
   // Someone without feeds came here to add one. Others may be about to press a key.
   const hasArrived = useRef(false);
@@ -47,23 +52,17 @@ export function AddFeed({ feeds, adding, field }: {
     >
       <label htmlFor={id} className="font-medium">{t("feeds.address")}</label>
       <div className="mt-2 flex gap-2">
-        <input
+        <Input
           ref={field}
           id={id}
-          // Not "url": the browser would show its own messages, in its own language.
-          type="text"
+          // Not of the type "url": the browser would show its own messages, in its own language.
           dir="ltr"
-          autoComplete="off"
-          autoCapitalize="none"
-          autoCorrect="off"
-          spellCheck={false}
           placeholder={t("feeds.placeholder")}
           value={text}
           readOnly={isAdding}
           aria-invalid={state.is === "failed"}
           aria-describedby={`${id}-hint ${id}-result`}
           onChange={(event) => type(event.target.value)}
-          className="h-9 min-w-0 flex-1 rounded-md border bg-background px-3 placeholder:text-muted-foreground read-only:text-muted-foreground aria-invalid:border-destructive"
         />
         {/* It keeps the focus while it is busy, so it is not `disabled`. */}
         <Button type="submit" aria-disabled={isAdding} className="aria-disabled:opacity-50">{t("feeds.add")}</Button>

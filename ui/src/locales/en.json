@@ -58,10 +58,6 @@
     "try_again": "Try again",
     "failed_again": "It failed again.",
     "empty": {
-      "no_feeds": {
-        "title": "No feeds yet",
-        "text": "Add a site you like to read, and its articles appear here."
-      },
       "offline": {
         "title": "No connection",
         "text": "Your feeds could not be reached. Check your internet connection, then try again."
@@ -80,11 +76,12 @@
       }
     },
     "nothing_here": "Nothing left to read here. New articles appear as soon as there are any.",
-    "add_feed": "Add a feed",
+    "folder_failing": "None of the feeds in this folder could be loaded. See what is wrong with each one.",
     "see_feeds": "See your feeds",
     "marked_done": "Marked as done",
     "all_done_one": "{{number}} article marked as done",
     "all_done_other": "{{number}} articles marked as done",
+    "all_done_none": "There was nothing left to mark as done",
     "not_stored": "This could not be saved. Try again.",
     "undo_lost": "This can no longer be undone.",
     "refresh_failed": "Could not check for new articles. Try again. If it keeps failing, quit feedstone and open it again.",
@@ -251,9 +248,6 @@
       "cancel": "Cancel",
       "save": "Save"
     },
-    "done_all_one": "{{count}} article marked as done",
-    "done_all_other": "{{count}} articles marked as done",
-    "done_all_none": "There was nothing left to mark as done",
     "automatic": "{{every}}, automatic",
     "every_minutes_one": "Every {{value}} minute",
     "every_minutes_other": "Every {{value}} minutes",

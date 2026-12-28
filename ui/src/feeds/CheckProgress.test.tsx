@@ -1,22 +1,27 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
-import { afterEach, expect, test } from "vitest";
-import { ApiContext } from "../api/context";
-import { createSampleApi } from "../api/sample";
+import { act, render, screen } from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
+import { goHome, goFeeds, announce, pass, setUpBrowser, showMain } from "../home/testing";
 import i18n from "../i18n";
 import en from "../locales/en.json";
 import { CheckProgress } from "./CheckProgress";
+import { useCheckProgress } from "./useCheckProgress";
 
+setUpBrowser();
 afterEach(() => act(() => i18n.changeLanguage("en")));
 
 function show() {
-  const api = createSampleApi();
-  const at = (unchecked: number) => <ApiContext value={api}><CheckProgress unchecked={unchecked} /></ApiContext>;
-  const { container, rerender } = render(at(0));
-  return { container, set: (unchecked: number) => rerender(at(unchecked)), at };
+  function Progress({ unchecked }: { unchecked: number | undefined }) {
+    const progress = useCheckProgress(unchecked);
+    return progress && <CheckProgress {...progress} />;
+  }
+  const { container, rerender } = render(<Progress unchecked={undefined} />);
+  return { container, set: (unchecked: number) => rerender(<Progress unchecked={unchecked} />) };
 }
 
 test("it counts from the highest number until all were checked, and then shows nothing", () => {
   const { container, set } = show();
+  expect(container).toBeEmptyDOMElement();
+  set(0);
   expect(container).toHaveTextContent("");
   set(800);
   expect(container).toHaveTextContent("0 of 800 checked");
@@ -32,6 +37,7 @@ test("it counts from the highest number until all were checked, and then shows n
 
 test("a screen reader hears only the end", () => {
   const { set } = show();
+  set(0);
   const news = screen.getByRole("status");
   expect(news).toBeEmptyDOMElement();
   set(8);
@@ -43,18 +49,33 @@ test("a screen reader hears only the end", () => {
   expect(news).toHaveClass("sr-only");
 });
 
-test("it goes on counting on another screen", () => {
-  const { set, at } = show();
-  set(800);
-  cleanup();
-  render(at(600));
-  expect(screen.getByText("200 of 800 checked")).toBeVisible();
-});
-
 test("numbers are written as in the language", async () => {
   await i18n.changeLanguage("pt");
   const { container, set } = show();
   set(12000);
   set(1);
   expect(container).toHaveTextContent("11.999 de 12.000 verificadas");
+});
+
+test("it goes on counting while other screens are shown", async () => {
+  vi.useFakeTimers();
+  let unchecked = 800;
+  const { api } = showMain({ unread: async () => ({ feeds: {}, folders: {}, unchecked }) });
+  const answer = async (next: number) => {
+    unchecked = next;
+    await announce(api);
+    await pass(5000);
+  };
+  await pass(0);
+  await answer(600);
+  act(() => goFeeds().click());
+  await pass(0);
+  expect(screen.getByText("200 of 800 checked")).toBeVisible();
+  // All were checked, and then a feed was added, while nobody looked.
+  act(() => goHome().click());
+  await answer(0);
+  await answer(1);
+  act(() => goFeeds().click());
+  await pass(0);
+  expect(screen.getByText("0 of 1 checked")).toBeVisible();
 });

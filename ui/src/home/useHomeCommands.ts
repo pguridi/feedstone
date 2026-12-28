@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import type { Card, ListId } from "../api";
 import { useApi } from "../api/context";
 import { type Commands, makeCommands } from "../commands/commands";
@@ -24,7 +25,7 @@ export function useHomeCommands(
   selection: Selection,
   screen: Screen | OpenList,
   setScreen: (screen: Screen) => void,
-): { commands: Commands; offerUndo: OfferUndo } {
+): { commands: Commands; offerUndo: OfferUndo; markAllDone: (list: ListId) => void } {
   const api = useApi();
   const { t, i18n } = useTranslation();
   const updates = useUpdates();
@@ -57,11 +58,13 @@ export function useHomeCommands(
     }
   }
 
+  /** For any list, also one that is not shown. */
   async function markAllDone(list: ListId) {
-    selection.close();
+    if (markingAll) return;
     setMarkingAll(true);
     try {
       const { at, count } = await api.doneAll(list);
+      if (count === 0) return void toast(t("home.all_done_none"));
       const number = new Intl.NumberFormat(i18n.language).format(count);
       offerUndo(t("home.all_done", { count, number }), () => api.undoDoneAll(at).then(articles.reload));
       await articles.reload();
@@ -113,7 +116,10 @@ export function useHomeCommands(
     done: { enabled: target !== null, run: () => target && void markDone(target) },
     done_all: {
       enabled: openList !== null && !markingAll && (selection.current !== null || articles.hasNext),
-      run: () => openList && void markAllDone(openList),
+      run: () => {
+        selection.close();
+        if (openList) void markAllDone(openList);
+      },
     },
     undo: { enabled: canUndo, run: undoLast },
     save: {
@@ -143,5 +149,5 @@ export function useHomeCommands(
       },
     },
   });
-  return { commands, offerUndo };
+  return { commands, offerUndo, markAllDone: (list) => void markAllDone(list) };
 }

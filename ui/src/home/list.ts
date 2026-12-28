@@ -2,13 +2,14 @@ import { useMemo } from "react";
 import type { Card, ErrorCode, FeedInfo } from "../api";
 import type { Search } from "../search/useSearch";
 import type { Articles, View } from "./useArticles";
+import type { FeedsInFolders } from "./useUnread";
 
 export type Section = { id: "priority" | "everything_else" | "saved" | "results" | "list"; cards: Card[] };
 
 /** Why there is nothing to show. */
 export type Empty =
   | "no_feeds" | "offline" | "feeds_failing" | "no_articles" | "nothing_saved" | "no_query" | "no_results"
-  | "nothing_here" | "feed_failing";
+  | "nothing_here" | "feed_failing" | "folder_failing";
 
 /** The articles as a layout shows them. */
 export type ListData = Pick<
@@ -29,22 +30,27 @@ export type ListData = Pick<
 const failureOf = (view: View, feeds: FeedInfo[] | null) =>
   (typeof view === "object" && view.type === "feed" && feeds?.find(({ id }) => id === view.id)?.lastError) || null;
 
-function whyHomeIsEmpty(feeds: FeedInfo[] | null): Empty {
-  if (!feeds) return "no_articles";
-  if (feeds.length === 0) return "no_feeds";
-  if (feeds.every(({ lastError }) => lastError === "network")) return "offline";
-  if (feeds.every(({ lastError }) => lastError !== null)) return "feeds_failing";
-  return "no_articles";
+/** What keeps all of these feeds from bringing articles, if anything does. */
+function whyAllFail(feeds: FeedInfo[]): "offline" | "feeds_failing" | null {
+  if (feeds.length === 0 || feeds.some(({ lastError }) => lastError === null)) return null;
+  return feeds.every(({ lastError }) => lastError === "network") ? "offline" : "feeds_failing";
 }
 
-function whyEmpty(view: View, feeds: FeedInfo[] | null, query: string, failure: ErrorCode | null): Empty {
-  if (view === "home") return whyHomeIsEmpty(feeds);
+function whyEmpty(
+  view: View, feeds: FeedInfo[] | null, inFolders: FeedsInFolders | null, query: string, failure: ErrorCode | null,
+): Empty {
+  if (view === "home") return feeds?.length === 0 ? "no_feeds" : (feeds && whyAllFail(feeds)) ?? "no_articles";
   if (view === "saved") return "nothing_saved";
   if (view === "search") return query ? "no_results" : "no_query";
-  return failure ? "feed_failing" : "nothing_here";
+  if (view.type === "feed") return failure ? "feed_failing" : "nothing_here";
+  const inside = inFolders?.get(view.id);
+  const why = whyAllFail(feeds?.filter(({ id }) => inside?.has(id)) ?? []);
+  return why === "feeds_failing" ? "folder_failing" : (why ?? "nothing_here");
 }
 
-export function useListData(articles: Articles, search: Search, name: string | null): ListData {
+export function useListData(
+  articles: Articles, search: Search, name: string | null, inFolders: FeedsInFolders | null,
+): ListData {
   const {
     view, key, status, priority, rest, feeds, canShowMore, hasNext, more, loadMore, reload, isSearching, isIndexing,
   } = articles;
@@ -70,7 +76,7 @@ export function useListData(articles: Articles, search: Search, name: string | n
     view, key, status, canShowMore, hasNext, more, loadMore, reload,
     sections,
     name,
-    empty: isEmpty ? whyEmpty(view, feeds, query, failure) : null,
+    empty: isEmpty ? whyEmpty(view, feeds, inFolders, query, failure) : null,
     failure,
     priorityNote: feeds && !feeds.some(({ important }) => important) ? "no_important_feeds" : "caught_up",
     search: view === "search" ? { text, type, submit, isSearching, isIndexing } : null,

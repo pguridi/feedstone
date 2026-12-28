@@ -59,10 +59,6 @@
     "try_again": "Reintentar",
     "failed_again": "Volvió a fallar.",
     "empty": {
-      "no_feeds": {
-        "title": "Todavía no tienes fuentes",
-        "text": "Agrega un sitio que te guste leer y sus artículos aparecerán aquí."
-      },
       "offline": {
         "title": "Sin conexión",
         "text": "No se pudo llegar a tus fuentes. Revisa tu conexión a internet y vuelve a intentarlo."
@@ -81,12 +77,13 @@
       }
     },
     "nothing_here": "No queda nada por leer aquí. Los artículos nuevos aparecen en cuanto los haya.",
-    "add_feed": "Agregar una fuente",
+    "folder_failing": "No se pudo cargar ninguna de las fuentes de esta carpeta. Mira qué le pasa a cada una.",
     "see_feeds": "Ver tus fuentes",
     "marked_done": "Marcado como hecho",
     "all_done_one": "{{number}} artículo marcado como hecho",
     "all_done_other": "{{number}} artículos marcados como hechos",
     "all_done_many": "{{number}} de artículos marcados como hechos",
+    "all_done_none": "No quedaba nada por marcar como hecho",
     "not_stored": "No se pudo guardar el cambio. Vuelve a intentarlo.",
     "undo_lost": "Esto ya no se puede deshacer.",
     "refresh_failed": "No se pudo buscar artículos nuevos. Vuelve a intentarlo. Si sigue fallando, cierra feedstone y ábrelo de nuevo.",
@@ -256,10 +253,6 @@
       "cancel": "Cancelar",
       "save": "Guardar"
     },
-    "done_all_one": "{{count}} artículo marcado como hecho",
-    "done_all_many": "{{count}} de artículos marcados como hechos",
-    "done_all_other": "{{count}} artículos marcados como hechos",
-    "done_all_none": "No quedaba nada por marcar como hecho",
     "automatic": "{{every}}, automático",
     "every_minutes_one": "Cada {{value}} minuto",
     "every_minutes_many": "Cada {{value}} minutos",

@@ -6,11 +6,13 @@ import { type Change, type Changes, isUnread } from "./useArticles";
 /** The store is asked at most this often. */
 const GAP = 5000;
 
-/** An answer of the store, with what the user had changed when it was asked. */
-type Answer = { unread: Unread; inFolders: Map<string, Set<string>>; changes: Changes };
+/** The IDs of the feeds in each folder and in those inside it. */
+export type FeedsInFolders = ReadonlyMap<string, ReadonlySet<string>>;
 
-/** The feeds in each folder and in those inside it. */
-function feedsInFolders(nodes: TreeNode[]) {
+/** An answer of the store, with what the user had changed when it was asked. */
+type Answer = { unread: Unread; inFolders: FeedsInFolders; changes: Changes };
+
+function feedsInFolders(nodes: TreeNode[]): FeedsInFolders {
   const all = new Map<string, Set<string>>();
   const collect = (nodes: TreeNode[]): string[] =>
     nodes.flatMap((node) => {
@@ -46,8 +48,11 @@ function withChanges({ unread, inFolders, changes: before }: Answer, changes: Ch
   return { ...unread, feeds, folders };
 }
 
-/** Counts what is unread, for `UnreadContext`. Null until that is known: the counts matter less than the rest. */
-export function useUnreadCounts(changes: Changes): Unread | null {
+/**
+ * Counts what is unread, for `UnreadContext`, and tells which feeds are in a folder. Null until that
+ * is known: the counts matter less than the rest.
+ */
+export function useUnreadCounts(changes: Changes): { unread: Unread | null; inFolders: FeedsInFolders | null } {
   const api = useApi();
   const [answer, setAnswer] = useState<Answer | null>(null);
   const latest = useRef(changes);
@@ -106,7 +111,8 @@ export function useUnreadCounts(changes: Changes): Unread | null {
     if ([...changes].some(([id, change]) => shift(id, change, before) !== 0)) onChange.current();
   }, [changes]);
 
-  return useMemo(() => answer && withChanges(answer, changes), [answer, changes]);
+  const unread = useMemo(() => answer && withChanges(answer, changes), [answer, changes]);
+  return { unread, inFolders: answer?.inFolders ?? null };
 }
 
 export const UnreadContext = createContext<Unread | null>(null);

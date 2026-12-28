@@ -3,20 +3,19 @@ import { StarIcon, XIcon } from "lucide-react";
 import { memo, type MouseEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
-import type { FeedInfo } from "../api";
-import type { OfferUndo } from "../home/useUndo";
+import type { FeedInfo, ListId } from "../api";
 import { FeedDetails } from "./FeedDetails";
 import { FeedMenu } from "./FeedMenu";
 import { nameOf } from "./name";
 import type { FeedChange } from "./useFeeds";
 
 /** One feed, with what can be done to it. The functions must stay the same between renders. */
-export const FeedRow = memo(function FeedRow({ feed, unread, onChange, onRemove, offerUndo }: {
+export const FeedRow = memo(function FeedRow({ feed, unread, onChange, onRemove, onDoneAll }: {
   feed: FeedInfo;
   unread: number;
   onChange: (id: string, change: FeedChange) => void;
   onRemove: (event: MouseEvent<HTMLButtonElement>, feed: FeedInfo) => void;
-  offerUndo: OfferUndo;
+  onDoneAll: (list: ListId) => void;
 }) {
   const { t } = useTranslation();
   const { important } = feed;
@@ -40,7 +39,7 @@ export const FeedRow = memo(function FeedRow({ feed, unread, onChange, onRemove,
       >
         <StarIcon className={cn(important && "fill-primary text-primary")} />
       </Button>
-      <FeedMenu feed={feed} onChange={(change) => onChange(feed.id, change)} offerUndo={offerUndo} />
+      <FeedMenu feed={feed} onChange={(change) => onChange(feed.id, change)} onDoneAll={onDoneAll} />
       <Button
         variant="ghost" size="icon-sm" title={remove} aria-label={remove} data-remove
         className="text-muted-foreground" onClick={(event) => onRemove(event, feed)}

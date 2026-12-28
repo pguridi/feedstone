@@ -71,7 +71,8 @@ export function ArticleList(props: Pick<LayoutProps, "list" | "selection" | "com
           <Button size="sm" onClick={() => void list.reload()}>{t("home.try_again")}</Button>
         </Message>
       )}
-      {list.empty && <EmptyList list={list} reason={list.empty} commands={commands} />}
+      {/* Without feeds, `Main` shows how to get some. */}
+      {list.empty && list.empty !== "no_feeds" && <EmptyList list={list} reason={list.empty} commands={commands} />}
       {list.sections.length > 0 && <Rows key={list.key} {...props} />}
     </>
   );
@@ -86,14 +87,15 @@ export function ArticleList(props: Pick<LayoutProps, "list" | "selection" | "com
 
 function EmptyList({ list, reason, commands }: {
   list: ListData;
-  reason: NonNullable<ListData["empty"]>;
+  reason: Exclude<NonNullable<ListData["empty"]>, "no_feeds">;
   commands: Commands;
 }) {
   const { t } = useTranslation();
   if (reason === "nothing_here") return <Message title={list.name} text={t("home.nothing_here")} />;
-  if (reason === "feed_failing") {
+  if (reason === "feed_failing" || reason === "folder_failing") {
+    const text = reason === "folder_failing" ? "home.folder_failing" : `feeds.failing_errors.${toErrorCode(list.failure)}` as const;
     return (
-      <Message title={list.name} text={t(`feeds.failing_errors.${toErrorCode(list.failure)}`)}>
+      <Message title={list.name} text={t(text)}>
         <Button size="sm" onClick={commands.feeds.run}>{t("home.see_feeds")}</Button>
       </Message>
     );
@@ -104,9 +106,6 @@ function EmptyList({ list, reason, commands }: {
   }
   return (
     <Message title={t(`home.empty.${reason}.title`)} text={t(`home.empty.${reason}.text`, { key: shortcutLabel(commands.save.keys[0]!) })}>
-      {reason === "no_feeds" && (
-        <Button size="sm" onClick={commands.feeds.run}>{t("home.add_feed")}</Button>
-      )}
       {reason === "feeds_failing" && (
         <Button size="sm" onClick={commands.feeds.run}>{t("home.see_feeds")}</Button>
       )}

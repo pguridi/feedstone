@@ -1,6 +1,7 @@
 import { SearchIcon } from "lucide-react";
 import { type KeyboardEvent, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
+import { Input } from "@/components/ui/input";
 import type { ListData } from "../home/list";
 import type { Selection } from "../home/useSelection";
 
@@ -35,16 +36,11 @@ export function SearchField({ search, selection }: {
     <div role="search" className="shrink-0 px-5 pt-3.5">
       <div className="relative">
         <SearchIcon aria-hidden className="pointer-events-none absolute inset-y-0 start-2.5 my-auto size-4 text-muted-foreground" />
-        <input
+        <Input
           ref={field}
-          // Not "search": Escape would empty it.
-          type="text"
+          // Not of the type "search": Escape would empty it.
           role="searchbox"
           dir="auto"
-          autoComplete="off"
-          autoCapitalize="none"
-          autoCorrect="off"
-          spellCheck={false}
           aria-label={t("search.label")}
           placeholder={t("search.label")}
           value={text}
@@ -54,7 +50,7 @@ export function SearchField({ search, selection }: {
           }}
           onFocus={stayInField}
           onKeyDown={onKeyDown}
-          className="h-9 w-full rounded-md border bg-background ps-8.5 pe-3 placeholder:text-muted-foreground"
+          className="ps-8.5"
         />
       </div>
       {/* Always displayed, because screen readers can miss the text of a region that just appeared. */}

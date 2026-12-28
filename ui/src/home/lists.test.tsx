@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, test, vi } from "vitest";
-import type { Api, ListId, Page } from "../api";
+import type { Api, FeedInfo, ListId, Page } from "../api";
 import { createSampleApi } from "../api/sample";
 import i18n from "../i18n";
 import type { Sidebar } from "./Sidebar";
@@ -319,6 +319,40 @@ test("an empty list of a feed that fails says why", async () => {
   expect(screen.queryByText(/Nothing left/)).toBeNull();
   await user.click(screen.getByRole("button", { name: "See your feeds" }));
   expect(title()).toHaveTextContent("Feeds");
+});
+
+describe("an empty folder", () => {
+  const show = async (errors: Record<string, FeedInfo["lastError"]>, language = "en") => {
+    await i18n.changeLanguage(language);
+    const base = createSampleApi();
+    const feeds = async () => (await base.feeds()).map((feed) => ({ ...feed, lastError: errors[feed.id] ?? null }));
+    const shown = showMain({ articlesIn: async () => ({ items: [], next: null }), feeds }, "one_list", base);
+    await screen.findAllByRole("listitem");
+    await waitFor(() => expect(counts()).not.toBeNull());
+    openList("Databases");
+    return shown;
+  };
+
+  test.each([
+    ["en", "None of the feeds in this folder could be loaded."],
+    ["es", "No se pudo cargar ninguna de las fuentes de esta carpeta."],
+    ["pt", "Não foi possível carregar nenhuma das fontes desta pasta."],
+  ])("whose feeds all fail says so in %s, and leads to them", async (language, text) => {
+    const { user } = await show({ query: "server" }, language);
+    expect(await screen.findByText(new RegExp(text))).toBeVisible();
+    await user.click(screen.getByRole("button", { name: i18n.t("home.see_feeds") }));
+    expect(title()).toHaveTextContent(i18n.t("home.views.feeds"));
+  });
+
+  test("whose feeds cannot be reached says that there is no connection", async () => {
+    await show({ query: "network" });
+    expect(await screen.findByText("No connection")).toBeVisible();
+  });
+
+  test("with a feed that works has nothing left to read, whatever other folders do", async () => {
+    await show({ desk: "server", lowlevel: "server" });
+    expect(await screen.findByText(/Nothing left to read/)).toBeVisible();
+  });
 });
 
 test("a list that fails can be tried again", async () => {

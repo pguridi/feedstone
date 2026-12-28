@@ -1,21 +1,10 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { Api } from "../api";
-import { useApi } from "../api/context";
+import type { Progress } from "./useCheckProgress";
 
-/** The most feeds that waited since none did. It outlives the screen, so that coming back goes on counting. */
-const highest = new WeakMap<Api, number>();
-
-/**
- * How many new feeds were checked, such as after an import. `unchecked` is that of `Unread`: show
- * this only once it is known, because 0 means that all were.
- */
-export function CheckProgress({ unchecked }: { unchecked: number }) {
+/** How many new feeds were checked. Shows nothing once all were. */
+export function CheckProgress({ unchecked, total }: NonNullable<Progress>) {
   const { t, i18n } = useTranslation();
-  const api = useApi();
-  const total = unchecked && Math.max(unchecked, highest.get(api) ?? 0);
-  useEffect(() => void highest.set(api, total), [api, total]);
-
   const [hasCounted, setHasCounted] = useState(false);
   if (unchecked > 0 && !hasCounted) setHasCounted(true);
 

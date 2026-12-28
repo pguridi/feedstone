@@ -11,7 +11,11 @@ type State = { is: "idle" | "busy" } | { is: "done" | "failed"; text: string };
 const sentences = (...parts: (string | false)[]) => parts.filter(Boolean).join(" ");
 
 /** Brings feeds from a file, and writes them to one. The dialogs for the file are those of the system. */
-export function MoveFeeds({ hasFeeds }: { hasFeeds: boolean }) {
+export function MoveFeeds({ hasFeeds, onImported }: {
+  hasFeeds: boolean;
+  /** Tells what an import added, in the place of this, which goes away then. */
+  onImported?: (text: string) => void;
+}) {
   const { t } = useTranslation();
   const api = useApi();
   const id = useId();
@@ -41,7 +45,11 @@ export function MoveFeeds({ hasFeeds }: { hasFeeds: boolean }) {
     run(
       async () => {
         const report = await api.importFeeds();
-        return report && describe(report);
+        if (!report) return null;
+        const text = describe(report);
+        if (!onImported || report.added === 0) return text;
+        onImported(text);
+        return null;
       },
       (error) => {
         const code = toErrorCode(error);

@@ -7,12 +7,10 @@ import {
   DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuSub,
   DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import type { FeedInfo, Interval } from "../api";
-import type { OfferUndo } from "../home/useUndo";
+import type { FeedInfo, Interval, ListId } from "../api";
 import { intervals } from "../settings/interval";
 import { nameOf } from "./name";
 import { RenameFeed } from "./RenameFeed";
-import { useDoneAll } from "./useDoneAll";
 import type { FeedChange } from "./useFeeds";
 
 const AS_APP = "as_app";
@@ -20,20 +18,19 @@ const AS_APP = "as_app";
 type Props = {
   feed: FeedInfo;
   onChange: (change: FeedChange) => void;
-  offerUndo: OfferUndo;
+  onDoneAll: (list: ListId) => void;
   /** What can be done with its place in the folders. */
   folderItems?: ReactNode;
 };
 
 /** Apart from the menu, so that a list of closed ones does not make them. */
-function Items({ feed, onChange, offerUndo, folderItems, onRename }: Props & { onRename: () => void }) {
+function Items({ feed, onChange, onDoneAll, folderItems, onRename }: Props & { onRename: () => void }) {
   const { t } = useTranslation();
   const id = useId();
-  const markAllDone = useDoneAll(offerUndo);
   return (
     <>
       <DropdownMenuItem inset onSelect={onRename}>{t("feeds.menu.rename")}</DropdownMenuItem>
-      <DropdownMenuItem inset onSelect={() => void markAllDone({ type: "feed", id: feed.id })}>{t("feeds.menu.done_all")}</DropdownMenuItem>
+      <DropdownMenuItem inset onSelect={() => onDoneAll({ type: "feed", id: feed.id })}>{t("feeds.menu.done_all")}</DropdownMenuItem>
       {folderItems}
       <DropdownMenuSeparator />
       <DropdownMenuSub>

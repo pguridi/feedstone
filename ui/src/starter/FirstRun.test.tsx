@@ -97,10 +97,13 @@ test("a failure says so, and what was chosen stays", async () => {
 });
 
 test("topics that fail to load can be tried again, and the rest works meanwhile", async () => {
-  const starterTopics = vi.fn(createSampleApi().starterTopics).mockRejectedValueOnce("storage");
+  let isBroken = true;
+  const { starterTopics: topics } = createSampleApi();
+  const starterTopics: Api["starterTopics"] = async () => (isBroken ? Promise.reject("storage") : topics());
   const { user } = await showFirstRun({ starterTopics });
   expect(await screen.findByRole("alert")).toHaveTextContent(en.starter.load_failed);
   expect(field()).toBeEnabled();
+  isBroken = false;
   await user.click(screen.getByRole("button", { name: "Try again" }));
   expect(await box("Programming")).toBeVisible();
 });

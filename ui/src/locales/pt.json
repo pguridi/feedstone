@@ -59,10 +59,6 @@
     "try_again": "Tentar de novo",
     "failed_again": "Falhou de novo.",
     "empty": {
-      "no_feeds": {
-        "title": "Você ainda não tem fontes",
-        "text": "Adicione um site que você gosta de ler, e os artigos dele aparecem aqui."
-      },
       "offline": {
         "title": "Sem conexão",
         "text": "Não foi possível acessar suas fontes. Verifique sua conexão com a internet e tente de novo."
@@ -81,12 +77,13 @@
       }
     },
     "nothing_here": "Não há mais nada para ler aqui. Os artigos novos aparecem assim que houver.",
-    "add_feed": "Adicionar uma fonte",
+    "folder_failing": "Não foi possível carregar nenhuma das fontes desta pasta. Veja o que há de errado com cada uma.",
     "see_feeds": "Ver suas fontes",
     "marked_done": "Marcado como concluído",
     "all_done_one": "{{number}} artigo marcado como concluído",
     "all_done_other": "{{number}} artigos marcados como concluídos",
     "all_done_many": "{{number}} de artigos marcados como concluídos",
+    "all_done_none": "Não havia mais nada para marcar como concluído",
     "not_stored": "Não foi possível salvar a alteração. Tente de novo.",
     "undo_lost": "Isto não pode mais ser desfeito.",
     "refresh_failed": "Não foi possível buscar artigos novos. Tente de novo. Se continuar falhando, feche o feedstone e abra de novo.",
@@ -256,10 +253,6 @@
       "cancel": "Cancelar",
       "save": "Salvar"
     },
-    "done_all_one": "{{count}} artigo marcado como concluído",
-    "done_all_many": "{{count}} de artigos marcados como concluídos",
-    "done_all_other": "{{count}} artigos marcados como concluídos",
-    "done_all_none": "Não havia mais nada para marcar como concluído",
     "automatic": "{{every}}, automático",
     "every_minutes_one": "A cada {{value}} minuto",
     "every_minutes_many": "A cada {{value}} minutos",

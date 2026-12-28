@@ -1,6 +1,6 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, test, vi } from "vitest";
-import type { FeedInfo } from "../api";
+import type { Api, FeedInfo } from "../api";
 import { feed, later, setUpBrowser } from "../home/testing";
 import i18n from "../i18n";
 import en from "../locales/en.json";
@@ -103,8 +103,17 @@ describe("Mark all as done", () => {
   test("has nothing to undo when there was nothing", async () => {
     const { user } = await openMenu("Query Plan", { doneAll: async () => ({ at: "now", count: 0 }) });
     await user.click(item(menu.done_all));
-    expect(await screen.findByText(en.feeds.done_all_none)).toBeVisible();
+    expect(await screen.findByText(en.home.all_done_none)).toBeVisible();
     expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+  });
+
+  test("is the same in Home, and the number is written as in the language", async () => {
+    const doneAll = vi.fn<Api["doneAll"]>(async () => ({ at: "now", count: 1234 }));
+    const { user, api } = await openMenu("Query Plan", { doneAll, onArticlesChanged: () => () => {} });
+    const home = vi.spyOn(api, "home");
+    await user.click(item(menu.done_all));
+    expect(await screen.findByText("1,234 articles marked as done")).toBeVisible();
+    expect(home).toHaveBeenCalled();
   });
 
   test("says when it failed", async () => {

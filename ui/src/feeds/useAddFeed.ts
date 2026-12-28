@@ -22,9 +22,9 @@ const idle: State = { is: "idle" };
 
 /**
  * Adding a feed takes a while, so this lives above the Feeds screen, which people can leave
- * meanwhile. Then a message tells how it ended.
+ * meanwhile. Then a message tells how it ended. `onAdded` also runs for a feed that was there.
  */
-export function useAddFeed() {
+export function useAddFeed(onAdded: () => void) {
   const api = useApi();
   const { t } = useTranslation();
   const [text, setText] = useState("");
@@ -32,12 +32,15 @@ export function useAddFeed() {
   /** What the search for a name found. */
   const [podcasts, setPodcasts] = useState<Podcast[] | null>(null);
   const isShown = useRef(false);
+  /** Whether the form is still there after a feed was added. */
+  const staysShown = useRef(false);
   /** Only the search for the text in the field may show its results. */
   const newestSearch = useRef(0);
 
   /** For an effect of the form, from which the result can be read. */
-  const show = useCallback(() => {
+  const show = useCallback((stays: boolean) => {
     isShown.current = true;
+    staysShown.current = stays;
     return () => {
       isShown.current = false;
       // Good news is read once. A failure stays, with the address to correct.
@@ -77,7 +80,8 @@ export function useAddFeed() {
       const is = known?.some(({ id }) => id === feed.id) ? "already_added" : "added";
       setText("");
       setPodcasts(null);
-      if (isShown.current) {
+      onAdded();
+      if (isShown.current && staysShown.current) {
         setState({ is, feed });
       } else {
         setState(idle);
