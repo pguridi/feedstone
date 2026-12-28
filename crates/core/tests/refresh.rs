@@ -1508,12 +1508,7 @@ async fn new_articles_are_told_before_a_slow_feed_ends() {
 #[tokio::test(flavor = "multi_thread")]
 async fn waiting_takes_the_feeds_that_are_asked_and_keeps_others_from_starting() {
     let mut world = World::new();
-    let mut feeds = vec![];
-    for _ in 0..30 {
-        let server = world.held("", |_| vec![]).await;
-        world.follow(&server.feed);
-        feeds.push(server);
-    }
+    let feeds = follow_dead(&mut world, 30).await;
     let refresher = world.refresher(vec![]);
     let refresh = spawn(&refresher, Which::Due);
     until(|| world.waiting.now() == 6).await;

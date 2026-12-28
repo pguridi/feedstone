@@ -207,14 +207,13 @@ impl<'a> Asker<'a> {
         (answer, turn)
     }
 
-    /// Like `ask`, or `None` when the host wants a pause. It may have said so while this waited for its
-    /// turn.
+    /// Asks in this turn, or `None` when the host wants a pause. It may have said so while this waited
+    /// for the turn.
     async fn ask_unless_paused(
         &self,
-        source: &dyn Source,
+        turn: Turn<'a>,
         request: Request,
     ) -> Option<(Result<Response, FetchError>, Turn<'a>)> {
-        let turn = self.turn(source, &request.url).await;
         if self.pace.is_paused(&request.url, self.clicked) {
             return None;
         }
@@ -250,7 +249,8 @@ impl<'a> Asker<'a> {
         let start = Instant::now();
         let mut answers = Vec::new();
         for request in requests.into_iter().take(MAX_MORE) {
-            let Some((answer, _)) = self.ask_unless_paused(source, request).await else {
+            let turn = self.turn(source, &request.url).await;
+            let Some((answer, _)) = self.ask_unless_paused(turn, request).await else {
                 break;
             };
             match answer {

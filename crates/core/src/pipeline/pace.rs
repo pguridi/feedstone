@@ -19,9 +19,6 @@ use crate::sources::Source;
 const FOR_HOST: usize = 2;
 /// How many feeds of a refresh are asked and read at a time.
 const FOR_REFRESH: usize = 6;
-/// How many that come later go before a feed that may never answer. Those that work go first, but
-/// slow ones must not keep new ones out for good.
-const LATER: u64 = 250;
 
 /// Keeps requests from being too many for one host, or too close for one source. The app makes one,
 /// and everything that asks for feeds or pages shares it. Images take no turn: a page with many
@@ -90,8 +87,8 @@ struct Wanted {
     is_page: bool,
     /// Whether it needs one of the places of the refresh.
     in_refresh: bool,
-    /// Whether it may never answer: it did not the last time, or was never asked.
-    is_unsure: bool,
+    /// How many that come later may go first.
+    later: u64,
 }
 
 impl Wanted {
@@ -104,15 +101,23 @@ impl Wanted {
                 .filter(|(_, gap)| !gap.is_zero()),
             is_page: source.is_none(),
             in_refresh: false,
-            is_unsure: false,
+            later: 0,
+        }
+    }
+
+    fn in_refresh(url: &Url, source: &dyn Source, later: u64) -> Wanted {
+        Wanted {
+            in_refresh: true,
+            later,
+            ..Wanted::new(url, Some(source))
         }
     }
 }
 
 impl State {
     fn can_start(&self, wanted: &Wanted, now: Instant) -> bool {
-        self.hosts.get(&wanted.host).is_none_or(|n| *n < FOR_HOST)
-            && (!wanted.in_refresh || self.places < FOR_REFRESH)
+        (!wanted.in_refresh || self.places < FOR_REFRESH)
+            && self.hosts.get(&wanted.host).is_none_or(|n| *n < FOR_HOST)
             && match wanted.source.and_then(|(id, _)| self.sources.get(id)) {
                 None => true,
                 Some(Asked::Now) => false,
@@ -120,15 +125,12 @@ impl State {
             }
     }
 
-    /// The one to start next: a page before a feed, then the one that came first, see also `LATER`.
-    /// Those that wait for something else keep nobody from starting.
+    /// The one to start next: a page before a feed, then the one that came first, unless it lets
+    /// later ones go first. Those that wait for something else keep nobody from starting.
     fn first(&self, now: Instant) -> Option<u64> {
         let ready = self.waiting.iter();
         let ready = ready.filter(|(_, wanted)| self.can_start(wanted, now));
-        let first = ready.min_by_key(|(number, wanted)| {
-            let later = if wanted.is_unsure { LATER } else { 0 };
-            (!wanted.is_page, number + later)
-        });
+        let first = ready.min_by_key(|(number, wanted)| (!wanted.is_page, number + wanted.later));
         first.map(|(number, _)| *number)
     }
 
@@ -298,27 +300,19 @@ impl Pace {
     /// Also waits for one of the 6 places of a refresh. Whoever waits for a host or a source holds
     /// none of them.
     pub(super) async fn turn_in_refresh<'a>(&'a self, url: &Url, source: &dyn Source) -> Turn<'a> {
-        let wanted = Wanted {
-            in_refresh: true,
-            ..Wanted::new(url, Some(source))
-        };
+        let wanted = Wanted::in_refresh(url, source, 0);
         self.start(InQueue::enter(self, wanted)).await
     }
 
     /// Stands in line for `turn_in_refresh` from now on, for a task that has yet to begin: `start`
-    /// waits for the turn. `is_unsure` is whether the feed may never answer.
+    /// waits for the turn. `later` is how many that come later may go first.
     pub(super) fn line_up(
         self: &Arc<Self>,
         url: &Url,
         source: &dyn Source,
-        is_unsure: bool,
+        later: u64,
     ) -> InQueue<Arc<Pace>> {
-        let wanted = Wanted {
-            in_refresh: true,
-            is_unsure,
-            ..Wanted::new(url, Some(source))
-        };
-        InQueue::enter(self.clone(), wanted)
+        InQueue::enter(self.clone(), Wanted::in_refresh(url, source, later))
     }
 
     /// Waits for the turn of somebody who stands in line.
@@ -406,12 +400,12 @@ mod tests {
 
     /// Whatever the order in which the tasks begin.
     #[test]
-    fn feeds_that_may_never_answer_go_later_but_not_last() {
+    fn whoever_lets_later_ones_go_first_is_not_last() {
         let pace = Arc::new(Pace::new());
         let feed = |n: u64| format!("https://{n}.example/feed").parse().unwrap();
         let mut seen = Context::from_waker(Waker::noop());
         let full: Vec<_> = (0..6)
-            .map(|n| pace.line_up(&feed(n), &FeedSource, false))
+            .map(|n| pace.line_up(&feed(n), &FeedSource, 0))
             .map(
                 |place| match std::pin::pin!(pace.start(place)).poll(&mut seen) {
                     Poll::Ready(turn) => turn,
@@ -419,16 +413,16 @@ mod tests {
                 },
             )
             .collect();
-        let unsure = pace.line_up(&feed(6), &FeedSource, true);
-        let sure = (7..300).map(|n| pace.line_up(&feed(n), &FeedSource, false));
-        let mut sure: Vec<_> = sure.collect();
+        let patient = pace.line_up(&feed(6), &FeedSource, 250);
+        let later = (7..300).map(|n| pace.line_up(&feed(n), &FeedSource, 0));
+        let mut later: Vec<_> = later.collect();
         drop(full);
         let next = || pace.state().first(Instant::now());
-        for _ in 1..LATER {
-            assert_eq!(next(), Some(sure[0].number));
-            sure.remove(0);
+        for _ in 1..250 {
+            assert_eq!(next(), Some(later[0].number));
+            later.remove(0);
         }
-        assert_eq!(next(), Some(unsure.number));
+        assert_eq!(next(), Some(patient.number));
     }
 
     /// A link without `www.` leads to one with it. The next request goes to the first again.
