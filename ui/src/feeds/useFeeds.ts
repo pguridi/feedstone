@@ -37,8 +37,11 @@ function keepSame(old: FeedInfo[] | null, next: FeedInfo[]): FeedInfo[] {
 
 type Update = (feeds: FeedInfo[]) => FeedInfo[];
 
-/** The feeds, with the user's changes shown before they are stored. */
-export function useFeeds() {
+/**
+ * The feeds, with the user's changes shown before they are stored. Called once, in `Main`, for the
+ * whole window. `onStored` loads again what else shows them.
+ */
+export function useFeeds(onStored: () => void) {
   const api = useApi();
   const [stored, setStored] = useState<FeedInfo[] | null>(null);
   /** The changes on their way. They show over any list that arrives meanwhile. */
@@ -76,6 +79,7 @@ export function useFeeds() {
     try {
       await turn;
       setStored((all) => all && update(all));
+      onStored();
     } finally {
       setPending((all) => all.filter((other) => other !== update));
       void load();
@@ -94,5 +98,8 @@ export function useFeeds() {
         () => store(api, id, change),
       ),
     remove: (id: string) => run((all) => all.filter((feed) => feed.id !== id), () => api.removeFeed(id)),
+    restore: (id: string) => run((all) => all, () => api.restoreFeed(id)),
   };
 }
+
+export type Feeds = ReturnType<typeof useFeeds>;

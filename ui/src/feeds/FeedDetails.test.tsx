@@ -43,9 +43,9 @@ test("a new choice shows before the store has answered with its minutes", async 
 });
 
 test.each([
-  ["en", /^Every hour.*Paused until Thu,? 3:40\sPM, as the site asked$/],
-  ["es", /^Cada hora.*En pausa hasta el jue,? 15:40, como pidió el sitio$/],
-  ["pt", /^A cada hora.*Em pausa até qui\.?,? 15:40, como o site pediu$/],
+  ["en", /^Every hour.*Paused until Thursday(,| at)? 3:40\sPM, as the site asked$/],
+  ["es", /^Cada hora.*En pausa hasta el jueves,? 15:40, como pidió el sitio$/],
+  ["pt", /^A cada hora.*Em pausa até quinta-feira,? 15:40, como o site pediu$/],
 ] as const)("in %s, a paused feed says until when", async (language, text) => {
   await i18n.changeLanguage(language);
   // A Thursday, in the time zone of this computer.

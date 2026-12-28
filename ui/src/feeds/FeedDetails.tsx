@@ -1,4 +1,4 @@
-import { TriangleAlertIcon } from "lucide-react";
+import { LockIcon, TriangleAlertIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { FeedInfo } from "../api";
 import { toErrorCode } from "../api/errors";
@@ -16,7 +16,7 @@ function pauseEnd(until: string | null, language: string): string | null {
   if (Number.isNaN(time)) return null;
   let format = times.get(language);
   if (!format) {
-    format = new Intl.DateTimeFormat(language, { weekday: "short", hour: "numeric", minute: "2-digit" });
+    format = new Intl.DateTimeFormat(language, { weekday: "long", hour: "numeric", minute: "2-digit" });
     times.set(language, format);
   }
   return format.format(time);
@@ -34,6 +34,9 @@ export function FeedDetails({ feed }: { feed: FeedInfo }) {
       <p className="flex flex-wrap gap-x-2.5 text-xs text-muted-foreground">
         {domain && domain !== nameOf(feed, t) && <bdi className="max-w-full truncate">{domain}</bdi>}
         <bdi>{intervalText(interval ?? settings?.interval, checkedEvery, t, i18n.language)}</bdi>
+        {feed.private && (
+          <bdi className="flex items-center gap-1"><LockIcon aria-hidden className="size-3" />{t("feeds.menu.private")}</bdi>
+        )}
         {time && <bdi>{t("feeds.paused", { time })}</bdi>}
       </p>
       {lastError && (

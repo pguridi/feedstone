@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, test, vi } from "vitest";
-import type { FeedInfo } from "../api";
+import type { FeedInfo, Unread } from "../api";
 import { errorCodes as codes } from "../api/errors";
 import { createSampleApi } from "../api/sample";
 import { feed, goFeeds, goHome, goSaved, later, rows, setUpBrowser, showMain } from "../home/testing";
@@ -463,4 +463,46 @@ test("a change to one feed does not render the others again", async () => {
   const asked = texts.mock.calls.map(([, data]) => (data as { title?: string }).title);
   expect(asked).toContain("Desk Software");
   expect(asked).not.toContain("Query Plan");
+});
+
+test("a private feed says so in its row", async () => {
+  await showFeeds({ feeds: async () => [feed({ title: "Mine", private: true }), feed({ id: "g", title: "Open" })] });
+  expect((await screen.findByText("Mine")).closest("li")).toHaveTextContent("Private feed");
+  expect(screen.getByText("Open").closest("li")).not.toHaveTextContent("Private feed");
+});
+
+test("the number of unread articles is written as in the language", async () => {
+  await showFeeds({
+    feeds: async () => [feed({ title: "Busy" })],
+    unread: async () => ({ feeds: { f: 12345 }, folders: {}, unchecked: 0 }),
+  });
+  expect(await screen.findByText("12,345 unread")).toBeVisible();
+});
+
+test("the progress of checks waits until the counts are known", async () => {
+  const unread = later<Unread>();
+  await showFeeds({ unread: () => unread.promise });
+  await screen.findByText("Query Plan");
+  expect(screen.queryByText(/checked/)).toBeNull();
+  await act(async () => unread.resolve({ feeds: {}, folders: {}, unchecked: 3 }));
+  expect(screen.getByText("0 of 3 feeds checked")).toBeVisible();
+});
+
+describe("when the store announces nothing by itself", () => {
+  test("Home no longer has the articles of a removed feed, and has them again after the undo", async () => {
+    const onlyThere = "A visual guide to B-tree page splits";
+    const { user } = await showFeeds({}, "one_list", createSampleApi(undefined, { isSilent: true }));
+    await user.click(await screen.findByRole("button", { name: "Remove Query Plan" }));
+    await user.click(goHome());
+    await waitFor(() => expect(rows().length).toBeGreaterThan(0));
+    await waitFor(() => expect(screen.queryByText(onlyThere)).toBeNull());
+    await user.keyboard("z");
+    expect(await screen.findByText(onlyThere)).toBeVisible();
+  });
+
+  test("an import shows the new feeds", async () => {
+    const { user } = await showFeeds({}, "one_list", createSampleApi(undefined, { isSilent: true }));
+    await user.click(screen.getByRole("button", { name: en.feeds.move.import }));
+    expect(await screen.findByText("Imported One")).toBeVisible();
+  });
 });

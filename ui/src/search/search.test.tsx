@@ -303,3 +303,75 @@ test("a search does not ask for the feeds, which it has no use for", async () =>
   expect(rows().length).toBeGreaterThan(0);
   expect(feeds).not.toHaveBeenCalled();
 });
+
+describe.each(["one_list", "three_panes"])("with results from before, in %s", (layout) => {
+  test.each([
+    ["the key", "/"],
+    ["the menu of commands", `${openMenu}search{Enter}`],
+  ])("%s gives the focus to the field, and typing changes no article", async (_, keys) => {
+    const base = createSampleApi(manyArticles(3));
+    const [setDone, setSaved] = [vi.fn(base.setDone), vi.fn(base.setSaved)];
+    const { user } = await showSearch({ setDone, setSaved }, layout, base);
+    await searchFor("article");
+    await user.keyboard(`${openMenu}home{Enter}`);
+    await waitFor(() => expect(screen.queryByRole("searchbox")).toBeNull());
+    await user.keyboard(keys);
+    await waitFor(() => expect(field()).toHaveFocus());
+    await user.keyboard("sew");
+    expect(field()).toHaveValue("sew");
+    expect(setDone).not.toHaveBeenCalled();
+    expect(setSaved).not.toHaveBeenCalled();
+  });
+});
+
+test("Enter twice in a slow search does not open a result of the one before", async () => {
+  const answer = later<SearchPage>();
+  const openArticle = vi.fn(createSampleApi().openArticle);
+  const { user } = await showSearch({
+    openArticle, search: async (query) => (query === "new" ? answer.promise : found([card("old")])),
+  });
+  await searchFor("old");
+  // At once, so that the results of before are still there.
+  fireEvent.change(field(), { target: { value: "new" } });
+  await user.keyboard("{Enter}{Enter}");
+  expect(openArticle).not.toHaveBeenCalled();
+  expect(field()).toHaveFocus();
+  await act(async () => answer.resolve(found([card("new")])));
+  expect(selectedRow()).toHaveTextContent("Title new");
+  expect(selectedRow()).toHaveFocus();
+});
+
+test("Enter without results stays in the field", async () => {
+  const { user } = await showSearch({ search: async () => found([]) });
+  await user.keyboard("zzzz{Enter}");
+  expect(await screen.findByText(/No articles found/)).toBeVisible();
+  expect(field()).toHaveFocus();
+});
+
+test.each([
+  ["en", 1, "1 article found"], ["en", 3, "3 articles found"],
+  ["es", 3, "3 artículos encontrados"], ["pt", 3, "3 artigos encontrados"],
+])("a screen reader hears in %s that there are %s results", async (language, count, text) => {
+  await i18n.changeLanguage(language);
+  await showSearch({ search: async () => found(manyCards(count)) });
+  await searchFor("a");
+  expect(within(screen.getByRole("search")).getByRole("status")).toHaveTextContent(text);
+});
+
+test("a screen reader hears that there are more results than were loaded", async () => {
+  await showSearch({ search: async () => found(manyCards(100), { next: "next" }) });
+  await searchFor("a");
+  expect(within(screen.getByRole("search")).getByRole("status")).toHaveTextContent("Many articles found");
+});
+
+test("Escape in the field beside an open article closes the article", async () => {
+  const { user } = await showSearch({}, "three_panes", createSampleApi(manyArticles(3)));
+  await searchFor("article");
+  await user.keyboard("{Enter}{Enter}");
+  await openReader();
+  await user.click(field());
+  await user.keyboard("{Escape}");
+  expect(opened()).toBeNull();
+  expect(field()).toHaveFocus();
+  expect(field()).toHaveValue("article");
+});

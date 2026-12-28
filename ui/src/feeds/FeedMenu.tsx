@@ -8,6 +8,7 @@ import {
   DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { FeedInfo, Interval, ListId } from "../api";
+import { useSettings } from "../settings/context";
 import { intervals } from "../settings/interval";
 import { nameOf } from "./name";
 import { RenameFeed } from "./RenameFeed";
@@ -25,8 +26,10 @@ type Props = {
 
 /** Apart from the menu, so that a list of closed ones does not make them. */
 function Items({ feed, onChange, onDoneAll, folderItems, onRename }: Props & { onRename: () => void }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const { settings } = useSettings();
   const id = useId();
+  const ofApp = settings && t(`settings.interval.${settings.interval}`);
   return (
     <>
       <DropdownMenuItem inset onSelect={onRename}>{t("feeds.menu.rename")}</DropdownMenuItem>
@@ -41,7 +44,12 @@ function Items({ feed, onChange, onDoneAll, folderItems, onRename }: Props & { o
               value={feed.interval ?? AS_APP}
               onValueChange={(value) => onChange({ interval: value === AS_APP ? null : (value as Interval) })}
             >
-              <DropdownMenuRadioItem value={AS_APP}>{t("feeds.menu.as_app")}</DropdownMenuRadioItem>
+              <DropdownMenuRadioItem value={AS_APP}>
+                {ofApp
+                  // It stands inside a sentence there.
+                  ? t("feeds.menu.as_app_now", { every: ofApp.charAt(0).toLocaleLowerCase(i18n.language) + ofApp.slice(1) })
+                  : t("feeds.menu.as_app")}
+              </DropdownMenuRadioItem>
               {intervals.map((interval) => (
                 <DropdownMenuRadioItem key={interval} value={interval}>
                   {t(`settings.interval.${interval}`)}

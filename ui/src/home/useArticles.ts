@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Api, Card, FeedInfo, Home, ListId, Page } from "../api";
+import type { Api, Card, Home, ListId, Page } from "../api";
 import { useApi } from "../api/context";
 
 export type View = "home" | "saved" | "search" | ListId;
@@ -20,8 +20,10 @@ type State = {
   /** What is no longer there. Opening it again makes another source, which may be there. */
   gone: Source | null;
   more: "idle" | "loading" | "failed";
+  /** Whether `lists` is known to be wrong. It goes when it cannot be loaded again. */
+  isStale: boolean;
 };
-const empty: State = { lists: null, key: null, failed: null, gone: null, more: "idle" };
+const empty: State = { lists: null, key: null, failed: null, gone: null, more: "idle", isStale: false };
 const nothing: Loaded = { priority: [], rest: [], next: null, canShowMore: false };
 
 /** What the user did to an article, with the article as it was before. It wins over a list that was requested before. */
@@ -77,7 +79,6 @@ export function useArticles(view: View, query: string) {
   const source = useMemo(() => sourceOf(api, view, asked), [api, view, asked]);
   const { slot } = source;
   const [states, setStates] = useState<Record<Slot, State>>({ home: empty, saved: empty, search: empty, list: empty });
-  const [feeds, setFeeds] = useState<FeedInfo[] | null>(null);
   const [changes, setChanges] = useState<Changes>(new Map());
   const writes = useRef(new Map<string, Writes>());
   /** Only the newest request for a list may replace it. A page belongs to the list of its number. */
@@ -98,11 +99,8 @@ export function useArticles(view: View, query: string) {
       const request = ++newest.current[of];
       // Asked each time, because a page can still arrive meanwhile.
       const wanted = () => (shown.current[of]?.key === key ? shown.current[of].count : 0);
-      // Only these two say something about the feeds.
-      const usesFeeds = of === "home" || of === "list";
       try {
-        const [start, nextFeeds] = await Promise.all([first, usesFeeds && api.feeds().catch(() => null)]);
-        let lists = start;
+        let lists = await first;
         while (request === newest.current[of] && lists.next && lists.rest.length < wanted()) {
           lists = append(lists, await page(lists.next));
         }
@@ -110,7 +108,6 @@ export function useArticles(view: View, query: string) {
         // A page that was asked for meanwhile belongs to the list that goes now.
         newest.current[of]++;
         shown.current[of] = { key, count: lists.rest.length };
-        if (nextFeeds !== false) setFeeds(nextFeeds);
         patch(of, { ...empty, lists, key });
       } catch (error) {
         if (request !== newest.current[of]) return;
@@ -120,14 +117,18 @@ export function useArticles(view: View, query: string) {
         throw error;
       }
     },
-    [api, patch],
+    [patch],
   );
 
   const load = useCallback(async () => {
     const from = visible.current;
     await replace(from, from.page(null)).catch((error: unknown) => {
       const isGone = from.slot === "list" && error === "not_found";
-      patch(from.slot, isGone ? { gone: from } : { failed: from.key });
+      if (isGone) return patch(from.slot, { gone: from });
+      setStates((all) => {
+        const { isStale, ...state } = all[from.slot];
+        return { ...all, [from.slot]: { ...(isStale ? empty : { ...state, isStale }), failed: from.key } };
+      });
     });
   }, [patch, replace]);
 
@@ -218,13 +219,17 @@ export function useArticles(view: View, query: string) {
     status: lists ? ("ready" as const) : hasFailed ? ("failed" as const) : ("loading" as const),
     priority,
     rest,
-    /** Null when they could not be loaded. */
-    feeds,
     canShowMore: lists?.canShowMore ?? false,
     hasNext: Boolean(lists?.next),
     more,
     loadMore,
-    reload: () => {
+    /** Never rejects. After `isStale`, no list stays as it is, not even when this fails. */
+    reload: ({ isStale = false }: { isStale?: boolean } = {}) => {
+      if (isStale) {
+        setStates(({ home, saved, search, list }) => ({
+          home: { ...home, isStale }, saved: { ...saved, isStale }, search: { ...search, isStale }, list: { ...list, isStale },
+        }));
+      }
       patch(visible.current.slot, { failed: null });
       return load();
     },

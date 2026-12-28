@@ -1,9 +1,12 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, test, vi } from "vitest";
+import { App } from "../App";
 import type { Api } from "../api";
+import { ApiContext } from "../api/context";
 import { createSampleApi } from "../api/sample";
 import { field, showFeeds } from "../feeds/testing";
-import { setUpBrowser, withoutFeeds } from "../home/testing";
+import { goSearch, later, setUpBrowser, withoutFeeds } from "../home/testing";
 import i18n from "../i18n";
 import en from "../locales/en.json";
 import es from "../locales/es.json";
@@ -120,4 +123,40 @@ test("the first feed that is added by its address takes the place of the topics"
   await waitFor(() => expect(screen.queryByText(en.starter.title)).toBeNull());
   expect(screen.getByText("new.example was added.")).toBeVisible();
   expect(field()).toHaveFocus();
+});
+
+describe("a slow Start", () => {
+  async function leave() {
+    const answer = later<number>();
+    const { user } = await showFirstRun({ addStarter: () => answer.promise });
+    await user.click(await box("Español"));
+    await user.click(await box("Programming"));
+    await user.click(start());
+    await user.click(goSearch());
+    return { answer, user };
+  }
+
+  test("leaves people where they went, and says that it is done", async () => {
+    const { answer, user } = await leave();
+    await act(async () => answer.resolve(2));
+    expect(await screen.findByText(/2 feeds were added/)).toBeVisible();
+    await user.keyboard("rust");
+    expect(screen.getByRole("searchbox")).toHaveValue("rust");
+  });
+
+  test("says that it failed", async () => {
+    const { answer } = await leave();
+    await act(async () => answer.reject("storage"));
+    expect(await screen.findByText(en.starter.failed)).toBeVisible();
+    expect(screen.getByRole("searchbox")).toBeVisible();
+  });
+});
+
+test("Start stores the languages that somebody reads", async () => {
+  const api = await withoutFeeds();
+  render(<ApiContext value={api}><App /></ApiContext>);
+  await userEvent.click(await box("Português (Brasil)"));
+  await userEvent.click(await box("Programming"));
+  await userEvent.click(start());
+  await waitFor(async () => expect((await api.settings()).reading).toEqual(["en", "pt"]));
 });

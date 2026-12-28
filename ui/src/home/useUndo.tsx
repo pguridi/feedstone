@@ -28,6 +28,10 @@ export function useUndo() {
     clear();
     message.current = toast.error(text);
   };
+  const tell = (text: string) => {
+    clear();
+    message.current = toast(text);
+  };
   const forget = (key: unknown) => setFinished((all) => all.filter((other) => other.key !== key));
   const remember = (action: Undoable) =>
     setFinished((all) => [...all.filter(({ key }) => key !== action.key), action]);
@@ -67,5 +71,7 @@ export function useUndo() {
     undoLast: () => void run(finished.at(-1)!),
     /** Shows that something failed, in the place of the last message. */
     fail,
+    /** Says something that needs no undo, in the same place. */
+    tell,
   };
 }

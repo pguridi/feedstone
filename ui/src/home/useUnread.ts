@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { TreeNode, Unread } from "../api";
 import { useApi } from "../api/context";
 import { type Change, type Changes, isUnread } from "./useArticles";
@@ -10,9 +10,9 @@ const GAP = 5000;
 export type FeedsInFolders = ReadonlyMap<string, ReadonlySet<string>>;
 
 /** An answer of the store, with what the user had changed when it was asked. */
-type Answer = { unread: Unread; inFolders: FeedsInFolders; changes: Changes };
+type Answer = { unread: Unread; changes: Changes };
 
-function feedsInFolders(nodes: TreeNode[]): FeedsInFolders {
+export function feedsInFolders(nodes: TreeNode[]): FeedsInFolders {
   const all = new Map<string, Set<string>>();
   const collect = (nodes: TreeNode[]): string[] =>
     nodes.flatMap((node) => {
@@ -30,7 +30,7 @@ const shift = (id: string, change: Change, before: Changes) =>
   Number(isUnread(change)) - Number(isUnread(before.get(id) ?? { card: change.card }));
 
 /** The counts of the store, with what the user has changed since then. */
-function withChanges({ unread, inFolders, changes: before }: Answer, changes: Changes): Unread {
+function withChanges({ unread, changes: before }: Answer, changes: Changes, inFolders: FeedsInFolders | null): Unread {
   const feeds = { ...unread.feeds };
   const folders = { ...unread.folders };
   const add = (counts: Record<string, number>, id: string, by: number) => {
@@ -41,7 +41,7 @@ function withChanges({ unread, inFolders, changes: before }: Answer, changes: Ch
     if (by === 0) continue;
     for (const feed of change.card.feeds) add(feeds, feed, by);
     // A folder counts an article once, also when several of its feeds have it.
-    for (const [folder, inside] of inFolders) {
+    for (const [folder, inside] of inFolders ?? []) {
       if (change.card.feeds.some((feed) => inside.has(feed))) add(folders, folder, by);
     }
   }
@@ -49,14 +49,15 @@ function withChanges({ unread, inFolders, changes: before }: Answer, changes: Ch
 }
 
 /**
- * Counts what is unread, for `UnreadContext`, and tells which feeds are in a folder. Null until that
- * is known: the counts matter less than the rest.
+ * Counts what is unread, for `UnreadContext`. Null until that is known: the counts matter less than
+ * the rest. `reload` asks at once, for a change of many articles.
  */
-export function useUnreadCounts(changes: Changes): { unread: Unread | null; inFolders: FeedsInFolders | null } {
+export function useUnreadCounts(changes: Changes, inFolders: FeedsInFolders | null) {
   const api = useApi();
   const [answer, setAnswer] = useState<Answer | null>(null);
   const latest = useRef(changes);
   const onChange = useRef(() => {});
+  const askNow = useRef(() => {});
 
   useEffect(() => {
     let asked = 0;
@@ -70,9 +71,9 @@ export function useUnreadCounts(changes: Changes): { unread: Unread | null; inFo
       const request = ++newest;
       const changes = latest.current;
       asked = Date.now();
-      Promise.all([api.unread(), api.folders()]).then(
-        ([unread, tree]) => {
-          if (request === newest) setAnswer({ unread, inFolders: feedsInFolders(tree), changes });
+      api.unread().then(
+        (unread) => {
+          if (request === newest) setAnswer({ unread, changes });
         },
         // The last counts stay.
         () => {},
@@ -91,6 +92,7 @@ export function useUnreadCounts(changes: Changes): { unread: Unread | null; inFo
     const stop = api.onArticlesChanged(() => {
       if (timer === undefined) askIn(Math.max(0, asked + GAP - Date.now()));
     });
+    askNow.current = ask;
     onChange.current = () => {
       // Later, because the change is still on its way to the store.
       if (timer === undefined) askIn(GAP);
@@ -100,6 +102,7 @@ export function useUnreadCounts(changes: Changes): { unread: Unread | null; inFo
       newest = -1;
       clearTimeout(timer);
       onChange.current = () => {};
+      askNow.current = () => {};
       stop();
     };
   }, [api]);
@@ -111,8 +114,8 @@ export function useUnreadCounts(changes: Changes): { unread: Unread | null; inFo
     if ([...changes].some(([id, change]) => shift(id, change, before) !== 0)) onChange.current();
   }, [changes]);
 
-  const unread = useMemo(() => answer && withChanges(answer, changes), [answer, changes]);
-  return { unread, inFolders: answer?.inFolders ?? null };
+  const unread = useMemo(() => answer && withChanges(answer, changes, inFolders), [answer, changes, inFolders]);
+  return { unread, reload: useCallback(() => askNow.current(), []) };
 }
 
 export const UnreadContext = createContext<Unread | null>(null);

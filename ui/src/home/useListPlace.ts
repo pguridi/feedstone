@@ -120,7 +120,8 @@ export function useListPlace({ rows, current, selection, scroller, virtual, head
     const focused = document.activeElement;
     const isOnOldRow = focused !== row && list.contains(focused) && focused!.closest("li") !== null;
     // The row that had the focus is gone or no longer the current one, or nothing had it yet.
-    if (!isReading && (focused === document.body || isOnOldRow)) wantsFocus.current = true;
+    // Not while the search field waits for it: its text would become commands.
+    if (!isReading && focus.on !== "field" && (focused === document.body || isOnOldRow)) wantsFocus.current = true;
     if (!wantsFocus.current || !row) return;
     wantsFocus.current = false;
     row.focus({ preventScroll: true });

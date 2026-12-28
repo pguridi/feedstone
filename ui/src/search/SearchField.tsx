@@ -5,15 +5,18 @@ import { Input } from "@/components/ui/input";
 import type { ListData } from "../home/list";
 import type { Selection } from "../home/useSelection";
 
-/** The field above the results. Enter and Down go to them, and Escape comes back from there. */
+/**
+ * The field above the results. Enter and Down go to them, as
+ * soon as they are there, and Escape comes back.
+ */
 export function SearchField({ search, selection }: {
   search: NonNullable<ListData["search"]>;
   selection: Selection;
 }) {
   const { t } = useTranslation();
   const field = useRef<HTMLInputElement>(null);
-  const { text, type, submit, isSearching, isIndexing } = search;
-  const { focus, stayInField, close } = selection;
+  const { text, type, submit, isSearching, isIndexing, hasNext, found } = search;
+  const { focus, openId, stayInField, close } = selection;
 
   useEffect(() => {
     // Someone who clicked into it has chosen a place in the text.
@@ -22,14 +25,28 @@ export function SearchField({ search, selection }: {
     field.current!.select();
   }, [focus]);
 
+  /** Whether to go to the results once they are there. Until then the list has older ones. */
+  const isWaiting = useRef(false);
+  useEffect(() => {
+    if (!isWaiting.current || found === null) return;
+    isWaiting.current = false;
+    if (found > 0) close();
+  });
+
   const onKeyDown = (event: KeyboardEvent) => {
     // 229: in WebKit, the Enter that ends a composition comes after it.
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === "Escape" && openId !== null) {
+      // The article beside it goes, and the text stays.
+      event.preventDefault();
+      return close("field");
+    }
     if (event.key !== "Enter" && event.key !== "ArrowDown") return;
     event.preventDefault();
     if (!text.trim()) return;
     submit();
-    close();
+    if (found) close();
+    else isWaiting.current = found === null;
   };
 
   return (
@@ -45,10 +62,14 @@ export function SearchField({ search, selection }: {
           placeholder={t("search.label")}
           value={text}
           onChange={(event) => {
+            isWaiting.current = false;
             stayInField();
             type(event.target.value);
           }}
           onFocus={stayInField}
+          onBlur={() => {
+            isWaiting.current = false;
+          }}
           onKeyDown={onKeyDown}
           className="ps-8.5"
         />
@@ -59,6 +80,10 @@ export function SearchField({ search, selection }: {
           <span className="animate-in delay-300 fill-mode-both fade-in-0">{t("search.searching")}</span>
         ) : (
           isIndexing && t("search.indexing")
+        )}
+        {/* Who sees the results needs no number. Without any, the list says so. */}
+        {found !== null && found > 0 && (
+          <span className="sr-only"> {hasNext ? t("search.found_many_more") : t("search.found", { count: found })}</span>
         )}
       </p>
     </div>

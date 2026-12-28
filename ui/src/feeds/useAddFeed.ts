@@ -1,9 +1,10 @@
-import { useCallback, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import type { ErrorCode, FeedInfo, Podcast } from "../api";
 import { useApi } from "../api/context";
 import { toErrorCode } from "../api/errors";
+import { useShown } from "../home/useShown";
 import { domainOf, readTyped } from "./address";
 import { shortName } from "./name";
 
@@ -22,8 +23,7 @@ const idle: State = { is: "idle" };
 
 /**
  * Adding a feed takes a while, so this lives above the Feeds screen, which people can leave
- * meanwhile. Then a message tells how it ended. `onAdded` makes a form go
- * away that is only there until a feed was added.
+ * meanwhile. Then a message tells how it ended. `onAdded` loads again what a new feed changes.
  */
 export function useAddFeed(onAdded: () => void) {
   const api = useApi();
@@ -32,20 +32,12 @@ export function useAddFeed(onAdded: () => void) {
   const [state, setState] = useState<State>(idle);
   /** What the search for a name found. */
   const [podcasts, setPodcasts] = useState<Podcast[] | null>(null);
-  /** Whether the form is shown, and is still there after a feed was added. */
-  const form = useRef<"stays" | "leaves" | null>(null);
   /** Only the search for the text in the field may show its results. */
   const newestSearch = useRef(0);
 
-  /** For an effect of the form, from which the result can be read. */
-  const show = useCallback((how: "stays" | "leaves") => {
-    form.current = how;
-    return () => {
-      form.current = null;
-      // Good news is read once. A failure stays, with the address to correct.
-      setState((now) => (now.is === "added" || now.is === "already_added" ? idle : now));
-    };
-  }, []);
+  // Good news is read once. A failure stays, with the address to correct.
+  const { show, shown } = useShown(() =>
+    setState((now) => (now.is === "added" || now.is === "already_added" ? idle : now)));
 
   function type(next: string) {
     newestSearch.current++;
@@ -79,8 +71,8 @@ export function useAddFeed(onAdded: () => void) {
       const is = known?.some(({ id }) => id === feed.id) ? "already_added" : "added";
       setText("");
       setPodcasts(null);
-      if (form.current === "leaves") onAdded();
-      if (form.current === "stays") {
+      onAdded();
+      if (shown() === "stays") {
         setState({ is, feed });
       } else {
         setState(idle);
@@ -90,7 +82,7 @@ export function useAddFeed(onAdded: () => void) {
       const reason = toErrorCode(error);
       const failure = reason === "blocked_address" ? blocked : { reason };
       setState({ is: "failed", ...failure });
-      if (form.current === null) {
+      if (shown() === null) {
         // Only the domain: the rest of an address can hold a secret.
         toast.error(t("feeds.not_added", { site: domainOf(link) }), { description: messageOf(failure) });
       }

@@ -100,7 +100,7 @@ describe("podcasts", () => {
     },
   );
 
-  test.each(["99% Invisible", "1619", "AC/DC, the story", "Café", "Dr. Death", "بودكاست"])("%j is a name", async (text) => {
+  test.each(["99% Invisible", "1619", "Dr. House", "What If? The podcast", "24/7 Wall St", "C# Radio", "AC/DC, the story", "Café", "Dr. Death", "بودكاست"])("%j is a name", async (text) => {
     const findPodcasts = vi.fn(async () => []);
     const { user } = await showFeeds({ findPodcasts });
     await user.type(field(), `${text}{Enter}`);

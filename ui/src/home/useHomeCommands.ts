@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
 import type { Card, ListId } from "../api";
 import { useApi } from "../api/context";
 import { type Commands, makeCommands } from "../commands/commands";
@@ -26,11 +25,13 @@ export function useHomeCommands(
   selection: Selection,
   screen: Screen | OpenList,
   setScreen: (screen: Screen) => void,
+  /** Loads again everything that a change of many articles shows in. Never rejects. */
+  reload: (options?: { isStale: boolean }) => Promise<unknown>,
 ): { commands: Commands; offerUndo: OfferUndo; markAllDone: (list: ListId) => Promise<void> } {
   const api = useApi();
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const updates = useUpdates();
-  const { offerUndo, canUndo, undoLast, fail } = useUndo();
+  const { offerUndo, canUndo, undoLast, fail, tell } = useUndo();
   const [refreshing, setRefreshing] = useState(false);
   /** The lists that are being marked as done. */
   const [marking, setMarking] = useState<string[]>([]);
@@ -68,10 +69,9 @@ export function useHomeCommands(
     setMarking((all) => [...all, key]);
     try {
       const { at, count } = await api.doneAll(list);
-      if (count === 0) return void toast(t("home.all_done_none"));
-      const number = new Intl.NumberFormat(i18n.language).format(count);
-      offerUndo(t("home.all_done", { count, number }), () => api.undoDoneAll(at).then(articles.reload));
-      await articles.reload();
+      if (count === 0) tell(t("home.all_done_none"));
+      else offerUndo(t("home.all_done", { count }), () => api.undoDoneAll(at).then(() => reload({ isStale: true })));
+      await reload({ isStale: true });
     } catch {
       fail(t("home.not_stored"));
     } finally {
@@ -83,7 +83,7 @@ export function useHomeCommands(
     setRefreshing(true);
     try {
       await api.refresh();
-      await articles.reload();
+      await reload();
     } catch {
       fail(t("home.refresh_failed"));
     } finally {

@@ -142,3 +142,12 @@ test("a discussion without a name has that of its site", async () => {
   showReader({ sources: [source("", { discussion: talk, points: 2 })] });
   expect(await screen.findByRole("link", { name: "talk.example, 2 points" })).toBeVisible();
 });
+
+test.each([
+  ["en", 1234, "1,234 points"], ["en", null, "Discussion"], ["es", 1, "1 punto"], ["es", null, "Conversación"], ["pt", null, "Discussão"],
+])("in %s, one source is not named twice: %s points", async (language, points, name) => {
+  await i18n.changeLanguage(language);
+  showReader({ sources: [source("The site", { discussion: talk, points })] });
+  expect(await screen.findByRole("link", { name })).toBeVisible();
+  expect(screen.getAllByText("The site")).toHaveLength(1);
+});

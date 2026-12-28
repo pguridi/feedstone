@@ -95,7 +95,7 @@ export function AddFeed({ feeds, adding, field, isLeaving = false }: {
               const { title, author } = podcast;
               return (
                 // Two shows can have the same address.
-                <li key={position} className="flex items-center gap-3 rounded-[7px] py-2 ps-3 pe-1.5 hover:bg-foreground/4">
+                <li key={position} className="flex items-center gap-3 rounded-[7px] px-3 py-2 hover:bg-foreground/4">
                   <div dir="auto" className="min-w-0 flex-1 text-start">
                     <p title={title} className="truncate text-[13.5px] font-medium">{title}</p>
                     <p className="truncate text-xs text-muted-foreground">{author}</p>

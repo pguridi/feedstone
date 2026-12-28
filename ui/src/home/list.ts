@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import type { Card, ErrorCode, FeedInfo } from "../api";
+import type { Feeds } from "../feeds/useFeeds";
 import type { Search } from "../search/useSearch";
 import type { Articles, View } from "./useArticles";
 import type { FeedsInFolders } from "./useUnread";
@@ -24,7 +25,10 @@ export type ListData = Pick<
   /** What Priority says when it has no articles. */
   priorityNote: "no_important_feeds" | "caught_up";
   /** The field above the results. Null for the other lists. */
-  search: (Pick<Search, "text" | "type" | "submit"> & Pick<Articles, "isSearching" | "isIndexing">) | null;
+  search: (Pick<Search, "text" | "type" | "submit"> & Pick<Articles, "isSearching" | "isIndexing" | "hasNext"> & {
+    /** How many articles are there for what is typed. Null until that is known. */
+    found: number | null;
+  }) | null;
 };
 
 const failureOf = (view: View, feeds: FeedInfo[] | null) =>
@@ -50,11 +54,18 @@ function whyEmpty(
 }
 
 export function useListData(
-  articles: Articles, search: Search, name: string | null, inFolders: FeedsInFolders | null,
+  articles: Articles,
+  search: Search,
+  name: string | null,
+  { feeds, failed: haveFeedsFailed }: Pick<Feeds, "feeds" | "failed">,
+  inFolders: FeedsInFolders | null,
 ): ListData {
   const {
-    view, key, status, priority, rest, feeds, canShowMore, hasNext, more, loadMore, reload, isSearching, isIndexing,
+    view, key, priority, rest, canShowMore, hasNext, more, loadMore, reload, isSearching, isIndexing,
   } = articles;
+  // The feeds tell why a list is empty, and what to say above it.
+  const needsFeeds = view === "home" || typeof view === "object";
+  const status = needsFeeds && articles.status === "ready" && !feeds && !haveFeedsFailed ? "loading" : articles.status;
   const isEmpty = status === "ready" && priority.length + rest.length === 0 && !hasNext && !canShowMore;
   const isShown = status === "ready" && !isEmpty;
   // Stays the same while only the selection moves, so that a list does not lay out every row again.
@@ -80,6 +91,11 @@ export function useListData(
     empty: isEmpty ? whyEmpty(view, feeds, inFolders, query, failure) : null,
     failure,
     priorityNote: feeds && !feeds.some(({ important }) => important) ? "no_important_feeds" : "caught_up",
-    search: view === "search" ? { text, type, submit, isSearching, isIndexing } : null,
+    search: view === "search"
+      ? {
+          text, type, submit, isSearching, isIndexing, hasNext,
+          found: status === "ready" && query && !isSearching && text.trim() === query ? rest.length : null,
+        }
+      : null,
   };
 }

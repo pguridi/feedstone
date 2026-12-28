@@ -66,6 +66,6 @@ test("an import without a new feed says so in its place", async () => {
   const { user } = await showStart({ importFeeds });
   await user.click(screen.getByRole("button", { name: en.feeds.move.import }));
   await waitFor(() =>
-    expect(screen.getByRole("group", { name: en.feeds.move.title })).toHaveTextContent("No feed was added."));
+    expect(screen.getByRole("group", { name: en.feeds.move.import_title })).toHaveTextContent("No feed was added."));
   expect(topics()).toBeVisible();
 });

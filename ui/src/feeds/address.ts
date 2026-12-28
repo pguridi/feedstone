@@ -5,8 +5,19 @@ const SCHEME = /^[a-z][a-z\d+.-]*:\/\//i;
 /** Without `https://`: a dot or colon before the first slash, one word with a slash, or this computer. */
 const ADDRESS = /^[^/]*[.:]|^[^/\s]\S*\/\S*$|^localhost$/i;
 const EMAIL = /^[^/?#]*@/;
-/** A scheme, an email address, a path or a domain with a path, somewhere in a text that is no address. */
-const LIKE_ADDRESS = /^[a-z][a-z\d+.-]*:\S|\S@\S|^\/|\w\.\w+[/?:]/i;
+/** What a text can have that is no address, but may be one with a mistake. */
+const LIKE_ADDRESS = [
+  // A scheme, an email address, or this computer.
+  /^[a-z][a-z\d+.-]*:\S/i, /\S@\S/, /^localhost\b/i,
+  // The start of a path, or a path with two parts.
+  /(^|\s)\/\S/, /\/\//, /\S\/\S*\//,
+  // `?name` or `name=value`.
+  /\?\S/, /=/,
+  // A domain with something of an address behind it, also after a space.
+  /[\p{L}\p{N}]\.[\p{L}\p{N}].*[/?#:]/u, /\.[\p{L}\p{N}]+[/?#:]/u,
+  // An IP address, or a word that looks like a key.
+  /\d+\.\d+\.\d+\.\d+/, /(?=[\w-]*\d)[\w-]{20,}/,
+];
 
 /**
  * People leave out `https://`, and some sites write `feed:` in its place or before it. A name is
@@ -21,7 +32,7 @@ export function readTyped(text: string): Typed {
       ? `https://${address}`
       : null;
   if (link !== null && domainOf(link) !== null) return { is: "link", link };
-  return typed === "" || LIKE_ADDRESS.test(typed) ? { is: "invalid" } : { is: "name", name: typed };
+  return typed === "" || LIKE_ADDRESS.some((pattern) => pattern.test(typed)) ? { is: "invalid" } : { is: "name", name: typed };
 }
 
 /** The real domain of a site, or null when it is not a web address. */

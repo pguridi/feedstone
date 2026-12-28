@@ -1,7 +1,7 @@
 import { act, screen, waitFor } from "@testing-library/react";
 import { describe, expect, test, vi } from "vitest";
 import type { ImportReport } from "../api";
-import { later, setUpBrowser } from "../home/testing";
+import { goFeeds, goHome, later, setUpBrowser, withoutFeeds } from "../home/testing";
 import i18n from "../i18n";
 import en from "../locales/en.json";
 import { feedRow, showFeeds } from "./testing";
@@ -109,4 +109,47 @@ test("only one dialog opens at a time", async () => {
   await act(async () => answer.resolve(null));
   await user.click(button(move.export));
   expect(exportFeeds).toHaveBeenCalledOnce();
+});
+
+describe("an import that ends on another screen", () => {
+  async function leave() {
+    const answer = later<ImportReport | null>();
+    const importFeeds = vi.fn(() => answer.promise);
+    const { user } = await showFeeds({ importFeeds });
+    await user.click(button(move.import));
+    await user.click(goHome());
+    return { answer, importFeeds, user };
+  }
+
+  test("says in a message what it added", async () => {
+    const { answer } = await leave();
+    await act(async () => answer.resolve({ added: 2, present: 0, skipped: 1 }));
+    expect(await screen.findByText(/2 feeds were added. 1 was left out/)).toBeVisible();
+  });
+
+  test("says in a message why it failed", async () => {
+    const { answer } = await leave();
+    await act(async () => answer.reject("not_opml"));
+    expect(await screen.findByText(en.feeds.adding_errors.not_opml)).toBeVisible();
+  });
+
+  test("cannot be started twice", async () => {
+    const { user, importFeeds } = await leave();
+    await user.click(goFeeds());
+    await user.click(button(move.import));
+    expect(importFeeds).toHaveBeenCalledOnce();
+  });
+});
+
+test("without feeds there is only an import, and its words say so", async () => {
+  await showFeeds({}, "one_list", await withoutFeeds());
+  const part = await screen.findByRole("group", { name: "Import" });
+  expect(part).not.toHaveTextContent(/export|take them/i);
+});
+
+test("numbers are written as in the language", async () => {
+  await i18n.changeLanguage("pt");
+  const { user } = await showFeeds({ importFeeds: async () => ({ added: 12345, present: 0, skipped: 0 }) });
+  await user.click(button(i18n.t("feeds.move.import")));
+  expect(await screen.findByText(/12\.345 fontes/)).toBeVisible();
 });

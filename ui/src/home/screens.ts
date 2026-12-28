@@ -3,7 +3,7 @@ import type { View } from "./useArticles";
 
 export type Screen = "home" | "saved" | "search" | "feeds" | "settings";
 
-/** The list of a folder or a feed, with the name that it had when it was opened. */
+/** The list of a folder or a feed, with the name that it had when it was opened: it can be renamed since. */
 export type OpenList = { list: ListId; name: string };
 
 /** The screens in the order of the sidebar, with the text key of their name. */

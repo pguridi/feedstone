@@ -90,3 +90,21 @@ test("a failed check for new articles gives a message", async () => {
   await user.keyboard("r");
   expect(await screen.findByText(/could not check for new articles/i)).toBeVisible();
 });
+
+test("Escape gives the focus back to what had it", async () => {
+  const { api, user } = showMain();
+  await ready(api);
+  await user.keyboard("j");
+  const row = document.activeElement;
+  await user.keyboard(openMenu);
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(row).toHaveFocus());
+  await user.keyboard("/");
+  await user.keyboard(`rust${openMenu}`);
+  await screen.findByRole("dialog");
+  await user.keyboard("{Escape}");
+  const field = await screen.findByRole("searchbox");
+  await waitFor(() => expect(field).toHaveFocus());
+  await user.keyboard(" safe");
+  expect(field).toHaveValue("rust safe");
+});

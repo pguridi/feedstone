@@ -367,15 +367,13 @@ test("a list that fails can be tried again", async () => {
 
 test("a long or hostile name of a list is ordinary text on one line", async () => {
   const name = "<img src=x onerror=alert(1)>".repeat(20);
-  lists.push([name, { type: "folder", id: "code" }]);
-  showMain();
+  showMain({ folders: async () => [{ type: "folder", id: "code", name, children: [] }] });
   await screen.findAllByRole("listitem");
-  openList(name);
+  openList("Programming");
   const heading = await screen.findByRole("heading", { level: 2, name });
   expect(heading).toHaveClass("truncate");
   expect(heading).toHaveAttribute("dir", "auto");
   expect(document.querySelector("img")).toBeNull();
-  lists.pop();
 });
 
 // The counts. The tree has the folder "Programming" with Query Plan, and "Databases" with it too.
@@ -491,4 +489,79 @@ test("the counts of the Feeds screen are the same ones", async () => {
   expect(await screen.findByText("2 unread")).toBeVisible();
   expect(unread).toHaveBeenCalledOnce();
   await user.click(goSaved());
+});
+
+test("a folder counts an article of two of its feeds once", async () => {
+  const { user } = showMain({
+    setDone: async () => {}, folders: async () => [
+      { type: "folder", id: "both", name: "Both", children: [
+        { type: "feed", id: "1", feedId: "a" },
+        { type: "folder", id: "inner", name: "Inner", children: [{ type: "feed", id: "2", feedId: "b" }] },
+      ] },
+    ],
+    unread: async () => ({ feeds: { a: 3, b: 3 }, folders: { both: 5, inner: 3 }, unchecked: 0 }),
+    home: async () => home({ rest: [card("x", { feeds: ["a", "b"] })] }),
+  });
+  await screen.findAllByRole("listitem");
+  await waitFor(() => expect(counts()).not.toBeNull());
+  await user.keyboard("e");
+  expect(counts()).toMatchObject({ feeds: { a: 2, b: 2 }, folders: { both: 4, inner: 2 } });
+});
+
+test("Mark all as done closes the open article", async () => {
+  const { user } = showMain({}, "three_panes");
+  await screen.findAllByRole("listitem");
+  openList("Databases");
+  await screen.findByRole("heading", { level: 2, name: "Databases" });
+  await user.keyboard("{Enter}");
+  await openReader();
+  await runCommand(user, "mark all");
+  await waitFor(() => expect(opened()).toBeNull());
+});
+
+describe("when the store announces nothing by itself", () => {
+  test("Mark all as done and its undo show in the list and in the counts", async () => {
+    const base = createSampleApi(undefined, { isSilent: true });
+    const { user } = showMain({}, "one_list", base);
+    await screen.findAllByRole("listitem");
+    openList("Databases");
+    await screen.findByRole("heading", { level: 2, name: "Databases" });
+    const before = rows().length;
+    const unread = counts().folders.databases!;
+    expect(unread).toBeGreaterThan(0);
+    await runCommand(user, "mark all");
+    await waitFor(() => expect(rows()).toHaveLength(0));
+    await waitFor(() => expect(counts().folders.databases).toBe(0), { timeout: 2000 });
+    await user.keyboard("z");
+    await waitFor(() => expect(rows()).toHaveLength(before));
+    await waitFor(() => expect(counts().folders.databases).toBe(unread), { timeout: 2000 });
+  });
+});
+
+test("articles that were marked do not stay when the list cannot be loaded again", async () => {
+  const base = createSampleApi(undefined, { isSilent: true });
+  const articlesIn = vi.fn(base.articlesIn);
+  const { user } = showMain({ articlesIn }, "one_list", base);
+  await screen.findAllByRole("listitem");
+  openList("Databases");
+  await screen.findByRole("heading", { level: 2, name: "Databases" });
+  articlesIn.mockRejectedValueOnce("storage");
+  await runCommand(user, "mark all");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Your articles could not be loaded");
+  expect(rows()).toHaveLength(0);
+  await user.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByText(/Nothing left to read/)).toBeVisible();
+});
+
+test("an open list has the new name after its folder or feed was renamed", async () => {
+  const { api } = showMain();
+  await screen.findAllByRole("listitem");
+  openList("Databases");
+  await waitFor(() => expect(title()).toHaveTextContent("Databases"));
+  await act(() => api.renameFolder("databases", "Storage"));
+  await waitFor(() => expect(title()).toHaveTextContent("Storage"));
+  openList("Query Plan");
+  await waitFor(() => expect(title()).toHaveTextContent("Query Plan"));
+  await act(() => api.renameFeed("query", "Plans"));
+  await waitFor(() => expect(title()).toHaveTextContent("Plans"));
 });

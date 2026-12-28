@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
 import { LoadFailed } from "@/components/LoadFailed";
 import { Button } from "@/components/ui/button";
 import type { ReadingLanguage, StarterTopic } from "../api";
@@ -8,6 +7,7 @@ import { useApi } from "../api/context";
 import { type Language, languageIds } from "../i18n";
 import en from "../locales/en.json";
 import { useSettings } from "../settings/context";
+import type { Starting } from "./useStart";
 
 type TopicId = keyof typeof en.starter.topics;
 type Topic = StarterTopic & { id: TopicId };
@@ -43,7 +43,7 @@ function Choice({ name, text, checked, disabled, onChange }: {
 }
 
 /** Offers topics to somebody without feeds, and adds the bundled feeds of those that they choose. */
-export function FirstRun({ onStarted }: { onStarted: () => void }) {
+export function FirstRun({ starting }: { starting: Starting }) {
   const { t, i18n } = useTranslation();
   const api = useApi();
   const { settings, change } = useSettings();
@@ -51,7 +51,9 @@ export function FirstRun({ onStarted }: { onStarted: () => void }) {
   const [chosen, setChosen] = useState<TopicId[]>([]);
   /** Null until the user changes them. */
   const [ownLanguages, setOwnLanguages] = useState<ReadingLanguage[] | null>(null);
-  const [state, setState] = useState<"idle" | "adding" | "failed">("idle");
+  const { state, show } = starting;
+  // There are feeds then, so this goes away.
+  useEffect(() => show("leaves"), [show]);
 
   const load = useCallback(
     () =>
@@ -70,18 +72,9 @@ export function FirstRun({ onStarted }: { onStarted: () => void }) {
   const wanted = known.filter((topic) => chosen.includes(topic.id) && countOf(topic) > 0);
 
   async function start() {
-    if (state === "adding") return;
-    setState("adding");
     // In the order of the screen, not in that of the clicks.
     const inOrder = languageIds.filter((language) => languages.includes(language));
-    try {
-      const count = await api.addStarter(wanted.map(({ id }) => id), inOrder);
-      change({ reading: inOrder });
-      toast.success(t("starter.started", { count }));
-      onStarted();
-    } catch {
-      setState("failed");
-    }
+    if (await starting.start(wanted.map(({ id }) => id), inOrder)) change({ reading: inOrder });
   }
 
   return (

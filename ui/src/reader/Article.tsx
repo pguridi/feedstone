@@ -82,7 +82,7 @@ const Header = memo(function Header({ article, titleId }: { article: ArticleView
             <OwnWords as="bdi">{t("reader.readingTime", { minutes: Math.ceil(wordCount / WORDS_PER_MINUTE) })}</OwnWords>
           )}
         </Facts>
-        <Sources sources={sources} />
+        <Sources sources={sources} site={site} />
         {tags.length > 0 && (
           <ul className="mt-2 flex flex-wrap gap-1.5 text-xs">
             {tags.map((tag, i) => (
@@ -102,7 +102,7 @@ const Header = memo(function Header({ article, titleId }: { article: ArticleView
 });
 
 /** Who has the article, and where people talk about it. Nothing when that is only the site above. */
-function Sources({ sources }: { sources: ArticleSource[] }) {
+function Sources({ sources, site }: { sources: ArticleSource[]; site: string }) {
   const { t } = useTranslation();
   const shown = sources
     .map((source, position) => {
@@ -111,11 +111,13 @@ function Sources({ sources }: { sources: ArticleSource[] }) {
     })
     .filter(({ name }) => name);
   if (shown.length < 2 && !shown[0]?.address) return null;
+  /** The site above is the only source, so its name is there already. */
+  const isNamed = shown.length === 1 && shown[0]!.name === site;
   return (
     <OwnWords>
       <ul aria-label={t("reader.sources")} className={cn("flex flex-wrap gap-x-1.5", dotted)}>
         {shown.map(({ position, ...shown }) => (
-          <li key={position}><Source position={position} {...shown} /></li>
+          <li key={position}><Source position={position} isNamed={isNamed} {...shown} /></li>
         ))}
       </ul>
     </OwnWords>
@@ -123,20 +125,22 @@ function Sources({ sources }: { sources: ArticleSource[] }) {
 }
 
 /** The address is null when the discussion cannot be opened. */
-function Source({ source: { discussion, points }, position, address, name }: {
+function Source({ source: { discussion, points }, position, address, name, isNamed }: {
   source: ArticleSource;
   position: number;
   address: string | null;
   name: string | null;
+  isNamed: boolean;
 }) {
-  const { i18n } = useTranslation();
+  const { t } = useTranslation();
   const { openDiscussion } = useArticle();
   const components = { source: <bdi>{name}</bdi> };
-  const text = points !== null ? (
+  const text = isNamed ? (
+    points !== null ? t("reader.points_only", { count: points }) : t("reader.discussion_only")
+  ) : points !== null ? (
     <Trans
       i18nKey="reader.points"
       count={points}
-      values={{ points: new Intl.NumberFormat(i18n.language).format(points) }}
       components={components}
     />
   ) : address ? (

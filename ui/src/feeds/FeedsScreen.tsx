@@ -1,44 +1,41 @@
 import { StarIcon } from "lucide-react";
-import { type MouseEvent, useEffect, useMemo, useRef } from "react";
+import { type MouseEvent, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { LoadFailed } from "@/components/LoadFailed";
 import { ScreenBody } from "@/components/ScreenBody";
 import type { FeedInfo, ListId } from "../api";
-import { useApi } from "../api/context";
 import { useStable } from "../home/useStable";
 import type { OfferUndo } from "../home/useUndo";
 import { useUnread } from "../home/useUnread";
 import { FirstRun } from "../starter/FirstRun";
+import type { Starting } from "../starter/useStart";
 import { AddFeed } from "./AddFeed";
 import { CheckProgress } from "./CheckProgress";
 import { FeedRow } from "./FeedRow";
 import { MoveFeeds } from "./MoveFeeds";
 import { nameOf, shortName } from "./name";
 import type { AddingFeed } from "./useAddFeed";
-import { type FeedChange, useFeeds } from "./useFeeds";
+import type { FeedChange, Feeds } from "./useFeeds";
+import type { MovingFeeds } from "./useMoveFeeds";
 
 /** Adds feeds, shows how each one does, and changes or removes them. */
-export function FeedsScreen({ adding, checkTotal, offerUndo, onDoneAll, onStarted }: {
+export function FeedsScreen({
+  feeds: { feeds, failed, load, change, remove, restore }, adding, moving, starting, checkTotal, offerUndo, onDoneAll,
+}: {
+  feeds: Feeds;
   adding: AddingFeed;
+  moving: MovingFeeds;
+  starting: Starting;
   /** The number that `CheckProgress` counts to. */
   checkTotal: number;
   offerUndo: OfferUndo;
   /** It must stay the same between renders. */
   onDoneAll: (list: ListId) => void;
-  /** The first feeds were chosen, and their articles are on their way. */
-  onStarted: () => void;
 }) {
   const { t, i18n } = useTranslation();
-  const api = useApi();
-  const { feeds, failed, load, change, remove } = useFeeds();
   const unread = useUnread();
   const field = useRef<HTMLInputElement>(null);
-
-  const hasAdded = adding.state.is === "added";
-  useEffect(() => {
-    if (hasAdded) void load();
-  }, [hasAdded, load]);
 
   const sorted = useMemo(() => {
     const { compare } = new Intl.Collator(i18n.language);
@@ -53,7 +50,7 @@ export function FeedsScreen({ adding, checkTotal, offerUndo, onDoneAll, onStarte
     const next = row?.nextElementSibling ?? row?.previousElementSibling;
     (next?.querySelector<HTMLElement>("[data-remove]") ?? field.current)?.focus();
     const removal = remove(feed.id);
-    const undo = () => removal.then(() => api.restoreFeed(feed.id)).then(load);
+    const undo = () => removal.then(() => restore(feed.id));
     removal.catch(offerUndo(t("feeds.removed", { title: shortName(feed, t) }), undo));
   });
 
@@ -63,7 +60,7 @@ export function FeedsScreen({ adding, checkTotal, offerUndo, onDoneAll, onStarte
       {failed && <LoadFailed text={t("feeds.load_failed")} onRetry={load} />}
       {!failed && !sorted && <p role="status" className="text-muted-foreground">{t("feeds.loading")}</p>}
       {unread && <CheckProgress unchecked={unread.unchecked} total={checkTotal} />}
-      {sorted?.length === 0 && <FirstRun onStarted={onStarted} />}
+      {sorted?.length === 0 && <FirstRun starting={starting} />}
       {sorted && sorted.length > 0 && (
         <section aria-labelledby="your-feeds">
           <h2 id="your-feeds" className="text-[15px] font-semibold">{t("feeds.yours")}</h2>
@@ -85,7 +82,7 @@ export function FeedsScreen({ adding, checkTotal, offerUndo, onDoneAll, onStarte
           </ul>
         </section>
       )}
-      <MoveFeeds hasFeeds={Boolean(sorted?.length)} />
+      <MoveFeeds moving={moving} hasFeeds={Boolean(sorted?.length)} />
     </ScreenBody>
   );
 }

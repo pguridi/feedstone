@@ -73,8 +73,13 @@ function describe(blocks: Block[]) {
  * independent one.
  *
  * To see a failure, add a feed whose address starts with its code: `https://too-large.example/`.
+ *
+ * With `isSilent`, only `refresh` announces a change. Then a screen that forgets to load again what
+ * it changed itself shows the old state.
  */
-export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api {
+export function createSampleApi(
+  articles: SampleArticle[] = sampleArticles, { isSilent = false }: { isSilent?: boolean } = {},
+): Api {
   const feeds = sampleFeeds.map((feed) => ({ ...feed }));
   const removed = new Set<string>();
   const items = articles
@@ -150,7 +155,10 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
     checkedEvery: minutes[feed.interval ?? settings.interval],
   });
   const present = () => feeds.filter((feed) => !removed.has(feed.id));
-  const announce = () => listeners.forEach((listener) => listener());
+  const tellAll = () => listeners.forEach((listener) => listener());
+  const announce = () => {
+    if (!isSilent) tellAll();
+  };
 
   async function change<T extends { id: string }>(list: T[], id: string, values: Partial<T>) {
     const found = list.find((entry) => entry.id === id);
@@ -327,7 +335,7 @@ export function createSampleApi(articles: SampleArticle[] = sampleArticles): Api
       doneTogether.delete(at);
       announce();
     },
-    refresh: async () => announce(),
+    refresh: async () => tellAll(),
     settings: async () => structuredClone(settings),
     saveSettings: async (next) => {
       const { reader } = next;

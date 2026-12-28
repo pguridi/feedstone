@@ -1,6 +1,10 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, test, vi } from "vitest";
+import { App } from "../App";
 import type { Api, FeedInfo } from "../api";
+import { ApiContext } from "../api/context";
+import { createSampleApi } from "../api/sample";
 import { feed, later, setUpBrowser } from "../home/testing";
 import i18n from "../i18n";
 import en from "../locales/en.json";
@@ -127,6 +131,18 @@ describe("Mark all as done", () => {
     expect(doneAll.mock.calls.map(([list]) => list.id)).toEqual(["query", "desk"]);
   });
 
+  test("takes the place of an older message, also when there was nothing", async () => {
+    const doneAll = vi.fn<Api["doneAll"]>(async () => ({ at: "now", count: 0 })).mockRejectedValueOnce("storage");
+    const { user } = await openMenu("Query Plan", { doneAll });
+    await user.click(item(en.commands.names.done_all));
+    expect(await screen.findByText(en.home.not_stored)).toBeVisible();
+    await user.click(await options("Query Plan"));
+    await user.click(item(en.commands.names.done_all));
+    expect(await screen.findByText(en.home.all_done_none)).toBeVisible();
+    // It would go away by itself after some seconds.
+    await waitFor(() => expect(screen.queryByText(en.home.not_stored)).toBeNull(), { timeout: 1000 });
+  });
+
   test("says when it failed", async () => {
     const { user } = await openMenu("Query Plan", { doneAll: () => Promise.reject("storage") });
     await user.click(item(en.commands.names.done_all));
@@ -223,4 +239,14 @@ test.each(languages)("in %s, every action has its text", async (language, texts)
   for (const name of [texts.feeds.menu.full_page, texts.feeds.menu.private]) expect(check(name)).toBeVisible();
   await user.click(item(texts.feeds.menu.interval));
   expect(await screen.findByRole("menuitemradio", { name: texts.settings.interval.h12 })).toBeVisible();
+});
+
+test("the interval of the app is named beside its choice", async () => {
+  const base = createSampleApi();
+  await base.saveSettings({ ...(await base.settings()), interval: "h3", language: "en" });
+  render(<ApiContext value={base}><App /></ApiContext>);
+  await userEvent.click(await screen.findByRole("button", { name: "Feeds" }));
+  await userEvent.click(await options("Query Plan"));
+  await userEvent.click(item("How often to check"));
+  expect(await screen.findByRole("menuitemradio", { name: "As in the app (every 3 hours)" })).toBeVisible();
 });
