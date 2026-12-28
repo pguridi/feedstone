@@ -2333,6 +2333,62 @@ async fn a_failure_counts_when_every_healthy_feed_wants_a_pause() {
     }
 }
 
+/// The feeds that failed were all asked, so they cannot be probes, but they tell enough together.
+#[tokio::test(flavor = "multi_thread")]
+async fn being_offline_is_no_failure_while_another_feed_wants_a_pause() {
+    for by_host in [None, Some(true), Some(false)] {
+        let mut world = World::new();
+        let mut feeds = vec![];
+        for _ in 0..3 {
+            let feed = world.server(|_| broken()).await;
+            feeds.push(world.follow_working(&feed));
+        }
+        if let Some(by_host) = by_host {
+            let host = world.server(|_| busy()).await;
+            let id = world.follow_working(&host.join("/healthy").unwrap());
+            plan(&world, id, 20);
+            if by_host {
+                for feed in &feeds {
+                    plan(&world, *feed, 30);
+                }
+                world.follow_working(&host);
+                run(&world.refresher(vec![]), Which::Due).await;
+            } else {
+                change(&world.t, id, |state| {
+                    state.paused_until = Some(Timestamp::now() + minutes(60));
+                });
+            }
+        }
+        // The last ones are due alone, a while after the others failed.
+        for due in [&feeds[..], &feeds, &feeds[..1], &feeds[1..2], &feeds] {
+            for feed in due {
+                plan(&world, *feed, -1);
+            }
+            run(&world.refresher(vec![]), Which::Due).await;
+            for feed in due {
+                let seen = (world.state(*feed).failures, due_in(&world.t, *feed));
+                assert_eq!(seen, (0, 5), "{by_host:?}, {} due", due.len());
+            }
+        }
+    }
+}
+
+/// Several feeds on one host fail together when only that host is down.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dead_host_with_several_feeds_counts_when_every_healthy_feed_wants_a_pause() {
+    let mut world = World::new();
+    let host = world.server(|_| busy()).await;
+    let paused = world.follow_working(&host);
+    plan(&world, paused, 20);
+    change(&world.t, paused, |state| {
+        state.paused_until = Some(Timestamp::now() + minutes(60));
+    });
+    let dead = world.server(|_| broken()).await;
+    let feeds = ["/one", "/two"].map(|path| world.follow_working(&dead.join(path).unwrap()));
+    run(&world.refresher(vec![]), Which::Due).await;
+    assert_eq!(feeds.map(|feed| world.state(feed).failures), [1, 1]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_source_is_asked_for_no_more_after_a_pause() {
     for which in [Which::Due, Which::All] {

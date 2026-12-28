@@ -1,6 +1,6 @@
 //! Fetching a feed again, and when.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -243,7 +243,7 @@ impl Refresher {
                     }
                 } else {
                     // Otherwise a dead feed would be asked every 5 minutes until a pause ends.
-                    is_online = true;
+                    is_online = !blocking(|| self.failed_together(&unreached))?;
                 }
             }
             blocking(|| {
@@ -362,6 +362,23 @@ impl Refresher {
             .filter(|(feed, state)| self.is_free(feed, state, now, None));
         let probes: Vec<_> = free.take(PROBES).map(|(feed, _)| feed.id).collect();
         Ok((worked.is_empty() || !probes.is_empty()).then_some(probes))
+    }
+
+    /// Whether feeds on several hosts that had worked cannot be reached now: rather this computer is
+    /// offline than all of them. `unreached` are those of this refresh. The failures of others were
+    /// taken back a few minutes ago, for the same reason.
+    fn failed_together(&self, unreached: &HashMap<Uuid, Instant>) -> Result<bool, StoreError> {
+        let failed = self.states()?.filter(|(feed, state)| {
+            let is_new = unreached.contains_key(&feed.id);
+            let before = FetchState {
+                failures: state.failures.saturating_sub(u32::from(is_new)),
+                ..state.clone()
+            };
+            let error = before.last_error;
+            has_worked(&before) && matches!(error, Some(FeedError::Network | FeedError::Timeout))
+        });
+        let hosts: HashSet<_> = failed.map(|(feed, _)| Host::of(&feed.url)).collect();
+        Ok(hosts.len() > 1)
     }
 
     /// Each feed that is followed, with its state.
