@@ -31,8 +31,11 @@ export type ArticleActions = {
    * `still` when the mouse did not move, but the page moved under it.
    */
   point(by: Pointer, show: ShowIn | null, still?: boolean): void;
-  /** Makes a change that resizes an element, without moving what is being read below it. */
-  keepPlace(element: Element, resize: () => void): void;
+  /**
+   * Makes a change that resizes an element, without moving what is being read below it. `box` is what
+   * stands around the element when that may hide a part of it: only the box moves what is below.
+   */
+  keepPlace(element: Element, resize: () => void, box?: Element): void;
 };
 
 type ArticleContextValue = ReturnType<typeof describeArticle> & ArticleActions;

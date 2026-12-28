@@ -111,10 +111,25 @@ pub struct ArticleView {
     /// The feeds that have it. The UI opens a discussion by its position here.
     pub sources: Vec<ArticleSource>,
     pub blocks: Vec<Block>,
-    /// Each distinct address once. The UI opens a link by its position here.
+    /// What a feed says itself about this text of another site.
+    pub comment: Option<Comment>,
+    /// Each distinct address once, also those of the comment. The UI opens a link by its position here.
     pub links: Vec<String>,
-    /// Each distinct address once. The UI loads an image by its position here.
+    /// The same for images. The UI loads one by its position here.
     pub images: Vec<String>,
+}
+
+/// The own words of a feed, which are never those of the site that the article is on.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct Comment {
+    /// The name of the feed, which can call itself anything.
+    pub feed: String,
+    /// The host that answered with the feed, with the owner on a shared one, such as `medium.com/@ana`.
+    /// `null` for a feed that the user marked as private, or one at home.
+    pub host: Option<String>,
+    pub language: Option<String>,
+    pub blocks: Vec<Block>,
 }
 
 /// What the reader lacks without the page of the article.
@@ -442,6 +457,7 @@ mod tests {
             Card::decl(&config),
             Reason::decl(&config),
             ArticleView::decl(&config),
+            Comment::decl(&config),
             Missing::decl(&config),
             ArticleSource::decl(&config),
             FeedInfo::decl(&config),

@@ -14,7 +14,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use url::Url;
 use uuid::Uuid;
 
-use super::feeds::own_title;
+use super::feeds::{own_title, public_site, title_of};
 use super::merge::{self, Shown, Use};
 use super::{
     Id, Json, Link, Store, StoreError, Time, collect_readable, is_spelling_of, not_found,
@@ -28,6 +28,7 @@ use crate::extract::metadata::{
     Metadata, date_of, is_hidden, is_visible, merge as merge_metadata, page_alone, plain,
     same_owner, same_page, sort_date, value, without_login, without_tracking,
 };
+use crate::extract::own_words::Page;
 use crate::extract::tags::{PublisherTag, clean_tags};
 use crate::extract::words::count_words;
 use crate::hash::fnv1a;
@@ -191,6 +192,20 @@ pub struct Article {
     pub no_pages: bool,
     /// Whether the user always wants the full page for one of its feeds.
     pub full_page: bool,
+    /// What a feed says itself about the text of another site that is shown.
+    pub comment: Option<Comment>,
+}
+
+/// The own words of a feed about a story on another site. They never stand under the name of that site.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Comment {
+    /// The name of the feed, as in `ArticleSource`.
+    pub feed: String,
+    /// The host that answered with the feed, because it can give itself any name, with the owner of the
+    /// pages on a shared host. `None` when that is not to be shown: see `public_site`.
+    pub host: Option<String>,
+    pub language: Option<String>,
+    pub blocks: Vec<Block>,
 }
 
 /// What one feed adds to an article.
@@ -585,8 +600,20 @@ impl Store {
     /// loaded, so that it is loaded again.
     pub fn article(&self, id: Uuid) -> Result<Option<Article>, StoreError> {
         // The store is free again before two long texts are compared, which takes a while.
-        let stored = stored(&self.conn(), id)?;
-        Ok(stored.map(Stored::combine))
+        let (stored, comments) = {
+            let conn = self.conn();
+            let Some(stored) = stored(&conn, id)? else {
+                return Ok(None);
+            };
+            let comments = possible_comments(&conn, &stored)?;
+            (stored, comments)
+        };
+        let mut article = stored.combine();
+        // Beside an excerpt, nobody can tell a comment from the rest of the article.
+        if !article.is_excerpt {
+            article.comment = first_comment(&article, comments);
+        }
+        Ok(Some(article))
     }
 
     /// The newest articles, by `sort_date`. Damaged ones are left out: see `skipped`.
@@ -603,7 +630,8 @@ impl Store {
     }
 }
 
-/// `Store::article` for code that has the connection already, such as inside a transaction.
+/// `Store::article` for code that has the connection already, such as inside a transaction. It never has
+/// a comment, which only the reader shows.
 pub(super) fn read(conn: &Connection, id: Uuid) -> Result<Option<Article>, StoreError> {
     Ok(stored(conn, id)?.map(Stored::combine))
 }
@@ -721,6 +749,52 @@ fn stored_as(
         saved,
         done,
     }))
+}
+
+/// What each feed from another site than the shown text says, for `first_comment`.
+fn possible_comments(conn: &Connection, stored: &Stored) -> rusqlite::Result<Vec<Comment>> {
+    let is_excerpt =
+        stored.shown.how == Use::Own && stored.page.is_none() && stored.feed.is_excerpt;
+    if is_excerpt || !stored.shown.how.has_page() {
+        return Ok(vec![]);
+    }
+    let mut comments = vec![];
+    for (article, site) in merge::commenters(conn, stored.lead, &stored.shown, stored.saved)? {
+        // Damage to one costs no more than its box.
+        comments.extend(readable(comment(conn, article, &site))?.flatten());
+    }
+    Ok(comments)
+}
+
+/// What the feed of an article says, whose text came from `site`.
+fn comment(conn: &Connection, article: Uuid, site: &Url) -> rusqlite::Result<Option<Comment>> {
+    let Some(feed) = feed_of(conn, article)? else {
+        return Ok(None);
+    };
+    let Some(version) = version(conn, article, ContentSource::Feed)? else {
+        return Ok(None);
+    };
+    Ok(Some(Comment {
+        feed: title_of(conn, feed)?,
+        host: public_site(conn, feed, site)?,
+        language: version.metadata.language.map(|language| language.value),
+        blocks: version.content.blocks,
+    }))
+}
+
+/// The first that says something which the shown text does not.
+fn first_comment(article: &Article, comments: Vec<Comment>) -> Option<Comment> {
+    if comments.is_empty() {
+        return None;
+    }
+    let Metadata {
+        title, description, ..
+    } = &article.metadata;
+    let about = [title, description].map(|text| value(text).map_or("", String::as_str));
+    let shown = [about[0], about[1], &plain_text(&article.blocks)].join("\n");
+    let page = Page::new(&shown);
+    let mut comments = comments.into_iter();
+    comments.find(|comment| page.is_commented_by(&comment.blocks))
 }
 
 /// The newest item has the ID that the feed uses now.
@@ -850,6 +924,7 @@ impl Stored {
             no_pages,
             full_page,
             metadata,
+            comment: None,
         }
     }
 }

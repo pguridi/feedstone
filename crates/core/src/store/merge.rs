@@ -22,8 +22,8 @@ use super::articles::{
 use super::feeds::address;
 use super::{Id, Link, StoreError, collect_readable, home, or_missing, readable, search, states};
 use crate::extract::metadata::{
-    Metadata, has_own_fragment, is_home, is_on_site, page_key, same_owner, same_page, story_key,
-    value,
+    Metadata, has_own_fragment, has_owner, is_home, is_on_site, page_key, same_owner, same_page,
+    story_key, value,
 };
 use crate::extract::words::MIN_SENTENCE;
 use crate::sources::is_service;
@@ -208,6 +208,58 @@ fn how(conn: &Connection, article: Uuid, rank: u8) -> rusqlite::Result<Use> {
         2 => Use::PageAlone,
         _ => Use::Excerpt,
     })
+}
+
+/// The most feeds that are asked for a comment on one story. Each costs a comparison with the whole page
+/// whenever the article is opened.
+const MAX_COMMENTERS: usize = 10;
+
+/// The articles whose feed may comment on what is shown for a lead, each with the site that its text came
+/// from. That is another one than the site of the story. When nobody knows the site, or its owner on a
+/// shared host, the words have no name to stand under. The oldest of a followed feed is first. Those of
+/// removed feeds come after them in a saved article, which was saved with these words, and are silent in
+/// any other that a followed feed has.
+pub(super) fn commenters(
+    conn: &Connection,
+    lead: Uuid,
+    shown: &Shown,
+    is_saved: bool,
+) -> rusqlite::Result<Vec<(Uuid, Url)>> {
+    let members = members(conn, lead)?;
+    let key = match members.len() {
+        1 if shown.how == Use::PageAlone => page_origin(conn, lead)?.as_ref().map(page_key),
+        1 => None,
+        _ => key_of(conn, &members)?,
+    };
+    let Some(key) = key else {
+        return Ok(vec![]);
+    };
+    let (mut speaking, mut removed) = (vec![], vec![]);
+    for member in &members {
+        match feed_of(conn, *member)? {
+            Some(feed) if is_followed(conn, feed)? => speaking.push(*member),
+            _ => removed.push(*member),
+        }
+    }
+    if speaking.is_empty() || is_saved {
+        speaking.extend(removed);
+    }
+    let mut commenters = vec![];
+    for member in speaking {
+        if let Some(site) = feed_origin(conn, member)?
+            && has_owner(&site)
+            && !is_on_site(&key, &site)
+            // One that leads elsewhere, or may by now, speaks about another page than the one shown.
+            && (members.len() == 1 || !place_of(conn, member)?.is_waiting)
+            && !has_left_its_page(conn, member)?
+        {
+            commenters.push((member, site));
+        }
+        if commenters.len() == MAX_COMMENTERS {
+            break;
+        }
+    }
+    Ok(commenters)
 }
 
 /// The place of an article in the list of `choose`. What the feed says about its site or its page

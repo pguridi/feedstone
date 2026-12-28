@@ -18,7 +18,9 @@ use super::{
     Id, Link, Store, StoreError, Time, collect_readable, is_spelling_of, not_found, or_missing,
     readable, search,
 };
-use crate::extract::metadata::{page_key, without_login, without_tracking};
+use crate::extract::metadata::{
+    host_of, page_key, plain, site_of, without_login, without_tracking,
+};
 use crate::fetch::is_private_ip;
 use crate::opml::clean_name;
 use crate::settings::{Interval, in_use};
@@ -570,6 +572,35 @@ pub(super) fn is_at_home(url: &Url, allowed: &HashSet<String>) -> bool {
         }
         ip => is_private_ip(&ip),
     })
+}
+
+/// The most characters of the name of an owner that are shown: hardly any is longer.
+const MAX_OWNER: usize = 64;
+
+/// Who answered with a feed, for the user: the host of `site`, and on one that many people share the
+/// owner of the pages too, such as `medium.com/@ana`. `None` when the user marked the feed as private, or
+/// when it is at home. One that only looks private shows both, because it chose its address and could
+/// hide who it is. Any secret is in the rest, which `site_of` leaves out.
+pub(super) fn public_site(
+    conn: &Connection,
+    feed: Uuid,
+    site: &Url,
+) -> rusqlite::Result<Option<String>> {
+    let (Link(url), is_marked): (Link, Option<bool>) = conn
+        .prepare_cached(
+            "SELECT url, private FROM feed LEFT JOIN subscription ON feed_id = feed.id
+             WHERE feed.id = ?1",
+        )?
+        .query_row([Id(feed)], |row| {
+            Ok((row.get("url")?, or_missing(row, "private")?))
+        })?;
+    let allowed = allowed_hosts(conn)?;
+    if is_marked == Some(true) || [&url, site].iter().any(|url| is_at_home(url, &allowed)) {
+        return Ok(None);
+    }
+    let host = host_of(site);
+    let owner = site_of(site).and_then(|site| plain(site.path().trim_end_matches('/'), MAX_OWNER));
+    Ok(Some(format!("{host}{}", owner.unwrap_or_default())))
 }
 
 /// The hosts that the user allowed for any feed, for `is_at_home`.

@@ -1,4 +1,4 @@
-import type { Block, BlockKind, Cell, FeedInfo, Inline, Missing, PageError } from "./types";
+import type { Block, BlockKind, Cell, Comment, FeedInfo, Inline, Missing, PageError } from "./types";
 
 // Invented articles that try to break the layout. All addresses are reserved for examples.
 
@@ -16,6 +16,8 @@ export type SampleArticle = {
   points?: number;
   /** Another feed that has it too. */
   also?: { feed: string; discussion?: string; points?: number };
+  /** What that feed says itself about it. */
+  comment?: Comment;
   /** Why its page is not shown, and what is missing without it. */
   without?: { pageError: PageError; missing: Missing };
   blocks: Block[];
@@ -82,7 +84,7 @@ const START = Date.UTC(2026, 11, 27, 9, 30);
 const hoursAgo = (hours: number) => new Date(START - hours * 3_600_000).toISOString();
 
 type Seed = Pick<SampleArticle, "feed" | "title" | "tags" | "blocks"> &
-  Partial<Pick<SampleArticle, "authors" | "isExcerpt" | "also" | "without">> & { updatedHoursAgo?: number };
+  Partial<Pick<SampleArticle, "authors" | "isExcerpt" | "also" | "comment" | "without">> & { updatedHoursAgo?: number };
 
 const english: Seed[] = [
   {
@@ -104,6 +106,12 @@ const english: Seed[] = [
     feed: "query", title: "What we learned moving 4 TB of Postgres to logical replication",
     authors: ["Tomas Reed", "Aiko Mori"], tags: ["Databases", "Postgres"],
     also: { feed: "desk", discussion: "https://news.example/item?id=1", points: 321 },
+    comment: {
+      feed: "Desk Software", host: "desk.example", language: "en", blocks: number([
+        quote(p("The disk filled up with write-ahead log.")),
+        p("It always does. We wrote about ", link("https://desk.example/full-disk", "our own full disk"), " two years ago, and the advice is the same: watch the slot."),
+      ]),
+    },
     blocks: [
       p("We moved in one weekend, after three months of preparation."),
       table(["Step", "Size", "Time", "What went wrong", "What we would change"],
