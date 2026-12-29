@@ -170,8 +170,12 @@ impl Setup {
 
     /// The app without a network: each request fails at once.
     pub fn offline() -> Setup {
+        Self::open_offline(Folder::new())
+    }
+
+    pub fn open_offline(folder: Folder) -> Setup {
         let fetcher = Fetcher::new(HashSet::new()).https_only(Duration::ZERO);
-        Self::with(Folder::new(), fetcher, new_server(), || Ok(())).settled()
+        Self::with(folder, fetcher, new_server(), || Ok(())).settled()
     }
 
     fn with(
@@ -216,10 +220,18 @@ impl Setup {
     }
 
     /// Closes the app and starts it again on the same data.
-    pub fn restart(mut self) -> Setup {
-        let folder = mem::replace(&mut self.folder, Folder::new());
-        drop(self);
-        Self::open(folder, || Ok(()))
+    pub fn restart(self) -> Setup {
+        Self::open(self.close(), || Ok(()))
+    }
+
+    /// The same without a network, for a library with feeds of the catalogue: they are real.
+    pub fn restart_offline(self) -> Setup {
+        Self::open_offline(self.close())
+    }
+
+    /// Closes the app and keeps its data.
+    pub fn close(mut self) -> Folder {
+        mem::replace(&mut self.folder, Folder::new())
     }
 
     pub fn call(&self, command: &str, args: Value) -> Result<Value, Value> {

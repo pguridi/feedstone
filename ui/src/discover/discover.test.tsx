@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeAll, expect, test, vi } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { Api, Catalogue, CatalogueFeed, LookEntry, ReadingLanguage } from "../api";
 import { ApiContext } from "../api/context";
 import { createSampleApi } from "../api/sample";
@@ -10,8 +10,6 @@ import { goHome, later, openMenu, setUpBrowser, setWide, showMain, title } from 
 import i18n from "../i18n";
 
 setUpBrowser();
-// The select needs them, and jsdom has none.
-beforeAll(() => void Object.assign(Element.prototype, { hasPointerCapture: () => false, releasePointerCapture: () => {} }));
 
 const main = () => within(screen.getByRole("main"));
 const goDiscover = () => within(screen.getByRole("navigation", { name: i18n.t("home.navigation") })).getByRole("button", { name: i18n.t("discover.title") });
