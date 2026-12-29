@@ -78,8 +78,10 @@
     "read": "Leído",
     "saved": "Guardado",
     "caught_up": "Ya viste todo lo importante. El resto está ahí si lo quieres.",
-    "no_important_feeds": "Aquí aparece tu selección del día. Marca una fuente como importante y sus artículos nuevos irán primero.",
+    "no_important_feeds": "Aquí aparece tu selección del día. Marca una fuente como importante o elige temas, y sus artículos nuevos irán primero.",
+    "no_picks_now": "Ahora mismo no hay nada elegido aquí. La selección sigue con los artículos nuevos de tus temas y fuentes importantes.",
     "choose_feeds": "Elegir fuentes",
+    "choose_topics": "Elegir temas",
     "loading": "Cargando tus artículos",
     "loading_more": "Cargando más artículos",
     "error": "No se pudieron cargar tus artículos. Reintenta, o sal de feedstone y vuelve a abrirlo.",
@@ -156,6 +158,7 @@
       "discover": "Ir a Descubrir",
       "feeds": "Ir a Fuentes",
       "settings": "Ir a Ajustes",
+      "topics": "Elegir temas",
       "check_updates": "Buscar actualizaciones"
     },
     "unsave": "Quitar de guardados"
@@ -284,7 +287,8 @@
         "sans": "San Francisco",
         "mono": "Mono"
       }
-    }
+    },
+    "topic": "Tema:"
   },
   "player": {
     "title": "Reproductor",
@@ -375,7 +379,26 @@
       "as_app_now": "Como en la app ({{every}})",
       "automatic_now": "Automático, ahora {{every}}",
       "important": "Fuente importante",
+      "topic": "Tema…",
+      "topic_now": "Tema: {{topic}}…",
+      "lost_topic": "Su dirección puede tener otro dueño, así que su tema anterior ya no cuenta. Elige uno de nuevo.",
       "remove": "Quitar fuente"
+    },
+    "topic": {
+      "title": "Tema de {{title}}",
+      "placeholder": "Buscar un tema",
+      "empty": "Ningún tema coincide",
+      "automatic": "Automático",
+      "automatic_now": "Automático ({{topics}})",
+      "automatic_none": "Automático (ninguno)",
+      "none": "Ninguno",
+      "current": "Opción actual"
+    },
+    "without": {
+      "title": "Fuentes sin tema",
+      "text": "Dale un tema a una fuente en su menú, y sus artículos podrán entrar en Prioridad.",
+      "none": "Ahora todas tus fuentes tienen tema.",
+      "show_all": "Mostrar todas las fuentes"
     },
     "rename": {
       "title": "Cambiar el nombre de la fuente",
@@ -670,6 +693,33 @@
       "h3": "Cada 3 horas",
       "h12": "Cada 12 horas",
       "h24": "Cada 24 horas"
+    },
+    "topics": {
+      "title": "Tus temas",
+      "text": "En Prioridad, los artículos de tus temas se turnan con los de tus fuentes importantes. Lo próximo que se elija y “Mostrar más” siguen tu elección. El tema es de la fuente, así que cuentan todos sus artículos. Los números son fuentes que sigues.",
+      "loading": "Cargando los temas",
+      "load_failed": "No se pudieron cargar los temas. Reintenta, o sal de feedstone y vuelve a abrirlo.",
+      "suggested": "De tus fuentes",
+      "all": "todo el tema",
+      "chosen_below_one": "{{count, number}} elegido",
+      "chosen_below_many": "{{count, number}} de elegidos",
+      "chosen_below_other": "{{count, number}} elegidos",
+      "none": "aún sin fuentes",
+      "below": "Temas de {{topic}}",
+      "find": "Buscar fuentes de {{topic}}",
+      "not_stored": "No se pudieron guardar tus temas. Tu elección sigue aquí: vuelve a intentarlo.",
+      "only_known": "Tu fuente tiene tema.",
+      "only_without": "Tu fuente aún no tiene tema.",
+      "only_none": "Elegiste “Ninguno” como tema de tu fuente.",
+      "show_only": "Mostrarla",
+      "known_one": "{{count, number}} de tus {{total, number}} fuentes tiene tema.",
+      "known_many": "{{count, number}} de tus {{total, number}} fuentes tienen tema.",
+      "known_other": "{{count, number}} de tus {{total, number}} fuentes tienen tema.",
+      "chose_none": "Para {{count, number}} elegiste “{{none}}”.",
+      "show_remaining": "Mostrar la otra",
+      "show_others_one": "Mostrar la otra ({{count, number}})",
+      "show_others_many": "Mostrar las otras {{count, number}}",
+      "show_others_other": "Mostrar las otras {{count, number}}"
     },
     "background": {
       "title": "En segundo plano",

@@ -49,7 +49,7 @@ export type CardPictures = { id: string,
  */
 site: string, icon: string | null, thumbnail: string | null, };
 
-export type Reason = { "code": "important_feed" };
+export type Reason = { "code": "important_feed" } | { "code": "topic", topic: string, };
 
 export type ArticleView = { id: string, 
 /**
@@ -67,7 +67,11 @@ published: string | null,
 /**
  * Like `published`.
  */
-updated: string | null, language: string | null, tags: Array<string>, wordCount: number, saved: boolean, done: boolean, isExcerpt: boolean, 
+updated: string | null, language: string | null, tags: Array<string>, 
+/**
+ * The topics of its feed: IDs of the list in `Topics`.
+ */
+topics: Array<string>, wordCount: number, saved: boolean, done: boolean, isExcerpt: boolean, 
 /**
  * Why the page of the article could not be loaded. `null` while it loads and after it did.
  */
@@ -244,7 +248,19 @@ stopped: Stopped | null,
 /**
  * As in `Card`.
  */
-icon: string | null, };
+icon: string | null, 
+/**
+ * The topics that count for it now: IDs of the list in `Topics`.
+ */
+topics: Array<string>, 
+/**
+ * The choice of the user.
+ */
+topicChoice: FeedTopic, 
+/**
+ * Whether it has none only because its address may have another owner now.
+ */
+lostTopics: boolean, };
 
 export type Stopped = { 
 /**
@@ -271,6 +287,30 @@ export type Replaced = { feed: FeedInfo,
  * Whether the user followed it already. It then keeps its own folders and settings.
  */
 wasThere: boolean, };
+
+export type FeedTopic = { "type": "automatic" } | { "type": "none" } | { "type": "topic", id: string, };
+
+export type Topics = { 
+/**
+ * The whole list, in its order. The names of topics everywhere come from here.
+ */
+all: Array<CatalogueTopic>, 
+/**
+ * All that follow have IDs of the list, and `without` those of feeds.
+ */
+chosen: Array<string>, 
+/**
+ * Topics of the user's feeds that no chosen one includes.
+ */
+suggested: Array<string>, 
+/**
+ * How many of the user's feeds each topic has, with those of the topics below it. None is left out.
+ */
+feeds: { [key in string]: number }, 
+/**
+ * The user's feeds without a topic.
+ */
+without: Array<string>, };
 
 export type Catalogue = { 
 /**

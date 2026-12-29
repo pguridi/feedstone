@@ -1,7 +1,6 @@
 import { useEffect } from "react";
-import type { Api, FeedInfo, Interval } from "../api";
+import type { Api, FeedInfo, FeedTopic, Interval } from "../api";
 import { useApi } from "../api/context";
-import { isSame } from "../hooks/isSame";
 import { useStored } from "../hooks/useStored";
 
 /** What the user can choose for a feed. A name of `null` is the feed's own. */
@@ -10,6 +9,7 @@ export type FeedChange =
   | { private: boolean }
   | { fullPage: boolean }
   | { interval: Interval | null }
+  | { topic: FeedTopic }
   | { name: string | null };
 
 function store(api: Api, id: string, change: FeedChange): Promise<void> {
@@ -17,23 +17,24 @@ function store(api: Api, id: string, change: FeedChange): Promise<void> {
   if ("private" in change) return api.setFeedPrivate(id, change.private);
   if ("fullPage" in change) return api.setFeedFullPage(id, change.fullPage);
   if ("interval" in change) return api.setFeedInterval(id, change.interval);
+  if ("topic" in change) return api.setFeedTopic(id, change.topic);
   return api.renameFeed(id, change.name);
 }
 
-const withChange = (feed: FeedInfo, change: FeedChange): FeedInfo =>
-  "name" in change
-    ? { ...feed, title: change.name ?? feed.ownTitle, named: change.name !== null }
-    : { ...feed, ...change };
+function withChange(feed: FeedInfo, change: FeedChange): FeedInfo {
+  if ("name" in change) return { ...feed, title: change.name ?? feed.ownTitle, named: change.name !== null };
+  if (!("topic" in change)) return { ...feed, ...change };
+  const { topic } = change;
+  // What the catalogue says is known only once it was stored.
+  return { ...feed, topicChoice: topic, topics: topic.type === "topic" ? [topic.id] : [], lostTopics: false };
+}
 
 /** The new list, with the old object for each feed that did not change, so that its row does not render. The old list when nothing did. */
 function keepSame(old: FeedInfo[] | null, next: FeedInfo[]): FeedInfo[] {
   const known = new Map(old?.map((feed) => [feed.id, feed]));
   const feeds = next.map((feed) => {
     const before = known.get(feed.id);
-    // The one part that is an object, and a new one each time.
-    const isAsBefore = before && JSON.stringify(before.stopped) === JSON.stringify(feed.stopped)
-      && isSame(before, { ...feed, stopped: before.stopped });
-    return isAsBefore ? before : feed;
+    return before && JSON.stringify(before) === JSON.stringify(feed) ? before : feed;
   });
   return old?.length === feeds.length && feeds.every((feed, index) => feed === old[index]) ? old : feeds;
 }

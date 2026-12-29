@@ -1,5 +1,5 @@
 import type { Catalogue, CatalogueFeed, ReadingLanguage } from "../api";
-import { plain } from "@/components/search";
+import { folded } from "@/components/search";
 
 /** A feed with what is looked for in it, worked out once. */
 export type Entry = {
@@ -11,7 +11,7 @@ export type Entry = {
 };
 
 /** Without case and accents, and with a space before each word, so that a word is found only at its start. */
-const marked = (text: string) => plain(text).toLowerCase().replace(/[\p{L}\p{N}]+/gu, " $&");
+const marked = (text: string) => folded(text).replace(/[\p{L}\p{N}]+/gu, " $&");
 
 /** `podcast` is what the rows of podcasts say, in the user's language. */
 export function indexCatalogue({ topics, feeds }: Catalogue, podcast: string): Entry[] {

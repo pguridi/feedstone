@@ -68,6 +68,8 @@ export function useStored<T>(ask: () => Promise<T>, keep: (old: T | null, next: 
     /** Null until it is known. When it cannot be loaded again, the last one stays. */
     value,
     failed: failed && value === null,
+    /** Whether a change is on its way. */
+    isStoring: pending.length > 0,
     load,
     run,
   };

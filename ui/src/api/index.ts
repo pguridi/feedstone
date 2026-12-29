@@ -2,8 +2,8 @@ import { isTauri } from "@tauri-apps/api/core";
 import { sampleApi } from "./sample";
 import { tauriApi } from "./tauri";
 import type {
-  ArticleView, CardPictures, Catalogue, Comparison, Connecting, DoneAll, ErrorCode, ExportReport, FeedInfo, FirstChoice, FirstSync, Home, ImportReport, Interval, ListId, ListPage,
-  LookEntry, Page, Podcast, Replaced, Replacement, SearchPage, ServerFeeds, Settings, SyncStatus, TakenFeeds, TreeNode, Unread, UpdateInfo, VersionInfo,
+  ArticleView, CardPictures, Catalogue, Comparison, Connecting, DoneAll, ErrorCode, ExportReport, FeedInfo, FeedTopic, FirstChoice, FirstSync, Home, ImportReport, Interval, ListId, ListPage,
+  LookEntry, Page, Podcast, Replaced, Replacement, SearchPage, ServerFeeds, Settings, SyncStatus, TakenFeeds, Topics, TreeNode, Unread, UpdateInfo, VersionInfo,
 } from "./types";
 
 export type * from "./types";
@@ -11,8 +11,11 @@ export { readerLimits, speedLimits } from "./types";
 
 /** Everything the UI can ask for. A call that fails rejects with an `ErrorCode`. */
 export interface Api {
-  /** The cursor pages `rest`, 100 at a time. */
-  home(cursor: string | null): Promise<Home>;
+  /**
+   * The cursor pages `rest`, 100 at a time. `isBehind` is whether the user does not see it: then it gives away no
+   * places in Priority, so that topics can be chosen one by one.
+   */
+  home(cursor: string | null, isBehind?: boolean): Promise<Home>;
   saved(cursor: string | null): Promise<Page>;
   morePriority(): Promise<Home>;
   /**
@@ -54,6 +57,12 @@ export interface Api {
   setFeedFullPage(id: string, fullPage: boolean): Promise<void>;
   /** `null` is as the app does. */
   setFeedInterval(id: string, interval: Interval | null): Promise<void>;
+  /** `not_allowed` for a topic that is not of the list. */
+  setFeedTopic(id: string, topic: FeedTopic): Promise<void>;
+  /** The list of topics, with what the user chose from it. */
+  topics(): Promise<Topics>;
+  /** Chooses these and no others. `not_allowed` when one is not of the list. */
+  setTopics(ids: string[]): Promise<void>;
   /** `null` is the feed's own title. */
   renameFeed(id: string, name: string | null): Promise<void>;
   /** Asks in a dialog of the system. `null` when the user refuses, and `too_soon` right after that. */

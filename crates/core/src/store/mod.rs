@@ -34,6 +34,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
+use jiff::civil::Date;
 use rusqlite::config::DbConfig;
 use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef};
 use rusqlite::{Connection, ErrorCode, OpenFlags, Row, RowIndex, ffi};
@@ -117,8 +118,17 @@ pub struct Store {
     counts: Mutex<Connection>,
     /// After the others, so that it is closed last: only one that can write tidies up the files.
     conn: Mutex<Connection>,
+    /// Since the topics or that of a feed changed, until the user sees Home. Taken after `conn`, where both are needed.
+    choice: Mutex<Option<Choice>>,
     skipped_articles: AtomicUsize,
     skipped_feeds: AtomicUsize,
+}
+
+/// The user is choosing topics, or giving them to feeds, one by one.
+#[derive(Default)]
+struct Choice {
+    /// The day of a refresh that ended meanwhile, if its set waits for that.
+    refreshed: Option<Date>,
 }
 
 impl Store {
@@ -148,6 +158,7 @@ impl Store {
             searches: search::Searches::new(open_reader(path)?),
             counts: Mutex::new(open_reader(path)?),
             conn: Mutex::new(conn),
+            choice: Mutex::new(None),
             skipped_articles: AtomicUsize::new(0),
             skipped_feeds: AtomicUsize::new(0),
         })
@@ -169,6 +180,10 @@ impl Store {
 
     fn conn(&self) -> MutexGuard<'_, Connection> {
         lock(&self.conn)
+    }
+
+    fn choice(&self) -> MutexGuard<'_, Option<Choice>> {
+        lock(&self.choice)
     }
 
     /// The connection for `unread` and `card_pictures`. It cannot write.

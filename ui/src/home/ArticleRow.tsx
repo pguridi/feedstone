@@ -7,6 +7,7 @@ import { SmallPicture } from "@/components/SmallPicture";
 import type { Card } from "../api";
 import { articleName } from "./name";
 import { timeAgo } from "./time";
+import { useTopicList } from "../topics/list";
 
 const minHeight = { wide: 64, compact: 76 };
 
@@ -34,7 +35,9 @@ export const ArticleRow = memo(function ArticleRow({ card, isPick, isCompact, ha
 }) {
   const { t, i18n } = useTranslation();
   const time = <bdi className="text-xs whitespace-nowrap text-muted-foreground">{timeAgo(card.date, now, i18n.language)}</bdi>;
-  const reason = card.reason && <span className={cn("text-primary", isCompact ? "mt-[3px] block truncate text-xs" : aside)}>{t(`home.reasons.${card.reason.code}`)}</span>;
+  const topics = useTopicList();
+  const why = card.reason?.code === "topic" ? topics.get(card.reason.topic)?.name : card.reason && t(`home.reasons.${card.reason.code}`);
+  const reason = why && <span className={cn("text-primary", isCompact ? "mt-[3px] block truncate text-xs" : aside)}><bdi>{why}</bdi></span>;
   return (
     <button
       type="button"
@@ -82,7 +85,7 @@ export const ArticleRow = memo(function ArticleRow({ card, isPick, isCompact, ha
           <span className="flex min-w-0 flex-[1_1_8rem] items-center gap-[7px]">
             <SiteIcon file={card.icon} name={card.site} size={16} />
             <span className="truncate">{card.site}</span>
-            {!isCompact && (reason ?? (card.tags[0] && <span className={aside}>{card.tags[0]}</span>))}
+            {!isCompact && (reason || (card.tags[0] && <span className={aside}>{card.tags[0]}</span>))}
             {card.read && <span className="sr-only">{t("home.read")}</span>}
             {card.saved && (
               <>

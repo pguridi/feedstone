@@ -3,12 +3,13 @@
 use std::sync::Arc;
 
 use feedstone_core::{
+    catalogue,
     changes::Comparison,
     home::Cursor,
     pictures::MOST_IN_VIEW,
     search::Query,
     settings::{Interval, Settings},
-    store::Store,
+    store::{self, Store},
 };
 use jiff::Timestamp;
 use tauri::{AppHandle, Runtime, State};
@@ -17,9 +18,9 @@ use uuid::Uuid;
 use crate::{
     api::{
         ArticleView, CardPictures, Catalogue, Connecting, DoneAll, ErrorCode, ExportReport,
-        FeedInfo, FirstChoice, FirstSync, Home, ImportReport, ListId, ListPage, LookEntry, Page,
-        Podcast, Replaced, Replacement, SearchPage, ServerFeeds, SyncError, SyncStatus, TakenFeeds,
-        TreeNode, Unread, UpdateError, UpdateInfo, VersionInfo,
+        FeedInfo, FeedTopic, FirstChoice, FirstSync, Home, ImportReport, ListId, ListPage,
+        LookEntry, Page, Podcast, Replaced, Replacement, SearchPage, ServerFeeds, SyncError,
+        SyncStatus, TakenFeeds, Topics, TreeNode, Unread, UpdateError, UpdateInfo, VersionInfo,
     },
     backend::{Backend, Connection, backend, local_day, parse_id, parse_list, parse_optional_id},
     changes::{self, News},
@@ -36,14 +37,21 @@ use crate::{
 type Answer<T> = Result<T, ErrorCode>;
 
 #[tauri::command(async)]
-pub fn home<R: Runtime>(app: AppHandle<R>, cursor: Option<String>) -> Answer<Home> {
+pub fn home<R: Runtime>(
+    app: AppHandle<R>,
+    cursor: Option<String>,
+    is_behind: bool,
+) -> Answer<Home> {
     let cursor = parse_cursor(cursor)?;
     // It can take long, and the user may close the window meanwhile.
     let backend = backend(&app)?;
     let now = Timestamp::now();
-    if cursor.is_none() && !window::is_shown(&app) {
-        // The UI loads it again when the window is shown.
-        changes::tell(&app, News::Articles);
+    let is_hidden = !window::is_shown(&app);
+    if cursor.is_none() && (is_hidden || is_behind) {
+        if is_hidden {
+            // The UI loads it again when the window is shown.
+            changes::tell(&app, News::Articles);
+        }
         return Ok(backend.store.look_at_home(local_day(now))?.into());
     }
     Ok(backend.store.home(now, local_day(now), cursor)?.into())
@@ -349,6 +357,35 @@ pub fn set_feed_interval<R: Runtime>(
     interval: Option<Interval>,
 ) -> Answer<()> {
     backend(&app)?.change_feed(&id, |store, id| store.set_feed_interval(id, interval))
+}
+
+#[tauri::command(async)]
+pub fn topics<R: Runtime>(app: AppHandle<R>) -> Answer<Topics> {
+    Ok(backend(&app)?.store.topics()?.into())
+}
+
+/// Chooses these topics and no others.
+#[tauri::command(async)]
+pub fn set_topics<R: Runtime>(app: AppHandle<R>, ids: Vec<String>) -> Answer<()> {
+    let ids = ids.iter().map(|id| known_topic(id));
+    let ids = ids.collect::<Answer<Vec<_>>>()?;
+    backend(&app)?.change(|store| store.set_topics(&ids))
+}
+
+#[tauri::command(async)]
+pub fn set_feed_topic<R: Runtime>(app: AppHandle<R>, id: String, topic: FeedTopic) -> Answer<()> {
+    let topic = match &topic {
+        FeedTopic::Automatic => store::FeedTopic::Automatic,
+        FeedTopic::None => store::FeedTopic::None,
+        FeedTopic::Topic { id } => store::FeedTopic::Chosen(known_topic(id)?),
+    };
+    backend(&app)?.change_feed(&id, |store, id| store.set_feed_topic(id, topic))
+}
+
+/// The ID as our list has it, and never what the UI sent.
+fn known_topic(id: &str) -> Answer<&'static str> {
+    let topic = catalogue::topic(id).ok_or(ErrorCode::NotAllowed)?;
+    Ok(&topic.id)
 }
 
 #[tauri::command(async)]

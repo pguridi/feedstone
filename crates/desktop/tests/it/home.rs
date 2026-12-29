@@ -69,7 +69,10 @@ fn long_lists_come_in_pages() {
     let (setup, _) = with_articles(130);
     let first = setup.home();
     let next = setup
-        .call("home", json!({ "cursor": first["next"] }))
+        .call(
+            "home",
+            json!({ "cursor": first["next"], "isBehind": false }),
+        )
         .unwrap();
     assert_eq!(
         (ids(&first["rest"]).len(), ids(&next["rest"]).len()),
@@ -78,7 +81,7 @@ fn long_lists_come_in_pages() {
     assert_eq!(next["next"], json!(null));
     for cursor in ["", "nonsense", "2026-12-27T00:00:00Z_x"] {
         for list in ["home", "saved"] {
-            let result = setup.call(list, json!({ "cursor": cursor }));
+            let result = setup.call(list, json!({ "cursor": cursor, "isBehind": false }));
             assert_eq!(result, Err(json!("not_found")), "{list} {cursor}");
         }
     }

@@ -46,6 +46,9 @@ test("inside Tauri each method calls its own command, and no permission is left 
     setFeedPrivate: () => api.setFeedPrivate("f", true),
     setFeedFullPage: () => api.setFeedFullPage("f", false),
     setFeedInterval: () => api.setFeedInterval("f", "h3"),
+    setFeedTopic: () => api.setFeedTopic("f", { type: "topic", id: "t" }),
+    topics: () => api.topics(),
+    setTopics: () => api.setTopics(["t"]),
     renameFeed: () => api.renameFeed("f", null),
     allowPrivateFeed: () => api.allowPrivateFeed("http://nas.example/"),
     unread: () => api.unread(),
@@ -99,7 +102,7 @@ test("inside Tauri each method calls its own command, and no permission is left 
   for (const call of Object.values(methods)) await call();
 
   expect(calls).toEqual([
-    ["home", { cursor: null }],
+    ["home", { cursor: null, isBehind: false }],
     ["saved", { cursor: "c" }],
     ["more_priority", {}],
     ["open_article", { id: "1", asked: true }],
@@ -119,6 +122,9 @@ test("inside Tauri each method calls its own command, and no permission is left 
     ["set_feed_private", { id: "f", isPrivate: true }],
     ["set_feed_full_page", { id: "f", fullPage: false }],
     ["set_feed_interval", { id: "f", interval: "h3" }],
+    ["set_feed_topic", { id: "f", topic: { type: "topic", id: "t" } }],
+    ["topics", {}],
+    ["set_topics", { ids: ["t"] }],
     ["rename_feed", { id: "f", name: null }],
     ["allow_private_feed", { link: "http://nas.example/" }],
     ["unread", {}],

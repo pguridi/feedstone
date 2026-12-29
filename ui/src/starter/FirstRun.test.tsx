@@ -40,10 +40,11 @@ test("without feeds there are topics, a field for an address, and the import", a
 
 test("beside a long name, the number of feeds stays in one line", async () => {
   await showFirstRun();
-  const number = (await box("Programming")).closest("label")!.lastElementChild!;
+  const number = (await box("Programming")).closest("label")!.querySelector("[id$=-text]")!;
   expect(number).toHaveTextContent("2 feeds");
-  // jsdom has no layout. A sentence in its place can still break.
-  expect(number).toHaveClass("shrink-0", "max-w-1/2");
+  // jsdom has no layout. Without room beside the name it goes below, and a sentence in its place can still break.
+  expect(number).toHaveClass("shrink-0", "max-w-full");
+  expect(number.parentElement).toHaveClass("flex-wrap");
 });
 
 test("with feeds, there are no topics", async () => {
@@ -61,7 +62,7 @@ describe.each([["en", en, "English"], ["es", es, "Español"], ["pt", pt, "Portug
     const topics = within(screen.getByRole("group", { name: texts.starter.topics_title }));
     // Only the first level, in the order of the catalogue.
     const names = sampleTopics.filter(({ parent }) => parent === null).map((topic) => topic.name[language]);
-    expect(topics.getAllByRole("checkbox").map((one) => one.closest("label")!.querySelector("span")!.textContent)).toEqual(names);
+    expect(topics.getAllByRole("checkbox").map((one) => one.closest("label")!.querySelector("bdi")!.textContent)).toEqual(names);
     expect(seeAll()).toBeVisible();
   });
 });
@@ -283,4 +284,71 @@ test("Start stores the languages that somebody reads", async () => {
   await userEvent.click(await box("Programming"));
   await userEvent.click(start());
   await waitFor(async () => expect((await api.settings()).reading).toEqual(["en", "pt"]));
+});
+
+describe("the chosen topics", () => {
+  test("are kept, beside those from before", async () => {
+    const base = await withoutFeeds();
+    await base.setTopics(["news"]);
+    const { api, user } = await showFirstRun({}, base);
+    await user.click(await box("Programming"));
+    await user.click(await box("Science"));
+    await user.click(start());
+    await screen.findByText(/feeds were added/);
+    expect((await api.topics()).chosen).toEqual(["programming", "science", "news"]);
+  });
+
+  test("are only those with a feed in the chosen languages", async () => {
+    const { api, user } = await showFirstRun({ catalogue: withGap });
+    await user.click(await box("Food"));
+    await user.click(await box("Programming"));
+    await user.click(await box("English"));
+    await user.click(await box("Español"));
+    await user.click(start());
+    await screen.findByText(/added/);
+    expect((await api.topics()).chosen).toEqual(["programming"]);
+  });
+
+  test("of a Start that failed are left out when others are chosen", async () => {
+    const base = await withoutFeeds();
+    const followCatalogue = vi.fn(base.followCatalogue).mockRejectedValueOnce("storage");
+    const { api, user } = await showFirstRun({ followCatalogue }, base);
+    await user.click(await box("Science"));
+    await user.click(start());
+    await screen.findByRole("alert");
+    await user.click(await box("Science"));
+    await user.click(await box("Food"));
+    await user.click(start());
+    await screen.findByText(/added/);
+    expect((await api.topics()).chosen).toEqual(["food"]);
+  });
+
+  test("of a failed Start are left out also when the next one fails earlier", async () => {
+    const base = await withoutFeeds();
+    const followCatalogue = vi.fn(base.followCatalogue).mockRejectedValueOnce("storage");
+    const setTopics = vi.fn(base.setTopics).mockImplementationOnce(base.setTopics).mockRejectedValueOnce("storage");
+    const { api, user } = await showFirstRun({ followCatalogue, setTopics }, base);
+    await user.click(await box("Science"));
+    await user.click(start());
+    await screen.findByRole("alert");
+    await user.click(await box("Science"));
+    await user.click(await box("Food"));
+    await user.click(start());
+    await waitFor(() => expect(setTopics).toHaveBeenCalledTimes(2));
+    await screen.findByRole("alert");
+    await user.click(start());
+    await screen.findByText(/added/);
+    expect((await api.topics()).chosen).toEqual(["food"]);
+  });
+
+  test("that are not stored are a failure, before any feed is followed", async () => {
+    const base = await withoutFeeds();
+    const followCatalogue = vi.fn(base.followCatalogue);
+    const { user } = await showFirstRun({ followCatalogue, setTopics: () => Promise.reject("storage") }, base);
+    await user.click(await box("Science"));
+    await user.click(start());
+    expect(await screen.findByRole("alert")).toHaveTextContent(en.starter.failed);
+    expect(await box("Science")).toBeChecked();
+    expect(followCatalogue).not.toHaveBeenCalled();
+  });
 });

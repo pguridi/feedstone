@@ -1,5 +1,5 @@
 import type {
-  Api, ArticleSource, CatalogueFeed, ArticleView, Card, ErrorCode, FeedInfo, Interval, ListId, Podcast, Replacement, Settings, SyncError, SyncStatus, UpdateInfo,
+  Api, ArticleSource, CatalogueFeed, ArticleView, Card, ErrorCode, FeedInfo, Interval, ListId, Podcast, Reason, Replacement, Settings, SyncError, SyncStatus, UpdateInfo,
 } from ".";
 import { sampleCompare } from "./sample-compare";
 import { type SampleArticle, sampleArticles, sampleFeed, sampleFeeds, walk } from "./sample-articles";
@@ -98,7 +98,12 @@ export function createSampleApi(
   const folders = createSampleFolders();
   /** What was marked as done together, by the moment. */
   const doneTogether = new Map<string, Item[]>();
-  const picks = new Set<string>();
+  /** IDs of topics, in the order of the list. */
+  let chosen: string[] = [];
+  /** Those of when Home was last seen. */
+  let known: string[] = [];
+  /** The picks of the day, each with its reason. */
+  const picks = new Map<string, Reason>();
   const listeners = new Set<() => void>();
   const pictureListeners = new Set<() => void>();
   let settings: Settings = {
@@ -130,10 +135,42 @@ export function createSampleApi(
     copies(item).map(({ feed, discussion, points }) => ({
       title: feeds.find(({ id }) => id === feed)!.title, discussion: discussion ?? null, points: points ?? null,
     }));
-  const candidates = () =>
-    items.filter((item) => isListed(item) && feedOf(item).important && !picks.has(item.id));
-  const pick = () => candidates().slice(0, PICKS).forEach((item) => picks.add(item.id));
-  pick();
+
+  /** The ID that a feed of the catalogue has when it is followed. */
+  const idOf = ({ id }: CatalogueFeed) => (Object.hasOwn(followedAtFirst, id) ? followedAtFirst[id]! : `catalogue:${id}`);
+  const isTopic = (id: string) => sampleTopics.some((topic) => topic.id === id);
+  const above = (id: string) => sampleTopics.find((topic) => topic.id === id)?.parent;
+  function topicsOf({ id, topicChoice, lostTopics }: FeedInfo): string[] {
+    if (topicChoice.type === "topic") return [topicChoice.id];
+    if (topicChoice.type === "none" || lostTopics) return [];
+    return sampleCatalogue.find((feed) => idOf(feed) === id)?.topics ?? [];
+  }
+  /** The chosen topic that these stand for. */
+  const standsFor = (topics: string[]) =>
+    topics.flatMap((id) => [id, above(id) ?? id]).find((id) => chosen.includes(id));
+
+  const topicOf = (item: Item) => standsFor(topicsOf(feedOf(item)));
+
+  const candidates = () => {
+    const open = items.filter((item) => isListed(item) && !picks.has(item.id));
+    return { important: open.filter((item) => feedOf(item).important), byTopic: open.filter(topicOf) };
+  };
+  /** Important feeds and the topics take turns. The real rule has more parts. */
+  function pick(count: number) {
+    /** How many more came from important feeds. */
+    let lead = 0;
+    for (let i = 0; i < count; i++) {
+      const { important: [first], byTopic: [second] } = candidates();
+      if (first && (!second || lead <= 0)) {
+        picks.set(first.id, { code: "important_feed" });
+        lead++;
+      } else if (second) {
+        picks.set(second.id, { code: "topic", topic: topicOf(second)! });
+        lead--;
+      } else return;
+    }
+  }
+  pick(PICKS);
 
   const card = (item: Item): Card => ({
     id: item.id,
@@ -145,7 +182,7 @@ export function createSampleApi(
     read: item.read,
     saved: item.saved,
     done: item.done,
-    reason: picks.has(item.id) ? { code: "important_feed" } : null,
+    reason: picks.get(item.id) ?? null,
     feeds: feedIds(item),
     icon: feedOf(item).icon,
     thumbnail: settings.list_pictures ? item.thumbnail : null,
@@ -162,19 +199,26 @@ export function createSampleApi(
     };
   }
 
-  function home(cursor: string | null) {
+  function home(cursor: string | null, isBehind = false) {
+    if (cursor === null && !isBehind) {
+      // Only the free places: what is there stays.
+      if (chosen.some((id) => !known.includes(id))) pick(PICKS - picks.size);
+      known = chosen;
+    }
     const rest = page(cursor, (item) => isListed(item) && !picks.has(item.id));
     return {
       priority: items.filter((item) => isListed(item) && picks.has(item.id)).map(card),
       rest: rest.items,
       next: rest.next,
-      canShowMore: candidates().length > 0,
+      canShowMore: Object.values(candidates()).some((side) => side.length > 0),
     };
   }
 
   const info = (feed: (typeof feeds)[number]): FeedInfo => ({
     ...feed,
     checkedEvery: minutes[feed.interval ?? settings.interval],
+    topics: topicsOf(feed),
+    lostTopics: feed.lostTopics && feed.topicChoice.type === "automatic",
   });
   const present = () => feeds.filter((feed) => !removed.has(feed.id));
   const tellAll = () => listeners.forEach((listener) => listener());
@@ -211,6 +255,7 @@ export function createSampleApi(
       id, title, authors, language, tags, blocks, saved, done,
       opening: "",
       site: feedOf(item).title,
+      topics: topicsOf(feedOf(item)),
       url: `${feedOf(item).site}${id}`,
       published: item.date,
       updated: own?.updated ?? null,
@@ -245,6 +290,10 @@ export function createSampleApi(
     announce();
   }
 
+  /** A feed that had stopped may have another owner now. */
+  const comeBack = (feed: FeedInfo) =>
+    Object.assign(feed, { stopped: null, lastError: null, lostTopics: topicsOf(feed).length > 0, topicChoice: { type: "automatic" } });
+
   /** Whether it is new. */
   function subscribe(id: string, title: string, site = id) {
     const known = feeds.find((feed) => feed.id === id);
@@ -252,7 +301,7 @@ export function createSampleApi(
       feeds.push(sampleFeed(id, title, { site }));
       return true;
     }
-    if (known.stopped) Object.assign(known, { stopped: null, lastError: null });
+    if (known.stopped) comeBack(known);
     if (!removed.delete(id)) return false;
     // It starts anew, without what was chosen for it. Only a private one stays private.
     Object.assign(known, sampleFeed(id, known.ownTitle, {
@@ -262,8 +311,6 @@ export function createSampleApi(
     return true;
   }
 
-  /** The ID that a feed of the catalogue has when it is followed. */
-  const idOf = ({ id }: CatalogueFeed) => (Object.hasOwn(followedAtFirst, id) ? followedAtFirst[id]! : `catalogue:${id}`);
   const isPresent = (id: string) => present().some((feed) => feed.id === id);
   const inCatalogue = (id: string) => sampleCatalogue.find((feed) => feed.id === id);
   function follow(feed: CatalogueFeed) {
@@ -313,10 +360,10 @@ export function createSampleApi(
     });
 
   return {
-    home: async (cursor) => home(cursor),
+    home: async (cursor, isBehind) => home(cursor, isBehind),
     saved: async (cursor) => page(cursor, (item) => item.saved),
     morePriority: async () => {
-      pick();
+      pick(PICKS);
       return home(null);
     },
     openArticle: async (id): Promise<ArticleView> => {
@@ -371,6 +418,31 @@ export function createSampleApi(
     setFeedPrivate: (id, isPrivate) => changeFeed(id, { private: isPrivate }),
     setFeedFullPage: (id, fullPage) => changeFeed(id, { fullPage }),
     setFeedInterval: (id, interval) => changeFeed(id, { interval }),
+    setFeedTopic: async (id, topic) => {
+      if (topic.type === "topic" && !isTopic(topic.id)) return fail("not_allowed");
+      return changeFeed(id, { topicChoice: structuredClone(topic) });
+    },
+    topics: async () => {
+      const own = present().map((feed) => ({ ...feed, topics: topicsOf(feed) }));
+      const count = (isIn: (topics: string[]) => boolean) => own.filter(({ topics }) => isIn(topics)).length;
+      const numbers = sampleTopics.map(({ id }) => [id, count((topics) => topics.some((one) => one === id || above(one) === id))] as const);
+      const suggested = sampleTopics
+        .map(({ id }) => ({ id, feeds: count((topics) => topics.includes(id)) }))
+        .filter(({ id, feeds }) => feeds > 1 && !standsFor([id]))
+        .sort((a, b) => b.feeds - a.feeds);
+      return structuredClone({
+        all: sampleTopics,
+        chosen,
+        suggested: suggested.map(({ id }) => id),
+        feeds: Object.fromEntries(numbers.filter(([, feeds]) => feeds > 0)),
+        without: own.filter(({ topics, topicChoice }) => topics.length === 0 && topicChoice.type !== "none").map(({ id }) => id),
+      });
+    },
+    setTopics: async (ids) => {
+      if (ids.length > sampleTopics.length || !ids.every(isTopic)) return fail("not_allowed");
+      chosen = sampleTopics.map(({ id }) => id).filter((id) => ids.includes(id));
+      announce();
+    },
     renameFeed: async (id, name) => {
       const own = feeds.find((feed) => feed.id === id)?.ownTitle ?? "";
       const title = name?.trim();
@@ -427,7 +499,8 @@ export function createSampleApi(
     retryFeed: async (id, accept) => {
       const feed = stoppedFeed(id);
       if (feed.lastError !== "other_feed" || !accept) return fail(feed.lastError ?? "unknown");
-      await changeFeed(id, { stopped: null, lastError: null });
+      comeBack(feed);
+      announce();
       return info(feed);
     },
     findReplacement: async (id) => {
@@ -447,9 +520,9 @@ export function createSampleApi(
       const wasPrivate = feed.private;
       feed.private ||= old.private;
       if (!wasThere) {
-        const { important, interval, fullPage, named } = old;
+        const { important, interval, fullPage, named, topicChoice } = old;
         Object.assign(feed, {
-          important, interval, fullPage, named, title: named ? old.title : feed.ownTitle,
+          important, interval, fullPage, named, topicChoice, title: named ? old.title : feed.ownTitle,
         });
         listFolders();
         folders.copyPlaces(id, newId);

@@ -17,9 +17,9 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::api::{
-    ArticleHistory, ArticleSource, ArticleView, Card, CardPictures, Comment, Episode, ErrorCode,
-    FeedInfo, Home, Instead, ListPage, Missing, Page, PageError, Reason, Replacement, Stopped,
-    TextSource, TreeNode, Unread, VersionInfo, Waiting, Why,
+    ArticleHistory, ArticleSource, ArticleView, Card, CardPictures, CatalogueTopic, Comment,
+    Episode, ErrorCode, FeedInfo, FeedTopic, Home, Instead, ListPage, Missing, Page, PageError,
+    Reason, Replacement, Stopped, TextSource, Topics, TreeNode, Unread, VersionInfo, Waiting, Why,
 };
 use crate::images::hash_of;
 
@@ -170,6 +170,7 @@ impl ArticleView {
             updated: value(metadata.updated).map(date),
             language: value(metadata.language),
             tags: article.tags.into_iter().map(|tag| tag.display).collect(),
+            topics: article.topics,
             word_count: metadata.word_count,
             saved: article.saved,
             done: article.done,
@@ -273,10 +274,9 @@ impl From<ArticleSummary> for Card {
             read: article.read,
             saved: article.saved,
             done: article.done,
-            reason: article.reason.and_then(|reason| match reason {
-                home::Reason::ImportantFeed => Some(Reason::ImportantFeed),
-                // Nobody can choose topics yet.
-                home::Reason::Topic(_) => None,
+            reason: article.reason.map(|reason| match reason {
+                home::Reason::ImportantFeed => Reason::ImportantFeed,
+                home::Reason::Topic(topic) => Reason::Topic { topic },
             }),
             feeds: article.feeds.iter().map(Uuid::to_string).collect(),
             icon: article.icon.map(file_name),
@@ -382,6 +382,31 @@ impl From<store::FeedInfo> for FeedInfo {
             last_error: info.last_error.map(ErrorCode::from),
             stopped,
             icon: info.icon.map(file_name),
+            topics: info.topics,
+            topic_choice: info.topic_choice.into(),
+            lost_topics: info.lost_topics,
+        }
+    }
+}
+
+impl From<store::FeedTopic> for FeedTopic {
+    fn from(topic: store::FeedTopic) -> Self {
+        match topic {
+            store::FeedTopic::Automatic => FeedTopic::Automatic,
+            store::FeedTopic::None => FeedTopic::None,
+            store::FeedTopic::Chosen(id) => FeedTopic::Topic { id: id.into() },
+        }
+    }
+}
+
+impl From<store::Topics> for Topics {
+    fn from(topics: store::Topics) -> Self {
+        Topics {
+            all: CatalogueTopic::all(),
+            chosen: topics.chosen,
+            suggested: topics.suggested,
+            feeds: topics.feeds.into_iter().collect(),
+            without: topics.without.iter().map(Uuid::to_string).collect(),
         }
     }
 }
@@ -697,7 +722,7 @@ mod tests {
                 discussion: Some(url("https://talk.example/1")),
                 points: Some(7),
             }],
-            topics: vec![],
+            topics: vec!["space"],
             audio: Some(Audio {
                 url: url("https://cdn.example/1.mp3?token=secret"),
                 seconds: Some(3_723),
@@ -744,6 +769,7 @@ mod tests {
             "updated": "2026-12-27T10:30:00Z",
             "language": "pt",
             "tags": ["Rust"],
+            "topics": ["space"],
             "wordCount": 12,
             "saved": true,
             "done": false,
@@ -876,6 +902,9 @@ mod tests {
                 since: now - SignedDuration::from_hours(24 * 40),
             }),
             icon: Some([0x1b; 32]),
+            topics: vec!["rust"],
+            topic_choice: store::FeedTopic::Chosen("rust"),
+            lost_topics: true,
             ..feed("https://u:secret@a.example/secret?token=secret")
         };
         let later = now + SignedDuration::from_hours(1);
@@ -902,6 +931,9 @@ mod tests {
                 "replacement": null,
             },
             "icon": "1b".repeat(32),
+            "topics": ["rust"],
+            "topicChoice": { "type": "topic", "id": "rust" },
+            "lostTopics": true,
         });
         assert_eq!(shown, expected);
         // A pause that is over is none.
