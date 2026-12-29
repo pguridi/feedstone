@@ -453,7 +453,7 @@ test("a long or hostile name of a list is ordinary text on one line", async () =
   const heading = await screen.findByRole("heading", { level: 2, name });
   expect(heading).toHaveClass("truncate");
   expect(heading).toHaveAttribute("dir", "auto");
-  expect(document.querySelector("img")).toBeNull();
+  expect(document.querySelector("img:not([data-icon], [data-thumbnail])")).toBeNull();
 });
 
 // The counts. The tree has the folder "Programming" with Query Plan, and "Databases" with it too.

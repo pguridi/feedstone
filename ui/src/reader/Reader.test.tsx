@@ -333,17 +333,17 @@ test("after loading again, the address and the image are those of the new versio
   expect(screen.getByText("good.example")).toBeVisible();
 });
 
-/** An article on the screen that Rust announces changes of. */
-async function live(shown: Partial<ArticleView>) {
+/** An article on the screen that Rust announces changes of, or with `event` new pictures. */
+async function live(shown: Partial<ArticleView>, event: "onArticlesChanged" | "onPicturesChanged" = "onArticlesChanged") {
   let changed = () => {};
   const stop = vi.fn();
   const slow = slowArticles();
   const openArticle = vi.fn(slow.openArticle);
-  const onArticlesChanged = (callback: () => void) => {
+  const listen = (callback: () => void) => {
     changed = callback;
     return stop;
   };
-  const view = showReader({}, { openArticle, onArticlesChanged });
+  const view = showReader({}, { openArticle, [event]: listen });
   await slow.answer("a1", shown);
   return { ...view, ...slow, openArticle, stop, changed: () => act(() => changed()) };
 }
@@ -361,6 +361,17 @@ test("changes ask for the article once at a time, and once more after the last",
   await answer("a1", { blocks: [p(text("newest"))] });
   expect(screen.getByText("newest")).toBeVisible();
   expect(openArticle).toHaveBeenCalledTimes(3);
+  unmount();
+  expect(stop).toHaveBeenCalledOnce();
+});
+
+test("a new icon of its site is shown, without asking for the page again", async () => {
+  const { openArticle, changed, answer, unmount, stop } = await live({ icon: null }, "onPicturesChanged");
+  expect(document.querySelector("img[data-icon]")).toBeNull();
+  await changed();
+  await answer("a1", { icon: "a".repeat(64) });
+  expect(document.querySelector("img[data-icon]")).toBeInTheDocument();
+  expect(openArticle.mock.calls).toEqual([["a1", true], ["a1", false]]);
   unmount();
   expect(stop).toHaveBeenCalledOnce();
 });
@@ -546,4 +557,23 @@ test("the article takes the focus for scrolling, unless something else has it", 
   await screen.findByRole("article");
   expect(field).toHaveFocus();
   field.remove();
+});
+
+test("the icon of the site stands before its name, and only the name is heard", async () => {
+  showReader({ site: "Harbour Weekly", authors: ["Ines Falk"], icon: "a".repeat(64) });
+  const site = await screen.findByText("Harbour Weekly");
+  const icon = document.querySelector("header [data-icon]")!;
+  expect(icon.compareDocumentPosition(site)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(icon).toHaveAttribute("aria-hidden", "true");
+  expect(icon).toHaveAttribute("alt", "");
+});
+
+test("a page without an icon has the letter of its site, and one without a name has none", async () => {
+  const { unmount } = showReader({ site: "Harbour Weekly" });
+  await screen.findByRole("article");
+  expect(document.querySelector("header [data-icon]")).toHaveAttribute("data-letter", "H");
+  unmount();
+  showReader({ site: "" });
+  await screen.findByRole("article");
+  expect(document.querySelector("[data-icon]")).toBeNull();
 });

@@ -83,10 +83,10 @@ export function Reader({ articleId, actions, onBack }: Props) {
     };
     void load(true);
     // As when the full page arrives after its excerpt.
-    const stop = api.onArticlesChanged(() => void load(false));
+    const stops = [api.onArticlesChanged, api.onPicturesChanged].map((listen) => listen(() => void load(false)));
     return () => {
       current = false;
-      stop();
+      stops.forEach((stop) => stop());
       pointed.current = {};
       setFailedIn(undefined);
     };
