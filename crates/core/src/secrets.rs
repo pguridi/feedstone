@@ -127,9 +127,11 @@ impl InMemory {
 
 impl Secrets for InMemory {
     fn set(&self, id: &SecretId, secret: &Secret) -> Result<(), SecretError> {
-        self.lock().secrets.remove(id);
+        let mut state = self.lock();
+        state.secrets.remove(id);
+        state.error.map_or(Ok(()), Err)?;
         let text = secret.reveal().to_owned();
-        self.working()?.secrets.insert(id.clone(), text);
+        state.secrets.insert(id.clone(), text);
         Ok(())
     }
 

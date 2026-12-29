@@ -51,10 +51,11 @@ impl SecretStore {
     /// # Panics
     ///
     /// When the answer is awaited on the main thread, where a question would stop the windows.
-    pub fn run<T, W>(&self, work: W) -> impl Future<Output = Result<T, SecretError>> + use<T, W>
+    pub fn run<T, E, W>(&self, work: W) -> impl Future<Output = Result<T, E>> + use<T, E, W>
     where
         T: Send + 'static,
-        W: FnOnce(&dyn Secrets) -> Result<T, SecretError> + Send + 'static,
+        E: From<SecretError> + Send + 'static,
+        W: FnOnce(&dyn Secrets) -> Result<T, E> + Send + 'static,
     {
         let secrets = Arc::clone(&self.0);
         let (done, ended) = oneshot::channel();
@@ -69,13 +70,14 @@ impl SecretStore {
             answer
         });
         async move {
+            // By its name, so that a test can be it. Rust names no other thread so.
             let is_main = thread::current().name() == Some("main");
             assert!(!is_main, "waiting for secrets on the main thread");
             // Only a panic in `work` gives no answer.
             running
                 .await
-                .and_then(|answer| answer)
-                .unwrap_or(Err(SecretError::Unavailable))
+                .flatten()
+                .unwrap_or_else(|_| Err(SecretError::Unavailable.into()))
         }
     }
 }
@@ -302,8 +304,6 @@ mod macos {
             assert_eq!(names, expected);
         }
 
-        /// Reading the old one would ask the user after an update, and changing it would keep its old list
-        /// of trusted apps.
         #[test]
         fn replacing_makes_a_new_entry_without_reading() {
             let keychain = keychain(Made {
@@ -425,7 +425,7 @@ mod none {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashSet, time::Duration};
+    use std::{collections::HashSet, sync::mpsc, time::Duration};
 
     use feedstone_core::secrets::{InMemory, Secret, SecretId, SecretKind};
     use tauri::async_runtime::block_on;
@@ -474,14 +474,16 @@ mod tests {
     fn a_late_set_brings_nothing_back_after_a_delete() {
         let store = store();
         let question = Duration::from_millis(100);
+        let (stored, is_stored) = mpsc::channel();
         drop(store.run(move |secrets| {
             thread::sleep(question);
-            set(secrets)
+            let _ = stored.send(set(secrets));
+            Ok::<_, SecretError>(())
         }));
         let deleted = store.run(|secrets| secrets.delete(&id()));
         assert_eq!(block_on(deleted), Ok(()));
-        // By now a `set` that did not hold up the `delete` has stored it.
-        thread::sleep(2 * question);
+        // A `set` that did not hold up the `delete` comes only now.
+        assert_eq!(is_stored.recv(), Ok(Ok(())));
         let left = block_on(store.run(|secrets| secrets.get(&id())));
         assert!(matches!(left, Ok(None)));
     }

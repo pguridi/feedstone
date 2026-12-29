@@ -77,14 +77,10 @@ fn all(store: &SecretStore) -> Tried {
     println!("1. Storing, replacing and reading. Only a locked Keychain should ask.");
     remove(store)?;
     for text in ["first made-up password", "contraseña inventada 🔑"] {
-        block_on(store.run(move |secrets| secrets.set(&server(), &secret(text))))?;
-        expect(store, server(), Some(text))?;
+        kept(store, server(), text)?;
     }
     expect(store, ai(), None)?;
-    let longest = "a".repeat(Secret::MAX_BYTES);
-    let long = secret(&longest);
-    block_on(store.run(move |secrets| secrets.set(&ai(), &long)))?;
-    expect(store, ai(), Some(&longest))?;
+    kept(store, ai(), &"a".repeat(Secret::MAX_BYTES))?;
 
     println!("2. Two at once. The later one counts.");
     let one = store.run(|secrets| secrets.set(&server(), &secret("one")));
@@ -117,6 +113,13 @@ fn remove(store: &SecretStore) -> Tried {
     }))?;
     expect(store, server(), None)?;
     expect(store, ai(), None)
+}
+
+/// Stores it, and looks whether it is there.
+fn kept(store: &SecretStore, id: SecretId, text: &str) -> Tried {
+    let (place, new) = (id.clone(), secret(text));
+    block_on(store.run(move |secrets| secrets.set(&place, &new)))?;
+    expect(store, id, Some(text))
 }
 
 fn expect(store: &SecretStore, id: SecretId, text: Option<&str>) -> Tried {
@@ -165,9 +168,7 @@ fn copy(store: &SecretStore) -> Tried {
     let read = |secrets: &dyn Secrets| secrets.get(&server()).map(|found| found.is_some());
     say("Reading", block_on(store.run(read)))?;
     say("Reading again", block_on(store.run(read)))?;
-    let new = "from the copy";
-    block_on(store.run(move |secrets| secrets.set(&server(), &secret(new))))?;
-    expect(store, server(), Some(new))?;
+    kept(store, server(), "from the copy")?;
     println!("   Replacing, and reading that: done.");
     block_on(store.run(|secrets| secrets.delete(&ai())))?;
     expect(store, ai(), None)?;

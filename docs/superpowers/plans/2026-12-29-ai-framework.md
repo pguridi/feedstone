@@ -90,7 +90,7 @@ pub trait Secrets: Send + Sync {
 }
 
 // desktop/secrets.rs. The only way in: one call after the other, in the order of `run`.
-impl SecretStore { pub fn run<T>(&self, work: impl FnOnce(&dyn Secrets) -> Result<T, SecretError>) -> impl Future<…>; }
+impl SecretStore { pub fn run<T, E: From<SecretError>>(&self, work: impl FnOnce(&dyn Secrets) -> Result<T, E>) -> impl Future<…>; }
 
 // core/ai/schema.rs
 pub enum Schema {
