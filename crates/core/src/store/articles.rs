@@ -17,9 +17,10 @@ use uuid::Uuid;
 
 use super::feeds::{own_title, public_site, title_of};
 use super::merge::{self, BeforePage, Shown, Use};
+use super::pictures::icon_beside;
 use super::{
     Id, Json, Link, Store, StoreError, Time, collect_readable, is_spelling_of, not_found,
-    or_missing, readable, search, states, stopped, to_sql_error, versions,
+    or_missing, pictures, readable, search, settings, states, stopped, to_sql_error, versions,
 };
 use crate::blocks::{
     BLOCK_FORMAT, Block, descriptions, plain_text, remove_forced_direction, remove_links,
@@ -34,6 +35,7 @@ use crate::extract::tags::{PublisherTag, clean_tags};
 use crate::extract::words::count_words;
 use crate::hash::fnv1a;
 use crate::home::Reason;
+use crate::pictures::FileKey;
 use crate::sources::Audio;
 
 /// The longest name that an article without a title gets from its text.
@@ -202,6 +204,8 @@ pub struct Article {
     pub full_page: bool,
     /// What a feed says itself about the text of another site that is shown.
     pub comment: Option<Comment>,
+    /// That of the feed whose words are shown. `None` for a letter, as beside the page of another site.
+    pub icon: Option<FileKey>,
 }
 
 /// The own words of a feed about a story on another site. They never stand under the name of that site.
@@ -214,6 +218,8 @@ pub struct Comment {
     pub host: Option<String>,
     pub language: Option<String>,
     pub blocks: Vec<Block>,
+    /// That of the feed.
+    pub icon: Option<FileKey>,
 }
 
 /// What one feed adds to an article.
@@ -247,6 +253,10 @@ pub struct ArticleSummary {
     pub tags: Vec<PublisherTag>,
     /// The feeds that have it.
     pub feeds: Vec<Uuid>,
+    /// As in `Article`.
+    pub icon: Option<FileKey>,
+    /// Of what is shown. `None` without a picture, before it was made, and when the user wants none in lists.
+    pub thumbnail: Option<FileKey>,
 }
 
 /// The form of a link by which items are matched to an article.
@@ -503,6 +513,11 @@ impl Store {
             if is_refused {
                 versions::keep_refused(&tx, id, source, &mut version)?;
             } else {
+                let is_from_others = match &stored {
+                    Some(stored) if !is_unchanged => !(site(&version)?.zip(site(stored)?))
+                        .is_some_and(|(new, old)| same_owner(&new, &old)),
+                    _ => false,
+                };
                 // The same text as before corrects nothing.
                 let is_same_text = (stored.as_ref())
                     .is_some_and(|stored| stored.content.text == version.content.text);
@@ -530,6 +545,9 @@ impl Store {
                 // Or the reader would take it for a correction of the page.
                 version.is_covered |= covers_feed && !version.is_excerpt;
                 version.is_excerpt |= covers_feed;
+                if has_new_owner || is_from_others {
+                    pictures::words_moved(&tx, id)?;
+                }
                 save_version(&tx, id, source, &mut version, &is_own)?;
             }
         }
@@ -638,8 +656,9 @@ impl Store {
             true => &page.text,
             false => "",
         };
+        let is_new_owners = is_of_new_owner(&tx, article, &page.final_url)?;
         let keeps_page = keeps_saved_page(&tx, article, replacement)?
-            || (is_of_new_owner(&tx, article, &page.final_url)? && mended_is_saved(&tx, article)?);
+            || (is_new_owners && mended_is_saved(&tx, article)?);
         let source = ContentSource::Page;
         let mut version = Version {
             entry: page.loaded_for,
@@ -665,6 +684,10 @@ impl Store {
         let before = BeforePage::of(&tx, article)?;
         save_version(&tx, article, source, &mut version, &|_| false)?;
         versions::page_came(&tx, article)?;
+        pictures::page_came(&tx, article, value(&version.metadata.image))?;
+        if is_new_owners {
+            pictures::words_moved(&tx, article)?;
+        }
         merge::page_changed(&tx, article, &before)?;
         let mut changed = match feed_of(&tx, article)? {
             Some(feed) => merge::place(&tx, feed, &[article])?,
@@ -782,6 +805,8 @@ struct Stored {
     /// The newest item of each article of the group, and that of the one that is shown.
     items: Vec<Newest>,
     newest: Newest,
+    /// That of the feed whose article is shown.
+    icon: Option<FileKey>,
     no_pages: bool,
     saved: bool,
     done: bool,
@@ -877,6 +902,7 @@ fn stored_as(
         tags,
         items,
         newest,
+        icon: icon_beside(conn, id)?,
         no_pages,
         saved,
         done,
@@ -911,6 +937,7 @@ fn comment(conn: &Connection, article: Uuid, site: &Url) -> rusqlite::Result<Opt
         host: public_site(conn, feed, site)?,
         language: version.metadata.language.map(|language| language.value),
         blocks: version.content.blocks,
+        icon: icon_beside(conn, article)?,
     }))
 }
 
@@ -983,6 +1010,7 @@ impl Stored {
             tags,
             items,
             newest,
+            icon,
             no_pages,
             saved,
             done,
@@ -1064,6 +1092,7 @@ impl Stored {
             full_page,
             metadata,
             comment: None,
+            icon: icon.filter(|_| shown.how.has_feed()),
         }
     }
 }
@@ -1096,6 +1125,7 @@ pub(super) fn cards(
     most: u32,
     list: List,
 ) -> rusqlite::Result<(Vec<ArticleSummary>, usize)> {
+    let has_pictures = settings::stored(conn)?.list_pictures;
     let mut statement = conn.prepare_cached(sql)?;
     let mut site_wide = HashMap::new();
     let mut rows = statement.query(params)?;
@@ -1104,7 +1134,7 @@ pub(super) fn cards(
         let Some(row) = rows.next()? else {
             break;
         };
-        match readable(card(conn, row, list, &mut site_wide))? {
+        match readable(card(conn, row, list, has_pictures, &mut site_wide))? {
             Some(card) => found.push(card),
             None => skipped += 1,
         }
@@ -1116,6 +1146,7 @@ fn card(
     conn: &Connection,
     row: &Row,
     list: List,
+    has_pictures: bool,
     site_wide: &mut HashMap<Uuid, HashSet<String>>,
 ) -> rusqlite::Result<ArticleSummary> {
     let id = row.get::<_, Id>("id")?.0;
@@ -1139,6 +1170,9 @@ fn card(
         reason: (list == List::Priority && row.get("important")?).then_some(Reason::ImportantFeed),
         tags: shown_tags(conn, &shown, site_wide)?,
         feeds: feeds_of(conn, id)?,
+        // Not needed to show the article, so a damaged one counts as none.
+        icon: or_missing(row, "icon")?,
+        thumbnail: or_missing(row, "thumbnail")?.filter(|_| has_pictures),
     })
 }
 
@@ -1621,7 +1655,7 @@ fn mended_is_saved(tx: &Transaction, id: Uuid) -> Result<bool, StoreError> {
 }
 
 /// Whether the text of the feed is from before its address got a new owner.
-fn is_from_old_owner(conn: &Connection, id: Uuid) -> rusqlite::Result<bool> {
+pub(super) fn is_from_old_owner(conn: &Connection, id: Uuid) -> rusqlite::Result<bool> {
     let Some(feed) = feed_of(conn, id)? else {
         return Ok(false);
     };
@@ -1891,8 +1925,9 @@ pub(super) fn update_lists(tx: &Transaction, articles: &BTreeSet<Uuid>) -> Resul
         let lead = merge::lead(tx, *article)?;
         leads.insert(lead);
         if lead != *article {
-            let own = own_metadata(tx, *article)?;
-            write_lists(tx, *article, &own, &own, None)?;
+            let alone = Shown::alone(tx, *article)?;
+            let own = shown_metadata(tx, &alone)?;
+            write_lists(tx, *article, &alone, &own, &own)?;
         }
     }
     // Last, because their date is the newest of the group.
@@ -1902,14 +1937,13 @@ pub(super) fn update_lists(tx: &Transaction, articles: &BTreeSet<Uuid>) -> Resul
         let members = merge::members(tx, lead)?;
         if members.len() < 2 {
             merge::note_sound(tx, &alone)?;
-            write_lists(tx, lead, &own, &own, None)?;
+            write_lists(tx, lead, &alone, &own, &own)?;
             continue;
         }
         let shown = merge::choose(tx, lead, &members)?;
         merge::note_sound(tx, &shown)?;
-        let other = Some(shown.article).filter(|article| *article != lead);
         let metadata = shown_metadata(tx, &shown)?;
-        write_lists(tx, lead, &metadata, &own, other)?;
+        write_lists(tx, lead, &shown, &metadata, &own)?;
     }
     Ok(())
 }
@@ -1939,15 +1973,61 @@ fn shown_metadata(conn: &Connection, shown: &Shown) -> rusqlite::Result<Metadata
     })
 }
 
-/// Writes the row of an article for the lists: what is `shown`, which may come from another article
-/// of its group, and the newest date of its `own` and those of the group. A page that is shown alone may
+/// Whose pictures may stand beside title and site. The view `article_card` reads it too.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PicturesOf {
+    /// Those of the feed, and then those of its page.
+    Own,
+    Feed,
+    Page,
+}
+
+impl ToSql for PicturesOf {
+    fn to_sql(&self, to: Assign) -> rusqlite::Result<()> {
+        let name = match self {
+            PicturesOf::Own => "own",
+            PicturesOf::Feed => "feed",
+            PicturesOf::Page => "page",
+        };
+        name.to_sql(to)
+    }
+}
+
+impl FromSql for PicturesOf {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        match value.as_str()? {
+            "own" => Ok(PicturesOf::Own),
+            "feed" => Ok(PicturesOf::Feed),
+            "page" => Ok(PicturesOf::Page),
+            // Empty for nobody's.
+            _ => Err(FromSqlError::InvalidType),
+        }
+    }
+}
+
+/// Whose pictures may stand beside what is shown, for the column `pictures_of`. A page that is stored but not
+/// shown, because it may be of another story, has none to give.
+fn pictures_of(conn: &Connection, shown: &Shown) -> rusqlite::Result<PicturesOf> {
+    Ok(match shown.how {
+        Use::PageAlone => PicturesOf::Page,
+        Use::FeedAlone | Use::Excerpt => PicturesOf::Feed,
+        Use::Own => match versions(conn, shown.article)? {
+            Some((entry, loaded_for)) if !entry.shows_page_of(&loaded_for) => PicturesOf::Feed,
+            _ => PicturesOf::Own,
+        },
+    })
+}
+
+/// Writes the row of an article for the lists: the `metadata` of what is `shown`, which may be another article
+/// of its group, and the newest date of its `own` and those of the group. Title, site and whose pictures may
+/// stand beside them are written in one step, so that no icon ever stands beside another site. A page that is shown alone may
 /// not say when it was published, but the article needs a place, so that is then the one of the feed.
 fn write_lists(
     tx: &Transaction,
     id: Uuid,
-    shown: &Metadata,
+    shown: &Shown,
+    metadata: &Metadata,
     own: &Metadata,
-    other: Option<Uuid>,
 ) -> Result<(), StoreError> {
     let first_seen = tx
         .prepare_cached("SELECT first_seen FROM article WHERE id = ?1")?
@@ -1955,7 +2035,7 @@ fn write_lists(
     let first_seen = readable(first_seen)?.map_or_else(Timestamp::now, |Time(time)| time);
     let of_feed = match own.published {
         Some(_) => None,
-        None => metadata(tx, id, ContentSource::Feed)?
+        None => self::metadata(tx, id, ContentSource::Feed)?
             .map(|(_, feed)| feed)
             .filter(|feed| feed.published.is_some() || date_of(own).is_none()),
     };
@@ -1970,16 +2050,18 @@ fn write_lists(
              )),
              title = ?4,
              site_name = ?5,
-             shown_id = ?6
+             shown_id = nullif(?6, ?1),
+             pictures_of = ?7
          WHERE id = ?1",
     )?
     .execute(params![
         Id(id),
         Time(first_seen),
         Time(sort_date(of_feed.as_ref().unwrap_or(own), first_seen)),
-        value(&shown.title),
-        value(&shown.site_name),
-        other.map(Id)
+        value(&metadata.title),
+        value(&metadata.site_name),
+        Id(shown.article),
+        pictures_of(tx, shown)?
     ])?;
 
     tx.prepare_cached("DELETE FROM article_author WHERE article_id = ?1")?
@@ -1987,7 +2069,7 @@ fn write_lists(
     let mut add_author = tx.prepare_cached(
         "INSERT INTO article_author (article_id, position, name) VALUES (?1, ?2, ?3)",
     )?;
-    for (n, name) in (0_u32..).zip(value(&shown.authors).into_iter().flatten()) {
+    for (n, name) in (0_u32..).zip(value(&metadata.authors).into_iter().flatten()) {
         add_author.execute(params![Id(id), n, name])?;
     }
     Ok(())

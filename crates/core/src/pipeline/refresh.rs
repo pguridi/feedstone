@@ -1245,6 +1245,7 @@ pub(super) fn save_feed(
                 Saved::LeftOut => can_skip = false,
             }
         }
+        s.set_offered_picture(feed, parsed.picture.as_ref())?;
         let own = |value: &Option<String>| value.clone().filter(|_| can_skip);
         let state = FetchState {
             etag: own(&response.etag),

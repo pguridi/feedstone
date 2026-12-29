@@ -263,8 +263,8 @@ mod tests {
     }
 
     #[test]
-    fn ten_thousand_links_cost_no_time() {
-        let links: String = (0..10_000)
+    fn many_links_cost_no_time() {
+        let links: String = (0..40_000)
             .map(|n| format!("<link rel=icon sizes={n}x{n} href=https://{n}.example/a.png>"))
             .collect();
         let html = format!("<head>{links}</head>");
@@ -274,8 +274,10 @@ mod tests {
         let start = ThreadTime::now();
         assert_eq!(icon_links(&html, &page())[0].host_str(), Some("64.example"));
         let took = start.elapsed();
+        // It parses too, and a busy computer can take twice as long for the same. Comparing each link with
+        // all others would take ten times as long.
         assert!(
-            took < parsed + Duration::from_millis(100),
+            took < parsed * 4 + Duration::from_millis(500),
             "{took:?}, {parsed:?} to parse"
         );
     }

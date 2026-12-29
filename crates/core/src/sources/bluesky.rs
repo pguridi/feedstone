@@ -28,6 +28,10 @@ impl Source for Bluesky {
         site_parts(feed).is_some_and(|parts| matches!(parts[..], ["profile", _, "rss"]))
     }
 
+    fn is_shared(&self) -> bool {
+        true
+    }
+
     fn parse(&self, response: &Response) -> Result<ParsedFeed, SourceError> {
         // Not `..response.clone()`, which would copy the old body too.
         let mut feed = FeedSource.parse(&Response {

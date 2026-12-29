@@ -40,7 +40,7 @@ pub use podcasts::ApplePodcasts;
 pub use substack::Substack;
 
 /// Version of [`Source`] and its types. Raise it when a source written for the old one would break.
-pub const CONTRACT_VERSION: u32 = 2;
+pub const CONTRACT_VERSION: u32 = 3;
 
 /// Where the feed behind a link is. It has no `Debug`, because the address may be a secret.
 pub enum Resolution {
@@ -81,6 +81,10 @@ pub trait Source: Send + Sync {
     /// The least time between two requests of this source, which then uses one connection.
     fn gap(&self) -> Duration {
         Duration::ZERO
+    }
+    /// Whether many people share its hosts, so that the icon of the site is not theirs.
+    fn is_shared(&self) -> bool {
+        false
     }
 }
 
@@ -236,6 +240,8 @@ pub struct ParsedFeed {
     /// Plain text. Empty when the feed has no title.
     pub title: String,
     pub site: Option<Url>,
+    /// The picture that the feed gives of itself. It may hold a token, and be anything.
+    pub picture: Option<Url>,
     /// Whether the pages of its articles must not be fetched.
     pub no_pages: bool,
     pub items: Vec<ParsedItem>,

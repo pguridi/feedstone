@@ -554,6 +554,12 @@ const SHARED_HOSTS: &[(&str, &[&str])] = &[
     ("storage.googleapis.com", &[]),
 ];
 
+/// Whether many people share a host, each with a part of its path.
+pub(crate) fn is_shared_host(url: &Url) -> bool {
+    let (host, _) = site(url);
+    SHARED_HOSTS.iter().any(|(shared, _)| *shared == host)
+}
+
 /// The start of a path that says whose pages are there: `/` when the host is not shared. `None` when
 /// somebody shares it, but nobody knows who.
 fn owner(host: &str, path: &str) -> Option<String> {

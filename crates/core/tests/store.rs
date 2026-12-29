@@ -2069,6 +2069,11 @@ fn after_012_a_failing_feed_starts_to_count_from_now() {
     t.sql().execute_batch(many).unwrap();
     t.sql().execute_batch(BACK_TO_VERSION_11).unwrap();
     let store = t.reopened();
+    // Since 014, so that each names its picture.
+    let state = FetchState {
+        etag: None,
+        ..state
+    };
     let infos = store.feed_infos().unwrap();
     assert_eq!(infos.len(), 5001);
     for info in infos {

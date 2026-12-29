@@ -58,6 +58,10 @@ impl Source for Medium {
         is_under(feed, "medium.com")
     }
 
+    fn is_shared(&self) -> bool {
+        true
+    }
+
     fn parse(&self, response: &Response) -> Result<ParsedFeed, SourceError> {
         let feed = FeedSource.parse(response)?;
         Ok(ParsedFeed {

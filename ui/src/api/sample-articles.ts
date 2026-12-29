@@ -22,17 +22,22 @@ export type SampleArticle = {
   episode?: { seconds: number };
   /** Why its page is not shown, and what is missing without it. */
   without?: { pageError: PageError; missing: Missing };
+  /** Its small picture in lists. */
+  thumbnail: string | null;
   blocks: Block[];
 };
+
+/** The name of a small copy, as Rust gives it. Whoever shows one draws it: the samples have no files. */
+const sampleFile = (kind: "a" | "b", number: number) => number.toString(16).padStart(64, kind);
 
 export const sampleFeed = (id: string, title: string, changes: Partial<FeedInfo> = {}): FeedInfo => ({
   id, title, ownTitle: title, named: false, site: `https://${id}.example/`, important: false, private: false, atHome: false, host: null,
   fullPage: false, canLoadPages: true, interval: null, checkedEvery: 30, pausedUntil: null, lastError: null,
-  stopped: null,
+  stopped: null, icon: null,
   ...changes,
 });
 
-export const sampleFeeds: FeedInfo[] = [
+const feeds: FeedInfo[] = [
   sampleFeed("query", "Query Plan", { site: "https://query-plan.example/", important: true }),
   sampleFeed("lowlevel", "Lowlevel Notes", { important: true, interval: "h3" }),
   sampleFeed("desk", "Desk Software", { lastError: "timeout" }),
@@ -57,6 +62,11 @@ export const sampleFeeds: FeedInfo[] = [
     stopped: { since: "2026-09-30T08:00:00Z", canLook: true, replacement: null },
   }),
 ];
+
+/** Each with an icon, except one. */
+export const sampleFeeds = feeds.map((feed, i): FeedInfo => ({
+  ...feed, icon: feed.id === "oficina" ? null : sampleFile("a", i),
+}));
 
 type Text = string | Inline | (string | Inline)[];
 const inline = (text: Text): Inline[] =>
@@ -125,7 +135,7 @@ const english: Seed[] = [
     authors: ["Tomas Reed", "Aiko Mori"], tags: ["Databases", "Postgres"],
     also: { feed: "desk", discussion: "https://news.example/item?id=1", points: 321 },
     comment: {
-      feed: "Desk Software", host: "desk.example", language: "en", blocks: number([
+      feed: "Desk Software", host: "desk.example", language: "en", icon: sampleFile("a", 2), blocks: number([
         quote(p("The disk filled up with write-ahead log.")),
         p("It always does. We wrote about ", link("https://desk.example/full-disk", "our own full disk"), " two years ago, and the advice is the same: watch the slot."),
       ]),
@@ -229,6 +239,8 @@ export const sampleArticles: SampleArticle[] = pools.flatMap(([language, seeds],
     // The first ones of each language are talked about, one without points.
     ...(i < 2 && { discussion: `https://talk.example/${language}-${i + 1}` }),
     ...(i < 1 && { points: 1234 }),
+    // Each has a picture, except one.
+    thumbnail: language === "en" && i === 1 ? null : sampleFile("b", pool * 100 + i),
     blocks: number(blocks),
   })),
 );

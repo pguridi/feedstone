@@ -166,18 +166,20 @@ impl Store {
             set_private(&tx, new, made.before, &now)?;
         }
         // One that the user removed or followed again since then keeps it: that is the careful side.
-        if let Some(noted) = &replaced.noted_owner
-            && noted.added_at == added_at
-            && is_followed(&tx, new)?
-        {
-            take_back_new_owner(&tx, new, noted.at.as_deref(), noted.before.as_deref())?;
-        }
+        let noted = match &replaced.noted_owner {
+            Some(noted) if noted.added_at == added_at && is_followed(&tx, new)? => Some(noted),
+            _ => None,
+        };
         if let Some(came) = &replaced.came
             && came.added_at == added_at
             && unfollow(&tx, new, &now)? > 0
             && let Some(removed) = &came.removed
         {
             give_back(&tx, new, removed, &now)?;
+        }
+        // Last, because it changes the state that was given back.
+        if let Some(noted) = noted {
+            take_back_new_owner(&tx, new, noted.at.as_deref(), noted.before.as_deref())?;
         }
         restore_feed(&tx, replaced.old)?;
         tx.commit()?;

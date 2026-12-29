@@ -145,8 +145,11 @@ impl Source for FeedSource {
                 item.metadata.description = None;
             }
         }
+        let pictures = feed.logo.iter().chain(&feed.icon);
+        let mut pictures = pictures.filter_map(|picture| feed_link(url, &picture.uri));
         Ok(ParsedFeed {
             items,
+            picture: pictures.find(|picture| !is_spelling_of(picture, url)),
             // Some feeds give their own address as the site's.
             site: main_link(&feed.links, url).filter(|site| !is_spelling_of(site, url)),
             title: channel.title,

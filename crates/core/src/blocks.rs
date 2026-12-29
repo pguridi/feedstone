@@ -404,6 +404,33 @@ pub fn plain_text(blocks: &[Block]) -> String {
     out
 }
 
+/// The addresses of the first pictures, at most so many, also inside other blocks.
+pub(crate) fn first_images(blocks: &[Block], most: usize) -> Vec<&Url> {
+    let mut found = vec![];
+    for block in blocks {
+        if found.len() >= most {
+            break;
+        }
+        let left = most - found.len();
+        match &block.kind {
+            BlockKind::Image { src, .. } => found.push(src),
+            BlockKind::List { items, .. } => {
+                found.extend(
+                    items
+                        .iter()
+                        .flat_map(|item| first_images(item, left))
+                        .take(left),
+                );
+            }
+            BlockKind::Quote { blocks } | BlockKind::Collapsible { blocks, .. } => {
+                found.extend(first_images(blocks, left));
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
 /// What the pictures show, in the words of whoever made the page.
 pub(crate) fn descriptions(blocks: &[Block]) -> Vec<&str> {
     let mut found = vec![];
