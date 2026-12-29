@@ -143,7 +143,7 @@ It also ends a price that `docs/decisions.md` names: a saved article whose feed 
 In core, on a blocking thread, after the lock of the store is given back.
 
 1. **Lines:** unchanged ones are found first, with Myers' method.
-2. **Words:** between two unchanged lines, removed and added lines of the same kind are paired in order when they share at least a third of their words. Those are compared by words. The others are removed or added as a whole.
+2. **Words:** between two unchanged lines, removed and added lines of the same kind are paired in order when they share at least a third of their words. Those are compared by words. The others are removed or added as a whole. A paragraph, item or quote that was split or joined is compared with all its parts.
 3. **A limit of steps for the whole comparison: 20 million.** Not a time, so that the result is the same on each computer and can be tested. When it is used up, the lines that are left are shown whole. If not even the lines can be compared, or if less than a tenth is common, the answer is "too little in common", and one reads each version.
 
 | Hostile pair | Without a limit for the whole | With 20 million steps |
@@ -158,6 +158,13 @@ A real article of 2,000 words with 5% changed takes 0.5 ms.
 **No crate.** `similar` 3.3.0 (Apache-2.0, no dependencies) would be allowed, but it is limited only by a clock, and then gives another result on a slow computer. What is needed is about 60 lines. The version for the measurement was equal to the exact method in 3,000 random cases, and Task 3 keeps that test.
 
 The answer has words and kinds of lines, never HTML, links or pictures. At most 20,000 pieces go to the UI; after that, changed lines are whole.
+
+Found while building Task 3:
+- **A third and a tenth are counted in characters,** or "the" would say as much as "harbour". The tenth is of the shorter text, so a text that was cut or continued is still compared.
+- **About 2.5 MB of changed text** is the most that is compared by words. Above that its lines are whole. To read both texts costs no steps.
+- **What nobody sees but `is_new_version` counts is written as text,** such as `ad<U+200B>min`: control characters, and in code every invisible sign. Otherwise the reader would say "Text updated" and show no change.
+- **A line whose words are the same can still mislead.** It says when its link leads to another site, when something became superscript or subscript or no longer is, and when a row of code begins further left or right. Such a change alone makes no new version. In a line whose words changed too, it is not said.
+- Pictures, the inside spaces of code, and a link that was only added or removed are not told.
 
 ## In the reader
 
@@ -294,8 +301,12 @@ pub fn compare(old: Words, new: Words) -> Comparison;
 pub const MAX_STEPS: u64 = 20_000_000;
 pub const MAX_PIECES: usize = 20_000;
 
-pub enum Comparison { Lines(Vec<Line>), TooDifferent }
-pub struct Line { pub kind: LineKind, pub pieces: Vec<Piece> }
+pub enum Comparison {
+    Lines { lines: Vec<Line>, has_changed_words: bool },
+    TooDifferent,
+}
+pub struct Line { pub kind: LineKind, pub pieces: Vec<Piece>, pub other: Option<OtherChange> }
+pub enum OtherChange { Indent, Script, LinkSite } // only in a line whose words are the same
 pub enum LineKind { Title, Heading(u8), Paragraph, Item, Quote, Code, Cell, Caption }
 pub struct Piece { pub how: How, pub text: String }
 pub enum How { Same, Removed, Added }
@@ -390,11 +401,12 @@ All of today's rules for what is shown stay. Texts that they refuse today are ke
 
 **Files:** `changes.rs`.
 
-- [ ] Failing tests: `equals_the_exact_method` (3,000 random pairs), `a_changed_word_is_found_in_its_paragraph`, `a_moved_paragraph_is_removed_and_added`, `lines_of_other_kinds_are_not_paired`, `both_texts_can_be_put_together_again` (Same and Removed give the old one, Same and Added the new one), `little_in_common_is_said`.
-- [ ] Hostile: the four pairs of the table in "Comparing", each checked by its **count of steps**, and `at_most_20000_pieces`.
-- [ ] `pieces_are_plain_text`: tags, control characters and forced direction in the text come out as in the reader.
-- [ ] Write `compare`. A lone space between two changes belongs to them, so that a phrase reads as one.
-- [ ] `simplify`, tests, commit: `feat: compare two versions of an article by words`
+- [x] Failing tests: `equals_the_exact_method` (3,000 random pairs), `a_changed_word_is_found_in_its_paragraph`, `a_moved_paragraph_is_removed_and_added`, `lines_of_other_kinds_are_not_paired`, `both_texts_can_be_put_together_again` (Same and Removed give the old one, Same and Added the new one), `little_in_common_is_said`.
+- [x] Hostile: the four pairs of the table in "Comparing", each checked by its **count of steps**, and `at_most_20000_pieces`.
+- [x] `pieces_are_plain_text`: tags are text, signs of direction are gone, and control characters are written as text.
+- [x] Write `compare`. A lone space between two changes belongs to them, so that a phrase reads as one.
+- [x] After the review: `strange_signs_are_never_lost` (30,000 random texts full of marks, joiners and direction signs), split and joined paragraphs, `OtherChange`, and tests of the limits and thresholds.
+- [x] `simplify`, tests, commit: `feat: compare two versions of an article by words`
 
 ### Task 4: What is shown, and what waits
 
@@ -417,6 +429,7 @@ Waits for the answers to questions 1 and 2.
 - [ ] Failing tests: `a_version_of_another_article_is_not_found`, `a_version_of_another_site_is_not_found`, `links_of_an_old_version_open`, `pictures_of_an_old_version_load_only_when_it_is_open`, `a_link_that_is_in_no_version_is_refused`, `comparing_does_not_hold_the_store`.
 - [ ] The list and `History` read the rows without `content`. `Store::kept_versions` unpacks every text at once, up to 200 MB each, so it is only for tests.
 - [ ] The four commands. `compareVersions` reads under the lock and compares on a blocking thread. A second call stops waiting for the first one.
+- [ ] The types of `changes.rs` have no `Serialize` and no `ts` yet.
 - [ ] `openVersion` marks the version as read. It does not mark the article.
 - [ ] `UPDATE_TYPES=1`, `simplify`, tests, commit: `feat: commands for the versions of an article`
 
@@ -426,7 +439,15 @@ Waits for the answers to questions 1 and 2.
 
 Follow the mockup, variant A.
 
-- [ ] Failing tests: `nothing for one version`, `the line, the menu and its notes`, `an old version has a bar and no Save`, `a waiting version has a line with its reason`, `Show the newest`, `next and previous move the focus and stop at the ends`, `unchanged paragraphs fold and unfold`, `Escape closes one thing at a time`, `too little in common`, `the place in the text is kept`.
+What the comparison gives:
+- `Same` has the words of the **new** text. Kinds of quotes and dashes, and spaces, are no change. Capitals and marks are one.
+- A piece has the space **before** it: `cost`, removed ` 5`, added ` 7`. The first piece of a line has none.
+- When a paragraph was split or joined, the lines are those of the new text, also for the removed words.
+- `has_changed_words: false`: write "The words are the same." instead of an empty comparison. `other` of a line needs one short phrase for each kind, in the three languages.
+- `TooDifferent` also comes for more than 20,000 lines, which can have much in common. Its text should be true for both.
+- A line break inside a paragraph is a space. Each row of code is a line, with four spaces for a tab.
+
+- [ ] Failing tests: `nothing for one version`, `the line, the menu and its notes`, `an old version has a bar and no Save`, `a waiting version has a line with its reason`, `Show the newest`, `next and previous move the focus and stop at the ends`, `unchanged paragraphs fold and unfold`, `Escape closes one thing at a time`, `too little in common`, `the same words`, `what else changed in a line`, `the place in the text is kept`.
 - [ ] For screen readers: the names of the groups, the hidden words, and that `<del>` and `<ins>` have text on both sides.
 - [ ] `a text with tags in a comparison is shown as text`.
 - [ ] An article that changes while a comparison is open does not move it. The line appears after closing.

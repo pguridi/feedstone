@@ -43,6 +43,10 @@ impl Source for Substack {
         is_under(feed, "substack.com")
     }
 
+    fn is_shared(&self) -> bool {
+        true
+    }
+
     fn parse(&self, response: &Response) -> Result<ParsedFeed, SourceError> {
         let feed = FeedSource.parse(response)?;
         Ok(ParsedFeed {

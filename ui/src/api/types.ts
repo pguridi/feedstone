@@ -32,7 +32,16 @@ done: boolean, reason: Reason | null,
 /**
  * The IDs of the feeds that have it.
  */
-feeds: Array<string>, };
+feeds: Array<string>, 
+/**
+ * The icon of the feed whose words are shown, never beside the name of another site.
+ * A file of 64 hex digits, whose address is `feedstone-image://localhost/small/<file>`. `null` for a letter.
+ */
+icon: string | null, 
+/**
+ * The same for its picture. `null` when it has none, when it was not made yet, and when the user wants none.
+ */
+thumbnail: string | null, };
 
 export type Reason = { "code": "important_feed" };
 
@@ -70,6 +79,10 @@ sources: Array<ArticleSource>, blocks: Array<Block>,
  */
 comment: Comment | null, 
 /**
+ * As in `Card`.
+ */
+icon: string | null, 
+/**
  * Each distinct address once, also those of the comment. The UI opens a link by its position here.
  */
 links: Array<string>, 
@@ -96,7 +109,11 @@ feed: string,
  * The host that answered with the feed, with the owner on a shared one, such as `medium.com/@ana`.
  * `null` for a feed that the user marked as private, or one at home.
  */
-host: string | null, language: string | null, blocks: Array<Block>, };
+host: string | null, language: string | null, blocks: Array<Block>, 
+/**
+ * That of the feed, as in `Card`.
+ */
+icon: string | null, };
 
 export type Episode = { 
 /**
@@ -156,7 +173,11 @@ pausedUntil: string | null, lastError: ErrorCode | null,
 /**
  * Set when it failed for so long that it is asked only once a month.
  */
-stopped: Stopped | null, };
+stopped: Stopped | null, 
+/**
+ * As in `Card`.
+ */
+icon: string | null, };
 
 export type Stopped = { 
 /**
@@ -302,7 +323,11 @@ keep_running: boolean,
 /**
  * How fast episodes play.
  */
-playback_speed: number, };
+playback_speed: number, 
+/**
+ * Whether lists show a small picture beside an article. Without, none is loaded for them.
+ */
+list_pictures: boolean, };
 
 export type Interval = "automatic" | "m15" | "m30" | "h1" | "h3" | "h12" | "h24";
 
