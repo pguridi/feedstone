@@ -32,8 +32,9 @@ impl Drop for Folder {
             let _ = fs::remove_dir_all(folder.path());
             thread::sleep(Duration::from_millis(10));
             if !folder.path().exists() {
-                break;
+                return;
             }
         }
+        eprintln!("the folder of a test stays: {}", folder.path().display());
     }
 }

@@ -7,7 +7,7 @@
 #          that it started are ended, and the exit code is 124. Otherwise it is that of the command.
 #
 # The command gets a temporary folder of its own, which goes with all that is left in it, also when a test
-# was killed and could not clean up. If nothing here was left to do that, the next run does.
+# was killed and could not clean up. What cannot be removed then is left to the next run.
 set -u
 
 lane=heavy limit=1800
@@ -29,6 +29,10 @@ fi
 if [ -n "${FEEDSTONE_QUEUE-}" ]; then exec "$@"; fi
 export FEEDSTONE_QUEUE="$lane"
 
+case "${HOME-}" in
+  /*) ;;
+  *) echo "queue: HOME has to be a whole path, and is '${HOME-}'" >&2; exit 1 ;;
+esac
 if [ "$(uname)" = Darwin ]; then
   cache="$HOME/Library/Caches" lock=lockf
   try() { lockf -s -t "$1" 9; }
@@ -55,28 +59,45 @@ done
 echo "$* (in $PWD, since $(date +%H:%M))" > "$folder/$lane.txt"
 [ "$wait" = 0 ] || echo "queue: it is our turn" >&2
 
-# Only one run at a time has this lane, and so this folder.
-export TMPDIR="$folder/$lane.tmp"
-rm -rf "${folder:?}/$lane.tmp"
-mkdir "$TMPDIR" || exit 1
-
-# Each job is a process group of its own, which can be ended as a whole.
-set -m
-"$@" < /dev/null 9>&- &
-group=$!
-is_there() { kill -0 -- "-$group" 2> /dev/null; }
-end() {
-  kill -TERM -- "-$group" 2> /dev/null
-  for _ in $(seq 50); do
-    is_there || break
-    sleep 0.1
+# Whether a process group lives.
+is_there() { kill -0 -- "-$1" 2> /dev/null; }
+# Removes the temporary folders of this lane whose process group has ended. A test may have left a folder
+# in them that nobody can write to. One that stays is in nobody's way.
+tidy() {
+  local old number
+  for old in "$folder/$lane".*.tmp; do
+    number="${old%.tmp}"
+    if [ -d "$old" ] && ! is_there "${number##*.}"; then
+      rm -rf "$old" 2> /dev/null || { chmod -R u+rwx "$old"; rm -rf "$old"; } 2> /dev/null
+    fi
   done
-  kill -KILL -- "-$group" 2> /dev/null
-  rm -rf "${folder:?}/$lane.tmp"
+}
+# Also here, so that the command has the space.
+tidy
+
+# A signal that comes before the command can be ended is remembered, and handled below.
+stopped=""
+trap 'stopped=130' INT
+trap 'stopped=143' TERM HUP
+# Each job is a process group of its own, which can be ended as a whole. The folder has its number.
+set -m
+# shellcheck disable=SC2016 # For the other shell.
+sh -c 'own="$0.$$.tmp"; mkdir -p "$own" || exit 1; export TMPDIR="$own"; exec "$@"' "$folder/$lane" "$@" < /dev/null 9>&- &
+group=$!
+end() {
+  local signal
+  for signal in TERM KILL; do
+    kill "-$signal" -- "-$group" 2> /dev/null
+    for _ in $(seq 50); do
+      is_there "$group" || break
+      sleep 0.1
+    done
+  done
+  tidy
 }
 # Ends the command at its limit, and also when somebody killed this script.
 watch() {
-  while is_there; do
+  while is_there "$group"; do
     if ! kill -0 $$ 2> /dev/null; then end; exit; fi
     if [ "$SECONDS" -ge "$limit" ]; then
       # From here on it is not stopped halfway.
@@ -93,6 +114,7 @@ watch &
 watcher=$!
 trap 'end; exit 130' INT
 trap 'end; exit 143' TERM HUP
+if [ -n "$stopped" ]; then end; exit "$stopped"; fi
 
 wait "$group"
 code=$?

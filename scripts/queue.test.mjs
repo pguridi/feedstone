@@ -1,7 +1,7 @@
 // Runs queue.sh with a home folder of its own, so that it never waits for real work.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -27,7 +27,13 @@ function home(t) {
   };
   /** Whether something is left of the temporary folder in which a command made `made`. */
   const isLeft = () => existsSync(dirname(readFileSync(at("made"), "utf8").trim()));
-  return { at, run, isLeft };
+  /** The number of the process that writes it to `pid`. */
+  const pidOf = async () => {
+    const read = () => existsSync(at("pid")) && Number(readFileSync(at("pid"), "utf8"));
+    await until("it runs", read);
+    return read();
+  };
+  return { at, env, run, isLeft, pidOf };
 }
 
 async function until(what, is) {
@@ -88,14 +94,14 @@ test("a command that has its turn can use the script again", options, async (t) 
 });
 
 test("when the holder is killed, its command ends too, and only then the next one starts", options, async (t) => {
-  const { at, run, isLeft } = home(t);
+  const { run, isLeft, pidOf } = home(t);
   const holder = run("mktemp -d \"$TMPDIR/x.XXXXXX\" > made; trap 'sleep 1; touch ended; exit' TERM; echo $$ > pid; while :; do sleep 0.1; done");
-  await until("it runs", () => existsSync(at("pid")) && readFileSync(at("pid"), "utf8"));
+  const pid = await pidOf();
   const next = run("[ -e ended ]");
   await until("the next one waits", () => next.err.includes("waiting"));
   holder.child.kill("SIGKILL");
   assert.equal(await next.code, 0);
-  assert.ok(!isAlive(Number(readFileSync(at("pid"), "utf8"))));
+  assert.ok(!isAlive(pid));
   assert.ok(!isLeft());
 });
 
@@ -127,13 +133,64 @@ test("a run that is too long is ended with all that it started", options, async 
 });
 
 test("whoever stops the script stops the command", options, async (t) => {
-  const { at, run, isLeft } = home(t);
+  const { run, isLeft, pidOf } = home(t);
   const stopped = run("mktemp -d \"$TMPDIR/x.XXXXXX\" > made; echo $$ > pid; exec sleep 60");
-  await until("it runs", () => existsSync(at("pid")) && readFileSync(at("pid"), "utf8"));
+  const pid = await pidOf();
   stopped.child.kill("SIGTERM");
   assert.equal(await stopped.code, 143);
   assert.ok(!isLeft());
-  assert.ok(!isAlive(Number(readFileSync(at("pid"), "utf8"))));
+  assert.ok(!isAlive(pid));
+});
+
+test("a folder that cannot be removed does not stop the lane, and goes when it can be", options, async (t) => {
+  const { at, env, run, isLeft } = home(t);
+  // As a test that was killed leaves it.
+  const locks = 'mktemp -d "$TMPDIR/x.XXXXXX" > made; mkdir "$TMPDIR/locked"; touch "$TMPDIR/locked/file"; chmod 500 "$TMPDIR/locked"';
+  assert.equal(await run(locks).code, 0);
+  assert.ok(!isLeft(), "without the permission to write");
+  mkdirSync(at("bin"));
+  writeFileSync(at("bin/rm"), "#!/bin/sh\nexit 1\n");
+  chmodSync(at("bin/rm"), 0o755);
+  env.PATH = `${at("bin")}:${env.PATH}`;
+  assert.equal(await run(locks).code, 0);
+  assert.equal(await run("exit 0").code, 0);
+  assert.ok(isLeft());
+  rmSync(at("bin/rm"));
+  assert.equal(await run("exit 0").code, 0);
+  assert.ok(!isLeft());
+});
+
+test("a command that outlives the script keeps its folder, and the next run after it removes that", options, async (t) => {
+  const { run, isLeft, pidOf } = home(t);
+  const holder = run('mktemp -d "$TMPDIR/x.XXXXXX" > made; echo $$ > pid; exec sleep 60');
+  const pid = await pidOf();
+  try {
+    // The watcher is the other child of the script.
+    let watcher;
+    await until("the watcher is there", () => {
+      const children = spawnSync("pgrep", ["-P", `${holder.child.pid}`], { encoding: "utf8" }).stdout.split("\n");
+      return (watcher = children.map(Number).find((child) => child && child !== pid));
+    });
+    process.kill(watcher, "SIGKILL");
+    holder.child.kill("SIGKILL");
+    await holder.code;
+    assert.equal(await run("exit 0").code, 0);
+    assert.ok(isAlive(pid) && isLeft());
+  } finally {
+    process.kill(pid, "SIGKILL");
+  }
+  await until("it has ended", () => !isAlive(pid));
+  assert.equal(await run("exit 0").code, 0);
+  assert.ok(!isLeft());
+});
+
+test("without a home folder it says so", options, () => {
+  for (const HOME of ["", "relative"]) {
+    const { FEEDSTONE_QUEUE: _, ...env } = process.env;
+    const { status, stderr } = spawnSync(script, ["true"], { env: { ...env, HOME }, encoding: "utf8" });
+    assert.equal(status, 1);
+    assert.match(stderr, /^queue: HOME /);
+  }
 });
 
 test("the hook points to the script when an agent starts heavy work without it", options, () => {

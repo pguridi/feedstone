@@ -4,7 +4,7 @@ set -u
 
 here="$(cd "$(dirname "$0")" && pwd)"
 check="$here/check-rules.sh"
-tmp="$(mktemp -d)"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/feedstone.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 failures=0
 
