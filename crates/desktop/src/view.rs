@@ -17,8 +17,8 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::api::{
-    ArticleSource, ArticleView, Card, Comment, Episode, ErrorCode, FeedInfo, Home, Instead,
-    ListPage, Missing, Page, PageError, Reason, Replacement, Stopped, TreeNode, Unread,
+    ArticleSource, ArticleView, Card, CardPictures, Comment, Episode, ErrorCode, FeedInfo, Home,
+    Instead, ListPage, Missing, Page, PageError, Reason, Replacement, Stopped, TreeNode, Unread,
 };
 use crate::images::hash_of;
 
@@ -227,6 +227,17 @@ impl From<ArticleSummary> for Card {
             feeds: article.feeds.iter().map(Uuid::to_string).collect(),
             icon: article.icon.map(file_name),
             thumbnail: article.thumbnail.map(file_name),
+        }
+    }
+}
+
+impl From<store::CardPictures> for CardPictures {
+    fn from(card: store::CardPictures) -> Self {
+        CardPictures {
+            id: card.id.to_string(),
+            site: card.site,
+            icon: card.icon.map(file_name),
+            thumbnail: card.thumbnail.map(file_name),
         }
     }
 }

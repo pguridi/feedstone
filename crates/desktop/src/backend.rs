@@ -28,7 +28,7 @@ use uuid::Uuid;
 use crate::{
     api::{self, ArticleView, ErrorCode, FeedInfo, LookEntry, PageError},
     catch_up::CatchUp,
-    changes,
+    changes::{self, News},
     dialogs::{Dialogs, Native, Patient, Question},
     images::hash_of,
     login::Login,
@@ -123,7 +123,7 @@ impl Connection {
                 app: app.clone(),
                 dialogs,
             }),
-            Box::new(move || changes::tell(&app)),
+            Box::new(move |news| changes::tell(&app, news)),
             self.refresh_wait,
         ));
         *backend = Some(opened.clone());
@@ -197,7 +197,7 @@ pub struct Backend {
     pub(crate) catch_up: Mutex<CatchUp>,
     /// The folders that were removed since the start, for Undo.
     removed: Mutex<HashMap<Uuid, RemovedFolder>>,
-    changed: Box<dyn Fn() + Send + Sync>,
+    news: Box<dyn Fn(News) + Send + Sync>,
     pub(crate) clicks: Mutex<Clicks>,
     pub(crate) looks: Looks<&'static str, Vec<LookEntry>>,
     pub(crate) replacing: Replacing,
@@ -213,7 +213,7 @@ impl Backend {
         fetcher: Arc<Fetcher>,
         browser: Browser,
         dialogs: Arc<dyn Dialogs>,
-        changed: Box<dyn Fn() + Send + Sync>,
+        news: Box<dyn Fn(News) + Send + Sync>,
         refresh_wait: Duration,
     ) -> Self {
         let pace = Arc::new(Pace::new());
@@ -229,7 +229,7 @@ impl Backend {
             asking: Default::default(),
             catch_up: Mutex::default(),
             removed: Mutex::default(),
-            changed,
+            news,
             clicks: Mutex::new(Clicks::new(refresh_wait)),
             looks: Looks::default(),
             replacing: Replacing::default(),
@@ -239,7 +239,12 @@ impl Backend {
 
     /// Tells the UI that articles or feeds changed.
     pub fn changed(&self) {
-        (self.changed)();
+        (self.news)(News::Articles);
+    }
+
+    /// Tells the UI that icons or thumbnails changed, and nothing else.
+    pub(crate) fn pictures_changed(&self) {
+        (self.news)(News::Pictures);
     }
 
     /// To be called after what `Store::catch_up` names.

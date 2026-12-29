@@ -636,3 +636,33 @@ test("without pictures in lists the cards keep their icons", async () => {
   expect(cards.every(({ thumbnail }) => thumbnail === null)).toBe(true);
   expect(cards.some(({ icon }) => icon !== null)).toBe(true);
 });
+
+test("the pictures of cards are those that a list gives", async () => {
+  const api = createSampleApi();
+  const { priority, rest } = await api.home(null);
+  const cards = [...rest, ...priority];
+  const pictures = await api.pictures([...cards.map(({ id }) => id), "unknown"]);
+  expect(pictures).toHaveLength(cards.length);
+  for (const { id, ...shown } of pictures) expect(cards.find((card) => card.id === id)).toMatchObject(shown);
+});
+
+test("turning the pictures off and on tells of pictures, and not of articles", async () => {
+  const api = createSampleApi();
+  const [articles, pictures] = [vi.fn(), vi.fn()];
+  api.onArticlesChanged(articles);
+  const stop = api.onPicturesChanged(pictures);
+  const settings = await api.settings();
+  const { rest } = await api.home(null);
+  const thumbnails = async () => (await api.pictures(rest.map(({ id }) => id))).map(({ thumbnail }) => thumbnail);
+  await api.saveSettings({ ...settings, list_pictures: false });
+  expect(pictures).toHaveBeenCalledTimes(1);
+  expect((await thumbnails()).every((file) => file === null)).toBe(true);
+  await api.saveSettings({ ...settings, list_pictures: true, theme: "dark" });
+  expect(pictures).toHaveBeenCalledTimes(2);
+  expect((await thumbnails()).some((file) => file !== null)).toBe(true);
+  await api.saveSettings({ ...settings, list_pictures: true });
+  stop();
+  await api.saveSettings({ ...settings, list_pictures: false });
+  expect(pictures).toHaveBeenCalledTimes(2);
+  expect(articles).not.toHaveBeenCalled();
+});

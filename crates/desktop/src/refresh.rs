@@ -277,7 +277,7 @@ mod tests {
             Arc::new(fetcher),
             Arc::new(|_| Ok(())),
             Arc::new(Nobody),
-            Box::new(|| ()),
+            Box::new(|_| ()),
             REFRESH_WAIT,
         );
         (Arc::new(backend), feed, folder)

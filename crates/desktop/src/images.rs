@@ -165,7 +165,7 @@ mod tests {
                     fetcher,
                     Arc::new(|_: &url::Url| Ok(())),
                     Arc::new(crate::dialogs::Nobody),
-                    Box::new(|| {}),
+                    Box::new(|_| {}),
                     std::time::Duration::ZERO,
                 ),
                 folder,
