@@ -57,6 +57,10 @@ impl Source for Mastodon {
             _ => false,
         }
     }
+
+    fn is_shared(&self) -> bool {
+        true
+    }
 }
 
 /// The feed of somebody whose profile is shown on another server. The link chooses the host, so it

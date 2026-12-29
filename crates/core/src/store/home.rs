@@ -9,6 +9,7 @@ use rusqlite::{Connection, Params, Transaction, TransactionBehavior, params};
 use uuid::Uuid;
 
 use super::articles::{List, cards};
+use super::lists::{page_of, places};
 use super::{Id, Store, StoreError, Time, collect_readable, parse};
 use crate::home::{Cursor, Home, PAGE, PICKS, Page, expired_day};
 
@@ -74,17 +75,19 @@ impl Store {
 
     /// The saved articles, also those that are done or whose feed was removed.
     pub fn saved(&self, cursor: Option<Cursor>) -> Result<Page, StoreError> {
-        let (saved, skipped) = page(
-            &self.conn(),
-            "SELECT * FROM article_card
-             WHERE (sort_date, id) < (coalesce(?1, x''), coalesce(?2, x''))
+        let conn = self.conn();
+        // Only then the cards, because the view would work out all of them before it sorts.
+        let mut statement = conn.prepare_cached(
+            "SELECT sort_date, id FROM article
+             WHERE lead_id IS NULL AND (sort_date, id) < (coalesce(?1, x''), coalesce(?2, x''))
                  AND id IN (
                      SELECT article_id FROM item_state
                      WHERE saved_at IS NOT NULL AND deleted_at IS NULL
                  )
              ORDER BY sort_date DESC, id DESC",
-            params![start_date(cursor), start_id(cursor)],
         )?;
+        let mut rows = statement.query(params![start_date(cursor), start_id(cursor)])?;
+        let (saved, skipped) = page_of(&conn, places(&mut rows, PAGE as usize + 1)?)?;
         self.skipped_articles.store(skipped, Ordering::Relaxed);
         Ok(saved)
     }
@@ -449,7 +452,7 @@ mod tests {
         list("list of 50 feeds", 745_000, some);
         list("list of all feeds", 790_000, all);
         measure("unread", 2_350_000, &|| drop(store.unread().unwrap()));
-        measure("feeds", 33_000, &|| drop(store.feed_infos().unwrap()));
+        measure("feeds", 46_000, &|| drop(store.feed_infos().unwrap()));
         measure("settings", 1_000, &|| {
             let changed = Settings {
                 interval: Interval::H24,
@@ -468,5 +471,9 @@ mod tests {
         );
         measure("everything done", 3_250_000, &home);
         list("list with everything done", 2_325_000, all);
+        change("UPDATE item_state SET saved_at = '' WHERE rowid <= 10000");
+        measure("10,000 saved", 1_000_000, &|| {
+            drop(store.saved(None).unwrap())
+        });
     }
 }

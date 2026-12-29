@@ -1,4 +1,4 @@
-//! The contracts of phase 1c: version 2 of the source contract, migration 008, and what the store
+//! The contracts of phase 1c: the source contract, migration 008, and what the store
 //! keeps for each feed.
 
 mod common;
@@ -619,7 +619,7 @@ fn rss(inside: &str) -> String {
 
 #[test]
 fn the_first_source_that_knows_an_address_gets_it() {
-    assert_eq!(CONTRACT_VERSION, 2);
+    assert_eq!(CONTRACT_VERSION, 3);
     let built_in = Sources::built_in();
     let feed = url("https://site.example/feed");
     assert_eq!(built_in.of(&feed).id(), "feed");

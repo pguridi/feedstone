@@ -73,12 +73,15 @@ function source(value: unknown): ArticleSource {
   };
 }
 
+/** The name of a small copy becomes a part of an address. */
+const file = (value: unknown) => (/^[0-9a-f]{64}$/.test(string(value)) ? string(value) : null);
+
 /** Words without a name or a text are nobody's. */
 function comment(value: unknown): Comment | null {
-  const { feed, host, language, blocks: received } = fields(value);
+  const { feed, host, language, blocks: received, icon } = fields(value);
   const said = blocks(received);
   if (!string(feed) || said.length === 0) return null;
-  return { feed: string(feed), host: optional(host), language: optional(language), blocks: said };
+  return { feed: string(feed), host: optional(host), language: optional(language), blocks: said, icon: file(icon) };
 }
 
 const seconds = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null);
@@ -113,6 +116,7 @@ export function validArticle(article: ArticleView): ArticleView {
     pageError: optional(article.pageError) as PageError | null,
     blocks: blocks(article.blocks),
     comment: comment(article.comment),
+    icon: file(article.icon),
     // All positions stay: a discussion, link, image or file is opened by its number.
     sources: list(article.sources).map(source),
     links: list(article.links).map(string),

@@ -787,7 +787,7 @@ test.each([
 });
 
 test("the sound in the words of a feed does not play under the name of the other site", async () => {
-  const comment = { feed: "Some blog", host: "blog.example", language: "en", blocks: [{ id: 0, kind: { Audio: {} } }] };
+  const comment = { feed: "Some blog", host: "blog.example", language: "en", blocks: [{ id: 0, kind: { Audio: {} } }], icon: null };
   const { user } = await show({}, [{ ...plain, comment }]);
   await open(user, "No sound");
   await user.click(await inArticle("Play, Audio in the text"));
