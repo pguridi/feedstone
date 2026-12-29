@@ -54,7 +54,13 @@ export function App() {
         <TooNew />
       ) : (
         <SettingsContext value={stored}>
-          <Main layout={settings?.layout} interval={stored.storedInterval} closedFolders={closedFolders ?? undefined} onClosedFolders={closedFolders ? keepClosed : undefined} />
+          <Main
+            layout={settings?.layout}
+            hasPictures={settings?.list_pictures}
+            interval={stored.storedInterval}
+            closedFolders={closedFolders ?? undefined}
+            onClosedFolders={closedFolders ? keepClosed : undefined}
+          />
         </SettingsContext>
       )}
     </UpdatesContext>

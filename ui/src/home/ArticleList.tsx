@@ -6,7 +6,7 @@ import type { Card } from "../api";
 import type { Commands } from "../commands/commands";
 import { pressedShortcut, shortcutLabel } from "../keyboard/shortcuts";
 import type { LayoutProps } from "../layouts/types";
-import { ArticleRow } from "./ArticleRow";
+import { ArticleRow, rowHeight } from "./ArticleRow";
 import { SearchField } from "../search/SearchField";
 import type { ListData, Section } from "./list";
 import { Message } from "./Message";
@@ -28,7 +28,7 @@ const HEADING = 44;
 const AHEAD = 30;
 
 /** Puts all sections in one sequence of rows, so that one virtual list can draw them. */
-function layOut(sections: Section[], canShowMore: boolean, hasNext: boolean) {
+function layOut(sections: Section[], canShowMore: boolean, hasNext: boolean, isCompact: boolean) {
   const rows: Row[] = [];
   const blocks = sections.map((section): Block => {
     const { id, cards } = section;
@@ -37,7 +37,7 @@ function layOut(sections: Section[], canShowMore: boolean, hasNext: boolean) {
     rows.push({ kind: "heading", key: `heading ${id}`, height: HEADING });
     if (isPriority && cards.length === 0) rows.push({ kind: "note", key: "note", height: 64 });
     cards.forEach((card, position) =>
-      rows.push({ kind: "card", key: card.id, height: isPriority ? 62 : 53, card, position }),
+      rows.push({ kind: "card", key: card.id, height: rowHeight(isPriority, isCompact), card, position }),
     );
     if (isPriority && canShowMore) rows.push({ kind: "show_more", key: "show_more", height: 40 });
     if (!isPriority && hasNext) rows.push({ kind: "more", key: "more", height: 44 });
@@ -130,10 +130,10 @@ function Rows({ list, selection, commands, compact = false }: Parameters<typeof 
   const { t } = useTranslation();
   const now = useNow();
   const scroller = useRef<HTMLDivElement>(null);
-  const { sections, canShowMore, hasNext, more, loadMore } = list;
+  const { sections, canShowMore, hasNext, more, loadMore, hasPictures } = list;
   const { rows, blocks } = useMemo(
-    () => layOut(sections, canShowMore, hasNext),
-    [sections, canShowMore, hasNext],
+    () => layOut(sections, canShowMore, hasNext, compact),
+    [sections, canShowMore, hasNext, compact],
   );
   const { selectedId } = selection;
   const current = rows.findIndex(({ key }) => key === selectedId);
@@ -229,6 +229,7 @@ function Rows({ list, selection, commands, compact = false }: Parameters<typeof 
                         card={row.card}
                         isPick={id === "priority"}
                         isCompact={compact}
+                        hasPictures={hasPictures}
                         isSelected={row.key === selectedId}
                         now={now}
                         onOpen={onOpen}

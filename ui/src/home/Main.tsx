@@ -38,8 +38,10 @@ import { UnreadContext, useUnreadCounts } from "./useUnread";
  * The window: the sidebar, and the chosen screen in the chosen layout. The settings change with
  * each step of a slider, and only those who use them should render then.
  */
-export const Main = memo(function Main({ layout, interval, closedFolders, onClosedFolders }: {
+export const Main = memo(function Main({ layout, hasPictures = true, interval, closedFolders, onClosedFolders }: {
   layout?: string;
+  /** Whether lists show pictures. */
+  hasPictures?: boolean;
   /** That of the app, as it is stored. */
   interval?: Interval;
   /** Those that were closed when the app ended. */
@@ -74,7 +76,7 @@ export const Main = memo(function Main({ layout, interval, closedFolders, onClos
     return feed ? nameOf(feed, t) : name;
   };
   const checkTotal = useCheckTotal(unread?.unchecked);
-  const list = useListData({ ...articles, reload }, search, typeof screen === "object" ? nameNow(screen) : null, feeds, inFolders, checkTotal);
+  const list = useListData({ ...articles, reload }, search, typeof screen === "object" ? nameNow(screen) : null, feeds, inFolders, checkTotal, hasPictures);
   const { player, track } = usePlayer();
   const { commands, offerUndo, fail, orSay, markAllDone, openOriginal } =
     useHomeCommands(articles, selection, screen, setScreen, reload, track && player);

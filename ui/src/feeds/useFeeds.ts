@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import type { Api, FeedInfo, Interval } from "../api";
 import { useApi } from "../api/context";
 import { isSame } from "../hooks/isSame";
@@ -45,6 +46,8 @@ function keepSame(old: FeedInfo[] | null, next: FeedInfo[]): FeedInfo[] {
 export function useFeeds(onStored: () => void, interval?: Interval) {
   const api = useApi();
   const { value: feeds, failed, load, run } = useStored(api.feeds, keepSame, onStored, interval);
+  // They have new icons.
+  useEffect(() => api.onPicturesChanged(() => void load()), [api, load]);
   return {
     /** Null until they are loaded. */
     feeds,

@@ -365,6 +365,23 @@ test("changes ask for the article once at a time, and once more after the last",
   expect(stop).toHaveBeenCalledOnce();
 });
 
+test("a new icon of its site is shown, without asking for the page again", async () => {
+  let arrived = () => {};
+  const onPicturesChanged = (callback: () => void) => {
+    arrived = callback;
+    return () => {};
+  };
+  const slow = slowArticles();
+  const openArticle = vi.fn(slow.openArticle);
+  showReader({}, { openArticle, onPicturesChanged });
+  await slow.answer("a1", { icon: null });
+  expect(document.querySelector("img[data-icon]")).toBeNull();
+  act(() => arrived());
+  await slow.answer("a1", { icon: "a".repeat(64) });
+  expect(document.querySelector("img[data-icon]")).toBeInTheDocument();
+  expect(openArticle.mock.calls).toEqual([["a1", true], ["a1", false]]);
+});
+
 test("only the user asks for a page again, not a change", async () => {
   const failed = { blocks: [p(text("text"))], pageError: "refused" as const };
   const { openArticle, changed, answer, update } = await live(failed);
