@@ -25,7 +25,7 @@ use super::{
 };
 
 const USER_AGENT: &str = "feedstone/0.1";
-/// For the whole fetch: every redirect, and reading the body.
+/// For the whole fetch: every redirect, a wait before the body, and reading it.
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REDIRECTS: usize = 5;
 /// Nearly all pages name their picture in the first 20 KB, and one of 13 at 285 KB.
@@ -53,6 +53,34 @@ pub struct Fetcher {
     parts: Mutex<Option<Arc<Clients>>>,
     timeout: Duration,
     https_only: bool,
+}
+
+/// An answer that has begun.
+pub(crate) struct Begun {
+    url: Url,
+    response: reqwest::Response,
+    req: Request,
+    /// The end of the time limit, for all that is still to come.
+    deadline: Instant,
+}
+
+impl Begun {
+    /// Loads the rest, as text, once `ready` has ended. The time limit goes on meanwhile: whoever waits
+    /// for the end of all requests must not wait for one after the other.
+    pub(crate) async fn read_after(
+        self,
+        ready: impl Future<Output = ()>,
+    ) -> Result<Response, FetchError> {
+        let ready = timeout_at(self.deadline, ready).await;
+        ready.map_err(|_| FetchError::Timeout)?;
+        Ok(as_text(self.load(false).await?))
+    }
+
+    async fn load(self, only_head: bool) -> Result<Response<Vec<u8>>, FetchError> {
+        let body = read(self.url, self.response, &self.req, only_head);
+        let loaded = timeout_at(self.deadline, body).await;
+        loaded.unwrap_or(Err(FetchError::Timeout))
+    }
 }
 
 struct Clients {
@@ -126,6 +154,12 @@ impl Fetcher {
     }
 
     async fn load(&self, req: Request, only_head: bool) -> Result<Response<Vec<u8>>, FetchError> {
+        self.begin(req).await?.load(only_head).await
+    }
+
+    /// Like `get`, but only until the answer begins. Its body is not loaded before `Begun::read_after`.
+    pub(crate) async fn begin(&self, req: Request) -> Result<Begun, FetchError> {
+        let deadline = Instant::now() + self.timeout;
         let add = |url: &Url, mut request: RequestBuilder| {
             // They describe the copy of the site that was asked. Another site must not learn
             // them, and could wrongly answer that nothing changed.
@@ -139,15 +173,15 @@ impl Fetcher {
             }
             request
         };
-        let fetch = async {
-            let (url, response) = self
-                .follow(&self.texts, &req.url, MAX_REDIRECTS, add)
-                .await?;
-            read(url, response, &req, only_head).await
-        };
-        tokio::time::timeout(self.timeout, fetch)
-            .await
-            .unwrap_or(Err(FetchError::Timeout))
+        let asked = self.follow(&self.texts, &req.url, MAX_REDIRECTS, add);
+        let answer = timeout_at(deadline, asked).await;
+        let (url, response) = answer.unwrap_or(Err(FetchError::Timeout))?;
+        Ok(Begun {
+            url,
+            response,
+            deadline,
+            req,
+        })
     }
 
     /// Fetches a part of a file under the same rules, except that it follows more redirects. A status

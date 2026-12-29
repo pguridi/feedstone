@@ -2,12 +2,13 @@
 
 use std::collections::HashMap;
 use std::ops::Deref;
+use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use jiff::Timestamp;
 use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard, Notify};
-use tokio::time::{Instant, sleep_until};
+use tokio::time::{Instant, sleep, sleep_until};
 use url::Url;
 
 use super::{MAX_WAIT, after, has_come, wanted_pause};
@@ -16,23 +17,40 @@ use crate::fetch::{FetchError, Fetcher, Request, Response};
 use crate::sources::Source;
 
 /// How many requests run at a time for each host.
-const FOR_HOST: usize = 2;
+pub(super) const FOR_HOST: usize = 2;
 /// How many feeds of a refresh are asked and read at a time.
 const FOR_REFRESH: usize = 6;
 /// From this size on, in bytes, a feed is read alone. A hostile one can take 16 times its size, and
 /// ordinary feeds are smaller.
 const LARGE: usize = 5_000_000;
+/// How long a feed of a refresh keeps its place while its server says nothing. Then it goes on waiting
+/// without one: most sites begin to answer within a second.
+const PATIENCE: Duration = Duration::from_secs(3);
+/// How many wait like that at a time. Each holds only a connection, and at most the 2 MB that HTTP/2
+/// receives ahead, because its answer is loaded in a place again.
+pub(super) const SILENT: usize = 24;
 
 /// Keeps requests from being too many for one host, or too close for one source. The app makes one,
 /// and everything that asks for feeds or pages shares it. Images take no turn: a page with many
 /// pictures would be slow.
-#[derive(Default)]
 pub struct Pace {
     state: Mutex<State>,
     /// Told whenever somebody who waits may have a turn now.
     changed: Notify,
     /// Held while a large feed is read.
     large: AsyncMutex<()>,
+    patience: Duration,
+}
+
+impl Default for Pace {
+    fn default() -> Pace {
+        Pace {
+            state: Mutex::default(),
+            changed: Notify::default(),
+            large: AsyncMutex::default(),
+            patience: PATIENCE,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -43,6 +61,10 @@ struct State {
     sources: HashMap<&'static str, Asked>,
     /// How many places of the refresh are taken.
     places: usize,
+    /// How many feeds gave theirs away, because their server says nothing.
+    silent: usize,
+    /// How many of those have an answer now, and need a place to load it. They go before all others.
+    back: usize,
     /// The hosts that asked for a pause, also those whose pause has ended since the last one came.
     pauses: HashMap<Host, Pause>,
     /// When anybody outside the home network last answered.
@@ -127,7 +149,7 @@ impl Wanted {
 impl State {
     fn can_start(&self, wanted: &Wanted, now: Instant) -> bool {
         let for_host = if wanted.in_background { 1 } else { FOR_HOST };
-        (!wanted.in_refresh || self.places < FOR_REFRESH)
+        (!wanted.in_refresh || self.places + self.back < FOR_REFRESH)
             && self.hosts.get(&wanted.host).is_none_or(|n| *n < for_host)
             && match wanted.source.and_then(|(id, _)| self.sources.get(id)) {
                 None => true,
@@ -164,13 +186,41 @@ impl State {
     }
 }
 
+/// Where a feed of a refresh is counted.
+#[derive(Clone, Copy)]
+enum Place {
+    Taken,
+    Silent,
+    Back,
+}
+
+impl State {
+    fn count(&mut self, place: Place) -> &mut usize {
+        match place {
+            Place::Taken => &mut self.places,
+            Place::Silent => &mut self.silent,
+            Place::Back => &mut self.back,
+        }
+    }
+
+    /// Whether another one may be counted there.
+    fn has_room(&self, place: Place) -> bool {
+        match place {
+            Place::Taken => self.places < FOR_REFRESH,
+            Place::Silent => self.silent < SILENT,
+            Place::Back => true,
+        }
+    }
+}
+
 /// Holds the host and the source until it is dropped.
 #[must_use = "the turn ends when this is dropped"]
 pub struct Turn<'a> {
     pace: &'a Pace,
     /// `None` once the host and the source are free again.
     asks: Option<(Host, Option<(&'static str, Duration)>)>,
-    in_refresh: bool,
+    /// What it has of a refresh, or `None` outside of one.
+    place: Option<Place>,
     /// Keeps other large feeds from being read. It ends with the turn: whoever waits for another turn
     /// must not hold it, because those who wait for it may have all places.
     alone: Option<AsyncMutexGuard<'a, ()>>,
@@ -186,13 +236,23 @@ impl Turn<'_> {
     }
 
     /// Asks, and lets others ask the host and the source once it is known whether it wants a pause.
+    /// While the server says nothing for long, others have the place in the refresh.
     pub(super) async fn ask(
         &mut self,
         f: &Fetcher,
         request: Request,
     ) -> Result<Response, FetchError> {
         let (asked, start) = (request.url.clone(), std::time::Instant::now());
-        let answer = f.get(request).await;
+        let mut begun = pin!(f.begin(request));
+        let begun = tokio::select! {
+            biased;
+            begun = &mut begun => begun,
+            () = self.lend_place(), if self.place.is_some() => begun.await,
+        };
+        let answer = match begun {
+            Ok(begun) => begun.read_after(self.take_place_back()).await,
+            Err(error) => Err(error),
+        };
         if let Ok(answer) = &answer {
             self.pace.heard(&asked, answer, start);
             if !f.reaches_home() {
@@ -201,6 +261,41 @@ impl Turn<'_> {
         }
         self.answered();
         answer
+    }
+
+    /// Gives the place in the refresh away after a while, as soon as not too many others did.
+    async fn lend_place(&mut self) {
+        sleep(self.pace.patience).await;
+        self.move_to(Place::Silent).await;
+    }
+
+    /// Waits for a place in the refresh, if this one was given away.
+    async fn take_place_back(&mut self) {
+        if let Some(Place::Silent) = self.place {
+            self.move_to(Place::Back).await;
+            self.move_to(Place::Taken).await;
+        }
+    }
+
+    /// Waits until there is room, and then changes both counts at once.
+    async fn move_to(&mut self, to: Place) {
+        loop {
+            let mut changed = pin!(self.pace.changed.notified());
+            // Before looking, so that no change is missed.
+            changed.as_mut().enable();
+            {
+                let mut state = self.pace.state();
+                if state.has_room(to) {
+                    if let Some(from) = self.place.replace(to) {
+                        *state.count(from) -= 1;
+                    }
+                    *state.count(to) += 1;
+                    break;
+                }
+            }
+            changed.await;
+        }
+        self.pace.changed.notify_waiters();
     }
 
     /// Lets others ask the host and the source, because the answer has arrived. A place in the refresh
@@ -229,8 +324,8 @@ impl Turn<'_> {
 impl Drop for Turn<'_> {
     fn drop(&mut self) {
         self.answered();
-        if self.in_refresh {
-            self.pace.state().places -= 1;
+        if let Some(place) = self.place {
+            *self.pace.state().count(place) -= 1;
             self.pace.changed.notify_waiters();
         }
     }
@@ -293,7 +388,8 @@ impl Pace {
 
     /// Whether a refresh asks or reads feeds now.
     pub(crate) fn is_refreshing(&self) -> bool {
-        self.state().places > 0
+        let state = self.state();
+        state.places + state.silent + state.back > 0
     }
 
     /// Keeps automatic requests from a host for this long, but no longer than a day.
@@ -342,6 +438,12 @@ impl Pace {
         Pace::default()
     }
 
+    /// Sets how long a feed of a refresh keeps its place while its server says nothing, which is
+    /// `PATIENCE` otherwise.
+    pub fn patient_for(self, patience: Duration) -> Pace {
+        Pace { patience, ..self }
+    }
+
     /// Waits for the host of `url` and the gap of `source`, which is `None` for a page. A page goes
     /// first, because somebody is reading. Call the fetcher only then, so that its time limit begins
     /// after the wait. The host is that of the address that is asked, not those that it redirects to.
@@ -381,7 +483,7 @@ impl Pace {
     pub(super) async fn start<P: Deref<Target = Pace>>(&self, place: InQueue<P>) -> Turn<'_> {
         let wanted = place.wanted.clone();
         loop {
-            let mut changed = std::pin::pin!(self.changed.notified());
+            let mut changed = pin!(self.changed.notified());
             // Before looking, so that no change is missed.
             changed.as_mut().enable();
             let gap_end = {
@@ -406,7 +508,7 @@ impl Pace {
         Turn {
             pace: self,
             asks: Some((wanted.host, wanted.source)),
-            in_refresh: wanted.in_refresh,
+            place: wanted.in_refresh.then_some(Place::Taken),
             alone: None,
         }
     }
@@ -419,7 +521,7 @@ impl Pace {
 
 #[cfg(test)]
 mod tests {
-    use std::pin::pin;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::task::{Context, Poll, Waker};
 
     use super::*;
@@ -434,7 +536,7 @@ mod tests {
         let hosts = ["slow", "late", "a", "b", "c"]
             .map(|name| -> Url { format!("https://{name}.example/feed").parse().unwrap() });
         let [slow, late, a, b, c] = &hosts;
-        // Four of each slow host come first, as many as a refresh lets in.
+        // Four of each slow host come first, more than may be asked at a time.
         let mut turns: Vec<_> = [slow, slow, slow, slow, late, late, late, late, a, b, c]
             .map(|host| Box::pin(pace.turn_in_refresh(host, &FeedSource)))
             .into();
@@ -515,6 +617,109 @@ mod tests {
             later.remove(0);
         }
         assert_eq!(next(), Some(patient.number));
+    }
+
+    /// A server that answers after a moment, with its address and what may ask it.
+    async fn late_server() -> (wiremock::MockServer, Url, Fetcher) {
+        let server = wiremock::MockServer::start().await;
+        let answer = wiremock::ResponseTemplate::new(200)
+            .set_body_string("late")
+            .set_delay(Duration::from_millis(100));
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(answer)
+            .mount(&server)
+            .await;
+        let link = server.uri().parse().unwrap();
+        let place = ("127.0.0.1".to_owned(), server.address().port());
+        (server, link, Fetcher::new([place].into()))
+    }
+
+    /// Takes the six places of the refresh as they get free.
+    async fn all_places(pace: &Pace) -> Vec<Turn<'_>> {
+        let mut turns = vec![];
+        for n in 0..6 {
+            let feed = format!("https://{n}.example/").parse().unwrap();
+            turns.push(pace.turn_in_refresh(&feed, &FeedSource).await);
+        }
+        turns
+    }
+
+    /// Many silent servers could send 30 MB each at the same moment.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_late_answer_is_loaded_only_in_a_place() {
+        let (_server, link, fetcher) = late_server().await;
+        let pace = Pace::new().patient_for(Duration::ZERO);
+        let loaded = Arc::new(AtomicU64::new(0));
+        let request = Request {
+            read: Some(loaded.clone()),
+            ..FeedSource.plan(&link)
+        };
+        let mut late = pace.turn_in_refresh(&link, &FeedSource).await;
+        let mut asking = Box::pin(late.ask(&fetcher, request));
+        let limit = Duration::from_secs(60);
+        let others = async {
+            let others = all_places(&pace).await;
+            while pace.state().back == 0 {
+                sleep(Duration::from_millis(5)).await;
+            }
+            others
+        };
+        let mut others = tokio::select! {
+            _ = &mut asking => panic!("there is no place"),
+            others = tokio::time::timeout(limit, others) => others.expect("it gave its place away"),
+        };
+        assert_eq!(loaded.load(Ordering::Relaxed), 0);
+        // It goes before whoever wants to begin, and what is given up holds nothing.
+        others.pop();
+        assert_eq!(pace.state().places, 5);
+        let new = "https://new.example/".parse().unwrap();
+        let mut new = Box::pin(pace.turn_in_refresh(&new, &FeedSource));
+        assert!(
+            new.as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+        assert_eq!(asking.await.unwrap().body, "late");
+        assert!(pace.is_refreshing());
+        drop((late, others, new));
+        assert!(!pace.is_refreshing());
+    }
+
+    /// A restart for an update and a click wait until all that are asked have ended.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_wait_for_a_place_is_part_of_the_time_limit() {
+        let (_server, link, fetcher) = late_server().await;
+        let fetcher = fetcher.https_only(Duration::from_secs(1));
+        let pace = Pace::new().patient_for(Duration::ZERO);
+        let mut late = pace.turn_in_refresh(&link, &FeedSource).await;
+        let mut asking = Box::pin(late.ask(&fetcher, FeedSource.plan(&link)));
+        let _others = tokio::select! {
+            _ = &mut asking => panic!("it has a place for its answer"),
+            others = all_places(&pace) => others,
+        };
+        // They keep all places for good.
+        let ended = tokio::time::timeout(Duration::from_secs(60), asking).await;
+        assert_eq!(ended.expect("it ends").err(), Some(FetchError::Timeout));
+    }
+
+    /// Fewer icons are fetched during a refresh.
+    #[tokio::test]
+    async fn a_refresh_goes_on_while_feeds_have_no_place() {
+        let pace = Pace::new();
+        let link = "https://a.example/".parse().unwrap();
+        let mut turn = pace.turn_in_refresh(&link, &FeedSource).await;
+        for place in [Place::Silent, Place::Back] {
+            turn.move_to(place).await;
+            assert_eq!(pace.state().places, 0);
+            assert!(pace.is_refreshing());
+        }
+        drop(turn);
+        assert!(!pace.is_refreshing());
+    }
+
+    #[test]
+    fn a_silent_server_keeps_a_place_for_3_seconds_if_nothing_else_is_said() {
+        assert_eq!(Pace::new().patience, Duration::from_secs(3));
     }
 
     /// A link without `www.` leads to one with it. The next request goes to the first again.
