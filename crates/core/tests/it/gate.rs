@@ -27,7 +27,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use uuid::Uuid;
 
-use crate::common::{Dice, TestStore, item, paragraph, url};
+use crate::common::{Agreed, Dice, TestStore, item, paragraph, url};
 
 const DOLLAR: u64 = 1_000_000_000;
 const KEY: &str = "sk-made-up";
@@ -449,7 +449,7 @@ impl World {
     fn choose(&self, model: &str) {
         let (job, model) = (JobKind::Labels, ModelChoice::Named(model.into()));
         let connection = self.session.connection;
-        self.store.choose_ai(job, connection, &model).unwrap();
+        self.store.pick_ai(job, connection, &model).unwrap();
         self.store.set_ai_automatic(job, true).unwrap();
     }
 
@@ -627,9 +627,9 @@ async fn without_a_yes_of_the_user_nothing_is_sent() {
     }
     // One that no list ever had.
     let unknown = ModelChoice::Named("unknown".into());
-    w.store.choose_ai(JobKind::Labels, id, &unknown).unwrap();
+    w.store.pick_ai(JobKind::Labels, id, &unknown).unwrap();
     assert_eq!(w.label(story).await, needs(Why::ModelGone));
-    w.store.choose_ai(JobKind::Labels, id, &luna).unwrap();
+    w.store.pick_ai(JobKind::Labels, id, &luna).unwrap();
 
     w.gate.forget_key(id);
     assert_eq!(w.label(story).await, needs(Why::KeyLocked));
@@ -649,7 +649,7 @@ async fn auto_is_refused_until_somebody_can_pick() {
     let w = World::new().await;
     let id = w.session.connection;
     let auto = ModelChoice::Auto;
-    w.store.choose_ai(JobKind::Labels, id, &auto).unwrap();
+    w.store.pick_ai(JobKind::Labels, id, &auto).unwrap();
     let story = w.story("a");
     for job in [labels(story), by_user(labels(story))] {
         assert_eq!(w.run(job).await, Err(No::NeedsUser(Why::Auto)));
@@ -1919,7 +1919,7 @@ async fn another_connection_makes_no_article_too_large() {
     assert!(w.store.set_ai_models(other, &models, now).unwrap());
     let own = ModelChoice::Named("own".into());
     let kind = JobKind::Test;
-    w.store.choose_ai(kind, other.connection, &own).unwrap();
+    w.store.pick_ai(kind, other.connection, &own).unwrap();
     w.server.does(|asked| match asked["model"] == "own" {
         true => reply(200, chat(FITS, Value::Null)),
         false => reply(429, ""),
@@ -2624,8 +2624,8 @@ async fn who_sleeps_hears_that_a_wait_ended_early() {
     assert_eq!(w.label(w.story("d")).await, law());
     assert!(heard(), "a refusal");
 
-    w.gate.end_waits();
-    assert!(heard(), "whoever changed something");
+    w.store.set_ai_month_limit(DOLLAR).unwrap();
+    assert!(heard(), "whatever the user changes");
 }
 
 /// What is reserved fills the limit, so another one hears that it waits until the next month. Then most of it
@@ -2660,8 +2660,8 @@ async fn who_sleeps_hears_that_money_came_back() {
     w.store.set_ai_month_limit(2 * GOOD + reserved(&w)).unwrap();
     assert_eq!(w.label(story).await, law());
     // With nobody waiting for it, it is no news.
-    news.mark_unchanged();
     w.store.set_ai_month_limit(DOLLAR).unwrap();
+    news.mark_unchanged();
     assert_eq!(w.label(w.story("3")).await, law());
     assert!(!news.has_changed().unwrap());
 }
@@ -2909,7 +2909,7 @@ impl World {
         let sql = "INSERT INTO ai_model SELECT ?1, model, 0, about FROM ai_model";
         self.t.sql().execute(sql, [id.as_bytes()]).unwrap();
         let luna = ModelChoice::Named(LUNA.into());
-        self.store.choose_ai(JobKind::Labels, id, &luna).unwrap();
+        self.store.pick_ai(JobKind::Labels, id, &luna).unwrap();
     }
 }
 

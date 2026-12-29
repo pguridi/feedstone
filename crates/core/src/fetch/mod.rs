@@ -11,7 +11,7 @@ mod client;
 mod key;
 mod server;
 
-pub use address::{AddressError, Reach, is_public};
+pub use address::{AddressError, Reach, is_public, server_address};
 pub(crate) use address::{is_private_ip, is_upgrade};
 pub use client::Fetcher;
 pub(crate) use client::decode;

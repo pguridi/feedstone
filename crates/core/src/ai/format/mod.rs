@@ -262,7 +262,12 @@ impl Format {
             Format::OpenRouter => chat::model,
             Format::Own => chat::own_model,
         };
-        Ok(list.iter().filter_map(read).take(MAX_MODELS).collect())
+        let models: Vec<_> = list.iter().filter_map(read).take(MAX_MODELS).collect();
+        // A list of which nothing can be read has another form now. It must not look as if all models were gone.
+        match models.is_empty() && !list.is_empty() {
+            true => Err(Unreadable),
+            false => Ok(models),
+        }
     }
 
     /// Reads an answer with any other status. What the provider names decides first, then the status.

@@ -2,6 +2,7 @@
 
 mod address;
 mod ai;
+mod ai_connect;
 mod catalogue;
 mod comments;
 mod common;

@@ -12,6 +12,8 @@ CREATE TABLE ai_connection (
     -- 'public', 'home' or 'this_computer'.
     reach        TEXT NOT NULL,
     state        TEXT NOT NULL,
+    -- Whether the system may have a key for it. Set before one is stored, and 0 only after it was deleted.
+    has_key      INTEGER NOT NULL DEFAULT 0 CHECK (has_key IN (0, 1)),
     -- Counts how often it was connected, so that late news of an earlier key or account changes nothing.
     session      INTEGER NOT NULL DEFAULT 1,
     -- Until when automatic work waits, and why. One of more than a day was set by a wrong clock.

@@ -40,6 +40,7 @@ use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, Value
 use rusqlite::{Connection, ErrorCode, OpenFlags, Row, RowIndex, ffi};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use tokio::sync::watch;
 use url::Url;
 use uuid::Uuid;
 
@@ -121,6 +122,8 @@ pub struct Store {
     choice: Mutex<Option<Choice>>,
     skipped_articles: AtomicUsize,
     skipped_feeds: AtomicUsize,
+    /// See `ai::Store::change_ai`.
+    ended_ai_waits: watch::Sender<()>,
 }
 
 /// The user is choosing topics, or giving them to feeds, one by one.
@@ -161,6 +164,7 @@ impl Store {
             choice: Mutex::new(None),
             skipped_articles: AtomicUsize::new(0),
             skipped_feeds: AtomicUsize::new(0),
+            ended_ai_waits: watch::Sender::default(),
         })
     }
 

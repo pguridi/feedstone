@@ -5,11 +5,11 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Waker};
 use std::time::Duration;
 
-use feedstone_core::fetch::{FetchError, ServerError};
+use feedstone_core::fetch::{AddressError, FetchError, ServerError, server_address};
 use feedstone_core::secrets::{InMemory, Secret, SecretError, SecretId, SecretKind, Secrets};
 use feedstone_core::store::{NewServer, Server, Stop, Store};
 use feedstone_core::sync::connect::{
-    ConnectError, Connections, NewLogin, SyncError, Tried, better_address, server_address,
+    ConnectError, Connections, NewLogin, SyncError, Tried, better_address,
 };
 use feedstone_core::sync::protocol::{Kind, feeds};
 use wiremock::matchers::path;
@@ -758,7 +758,7 @@ fn an_address_is_read_as_it_is_typed() {
     }
     let long = format!("https://reader.example/{}", "a".repeat(500));
     for typed in ["", "reader.example", "mailto:a@b.example", "data:,a", &long] {
-        assert_eq!(server_address(typed), Err(ServerError::BadAddress));
+        assert_eq!(server_address(typed), Err(AddressError::BadAddress));
     }
 }
 

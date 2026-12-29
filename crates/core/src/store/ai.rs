@@ -7,10 +7,11 @@ use jiff::{SignedDuration, Timestamp, ToSpan};
 use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 use url::Url;
 use uuid::Uuid;
 
-use super::feeds::{allowed_hosts, change_one, is_at_home};
+use super::feeds::{allowed_hosts, change_one, is_at_home, shown_title};
 use super::home::Day;
 use super::{
     Id, Json, Link, Store, StoreError, Time, collect_readable, not_found, or_missing, readable,
@@ -85,7 +86,7 @@ const MAX_PAUSE: SignedDuration = SignedDuration::from_hours(24);
 /// How long a row names the feed that pays for it.
 const FEED_IS_KNOWN: SignedDuration = SignedDuration::from_hours(48);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Provider {
     OpenAi,
     Anthropic,
@@ -94,7 +95,7 @@ pub enum Provider {
     Own,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PaidBy {
     Key,
     /// The ChatGPT plan.
@@ -109,6 +110,8 @@ pub enum ConnectionState {
     Disconnected,
     /// Also when a sign-in has ended.
     KeyRefused,
+    /// It is not stored, so the user has to enter it again.
+    NoKey,
     /// The system does not give us the key.
     KeyLocked,
     /// The account or the country may not do this.
@@ -177,6 +180,11 @@ pub enum JobKind {
     Labels,
 }
 
+impl JobKind {
+    /// Those that the user chooses a model for.
+    pub const OF_FEATURES: [JobKind; 1] = [JobKind::Labels];
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ModelChoice {
     /// The app picks one inside the connection.
@@ -189,7 +197,7 @@ pub enum ChoiceState {
     Ready,
     /// Too many answers in a row were worth nothing. Until "Try again".
     Paused,
-    /// Until the user chooses another model.
+    /// Until the user chooses another model, or a list has it again.
     ModelGone,
 }
 
@@ -261,6 +269,44 @@ pub struct Budget {
     pub month_limit: u64,
     /// Whether automatic work may use the ChatGPT plan.
     pub plan_in_background: bool,
+}
+
+/// A limit as the user sets it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AiLimit {
+    /// For a month, in billionths of a dollar: that of `Budget`.
+    Dollars(u64),
+    /// That of `AiConnection::token_limit`.
+    Tokens { connection: Uuid, most: Option<u64> },
+}
+
+/// A feed whose articles need the permission of the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AskedFeed {
+    pub id: Uuid,
+    /// As the lists show it. It can be a text of the feed.
+    pub title: String,
+    pub is_allowed: bool,
+}
+
+/// Where the key of a connection is. The system locks it to these three.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct KeyPlace {
+    pub provider: Provider,
+    /// Without a last slash.
+    pub address: String,
+    pub paid_by: PaidBy,
+}
+
+impl KeyPlace {
+    pub fn new(provider: Provider, address: &Url, paid_by: PaidBy) -> KeyPlace {
+        KeyPlace {
+            provider,
+            // With and without its last slash it is the same, and must not get two limits.
+            address: address.as_str().trim_end_matches('/').to_owned(),
+            paid_by,
+        }
+    }
 }
 
 /// The feed that a request is for, and the most requests for it in a day, by this job.
@@ -439,7 +485,36 @@ pub trait Results: Send + Sync {
     fn end(&self, tx: &Transaction, key: &Key) -> rusqlite::Result<()>;
 }
 
+/// For a job whose answers nobody keeps, such as the test of a connection.
+pub struct NotKept;
+
+impl Results for NotKept {
+    fn find(&self, _: &Transaction, _: &Key) -> rusqlite::Result<Found> {
+        Ok(Found::Open {
+            paid: 0,
+            unknown: 0,
+            last: None,
+        })
+    }
+
+    fn begin(&self, _: &Transaction, _: &Key, _: Timestamp) -> rusqlite::Result<()> {
+        Ok(())
+    }
+
+    fn finish(&self, _: &Transaction, _: &Key, _: Option<&Outcome>) -> rusqlite::Result<()> {
+        Ok(())
+    }
+
+    fn end(&self, _: &Transaction, _: &Key) -> rusqlite::Result<()> {
+        Ok(())
+    }
+}
+
 impl AiConnection {
+    pub fn place(&self) -> KeyPlace {
+        KeyPlace::new(self.provider, &self.address, self.paid_by)
+    }
+
     pub fn session(&self) -> AiSession {
         AiSession {
             connection: self.id,
@@ -460,10 +535,110 @@ impl AiConnection {
             _ => cost.is_none(),
         }
     }
+
+    /// Whether another limit in tokens lets it use more. Without one, a server at home is free, and every other lacks
+    /// something: a model without a price, or all.
+    fn raises(&self, limit: Option<u64>) -> bool {
+        let is_free = self.provider == Provider::Own && self.reach != Reach::Public;
+        match (self.token_limit, limit) {
+            (Some(before), Some(limit)) => limit > before,
+            (None, None) => false,
+            (None, Some(_)) => !is_free,
+            // For a model with a price it was the lower one of two.
+            (Some(_), None) => is_free || self.counts_dollars(),
+        }
+    }
 }
 
 /// Each of these is one transaction.
 impl Store {
+    /// Where whoever waits for an AI hears that it is worth to ask again. See `Gate::ended_waits`.
+    pub(crate) fn ended_ai_waits(&self) -> watch::Receiver<()> {
+        self.ended_ai_waits.subscribe()
+    }
+
+    pub(crate) fn end_ai_waits(&self) {
+        self.ended_ai_waits.send_replace(());
+    }
+
+    /// **The only way for what the user changes about the AI:** a limit, a switch, a choice, a connection. It is one
+    /// transaction, and then whoever waits hears of it, so nobody has to think of that. They hear of a stricter limit
+    /// too, which only costs them one more look.
+    pub(super) fn change_ai<T>(
+        &self,
+        change: impl FnOnce(&Transaction) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = change(&tx)?;
+        tx.commit()?;
+        drop(conn);
+        self.end_ai_waits();
+        Ok(changed)
+    }
+
+    /// Notes that a key is about to be stored at this place, so that it is found when the app ends before it is
+    /// connected. One that is connected has no key from now on, because the old one can be gone when storing fails.
+    pub fn expect_ai_key(
+        &self,
+        provider: Provider,
+        address: &Url,
+        paid_by: PaidBy,
+        reach: Reach,
+    ) -> Result<(), StoreError> {
+        let place = checked_place(provider, address, paid_by, reach)?;
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let id = tx.query_row(
+            "INSERT INTO ai_connection (id, provider, address, paid_by, reach, state, has_key)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)
+             ON CONFLICT (provider, address, paid_by) DO UPDATE SET
+                 has_key = 1, state = iif(state = ?6, state, ?7)
+             RETURNING id",
+            params![
+                Id(Uuid::now_v7()),
+                provider,
+                place.address,
+                paid_by,
+                reach,
+                ConnectionState::Disconnected,
+                ConnectionState::NoKey
+            ],
+            |row| row.get::<_, Id>(0),
+        )?;
+        // The new key can be of another account, and it may be found again without connecting.
+        ask_before_automatic(&tx, id.0)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Those that are disconnected and whose key may still be stored.
+    pub fn left_ai_keys(&self) -> Result<Vec<(Uuid, KeyPlace)>, StoreError> {
+        let conn = self.conn();
+        let mut left = conn.prepare_cached(
+            "SELECT id, provider, address, paid_by FROM ai_connection
+             WHERE has_key = 1 AND state = ?1",
+        )?;
+        let left = left.query_map([ConnectionState::Disconnected], |row| {
+            let place = KeyPlace {
+                provider: row.get(1)?,
+                address: row.get(2)?,
+                paid_by: row.get(3)?,
+            };
+            Ok((row.get::<_, Id>(0)?.0, place))
+        })?;
+        Ok(collect_readable(left)?.0)
+    }
+
+    /// To be called once the key is deleted.
+    pub fn forget_ai_key(&self, id: Uuid) -> Result<(), StoreError> {
+        change_one(
+            &self.conn(),
+            "UPDATE ai_connection SET has_key = 0 WHERE id = ?1",
+            [Id(id)],
+        )
+    }
+
     /// Connects an AI, or connects it again. It keeps its limit and its use then, but nothing works by itself any more
     /// until the user says so again: another account could pay now. `NotAllowed` for an address that
     /// could hold a secret, and for a way of paying that the provider does not have.
@@ -474,49 +649,38 @@ impl Store {
         paid_by: PaidBy,
         reach: Reach,
     ) -> Result<AiSession, StoreError> {
-        let has_secret = !address.username().is_empty()
-            || address.password().is_some()
-            || address.query().is_some()
-            || address.fragment().is_some();
-        let fits = match (provider, paid_by) {
-            (Provider::Own, PaidBy::Key | PaidBy::Nothing) => true,
-            (Provider::OpenAi, PaidBy::Plan) | (_, PaidBy::Key) => reach == Reach::Public,
-            _ => false,
-        };
-        if has_secret || !fits {
-            return Err(StoreError::NotAllowed);
-        }
+        let place = checked_place(provider, address, paid_by, reach)?;
         let limit = (paid_by == PaidBy::Plan).then_some(PLAN_TOKENS as i64);
-        // With and without its last slash it is the same, and must not get two limits.
-        let address = address.as_str().trim_end_matches('/');
-        let mut conn = self.conn();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let session = tx.query_row(
-            "INSERT INTO ai_connection (id, provider, address, paid_by, reach, state, token_limit)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT (provider, address, paid_by) DO UPDATE SET
-                 reach = excluded.reach, state = excluded.state, session = session + 1,
-                 paused_until = NULL, paused_why = NULL, failures = 0
-             RETURNING id, session",
-            params![
-                Id(Uuid::now_v7()),
-                provider,
-                address,
-                paid_by,
-                reach,
-                ConnectionState::Connected,
-                limit
-            ],
-            |row| {
-                Ok(AiSession {
-                    connection: row.get::<_, Id>(0)?.0,
-                    number: row.get(1)?,
-                })
-            },
-        )?;
-        ask_before_automatic(&tx, session.connection)?;
-        tx.commit()?;
-        Ok(session)
+        self.change_ai(|tx| {
+            let session = tx.query_row(
+                "INSERT INTO ai_connection
+                     (id, provider, address, paid_by, reach, state, token_limit, has_key)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT (provider, address, paid_by) DO UPDATE SET
+                     reach = excluded.reach, state = excluded.state, has_key = excluded.has_key,
+                     token_limit = ifnull(token_limit, excluded.token_limit), session = session + 1,
+                     paused_until = NULL, paused_why = NULL, failures = 0
+                 RETURNING id, session",
+                params![
+                    Id(Uuid::now_v7()),
+                    provider,
+                    place.address,
+                    paid_by,
+                    reach,
+                    ConnectionState::Connected,
+                    limit,
+                    paid_by != PaidBy::Nothing
+                ],
+                |row| {
+                    Ok(AiSession {
+                        connection: row.get::<_, Id>(0)?.0,
+                        number: row.get(1)?,
+                    })
+                },
+            )?;
+            ask_before_automatic(tx, session.connection)?;
+            Ok(session)
+        })
     }
 
     /// All that there ever were, the oldest first. One that is damaged is left out, so it is never asked.
@@ -529,17 +693,15 @@ impl Store {
 
     /// Only `connect_ai` ends this. The models are forgotten, and nothing works by itself any more.
     pub fn disconnect_ai(&self, id: Uuid) -> Result<(), StoreError> {
-        let mut conn = self.conn();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        change_one(
-            &tx,
-            "UPDATE ai_connection SET state = ?2, models_at = NULL WHERE id = ?1",
-            params![Id(id), ConnectionState::Disconnected],
-        )?;
-        tx.execute("DELETE FROM ai_model WHERE connection_id = ?1", [Id(id)])?;
-        ask_before_automatic(&tx, id)?;
-        tx.commit()?;
-        Ok(())
+        self.change_ai(|tx| {
+            change_one(
+                tx,
+                "UPDATE ai_connection SET state = ?2, models_at = NULL WHERE id = ?1",
+                params![Id(id), ConnectionState::Disconnected],
+            )?;
+            tx.execute("DELETE FROM ai_model WHERE connection_id = ?1", [Id(id)])?;
+            Ok(ask_before_automatic(tx, id)?)
+        })
     }
 
     /// News about a connection. Tells whether it still fits: not after disconnecting or connecting again.
@@ -552,7 +714,8 @@ impl Store {
         if state == ConnectionState::Disconnected {
             return Err(StoreError::NotAllowed);
         }
-        self.if_current(session, |tx| {
+        let ends_waits = state == ConnectionState::Connected;
+        self.if_current(session, ends_waits, |tx| {
             tx.execute(
                 "UPDATE ai_connection SET state = ?2 WHERE id = ?1",
                 params![Id(session.connection), state],
@@ -570,7 +733,7 @@ impl Store {
         now: Timestamp,
     ) -> Result<bool, StoreError> {
         let until = pause.map(|pause| Time(pause.until.min(moved(now, MAX_PAUSE))));
-        self.if_current(session, |tx| {
+        self.if_current(session, pause.is_none(), |tx| {
             tx.execute(
                 "UPDATE ai_connection SET
                      paused_until = ?2, paused_why = ?3, failures = iif(?2 IS NULL, 0, failures + 1)
@@ -585,7 +748,7 @@ impl Store {
     /// whether the news still fits, as `set_ai_state`.
     pub fn end_ai_pauses(&self, session: AiSession) -> Result<bool, StoreError> {
         let id = Id(session.connection);
-        self.if_current(session, |tx| {
+        self.if_current(session, true, |tx| {
             tx.execute(
                 "UPDATE ai_connection SET paused_until = NULL, paused_why = NULL, failures = 0
                  WHERE id = ?1",
@@ -600,38 +763,58 @@ impl Store {
     }
 
     /// Does this in one transaction if the session is still that of its connection. `act` tells whether the rest fits.
+    /// `ends_waits` is whether somebody who waits could go on after it, and then they hear of it.
     fn if_current(
         &self,
         session: AiSession,
+        ends_waits: bool,
         act: impl FnOnce(&Transaction) -> rusqlite::Result<bool>,
     ) -> Result<bool, StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let now = tx
-            .prepare_cached("SELECT * FROM ai_connection WHERE id = ?1")?
-            .query_row([Id(session.connection)], |row| {
-                connection(row, Timestamp::MIN)
-            })
-            .optional();
-        let is_current = readable(now)?.flatten().is_some_and(|now| {
-            now.number == session.number && now.state != ConnectionState::Disconnected
-        });
-        let fits = is_current && act(&tx)?;
+        let fits = is_current(&tx, session)? && act(&tx)?;
         tx.commit()?;
+        drop(conn);
+        if fits && ends_waits {
+            self.end_ai_waits();
+        }
         Ok(fits)
     }
 
-    pub fn set_ai_token_limit(&self, id: Uuid, limit: Option<u64>) -> Result<(), StoreError> {
-        let limit = limit.map(checked_limit).transpose()?;
-        change_one(
-            &self.conn(),
-            "UPDATE ai_connection SET token_limit = ?2 WHERE id = ?1",
-            params![Id(id), limit],
-        )
+    /// Sets a limit. One that lets the AI use more needs the word of the user in a native question, `is_agreed`: without
+    /// it this changes nothing and gives false. So a limit that is lowered at the same moment is not raised again.
+    pub fn set_ai_limit(&self, limit: AiLimit, is_agreed: bool) -> Result<bool, StoreError> {
+        self.change_ai(|tx| match limit {
+            AiLimit::Dollars(most) => {
+                let stored = checked_limit(most)?;
+                if most > budget(tx)?.month_limit && !is_agreed {
+                    return Ok(false);
+                }
+                tx.execute(
+                    "INSERT INTO ai_budget (only_row, month_limit) VALUES (1, ?1)
+                     ON CONFLICT (only_row) DO UPDATE SET month_limit = excluded.month_limit",
+                    [stored],
+                )?;
+                Ok(true)
+            }
+            AiLimit::Tokens { connection, most } => {
+                let stored = most.map(checked_limit).transpose()?;
+                let before = stored_connection(tx, connection)?.ok_or(StoreError::NotFound)?;
+                if before.raises(most) && !is_agreed {
+                    return Ok(false);
+                }
+                change_one(
+                    tx,
+                    "UPDATE ai_connection SET token_limit = ?2 WHERE id = ?1",
+                    params![Id(connection), stored],
+                )?;
+                Ok(true)
+            }
+        })
     }
 
-    /// Replaces the list of models. One that left it stays known while a job has it as its choice. Tells
-    /// whether the news still fits, as `set_ai_state`. `NotAllowed` when it is too long or has a name that is no plain
+    /// Replaces the list of models. One that left it stays known while a job has it as its choice, and that job stops
+    /// until the list has it again. Tells whether the news still fits, as `set_ai_state`. `NotAllowed` when it is too long or has a name that is no plain
     /// text, also one that is only shown.
     pub fn set_ai_models(
         &self,
@@ -644,7 +827,7 @@ impl Store {
             return Err(StoreError::NotAllowed);
         }
         let id = Id(session.connection);
-        self.if_current(session, |tx| {
+        self.if_current(session, true, |tx| {
             tx.execute(
                 "UPDATE ai_connection SET models_at = ?2 WHERE id = ?1",
                 params![id, Time(now)],
@@ -664,6 +847,10 @@ impl Store {
                 insert.execute(params![id, one.id, position as i64, Json(About::of(one))])?;
             }
             forget_unused_models(tx)?;
+            // One that was cut can lack any model.
+            if models.len() < MAX_MODELS {
+                stop_jobs_without_model(tx, id)?;
+            }
             Ok(true)
         })
     }
@@ -689,59 +876,66 @@ impl Store {
 
     /// `None` when nobody does it yet, or when the choice is damaged.
     pub fn ai_choice(&self, job: JobKind) -> Result<Option<Choice>, StoreError> {
-        let conn = self.conn();
-        let choice = conn
-            .prepare_cached(
-                "SELECT connection_id, model, automatic = 1, state FROM ai_choice WHERE job = ?1",
-            )?
-            .query_row([job], |row| {
-                Ok(Choice {
-                    connection: row.get::<_, Id>(0)?.0,
-                    // One that is damaged must not become "Auto".
-                    model: match row.get(1)? {
-                        None => ModelChoice::Auto,
-                        Some(name) => ModelChoice::Named(name),
-                    },
-                    automatic: row.get(2)?,
-                    state: row.get(3)?,
-                })
-            })
-            .optional();
-        Ok(readable(choice)?.flatten())
+        Ok(stored_choice(&self.conn(), job)?)
     }
 
-    /// Whether the job works by itself stays as it is, and at first it does not.
+    /// Lets this connection and model do a job, if it is still done as `before`, which is what the user saw. Tells
+    /// whether it was. Whether the job works by itself stays as it is, and at first it does not. **For a job that does,
+    /// ask the user first.** `NotFound` when the connection is another one by now.
     pub fn choose_ai(
         &self,
         job: JobKind,
-        connection: Uuid,
+        before: Option<&Choice>,
+        session: AiSession,
         model: &ModelChoice,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         let model = match model {
             ModelChoice::Auto => None,
             ModelChoice::Named(name) if is_name(name) => Some(name),
             ModelChoice::Named(_) => return Err(StoreError::NotAllowed),
         };
-        let mut conn = self.conn();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute(
-            "INSERT INTO ai_choice (job, connection_id, model) VALUES (?1, ?2, ?3)
-             ON CONFLICT (job) DO UPDATE SET
-                 connection_id = excluded.connection_id, model = excluded.model, state = 'ready'",
-            params![job, Id(connection), model],
-        )
-        .map_err(not_found)?;
-        forget_unused_models(&tx)?;
-        tx.commit()?;
-        Ok(())
+        self.change_ai(|tx| {
+            if !is_current(tx, session)? {
+                return Err(StoreError::NotFound);
+            }
+            if !is_same_choice(stored_choice(tx, job)?.as_ref(), before) {
+                return Ok(false);
+            }
+            tx.execute(
+                "INSERT INTO ai_choice (job, connection_id, model) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (job) DO UPDATE SET
+                     connection_id = excluded.connection_id, model = excluded.model, state = 'ready'",
+                params![job, Id(session.connection), model],
+            )?;
+            forget_unused_models(tx)?;
+            Ok(true)
+        })
     }
 
-    pub fn set_ai_automatic(&self, job: JobKind, automatic: bool) -> Result<(), StoreError> {
-        change_one(
-            &self.conn(),
-            "UPDATE ai_choice SET automatic = ?2 WHERE job = ?1",
-            params![job, automatic],
-        )
+    /// Lets a job work by itself, if it is still done as `choice`, by this session of its connection: that is what the
+    /// user agreed to in a native question. Tells whether it was.
+    pub fn start_ai_automatic(
+        &self,
+        job: JobKind,
+        choice: &Choice,
+        session: AiSession,
+    ) -> Result<bool, StoreError> {
+        self.change_ai(|tx| {
+            let is_same = choice.connection == session.connection
+                && is_current(tx, session)?
+                && is_same_choice(stored_choice(tx, job)?.as_ref(), Some(choice));
+            if is_same {
+                tx.execute("UPDATE ai_choice SET automatic = 1 WHERE job = ?1", [job])?;
+            }
+            Ok(is_same)
+        })
+    }
+
+    pub fn stop_ai_automatic(&self, job: JobKind) -> Result<(), StoreError> {
+        self.change_ai(|tx| {
+            tx.execute("UPDATE ai_choice SET automatic = 0 WHERE job = ?1", [job])?;
+            Ok(())
+        })
     }
 
     /// News about who does a job. Tells whether it still fits: not when the user chose another connection or model, or
@@ -757,7 +951,7 @@ impl Store {
             ModelChoice::Auto => None,
             ModelChoice::Named(name) => Some(name),
         };
-        self.if_current(session, |tx| {
+        self.if_current(session, state == ChoiceState::Ready, |tx| {
             let changed = tx.execute(
                 "UPDATE ai_choice SET state = ?4
                  WHERE job = ?1 AND connection_id = ?2 AND model IS ?3",
@@ -772,23 +966,17 @@ impl Store {
         Ok(budget(&self.conn())?)
     }
 
-    /// In billionths of a dollar.
-    pub fn set_ai_month_limit(&self, limit: u64) -> Result<(), StoreError> {
-        self.conn().execute(
-            "INSERT INTO ai_budget (only_row, month_limit) VALUES (1, ?1)
-             ON CONFLICT (only_row) DO UPDATE SET month_limit = excluded.month_limit",
-            [checked_limit(limit)?],
-        )?;
-        Ok(())
-    }
-
+    /// **Ask the user before it is allowed.**
     pub fn set_ai_plan_in_background(&self, allowed: bool) -> Result<(), StoreError> {
-        self.conn().execute(
-            "INSERT INTO ai_budget (only_row, month_limit, plan_in_background) VALUES (1, 0, ?1)
-             ON CONFLICT (only_row) DO UPDATE SET plan_in_background = excluded.plan_in_background",
-            [allowed],
-        )?;
-        Ok(())
+        self.change_ai(|tx| {
+            tx.execute(
+                "INSERT INTO ai_budget (only_row, month_limit, plan_in_background) VALUES (1, 0, ?1)
+                 ON CONFLICT (only_row) DO UPDATE SET
+                     plan_in_background = excluded.plan_in_background",
+                [allowed],
+            )?;
+            Ok(())
+        })
     }
 
     /// Whether the articles of a feed may go to an AI outside this computer. A feed that is private, at home, or only
@@ -798,27 +986,46 @@ impl Store {
         Ok(permission(&self.conn(), feed)?)
     }
 
-    /// `NotAllowed` for a feed that does not need it: it could become private later, and would then be allowed
-    /// without anybody noticing.
-    pub fn set_ai_allowed(&self, feed: Uuid, allowed: bool) -> Result<(), StoreError> {
-        let mut conn = self.conn();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if allowed {
-            let hosts = allowed_hosts(&tx)?;
-            let needs_it = tx
-                .query_row(ASKED_FEED, [Id(feed)], |row| needs_permission(row, &hosts))
-                .optional()?;
-            if !needs_it.ok_or(StoreError::NotFound)? {
-                return Err(StoreError::NotAllowed);
-            }
-        }
-        change_one(
-            &tx,
-            "UPDATE subscription SET ai_allowed = ?2 WHERE feed_id = ?1 AND deleted_at IS NULL",
-            params![Id(feed), allowed],
+    /// The followed feeds that need the permission, in the order in which they were added.
+    pub fn ai_asked_feeds(&self) -> Result<Vec<AskedFeed>, StoreError> {
+        let conn = self.conn();
+        let hosts = allowed_hosts(&conn)?;
+        let mut feeds = conn.prepare_cached(
+            "SELECT feed.id, url, title, name, private, ai_allowed = 1 AS allowed
+             FROM feed JOIN subscription ON feed_id = feed.id
+             WHERE deleted_at IS NULL ORDER BY feed.id",
         )?;
-        tx.commit()?;
-        Ok(())
+        let feeds = feeds.query_map([], |row| {
+            let feed = AskedFeed {
+                id: row.get::<_, Id>("id")?.0,
+                title: shown_title(row)?,
+                is_allowed: row.get("allowed")?,
+            };
+            Ok(needs_permission(row, &hosts)?.then_some(feed))
+        })?;
+        let (feeds, _) = collect_readable(feeds)?;
+        Ok(feeds.into_iter().flatten().collect())
+    }
+
+    /// **Ask the user before it is allowed.** `NotAllowed` for a feed that does not need it: it could become private
+    /// later, and would then be allowed without anybody noticing.
+    pub fn set_ai_allowed(&self, feed: Uuid, allowed: bool) -> Result<(), StoreError> {
+        self.change_ai(|tx| {
+            if allowed {
+                let hosts = allowed_hosts(tx)?;
+                let needs_it = tx
+                    .query_row(ASKED_FEED, [Id(feed)], |row| needs_permission(row, &hosts))
+                    .optional()?;
+                if !needs_it.ok_or(StoreError::NotFound)? {
+                    return Err(StoreError::NotAllowed);
+                }
+            }
+            change_one(
+                tx,
+                "UPDATE subscription SET ai_allowed = ?2 WHERE feed_id = ?1 AND deleted_at IS NULL",
+                params![Id(feed), allowed],
+            )
+        })
     }
 
     /// What is known about a question, before anything is reserved for it.
@@ -1005,6 +1212,88 @@ impl Store {
         tx.commit()?;
         Ok(found)
     }
+}
+
+/// The place of a key, if it could be connected there. See `Store::connect_ai`.
+fn checked_place(
+    provider: Provider,
+    address: &Url,
+    paid_by: PaidBy,
+    reach: Reach,
+) -> Result<KeyPlace, StoreError> {
+    let has_secret = !address.username().is_empty()
+        || address.password().is_some()
+        || address.query().is_some()
+        || address.fragment().is_some();
+    let fits = match (provider, paid_by) {
+        (Provider::Own, PaidBy::Key | PaidBy::Nothing) => true,
+        (Provider::OpenAi, PaidBy::Plan) | (_, PaidBy::Key) => reach == Reach::Public,
+        _ => false,
+    };
+    (fits && !has_secret)
+        .then(|| KeyPlace::new(provider, address, paid_by))
+        .ok_or(StoreError::NotAllowed)
+}
+
+/// Without its pause. `None` also for one that is damaged.
+fn stored_connection(tx: &Transaction, id: Uuid) -> rusqlite::Result<Option<AiConnection>> {
+    let found = tx
+        .prepare_cached("SELECT * FROM ai_connection WHERE id = ?1")?
+        .query_row([Id(id)], |row| connection(row, Timestamp::MIN))
+        .optional();
+    Ok(readable(found)?.flatten())
+}
+
+/// Whether nobody disconnected it or connected it again.
+fn is_current(tx: &Transaction, session: AiSession) -> rusqlite::Result<bool> {
+    Ok(
+        stored_connection(tx, session.connection)?.is_some_and(|now| {
+            now.number == session.number && now.state != ConnectionState::Disconnected
+        }),
+    )
+}
+
+fn stored_choice(conn: &Connection, job: JobKind) -> rusqlite::Result<Option<Choice>> {
+    let choice = conn
+        .prepare_cached(
+            "SELECT connection_id, model, automatic = 1, state FROM ai_choice WHERE job = ?1",
+        )?
+        .query_row([job], |row| {
+            Ok(Choice {
+                connection: row.get::<_, Id>(0)?.0,
+                // One that is damaged must not become "Auto".
+                model: match row.get(1)? {
+                    None => ModelChoice::Auto,
+                    Some(name) => ModelChoice::Named(name),
+                },
+                automatic: row.get(2)?,
+                state: row.get(3)?,
+            })
+        })
+        .optional();
+    Ok(readable(choice)?.flatten())
+}
+
+/// Whether a job is still done as the user saw it. Its state can have changed: that is no choice.
+fn is_same_choice(now: Option<&Choice>, before: Option<&Choice>) -> bool {
+    let of = |choice: Option<&Choice>| {
+        choice.map(|one| (one.connection, one.model.clone(), one.automatic))
+    };
+    of(now) == of(before)
+}
+
+/// A job whose model is not in the new list stops, and goes on when it is there again.
+fn stop_jobs_without_model(tx: &Transaction, connection: Id) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE ai_choice SET state = iif(
+             EXISTS (SELECT 1 FROM ai_model
+                 WHERE ai_model.connection_id = ai_choice.connection_id
+                     AND ai_model.model = ai_choice.model AND position IS NOT NULL),
+             iif(state = ?2, ?3, state), ?2)
+         WHERE connection_id = ?1 AND model IS NOT NULL",
+        params![connection, ChoiceState::ModelGone, ChoiceState::Ready],
+    )?;
+    Ok(())
 }
 
 /// The connection that may be asked, or why not. The days are correct already.
@@ -1335,9 +1624,16 @@ fn moved(time: Timestamp, by: SignedDuration) -> Timestamp {
 /// Stores each value as a word.
 macro_rules! stored_as_words {
     ($($kind:ident { $($value:ident = $word:literal),+ $(,)? })+) => {$(
+        impl $kind {
+            /// As it is stored, so it never changes.
+            pub(crate) fn word(self) -> &'static str {
+                match self { $($kind::$value => $word),+ }
+            }
+        }
+
         impl ToSql for $kind {
             fn to_sql(&self, to: Assign) -> rusqlite::Result<()> {
-                match self { $($kind::$value => $word),+ }.to_sql(to)
+                self.word().to_sql(to)
             }
         }
 
@@ -1358,7 +1654,7 @@ stored_as_words! {
     Reach { Public = "public", Home = "home", ThisComputer = "this_computer" }
     ConnectionState {
         Connected = "connected", Disconnected = "disconnected", KeyRefused = "key_refused",
-        KeyLocked = "key_locked", NotAllowed = "not_allowed",
+        NoKey = "no_key", KeyLocked = "key_locked", NotAllowed = "not_allowed",
     }
     PauseWhy { Busy = "busy", NoMoney = "no_money", Down = "down" }
     JobKind { Test = "test", Labels = "labels" }
@@ -1489,7 +1785,11 @@ mod tests {
                 .settle_ai(one, None, &Nowhere, &key, &Outcome::Cut, at)
                 .unwrap();
         });
-        store.set_ai_token_limit(ai, Some(MOST)).unwrap();
+        let limit = AiLimit::Tokens {
+            connection: ai,
+            most: Some(MOST),
+        };
+        assert!(store.set_ai_limit(limit, true).unwrap());
         measure("reserve with two limits", 1_250_000, &mut || {
             let result = store.reserve_ai(&request, &Nowhere, &key, at);
             assert!(matches!(result.unwrap(), Reserved::Yes(_)));

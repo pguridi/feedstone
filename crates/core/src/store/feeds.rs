@@ -302,22 +302,22 @@ impl Store {
     /// A private feed is left out of exports. That one is not private also holds for the removed
     /// feeds with another spelling of its address: they would keep it out, and nobody sees them.
     pub fn set_feed_private(&self, id: Uuid, private: bool) -> Result<(), StoreError> {
-        let mut conn = self.conn();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if !is_followed(&tx, id)? {
-            return Err(StoreError::NotFound);
-        }
-        let mut feeds = match private {
-            true => vec![],
-            false => removed_spellings(&tx, id)?,
-        };
-        feeds.push(id);
-        let now = Time(Timestamp::now());
-        for feed in feeds {
-            set_private(&tx, feed, Some(private), &now)?;
-        }
-        tx.commit()?;
-        Ok(())
+        // An AI may read a feed that is not private any more.
+        self.change_ai(|tx| {
+            if !is_followed(tx, id)? {
+                return Err(StoreError::NotFound);
+            }
+            let mut feeds = match private {
+                true => vec![],
+                false => removed_spellings(tx, id)?,
+            };
+            feeds.push(id);
+            let now = Time(Timestamp::now());
+            for feed in feeds {
+                set_private(tx, feed, Some(private), &now)?;
+            }
+            Ok(())
+        })
     }
 
     pub fn set_feed_full_page(&self, id: Uuid, full_page: bool) -> Result<(), StoreError> {

@@ -10,6 +10,7 @@ mod hash;
 pub mod home;
 pub mod images;
 pub mod media;
+mod newest;
 pub mod opml;
 pub mod pictures;
 pub mod pipeline;

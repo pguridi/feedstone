@@ -20,7 +20,9 @@ use jiff::{SignedDuration, Timestamp, ToSpan};
 use rusqlite::{Transaction, params};
 use uuid::Uuid;
 
-use crate::common::{Dice, TestStore, is_not_allowed, is_not_found, item, page, paragraph, url};
+use crate::common::{
+    Agreed, Dice, TestStore, is_not_allowed, is_not_found, item, page, paragraph, url,
+};
 
 const DOLLAR: u64 = 1_000_000_000;
 const KEY: Key = Key([7; 32]);
@@ -971,7 +973,7 @@ fn late_news_changes_nothing() {
     let now = Timestamp::now();
     let auto = ModelChoice::Auto;
     let named = ModelChoice::Named("a".into());
-    s.choose_ai(JobKind::Labels, ai, &auto).unwrap();
+    s.pick_ai(JobKind::Labels, ai, &auto).unwrap();
     let news = |session| {
         let pause = Some(Pause {
             until: now + SignedDuration::from_hours(1),
@@ -1011,10 +1013,10 @@ fn late_news_changes_nothing() {
     assert_eq!(t.openai(), ai);
     assert_eq!(news(old), [false; 4]);
     let session = t.session(ai);
-    s.choose_ai(JobKind::Labels, ai, &named).unwrap();
+    s.pick_ai(JobKind::Labels, ai, &named).unwrap();
     let result = s.set_ai_choice_state(JobKind::Labels, session, &auto, ChoiceState::ModelGone);
     assert!(!result.unwrap());
-    s.choose_ai(JobKind::Labels, ai, &auto).unwrap();
+    s.pick_ai(JobKind::Labels, ai, &auto).unwrap();
     assert_eq!(news(session), [true; 4]);
     // Money needs no session.
     assert!(s.set_ai_state(session, connected).unwrap());
@@ -1033,7 +1035,7 @@ fn after_disconnecting_nothing_works_by_itself() {
     let (key, plan) = (t.openai(), t.plan());
     let turn_on = || {
         for (job, ai) in [(JobKind::Labels, key), (JobKind::Test, plan)] {
-            s.choose_ai(job, ai, &ModelChoice::Auto).unwrap();
+            s.pick_ai(job, ai, &ModelChoice::Auto).unwrap();
             s.set_ai_automatic(job, true).unwrap();
         }
         s.set_ai_plan_in_background(true).unwrap();
@@ -1050,6 +1052,9 @@ fn after_disconnecting_nothing_works_by_itself() {
     assert_eq!(is_on(), [false, true, true]);
     s.disconnect_ai(plan).unwrap();
     assert_eq!(is_on(), [false; 3]);
+    // One that is disconnected does nothing at all.
+    is_not_found(s.pick_ai(JobKind::Test, plan, &ModelChoice::Auto));
+    t.plan();
     turn_on();
     // Another key or account in its place.
     t.plan();
@@ -1215,7 +1220,7 @@ fn a_damaged_choice_is_none() {
     let ai = t.openai();
     let named = ModelChoice::Named("a".into());
     for damage in ["state = ''", "connection_id = x''"] {
-        t.store.choose_ai(JobKind::Labels, ai, &named).unwrap();
+        t.store.pick_ai(JobKind::Labels, ai, &named).unwrap();
         assert!(t.store.ai_choice(JobKind::Labels).unwrap().is_some());
         t.damage(&format!("UPDATE ai_choice SET {damage}"));
         let choice = t.store.ai_choice(JobKind::Labels).unwrap();
@@ -1257,7 +1262,7 @@ fn a_damaged_switch_is_off() {
     let t = TestStore::new();
     let ai = t.openai();
     let auto = ModelChoice::Auto;
-    t.store.choose_ai(JobKind::Labels, ai, &auto).unwrap();
+    t.store.pick_ai(JobKind::Labels, ai, &auto).unwrap();
     t.damage("UPDATE ai_choice SET automatic = 2");
     let choice = t.store.ai_choice(JobKind::Labels).unwrap().unwrap();
     assert!(!choice.automatic);
@@ -1287,7 +1292,7 @@ fn a_chosen_model_that_left_the_list_is_still_known() {
     };
     let choose = |model: &str| {
         let model = ModelChoice::Named(model.into());
-        t.store.choose_ai(JobKind::Labels, ai, &model).unwrap();
+        t.store.pick_ai(JobKind::Labels, ai, &model).unwrap();
     };
     for id in [ai, other] {
         let first = [listed("a", 1), listed("b", 1)];
@@ -1330,8 +1335,7 @@ fn a_job_has_a_model_or_auto() {
     let choice = || s.ai_choice(JobKind::Labels).unwrap();
     assert_eq!(choice(), None);
     is_not_found(s.set_ai_automatic(JobKind::Labels, true));
-    s.choose_ai(JobKind::Labels, ai, &ModelChoice::Auto)
-        .unwrap();
+    s.pick_ai(JobKind::Labels, ai, &ModelChoice::Auto).unwrap();
     let first = choice().unwrap();
     assert_eq!((first.connection, &first.model), (ai, &ModelChoice::Auto));
     assert_eq!((first.automatic, first.state), (false, ChoiceState::Ready));
@@ -1347,14 +1351,14 @@ fn a_job_has_a_model_or_auto() {
     // Some providers have a model with this name, and it is not ours.
     for name in ["auto", "Auto", "null", "openrouter/auto", &"ñ".repeat(200)] {
         let model = ModelChoice::Named(name.into());
-        s.choose_ai(JobKind::Labels, ai, &model).unwrap();
+        s.pick_ai(JobKind::Labels, ai, &model).unwrap();
         let now = choice().unwrap();
         assert_eq!((now.model, now.automatic), (model, true));
         assert_eq!(now.state, ChoiceState::Ready);
     }
     for name in ["", " ", "a\nb", "a\u{202e}b", " a", &"ñ".repeat(201)] {
         let model = ModelChoice::Named(name.into());
-        let result = s.choose_ai(JobKind::Labels, ai, &model);
+        let result = s.pick_ai(JobKind::Labels, ai, &model);
         assert!(matches!(result, Err(StoreError::NotAllowed)), "{name:?}");
         let now = at("2026-12-29T12:00:00Z");
         let bad = Request {
@@ -1364,7 +1368,7 @@ fn a_job_has_a_model_or_auto() {
         let result = s.reserve_ai(&bad, &Nowhere, &KEY, now);
         assert!(matches!(result, Err(StoreError::NotAllowed)), "{name:?}");
     }
-    let unknown = s.choose_ai(JobKind::Labels, Uuid::now_v7(), &ModelChoice::Auto);
+    let unknown = s.pick_ai(JobKind::Labels, Uuid::now_v7(), &ModelChoice::Auto);
     is_not_found(unknown);
 }
 
@@ -1666,7 +1670,7 @@ fn nothing_of_the_ai_is_exported() {
     let before = export();
     let ai = t.own("http://secret.local/v1", Reach::Home);
     t.store
-        .choose_ai(JobKind::Labels, ai, &ModelChoice::Auto)
+        .pick_ai(JobKind::Labels, ai, &ModelChoice::Auto)
         .unwrap();
     t.store.set_ai_allowed(feed, true).unwrap();
     let most = Request {

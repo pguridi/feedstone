@@ -102,6 +102,8 @@ pub enum Why {
     Auto,
     NotConnected,
     KeyRefused,
+    /// It is not stored, so the user has to enter it again.
+    NoKey,
     /// The system does not give us the key, or nobody gave it to the gate yet.
     KeyLocked,
     /// The account or the country may not do this.
@@ -156,8 +158,6 @@ pub struct Gate {
     limits: Limits,
     memory: Mutex<Memory>,
     pauses: Mutex<()>,
-    /// See [`Gate::ended_waits`].
-    ended_waits: watch::Sender<()>,
 }
 
 /// The most bytes of a request. Above 100,000 tokens some models cost several times as much, and a byte is at most
@@ -304,20 +304,20 @@ impl Gate {
             limits,
             memory: Mutex::default(),
             pauses: Mutex::default(),
-            ended_waits: watch::Sender::default(),
         }
     }
 
     /// Gives the gate the key of a connection, also one that was renewed within a session. It goes only to the address
     /// that the ledger has for it. A connection whose key was refused is not connected by this: set that afterwards.
     pub fn set_key(&self, session: AiSession, key: Option<Secret>) -> Result<(), KeyNotTaken> {
+        // Not while a 401 looks at which key it was, or while it is forgotten.
+        let turn = self.pausing();
         let connection = self.connection(session.connection)?;
-        let connection = connection.filter(|one| one.session() == session);
+        let connection = connection
+            .filter(|one| one.session() == session && one.state != ConnectionState::Disconnected);
         let connection = connection.ok_or(KeyNotTaken::Outdated)?;
         let fetcher = KeyFetcher::new(connection.address, connection.reach, key)?;
         let key = (session, Arc::new(fetcher));
-        // Not while a 401 looks at which key it was.
-        let turn = self.pausing();
         self.memory().keys.insert(session.connection, key);
         drop(turn);
         self.end_waits();
@@ -326,6 +326,7 @@ impl Gate {
 
     /// Nothing more is sent. What is on its way ends as usual.
     pub fn forget_key(&self, connection: Uuid) {
+        let _turn = self.pausing();
         self.memory().keys.remove(&connection);
     }
 
@@ -344,12 +345,12 @@ impl Gate {
     /// Tells whoever sleeps until the end of a [`No::Wait`] that one of them ended early, so that it is worth asking
     /// again. Take it before asking, and then nothing is missed: `changed()` also returns for what came meanwhile.
     pub fn ended_waits(&self) -> watch::Receiver<()> {
-        self.ended_waits.subscribe()
+        self.store.ended_ai_waits()
     }
 
-    /// For what the gate cannot see: the user raised a limit, turned something on, or made a connection work again.
-    pub fn end_waits(&self) {
-        self.ended_waits.send_replace(());
+    /// For what ends in memory. The ledger tells by itself what the user changes there: see `Store::change_ai`.
+    fn end_waits(&self) {
+        self.store.end_ai_waits();
     }
 
     /// Asks, unless something speaks against it or the answer is known already. It can wait for other requests.
@@ -483,6 +484,7 @@ impl Gate {
         let why = match (connection.state, choice.state) {
             (ConnectionState::Disconnected, _) => Why::NotConnected,
             (ConnectionState::KeyRefused, _) => Why::KeyRefused,
+            (ConnectionState::NoKey, _) => Why::NoKey,
             (ConnectionState::KeyLocked, _) => Why::KeyLocked,
             (ConnectionState::NotAllowed, _) => Why::AccountNotAllowed,
             (ConnectionState::Connected, ChoiceState::Paused) => Why::JobPaused,
@@ -650,7 +652,7 @@ impl Gate {
     }
 
     /// The fetcher with the key of this connection, unless that is of an earlier session.
-    fn fetcher(&self, connection: &AiConnection) -> Option<Arc<KeyFetcher>> {
+    pub(super) fn fetcher(&self, connection: &AiConnection) -> Option<Arc<KeyFetcher>> {
         let memory = self.memory();
         let (session, fetcher) = memory.keys.get(&connection.id)?;
         (*session == connection.session()).then(|| fetcher.clone())
@@ -945,9 +947,6 @@ impl Gate {
         if connection.failures > 0 && !is_newer {
             let session = ready.connection.session();
             self.store.set_ai_pause(session, None, self.now())?;
-            if connection.pause.is_some() {
-                self.end_waits();
-            }
         }
         Ok(())
     }
@@ -1034,12 +1033,12 @@ impl Gate {
         }
     }
 
-    fn connection(&self, id: Uuid) -> Result<Option<AiConnection>, StoreError> {
+    pub(super) fn connection(&self, id: Uuid) -> Result<Option<AiConnection>, StoreError> {
         let all = self.store.ai_connections(self.now())?;
         Ok(all.into_iter().find(|one| one.id == id))
     }
 
-    fn now(&self) -> Timestamp {
+    pub(super) fn now(&self) -> Timestamp {
         self.clock.moment().now
     }
 

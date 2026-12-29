@@ -5,6 +5,20 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use url::{Host, Url};
 
 use super::is_web;
+use crate::opml::web_address;
+
+/// The longest address of a server, in bytes, so that a question can show it whole.
+const MAX_SERVER: usize = 500;
+
+/// Reads the address of a server as the user types it. A slash at the end makes no other address. What it
+/// must not have, such as a login, [`Reach`] checks.
+pub fn server_address(text: &str) -> Result<Url, AddressError> {
+    let mut address = web_address(text).ok_or(AddressError::BadAddress)?;
+    let path = address.path().trim_end_matches('/').to_owned();
+    address.set_path(&path);
+    let is_short = address.as_str().len() <= MAX_SERVER;
+    is_short.then_some(address).ok_or(AddressError::BadAddress)
+}
 
 /// Whether an address belongs to the public internet, and not to this computer, the home network
 /// or a range with a special purpose.
@@ -73,6 +87,24 @@ pub enum AddressError {
 }
 
 impl Reach {
+    /// Where the server of the user at this address is, when it is known whether its name leads to a private network.
+    /// Only what never leads elsewhere counts as this computer, because what goes there needs no permission.
+    pub fn of(address: &Url, is_home: bool) -> Reach {
+        let is_this_computer = match address.host() {
+            Some(Host::Domain(name)) => {
+                let name = name.strip_suffix('.').unwrap_or(name);
+                name == "localhost" || name.ends_with(".localhost")
+            }
+            Some(host) => written_ip(&host).is_some_and(is_this_computer),
+            None => false,
+        };
+        match (is_this_computer, is_home) {
+            (true, _) => Reach::ThisComputer,
+            (false, true) => Reach::Home,
+            (false, false) => Reach::Public,
+        }
+    }
+
     /// Checks the address of a server, and gives the IP addresses that its name may lead to. `None` means
     /// any.
     pub(super) fn check(self, address: &Url) -> Result<Option<Allowed>, AddressError> {

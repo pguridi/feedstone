@@ -1,5 +1,6 @@
 //! Asks an AI for a feature. The way to it is [`gate::Gate::run`], and there is no other.
 
+pub mod connect;
 pub mod format;
 pub mod gate;
 pub mod job;

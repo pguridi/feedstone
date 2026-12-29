@@ -11,6 +11,7 @@ use feedstone_core::blocks::{Block, BlockKind, Inline, plain_text};
 use feedstone_core::catalogue::{CatalogueFeed, feeds};
 use feedstone_core::extract::metadata::{ArticleDate, Metadata, Origin, Sourced};
 use feedstone_core::sources::Audio;
+use feedstone_core::store::ai::{AiLimit, AiSession, JobKind, ModelChoice};
 use feedstone_core::store::{
     Article, FeedError, FeedInfo, FeedTopic, FeedVersion, FetchState, NewItem, NewPage, Saved,
     Store, StoreError,
@@ -53,6 +54,49 @@ pub async fn serving(answer: impl Respond + 'static) -> MockServer {
 pub struct TestStore {
     pub store: Store,
     pub folder: TestFolder,
+}
+
+/// Changes about the AI as if the user agreed to them, whatever they saw.
+pub trait Agreed {
+    fn pick_ai(&self, job: JobKind, id: Uuid, model: &ModelChoice) -> Result<(), StoreError>;
+    fn set_ai_automatic(&self, job: JobKind, automatic: bool) -> Result<(), StoreError>;
+    fn set_ai_month_limit(&self, most: u64) -> Result<(), StoreError>;
+    fn set_ai_token_limit(&self, id: Uuid, most: Option<u64>) -> Result<(), StoreError>;
+}
+
+impl Agreed for Store {
+    fn pick_ai(&self, job: JobKind, id: Uuid, model: &ModelChoice) -> Result<(), StoreError> {
+        let before = self.ai_choice(job)?;
+        assert!(self.choose_ai(job, before.as_ref(), ai_session(self, id)?, model)?);
+        Ok(())
+    }
+
+    fn set_ai_automatic(&self, job: JobKind, automatic: bool) -> Result<(), StoreError> {
+        if !automatic {
+            return self.stop_ai_automatic(job);
+        }
+        let choice = self.ai_choice(job)?.ok_or(StoreError::NotFound)?;
+        let session = ai_session(self, choice.connection)?;
+        assert!(self.start_ai_automatic(job, &choice, session)?);
+        Ok(())
+    }
+
+    fn set_ai_month_limit(&self, most: u64) -> Result<(), StoreError> {
+        assert!(self.set_ai_limit(AiLimit::Dollars(most), true)?);
+        Ok(())
+    }
+
+    fn set_ai_token_limit(&self, id: Uuid, most: Option<u64>) -> Result<(), StoreError> {
+        let connection = id;
+        assert!(self.set_ai_limit(AiLimit::Tokens { connection, most }, true)?);
+        Ok(())
+    }
+}
+
+fn ai_session(store: &Store, id: Uuid) -> Result<AiSession, StoreError> {
+    let all = store.ai_connections(Timestamp::now())?;
+    let found = all.iter().find(|one| one.id == id);
+    found.map(|one| one.session()).ok_or(StoreError::NotFound)
 }
 
 /// The file of a store that was just made. Each test starts with a copy, because Windows is slow at
