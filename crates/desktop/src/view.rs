@@ -368,7 +368,7 @@ mod tests {
     use feedstone_core::extract::tags::clean_tags;
     use feedstone_core::settings::Interval;
     use feedstone_core::sources::Audio;
-    use feedstone_core::store::{ContentSource, Feed, FeedError, FeedVersion};
+    use feedstone_core::store::{ContentSource, Feed, FeedError, FeedVersion, History};
     use jiff::SignedDuration;
 
     use super::*;
@@ -638,6 +638,8 @@ mod tests {
             full_page: false,
             comment: None,
             icon: Some([0x0a; 32]),
+            text_source: ContentSource::Page,
+            history: History::default(),
         }
     }
 

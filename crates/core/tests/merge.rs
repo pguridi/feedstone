@@ -1253,7 +1253,8 @@ fn a_saved_article_keeps_its_page() {
             assert_nothing_false(&t, id);
             assert_eq!(t.text(id), "What happened.", "{what}");
             assert_eq!(t.article(id).link, Some(url(STORY)), "{what}");
-            assert!(!needs_page(&t.article(id)), "{what}");
+            // Only what the same link leads to may be a newer text of the page.
+            assert_eq!(needs_page(&t.article(id)), what == STORY, "{what}");
             assert_eq!(t.cards().len(), 1, "{what}");
         };
         for (title, link, hour) in [
@@ -1478,9 +1479,11 @@ fn a_page_stays_alone_when_feeds_go_and_come() {
     assert_eq!(t.cards().len(), 2);
     check("and left");
 
-    // The newspaper's own feed speaks for itself.
+    // The newspaper's own feed speaks for itself, once nobody saved the page.
     let news = t.feed("news");
     t.created(genuine(news));
+    check("the newspaper joined");
+    t.store.set_saved(id, false).unwrap();
     assert_nothing_false(&t, id);
     assert_eq!(t.article(id).site, "news");
 }
@@ -4333,7 +4336,11 @@ fn a_saved_article_keeps_the_page_of_its_own_site() {
             for (title, link, hour) in steps {
                 let edited = excerpt_of_news(news, title, link, hour);
                 assert_eq!(t.store.save_item(edited).unwrap(), Saved::Updated(id));
-                assert_kept(&t, &what);
+                assert_eq!(t.text(id), whole_story(), "{what}");
+                assert_nothing_false(&t, id);
+                // The changed page of this site may be a newer text, and is loaded once.
+                let is_of_site = link.starts_with("https://news.example/");
+                assert_eq!(needs_page(&t.article(id)), is_of_site, "{what}");
                 t.load(id, link, LOGIN);
                 assert_kept(&t, &what);
             }
@@ -4341,9 +4348,10 @@ fn a_saved_article_keeps_the_page_of_its_own_site() {
     }
 }
 
-/// What the newspaper corrects is seen, but an excerpt that it does not mark as one corrects nothing.
+/// What the newspaper corrects waits, and is seen once the article is not saved any more. An excerpt that it
+/// does not mark as one corrects nothing.
 #[test]
-fn a_saved_article_shows_a_corrected_text_but_no_short_one() {
+fn a_saved_article_shows_a_corrected_text_later_but_no_short_one() {
     let corrected = whole_story().replace("last", "very last");
     for (text, expected) in [
         (&*corrected, &*corrected),
@@ -4357,13 +4365,16 @@ fn a_saved_article_shows_a_corrected_text_but_no_short_one() {
         t.store
             .save_item(whole_text_of_news(news, text, STORY))
             .unwrap();
+        assert_eq!(t.text(id), whole_story());
+        t.store.set_saved(id, false).unwrap();
         assert_eq!(t.text(id), expected);
     }
 }
 
-/// A new title corrects nothing of the text. A page that was on its way may still come.
+/// A new title corrects nothing of the text. A page that was on its way waits, and one of its length is shown
+/// once the article is not saved any more.
 #[test]
-fn a_saved_full_page_is_replaced_only_by_one_of_its_length() {
+fn a_saved_full_page_is_replaced_later_and_only_by_one_of_its_length() {
     let newer = format!("{} And the day after.", whole_story());
     for (text, expected) in [(LOGIN, whole_story()), (&newer, newer.clone())] {
         let t = TestStore::new();
@@ -4381,21 +4392,24 @@ fn a_saved_full_page_is_replaced_only_by_one_of_its_length() {
         t.store.set_saved(id, true).unwrap();
         assert_eq!(t.text(id), whole_story());
         t.store.save_item(version("A new title")).unwrap();
-        assert_kept(&t, text);
+        assert_eq!(t.text(id), whole_story());
         t.load(id, STORY, text);
+        assert_kept(&t, text);
+        t.store.set_saved(id, false).unwrap();
         assert_eq!(t.text(id), expected);
         assert!(!needs_page(&t.article(id)));
     }
 }
 
-/// The newspaper's own feed comes first, but not with a few words in place of the page.
+/// The newspaper's own feed comes first, but not in place of the page that the user saved.
 #[test]
-fn the_newspaper_replaces_a_saved_page_only_with_a_text_of_its_length() {
+fn the_newspaper_does_not_replace_a_saved_page() {
     let own = vec!["The newspaper tells it like this in its feed."; 15].join(" ");
     for evil_first in [true, false] {
         for (saved, text, expected) in [
             (true, "What happened.", whole_story()),
-            (true, &own, own.clone()),
+            (true, &own, whole_story()),
+            (false, &own, own.clone()),
             (false, "What happened.", "What happened.".to_owned()),
         ] {
             let (t, id, _) = saved_story(evil_first);
@@ -4487,6 +4501,8 @@ fn a_corrected_typo_does_not_hide_a_saved_full_page() {
         "What happened, from the first hour to the end.",
     ] {
         t.store.save_item(version(text)).unwrap();
+        assert_eq!(t.text(id), whole_story(), "{text}");
+        t.load(id, STORY, &whole_story());
         assert_kept(&t, text);
     }
     t.store.set_feed_full_page(news, false).unwrap();
@@ -4509,6 +4525,8 @@ fn a_page_that_was_never_shown_does_not_replace_a_saved_text() {
     t.store
         .save_item(version("The council voted for a lamp."))
         .unwrap();
+    assert_eq!(t.text(id), "The council voted for the lamp.");
+    t.store.set_saved(id, false).unwrap();
     assert_eq!(t.text(id), "The council voted for a lamp.");
 }
 
@@ -4528,8 +4546,10 @@ fn a_second_correction_does_not_bring_a_saved_page_back() {
             t.store
                 .save_item(whole_text_of_news(news, &text, STORY))
                 .unwrap();
-            assert_eq!(t.text(id), text, "{full_page} {lines}");
+            assert_eq!(t.text(id), whole_story(), "{full_page} {lines}");
         }
+        t.store.set_saved(id, false).unwrap();
+        assert_eq!(t.text(id), part(12), "{full_page}");
     }
 }
 
@@ -4549,8 +4569,10 @@ fn a_page_that_is_loaded_after_a_correction_does_not_bring_the_former_one_back()
         t.store
             .save_item(whole_text_of_news(news, &text, STORY))
             .unwrap();
-        assert_eq!(t.text(id), text);
+        assert_eq!(t.text(id), whole_story());
     }
+    t.store.set_saved(id, false).unwrap();
+    assert_eq!(t.text(id), part(8));
     t.load(id, STORY, &part(8));
     assert_eq!(t.text(id), part(8));
 }
@@ -4597,7 +4619,8 @@ fn a_saved_story_shows_the_same_page_with_another_lead() {
     }
 }
 
-/// The user saved what the newspaper says, and not the longer page that the other entry brought.
+/// The user saved what the newspaper says, and not the longer page that the other entry brought. The corrections
+/// wait, and are shown once the story is not saved any more.
 #[test]
 fn another_feed_cannot_block_the_corrections_in_a_saved_story() {
     for evil_first in [true, false] {
@@ -4611,9 +4634,13 @@ fn another_feed_cannot_block_the_corrections_in_a_saved_story() {
             t.store
                 .save_item(whole_text_of_news(news, text, STORY))
                 .unwrap();
-            assert_eq!(t.text(id), text, "{evil_first}");
+            assert_eq!(t.text(id), "What happened.", "{evil_first}");
             assert_nothing_false(&t, id);
+            assert!(t.article(id).history.waiting.is_some());
         }
+        t.store.set_saved(id, false).unwrap();
+        assert_eq!(t.text(id), "What really happened.", "{evil_first}");
+        assert_nothing_false(&t, id);
     }
 }
 
@@ -4723,7 +4750,9 @@ fn a_saved_story_keeps_the_text_of_the_newspaper_when_its_new_page_is_loaded() {
 fn an_entry_whose_page_is_not_shown_may_leave_a_saved_story() {
     let (t, id, [evil, _]) = saved_story(true);
     let own = vec!["The newspaper tells it like this in its feed."; 25].join(" ");
+    t.store.set_saved(id, false).unwrap();
     t.created(whole_text_of_news(t.feed("news"), &own, STORY));
+    t.store.set_saved(id, true).unwrap();
     assert_eq!(t.text(id), own);
     let part = format!("{STORY}#part");
     t.store

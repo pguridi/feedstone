@@ -314,17 +314,17 @@ pub enum How { Same, Removed, Added }
 // store/versions.rs
 pub struct VersionInfo {
     pub id: Option<Uuid>,           // None: the one that is shown
-    pub seen_at: DateTime<Utc>,
+    pub seen_at: Timestamp,
     pub source: ContentSource,
     pub is_newest: bool, pub is_first: bool, pub is_read: bool, pub is_saved: bool,
 }
 pub struct History {                // in Article
     pub count: usize,
-    pub updated_at: Option<DateTime<Utc>>,
+    pub updated_at: Option<Timestamp>,
     pub compare_with: Option<Uuid>, // what "See what changed" takes
     pub waiting: Option<Waiting>,
 }
-pub struct Waiting { pub id: Uuid, pub seen_at: DateTime<Utc>, pub why: Why }
+pub struct Waiting { pub id: Uuid, pub seen_at: Timestamp, pub why: Why }
 pub enum Why { Saved, Short }
 
 impl Store {
@@ -414,13 +414,36 @@ All of today's rules for what is shown stay. Texts that they refuse today are ke
 
 Waits for the answers to questions 1 and 2.
 
-- [ ] Before changing anything, run all tests with "saved" in their name in `tests/merge.rs`, and list in the pull request which of them the answers change.
-- [ ] Failing tests: `a_saved_text_never_changes`, `a_newer_text_waits_beside_a_saved_one`, `an_excerpt_that_was_saved_becomes_whole`, `a_text_of_less_than_half_waits`, `show_newest_swaps_both`, `a_story_no_longer_saved_shows_its_newest_text`, `a_short_text_waits_also_after_saving_ends`, `the_changed_page_of_a_saved_article_is_loaded_and_waits`, `the_search_finds_the_shown_text`, `the_pictures_of_a_saved_text_stay`.
-- [ ] Failing tests for one site: `another_site_is_never_in_the_history`, for a merge, a split, a new link, a redirect to another host, and two blogs on a known shared host.
-- [ ] One function `place(shown, incoming, is_saved) -> Takes | Waits | Drops` with the table of "Takes the place, or waits".
-- [ ] Remove what "Goes" lists, one commit each, with the tests green after each. If one of them turns out to be needed, it stays, and this plan says why.
-- [ ] `History` in `Article`, in the same read as today, with one query on an index.
-- [ ] `simplify`, tests, commit: `feat: a newer text waits beside a saved one`
+- [x] Before changing anything, run all tests with "saved" in their name in `tests/merge.rs`, and list in the pull request which of them the answers change.
+- [x] Failing tests: `a_saved_text_never_changes`, `a_newer_text_waits_beside_a_saved_one`, `an_excerpt_that_was_saved_becomes_whole`, `a_text_of_less_than_half_waits`, `show_newest_swaps_both`, `a_story_no_longer_saved_shows_its_newest_text`, `a_short_text_waits_also_after_saving_ends`, `the_changed_page_of_a_saved_article_is_loaded_and_waits`, `the_search_finds_the_shown_text`, `the_pictures_of_a_saved_text_stay`.
+- [x] Failing tests for one site: `another_site_is_never_in_the_history`, for a merge, a split, a new link, a redirect to another host, and two blogs on a known shared host.
+- [x] One function `place(shown, incoming, is_saved) -> Takes | Waits | Drops` with the table of "Takes the place, or waits".
+- [x] Remove what "Goes" lists. It went in one commit and not in one each: `place` takes the place of all of them, and none could go before it. If one of them turns out to be needed, it stays, and this plan says why.
+- [x] `History` in `Article`, in the same read as today, with one query on an index.
+- [x] `simplify`, tests, commit: `feat: a newer text waits beside a saved one`
+
+What was found while building it:
+
+- **All that "Goes" lists is gone.** The columns `is_covered` and `text_of` are still read, because older versions of the app wrote them. Nothing writes them any more.
+- **The two texts of a saved article stay as they were, so only `item` knows the newest entry.** `Article::feed_version` is that of the newest entry, and `page_outdated` compares the page with it. So a changed page is loaded once and waits. The page of another link is not asked for, except on the site of the feed: it is another page, and no newer text.
+- `place` also needs to know whether both texts are of one story, one host and one owner (`Standing`). Otherwise the length says nothing.
+- A short text keeps its own title and waits. The shown one keeps its title and tags too. Before, the two were mixed.
+- When the site gives the shown text again, nothing waits any more, though the others came later. The time of the shown text is then that moment (`came_back`).
+- When a saved story shows another article, because only an excerpt or the words of another site were saved, that text is marked as saved too.
+- After "saved" is taken away, `catch_up` goes through the texts that waited, in their order, with the rules for an article that is not saved.
+- The picture in the list goes with a text that is replaced by `show_newest` or `catch_up`, unless both name the same pictures.
+- A text that was shown again keeps its row in `article_version`, and the history leaves it out by its hash.
+- **Cost**, with 100,000 articles: a list, and a refresh in which nothing changed, take as long as before. An entry that changed takes about 0.02 ms more, of 0.7 ms. Opening an article with 20 versions takes 0.1 ms more.
+
+For Tasks 5 and 6:
+
+- The contracts are as above, with `Timestamp` for the times. `Article` also has `text_source`, which says whether the shown text is that of the feed or of the page: `content_source` does not. `History` is empty (`count` 0) when there is only one text.
+- `version` gives an `Article` with the text, title, authors, date, tags and link of that version, and `saved`, `done` and the feeds of now. It has no sound, no comment and no history. It is `NotFound` for a damaged one, for one of another article, site or owner, and for the shown one, whose `id` in the list is `None`.
+- `show_newest` does nothing when nothing waits, so a second click is harmless.
+- `version` does not mark anything as read. **Task 5 needs a function in `store` for that**: `article_version_state` has the column.
+- `is_newest` is the text that waits, or else the shown one. The page has the last word when it is shown, so a newer text of the feed is told only until that page was loaded again.
+- `updated_at` is only about texts of the same source as the shown one, and is `None` for a saved text beside which newer ones wait, when it is the first.
+- Known limit: when a whole text of the feed and its page are both stored, the history has the versions of both, but the text of the other source that is stored now is not in the list.
 
 ### Task 5: Commands
 

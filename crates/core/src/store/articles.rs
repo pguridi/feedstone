@@ -18,6 +18,7 @@ use uuid::Uuid;
 use super::feeds::{own_title, public_site, title_of};
 use super::merge::{self, BeforePage, Shown, Use};
 use super::pictures::icon_beside;
+use super::versions::{History, Outcome, Standing, Texts};
 use super::{
     Id, Json, Link, Store, StoreError, Time, collect_readable, is_spelling_of, not_found,
     or_missing, pictures, readable, search, settings, states, stopped, to_sql_error, versions,
@@ -206,6 +207,10 @@ pub struct Article {
     pub comment: Option<Comment>,
     /// That of the feed whose words are shown. `None` for a letter, as beside the page of another site.
     pub icon: Option<FileKey>,
+    /// Whose words `blocks` are.
+    pub text_source: ContentSource,
+    /// Empty when the shown text is the only one.
+    pub history: History,
 }
 
 /// The own words of a feed about a story on another site. They never stand under the name of that site.
@@ -277,8 +282,8 @@ impl Store {
     /// Other feeds are never matched, so none can replace another's article.
     ///
     /// Only what the feed says is replaced. When it changed, the article's page is kept but becomes
-    /// outdated. Text of the same story that shrinks to less than half is kept, because the feed
-    /// probably cut it.
+    /// outdated. Text of the same story that shrinks to less than half waits, because the feed
+    /// probably cut it, and so does any other text beside a saved one: see `versions::place`.
     pub fn save_item(&self, item: NewItem) -> Result<Saved, StoreError> {
         let mut saved = self.save_items(vec![item], None)?;
         Ok(saved.remove(0))
@@ -470,22 +475,30 @@ impl Store {
             // The feed changed nothing, so the page is as good as it was. Before the entry is
             // saved, because that writes the lists, which show the page.
             tx.prepare_cached(
-                "UPDATE article_content SET feed_version = ?3
-                 WHERE article_id = ?1 AND source = ?2 AND feed_version = ?4",
+                "UPDATE article_content SET feed_version = ?2
+                 WHERE article_id = ?1 AND feed_version = ?3",
             )?
-            .execute(params![Id(id), ContentSource::Page, fingerprint, before])?;
+            .execute(params![Id(id), fingerprint, before])?;
         }
         let source = ContentSource::Feed;
-        // An unchanged one whose text is not the stored one may have been refused before.
+        // An unchanged one whose text is not the stored one may wait since before.
         let says_other =
             |stored: &Version| !is_unchanged || stored.entry.fingerprint != fingerprint;
         let has_new_owner = stored.as_ref().is_some_and(says_other) && is_from_old_owner(&tx, id)?;
-        let is_refused = has_new_owner && (is_unchanged || shows_saved_text(&tx, id)?);
+        // One that is only counted in another way may be stored: its text is the same.
+        let may_wait = known.is_some() && (has_new_owner || (!is_unchanged && recounted.is_none()));
+        let is_frozen = may_wait && is_frozen(&tx, id)?;
+        if is_frozen {
+            note_former_entry(&tx, id)?;
+        }
+        // A new owner of the address may not lead a saved article anywhere either.
+        let is_refused = has_new_owner && is_frozen;
+        let mut placed = None;
         if is_written
             && is_unchanged
-            && let Some(stored) = stored.as_mut().filter(|_| is_refused)
+            && let Some(stored) = &mut stored
         {
-            // Repairs what is stored, and not with the words of the new owner.
+            // Repairs what is stored, which may be another text than that of the entry.
             save_version(&tx, id, source, stored, &is_own)?;
         } else if is_written {
             let mut version = Version {
@@ -508,47 +521,50 @@ impl Store {
                 text_of: None,
             };
             version.remove_links(&is_own);
-            let site =
-                |version: &Version| merge::origin_or_own(&tx, item.feed_id, version.origin.clone());
-            if is_refused {
-                versions::keep_refused(&tx, id, source, &mut version)?;
-            } else {
-                let is_from_others = match &stored {
-                    Some(stored) if !is_unchanged => !(site(&version)?.zip(site(stored)?))
-                        .is_some_and(|(new, old)| same_owner(&new, &old)),
-                    _ => false,
-                };
-                // The same text as before corrects nothing.
-                let is_same_text = (stored.as_ref())
-                    .is_some_and(|stored| stored.content.text == version.content.text);
-                let replacement = match version.is_excerpt || is_same_text {
-                    true => "",
-                    false => &version.content.text,
-                };
-                let keeps_page = known.is_some() && keeps_saved_page(&tx, id, replacement)?;
-                if keeps_page {
-                    keep_page(&tx, id, fingerprint)?;
-                }
-                let covers_feed = keeps_page && Shown::alone(&tx, id)?.how == Use::Own;
-                let is_kin = (is_same_story && !has_new_owner) || is_unchanged;
-                if let Some(mut stored) = stored.filter(|_| is_kin)
-                    && is_much_shorter(version.content.length(), stored.content.length())
-                    && is_same_host(site(&version)?, site(&stored)?)
-                {
+            let place = match &mut stored {
+                None => Outcome::Takes,
+                Some(stored) => {
                     stored.remove_links(&is_own);
-                    for text in [&mut stored, &mut version] {
-                        text.remove_forced_direction();
+                    stored.remove_forced_direction();
+                    let site = |version| versions::site_of_text(&tx, id, source, version);
+                    let (new, old) = (site(&version)?, site(stored)?);
+                    let is_from_others = !(new.as_ref().zip(old.as_ref()))
+                        .is_some_and(|(new, old)| same_owner(new, old));
+                    let standing = Standing {
+                        is_saved: is_frozen,
+                        is_excerpt: is_frozen
+                            && stored.is_excerpt
+                            && !stored.is_covered
+                            && read(&tx, id)?.is_none_or(|article| article.is_excerpt),
+                        is_kin: is_same_story && !has_new_owner && is_same_host(new, old),
+                    };
+                    let place = versions::place(stored, &version, standing);
+                    if place == Outcome::Takes && (has_new_owner || is_from_others) {
+                        pictures::words_moved(&tx, id)?;
                     }
-                    let text_of = versions::keep_cut(&tx, id, source, &stored, &version)?;
-                    version.keep_longer_text(stored, text_of);
+                    place
                 }
-                // Or the reader would take it for a correction of the page.
-                version.is_covered |= covers_feed && !version.is_excerpt;
-                version.is_excerpt |= covers_feed;
-                if has_new_owner || is_from_others {
-                    pictures::words_moved(&tx, id)?;
+            };
+            placed = Some(place);
+            match (place, &stored) {
+                // The entry of what is stored was completed or counted again since it was read.
+                (Outcome::Takes, _) if is_frozen || recounted.is_some() => {
+                    save_version(&tx, id, source, &mut version, &is_own)?;
                 }
-                save_version(&tx, id, source, &mut version, &is_own)?;
+                (Outcome::Takes, _) | (_, None) => {
+                    save_over(&tx, id, source, stored.as_ref(), &mut version)?;
+                }
+                (Outcome::Waits, _) => {
+                    versions::keep_refused(&tx, id, source, &mut version)?;
+                    if !is_frozen {
+                        note_entry(&tx, id, &version.entry)?;
+                    }
+                }
+                (Outcome::Drops, Some(stored)) => {
+                    if !has_new_owner {
+                        versions::note_return(&tx, id, source, stored)?;
+                    }
+                }
             }
         }
 
@@ -631,6 +647,9 @@ impl Store {
         if known.is_some() && may_have_moved {
             merge::edited(&tx, id)?;
         }
+        if matches!(placed, Some(Outcome::Waits | Outcome::Drops)) {
+            update_lists(&tx, &BTreeSet::from([id]))?;
+        }
         // Last, because the names and the site-wide tags of its feeds come through its items.
         if is_written || is_shown_anew {
             search::index(&tx, id)?;
@@ -639,8 +658,8 @@ impl Store {
         Ok(saved)
     }
 
-    /// Saves what an article's page says, as it is: the feed's version is kept beside it. A saved
-    /// article may keep the one that it has: see `keeps_saved_page`.
+    /// Saves what an article's page says, as it is: the feed's version is kept beside it. The article may keep
+    /// the one that it shows, and then the new one waits: see `versions::place`.
     /// The article may move in the lists: see `Cursor`.
     ///
     /// In a group it is stored for the article whose entry it was loaded for.
@@ -651,14 +670,9 @@ impl Store {
             return Err(StoreError::NotFound);
         }
         let article = page.loaded_for.article.unwrap_or(article);
-        // The user may have saved it meanwhile.
-        let replacement = match merge::is_from_site(&tx, article, &page_key(&page.final_url))? {
-            true => &page.text,
-            false => "",
-        };
         let is_new_owners = is_of_new_owner(&tx, article, &page.final_url)?;
-        let keeps_page = keeps_saved_page(&tx, article, replacement)?
-            || (is_new_owners && mended_is_saved(&tx, article)?);
+        // The user may have saved it meanwhile.
+        let is_frozen = is_frozen(&tx, article)?;
         let source = ContentSource::Page;
         let mut version = Version {
             entry: page.loaded_for,
@@ -675,14 +689,35 @@ impl Store {
             origin: Some(without_login(page.final_url)),
             text_of: None,
         };
-        if keeps_page {
-            versions::keep_refused(&tx, article, source, &mut version)?;
-            keep_page(&tx, article, version.entry.fingerprint)?;
+        let place = place_of_page(&tx, article, &version, is_frozen, is_new_owners)?;
+        if place != Outcome::Takes {
+            match place {
+                Outcome::Waits => versions::keep_refused(&tx, article, source, &mut version)?,
+                _ => {
+                    if let Some(shown) = readable(stored_version(&tx, article, source))?.flatten() {
+                        versions::note_return(&tx, article, source, &shown)?;
+                    }
+                }
+            }
+            let loaded_for = version.entry.fingerprint;
+            if !is_frozen {
+                keep_page(&tx, article, Some(loaded_for))?;
+            } else if newest_entry(&tx, article)?.is_some_and(|one| one.fingerprint == loaded_for) {
+                count_as_loaded(&tx, article, loaded_for)?;
+            }
+            // The title of the shown page may count again.
+            let changed = BTreeSet::from([article]);
+            update_lists(&tx, &changed)?;
+            search::index_all(&tx, &changed)?;
             tx.commit()?;
             return Ok(());
         }
         let before = BeforePage::of(&tx, article)?;
         save_version(&tx, article, source, &mut version, &|_| false)?;
+        if is_frozen {
+            // The excerpt that is saved belongs to an older entry, but this is the page that it waited for.
+            count_feed_as(&tx, article, version.entry.fingerprint)?;
+        }
         versions::page_came(&tx, article)?;
         pictures::page_came(&tx, article, value(&version.metadata.image))?;
         if is_new_owners {
@@ -694,6 +729,10 @@ impl Store {
             None => BTreeSet::new(),
         };
         changed.insert(article);
+        if is_frozen {
+            // Again, because that entry tells now whether the page is shown.
+            update_lists(&tx, &BTreeSet::from([article]))?;
+        }
         search::index_all(&tx, &changed)?;
         tx.commit()?;
         Ok(())
@@ -703,15 +742,19 @@ impl Store {
     /// loaded, so that it is loaded again.
     pub fn article(&self, id: Uuid) -> Result<Option<Article>, StoreError> {
         // The store is free again before two long texts are compared, which takes a while.
-        let (stored, comments) = {
+        let (stored, texts, comments) = {
             let conn = self.conn();
             let Some(stored) = stored(&conn, id)? else {
                 return Ok(None);
             };
             let comments = possible_comments(&conn, &stored)?;
-            (stored, comments)
+            let texts = Texts::of(&conn, &stored.shown, stored.items.len() == 1)?;
+            (stored, texts, comments)
         };
         let mut article = stored.combine();
+        if let Some(texts) = texts {
+            article.history = texts.history(&article);
+        }
         // Beside an excerpt, nobody can tell a comment from the rest of the article.
         if !article.is_excerpt {
             article.comment = first_comment(&article, comments);
@@ -737,6 +780,66 @@ impl Store {
 /// a comment, which only the reader shows.
 pub(super) fn read(conn: &Connection, id: Uuid) -> Result<Option<Article>, StoreError> {
     Ok(stored(conn, id)?.map(Stored::combine))
+}
+
+/// The same with what is shown of its story.
+pub(super) fn read_shown(
+    conn: &Connection,
+    id: Uuid,
+) -> Result<Option<(Article, Shown)>, StoreError> {
+    let stored = stored(conn, id)?;
+    Ok(stored.map(|stored| {
+        let shown = stored.shown;
+        (stored.combine(), shown)
+    }))
+}
+
+/// A former text of `article` as the reader shows it, with what its story has now. Nothing is mixed in from
+/// the shown one.
+pub(super) fn as_article(
+    conn: &Connection,
+    story: Article,
+    article: Uuid,
+    source: ContentSource,
+    version: Version,
+) -> Result<Article, StoreError> {
+    let is_page = source == ContentSource::Page;
+    let feed = feed_of(conn, article)?;
+    let tags = without_site_wide(conn, feed.as_slice(), version.tags, &mut HashMap::new())?;
+    let (metadata, link) = match is_page {
+        true => (
+            page_alone(version.metadata, version.origin.as_ref()),
+            version.origin,
+        ),
+        false => (version.metadata, version.entry.link()),
+    };
+    let feed_title = newest_item(conn, article)?.feed_title;
+    Ok(Article {
+        entry_link: link.clone(),
+        link,
+        content_source: source,
+        text_source: source,
+        page_outdated: false,
+        feed_version: version.entry,
+        tags,
+        opening: match &metadata.title {
+            Some(_) => None,
+            None => start_of_words(&version.content.text)
+                .or_else(|| start_of_descriptions(&version.content.blocks)),
+        },
+        site: value(&metadata.site_name).cloned().unwrap_or(feed_title),
+        metadata,
+        blocks: version.content.blocks,
+        is_excerpt: version.is_excerpt,
+        feed_is_excerpt: version.is_excerpt,
+        feed_lacks_pictures: version.lacks_pictures,
+        audio: None,
+        page_unused: false,
+        comment: None,
+        icon: story.icon.filter(|_| !is_page),
+        history: History::default(),
+        ..story
+    })
 }
 
 /// An article as it would be shown without the others of its group.
@@ -799,7 +902,11 @@ struct Stored {
     shown: Shown,
     feed: Version,
     page: Option<Version>,
+    /// Whether the page belongs to another entry than the text of the feed beside it.
+    is_apart: bool,
     page_outdated: bool,
+    /// The newest one, also when its text only waits.
+    entry: FeedVersion,
     opening: Option<String>,
     tags: Vec<PublisherTag>,
     /// The newest item of each article of the group, and that of the one that is shown.
@@ -830,9 +937,27 @@ fn stored_as(
         return Ok(None);
     };
     let page = readable(stored_version(conn, id, ContentSource::Page))?.flatten();
-    let page_outdated = page
+    let is_apart = page
         .as_ref()
         .is_some_and(|page| page.entry.fingerprint != feed.entry.fingerprint);
+    let (saved, done) = conn
+        .prepare_cached("SELECT saved, done FROM article_card WHERE id = ?1")?
+        .query_row([Id(lead)], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    // The texts of a saved article stay as they are, so only its item knows what the feed says now. Not when
+    // somebody else may say that.
+    let is_frozen = saved && merge::shown(conn, lead)? == id && !is_from_old_owner(conn, id)?;
+    let newest = match is_frozen {
+        true => newest_entry(conn, id)?,
+        false => None,
+    };
+    let page_outdated = match (&newest, &page) {
+        (Some(newest), Some(page)) => {
+            page.entry.fingerprint != newest.fingerprint
+                && may_be_newer(conn, id, shown.how, &page.entry)?
+        }
+        _ => is_apart,
+    };
+    let entry = newest.unwrap_or_else(|| feed.entry.clone());
     // The page of what may be another story counts as not loaded.
     let mut page =
         page.filter(|page| shown.how == Use::PageAlone || feed.entry.shows_page_of(&page.entry));
@@ -886,9 +1011,6 @@ fn stored_as(
         let is_sound = newest.audio.as_ref().is_some_and(|audio| audio.is_at(link));
         no_pages |= !shows_own_page && (is_sound || !merge::may_show_page(conn, id, link)?);
     }
-    let (saved, done) = conn
-        .prepare_cached("SELECT saved, done FROM article_card WHERE id = ?1")?
-        .query_row([Id(lead)], |row| Ok((row.get(0)?, row.get(1)?)))?;
     if saved && let Some(link) = &newest.link {
         no_pages |= is_of_new_owner(conn, id, link)?;
     }
@@ -897,7 +1019,9 @@ fn stored_as(
         shown,
         feed,
         page,
+        is_apart,
         page_outdated,
+        entry,
         opening,
         tags,
         items,
@@ -1005,7 +1129,9 @@ impl Stored {
             shown,
             feed,
             page,
+            is_apart,
             page_outdated,
+            entry,
             opening,
             tags,
             items,
@@ -1026,6 +1152,7 @@ impl Stored {
         let mut page_unused = false;
         let entry_link = newest.link;
         let mut link = entry_link.clone();
+        let mut text_source = ContentSource::Feed;
         let (content_source, metadata, content) = match page {
             None => (ContentSource::Feed, feed.metadata, feed.content),
             Some(_) if !shown.how.has_page() => {
@@ -1036,6 +1163,7 @@ impl Stored {
             }
             Some(page) if shown.how == Use::PageAlone => {
                 is_excerpt = false;
+                text_source = ContentSource::Page;
                 let metadata = page_alone(page.metadata, page.origin.as_ref());
                 // The page may be elsewhere than the link of the feed.
                 let is_there =
@@ -1050,7 +1178,7 @@ impl Stored {
                 let page_text = page.content.text.clone();
                 let (content, is_wanted) = match (feed_is_excerpt, feed_lacks_pictures) {
                     // The feed may have corrected what the page still says.
-                    (false, _) if page_outdated => (feed.content, false),
+                    (false, _) if is_apart => (feed.content, false),
                     (false, _) if full_page => (
                         with_cut_end(page.content, feed.content, link.as_ref()),
                         true,
@@ -1059,7 +1187,10 @@ impl Stored {
                     _ => (more_complete(page.content, feed.content), false),
                 };
                 page_unused = is_wanted && content.text != page_text;
-                is_excerpt &= content.text != page_text;
+                if content.text == page_text {
+                    is_excerpt = false;
+                    text_source = ContentSource::Page;
+                }
                 metadata.word_count = count_words(&content.text);
                 (ContentSource::Page, metadata, content)
             }
@@ -1075,7 +1206,7 @@ impl Stored {
             entry_link,
             content_source,
             page_outdated,
-            feed_version: feed.entry,
+            feed_version: entry,
             tags,
             blocks: content.blocks,
             is_excerpt,
@@ -1093,6 +1224,8 @@ impl Stored {
             metadata,
             comment: None,
             icon: icon.filter(|_| shown.how.has_feed()),
+            text_source,
+            history: History::default(),
         }
     }
 }
@@ -1253,7 +1386,7 @@ pub(super) fn shown_tags(
         true => readable(self::tags(conn, shown.article, ContentSource::Page))?.unwrap_or_default(),
         false => vec![],
     };
-    if !page.is_empty() && (shown.how == Use::PageAlone || shows_page(conn, shown.article)?) {
+    if !page.is_empty() && shown.shows_page(conn)? {
         tags.extend(page);
     }
     let feed = feed_of(conn, shown.article)?;
@@ -1479,7 +1612,7 @@ fn combined(
 /// Whether two versions came from the same people on one host. A hostile feed could otherwise redirect
 /// to the true one first, and then put a false title and image on its words. Stricter than
 /// `same_owner`: only the scheme may differ.
-fn is_same_host(new: Option<Url>, old: Option<Url>) -> bool {
+pub(super) fn is_same_host(new: Option<Url>, old: Option<Url>) -> bool {
     new.zip(old)
         .is_some_and(|(new, old)| new.host_str() == old.host_str() && same_owner(&new, &old))
 }
@@ -1578,17 +1711,18 @@ pub(super) struct Version {
     pub(super) tags: Vec<PublisherTag>,
     pub(super) block_format: u32,
     pub(super) content: Extracted,
-    /// Whether `content` is probably only part of the article, or a saved page stays before it. Never for a
-    /// page.
+    /// Whether `content` is probably only part of the article. Never for a page.
     pub(super) is_excerpt: bool,
-    /// Whether `content` is whole, and only such a page makes it an excerpt.
+    /// Whether `content` is whole all the same. Older versions of the app called it an excerpt while a saved
+    /// page stood before it.
     pub(super) is_covered: bool,
     /// Whether the feed left out pictures of `content`. Never for a page.
     pub(super) lacks_pictures: bool,
     /// The site that answered with the feed, or the address of the page. `None` when that was not
     /// stored: see `merge::origin_or_own`.
     pub(super) origin: Option<Url>,
-    /// The version that `content` is from, when a much shorter text came since: see `keep_longer_text`.
+    /// The version that `content` is from, when older versions of the app put it under the title of a much
+    /// shorter text that came since. Such a mixture stays until another text takes its place.
     pub(super) text_of: Option<Uuid>,
 }
 
@@ -1614,44 +1748,56 @@ impl Version {
         }
         has_any
     }
-
-    /// Keeps the stored text when less than half of it is left: the feed probably cut it. Only for a
-    /// text from the same host: see `is_same_host`. `text_of` is the version that has it.
-    fn keep_longer_text(&mut self, stored: Version, text_of: Uuid) {
-        self.metadata.word_count = count_words(&stored.content.text);
-        self.block_format = stored.block_format;
-        self.content = stored.content;
-        self.is_excerpt = stored.is_excerpt;
-        self.is_covered = stored.is_covered;
-        self.lacks_pictures = stored.lacks_pictures;
-        self.text_of = Some(text_of);
-    }
 }
 
-/// Whether a saved article keeps the page that it shows, whatever its entry says and wherever that leads.
-///
-/// On the site of the feed, a `replacement` that is not much shorter takes its place, because the site
-/// may correct its text. Another feed corrects nothing.
-fn keeps_saved_page(tx: &Transaction, id: Uuid, replacement: &str) -> Result<bool, StoreError> {
-    let keeps = match Shown::alone(tx, id)?.how {
-        Use::PageAlone => true,
-        Use::Own => {
-            shows_page(tx, id)?
-                && is_much_shorter(replacement.len(), text_length(tx, id, ContentSource::Page)?)
-        }
-        Use::FeedAlone | Use::Excerpt => false,
+/// What becomes of a page that was just loaded, beside the one that is stored. That one gives way when the
+/// reader does not show it.
+fn place_of_page(
+    tx: &Transaction,
+    id: Uuid,
+    new: &Version,
+    is_frozen: bool,
+    is_new_owners: bool,
+) -> Result<Outcome, StoreError> {
+    // Also for an article of a saved story that shows another one, unlike `is_frozen`.
+    if is_new_owners && is_saved(tx, id)? {
+        return Ok(Outcome::Waits);
+    }
+    let Some(old) = readable(stored_version(tx, id, ContentSource::Page))?.flatten() else {
+        return Ok(Outcome::Takes);
     };
-    if !keeps {
-        return Ok(false);
+    // Only a much shorter one may wait beside a text that nobody saved.
+    if !is_frozen && !is_much_shorter(new.content.length(), old.content.length()) {
+        return Ok(Outcome::Takes);
     }
-    // The feed may have corrected the page before.
-    Ok(mended_is_saved(tx, id)? && reader_shows_page(tx, id)?)
-}
-
-/// `is_saved`, also after damage: only an article whose lead exists tells it.
-fn mended_is_saved(tx: &Transaction, id: Uuid) -> Result<bool, StoreError> {
-    merge::mend(tx, id)?;
-    Ok(is_saved(tx, id)?)
+    let is_shown = Shown::alone(tx, id)?.shows_page(tx)?;
+    // The page of another link is not shorter, but another one. A saved article keeps its page all the same.
+    if !is_shown || !(is_frozen || leads_to_page(tx, id)?) {
+        return Ok(Outcome::Takes);
+    }
+    let Some(article) = read_alone(tx, id)? else {
+        return Ok(Outcome::Takes);
+    };
+    let is_read = article.text_source == ContentSource::Page;
+    let is_apart = versions(tx, id)?
+        .is_some_and(|(entry, loaded_for)| entry.fingerprint != loaded_for.fingerprint);
+    let site = |version| versions::site_of_text(tx, id, ContentSource::Page, version);
+    let is_kin = is_same_host(site(new)?, site(&old)?);
+    // Beside a whole text of the feed, the page of the same entry was there and of no use. Another one is
+    // not what the user waited for, and neither is that of another site.
+    let gives_way = match is_frozen {
+        true => is_kin && (article.is_excerpt || (is_apart && !is_read)),
+        false => !is_read,
+    };
+    if gives_way {
+        return Ok(Outcome::Takes);
+    }
+    let standing = Standing {
+        is_saved: is_frozen,
+        is_excerpt: false,
+        is_kin,
+    };
+    Ok(versions::place(&old, new, standing))
 }
 
 /// Whether the text of the feed is from before its address got a new owner.
@@ -1672,48 +1818,175 @@ fn is_of_new_owner(conn: &Connection, id: Uuid, address: &Url) -> rusqlite::Resu
     Ok(is_from_old_owner(conn, id)? && !merge::is_from_elsewhere(conn, id, address)?)
 }
 
-/// Whether an article is what its saved story shows, with the words of its feed. A new owner of the address
-/// may not replace them.
-fn shows_saved_text(tx: &Transaction, id: Uuid) -> Result<bool, StoreError> {
-    if !mended_is_saved(tx, id)? {
+/// Whether a saved story shows this article, so that its texts stay as they are.
+fn is_frozen(tx: &Transaction, id: Uuid) -> Result<bool, StoreError> {
+    // Most are not saved, and need no more than this.
+    let may_be_saved = tx
+        .prepare_cached(
+            "SELECT 1 FROM article JOIN item_state
+                 ON item_state.article_id IN (article.id, article.lead_id)
+             WHERE article.id = ?1 AND saved_at IS NOT NULL AND item_state.deleted_at IS NULL",
+        )?
+        .exists([Id(id)])?;
+    if !may_be_saved {
         return Ok(false);
     }
-    let lead = merge::lead(tx, id)?;
-    let shown = merge::stored_choice(tx, lead, &merge::members(tx, lead)?)?;
-    Ok(shown.article == id && shown.how.has_feed())
+    merge::mend(tx, id)?;
+    Ok(merge::is_saved_as_shown(tx, id)?)
 }
 
-/// Counts the page of an article as loaded for the version with this fingerprint. The story that it was
-/// loaded for stays, because it tells where the page is from.
-fn keep_page(tx: &Transaction, id: Uuid, fingerprint: i64) -> rusqlite::Result<()> {
-    // An older version of the app may not have stored the entry. The link is still the old one, and after
-    // this edit nobody could tell where the page is from.
-    let loaded_for = Story {
-        link: merge::link(tx, id)?.as_ref().map(normalize_link),
-        title_key: None,
-        published: None,
+/// Whether the page of a changed entry can be a newer text of the one that a saved article shows. What another
+/// link leads to is another page, except on the site of the feed.
+fn may_be_newer(
+    conn: &Connection,
+    id: Uuid,
+    how: Use,
+    loaded_for: &FeedVersion,
+) -> rusqlite::Result<bool> {
+    let Some(link) = merge::link(conn, id)? else {
+        return Ok(false);
+    };
+    if loaded_for.link().is_some_and(|old| same_page(&old, &link)) {
+        return Ok(true);
+    }
+    Ok(how != Use::PageAlone && merge::is_from_site(conn, id, &page_key(&link))?)
+}
+
+/// What the feed says now about an article, whatever text is shown.
+fn newest_entry(conn: &Connection, id: Uuid) -> rusqlite::Result<Option<FeedVersion>> {
+    let newest = find_item(
+        conn,
+        "SELECT id, article_id, fingerprint, normalized_link, title_key, published FROM item
+         WHERE article_id = ?1 ORDER BY id DESC LIMIT 1",
+        [Id(id)],
+    )?;
+    Ok(newest.map(|item| FeedVersion {
+        fingerprint: item.fingerprint,
+        story: Some(item.story),
+        article: Some(id),
+    }))
+}
+
+/// Whether the text of the feed belongs to an entry that is gone, because a newer one waited beside it.
+pub(super) fn is_behind(conn: &Connection, id: Uuid) -> rusqlite::Result<bool> {
+    conn.prepare_cached(
+        "SELECT 1 FROM article_content
+         WHERE article_id = ?1 AND source = ?2
+             AND feed_version NOT IN (SELECT fingerprint FROM item WHERE article_id = ?1)",
+    )?
+    .exists(params![Id(id), ContentSource::Feed])
+}
+
+/// Counts the text of the feed as that of this entry, though the entry says something else. What waits tells
+/// that.
+fn note_entry(tx: &Transaction, id: Uuid, entry: &FeedVersion) -> rusqlite::Result<()> {
+    tx.prepare_cached(
+        "UPDATE article_content SET feed_version = ?3, entry = ?4
+         WHERE article_id = ?1 AND source = ?2",
+    )?
+    .execute(params![
+        Id(id),
+        ContentSource::Feed,
+        entry.fingerprint,
+        entry.story.as_ref().map(Json)
+    ])?;
+    Ok(())
+}
+
+/// Completes texts that an older version of the app stored without their entry, before the item gets another
+/// one. Nobody could tell afterwards where they are from.
+fn note_former_entry(tx: &Transaction, id: Uuid) -> rusqlite::Result<()> {
+    let Some(former) = newest_entry(tx, id)? else {
+        return Ok(());
     };
     tx.prepare_cached(
-        "UPDATE article_content
-         SET feed_version = ?3, entry = coalesce(entry, ?4)
+        "UPDATE article_content SET entry = ?4
+         WHERE article_id = ?1 AND source = ?2 AND feed_version = ?3 AND entry IS NULL",
+    )?
+    .execute(params![
+        Id(id),
+        ContentSource::Feed,
+        former.fingerprint,
+        former.story.as_ref().map(Json)
+    ])?;
+    keep_page_entry(tx, id)
+}
+
+/// The same for the newest entry, when the text belongs to none any more.
+pub(super) fn note_newest_entry(tx: &Transaction, id: Uuid) -> rusqlite::Result<()> {
+    let stored = metadata(tx, id, ContentSource::Feed)?;
+    if let Some(newest) = newest_entry(tx, id)?
+        && let Some((entry, _)) = stored
+        && (entry.fingerprint == newest.fingerprint || is_behind(tx, id)?)
+        && entry != newest
+    {
+        note_entry(tx, id, &newest)?;
+    }
+    Ok(())
+}
+
+/// Counts the page of an article as loaded for the version with this fingerprint, or for what the feed says.
+/// The story that it was loaded for stays, because it tells where the page is from.
+pub(super) fn keep_page(
+    tx: &Transaction,
+    id: Uuid,
+    fingerprint: Option<i64>,
+) -> rusqlite::Result<()> {
+    keep_page_entry(tx, id)?;
+    tx.prepare_cached(
+        "UPDATE article_content SET feed_version = ifnull(?3, (
+             SELECT feed_version FROM article_content WHERE article_id = ?1 AND source = ?4
+         ))
          WHERE article_id = ?1 AND source = ?2",
     )?
     .execute(params![
         Id(id),
         ContentSource::Page,
         fingerprint,
-        Json(&loaded_for)
+        ContentSource::Feed
     ])?;
     Ok(())
 }
 
-/// Whether the reader shows the text of an article's page, and not a whole text of the feed. Reads both.
-fn reader_shows_page(conn: &Connection, id: Uuid) -> Result<bool, StoreError> {
-    let page = readable(stored_version(conn, id, ContentSource::Page))?.flatten();
-    let article = read_alone(conn, id)?;
-    Ok(page.zip(article).is_some_and(|(page, article)| {
-        plain_text(&article.blocks) == plain_text(&page.content.blocks)
-    }))
+/// Notes the link that a page was loaded for, when an older version of the app did not. As long as the item
+/// has it: after an edit nobody could tell where the page is from.
+fn keep_page_entry(tx: &Transaction, id: Uuid) -> rusqlite::Result<()> {
+    let loaded_for = Story {
+        link: merge::link(tx, id)?.as_ref().map(normalize_link),
+        title_key: None,
+        published: None,
+    };
+    tx.prepare_cached(
+        "UPDATE article_content SET entry = ?3
+         WHERE article_id = ?1 AND source = ?2 AND entry IS NULL",
+    )?
+    .execute(params![Id(id), ContentSource::Page, Json(&loaded_for)])?;
+    Ok(())
+}
+
+/// Notes that the page of the newest entry was loaded, though a saved article goes on showing what it has. Both
+/// of its texts still belong together afterwards, or do not, as before.
+fn count_as_loaded(tx: &Transaction, id: Uuid, newest: i64) -> rusqlite::Result<()> {
+    let Some((entry, page)) = versions(tx, id)? else {
+        return Ok(());
+    };
+    let belong_together = entry.fingerprint == page.fingerprint;
+    if belong_together || entry.fingerprint != newest {
+        keep_page(tx, id, Some(newest))?;
+    }
+    if belong_together {
+        count_feed_as(tx, id, newest)?;
+    }
+    Ok(())
+}
+
+/// Counts the text of the feed as that of another version of the entry.
+fn count_feed_as(tx: &Transaction, id: Uuid, fingerprint: i64) -> rusqlite::Result<()> {
+    tx.prepare_cached(
+        "UPDATE article_content SET feed_version = ?3 WHERE article_id = ?1 AND source = ?2",
+    )?
+    .execute(params![Id(id), ContentSource::Feed, fingerprint])?;
+    Ok(())
 }
 
 /// Whether a text of this length is probably no new version of the `stored` one, but an excerpt or a
@@ -1747,16 +2020,40 @@ fn save_version(
     version: &mut Version,
     goes: &dyn Fn(&Url) -> bool,
 ) -> Result<(), StoreError> {
+    let mut old = readable(stored_version(tx, id, source))?.flatten();
+    if let Some(old) = &mut old {
+        // Older versions of the app left them in.
+        old.remove_links(goes);
+        old.remove_forced_direction();
+    }
+    save_over(tx, id, source, old.as_ref(), version)
+}
+
+/// The same over a version that was read before, without what `save_version` leaves out.
+fn save_over(
+    tx: &Transaction,
+    id: Uuid,
+    source: ContentSource,
+    old: Option<&Version>,
+    version: &mut Version,
+) -> Result<(), StoreError> {
     version.remove_forced_direction();
-    let seen_at = match readable(stored_version(tx, id, source))?.flatten() {
-        Some(mut old) => {
-            // Older versions of the app left them in.
-            old.remove_links(goes);
-            old.remove_forced_direction();
-            versions::replace(tx, id, source, &old, version)?
-        }
+    let seen_at = match old {
+        Some(old) => versions::replace(tx, id, source, old, version)?,
         None => Timestamp::now(),
     };
+    write_version(tx, id, source, version, seen_at)?;
+    update_lists(tx, &BTreeSet::from([id]))
+}
+
+/// The same without a look at what was there, and without the lists.
+pub(super) fn write_version(
+    tx: &Transaction,
+    id: Uuid,
+    source: ContentSource,
+    version: &Version,
+    seen_at: Timestamp,
+) -> Result<(), StoreError> {
     tx.prepare_cached(
         "INSERT OR REPLACE INTO article_content (
              article_id, source, feed_version, metadata, block_format, blocks, text, is_excerpt,
@@ -1791,7 +2088,7 @@ fn save_version(
     for (n, tag) in (0_u32..).zip(&version.tags) {
         add_tag.execute(params![Id(id), source, n, tag.display, tag.key])?;
     }
-    update_lists(tx, &BTreeSet::from([id]))
+    Ok(())
 }
 
 pub(super) fn is_saved(conn: &Connection, id: Uuid) -> rusqlite::Result<bool> {
@@ -1938,12 +2235,22 @@ pub(super) fn update_lists(tx: &Transaction, articles: &BTreeSet<Uuid>) -> Resul
         if members.len() < 2 {
             merge::note_sound(tx, &alone)?;
             write_lists(tx, lead, &alone, &own, &own)?;
+            versions::note_saved(tx, lead, &alone)?;
             continue;
         }
-        let shown = merge::choose(tx, lead, &members)?;
-        merge::note_sound(tx, &shown)?;
-        let metadata = shown_metadata(tx, &shown)?;
-        write_lists(tx, lead, &shown, &metadata, &own)?;
+        let show = || -> Result<Shown, StoreError> {
+            let shown = merge::choose(tx, lead, &members)?;
+            merge::note_sound(tx, &shown)?;
+            write_lists(tx, lead, &shown, &shown_metadata(tx, &shown)?, &own)?;
+            Ok(shown)
+        };
+        let former = merge::shown(tx, lead)?;
+        let mut shown = show()?;
+        // What waited beside the text of a saved story waits no longer when another one is shown.
+        if former != shown.article && members.contains(&former) && versions::catch_up(tx, former)? {
+            shown = show()?;
+        }
+        versions::note_saved(tx, lead, &shown)?;
     }
     Ok(())
 }
@@ -2125,7 +2432,11 @@ pub(super) fn stored_version(
 }
 
 /// From the columns `feed_version` and `entry`, which start at `first`.
-fn feed_version(row: &Row, first: usize, article: Uuid) -> rusqlite::Result<FeedVersion> {
+pub(super) fn feed_version(
+    row: &Row,
+    first: usize,
+    article: Uuid,
+) -> rusqlite::Result<FeedVersion> {
     Ok(FeedVersion {
         fingerprint: row.get(first)?,
         story: or_missing(row, first + 1)?.map(|Json(story)| story),

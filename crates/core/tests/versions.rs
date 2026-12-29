@@ -236,8 +236,8 @@ fn a_changed_counter_keeps_nothing() {
     assert!(kept.is_read);
 }
 
-/// Today's rules replace a saved text also when only its counter changed. A counter that never rests
-/// still makes only one version.
+/// A counter that never rests changes no saved text, and makes no version. The one that was saved is kept also
+/// when it is replaced later.
 #[test]
 fn a_saved_text_is_kept_also_when_only_a_counter_changed() {
     let t = TestStore::new();
@@ -251,6 +251,12 @@ fn a_saved_text_is_kept_also_when_only_a_counter_changed() {
     let id = t.created(points(1));
     t.store.set_saved(id, true).unwrap();
     for n in 2..9 {
+        t.save(points(n));
+    }
+    assert_eq!(t.text(id), "The council voted.\n1 points");
+    assert_eq!(t.kept(id), []);
+    t.store.set_saved(id, false).unwrap();
+    for n in 9..12 {
         t.save(points(n));
     }
     let kept = t.only_kept(id);
@@ -275,10 +281,12 @@ fn a_refused_page_is_kept() {
             assert!(!kept.is_first && !kept.is_saved);
         }
         assert!(!needs_page(&t.store.article(id).unwrap().unwrap()));
-        // The same text as the shown one is no version, also when it is refused.
-        t.load(id, "https://login.example/", &long("The end."));
-        t.load(id, STORY, &long("The end."));
-        assert_eq!(t.kept_texts(id), ["Please log in."]);
+        // The shown one again: from now on the other one waits no longer, and it is kept once.
+        for at in ["https://login.example/", STORY, STORY] {
+            t.load(id, at, &long("The end."));
+            assert_eq!(t.kept_texts(id), [&*long("The end."), "Please log in."]);
+        }
+        assert_eq!(t.store.article(id).unwrap().unwrap().history.waiting, None);
     }
 }
 
@@ -299,11 +307,9 @@ fn a_cut_text_is_kept() {
     t.save(titled("No vote", "It is over."));
     assert_eq!(t.text(id), long("The end."));
 
-    // Each with its own title.
-    let expected = [
-        ("The vote", long("The end.")),
-        ("No vote", "It is over.".into()),
-    ];
+    // Each with its own title: the short one waits, and the other is still shown.
+    let waits = [("No vote", "It is over.".to_owned())];
+    let expected = [("The vote", long("The end.")), waits[0].clone()];
     let kept = || {
         let kept = t.kept(id).into_iter();
         kept.map(|one| {
@@ -312,23 +318,20 @@ fn a_cut_text_is_kept() {
         })
         .collect::<Vec<_>>()
     };
-    let expected = expected.map(|(title, text)| (title.to_owned(), text));
-    assert_eq!(kept(), expected);
-    let first = t.with_text(id, &long("The end."));
-    assert!(first.is_first && first.is_read);
+    let owned = |(title, text): (&str, String)| (title.to_owned(), text);
+    assert_eq!(kept(), waits.map(owned));
 
-    // Its words are as old as before, also under another title, so the short one is newer and waits.
+    // The shown one was read and saved, and is as old as before.
     let shown = "SELECT seen_at FROM article_content";
     let shown: String = t.sql().query_row(shown, [], |row| row.get(0)).unwrap();
-    assert_eq!(first.seen_at, shown.parse().unwrap());
-
-    // What was shown meanwhile is no text of its own, but it was read and saved.
     t.store.set_saved(id, true).unwrap();
+    t.store.set_saved(id, false).unwrap();
     t.save(titled("Another vote", &long("Now it is over.")));
     assert_eq!(t.text(id), long("Now it is over."));
-    assert_eq!(kept(), expected);
+    assert_eq!(kept(), expected.map(owned));
     let first = t.with_text(id, &long("The end."));
-    assert!(first.is_read && first.is_saved);
+    assert!(first.is_first && first.is_read && first.is_saved);
+    assert_eq!(first.seen_at, shown.parse().unwrap());
 }
 
 /// A feed that cuts its text more and more.
@@ -341,6 +344,9 @@ fn a_text_that_is_cut_again_and_again_is_kept_once() {
         t.save(entry(feed, text));
         assert_eq!(t.text(id), long("The end."));
     }
+    assert_eq!(t.kept_texts(id), ["One.", "Two.", "Three."]);
+    // The shown one is kept once another one takes its place.
+    t.save(entry(feed, &long("Another end.")));
     let texts = [&*long("The end."), "One.", "Two.", "Three."];
     assert_eq!(t.kept_texts(id), texts);
 }
@@ -423,11 +429,10 @@ fn a_saved_text_is_marked_when_it_is_replaced() {
     t.store.set_saved(id, true).unwrap();
     t.save(entry(feed, "Two lamps."));
     t.save(entry(feed, "Three lamps."));
+    t.store.set_saved(id, false).unwrap();
     assert!(t.with_text(id, "One lamp.").is_saved);
     // The user never saved this one.
     assert!(!t.with_text(id, "Two lamps.").is_saved);
-    t.store.set_saved(id, false).unwrap();
-    assert!(t.with_text(id, "One lamp.").is_saved);
 }
 
 #[test]
@@ -444,11 +449,13 @@ fn the_first_the_read_and_the_saved_stay() {
         t.save(entry(feed, &numbered(n)));
     }
     let texts = t.kept_texts(id);
-    assert_eq!(texts.len(), 30 + 4, "and the newest");
+    assert_eq!(texts.len(), 30 + 3, "and the newest");
+    assert_eq!(texts.last(), Some(&numbered(119)), "which waits");
+    assert_eq!(t.text(id), numbered(19));
+    t.store.set_saved(id, false).unwrap();
     assert!(t.with_text(id, &numbered(0)).is_first);
     assert!(t.with_text(id, &numbered(9)).is_read);
     assert!(t.with_text(id, &numbered(19)).is_saved);
-    assert_eq!(texts.last(), Some(&numbered(118)));
 }
 
 /// An attacker cannot push out a text that stood for some time.
@@ -654,7 +661,9 @@ fn an_error_keeps_the_old_state() {
     let id = t.created(excerpt(feed, "One lamp."));
     t.load(id, STORY, &long("One."));
     t.store.mark_read(id).unwrap();
+    // The mark stays with the text.
     t.store.set_saved(id, true).unwrap();
+    t.store.set_saved(id, false).unwrap();
     for at in [
         "INSERT ON article_version",
         "INSERT ON article_version_state",
@@ -709,11 +718,14 @@ fn a_mark_stays_with_its_text_when_stories_join_and_part() {
     assert_eq!(plain_text(&of_read.blocks), "A text of talk.");
     assert!(of_read.is_read && !of_read.is_saved);
     let of_lead = t.only_kept(lead);
-    assert_eq!(plain_text(&of_lead.blocks), "One lamp.");
-    assert!(of_lead.is_saved && !of_lead.is_read);
+    assert_eq!(plain_text(&of_lead.blocks), "Two lamps.");
+    assert!(!of_lead.is_saved && !of_lead.is_read);
     // Each keeps its own when they part.
     t.save(of_talk("Another text.", elsewhere));
     assert_eq!((t.kept(read), t.kept(lead)), (vec![of_read], vec![of_lead]));
+    t.store.set_saved(lead, false).unwrap();
+    let saved = t.with_text(lead, "One lamp.");
+    assert!(saved.is_saved && !saved.is_read);
 }
 
 /// The words of a feed stand beside the page of another site, and both were read.
@@ -859,8 +871,9 @@ fn an_old_library_keeps_what_was_read_and_saved() {
     t.sql().execute_batch(BACK_TO_VERSION_12).unwrap();
     let store = t.reopened();
     store.save_item(entry(feed, "Two lamps.")).unwrap();
+    store.set_saved(id, false).unwrap();
     let kept = store.kept_versions(id).unwrap();
-    assert_eq!(kept.len(), 1);
+    assert_eq!(plain_text(&kept[0].blocks), "One lamp.");
     assert!(kept[0].is_first && kept[0].is_read && kept[0].is_saved);
     assert!(Timestamp::now().duration_since(kept[0].seen_at) < SignedDuration::from_mins(10));
 }
@@ -897,8 +910,8 @@ fn the_text_whose_words_are_shown_stays() {
     }
     assert_eq!(t.text(id), long("The end."));
     let texts = t.kept_texts(id);
-    assert_eq!(texts.len(), 30 + 3);
-    assert_eq!(texts[..2], ["One lamp.".into(), long("The end.")]);
+    assert_eq!(texts.len(), 30 + 2);
+    assert_eq!(texts[0], "One lamp.");
     // It stood for all that time.
     t.save(entry(feed, &long("Another end.")));
     for n in 60..100 {
@@ -952,8 +965,7 @@ fn a_refused_page_is_cleaned_and_limited_too() {
     assert_eq!(t.kept(id).len(), 30 + 1);
 }
 
-/// The feed gives a whole text while the saved page stays before it. The reader takes it for an excerpt then,
-/// but it is none.
+/// The feed gives a whole text while the saved page stays before it. Neither text changes for that.
 #[test]
 fn a_whole_text_behind_a_saved_page_is_no_excerpt() {
     let t = TestStore::new();
@@ -969,8 +981,9 @@ fn a_whole_text_behind_a_saved_page_is_no_excerpt() {
         let article = t.store.article(id).unwrap().unwrap();
         assert!(article.feed_is_excerpt);
     }
-    assert!(t.with_text(id, "What happened.").is_excerpt);
     assert!(!t.with_text(id, whole).is_excerpt);
+    t.store.set_saved(id, false).unwrap();
+    assert!(t.with_text(id, "What happened.").is_excerpt);
 }
 
 /// An address that was given up gets a new owner, and the user follows it anyway. It lists the story again,
@@ -1024,6 +1037,9 @@ fn a_feed_corrects_saved_texts_as_before_after_its_replacement_was_undone() {
         }
         t.store.restore_feed(feed).unwrap();
         t.save(entry(feed, &long("What it says now.")));
+        assert_eq!(t.text(id), "What the newspaper said.");
+        // It waits, unless somebody else may have written it.
+        t.store.set_saved(id, false).unwrap();
         t.text(id)
     };
     let untouched = story(false, false);
@@ -1051,7 +1067,7 @@ fn a_repair_brings_no_text_of_a_new_owner() {
 
 /// A blog that moves to its own domain answers from there, and nobody else is involved.
 #[test]
-fn a_feed_that_moved_goes_on_correcting_a_saved_text() {
+fn the_corrections_of_a_feed_that_moved_wait_beside_a_saved_text() {
     let t = TestStore::new();
     let feed = t.feed("news");
     let id = t.created(entry(feed, &long("What the blog said.")));
@@ -1062,9 +1078,11 @@ fn a_feed_that_moved_goes_on_correcting_a_saved_text() {
             origin: Some(url("https://new-home.example/")),
             ..entry(feed, &text)
         });
-        assert_eq!(t.text(id), text);
+        assert_eq!(t.text(id), long("What the blog said."));
     }
-    assert!(t.kept(id).iter().all(|one| one.was_shown));
+    assert!(t.kept(id).iter().all(|one| !one.was_shown));
+    t.store.set_saved(id, false).unwrap();
+    assert_eq!(t.text(id), long("Correction 2."));
 }
 
 /// Neither when it changes the entry, nor when it lists the story under another ID.
@@ -1156,6 +1174,7 @@ fn a_version_tells_whether_it_was_shown_or_only_waited() {
     let feed = t.feed("news");
     let id = t.created(entry(feed, &long("One.")));
     t.save(entry(feed, "Cut."));
+    t.save(entry(feed, &long("Two.")));
     assert!(was_shown(&t, id, &long("One.")) && !was_shown(&t, id, "Cut."));
 
     // A page that is refused, and is shown after all. It counts once another one replaces it.
@@ -1164,7 +1183,7 @@ fn a_version_tells_whether_it_was_shown_or_only_waited() {
     t.load(id, STORY, "Log in.");
     assert!(!was_shown(&t, id, "Log in."));
     t.store.set_saved(id, false).unwrap();
-    t.load(id, STORY, "Log in.");
+    t.store.show_newest(id).unwrap();
     t.load(id, STORY, &long("Another end."));
     assert!(was_shown(&t, id, "Log in."));
     // Offering it again does not take that back.
@@ -1179,6 +1198,8 @@ fn a_version_tells_whether_it_was_shown_or_only_waited() {
     t.save(entry(feed, "A short one."));
     assert!(t.text(id).ends_with("The end."));
     t.save(entry(feed, "Another short one."));
+    assert!(!was_shown(&t, id, "A short one."));
+    t.store.set_saved(id, false).unwrap();
     assert!(was_shown(&t, id, "What happened.") && !was_shown(&t, id, "A short one."));
 
     // Shown once, and later behind a saved page.
@@ -1199,6 +1220,7 @@ fn a_version_tells_whether_it_was_shown_or_only_waited() {
     let counted = |n: u32| format!("What happened.\n{n} comments");
     let id = t.created(entry(feed, &counted(1)));
     t.store.set_saved(id, true).unwrap();
+    t.store.set_saved(id, false).unwrap();
     t.save(entry(feed, &counted(2)));
     assert!(was_shown(&t, id, &counted(1)));
 }
@@ -1258,7 +1280,8 @@ fn a_feed_at_its_limit_gives_up_old_texts_first() {
             for (key, id) in keys.iter().zip(ids) {
                 let saved = t.store.save_item(entry_of(feed, key, &numbered(n)));
                 assert_eq!(saved.unwrap(), Saved::Updated(id), "{key} {n}");
-                assert_eq!(t.text(id), numbered(n));
+                let is_saved = t.store.article(id).unwrap().unwrap().saved;
+                assert_eq!(t.text(id), numbered(if is_saved { 4 } else { n }));
             }
         }
     };
@@ -1273,10 +1296,10 @@ fn a_feed_at_its_limit_gives_up_old_texts_first() {
     t.fill(feed, "bytes", 49_995_000);
     change(8..12);
     let numbers = |numbers: &[i64]| numbers.iter().copied().map(numbered).collect::<Vec<_>>();
-    // The first, the newest, and what was read or saved.
+    // The first, the newest, and what was read. Beside the saved one, which is still shown, the newest waits.
     for (id, expected) in ids
         .into_iter()
-        .zip([&[0, 4, 10][..], &[0, 4, 10], &[0, 10], &[0, 10]])
+        .zip([&[0, 4, 10][..], &[0, 11], &[0, 10], &[0, 10]])
     {
         assert_eq!(t.kept_texts(id), numbers(expected));
     }
@@ -1350,10 +1373,7 @@ fn the_time_of_a_text_stays_until_another_one_is_shown() {
     let shown: String = t.sql().query_row(shown, [], |row| row.get(0)).unwrap();
     let shown: Timestamp = shown.parse().unwrap();
     assert!(shown <= first - 2 * DAY);
-    let kept = t.kept(id);
-    assert_eq!(kept.len(), 2);
-    assert_eq!(kept[0].seen_at, shown);
-    assert!(kept[1].last_seen_at > shown, "it waits");
+    assert!(t.only_kept(id).last_seen_at > shown, "it waits");
 }
 
 /// The page was there already when the user opened the article.
@@ -1379,7 +1399,9 @@ fn reading_a_saved_article_saves_no_other_text() {
     t.save(entry(feed, "Two lamps."));
     t.store.mark_read(id).unwrap();
     t.save(entry(feed, "Three lamps."));
-    assert!(t.with_text(id, "One lamp.").is_saved);
     let second = t.with_text(id, "Two lamps.");
-    assert!(second.is_read && !second.is_saved);
+    assert!(!second.is_read && !second.is_saved, "it only waits");
+    t.store.set_saved(id, false).unwrap();
+    let first = t.with_text(id, "One lamp.");
+    assert!(first.is_read && first.is_saved);
 }
