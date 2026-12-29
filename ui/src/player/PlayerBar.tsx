@@ -42,38 +42,38 @@ export function PlayerBar({ player, track, commands, onOpen, onOpenOriginal, onC
     if (slot?.contains(document.activeElement)) playPause.current?.focus({ preventScroll: true });
   }, []);
   return (
-    <section
-      aria-label={t("player.title")}
-      className="flex min-h-16 shrink-0 items-center gap-3 border-t bg-background px-3 py-2 text-[13px]"
-    >
-      <div className="flex items-center gap-0.5">
-        <Skip command={commands.skip_back} name={t("commands.names.skip_back")} seconds={BACK} />
-        <PlayPause ref={playPause} isOn={isOn} isWaiting={isWaiting} command={commands.play_pause} />
-        <Skip command={commands.skip_forward} name={t("commands.names.skip_forward")} seconds={FORWARD} />
-      </div>
-      <p role="status" className="sr-only">{isWaiting && t("player.loading")}</p>
-      <div className="grid min-w-0 flex-1 gap-0.5">
-        <div className="flex min-w-0 items-baseline gap-2">
-          <button type="button" title={title} onClick={onOpen} className="min-w-0 cursor-default rounded-sm text-start hover:underline">
-            <span dir="auto" className="block truncate font-medium">{title}</span>
-          </button>
-          {sound && <span className="shrink-0 text-xs text-muted-foreground">{sound}</span>}
-          {track.site && <span dir="auto" className="max-w-[35%] shrink-0 truncate text-xs text-muted-foreground">{track.site}</span>}
+    <section aria-label={t("player.title")} className="@container shrink-0">
+      <div className="flex min-h-16 items-center gap-x-3 border-t bg-background px-3 py-2 text-[0.8125rem] @max-[24rem]:flex-wrap">
+        <div className="flex items-center gap-0.5">
+          <Skip command={commands.skip_back} name={t("commands.names.skip_back")} seconds={BACK} />
+          <PlayPause ref={playPause} isOn={isOn} isWaiting={isWaiting} command={commands.play_pause} />
+          <Skip command={commands.skip_forward} name={t("commands.names.skip_forward")} seconds={FORWARD} />
         </div>
-        {/* Another file is another slider, or a move of this one would end there. */}
-        <div key={failure === null ? `${track.articleId} ${track.item}` : "failure"} ref={keepFocus}>
-          {failure === null ? (
-            <Progress player={player} track={track} />
-          ) : (
-            <Failure text={t(failureKey(failure))} onRetry={player.resume} onOpenOriginal={track.hasOriginal ? onOpenOriginal : null} />
-          )}
+        <p role="status" className="sr-only">{isWaiting && t("player.loading")}</p>
+        {/* With large letters it has no room between the buttons, and stands below them. */}
+        <div className="grid min-w-0 flex-1 gap-0.5 @max-[24rem]:order-last @max-[24rem]:basis-full">
+          <div className="flex min-w-0 items-baseline gap-2">
+            <button type="button" title={title} onClick={onOpen} className="min-w-0 cursor-default rounded-sm text-start hover:underline">
+              <span dir="auto" className="block truncate font-medium">{title}</span>
+            </button>
+            {sound && <span className="shrink-0 text-xs text-muted-foreground">{sound}</span>}
+            {track.site && <span dir="auto" className="max-w-[35%] shrink-0 truncate text-xs text-muted-foreground">{track.site}</span>}
+          </div>
+          {/* Another file is another slider, or a move of this one would end there. */}
+          <div key={failure === null ? `${track.articleId} ${track.item}` : "failure"} ref={keepFocus}>
+            {failure === null ? (
+              <Progress player={player} track={track} />
+            ) : (
+              <Failure text={t(failureKey(failure))} onRetry={player.resume} onOpenOriginal={track.hasOriginal ? onOpenOriginal : null} />
+            )}
+          </div>
         </div>
-      </div>
-      <div className="flex items-center gap-0.5">
-        <Speed player={player} />
-        <Button variant="ghost" size="icon-sm" title={t("player.close")} aria-label={t("player.close")} onClick={onClose}>
-          <XIcon className="text-muted-foreground" />
-        </Button>
+        <div className="ms-auto flex items-center gap-0.5">
+          <Speed player={player} />
+          <Button variant="ghost" size="icon-sm" title={t("player.close")} aria-label={t("player.close")} onClick={onClose}>
+            <XIcon className="text-muted-foreground" />
+          </Button>
+        </div>
       </div>
     </section>
   );
@@ -110,10 +110,10 @@ function Skip({ command, name, seconds }: { command: Command; name: string; seco
       title={name}
       aria-label={name}
       onClick={command.run}
-      className="relative text-muted-foreground [&_svg]:size-[22px]! [&_svg]:stroke-[1.5]"
+      className="relative text-muted-foreground [&_svg]:size-5.5! [&_svg]:stroke-[1.5]"
     >
       <command.icon />
-      <span aria-hidden className="absolute inset-0 grid place-content-center pt-0.5 text-[7.5px] font-semibold">{seconds}</span>
+      <span aria-hidden className="absolute inset-0 grid place-content-center pt-0.5 text-[0.46875rem] font-semibold">{seconds}</span>
     </Button>
   );
 }

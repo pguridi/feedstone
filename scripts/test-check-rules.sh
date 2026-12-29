@@ -277,6 +277,9 @@ EOT
 rejects "no-literal-text turned off for a file" ui/src/x.tsx <<'EOT'
 /* eslint feedstone/no-literal-text: "off" */
 EOT
+rejects "letters-in-rem turned off" ui/src/x.tsx <<'EOT'
+// eslint-disable-next-line feedstone/letters-in-rem -- only this once
+EOT
 rejects "every lint rule turned off" ui/src/x.tsx <<'EOT'
 /* eslint-disable */
 EOT

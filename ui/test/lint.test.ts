@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { ESLint } from "eslint";
+import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 
 const eslint = new ESLint();
@@ -78,4 +79,35 @@ test.each([
   ["technical options of a toast", '<Box onClick={() => toast(t("a"), { id: "saved", position: "top-center" })} />'],
 ])("%s pass", async (_name, jsx) => {
   expect(await lintJsx(jsx)).toEqual([]);
+});
+
+const LETTERS = "feedstone/letters-in-rem";
+
+test.each([
+  ["a class", '<p className="flex text-[13px]" />'],
+  ["a class with a condition", '<p className="max-[1000px]:text-[13.5px]" />'],
+  ["a class that says it is a length", '<p className="text-[length:13px]" />'],
+  ["a sum", '<p className="text-[calc(1rem+2px)]" />'],
+  ["a class in a template", "<p className={`text-[13px] ${names[0]}`} />"],
+  ["a class in a list", '<Box sizes={{ 16: "size-4 text-[10px]" }} />'],
+  ["points", '<p className="text-[10pt]" />'],
+  ["a property in a class", '<p className="[font-size:13px]" />'],
+  ["the height of a line", '<p className="leading-[18px]" />'],
+  ["a style", '<p style={{ fontSize: "13px" }} />'],
+  ["a number in a style", "<p style={{ fontSize: 13 }} />"],
+])("letters with a fixed size fail the lint: %s", async (_name, jsx) => {
+  expect(await lintJsx(jsx)).toEqual([LETTERS]);
+});
+
+test("letters that grow, and other sizes, pass", async () => {
+  expect(await lintJsx('<p className="text-[0.8125rem] text-[1.2em] text-sm leading-[1.5] w-[340px] max-[1000px]:text-xs" />')).toEqual([]);
+  expect(await lintJsx('<p style={{ fontSize: "1em", width: 13 }} />')).toEqual([]);
+});
+
+test("the reader has a size of its own", async () => {
+  expect(await lint('export const look = "text-[13px]";\n', "src/reader/x.ts")).toEqual([]);
+});
+
+test("no style sheet gives letters a fixed size", () => {
+  expect(readFileSync("src/index.css", "utf8")).not.toMatch(/(font-size|line-height|--text-[\w-]+):[^;]*\d(px|pt)/);
 });

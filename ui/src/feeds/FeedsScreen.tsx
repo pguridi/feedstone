@@ -60,7 +60,7 @@ export function FeedsScreen({ tree, adding, moving, starting, stopped, checkTota
       {!isLoading && feeds && !isEmpty && (
         <section aria-labelledby="your-feeds">
           <div className="flex items-center justify-between gap-4">
-            <h2 ref={yours} id="your-feeds" tabIndex={-1} className="text-[15px] font-semibold">{t("feeds.yours")}</h2>
+            <h2 ref={yours} id="your-feeds" tabIndex={-1} className="text-[0.9375rem] font-semibold">{t("feeds.yours")}</h2>
             <Button ref={newFolder} size="sm" variant="outline" onClick={() => setNaming(true)}>
               <FolderPlusIcon />
               {t("folders.new")}

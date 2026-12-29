@@ -40,8 +40,7 @@ function Items({ feed, onChange, onDoneAll, onRename, onRemove, folderItems }: P
       <DropdownMenuSub>
         <DropdownMenuSubTrigger inset>{t("feeds.menu.interval")}</DropdownMenuSubTrigger>
         <DropdownMenuPortal>
-          {/* A long name would leave a narrow window. */}
-          <DropdownMenuSubContent className="max-w-(--radix-dropdown-menu-content-available-width)">
+          <DropdownMenuSubContent>
             <DropdownMenuRadioGroup
               value={feed.interval ?? AS_APP}
               onValueChange={(value) => onChange({ interval: value === AS_APP ? null : (value as Interval) })}

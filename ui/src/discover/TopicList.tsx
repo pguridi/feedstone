@@ -20,7 +20,7 @@ export function TopicList({ choices, current, isSearching, onChoose }: {
   const number = new Intl.NumberFormat(i18n.language);
   const inside = ({ name, count }: TopicChoice) => (
     <>
-      <span className="min-w-0 break-words">{name}</span>
+      <span className="min-w-0 break-words hyphens-auto">{name}</span>
       {/* Between the two when they are read out. */}
       {" "}
       {count !== undefined && <span className="ms-auto text-xs font-normal text-muted-foreground">{number.format(count)}</span>}
@@ -58,7 +58,7 @@ export function TopicList({ choices, current, isSearching, onChoose }: {
               // After the first click the topics may have moved, and the second of two quick ones hits another.
               onClick={(event) => event.detail > 1 || onChoose(choice.id)}
               className={cn(
-                "flex min-h-7 w-full cursor-default items-baseline gap-2 rounded-md px-2.5 py-1 text-start text-[13px]",
+                "flex min-h-7 w-full cursor-default items-baseline gap-2 rounded-md px-2.5 py-1 text-start text-[0.8125rem]",
                 choice.isBelow && "ps-6",
                 choice.id === current ? "bg-foreground/9 font-semibold" : "hover:bg-foreground/4",
               )}

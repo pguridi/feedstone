@@ -19,3 +19,11 @@ test("a description takes the colour of the theme, because the library is not to
   toast("Marked as done", { description: "The name of the article" });
   expect(await screen.findByText("The name of the article")).toHaveClass("text-muted-foreground!");
 });
+
+test("a message grows with the letters that the user chose, also its button", async () => {
+  render(<Toaster />);
+  toast("It is gone", { action: { label: "Undo", onClick() {} } });
+  const button = await screen.findByRole("button", { name: "Undo" });
+  expect(button).toHaveClass("text-xs!", "h-6!");
+  expect(button.closest("li")).toHaveClass("text-[0.8125rem]!");
+});

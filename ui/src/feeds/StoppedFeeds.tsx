@@ -36,7 +36,7 @@ function Action({ isOff = false, isBusy = false, onPress, className = "", childr
   return (
     <Button
       size="sm" variant="outline" aria-disabled={isOff}
-      className={`h-7 text-[13px] shadow-none aria-disabled:opacity-50 ${className}`}
+      className={`h-auto min-h-7 max-w-full py-0.5 text-[0.8125rem] whitespace-normal shadow-none aria-disabled:opacity-50 ${className}`}
       onKeyDown={ignoreHeldKey} onClick={(event) => event.detail < 2 && !isOff && onPress()} {...props}
     >
       {isBusy && <Loader2Icon aria-hidden className="size-3.5 animate-spin" />}
@@ -106,7 +106,7 @@ const StoppedRow = memo(function StoppedRow({ feed, attempt, actions }: {
             <span id={id} data-name dir="auto" title={title} className="line-clamp-2 min-w-0 font-medium break-words">{title}</span>
             {host && host !== title && <bdi className="min-w-0 text-xs break-all text-muted-foreground">{host}</bdi>}
           </div>
-          <p className="text-[13px] text-pretty text-muted-foreground">
+          <p className="text-[0.8125rem] text-pretty text-muted-foreground">
             {reasonOf(feed, t, i18n.language)}
             {replacement && (
               <>
@@ -120,12 +120,12 @@ const StoppedRow = memo(function StoppedRow({ feed, attempt, actions }: {
             )}
           </p>
           {replacement && (
-            <p id={`${id}-effect`} className="text-[13px] text-pretty text-muted-foreground">
+            <p id={`${id}-effect`} className="text-[0.8125rem] text-pretty text-muted-foreground">
               {sentences(t("feeds.stopped.replace_effect"), feed.private && t("feeds.stopped.replace_private"))}
             </p>
           )}
           {/* Always there, because screen readers can miss the text of a region that just appeared. */}
-          <p role="status" className="text-[13px] text-pretty">{attempt && newsOf(attempt, t)}</p>
+          <p role="status" className="text-[0.8125rem] text-pretty">{attempt && newsOf(attempt, t)}</p>
           <div className="mt-2 flex flex-wrap gap-1.5">
             {main && (
               <Action
@@ -192,7 +192,7 @@ export function StoppedFeeds({ feeds, work, onLeave }: { feeds: FeedInfo[]; work
       }}
     >
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-        <h2 ref={title} id="stopped-feeds" tabIndex={-1} className="text-[15px] font-semibold">{t("feeds.stopped.title")}</h2>
+        <h2 ref={title} id="stopped-feeds" tabIndex={-1} className="text-[0.9375rem] font-semibold">{t("feeds.stopped.title")}</h2>
         <div className="ms-auto -me-3 flex flex-wrap">
           {/* One button for both, so that it keeps the focus. */}
           {canRetryAll && (
@@ -210,9 +210,9 @@ export function StoppedFeeds({ feeds, work, onLeave }: { feeds: FeedInfo[]; work
           )}
         </div>
       </div>
-      <p className="text-[13px] text-pretty text-muted-foreground">{t("feeds.stopped.text")}</p>
+      <p className="text-[0.8125rem] text-pretty text-muted-foreground">{t("feeds.stopped.text")}</p>
       {/* Always there too. */}
-      <p id="stopped-round" role="status" className="mt-2 text-[13px] tabular-nums empty:mt-0">
+      <p id="stopped-round" role="status" className="mt-2 text-[0.8125rem] tabular-nums empty:mt-0">
         {round && (round.isStopping ? t("feeds.stopped.stopping") : t("feeds.progress", { checked: round.checked, total: round.total }))}
       </p>
       {round && (

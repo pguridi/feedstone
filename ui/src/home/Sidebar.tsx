@@ -69,7 +69,7 @@ export function Sidebar({ ref, screen, commands, tree, onOpenMenu }: {
     <nav
       ref={ref}
       aria-label={t("home.navigation")}
-      className="flex w-52 shrink-0 flex-col gap-0.5 overflow-auto bg-sidebar px-2.5 py-3.5 text-[13px] max-[1000px]:w-13"
+      className="flex w-52 shrink-0 flex-col gap-0.5 overflow-auto bg-sidebar px-2.5 py-3.5 text-[0.8125rem] max-[1000px]:w-13"
     >
       {above.map(item)}
       {hasTree && (

@@ -14,7 +14,7 @@ export function BackgroundSettings() {
   if (!settings && login.isOn === undefined) return null;
   return (
     <section aria-labelledby={`${id}-title`}>
-      <h2 id={`${id}-title`} className="text-[15px] font-semibold">{t("settings.background.title")}</h2>
+      <h2 id={`${id}-title`} className="text-[0.9375rem] font-semibold">{t("settings.background.title")}</h2>
       <div className="mt-3">
         {settings && (
           <CheckRow

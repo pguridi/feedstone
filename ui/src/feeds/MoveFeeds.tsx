@@ -29,7 +29,7 @@ export function MoveFeeds({ moving, hasFeeds, isLeaving = false }: {
 
   return (
     <section role="group" aria-labelledby={`${id}-title`}>
-      <h2 id={`${id}-title`} className="text-[15px] font-semibold">
+      <h2 id={`${id}-title`} className="text-[0.9375rem] font-semibold">
         {t(hasFeeds ? "feeds.move.title" : "feeds.move.import_title")}
       </h2>
       <p className="mt-1 text-pretty text-muted-foreground">{t(hasFeeds ? "feeds.move.text" : "feeds.move.import_text")}</p>

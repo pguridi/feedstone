@@ -144,7 +144,7 @@ export function DiscoverScreen({ place, startLanguages, tree, commands, onStored
           label={t("discover.search")} className="min-w-[min(16rem,100%)] flex-1"
           value={view.search} onChange={(event) => show({ search: event.target.value })} onKeyDown={onKeyDown}
         />
-        <div role="group" aria-label={t("discover.languages.title")} className="flex gap-1">
+        <div role="group" aria-label={t("discover.languages.title")} className="flex flex-wrap gap-1">
           {languageIds.map((language) => {
             const isOn = languages.includes(language);
             return (
@@ -155,7 +155,7 @@ export function DiscoverScreen({ place, startLanguages, tree, commands, onStored
                   show({});
                 }}
                 className={cn(
-                  "h-7 cursor-default rounded-full border px-2.5 text-[13px]",
+                  "h-7 cursor-default rounded-full border px-2.5 text-[0.8125rem]",
                   isOn ? "border-transparent bg-accent font-medium" : "text-muted-foreground hover:bg-foreground/4",
                 )}
               >
@@ -172,7 +172,7 @@ export function DiscoverScreen({ place, startLanguages, tree, commands, onStored
           <TopicList choices={choices} current={topic} isSearching={isSearching} onChoose={choose} />
           <section aria-labelledby="discover-list">
             <div className="mb-1.5 flex items-baseline gap-2.5">
-              <h2 id="discover-list" className="text-[15px] font-semibold">
+              <h2 id="discover-list" className="text-[0.9375rem] font-semibold">
                 {isSearching ? t("discover.results") : isForYou ? t("discover.suggestions") : choices.find(({ id }) => id === topic)?.name}
               </h2>
               <p role="status" className="text-xs text-muted-foreground">
