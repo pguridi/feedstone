@@ -61,6 +61,9 @@ const COMMANDS: &[&str] = &[
     "undo_replace",
     "pictures",
     "pictures_in_view",
+    "sync_status",
+    "connect_server",
+    "disconnect_server",
 ];
 
 fn main() {

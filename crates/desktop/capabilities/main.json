@@ -67,6 +67,9 @@
     "allow-undo-replace",
     "allow-pictures",
     "allow-pictures-in-view",
+    "allow-sync-status",
+    "allow-connect-server",
+    "allow-disconnect-server",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

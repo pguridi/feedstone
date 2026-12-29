@@ -224,7 +224,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::dialogs::Nobody;
+    use crate::backend::System;
     use crate::test_folder::Folder;
 
     /// Only the pause is measured, so a refresh may take as long as it likes.
@@ -283,8 +283,7 @@ mod tests {
             store,
             &folder.0,
             Arc::new(fetcher),
-            Arc::new(|_| Ok(())),
-            Arc::new(Nobody),
+            System::nobody(),
             Box::new(|_| ()),
             REFRESH_WAIT,
         );

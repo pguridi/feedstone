@@ -207,7 +207,7 @@ fn a_login_has_the_password_only_in_its_form() {
     let body = request.body(None).unwrap().unwrap();
     assert_eq!(body, "Email=ann+%26+bob&Passwd=a%3Db%26c%2Bd");
     assert_eq!(request.needs, Needs::Nothing);
-    let login = read_login("Auth=ann/0").ok().unwrap();
+    let (login, _) = read_login("LSID=null\nAuth=ann/0").ok().unwrap();
     assert_eq!(authorization(&login), "GoogleLogin auth=ann/0");
 }
 
@@ -329,7 +329,9 @@ fn no_request_removes_anything() {
 #[test]
 fn reads_the_answers_of_both_servers() {
     for server in [FRESHRSS, MINIFLUX] {
-        let login = authorization(&read_login(server.login).ok().unwrap());
+        let (login, kind) = read_login(server.login).ok().unwrap();
+        assert_eq!(kind, server.kind);
+        let login = authorization(&login);
         assert!(login.starts_with("GoogleLogin auth=alice"), "{login}");
         assert!(!login.contains('\n'));
         assert!(read_token(server.token).is_ok());
@@ -431,13 +433,38 @@ fn a_login_cannot_add_a_header() {
         "SID=a",
         "XAuth=a",
     ] {
-        assert!(read_login(body).is_err(), "{body:?}");
+        let body = format!("LSID=null\n{body}");
+        assert!(read_login(&body).is_err(), "{body:?}");
     }
     let long = "a".repeat(10_000);
-    assert!(read_login(&format!("Auth={long}")).is_err());
+    assert!(read_login(&format!("LSID=null\nAuth={long}")).is_err());
     assert!(read_token(&long).is_err());
-    let login = read_login("SID=x\r\nAuth=josé/1\r\n").ok().unwrap();
+    let (login, _) = read_login("SID=x\r\nLSID=null\r\nAuth=josé/1\r\n")
+        .ok()
+        .unwrap();
     assert_eq!(authorization(&login), "GoogleLogin auth=josé/1");
+}
+
+#[test]
+fn the_login_tells_the_kind_of_server() {
+    let kind = |body: &str| read_login(body).ok().map(|(_, kind)| kind);
+    for (body, expected) in [
+        ("SID=a/1\nLSID=null\nAuth=a/1\n", Some(Kind::FreshRss)),
+        ("Auth=a/1\r\nLSID=null\r\nSID=a/1\r\n", Some(Kind::FreshRss)),
+        ("SID=a/1\nLSID=a/1\nAuth=a/1\n", Some(Kind::Miniflux)),
+        // Other servers, and what is no answer to a login.
+        ("SID=a/1\nLSID=a/2\nAuth=a/1", None),
+        ("SID=a/1\nLSID=\nAuth=a/1", None),
+        ("SID=\nLSID=\nAuth=a/1", None),
+        ("SID=a/1\nAuth=a/1", None),
+        ("LSID=a/1\nAuth=a/1", None),
+        ("LSID=NULL\nAuth=a/1", None),
+        ("Auth=a/1", None),
+        // Which of the two counts nobody knows.
+        ("SID=a\nLSID=null\nLSID=a\nAuth=a/1", None),
+    ] {
+        assert_eq!(kind(body), expected, "{body:?}");
+    }
 }
 
 #[test]

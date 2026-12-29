@@ -275,10 +275,23 @@ fn id_values(ids: &[ItemId]) -> impl Iterator<Item = (&'static str, String)> {
 #[error("not the answer of a sync server")]
 pub struct BadAnswer;
 
-/// The login for [`authorization`].
-pub fn read_login(body: &str) -> Result<Login, BadAnswer> {
-    let login = body.lines().find_map(|line| line.strip_prefix("Auth="));
-    login.and_then(secret).map(Login).ok_or(BadAnswer)
+/// The login for [`authorization`], and which server gave it. Only these two are known, so an answer that
+/// is neither like the one of FreshRSS nor like that of Miniflux is an error.
+pub fn read_login(body: &str) -> Result<(Login, Kind), BadAnswer> {
+    let kind = match (value_of(body, "SID="), value_of(body, "LSID=")) {
+        (_, Some("null")) => Kind::FreshRss,
+        (Some(id), Some(same)) if id == same && !id.is_empty() => Kind::Miniflux,
+        _ => return Err(BadAnswer),
+    };
+    let login = value_of(body, "Auth=").and_then(secret);
+    Ok((login.map(Login).ok_or(BadAnswer)?, kind))
+}
+
+/// What stands behind a name, if that begins exactly one line.
+fn value_of<'a>(body: &'a str, name: &str) -> Option<&'a str> {
+    let mut values = body.lines().filter_map(|line| line.strip_prefix(name));
+    let value = values.next()?;
+    values.next().is_none().then_some(value)
 }
 
 pub fn read_token(body: &str) -> Result<Token, BadAnswer> {
@@ -664,6 +677,10 @@ pub struct Print {
 }
 
 impl Print {
+    /// The number of this form. It goes up with each change to how a link or a title is made comparable, and
+    /// then what is known of a server is loaded again.
+    pub const FORM: u32 = 1;
+
     pub fn new(link: Option<&Url>, title: Option<&str>, date: Option<i64>) -> Print {
         let title = title.and_then(comparable_title);
         Print {

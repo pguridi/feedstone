@@ -407,6 +407,28 @@ export type ReadingLanguage = "en" | "es" | "pt";
 
 export type ErrorCode = "not_a_feed" | "invalid_link" | "blocked_address" | "not_found" | "gone" | "other_feed" | "network" | "timeout" | "too_large" | "refused" | "server" | "storage" | "too_new" | "not_opml" | "not_allowed" | "too_soon" | "no_ranges" | "not_media" | "changed" | "unknown";
 
+export type SyncStatus = { 
+/**
+ * `null` when none is connected.
+ */
+server: { kind: "freshrss" | "miniflux", address: string, 
+/**
+ * Who logs in there.
+ */
+name: string, 
+/**
+ * Why nothing is synced until the user acts. `null` when nothing is wrong.
+ */
+waits: "no_password" | "no_access" | "refused" | "other_kind" | null, } | null, 
+/**
+ * The password of a server that was disconnected may still be stored. It is deleted at the next start.
+ */
+passwordLeft: boolean, };
+
+export type Connecting = { "type": "connected" } | { "type": "suggestion", address: string, };
+
+export type SyncError = ErrorCode | "needs_https" | "wrong_login" | "unknown_server" | "moved" | "no_access" | "no_secret_store";
+
 export type UpdateInfo = { version: string, channel: "stable" | "dev" | "local", 
 /**
  * The version that a restart brings. `null` when there is none.

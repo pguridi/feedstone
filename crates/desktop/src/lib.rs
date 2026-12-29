@@ -22,6 +22,7 @@ mod podcasts;
 mod refresh;
 mod replace;
 mod secrets;
+mod sync;
 #[cfg(test)]
 #[path = "../tests/common/folder.rs"]
 mod test_folder;
@@ -86,6 +87,7 @@ pub fn build_as<R: Runtime>(
         fetcher,
         browser,
         dialogs,
+        secrets,
         updates,
         login,
         is_hidden,
@@ -108,6 +110,7 @@ pub fn build_as<R: Runtime>(
             fetcher,
             browser,
             dialogs,
+            secrets,
             refresh_wait,
         ))
         .manage(updates::Updates::new(updates))
@@ -193,6 +196,9 @@ pub fn build_as<R: Runtime>(
             commands::undo_replace,
             commands::pictures,
             commands::pictures_in_view,
+            commands::sync_status,
+            commands::connect_server,
+            commands::disconnect_server,
         ])
         .build(context)?;
     #[cfg(target_os = "macos")]
@@ -234,6 +240,7 @@ fn apply<R: Runtime>(app: &AppHandle<R>, settings: &Settings) {
 pub fn catch_up<R: Runtime>(app: &AppHandle<R>) {
     if let Ok(backend) = backend(app) {
         backend.catch_up();
+        backend.clean_up_passwords();
     }
 }
 
@@ -309,6 +316,7 @@ fn real_options(config: &Config) -> Options {
         fetcher: Fetcher::new(HashSet::new()),
         browser: Arc::new(open_in_browser),
         dialogs: None,
+        secrets: SecretStore::of(config),
         updates: UpdateOptions::new(Fetcher::new(update_hosts(config))),
         login: login::of_this_app(config),
         is_hidden: login::is_hidden(env::args_os()),

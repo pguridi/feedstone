@@ -88,7 +88,7 @@ mod tests {
     use feedstone_core::{fetch::Fetcher, store::Store};
 
     use super::*;
-    use crate::dialogs::Nobody;
+    use crate::backend::System;
     use crate::test_folder::Folder;
 
     /// Such work can come after the last look of the store and before its end.
@@ -101,8 +101,7 @@ mod tests {
             Arc::new(Store::open(&folder.0.join("test.db")).unwrap()),
             &folder.0,
             Arc::new(Fetcher::new(HashSet::new())),
-            Arc::new(|_| Ok(())),
-            Arc::new(Nobody),
+            System::nobody(),
             Box::new(move |_| {
                 count.fetch_add(1, Ordering::SeqCst);
             }),

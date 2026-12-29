@@ -15,8 +15,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use feedstone_core::{fetch::Fetcher, store::Store};
-use feedstone_desktop::{Dialogs, Options, Question, UpdateOptions, icon_is_there, on_event};
+use feedstone_core::{fetch::Fetcher, secrets::InMemory, store::Store};
+use feedstone_desktop::{
+    Dialogs, Options, Question, SecretStore, UpdateOptions, icon_is_there, on_event,
+};
 use jiff::{Timestamp, fmt::rfc2822, tz::TimeZone};
 use libtest_mimic::{Arguments, Trial};
 use serde_json::{Value, json};
@@ -102,19 +104,24 @@ impl Dialogs for Answers {
         self.note(match question {
             Question::AllowAddress { host, port } => format!("allow {host} {port}"),
             Question::ExportPrivate { count } => format!("export {count}"),
+            Question::ConnectServer {
+                address,
+                is_encrypted,
+            } => format!("connect {address} {is_encrypted}"),
         });
         self.agrees.load(Ordering::SeqCst)
     }
 }
 
 /// An app that keeps its data in this folder, reaches no private address, opens no browser and cannot
-/// open at login. It refreshes on each click, however soon.
+/// open at login. It has no secrets and forgets those it gets. It refreshes on each click, however soon.
 pub fn options(folder: &Path) -> Options {
     Options {
         folder: Some(folder.to_owned()),
         fetcher: Fetcher::new(HashSet::new()),
         browser: Arc::new(|_: &Url| Ok(())),
         dialogs: Some(Arc::new(Answers::default())),
+        secrets: SecretStore::with(Arc::new(InMemory::default())),
         updates: UpdateOptions::new(Fetcher::new(HashSet::new())),
         login: None,
         is_hidden: false,

@@ -668,3 +668,13 @@ test("turning the pictures off and on tells of pictures, and not of articles", a
   expect(pictures).toHaveBeenCalledTimes(2);
   expect(articles).not.toHaveBeenCalled();
 });
+
+test("a sync server is connected until the user disconnects it", async () => {
+  const api = createSampleApi();
+  await expect(api.connectServer("nonsense", "ana", "made up")).rejects.toBe("invalid_link");
+  expect(await api.syncStatus()).toEqual({ server: null, passwordLeft: false });
+  expect(await api.connectServer("https://rss.example", "ana", "made up")).toEqual({ type: "connected" });
+  expect((await api.syncStatus()).server).toMatchObject({ address: "https://rss.example/", name: "ana" });
+  await api.disconnectServer();
+  expect((await api.syncStatus()).server).toBeNull();
+});
