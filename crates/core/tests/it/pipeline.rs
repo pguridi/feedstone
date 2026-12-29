@@ -1,8 +1,6 @@
 //! The whole path, against a local server and a real SQLite file.
 
 use std::collections::HashSet;
-use std::fs;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use feedstone_core::blocks::{Block, BlockKind, Inline, plain_text};
@@ -23,6 +21,8 @@ use uuid::Uuid;
 use wiremock::matchers::{header, headers, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+use crate::common::TestFolder;
+
 const EXCERPT: &str = "The harbour light is back.";
 const MINUTE: i64 = 60;
 const HOUR: i64 = 60 * MINUTE;
@@ -32,14 +32,13 @@ struct Site {
     server: MockServer,
     fetcher: Fetcher,
     store: Store,
-    folder: PathBuf,
+    folder: TestFolder,
 }
 
 impl Site {
     async fn new() -> Site {
         let server = MockServer::start().await;
-        let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
-        fs::create_dir(&folder).unwrap();
+        let folder = TestFolder::new();
         Site {
             fetcher: allowing(&[&server]),
             store: Store::open(&folder.join("test.db")).unwrap(),
@@ -136,12 +135,6 @@ impl Site {
     fn assert_keeps_excerpt(&self, article: Uuid) {
         assert_eq!(self.text(article), EXCERPT);
         assert_eq!(self.article(article).content_source, ContentSource::Feed);
-    }
-}
-
-impl Drop for Site {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.folder);
     }
 }
 
@@ -677,6 +670,26 @@ async fn a_page_that_cannot_be_read_keeps_the_excerpt() {
         PipelineError::Extract(ExtractError::TooDeep)
     );
     site.assert_keeps_excerpt(article);
+}
+
+/// What the page shows until the part comes also names somebody, and with two names nobody is the author.
+#[tokio::test]
+async fn a_part_that_comes_later_says_who_wrote_it() {
+    let (site, _, article) = Site::with_excerpt().await;
+    let whole = page("spiral").replace("<meta name=author content='Ana Mar'>", "");
+    let (start, rest) = whole.split_once("<h1>Light</h1>").unwrap();
+    let (text, end) = rest.split_once("</article>").unwrap();
+    let late = format!(
+        "{start}<h1>Light</h1><!--$?--><template id=\"B:0\"></template>\
+         <a rel=author>The newsroom</a><!--/$--></article>\
+         <div hidden id=\"S:0\"><a rel=author>Ana Mar</a>{text}</div>\
+         <script>$RC(\"B:0\",\"S:0\")</script>{end}"
+    );
+    site.serve("/post", html(late)).await;
+    site.load(article).await.unwrap();
+    assert!(site.text(article).contains("spiral"));
+    let authors = site.article(article).metadata.authors.unwrap();
+    assert_eq!(authors.value, ["Ana Mar"]);
 }
 
 #[tokio::test]

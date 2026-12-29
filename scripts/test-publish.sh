@@ -3,7 +3,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
-tmp="$(mktemp -d)"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/feedstone.XXXXXX")"
 trap 'rm -rf "${tmp:?}"' EXIT
 export STATE="$tmp/state.json" PATH="$tmp/bin:$PATH" GH_REPO=o/r
 

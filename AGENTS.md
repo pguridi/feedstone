@@ -59,6 +59,7 @@ Many workspaces share this computer, so whatever is heavy waits for its turn beh
 - A new file of tests goes into `tests/it/` of its crate, with a `mod` line in `main.rs`. Only what needs the main thread is a program of its own, directly in `tests/`.
 - While you work, run only the tests that your change touches. Run the whole suites once, before you report.
 - A test has a name that begins with `heavy_` when it takes 2 seconds or more and only computes: no file, socket or process, no clock except to limit its own time, and no library with other code for each processor (pictures, hashes, compression, HTML, XML). For a pull request, CI runs those only on Linux.
+- A test that needs a folder takes `TestFolder` in core, `Folder` in desktop and `testFolder(t)` in the scripts. They remove it, also when the test fails. When a test kills a process, the parent has the folder.
 - A test that waits for a server gets a short time limit through a parameter of the code. No test reaches the internet.
 - When `target/` is above 8 GB and nothing runs in it: `cargo clean -p feedstone-core -p feedstone-desktop`.
 - When the task is done: `cargo clean`. Delete copies made for a review when you report.

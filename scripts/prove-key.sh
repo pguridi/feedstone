@@ -5,7 +5,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-tmp="$(mktemp -d)"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/feedstone.XXXXXX")"
 trap 'rm -rf "${tmp:?}"' EXIT
 
 date > "$tmp/file"

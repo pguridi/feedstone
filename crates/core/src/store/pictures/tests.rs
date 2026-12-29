@@ -1752,7 +1752,8 @@ const LARGE: &str = "
 fn pictures_of_100_000_articles_take_little_time() {
     use std::time::{Duration, Instant};
 
-    use super::super::{TestFolder, migrations::MIGRATIONS};
+    use super::super::migrations::MIGRATIONS;
+    use crate::test_folder::TestFolder;
 
     /// The best of several, because the computer may be busy.
     fn best<T>(mut work: impl FnMut() -> T) -> Duration {
@@ -1764,9 +1765,8 @@ fn pictures_of_100_000_articles_take_little_time() {
         (0..7).map(|_| once()).min().unwrap()
     }
 
-    let folder = TestFolder(std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7())));
-    std::fs::create_dir(&folder.0).unwrap();
-    let path = folder.0.join("test.db");
+    let folder = TestFolder::new();
+    let path = folder.join("test.db");
     let old = Store::open_with(&path, &MIGRATIONS[..13]).unwrap();
     old.conn().execute_batch(LARGE).unwrap();
     drop(old);

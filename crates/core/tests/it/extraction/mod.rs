@@ -4,6 +4,7 @@
 mod around;
 mod limits;
 mod paywall;
+mod stream;
 
 use std::fmt::Display;
 use std::thread;

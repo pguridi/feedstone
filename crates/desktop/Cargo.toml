@@ -87,6 +87,7 @@ minisign = "0.11"
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 sha2 = "0.11"
 tauri = { version = "=2.13.1", features = ["test"] }
+tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread"] }
 ts-rs = "12"
 wiremock = "0.6"

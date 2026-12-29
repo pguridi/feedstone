@@ -19,13 +19,15 @@ use uuid::Uuid;
 use wiremock::matchers::path;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+use crate::common::TestFolder;
+
 /// A cache in its own folder, which is removed afterwards, and a server it may reach.
 struct Cache {
-    folder: PathBuf,
     store: Arc<Store>,
     images: Images,
     server: MockServer,
     feed: Uuid,
+    folder: TestFolder,
 }
 
 impl Cache {
@@ -36,19 +38,18 @@ impl Cache {
     }
 
     fn reaching(server: MockServer, port: u16) -> Self {
-        let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
-        fs::create_dir(&folder).unwrap();
+        let folder = TestFolder::new();
         let store = Arc::new(Store::open(&folder.join("test.db")).unwrap());
         let feed = Url::parse("https://a.example/feed").unwrap();
         let feed = store.add_feed(&feed, "A", None).unwrap();
         let fetcher = Fetcher::new(HashSet::from([("127.0.0.1".to_owned(), port)]));
         let images = Images::new(folder.join("images"), store.clone(), Arc::new(fetcher));
         Cache {
-            folder,
             store,
             images,
             server,
             feed,
+            folder,
         }
     }
 
@@ -103,12 +104,6 @@ impl Cache {
             return vec![];
         };
         files.map(|file| file.unwrap().path()).collect()
-    }
-}
-
-impl Drop for Cache {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.folder);
     }
 }
 

@@ -111,4 +111,13 @@ report "A file of tests that main.rs does not name:" "$(
   done
 )"
 
+# 7. A folder of a test goes with it, also when it fails. The helpers see to that: `folder.rs` beside the
+# tests of each crate, `scripts/test-folder.mjs`. Tests inside the crates count too.
+report "A temporary folder that nobody may remove; use the helper of the tests:" "$(
+  find crates -name '*.rs' ! -path '*/target/*' ! -path 'crates/*/examples/*' ! -path 'crates/*/tests/*/folder.rs' \
+    -exec grep -nE '(^|[^[:alnum:]_])(temp_dir\(|tempfile::)' /dev/null {} +
+  find scripts -name '*.mjs' ! -name test-folder.mjs ! -path '*/node_modules/*' \
+    -exec grep -nE 'mkdtemp|tmpdir\(' /dev/null {} + 2>/dev/null
+)"
+
 exit "$violations"

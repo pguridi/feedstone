@@ -129,7 +129,7 @@ pub fn hash_of(address: &str) -> u32 {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::{collections::HashSet, fs, path::PathBuf, time::Duration};
+    use std::{collections::HashSet, fs, time::Duration};
 
     use feedstone_core::{
         blocks::{Block, BlockKind, Inline},
@@ -143,6 +143,7 @@ pub(crate) mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
     use super::*;
+    use crate::test_folder::Folder;
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x14\0\0\0\x0a\x08\x06\0\0\0";
 
@@ -170,16 +171,10 @@ pub(crate) mod tests {
     }
 
     struct Setup {
-        folder: PathBuf,
         backend: Arc<Backend>,
         server: MockServer,
         article: Uuid,
-    }
-
-    impl Drop for Setup {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.folder);
-        }
+        folder: Folder,
     }
 
     impl Setup {
@@ -197,9 +192,8 @@ pub(crate) mod tests {
                     .mount(&server)
                     .await;
             }
-            let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
-            fs::create_dir(&folder).unwrap();
-            let store = Arc::new(Store::open(&folder.join("test.db")).unwrap());
+            let folder = Folder::new();
+            let store = Arc::new(Store::open(&folder.0.join("test.db")).unwrap());
             let feed = "https://a.example/feed".parse().unwrap();
             let image = |at: &str| Block {
                 id: 0,
@@ -219,16 +213,16 @@ pub(crate) mod tests {
             Setup {
                 backend: Arc::new(Backend::new(
                     store,
-                    &folder,
+                    &folder.0,
                     fetcher,
                     Arc::new(|_: &url::Url| Ok(())),
                     Arc::new(crate::dialogs::Nobody),
                     Box::new(|_| {}),
                     std::time::Duration::ZERO,
                 )),
-                folder,
                 server,
                 article,
+                folder,
             }
         }
 
@@ -266,7 +260,7 @@ pub(crate) mod tests {
         /// Puts a file where the small copies are, and gives its address.
         fn small(&self, bytes: &[u8]) -> String {
             let name = file_name(Sha256::digest(bytes).into());
-            let folder = self.folder.join("pictures");
+            let folder = self.folder.0.join("pictures");
             fs::create_dir_all(&folder).unwrap();
             fs::write(folder.join(&name), bytes).unwrap();
             at(&format!("small/{name}"))
@@ -484,7 +478,7 @@ pub(crate) mod tests {
         let page = setup.small(b"<script>alert(1)</script>");
         // Damaged since it was written.
         let damaged = setup.small(&[PNG, b"x"].concat());
-        let folder = setup.folder.join("pictures");
+        let folder = setup.folder.0.join("pictures");
         fs::write(folder.join(damaged.rsplit('/').next().unwrap()), PNG).unwrap();
         fs::write(folder.join("other.png"), PNG).unwrap();
         for uri in [

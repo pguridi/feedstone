@@ -86,21 +86,20 @@ mod tests {
     };
 
     use feedstone_core::{fetch::Fetcher, store::Store};
-    use uuid::Uuid;
 
     use super::*;
     use crate::dialogs::Nobody;
+    use crate::test_folder::Folder;
 
     /// Such work can come after the last look of the store and before its end.
     #[test]
     fn work_that_comes_meanwhile_gets_a_look_of_its_own() {
-        let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
-        std::fs::create_dir(&folder).unwrap();
+        let folder = Folder::new();
         let told = Arc::new(AtomicUsize::new(0));
         let count = told.clone();
         let backend = Arc::new(Backend::new(
-            Arc::new(Store::open(&folder.join("test.db")).unwrap()),
-            &folder,
+            Arc::new(Store::open(&folder.0.join("test.db")).unwrap()),
+            &folder.0,
             Arc::new(Fetcher::new(HashSet::new())),
             Arc::new(|_| Ok(())),
             Arc::new(Nobody),
@@ -119,7 +118,5 @@ mod tests {
         assert!(step(), "nothing came since");
         assert!(!backend.is_indexing());
         assert_eq!(told.load(Ordering::SeqCst), 1);
-        drop(backend);
-        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

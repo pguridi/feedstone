@@ -95,6 +95,31 @@ fn another_one_that_stopped_here_is_no_help() {
     assert_eq!(t.replacement(dead), None);
 }
 
+/// The user follows it through another address, which works, but a replacement brings the one of the
+/// catalogue.
+#[test]
+fn one_that_stopped_here_is_no_help_when_another_address_of_it_works() {
+    let variety = catalogue_feed("variety");
+    let links = [variety.url.as_str(), "https://variety.com/feed/rss/"];
+    for is_removed in [true, false] {
+        // Whichever of the two is older.
+        for order in [[0, 1], [1, 0]] {
+            let t = TestStore::new();
+            let mut ids = [Uuid::nil(); 2];
+            for at in order {
+                ids[at] = t.follow_link(links[at]);
+            }
+            let dead = t.follow_link("https://variety.com/v/film/feed/");
+            assert_eq!(t.replacement(dead), Some("variety"));
+            t.stop(ids[0], checked() + SignedDuration::from_secs(1));
+            if is_removed {
+                t.store.remove_feed(ids[0]).unwrap();
+            }
+            assert_eq!(t.replacement(dead), None, "{order:?}, {is_removed}");
+        }
+    }
+}
+
 /// Writers on a shared host have nothing to do with each other.
 #[test]
 fn a_feed_of_an_unknown_site_has_no_replacement() {

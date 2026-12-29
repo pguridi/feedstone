@@ -1,7 +1,8 @@
 //! Turning hostile HTML into blocks.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use crate::timing::within;
 use feedstone_core::blocks::{Block, BlockKind, Cell, Inline, VideoRef, plain_text};
 use feedstone_core::extract::convert::{convert, convert_html};
 use feedstone_core::extract::{ExtractError, parse_page};
@@ -54,14 +55,11 @@ fn image(src: &str, alt: &str) -> BlockKind {
     }
 }
 
-/// Runs `work` and fails when it hangs. The limit is high because the computer may be busy, so
-/// sizes are chosen to take far longer than this without the protection being tested.
+/// Runs work that a hostile page must not make slow. Sizes are chosen to take far longer than this
+/// without the protection being tested.
+#[track_caller]
 fn quickly<T>(work: impl FnOnce() -> T) -> T {
-    let start = Instant::now();
-    let result = work();
-    let took = start.elapsed();
-    assert!(took < Duration::from_secs(30), "took {took:?}");
-    result
+    within(Duration::from_secs(30), work)
 }
 
 /// Converts a page that parses, timing only the conversion.

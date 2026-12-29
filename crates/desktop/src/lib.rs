@@ -21,6 +21,9 @@ mod package;
 mod podcasts;
 mod refresh;
 mod replace;
+#[cfg(test)]
+#[path = "../tests/common/folder.rs"]
+mod test_folder;
 mod texts;
 mod tray;
 #[cfg(feature = "update-trial")]

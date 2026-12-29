@@ -645,7 +645,7 @@ mod tests {
     use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
 
     use super::*;
-    use crate::{dialogs::Nobody, on_event, window::MAIN};
+    use crate::{dialogs::Nobody, on_event, test_folder::Folder, window::MAIN};
 
     const LONG: Duration = Duration::from_secs(20);
 
@@ -654,15 +654,18 @@ mod tests {
         app: AppHandle<MockRuntime>,
         go: Sender<()>,
         ended: Receiver<()>,
-        folder: PathBuf,
+        /// Not there until the store is opened.
+        data: PathBuf,
+        _folder: Folder,
     }
 
     impl Running {
         /// It opens its window only after `open`.
         fn new() -> Running {
-            let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
+            let folder = Folder::new();
+            let data = folder.0.join("data");
             let options = Options {
-                folder: Some(folder.clone()),
+                folder: Some(data.clone()),
                 fetcher: Fetcher::new(HashSet::new()),
                 browser: Arc::new(|_| Ok(())),
                 dialogs: Some(Arc::new(Nobody)),
@@ -690,7 +693,8 @@ mod tests {
                 app,
                 go,
                 ended,
-                folder,
+                data,
+                _folder: folder,
             }
         }
 
@@ -712,12 +716,6 @@ mod tests {
         }
     }
 
-    impl Drop for Running {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.folder);
-        }
-    }
-
     /// As when an update changes a large database.
     #[test]
     fn the_window_opens_while_the_store_is_busy() {
@@ -727,7 +725,7 @@ mod tests {
         running.open();
         running.wait();
         assert!(window::is_shown(&running.app));
-        assert!(!running.folder.exists());
+        assert!(!running.data.exists());
         drop(busy);
         assert!(backend(&running.app).is_ok());
     }
@@ -735,8 +733,8 @@ mod tests {
     #[test]
     fn a_window_closed_before_the_settings_are_known_ends_the_app_if_they_say_so() {
         let running = Running::new();
-        std::fs::create_dir(&running.folder).unwrap();
-        let store = Store::open(&running.folder.join("feedstone.db")).unwrap();
+        std::fs::create_dir(&running.data).unwrap();
+        let store = Store::open(&running.data.join("feedstone.db")).unwrap();
         let mut settings = store.settings().unwrap();
         settings.keep_running = false;
         store.save_settings(&settings).unwrap();

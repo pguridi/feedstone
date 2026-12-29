@@ -12,7 +12,8 @@ use super::*;
 use crate::extract::metadata::{Metadata, Origin, Sourced};
 use crate::settings::Settings;
 use crate::sources::FeedSource;
-use crate::store::{FetchState, NewItem, Saved, TestFolder};
+use crate::store::{FetchState, NewItem, Saved};
+use crate::test_folder::TestFolder;
 
 const MB: u64 = 1_000_000;
 const DAY: SignedDuration = SignedDuration::from_hours(24);
@@ -301,7 +302,6 @@ struct App {
     web: Arc<Web>,
     /// How far the clock of the store is ahead.
     ahead: Arc<Mutex<SignedDuration>>,
-    /// The last one, because Windows deletes no open file.
     folder: TestFolder,
 }
 
@@ -312,14 +312,12 @@ impl App {
 
     /// With this time limit for a request.
     async fn patient(timeout: Duration) -> App {
-        let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
-        fs::create_dir(&folder).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let server = listener.local_addr().unwrap();
         let web = Arc::new(Web::default());
         tokio::spawn(web.clone().serve(listener));
         let fetcher = Arc::new(Fetcher::leading_to(server, timeout));
-        App::start(TestFolder(folder), web, fetcher, Arc::default())
+        App::start(TestFolder::new(), web, fetcher, Arc::default())
     }
 
     fn start(
@@ -328,11 +326,11 @@ impl App {
         fetcher: Arc<Fetcher>,
         ahead: Arc<Mutex<SignedDuration>>,
     ) -> App {
-        let store = Arc::new(Store::open(&folder.0.join("test.db")).unwrap());
+        let store = Arc::new(Store::open(&folder.join("test.db")).unwrap());
         let pace = Arc::new(Pace::new());
         let clock = ahead.clone();
         let tools = Tools {
-            folder: folder.0.join("pictures"),
+            folder: folder.join("pictures"),
             store: store.clone(),
             fetcher,
             pace: pace.clone(),

@@ -124,8 +124,10 @@ fn follow_adds_at_the_top_level_and_answers_before_any_request() {
 fn another_spelling_is_not_followed_twice() {
     let setup = Setup::offline();
     store_feed(&setup, "http://www.lwn.net/headlines/rss/");
-    assert_eq!(follow(&setup, &["lwn"]), json!(0));
-    assert_eq!(count(&setup), 1);
+    // Another address of the same feed, which its site leads there.
+    store_feed(&setup, "https://www.xataka.com/index.xml");
+    assert_eq!(follow(&setup, &["lwn", "xataka"]), json!(0));
+    assert_eq!(count(&setup), 2);
 }
 
 fn first_run() -> Vec<&'static str> {

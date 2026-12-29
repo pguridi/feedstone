@@ -50,6 +50,9 @@ pub struct CatalogueFeed {
     pub id: String,
     pub title: String,
     pub url: Url,
+    /// Other addresses that the site itself leads to `url`. `docs/catalogue.md` says which may stand here.
+    #[serde(default)]
+    pub also: Vec<Url>,
     pub site: Url,
     pub description: Texts,
     /// The main one first, and at most two more.
@@ -180,6 +183,18 @@ pub fn at_address(url: &Url) -> Option<&'static CatalogueFeed> {
     BY_PAGE.get(&page_key(url)).copied()
 }
 
+/// The feed that its site leads this other address to. Only the catalogue says so, and never a feed
+/// about itself. The other address can die alone, so it says nothing about whether the feed works.
+pub fn leading_to(url: &Url) -> Option<&'static CatalogueFeed> {
+    static BY_OTHER: LazyLock<HashMap<String, &CatalogueFeed>> = LazyLock::new(|| {
+        feeds()
+            .iter()
+            .flat_map(|feed| feed.also.iter().map(move |url| (page_key(url), feed)))
+            .collect()
+    });
+    BY_OTHER.get(&page_key(url)).copied()
+}
+
 /// The feeds of the site that a link is on, in their order.
 pub fn of_site(url: &Url) -> &'static [&'static CatalogueFeed] {
     static BY_SITE: LazyLock<HashMap<String, Vec<&CatalogueFeed>>> = LazyLock::new(|| {
@@ -211,6 +226,10 @@ mod tests {
     fn no_two_feeds_have_the_same_page() {
         for feed in feeds() {
             assert_eq!(at_address(&feed.url), Some(feed));
+            for other in &feed.also {
+                assert_eq!(at_address(other), None, "{other}");
+                assert_eq!(leading_to(other), Some(feed), "{other}");
+            }
         }
     }
 }
