@@ -1,0 +1,1 @@
+{"numResults":0,"error":"Retrieved unsupported status code \"404\" [https://site.example/none.xml]"}
