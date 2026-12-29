@@ -60,19 +60,25 @@ pub(crate) struct Begun {
     url: Url,
     response: reqwest::Response,
     req: Request,
-    /// What is left of the time limit. A wait before the body is loaded does not count.
-    left: Duration,
+    /// The end of the time limit, for all that is still to come.
+    deadline: Instant,
 }
 
 impl Begun {
-    /// Loads the rest, as text.
-    pub(crate) async fn read(self) -> Result<Response, FetchError> {
+    /// Loads the rest, as text, once `ready` has ended. The time limit goes on meanwhile: whoever waits
+    /// for the end of all requests must not wait for one after the other.
+    pub(crate) async fn read_after(
+        self,
+        ready: impl Future<Output = ()>,
+    ) -> Result<Response, FetchError> {
+        let ready = timeout_at(self.deadline, ready).await;
+        ready.map_err(|_| FetchError::Timeout)?;
         Ok(as_text(self.load(false).await?))
     }
 
     async fn load(self, only_head: bool) -> Result<Response<Vec<u8>>, FetchError> {
         let body = read(self.url, self.response, &self.req, only_head);
-        let loaded = tokio::time::timeout(self.left, body).await;
+        let loaded = timeout_at(self.deadline, body).await;
         loaded.unwrap_or(Err(FetchError::Timeout))
     }
 }
@@ -151,9 +157,9 @@ impl Fetcher {
         self.begin(req).await?.load(only_head).await
     }
 
-    /// Like `get`, but only until the answer begins. Its body is not loaded before `Begun::read`.
+    /// Like `get`, but only until the answer begins. Its body is not loaded before `Begun::read_after`.
     pub(crate) async fn begin(&self, req: Request) -> Result<Begun, FetchError> {
-        let start = Instant::now();
+        let deadline = Instant::now() + self.timeout;
         let add = |url: &Url, mut request: RequestBuilder| {
             // They describe the copy of the site that was asked. Another site must not learn
             // them, and could wrongly answer that nothing changed.
@@ -168,12 +174,12 @@ impl Fetcher {
             request
         };
         let asked = self.follow(&self.texts, &req.url, MAX_REDIRECTS, add);
-        let answer = tokio::time::timeout(self.timeout, asked).await;
+        let answer = timeout_at(deadline, asked).await;
         let (url, response) = answer.unwrap_or(Err(FetchError::Timeout))?;
         Ok(Begun {
             url,
             response,
-            left: self.timeout.saturating_sub(start.elapsed()),
+            deadline,
             req,
         })
     }

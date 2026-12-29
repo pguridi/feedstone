@@ -14,7 +14,7 @@ use tokio::time::sleep_until;
 use url::Url;
 use uuid::Uuid;
 
-use super::pace::{Host, SILENT};
+use super::pace::{FOR_HOST, Host, SILENT};
 use super::stopped::{Sign, forget_try, next_try, reason, sign_of};
 use super::subscribe::Subscriber;
 use super::{
@@ -40,10 +40,11 @@ const OFFLINE_WAIT: Duration = Duration::from_secs(5 * 60);
 const TELL: Duration = Duration::from_secs(3);
 
 /// How many feeds stand in line or are asked that worked the last time, and how many of the others.
-/// More than there are places, because some wait for their host or for a silent server.
+/// More than there are places, because some wait for a source or for a silent server.
 const UNDER_WAY: (usize, usize) = (50, 12 + SILENT);
-/// How many of them may be on one host.
-const FROM_HOST: usize = 4;
+/// How many of them may be on one host: as many as it is asked for at a time. Those that wait for a
+/// silent host would fill the line.
+const FROM_HOST: usize = FOR_HOST;
 /// How many that come later go before a feed that may never answer. With those that stand in line
 /// already, at most 250 that work do: slow ones must not keep new ones out for good.
 const LATER: u64 = 200;
@@ -1541,7 +1542,7 @@ mod tests {
 
     /// No task begins, because the test never waits, so nothing is asked.
     #[tokio::test]
-    async fn a_line_is_50_feeds_that_work_and_36_others_and_4_of_a_host() {
+    async fn a_line_is_50_feeds_that_work_and_36_others_and_2_of_a_host() {
         let (refresher, folder) = refresher([].into());
         let feeds = |kind, count: usize, on_host: usize| {
             let feed = move |n| Next {
@@ -1566,7 +1567,7 @@ mod tests {
         assert_eq!(UNDER_WAY.0 as u64 + LATER, 250);
         // How many work, how many of those are on a host, and how many of each kind then stand in line.
         for (working, on_host, expected) in
-            [(40, 1, (40, 36)), (90, 1, (50, 36)), (90, 45, (8, 36))]
+            [(40, 1, (40, 36)), (90, 1, (50, 36)), (90, 45, (4, 36))]
         {
             let mut left = Left {
                 working: feeds(Kind::First, working, on_host),

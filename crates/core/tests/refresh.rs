@@ -2428,11 +2428,11 @@ async fn one_host_is_asked_twice_at_a_time_and_holds_nobody_back() {
         .filter(|path| path != "/image")
         .collect();
     assert_eq!(paths.len(), 41);
-    // At most four are under way: what they ask next comes before one more.
+    // At most two are under way: what they ask next comes before one more.
     let mut under_way = 0;
     for path in paths.iter().filter(|path| *path != "/page") {
         under_way += if path.starts_with("/feed") { 1 } else { -1 };
-        assert!((0..=4).contains(&under_way), "{paths:?}");
+        assert!((0..=2).contains(&under_way), "{paths:?}");
     }
 }
 

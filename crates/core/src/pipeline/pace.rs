@@ -17,7 +17,7 @@ use crate::fetch::{FetchError, Fetcher, Request, Response};
 use crate::sources::Source;
 
 /// How many requests run at a time for each host.
-const FOR_HOST: usize = 2;
+pub(super) const FOR_HOST: usize = 2;
 /// How many feeds of a refresh are asked and read at a time.
 const FOR_REFRESH: usize = 6;
 /// From this size on, in bytes, a feed is read alone. A hostile one can take 16 times its size, and
@@ -250,10 +250,7 @@ impl Turn<'_> {
             () = self.lend_place(), if self.place.is_some() => begun.await,
         };
         let answer = match begun {
-            Ok(begun) => {
-                self.take_place_back().await;
-                begun.read().await
-            }
+            Ok(begun) => begun.read_after(self.take_place_back()).await,
             Err(error) => Err(error),
         };
         if let Ok(answer) = &answer {
@@ -622,9 +619,8 @@ mod tests {
         assert_eq!(next(), Some(patient.number));
     }
 
-    /// Many silent servers could send 30 MB each at the same moment.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_late_answer_is_loaded_only_in_a_place() {
+    /// A server that answers after a moment, with its address and what may ask it.
+    async fn late_server() -> (wiremock::MockServer, Url, Fetcher) {
         let server = wiremock::MockServer::start().await;
         let answer = wiremock::ResponseTemplate::new(200)
             .set_body_string("late")
@@ -633,9 +629,25 @@ mod tests {
             .respond_with(answer)
             .mount(&server)
             .await;
-        let link: Url = server.uri().parse().unwrap();
+        let link = server.uri().parse().unwrap();
         let place = ("127.0.0.1".to_owned(), server.address().port());
-        let fetcher = Fetcher::new([place].into());
+        (server, link, Fetcher::new([place].into()))
+    }
+
+    /// Takes the six places of the refresh as they get free.
+    async fn all_places(pace: &Pace) -> Vec<Turn<'_>> {
+        let mut turns = vec![];
+        for n in 0..6 {
+            let feed = format!("https://{n}.example/").parse().unwrap();
+            turns.push(pace.turn_in_refresh(&feed, &FeedSource).await);
+        }
+        turns
+    }
+
+    /// Many silent servers could send 30 MB each at the same moment.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_late_answer_is_loaded_only_in_a_place() {
+        let (_server, link, fetcher) = late_server().await;
         let pace = Pace::new().patient_for(Duration::ZERO);
         let loaded = Arc::new(AtomicU64::new(0));
         let request = Request {
@@ -646,11 +658,7 @@ mod tests {
         let mut asking = Box::pin(late.ask(&fetcher, request));
         let limit = Duration::from_secs(60);
         let others = async {
-            let mut others = vec![];
-            for n in 0..6 {
-                let other = format!("https://{n}.example/").parse().unwrap();
-                others.push(pace.turn_in_refresh(&other, &FeedSource).await);
-            }
+            let others = all_places(&pace).await;
             while pace.state().back == 0 {
                 sleep(Duration::from_millis(5)).await;
             }
@@ -680,29 +688,14 @@ mod tests {
     /// A restart for an update and a click wait until all that are asked have ended.
     #[tokio::test(flavor = "multi_thread")]
     async fn the_wait_for_a_place_is_part_of_the_time_limit() {
-        let server = wiremock::MockServer::start().await;
-        let answer = wiremock::ResponseTemplate::new(200).set_delay(Duration::from_millis(100));
-        wiremock::Mock::given(wiremock::matchers::any())
-            .respond_with(answer)
-            .mount(&server)
-            .await;
-        let link: Url = server.uri().parse().unwrap();
-        let place = ("127.0.0.1".to_owned(), server.address().port());
-        let fetcher = Fetcher::new([place].into()).https_only(Duration::from_secs(1));
+        let (_server, link, fetcher) = late_server().await;
+        let fetcher = fetcher.https_only(Duration::from_secs(1));
         let pace = Pace::new().patient_for(Duration::ZERO);
         let mut late = pace.turn_in_refresh(&link, &FeedSource).await;
         let mut asking = Box::pin(late.ask(&fetcher, FeedSource.plan(&link)));
-        let others = async {
-            let mut others = vec![];
-            for n in 0..6 {
-                let other = format!("https://{n}.example/").parse().unwrap();
-                others.push(pace.turn_in_refresh(&other, &FeedSource).await);
-            }
-            others
-        };
         let _others = tokio::select! {
             _ = &mut asking => panic!("it has a place for its answer"),
-            others = others => others,
+            others = all_places(&pace) => others,
         };
         // They keep all places for good.
         let ended = tokio::time::timeout(Duration::from_secs(60), asking).await;
