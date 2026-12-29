@@ -11,6 +11,7 @@ mod fetch;
 mod folders;
 mod home;
 mod images;
+mod key;
 mod link_sources;
 mod lists;
 mod look;

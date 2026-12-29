@@ -8,12 +8,14 @@ use url::Url;
 
 mod address;
 mod client;
+mod key;
 mod server;
 
 pub(crate) use address::is_private_ip;
-pub use address::is_public;
+pub use address::{AddressError, Reach, is_public};
 pub use client::Fetcher;
 pub(crate) use client::decode;
+pub use key::{KeyAnswer, KeyError, KeyFetcher, Limits, SetupError};
 pub use server::{Account, ServerError, ServerFetcher};
 
 /// Whether a link leads to a web page or file, the only kind that is fetched.
@@ -133,7 +135,7 @@ pub enum FetchError {
     Timeout,
     /// From `Fetcher`, a redirect without a usable destination. Other statuses arrive in
     /// `Response`, which also carries `retry_after`, and `pipeline` reports those that are not a
-    /// success with this error.
+    /// success with this error. From `KeyFetcher`, one that is neither a success nor an error.
     #[error("unusable response with status {0}")]
     Status(u16),
     /// The connection failed, or the response could not be decompressed.

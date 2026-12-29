@@ -1,6 +1,5 @@
 //! The fetcher for a sync server, and the only one that knows its login.
 
-use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -8,16 +7,19 @@ use std::time::Duration;
 use jiff::{SignedDuration, Timestamp};
 use reqwest::dns::Resolve;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue};
-use reqwest::{Client, RequestBuilder, Response, retry};
+use reqwest::{Client, RequestBuilder, Response};
 use tokio::sync::Mutex;
 use tokio::time::timeout;
 use url::Url;
 
-use super::address::{is_local, written_ip};
+use super::address::below;
+#[cfg(test)]
+use super::client::client;
 use super::client::{
-    Only, SystemNames, TIMEOUT, client, fetch_error, is_redirect, read, redirect_target,
+    SystemNames, TIMEOUT, client_with_login, fetch_error, is_redirect, read, redirect_target,
+    start_of_body,
 };
-use super::{FetchError, Request, decode, is_public, is_web};
+use super::{AddressError, FetchError, Reach, decode};
 use crate::sync::protocol::{
     self, BadAnswer, Needs, NoToken, Token, authorization, read_login, read_token,
 };
@@ -25,9 +27,6 @@ use crate::sync::protocol::{
 /// The most bytes of all answers in 24 hours, after unpacking. After a start of the app it begins anew.
 /// What unpacks to nothing is not counted, because the client does not tell: only the time ends it.
 const MAX_DAY: u64 = 200_000_000;
-/// Shorter than the pause between two syncs, so that each asks again where a name leads to, and none
-/// waits for a connection that died in sleep.
-const IDLE: Duration = Duration::from_secs(5);
 /// The most bytes in which a failed login is searched for a refusal, which is one short line.
 const MAX_WORDS: usize = 4_096;
 
@@ -80,6 +79,16 @@ pub enum ServerError {
 impl From<BadAnswer> for ServerError {
     fn from(_: BadAnswer) -> ServerError {
         ServerError::Unreadable
+    }
+}
+
+impl From<AddressError> for ServerError {
+    fn from(error: AddressError) -> ServerError {
+        match error {
+            AddressError::BadAddress => ServerError::BadAddress,
+            AddressError::NeedsHttps => ServerError::NeedsHttps,
+            AddressError::Blocked => FetchError::BlockedAddress.into(),
+        }
     }
 }
 
@@ -141,30 +150,11 @@ impl ServerFetcher {
         account: Account,
         names: impl Resolve + 'static,
     ) -> Result<ServerFetcher, ServerError> {
-        let has_login = !address.username().is_empty() || address.password().is_some();
-        let has_more = address.query().is_some() || address.fragment().is_some();
-        if !is_web(&address) || has_login || has_more {
-            return Err(ServerError::BadAddress);
-        }
-        let is_encrypted = address.scheme() == "https";
-        let is_allowed: Option<fn(IpAddr) -> bool> = match (is_encrypted, is_home) {
-            (false, false) => return Err(ServerError::NeedsHttps),
-            (false, true) => Some(is_local),
-            // Its certificate proves who it is, wherever it answers from.
-            (true, true) => None,
-            (true, false) => Some(is_public),
+        let reach = match is_home {
+            true => Reach::Home,
+            false => Reach::Public,
         };
-        let mut client = client()
-            .retry(retry::never())
-            .pool_idle_timeout(IDLE)
-            .https_only(is_encrypted);
-        if let Some(is_allowed) = is_allowed {
-            let host = address.host().ok_or(ServerError::BadAddress)?;
-            if written_ip(&host).is_some_and(|ip| !is_allowed(ip)) {
-                return Err(FetchError::BlockedAddress.into());
-            }
-            client = client.dns_resolver(Only { is_allowed, names });
-        }
+        let client = client_with_login(&address, reach, names)?;
         Ok(ServerFetcher {
             client: client.build().expect("TLS is available"),
             address,
@@ -279,13 +269,7 @@ impl ServerFetcher {
         if room == 0 {
             return Err(ServerError::DayLimit);
         }
-        let limits = Request {
-            url: self.address.clone(),
-            max_bytes: request.max_bytes.min(room),
-            etag: None,
-            last_modified: None,
-            read: Some(state.read.clone()),
-        };
+        let max_bytes = request.max_bytes.min(room);
         let answer = async {
             let mut response = built.send().await.map_err(fetch_error)?;
             if is_redirect(response.status().as_u16()) {
@@ -300,10 +284,20 @@ impl ServerFetcher {
             // `read` skips the body of a failure, but it can say that the login was refused. It gets a
             // tenth of the time, so that a slow one does not cost the status.
             let words = match is_login && !status.is_success() {
-                true => start_of_body(&mut response, self.timeout / 10, &state.read).await,
+                true => {
+                    let time = self.timeout / 10;
+                    start_of_body(&mut response, MAX_WORDS, time, Some(&state.read)).await
+                }
                 false => Vec::new(),
             };
-            let answer = read(self.address.clone(), response, &limits, false).await?;
+            let answer = read(
+                self.address.clone(),
+                response,
+                max_bytes,
+                Some(&state.read),
+                false,
+            )
+            .await?;
             if is_login && (refuses(&words) || refuses(&answer.body)) {
                 return Err(ServerError::Refused);
             }
@@ -324,19 +318,8 @@ impl ServerFetcher {
         }
     }
 
-    /// The address of a request. Only plain names pass, so nothing in a path can lead out of the address:
-    /// no dots, no signs that a server might decode, and no empty part.
     fn below(&self, path: &str) -> Result<Url, ServerError> {
-        let is_name = |part: &str| !part.is_empty() && part.bytes().all(is_plain);
-        let names = path.strip_prefix('/');
-        if !names.is_some_and(|names| names.split('/').all(is_name)) {
-            return Err(ServerError::OutsideAddress);
-        }
-        let base = self.address.path();
-        let base = base.strip_suffix('/').unwrap_or(base);
-        let mut url = self.address.clone();
-        url.set_path(&format!("{base}{path}"));
-        Ok(url)
+        below(&self.address, path).ok_or(ServerError::OutsideAddress)
     }
 
     /// Where the same server is now at `https`, if a redirect says so. Nothing in it is chosen by the
@@ -369,27 +352,6 @@ impl State {
         let room = max_day.saturating_sub(self.read.load(Ordering::Relaxed));
         usize::try_from(room).unwrap_or(usize::MAX)
     }
-}
-
-/// A character that means nothing in an address, however it is written.
-fn is_plain(c: u8) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')
-}
-
-/// What arrives of a body in this time, up to [`MAX_WORDS`]. An error only ends it.
-async fn start_of_body(response: &mut Response, time: Duration, read: &AtomicU64) -> Vec<u8> {
-    let mut start = Vec::new();
-    let fill = async {
-        while start.len() < MAX_WORDS
-            && let Ok(Some(chunk)) = response.chunk().await
-        {
-            read.fetch_add(chunk.len() as u64, Ordering::Relaxed);
-            let room = MAX_WORDS - start.len();
-            start.extend_from_slice(&chunk[..chunk.len().min(room)]);
-        }
-    };
-    let _ = timeout(time, fill).await;
-    start
 }
 
 /// Whether an answer to a login says that the name or password is wrong. FreshRSS and Miniflux say it with
