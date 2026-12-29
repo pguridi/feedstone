@@ -3,11 +3,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { testFolder } from "./test-folder.mjs";
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 const plain = (path) => read(path).replace(/^\s*#.*\n/gm, "");
@@ -91,12 +91,12 @@ test("each artifact is taken by its name, and is what was built", () => {
   assert.equal(next("publish"), "run: bash scripts/check-files.sh out 1");
 });
 
-test("a file that is changed, missing or too many stops the run", () => {
+test("a file that is changed, missing or too many stops the run", (t) => {
   const sum = (content) => createHash("sha256").update(content).digest("hex");
   const sums = `${sum("one")}  ./a.dmg\n${sum("two")}  ./a.app.tar.gz`;
   const built = { "a.dmg": "one", "a.app.tar.gz": "two" };
   const check = (files, more = [], known = sums) => {
-    const folder = mkdtempSync(join(tmpdir(), "feedstone-files-"));
+    const folder = testFolder(t);
     for (const [name, content] of Object.entries(files)) writeFileSync(join(folder, name), content);
     const script = fileURLToPath(new URL("check-files.sh", import.meta.url));
     return spawnSync("bash", [script, folder, ...more], { env: { ...process.env, SUMS: known } }).status === 0;
@@ -113,11 +113,11 @@ test("a file that is changed, missing or too many stops the run", () => {
   assert.ok(!check(built, ["1"]), "no signature");
 });
 
-test("a refusal of plan ends the run", () => {
+test("a refusal of plan ends the run", (t) => {
   assert.equal(clean(file.defaults), "run: shell: bash");
   assert.doesNotMatch(text, /^ {8}shell:/m);
   const [, command] = jobs.plan.steps.match(/id: plan\n {8}run: (.*)/);
-  const folder = mkdtempSync(join(tmpdir(), "feedstone-plan-"));
+  const folder = testFolder(t);
   const script = join(folder, "step.sh");
   const run = (exit) => {
     writeFileSync(script, `node() { echo version=1; return ${exit}; }\n${command}\n`);

@@ -304,23 +304,20 @@ mod tests {
 #[cfg(test)]
 mod test {
     use std::collections::HashSet;
-    use std::path::PathBuf;
     use std::sync::Arc;
 
-    use uuid::Uuid;
-
     use super::*;
+    use crate::test_folder::TestFolder;
 
-    /// One that reaches only these private hosts, with the folder of its database, which the test removes.
-    pub(super) fn refresher(allowed: HashSet<(String, u16)>) -> (Refresher, PathBuf) {
-        let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
-        std::fs::create_dir_all(&folder).unwrap();
+    /// One that reaches only these private hosts, with the folder of its database. That comes first, so that it is dropped last.
+    pub(super) fn refresher(allowed: HashSet<(String, u16)>) -> (TestFolder, Refresher) {
+        let folder = TestFolder::new();
         let refresher = Refresher::new(
             Arc::new(Store::open(&folder.join("test.db")).unwrap()),
             Arc::new(Fetcher::new(allowed)),
             Arc::new(Sources::built_in()),
             Arc::default(),
         );
-        (refresher, folder)
+        (folder, refresher)
     }
 }

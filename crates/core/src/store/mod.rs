@@ -336,17 +336,16 @@ fn parse<T: FromStr>(value: ValueRef<'_>) -> FromSqlResult<T> {
 struct TestStore {
     // Before the folder, because Windows removes no open file.
     store: Store,
-    _folder: TestFolder,
+    folder: crate::test_folder::TestFolder,
 }
 
 #[cfg(test)]
 impl TestStore {
     fn new() -> TestStore {
-        let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
-        std::fs::create_dir(&folder).unwrap();
+        let folder = crate::test_folder::TestFolder::new();
         TestStore {
             store: Store::open(&folder.join("test.db")).unwrap(),
-            _folder: TestFolder(folder),
+            folder,
         }
     }
 }
@@ -357,15 +356,5 @@ impl std::ops::Deref for TestStore {
 
     fn deref(&self) -> &Store {
         &self.store
-    }
-}
-
-#[cfg(test)]
-pub(crate) struct TestFolder(pub(crate) std::path::PathBuf);
-
-#[cfg(test)]
-impl Drop for TestFolder {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }

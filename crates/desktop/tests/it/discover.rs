@@ -310,7 +310,7 @@ fn replaces_until_it_is_killed() {
     let Some(folder) = env::var_os(FOLDER) else {
         return;
     };
-    let setup = Setup::open(Folder(folder.into()), || Ok(()));
+    let setup = Setup::open(Folder::of_another(folder), || Ok(()));
     let old = with_a_dead_blog(&setup);
     let id = json!({ "id": old });
     call(

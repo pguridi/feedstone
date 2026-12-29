@@ -589,26 +589,22 @@ fn row_of(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<i64>> {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
-    use std::path::PathBuf;
     use std::sync::mpsc;
     use std::{fs, thread};
 
-    use super::super::{MAX_JOURNAL, NewItem, Saved};
+    use super::super::{MAX_JOURNAL, NewItem, Saved, TestStore};
     use super::*;
     use crate::blocks::{Block, BlockKind, Inline};
     use crate::extract::metadata::Metadata;
 
     struct Library {
-        folder: PathBuf,
-        store: Store,
+        store: TestStore,
         articles: Vec<Uuid>,
     }
 
     impl Library {
         fn new(texts: impl IntoIterator<Item = String>) -> Library {
-            let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
-            fs::create_dir(&folder).unwrap();
-            let store = Store::open(&folder.join("test.db")).unwrap();
+            let store = TestStore::new();
             let link = "https://a.example/feed".parse().unwrap();
             let feed = store.add_feed(&link, "Feed", None).unwrap();
             let items = texts.into_iter().enumerate().map(|(n, text)| NewItem {
@@ -639,17 +635,7 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            Library {
-                folder,
-                store,
-                articles,
-            }
-        }
-    }
-
-    impl Drop for Library {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.folder);
+            Library { store, articles }
         }
     }
 
@@ -704,7 +690,7 @@ mod tests {
             store.conn().execute(sql, [bytes]).unwrap();
         };
         let size = || {
-            fs::metadata(library.folder.join("test.db-wal"))
+            fs::metadata(store.folder.join("test.db-wal"))
                 .unwrap()
                 .len()
         };

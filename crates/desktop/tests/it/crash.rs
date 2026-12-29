@@ -19,7 +19,7 @@ fn saves_until_it_is_killed() {
     let Some(folder) = env::var_os(FOLDER) else {
         return;
     };
-    let setup = Setup::open(Folder(folder.into()), || Ok(()));
+    let setup = Setup::open(Folder::of_another(folder), || Ok(()));
     for feed in 0..100_000 {
         let items: String = (0..50)
             .map(|n| {
@@ -45,7 +45,7 @@ fn count_articles(file: &Path) -> Option<u32> {
 #[test]
 fn a_crash_leaves_only_complete_articles() {
     let folder = Folder::new();
-    // Apart, because the other process deletes its folder when it fails.
+    // Apart from what the app keeps.
     let logs = Folder::new();
     let log = logs.0.join("output.txt");
     let output = File::create(&log).unwrap();

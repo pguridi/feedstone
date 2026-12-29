@@ -103,6 +103,7 @@ mod tests {
 
     use super::*;
     use crate::images::tests::new_item;
+    use crate::test_folder::Folder;
 
     const LONG: Duration = Duration::from_secs(20);
 
@@ -129,9 +130,8 @@ mod tests {
 
     #[test]
     fn comparing_does_not_hold_the_store() {
-        let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
-        std::fs::create_dir(&folder).unwrap();
-        let (store, article, version) = store(&folder.join("test.db"));
+        let folder = Folder::new();
+        let (store, article, version) = store(&folder.0.join("test.db"));
         let store = Arc::new(store);
         let other = store.clone();
         let answer = compare_in(&store, article, [Some(version), None], |old, new| {
@@ -144,8 +144,6 @@ mod tests {
             panic!("{answer:?}");
         };
         assert_eq!(lines.len(), 1);
-        drop(store);
-        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

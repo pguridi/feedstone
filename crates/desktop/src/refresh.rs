@@ -215,7 +215,7 @@ impl Backend {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashSet, path::PathBuf, sync::Mutex};
+    use std::{collections::HashSet, sync::Mutex};
 
     use feedstone_core::{
         fetch::Fetcher,
@@ -225,6 +225,7 @@ mod tests {
 
     use super::*;
     use crate::dialogs::Nobody;
+    use crate::test_folder::Folder;
 
     /// Only the pause is measured, so a refresh may take as long as it likes.
     #[test]
@@ -273,22 +274,21 @@ mod tests {
     /// Refused before anything is sent.
     const REFUSED: &str = "http://127.0.0.1:1/feed";
 
-    /// With one feed, and the folder, which the test removes.
-    fn with_feed(link: &str, fetcher: Fetcher) -> (Arc<Backend>, Uuid, PathBuf) {
-        let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
-        std::fs::create_dir(&folder).unwrap();
-        let store = Arc::new(Store::open(&folder.join("test.db")).unwrap());
+    /// With one feed. The folder comes first, so that it is dropped last.
+    fn with_feed(link: &str, fetcher: Fetcher) -> (Folder, Arc<Backend>, Uuid) {
+        let folder = Folder::new();
+        let store = Arc::new(Store::open(&folder.0.join("test.db")).unwrap());
         let feed = store.add_feed(&link.parse().unwrap(), "", None).unwrap();
         let backend = Backend::new(
             store,
-            &folder,
+            &folder.0,
             Arc::new(fetcher),
             Arc::new(|_| Ok(())),
             Arc::new(Nobody),
             Box::new(|_| ()),
             REFRESH_WAIT,
         );
-        (Arc::new(backend), feed, folder)
+        (folder, Arc::new(backend), feed)
     }
 
     /// Each pause takes no time, but the clock goes on by its length and what the computer slept.
@@ -313,7 +313,7 @@ mod tests {
     /// What joins the parts: the clock, the store and how often the loop looks.
     #[test]
     fn after_sleep_feeds_that_wait_for_the_network_are_due_at_each_look() {
-        let (backend, feed, folder) = with_feed(REFUSED, Fetcher::new(HashSet::new()));
+        let (_folder, backend, feed) = with_feed(REFUSED, Fetcher::new(HashSet::new()));
         let clock = Fake {
             now: Mutex::new(Timestamp::now()),
             sleeps: Mutex::default(),
@@ -348,13 +348,11 @@ mod tests {
         fails(None);
         assert_eq!(wait(0), (false, false, SOON), "none waits any more");
         assert_eq!(wait(0), (true, false, LOOK));
-        drop((backend, store));
-        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// Asks at these times, in milliseconds, and tells which of them ran.
     fn check_clicks(link: &str, fetcher: Fetcher, steps: &[(u64, bool)]) {
-        let (backend, feed, folder) = with_feed(link, fetcher);
+        let (_folder, backend, feed) = with_feed(link, fetcher);
         let store = backend.store.clone();
         let start = Instant::now();
         for &(after, runs) in steps {
@@ -366,8 +364,6 @@ mod tests {
             let error = store.fetch_state(feed).unwrap().last_error;
             assert_eq!(error.is_some(), runs, "{after}");
         }
-        drop((backend, store));
-        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// A script in the UI could call it without pause.

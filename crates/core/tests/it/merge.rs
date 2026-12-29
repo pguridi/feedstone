@@ -5660,7 +5660,7 @@ fn a_wrong_note_never_puts_a_sound_under_a_page() {
 fn a_story_saved_in_an_older_library_gets_a_sound_only_beside_its_own_words() {
     for has_page in [false, true] {
         for is_joined in [false, true] {
-            let t = TestStore::new();
+            let mut t = TestStore::new();
             let (evil, blog) = (t.feed("evil"), t.feed("blog"));
             let id = t.created(hostile(evil));
             if has_page {
@@ -5671,10 +5671,7 @@ fn a_story_saved_in_an_older_library_gets_a_sound_only_beside_its_own_words() {
             }
             t.store.set_saved(id, true).unwrap();
             t.sql().execute_batch(BACK_TO_VERSION_10).unwrap();
-            let t = TestStore {
-                store: t.reopened(),
-                folder: t.folder.clone(),
-            };
+            t.store = t.reopened();
             let expected = if has_page { of_page() } else { of_feed(true) };
             let what = format!("{has_page} {is_joined}");
             for _ in 0..2 {
@@ -6337,7 +6334,7 @@ fn a_page_that_is_outdated_shows_no_picture() {
 
 #[test]
 fn a_library_from_before_014_shows_no_wrong_icon_while_the_backlog_runs() {
-    let t = TestStore::new();
+    let mut t = TestStore::new();
     let (news, evil) = (t.feed("news"), t.feed("evil"));
     let own = t.created(genuine(news));
     let mut alone = hostile(evil);
@@ -6355,10 +6352,7 @@ fn a_library_from_before_014_shows_no_wrong_icon_while_the_backlog_runs() {
     catch_up(&t.store, 100);
     let before: Vec<_> = t.cards();
     t.sql().execute_batch(BACK_TO_VERSION_13).unwrap();
-    let t = TestStore {
-        store: t.reopened(),
-        folder: t.folder.clone(),
-    };
+    t.store = t.reopened();
     for (feed, number) in [(news, 1), (evil, 9), (talk, 9)] {
         t.has_icon(feed, number);
     }

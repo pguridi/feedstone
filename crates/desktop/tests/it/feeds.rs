@@ -216,7 +216,7 @@ fn articles_survive_a_restart() {
 fn only_the_user_can_read_the_data() {
     use std::os::unix::fs::PermissionsExt;
     let parent = Folder::new();
-    let setup = Setup::open(Folder(parent.0.join("new")), || Ok(()));
+    let setup = Setup::open(Folder::of_another(parent.0.join("new")), || Ok(()));
     setup.titles();
     let mode = |at: &std::path::Path| fs::metadata(at).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&setup.folder.0), 0o700);

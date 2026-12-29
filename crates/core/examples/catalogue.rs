@@ -835,13 +835,13 @@ mod tests {
 
     #[test]
     fn only_a_check_that_counts_is_noted() {
-        let file = std::env::temp_dir().join(format!("feedstone-checked-{}", std::process::id()));
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("checked");
         std::fs::write(&file, "2026-12-01\n").unwrap();
         note_day(&file, "2026-12-08", false).unwrap();
         let after_a_bad_day = std::fs::read_to_string(&file).unwrap();
         note_day(&file, "2026-12-15", true).unwrap();
         let after_a_good_day = std::fs::read_to_string(&file).unwrap();
-        std::fs::remove_file(&file).unwrap();
         assert_eq!(after_a_bad_day, "2026-12-01\n");
         assert_eq!(after_a_good_day, "2026-12-15\n");
     }

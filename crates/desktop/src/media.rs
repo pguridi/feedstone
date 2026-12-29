@@ -219,7 +219,10 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
     use super::*;
-    use crate::{Options, UpdateOptions, backend::Backend, dialogs::Nobody, images::hash_of};
+    use crate::{
+        Options, UpdateOptions, backend::Backend, dialogs::Nobody, images::hash_of,
+        test_folder::Folder,
+    };
 
     /// Longer than what an answer without an end has.
     const LENGTH: usize = 1_200_000;
@@ -258,17 +261,11 @@ mod tests {
     }
 
     struct Setup {
-        folder: PathBuf,
         app: App<MockRuntime>,
         server: MockServer,
         feed: Uuid,
         article: Uuid,
-    }
-
-    impl Drop for Setup {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.folder);
-        }
+        folder: Folder,
     }
 
     impl Setup {
@@ -281,20 +278,20 @@ mod tests {
             // A new one, because an earlier one may still be asked by the test before.
             let server = MockServer::builder().start().await;
             let place = ("127.0.0.1".to_owned(), server.address().port());
-            let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
+            let folder = Folder::new();
             let fetcher = Fetcher::new(HashSet::from_iter(reaches_server.then_some(place)));
-            let options = options(folder.clone(), fetcher);
+            let options = options(folder.0.clone(), fetcher);
             let app = crate::build(mock_builder(), options).unwrap();
             let store = &backend(app.handle()).unwrap().store;
             // The app looks for work when it starts. This address is refused, so nothing is asked.
             let address = "http://127.0.0.1:1/a".parse().unwrap();
             let feed = store.add_feed(&address, "A", None).unwrap();
             let mut setup = Setup {
-                folder,
                 app,
                 server,
                 feed,
                 article: Uuid::nil(),
+                folder,
             };
             setup.serve("/episode", in_parts(&SOUND)).await;
             setup.serve("/block", in_parts(&SOUND)).await;
@@ -936,7 +933,7 @@ mod tests {
     #[tokio::test]
     async fn without_a_store_there_is_no_media() {
         let setup = Setup::new().await;
-        let folder = setup.folder.join("file");
+        let folder = setup.folder.0.join("file");
         fs::write(&folder, "").unwrap();
         let options = options(folder, Fetcher::new(HashSet::new()));
         let app = crate::build(mock_builder(), options).unwrap();

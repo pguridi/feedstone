@@ -139,30 +139,30 @@ fn write(path: &Path, text: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_folder::Folder;
 
     /// It would wait for ever, and no other dialog could open.
     #[cfg(unix)]
     #[test]
     fn a_pipe_is_not_read() {
-        let pipe = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
+        let folder = Folder::new();
+        let pipe = folder.0.join("pipe");
         let made = std::process::Command::new("mkfifo").arg(&pipe).status();
         assert!(made.unwrap().success());
         let (send, answer) = std::sync::mpsc::channel();
         let path = pipe.clone();
         std::thread::spawn(move || send.send(read(&path).map_err(|error| error.kind())));
         let answer = answer.recv_timeout(std::time::Duration::from_secs(20));
-        fs::remove_file(&pipe).unwrap();
         assert_eq!(answer, Ok(Err(io::ErrorKind::InvalidInput)));
     }
 
     #[test]
     fn an_export_that_fails_leaves_nothing_behind() {
-        let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
+        let folder = Folder::new();
         // A folder that is not empty cannot be replaced by a file.
-        fs::create_dir_all(folder.join("taken/inside")).unwrap();
-        assert!(write(&folder.join("taken"), "text").is_err());
-        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
-        assert!(write(&folder.join("missing/file"), "text").is_err());
-        fs::remove_dir_all(&folder).unwrap();
+        fs::create_dir_all(folder.0.join("taken/inside")).unwrap();
+        assert!(write(&folder.0.join("taken"), "text").is_err());
+        assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 1);
+        assert!(write(&folder.0.join("missing/file"), "text").is_err());
     }
 }
