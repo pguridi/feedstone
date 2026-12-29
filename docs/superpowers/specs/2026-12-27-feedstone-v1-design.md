@@ -136,7 +136,7 @@ Outside plugins are not loaded in v1. **[call]** The plan for them:
 - Substack's terms ban scraping, so only its feed is used; full-page fetching is off there.
 - OPML import and export, with folders as deep as the file has them, up to 32 levels. This is v1's only sharing feature.
 - **Private feeds** (such as paid podcasts with a token in the URL) are supported. Their URLs are treated as secrets: redacted from logs, never in shareable data, and left out of OPML exports unless the user includes them. Likely tokens are detected, and the user can mark any feed private. **[call]**
-- **First run:** the user picks topics and follows the feeds that the catalogue offers for each, about two for each language that they read. No site is asked before they press Start. "See all feeds" opens Discover.
+- **First run:** the user picks topics and follows the feeds that the catalogue offers for each, about two for each language that they read. No site is asked before they press Start. "See all feeds" opens Discover. The topics stay chosen, and Priority follows them: see section 9.
 - **The catalogue** is a list of checked feeds by topic, in three languages, and part of the app. It changes only with an update. So do the icons of its feeds, which are in the program. A feed can have other addresses there, so that Discover knows it when it is followed through one of them. See `docs/catalogue.md`.
 - **A feed stops** when its site says "gone for good" (410) on 3 different days, or when it failed in any other way on at least 10 different days over at least 30 days. A day counts only when a feed of another site worked. A feed at home never stops by itself. A stopped feed is asked about once a month, and nothing of it is removed until the user does it.
 - A stopped feed comes back by itself when it has an entry that feedstone knows from before. Otherwise nothing is stored until the user chooses "Follow it anyway", because somebody else may have the address now.
@@ -208,10 +208,11 @@ The central rule: **facts about an article and facts about the user live in sepa
 | Group | Tables (indicative) |
 |---|---|
 | About articles | `feed`, `article`, `article_content`, `article_version`, `label`, `summary`, `embedding` |
-| About the user | `subscription`, `folder`, `folder_feed`, `item_state`, `article_content_state`, `article_version_state`, `listening`, `feedback`, `interest`, `setting` |
+| About the user | `subscription`, `folder`, `folder_feed`, `item_state`, `article_content_state`, `article_version_state`, `listening`, `feedback`, `interest`, `daily_pick`, `closed_day`, `setting` |
 | Local only | `raw_page`, `image_cache`, `feed_icon`, `thumbnail`, `picture_request`, `job`, `ai_usage` |
 
 - `article_content` holds the one text that is shown of each source, and `article_version` every other one, whole and compressed. So lists, search and merging read only the shown text, and a word that was removed no longer finds the article. Whether the user read or saved a text is stored for that text, apart from it. **[call]**
+- `interest` has the topics that the user chose, and `subscription.topic` the one that they gave a feed. The topics of a feed from the catalogue are looked up there and not stored. `daily_pick` keeps with each pick why it was made, as a code and the ID of a topic, and the feed whose turn it was. `closed_day` says whether a day may still take picks. No labels of articles are stored yet.
 - `label`, `summary` and `embedding` record the model, prompt version and time. Summaries are keyed by language. Translations will use the same pattern and stay private, because a full translation is a copy of someone's work.
 - Icons and thumbnails are files named after the SHA-256 of what is in them. `article.pictures_of` says whose pictures may stand beside title and site, and is written together with those, so that no picture of one site stands under the name of another. Thumbnails stay for 30 days, and always for saved articles and the 20 newest of each feed. `picture_request` counts requests and bytes for the limits of a day. It has only hosts, because an address may hold a token.
 - **Merging:** items that link to the same page are shown as one article, listing every source. Hacker News items merge into the page they link to.
@@ -234,6 +235,8 @@ While old articles wait to be indexed, a search can answer with empty pages that
 
 ## 9. Labels and ranking
 
+**Topics today.** Without a key, a model or a download, an article has the topics of its feed. They come from the catalogue, which knows a feed only by its address, or from the user, who can give a feed one topic or "None". What the user gave goes first. When the address may have another owner, both end, until the user gives a topic again. The words and tags of an article and the name of its feed never set one. The limit: all articles of a feed count the same.
+
 **Labels.** A fixed topic list ships with the app and drives the feed. The AI must choose topics from it. It may also add free-form tags for detail. Topics are language-independent, so a Japanese post about Rust gets "Rust".
 
 **Publisher tags.** Many feeds and pages already tag their articles. We store those tags as facts about the article, marked as coming from the publisher.
@@ -242,9 +245,16 @@ While old articles wait to be indexed, a search can answer with empty pages that
 - They are outside content: plain text, at most 10 per article and 40 characters each, compared ignoring case and accents. **[call]**
 - In phase 1 they appear in the reader, can be searched, and match keywords marked important. In phase 2 they are also a hint for the embedding and the AI. They never set a topic by themselves. **[call]**
 
-**Embeddings.** A local multilingual model, on by default with a switch to turn it off. It costs no tokens and sends no text anywhere. The model is downloaded once and checked against a pinned hash. It is multilingual MiniLM (384 dimensions), given only the title and excerpt, cut to 128 tokens, in small batches. It is loaded only while there is work.
+**Embeddings.** Not built yet, and only if they measure well: see the plan of phase 2a. A local multilingual model, on by default with a switch to turn it off. It costs no tokens and sends no text anywhere. The model is downloaded once and checked against a pinned hash. It is multilingual MiniLM (384 dimensions), given only the title and excerpt, cut to 128 tokens, in small batches. It is loaded only while there is work.
 
-**Ranking is computed by our code, never by the AI.** Inputs: chosen topics, interests in the user's own words, thumbs up and down, similarity to liked items, feeds and keywords marked important, freshness, and a small boost from Hacker News points. Topics count for more than points.
+**Ranking is computed by our code, never by the AI.** Today it knows important feeds and chosen topics, and has no points or weights:
+- The two sides take turns, half and half while both have articles, and important feeds go first when equal. On each side the place goes to the feed with the fewest today, then to the chosen topic with the fewest, then to articles of the last 24 hours, and then to the feed that was picked longest ago. So a feed that posts more gets no more turns while others have articles.
+- Picked are articles of the last 3 days that were never picked and are not done. When these run out, older ones of important feeds follow, newest first. "Show more" follows the same rule and counts from zero.
+- A topic of the first level includes all below it. A story in several feeds stands for a chosen topic of the feed that is shown, or else of the oldest other followed one that has it. Its date is the earlier one of "published" and "first seen".
+- The reason names the topic that the user chose, or says that the feed is important.
+- Without chosen topics, the newest articles of important feeds are picked, and nobody takes turns.
+
+What follows is for later parts of phase 2. Inputs: chosen topics, interests in the user's own words, thumbs up and down, similarity to liked items, feeds and keywords marked important, freshness, and a small boost from Hacker News points. Topics count for more than points.
 - The user's interest text is embedded locally. With a key, AI may also turn it into topic weights, in a call that contains no article text. **[call]**
 - Each priority item shows a short reason built by our code from the strongest inputs, such as "Matches Rust, async".
 - With no key, topics come from similarity to each topic's description, above a confidence level to be measured in phase 2. With embeddings off too, important feeds and keywords decide. **[call]**
@@ -276,7 +286,13 @@ Modern and minimal, in the spirit of Linear. Light and dark. Everything reachabl
 - **Priority** is a daily set of up to 10 picks. When they are done, you are done. "Show more" adds extra picks on request. Items stay for up to 3 days, opened or not, then move to Everything else.
 - **Everything else** is newest first, with no obligation to clear it. Done items leave both lists and stay findable through search.
 
-The daily set is stored, not recalculated on every refresh. It is picked at the first open of each local day, and fills up to 10 until the first refresh of that day has ended. One without a network does not count. **[call]** In phase 1, before AI ranking, picks come from feeds and keywords marked important.
+The daily set is stored, not recalculated on every refresh. For everybody, a day starts only when Home is seen: not while the window is closed, and not behind Settings, Feeds, Discover or another screen. The set then fills up to 10, until the first refresh of that day has ended. One without a network does not count. **[call]**
+
+With chosen topics, the set may change once a day, when the first refresh after opening Home ends, because the news of the morning would find no place otherwise. What is left from earlier days stays, and so does what was opened, saved or finished. Nothing changes after "Show more", nor when a refresh had ended in the 5 minutes before Home was opened.
+
+Topics can be chosen at any time, one after the other, and each is stored at once. A new one opens the day again, but its free places fill only when the user sees Home again, so that a wrong click costs nothing, and a refresh that ends meanwhile waits for that too. When there is no free place, "Show more" and the next picks follow the topics.
+
+**Your topics** are in Settings: the list in two levels, with the number of the user's feeds for each. A chosen topic without feeds leads to Discover. Topics that at least two followed feeds have are suggested, up to six. Below stands how many feeds have a topic, and a button shows the others on the Feeds screen. Feeds with "None" are not among those: they are counted apart, because the user chose that. The menu of a feed has its topic: "Automatic" with what the catalogue says, "None", or one of the list. The reader shows the topics of the feed beside the tags of the article.
 
 **Folders** hold feeds and other folders. A feed is subscribed once and may stand in several. The tree of folders and feeds stands in the sidebar, under Home, Saved and Search, with its own scrolling, so that Settings is always visible. A window with only icons there has it on the Feeds screen. Discover stands under Search. Choosing a folder or a feed opens its list, newest first and without what is done, in the chosen layout. Esc goes from an article to its list, and from there to Home. "Mark all as done" works on such a list, with Undo. What came into the list on the screen after it was loaded stays. Closed folders stay closed after a restart, and the menu of a folder closes or opens all. A new folder at the top level comes first. While a folder or feed has the focus, E, S and O do nothing; J and K go on to the articles. They also do nothing while an old version of the article, or what changed in it, is on the screen.
 

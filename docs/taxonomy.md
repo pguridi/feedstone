@@ -2,13 +2,13 @@
 
 What an article or a feed can be about, in feedstone. The list ships with the app as `crates/core/src/starter/topics.json`, and a test keeps it equal to the table below.
 
-The catalogue uses it now (`docs/catalogue.md`). In phase 2 it is also the fixed list from which articles get their topics: AI must choose from it, and without a key an article is compared with the definitions. Whatever does not fit is a tag, which is free.
+The catalogue uses it (`docs/catalogue.md`), and the user chooses their topics from it. An article has the topics of its feed: those of the catalogue, or the one that the user gave the feed. Later, AI gives articles topics of their own and must choose from this list too, and a local model, if it measures well, compares them with the definitions. Whatever does not fit is a tag, which is free.
 
 ## Rules of the list
 
 - **Two levels, never more.** A topic below the first level is a topic like any other: an article about Rust gets `rust`, and shows up under Programming because of that.
-- **IDs are English and never change.** Labels will be stored under them. A name or a definition may be improved. A topic that is no longer wanted is left out of new choices, and its ID is not used again for something else.
-- **A new topic needs enough to read.** Add one when several feeds in more than one language would have it as their main topic, or many articles each week. Until then a tag is enough. Several topics of today have only one feed: they are looked at again before the first label is stored, because after that their IDs stay.
+- **IDs are English and never change.** What the user chose is stored under them, and labels will be. A name or a definition may be improved. A topic that is no longer wanted is left out of new choices, and its ID is not used again for something else.
+- **A new topic needs enough to read.** Add one when several feeds in more than one language would have it as their main topic, or many articles each week. Until then a tag is enough. Some have only one feed, or only feeds of the topics below them. They were looked at before the first choice was stored, and all 129 stay. **[call]** The screen that chooses topics says which have no feeds.
 - **Topics know no language and no place.** A post in Portuguese about Go gets `go`. Local news gets `news`, and the country stands in its own field.
 - **A topic is about the subject.** What kind of text it is (a review, an interview, a podcast), how good it is, and which side it takes are not topics.
 
