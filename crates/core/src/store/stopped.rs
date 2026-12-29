@@ -191,57 +191,6 @@ pub(super) fn note_new_owner(
     Ok(())
 }
 
-/// Both as they are stored.
-#[derive(Clone, Debug, Default)]
-pub(super) struct OwnerAndSite {
-    /// When the address of the feed may have got another owner.
-    pub since: Option<String>,
-    pub site: Option<String>,
-}
-
-pub(super) fn owner_and_site(conn: &Connection, feed: Uuid) -> rusqlite::Result<OwnerAndSite> {
-    conn.prepare_cached("SELECT new_owner_at, site FROM feed WHERE id = ?1")?
-        .query_row([Id(feed)], |row| {
-            let (since, site) = (row.get(0)?, row.get(1)?);
-            Ok(OwnerAndSite { since, site })
-        })
-}
-
-/// Puts back the owner and the site from `before`, unless another owner was noted since `after`. A site that came
-/// since then stays. Articles from before count as the feed's own again, and the icon that came meanwhile may be of
-/// somebody else, so it goes. The feed is read whole next time, because it names its picture.
-pub(super) fn take_back_new_owner(
-    tx: &Transaction,
-    feed: Uuid,
-    after: &OwnerAndSite,
-    before: &OwnerAndSite,
-) -> rusqlite::Result<()> {
-    let changed = tx
-        .prepare_cached(
-            "UPDATE feed SET new_owner_at = ?3, site = iif(site IS ?5, ?4, site)
-             WHERE id = ?1 AND new_owner_at IS ?2",
-        )?
-        .execute(params![
-            Id(feed),
-            after.since,
-            before.since,
-            before.site,
-            after.site
-        ])?;
-    if changed > 0 {
-        forget_icon(tx, feed)?;
-        tx.prepare_cached(
-            "DELETE FROM feed_owner WHERE feed_id = ?1 AND since > ifnull(?3, '') AND since <= ?2",
-        )?
-        .execute(params![Id(feed), after.since, before.since])?;
-        tx.prepare_cached(
-            "UPDATE fetch_state SET etag = NULL, last_modified = NULL WHERE feed_id = ?1",
-        )?
-        .execute([Id(feed)])?;
-    }
-    Ok(())
-}
-
 /// Whether the address of a feed may have got another owner after this moment.
 pub(super) fn has_new_owner(
     conn: &Connection,

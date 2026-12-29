@@ -548,12 +548,14 @@ fn a_chain_of_two_replacements_is_undone_in_any_order() {
         let two = t.store.replace_feed(c, &link, "Dead", None).unwrap();
         assert_eq!(two.new, a);
         assert_eq!(t.info(a).title, "My music");
-        assert!(t.owner(a).is_some());
+        let noted = t.owner(a);
+        assert!(noted.is_some());
         let mut done = vec![one, two];
         t.store.undo_one_of(&mut done, first).unwrap();
         t.store.undo_one_of(&mut done, 0).unwrap();
         assert_eq!(t.seen(), before, "{first}");
-        assert_eq!(t.owner(a), None, "{first}");
+        // Nobody was asked whether it still is the same feed.
+        assert_eq!(t.owner(a), noted, "{first}");
     }
 }
 
@@ -674,9 +676,9 @@ impl TestStore {
 
 const EARLIER: &str = "2026-02-01T10:00:00.000000000Z";
 
-/// Nobody was asked whether the feed is still the same.
+/// Nobody was asked whether the feed is still the same, and its new words are here already.
 #[test]
-fn undo_takes_back_the_new_owner_that_the_replacement_noted() {
+fn undo_leaves_the_new_owner_that_the_replacement_noted() {
     for was_there in [false, true] {
         for earlier in [None, Some(EARLIER)] {
             let of = format!("{was_there} {earlier:?}");
@@ -686,9 +688,10 @@ fn undo_takes_back_the_new_owner_that_the_replacement_noted() {
                 t.set_owner(new, at);
             }
             let replaced = t.replace(dead).unwrap();
-            assert!(t.owner(new).as_deref() > earlier, "{of}");
+            let noted = t.owner(new);
+            assert!(noted.as_deref() > earlier, "{of}");
             t.store.undo_replacement(&replaced).unwrap();
-            assert_eq!(t.owner(new).as_deref(), earlier, "{of}");
+            assert_eq!(t.owner(new), noted, "{of}");
         }
     }
 }
@@ -722,7 +725,7 @@ fn undo_leaves_a_new_owner_that_was_noted_since() {
 
 /// The second one notes another only when the feed stopped once more in between.
 #[test]
-fn the_new_owner_goes_with_the_last_of_several_undos() {
+fn several_undos_leave_the_last_new_owner() {
     for stops_again in [false, true] {
         for first in [0, 1] {
             let of = format!("{stops_again} {first}");
@@ -735,21 +738,26 @@ fn the_new_owner_goes_with_the_last_of_several_undos() {
             t.set_owner(new, EARLIER);
             t.stop(new, days_ago(1));
             let one = t.replace(a).unwrap();
+            let noted = t.owner(new);
+            assert!(noted.as_deref() > Some(EARLIER), "{of}");
             if stops_again {
                 t.stop(new, days_ago(0));
             }
             let mut done = vec![one, t.replace(b).unwrap()];
-            t.store.undo_one_of(&mut done, first).unwrap();
-            assert!(t.owner(new).as_deref() > Some(EARLIER), "{of}");
-            t.store.undo_one_of(&mut done, 0).unwrap();
-            assert_eq!(t.owner(new).as_deref(), Some(EARLIER), "{of}");
+            let last = t.owner(new);
+            assert_eq!(last > noted, stops_again, "{of}");
+            for at in [first, 0] {
+                t.store.undo_one_of(&mut done, at).unwrap();
+                assert_eq!(t.owner(new), last, "{of}");
+            }
         }
     }
 }
 
-/// The replacement forgets the old site together with the old owner.
+/// The replacement forgets the old site together with the old owner. A feed that stays followed keeps both of
+/// now, and a removed one gets back what it had.
 #[test]
-fn undo_gives_back_the_site_from_before_the_new_owner() {
+fn undo_gives_back_the_old_site_only_to_a_removed_feed() {
     let old = url("https://old.example/");
     for was_there in [false, true] {
         for stops_again in [false, true] {
@@ -774,24 +782,38 @@ fn undo_gives_back_the_site_from_before_the_new_owner() {
                 t.store.undo_one_of(&mut done, first).unwrap();
                 assert_eq!(t.info(new).site.as_ref(), Some(&named), "{of}");
                 t.store.undo_one_of(&mut done, 0).unwrap();
-                assert_eq!(t.site(new).as_deref(), Some(old.as_str()), "{of}");
+                let expected = if was_there { &named } else { &old };
+                assert_eq!(t.site(new).as_deref(), Some(expected.as_str()), "{of}");
             }
         }
     }
 }
 
-/// The user added the same link again meanwhile, and it names another site now.
+/// The feed names another site by now, whether the replacement named one or not.
 #[test]
 fn undo_leaves_a_site_that_came_later() {
     let site = |name: &str| url(&format!("https://{name}.example/"));
-    let t = TestStore::new();
-    let (dead, link) = (t.dead(), new_link());
-    let new = t.store.add_feed(&link, "New", Some(&site("old"))).unwrap();
-    t.stop(new, days_ago(1));
-    let replaced = t.replace(dead).unwrap();
-    let later = site("later");
-    t.store.add_feed(&link, "New", Some(&later)).unwrap();
-    t.store.undo_replacement(&replaced).unwrap();
-    assert_eq!(t.site(new).as_deref(), Some(later.as_str()));
-    assert_eq!(t.owner(new), None);
+    for named in [Some(site("new")), None] {
+        let t = TestStore::new();
+        let (dead, link) = (t.dead(), new_link());
+        let new = t.store.add_feed(&link, "New", Some(&site("old"))).unwrap();
+        t.stop(new, days_ago(1));
+        let replaced = t.store.replace_feed(dead, &link, "New", named.as_ref());
+        let replaced = replaced.unwrap();
+        assert_eq!(t.info(new).site, named);
+        let noted = t.owner(new);
+        let later = site("later");
+        match named {
+            // The user adds the same link again.
+            Some(_) => {
+                t.store.add_feed(&link, "New", Some(&later)).unwrap();
+            }
+            // A later answer.
+            None => t.store.fill_feed(new, "New", Some(&later)).unwrap(),
+        }
+        t.store.undo_replacement(&replaced).unwrap();
+        assert_eq!(t.site(new).as_deref(), Some(later.as_str()));
+        assert!(noted.is_some());
+        assert_eq!(t.owner(new), noted);
+    }
 }

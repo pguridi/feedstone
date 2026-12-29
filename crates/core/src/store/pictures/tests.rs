@@ -1293,6 +1293,35 @@ fn a_feed_whose_icon_is_forgotten_by_undo_is_read_whole() {
     assert_eq!((state.failures, state.stopped_at), (40, stopped.stopped_at));
 }
 
+/// It worked when it was removed, and stopped only after it had taken a place. Then it takes another one.
+#[test]
+fn undo_of_two_replacements_leaves_no_icon_of_another_owner() {
+    let t = TestStore::new();
+    let site = "https://new.example/";
+    let olds = [t.news(), t.follow("https://third.example/feed", None)];
+    let new = t.follow(NEW, Some(site));
+    let worked = FetchState {
+        etag: Some("1".into()),
+        ..FetchState::default()
+    };
+    t.set_fetch_state(new, &worked).unwrap();
+    t.load_icon(new, 3);
+    t.remove_feed(new).unwrap();
+    let mut done = vec![];
+    for old in olds {
+        t.stop(old, FeedError::Gone);
+        done.push(t.replace(old, site));
+        t.stop(new, FeedError::Gone);
+    }
+    t.load_icon(new, 4);
+    for _ in olds {
+        t.undo_one_of(&mut done, 0).unwrap();
+    }
+    t.restore_feed(new).unwrap();
+    assert_eq!((t.shown_icon(new), t.is_due(new)), (None, true));
+    assert_eq!(t.fetch_state(new).unwrap().etag, None);
+}
+
 /// The user follows the new one already, and it had stopped.
 #[test]
 fn a_followed_feed_that_takes_a_place_gets_its_icon_anew() {
@@ -1306,9 +1335,9 @@ fn a_followed_feed_that_takes_a_place_gets_its_icon_anew() {
     assert_eq!((t.shown_icon(new), t.is_due(new)), (None, true));
     t.load_icon(new, 4);
     t.undo_replacement(&replaced).unwrap();
-    // Nobody was asked whether it still is the same feed.
-    assert_eq!((t.shown_icon(old), t.shown_icon(new)), (Some(1), None));
-    assert!(t.is_due(new));
+    // It stays followed, so it keeps the icon of now. That of before may be of another owner.
+    assert_eq!((t.shown_icon(old), t.shown_icon(new)), (Some(1), Some(4)));
+    assert!(!t.is_due(new));
 }
 
 // The limits of a day
