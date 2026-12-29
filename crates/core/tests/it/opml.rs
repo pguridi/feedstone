@@ -1,8 +1,9 @@
 //! Lists of feeds in and out, with files of other readers and hostile ones.
 
 use std::fmt::Write;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use crate::timing::within;
 use feedstone_core::fetch::{FetchError, Fetcher, Request};
 use feedstone_core::opml::{Import, MAX_FILE, OpmlError, read, write};
 use feedstone_core::store::{NewFeed, Outline};
@@ -69,14 +70,10 @@ fn line(name: &str) -> String {
     format!(r#"<outline text="{name}" xmlUrl="https://{name}.example/feed"/>"#)
 }
 
-/// Alone, each of these takes well under a second. The limit is high because the computer may be busy,
-/// and what it guards against takes much longer.
-fn quickly<T>(run: impl FnOnce() -> T) -> T {
-    let start = Instant::now();
-    let result = run();
-    let took = start.elapsed();
-    assert!(took < Duration::from_secs(10), "{took:?}");
-    result
+/// Each of these takes well under a second, and what the limit guards against takes much longer.
+#[track_caller]
+fn quickly<T>(work: impl FnOnce() -> T) -> T {
+    within(Duration::from_secs(10), work)
 }
 
 // Files of other readers.

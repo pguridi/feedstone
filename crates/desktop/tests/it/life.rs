@@ -392,17 +392,24 @@ impl Hidden {
             is_hidden: true,
             ..options
         };
+        let (ready, is_ready) = mpsc::channel();
         let (app, ended) = run(options, move |app| {
             // As if it had its icon in the menu bar, which the real app makes before this event.
             if has_icon {
                 icon_is_there(app.handle());
             }
-            app.run(on_event);
+            app.run(move |app, event| {
+                let starts = matches!(event, RunEvent::Ready);
+                on_event(app, event);
+                if starts {
+                    let _ = ready.send(());
+                }
+            });
         });
-        let hidden = Hidden { app, ended };
-        // The main thread does this only after the app has started.
-        hidden.on_main_thread(|_| ());
-        hidden
+        // Before the app runs, the mock runtime does a task for the main thread at once, on the thread
+        // that asks. So only this event tells that the app has started.
+        is_ready.recv_timeout(LONG).expect("the app starts");
+        Hidden { app, ended }
     }
 
     fn on_main_thread(&self, act: impl FnOnce(&AppHandle<MockRuntime>) + Send + 'static) {

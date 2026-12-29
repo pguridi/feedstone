@@ -31,4 +31,5 @@ mod special_sources;
 mod stopped;
 mod store;
 mod suggest;
+mod timing;
 mod versions;

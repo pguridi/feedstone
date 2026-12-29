@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use crate::common::{TestStore, days_ago, is_not_found, item, url};
+use crate::timing::within;
 use feedstone_core::opml::{self, MAX_FILE, OpmlError};
 use feedstone_core::search::Query;
 use feedstone_core::store::{
@@ -514,10 +515,8 @@ fn a_large_import_is_quick_and_keeps_its_order() {
         })
         .collect();
     let expected = outlines(&folders.concat());
-    let start = std::time::Instant::now();
-    assert_eq!(t.store.add_outlines(&expected).unwrap().added, 2_100);
-    println!("import: {:?}", start.elapsed());
-    assert!(start.elapsed() < Duration::from_secs(20));
+    let import = || t.store.add_outlines(&expected).unwrap();
+    assert_eq!(within(Duration::from_secs(20), import).added, 2_100);
     assert_eq!(t.export(), expected);
 }
 
