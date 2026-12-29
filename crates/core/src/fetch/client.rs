@@ -310,9 +310,9 @@ impl Fetcher {
 
 /// Leads every name to one server, whatever the scheme or the port, for tests of what only happens at
 /// public addresses. An address that is an IP is refused as ever, and so is `private.example`.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-web"))]
 impl Fetcher {
-    pub(crate) fn leading_to(server: SocketAddr, timeout: Duration) -> Fetcher {
+    pub fn leading_to(server: SocketAddr, timeout: Duration) -> Fetcher {
         struct To(SocketAddr);
         impl Resolve for To {
             fn resolve(&self, name: Name) -> Resolving {

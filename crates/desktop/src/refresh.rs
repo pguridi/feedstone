@@ -34,7 +34,7 @@ pub const REFRESH_WAIT: Duration = Duration::from_secs(10);
 /// The same after one that found no network. Not none: a server that takes connections and hangs up
 /// looks the same, and a script in the UI could call without pause.
 const OFFLINE_REFRESH_WAIT: Duration = Duration::from_secs(2);
-/// How often to delete old images.
+/// How often to delete old images and small copies.
 const CLEAN: SignedDuration = SignedDuration::from_hours(24);
 
 /// Refreshes now, and then for as long as the app runs.
@@ -43,6 +43,10 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
     spawn(async move {
         let mut cleaned: Option<Timestamp> = None;
         let mut waking = Waking::default();
+        // Not after the first refresh, which one dead site can hold up. Feeds from before have no icon yet.
+        if let Ok(backend) = backend(&app) {
+            backend.fetch_pictures();
+        }
         loop {
             // Without a store there is nothing to refresh, and the commands say so.
             if let Ok(backend) = backend(&app) {
@@ -53,7 +57,10 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
                 if cleaned.is_none_or(|at| now.duration_since(at) >= CLEAN) {
                     cleaned = Some(now);
                     // After a failure, the next day is soon enough.
-                    let _ = spawn_blocking(move || backend.clean(now)).await;
+                    let cleaning = backend.clone();
+                    let _ = spawn_blocking(move || cleaning.clean(now)).await;
+                    // Those whose files are gone, and what had to wait for another day.
+                    backend.fetch_pictures();
                 }
             }
             while !waking.wait(&System, || backend(&app)).await {}
@@ -197,6 +204,7 @@ impl Backend {
         // Most looks find nothing that is due, and then the UI has nothing to load.
         if !matches!(refreshed, Ok(false)) {
             self.changed();
+            self.fetch_pictures();
         }
         // Also when nothing was due: a search that finds its index damaged leaves all of it to this.
         self.catch_up();
@@ -273,7 +281,7 @@ mod tests {
         let feed = store.add_feed(&link.parse().unwrap(), "", None).unwrap();
         let backend = Backend::new(
             store,
-            folder.join("images"),
+            &folder,
             Arc::new(fetcher),
             Arc::new(|_| Ok(())),
             Arc::new(Nobody),

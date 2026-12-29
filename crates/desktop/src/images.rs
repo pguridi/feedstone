@@ -2,10 +2,16 @@
 //! number is a position in `ArticleView::images`, and the hash is that of the address there. The
 //! article may have changed since the UI got it, and WebKit shows the old image again for an
 //! address that it already knows.
+//!
+//! Icons and thumbnails are `feedstone-image://localhost/small/<file>`, with the name of the file: it is
+//! made from what is in it, so another picture has another address.
 
 use std::sync::Arc;
 
-use feedstone_core::images::Image;
+use feedstone_core::{
+    images::Image,
+    pictures::{FileKey, file_key, file_name},
+};
 use tauri::{
     Builder, Runtime,
     http::{Method, Request, Response, StatusCode, header},
@@ -40,9 +46,10 @@ async fn respond(
     request: &Request<Vec<u8>>,
 ) -> Response<Vec<u8>> {
     let image = match (backend, requested(window, request)) {
-        (Some(backend), Some((article, number, hash))) => {
+        (Some(backend), Some(Asked::OfArticle(article, number, hash))) => {
             backend.image(article, number, hash).await
         }
+        (Some(backend), Some(Asked::Small(file))) => backend.small_copy(file).await,
         _ => None,
     };
     let answer = Response::builder()
@@ -59,18 +66,31 @@ async fn respond(
     answer.expect("every header is valid")
 }
 
-/// The article, number and hash a request asks for. There is one way to write each address.
-fn requested(window: &str, request: &Request<Vec<u8>>) -> Option<(Uuid, usize, u32)> {
+/// What a request asks for.
+enum Asked {
+    /// By article, number and hash.
+    OfArticle(Uuid, usize, u32),
+    Small(FileKey),
+}
+
+/// There is one way to write each address.
+fn requested(window: &str, request: &Request<Vec<u8>>) -> Option<Asked> {
     let uri = request.uri();
     if window != MAIN || request.method() != Method::GET {
         return None;
     }
-    let mut parts = uri.path().strip_prefix('/')?.split('/');
+    let path = uri.path().strip_prefix('/')?;
+    if let Some(name) = path.strip_prefix("small/") {
+        let file = file_key(name)?;
+        let only = format!("feedstone-image://localhost/small/{}", file_name(file));
+        return (uri.to_string() == only).then_some(Asked::Small(file));
+    }
+    let mut parts = path.split('/');
     let article: Uuid = parts.next()?.parse().ok()?;
     let number: usize = parts.next()?.parse().ok()?;
     let hash = u32::from_str_radix(parts.next()?, 16).ok()?;
     let only = format!("feedstone-image://localhost/{article}/{number}/{hash:08x}");
-    (uri.to_string() == only).then_some((article, number, hash))
+    (uri.to_string() == only).then_some(Asked::OfArticle(article, number, hash))
 }
 
 /// FNV-1a, as in `ui/src/reader/blocks/address.ts`. It only tells images of one article apart, so
@@ -83,7 +103,7 @@ pub fn hash_of(address: &str) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashSet, fs, path::PathBuf};
+    use std::{collections::HashSet, fs, path::PathBuf, time::Duration};
 
     use feedstone_core::{
         blocks::{Block, BlockKind},
@@ -92,6 +112,7 @@ mod tests {
         store::{NewItem, Saved, Store},
     };
     use jiff::{SignedDuration, Timestamp};
+    use sha2::{Digest, Sha256};
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
     use super::*;
@@ -161,7 +182,7 @@ mod tests {
             Setup {
                 backend: Backend::new(
                     store,
-                    folder.join("images"),
+                    &folder,
                     fetcher,
                     Arc::new(|_: &url::Url| Ok(())),
                     Arc::new(crate::dialogs::Nobody),
@@ -178,6 +199,15 @@ mod tests {
         fn image(&self, number: usize, name: &str) -> String {
             let hash = hash_of(&format!("{}{name}", self.server.uri()));
             at(&format!("{}/{number}/{hash:08x}", self.article))
+        }
+
+        /// Puts a file where the small copies are, and gives its address.
+        fn small(&self, bytes: &[u8]) -> String {
+            let name = file_name(Sha256::digest(bytes).into());
+            let folder = self.folder.join("pictures");
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join(&name), bytes).unwrap();
+            at(&format!("small/{name}"))
         }
 
         async fn answer(&self, window: &str, method: Method, uri: &str) -> Response<Vec<u8>> {
@@ -304,6 +334,70 @@ mod tests {
             ("main", Method::HEAD),
         ] {
             let response = setup.answer(window, method, &uri).await;
+            assert_empty_404(&response, window);
+        }
+        assert_eq!(setup.requests().await, 0);
+    }
+
+    #[tokio::test]
+    async fn a_small_copy_is_served_by_its_name() {
+        let setup = Setup::new().await;
+        let uri = setup.small(PNG);
+        // As a list that is drawn while a refresh writes: nothing here waits for the store.
+        let busy = setup.backend.store.hold();
+        let get = setup.answer("main", Method::GET, &uri);
+        let response = tokio::time::timeout(Duration::from_secs(20), get).await;
+        drop(busy);
+        let response = response.expect("it needs no store");
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()["content-type"], "image/png");
+        assert_eq!(response.body(), PNG);
+        assert_harmless(&response);
+        assert_eq!(setup.requests().await, 0);
+    }
+
+    #[tokio::test]
+    async fn every_other_name_gives_an_empty_404_and_asks_nobody() {
+        let setup = Setup::new().await;
+        let good = setup.small(PNG);
+        let name = good.rsplit('/').next().unwrap();
+        let page = setup.small(b"<script>alert(1)</script>");
+        // Damaged since it was written.
+        let damaged = setup.small(&[PNG, b"x"].concat());
+        let folder = setup.folder.join("pictures");
+        fs::write(folder.join(damaged.rsplit('/').next().unwrap()), PNG).unwrap();
+        fs::write(folder.join("other.png"), PNG).unwrap();
+        for uri in [
+            page,
+            damaged,
+            at(&format!("small/{}", "0".repeat(64))),
+            at(&format!("small/{}", &name[1..])),
+            at(&format!("small/{name}0")),
+            at(&format!("small/{}", name.to_uppercase())),
+            at(&format!("Small/{name}")),
+            at(&format!("small/{name}/")),
+            at(&format!("small//{name}")),
+            at(&format!("small/{name}?x")),
+            at(&format!("small/{name}/0/00000000")),
+            at(&format!("small/../small/{name}")),
+            at(&format!("small/..%2Fpictures%2F{name}")),
+            at("small/../test.db"),
+            at("small/other.png"),
+            at("small/"),
+            at("small"),
+            at(name),
+            format!("feedstone-image://evil.example/small/{name}"),
+            format!("feedstone-image://localhost:80/small/{name}"),
+        ] {
+            let response = setup.answer("main", Method::GET, &uri).await;
+            assert_empty_404(&response, &uri);
+        }
+        for (window, method) in [
+            ("other", Method::GET),
+            ("main", Method::POST),
+            ("main", Method::HEAD),
+        ] {
+            let response = setup.answer(window, method, &good).await;
             assert_empty_404(&response, window);
         }
         assert_eq!(setup.requests().await, 0);

@@ -1090,13 +1090,15 @@ async fn offline_nothing_counts_as_a_failure() {
 }
 
 #[tokio::test]
-async fn a_dead_site_counts_as_soon_as_another_one_answers() {
+async fn a_dead_site_counts_when_others_answer_before_and_after() {
     let app = App::new().await;
     let dead = app.follow("dead.example");
     let alive = app.follow("alive.example");
     app.web
         .put("dead.example/", Reply::body("").how(How::HangUp));
     app.web.put("alive.example/favicon.ico", logo(1));
+    // The refresh before.
+    app.pace.heard_from_outside();
     app.work().await;
     assert!(app.icon(alive).is_some());
     assert!(!app.is_due(dead, DAY - SignedDuration::from_mins(1)));
@@ -1117,28 +1119,83 @@ async fn a_dead_site_that_is_alone_counts_the_second_time() {
     assert!(!app.is_due(dead, SignedDuration::from_hours(1)));
 }
 
+/// As after sleep: the sites that were asked just before must not wait a day for their next chance.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_network_that_comes_back_in_the_middle_costs_no_site_its_icon() {
+    let app = App::new().await;
+    app.follow_dead("early", 3);
+    app.follow("late.example");
+    // Each byte takes a second, so it answers after the others had none.
+    let late = Reply::body("abc").how(How::Drip);
+    app.web.put("late.example/", late);
+    app.work().await;
+    assert_eq!(app.web.count("early"), 3);
+    assert_eq!(
+        app.store.icon_jobs(app.now()).unwrap().len(),
+        3,
+        "still due"
+    );
+}
+
+/// As when the refresh after sleep finds the network while the run from before still waits for somebody.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_after_the_network_came_back_asks_the_silent_ones_again() {
+    let app = App::new().await;
+    app.follow_dead("early", 3);
+    app.follow("late.example");
+    // It keeps the run busy for some seconds.
+    let late = Reply::body("abc").how(How::Drip);
+    app.web.put("late.example/", late);
+    let back = async {
+        while app.web.count("early") < 3 || app.web.count("late") < 1 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // Until the run knows that they are silent.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        for n in 0..3 {
+            app.web.put(&format!("early{n}.example/"), Reply::body(""));
+            let icon = format!("early{n}.example/favicon.ico");
+            app.web.put(&icon, logo(n));
+        }
+        app.pace.heard_from_outside();
+        app.work().await;
+    };
+    tokio::join!(app.work(), back);
+    let feeds = app.store.feed_infos().unwrap();
+    let icons = feeds.iter().filter(|feed| feed.icon.is_some());
+    assert_eq!(icons.count(), 3);
+}
+
 #[test]
 fn whose_fault_a_silence_is() {
     let at = |seconds: i64| Timestamp::from_second(1_800_000_000 + seconds).unwrap();
-    let silent = |start, end| Unreached {
+    let silent = |start, end, known| Unreached {
         host: Host::of(&url("http://a.example/")),
         start: at(start),
         end: at(end),
+        known,
     };
-    let usual = silent(100, 130);
-    for (last_answer, expected) in [
-        (None, Fault::Ours),
-        (Some(at(39)), Fault::Ours),
-        (Some(at(40)), Fault::Unclear),
-        (Some(at(99)), Fault::Unclear),
-        (Some(at(100)), Fault::Host),
-        (Some(at(500)), Fault::Host),
+    for (known, last_answer, expected) in [
+        (None, None, Fault::Ours),
+        (Some(39), Some(39), Fault::Ours),
+        (Some(40), Some(40), Fault::Unclear),
+        (Some(99), Some(99), Fault::Unclear),
+        // Somebody answered meanwhile, or both before and afterwards.
+        (Some(100), Some(100), Fault::Host),
+        (Some(120), Some(500), Fault::Host),
+        (Some(40), Some(131), Fault::Host),
+        // Only afterwards.
+        (None, Some(131), Fault::Ours),
+        (Some(39), Some(131), Fault::Ours),
     ] {
-        assert_eq!(usual.fault(last_answer), expected, "{last_answer:?}");
+        let fault = silent(100, 130, known.map(at)).fault(last_answer.map(at));
+        assert_eq!(fault, expected, "{known:?} {last_answer:?}");
     }
     // The computer slept meanwhile, or its clock was set back.
-    assert_eq!(silent(100, 3_700).fault(Some(at(3_701))), Fault::Ours);
-    assert_eq!(silent(100, 50).fault(Some(at(120))), Fault::Ours);
+    let known = Some(at(120));
+    let after_sleep = silent(100, 3_700, known).fault(Some(at(3_701)));
+    assert_eq!(after_sleep, Fault::Ours);
+    assert_eq!(silent(100, 50, known).fault(known), Fault::Ours);
 }
 
 /// Otherwise the same would be loaded after each refresh, and never kept.

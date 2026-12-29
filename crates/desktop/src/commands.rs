@@ -142,6 +142,7 @@ pub fn save_settings<R: Runtime>(app: AppHandle<R>, settings: Settings) -> Answe
     }
     if settings.list_pictures != before.list_pictures {
         backend.pictures_changed();
+        backend.fetch_pictures();
     }
     crate::apply(&app, &settings);
     Ok(settings)

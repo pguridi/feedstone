@@ -332,6 +332,8 @@ struct Unreached {
     host: Host,
     start: Timestamp,
     end: Timestamp,
+    /// When anybody outside had answered, as far as was known at the end.
+    known: Option<Timestamp>,
 }
 
 /// Why a host did not answer.
@@ -345,16 +347,20 @@ enum Fault {
 }
 
 impl Unreached {
-    /// `last_answer` is when anybody outside answered.
+    /// `last_answer` is when anybody outside answered. One that came only afterwards says nothing: the network
+    /// may be back just now.
     fn fault(&self, last_answer: Option<Timestamp>) -> Fault {
         let took = self.end.duration_since(self.start);
         if took.is_negative() || took > SLEPT {
             return Fault::Ours;
         }
-        match last_answer.map(|at| at.duration_since(self.start)) {
-            Some(since) if !since.is_negative() => Fault::Host,
-            Some(since) if since >= -WITNESS => Fault::Unclear,
-            _ => Fault::Ours,
+        let since_start = |at: Timestamp| at.duration_since(self.start);
+        if self.known.is_none_or(|at| since_start(at) < -WITNESS) {
+            return Fault::Ours;
+        }
+        match last_answer {
+            Some(at) if !since_start(at).is_negative() => Fault::Host,
+            _ => Fault::Unclear,
         }
     }
 }
@@ -416,6 +422,10 @@ impl<'a> Run<'a> {
         let thumbnails = thumbnails.into_iter().map(Job::Thumbnail);
         self.do_all(thumbnails, teller).await?;
         let is_called = self.pictures.calls().is_called;
+        if is_called && self.was_offline() {
+            // This run would not ask them again. The next one starts at once, because of the call.
+            return Ok(false);
+        }
         // Somebody answered since then, so the other icons have their turn.
         let is_back = was_silent && !self.is_silent(true);
         let asked = self.room.asked();
@@ -512,10 +522,22 @@ impl<'a> Run<'a> {
     /// Whether so many hosts are silent that this computer may be offline. Icons and thumbnails each find that
     /// out, so that dead sites do not end the thumbnails.
     fn is_silent(&self, is_icon: bool) -> bool {
-        let unreached = self.unreached.iter();
-        let unreached = unreached.filter(|(job, _)| job.is_icon() == is_icon);
+        // Whoever answered since then shows that there is a network now, whatever it says about the others.
+        let last_answer = self.pictures.tools.pace.last_answer();
+        let unreached = self.unreached.iter().filter(|(job, unreached)| {
+            job.is_icon() == is_icon && last_answer.is_none_or(|at| at < unreached.start)
+        });
         let hosts = unreached.map(|(_, unreached)| &unreached.host);
         hosts.collect::<HashSet<_>>().len() >= SILENT
+    }
+
+    /// Whether somebody was asked while this computer was offline, and the network came back afterwards.
+    fn was_offline(&self) -> bool {
+        let last_answer = self.pictures.tools.pace.last_answer();
+        self.unreached.iter().any(|(_, unreached)| {
+            unreached.fault(last_answer) == Fault::Ours
+                && last_answer.is_some_and(|at| at > unreached.end)
+        })
     }
 
     /// Moves a job to the front that may show that there is a network: the last one whose host and feed are not
@@ -1007,6 +1029,7 @@ impl Asker {
                 host: host.clone(),
                 start,
                 end: Timestamp::now(),
+                known: pace.last_answer(),
             })),
             Err(_) => Err(Miss::Nothing),
         };
