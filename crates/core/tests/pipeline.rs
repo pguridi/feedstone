@@ -945,6 +945,32 @@ async fn a_moved_post_with_the_same_title_is_kept() {
     }
 }
 
+/// A link to another site may lead anywhere, also to a login on a third one.
+#[tokio::test]
+async fn a_login_elsewhere_is_not_the_page_that_a_saved_excerpt_waits_for() {
+    let mut site = Site::new().await;
+    let (news, login) = (MockServer::start().await, MockServer::start().await);
+    site.fetcher = allowing(&[&site.server, &news, &login]);
+    let link = format!("{}/post", news.uri());
+    let entry = item("one", "Light", EXCERPT).replace("/post", &link);
+    site.serve("/feed", feed_response(&rss(&entry))).await;
+    site.subscribe("/feed").await.unwrap();
+    let article = site.only_article();
+    let before = site.text(article);
+    site.store.set_saved(article, true).unwrap();
+    serve(&news, "/post", redirect(&format!("{}/in", login.uri()))).await;
+    serve(&login, "/in", html(page("login"))).await;
+    assert_error!(
+        site.load(article).await.unwrap_err(),
+        PipelineError::OtherPage
+    );
+    assert_eq!(site.text(article), before);
+    news.reset().await;
+    serve(&news, "/post", html(page("spiral"))).await;
+    site.load(article).await.unwrap();
+    assert!(site.text(article).contains("spiral"));
+}
+
 /// The feed and its posts redirect from the old address to the new one.
 #[tokio::test]
 async fn a_site_that_moved_keeps_its_pages() {

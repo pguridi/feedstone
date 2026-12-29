@@ -430,6 +430,39 @@ fn a_new_owner_is_remembered_when_two_feeds_become_one() {
     assert_eq!(t.owner(new), at);
 }
 
+/// Also each earlier one, so that the text of a buyer does not become one of the feed's own.
+#[test]
+fn every_owner_is_remembered_when_two_feeds_become_one() {
+    let t = TestStore::new();
+    let (old, new) = both(&t);
+    let save = |feed: Uuid, text: &str| {
+        t.store
+            .save_item(NewItem {
+                text: text.into(),
+                blocks: paragraph(text.into()),
+                ..item(feed, "one")
+            })
+            .unwrap()
+    };
+    let get_new_owner = || {
+        change(&t, old, |state| state.stopped_at = Some(Timestamp::now()));
+        add(&t, "http://a.example/feed");
+    };
+    let Saved::Created(id) = save(old, "One lamp.") else {
+        panic!("not created");
+    };
+    t.store.set_saved(id, true).unwrap();
+    get_new_owner();
+    save(old, "A lie.");
+    get_new_owner();
+    settle(&t, old, "https://a.example/feed");
+    assert_eq!(followed(&t), [new]);
+    t.store.set_saved(id, false).unwrap();
+    let article = t.store.article(id).unwrap().unwrap();
+    assert_eq!(plain_text(&article.blocks), "One lamp.");
+    assert_eq!(article.history.count, 0);
+}
+
 /// The other article was only read, so nobody saved this text.
 #[test]
 fn a_text_that_stands_for_one_that_was_not_saved_has_no_mark() {

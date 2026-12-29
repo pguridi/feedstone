@@ -951,6 +951,13 @@ fn a_new_title_of_another_site_does_not_name_the_page() {
 
 // The page of an article that only one feed has
 
+fn with_title(title: &str) -> Metadata {
+    Metadata {
+        title: sourced(title.into(), Origin::Meta),
+        ..Metadata::default()
+    }
+}
+
 /// What a page says about itself.
 fn of_the_newspaper() -> Metadata {
     Metadata {
@@ -2167,7 +2174,13 @@ fn states_of_all_members_become_those_of_the_story() {
         // They are apart until their pages are loaded.
         let short = |n: usize| format!("https://short.example/{n}");
         let ids: Vec<_> = (0..3)
-            .map(|n| t.created(entry(feeds[n], "a.example", &short(n))))
+            .map(|n| {
+                let item = entry(feeds[n], "a.example", &short(n));
+                t.created(NewItem {
+                    metadata: with_title(&format!("The story, part {n}")),
+                    ..item
+                })
+            })
             .collect();
         t.store.mark_read(ids[0]).unwrap();
         t.store.set_saved(ids[1], true).unwrap();
@@ -2179,7 +2192,8 @@ fn states_of_all_members_become_those_of_the_story() {
         };
         let first_read = read_at();
         for &n in &order {
-            t.load(ids[n], STORY, "The page");
+            let title = with_title(&format!("The story, part {n}"));
+            t.load_with(ids[n], STORY, "The page", title);
         }
         let card = t.only_card();
         assert_eq!(card.id, ids[0]);
@@ -2690,13 +2704,18 @@ fn a_page_load_brings_the_states_only_of_an_entry_that_was_never_edited() {
             let (news, evil) = (t.feed("news"), t.feed("evil"));
             let save_news = || t.created(entry(news, "news.example", STORY));
             let early = story_is_first.then(save_news);
-            let id = t.created(moving(evil, &links[0]));
+            // Only an excerpt gets a page from another site than its own link once it is saved.
+            let moving = |link: &str| NewItem {
+                is_excerpt: true,
+                ..moving(evil, link)
+            };
+            let id = t.created(moving(&links[0]));
             finish(&t, id);
             t.store.set_saved(id, true).unwrap();
             for link in &links[1..] {
-                t.store.save_item(moving(evil, link)).unwrap();
+                t.store.save_item(moving(link)).unwrap();
             }
-            t.load(id, STORY, "The page");
+            t.load_with(id, STORY, "The page", with_title("False title"));
             let story = early.unwrap_or_else(save_news);
             let card = t.only_card();
             assert_eq!((card.done, card.read), (brings, brings), "{links:?}");
@@ -4696,7 +4715,10 @@ fn the_text_of_the_lead_stays_when_two_saved_stories_join() {
         let t = TestStore::new();
         let ids = ["evil", "talk"].map(|name| {
             let link = format!("https://{name}.example/r");
-            t.created(edition(t.feed(name), "False title", Some(&link), 0))
+            t.created(NewItem {
+                is_excerpt: true,
+                ..edition(t.feed(name), "False title", Some(&link), 0)
+            })
         });
         if is_clock_set_back {
             let sql =
@@ -4706,7 +4728,12 @@ fn the_text_of_the_lead_stays_when_two_saved_stories_join() {
         let texts = ["first", "second"].map(|name| format!("{} The {name} one.", whole_story()));
         for (id, text) in ids.iter().zip(&texts) {
             t.store.set_saved(*id, true).unwrap();
-            t.load_with(*id, STORY, text, of_the_newspaper());
+            // The title tells that it is the page of the excerpt.
+            let page = Metadata {
+                title: sourced("False title".into(), Origin::Meta),
+                ..of_the_newspaper()
+            };
+            t.load_with(*id, STORY, text, page);
         }
         let lead = usize::from(is_clock_set_back);
         assert_eq!(only_saved(&t, "joined"), ids[lead]);
