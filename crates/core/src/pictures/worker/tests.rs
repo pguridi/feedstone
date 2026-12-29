@@ -4,7 +4,7 @@ use std::io::Cursor;
 use std::pin::pin;
 use std::task::{Context, Waker};
 
-use image::{Rgb, RgbImage};
+use image::{Rgb, RgbImage, Rgba, RgbaImage};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -30,7 +30,19 @@ fn hash_of(bytes: &[u8]) -> FileKey {
 /// Another one for each number.
 fn drawing(width: u32, height: u32, number: u32) -> Vec<u8> {
     let [_, red, green, blue] = (number * 7 + 1).to_be_bytes();
-    let picture = RgbImage::from_pixel(width, height, Rgb([red, green, blue]));
+    filled(width, height, [red, green, blue])
+}
+
+fn filled(width: u32, height: u32, color: [u8; 3]) -> Vec<u8> {
+    let [red, green, blue] = color;
+    png(&RgbaImage::from_pixel(
+        width,
+        height,
+        Rgba([red, green, blue, 255]),
+    ))
+}
+
+fn png(picture: &RgbaImage) -> Vec<u8> {
     let mut bytes = vec![];
     let to = &mut Cursor::new(&mut bytes);
     picture.write_to(to, image::ImageFormat::Png).unwrap();
@@ -393,6 +405,35 @@ impl App {
         feed
     }
 
+    /// The home page of `news.example` names two icons, of which the first gives this.
+    fn serve_two_icons(&self, first: Reply) {
+        let links =
+            "<link rel=icon href=/a.png sizes=64x64><link rel=icon href=/b.png sizes=32x32>";
+        self.web.put("news.example/", Reply::page(links));
+        self.web.put("news.example/a.png", first);
+        self.web.put("news.example/b.png", logo(1));
+    }
+
+    /// The feed names this picture as its own.
+    fn offer(&self, feed: Uuid, picture: &str) {
+        let picture = url(&format!("http://{picture}"));
+        self.store
+            .set_offered_picture(feed, Some(&picture))
+            .unwrap();
+    }
+
+    /// The feed has this file as its icon, as an older version stored it.
+    fn had_icon(&self, feed: Uuid, bytes: &[u8]) {
+        let file = hash_of(bytes);
+        fs::create_dir_all(&self.pictures.tools.folder).unwrap();
+        write(&self.pictures.tools.path(file), bytes).unwrap();
+        let jobs = self.store.icon_jobs(self.now()).unwrap();
+        let job = jobs.iter().find(|job| job.feed == feed).unwrap();
+        let address = url("http://old.example/icon.png");
+        let made = Outcome::Made { address, file };
+        self.store.save_icon(job, &made, self.now()).unwrap();
+    }
+
     /// An entry on the site of the feed. Later ones are newer.
     fn article(&self, feed: Uuid, link: &str, picture: Option<&str>) -> Uuid {
         let item = NewItem {
@@ -564,8 +605,7 @@ async fn a_site_that_shows_no_page_still_gives_the_icon_at_the_usual_address() {
 async fn for_an_icon_at_most_five_are_asked() {
     let app = App::new().await;
     let feed = app.follow("news.example");
-    let offered = url("http://cdn.example/feed.png");
-    app.store.set_offered_picture(feed, Some(&offered)).unwrap();
+    app.offer(feed, "cdn.example/feed.png");
     app.web.put("cdn.example/feed.png", logo(2));
     let head = "<link rel=icon href=/a.png><link rel=icon href=/b.png>";
     app.web.put("news.example/", Reply::page(head));
@@ -581,8 +621,7 @@ async fn a_wide_picture_of_a_feed_is_no_icon() {
     for (width, is_icon) in [(80, true), (81, false)] {
         let app = App::new().await;
         let feed = app.follow("news.example");
-        let offered = url("http://news.example/feed.png");
-        app.store.set_offered_picture(feed, Some(&offered)).unwrap();
+        app.offer(feed, "news.example/feed.png");
         let picture = Reply::body(drawing(width, 60, 1));
         app.web.put("news.example/feed.png", picture);
         app.work().await;
@@ -596,8 +635,7 @@ async fn a_service_is_asked_only_for_the_picture_that_the_feed_names() {
     let app = App::new().await;
     let feed = app.follow("ana.substack.com");
     let other = app.follow("bob.substack.com");
-    let offered = url("http://cdn.example/ana.png");
-    app.store.set_offered_picture(feed, Some(&offered)).unwrap();
+    app.offer(feed, "cdn.example/ana.png");
     app.web.put("cdn.example/ana.png", logo(1));
     app.work().await;
     assert_eq!(app.web.asked(), ["cdn.example/ana.png"]);
@@ -1443,8 +1481,13 @@ async fn a_host_that_fails_has_one_place_until_it_answers() {
     let room = Run::new(&app.pictures).unwrap().room;
     let host = Host::of(&url("http://cdn.example/"));
     let [bad, good] = [(); 2].map(|()| Uuid::now_v7());
-    for (is_broken, expected) in [(false, 2), (true, 1), (false, 2)] {
-        room.heard(&host, bad, is_broken);
+    for (heard, expected) in [
+        (Heard::Answer, 2),
+        (Heard::Broken, 1),
+        (Heard::Answer, 2),
+        (Heard::BrokenFile, 1),
+    ] {
+        room.heard(&host, bad, heard);
         let places: Vec<_> = (0..3)
             .map_while(|_| room.place(&host, good, false).ok())
             .collect();
@@ -1547,22 +1590,149 @@ async fn the_extra_tries_are_first_for_those_who_did_not_fail_before() {
     assert!(app.thumbnail(article).is_some());
 }
 
+/// A site with two icons, of which the first gives this. Gives the feed too.
+async fn two_icons(first: Reply) -> (App, Uuid) {
+    let app = App::new().await;
+    let feed = app.follow("news.example");
+    app.serve_two_icons(first);
+    app.work().await;
+    (app, feed)
+}
+
 /// The site itself is there, and only this link is broken.
 #[tokio::test]
 async fn an_icon_that_leads_home_does_not_keep_the_next_one_away() {
     for home in ["http://private.example/", "http://192.168.1.1/"] {
-        let app = App::new().await;
-        let feed = app.follow("news.example");
-        let links =
-            "<link rel=icon href=/a.png sizes=64x64><link rel=icon href=/b.png sizes=32x32>";
-        app.web.put("news.example/", Reply::page(links));
-        app.web.put("news.example/a.png", Reply::to(home));
-        app.web.put("news.example/b.png", logo(1));
-        app.work().await;
+        let (app, feed) = two_icons(Reply::to(home)).await;
         assert_eq!(
             app.web.asked()[1..],
             ["news.example/a.png", "news.example/b.png"]
         );
+        assert_eq!(app.icon(feed), Some(icon_file(1)));
+    }
+}
+
+/// The site answers, and only this file is broken. Other failures may mean that it has too much to do.
+#[tokio::test]
+async fn a_broken_icon_does_not_keep_the_next_one_away() {
+    for status in [500, 502, 503, 504, 429] {
+        let (app, feed) = two_icons(Reply::status(status)).await;
+        let icon = (status == 500).then(|| icon_file(1));
+        assert_eq!(app.icon(feed), icon, "{status}");
+    }
+}
+
+/// The broken one counts for the host, and it must not be closed before one feed got to the good one.
+#[tokio::test]
+async fn many_feeds_of_one_site_get_past_its_broken_icon() {
+    let app = App::new().await;
+    let feeds: Vec<_> = (0..12)
+        .map(|n| {
+            let feed = url(&format!("http://news.example/feed{n}"));
+            let site = url("http://news.example/");
+            app.store.add_feed(&feed, "A", Some(&site)).unwrap()
+        })
+        .collect();
+    app.serve_two_icons(Reply::status(500));
+    app.work().await;
+    let with_icon = feeds.iter().filter(|feed| app.icon(**feed).is_some());
+    assert_eq!(with_icon.count(), 12);
+}
+
+#[tokio::test]
+async fn a_home_page_that_breaks_closes_its_host_for_the_feed() {
+    let app = App::new().await;
+    let feed = app.follow("news.example");
+    app.web.put("news.example/", Reply::status(500));
+    app.offer(feed, "news.example/cover.png");
+    app.work().await;
+    assert_eq!(app.web.asked(), ["news.example/"]);
+}
+
+/// As podcasts do.
+#[tokio::test]
+async fn a_shared_host_whose_icons_are_broken_is_asked_by_three_of_forty_feeds() {
+    let app = App::new().await;
+    for n in 0..40 {
+        let feed = app.follow(&format!("site{n}.example"));
+        let picture = format!("cdn.example/{n}.png");
+        app.web.put(&picture, Reply::status(500));
+        app.offer(feed, &picture);
+    }
+    app.work().await;
+    assert_eq!(app.web.count("cdn.example/"), 3);
+}
+
+/// Stored before such an icon was refused.
+#[tokio::test]
+async fn an_old_icon_that_shows_nothing_goes_when_there_is_no_other() {
+    for status in [404, 500] {
+        let app = App::new().await;
+        let feed = app.follow("news.example");
+        app.had_icon(feed, &filled(64, 64, [255; 3]));
+        app.web.put("news.example/", Reply::status(status));
+        app.wait(DAY * 30);
+        app.work().await;
+        assert_eq!(app.icon(feed), None, "{status}");
+        // It waits as after any other failure.
+        assert!(!app.is_due(feed, DAY / 2));
+        assert!(app.is_due(feed, DAY));
+    }
+}
+
+/// In its square copy the line is an even smaller part.
+#[tokio::test]
+async fn a_wide_icon_with_a_thin_line_stays_while_its_site_is_down() {
+    let app = App::new().await;
+    let feed = app.follow("news.example");
+    let mut wide = RgbaImage::new(64, 16);
+    for x in 0..5 {
+        wide.put_pixel(x, 5, Rgba([0, 0, 0, 255]));
+    }
+    app.web
+        .put("news.example/apple-touch-icon.png", Reply::body(png(&wide)));
+    app.work().await;
+    let icon = app.icon(feed);
+    assert!(icon.is_some());
+    app.web.put("news.example/", Reply::status(500));
+    app.wait(DAY * 30);
+    app.work().await;
+    assert_eq!(app.icon(feed), icon);
+}
+
+/// The feed named the logo of Medium, which does not count any more, and nobody else may be asked.
+#[tokio::test]
+async fn an_old_icon_goes_when_the_feed_names_none_and_no_page_may_be_asked() {
+    let app = App::new().await;
+    let feed = app.follow("medium.com");
+    app.offer(feed, "cdn.example/logo.png");
+    app.web.put("cdn.example/logo.png", logo(1));
+    app.work().await;
+    assert_eq!(app.icon(feed), Some(icon_file(1)));
+    app.store.set_offered_picture(feed, None).unwrap();
+    app.wait(DAY * 30);
+    app.work().await;
+    assert_eq!(app.icon(feed), None);
+}
+
+/// The picture of the feed is only away.
+#[tokio::test]
+async fn a_picture_that_cannot_be_had_keeps_the_old_icon() {
+    let gone = [
+        Reply::status(404),
+        Reply::status(500),
+        Reply::page("Please log in"),
+        Reply::body("").how(How::HangUp),
+    ];
+    for reply in gone {
+        let app = App::new().await;
+        let feed = app.follow("medium.com");
+        app.offer(feed, "cdn.example/logo.png");
+        app.web.put("cdn.example/logo.png", logo(1));
+        app.work().await;
+        app.web.put("cdn.example/logo.png", reply);
+        app.wait(DAY * 30);
+        app.work().await;
         assert_eq!(app.icon(feed), Some(icon_file(1)));
     }
 }
@@ -1997,8 +2167,7 @@ async fn a_feed_that_names_another_picture_is_another_job() {
     let key = || Job::Icon(app.store.icon_jobs(app.now()).unwrap().remove(0)).key();
     let before = key();
     assert!(before == key());
-    let offered = url("http://news.example/feed.png");
-    app.store.set_offered_picture(feed, Some(&offered)).unwrap();
+    app.offer(feed, "news.example/feed.png");
     assert!(before != key());
 }
 

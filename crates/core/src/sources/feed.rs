@@ -48,6 +48,8 @@ const AUDIO_ENDS: [&str; 7] = ["mp3", "m4a", "aac", "ogg", "opus", "wav", "flac"
 /// The services whose terms allow reading the feed but not the pages. Their publications can have a
 /// domain of their own, where only the feed tells who made it.
 const FEED_ONLY: [&str; 2] = ["Substack", "Medium"];
+/// How the address of the picture ends that Medium gives whoever has none: its own logo.
+const LOGO_OF_MEDIUM: &str = "/1*TGH72Nnw24QL3iV9IOm4VA.png";
 
 /// Any address that answers with a feed.
 pub struct FeedSource;
@@ -150,7 +152,9 @@ impl Source for FeedSource {
         let mut pictures = pictures.filter_map(|picture| feed_link(url, &picture.uri));
         Ok(ParsedFeed {
             items,
-            picture: pictures.find(|picture| !is_spelling_of(picture, url)),
+            picture: pictures.find(|picture| {
+                !is_spelling_of(picture, url) && !picture.path().ends_with(LOGO_OF_MEDIUM)
+            }),
             // Some feeds give their own address as the site's.
             site: main_link(&feed.links, url).filter(|site| !is_spelling_of(site, url)),
             title: channel.title,

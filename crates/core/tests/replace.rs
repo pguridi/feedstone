@@ -154,6 +154,18 @@ fn a_feed_that_is_there_already_keeps_its_choices() {
 }
 
 #[test]
+fn a_replacement_that_names_no_site_keeps_the_one_that_is_known() {
+    let t = TestStore::new();
+    let site = url("https://site.example/");
+    let known = t.store.add_feed(&new_link(), "New", Some(&site)).unwrap();
+    t.store.remove_feed(known).unwrap();
+    let old = t.dead();
+    let new = t.store.replace_feed(old, &new_link(), "New", None).unwrap();
+    assert_eq!(new.new, known);
+    assert_eq!(t.info(known).site, Some(site));
+}
+
+#[test]
 fn a_replacement_is_private_when_either_was() {
     for (old, new, was_there) in [
         (false, false, false),

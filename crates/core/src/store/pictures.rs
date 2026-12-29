@@ -233,8 +233,30 @@ impl Store {
         Ok(jobs)
     }
 
-    /// Stores what came of a job. A feed keeps its icon when no other was found. Nothing changes when the job
-    /// would be another one by now, or the feed is not followed any more.
+    /// The icon that a feed has now.
+    pub(crate) fn icon_file(&self, feed: Uuid) -> Result<Option<FileKey>, StoreError> {
+        let file = self
+            .conn()
+            .prepare_cached("SELECT file FROM feed_icon WHERE feed_id = ?1")?
+            .query_row([Id(feed)], |row| or_missing(row, 0))
+            .optional()?;
+        Ok(file.flatten())
+    }
+
+    /// Takes this icon away from a feed, which is due again then.
+    pub(crate) fn forget_icon(&self, feed: Uuid, file: FileKey) -> Result<(), StoreError> {
+        self.conn()
+            .prepare_cached(
+                "UPDATE feed_icon SET file = NULL, next_at = NULL, failures = 0
+                 WHERE feed_id = ?1 AND file = ?2",
+            )?
+            .execute(params![Id(feed), file])?;
+        Ok(())
+    }
+
+    /// Stores what came of a job. A feed keeps its icon when no other was found, or a site that is only down would
+    /// cost it. But when the feed names no picture and no page may be asked, nobody has one for it any more.
+    /// Nothing changes when the job would be another one by now, or the feed is not followed any more.
     pub(crate) fn save_icon(
         &self,
         job: &IconJob,
@@ -258,6 +280,7 @@ impl Store {
                 (None, before.unwrap_or(0).saturating_add(1))
             }
         };
+        let has_source = job.offered.is_some() || !job.no_pages;
         let wait = match failures {
             0 => MONTH,
             failures => ICON_WAITS[ICON_WAITS.len().min(failures as usize) - 1],
@@ -265,11 +288,17 @@ impl Store {
         tx.prepare_cached(
             "INSERT INTO feed_icon (feed_id, file, next_at, failures) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (feed_id) DO UPDATE SET
-                 file = ifnull(excluded.file, file),
+                 file = ifnull(excluded.file, iif(?5, file, NULL)),
                  next_at = excluded.next_at,
                  failures = excluded.failures",
         )?
-        .execute(params![Id(job.feed), file, Time(now + wait), failures])?;
+        .execute(params![
+            Id(job.feed),
+            file,
+            Time(now + wait),
+            failures,
+            has_source
+        ])?;
         tx.commit()?;
         Ok(())
     }

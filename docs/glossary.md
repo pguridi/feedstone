@@ -13,6 +13,8 @@ Use these words in code, docs and the interface.
 | Position | How far an episode was heard |
 | Article | What the user sees. Several items linking to the same page merge into one article |
 | Block | One typed piece of an article, such as a paragraph or image |
+| Icon | The small picture that stands for a feed, mostly that of its site. Without one there is a letter. The one in the menu bar is that of the app |
+| Thumbnail | The small copy of an article's picture in a list. The interface calls them "Pictures in lists" |
 | Metadata | The structured facts about an article: authors, dates, language, site and so on |
 | Lead | The article that stands for a story when several feeds have it. The others keep their own data |
 | Discussion | Where people talk about an article, such as its page on Hacker News |
