@@ -145,6 +145,11 @@ impl Store {
     /// because nobody was asked whether the new feed still is the same: its words correct nothing that was saved
     /// before. One that stays followed also keeps its site and icon of now.
     pub fn undo_replacement(&self, replaced: &Replaced) -> Result<(), StoreError> {
+        self.undo(replaced, &[replaced.new]).map(drop)
+    }
+
+    /// Returns the turns that the old feed has again: see `give_turns_back`.
+    fn undo(&self, replaced: &Replaced, holders: &[Uuid]) -> Result<Vec<Uuid>, StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = Time(Timestamp::now());
@@ -163,28 +168,36 @@ impl Store {
         {
             give_back(&tx, new, removed, &now)?;
         }
-        come_back(&tx, replaced, &now)?;
+        let turns = come_back(&tx, replaced, holders, &now)?;
         tx.commit()?;
-        Ok(())
+        Ok(turns)
     }
 
     /// Takes back one of the replacements in `done`, which has the oldest first, and forgets it when that
     /// worked. A later one may need what this one brought, and then it stays until that one is undone.
     pub fn undo_one_of(&self, done: &mut Vec<Replaced>, at: usize) -> Result<(), StoreError> {
         let one = &done[at];
-        match done[at + 1..].iter().any(|later| later.new == one.new) {
+        // Its turns went on with whoever took the place of the new one later.
+        let mut holders = vec![one.new];
+        for later in &done[at + 1..] {
+            if holders.contains(&later.old) && !holders.contains(&later.new) {
+                holders.push(later.new);
+            }
+        }
+        let turns = match done[at + 1..].iter().any(|later| later.new == one.new) {
             true => {
                 let mut conn = self.conn();
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                come_back(&tx, one, &Time(Timestamp::now()))?;
+                let turns = come_back(&tx, one, &holders, &Time(Timestamp::now()))?;
                 tx.commit()?;
+                turns
             }
-            false => self.undo_replacement(one)?,
-        }
+            false => self.undo(one, &holders)?,
+        };
         let undone = done.remove(at);
         for later in &mut done[at..] {
             // They are back where they came from, and not where the later one found them.
-            later.turns.retain(|turn| !undone.turns.contains(turn));
+            later.turns.retain(|turn| !turns.contains(turn));
             // It took another place, and now it is followed for itself.
             if later.new == undone.old
                 && let Some(came) = &mut later.came
@@ -202,11 +215,16 @@ impl Store {
     }
 }
 
-/// The old feed is followed again, and has its turns.
-fn come_back(tx: &Transaction, replaced: &Replaced, now: &Time) -> Result<(), StoreError> {
+/// The old feed is followed again, and has its turns. Returns those.
+fn come_back(
+    tx: &Transaction,
+    replaced: &Replaced,
+    holders: &[Uuid],
+    now: &Time,
+) -> Result<Vec<Uuid>, StoreError> {
     restore_feed(tx, replaced.old)?;
-    give_turns_back(tx, &replaced.turns, replaced.old, now)?;
-    Ok(())
+    let turns = give_turns_back(tx, &replaced.turns, holders, replaced.old, now)?;
+    Ok(turns)
 }
 
 impl Replaced {
@@ -272,10 +290,15 @@ fn give_back(tx: &Transaction, feed: Uuid, was: &Removed, now: &Time) -> Result<
         topic,
         topic_at,
     ] = &was.choices;
+    // A topic from before a new owner that was noted since then stays ended, also when the clock was ahead.
     tx.execute(
         "UPDATE subscription SET
              important = ?2, full_page = ?3, name = ?4, check_interval = ?5, added_at = ?6,
-             private = iif(private = 1, 1, ?7), topic = ?8, topic_at = ?9, deleted_at = ?10,
+             private = iif(private = 1, 1, ?7), topic = ?8,
+             topic_at = min(?9, coalesce((
+                 SELECT new_owner_at FROM feed WHERE id = ?1 AND new_owner_at IS NOT ?12
+             ), ?9)),
+             deleted_at = ?10,
              updated_at = ?11, device_id = (SELECT id FROM device)
          WHERE feed_id = ?1",
         params![
@@ -289,7 +312,8 @@ fn give_back(tx: &Transaction, feed: Uuid, was: &Removed, now: &Time) -> Result<
             topic,
             topic_at,
             was.deleted_at,
-            now
+            now,
+            was.new_owner_at
         ],
     )?;
     let new_owner_at: Option<String> = tx.query_row(

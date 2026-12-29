@@ -488,6 +488,11 @@ impl TestStore {
         feeds[place.unwrap()]
     }
 
+    /// Damages the ID of one pick.
+    pub fn damage_a_pick(&self) {
+        self.change("UPDATE daily_pick SET id = x'02' WHERE id = (SELECT min(id) FROM daily_pick)");
+    }
+
     /// The live picks of a day: the article, the feed whose turn it was, and the reason, as they are stored.
     pub fn picks_of(&self, day: Date) -> HashMap<Uuid, (Option<Uuid>, Option<String>)> {
         let sql = self.sql();

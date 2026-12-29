@@ -5,6 +5,7 @@ use std::time::Duration;
 use crate::common::{TestStore, url};
 use cpu_time::ThreadTime;
 use feedstone_core::store::FeedTopic;
+use jiff::Timestamp;
 use jiff::civil::date;
 use uuid::Uuid;
 
@@ -152,4 +153,20 @@ fn turns_go_on_after_a_merge_of_addresses() {
     t.merge(feeds);
     let never = t.follow_known("nasa");
     assert_eq!(t.last_place(date(2026, 12, 28), [never, feeds[1]]), never);
+}
+
+#[test]
+fn a_damaged_pick_stops_no_merge_of_addresses() {
+    let t = TestStore::new();
+    t.store.set_topics(&["space"]).unwrap();
+    let feeds = t.addresses();
+    t.choose_topic(feeds[0], "space");
+    let day = date(2026, 12, 27);
+    t.posts(feeds[0], 1, 0..3);
+    t.store.home(Timestamp::now(), day, None).unwrap();
+    t.damage_a_pick();
+    t.merge(feeds);
+    let picks = t.picks_of(day);
+    assert_eq!(picks.len(), 3);
+    assert!(picks.values().all(|(feed, _)| *feed == Some(feeds[1])));
 }

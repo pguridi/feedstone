@@ -54,8 +54,12 @@ impl Store {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut filled = fill(&tx, now, local_day)?;
-        if filled.had_started && !filled.is_exhausted {
-            filled.is_exhausted = pick(&tx, now, local_day, PICKS, false)?;
+        if filled.had_started {
+            // The user has asked for these, so the next refresh takes nothing back.
+            note_refresh(&tx, now, local_day, false)?;
+            if !filled.is_exhausted {
+                filled.is_exhausted = pick(&tx, now, local_day, PICKS, false)?;
+            }
         }
         self.load_home(tx, now, local_day, None, filled.is_exhausted)
     }
@@ -210,14 +214,15 @@ fn fill(tx: &Transaction, now: Timestamp, today: Date) -> rusqlite::Result<Fille
     })
 }
 
-/// Whether the day is closed, or only had a refresh before its set was started: see 016. `None` when neither.
+/// Whether the day is closed. `Some(false)` when it may only fill its free places: a refresh ended before its set was
+/// started, topics were chosen after it was closed, or the user pressed "show more".
 fn is_full(tx: &Transaction, day: Date) -> rusqlite::Result<Option<bool>> {
     tx.prepare_cached("SELECT is_full FROM closed_day WHERE day = ?1 AND deleted_at IS NULL")?
         .query_row([Day(day)], |row| row.get(0))
         .optional()
 }
 
-/// Notes that a refresh ended. A day that is closed stays as it is.
+/// Notes that a refresh ended, or "show more", which allows the same. A day that is closed stays as it is.
 fn note_refresh(
     tx: &Transaction,
     now: Timestamp,
@@ -267,7 +272,7 @@ pub(super) fn reopen_last_day(tx: &Transaction, now: &Time) -> rusqlite::Result<
 
 /// Takes the new picks of a day back that the user has not opened, saved or finished. Returns them.
 fn take_back(tx: &Transaction, now: Timestamp, day: Date) -> rusqlite::Result<Vec<Uuid>> {
-    tx.prepare_cached(
+    let mut take = tx.prepare_cached(
         "UPDATE daily_pick SET
              deleted_at = ?2, updated_at = ?2, device_id = (SELECT id FROM device)
          WHERE day = ?1 AND first_day = ?1 AND deleted_at IS NULL AND NOT EXISTS (
@@ -276,11 +281,11 @@ fn take_back(tx: &Transaction, now: Timestamp, day: Date) -> rusqlite::Result<Ve
                  AND (read_at IS NOT NULL OR saved_at IS NOT NULL OR done_at IS NOT NULL)
          )
          RETURNING id",
-    )?
-    .query_map(params![Day(day), Time(now)], |row| {
+    )?;
+    let taken = take.query_map(params![Day(day), Time(now)], |row| {
         Ok(row.get::<_, Id>(0)?.0)
-    })?
-    .collect()
+    })?;
+    Ok(collect_readable(taken)?.0)
 }
 
 /// Gives the places that are still free to the newest picks of those that were taken back. They can be too old to
@@ -320,34 +325,45 @@ pub(super) fn move_turns(
     to: Uuid,
     now: &Time,
 ) -> rusqlite::Result<Vec<Uuid>> {
-    tx.prepare_cached(
+    let mut give = tx.prepare_cached(
         "UPDATE daily_pick SET
              feed_id = ?2, updated_at = ?3, device_id = (SELECT id FROM device)
          WHERE feed_id = ?1 AND deleted_at IS NULL
          RETURNING id",
-    )?
-    .query_map(params![Id(from), Id(to), now], |row| {
+    )?;
+    let moved = give.query_map(params![Id(from), Id(to), now], |row| {
         Ok(row.get::<_, Id>(0)?.0)
-    })?
-    .collect()
+    })?;
+    Ok(collect_readable(moved)?.0)
 }
 
-/// Gives a feed the turns that `move_turns` took from it.
+/// Gives a feed the turns that `move_turns` took from it, with the copies that later days made of those picks.
+/// Only what one of `holders` has: another feed can have got the pick since then. Returns the picks.
 pub(super) fn give_turns_back(
     tx: &Transaction,
     picks: &[Uuid],
+    holders: &[Uuid],
     feed: Uuid,
     now: &Time,
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<Vec<Uuid>> {
     let mut give = tx.prepare_cached(
         "UPDATE daily_pick SET
-             feed_id = ?2, updated_at = ?3, device_id = (SELECT id FROM device)
-         WHERE id = ?1",
+             feed_id = ?3, updated_at = ?4, device_id = (SELECT id FROM device)
+         WHERE feed_id = ?2 AND (article_id, first_day) = (
+             SELECT article_id, first_day FROM daily_pick WHERE id = ?1
+         )
+         RETURNING id",
     )?;
+    let mut given = vec![];
     for pick in picks {
-        give.execute(params![Id(*pick), Id(feed), now])?;
+        for holder in holders {
+            let rows = give.query_map(params![Id(*pick), Id(*holder), Id(feed), now], |row| {
+                Ok(row.get::<_, Id>(0)?.0)
+            })?;
+            given.extend(collect_readable(rows)?.0);
+        }
     }
-    Ok(())
+    Ok(given)
 }
 
 /// Picks for the free places of a day that has started. What the day has already counts as turns. Returns the

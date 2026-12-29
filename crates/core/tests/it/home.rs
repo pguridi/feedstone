@@ -948,6 +948,44 @@ fn new_topics_open_today_and_not_a_day_of_a_clock_that_was_ahead() {
     assert_eq!(count(&t.open(LATER), &space), 0);
 }
 
+#[test]
+fn a_damaged_pick_does_not_keep_a_day_open() {
+    let t = TestStore::new();
+    let (_, feed) = t.space();
+    t.open(TODAY);
+    t.damage_a_pick();
+    let new = t.posts(feed, 1, 0..20);
+    let set = t.close(TODAY);
+    assert_eq!((set.len(), count(&set, &new)), (10, 5));
+    t.posts(feed, 1, 20..40);
+    assert_eq!(t.close(TODAY), set);
+}
+
+/// Also when that only filled free places, or the topics were chosen after it.
+#[test]
+fn show_more_with_free_places_keeps_the_set() {
+    for is_later in [false, true] {
+        let t = TestStore::new();
+        let feed = t.follow_known("esa");
+        t.store.set_feed_important(feed, true).unwrap();
+        if !is_later {
+            t.store.set_topics(&["space"]).unwrap();
+        }
+        t.posts(feed, 30, 0..5);
+        assert_eq!(t.open(TODAY).len(), 5);
+        t.posts(feed, 30, 5..9);
+        let set = t.show_more(TODAY);
+        assert_eq!(set.len(), 9);
+        t.store.set_topics(&["space"]).unwrap();
+        let new = t.posts(t.follow_known("nasa"), 1, 0..20);
+        let after = t.close(TODAY);
+        assert!(after.is_superset(&set), "{is_later}");
+        assert_eq!((after.len(), count(&after, &new)), (10, 1));
+        t.posts(feed, 1, 20..40);
+        assert_eq!(t.close(TODAY), after);
+    }
+}
+
 // Reading states.
 
 const CHANGES: [fn(&Store, Uuid); 3] = [

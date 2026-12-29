@@ -243,11 +243,11 @@ fn topics_of(conn: &Connection, feed: Uuid) -> rusqlite::Result<Vec<&'static str
 - `close_day` with chosen topics, all in one transaction:
   - A day that is closed with `is_full = 1` stays as it is.
   - With an empty set, it stores the day with `is_full = 0` and the time, again after each refresh. The first open takes that row back when it is older than 5 minutes, or from the future.
-  - With a set and `is_full = 0`, or with more than 10 picks, it fills free places and closes.
+  - With a set and `is_full = 0`, or with more than 10 picks, it fills free places and closes. "Show more" stores that row too, so nothing is taken back after it.
   - Otherwise it takes back the picks with `first_day` today whose article is not read, saved or done, chooses again, and closes. Places that are still free go back to the newest of those picks, also when they passed the 3 days.
   - A day that is empty after filling is stored with `is_full = 0`.
 - A new topic opens the last closed day, but none that was closed in the future.
-- When a feed is replaced or two addresses are merged, `feed_id` of its picks becomes the feed that stays. Undo gives them back.
+- When a feed is replaced or two addresses are merged, `feed_id` of its picks becomes the feed that stays. Undo gives them back, with the copies of later days, but not a pick that another feed got since.
 - A topic by hand goes along when a feed is replaced or two addresses are merged, with the time of now, but only if it still counts by the rule of `topics_of`. A feed that has its own keeps it. Undo gives back what was there, with its old time.
 - `add` and `move_picks` take the reason and `feed_id` along. A pick that is made again gets the new ones.
 - Commands: `topics()`, `set_topics(ids)`, `set_feed_topic(id, topic)`. `FeedInfo` gets `topics`, `topicChoice` and `lostTopics`; `ArticleView` gets `topics`.
