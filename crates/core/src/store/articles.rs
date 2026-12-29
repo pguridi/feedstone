@@ -792,21 +792,21 @@ impl Store {
     /// Of a story that several feeds have, only the one whose text is shown decides, also for a page that was loaded
     /// for it. Nothing of the others is in it, so no comment of another feed, and no name or address of a feed.
     pub fn text_for_ai(&self, article: Uuid, reach: Reach) -> Result<TextForAi, StoreError> {
-        let (stored, feeds, is_private) = {
+        let (stored, feed, is_private) = {
             let mut conn = self.conn();
             let tx = conn.transaction()?;
             let stored = stored(&tx, article)?.ok_or(StoreError::NotFound)?;
-            let feeds = own_feeds(&tx, stored.shown.article)?;
-            let is_private = may_read(&tx, &feeds, reach)?.ok_or(StoreError::NotAllowed)?;
-            (stored, feeds, is_private)
+            let feed = feed_of(&tx, stored.shown.article)?.ok_or(StoreError::NotAllowed)?;
+            let is_private = may_read(&tx, feed, reach)?.ok_or(StoreError::NotAllowed)?;
+            (stored, feed, is_private)
         };
         let article = stored.combine();
-        Ok(TextForAi::new(
-            article.metadata.title.map(|title| title.value),
-            plain_text(&article.blocks),
+        Ok(TextForAi {
+            title: article.metadata.title.map(|title| title.value),
+            text: plain_text(&article.blocks),
             is_private,
-            feeds,
-        ))
+            feed,
+        })
     }
 
     /// The newest articles, by `sort_date`. Damaged ones are left out: see `skipped`.
@@ -940,14 +940,6 @@ fn save_sound(
     // A page that is not shown any more does not tell where the article leads, and the other way round.
     merge::edited(tx, article)?;
     Ok(true)
-}
-
-/// The feeds with an entry of this one article, and not of its group.
-fn own_feeds(conn: &Connection, article: Uuid) -> rusqlite::Result<Vec<Uuid>> {
-    let mut feeds =
-        conn.prepare_cached("SELECT DISTINCT feed_id FROM item WHERE article_id = ?1")?;
-    let feeds = feeds.query_map([Id(article)], |row| Ok(row.get::<_, Id>(0)?.0))?;
-    feeds.collect()
 }
 
 /// What is stored about an article, before it is combined.

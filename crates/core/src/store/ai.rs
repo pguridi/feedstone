@@ -61,9 +61,16 @@ macro_rules! deleted {
 /// An answer counts for at most so many times what was reserved. More cannot have been paid: the highest prices are
 /// reserved already, and the dearest step that a provider has for long texts or fast answers is 5 times the usual one.
 /// Without this, one absurd number would fill the month.
-const MOST_TIMES: i64 = 5;
+const MOST_TIMES: u64 = 5;
 /// But at least one cent, for a model that is said to cost nothing.
-const ONE_CENT: i64 = 10_000_000;
+const ONE_CENT: u64 = 10_000_000;
+/// Without a price nobody knows what to expect. Then this is the most for a token, 1,000 dollars for a million, which is
+/// more than any price that we know, and at least one dollar.
+const MOST_FOR_A_TOKEN: u64 = 1_000_000;
+const ONE_DOLLAR: u64 = 1_000_000_000;
+/// The ChatGPT plan and some own servers take no limit for the answer. So its tokens count up to here, or up to the
+/// longest answer of the model, also when that is more than `MOST_TIMES` allows.
+const LONGEST_ANSWER: u64 = 200_000;
 
 /// What the ChatGPT plan may use in a day until the user changes it.
 const PLAN_TOKENS: u64 = 500_000;
@@ -268,26 +275,12 @@ pub struct Payer {
 pub struct TextForAi {
     pub title: Option<String>,
     pub text: String,
-    is_private: bool,
-    /// Those that the text came from. It is one, but were it ever more, each of them has to allow it.
-    feeds: Vec<Uuid>,
+    pub(super) is_private: bool,
+    /// The one that the text came from.
+    pub(super) feed: Uuid,
 }
 
 impl TextForAi {
-    pub(super) fn new(
-        title: Option<String>,
-        text: String,
-        is_private: bool,
-        feeds: Vec<Uuid>,
-    ) -> Self {
-        Self {
-            title,
-            text,
-            is_private,
-            feeds,
-        }
-    }
-
     /// Whether only the hosts of the addresses in it may stay.
     pub fn is_private(&self) -> bool {
         self.is_private
@@ -315,7 +308,35 @@ pub struct Request<'a> {
 #[derive(Debug)]
 pub struct Reservation {
     row: i64,
+    most: Use,
+    longest_answer: u64,
     counts_dollars: bool,
+}
+
+impl Reservation {
+    /// What an answer says that it used, as far as that can be true.
+    fn believable(&self, used: &Use) -> Use {
+        let times = |most: u64| most.saturating_mul(MOST_TIMES);
+        let input = times(self.most.input);
+        let output = times(self.most.output);
+        let most_cost = match self.most.cost {
+            Some(cost) => times(cost).max(ONE_CENT),
+            None => used
+                .input
+                .min(input)
+                .saturating_add(used.output.min(output))
+                .saturating_mul(MOST_FOR_A_TOKEN)
+                .max(ONE_DOLLAR),
+        };
+        let cost = used.cost.filter(|_| self.counts_dollars);
+        Use {
+            input: used.input.min(input),
+            cached: used.cached.min(input),
+            written: used.written.min(input),
+            output: used.output.min(output.max(self.longest_answer)),
+            cost: cost.map(|cost| cost.min(most_cost)),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -640,13 +661,7 @@ impl Store {
 
     /// What was last known of a model, also when it left the list and a job still has it as its choice.
     pub fn ai_model(&self, id: Uuid, model: &str) -> Result<Option<Model>, StoreError> {
-        let conn = self.conn();
-        let about = conn
-            .prepare_cached("SELECT about FROM ai_model WHERE connection_id = ?1 AND model = ?2")?
-            .query_row(params![Id(id), model], |row| row.get(0))
-            .optional();
-        let about = readable(about)?.flatten();
-        Ok(about.map(|Json::<About>(about)| about.model(model.into())))
+        Ok(stored_model(&self.conn(), id, model)?)
     }
 
     /// `None` when nobody does it yet, or when the choice is damaged.
@@ -844,8 +859,12 @@ impl Store {
                 .map_err(not_found)?;
                 let row = tx.last_insert_rowid();
                 results.begin(&tx, key, at.now)?;
+                let model = stored_model(&tx, request.connection, request.model)?;
+                let longest_answer = model.and_then(|model| model.longest_answer);
                 Reserved::Yes(Reservation {
                     row,
+                    most,
+                    longest_answer: longest_answer.unwrap_or(0).max(LONGEST_ANSWER),
                     counts_dollars,
                 })
             }
@@ -856,7 +875,7 @@ impl Store {
     }
 
     /// An answer came. What it used takes the place of what was reserved, which stays as far as the provider does not
-    /// tell. It counts for the day on which it was sent, and for `MOST_TIMES` what was reserved at most.
+    /// tell. It counts for the day on which it was sent, and only as far as it can be true.
     pub fn settle_ai(
         &self,
         reservation: Reservation,
@@ -869,12 +888,10 @@ impl Store {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some(used) = used {
-            let cost = used.cost.filter(|_| reservation.counts_dollars);
+            let used = reservation.believable(used);
             tx.prepare_cached(
                 "UPDATE ai_usage SET
-                     input = min(?2, ?7 * input), cached = min(?3, ?7 * input),
-                     written = min(?4, ?7 * input), output = min(?5, ?7 * output),
-                     cost = iif(cost IS NULL, ?6, min(ifnull(?6, cost), max(?7 * cost, ?8)))
+                     input = ?2, cached = ?3, written = ?4, output = ?5, cost = ifnull(?6, cost)
                  WHERE id = ?1",
             )?
             .execute(params![
@@ -883,9 +900,7 @@ impl Store {
                 amount(used.cached),
                 amount(used.written),
                 amount(used.output),
-                cost.map(amount),
-                MOST_TIMES,
-                ONE_CENT,
+                used.cost.map(amount),
             ])?;
         }
         results.finish(&tx, key, Some(outcome))?;
@@ -986,7 +1001,7 @@ fn room(
     };
     // One that was public when it was read still has whole addresses in it.
     for text in request.texts {
-        if !may_read(tx, &text.feeds, connection.reach)?.is_some_and(|now| now <= text.is_private) {
+        if !may_read(tx, text.feed, connection.reach)?.is_some_and(|now| now <= text.is_private) {
             return Ok(Err(NoRoom::Private));
         }
     }
@@ -1059,17 +1074,20 @@ fn room(
     Ok(Ok(connection))
 }
 
-/// Puts each row into the day where it counts now. Its own day is right as soon as its time has come: so use from
-/// while the clock was right counts as before, also after the clock was behind. A row from later than today, because
-/// the clock was ahead then or is behind now, counts today, and ages from there.
+/// Puts each row into the day where it counts now. Its own day is right as soon as it has come: so use from while the
+/// clock was right counts as before, also after the clock was behind. A row from later than today, because the clock
+/// was ahead then or is behind now, counts today, and ages from there. But in the month of its own day it always counts,
+/// also before that day: otherwise a clock with two different mistakes would free that month.
 fn correct_days(tx: &Transaction, at: Moment) -> rusqlite::Result<()> {
+    let (first, last) = month_of(at.today);
     tx.prepare_cached(concat!(
         "UPDATE ai_usage SET day = min(own_day, ?2)
-         WHERE day <> own_day AND time <= ?1 AND day <> min(own_day, ?2)
+         WHERE day <> own_day AND day <> min(own_day, ?2)
+             AND (time <= ?1 OR own_day <= ?2 OR (day < ?3 AND own_day <= ?4))
              AND own_day GLOB ",
         day_pattern!(),
     ))?
-    .execute(params![Time(at.now), Day(at.today)])?;
+    .execute(params![Time(at.now), Day(at.today), first, last])?;
     // One that is no day at all also counts today.
     tx.prepare_cached(concat!(
         "UPDATE ai_usage SET day = ?1
@@ -1093,19 +1111,22 @@ fn oldest_kept(today: Date) -> Date {
     today.first_of_month().saturating_sub(1.month())
 }
 
-/// Deletes the use of months ago, and keeps only its sum for each day. The clock can be ahead, and then those days count
-/// again when it is right. It comes after an answer, so not at the start of the app.
+/// Deletes the use of months ago. It comes after an answer, so not at the start of the app. The clock can be ahead, and
+/// then those days count again when it is right: so their sum stays, for the day on which each was sent, wherever a
+/// wrong clock had moved it.
 fn forget_old(tx: &Transaction, today: Date) -> rusqlite::Result<()> {
     let last = oldest_kept(today).yesterday().unwrap_or(Date::ZERO);
     let (first, last) = (Day(Date::ZERO), Day(last));
     tx.prepare_cached(concat!(
         "INSERT INTO ai_day (day, connection_id, tokens, cost)
-         SELECT day, connection_id, min(?3, sum(",
+         SELECT iif(own_day GLOB ",
+        day_pattern!(),
+        ", own_day, day) AS sent, connection_id, min(?3, sum(",
         tokens!(),
         ")), min(?3, ifnull(sum(",
         bounded!("cost"),
         "), 0))
-         FROM ai_usage WHERE day BETWEEN ?1 AND ?2 GROUP BY day, connection_id
+         FROM ai_usage WHERE day BETWEEN ?1 AND ?2 GROUP BY sent, connection_id
          ON CONFLICT (day, connection_id) DO UPDATE SET
              tokens = min(?3, iif(tokens < 0, ?3, tokens + excluded.tokens)),
              cost = min(?3, iif(cost < 0, ?3, cost + excluded.cost))",
@@ -1176,21 +1197,17 @@ fn permission(conn: &Connection, feed: Uuid) -> rusqlite::Result<AiPermission> {
     Ok(permission.unwrap_or(AiPermission::Missing))
 }
 
-/// Whether what an AI gets from these feeds is private. `None` when it may not get it at all.
+/// Whether what an AI gets from a feed is private. `None` when it may not get it at all.
 pub(super) fn may_read(
     conn: &Connection,
-    feeds: &[Uuid],
+    feed: Uuid,
     reach: Reach,
 ) -> rusqlite::Result<Option<bool>> {
-    let mut is_private = feeds.is_empty();
-    for feed in feeds {
-        match permission(conn, *feed)? {
-            AiPermission::NotNeeded => {}
-            AiPermission::Missing if reach != Reach::ThisComputer => return Ok(None),
-            AiPermission::Given | AiPermission::Missing => is_private = true,
-        }
-    }
-    Ok(Some(is_private))
+    Ok(match permission(conn, feed)? {
+        AiPermission::NotNeeded => Some(false),
+        AiPermission::Missing if reach != Reach::ThisComputer => None,
+        AiPermission::Given | AiPermission::Missing => Some(true),
+    })
 }
 
 /// In doubt it does. The mark of the user can only add to that, because "not private" is not about an AI.
@@ -1198,6 +1215,16 @@ fn needs_permission(row: &Row, hosts: &HashSet<String>) -> rusqlite::Result<bool
     let Link(url) = row.get("url")?;
     let is_marked = or_missing(row, "private")?.unwrap_or(false);
     Ok(is_marked || is_at_home(&url, hosts) || may_be_private(&url))
+}
+
+/// `None` also for one that is damaged.
+fn stored_model(conn: &Connection, id: Uuid, model: &str) -> rusqlite::Result<Option<Model>> {
+    let about = conn
+        .prepare_cached("SELECT about FROM ai_model WHERE connection_id = ?1 AND model = ?2")?
+        .query_row(params![Id(id), model], |row| row.get(0))
+        .optional();
+    let about = readable(about)?.flatten();
+    Ok(about.map(|Json::<About>(about)| about.model(model.into())))
 }
 
 /// Those that left their list and are nobody's choice any more.
@@ -1402,7 +1429,12 @@ mod tests {
             now: "2026-12-29T12:00:00Z".parse().unwrap(),
             today: "2026-12-29".parse().unwrap(),
         };
-        let texts = [TextForAi::new(None, String::new(), false, vec![feed])];
+        let texts = [TextForAi {
+            title: None,
+            text: String::new(),
+            is_private: false,
+            feed,
+        }];
         let request = Request {
             connection: ai,
             job: JobKind::Labels,

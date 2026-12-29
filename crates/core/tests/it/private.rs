@@ -28,6 +28,16 @@ fn a_secret_in_an_address_is_noticed() {
         "https://a.example/feeds/a1b2c3d4e5f6",
         "https://a.example/feeds/Ab3-xY_9kLm-Qw7_zR2tVb-Hq",
         "https://a.example/feeds/%6bqzvwxjhgfpdmtbn",
+        "https://a.example/feed?pw=x",
+        "https://a.example/feed?email=somebody",
+        "https://a.example/feed?ticket=1",
+        "https://a.example/feed?access=x",
+        "https://a.example/feed?uuid=1",
+        "https://a.example/secret/feed",
+        "https://a.example/Members/feed",
+        "https://a.example/feeds/ade0a3bed126",
+        "https://a.example/feeds/ADE0A3BED126",
+        "https://a.example/feeds/aB3dEfGhinKL",
         "https://intranet.company.example/feed",
         "https://news.corp.company.example/feed",
         "https://www.youtube.com/feeds/videos.xml?channel_id=UCabcdefghij1234567890ab&pass=x",
@@ -40,6 +50,9 @@ fn a_secret_in_an_address_is_noticed() {
         "https://a.example/corporate/internal-combustion-engines/feed",
         "https://a.example/feed?s=artificialintelligencenews",
         "https://a.example/20261227202612272026",
+        "https://a.example/TheHackersNews",
+        "https://a.example/TheRedAndBigCat",
+        "https://a.example/our-members-secrets/feed",
     ] {
         assert!(!may_be_private(&url(link)), "{link}");
     }
@@ -98,9 +111,10 @@ fn most_tokens_are_noticed() {
     const WITH_SIGNS: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
     let mut dice = Dice(0x9e37_79b9_7f4a_7c15);
     for (letters, length, least) in [
-        (HEX, 16, 93),
+        (HEX, 12, 98),
+        (HEX, 16, 98),
         (HEX, 32, 100),
-        (ALL, 12, 84),
+        (ALL, 12, 95),
         (ALL, 16, 97),
         (ALL, 22, 99),
         (SMALL, 16, 92),

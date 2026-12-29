@@ -402,7 +402,7 @@ fn an_absurd_answer_counts_a_few_times_what_was_reserved() {
         let ai = t.openai();
         let one = reserve(&t.store, &request(ai, dollars(reserved)), now).unwrap();
         t.settle(one, Some(Use { cost: told, ..huge }), now);
-        let tokens = 5 * size(&dollars(0));
+        let tokens = 5 * dollars(0).input + 200_000;
         assert_eq!(
             t.used(now).0,
             Sum {
@@ -693,6 +693,161 @@ fn a_clock_that_is_ahead_spends_the_month_only_once_more() {
     for _ in 0..8 {
         assert_eq!(spend(december), [0, 0]);
         assert_eq!(spend(february), [0, 0]);
+    }
+}
+
+/// The first mistake of the clock moves the use into another month, and the second one would forget it there.
+#[test]
+fn a_clock_with_two_mistakes_frees_no_month() {
+    let one = request;
+    let spend = |t: &TestStore, ai, time: &str| {
+        let sent = std::iter::from_fn(|| {
+            let reservation = reserve(&t.store, &one(ai, dollars(DOLLAR)), at(time)).ok()?;
+            t.settle(reservation, None, at(time));
+            Some(())
+        });
+        sent.count()
+    };
+    // 51 days ahead, right, and 32 days ahead.
+    let t = TestStore::new();
+    let ai = t.openai();
+    let mut february = 0;
+    for _ in 0..4 {
+        february += spend(&t, ai, "2027-02-20T12:00:00Z");
+        t.used(at("2026-12-31T12:00:00Z"));
+        february += spend(&t, ai, "2027-02-01T12:00:00Z");
+    }
+    assert_eq!(february, 5);
+    // Right, 50 days behind, and 19 days behind.
+    let t = TestStore::new();
+    let ai = t.openai();
+    let mut december = 0;
+    for _ in 0..4 {
+        december += spend(&t, ai, "2026-12-20T12:00:00Z");
+        t.used(at("2026-10-31T12:00:00Z"));
+        december += spend(&t, ai, "2026-12-01T12:00:00Z");
+    }
+    assert_eq!(december, 5);
+    // Years behind, twice, with the answer of a server that needs no certificate.
+    let t = TestStore::new();
+    let ai = t.openai();
+    let home = t.own("http://localhost:1/v1", Reach::ThisComputer);
+    let mut december = 0;
+    for _ in 0..4 {
+        december += spend(&t, ai, "2026-12-20T12:00:00Z");
+        t.used(at("2001-01-01T12:00:00Z"));
+        let march = at("2001-03-01T12:00:00Z");
+        let answer = reserve(&t.store, &request(home, tokens(1)), march).unwrap();
+        t.settle(answer, None, march);
+    }
+    assert_eq!(december, 5);
+}
+
+/// Nobody waits longer because of a wrong clock than for the month, or for the day, that it showed.
+#[test]
+fn a_wrong_clock_locks_nobody_out_for_long() {
+    let t = TestStore::new();
+    let (ai, plan) = (t.openai(), t.plan());
+    let full = [
+        request(ai, dollars(5 * DOLLAR)),
+        request(plan, tokens(500_000)),
+    ];
+    let fits = |time: &str| {
+        let fits = |one| why_not(&t.store, one, at(time)).is_none();
+        [fits(&full[0]), fits(&full[1])]
+    };
+    // Ten days ahead, in the next month.
+    assert_eq!(fits("2027-01-05T12:00:00Z"), [true, true]);
+    assert_eq!(fits("2026-12-26T12:00:00Z"), [false, false]);
+    // The plan is only full for one day, and once more on the day that the clock showed.
+    assert_eq!(fits("2026-12-27T12:00:00Z"), [false, true]);
+    assert_eq!(fits("2027-01-01T12:00:00Z"), [false, false]);
+    assert_eq!(fits("2027-01-02T12:00:00Z"), [false, true]);
+    assert_eq!(fits("2027-01-05T18:00:00Z"), [false, false]);
+    assert_eq!(fits("2027-01-06T12:00:00Z"), [false, true]);
+    assert_eq!(fits("2027-02-01T12:00:00Z"), [true, true]);
+}
+
+/// The clock went back within a day, after it had been behind for days.
+#[test]
+fn the_day_of_a_plan_is_not_spent_twice() {
+    let t = TestStore::new();
+    let plan = t.plan();
+    let full = request(plan, tokens(500_000));
+    assert_eq!(why_not(&t.store, &full, at("2026-12-20T18:00:00Z")), None);
+    t.used(at("2026-12-10T12:00:00Z"));
+    let why = why_not(&t.store, &full, at("2026-12-20T12:00:00Z"));
+    assert_eq!(why, Some(NoRoom::Tokens));
+}
+
+/// An OpenRouter model can have no price in its list, and then nothing is reserved in dollars.
+#[test]
+fn an_absurd_cost_without_a_price_does_not_fill_the_month() {
+    let now = at("2026-12-29T12:00:00Z");
+    for (sent, told, counted) in [
+        // 110 tokens.
+        (100, DOLLAR / 3, DOLLAR / 3),
+        (100, u64::MAX, DOLLAR),
+        // 4,010 tokens can be dearer than one dollar.
+        (4000, 2 * DOLLAR, 2 * DOLLAR),
+        (4000, u64::MAX, 4 * DOLLAR + DOLLAR / 100),
+    ] {
+        let t = TestStore::new();
+        let ai = t.openai();
+        t.store.set_ai_token_limit(ai, Some(MOST)).unwrap();
+        let used = Use {
+            input: sent,
+            output: 10,
+            ..NOTHING
+        };
+        let one = reserve(&t.store, &request(ai, used), now).unwrap();
+        let cost = Some(told);
+        t.settle(one, Some(Use { cost, ..used }), now);
+        assert_eq!(t.cost(now), counted, "{told}");
+    }
+}
+
+/// The ChatGPT plan takes no limit for the answer, so it can be much longer than expected.
+#[test]
+fn a_long_answer_counts_whole() {
+    let now = at("2026-12-29T12:00:00Z");
+    let mut long = listed("long", 1);
+    long.longest_answer = Some(300_000);
+    let mut short = listed("short", 1);
+    short.longest_answer = Some(8_000);
+    for (model, told, counted) in [
+        ("a-model", 60_000, 60_000),
+        ("a-model", u64::MAX, 200_000),
+        ("short", u64::MAX, 200_000),
+        ("long", 250_000, 250_000),
+        ("long", u64::MAX, 300_000),
+    ] {
+        let t = TestStore::new();
+        let plan = t.plan();
+        let list = [long.clone(), short.clone()];
+        t.store
+            .set_ai_models(t.session(plan), &list, now.now)
+            .unwrap();
+        let most = Request {
+            model,
+            ..request(
+                plan,
+                Use {
+                    output: 100,
+                    ..NOTHING
+                },
+            )
+        };
+        let one = reserve(&t.store, &most, now).unwrap();
+        t.settle(
+            one,
+            Some(Use {
+                output: told,
+                ..NOTHING
+            }),
+            now,
+        );
+        assert_eq!(t.used(now).1.tokens, counted, "{model} {told}");
     }
 }
 
@@ -1347,7 +1502,7 @@ fn a_text_comes_only_with_the_permission() {
     assert!(!text.is_private());
     t.store.set_feed_private(feed, true).unwrap();
     for reach in outside {
-        assert!(matches!(get(letter, reach), Err(StoreError::NotAllowed)));
+        is_not_allowed(get(letter, reach).map(drop));
     }
     assert!(get(letter, Reach::ThisComputer).unwrap().is_private());
     t.store.set_ai_allowed(feed, true).unwrap();
@@ -1356,10 +1511,7 @@ fn a_text_comes_only_with_the_permission() {
     }
     // Also when nobody follows the feed any more.
     t.store.remove_feed(feed).unwrap();
-    assert!(matches!(
-        get(letter, Reach::Public),
-        Err(StoreError::NotAllowed)
-    ));
+    is_not_allowed(get(letter, Reach::Public).map(drop));
     is_not_found(get(Uuid::now_v7(), Reach::Public).map(drop));
 }
 
@@ -1381,8 +1533,7 @@ fn a_page_loaded_for_a_private_feed_is_private() {
     let text = t.store.text_for_ai(article, Reach::Public).unwrap();
     assert_eq!(text.text, "The whole page");
     t.store.set_feed_private(feed, true).unwrap();
-    let result = t.store.text_for_ai(article, Reach::Public);
-    assert!(matches!(result, Err(StoreError::NotAllowed)));
+    is_not_allowed(t.store.text_for_ai(article, Reach::Public).map(drop));
 }
 
 /// What was allowed when the text was read can be over when it is sent.
@@ -1506,8 +1657,6 @@ struct Sent {
     ai: usize,
     feed: Option<Uuid>,
     used: Use,
-    /// Whether the sending clock was right.
-    was_right: bool,
     /// Only its sum is left, which nothing changes any more.
     is_deleted: bool,
 }
@@ -1537,7 +1686,9 @@ fn size(spent: &Use) -> u64 {
 impl Rules {
     fn correct(&mut self, at: Moment) {
         for one in self.sent.values_mut().filter(|one| !one.is_deleted) {
-            if one.now <= at.now {
+            let month = month_of(at.today);
+            let is_of_this_month = one.day < month && month_of(one.own_day) == month;
+            if one.now <= at.now || one.own_day <= at.today || is_of_this_month {
                 one.day = one.own_day;
             }
             one.day = one.day.min(at.today);
@@ -1625,13 +1776,13 @@ impl Rules {
     fn forget_old(&mut self, at: Moment) {
         let oldest = month_of(at.today).checked_sub(1.month()).unwrap();
         for one in self.sent.values_mut().filter(|one| one.day < oldest) {
-            (one.is_deleted, one.feed) = (true, None);
+            (one.is_deleted, one.feed, one.day) = (true, None, one.own_day);
         }
     }
 }
 
 /// Requests, answers, crashes, restarts, changed limits, travels and wrong clocks in any order. After each step the
-/// ledger says what the rules say. And whatever the clock did, what was sent in a month while it was right stays
+/// ledger says what the rules say. And whatever the clock did, what was sent while it showed a month stays
 /// within the limit of that month.
 #[test]
 fn any_order_of_steps_keeps_to_the_rules() {
@@ -1651,7 +1802,7 @@ fn any_order_of_steps_keeps_to_the_rules() {
             connected: [true; 4],
             ..Rules::default()
         };
-        // All that was sent by a right clock, also what is deleted since: by the month in which it was asked.
+        // All that was sent, also what is deleted since: by the month that the clock showed, right or wrong.
         let mut months: HashMap<Date, u64> = HashMap::new();
         let mut right: Timestamp = "2026-11-20T00:00:00Z".parse().unwrap();
         let (mut wrong_by, mut zone) = (SignedDuration::ZERO, 0);
@@ -1667,7 +1818,8 @@ fn any_order_of_steps_keeps_to_the_rules() {
             let case = format!("seed {seed}, step {step}, {at:?}");
             match dice.below(20) {
                 0 if dice.one_in(2) => {
-                    let days = [-9000, -40, -3, 2, 35, 400][dice.below(6) as usize];
+                    let days = [-9000, -50, -40, -19, -3, 2, 32, 35, 51, 400];
+                    let days = days[dice.below(10) as usize];
                     wrong_by = SignedDuration::from_hours(24 * days);
                 }
                 0..3 => wrong_by = SignedDuration::ZERO,
@@ -1705,7 +1857,6 @@ fn any_order_of_steps_keeps_to_the_rules() {
                         let is_left = |one: &Sent| !one.is_deleted;
                         if rules.sent.get(&id).is_some_and(is_left)
                             && let Some(one) = rules.sent.remove(&id)
-                            && one.was_right
                             && let Some(cost) = one.used.cost
                         {
                             *months.get_mut(&month_of(one.own_day)).unwrap() -= cost;
@@ -1727,10 +1878,8 @@ fn any_order_of_steps_keeps_to_the_rules() {
                                 };
                                 if let (Some(before), Some(cost)) = (before.cost, told.cost) {
                                     one.used.cost = Some(cost);
-                                    if one.was_right {
-                                        let month = month_of(one.own_day);
-                                        *months.get_mut(&month).unwrap() -= before - cost;
-                                    }
+                                    let month = month_of(one.own_day);
+                                    *months.get_mut(&month).unwrap() -= before - cost;
                                 }
                                 told
                             });
@@ -1763,8 +1912,7 @@ fn any_order_of_steps_keeps_to_the_rules() {
                         Err(why) => assert_eq!(Some(why), expected, "{case}"),
                         Ok(reservation) => {
                             assert_eq!(expected, None, "{case}");
-                            let was_right = wrong_by.is_zero();
-                            if was_right && let Some(cost) = most.cost {
+                            if let Some(cost) = most.cost {
                                 *months.entry(month_of(at.today)).or_default() += cost;
                             }
                             let one = Sent {
@@ -1774,7 +1922,6 @@ fn any_order_of_steps_keeps_to_the_rules() {
                                 ai,
                                 feed: payer.map(|payer| payer.feed),
                                 used: most,
-                                was_right,
                                 is_deleted: false,
                             };
                             rules.sent.insert(next, one);

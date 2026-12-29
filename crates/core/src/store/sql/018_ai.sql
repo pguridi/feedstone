@@ -80,7 +80,7 @@ CREATE INDEX ai_usage_moved ON ai_usage (time) WHERE day <> own_day;
 CREATE INDEX ai_usage_with_feed ON ai_usage (time) WHERE feed_id IS NOT NULL;
 CREATE INDEX ai_usage_by_feed ON ai_usage (feed_id, job, day) WHERE feed_id IS NOT NULL;
 
--- What the rows of ai_usage that were deleted had used, for each day in which it counts. Both limits count it, because
+-- What the rows of ai_usage that were deleted had used, for the day on which each was sent. Both limits count it, because
 -- a clock that is ahead makes rows old that are not. At most 365 rows in a year for each connection, and they stay.
 CREATE TABLE ai_day (
     day           TEXT NOT NULL CHECK (day GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),

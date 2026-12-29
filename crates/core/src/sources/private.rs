@@ -6,13 +6,15 @@ use super::{is_youtube, looks_private, youtube_channel};
 use crate::catalogue;
 
 /// Words in the name of a parameter, whatever it holds.
-const SECRETS: [&str; 23] = [
+const SECRETS: [&str; 28] = [
+    "access",
     "accesscode",
     "authcode",
     "bearer",
     "code",
     "credential",
     "credentials",
+    "email",
     "hash",
     "hmac",
     "invite",
@@ -25,11 +27,14 @@ const SECRETS: [&str; 23] = [
     "passphrase",
     "passwd",
     "pin",
+    "pw",
     "pwd",
     "session",
     "sessionid",
     "sid",
     "subscriber",
+    "ticket",
+    "uuid",
 ];
 /// Names that also have harmless uses, such as `?p=` with the number of an article. They count with letters and
 /// digits, from this length on.
@@ -44,6 +49,8 @@ const MIN_PAIRS: usize = 8;
 const COMMON: usize = 45;
 /// The 150 most common pairs of letters in the texts of the catalogue, in its three languages.
 const PAIRS: &str = "acadagaialamanaparasatazbablbobrcacechcicocrcsctcudadedidoeaecedeeeielemeneresetevewexfifogagegogrguhahehihoiaicidieigiliminioirisitivlaleliloltlymamemimomunancndnengninonsntnyobocodofogolomonoooporosotouowpapeplpoprptqurarcrerirorprsrtsascsesisospsssttatethtitotrtstutyuaueulunurusutveviwewhwnwsxczi";
+/// Parts of a path that stand for what not everybody may read.
+const CLOSED: [&str; 2] = ["members", "secret"];
 /// Parts of a host that stand for the inside of a company.
 const INSIDE: [&str; 4] = ["corp", "internal", "intra", "intranet"];
 
@@ -63,7 +70,10 @@ fn is_suspicious(url: &Url) -> bool {
             let is_public = is_youtube(url) && ["channel_id", "playlist_id"].contains(&&*name);
             !is_public && is_secret(&name.to_ascii_lowercase(), &value)
         })
-        || parts.any(|part| Some(part) != channel && is_random(&decoded(part)))
+        || parts.any(|part| {
+            CLOSED.iter().any(|one| part.eq_ignore_ascii_case(one))
+                || (Some(part) != channel && is_random(&decoded(part)))
+        })
 }
 
 fn is_secret(name: &str, value: &str) -> bool {
@@ -76,6 +86,11 @@ fn is_secret(name: &str, value: &str) -> bool {
 
 fn has_both(text: &str) -> bool {
     text.contains(|c: char| c.is_ascii_alphabetic()) && text.contains(|c: char| c.is_ascii_digit())
+}
+
+fn has_cases(text: &str) -> bool {
+    text.contains(|c: char| c.is_ascii_uppercase())
+        && text.contains(|c: char| c.is_ascii_lowercase())
 }
 
 /// Letters of other alphabets are written with `%` in an address, and would look random.
@@ -102,13 +117,12 @@ fn is_random(text: &str) -> bool {
     let is_random_word = |word: &&str| {
         let digits = word.bytes().any(|byte| byte.is_ascii_digit());
         let is_long = word.len() >= if digits { WITH_DIGITS } else { LETTERS };
-        is_long && (switches(word) >= 4 || has_no_order([*word], COMMON))
+        (is_long && (switches(word) >= 4 || has_no_order([*word], COMMON)))
+            || (word.len() >= WITH_DIGITS && (is_hexadecimal(word) || is_in_pieces(word)))
     };
     // With "-" and "_" between its characters. A title rarely has small and capital letters and digits.
     let all: usize = words.iter().map(|word| word.len()).sum();
-    let is_mixed = has_both(text)
-        && text.contains(|c: char| c.is_ascii_uppercase())
-        && text.contains(|c: char| c.is_ascii_lowercase());
+    let is_mixed = has_both(text) && has_cases(text);
     words.windows(5).any(is_uuid)
         || words.iter().any(is_random_word)
         || (all >= 20 && is_mixed && has_no_order(words.iter().copied(), COMMON - 10))
@@ -120,6 +134,25 @@ fn switches(word: &str) -> usize {
     kinds
         .filter(|pair| pair[0].is_ascii_digit() != pair[1].is_ascii_digit())
         .count()
+}
+
+/// Whether it is a number like "3f9a0c", with letters of one case only.
+fn is_hexadecimal(word: &str) -> bool {
+    has_both(word) && !has_cases(word) && word.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// Whether it changes between small letters, capitals and digits too often for a name like "TheRedAndBigCat".
+fn is_in_pieces(word: &str) -> bool {
+    let bytes = word.as_bytes();
+    let new_words = bytes.windows(2);
+    let new_words =
+        new_words.filter(|pair| pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase());
+    // "ABc" is "A" and "Bc".
+    let after_capitals = bytes.windows(3).filter(|three| {
+        three[..2].iter().all(u8::is_ascii_uppercase) && three[2].is_ascii_lowercase()
+    });
+    let pieces = 1 + switches(word) + new_words.count() + after_capitals.count();
+    has_cases(word) && pieces >= 5 && bytes.len() < 3 * pieces
 }
 
 /// Whether few of the pairs are common ones. Two digits say nothing.
