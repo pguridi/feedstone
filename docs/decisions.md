@@ -12,7 +12,7 @@ What was decided and why. Add a row when the owner decides something; mark a rep
 | 2026-12-27 | Article facts and user facts stored separately | Labels may be shared one day; personal data never is by default |
 | 2026-12-27 | Fixed topic list plus free tags | Shared labels need a common vocabulary |
 | 2026-12-27 | Our code ranks; AI only labels | An article cannot talk its way to the top |
-| 2026-12-27 | Local multilingual embeddings, on by default | Good ranking without a key, tokens, or sending text away |
+| 2026-12-27 | Superseded in part by the row "Priority by topics" of 2026-12-29, a local model comes only if it measures well: local multilingual embeddings, on by default | Good ranking without a key, tokens, or sending text away |
 | 2026-12-27 | Priority is a daily set of up to 10 | A list that refills can never be finished |
 | 2026-12-27 | One list and Three panes, chosen in settings | The owner wants both, and room for more layouts |
 | 2026-12-27 | YouTube inline through its official player | Its terms forbid native playback. Falls back to a separate window if the test fails |
@@ -136,3 +136,4 @@ What was decided and why. Add a row when the owner decides something; mark a rep
 | 2026-12-29 | Sync: a feed that the server has only in its own category for feeds without one ("Uncategorized" of FreshRSS in any language, "All" of Miniflux) stands here without a folder. By the owner | Nobody made that category. The price, which the owner knows: a category that the user made with exactly that name is no folder here either. Only the name tells it, so one that was renamed, or a language that we do not know, gives an ordinary folder |
 | 2026-12-29 | Sync: the same ID with another address is the same feed when title and site fit and nothing in the list looks like a restored server. Everything else is another feed. By the agent that built it, owner to confirm | FreshRSS writes the new address after a permanent redirect and keeps the ID, so each such feed came twice and its old one was offered for removal. The price: a server that is filled again in the same order, with one feed exchanged for another of the same site and title, cannot be told from that |
 | 2026-12-29 | Sync: when a server lost all of its feeds, or 10 or more and over half, the first screen comes again and nothing is sent or removed. By the agent that built it, owner to confirm | Otherwise each feed was offered for removal as if the user had removed it there. The price: whoever really removes that many sees the screen once |
+| 2026-12-29 | `docs/security.md` has the text for phase 2a: how a feed is kept from talking its way into Priority | Approved by the owner, with the plan |
