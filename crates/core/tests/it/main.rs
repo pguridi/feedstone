@@ -35,4 +35,5 @@ mod store;
 mod suggest;
 mod sync;
 mod timing;
+mod topics;
 mod versions;
