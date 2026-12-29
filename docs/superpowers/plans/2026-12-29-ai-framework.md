@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: superpowers:subagent-driven-development (recommended) or superpowers:executing-plans.
 
-**Status:** waits for the owner. Two questions in section 7.
+**Status:** reviewed once, waits for the owner. Two questions in section 7.
 
 **Goal and architecture:** a feature asks an AI through one gate in Rust. The gate knows what may leave, what it costs at most, and whether it was asked before. Steps 2 to 7 of section 12 of the design.
 
@@ -10,80 +10,72 @@
 
 **Spec:** [the design](../specs/2026-12-29-ai-framework-design.md), called "the design" here, and `docs/security.md`.
 
-**[trial]** marks what waits for the numbers of the trial of the ChatGPT way. Nothing else waits for it.
+**[trial]** marks what waits for the trial of the ChatGPT way.
 
 ## 1. What you get
 
-In Settings you connect an AI, choose a model and a limit, and see what was used. Nothing uses it yet: the first feature is labels (2b). So only local builds show these settings, and until Task 8 not even those.
+In Settings you connect an AI, choose a model and a limit, and see what was used. Nothing uses it before the labels (2b), so only local builds show it, from Task 8 on.
 
 ## 2. Facts
 
-Read on 2026-12-29 in the documents of the providers. No provider was called.
+From the documents of the providers, 2026-12-29. No provider was called.
 
 | | OpenAI: Responses [1] | Anthropic: Messages [2] | OpenRouter: Chat [3] |
 |---|---|---|---|
-| Address | `api.openai.com/v1/responses` | `api.anthropic.com/v1/messages` | `openrouter.ai/api/v1/chat/completions` |
-| Key | `Authorization: Bearer` | the same, with `anthropic-version: 2026-10-21` | the same |
+| Address; key as `Authorization: Bearer` | `api.openai.com/v1/responses` | `api.anthropic.com/v1/messages`, with `anthropic-version: 2026-10-21` | `openrouter.ai/api/v1/chat/completions` |
 | Rules, then text | `developer` and `user` in `input` | `system` and `messages` | `system` and `user` in `messages` |
 | Schema | `text.format`: `type`, `name`, `strict`, `schema` | `output_config.format`: `type`, `schema` | `response_format.json_schema`: `name`, `strict`, `schema` |
-| Largest answer | `max_output_tokens` | `max_tokens`, required | `max_tokens` |
+| Largest answer, with thinking | `max_output_tokens` | `max_tokens`, required | `max_tokens` |
 | Least thinking | `reasoning.effort: none`, or `low` where a model refuses that | `thinking: disabled`, or `effort: low` where a model refuses that | `reasoning.effort: none`, unless the list says `mandatory` |
 | Complete when | `status: completed` | `stop_reason: end_turn` | `finish_reason: stop` |
-| Not complete | `incomplete`, `failed`, a part `refusal` | `max_tokens`, `refusal`, `schema_enforcement_failed` and others | `length`, `content_filter`, `error` |
-| Stream | `response.output_text.delta`, ends with `response.completed`, `.incomplete` or `.failed`; also `error` | `content_block_delta`, `message_delta` with the use so far, ends with `message_stop`; also `error` | parts with `delta`, one with `usage`, then `[DONE]`; comments begin with `:` |
+| Cut or refused | `incomplete`, a part `refusal` | `max_tokens`, `model_context_window_exceeded`, `refusal` | `length`, `content_filter`, or status 400 with `max_tokens_exceeded` |
 | Input in `usage` | `input_tokens`, **with** what came from the cache | `input_tokens`, **without** it; add `cache_read_…` and `cache_creation_input_tokens` | `prompt_tokens`, with it; also `cost` in dollars |
-| Output, thinking included | `output_tokens` | `output_tokens` | `completion_tokens` |
-| Error | `error.code`, `error.param` | `error.type`, `error.details.error_code` | `error.code` is the status; `error.metadata.limit_source` |
-| No money left | 429 with a code such as `credit_balance_exhausted` | 402, 429 `enforced_spend_limit_reached`, or 400 for a limit that the user set | 402, 403 for a budget |
-| List of models | `/v1/models`: `data[].id`, no abilities and no prices | `/v1/models`: `data[]` with `capabilities`, at most 1,000 a page | `/api/v1/models`: abilities and prices, hundreds of KB |
+| No money | 429 with `credit_balance_exhausted`, `organization_spend_limit_exceeded`, `project_spend_limit_exceeded`, `api_key_spend_limit_exceeded` or `organization_usage_limit_exceeded` | 402; 429 with `enforced_spend_limit_reached`; 400 whose message begins with "You have reached your specified" | `error.metadata.limit_source`: `openrouter_credits`, `openrouter_key_limit`, `openrouter_guardrail_budget`, `openrouter_workspace_budget`; often with `resets_at` |
+
+At OpenRouter an error can come with status 200, a 403 can mean a budget or one flagged article, and a 402 with `openrouter_in_flight_budget` is only a short wait.
 
 **Limits of a schema**
 
-- **OpenAI:** 1,000 enum values, and above 250 of them 15,000 characters together; 120,000 characters of names and values; 10 levels. Every field is required and every object is closed.
-- **Anthropic:** no number for enum values, but "too complex" is a 400. No `maxItems`, `minimum` or `maximum`: they are a 400 too. Up to version 5.5, so also Haiku 5.5, **a value can come back with other capitals**, and at most 16 fields may be null or of two types. Many different schemas in a short time give a 429.
+- **OpenAI:** 1,000 enum values, and above 250 of them 15,000 characters together; 10 levels. Every field is required and every object is closed.
+- **Anthropic:** no `maxItems`, `minimum` or `maximum`. Many different schemas in a short time give a 429. Up to version 5.5, so also Haiku 5.5, **a value can come back with other capitals**, and at most 16 fields may be null or of two types. Whether our 129 topics are "too complex", only the first real request tells.
 - **OpenRouter:** those of the provider behind it. Some take the schema only as a hint.
-- **Ours:** 129 topics fit in all three. Ollama and LM Studio take `response_format` with a schema too [4].
+- **Ollama and LM Studio** [4] take it like OpenRouter.
 
-**The ChatGPT plan** [5] differs: `stream: true` is a must, and `max_output_tokens` is refused. Its list of models has another form: `models[]` with `slug`, `display_name` and `visibility`. An error before the stream can be only `{"detail": …}`. ID tokens are signed with RS256. After the first sign-in the app has to show once that it uses the plan. **[trial]**: does it take `text.format`; what is used and reported; is `prompt_cache_options` taken.
+**The ChatGPT plan** [5] uses Responses, but `stream: true` is a must and `max_output_tokens` is refused. The text comes in `response.output_text.delta`; the end is `response.completed`, `.incomplete`, `.failed` or `error`. Its list of models has another form: `slug`, `display_name`, `visibility`. An error before the stream can be only `{"detail": …}`. ID tokens are signed with RS256. **[trial]**: does it take `text.format`; what is used and reported; is `prompt_cache_options` taken.
 
 **Money**
 
-- **Writing to the cache costs 1.25 times the input price** at OpenAI and Anthropic.
-- Haiku 5.5 costs five times as much for the whole request once the input is above 100,000 tokens.
-- One model has different prices at different providers of OpenRouter. `provider.max_price` keeps the dearer ones out.
+- **Writing to the cache costs 1.25 times the input price** at OpenAI and Anthropic. Still, labels cost about 3 to 5 dollars a month with the cache and 10 to 16 without.
+- Haiku 5.5 costs five times as much above 100,000 tokens of input.
+- At OpenRouter a model's price depends on provider, hour and length, sometimes with a fee for each request.
 - GPT-6.2 and later put `instructions` **after** the text, so those are never cached.
 
-Sources: [1] [schema](https://developers.openai.com/api/docs/guides/structured-outputs), [errors](https://developers.openai.com/api/docs/guides/error-codes), [cache](https://developers.openai.com/api/docs/guides/prompt-caching), [events](https://developers.openai.com/api/reference/resources/responses/streaming-events). [2] [schema](https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules), [older models](https://platform.claude.com/docs/en/build-with-claude/structured-outputs/earlier-models), [errors](https://platform.claude.com/docs/en/api/errors), [stream](https://platform.claude.com/docs/en/build-with-claude/streaming), [Haiku 5.5](https://platform.claude.com/docs/en/models/haiku-5-5/overview). [3] [schema](https://openrouter.ai/docs/guides/features/structured-outputs), [errors](https://openrouter.ai/docs/api_reference/errors-and-debugging), [use](https://openrouter.ai/docs/guides/administration/usage-accounting), [price](https://openrouter.ai/docs/guides/routing/provider-selection). [4] [Ollama](https://docs.ollama.com/api/openai-compatibility), [LM Studio](https://lmstudio.ai/docs/developer/openai-compat/structured-output). [5] [Limits](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations), [errors](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery).
+Sources: [1] [schema](https://developers.openai.com/api/docs/guides/structured-outputs), [errors](https://developers.openai.com/api/docs/guides/error-codes), [cache](https://developers.openai.com/api/docs/guides/prompt-caching), [thinking](https://developers.openai.com/api/docs/guides/reasoning), [events](https://developers.openai.com/api/reference/resources/responses/streaming-events). [2] [schema](https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules), [older models](https://platform.claude.com/docs/en/build-with-claude/structured-outputs/earlier-models), [errors](https://platform.claude.com/docs/en/api/errors), [limits](https://platform.claude.com/docs/en/api/rate-limits), [Haiku 5.5](https://platform.claude.com/docs/en/models/haiku-5-5/overview). [3] [schema](https://openrouter.ai/docs/guides/features/structured-outputs), [errors](https://openrouter.ai/docs/api_reference/errors-and-debugging), [limits](https://openrouter.ai/docs/api_reference/limits), [price](https://openrouter.ai/docs/guides/routing/provider-selection). [4] [Ollama](https://docs.ollama.com/api/openai-compatibility), [LM Studio](https://lmstudio.ai/docs/developer/openai-compat/structured-output). [5] [Limits](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations), [errors](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery), [accounts](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions).
 
 ## 3. How it fits the code that exists
 
 | There is | What this plan does with it |
 |---|---|
-| `fetch/server.rs` on `sync-fetcher`: address rules, no redirect, login kept out of errors | The choice of allowed addresses moves out of `ServerFetcher::with_names` into a function that both use. `Only`, `client`, `read`, `is_local` and `written_ip` are used as they are. One question at a time, one login for each sync and the limit of a day stay with the sync |
-| `Question` and `Patient` in `desktop/src/dialogs.rs` | New questions are new variants. Sync adds its own, so neither waits for the other |
-| `FeedInfo.private` and `at_home` | The gate asks the same two functions, `is_private` and `is_at_home` |
-| `Store::article`: the text as the reader shows it | The gate reads that, without the box with the comment of another feed. `feed_id` says whose text it is, also for a loaded page |
+| `fetch/server.rs` on `sync-fetcher`: address rules, no redirect, login kept out of errors | The choice of allowed addresses moves out of `ServerFetcher::with_names` into a function that both use. `read` drops the body of an error, where the codes are, so `read_body` is used for errors too |
+| `Question` in `desktop/src/dialogs.rs` | New variants. Sync adds its own, so neither waits for the other |
+| `Store::article` | It does not read all in one transaction. `text_for_ai` does, with `stored` and `combine` below it, and without the box with the comment of another feed. `feed_id` says whose text it is, also for a loaded page. `is_private` and `is_at_home` are asked as they are |
 | `Settings`, which the UI saves without a question | Limits and switches of the AI are **not** kept there, or a script could raise them |
 | `Channel` | One function, `ai::is_offered(channel)`, true only for `Local`. Every command asks it, not only the UI |
 
 **Nobody builds twice**
 
-- **`Secrets` and the Keychain are Task 1 here,** as a small change of its own that goes first. Sync Task 4 then only uses them, and strikes them from its own list. If sync Task 4 has begun when this plan is approved, it is the other way round: Task 1 is struck, and Task 6 waits for sync Task 4. The coordinator decides that once, on the day of the approval.
+- **`Secrets` and the Keychain are Task 1 here,** and sync Task 4 only uses them. If sync Task 4 has begun when this plan is approved, Task 1 is struck, and Task 6 waits for it. The coordinator decides that on that day.
 - Task 3 waits until `sync-fetcher` is merged, Task 4 until `topics-core` is, because both change `replace.rs` and `address.rs`.
-- **Migration 019 can only be merged after 017 and 018.** The database counts migrations by their place in the list, not by the number in the name. 018 belongs to sync Task 6, which is late. If Task 4 is ready first, it takes the next free number, and the sync takes the ones after it. That is free as long as neither is merged, and impossible afterwards.
 
-**Where this plan differs from the design** (question 1)
+**Migration 019**
 
-| The design says | The problem | This plan |
-|---|---|---|
-| Reserve "the full price without cache" | Writing to the cache costs more, so this is not the most | The dearest of the input prices |
-| The rules in `instructions` for the ChatGPT plan | The newest models put them last, and never cache them | A `developer` message at the beginning, which OpenAI allows too |
-| 429 means wait | At OpenAI and Anthropic it can mean that no money is left | The connection stops until the user acts, as with a refused key |
-| `ai_usage` has no feed, but a feed has a limit for each day | Nobody could count it | `ai_usage` has the feed, and forgets it after two days |
-| Three tables | The limit in dollars is for all keys together and has no place | One more, with one row |
-| Another person at a later sign-in is refused | Then nobody can change the account | "Use another ChatGPT account" forgets the client ID and registers anew |
+- **It is merged together with Task 6,** because it can never change once a dev app has run it.
+- It comes after 017 and 018, because the database counts places in the list. If it is ready first, it swaps numbers with them.
+- An older app refuses the newer database. After this merge nobody goes back without the backup.
 
-## 4. The interface, and whether three features fit
+## 4. The interface
+
+Only what the test and the labels need.
 
 ```rust
 // core/secrets.rs. It blocks, because macOS may ask the user.
@@ -99,131 +91,154 @@ pub trait Secrets: Send + Sync {
 // core/ai/schema.rs
 pub enum Schema {
     Object(Vec<(&'static str, Schema)>), List { of: Box<Schema>, max: usize },
-    OneOf(Vec<&'static str>), Text { max_chars: usize }, Number { min: u32, max: u32 },
+    OneOf(Vec<&'static str>), Text { max_chars: usize },
 }
 pub fn read<T: DeserializeOwned>(&self, answer: &str) -> Result<T, DoesNotFit>;
 
 // core/ai/job.rs
 pub struct Job<'a> {
-    pub kind: JobKind,                           // Labels, Summary, Digest, Test
+    pub kind: JobKind,                           // Test, Labels
     pub start: Start,                            // ByUser, Automatic
-    pub articles: Vec<Uuid>, pub part: Part,     // TitleAndExcerpt, Whole
+    pub articles: Vec<Uuid>,                     // none for the test, one for labels
     pub payer: Option<Payer>,                    // the feed, and its most requests in a day
     pub rules: Rules, pub schema: &'a Schema,
-    pub max_input: usize, pub max_answer: u32,   // bytes, tokens
+    pub max_input: usize, pub max_answer: u32,   // bytes, tokens without thinking
     pub max_paid: u32,                           // for one key
     pub results: &'a dyn Results,
 }
-/// The only things in it that change are from lists of the app, never words of an article.
-pub struct Rules { pub version: u32, pub text: &'static str, pub language: Option<Language>, pub topics: Vec<&'static str> }
+/// The only thing in it that changes is from a list of the app, never words of an article.
+pub struct Rules { pub version: u32, pub text: &'static str, pub topics: Vec<&'static str> }
 
 // core/store/ai.rs, because SQL is only there
+pub enum Found { Known(String), Final, Open { paid: u32, unknown: u32, last: Option<Timestamp> } }
+pub enum Outcome { Fits(String), DoesNotFit, Cut, Refused }
 pub trait Results: Send + Sync {
-    fn find(&self, tx: &Transaction, key: &Key) -> rusqlite::Result<Found>;   // Known(json), DidNotFit, Open { paid }
-    fn store(&self, tx: &Transaction, key: &Key, outcome: &Outcome) -> rusqlite::Result<()>;
+    fn find(&self, tx: &Transaction, key: &Key) -> rusqlite::Result<Found>;
+    /// Before sending. Until `finish`, it counts as paid and unknown.
+    fn begin(&self, tx: &Transaction, key: &Key, now: Timestamp) -> rusqlite::Result<()>;
+    /// `None`: nothing was used, so it does not count.
+    fn finish(&self, tx: &Transaction, key: &Key, outcome: Option<&Outcome>) -> rusqlite::Result<()>;
 }
 
 // core/ai/gate.rs
-pub async fn run<T: DeserializeOwned>(&self, job: &Job<'_>, permit: Option<Permit>) -> Result<Done<T>, No>;
-pub struct Done<T> { pub value: T, pub sent: Vec<Uuid> }
+pub async fn run<T: DeserializeOwned>(&self, job: &Job<'_>, permit: Option<Permit>) -> Result<T, No>;
 pub enum No { Off, NotAllowed, LeftOut, Wait { until: Timestamp, why: Why }, NeedsUser(Why), AboveLimit { most: Amount }, Failed(Why) }
 ```
 
+**A summary and the digest fit too.** They only add to it:
+
 | | Labels | Summary | Digest |
 |---|---|---|---|
-| Articles, part | 1, title and excerpt | 1, whole | many, title and excerpt |
-| Answer | `List` of `OneOf` the topics, `List` of `Text` | `Text` | `List` of points, each with a topic, `Text` and `Number`s |
-| Pays | the feed, twice for a text | nobody's limit when by hand | no feed: several are in it |
-| Start | automatic | by hand, or for a feed | by hand, or daily |
+| Asks | one article, title and excerpt | one article, whole | many, title and excerpt |
+| Answer | a list of topics, a list of words | a text | a list of points with topic, text and numbers |
+| Adds | nothing | the whole text as a choice; the language of the answer, also in the key | numbers in `Schema`; which articles were sent |
 
-**All three fit. What they asked of the interface:**
-
-- **Digest:** articles are numbered in the request, and `Number` is the place in `sent`. With IDs as an enum, each digest would be a new schema, which Anthropic limits. The feature checks each number and makes the link. An article that may not leave is left out; `NotAllowed` comes only when none is left.
-- **Digest:** its rules name the user's topics. That is allowed today in `docs/security.md`, and is why `Rules` has `topics` and no free text.
-- **Summary:** somebody waits for it. It comes whole, not word by word, because the check needs all of it. If that feels slow, a stream can be added later without changing `Job`.
-- **Summary:** a long article is cut at `max_input`, and the text says to the AI that it was cut.
-- **Labels:** the topics are first in the request and always the same, so they are cached. Where the confidence of a label comes from stays with 2b.
+The digest numbers its articles, because with IDs as an enum each digest would be a new schema, which Anthropic limits.
 
 ## 5. Security
 
-The text for `docs/security.md` in section 10 of the design is approved, and goes in with Task 6, before anything can be connected.
+The approved text for `docs/security.md` goes in with Task 6, before anything can be connected, with the text of question 2.
 
-| Threat | Defence | Hostile test cases |
+**Addresses in a text that is sent** are shortened, in the title too, for every AI:
+
+- **Private feeds and feeds at home:** only the host stays. A word counts as an address also without `https://`, when a dot, a port or `localhost` stands before its first `/`, `?` or `#`. So `node.js/express` becomes `node.js`.
+- **All others:** login, query and fragment go, and the path stays. Only what begins with a scheme such as `https://` or with `www.` counts, so `node.js/express` stays.
+
+The tests of section 11 of the design hold too and are not repeated here.
+
+| Threat | Defence | More hostile tests |
 |---|---|---|
-| A key goes elsewhere | One confirmed address for each fetcher, no redirect, no `Debug` | `no_redirect_gets_the_key` (301, 302, 303, 307, 308), `no_error_or_log_has_the_key`, `each_token_goes_only_to_its_address` |
-| A server at home, or another in its place | The rule of the sync: `http` only for private addresses, checked at the connection | `http_is_refused_for_a_public_address`, `this_computer_is_only_loopback` |
-| A private article leaves | The gate reads the feed's switch in the same transaction as the text, and again just before sending | `a_private_article_goes_only_to_this_computer`, `made_private_while_it_waits`, `turned_off_while_it_waits`, `a_private_feed_added_later_is_not_sent`, `a_newspaper_text_loaded_for_a_private_feed_is_private` |
-| An address with a token stands in the text itself | Of each web address in what is sent, only the host stays (question 2) | `no_address_is_sent`, also written without `https://` |
-| An article gives orders | One JSON string in the user's message, no tools, a closed schema | `orders_stay_in_the_string`, `a_text_that_closes_the_string`, `a_text_that_imitates_the_rules` |
-| An answer attacks us | 1 MB, 2 minutes, our own check. Names of models are plain text, at most 1,000 with 200 characters | `two_answers_in_one`, `a_field_twice`, `an_answer_that_never_ends`, `a_model_named_with_direction_marks` |
-| It costs more than agreed | Reserve, then send. The client repeats nothing | `two_at_once_do_not_pass_the_limit`, `a_crash_keeps_the_reservation`, `a_repeat_reserves_again`, `a_server_that_reports_no_use_is_counted`, `a_clock_set_back_gives_no_new_month` |
-| One feed uses up the budget | `Payer` and `max_paid` | `a_loud_feed_stops_at_its_share`, `one_feed_cannot_pause_a_job` |
-| A script in the UI spends or connects | A native question for each such step, "No" as default. Lowering needs none | `each_of_these_asks` for every row of Task 6, `a_refused_question_changes_nothing`, `other_channels_refuse_every_command` |
-| Somebody else answers the sign-in | PKCE, `state`, one path, one answer, the ID token checked | those of section 11 of the design, `a_token_signed_otherwise` (`none`, HS256) |
+| A key goes elsewhere | One confirmed address for each fetcher, no redirect, no `Debug` | `no_redirect_gets_the_key` (301, 302, 303, 307, 308) |
+| A private article leaves | The gate reads the feed's switch in one transaction with the text, and again just before sending | `a_private_article_goes_only_to_this_computer`, `a_newspaper_text_loaded_for_a_private_feed_is_private` |
+| A token in an address in the text | Shortened as above | `a_private_text_keeps_only_hosts` (no scheme, other schemes, a port, invisible characters), `a_public_text_keeps_the_path`, `words_with_a_slash_stay_in_public_texts` |
+| An answer attacks us | 1 MB, 2 minutes, our own check. Names of models are plain text, at most 1,000 with 200 characters | `a_field_twice`, `an_answer_that_never_ends`, `a_model_named_with_direction_marks` |
+| It costs more than agreed | Reserve and count, then send. The client repeats nothing | `a_crash_counts_as_paid` (at each step), `connecting_again_gives_no_new_limit` |
+| One article or feed stops the AI, or uses it up | `Payer` and `max_paid`. A refusal without a known reason concerns only the article | `a_flagged_article_stops_only_itself`, `a_loud_feed_stops_at_its_share`, `one_feed_cannot_pause_a_job` |
+| A script in the UI spends or connects | A native question for each such step, "No" as default. Lowering needs none | `each_of_these_asks` for every question of Tasks 6 and 7, `a_refused_question_changes_nothing`, `other_channels_refuse_every_command` |
+| Somebody else answers the sign-in | PKCE, `state`, one path, one answer, the ID token checked | `a_token_signed_otherwise` (`none`, HS256) |
 
 ## 6. Tasks
 
-Each can be reviewed and merged alone, and changes nothing for the user before Task 8, and then only in local builds. Tests come first and use only servers on this computer. The hostile cases of section 5 belong to the task that builds the defence.
+Each is reviewed alone, and merged alone except 4 and 5, which are merged with 6. Nothing is visible before Task 8. Tests use only servers on this computer. Those of section 5 belong to the task that builds the defence.
 
-```
-1 secrets ─────────────────────────┐
-2 formats ─────────────┐           │
-3 fetcher ─────────────┼─> 5 gate ─┴─> 6 connections ──> 7 sign-ins ──> 8 settings ──> 9 the whole
-4 ledger (019) ────────┘
-```
+**Order:** 1 to 4 side by side; 5 needs 2, 3 and 4; 6 needs 1 and 5; then 7, 8 and 9.
 
-1 to 4 can go side by side.
+- [ ] **Task 1: Secrets.** `core/src/secrets.rs` with the trait and `InMemory`, which can be told to fail, for tests; `desktop/src/secrets.rs` with the Keychain, on other systems an error. The service name is the identifier of the app. `place` for an AI is provider, address and way of paying. Errors: `Denied`, `Unavailable`. No test opens a real Keychain; the owner tries it with an example program. Tests: `a_secret_is_replaced_whole`, `deleting_nothing_is_fine`, `another_place_has_another_secret`, `each_channel_has_its_own_service`.
 
-- [ ] **Task 1: Secrets.** `core/src/secrets.rs` with the trait and `InMemory`, which can be told to fail, for tests; `desktop/src/secrets.rs` with the Keychain, on other systems an error. The service name is the identifier of the app, so stable, dev and local never read each other's. `place` for an AI is provider, address and way of paying. Errors are codes: `Denied`, `Unavailable`. No test opens a real Keychain; the owner tries it by hand with an example program. Tests: `a_secret_is_replaced_whole`, `deleting_nothing_is_fine`, `another_place_has_another_secret`, `each_channel_has_its_own_service`.
+- [ ] **Task 2: Formats and the schema.** `core/src/ai/{mod,schema,prices}.rs` and `ai/format/{mod,responses,messages,chat}.rs`, all without network. Each format has `request`, `answer`, `models` and `error`. Answers come whole.
+  - **One schema for all.** Numbers and lengths are never in it, because OpenRouter can pass it on to Anthropic; our check has them. One that breaks a limit of section 2, or has two values that differ only in capitals, is a failing test. `OneOf` is compared without capitals and gives our own spelling.
+  - `Use { input, cached, written, output, cost }` means the same for all.
+  - **OpenAI:** the cache is marked by hand after the rules, so that the articles are not written to it, for models of our list. **Anthropic:** `cache_control` at the rules. **OpenRouter:** `data_collection: deny`, `require_parameters: true`, `max_price` with `request`; `reasoning` only when the model's `supported_parameters` has it, or no provider is left. `max_price` counts dollars for a million tokens, the list dollars for one. **Own address:** the schema also stands in the rules, and nothing about thinking is sent.
+  - Prices of `gpt-6-luna` and `claude-haiku-5-5`, with their date, in billionths of a dollar.
+  - Recorded answers in `core/tests/it/ai/`, made from the documents and marked so, until Task 9 has real ones. Tests: `reads_the_answers_of_all_three`, `the_cache_is_counted_once`, `a_topic_with_other_capitals_is_ours`, `an_error_inside_a_success_is_an_error`, `each_sign_of_no_money_is_known`, `an_in_flight_402_is_a_short_wait`, `the_topics_keep_every_written_limit`.
 
-- [ ] **Task 2: Formats and the schema.** `core/src/ai/{mod,schema,prices}.rs` and `ai/format/{mod,responses,messages,chat}.rs`, all without network. Each format has `request`, `answer`, `models` and `error`; `responses` also reads a stream.
-  - Only the ChatGPT plan is asked with a stream, because it must. The others answer whole, and `max_answer` ends them.
-  - A `Schema` that breaks a limit of section 2, or has two values that differ only in capitals, is a failing test and never sent. For Anthropic the numbers and lengths stay out of the schema, and our check has them. `OneOf` is compared without capitals and gives our own spelling.
-  - `Use { input, cached, written, output, cost }` means the same for all three.
-  - OpenAI: the cache is marked by hand after the rules, so that the articles are not written to it; only for models of our list. Anthropic: `cache_control` at the rules. OpenRouter: `max_price`, `data_collection: deny`, `require_parameters: true`; the list is asked with `supported_parameters=structured_outputs`. Own address: the schema also stands in the rules, and nothing about thinking is sent.
-  - Prices of `gpt-6-luna` and `claude-haiku-5-5`, with their date, as whole billionths of a dollar. Prices are rounded up.
-  - Recorded answers in `core/tests/it/ai/`, made from the documents and marked so, until Task 9 has real ones. Tests: `reads_the_answers_of_all_three`, `the_cache_is_counted_once`, `a_topic_with_other_capitals_is_ours`, `an_error_inside_a_success_is_an_error`, `a_stream_without_its_end_is_no_answer`, `a_stream_cut_at_every_byte`, `no_money_is_not_too_many_requests`, `all_topics_fit_every_provider`.
+- [ ] **Task 3: The fetcher with a key.** `core/src/fetch/key.rs`; the rule for addresses moves from `server.rs` to `address.rs`. `KeyFetcher::new(address, reach, secret)` with `Reach { Public, Home, ThisComputer }`, and `ask(path, headers, body, limits)`. `ThisComputer` is loopback only, also with `https`. The body of an error is read up to 64 KB. `retry-after` and `x-ratelimit-reset` are read. The tests of `server.rs` stay unchanged. Tests: `several_requests_run_at_once`, `the_body_of_an_error_is_read_and_limited`, `http_is_refused_for_a_public_address`, `this_computer_is_only_loopback`.
 
-- [ ] **Task 3: The fetcher with a key.** `core/src/fetch/key.rs`; the rule for addresses moves from `server.rs` to `address.rs`. `KeyFetcher::new(address, reach, secret)` with `Reach { Public, Home, ThisComputer }`, `ask(path, headers, body, limits)`, and `ask_in_parts`, which gives each part to a function that can stop it. `ThisComputer` is loopback only, also with `https`. `retry-after` and a time to reset are read, at most a day. The tests of `server.rs` stay unchanged. Tests: `several_requests_run_at_once`, `stopping_closes_the_connection`, and those of section 5.
-
-- [ ] **Task 4: The ledger.** `core/src/store/ai.rs` and `sql/019_ai.sql`: `ai_connection` (provider, address, way of paying, reach, state, pause, failures, limit in tokens), `ai_choice` (job, connection, model, automatic, failures in a row with their feeds, pause), `ai_usage` (day, time, connection, job, model, feed, tokens, cost, reserved or settled), `ai_budget` (one row: dollars, 5 at first; whether the ChatGPT plan may work in the background). `subscription.ai_allowed`, 0 at first.
-  - The day is that of the user and comes from `desktop`, as for Home. A month also counts what lies after today.
-  - `reserve` looks at the limit and writes in one transaction. A reservation stays until it is settled, also after a restart. Rows go after 400 days.
+- [ ] **Task 4: The ledger.** `core/src/store/ai.rs` and `sql/019_ai.sql`: `ai_connection` (provider, address, way of paying, reach, state, pause, limit in tokens), `ai_choice` (job, connection, model, automatic, pause), `ai_usage` (day, time, connection, job, model, feed, tokens as `input`, `cached`, `written` and `output`, cost, reserved or settled), `ai_budget` (one row: dollars, 5 at first; whether the ChatGPT plan may work in the background). `subscription.ai_allowed`, 0 at first.
+  - **One row for each provider, address and way of paying.** It stays after disconnecting, as "disconnected", with its use and limit.
+  - The day is that of the user and comes from `desktop`, as for Home. `reserve` looks at the limit and writes in one transaction, together with `Results::begin`.
+  - **A clock that was ahead:** `reserve` moves later rows to today, as `start_request` does for pictures. They count once more and then age. A pause of more than a day is ignored, as in `pipeline::has_come`. The price: a clock that was behind for a while can make it forget what was used, so a limit can be spent twice.
+  - Use is kept for this month and the one before, its feed for two days. Both are tidied at the start of the app too.
   - `ai_allowed` goes back to 0 when a feed is made private, removed or replaced. When two addresses are merged it stays only if both had it.
-  - `text_for_ai(article, part, reach)` gives title, text and feed, or says no.
-  - Tests: `a_month_begins_where_the_user_is`, `a_reservation_survives_a_restart`, `the_feed_is_forgotten_after_two_days`, `followed_again_is_not_allowed`, `a_replacement_is_not_allowed`, `a_merge_keeps_the_stricter_one`, `nothing_of_the_ai_is_exported`.
+  - Tests: `a_month_begins_where_the_user_is`, `a_reservation_survives_a_restart`, `a_clock_that_was_ahead_costs_one_period`, `a_pause_from_a_wrong_clock_ends`, `the_feed_is_forgotten_at_the_start_too`, `followed_again_is_not_allowed`, `a_replacement_is_not_allowed`, `a_merge_keeps_the_stricter_one`, `nothing_of_the_ai_is_exported`.
 
-- [ ] **Task 5: The gate.** `core/src/ai/{gate,job}.rs`: the seven steps of section 6 of the design, in that order, against a made-up provider. The key of a result is the SHA-256 of text, model, rules, schema and language.
-  - **Most cost:** one token for each byte of the whole request and 1,000 on top, because providers add words of their own, at the dearest input price; and `max_answer`. A request has at most 90,000 bytes, which keeps it below the higher price of section 2. For the ChatGPT plan 10,000 tokens for the answer **[trial]**.
-  - **Given back** only when nothing can have been used: no connection, or a refusal with 400, 401, 402, 403, 404, 413 or 429 before an answer began. After anything else without a report of use, the larger of the reservation and our count stays.
+- [ ] **Task 5: The gate.** `core/src/ai/{gate,job}.rs`: the seven steps of section 6 of the design, in that order, against a made-up provider. A job that waited for an equal one looks the result up again.
+  - **Most cost:** one token for each byte of the whole request, and 1,000 on top because providers add words of their own, at 1.25 times the input price; then the answer. At OpenRouter the highest of all prices that can apply, with the fee for a request. A request has at most 90,000 bytes, which keeps it below the higher price of section 2, and an answer at most 4,000 tokens.
+  - **Room for thinking:** 25,000 tokens more, reserved too, where thinking cannot be turned off and for own addresses. For the ChatGPT plan 10,000 tokens for answer and thinking **[trial]**.
   - **Counted by us:** a token for each 4 bytes, both ways. For an own server the larger number holds.
-  - Every request that may have cost something is told to `Results`, so that `max_paid` also counts failures.
-  - `Permit` is good for one request and at most the amount that was shown.
-  - Waits: 1 minute, then twice as long, at most a day; the ChatGPT plan begins with an hour.
-  - Tests: one for each step that shows that nothing was sent, `two_equal_jobs_pay_once`, `after_waiting_for_a_place_it_is_checked_again`, `did_not_fit_twice_is_not_asked_again`, `twenty_in_a_row_from_five_feeds_pause_the_job`, `a_permit_works_once`, `a_digest_leaves_out_what_may_not_leave`.
+  - **What an answer means:**
 
-- [ ] **Task 6: Connections with a key.** `core/src/ai/connect.rs`, `desktop/src/ai.rs`. Commands: `aiStatus`, `connectAi`, `disconnectAi`, `aiModels`, `testAi`, `chooseAiModel`, `setAiAutomatic`, `setAiInBackground`, `setAiLimit`, `setFeedAi`. The key goes in and never comes out, and an address with a login is refused. After a 404 for the list below an own address, the same with `/v1` is suggested. An own address on the internet, and a model of a known provider without a price, need a limit in tokens first. `docs/security.md` gets the approved text.
-  - **These ask:** connecting; automatic work; another connection or model for an automatic job, with the names of the private feeds that go along; the plan in the background; a private feed; a higher limit; a request above it. Names of feeds in a question are plain text, at most 5, then "and 12 others".
+    | Came back | Money | The article |
+    |---|---|---|
+    | Complete, but does not fit, also `schema_enforcement_failed` | counts | Asked once more, then final |
+    | Cut or refused by the AI, also `max_tokens_exceeded` | counts | Final at once: it would happen again |
+    | 5xx, `failed` or `error` inside an answer, time ran out, the app ended | the reservation stays | Unknown: see below |
+    | No connection, 401, 429, no money, model gone | given back | Not counted, asked again later |
+    | Any other 4xx | given back | Final, and nothing else stops |
+
+  - **Unknown:** when `max_paid` is reached and one of the tries was unknown, the article is asked once more after a day, and then no more. **The largest price of that** is 3 requests instead of 2, each of the largest size: with `gpt-6-luna` or Haiku 5.5 4.1 cents for an article instead of 2.7. With a model for 2 and 10 dollars that always thinks it is 1.56 dollars instead of 1.04. The limit of the month holds in any case.
+  - What is final counts, in memory, for the 20 in a row that pause the job until "Try again".
+  - **Waits of a connection:** 1 minute after a failure, then twice as long, at most a day; the ChatGPT plan begins with an hour. "No money" waits until the time that the provider names, at most a day, then one request tries. "Try again" ends each wait at once. A refused key, also `permission_error` at Anthropic, waits for the user.
+  - **`Permit`** is good for one request and at most the amount that was shown. Such a request is not repeated by itself.
+  - Tests: one for each row above, `two_equal_jobs_pay_once`, `after_waiting_for_a_place_it_is_checked_again`, `an_unknown_one_is_asked_once_more_after_a_day`, `money_comes_back_with_the_month`, `twenty_in_a_row_from_five_feeds_pause_the_job`, `a_permit_works_once`.
+
+- [ ] **Task 6: Connections with a key.** `core/src/ai/connect.rs`, `desktop/src/ai.rs`. Commands: `aiStatus`, `connectAi`, `disconnectAi`, `aiModels`, `testAi`, `retryAi`, `chooseAiModel`, `setAiAutomatic`, `setAiLimit`, `setFeedAi`. The key goes in and never comes out, and an address with a login is refused. After a 404 for the list below an own address, the same with `/v1` is suggested. An own address on the internet, and a model of a known provider without a price, need a limit in tokens first.
+  - **These ask:** connecting; automatic work; another connection or model for an automatic job, with the names of the private feeds that go along; a private feed; a higher limit; a request above it. It names at most 5 feeds, then "and 12 others".
   - Tests: `another_address_erases_the_key`, `a_key_that_was_not_stored_makes_no_connection`, `a_model_without_a_price_needs_a_limit`, `disconnecting_stops_what_waits`, `the_test_sends_no_article`, `a_model_that_is_gone_stops_its_jobs`, `status_has_no_secret`.
 
-- [ ] **Task 7: The two sign-ins.** `core/src/ai/sign_in/{mod,chatgpt,openrouter}.rs` builds addresses and reads answers; `core/src/ai/tokens.rs` renews; `desktop/src/sign_in.rs` has the listener and the browser. Commands: `signInAi`, `cancelAiSignIn`.
-  - ChatGPT: `127.0.0.1` and the path `/auth/callback`; the addresses for sign-in, tokens, renewal, end of session and `jwks.json` are fixed in the code. Signature with `aws-lc-rs`, RS256 only. The second Keychain entry has client ID, installation (`urn:uuid:` and a UUIDv4) and `sub`.
-  - Tokens are renewed 5 minutes before their end, but not before `earliest_refresh_at`, and once after a 401.
-  - Disconnecting goes in the order of section 5 of the design. When OpenAI did not end the session, the user is told.
-  - OpenRouter: `localhost`, so the listener takes the same port on `127.0.0.1` and `::1`, or another program could answer on the other one; `state`, `key_label=feedstone` and `limit` with the dollars of the month. The user can change that limit there, so ours holds too.
-  - OpenAI's codes, such as `subscription_sharing_user_not_eligible`, become ours. An unknown one is "the provider refused".
-  - Can be built before the trial ends, but is merged after it. If the plan takes no schema, the rules ask for JSON, and the check of the gate decides **[trial]**.
-  - Tests: section 11 of the design, `another_account_registers_anew`, `cancel_frees_the_port`, `both_loopback_addresses_are_ours`, `a_second_sign_in_ends_the_first`.
+- [ ] **Task 7: The two sign-ins.** `core/src/ai/sign_in/{mod,chatgpt,openrouter}.rs`, `core/src/ai/tokens.rs` for renewing, `desktop/src/sign_in.rs` for listener and browser. Commands: `signInAi`, `cancelAiSignIn`, `setAiInBackground`, which asks.
+  - **The stream,** only for the ChatGPT plan: `KeyFetcher::ask_in_parts`, which gives each part to a function that can stop it, and `ai/format/stream.rs`.
+  - **ChatGPT:** `127.0.0.1` and the path `/auth/callback`; all addresses of OpenAI are fixed in the code. Signature with `aws-lc-rs`, RS256 only. The second Keychain entry has client ID, installation (`urn:uuid:` and a UUIDv4) and `sub`.
+  - **Another account:** client ID, `sub` and tokens are replaced only after the new sign-in was checked; then the old session is ended. The installation stays.
+  - Tokens are renewed 5 minutes before their end, but not before `earliest_refresh_at`, and once after a 401. These end the sign-in: `invalid_grant`, `invalid_refresh_token`, `token_expired`, `refresh_token_expired`, `refresh_token_invalidated`, `refresh_token_reused`.
+  - **OpenRouter:** `localhost`, so the listener takes the same port on `127.0.0.1` and `::1`, or another program could answer on the other one; `state` and `key_label=feedstone`, no `limit`.
+  - Merged after the trial. If the plan takes no schema, the rules ask for JSON, and the check of the gate decides **[trial]**.
+  - Tests: `a_failed_change_of_account_keeps_the_old_one`, `each_of_these_codes_ends_the_sign_in`, `cancel_frees_the_port`, `both_loopback_addresses_are_ours`, `a_second_sign_in_ends_the_first`, `a_stream_without_its_end_is_no_answer`, `a_stream_cut_at_every_byte`, `stopping_closes_the_connection`.
 
-- [ ] **Task 8: Settings.** `ui/src/settings/Ai.tsx` with its parts, the switch in the menu of a private feed, samples, and three languages. Connections with their state; model for each job; limits; use of this month and today, "about" where it is; what waits and why. After the first ChatGPT sign-in "You're using your ChatGPT plan", with "Got it"; later "Using ChatGPT plan" and "Manage usage". While no job exists, the choice for each job is not shown. Tests: `only_local_builds_have_it`, `the_key_field_is_emptied`, `cancel_is_always_there`, `each_reason_has_words_and_a_way_out`, keyboard only, the largest letters at 640 by 480.
+- [ ] **Task 8: Settings.** `ui/src/settings/Ai.tsx` with its parts, and the switch in the menu of a private feed. Connections with their state and "Try again"; model for each job; limits; use of this month and today; what waits and why. After the first ChatGPT sign-in once "You're using your ChatGPT plan", with "Got it", because OpenAI asks for it. While no job exists, the choice for each job is not shown. Tests: `only_local_builds_have_it`, `the_key_field_is_emptied`, `cancel_is_always_there`, `each_reason_has_words_and_a_way_out`, keyboard only, the largest letters.
 
-- [ ] **Task 9: The whole.** With a made-up provider: a month of 1,000 articles a day, with failures, restarts and a changed clock. What was spent never passes the limit, and nothing is paid twice except what a crash allows. Then by hand, by the owner: each sign-in and one request for each connection. Their answers replace the made-up ones, without IDs. Compare our count with the provider's and correct the numbers of Task 5. Update design, glossary ("Connection", "Job", "Gate"), decisions and roadmap.
+- [ ] **Task 9: The whole.** With a made-up provider, a month of 1,000 articles a day, with failures, restarts and a changed clock. No limit is passed, except as Task 4 says for the clock, and no article is paid more often than Task 5 allows. Then by hand, by the owner: each sign-in and one request for each connection, one of them with all topics at Anthropic. Their answers replace the made-up ones, without IDs, and correct the numbers of Task 5. Update design, glossary, decisions and roadmap.
 
-**Review focus:** the Mac sleeps during a request or a sign-in; macOS asks for the Keychain and the user says no; the local server is off when the app starts; a key is replaced while requests run; the month changes during a request. Their tests: in Task 5 `sleep_ends_a_request_and_keeps_its_reservation` and `a_request_counts_in_the_month_of_its_start`; in Task 6 `a_refused_keychain_waits_for_the_user`, `a_local_server_that_is_off_is_asked_later` and `a_replaced_key_stops_requests_with_the_old_one`; in Task 7 `sleep_does_not_lengthen_a_sign_in`.
+**Review focus:** in Task 5 `sleep_ends_a_request_and_keeps_its_reservation` and `a_request_counts_in_the_month_of_its_start`; in 6 `a_refused_keychain_waits_for_the_user`, `a_local_server_that_is_off_is_asked_later` and `a_replaced_key_stops_requests_with_the_old_one`; in 7 `sleep_does_not_lengthen_a_sign_in`.
 
 ## 7. Questions for the owner
 
 "Yes" accepts the recommendation with its price.
 
-1. **Do you approve the six differences from the design in section 3?** *Recommended: yes.* The price: a little less fits under a limit at the same time, because more is reserved. The database knows for two days which feed paid for a request. And someone who can use your Mac can connect another ChatGPT account in place of yours, after a question.
-2. **Shall every web address in a text that is sent be cut down to its host?** *Recommended: yes*, because the text of a private feed can hold a link with your token. The price: the AI sees `github.com` and not which project, so an article that is mostly links gives poorer labels and summaries. `docs/security.md` gets one more sentence that says it.
+**1. Do you approve these differences from the design?** *Recommended: yes, all.*
+
+| The design | This plan, and why | What you lose |
+|---|---|---|
+| Reserves the full input price | 1.25 times that, because writing to the cache costs so much | A little less fits under the limit at the same time |
+| Sends the rules to ChatGPT in `instructions` | At the beginning of the conversation, or the newest models never cache them | Nothing |
+| "Too many requests" means wait | It can also mean that your money there is used up. Settings says so, and the app tries once a day | New money can be noticed a day late, unless you press "Try again" |
+| An answer that does not fit is asked for once more | Not when it was cut or refused: that would happen again. After an outage once more, a day later | Some articles stay without a result. After outages one can be paid three times |
+| Use has no feed | The feed stands there for two days, or nobody could count its daily share | For two days the database knows which feed paid for a request |
+| Three tables, with the failures in a row | A fourth one for the limit of all keys together. Failures are counted in memory | After a restart the 20 failures are counted anew |
+| Does not say what stays after disconnecting | Provider, address, limit and use stay, or connecting again would give a new limit | The address of a server that you no longer use stays on your Mac |
+| Refuses another ChatGPT account | You can change it, after a question | Whoever can use your Mac can do that too. Going back to the first account registers feedstone there a second time |
+| Asks OpenRouter for a key with a spending limit | Without one: it is for the whole life of the key, so all would stop after some months. Ours holds | A thief of that key is stopped only by a limit that you set at OpenRouter |
+
+**2. Shall web addresses in a text be shortened before it is sent?** A token can stand in it. *Recommended: yes.* In private feeds and feeds at home only the host stays. In all others the path stays too, without login, query and fragment. The price: in a private text the AI sees `github.com` and not which project, and in a public one not which video. **A code that stands alone in a text is not found.** `docs/security.md` gets this:
+
+> Web addresses in a text are shortened before it is sent. For private feeds and feeds at home only the host stays; for all others the path stays too, without login, query and fragment. A secret in the name of a host, or a code that stands alone in the text, is not found and is sent.
