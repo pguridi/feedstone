@@ -2,8 +2,9 @@
 //!
 //! - `cargo run -p feedstone-core --example catalogue -- check [OPTIONS]`: asks each feed, and says
 //!   which died, moved or stopped. Then it asks each site which feed it names, and says where that is
-//!   none of the catalogue: whoever pastes the address of the site gets that one. Unless too many failed, it writes the day to `checked.txt`: the app
-//!   then shows again what had stopped there before.
+//!   none of the catalogue: whoever pastes the address of the site gets that one. Last, it says which
+//!   addresses in `also` no longer lead to their feed. Unless too many failed, it writes the day to
+//!   `checked.txt`: the app then shows again what had stopped there before.
 //!   - `--report FILE`: writes that as Markdown.
 //!   - `--history FILE`: remembers on which days a feed failed. Needed for the next one.
 //!   - `--remove-after DAYS`: takes a feed out of the catalogue once it failed on so many different
@@ -23,7 +24,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use feedstone_core::blocks::plain_text;
-use feedstone_core::catalogue::{CatalogueFeed, Rhythm, TextLength, at_address, feeds};
+use feedstone_core::catalogue::{CatalogueFeed, Rhythm, TextLength, at_address, feeds, leading_to};
 use feedstone_core::extract::choose::{Mode, extract};
 use feedstone_core::fetch::{FetchError, Fetcher, Request, Response};
 use feedstone_core::sources::{ParsedFeed, ParsedItem, Sources, declared, discover};
@@ -322,6 +323,7 @@ async fn check(options: Options) -> Result<(), Failure> {
 
     let mut report = report(&checked, &removed, &today, counts);
     report += &report_sites(&ask_sites().await);
+    report += &report_others(&ask_others().await);
     match options.report {
         Some(file) => std::fs::write(file, report)?,
         None => println!("{report}"),
@@ -364,7 +366,8 @@ async fn named_by(fetcher: &Fetcher, site: Url) -> Result<Vec<Url>, Problem> {
 /// The feed that a site names first, when the catalogue does not have it.
 fn unknown_feed(named: &Named) -> Option<&Url> {
     let first = named.as_ref()?.first()?;
-    at_address(first).is_none().then_some(first)
+    let known = at_address(first).or_else(|| leading_to(first));
+    known.is_none().then_some(first)
 }
 
 fn report_sites(sites: &[(Url, Named)]) -> String {
@@ -382,6 +385,41 @@ fn report_sites(sites: &[(Url, Named)]) -> String {
         "\n{unread} of {} sites could not be read.",
         sites.len()
     );
+    text
+}
+
+/// Another address of a feed, and where it leads: nothing when no good feed came.
+type Other = (&'static CatalogueFeed, &'static Url, Option<Url>);
+
+/// Asks each other address of the feeds once.
+async fn ask_others() -> Vec<Other> {
+    let others = feeds()
+        .iter()
+        .flat_map(|feed| feed.also.iter().map(move |url| (feed, url)));
+    for_each_host(
+        others.collect(),
+        |(_, url)| url,
+        |fetcher, (feed, url)| async move {
+            let reading = ask_feed(&fetcher, url).await.ok();
+            (feed, url, reading.map(|reading| reading.answered_from))
+        },
+    )
+    .await
+}
+
+fn report_others(others: &[Other]) -> String {
+    let wrong: Vec<_> = others
+        .iter()
+        .filter(|(feed, _, answered)| answered.as_ref().and_then(at_address) != Some(*feed))
+        .collect();
+    let mut text = format!(
+        "\n## Other addresses that do not lead to their feed: {}\n\n",
+        wrong.len()
+    );
+    for (feed, url, answered) in wrong {
+        let answered = answered.as_ref().map_or("no good feed", Url::as_str);
+        let _ = writeln!(text, "- `{}` <{url}>: {answered}", feed.id);
+    }
     text
 }
 
@@ -844,6 +882,29 @@ mod tests {
         let after_a_good_day = std::fs::read_to_string(&file).unwrap();
         assert_eq!(after_a_bad_day, "2026-12-01\n");
         assert_eq!(after_a_good_day, "2026-12-15\n");
+    }
+
+    #[test]
+    fn another_address_that_does_not_lead_to_its_feed_is_reported() {
+        let feed = feeds().iter().find(|feed| feed.id == "xataka").unwrap();
+        let other = |path: &str, answered: Option<&str>| {
+            let url: Url = format!("https://www.xataka.com/{path}").parse().unwrap();
+            let answered = answered.map(|answered| answered.parse().unwrap());
+            (feed, &*Box::leak(Box::new(url)), answered)
+        };
+        let report = report_others(&[
+            other("good", Some(feed.url.as_str())),
+            // It has something of its own now.
+            other("own", Some("https://www.xataka.com/own")),
+            other(
+                "section",
+                Some("https://www.xataka.com/tag/inteligencia-artificial/rss2.xml"),
+            ),
+            other("lost", None),
+        ]);
+        assert!(report.contains("their feed: 3\n"), "{report}");
+        assert!(!report.contains("/good>"), "{report}");
+        assert!(report.contains("/lost>: no good feed"), "{report}");
     }
 
     #[test]

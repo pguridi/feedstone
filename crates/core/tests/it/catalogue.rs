@@ -162,6 +162,9 @@ fn each_address_is_public_and_tracks_nobody() {
             panic!("{} is no feed", feed.url);
         };
         assert_eq!(found, feed.url);
+        for other in &feed.also {
+            assert_eq!(problem(other), None, "{other}");
+        }
     }
 }
 

@@ -10,7 +10,7 @@ use uuid::Uuid;
 use super::articles::metadata;
 use super::feeds::time;
 use super::{ContentSource, Id, Link, Store, StoreError, collect_readable, or_missing};
-use crate::catalogue::{CatalogueFeed, at_address, checked, of_site};
+use crate::catalogue::{CatalogueFeed, at_address, checked, leading_to, of_site};
 use crate::settings::ReadingLanguage;
 
 /// What is known on this computer about a feed of the catalogue.
@@ -170,7 +170,13 @@ fn marks(known: &[KnownFeed]) -> HashMap<&'static str, Mark> {
                 }
                 Some(_) => {}
             },
-            None if row.is_followed => others.push((row.id, row.site.as_ref().unwrap_or(&row.url))),
+            None if row.is_followed => match leading_to(&row.url) {
+                // Once that address stopped, the one of the catalogue can take its place.
+                Some(feed) if row.stopped_at.is_none() => {
+                    marks.insert(feed.id.as_str(), Mark::Followed(row.id));
+                }
+                _ => others.push((row.id, row.site.as_ref().unwrap_or(&row.url))),
+            },
             None => {}
         }
     }
