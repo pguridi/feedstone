@@ -2,6 +2,7 @@ import { cn } from "cn";
 import { ChevronRightIcon, StarIcon, TriangleAlertIcon, XIcon } from "lucide-react";
 import { memo, type MouseEvent, type ReactNode, useId } from "react";
 import { useTranslation } from "react-i18next";
+import { SiteIcon } from "@/components/SiteIcon";
 import { Button } from "@/components/ui/button";
 import type { FeedInfo, ListId } from "../api";
 import { FeedMenu } from "../feeds/FeedMenu";
@@ -77,7 +78,7 @@ export const TreeRow = memo(function TreeRow({
   /** Whether Tab stops here. The tree is one stop, so nothing else in it is. */
   isStop: boolean;
   isMenuOpen: boolean;
-  /** Without folders, no row needs room for their arrows. */
+  /** Whether there is another place to move to. */
   hasFolders: boolean;
   details?: (feed: FeedInfo) => ReactNode;
   actions: TreeActions;
@@ -146,17 +147,21 @@ export const TreeRow = memo(function TreeRow({
         isCurrent ? "bg-foreground/9 font-semibold" : isWide ? "hover:bg-foreground/4" : "hover:bg-foreground/7",
       )}
     >
-      {(hasFolders || !isWide) && (
-        <span
-          aria-hidden
-          data-toggle={row.type === "folder" ? "" : undefined}
-          className={cn("grid w-4 shrink-0 place-items-center text-muted-foreground", isWide ? "me-1 h-5" : "me-2.5 h-full")}
-        >
-          {row.type === "folder" && (
-            <ChevronRightIcon className={cn("size-3.5 transition-transform rtl:-scale-x-100", row.isOpen && "rotate-90")} />
-          )}
-        </span>
-      )}
+      {/* The arrow of a folder and the icon of a feed stand in one column. */}
+      <span
+        aria-hidden
+        data-toggle={row.type === "folder" ? "" : undefined}
+        className={cn(
+          "grid min-w-4 shrink-0 place-items-center text-muted-foreground",
+          !isWide ? "me-2.5 h-full" : row.type === "folder" ? "me-1 h-5" : "me-2 pt-0.5",
+        )}
+      >
+        {row.type === "folder" ? (
+          <ChevronRightIcon className={cn("size-3.5 transition-transform rtl:-scale-x-100", row.isOpen && "rotate-90")} />
+        ) : (
+          <SiteIcon file={row.feed.icon} name={title} size={isWide ? 32 : 16} />
+        )}
+      </span>
       {level >= DEEP && (
         <span
           aria-hidden data-level title={t("folders.level", { level })}

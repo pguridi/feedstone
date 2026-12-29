@@ -528,9 +528,9 @@ test("hostile and unusual names stay text beside their square", async () => {
   const long = `Long ${"name ".repeat(59)}`.trim();
   const names = [long, "مجلة البرمجيات", "«Quoted»", "🧪", "<img src=x onerror=alert(1)>"];
   await show(withFeeds(names.map((title, i) => like(`f${i}`, { title }))));
-  expect(feedRows().map((one) => one.querySelector("[data-letter]")!.textContent)).toEqual(["L", "م", "Q", "", "I"]);
+  expect(feedRows().map((one) => one.querySelector("[data-letter]")!.getAttribute("data-letter"))).toEqual(["L", "م", "Q", "", "I"]);
   for (const one of feedRows()) {
-    expect(one.querySelector("[data-letter]")).toHaveAttribute("aria-hidden", "true");
+    expect(one.querySelector("[data-icon]")).toHaveAttribute("aria-hidden", "true");
     expect(one.querySelector("[data-name]")).toHaveAttribute("dir", "auto");
   }
   expect(row(names[4]!)).toBeVisible();
@@ -607,4 +607,13 @@ test.each(["es", "pt"] as const)("the texts of the catalogue are in the language
   await user.type(field(), "semana");
   expect(list()).toHaveTextContent(description[language]);
   expect(list()).not.toHaveTextContent(description.en);
+});
+
+test("a feed has only its letter here, also one that is followed and has an icon", async () => {
+  const { user } = await show();
+  expect(screen.getByRole("tree", { name: "Folders and feeds" }).querySelector("img")).toBeInTheDocument();
+  await user.click(topic("All"));
+  expect(main().getAllByRole("button", { name: /^Stop following/ }).length).toBeGreaterThan(0);
+  for (const one of feedRows()) expect(one.querySelector("[data-letter]")).toBeInTheDocument();
+  expect(screen.getByRole("main").querySelector("img")).toBeNull();
 });

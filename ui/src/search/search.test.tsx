@@ -235,7 +235,7 @@ test("what is typed is ordinary text", async () => {
   await showSearch({ search });
   await searchFor(text);
   expect(search).toHaveBeenCalledWith(text, null);
-  expect(document.querySelector("img")).toBeNull();
+  expect(document.querySelector("img:not([data-icon], [data-thumbnail])")).toBeNull();
 });
 
 test("Home is as before after a search", async () => {

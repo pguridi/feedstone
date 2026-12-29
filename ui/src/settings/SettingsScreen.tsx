@@ -1,4 +1,5 @@
 import { useTranslation } from "react-i18next";
+import { CheckRow } from "@/components/CheckRow";
 import { LoadFailed } from "@/components/LoadFailed";
 import { ScreenBody } from "@/components/ScreenBody";
 import type { Settings } from "../api";
@@ -48,6 +49,12 @@ export function SettingsScreen() {
               drawing: <LayoutDrawing layout={value} />,
             }))}
             onChange={(layout) => change({ layout })}
+          />
+          <CheckRow
+            name={t("settings.list_pictures.title")}
+            text={t("settings.list_pictures.text")}
+            checked={settings.list_pictures}
+            onChange={(list_pictures) => change({ list_pictures })}
           />
           <Choices
             title={t("settings.interval.title")}

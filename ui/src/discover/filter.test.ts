@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import type { Catalogue, CatalogueFeed } from "../api";
 import { sampleCatalogue, sampleTopics } from "../api/sample-catalogue";
-import { find, indexCatalogue, inLanguages, inTopic, letterOf } from "./filter";
+import { find, indexCatalogue, inLanguages, inTopic } from "./filter";
 
 const index = (feeds: CatalogueFeed[] = sampleCatalogue) => indexCatalogue({ topics: sampleTopics, feeds, suggestions: [] } satisfies Catalogue, "Pódcast");
 const ids = (entries: ReturnType<typeof index>) => entries.map(({ feed }) => feed.id);
@@ -64,11 +64,4 @@ test("a feed is also under its other topics and those above them", () => {
 test("only the chosen languages are left", () => {
   expect(new Set(inLanguages(index(), ["es", "pt"]).map(({ feed }) => feed.language))).toEqual(new Set(["es", "pt"]));
   expect(inLanguages(index(), [])).toEqual([]);
-});
-
-test.each([
-  ["Órbita Baixa", "Ó"], ["o\u0301rbita", "Ó"], ["4chan", "4"], ["«Le Monde»", "L"], ["🧪 Beaker", "B"], ["日本", "日"],
-  ["مجلة", "م"], ["ßeta", "ß"], ["🧪", null], ["", null],
-])("the letter of %j is %j", (name, letter) => {
-  expect(letterOf(name)).toBe(letter);
 });

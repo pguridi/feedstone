@@ -26,6 +26,8 @@ export type ListData = Pick<
   failure: ErrorCode | null;
   /** What Priority says when it has no articles. */
   priorityNote: "no_important_feeds" | "caught_up";
+  /** Whether the user wants pictures beside the articles. */
+  hasPictures: boolean;
   /** What `CheckProgress` counts to above this list. Null for all but Home. */
   checkTotal: number | null;
   /** The field above the results. Null for the other lists. */
@@ -67,7 +69,7 @@ export function useListData(
   { feeds, failed: haveFeedsFailed }: Pick<Feeds, "feeds" | "failed">,
   inFolders: FeedsInFolders | null,
   checkTotal: number,
-): ListData {
+): Omit<ListData, "hasPictures"> {
   const {
     view, key, priority, rest, canShowMore, hasNext, more, loadMore, reload, isSearching, isUndecided, isIndexing,
   } = articles;

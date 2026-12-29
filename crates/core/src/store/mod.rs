@@ -51,6 +51,7 @@ pub use feeds::{Failing, Feed, FeedError, FeedInfo, FeedOptions, FetchState, Sto
 pub(crate) use feeds::{own_title, shown_site};
 pub use folders::{Added, NewFeed, Node, Outline, RemovedFolder};
 pub use lists::ListId;
+pub use pictures::CardPictures;
 pub use replace::Replaced;
 pub(crate) use stopped::MONTH;
 pub use stopped::{Sign, Traits};
@@ -103,7 +104,7 @@ pub struct Skipped {
     pub feeds: usize,
 }
 
-/// The database. Its methods block, and run one at a time, except `search` and `unread`: these have
+/// The database. Its methods block, and run one at a time, except `search`, `unread` and `card_pictures`: these have
 /// connections of their own, which only read, so that nothing waits for them.
 pub struct Store {
     searches: search::Searches,
@@ -164,7 +165,7 @@ impl Store {
         lock(&self.conn)
     }
 
-    /// The connection for `unread`. It cannot write.
+    /// The connection for `unread` and `card_pictures`. It cannot write.
     fn counts(&self) -> MutexGuard<'_, Connection> {
         lock(&self.counts)
     }

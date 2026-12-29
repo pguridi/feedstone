@@ -1,3 +1,4 @@
+import { sampleFile } from "./sample-pictures";
 import type { Block, BlockKind, Cell, Comment, FeedInfo, Inline, Missing, PageError } from "./types";
 
 // Invented articles that try to break the layout. All addresses are reserved for examples.
@@ -26,9 +27,6 @@ export type SampleArticle = {
   thumbnail: string | null;
   blocks: Block[];
 };
-
-/** The name of a small copy, as Rust gives it. Whoever shows one draws it: the samples have no files. */
-const sampleFile = (kind: "a" | "b", number: number) => number.toString(16).padStart(64, kind);
 
 export const sampleFeed = (id: string, title: string, changes: Partial<FeedInfo> = {}): FeedInfo => ({
   id, title, ownTitle: title, named: false, site: `https://${id}.example/`, important: false, private: false, atHome: false, host: null,
@@ -65,7 +63,7 @@ const feeds: FeedInfo[] = [
 
 /** Each with an icon, except one. */
 export const sampleFeeds = feeds.map((feed, i): FeedInfo => ({
-  ...feed, icon: feed.id === "oficina" ? null : sampleFile("a", i),
+  ...feed, icon: feed.id === "oficina" ? null : sampleFile("icon", i),
 }));
 
 type Text = string | Inline | (string | Inline)[];
@@ -135,7 +133,7 @@ const english: Seed[] = [
     authors: ["Tomas Reed", "Aiko Mori"], tags: ["Databases", "Postgres"],
     also: { feed: "desk", discussion: "https://news.example/item?id=1", points: 321 },
     comment: {
-      feed: "Desk Software", host: "desk.example", language: "en", icon: sampleFile("a", 2), blocks: number([
+      feed: "Desk Software", host: "desk.example", language: "en", icon: sampleFile("icon", 2), blocks: number([
         quote(p("The disk filled up with write-ahead log.")),
         p("It always does. We wrote about ", link("https://desk.example/full-disk", "our own full disk"), " two years ago, and the advice is the same: watch the slot."),
       ]),
@@ -240,7 +238,7 @@ export const sampleArticles: SampleArticle[] = pools.flatMap(([language, seeds],
     ...(i < 2 && { discussion: `https://talk.example/${language}-${i + 1}` }),
     ...(i < 1 && { points: 1234 }),
     // Each has a picture, except one.
-    thumbnail: language === "en" && i === 1 ? null : sampleFile("b", pool * 100 + i),
+    thumbnail: language === "en" && i === 1 ? null : sampleFile("picture", pool * 100 + i),
     blocks: number(blocks),
   })),
 );

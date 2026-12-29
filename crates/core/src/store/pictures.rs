@@ -119,7 +119,53 @@ pub(crate) enum Full {
     Day,
 }
 
+/// What stands beside the title of an article in a list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardPictures {
+    pub id: Uuid,
+    /// Whose icon and thumbnail these are.
+    pub site: String,
+    pub icon: Option<FileKey>,
+    /// None also when the user wants no pictures in lists.
+    pub thumbnail: Option<FileKey>,
+}
+
+/// How many cards are read before others may use the store.
+const CARDS: usize = 100;
+
 impl Store {
+    /// What these articles show in a list now. Left out is one that is not there, or that belongs to the story of
+    /// another one by now. It waits for nobody who writes.
+    pub fn card_pictures(&self, articles: &[Uuid]) -> Result<Vec<CardPictures>, StoreError> {
+        let mut found = vec![];
+        for articles in articles.chunks(CARDS) {
+            let conn = self.counts();
+            let has_pictures = settings::stored(&conn)?.list_pictures;
+            let ids: Vec<_> = articles.iter().map(|id| id.simple().to_string()).collect();
+            let mut cards = conn.prepare_cached(
+                "SELECT id, site, icon, thumbnail FROM article_card
+                 WHERE id IN (SELECT unhex(value) FROM json_each(?1))",
+            )?;
+            let cards = cards.query_map([Json(ids)], |row| {
+                Ok(CardPictures {
+                    id: row.get::<_, Id>(0)?.0,
+                    site: row.get(1)?,
+                    icon: or_missing(row, 2)?,
+                    thumbnail: or_missing(row, 3)?.filter(|_| has_pictures),
+                })
+            })?;
+            found.extend(collect_readable(cards)?.0);
+        }
+        Ok(found)
+    }
+
+    /// As in a damaged database, so that no request can be written down.
+    #[cfg(test)]
+    pub(crate) fn lose_picture_requests(&self) {
+        let sql = "ALTER TABLE picture_request RENAME TO gone";
+        self.conn().execute_batch(sql).unwrap();
+    }
+
     /// Stores the picture that a feed names, after it was read. Comes after `save_items`, because the entries tell
     /// whether it is a podcast. A feed that names its first one is asked again
     /// when it has no icon, or when that of its site is not its own.

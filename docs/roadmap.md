@@ -2,7 +2,7 @@
 
 Work top to bottom. Each phase gets its own plan in `docs/superpowers/plans/`.
 
-**Now:** the v1 design is approved. Phase 0 is done; see `docs/research/`. Phase 1 is split into four parts, each with its own plan. All four are built: 1a, the core pipeline, 1b, the app, 1c, all sources, and 1d, daily use. `docs/research/phase-1d-first-use.md` says how the first use of 1d went and what is left, such as the steps for the owner at a real Mac. Discover is built too: `docs/superpowers/plans/2026-12-28-discover.md`, whose Task 8 has the numbers of the test of the whole. Next are icons and thumbnails, approved on 2026-12-28: `docs/superpowers/plans/2026-12-28-images.md`.
+**Now:** the v1 design is approved. Phase 0 is done; see `docs/research/`. Phase 1 is split into four parts, each with its own plan. All four are built: 1a, the core pipeline, 1b, the app, 1c, all sources, and 1d, daily use. `docs/research/phase-1d-first-use.md` says how the first use of 1d went and what is left, such as the steps for the owner at a real Mac. Discover is built too: `docs/superpowers/plans/2026-12-28-discover.md`, whose Task 8 has the numbers of the test of the whole. Icons and thumbnails are built, and Task 8 of their plan is left, the test of the whole: `docs/superpowers/plans/2026-12-28-images.md`.
 
 ## v1
 

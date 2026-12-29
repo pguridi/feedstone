@@ -234,5 +234,5 @@ test("hostile titles are ordinary text in their own direction", async () => {
   for (const title of titles) {
     expect(await screen.findByText(title)).toHaveAttribute("dir", "auto");
   }
-  expect(document.querySelector("img")).toBeNull();
+  expect(document.querySelector("img:not([data-icon], [data-thumbnail])")).toBeNull();
 });

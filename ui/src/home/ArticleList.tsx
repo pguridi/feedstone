@@ -6,7 +6,7 @@ import type { Card } from "../api";
 import type { Commands } from "../commands/commands";
 import { pressedShortcut, shortcutLabel } from "../keyboard/shortcuts";
 import type { LayoutProps } from "../layouts/types";
-import { ArticleRow } from "./ArticleRow";
+import { ArticleRow, rowHeight } from "./ArticleRow";
 import { SearchField } from "../search/SearchField";
 import type { ListData, Section } from "./list";
 import { Message } from "./Message";
@@ -23,12 +23,13 @@ type Row = { key: string; height: number } & (
 );
 type Block = Section & { first: number; last: number };
 
+/** How high a heading is before it is measured. With larger text it is higher. */
 const HEADING = 44;
 /** Load the next page when this few rows are left below. */
 const AHEAD = 30;
 
 /** Puts all sections in one sequence of rows, so that one virtual list can draw them. */
-function layOut(sections: Section[], canShowMore: boolean, hasNext: boolean) {
+function layOut(sections: Section[], canShowMore: boolean, hasNext: boolean, isCompact: boolean) {
   const rows: Row[] = [];
   const blocks = sections.map((section): Block => {
     const { id, cards } = section;
@@ -37,7 +38,7 @@ function layOut(sections: Section[], canShowMore: boolean, hasNext: boolean) {
     rows.push({ kind: "heading", key: `heading ${id}`, height: HEADING });
     if (isPriority && cards.length === 0) rows.push({ kind: "note", key: "note", height: 64 });
     cards.forEach((card, position) =>
-      rows.push({ kind: "card", key: card.id, height: isPriority ? 62 : 53, card, position }),
+      rows.push({ kind: "card", key: card.id, height: rowHeight(isPriority, isCompact), card, position }),
     );
     if (isPriority && canShowMore) rows.push({ kind: "show_more", key: "show_more", height: 40 });
     if (!isPriority && hasNext) rows.push({ kind: "more", key: "more", height: 44 });
@@ -130,14 +131,16 @@ function Rows({ list, selection, commands, compact = false }: Parameters<typeof 
   const { t } = useTranslation();
   const now = useNow();
   const scroller = useRef<HTMLDivElement>(null);
-  const { sections, canShowMore, hasNext, more, loadMore } = list;
+  const { sections, canShowMore, hasNext, more, loadMore, hasPictures } = list;
   const { rows, blocks } = useMemo(
-    () => layOut(sections, canShowMore, hasNext),
-    [sections, canShowMore, hasNext],
+    () => layOut(sections, canShowMore, hasNext, compact),
+    [sections, canShowMore, hasNext, compact],
   );
   const { selectedId } = selection;
   const current = rows.findIndex(({ key }) => key === selectedId);
 
+  /** What the heading covers at the top, as it was measured. */
+  const [heading, setHeading] = useState(HEADING);
   // eslint-disable-next-line react-hooks/incompatible-library -- nothing from it is memoised here
   const virtual = useVirtualizer<HTMLDivElement, HTMLElement>({
     count: rows.length,
@@ -149,10 +152,13 @@ function Rows({ list, selection, commands, compact = false }: Parameters<typeof 
     useFlushSync: false,
     paddingEnd: 16,
     // Below the heading, which stays in view.
-    scrollPaddingStart: HEADING,
+    scrollPaddingStart: heading,
     scrollPaddingEnd: 8,
   });
   const items = virtual.getVirtualItems();
+  // All headings are as high as the first one.
+  const measured = virtual.measurementsCache[0]!.size;
+  if (measured !== heading) setHeading(measured);
   const lastDrawn = items.at(-1)?.index ?? 0;
 
   useEffect(() => {
@@ -161,7 +167,7 @@ function Rows({ list, selection, commands, compact = false }: Parameters<typeof 
     if (more === "idle" && lastDrawn >= rows.length - AHEAD) void loadMore();
   }, [hasNext, more, loadMore, lastDrawn, rows]);
 
-  const place = useListPlace({ rows, current, selection, scroller, virtual, heading: HEADING });
+  const place = useListPlace({ rows, current, selection, scroller, virtual, heading });
 
   const { open } = selection;
   const latestOpen = useRef(open);
@@ -175,7 +181,7 @@ function Rows({ list, selection, commands, compact = false }: Parameters<typeof 
     if (isOnRow && event.key === " ") {
       // It scrolls, as in any page, where the button would open the article.
       event.preventDefault();
-      const page = scroller.current!.clientHeight - HEADING * 2;
+      const page = scroller.current!.clientHeight - heading * 2;
       virtual.scrollBy(event.shiftKey ? -page : page);
     }
     // Held since before the row had the focus.
@@ -188,7 +194,7 @@ function Rows({ list, selection, commands, compact = false }: Parameters<typeof 
 
   return (
     <div ref={scroller} {...{ [LIST]: "" }} onKeyDown={onKeyDown} {...place} className="h-full overflow-auto px-2 [overflow-anchor:none]">
-      <div className="relative" style={{ height: virtual.getTotalSize() }}>
+      <div className="@container relative" style={{ height: virtual.getTotalSize() }}>
         {blocks.map(({ id, cards, first, last }) => {
           const top = virtual.measurementsCache[first]!.start;
           const position = (index: number, start: number) => ({
@@ -205,13 +211,14 @@ function Rows({ list, selection, commands, compact = false }: Parameters<typeof 
               style={{ top, height: virtual.measurementsCache[last]!.end - top }}
             >
               <div
-                className="sticky top-0 z-10 flex items-baseline gap-2 bg-background px-3 pt-3.5"
-                style={{ height: HEADING }}
+                ref={virtual.measureElement}
+                data-index={first}
+                className="sticky top-0 z-10 flex h-11 items-baseline gap-2 bg-background px-3 pt-3.5"
               >
                 {id === "list" ? (
-                  <h2 id={`section-${id}`} dir="auto" className="truncate text-[15px] font-semibold">{list.name}</h2>
+                  <h2 id={`section-${id}`} dir="auto" className="truncate text-[0.9375rem] font-semibold">{list.name}</h2>
                 ) : (
-                  <h2 id={`section-${id}`} className="shrink-0 text-[15px] font-semibold whitespace-nowrap">{t(`home.sections.${id}`)}</h2>
+                  <h2 id={`section-${id}`} className="shrink-0 text-[0.9375rem] font-semibold whitespace-nowrap">{t(`home.sections.${id}`)}</h2>
                 )}
                 {id === "priority" && cards.length > 0 && (
                   <span className="truncate text-muted-foreground">{t("home.left", { count: cards.length })}</span>
@@ -229,6 +236,7 @@ function Rows({ list, selection, commands, compact = false }: Parameters<typeof 
                         card={row.card}
                         isPick={id === "priority"}
                         isCompact={compact}
+                        hasPictures={hasPictures}
                         isSelected={row.key === selectedId}
                         now={now}
                         onOpen={onOpen}

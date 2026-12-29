@@ -2,6 +2,7 @@ import { cn } from "cn";
 import { Children, memo, type ReactNode, useMemo, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import type { ArticleSource, ArticleView } from "@/api";
+import { SiteIcon } from "@/components/SiteIcon";
 import { articleName } from "@/home/name";
 import { useMaybePlayer } from "@/player/context";
 import { PlayButton } from "@/player/PlayButton";
@@ -62,7 +63,7 @@ const Body = memo(function Body({ article }: { article: ArticleView }) {
 /** Memoised for the same reason. */
 const Header = memo(function Header({ article, titleId }: { article: ArticleView; titleId: string }) {
   const { t, i18n } = useTranslation();
-  const { title, opening, authors, site, published, updated, wordCount, isExcerpt, pageError, missing, sources, tags } = article;
+  const { title, opening, authors, site, published, updated, wordCount, isExcerpt, pageError, missing, sources, tags, icon } = article;
   const day = new Intl.DateTimeFormat(i18n.language, { dateStyle: "long" });
   const publishedDay = published && day.format(new Date(published));
   const updatedDay = updated && day.format(new Date(updated));
@@ -73,10 +74,14 @@ const Header = memo(function Header({ article, titleId }: { article: ArticleView
       </h1>
       <Episode article={article} />
       <div className="mt-4 space-y-1 font-sans text-[13px] leading-normal text-muted-foreground">
-        <Facts>
-          {authors.length > 0 && <span className="text-foreground"><Names names={authors} /></span>}
-          <bdi>{site}</bdi>
-        </Facts>
+        {authors.length > 0 && <div className="text-foreground"><Names names={authors} /></div>}
+        {site && (
+          <bdi className="flex w-fit max-w-full gap-1.5">
+            {/* As high as the first line of a long name. */}
+            <span className="flex h-[1lh] items-center"><SiteIcon file={icon} name={site} size={16} /></span>
+            <bdi className="min-w-0">{site}</bdi>
+          </bdi>
+        )}
         <Facts>
           {publishedDay && <OwnWords as="bdi"><time dateTime={published}>{publishedDay}</time></OwnWords>}
           {updatedDay && updatedDay !== publishedDay && (

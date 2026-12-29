@@ -16,104 +16,21 @@ use std::{
 };
 
 use common::{
-    Folder, Killed, Setup, call, context_without_icon, item, options, rss, titles, until, xml,
+    Folder, Killed, LONG, Running, Setup, call, item, options, rss, run, titles, until,
+    window_opens, xml,
 };
 use feedstone_core::{fetch::Fetcher, store::Store};
 use feedstone_desktop::{
     Dialogs, Options, Question, hide, icon_chosen, icon_is_there, is_shown, on_event, run_one_copy,
     show, start, take_lock,
 };
-use serde_json::{Value, json};
-use tauri::{
-    App, AppHandle, Manager, WebviewWindow,
-    menu::MenuEvent,
-    test::{MockRuntime, mock_builder},
-};
-
-/// Far more than anything here needs.
-const LONG: Duration = Duration::from_secs(20);
-
-fn build(options: Options) -> App<MockRuntime> {
-    feedstone_desktop::build_as(mock_builder(), options, context_without_icon()).unwrap()
-}
-
-/// An app that runs, on a thread that stands for the main one. It does one thing a second.
-struct Running {
-    app: AppHandle<MockRuntime>,
-    window: WebviewWindow<MockRuntime>,
-    ended: Receiver<()>,
-}
-
-/// Runs an app on a thread of its own. The receiver hears when it has ended.
-fn run(
-    options: Options,
-    run: impl FnOnce(App<MockRuntime>) + Send + 'static,
-) -> (AppHandle<MockRuntime>, Receiver<()>) {
-    let (send, started) = mpsc::channel();
-    let (end, ended) = mpsc::channel();
-    thread::spawn(move || {
-        let app = build(options);
-        send.send(app.handle().clone()).unwrap();
-        run(app);
-        let _ = end.send(());
-    });
-    (started.recv_timeout(LONG).unwrap(), ended)
-}
-
-fn window_opens(app: &AppHandle<MockRuntime>) {
-    until("the window opens", || {
-        app.get_webview_window("main").is_some()
-    });
-}
+use serde_json::json;
+use tauri::{AppHandle, Manager, menu::MenuEvent, test::MockRuntime};
 
 /// A feed of articles.
 fn pier(count: usize) -> String {
     let items = (0..count).map(|n| item(&format!("Article {n}"), "", "Text"));
     rss("Pier", &items.collect::<String>())
-}
-
-impl Running {
-    /// As if it had its icon in the menu bar.
-    fn start(options: Options) -> Running {
-        let running = Running::start_without_icon(options);
-        icon_is_there(&running.app);
-        running
-    }
-
-    fn start_without_icon(options: Options) -> Running {
-        let (app, ended) = run(options, |app| app.run(on_event));
-        window_opens(&app);
-        let window = app.get_webview_window("main").unwrap();
-        Running { app, window, ended }
-    }
-
-    /// Closes the window, and waits until the app has dealt with that.
-    fn close(&self) {
-        self.window.close().unwrap();
-        self.wait();
-    }
-
-    fn wait(&self) {
-        let (send, done) = mpsc::channel();
-        let look = move || {
-            let _ = send.send(());
-        };
-        // An error is that the app has ended.
-        let _ = self.app.run_on_main_thread(look);
-        let _ = done.recv_timeout(LONG);
-    }
-
-    /// What a script in the UI can do too.
-    fn turn_off_keep_running(&self) {
-        let mut settings = self.call("settings", json!({})).unwrap();
-        settings["keep_running"] = json!(false);
-        let args = json!({ "settings": settings });
-        self.call("save_settings", args).unwrap();
-    }
-
-    fn call(&self, command: &str, args: Value) -> Result<Value, Value> {
-        call(&self.window, command, args)
-    }
 }
 
 #[test]

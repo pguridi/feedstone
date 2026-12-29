@@ -194,7 +194,7 @@ impl Backend {
         let replaced = self.refresher.replace(old, &link).await?;
         let (new, was_there) = (replaced.new, replaced.was_there());
         lock(&self.replacing.done).push(replaced);
-        self.wrote();
+        self.brought();
         Ok(api::Replaced {
             feed: self.feed(new)?,
             was_there,
@@ -208,7 +208,7 @@ impl Backend {
         let old = parse_id(id)?;
         let mut done = lock(&self.replacing.done);
         match done.iter().rposition(|one| one.old == old) {
-            Some(at) => self.change(|store| store.undo_one_of(&mut done, at)),
+            Some(at) => self.give_back(|store| store.undo_one_of(&mut done, at)),
             None => self.feed(old).map(drop),
         }
     }

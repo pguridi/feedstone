@@ -1,13 +1,13 @@
 import { cn } from "cn";
-import { CheckIcon, ChevronDownIcon, RssIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon } from "lucide-react";
 import { memo, type MouseEvent, useId, useLayoutEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
+import { SiteIcon } from "@/components/SiteIcon";
 import { Button } from "@/components/ui/button";
 import type { CatalogueFeed } from "../api";
 import { shorten } from "../feeds/name";
 import type { Language } from "../i18n";
 import { ignoreHeldKey } from "../keyboard/ignoreHeldKey";
-import { letterOf } from "./filter";
 import { Look, useLook } from "./Look";
 
 /** What a row can do. It stays the same between renders, or every row would render each time. */
@@ -35,7 +35,6 @@ export const FeedRow = memo(function FeedRow({ feed, because, actions }: {
   const isFollowed = followed !== null;
   const hasLook = isOpen && !isFollowed;
   const name = shorten(title);
-  const letter = letterOf(title);
 
   const onFollow = (event: MouseEvent) => {
     // The second click of two quick ones would take back the first.
@@ -57,13 +56,8 @@ export const FeedRow = memo(function FeedRow({ feed, because, actions }: {
       tabIndex={-1}
       className={cn("-mx-3 flex items-start gap-3 rounded-[7px] px-3 py-2.5 hover:bg-foreground/4", hasLook && "bg-foreground/4")}
     >
-      <span
-        aria-hidden
-        data-letter
-        className="grid size-5 shrink-0 place-items-center rounded-[5px] bg-foreground/7 text-[11px] font-semibold text-muted-foreground"
-      >
-        {letter ?? <RssIcon className="size-3" />}
-      </span>
+      {/* Browsing asks nobody, so only its letter, also when it is followed. */}
+      <SiteIcon file={null} name={title} size={20} />
       <div
         className="min-w-0 flex-1"
         onFocus={() => {

@@ -130,7 +130,7 @@ test("the message names the article that is done, as ordinary text", async () =>
   const name = within(message).getByText(title);
   expect(name).toHaveAttribute("dir", "auto");
   expect(name).toHaveClass("truncate");
-  expect(document.querySelector("img")).toBeNull();
+  expect(document.querySelector("img:not([data-icon], [data-thumbnail])")).toBeNull();
 });
 
 test("changes to one article are sent one after another", async () => {
