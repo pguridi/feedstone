@@ -1,6 +1,6 @@
 //! An AI with a key through the commands, with secrets in memory and servers on this computer.
 
-use std::{fs, sync::Arc};
+use std::{fs, sync::Arc, thread};
 
 use feedstone_core::{
     ai::format::{Model, Thinking},
@@ -8,7 +8,7 @@ use feedstone_core::{
     secrets::{SecretError, SecretId, SecretKind, Secrets},
     store::{
         Store,
-        ai::{JobKind, ModelChoice, PaidBy, Provider},
+        ai::{AiSession, JobKind, ModelChoice, PaidBy, Provider},
     },
 };
 use jiff::Timestamp;
@@ -206,16 +206,14 @@ fn each_of_these_asks() {
     quiet(test());
 }
 
-/// All private feeds go to an AI on this computer. Outside it, only those that the user allowed.
-#[test]
-fn the_question_names_the_private_feeds_that_go_along() {
-    let (folder, feeds) = with_private_feeds(&["open", "shut", "also shut"]);
-    let store = Store::open(&folder.0.join("feedstone.db")).unwrap();
-    store
-        .set_ai_allowed(feeds[0].parse().unwrap(), true)
-        .unwrap();
-    let address = "https://ai.example/v1".parse().unwrap();
-    let session = store.connect_ai(Provider::Own, &address, PaidBy::Nothing, Reach::Public);
+/// Connects an AI outside of this computer, without asking it, and chooses its one model, which has no price.
+fn chosen_outside(store: &Store, provider: Provider, address: &str) -> AiSession {
+    let address = address.parse().unwrap();
+    let paid_by = match provider {
+        Provider::Own => PaidBy::Nothing,
+        _ => PaidBy::Key,
+    };
+    let session = store.connect_ai(provider, &address, paid_by, Reach::Public);
     let session = session.unwrap();
     let model = Model {
         id: "a".into(),
@@ -227,13 +225,55 @@ fn the_question_names_the_private_feeds_that_go_along() {
         longest_answer: None,
         answer_limit: "max_tokens",
     };
+    let models = [model];
     store
-        .set_ai_models(session, &[model], Timestamp::now())
+        .set_ai_models(session, &models, Timestamp::now())
         .unwrap();
     let named = ModelChoice::Named("a".into());
     store
         .choose_ai(JobKind::Labels, None, session, &named)
         .unwrap();
+    session
+}
+
+/// Nobody could say what it costs, so the limit in dollars would never stop it.
+#[test]
+fn a_model_without_a_price_needs_a_limit() {
+    for (provider, address) in [
+        (Provider::OpenAi, "https://api.openai.com/v1"),
+        (Provider::Own, "https://ai.example/v1"),
+    ] {
+        let folder = Folder::new();
+        let store = Store::open(&folder.0.join("feedstone.db")).unwrap();
+        let id = chosen_outside(&store, provider, address)
+            .connection
+            .to_string();
+        drop(store);
+        let app = open(folder);
+        assert_eq!(status(&app)["jobs"][0]["waits"], "needs_limit", "{address}");
+        assert_eq!(automatic(&app, true), Err(json!("needs_limit")));
+        assert!(app.dialogs.take_asked().is_empty());
+        app.call("set_ai_limit", tokens(&id, json!(1_000))).unwrap();
+        assert_eq!(automatic(&app, true), Ok(json!(true)), "{address}");
+        // Without the limit it would go on for ever.
+        app.dialogs.take_asked();
+        assert_eq!(
+            app.call("set_ai_limit", tokens(&id, json!(null))),
+            Ok(json!(true))
+        );
+        assert_eq!(status(&app)["jobs"][0]["waits"], "needs_limit", "{address}");
+    }
+}
+
+/// All private feeds go to an AI on this computer. Outside it, only those that the user allowed.
+#[test]
+fn the_question_names_the_private_feeds_that_go_along() {
+    let (folder, feeds) = with_private_feeds(&["open", "shut", "also shut"]);
+    let store = Store::open(&folder.0.join("feedstone.db")).unwrap();
+    store
+        .set_ai_allowed(feeds[0].parse().unwrap(), true)
+        .unwrap();
+    let session = chosen_outside(&store, Provider::Own, "https://ai.example/v1");
     drop(store);
     let app = open(folder);
     // One outside needs a limit first, and until then nothing is asked.
@@ -254,6 +294,50 @@ fn the_question_names_the_private_feeds_that_go_along() {
 
 #[test]
 fn a_refused_question_changes_nothing() {
+    // Each in an app of its own, because after a refusal nothing is asked for a while.
+    thread::scope(|scope| {
+        for (command, args, no) in REFUSED {
+            scope.spawn(move || refused(command, args, no));
+        }
+    });
+}
+
+type Args = fn(id: &str, feed: &str, other: &str) -> Value;
+
+const REFUSED: [(&str, Args, Value); 6] = [
+    (
+        "connect_ai",
+        |_, _, other| own(other, json!(KEY)),
+        Value::Null,
+    ),
+    (
+        "set_ai_limit",
+        |_, _, _| dollars(6_000_000_000),
+        Value::Bool(false),
+    ),
+    (
+        "set_ai_limit",
+        |id, _, _| tokens(id, json!(1)),
+        Value::Bool(false),
+    ),
+    (
+        "set_feed_ai",
+        |_, feed, _| json!({ "id": feed, "allowed": true }),
+        Value::Bool(false),
+    ),
+    (
+        "test_ai",
+        |id, _, _| json!({ "id": id, "model": "a" }),
+        Value::Bool(false),
+    ),
+    (
+        "choose_ai_model",
+        |id, _, _| json!({ "job": "labels", "connection": id, "model": null }),
+        Value::Bool(false),
+    ),
+];
+
+fn refused(command: &str, args: Args, no: Value) {
     let (folder, feeds) = with_private_feeds(&["secret"]);
     let app = open(folder);
     let (server, other) = (an_ai(), an_ai());
@@ -267,37 +351,16 @@ fn a_refused_question_changes_nothing() {
     app.dialogs.agree(false);
     let place = SecretId::new(SecretKind::Ai, format!("own {} key", at(&other))).unwrap();
     let sent = hits(&server);
-    let calls = [
-        ("connect_ai", own(&at(&other), json!(KEY)), json!(null)),
-        ("set_ai_limit", dollars(6_000_000_000), json!(false)),
-        ("set_ai_limit", tokens(&id, json!(1)), json!(false)),
-        (
-            "set_feed_ai",
-            json!({"id": feeds[0], "allowed": true}),
-            json!(false),
-        ),
-        ("test_ai", json!({"id": id, "model": "a"}), json!(false)),
-        (
-            "choose_ai_model",
-            json!({"job": "labels", "connection": id, "model": null}),
-            json!(false),
-        ),
-    ];
-    for (n, (command, args, no)) in calls.into_iter().enumerate() {
-        if n > 0 {
-            // A script could ask again until the user clicks the wrong button.
-            assert_eq!(
-                app.call(command, args.clone()),
-                Err(json!("too_soon")),
-                "{command}"
-            );
-            assert!(app.dialogs.take_asked().is_empty());
-            app.dialogs.rest();
-        }
-        assert_eq!(app.call(command, args), Ok(no), "{command}");
-        assert_eq!(app.dialogs.take_asked().len(), 1, "{command}");
-        assert_eq!(status(&app), before, "{command}");
+    let args = args(&id, &feeds[0], &at(&other));
+    assert_eq!(app.call(command, args.clone()), Ok(no), "{command}");
+    assert_eq!(app.dialogs.take_asked().len(), 1, "{command}");
+    // A script could ask again until the user clicks the wrong button, also with another question.
+    let more = [(command, args), ("set_ai_limit", dollars(7_000_000_000))];
+    for (next, args) in more {
+        assert_eq!(app.call(next, args), Err(json!("too_soon")), "{command}");
     }
+    assert!(app.dialogs.take_asked().is_empty());
+    assert_eq!(status(&app), before, "{command}");
     assert_eq!((hits(&server), hits(&other)), (sent, 0));
     assert!(app.secrets.get(&place).unwrap().is_none());
 }
