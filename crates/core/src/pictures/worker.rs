@@ -624,6 +624,10 @@ impl<'a> Run<'a> {
         match found {
             Found::Is(outcome) => {
                 self.save(&job, &outcome)?;
+                if job.is_icon() {
+                    // It is due again only when something reset it, like a feed that names its site now.
+                    self.tried.remove(&job.key());
+                }
                 if matches!(outcome, Outcome::Made { .. }) {
                     teller.is_news = true;
                     self.pictures.calls().failed.remove(&job.feed());

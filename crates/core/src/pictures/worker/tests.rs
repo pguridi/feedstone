@@ -634,6 +634,32 @@ async fn feeds_that_come_while_it_runs_get_their_icon_in_the_same_run() {
     assert!(app.icon(late).is_some());
 }
 
+/// As in an import: its icon came by its host, and then the feed is read and names its site, for which the
+/// database forgets the icon.
+#[tokio::test]
+async fn an_icon_that_is_forgotten_while_it_runs_comes_back_in_the_same_run() {
+    let app = App::new().await;
+    let link = url("http://new.example/feed");
+    let feed = app.store.add_feed(&link, "", None).unwrap();
+    app.web.put("new.example/favicon.ico", logo(1));
+    // It keeps the run busy for some seconds.
+    app.follow("slow.example");
+    let slow = Reply::body("abc").how(How::Drip);
+    app.web.put("slow.example/", slow);
+    let is_read = Mutex::new(false);
+    let work = app.pictures.work(|| {
+        if !std::mem::replace(&mut *is_read.lock().unwrap(), true) {
+            assert!(app.icon(feed).is_some());
+            let site = url("http://new.example/");
+            app.store.fill_feed(feed, "New", Some(&site)).unwrap();
+            assert!(app.icon(feed).is_none());
+            call(&app.pictures);
+        }
+    });
+    assert!(work.await.is_ok());
+    assert!(app.icon(feed).is_some());
+}
+
 // Thumbnails
 
 #[tokio::test]
