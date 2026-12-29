@@ -196,22 +196,54 @@ impl Store {
         Ok(feed)
     }
 
-    /// Gives a feed its first title and site, when it was added without a title. Later ones change
-    /// neither. When it names no site, the one that came with it stays, as from an import. Comes before
-    /// `save_items`, so that the first articles are indexed with the title.
+    /// Lets a stopped feed start as a new one because the user follows it, in one step: see `start_anew`. `site` is
+    /// the one that it names now, if that is known. The pause that its server asked for stays. Does nothing when the
+    /// feed has not stopped.
+    pub(crate) fn follow_again(&self, feed: Uuid, site: Option<&Url>) -> Result<(), StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let paused_until = fetch_state(&tx, feed)?.paused_until;
+        if start_anew(&tx, feed, site)? {
+            let fresh = FetchState {
+                paused_until,
+                ..FetchState::default()
+            };
+            set_fetch_state(&tx, feed, &fresh)?;
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
+    /// Gives a feed its title and site from an answer. It has a title when it was added with one, and later ones do
+    /// not change it. The site that comes with the first title wins over one from an import, and any other is taken
+    /// only while there is none. Comes before `save_items`, so that the first articles are indexed with the title.
     pub fn fill_feed(&self, id: Uuid, title: &str, site: Option<&Url>) -> Result<(), StoreError> {
         let mut conn = self.conn();
+        // It is told after each fetch, and nearly every feed has both.
+        let lacks = "SELECT 1 FROM feed WHERE id = ?1 AND (title = '' OR ?2 AND site IS NULL)";
+        let lacks = conn
+            .prepare_cached(lacks)?
+            .exists(params![Id(id), site.is_some()])?;
+        if !lacks {
+            return Ok(());
+        }
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let own = address(&tx, id)?;
         let site = site.zip(own);
         let site = site.and_then(|(site, own)| shown_site(site, &own));
+        let site = site.as_ref().map(Url::as_str);
         let filled = tx.execute(
             "UPDATE feed SET title = ?2, site = ifnull(?3, site)
              WHERE id = ?1 AND title = '' AND ?2 <> ''",
-            params![Id(id), title, site.as_ref().map(Url::as_str)],
+            params![Id(id), title, site],
         )?;
         if filled > 0 {
             search::renamed(&tx, id)?;
+        } else if site.is_some() {
+            tx.execute(
+                "UPDATE feed SET site = ?2 WHERE id = ?1 AND site IS NULL",
+                params![Id(id), site],
+            )?;
         }
         tx.commit()?;
         Ok(())
@@ -514,7 +546,8 @@ pub(super) fn add_feed(
 /// chosen for it. Only a private one stays private, or an export would show it to others without a
 /// word. One that is present stays as it is, and the answer is false. A stopped one counts as new for
 /// its server either way: following it again is how the user says that it works. Then `site`
-/// takes the place of the one that is known, also when it is none. All that is lost or noted here has to be in `Removed` or `NotedOwner`, for the Undo of a replacement.
+/// takes the place of the one that is known, also when it is none. All that is lost or noted here has to be in
+/// `Removed` or `NotedOwner`, for the Undo of a replacement.
 pub(super) fn start_subscription(
     tx: &Transaction,
     feed: Uuid,
@@ -543,16 +576,28 @@ pub(super) fn start_subscription(
         forget_host(tx, feed)?;
         remove_places(tx, feed, &now)?;
     }
-    if has_stopped(tx, feed)? {
-        note_new_owner(tx, feed, site)?;
+    if !start_anew(tx, feed, site)? && starts > 0 {
+        forget_state(tx, feed)?;
     }
-    // So that it is asked at once, as a new one. Also without the ETag of before, because its address
-    // may have another owner by now.
-    tx.prepare_cached(
-        "DELETE FROM fetch_state WHERE feed_id = ?1 AND (?2 OR stopped_at IS NOT NULL)",
-    )?
-    .execute(params![Id(feed), starts > 0])?;
     Ok(starts > 0)
+}
+
+/// Lets a stopped feed start as a new one, when the user follows it again and nobody asks them whether it is still
+/// the same. Its address may have another owner by now, who is noted. The only way to take the stop away without
+/// that is an answer that `Asker::check_known` let pass. False when the feed has not stopped.
+fn start_anew(tx: &Transaction, feed: Uuid, site: Option<&Url>) -> rusqlite::Result<bool> {
+    let has_stopped = has_stopped(tx, feed)?;
+    if has_stopped {
+        note_new_owner(tx, feed, site)?;
+        forget_state(tx, feed)?;
+    }
+    Ok(has_stopped)
+}
+
+/// So that a feed is asked at once, as a new one, and without the ETag of before.
+fn forget_state(tx: &Transaction, feed: Uuid) -> rusqlite::Result<usize> {
+    tx.prepare_cached("DELETE FROM fetch_state WHERE feed_id = ?1")?
+        .execute([Id(feed)])
 }
 
 fn has_stopped(conn: &Connection, feed: Uuid) -> rusqlite::Result<bool> {

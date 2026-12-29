@@ -1056,9 +1056,11 @@ impl Asker<'_> {
         // That one may have stopped. By now it has the entries of both. When the user has just followed the
         // address that leads there, that is the answer already. One that never worked and stopped itself got
         // the question above.
-        let is_new = started.interval.is_none();
+        if started.interval.is_none() {
+            self.store.follow_again(settled, parsed.site.as_ref())?;
+        }
         let started = self.store.fetch_state(settled)?;
-        if !is_new && let Err(error) = self.check_known(settled, &started, &parsed) {
+        if let Err(error) = self.check_known(settled, &started, &parsed) {
             let end = |now| failed(now, &error, None);
             self.store.fail_fetch(settled, &started, end)?;
             return Err(error);
@@ -1228,9 +1230,7 @@ pub(super) fn save_feed(
     blocking(|| {
         // First, so that no page is fetched in between.
         s.set_no_pages(feed, parsed.no_pages)?;
-        if stored.title.is_empty() {
-            s.fill_feed(feed, &parsed.title, parsed.site.as_ref())?;
-        }
+        s.fill_feed(feed, &parsed.title, parsed.site.as_ref())?;
         let items = parsed.items.into_iter().map(|item| NewItem {
             feed_id: feed,
             item_key: item.key,
