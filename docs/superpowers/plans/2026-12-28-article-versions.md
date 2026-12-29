@@ -517,7 +517,10 @@ Proposed to the coordinator as a separate text, not approved yet: one row for th
 - **A wrong clock can mix up the old and the new owner**, because `new_owner_at` is a time. With a clock that was ahead, a saved text is not corrected until that date has passed, or a new owner is not noticed. The saved text then stays as a version.
 - **If the saved text was stored while the clock was ahead**, newer texts do not wait and nobody is told until that date has passed. After unsaving, the old text stays until the site changes the entry again. Nothing is lost.
 - **A saved article that already shows a login page, from before the first page was checked, goes on showing it** until it is no longer saved and its page is loaded again.
-- **The page behind a short link with another title than its entry** does not complete a saved excerpt.
+- **A right page on another host with another title than its entry** does not complete a saved excerpt, such as a live page of the BBC whose link to `bbc.co.uk` ends on `bbc.com`, or one that `news.example` sends to `m.news.example`. Way out: take the article out of "saved", open it, save it again.
+- **A login on another host with just the title of the entry is taken for a saved excerpt.** The real page that comes later is stored, but nothing says that it waits. It is shown after unsaving and loading again.
+- **A login on the story's own host is taken for a saved excerpt** when it gets past the check for redirects. The real page then waits, and the reader says so.
+- **Eight breaks that no test notices**, found by the review: the exception for pages of a new owner in `save_page`, and "a damaged page is not shown" there; in `is_misplaced`, `same_page`, the link of the article when the entry has none, the site of the feed's text, and `Use::Excerpt`; putting a page away under `Use::Excerpt`; several times of an owner in one Undo.
 - **`stood` is too short when the clock was set back** while a text was shown. It can then go before others. Only for texts that nobody read or saved.
 - **An address that is added again has a new owner only if its feed had stopped.** One that was removed while it worked, or that became another spelling of a feed that is followed, counts as the same blog, and its texts take the place of saved ones.
 

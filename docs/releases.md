@@ -222,7 +222,7 @@ If a job fails, use "Re-run failed jobs". It finishes what was left, unless some
 
 ## When a release is bad
 
-**The usual way: publish a newer one.** Revert the change on `develop`. The next dev build has it. For stable, also raise the version, and merge into `main`. The apps never install an older version, so this is the only way to reach those who already updated.
+**The usual way: publish a newer one.** Revert the change on `develop`. The next dev build has it. Never take out a migration that an app has run: revert only the code around it, or the new build refuses every library that has it. For stable, also raise the version, and merge into `main`. The apps never install an older version, so this is the only way to reach those who already updated.
 
 **To stop it from spreading**, before the fix is ready:
 - Stable: delete the release on GitHub, but keep its tag. `latest` is then the release before. Apps that have downloaded the bad one but not restarted drop it at their next check.

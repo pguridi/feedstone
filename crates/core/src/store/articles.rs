@@ -26,7 +26,7 @@ use super::{
 use crate::blocks::{
     BLOCK_FORMAT, Block, descriptions, plain_text, remove_forced_direction, remove_links,
 };
-use crate::extract::choose::{Extracted, more_complete, with_cut_end, with_pictures};
+use crate::extract::choose::{Extracted, letters, more_complete, with_cut_end, with_pictures};
 use crate::extract::metadata::{
     Metadata, date_of, is_hidden, is_visible, merge as merge_metadata, page_alone, page_key, plain,
     same_owner, same_page, sort_date, value, without_login, without_tracking,
@@ -1771,8 +1771,8 @@ impl Version {
 
 /// Whether a page that a saved article does not show came from a host where the article cannot be, such as that of
 /// a login. It is right on the site of the text, and on the one that the entry links to, as in a link blog. It is
-/// also right where the feed answers from now, as after a blog moved, and with the very title of the entry, as
-/// behind a short link, but not beside a whole text of the story's own site.
+/// also right where the feed answers from now, as after a blog moved, and with the title of the entry, as behind a
+/// short link, but not beside a whole text of the story's own site.
 fn is_misplaced(
     tx: &Transaction,
     shown: &Shown,
@@ -1802,7 +1802,9 @@ fn is_misplaced(
     }
     let key = |words: &Metadata| value(&words.title).and_then(|title| title_key(title));
     let entry = metadata(tx, id, ContentSource::Feed)?;
-    if entry.is_some_and(|(_, entry)| is_known_same(&key(&entry), &key(page))) {
+    if entry.is_some_and(|(_, entry)| {
+        is_known_same(&key(&entry), &key(page)) || !is_whole && has_title_of(page, &entry)
+    }) {
         return Ok(false);
     }
     let answers_from = match feed_of(tx, id)? {
@@ -1810,6 +1812,18 @@ fn is_misplaced(
         None => None,
     };
     Ok(!is_there(answers_from))
+}
+
+/// Whether a page has the title of an entry, alone or beside the name of its site. Only letters and digits count,
+/// because sites write quotes and dashes in their own way. A login page says more, such as "Log in".
+fn has_title_of(page: &Metadata, entry: &Metadata) -> bool {
+    let key = |text: Option<&String>| text.map_or(String::new(), |text| letters(text));
+    let (title, expected) = (key(value(&page.title)), key(value(&entry.title)));
+    let site = key(value(&page.site_name));
+    !expected.is_empty()
+        && (title == expected
+            || title == format!("{expected}{site}")
+            || title == format!("{site}{expected}"))
 }
 
 /// Puts the page of a saved article away when it is not shown and misplaced. It could come to the front once the
