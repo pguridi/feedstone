@@ -5,11 +5,13 @@
 //! that it already knows.
 //!
 //! Icons and thumbnails are `feedstone-image://localhost/small/<file>`, with the name of the file: it is
-//! made from what is in it, so another picture has another address.
+//! made from what is in it, so another picture has another address. The icons that ship with the app are there
+//! too, under shorter names, and only those that its list has.
 
 use std::sync::Arc;
 
 use feedstone_core::{
+    catalogue::icons,
     images::Image,
     pictures::{FileKey, file_key},
 };
@@ -57,6 +59,10 @@ async fn respond(
             }),
         ) => backend.image(article, version, number, hash).await,
         (Some(backend), Some(Asked::Small(file))) => backend.small_copy(file).await,
+        (_, Some(Asked::Shipped(icon))) => Some(Image {
+            mime: "image/png",
+            bytes: Arc::new(icon.to_vec()),
+        }),
         _ => None,
     };
     let answer = Response::builder()
@@ -82,6 +88,7 @@ enum Asked {
         hash: u32,
     },
     Small(FileKey),
+    Shipped(&'static [u8]),
 }
 
 /// There is one way to write each address.
@@ -92,9 +99,10 @@ fn requested(window: &str, request: &Request<Vec<u8>>) -> Option<Asked> {
     }
     let path = uri.path().strip_prefix('/')?;
     if let Some(name) = path.strip_prefix("small/") {
-        let file = file_key(name)?;
+        let shipped = || icons::named(name).map(Asked::Shipped);
+        let asked = file_key(name).map(Asked::Small).or_else(shipped)?;
         let only = format!("feedstone-image://localhost/small/{name}");
-        return (uri.to_string() == only).then_some(Asked::Small(file));
+        return (uri.to_string() == only).then_some(asked);
     }
     let parts: Vec<_> = path.splitn(5, '/').collect();
     let (article, version, number, hash) = match parts[..] {
@@ -512,6 +520,49 @@ pub(crate) mod tests {
             ("main", Method::HEAD),
         ] {
             let response = setup.answer(window, method, &good).await;
+            assert_empty_404(&response, window);
+        }
+        assert_eq!(setup.requests().await, 0);
+    }
+
+    /// The first of the list.
+    fn shipped() -> (&'static str, &'static [u8]) {
+        let name = icons::LIST.split_whitespace().nth(1).unwrap();
+        (name, icons::named(name).unwrap())
+    }
+
+    #[tokio::test]
+    async fn an_icon_that_ships_is_served_by_its_name_and_asks_nobody() {
+        let setup = Setup::new().await;
+        let (name, icon) = shipped();
+        let uri = at(&format!("small/{name}"));
+        let response = setup.answer("main", Method::GET, &uri).await;
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()["content-type"], "image/png");
+        assert_eq!(response.body(), icon);
+        assert_harmless(&response);
+        // It is not written to the folder of the small copies.
+        assert!(!setup.folder.0.join("pictures").exists());
+        for uri in [
+            at("small/00000000"),
+            at("small/lwn"),
+            at("small/icons.bin"),
+            at(&format!("small/{}", &name[1..])),
+            at(&format!("small/{name}0")),
+            at(&format!("small/{}g", &name[1..])),
+            at(&format!("small/%{name}")),
+            at(&format!("small/{name}?x")),
+            at(&format!("small/{name}/")),
+            at(&format!("small/../small/{name}")),
+            at(&format!("small/..%2Fsmall%2F{name}")),
+            at(name),
+            format!("feedstone-image://evil.example/small/{name}"),
+        ] {
+            let response = setup.answer("main", Method::GET, &uri).await;
+            assert_empty_404(&response, &uri);
+        }
+        for (window, method) in [("other", Method::GET), ("main", Method::POST)] {
+            let response = setup.answer(window, method, &uri).await;
             assert_empty_404(&response, window);
         }
         assert_eq!(setup.requests().await, 0);

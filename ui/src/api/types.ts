@@ -304,7 +304,12 @@ firstRun: boolean,
 /**
  * The ID of the feed when the user follows it.
  */
-followed: string | null, };
+followed: string | null, 
+/**
+ * The name of its icon, as in `FeedInfo`: the one that was loaded because the user follows it, or else the
+ * one that ships with the app.
+ */
+icon: string | null, };
 
 export type Texts = { en: string, es: string, pt: string, };
 

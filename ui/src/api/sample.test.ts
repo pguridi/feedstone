@@ -411,6 +411,11 @@ test("the catalogue has 40 varied feeds in 6 topics", async () => {
   expect(feeds.some(({ title }) => title.length >= 300)).toBe(true);
   expect(feeds.some(({ title }) => /^\p{Script=Arabic}/u.test(title))).toBe(true);
   expect(feeds.some(({ title }) => /^\p{Extended_Pictographic}/u.test(title))).toBe(true);
+  expect(feeds.some(({ icon }) => icon === null)).toBe(true);
+  expect(feeds.filter(({ icon, followed }) => icon && !followed).every(({ icon }) => /^[0-9a-f]{8}$/.test(icon!))).toBe(true);
+  // A followed one has the icon that it has everywhere.
+  const followed = new Map((await createSampleApi().feeds()).map(({ id, icon }) => [id, icon]));
+  for (const feed of feeds) if (feed.followed) expect(feed.icon).toBe(followed.get(feed.followed));
   // No address, only the host.
   expect(JSON.stringify(feeds)).not.toContain("://");
 });

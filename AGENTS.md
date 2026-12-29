@@ -48,7 +48,7 @@ Many workspaces share this computer, so whatever is heavy waits for its turn beh
 - `cargo fmt --check`, `scripts/queue.sh cargo clippy --all-targets -- -D warnings` and `scripts/check-rules.sh`: the other checks CI runs.
 - `--profile debugging`, for `cargo build` or `cargo run`: with all that a debugger needs. Otherwise a backtrace has only files and lines.
 - `cargo run -p feedstone-core --example read -- <link>`: subscribes to a real site and prints its newest articles.
-- `cargo run -p feedstone-core --example catalogue -- check`: asks every feed of the catalogue whether it still answers. Never in CI for a pull request.
+- `cargo run -p feedstone-core --example catalogue -- check`: asks every feed of the catalogue whether it still answers. Never in CI for a pull request. `-- icons <folder>` loads their icons again.
 - In `ui/`, `pnpm tauri dev`: runs the app as `feedstone Local`, with its data in `~/Library/Application Support/dev.feedstone.app.local`. The installed apps use other folders: leave those alone.
 - In `ui/`, `../scripts/queue.sh pnpm tauri build -- --locked`: builds that same local app and its dmg into `target/release/bundle/`.
 - `node --test scripts/*.test.mjs` and `scripts/test-publish.sh`: the tests of the scripts and of the workflows.

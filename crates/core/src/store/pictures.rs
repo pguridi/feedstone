@@ -233,6 +233,18 @@ impl Store {
         Ok(jobs)
     }
 
+    /// The icons of all feeds that have one.
+    pub fn icons(&self) -> Result<HashMap<Uuid, FileKey>, StoreError> {
+        let conn = self.conn();
+        let mut icons =
+            conn.prepare_cached("SELECT feed_id, file FROM feed_icon WHERE file IS NOT NULL")?;
+        let icons = icons.query_map([], |row| Ok((row.get::<_, Id>(0)?.0, or_missing(row, 1)?)))?;
+        let icons = collect_readable(icons)?.0.into_iter();
+        Ok(icons
+            .filter_map(|(feed, file)| Some((feed, file?)))
+            .collect())
+    }
+
     /// The icon that a feed has now.
     pub(crate) fn icon_file(&self, feed: Uuid) -> Result<Option<FileKey>, StoreError> {
         let file = self

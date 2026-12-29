@@ -13,6 +13,8 @@ use url::Url;
 use crate::extract::metadata::{owner_key, page_key};
 use crate::settings::ReadingLanguage;
 
+pub mod icons;
+
 /// The file with the feeds, one on each line, so that a line can be removed alone.
 pub const FEEDS: &str = include_str!("starter/catalogue.json");
 /// The file with the topics, in the order in which they are shown.

@@ -6,7 +6,7 @@ The feeds that come with the app, by topic, in English, Spanish and Portuguese, 
 
 `crates/core/src/catalogue.rs` has every field and value. These rules are not in the code:
 
-- The description is one line in our own words, in the three languages. No text or picture is copied from a site.
+- The description is one line in our own words, in the three languages. No text is copied from a site, and of pictures only the icon: see "Icons".
 - The country is that of the publisher. It is empty when the feed belongs to none or it is not clear.
 - About two feeds for each first-level topic and language are offered on the first run, at most four. One of them posts daily where the catalogue has such a feed: what is older than 7 days is no news, so Home would begin almost empty.
 
@@ -32,6 +32,22 @@ Nearly all feeds were found by hand. Two public lists helped, and `origin` marks
 Hacker News is read through hnrss.org, a service of others, although the app has a source of its own for `news.ycombinator.com/rss`. Whoever follows both has two feeds.
 
 Only take a list under a licence that fits AGPL-3.0-or-later, and add it here. Directories without such a licence may give ideas, but no list is copied from them. The source and data of Chaski and Folo stay unopened.
+
+## Icons
+
+Discover shows the icon of each feed. They ship with the app, so browsing asks no site, and logos of other sites are in this repository: the owner decided so. `crates/core/src/starter/icons.bin` has all of them, one behind the other, and `icons.txt` says whose they are, with a line for each feed. Both are written by the tool and never by hand.
+
+```sh
+cargo run -p feedstone-core --example catalogue -- icons NEW_FOLDER
+```
+
+It follows all feeds in a library of its own in that folder, and lets the app load their icons as for any followed feed, with the same finder, fetcher, limits and pauses. So the rules for hosts that many share are those of the app too. It takes some minutes. Where it finds nothing, the feed keeps the icon that it has. With `--missing` behind the folder it asks only the feeds without one, for example after adding some.
+
+**Then look at all of them.** `icons.html` in the folder shows each one in both themes. It marks those that several sites have, which are often the logo of a service, and those whose feed names another site than the catalogue does. An icon that is wrong, empty, illegible or offensive becomes a letter: add a line with the ID of the feed and the reason to `crates/core/src/starter/letters.txt`, and run the tool with `icons` alone. That takes the icon out and asks nobody. Later runs leave that feed out too. The same is needed after a feed left the catalogue.
+
+**A site that asks for its icon to be taken out** gets that at once, in the same way. Its icon stays in the history of the repository and in versions that were published before. A user who follows the feed still gets the icon from the site itself, like any browser.
+
+A feed without an icon shows its letter. A test says how many those are, so whoever adds a feed sees it. Renew the icons when many sites have changed theirs, perhaps once or twice a year: every renewal stays in the history of git.
 
 ## Checking it
 

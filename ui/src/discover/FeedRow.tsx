@@ -56,8 +56,8 @@ export const FeedRow = memo(function FeedRow({ feed, because, actions }: {
       tabIndex={-1}
       className={cn("-mx-3 flex items-start gap-3 rounded-[7px] px-3 py-2.5 hover:bg-foreground/4", hasLook && "bg-foreground/4")}
     >
-      {/* Browsing asks nobody, so only its letter, also when it is followed. */}
-      <SiteIcon file={null} name={title} size={20} />
+      {/* It ships with the app, or was loaded because the feed is followed. Browsing asks nobody. */}
+      <SiteIcon file={feed.icon} name={title} size={20} />
       <div
         className="min-w-0 flex-1"
         onFocus={() => {
