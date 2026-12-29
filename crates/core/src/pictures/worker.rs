@@ -64,6 +64,8 @@ const MOST_SILENT: usize = 1_000;
 pub struct Pictures {
     tools: Arc<Tools>,
     calls: Mutex<Calls>,
+    /// Told of each call while a run goes on.
+    called: Notify,
 }
 
 struct Tools {
@@ -118,6 +120,7 @@ impl Pictures {
                 tell: TELL,
             }),
             calls: Mutex::default(),
+            called: Notify::new(),
         }
     }
 
@@ -134,18 +137,26 @@ impl Pictures {
             is_news: false,
         };
         loop {
-            let mut run = Run::new(self)?;
-            while run.look(&mut teller).await? {}
-            blocking(|| run.settle(true))?;
-            if teller.is_news {
-                sleep_until(teller.next().into()).await;
-                teller.tell();
+            let result = self.run(&mut teller).await;
+            // Also after an error, because the pictures are there. A call starts the next run at once, and the
+            // news waits for its time there.
+            while teller.is_news && !self.calls().is_called {
+                tokio::select! {
+                    () = sleep_until(teller.next().into()) => teller.tell(),
+                    () = self.called.notified() => {}
+                }
             }
             match running.end() {
                 Some(again) => running = again,
-                None => return Ok(()),
+                None => return result,
             }
         }
+    }
+
+    async fn run(&self, teller: &mut Teller<'_, impl Fn()>) -> Result<(), StoreError> {
+        let mut run = Run::new(self)?;
+        while run.look(teller).await? {}
+        blocking(|| run.settle(true))
     }
 
     /// A small copy. `None` when it is not there, or is not what we wrote. It blocks.
@@ -209,6 +220,7 @@ impl<'a> Running<'a> {
         let mut calls = pictures.calls();
         calls.is_called = calls.is_running;
         if calls.is_running {
+            pictures.called.notify_one();
             return None;
         }
         calls.is_running = true;
@@ -335,6 +347,8 @@ struct Unreached {
     host: Host,
     start: Timestamp,
     end: Timestamp,
+    /// When anybody outside had answered, as far as was known at the start.
+    known: Option<Timestamp>,
 }
 
 /// Why a host did not answer.
@@ -348,16 +362,20 @@ enum Fault {
 }
 
 impl Unreached {
-    /// `last_answer` is when anybody outside answered.
+    /// `last_answer` is when anybody outside answered. Without one from before the host was asked it says
+    /// nothing: the network may have come back since.
     fn fault(&self, last_answer: Option<Timestamp>) -> Fault {
         let took = self.end.duration_since(self.start);
         if took.is_negative() || took > SLEPT {
             return Fault::Ours;
         }
-        match last_answer.map(|at| at.duration_since(self.start)) {
-            Some(since) if !since.is_negative() => Fault::Host,
-            Some(since) if since >= -WITNESS => Fault::Unclear,
-            _ => Fault::Ours,
+        let since_start = |at: Timestamp| at.duration_since(self.start);
+        if self.known.is_none_or(|at| since_start(at) < -WITNESS) {
+            return Fault::Ours;
+        }
+        match last_answer {
+            Some(at) if !since_start(at).is_negative() => Fault::Host,
+            _ => Fault::Unclear,
         }
     }
 }
@@ -368,7 +386,10 @@ struct Run<'a> {
     room: Arc<Room>,
     began: Timestamp,
     tried: HashSet<JobKey>,
+    /// Those that nobody has explained yet: no answer came since.
     unreached: Vec<(Job, Unreached)>,
+    /// Whether a job failed because this computer was offline, and the network is back.
+    was_offline: bool,
     /// Whether the disk was found to have room.
     can_write: bool,
 }
@@ -397,6 +418,7 @@ impl<'a> Run<'a> {
             pictures,
             tried: HashSet::new(),
             unreached: vec![],
+            was_offline: false,
             can_write: false,
         })
     }
@@ -418,7 +440,13 @@ impl<'a> Run<'a> {
         let thumbnails = blocking(|| tools.store.thumbnail_jobs(self.began, tools.now()))?;
         let thumbnails = thumbnails.into_iter().map(Job::Thumbnail);
         self.do_all(thumbnails, teller).await?;
+        // A refresh may have heard somebody while no job ended.
+        blocking(|| self.settle(false))?;
         let is_called = self.pictures.calls().is_called;
+        if is_called && self.was_offline {
+            // This run would not ask them again. The next one starts at once, because of the call.
+            return Ok(false);
+        }
         // Somebody answered since then, so the other icons have their turn.
         let is_back = was_silent && !self.is_silent(true);
         let asked = self.room.asked();
@@ -601,6 +629,10 @@ impl<'a> Run<'a> {
         match found {
             Found::Is(outcome) => {
                 self.save(&job, &outcome)?;
+                if job.is_icon() {
+                    // It is due again only when something reset it, like a feed that names its site now.
+                    self.tried.remove(&job.key());
+                }
                 if matches!(outcome, Outcome::Made { .. }) {
                     teller.is_news = true;
                     self.pictures.calls().failed.remove(&job.feed());
@@ -644,10 +676,12 @@ impl<'a> Run<'a> {
         }
         for (job, unreached) in std::mem::take(&mut self.unreached) {
             let fault = unreached.fault(last_answer);
-            if fault != Fault::Host && !is_end {
+            let is_explained = last_answer.is_some_and(|at| at >= unreached.start);
+            if !is_explained && !is_end {
                 self.unreached.push((job, unreached));
                 continue;
             }
+            self.was_offline |= is_explained && fault == Fault::Ours;
             let answer = last_answer.filter(|_| fault != Fault::Ours);
             let was_doubted = {
                 let mut calls = self.pictures.calls();
@@ -1014,7 +1048,7 @@ impl Asker {
             last_modified: None,
             read: Some(read.clone()),
         };
-        let (began, start) = (Instant::now(), Timestamp::now());
+        let (began, start, known) = (Instant::now(), Timestamp::now(), pace.last_answer());
         let answer = get(request).await;
         let answered = answer.as_ref().ok();
         let answered = answered.and_then(|answer| answer.final_url.host_str());
@@ -1039,6 +1073,7 @@ impl Asker {
                 host: host.clone(),
                 start,
                 end: Timestamp::now(),
+                known,
             })),
             Err(_) => Err(Miss::Nothing),
         };

@@ -43,6 +43,12 @@ icon: string | null,
  */
 thumbnail: string | null, };
 
+export type CardPictures = { id: string, 
+/**
+ * Whose icon and thumbnail these are, as in `Card`.
+ */
+site: string, icon: string | null, thumbnail: string | null, };
+
 export type Reason = { "code": "important_feed" };
 
 export type ArticleView = { id: string, 

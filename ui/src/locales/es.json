@@ -650,6 +650,10 @@
       "three_panes": "Tres paneles",
       "three_panes_text": "El artículo se abre junto a la lista. No pierdes de vista dónde estabas."
     },
+    "list_pictures": {
+      "title": "Imágenes en las listas",
+      "text": "feedstone las carga cuando revisa tus fuentes y guarda copias pequeñas en esta computadora. Los sitios no se enteran de lo que miras."
+    },
     "interval": {
       "title": "Cada cuánto revisar",
       "text": "Cada cuánto visita feedstone tus fuentes. Una fuente puede tener su propia opción, en su menú de la pantalla Fuentes.",

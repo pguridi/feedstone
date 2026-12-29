@@ -82,6 +82,17 @@ pub struct Card {
     pub thumbnail: Option<String>,
 }
 
+/// What a card shows beside its title now. The UI puts it into the card that it has.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct CardPictures {
+    pub id: String,
+    /// Whose icon and thumbnail these are, as in `Card`.
+    pub site: String,
+    pub icon: Option<String>,
+    pub thumbnail: Option<String>,
+}
+
 /// Why an article is in Priority.
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(TS))]
@@ -677,6 +688,7 @@ mod tests {
             ListPage::decl(&config),
             SearchPage::decl(&config),
             Card::decl(&config),
+            CardPictures::decl(&config),
             Reason::decl(&config),
             ArticleView::decl(&config),
             ArticleHistory::decl(&config),

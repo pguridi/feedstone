@@ -135,7 +135,7 @@ describe("podcasts", () => {
     const { user } = await showFeeds({ findPodcasts: async () => [found(title), found("x".repeat(500), { author: "" })] });
     await user.type(field(), "radio{Enter}");
     expect(await screen.findByText(title)).toBeVisible();
-    expect(document.querySelector("main img, main a")).toBeNull();
+    expect(document.querySelector("main img:not([data-icon]), main a")).toBeNull();
     expect(results()).toHaveLength(2);
   });
 });

@@ -1827,3 +1827,71 @@ fn pictures_of_100_000_articles_take_little_time() {
     assert!(cards < before + Duration::from_millis(10));
     assert!(logos < Duration::from_millis(10));
 }
+
+#[test]
+fn card_pictures_are_those_of_the_list() {
+    let store = TestStore::new();
+    let feed = store.news();
+    store.load_icon(feed, 7);
+    // More than are read at a time.
+    let articles: Vec<_> = (0..130)
+        .map(|n| {
+            store.save(naming(
+                entry(feed, n),
+                &format!("https://news.example/{n}.png"),
+            ))
+        })
+        .collect();
+    for job in store.thumbnails() {
+        let number = articles.iter().position(|id| *id == job.article).unwrap();
+        let outcome = made(&format!("https://news.example/{number}.png"), number as u8);
+        store.save_thumbnail(&job, &outcome, now()).unwrap();
+    }
+    let asked: Vec<_> = articles.iter().copied().chain([Uuid::now_v7()]).collect();
+    let mut found = store.card_pictures(&asked).unwrap();
+    found.sort_by_key(|card| card.id);
+    let cards = store
+        .latest(200)
+        .unwrap()
+        .into_iter()
+        .map(|card| CardPictures {
+            id: card.id,
+            site: card.site,
+            icon: card.icon,
+            thumbnail: card.thumbnail,
+        });
+    let mut cards: Vec<_> = cards.collect();
+    cards.sort_by_key(|card| card.id);
+    assert_eq!(found, cards);
+    assert_eq!(
+        found.iter().filter(|card| card.thumbnail.is_some()).count(),
+        20
+    );
+    assert!(found.iter().all(|card| card.icon == Some([7; 32])));
+
+    let mut settings = store.settings().unwrap();
+    settings.list_pictures = false;
+    store.save_settings(&settings).unwrap();
+    let found = store.card_pictures(&asked).unwrap();
+    assert!(
+        found
+            .iter()
+            .all(|card| card.icon.is_some() && card.thumbnail.is_none())
+    );
+    assert_eq!(store.card_pictures(&[]).unwrap(), []);
+}
+
+/// A list is drawn while a refresh writes.
+#[test]
+fn card_pictures_wait_for_nobody_who_writes() {
+    let store = TestStore::new();
+    let (send, answer) = std::sync::mpsc::channel();
+    let busy = store.hold();
+    std::thread::scope(|scope| {
+        let store = &store;
+        scope.spawn(move || send.send(store.card_pictures(&[Uuid::now_v7()]).is_ok()));
+        let answer = answer.recv_timeout(std::time::Duration::from_secs(20));
+        drop(busy);
+        assert_eq!(answer, Ok(true));
+    });
+}

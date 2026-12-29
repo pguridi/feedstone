@@ -320,7 +320,7 @@ pub(crate) mod tests {
         let long_ago = Instant::now().checked_sub(LIMIT).unwrap();
         for (is_full, stays) in [(false, false), (true, true)] {
             app.state::<Life>().is_closed.store(true, Ordering::SeqCst);
-            changes::tell(app);
+            changes::tell(app, changes::News::Articles);
             leave(app, long_ago, || is_full);
             assert_eq!(is_shown(app), stays);
             assert_eq!(heard.try_recv().is_ok(), stays);

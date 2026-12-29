@@ -84,6 +84,7 @@ test("inside Tauri each method calls its own command, and no permission is left 
     setLaunchAtLogin: () => api.setLaunchAtLogin(true),
     closeMedia: () => api.closeMedia(3),
     nextMediaLoad: () => api.nextMediaLoad(),
+    pictures: () => api.pictures(["1", "2"]),
   };
   for (const call of Object.values(methods)) await call();
 
@@ -146,6 +147,7 @@ test("inside Tauri each method calls its own command, and no permission is left 
     ["set_launch_at_login", { on: true }],
     ["close_media", { load: 3 }],
     ["next_media_load", {}],
+    ["pictures", { articleIds: ["1", "2"] }],
   ]);
   const used = calls.map(([command]) => `allow-${command.replaceAll("_", "-")}`);
   const events = ["core:event:allow-listen", "core:event:allow-unlisten"];
@@ -183,6 +185,7 @@ test("an update that fails rejects with its own code", async () => {
 
 test.each([
   ["onArticlesChanged", "articles-changed"],
+  ["onPicturesChanged", "pictures-changed"],
   ["onUpdateChanged", "update-changed"],
   ["onCheckUpdatesChosen", "check-updates-chosen"],
   ["onPauseChosen", "pause-chosen"],

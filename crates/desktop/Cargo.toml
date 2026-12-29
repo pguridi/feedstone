@@ -74,9 +74,12 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 
 [dev-dependencies]
 base64 = "0.23.1"
-feedstone-core = { path = "../core", features = ["ts"] }
+feedstone-core = { path = "../core", features = ["test-web", "ts"] }
+# Draws the icons and pictures of the tests.
+image = { version = "0.25", default-features = false, features = ["png"] }
 minisign = "0.11"
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
+sha2 = "0.11"
 tauri = { version = "=2.13.1", features = ["test"] }
 tokio = { version = "1", features = ["rt-multi-thread"] }
 ts-rs = "12"

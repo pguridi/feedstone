@@ -100,6 +100,7 @@ export function createSampleApi(
   const doneTogether = new Map<string, Item[]>();
   const picks = new Set<string>();
   const listeners = new Set<() => void>();
+  const pictureListeners = new Set<() => void>();
   let settings: Settings = {
     language: "auto",
     theme: "auto",
@@ -506,6 +507,7 @@ export function createSampleApi(
     settings: async () => structuredClone(settings),
     saveSettings: async (next) => {
       const { reader } = next;
+      const { list_pictures: before } = settings;
       settings = structuredClone({
         ...next,
         reader: {
@@ -516,11 +518,21 @@ export function createSampleApi(
         },
         playback_speed: clamp(next.playback_speed, speedLimits),
       });
+      if (settings.list_pictures !== before) pictureListeners.forEach((listener) => listener());
       return structuredClone(settings);
     },
     onArticlesChanged: (callback) => {
       listeners.add(callback);
       return () => listeners.delete(callback);
+    },
+    pictures: async (articleIds) =>
+      items.filter(({ id }) => articleIds.includes(id)).map((item) => {
+        const { id, site, icon, thumbnail } = card(item);
+        return { id, site, icon, thumbnail };
+      }),
+    onPicturesChanged: (callback) => {
+      pictureListeners.add(callback);
+      return () => pictureListeners.delete(callback);
     },
     // As in a stable app that has the newest version.
     updateInfo: async () => updateInfo,

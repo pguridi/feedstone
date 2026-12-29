@@ -629,6 +629,10 @@
       "three_panes": "Three panes",
       "three_panes_text": "The article opens beside the list. You keep your place in sight."
     },
+    "list_pictures": {
+      "title": "Pictures in lists",
+      "text": "feedstone loads them when it checks your feeds, and keeps small copies on this computer. Sites do not learn what you look at."
+    },
     "interval": {
       "title": "How often to check",
       "text": "How often feedstone visits your feeds. A feed can have its own choice, in its menu on the Feeds screen.",

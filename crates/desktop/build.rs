@@ -58,6 +58,7 @@ const COMMANDS: &[&str] = &[
     "find_replacement",
     "replace_feed",
     "undo_replace",
+    "pictures",
 ];
 
 fn main() {
