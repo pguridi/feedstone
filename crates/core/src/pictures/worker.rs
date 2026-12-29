@@ -64,6 +64,8 @@ const MOST_SILENT: usize = 1_000;
 pub struct Pictures {
     tools: Arc<Tools>,
     calls: Mutex<Calls>,
+    /// Told of each call while a run goes on.
+    called: Notify,
 }
 
 struct Tools {
@@ -118,6 +120,7 @@ impl Pictures {
                 tell: TELL,
             }),
             calls: Mutex::default(),
+            called: Notify::new(),
         }
     }
 
@@ -137,10 +140,12 @@ impl Pictures {
             let mut run = Run::new(self)?;
             while run.look(&mut teller).await? {}
             blocking(|| run.settle(true))?;
-            // The next round tells it otherwise.
-            if teller.is_news && !self.calls().is_called {
-                sleep_until(teller.next().into()).await;
-                teller.tell();
+            // A call starts the next run at once, and the news waits for its time there.
+            while teller.is_news && !self.calls().is_called {
+                tokio::select! {
+                    () = sleep_until(teller.next().into()) => teller.tell(),
+                    () = self.called.notified() => {}
+                }
             }
             match running.end() {
                 Some(again) => running = again,
@@ -210,6 +215,7 @@ impl<'a> Running<'a> {
         let mut calls = pictures.calls();
         calls.is_called = calls.is_running;
         if calls.is_running {
+            pictures.called.notify_one();
             return None;
         }
         calls.is_running = true;
@@ -336,7 +342,7 @@ struct Unreached {
     host: Host,
     start: Timestamp,
     end: Timestamp,
-    /// When anybody outside had answered, as far as was known at the end.
+    /// When anybody outside had answered, as far as was known at the start.
     known: Option<Timestamp>,
 }
 
@@ -351,8 +357,8 @@ enum Fault {
 }
 
 impl Unreached {
-    /// `last_answer` is when anybody outside answered. One that came only afterwards says nothing: the network
-    /// may be back just now.
+    /// `last_answer` is when anybody outside answered. Without one from before the host was asked it says
+    /// nothing: the network may have come back since.
     fn fault(&self, last_answer: Option<Timestamp>) -> Fault {
         let took = self.end.duration_since(self.start);
         if took.is_negative() || took > SLEPT {
@@ -1033,7 +1039,7 @@ impl Asker {
             last_modified: None,
             read: Some(read.clone()),
         };
-        let (began, start) = (Instant::now(), Timestamp::now());
+        let (began, start, known) = (Instant::now(), Timestamp::now(), pace.last_answer());
         let answer = get(request).await;
         let answered = answer.as_ref().ok();
         let answered = answered.and_then(|answer| answer.final_url.host_str());
@@ -1058,7 +1064,7 @@ impl Asker {
                 host: host.clone(),
                 start,
                 end: Timestamp::now(),
-                known: pace.last_answer(),
+                known,
             })),
             Err(_) => Err(Miss::Nothing),
         };
