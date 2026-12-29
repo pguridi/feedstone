@@ -42,7 +42,7 @@
     "do_not_export": "Não incluir",
     "connect_server": "Conectar a este servidor?",
     "connect_server_text": "{{address}}\n\nO feedstone vai enviar seu nome e sua senha para lá. A partir daí, quem administra este servidor poderá saber quais fontes você segue e a pasta de cada uma, o que você lê e salva, e quando. As fontes privadas e as da sua própria rede não são enviadas. Conecte só se você confia nessa pessoa.",
-    "connect_server_http": "Atenção: este endereço não é criptografado. Outras pessoas na sua rede podem ler sua senha. Em outra rede, o dispositivo de um desconhecido com o mesmo endereço ou nome a recebe sem que você seja perguntado. Endereços que começam com 100.64 a 100.127, como os do Tailscale, contam como da sua rede: enquanto o Tailscale está desligado, um desconhecido na rede do seu provedor pode ter esse endereço e receber sua senha.",
+    "connect_server_http": "Atenção: este endereço não é criptografado. Outras pessoas na sua rede podem ler sua senha. Em outra rede, o dispositivo de um desconhecido com o mesmo endereço ou nome a recebe sem perguntar a você. Endereços que começam com 100.64 a 100.127, como os do Tailscale, contam como da sua rede: enquanto o Tailscale está desligado, um desconhecido na rede do seu provedor pode ter esse endereço e receber sua senha.",
     "connect": "Conectar",
     "do_not_connect": "Não conectar",
     "cancel": "Cancelar"

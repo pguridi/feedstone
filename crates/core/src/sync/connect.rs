@@ -321,8 +321,9 @@ impl Session {
         self.fetcher.start_sync().await;
     }
 
-    /// Like `ServerFetcher::ask`, but nothing is asked any more once the user disconnected or connected
-    /// again. That the login was refused, or that another program answers, is stored, so that nothing is
+    /// Like `ServerFetcher::ask`, but once the user disconnected or connected again, nothing is asked any more
+    /// and no answer counts. Whoever writes what it says still has to compare `Server::id` in the same
+    /// transaction. That the login was refused, or that another program answers, is stored, so that nothing is
     /// asked until the user acts, also after a restart.
     pub async fn ask(&self, request: &Request) -> Result<String, SyncError> {
         blocking(|| self.is_current())?;
@@ -332,6 +333,8 @@ impl Session {
             Err(ServerError::OtherKind(kind)) => self.store.note_other_kind(self.id, *kind),
             _ => Ok(()),
         })?;
+        // The user may have acted while the server answered.
+        blocking(|| self.is_current())?;
         Ok(answer?)
     }
 
@@ -345,4 +348,66 @@ impl Session {
 /// A panic elsewhere left the value whole: each change is one step.
 fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Weak;
+
+    use wiremock::matchers::path;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::*;
+    use crate::secrets::InMemory;
+    use crate::test_folder::TestFolder;
+
+    async fn connect(connections: &Connections, secrets: &InMemory, server: &MockServer) {
+        for (at, body) in [
+            ("/accounts/ClientLogin", "LSID=null\nAuth=a"),
+            ("/reader/api/0/token", "t"),
+        ] {
+            let answer = ResponseTemplate::new(200).set_body_string(body);
+            Mock::given(path(at))
+                .respond_with(answer)
+                .mount(server)
+                .await;
+        }
+        let address = server_address(&server.uri()).unwrap();
+        let password = Secret::new("made up").unwrap();
+        let login = NewLogin::new(address, "alice", password, true).unwrap();
+        let tried = connections.try_login(login).await.unwrap();
+        connections.keep(secrets, tried).unwrap();
+    }
+
+    fn fetcher(connections: &Connections, secrets: &InMemory) -> Weak<ServerFetcher> {
+        Arc::downgrade(&connections.open(secrets).unwrap().fetcher)
+    }
+
+    /// It knows the password and the tokens.
+    #[tokio::test]
+    async fn no_fetcher_with_a_login_stays_after_disconnecting() {
+        let folder = TestFolder::new();
+        let store = Arc::new(Store::open(&folder.join("test.db")).unwrap());
+        let secrets = InMemory::default();
+        let connections = Connections::new(store.clone());
+        let (first, second) = (MockServer::start().await, MockServer::start().await);
+        connect(&connections, &secrets, &first).await;
+        let of_first = fetcher(&connections, &secrets);
+        assert!(of_first.upgrade().is_some());
+        connect(&connections, &secrets, &second).await;
+        assert!(of_first.upgrade().is_none(), "another server");
+
+        let of_second = fetcher(&connections, &secrets);
+        connections.disconnect().unwrap();
+        assert!(of_second.upgrade().is_none());
+
+        // One that was made after a start of the app, and that a sync still uses.
+        connect(&connections, &secrets, &second).await;
+        let connections = Connections::new(store);
+        let running = connections.open(&secrets).unwrap();
+        let made = fetcher(&connections, &secrets);
+        connections.disconnect().unwrap();
+        drop(running);
+        assert!(made.upgrade().is_none());
+    }
 }

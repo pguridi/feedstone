@@ -105,25 +105,29 @@ impl Backend {
     }
 
     /// The server is forgotten at once, and then its password is deleted, which can take long when macOS
-    /// asks. After an error `password_left` says that it may still be there.
-    pub async fn disconnect_server(&self) -> Result<(), SyncError> {
+    /// asks. After an error `password_left` says that it may still be there, and another call tries again. Right
+    /// after a refusal it does not, because a script could make macOS ask again and again.
+    pub async fn disconnect_server(self: &Arc<Self>) -> Result<(), SyncError> {
         let sync = self.sync.clone();
         let forgotten = spawn_blocking(move || sync.disconnect()).await;
         forgotten.map_err(|_| ErrorCode::Unknown)??;
-        Ok(self.delete_left_passwords().await?)
+        self.delete_left_passwords().await
     }
 
-    async fn delete_left_passwords(&self) -> Result<(), ConnectError> {
+    async fn delete_left_passwords(self: &Arc<Self>) -> Result<(), SyncError> {
         let sync = self.sync.clone();
         // One that panicked is tried like one that is left.
         let has_left = spawn_blocking(move || sync.has_left_password()).await;
         if !has_left.unwrap_or(Ok(true))? {
             return Ok(());
         }
-        let sync = self.sync.clone();
-        self.secrets
-            .run(move |secrets| sync.clean_up(secrets))
-            .await
+        let this = self.clone();
+        // Inside `run`, so that those that were begun before a refusal rest too.
+        let deleted = self.secrets.run(move |secrets| {
+            let clean_up = || this.sync.clean_up(secrets);
+            Ok(this.deleting.ask(clean_up, Result::is_err)??)
+        });
+        deleted.await
     }
 
     /// Deletes a password that an earlier start of the app could not delete. Without one it does not touch
@@ -155,12 +159,20 @@ impl From<ServerError> for SyncError {
     }
 }
 
+impl From<SecretError> for SyncError {
+    fn from(error: SecretError) -> Self {
+        match error {
+            SecretError::Denied => SyncProblem::NoAccess.into(),
+            SecretError::Unavailable => SyncProblem::NoSecretStore.into(),
+        }
+    }
+}
+
 impl From<ConnectError> for SyncError {
     fn from(error: ConnectError) -> Self {
         match error {
             ConnectError::Superseded => ErrorCode::Unknown.into(),
-            ConnectError::Secrets(SecretError::Denied) => SyncProblem::NoAccess.into(),
-            ConnectError::Secrets(SecretError::Unavailable) => SyncProblem::NoSecretStore.into(),
+            ConnectError::Secrets(error) => error.into(),
             ConnectError::Store(error) => error.into(),
         }
     }

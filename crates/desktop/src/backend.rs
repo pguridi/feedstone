@@ -31,7 +31,7 @@ use crate::{
     api::{self, ArticleView, ErrorCode, FeedInfo, LookEntry, PageError},
     catch_up::CatchUp,
     changes::{self, News},
-    dialogs::{Dialogs, Native, Patient, Question},
+    dialogs::{Dialogs, Native, Patient, Question, Rest},
     images::hash_of,
     login::Login,
     podcasts,
@@ -209,6 +209,8 @@ pub struct Backend {
     pub(crate) dialogs: Patient,
     pub(crate) secrets: SecretStore,
     pub(crate) sync: Arc<Connections>,
+    /// For deleting passwords, which can make macOS ask.
+    pub(crate) deleting: Rest,
     /// Held while a dialog is open.
     pub(crate) asking: tokio::sync::Mutex<()>,
     pub(crate) catch_up: Mutex<CatchUp>,
@@ -265,6 +267,7 @@ impl Backend {
             refresher: Refresher::new(store.clone(), fetcher.clone(), sources, pace.clone()),
             images: Images::new(folder.join("images"), store.clone(), fetcher.clone()),
             sync: Arc::new(Connections::new(store.clone())),
+            deleting: Rest::default(),
             store,
             fetcher,
             pace,

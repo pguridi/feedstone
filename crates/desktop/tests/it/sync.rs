@@ -3,7 +3,11 @@
 use std::{
     fs,
     path::PathBuf,
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     thread,
 };
 
@@ -305,6 +309,66 @@ fn a_store_that_refuses_connects_nothing() {
     until("the note is gone", || {
         app.status()["passwordLeft"] == json!(false)
     });
+}
+
+/// Counts the deletes: with a locked Keychain, macOS asks for each.
+struct Counted(Arc<InMemory>, AtomicUsize);
+
+impl Secrets for Counted {
+    fn set(&self, id: &SecretId, secret: &Secret) -> Result<(), SecretError> {
+        self.0.set(id, secret)
+    }
+
+    fn get(&self, id: &SecretId) -> Result<Option<Secret>, SecretError> {
+        self.0.get(id)
+    }
+
+    fn delete(&self, id: &SecretId) -> Result<(), SecretError> {
+        self.1.fetch_add(1, Ordering::SeqCst);
+        self.0.delete(id)
+    }
+}
+
+/// A script in the UI could disconnect again and again, also many times at once.
+#[test]
+fn after_a_refused_delete_macos_is_left_alone_for_a_while() {
+    let secrets = Arc::new(InMemory::default());
+    let counted = Arc::new(Counted(secrets.clone(), AtomicUsize::new(0)));
+    let answers = Arc::new(Answers::default());
+    answers.agree(true);
+    let app = Synced::with(
+        "dev.feedstone.app.local",
+        Folder::new(),
+        secrets,
+        counted.clone(),
+        answers.clone(),
+        answers.clone(),
+    );
+    let server = freshrss();
+    app.connect(&server.uri()).unwrap();
+    app.secrets.fail(Some(SecretError::Denied));
+    let window = &app.window;
+    let disconnect = || call(window, "disconnect_server", json!({}));
+    let mut said: Vec<_> = thread::scope(|scope| {
+        let all: Vec<_> = (0..8).map(|_| scope.spawn(disconnect)).collect();
+        all.into_iter().map(|one| one.join().unwrap()).collect()
+    });
+    said.push(disconnect());
+    let refused = said.iter().filter(|one| **one == Err(json!("no_access")));
+    assert_eq!(refused.count(), 1, "{said:?}");
+    let waits = said.iter().filter(|one| **one == Err(json!("too_soon")));
+    assert_eq!(waits.count(), 8, "{said:?}");
+    assert_eq!(counted.1.load(Ordering::SeqCst), 1);
+    // The server is forgotten at once all the same.
+    let left = json!({ "server": null, "passwordLeft": true });
+    assert_eq!(app.status(), left);
+
+    // The user unlocks the Keychain, which takes a moment, and clicks again.
+    app.secrets.fail(None);
+    answers.rest();
+    assert_eq!(disconnect(), Ok(json!(null)));
+    assert_eq!(app.status()["passwordLeft"], json!(false));
+    assert_eq!(app.password(&server.uri()), None);
 }
 
 /// Says when a question opens, and leaves it open until the test lets it go.

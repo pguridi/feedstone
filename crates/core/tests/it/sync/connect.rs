@@ -3,6 +3,7 @@
 use std::fs;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Waker};
+use std::time::Duration;
 
 use feedstone_core::fetch::{FetchError, ServerError};
 use feedstone_core::secrets::{InMemory, Secret, SecretError, SecretId, SecretKind, Secrets};
@@ -277,6 +278,41 @@ async fn disconnecting_deletes_the_password_and_the_notes() {
     // Once more does nothing.
     app.connections.disconnect().unwrap();
     app.connections.clean_up(&*app.secrets).unwrap();
+}
+
+/// The server answers with this status only after the user has disconnected, or connected again.
+async fn ask_meanwhile(status: u16, reconnects: bool) {
+    let (app, reader) = (App::new(), a_reader(FRESHRSS).await);
+    app.connect(&reader.uri(), PASSWORD).await.unwrap();
+    let session = app.connections.open(&*app.secrets).unwrap();
+    let late = ResponseTemplate::new(status).set_delay(Duration::from_millis(300));
+    answer(&reader, FEEDS, late).await;
+    let request = feeds();
+    let meanwhile = async {
+        while count(&reader, FEEDS).await == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        match reconnects {
+            true => app.connect(&reader.uri(), "new").await.unwrap(),
+            false => app.connections.disconnect().unwrap(),
+        }
+    };
+    let (asked, ()) = tokio::join!(session.ask(&request), meanwhile);
+    assert!(matches!(asked, Err(SyncError::NotConnected)), "{status}");
+    assert_eq!(app.server().is_some(), reconnects);
+    assert!(app.server().is_none_or(|server| server.stopped.is_none()));
+}
+
+/// Whatever it says, nobody may take it for news.
+#[tokio::test]
+async fn an_answer_after_disconnecting_is_no_success() {
+    for reconnects in [false, true] {
+        tokio::join!(
+            ask_meanwhile(200, reconnects),
+            ask_meanwhile(401, reconnects),
+            ask_meanwhile(500, reconnects)
+        );
+    }
 }
 
 #[tokio::test]
