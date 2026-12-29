@@ -159,6 +159,13 @@ impl Store {
         Ok(found)
     }
 
+    /// As in a damaged database, so that no request can be written down.
+    #[cfg(test)]
+    pub(crate) fn lose_picture_requests(&self) {
+        let sql = "ALTER TABLE picture_request RENAME TO gone";
+        self.conn().execute_batch(sql).unwrap();
+    }
+
     /// Stores the picture that a feed names, after it was read. Comes after `save_items`, because the entries tell
     /// whether it is a podcast. A feed that names its first one is asked again
     /// when it has no icon, or when that of its site is not its own.

@@ -1858,11 +1858,9 @@ async fn news_are_told_when_the_run_ends_with_an_error() {
     app.web.put("news.example/favicon.ico", logo(1));
     app.follow("slow.example");
     app.web.put("slow.example/", Reply::body("").held());
-    let database = rusqlite::Connection::open(app.folder.0.join("test.db")).unwrap();
     let breaks = async {
         app.until_icons(1).await;
-        let sql = "ALTER TABLE picture_request RENAME TO gone";
-        database.execute_batch(sql).unwrap();
+        app.store.lose_picture_requests();
         app.web.release();
     };
     let told = Mutex::new(vec![]);
