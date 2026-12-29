@@ -134,10 +134,10 @@ impl Backend {
             _ => return Err(ErrorCode::NotAllowed.into()),
         };
 
-        let address = new.address().clone();
+        let (address, has_key) = (new.address().clone(), new.has_key());
         let question = Question::ConnectAi {
             address: address.to_string(),
-            has_key: new.has_key(),
+            has_key,
             is_known: provider != Provider::Own,
             is_here: new.reach() == Reach::ThisComputer,
             is_encrypted: address.scheme() == "https",
@@ -158,8 +158,10 @@ impl Backend {
         let kept = self.secrets.run(move |secrets| ai.keep(secrets, tried));
         match kept.await {
             Ok(()) => {
-                // The user let us use the store again.
-                self.touching_secrets.end();
+                if has_key {
+                    // The store took a key just now, so it can be asked to delete one too.
+                    self.touching_secrets.end();
+                }
                 Ok(Some(Connecting::Connected))
             }
             Err(ConnectError::Superseded) => Ok(None),

@@ -1,5 +1,5 @@
 import type {
-  Api, ArticleSource, CatalogueFeed, ArticleView, Card, ErrorCode, FeedInfo, Interval, ListId, Podcast, Reason, Replacement, Settings, SyncError, SyncStatus, UpdateInfo,
+  AiConnection, AiError, AiJob, Api, ArticleSource, CatalogueFeed, ArticleView, Card, ErrorCode, FeedInfo, Interval, ListId, Podcast, Reason, Replacement, Settings, SyncError, SyncStatus, UpdateInfo,
 } from ".";
 import { sampleCompare } from "./sample-compare";
 import { type SampleArticle, sampleArticles, sampleFeed, sampleFeeds, walk } from "./sample-articles";
@@ -25,7 +25,7 @@ const podcasts: Podcast[] = [
 /** What the site of `paper_boats` names once it is asked. */
 const found: Replacement = { title: "Paper Boats, New Harbour", host: "new.paper-boats.example", link: "https://new.paper-boats.example/feed" };
 
-const fail = (code: SyncError) => Promise.reject(code);
+const fail = (code: SyncError | AiError) => Promise.reject(code);
 const clamp = (value: number, [min, max]: readonly [number, number]) => Math.min(max, Math.max(min, value));
 
 function webUrl(link: string): URL | null {
@@ -121,6 +121,11 @@ export function createSampleApi(
   };
   let opensAtLogin = false;
   let syncServer: SyncStatus["server"] = null;
+  let ais: AiConnection[] = [];
+  let aiJobs: AiJob[] = [];
+  let aiMonthLimit = 5_000_000_000;
+  const aiFeeds = new Set<string>();
+  const findAi = (id: string) => ais.find((ai) => ai.id === id) ?? fail("not_connected");
   let lastLoad = 0;
   /** How many versions were opened. */
   let opened = 0;
@@ -635,6 +640,61 @@ export function createSampleApi(
       return { type: "connected" };
     },
     disconnectServer: async () => void (syncServer = null),
+    // Nobody is asked anything here, and each AI has the same two models.
+    aiStatus: async () => structuredClone({
+      connections: ais,
+      jobs: aiJobs,
+      monthLimit: aiMonthLimit,
+      used: [],
+      feeds: present().map(info).filter((feed) => feed.private || feed.atHome)
+        .map(({ id, title }) => ({ id, title, allowed: aiFeeds.has(id) })),
+      keyLeft: false,
+    }),
+    connectAi: async (provider, key, address = null, replaces = null) => {
+      if (provider !== "own" && !key) return fail("bad_key");
+      const known = { openai: "https://api.openai.com/v1", anthropic: "https://api.anthropic.com/v1", openrouter: "https://openrouter.ai/api/v1" };
+      const place = provider === "own" ? address : known[provider];
+      if (!place || !URL.canParse(place)) return fail("invalid_link");
+      const id = `${provider} ${place} ${key !== null}`;
+      ais = ais.filter((ai) => ai.id !== id && ai.id !== replaces);
+      ais.push({ id, provider, address: place, hasKey: key !== null, isHere: provider === "own", tokenLimit: null, waits: null, pause: null });
+      return { type: "connected" };
+    },
+    disconnectAi: async (id) => {
+      ais = ais.filter((ai) => ai.id !== id);
+      aiJobs = aiJobs.map((job) => (job.connection === id ? { ...job, automatic: false, waits: "not_connected" } : job));
+    },
+    aiModels: async (id) => {
+      const { provider } = await findAi(id);
+      const model = (name: string, isSuggested: boolean) =>
+        ({ id: name, name, isSuggested: isSuggested && provider !== "own", prices: null, needsLimit: false });
+      return { models: [model("small", true), model("large", false)], problem: null };
+    },
+    testAi: async (id) => !!(await findAi(id)),
+    retryAi: async (id) => void (await findAi(id)),
+    chooseAiModel: async (job, connection, model) => {
+      await findAi(connection);
+      const automatic = aiJobs.some((one) => one.job === job && one.automatic);
+      aiJobs = [{ job, connection, model, automatic, waits: model === null ? "auto" : null }];
+      return true;
+    },
+    setAiAutomatic: async (job, automatic) => {
+      const choice = aiJobs.find((one) => one.job === job);
+      if (automatic && !choice) return fail("no_choice");
+      if (automatic && choice?.waits) return fail(choice.waits);
+      if (choice) choice.automatic = automatic;
+      return true;
+    },
+    setAiLimit: async (limit) => {
+      if (limit.type === "dollars") aiMonthLimit = limit.most;
+      else (await findAi(limit.connection)).tokenLimit = limit.most;
+      return true;
+    },
+    setFeedAi: async (id, allowed) => {
+      if (allowed) aiFeeds.add(id);
+      else aiFeeds.delete(id);
+      return true;
+    },
     // This server has the same feeds.
     compareServer: async () => {
       if (!syncServer) return fail("not_connected");

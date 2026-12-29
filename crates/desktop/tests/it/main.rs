@@ -4,6 +4,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod ai;
 mod articles;
 mod catalogue;
 mod commands;

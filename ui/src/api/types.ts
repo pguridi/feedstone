@@ -556,6 +556,98 @@ others: Array<string>, }>, };
 
 export type SyncError = ErrorCode | "needs_https" | "wrong_login" | "unknown_server" | "moved" | "no_access" | "no_secret_store" | "not_connected" | "waits";
 
+export type AiStatus = { connections: Array<AiConnection>, 
+/**
+ * Only those for which somebody was chosen.
+ */
+jobs: Array<AiJob>, 
+/**
+ * For all keys at the known providers together, in billionths of a dollar.
+ */
+monthLimit: number, used: Array<AiUse>, 
+/**
+ * The feeds whose articles go to an AI outside this computer only if the user allows it.
+ */
+feeds: Array<AiFeed>, 
+/**
+ * The key of an AI that was disconnected may still be stored. It is deleted at the next start.
+ */
+keyLeft: boolean, };
+
+export type AiConnection = { id: string, provider: AiProvider, address: string, hasKey: boolean, 
+/**
+ * On this computer, so that nothing leaves it.
+ */
+isHere: boolean, 
+/**
+ * For a month. `null` when none was set.
+ */
+tokenLimit: number | null, 
+/**
+ * Why nothing is asked until the user acts. `null` when nothing is wrong.
+ */
+waits: AiProblem | null, 
+/**
+ * Until when automatic work waits by itself.
+ */
+pause: AiPause | null, };
+
+export type AiPause = { until: string, why: AiProblem, };
+
+export type AiProvider = "openai" | "anthropic" | "openrouter" | "own";
+
+export type AiJobKind = "labels";
+
+export type AiJob = { job: AiJobKind, 
+/**
+ * The ID of a connection, which can be disconnected.
+ */
+connection: string, 
+/**
+ * `null` for "Auto".
+ */
+model: string | null, automatic: boolean, 
+/**
+ * Why it does nothing until the user acts. `null` when nothing is wrong.
+ */
+waits: AiProblem | null, };
+
+export type AiUse = { connection: string, 
+/**
+ * `null` for the tests of models, and for what nobody knows any more.
+ */
+job: AiJobKind | null, monthTokens: number, monthCost: number, todayTokens: number, todayCost: number, };
+
+export type AiFeed = { id: string, title: string, allowed: boolean, };
+
+export type AiModels = { 
+/**
+ * In the order of the provider.
+ */
+models: Array<AiModel>, 
+/**
+ * Why they are those of the last time. `null` when they are new.
+ */
+problem: AiError | null, };
+
+export type AiModel = { id: string, name: string, isSuggested: boolean, 
+/**
+ * `null` when nobody told us.
+ */
+prices: AiPrices | null, 
+/**
+ * It is asked nothing until the user sets a limit in tokens.
+ */
+needsLimit: boolean, };
+
+export type AiPrices = { input: number, output: number, };
+
+export type AiLimit = { "type": "dollars", most: number, } | { "type": "tokens", connection: string, most: number | null, };
+
+export type AiError = ErrorCode | AiProblem;
+
+export type AiProblem = "needs_https" | "bad_key" | "no_list" | "moved" | "no_access" | "no_secret_store" | "no_key" | "not_connected" | "key_refused" | "account_not_allowed" | "no_choice" | "auto" | "job_paused" | "model_gone" | "needs_limit" | "no_cost" | "limit" | "busy" | "no_money" | "down" | "too_dear" | "model_failed";
+
 export type UpdateInfo = { version: string, channel: "stable" | "dev" | "local", 
 /**
  * The version that a restart brings. `null` when there is none.

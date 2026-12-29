@@ -714,3 +714,21 @@ test("a sync server is connected until the user disconnects it", async () => {
   await api.disconnectServer();
   expect((await api.syncStatus()).server).toBeNull();
 });
+
+test("an AI is connected, chosen and disconnected", async () => {
+  const api = createSampleApi();
+  await expect(api.connectAi("openai", null)).rejects.toBe("bad_key");
+  await expect(api.setAiAutomatic("labels", true)).rejects.toBe("no_choice");
+  expect(await api.connectAi("openai", "made up")).toEqual({ type: "connected" });
+  const { id } = (await api.aiStatus()).connections[0]!;
+  const { models } = await api.aiModels(id);
+  expect(models.map((model) => model.isSuggested)).toEqual([true, false]);
+  await api.chooseAiModel("labels", id, null);
+  await expect(api.setAiAutomatic("labels", true)).rejects.toBe("auto");
+  await api.chooseAiModel("labels", id, models[0]!.id);
+  expect(await api.setAiAutomatic("labels", true)).toBe(true);
+  await api.disconnectAi(id);
+  const { connections, jobs } = await api.aiStatus();
+  expect(connections).toEqual([]);
+  expect(jobs).toMatchObject([{ automatic: false, waits: "not_connected" }]);
+});

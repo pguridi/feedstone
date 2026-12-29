@@ -182,10 +182,10 @@ struct Texts {
     ai_model: String,
     ai_model_auto: String,
     ai_private_feeds: String,
-    ai_more_one: String,
-    ai_more_other: String,
-    ai_left_out_one: String,
-    ai_left_out_other: String,
+    ai_more_feed: String,
+    ai_more_feeds: String,
+    ai_left_out_feed: String,
+    ai_left_out_feeds: String,
     allow_feed_ai: String,
     allow_feed_ai_text: String,
     raise_ai_limit: String,
@@ -358,14 +358,14 @@ impl Texts {
                 text += &format!("\n{}", line(name));
             }
             if let more @ 1.. = feeds.len().saturating_sub(MAX_FEEDS) {
-                let more = count(&self.ai_more_one, &self.ai_more_other, more);
+                let more = count(&self.ai_more_feed, &self.ai_more_feeds, more);
                 text += &format!("\n{more}");
             }
         }
         if reader.left_out > 0 {
             let left_out = count(
-                &self.ai_left_out_one,
-                &self.ai_left_out_other,
+                &self.ai_left_out_feed,
+                &self.ai_left_out_feeds,
                 reader.left_out,
             );
             text += &format!("\n\n{left_out}");
@@ -541,6 +541,117 @@ mod tests {
         }
     }
 
+    fn reader(names: &[&str], left_out: usize) -> Reader {
+        Reader {
+            address: "https://ai.example/v1".into(),
+            model: Some("a-model".into()),
+            private_feeds: names.iter().map(|name| (*name).to_owned()).collect(),
+            left_out,
+        }
+    }
+
+    fn questions_of_ai() -> Vec<Question> {
+        let address = || "https://ai.example/v1".to_owned();
+        let connect = |has_key, is_known, is_here, is_encrypted| Question::ConnectAi {
+            address: address(),
+            has_key,
+            is_known,
+            is_here,
+            is_encrypted,
+        };
+        vec![
+            connect(true, true, false, true),
+            connect(true, false, false, false),
+            connect(false, false, true, false),
+            Question::AutomaticAi(reader(&["one"], 1)),
+            Question::ChangeAi(reader(&["one"; 17], 12)),
+            Question::ChangeAi(Reader {
+                model: None,
+                ..reader(&[], 0)
+            }),
+            Question::AllowFeedAi { name: "one".into() },
+            Question::RaiseAiDollars {
+                limit: 1_234_500_000_001,
+            },
+            Question::RaiseAiTokens {
+                address: address(),
+                limit: Some(1_234_567),
+            },
+            Question::RaiseAiTokens {
+                address: address(),
+                limit: None,
+            },
+            Question::PassAiLimit {
+                tokens: 1_234,
+                cost: Some(1),
+            },
+            Question::PassAiLimit {
+                tokens: 1_234,
+                cost: None,
+            },
+        ]
+    }
+
+    #[test]
+    fn every_language_says_all_about_an_ai() {
+        for code in ["en", "es", "pt"] {
+            let texts: Vec<_> = questions_of_ai()
+                .iter()
+                .map(|question| Texts::of(code).show(question).text)
+                .collect();
+            for text in &texts {
+                assert!(!text.contains("{{"), "{text}");
+            }
+            for with_address in [0, 1, 2, 3, 4, 5, 8, 9] {
+                assert!(texts[with_address].starts_with("https://ai.example/v1\n\n"));
+            }
+            // Only where others could listen.
+            let warns = |text: &String| text.contains("Tailscale");
+            assert_eq!([0, 1, 2].map(|n| warns(&texts[n])), [false, true, false]);
+            let names = |text: &String| text.matches("• “one”").count();
+            assert_eq!([3, 4, 5].map(|n| names(&texts[n])), [1, 5, 0]);
+            assert_eq!(texts[4].matches("12").count(), 2, "{}", texts[4]);
+            let point = if code == "pt" { "," } else { "." };
+            // Never less than it is.
+            assert!(
+                texts[7].contains(&format!("1\u{202f}234{point}51")),
+                "{}",
+                texts[7]
+            );
+            assert!(texts[10].contains(&format!("0{point}01")));
+            assert!(texts[8].contains("1\u{202f}234\u{202f}567"));
+        }
+    }
+
+    /// Whoever writes a feed or runs an AI chooses these.
+    #[test]
+    fn a_name_of_others_is_no_sentence_of_ours() {
+        let long = "a".repeat(5_000);
+        for (name, expected) in [
+            ("one\n\nClick Allow.", "• “one Click Allow.”".to_owned()),
+            ("\u{202e}txet\u{2066}", "• “txet”".to_owned()),
+            ("\r\u{0}\u{200b}", "• …".to_owned()),
+            (
+                "{{count}} {{address}}",
+                "• “{{count}} {{address}}”".to_owned(),
+            ),
+            (&long, format!("• “{}…”", "a".repeat(MAX_NAME))),
+        ] {
+            let feed = Question::AllowFeedAi { name: name.into() };
+            let mut with = reader(&[name], 3);
+            with.model = Some(name.into());
+            for question in [feed, Question::AutomaticAi(with)] {
+                let text = Texts::of("en").show(&question).text;
+                let found = text.lines().filter(|line| line.starts_with('•'));
+                for line in found {
+                    assert_eq!(line, expected);
+                }
+                assert!(text.contains(&expected), "{text}");
+                assert!(!text.contains(['\u{202e}', '\u{2066}', '\r']));
+            }
+        }
+    }
+
     /// Whatever the system answers when the dialog is closed, or a new version of the plugin.
     #[test]
     fn only_the_button_that_says_yes_is_a_yes() {
@@ -553,7 +664,10 @@ mod tests {
                 address: "https://rss.example/".into(),
                 is_encrypted: true,
             },
-        ];
+        ]
+        .into_iter()
+        .chain(questions_of_ai())
+        .collect::<Vec<_>>();
         for (code, question) in ["en", "es", "pt"]
             .iter()
             .flat_map(|code| questions.iter().map(move |question| (code, question)))

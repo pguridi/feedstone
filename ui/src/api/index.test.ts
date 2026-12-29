@@ -93,6 +93,16 @@ test("inside Tauri each method calls its own command, and no permission is left 
     syncStatus: () => api.syncStatus(),
     connectServer: () => api.connectServer("https://rss.example/", "ana", "made up"),
     disconnectServer: () => api.disconnectServer(),
+    aiStatus: () => api.aiStatus(),
+    connectAi: () => api.connectAi("own", "made up", "http://nas.local/v1"),
+    disconnectAi: () => api.disconnectAi("c"),
+    aiModels: () => api.aiModels("c"),
+    testAi: () => api.testAi("c", "m"),
+    retryAi: () => api.retryAi("c"),
+    chooseAiModel: () => api.chooseAiModel("labels", "c", null),
+    setAiAutomatic: () => api.setAiAutomatic("labels", true),
+    setAiLimit: () => api.setAiLimit({ type: "dollars", most: 1 }),
+    setFeedAi: () => api.setFeedAi("f", true),
     compareServer: () => api.compareServer(),
     chooseFirstSync: () => api.chooseFirstSync("s", "both", 3),
     serverFeeds: () => api.serverFeeds(),
@@ -169,6 +179,16 @@ test("inside Tauri each method calls its own command, and no permission is left 
     ["sync_status", {}],
     ["connect_server", { address: "https://rss.example/", name: "ana", password: "made up" }],
     ["disconnect_server", {}],
+    ["ai_status", {}],
+    ["connect_ai", { provider: "own", key: "made up", address: "http://nas.local/v1", replaces: null }],
+    ["disconnect_ai", { id: "c" }],
+    ["ai_models", { id: "c" }],
+    ["test_ai", { id: "c", model: "m" }],
+    ["retry_ai", { id: "c" }],
+    ["choose_ai_model", { job: "labels", connection: "c", model: null }],
+    ["set_ai_automatic", { job: "labels", automatic: true }],
+    ["set_ai_limit", { limit: { type: "dollars", most: 1 } }],
+    ["set_feed_ai", { id: "f", allowed: true }],
     ["compare_server", {}],
     ["choose_first_sync", { connection: "s", choice: "both", seen: 3 }],
     ["server_feeds", {}],
@@ -207,6 +227,20 @@ test("an update that fails rejects with its own code", async () => {
   await expect(getApi().restartToUpdate()).rejects.toBe("not_installed");
   insideTauri(() => Promise.reject("a sentence from Tauri"));
   await expect(getApi().checkForUpdates()).rejects.toBe("unavailable");
+});
+
+test("a command of the AI rejects with a code that has a text", async () => {
+  for (const [reason, code] of [
+    ["model_gone", "model_gone"],
+    ["not_allowed", "not_allowed"],
+    // No command of the AI gives it, so it has no text there.
+    ["not_opml", "unknown"],
+    ["invalid args `key` for command `connect_ai`", "unknown"],
+    ["constructor", "unknown"],
+  ]) {
+    insideTauri(() => Promise.reject(reason));
+    await expect(getApi().connectAi("openai", "made up")).rejects.toBe(code);
+  }
 });
 
 test("a command of the sync rejects with a code of its own or a usual one", async () => {
