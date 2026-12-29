@@ -931,12 +931,19 @@ impl Asker {
         made.map_or_else(|| self.misses.end(), Found::Is)
     }
 
-    /// Whether the feed has a good icon, which stays whatever its site answers. It loses one that shows nothing, from
-    /// before such a one was refused.
-    async fn keeps_icon(&self) -> Result<bool, Miss> {
+    /// The feed loses an icon that shows nothing, from before such a one was refused. Tells whether it still has
+    /// one, which stays whatever its site answers. Also true when the database fails, which ends the run.
+    async fn forget_blank(&mut self) -> bool {
+        self.try_forget_blank().await.unwrap_or_else(|error| {
+            let miss = self.fail(error);
+            self.misses.add(miss);
+            true
+        })
+    }
+
+    async fn try_forget_blank(&self) -> Result<bool, StoreError> {
         let store = &self.tools.store;
-        let old = blocking(|| store.icon_file(self.feed));
-        let Some(old) = old.map_err(|error| self.fail(error))? else {
+        let Some(old) = blocking(|| store.icon_file(self.feed))? else {
             return Ok(false);
         };
         let path = self.tools.path(old);
@@ -945,7 +952,7 @@ impl Asker {
             off_thread(move || fs::read(path).is_ok_and(|bytes| small::is_blank(&bytes)));
         let is_blank = is_blank.await.unwrap_or(false);
         if is_blank {
-            blocking(|| store.forget_icon(self.feed, old)).map_err(|error| self.fail(error))?;
+            blocking(|| store.forget_icon(self.feed, old))?;
         }
         Ok(!is_blank)
     }
@@ -959,20 +966,11 @@ impl Asker {
         }
         if !job.no_pages {
             let page = self.head(&job.site).await;
-            // It may be a login page, or the site is for sale. Many feeds name an old address of their site, so it
-            // does for a first icon.
-            if page
-                .as_ref()
-                .is_ok_and(|page| !same_site(&page.final_url, &job.site))
-            {
-                match self.keeps_icon().await {
-                    Ok(false) => {}
-                    Ok(true) => return None,
-                    Err(miss) => {
-                        self.misses.add(miss);
-                        return None;
-                    }
-                }
+            // It may be a login page, or the site is for sale. But many feeds name an old address of their site, so
+            // it is good enough for a first icon.
+            let is_elsewhere = |page: &Response| !same_site(&page.final_url, &job.site);
+            if page.as_ref().is_ok_and(is_elsewhere) && self.forget_blank().await {
+                return None;
             }
             let links = match page {
                 Ok(page) => off_thread(move || icon_links(&page.body, &page.final_url)).await,
@@ -990,10 +988,8 @@ impl Asker {
             }
         }
         let made = self.first(offered, square_icon).await;
-        if made.is_none()
-            && let Err(miss) = self.keeps_icon().await
-        {
-            self.misses.add(miss);
+        if made.is_none() {
+            self.forget_blank().await;
         }
         made
     }

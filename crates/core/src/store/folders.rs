@@ -531,6 +531,7 @@ impl<'a> Import<'a> {
         }
         let site = feed.site.as_ref();
         let site = site.and_then(|site| shown_site(site, &feed.url));
+        let site = site.as_ref().map(Url::as_str);
         let url = feed.url.as_str();
         let old: Option<Id> = self
             .tx
@@ -543,10 +544,10 @@ impl<'a> Import<'a> {
             // Its own title comes with the first answer.
             self.tx
                 .prepare_cached("INSERT INTO feed (id, url, title, site) VALUES (?1, ?2, '', ?3)")?
-                .execute(params![Id(id), url, site.as_ref().map(Url::as_str)])?;
+                .execute(params![Id(id), url, site])?;
         }
         self.known.insert(&feed.url, id);
-        if !start_subscription(self.tx, id, site.as_ref())? {
+        if !start_subscription(self.tx, id, feed.site.as_ref())? {
             self.added.present += 1;
             return Ok((id, false));
         }
@@ -563,7 +564,7 @@ impl<'a> Import<'a> {
         }
         self.tx
             .prepare_cached("UPDATE feed SET site = ?2 WHERE id = ?1 AND site IS NULL")?
-            .execute(params![Id(id), site.as_ref().map(Url::as_str)])?;
+            .execute(params![Id(id), site])?;
         // Otherwise all its articles would be indexed again for nothing.
         if title != Some(title_of(self.tx, id)?) {
             search::renamed(self.tx, id)?;

@@ -185,9 +185,9 @@ pub struct Failing {
 }
 
 impl Store {
-    /// Subscribes to a feed. One with the same address is kept, with the new title and site, or
-    /// with the site that is known when there is no new one and the feed had not stopped. One that was removed starts anew, but private if it was: only `restore_feed` keeps its places and
-    /// all that was chosen for it.
+    /// Subscribes to a feed. One with the same address is kept, with the new title and site, or with the site that is
+    /// known when there is no new one and the feed had not stopped. One that was removed starts anew, but private if
+    /// it was: only `restore_feed` keeps its places and all that was chosen for it.
     pub fn add_feed(&self, url: &Url, title: &str, site: Option<&Url>) -> Result<Uuid, StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -513,9 +513,8 @@ pub(super) fn add_feed(
 /// Subscribes to a stored feed. One that was removed starts anew, without its places and what was
 /// chosen for it. Only a private one stays private, or an export would show it to others without a
 /// word. One that is present stays as it is, and the answer is false. A stopped one counts as new for
-/// its server either way: following it again is how the user says that it works. Then `site`, from `shown_site`, takes
-/// the place of the one that is known, also when it is none. All that is lost or
-/// noted here has to be in `Removed` or `NotedOwner`, for the Undo of a replacement.
+/// its server either way: following it again is how the user says that it works. Then `site`
+/// takes the place of the one that is known, also when it is none. All that is lost or noted here has to be in `Removed` or `NotedOwner`, for the Undo of a replacement.
 pub(super) fn start_subscription(
     tx: &Transaction,
     feed: Uuid,

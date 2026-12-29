@@ -391,11 +391,13 @@ fn a_stopped_feed_that_is_followed_again_keeps_only_a_site_that_is_named_now() {
                     } else {
                         t.store.add_feed(&link, "a", named).unwrap();
                     }
-                    let expected = match named {
-                        None if !is_stopped => Some(&old),
-                        // An import changes nothing that is known and may still be right.
-                        Some(_) if !is_stopped && is_import => Some(&old),
-                        named => named,
+                    let expected = if is_stopped {
+                        named
+                    } else if is_import {
+                        // It changes nothing that is known and may still be right.
+                        Some(&old)
+                    } else {
+                        named.or(Some(&old))
                     };
                     assert_eq!(
                         t.info(feed).site.as_ref(),

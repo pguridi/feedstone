@@ -159,9 +159,7 @@ impl Store {
     pub(crate) fn note_new_owner(&self, feed: Uuid, site: Option<&Url>) -> Result<(), StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let own = address(&tx, feed)?;
-        let site = site.zip(own).and_then(|(site, own)| shown_site(site, &own));
-        note_new_owner(&tx, feed, site.as_ref())?;
+        note_new_owner(&tx, feed, site)?;
         tx.commit()?;
         Ok(())
     }
@@ -173,8 +171,8 @@ impl Store {
     }
 }
 
-/// `Store::note_new_owner` for code that has a transaction already, and the site from `shown_site`. The old site goes
-/// also when there is no other, because it is that of the old owner, and so is its icon.
+/// `Store::note_new_owner` for code that has a transaction already. The old site goes also when there is no
+/// other, because it is that of the old owner, and so is its icon.
 pub(super) fn note_new_owner(
     tx: &Transaction,
     feed: Uuid,
@@ -182,8 +180,10 @@ pub(super) fn note_new_owner(
 ) -> rusqlite::Result<()> {
     forget_icon(tx, feed)?;
     let now = Time(Timestamp::now());
+    let own = address(tx, feed)?;
+    let site = site.zip(own).and_then(|(site, own)| shown_site(site, &own));
     tx.prepare_cached("UPDATE feed SET new_owner_at = ?2, site = ?3 WHERE id = ?1")?
-        .execute(params![Id(feed), now, site.map(Url::as_str)])?;
+        .execute(params![Id(feed), now, site.as_ref().map(Url::as_str)])?;
     tx.prepare_cached(
         "INSERT OR IGNORE INTO feed_owner (feed_id, since) SELECT id, ?2 FROM feed WHERE id = ?1",
     )?
@@ -191,36 +191,42 @@ pub(super) fn note_new_owner(
     Ok(())
 }
 
-/// When the address of a feed may have got another owner, and its site, as they are stored.
-pub(super) fn owner_and_site(
-    conn: &Connection,
-    feed: Uuid,
-) -> rusqlite::Result<(Option<String>, Option<String>)> {
-    conn.prepare_cached("SELECT new_owner_at, site FROM feed WHERE id = ?1")?
-        .query_row([Id(feed)], |row| Ok((row.get(0)?, row.get(1)?)))
+/// Both as they are stored.
+#[derive(Clone, Debug, Default)]
+pub(super) struct OwnerAndSite {
+    /// When the address of the feed may have got another owner.
+    pub since: Option<String>,
+    pub site: Option<String>,
 }
 
-/// Puts back what was noted `before`, and the site from then, unless another one was noted since `at`. Articles from before count as the
-/// feed's own again, and the icon that came meanwhile may be of somebody else, so it goes. The feed is read whole
-/// next time, because it names its picture.
+pub(super) fn owner_and_site(conn: &Connection, feed: Uuid) -> rusqlite::Result<OwnerAndSite> {
+    conn.prepare_cached("SELECT new_owner_at, site FROM feed WHERE id = ?1")?
+        .query_row([Id(feed)], |row| {
+            let (since, site) = (row.get(0)?, row.get(1)?);
+            Ok(OwnerAndSite { since, site })
+        })
+}
+
+/// Puts back the owner and the site from `before`, unless another owner was noted since `at`. Articles from
+/// before count as the feed's own again, and the icon that came meanwhile may be of somebody else, so it goes. The
+/// feed is read whole next time, because it names its picture.
 pub(super) fn take_back_new_owner(
     tx: &Transaction,
     feed: Uuid,
     at: Option<&str>,
-    before: Option<&str>,
-    site: Option<&str>,
+    before: &OwnerAndSite,
 ) -> rusqlite::Result<()> {
     let changed = tx
         .prepare_cached(
             "UPDATE feed SET new_owner_at = ?3, site = ?4 WHERE id = ?1 AND new_owner_at IS ?2",
         )?
-        .execute(params![Id(feed), at, before, site])?;
+        .execute(params![Id(feed), at, before.since, before.site])?;
     if changed > 0 {
         forget_icon(tx, feed)?;
         tx.prepare_cached(
             "DELETE FROM feed_owner WHERE feed_id = ?1 AND since > ifnull(?3, '') AND since <= ?2",
         )?
-        .execute(params![Id(feed), at, before])?;
+        .execute(params![Id(feed), at, before.since])?;
         tx.prepare_cached(
             "UPDATE fetch_state SET etag = NULL, last_modified = NULL WHERE feed_id = ?1",
         )?
