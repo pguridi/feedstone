@@ -33,7 +33,7 @@ Its parts are in the plan of the first one, approved on 2026-12-29: `docs/superp
 - [ ] Embeddings and labels
 - [ ] Ranking with reasons
 - [ ] Summaries and digest
-- [ ] Usage counter and monthly cap
+- [ ] The AI framework: connections, one gate for every request, usage counter and monthly cap. It comes before the labels. Plan, approved: `docs/superpowers/plans/2026-12-29-ai-framework.md`. The ChatGPT sign-in is built without a trial and stays in local builds until somebody with an account has tried it
 
 **v1 is done when** the owner has used it instead of daily.dev for two weeks and does not want to go back.
 
