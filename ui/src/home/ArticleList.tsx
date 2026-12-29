@@ -14,6 +14,7 @@ import { toErrorCode } from "../api/errors";
 import { screenNames } from "./screens";
 import { CheckProgress } from "../feeds/CheckProgress";
 import { useUnread } from "./useUnread";
+import { useInView } from "./useInView";
 import { useListPlace } from "./useListPlace";
 import { LIST } from "./useSelection";
 
@@ -131,7 +132,7 @@ function Rows({ list, selection, commands, compact = false }: Parameters<typeof 
   const { t } = useTranslation();
   const now = useNow();
   const scroller = useRef<HTMLDivElement>(null);
-  const { sections, canShowMore, hasNext, more, loadMore, hasPictures } = list;
+  const { sections, canShowMore, hasNext, more, loadMore, look, hasPictures } = list;
   const { rows, blocks } = useMemo(
     () => layOut(sections, canShowMore, hasNext, compact),
     [sections, canShowMore, hasNext, compact],
@@ -166,6 +167,11 @@ function Rows({ list, selection, commands, compact = false }: Parameters<typeof 
     if (rows.at(-1)?.kind !== "more" || !hasNext) return;
     if (more === "idle" && lastDrawn >= rows.length - AHEAD) void loadMore();
   }, [hasNext, more, loadMore, lastDrawn, rows]);
+
+  // Without the rows that are only drawn ahead.
+  const { startIndex = 0, endIndex = -1 } = virtual.range ?? {};
+  const inView = hasPictures ? rows.slice(startIndex, endIndex + 1) : [];
+  useInView(inView.flatMap((row) => (row.kind === "card" ? [row.card] : [])), look);
 
   const place = useListPlace({ rows, current, selection, scroller, virtual, heading });
 

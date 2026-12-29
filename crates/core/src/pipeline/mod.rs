@@ -133,7 +133,7 @@ fn after(wait: Duration, limit: Duration) -> Timestamp {
 }
 
 /// No wait is longer than `limit`, so a later time was set while the clock was wrong.
-fn has_come(time: Option<Timestamp>, now: Timestamp, limit: Duration) -> bool {
+pub(crate) fn has_come(time: Option<Timestamp>, now: Timestamp, limit: Duration) -> bool {
     time.is_none_or(|time| time <= now || time > now + limit)
 }
 

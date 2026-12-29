@@ -63,6 +63,7 @@ const COMMANDS: &[&str] = &[
     "topics",
     "set_topics",
     "set_feed_topic",
+    "pictures_in_view",
 ];
 
 fn main() {

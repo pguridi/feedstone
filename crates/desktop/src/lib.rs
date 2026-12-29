@@ -195,6 +195,7 @@ pub fn build_as<R: Runtime>(
             commands::topics,
             commands::set_topics,
             commands::set_feed_topic,
+            commands::pictures_in_view,
         ])
         .build(context)?;
     #[cfg(target_os = "macos")]

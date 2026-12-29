@@ -4,12 +4,14 @@ use feedstone_core::{
     catalogue,
     changes::Comparison,
     home::Cursor,
+    pictures::MOST_IN_VIEW,
     search::Query,
     settings::{Interval, Settings},
     store::{self, Store},
 };
 use jiff::Timestamp;
 use tauri::{AppHandle, Runtime, State};
+use uuid::Uuid;
 
 use crate::{
     api::{
@@ -453,9 +455,27 @@ pub fn pictures<R: Runtime>(
     app: AppHandle<R>,
     article_ids: Vec<String>,
 ) -> Answer<Vec<CardPictures>> {
-    let ids: Vec<_> = article_ids.iter().flat_map(|id| parse_id(id)).collect();
-    let cards = backend(&app)?.store.card_pictures(&ids)?;
+    let cards = backend(&app)?
+        .store
+        .card_pictures(&known_ids(&article_ids))?;
     Ok(cards.into_iter().map(CardPictures::from).collect())
+}
+
+/// The same for the cards on the screen, from top to bottom, whose thumbnails are fetched now. A script in the UI may
+/// name anything as often as it wants: only the first 50 count, and core has limits for a minute and a day.
+#[tauri::command(async)]
+pub fn pictures_in_view<R: Runtime>(
+    app: AppHandle<R>,
+    article_ids: Vec<String>,
+) -> Answer<Vec<CardPictures>> {
+    let ids = &article_ids[..article_ids.len().min(MOST_IN_VIEW)];
+    let cards = backend(&app)?.see(&known_ids(ids))?;
+    Ok(cards.into_iter().map(CardPictures::from).collect())
+}
+
+/// Without what is no ID.
+fn known_ids(ids: &[String]) -> Vec<Uuid> {
+    ids.iter().flat_map(|id| parse_id(id)).collect()
 }
 
 #[tauri::command(async)]

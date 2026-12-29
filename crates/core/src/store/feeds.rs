@@ -462,6 +462,21 @@ impl Store {
         Ok(is_followed(&self.conn(), feed)?)
     }
 
+    /// The followed feeds whose server once asked for a pause, with its end, which may be over.
+    pub(crate) fn pauses(&self) -> Result<Vec<(Url, Timestamp)>, StoreError> {
+        let conn = self.conn();
+        let mut pauses = conn.prepare_cached(
+            "SELECT url, paused_until FROM feed
+             JOIN subscription ON subscription.feed_id = feed.id
+             JOIN fetch_state ON fetch_state.feed_id = feed.id
+             WHERE deleted_at IS NULL AND paused_until IS NOT NULL",
+        )?;
+        let pauses = pauses.query_map([], |row| {
+            Ok((row.get::<_, Link>(0)?.0, row.get::<_, Time>(1)?.0))
+        })?;
+        Ok(collect_readable(pauses)?.0)
+    }
+
     /// The feed's fetch state, which is the default until one is set.
     pub fn fetch_state(&self, feed: Uuid) -> Result<FetchState, StoreError> {
         fetch_state(&self.conn(), feed)

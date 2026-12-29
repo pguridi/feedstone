@@ -6,7 +6,7 @@ mod small;
 mod worker;
 
 pub use small::smaller_icon;
-pub use worker::Pictures;
+pub use worker::{MOST_IN_VIEW, Pictures};
 
 /// The SHA-256 of a small copy. Its file is named after it, so a changed icon gets another name.
 pub type FileKey = [u8; 32];

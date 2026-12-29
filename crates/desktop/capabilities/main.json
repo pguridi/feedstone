@@ -69,6 +69,7 @@
     "allow-topics",
     "allow-set-topics",
     "allow-set-feed-topic",
+    "allow-pictures-in-view",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]
