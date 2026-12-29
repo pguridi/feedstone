@@ -168,7 +168,11 @@ fn needs_ground(icon: &RgbaImage) -> Option<bool> {
         return Some(true);
     }
     let is_pale = has(100, |pixel| darkest(pixel, 255) < PALE);
-    (has(THIN, is_seen) || is_pale).then_some(false)
+    if has(THIN, is_seen) || is_pale {
+        return Some(false);
+    }
+    // A thin white line.
+    (has(THIN, is_light_on_dark) && has(100, |pixel| !is_light_on_dark(pixel))).then_some(true)
 }
 
 /// Whether a stored icon has not one pixel that can be seen, on either ground. It says so of nothing that `icon`
