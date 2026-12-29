@@ -47,6 +47,10 @@ fn told(app: &AppHandle<MockRuntime>) -> Arc<AtomicUsize> {
     told
 }
 
+fn database(folder: &Folder) -> Connection {
+    Connection::open(folder.0.join("feedstone.db")).unwrap()
+}
+
 fn store(folder: &Folder) -> Store {
     Store::open(&folder.0.join("feedstone.db")).unwrap()
 }
@@ -91,8 +95,8 @@ fn app_on(folder: &Folder, web: &Web) -> Options {
 }
 
 /// An app that only does what commands ask for. It refreshes nothing by itself.
-fn without_refreshes(web: &Web) -> Setup {
-    Setup::with(Folder::new(), web.fetcher(), new_server(), || Ok(()))
+fn without_refreshes(folder: Folder, web: &Web) -> Setup {
+    Setup::with(folder, web.fetcher(), new_server(), || Ok(()))
 }
 
 /// An app with these sites that has done all there is to do, so that only a command can bring something.
@@ -100,7 +104,7 @@ fn quiet(web: &Web, sites: std::ops::Range<u32>) -> Setup {
     let folder = Folder::new();
     let count = sites.len();
     library(&folder, web, sites);
-    let app = Setup::with(folder, web.fetcher(), new_server(), || Ok(()));
+    let app = without_refreshes(folder, web);
     wait_for_icons(&app.window, count);
     wait_for_thumbnails(&app.window, count);
     app
@@ -108,30 +112,33 @@ fn quiet(web: &Web, sites: std::ops::Range<u32>) -> Setup {
 
 /// As if no feed had got an icon yet.
 fn forget_icons(app: &Setup) {
-    let database = Connection::open(app.folder.0.join("feedstone.db")).unwrap();
+    let database = database(&app.folder);
     database.execute("DELETE FROM feed_icon", []).unwrap();
 }
 
-/// Lets the feed of site 0 stop, and gives its ID and the address of the one that its site names now.
-fn stopped(app: &Setup, web: &Web) -> (String, String) {
+/// Lets the feed of site 0 stop, puts the one that its site names now in its place, and waits for the icon
+/// of that one. Gives the ID of the old one.
+fn replace_site_0(app: &Setup, web: &Web) -> String {
     let link = format!("http://{}/feed", web.site(1));
     let names = format!("<link rel=alternate type=application/rss+xml href={link}>");
     web.serve("site0.example/", "text/html", names);
     let store = app.store();
-    let id = store.feeds().unwrap()[0].id;
+    let old = store.feeds().unwrap()[0].id;
     let stopped = FetchState {
         stopped_at: Some(Timestamp::now()),
         ..FetchState::default()
     };
-    store.set_fetch_state(id, &stopped).unwrap();
-    (id.to_string(), link)
-}
-
-fn replace(app: &Setup, id: &str, link: &str) {
+    store.set_fetch_state(old, &stopped).unwrap();
+    let (id, before) = (old.to_string(), icons(&app.window));
     let found = app.call("find_replacement", json!({ "id": id })).unwrap();
     assert_eq!(found["link"], link);
     app.call("replace_feed", json!({ "id": id, "link": link }))
         .unwrap();
+    until("the new icon is there", || {
+        let icons = icons(&app.window);
+        icons.len() == 1 && icons != before
+    });
+    id
 }
 
 /// The files that feeds or cards name.
@@ -165,7 +172,7 @@ fn an_old_library_gets_its_icons_without_a_click_or_a_refresh() {
     let folder = Folder::new();
     let web = Web::new();
     library(&folder, &web, 0..100);
-    let database = Connection::open(folder.0.join("feedstone.db")).unwrap();
+    let database = database(&folder);
     database.execute_batch(library::BACK_TO_VERSION_13).unwrap();
     drop(database);
 
@@ -212,7 +219,7 @@ fn icons_come_while_the_window_is_closed() {
 fn a_new_feed_gets_its_icon_and_pictures() {
     let web = Web::new();
     let host = web.site(1);
-    let app = without_refreshes(&web);
+    let app = without_refreshes(Folder::new(), &web);
     let link = json!({ "link": format!("http://{host}/feed") });
     app.call("add_feed", link).unwrap();
     wait_for_icons(&app.window, 1);
@@ -245,13 +252,7 @@ fn an_imported_list_gets_its_icons() {
 fn a_feed_in_the_place_of_another_gets_its_own_icon() {
     let web = Web::new();
     let app = quiet(&web, 0..1);
-    let (id, link) = stopped(&app, &web);
-    let before = icons(&app.window);
-    replace(&app, &id, &link);
-    until("the new icon is there", || {
-        let icons = icons(&app.window);
-        icons.len() == 1 && icons != before
-    });
+    replace_site_0(&app, &web);
     assert_eq!(web.hits("site1.example/icon.png"), 1);
 }
 
@@ -259,11 +260,7 @@ fn a_feed_in_the_place_of_another_gets_its_own_icon() {
 fn a_feed_that_comes_back_after_a_replacement_gets_its_icon() {
     let web = Web::new();
     let app = quiet(&web, 0..1);
-    let (id, link) = stopped(&app, &web);
-    replace(&app, &id, &link);
-    until("the new icon is there", || {
-        web.hits("site1.example/icon.png") == 1 && icons(&app.window).len() == 1
-    });
+    let id = replace_site_0(&app, &web);
     web.home(0);
     forget_icons(&app);
     app.call("undo_replace", json!({ "id": id })).unwrap();
@@ -315,7 +312,7 @@ fn icons_come_at_the_start_whatever_else_goes_on() {
     let web = Web::new();
     library(&folder, &web, 0..3);
     hold_the_first_refresh(&folder, &web);
-    let database = Connection::open(folder.0.join("feedstone.db")).unwrap();
+    let database = database(&folder);
     database
         .execute_batch("ALTER TABLE search_row RENAME TO gone")
         .unwrap();
@@ -332,7 +329,7 @@ fn pictures_of_old_articles_come_when_the_catch_up_is_over() {
     // More than one step.
     library(&folder, &web, 0..60);
     hold_the_first_refresh(&folder, &web);
-    let database = Connection::open(folder.0.join("feedstone.db")).unwrap();
+    let database = database(&folder);
     // No icon is due, so the run of the start ends at once.
     database
         .execute_batch(
@@ -425,7 +422,7 @@ fn an_article_gets_the_picture_of_its_page_when_it_is_opened() {
         words.repeat(12)
     );
     web.serve("site2.example/story", "text/html", page);
-    let app = without_refreshes(&web);
+    let app = without_refreshes(Folder::new(), &web);
     let link = json!({ "link": "http://links.example/feed" });
     app.call("add_feed", link).unwrap();
     let home = app.call("home", json!({ "cursor": null })).unwrap();

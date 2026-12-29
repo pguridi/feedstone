@@ -445,8 +445,8 @@ impl Backend {
         self: &Arc<Self>,
         change: impl FnOnce(&Store) -> Result<(), StoreError>,
     ) -> Result<(), ErrorCode> {
-        self.change(change)?;
-        self.fetch_pictures();
+        change(&self.store)?;
+        self.brought();
         Ok(())
     }
 

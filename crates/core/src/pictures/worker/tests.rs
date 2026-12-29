@@ -149,6 +149,13 @@ struct Served {
     wait_for: usize,
 }
 
+impl Served {
+    fn count(&self, start: &str) -> usize {
+        let asked = self.asked.iter();
+        asked.filter(|address| address.starts_with(start)).count()
+    }
+}
+
 impl Web {
     fn state(&self) -> MutexGuard<'_, Served> {
         self.state.lock().unwrap()
@@ -164,9 +171,7 @@ impl Web {
     }
 
     fn count(&self, start: &str) -> usize {
-        let state = self.state();
-        let asked = state.asked.iter();
-        asked.filter(|address| address.starts_with(start)).count()
+        self.state().count(start)
     }
 
     fn release(&self) {
@@ -176,7 +181,7 @@ impl Web {
 
     async fn until(&self, is_so: impl Fn(&Served) -> bool) {
         loop {
-            let mut changed = std::pin::pin!(self.changed.notified());
+            let mut changed = pin!(self.changed.notified());
             changed.as_mut().enable();
             if is_so(&self.state()) {
                 return;
@@ -187,10 +192,7 @@ impl Web {
 
     /// Until addresses with this start were asked for so often.
     async fn until_asked(&self, start: &str, count: usize) {
-        let is_enough = self.until(|state| {
-            let asked = state.asked.iter();
-            asked.filter(|address| address.starts_with(start)).count() >= count
-        });
+        let is_enough = self.until(|state| state.count(start) >= count);
         let in_time = tokio::time::timeout(Duration::from_secs(20), is_enough).await;
         assert!(in_time.is_ok(), "{start} was not asked");
     }
@@ -358,6 +360,19 @@ impl App {
         let work = self.pictures.work(|| ());
         let done = tokio::time::timeout(Duration::from_secs(120), work).await;
         assert!(done.expect("it ends").is_ok());
+    }
+
+    /// Until so many feeds have one.
+    async fn until_icons(&self, count: usize) {
+        let start = Instant::now();
+        let icons = || {
+            let infos = self.store.feed_infos().unwrap();
+            infos.iter().filter(|info| info.icon.is_some()).count()
+        };
+        while icons() != count {
+            assert!(start.elapsed() < Duration::from_secs(20), "{count} icons");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
 
     /// Follows `http://<host>/feed`.
@@ -1198,6 +1213,13 @@ async fn a_dead_site_that_is_alone_counts_the_second_time() {
 /// Until a run has heard what a site just said. With a shorter one a test would only show less.
 const A_MOMENT: Duration = Duration::from_millis(50);
 
+/// While "late" keeps the run busy.
+async fn until_early_are_silent(app: &App) {
+    app.web.until_asked("early", 3).await;
+    app.web.until_asked("late", 1).await;
+    tokio::time::sleep(A_MOMENT).await;
+}
+
 /// As after sleep: the sites that were asked just before must not wait a day for their next chance.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_network_that_comes_back_in_the_middle_costs_no_site_its_icon() {
@@ -1206,9 +1228,7 @@ async fn a_network_that_comes_back_in_the_middle_costs_no_site_its_icon() {
     app.follow("late.example");
     app.web.put("late.example/", Reply::body("").held());
     let back = async {
-        app.web.until_asked("early", 3).await;
-        app.web.until_asked("late", 1).await;
-        tokio::time::sleep(A_MOMENT).await;
+        until_early_are_silent(&app).await;
         app.web.release();
     };
     tokio::join!(app.work(), back);
@@ -1245,9 +1265,7 @@ async fn a_call_after_the_network_came_back_asks_the_silent_ones_again() {
     // It keeps the run busy.
     app.web.put("late.example/", Reply::body("").held());
     let back = async {
-        app.web.until_asked("early", 3).await;
-        app.web.until_asked("late", 1).await;
-        tokio::time::sleep(A_MOMENT).await;
+        until_early_are_silent(&app).await;
         for n in 0..3 {
             app.web.put(&format!("early{n}.example/"), Reply::body(""));
             let icon = format!("early{n}.example/favicon.ico");
@@ -1762,9 +1780,7 @@ async fn a_picture_that_the_feed_names_meanwhile_becomes_the_icon() {
     app.web.put("cdn.example/new.png", logo(2));
     app.web.state().delay = Duration::from_millis(200);
     let change = async {
-        while app.web.count("cdn.example/old.png") == 0 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        app.web.until_asked("cdn.example/old.png", 1).await;
         app.store.set_offered_picture(feed, Some(&new)).unwrap();
         // As the app does after a refresh.
         call(&app.pictures);
@@ -1815,25 +1831,14 @@ async fn a_call_does_not_wait_until_news_may_be_told() {
         let host = format!("site{n}.example");
         app.web.put(&format!("{host}/favicon.ico"), logo(n));
     }
-    let icons = async |count: usize| {
-        let start = Instant::now();
-        loop {
-            let infos = app.store.feed_infos().unwrap();
-            if infos.iter().filter(|info| info.icon.is_some()).count() == count {
-                return;
-            }
-            assert!(start.elapsed() < Duration::from_secs(20), "{count} icons");
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    };
     app.follow("site0.example");
     let calls = async {
-        icons(1).await;
+        app.until_icons(1).await;
         // Until the run has ended, and waits to tell of it.
         tokio::time::sleep(A_MOMENT).await;
         app.follow("site1.example");
         app.work().await;
-        icons(2).await;
+        app.until_icons(2).await;
     };
     tokio::select! {
         _ = app.pictures.work(|| ()) => panic!("there is news to tell"),
@@ -1849,15 +1854,13 @@ async fn news_are_told_when_the_run_ends_with_an_error() {
     Arc::get_mut(&mut app.pictures.tools).unwrap().tell = tell;
     let start = Instant::now();
     app.pictures.calls().last_news = Some(start);
-    let feed = app.follow("news.example");
+    app.follow("news.example");
     app.web.put("news.example/favicon.ico", logo(1));
     app.follow("slow.example");
     app.web.put("slow.example/", Reply::body("").held());
     let database = rusqlite::Connection::open(app.folder.0.join("test.db")).unwrap();
     let breaks = async {
-        while app.icon(feed).is_none() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        app.until_icons(1).await;
         let sql = "ALTER TABLE picture_request RENAME TO gone";
         database.execute_batch(sql).unwrap();
         app.web.release();
