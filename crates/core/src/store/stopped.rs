@@ -1,7 +1,7 @@
 //! Counts the days on which a feed failed.
 
 use jiff::{SignedDuration, Timestamp};
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use url::Url;
 use uuid::Uuid;
 
@@ -179,15 +179,26 @@ pub(super) fn new_owner(conn: &Connection, feed: Uuid) -> rusqlite::Result<Optio
         .query_row([Id(feed)], |row| row.get(0))
 }
 
-/// Puts back what was noted `before`, unless another one was noted since `at`.
+/// Puts back what was noted `before`, unless another one was noted since `at`. Articles from before count as the
+/// feed's own again, and the icon that came meanwhile may be of somebody else, so it goes. The feed is read whole
+/// next time, because it names its picture.
 pub(super) fn take_back_new_owner(
-    conn: &Connection,
+    tx: &Transaction,
     feed: Uuid,
     at: Option<&str>,
     before: Option<&str>,
-) -> rusqlite::Result<usize> {
-    conn.prepare_cached("UPDATE feed SET new_owner_at = ?3 WHERE id = ?1 AND new_owner_at IS ?2")?
-        .execute(params![Id(feed), at, before])
+) -> rusqlite::Result<()> {
+    let changed = tx
+        .prepare_cached("UPDATE feed SET new_owner_at = ?3 WHERE id = ?1 AND new_owner_at IS ?2")?
+        .execute(params![Id(feed), at, before])?;
+    if changed > 0 {
+        forget_icon(tx, feed)?;
+        tx.prepare_cached(
+            "UPDATE fetch_state SET etag = NULL, last_modified = NULL WHERE feed_id = ?1",
+        )?
+        .execute([Id(feed)])?;
+    }
+    Ok(())
 }
 
 /// Whether the address of a feed may have got another owner after this moment.

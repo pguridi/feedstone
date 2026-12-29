@@ -2371,6 +2371,35 @@ async fn a_request_that_gets_no_answer_ends_and_lets_the_next_one_start() {
     assert_eq!(world.asked(&silent.feed).len(), 4);
 }
 
+/// After an import, the icon of its site may be there before the feed was read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_podcast_gets_its_cover_at_once() {
+    for (sound, is_due) in [
+        (
+            r#"<enclosure url="https://a.example/1.mp3" type="audio/mpeg"/>"#,
+            true,
+        ),
+        ("", false),
+    ] {
+        let mut world = World::new();
+        let site = world
+            .server(move |_| {
+                let image = "<image><url>https://a.example/cover.png</url></image><item>";
+                let feed = rss(&["One"]).replacen("<item>", &format!("{image}{sound}"), 1);
+                ok(&feed)
+            })
+            .await;
+        let feed = world.follow_working(&site);
+        let sql = "INSERT INTO feed_icon (feed_id, file, next_at)
+            VALUES (?1, zeroblob(32), '2090-01-01T00:00:00.000000000Z')";
+        world.t.sql().execute(sql, [feed.as_bytes()]).unwrap();
+        run(&world.refresher(vec![]), Which::All).await;
+        let sql = "SELECT next_at IS NULL FROM feed_icon WHERE offered IS NOT NULL";
+        let due: bool = world.t.sql().query_row(sql, [], |row| row.get(0)).unwrap();
+        assert_eq!(due, is_due);
+    }
+}
+
 /// Also of a feed that names none any more. Its icon is looked for later, from this address.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refresh_keeps_the_picture_that_the_feed_names() {

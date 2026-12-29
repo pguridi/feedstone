@@ -1221,7 +1221,6 @@ pub(super) fn save_feed(
         if stored.title.is_empty() {
             s.fill_feed(feed, &parsed.title, parsed.site.as_ref())?;
         }
-        s.set_offered_picture(feed, parsed.picture.as_ref())?;
         let items = parsed.items.into_iter().map(|item| NewItem {
             feed_id: feed,
             item_key: item.key,
@@ -1246,6 +1245,7 @@ pub(super) fn save_feed(
                 Saved::LeftOut => can_skip = false,
             }
         }
+        s.set_offered_picture(feed, parsed.picture.as_ref())?;
         let own = |value: &Option<String>| value.clone().filter(|_| can_skip);
         let state = FetchState {
             etag: own(&response.etag),

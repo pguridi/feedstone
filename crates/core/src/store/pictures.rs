@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use url::Url;
 use uuid::Uuid;
 
-use super::address::followed;
+use super::address::{followed, is_followed};
 use super::articles::{ContentSource, PicturesOf, is_from_old_owner};
 use super::feeds::{FeedError, allowed_hosts, is_at_home, shown_site};
 use super::stopped::MONTH;
@@ -56,7 +56,7 @@ const ALL_BYTES: i64 = 200_000_000;
 const HOST_REQUESTS: i64 = 1_000;
 
 /// An icon to look for. The addresses may hold tokens, so none of these types has `Debug`.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct IconJob {
     pub feed: Uuid,
     /// The site that the feed names, or the home page of its host.
@@ -112,7 +112,8 @@ pub(crate) enum Outcome {
 }
 
 impl Store {
-    /// Stores the picture that a feed names, after it was read. A feed that names its first one is asked again
+    /// Stores the picture that a feed names, after it was read. Comes after `save_items`, because the entries tell
+    /// whether it is a podcast. A feed that names its first one is asked again
     /// when it has no icon, or when that of its site is not its own.
     pub(crate) fn set_offered_picture(
         &self,
@@ -178,8 +179,8 @@ impl Store {
         Ok(jobs)
     }
 
-    /// Stores what came of a job. A feed keeps its icon when no other was found. Nothing changes when the feed
-    /// names another site by now.
+    /// Stores what came of a job. A feed keeps its icon when no other was found. Nothing changes when the job
+    /// would be another one by now, or the feed is not followed any more.
     pub(crate) fn save_icon(
         &self,
         job: &IconJob,
@@ -189,7 +190,7 @@ impl Store {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current = icon_job(&tx, job.feed, &allowed_hosts(&tx)?)?;
-        if current.is_none_or(|current| current.site != job.site) {
+        if current.as_ref() != Some(job) {
             return Ok(());
         }
         let (file, failures) = match outcome {
@@ -370,7 +371,7 @@ impl Store {
             .prepare_cached(
                 "UPDATE picture_request SET
                      answered = iif(named IS NULL, NULL, nullif(?2, named)), loaded = ?3
-                 WHERE rowid = ?1",
+                 WHERE id = ?1",
             )?
             .execute(params![
                 request,
@@ -475,6 +476,14 @@ pub(super) fn forget_icon(conn: &Connection, feed: Uuid) -> rusqlite::Result<usi
         .execute([Id(feed)])
 }
 
+/// Lets the icon of a feed that has none be looked for at once, whatever failed before.
+pub(super) fn look_again(conn: &Connection, feed: Uuid) -> rusqlite::Result<usize> {
+    conn.prepare_cached(
+        "UPDATE feed_icon SET next_at = NULL, failures = 0 WHERE feed_id = ?1 AND file IS NULL",
+    )?
+    .execute([Id(feed)])
+}
+
 /// Forgets the picture of an article whose words come from another site or owner now. That of a page that is
 /// still stored is not of the feed, so it stays.
 pub(super) fn words_moved(tx: &Transaction, article: Uuid) -> rusqlite::Result<usize> {
@@ -537,6 +546,19 @@ fn newest_by_feed(conn: &Connection) -> rusqlite::Result<HashMap<Uuid, Vec<Uuid>
         .collect())
 }
 
+/// The same for one feed, without looking at the articles of the others.
+fn newest_of(conn: &Connection, feed: Uuid) -> rusqlite::Result<Vec<Uuid>> {
+    let mut newest = conn.prepare_cached(
+        "SELECT id FROM article WHERE id IN (SELECT article_id FROM item WHERE feed_id = ?1)
+         ORDER BY sort_date DESC, id DESC
+         LIMIT ?2",
+    )?;
+    let newest = newest.query_map(params![Id(feed), NEWEST as i64], |row| {
+        Ok(row.get::<_, Id>(0)?.0)
+    })?;
+    Ok(collect_readable(newest)?.0)
+}
+
 /// Whether the picture that a feed names comes before the icon of its site: on a service that many share, and
 /// for a podcast.
 fn is_offered_first(conn: &Connection, feed: Uuid) -> rusqlite::Result<bool> {
@@ -567,12 +589,15 @@ fn is_offered_first(conn: &Connection, feed: Uuid) -> rusqlite::Result<bool> {
         || urls.any(|Link(url)| sources.of(url).is_shared() || is_shared_host(url)))
 }
 
-/// What to ask for the icon of a feed. `None` for one at home, or whose address is damaged.
+/// What to ask for the icon of a feed. `None` for one that is not followed, at home, or whose address is damaged.
 fn icon_job(
     conn: &Connection,
     feed: Uuid,
     allowed: &HashSet<String>,
 ) -> rusqlite::Result<Option<IconJob>> {
+    if !is_followed(conn, feed)? {
+        return Ok(None);
+    }
     let found = conn
         .prepare_cached(
             "SELECT url, site, no_pages, offered
@@ -1005,7 +1030,7 @@ fn drop_logos_of_pages(tx: &Transaction, feed: Uuid) -> rusqlite::Result<()> {
     if logos(addresses(&pages), 0).is_empty() {
         return Ok(());
     }
-    let newest = newest_by_feed(tx)?.remove(&feed).unwrap_or_default();
+    let newest = newest_of(tx, feed)?;
     pages.retain(|(article, _)| newest.contains(article));
     let logos = logos(addresses(&pages), newest.len());
     for (article, _) in pages.iter().filter(|(_, address)| logos.contains(address)) {

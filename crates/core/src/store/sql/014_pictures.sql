@@ -14,7 +14,7 @@ CREATE TABLE feed_icon (
     failures INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 
--- Another site has another icon, whoever writes it.
+-- Another site has another icon, whoever writes it. A migration that builds `feed` anew must write this again.
 CREATE TRIGGER icon_of_another_site AFTER UPDATE OF site ON feed WHEN old.site IS NOT new.site
 BEGIN
     UPDATE feed_icon SET file = NULL, next_at = NULL, failures = 0 WHERE feed_id = new.id;
@@ -43,6 +43,8 @@ CREATE INDEX thumbnail_by_date ON thumbnail (made_at);
 -- For the limits of a day. Not in `thumbnail`, whose rows are replaced when an entry changes. A row goes after
 -- 24 hours. Only hosts, because an address may hold a token.
 CREATE TABLE picture_request (
+    -- Never given twice, because a row can go while its request still runs.
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
     asked_at TEXT NOT NULL,
     -- No reference: leaving a feed must not reset its limit.
     feed_id  BLOB NOT NULL,

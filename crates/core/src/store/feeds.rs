@@ -14,6 +14,7 @@ use url::{Host, Url};
 use uuid::Uuid;
 
 use super::address::is_followed;
+use super::pictures::look_again;
 use super::stopped::note_new_owner;
 use super::{
     Id, Link, Store, StoreError, Time, collect_readable, is_spelling_of, not_found, or_missing,
@@ -423,7 +424,11 @@ impl Store {
     }
 
     pub fn set_fetch_state(&self, feed: Uuid, s: &FetchState) -> Result<(), StoreError> {
-        set_fetch_state(&self.conn(), feed, s)
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        set_fetch_state(&tx, feed, s)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Saves the state after a fetch that started from the state `started`. When another fetch
@@ -528,13 +533,11 @@ pub(super) fn start_subscription(tx: &Transaction, feed: Uuid) -> rusqlite::Resu
         )?
         .execute(params![Id(Uuid::now_v7()), Id(feed), now])?;
     if starts > 0 {
+        look_again(tx, feed)?;
         forget_host(tx, feed)?;
         remove_places(tx, feed, &now)?;
     }
-    let has_stopped = tx
-        .prepare_cached("SELECT 1 FROM fetch_state WHERE feed_id = ?1 AND stopped_at IS NOT NULL")?
-        .exists([Id(feed)])?;
-    if has_stopped {
+    if has_stopped(tx, feed)? {
         note_new_owner(tx, feed)?;
     }
     // So that it is asked at once, as a new one. Also without the ETag of before, because its address
@@ -544,6 +547,11 @@ pub(super) fn start_subscription(tx: &Transaction, feed: Uuid) -> rusqlite::Resu
     )?
     .execute(params![Id(feed), starts > 0])?;
     Ok(starts > 0)
+}
+
+fn has_stopped(conn: &Connection, feed: Uuid) -> rusqlite::Result<bool> {
+    conn.prepare_cached("SELECT 1 FROM fetch_state WHERE feed_id = ?1 AND stopped_at IS NOT NULL")?
+        .exists([Id(feed)])
 }
 
 /// `Store::allow_host` for code that has the connection already.
@@ -820,11 +828,15 @@ pub(super) fn fetch_state(conn: &Connection, feed: Uuid) -> Result<FetchState, S
 }
 
 /// Leaves alone what a `FetchState` does not hold.
+/// A feed that stopped and works again also has its icon looked for at once, if it has none.
 pub(super) fn set_fetch_state(
     conn: &Connection,
     feed: Uuid,
     s: &FetchState,
 ) -> Result<(), StoreError> {
+    if s.stopped_at.is_none() && has_stopped(conn, feed)? {
+        look_again(conn, feed)?;
+    }
     let mut statement = conn.prepare_cached(
         "INSERT INTO fetch_state (
              feed_id, etag, last_modified, next_at, failures, moved_to, last_error,

@@ -223,10 +223,19 @@ mod tests {
             0x1e8c_35a7_e470_ebd4,
             0x6def_ab77_dcc3_091c,
             0x04ac_c874_97cb_9f82,
-            0xca8b6cc42dd98aaa,
+            0xe052_e012_5812_5048,
         ];
         let hashes: Vec<_> = MIGRATIONS.iter().map(|sql| fingerprint(sql)).collect();
         assert_eq!(hashes, released);
+    }
+
+    /// SQLite drops the triggers of a table with it, so a migration that builds one anew has to write them again.
+    #[test]
+    fn no_migration_loses_a_trigger() {
+        let store = Store::open(&Old::new().path).unwrap();
+        let sql = "SELECT group_concat(name) FROM sqlite_schema WHERE type = 'trigger'";
+        let names: String = store.conn().query_row(sql, [], |row| row.get(0)).unwrap();
+        assert_eq!(names, "icon_of_another_site");
     }
 
     /// FNV-1a, because the standard hasher may change. Windows may check files out with `\r\n`.

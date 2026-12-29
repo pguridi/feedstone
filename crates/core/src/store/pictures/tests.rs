@@ -1,4 +1,4 @@
-use super::super::{NewItem, NewPage, Saved, TestStore};
+use super::super::{FetchState, NewItem, NewPage, Replaced, Saved, TestStore};
 use super::*;
 use crate::blocks::BlockKind;
 use crate::extract::metadata::{Metadata, Origin};
@@ -137,13 +137,19 @@ impl TestStore {
     }
 
     fn stop(&self, feed: Uuid, error: FeedError) {
-        self.conn()
-            .execute(
-                "INSERT INTO fetch_state (feed_id, failures, stopped_at, last_error)
-                 VALUES (?1, 40, ?2, ?3)",
-                params![Id(feed), Time(now()), error],
-            )
-            .unwrap();
+        let stopped = FetchState {
+            failures: 40,
+            stopped_at: Some(now()),
+            last_error: Some(error),
+            ..FetchState::default()
+        };
+        self.set_fetch_state(feed, &stopped).unwrap();
+    }
+
+    fn shown_icon(&self, feed: Uuid) -> Option<u8> {
+        let infos = self.feed_infos().unwrap();
+        let info = infos.into_iter().find(|info| info.feed.id == feed);
+        info.unwrap().icon.map(|file| file[0])
     }
 
     fn load_page(&self, article: Uuid, address: &str, image: Option<&str>) {
@@ -350,6 +356,24 @@ fn a_logo_is_skipped_and_the_text_gives_the_picture() {
     assert_eq!(t.thumbnails()[0].article, last);
 }
 
+/// More than a quarter, so not three of twelve.
+#[test]
+fn a_picture_of_a_quarter_of_the_articles_is_no_logo() {
+    const SHARED: &str = "https://a.example/shared.png";
+    for (count, times) in [(11, 0), (12, 3)] {
+        let t = TestStore::new();
+        let feed = t.news();
+        for number in 1..=count {
+            let own = format!("https://a.example/{number}.png");
+            let address = if number <= 3 { SHARED } else { &own };
+            t.save(naming(entry(feed, number), address));
+        }
+        let wanted = t.wanted();
+        let shared = wanted.iter().filter(|one| *one == SHARED);
+        assert_eq!(shared.count(), times, "of {count}");
+    }
+}
+
 /// The first two were made before anybody could know.
 #[test]
 fn a_picture_that_turns_out_to_be_a_logo_goes() {
@@ -379,6 +403,29 @@ fn a_logo_that_the_pages_name_goes_too() {
         assert_eq!(t.card_file(article), None);
     }
     assert!(t.wanted().is_empty(), "and nobody asks again");
+}
+
+/// Asked for one feed, they are the same as for all.
+#[test]
+fn the_newest_of_one_feed_are_those_of_the_look_at_all() {
+    let t = TestStore::new();
+    let feeds = [t.news(), t.follow("https://b.example/feed", None)];
+    for number in 1..=25 {
+        t.save(entry(feeds[0], number));
+        // Some of them are in both.
+        let mut other = entry(feeds[1], number);
+        other.link = Some(url(&format!("https://news.example/{}", number * 2)));
+        t.save(other);
+    }
+    // Several at one time, as after an import.
+    t.change("UPDATE article SET sort_date = '2026-01-01T00:00:00.000000000Z' WHERE rowid % 3 > 0");
+    let conn = t.conn();
+    let mut all = newest_by_feed(&conn).unwrap();
+    for feed in feeds {
+        let newest = newest_of(&conn, feed).unwrap();
+        assert_eq!(newest.len(), NEWEST);
+        assert_eq!(all.remove(&feed), Some(newest));
+    }
 }
 
 #[test]
@@ -490,6 +537,20 @@ fn five_useless_pages_end_it_for_30_days() {
     // A clock that was years ahead does not end it for years.
     t.change("UPDATE fetch_state SET no_page_pictures_until = '2090-01-01T00:00:00.000000000Z'");
     assert_eq!(t.wanted().len(), 1);
+}
+
+/// The site may have been down, which says nothing about its pictures.
+#[test]
+fn pages_that_failed_are_not_useless() {
+    let t = TestStore::new();
+    let feed = t.news();
+    for number in 1..=9 {
+        t.save(entry(feed, number));
+    }
+    for job in t.thumbnails() {
+        t.save_thumbnail(&job, &Outcome::Failed, now()).unwrap();
+    }
+    assert_eq!(t.wanted().len(), USELESS);
 }
 
 #[test]
@@ -894,6 +955,7 @@ fn a_feed_that_names_its_first_picture_is_asked_again() {
     t.set_offered_picture(feed, Some(&offered)).unwrap();
     assert_eq!(t.icon(feed).unwrap().offered.as_ref(), Some(&offered));
     // With that of its site.
+    let job = t.icon(feed).unwrap();
     t.save_icon(&job, &made("https://news.example/a.ico", 7), now())
         .unwrap();
     t.set_offered_picture(feed, None).unwrap();
@@ -907,6 +969,7 @@ fn a_feed_that_names_its_first_picture_is_asked_again() {
     t.set_offered_picture(feed, Some(&offered)).unwrap();
     assert!(t.icon(feed).is_some());
     // Another one waits for its turn, or a feed could name a new one each hour.
+    let job = t.icon(feed).unwrap();
     t.save_icon(&job, &made("https://a.example/cover.png", 7), now())
         .unwrap();
     t.set_offered_picture(feed, Some(&url("https://a.example/2.png")))
@@ -928,12 +991,257 @@ fn a_picture_that_stays_the_same_changes_nothing() {
     assert_eq!(t.number("SELECT failures FROM feed_icon"), 1);
 }
 
+// An icon that arrives late
+
+const ANA: &str = "https://medium.com/feed/@ana";
+
+/// The picture of the old owner of an address, asked for before the user followed it again.
+#[test]
+fn a_late_icon_of_the_old_owner_is_not_kept() {
+    let t = TestStore::new();
+    let feed = t.follow(ANA, None);
+    let old = "https://img.example/old.png";
+    t.set_offered_picture(feed, Some(&url(old))).unwrap();
+    let job = t.icon(feed).unwrap();
+    t.stop(feed, FeedError::Gone);
+    t.follow(ANA, None);
+    t.save_icon(&job, &made(old, 9), now()).unwrap();
+    assert_eq!(t.shown_icon(feed), None);
+    assert!(t.icon(feed).is_some());
+}
+
+/// After an import, the icon may be asked for before the feed was read.
+#[test]
+fn a_picture_that_is_named_while_the_icon_is_on_its_way_is_asked_next() {
+    for outcome in [Outcome::Nothing, made("https://medium.com/a.ico", 9)] {
+        let t = TestStore::new();
+        let feed = t.follow(ANA, None);
+        let job = t.icon(feed).unwrap();
+        let portrait = url("https://img.example/ana.png");
+        t.set_offered_picture(feed, Some(&portrait)).unwrap();
+        t.save_icon(&job, &outcome, now()).unwrap();
+        assert_eq!(t.icon(feed).unwrap().offered, Some(portrait));
+    }
+}
+
+// Feeds that are followed again or come back
+
+impl TestStore {
+    /// Lets the icon fail four times, and returns when the last wait has only begun.
+    fn fail_four_times(&self, feed: Uuid) -> Timestamp {
+        let mut at = now();
+        for _ in 0..4 {
+            at += days(30);
+            let job = self.icon_at(feed, at).unwrap();
+            self.save_icon(&job, &Outcome::Failed, at).unwrap();
+        }
+        at + days(1)
+    }
+}
+
+#[test]
+fn a_feed_that_is_followed_again_is_asked_at_once() {
+    let t = TestStore::new();
+    let feed = t.news();
+    let at = t.fail_four_times(feed);
+    t.news();
+    assert!(
+        t.icon_at(feed, at).is_none(),
+        "it was followed all the time"
+    );
+    t.remove_feed(feed).unwrap();
+    t.news();
+    assert!(t.icon_at(feed, at).is_some());
+}
+
+#[test]
+fn a_stopped_feed_that_works_again_is_asked_at_once() {
+    let t = TestStore::new();
+    let feed = t.news();
+    let at = t.fail_four_times(feed);
+    let works = FetchState::default();
+    t.set_fetch_state(feed, &works).unwrap();
+    t.set_fetch_state(feed, &works).unwrap();
+    assert!(t.icon_at(feed, at).is_none(), "it worked all the time");
+    t.stop(feed, FeedError::Gone);
+    assert!(t.icon_at(feed, at).is_none());
+    t.set_fetch_state(feed, &works).unwrap();
+    assert!(t.icon_at(feed, at).is_some());
+    // An icon that is there stays for its 30 days.
+    let job = t.icon_at(feed, at).unwrap();
+    t.save_icon(&job, &made("https://news.example/a.ico", 7), at)
+        .unwrap();
+    t.stop(feed, FeedError::Gone);
+    t.set_fetch_state(feed, &works).unwrap();
+    assert!(t.icon_at(feed, at).is_none());
+}
+
+// A feed that takes the place of a stopped one
+
+const NEW: &str = "https://new.example/feed";
+
+impl TestStore {
+    /// Does what is due for the icon of a feed.
+    fn load_icon(&self, feed: Uuid, number: u8) {
+        let job = self.icon(feed).unwrap();
+        self.save_icon(&job, &made("https://new.example/a.ico", number), now())
+            .unwrap();
+        assert_eq!(self.shown_icon(feed), Some(number));
+    }
+
+    fn replace(&self, old: Uuid, site: &str) -> Replaced {
+        self.replace_feed(old, &url(NEW), "New", Some(&url(site)))
+            .unwrap()
+    }
+
+    fn is_due(&self, feed: Uuid) -> bool {
+        self.icon(feed).is_some()
+    }
+}
+
+/// With the icons loaded before the Undo, or never.
+#[test]
+fn a_replacement_and_its_undo_leave_each_feed_its_own_icon() {
+    for (old_has, new_loads) in [(true, true), (true, false), (false, true), (false, false)] {
+        let t = TestStore::new();
+        let old = t.news();
+        if old_has {
+            t.load_icon(old, 1);
+        }
+        t.stop(old, FeedError::Gone);
+        let replaced = t.replace(old, "https://new.example/");
+        let new = replaced.new;
+        assert_eq!((t.shown_icon(new), t.is_due(new)), (None, true));
+        assert!(!t.is_due(old));
+        if new_loads {
+            t.load_icon(new, 2);
+        }
+        t.undo_replacement(&replaced).unwrap();
+        assert_eq!(t.shown_icon(old), old_has.then_some(1));
+        assert_eq!(t.is_due(old), !old_has);
+        assert!(!t.is_due(new));
+        // Once more.
+        assert_eq!(t.replace(old, "https://new.example/").new, new);
+        assert_eq!(t.shown_icon(new), new_loads.then_some(2));
+        assert_eq!(t.is_due(new), !new_loads);
+    }
+}
+
+/// The new one was followed before, and its articles are still there. It may have stopped, or have named
+/// another site.
+#[test]
+fn undo_gives_a_feed_from_before_no_icon_of_another() {
+    for (had_stopped, site, is_same) in [
+        (false, "https://new.example/", true),
+        (false, "https://www.new.example/", false),
+        (true, "https://new.example/", false),
+        (true, "https://www.new.example/", false),
+    ] {
+        // Before the Undo, after it, and never.
+        for loaded in [Some(true), Some(false), None] {
+            let of = format!("{had_stopped} {site} {loaded:?}");
+            let t = TestStore::new();
+            let old = t.news();
+            t.load_icon(old, 1);
+            t.stop(old, FeedError::Gone);
+            let new = t.follow(NEW, Some("https://new.example/"));
+            let mut item = entry(new, 1);
+            item.link = Some(url("https://new.example/1"));
+            item.origin = Some(url("https://new.example/"));
+            let saved = t.save(item);
+            t.set_saved(saved, true).unwrap();
+            t.load_icon(new, 3);
+            if had_stopped {
+                t.stop(new, FeedError::Gone);
+            }
+            t.remove_feed(new).unwrap();
+            let replaced = t.replace(old, site);
+            assert_eq!(replaced.new, new);
+            assert_eq!(t.shown_icon(new), is_same.then_some(3), "{of}");
+            assert_eq!(t.is_due(new), !is_same, "{of}");
+            let job = t.icon_at(new, now() + days(31)).unwrap();
+            let late = made("https://new.example/b.ico", 4);
+            if loaded == Some(true) {
+                t.save_icon(&job, &late, now()).unwrap();
+            }
+            t.undo_replacement(&replaced).unwrap();
+            if loaded == Some(false) {
+                t.save_icon(&job, &late, now()).unwrap();
+            }
+            assert_eq!(t.shown_icon(old), Some(1), "{of}");
+            // It is removed again, so only what the user saved shows its icon.
+            let own = match loaded {
+                Some(true) if is_same => Some(4),
+                _ => is_same.then_some(3),
+            };
+            let card = t.saved(None).unwrap().items.remove(0);
+            assert_eq!(card.icon.map(|file| file[0]), own, "{of}");
+            t.restore_feed(new).unwrap();
+            assert_eq!(t.shown_icon(new), own, "{of}");
+            assert_eq!(t.is_due(new), own.is_none(), "{of}");
+        }
+    }
+}
+
+/// Its site could say that nothing changed, and then the picture that the feed names would stay unknown.
+#[test]
+fn a_feed_whose_icon_is_forgotten_by_undo_is_read_whole() {
+    let t = TestStore::new();
+    let (old, new) = (t.news(), t.follow(NEW, None));
+    t.stop(old, FeedError::Gone);
+    let stopped = FetchState {
+        etag: Some("1".into()),
+        last_modified: Some("Mon, 28 Dec 2026 10:00:00 GMT".into()),
+        failures: 40,
+        stopped_at: Some(now()),
+        ..FetchState::default()
+    };
+    t.set_fetch_state(new, &stopped).unwrap();
+    t.remove_feed(new).unwrap();
+    let replaced = t.replace(old, "https://new.example/");
+    t.undo_replacement(&replaced).unwrap();
+    let state = t.fetch_state(new).unwrap();
+    assert_eq!((state.etag, state.last_modified), (None, None));
+    assert_eq!((state.failures, state.stopped_at), (40, stopped.stopped_at));
+}
+
+/// The user follows the new one already, and it had stopped.
+#[test]
+fn a_followed_feed_that_takes_a_place_gets_its_icon_anew() {
+    let t = TestStore::new();
+    let (old, new) = (t.news(), t.follow(NEW, None));
+    t.load_icon(old, 1);
+    t.load_icon(new, 3);
+    t.stop(old, FeedError::Gone);
+    t.stop(new, FeedError::Gone);
+    let replaced = t.replace(old, "https://new.example/");
+    assert_eq!((t.shown_icon(new), t.is_due(new)), (None, true));
+    t.load_icon(new, 4);
+    t.undo_replacement(&replaced).unwrap();
+    // Nobody was asked whether it still is the same feed.
+    assert_eq!((t.shown_icon(old), t.shown_icon(new)), (Some(1), None));
+    assert!(t.is_due(new));
+}
+
 // The limits of a day
 
 const MB: u64 = 1_000_000;
 
 fn feeds(count: u128) -> Vec<Uuid> {
     (1..=count).map(Uuid::from_u128).collect()
+}
+
+/// The clock is corrected by two days while the first request is on its way, so its row goes.
+#[test]
+fn no_two_requests_have_the_same_number() {
+    let t = TestStore::new();
+    let ids = feeds(2);
+    let ask = |feed, at| t.start_request(feed, Some("a.example"), MB, at).unwrap();
+    let slow = ask(ids[0], now()).unwrap();
+    let next = ask(ids[1], now() + days(2)).unwrap();
+    assert_ne!(slow, next);
+    t.end_request(slow, None, 0).unwrap();
+    assert_eq!(t.number("SELECT loaded FROM picture_request"), MB as i64);
 }
 
 #[test]
@@ -1362,6 +1670,31 @@ fn pictures_of_100_000_articles_take_little_time() {
         best(|| store.expire_pictures(now() - MONTH, 50_000).unwrap())
     );
 
+    // Six pages of a feed that name one picture.
+    let feed = jobs[0].feed;
+    let pages = jobs.iter().filter(|job| job.feed == feed).take(6);
+    let logo = made("https://news.example/logo.png", 7);
+    let mut conn = store.conn();
+    let tx = conn.transaction().unwrap();
+    for job in pages {
+        let Outcome::Made { address, file } = &logo else {
+            unreachable!()
+        };
+        let page = ThumbnailJob {
+            source: ContentSource::Page,
+            ..job.clone()
+        };
+        let address = hash_of(address.as_str());
+        note(&tx, &page, &address, Some((&address, file)), now()).unwrap();
+    }
+    let logos = best(|| drop_logos_of_pages(&tx, feed).unwrap());
+    let left = "SELECT count(*) FROM thumbnail WHERE source = 'page' AND file IS NULL";
+    let left: u32 = tx.query_row(left, [], |row| row.get(0)).unwrap();
+    assert_eq!(left, 6);
+    drop(tx);
+    drop(conn);
+    println!("logos of the pages of one feed: {logos:?}");
+
     let cards = best(|| assert!(store.latest(100).unwrap()[99].thumbnail.is_some()));
     let view = include_str!("../sql/009_merge.sql");
     let view = &view[view.find("CREATE VIEW article_card AS").unwrap()..];
@@ -1381,4 +1714,5 @@ fn pictures_of_100_000_articles_take_little_time() {
     assert!(first < Duration::from_secs(1));
     assert!(again.max(nothing_to_do) < Duration::from_millis(300));
     assert!(cards < before + Duration::from_millis(10));
+    assert!(logos < Duration::from_millis(10));
 }
