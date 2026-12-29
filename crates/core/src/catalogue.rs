@@ -207,6 +207,11 @@ pub fn leading_to(url: &Url) -> Option<&'static CatalogueFeed> {
     BY_OTHER.get(&page_key(url)).copied()
 }
 
+/// The feed that has this address, or that its site leads this one to.
+pub fn known_at(url: &Url) -> Option<&'static CatalogueFeed> {
+    at_address(url).or_else(|| leading_to(url))
+}
+
 /// The feeds of the site that a link is on, in their order.
 pub fn of_site(url: &Url) -> &'static [&'static CatalogueFeed] {
     static BY_SITE: LazyLock<HashMap<String, Vec<&CatalogueFeed>>> = LazyLock::new(|| {

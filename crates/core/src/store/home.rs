@@ -66,8 +66,8 @@ impl Store {
     /// comes.
     ///
     /// With chosen topics, the set also changes then, once: what the user has not opened, saved or finished of the
-    /// picks of this day goes, and all is chosen again. What nothing new replaces comes back. Not when the set was started just after another refresh,
-    /// nor after "show more".
+    /// picks of this day goes, and all is chosen again. Not when the set was started just after another refresh,
+    /// nor after "show more". Picks that nothing new replaces come back.
     pub fn close_day(&self, local_day: Date) -> Result<(), StoreError> {
         let now = Timestamp::now();
         let mut conn = self.conn();
@@ -86,16 +86,14 @@ impl Store {
             }
             return Ok(());
         }
-        if has_topics && is_full.is_none() && size <= PICKS {
-            take_back(&tx, now, local_day)?;
-            fill_places(&tx, now, local_day)?;
-            keep_old_picks(&tx, now, local_day)?;
-        } else {
-            fill_places(&tx, now, local_day)?;
-        }
+        let taken = match has_topics && is_full.is_none() && size <= PICKS {
+            true => take_back(&tx, now, local_day)?,
+            false => vec![],
+        };
+        fill_places(&tx, now, local_day)?;
+        keep_old_picks(&tx, now, local_day, &taken)?;
         // It can be empty by now, when the feeds of all its picks were removed.
-        let is_full = set_size(&tx, local_day)? > 0;
-        note_refresh(&tx, now, local_day, is_full)?;
+        note_refresh(&tx, now, local_day, set_size(&tx, local_day)? > 0)?;
         tx.commit()?;
         Ok(())
     }
@@ -267,8 +265,8 @@ pub(super) fn reopen_last_day(tx: &Transaction, now: &Time) -> rusqlite::Result<
     Ok(())
 }
 
-/// Takes the new picks of a day back that the user has not opened, saved or finished.
-fn take_back(tx: &Transaction, now: Timestamp, day: Date) -> rusqlite::Result<()> {
+/// Takes the new picks of a day back that the user has not opened, saved or finished. Returns them.
+fn take_back(tx: &Transaction, now: Timestamp, day: Date) -> rusqlite::Result<Vec<Uuid>> {
     tx.prepare_cached(
         "UPDATE daily_pick SET
              deleted_at = ?2, updated_at = ?2, device_id = (SELECT id FROM device)
@@ -276,27 +274,42 @@ fn take_back(tx: &Transaction, now: Timestamp, day: Date) -> rusqlite::Result<()
              SELECT 1 FROM item_state
              WHERE article_id = daily_pick.article_id AND deleted_at IS NULL
                  AND (read_at IS NOT NULL OR saved_at IS NOT NULL OR done_at IS NOT NULL)
-         )",
+         )
+         RETURNING id",
     )?
-    .execute(params![Day(day), Time(now)])?;
-    Ok(())
+    .query_map(params![Day(day), Time(now)], |row| {
+        Ok(row.get::<_, Id>(0)?.0)
+    })?
+    .collect()
 }
 
-/// Gives the places that are still free after `take_back` at this moment to the newest of what it took. Those can
-/// be too old to be picked again.
-fn keep_old_picks(tx: &Transaction, now: Timestamp, day: Date) -> rusqlite::Result<()> {
+/// Gives the places that are still free to the newest picks of those that were taken back. They can be too old to
+/// be picked again.
+fn keep_old_picks(
+    tx: &Transaction,
+    now: Timestamp,
+    day: Date,
+    taken: &[Uuid],
+) -> rusqlite::Result<()> {
+    if taken.is_empty() {
+        return Ok(());
+    }
     let missing = PICKS.saturating_sub(set_size(tx, day)?);
-    tx.prepare_cached(
-        "UPDATE daily_pick SET deleted_at = NULL
-         WHERE id IN (
-             SELECT pick.id
-             FROM daily_pick AS pick JOIN article_card ON article_card.id = article_id
-             WHERE day = ?1 AND deleted_at = ?2 AND on_home
-             ORDER BY sort_date DESC, article_id DESC
-             LIMIT ?3
-         )",
-    )?
-    .execute(params![Day(day), Time(now), missing])?;
+    let mut gone = tx.prepare_cached(
+        "SELECT pick.id
+         FROM daily_pick AS pick JOIN article_card ON article_card.id = article_id
+         WHERE day = ?1 AND deleted_at IS NOT NULL AND on_home
+         ORDER BY sort_date DESC, article_id DESC",
+    )?;
+    let gone = gone.query_map([Day(day)], |row| Ok(row.get::<_, Id>(0)?.0))?;
+    let gone = collect_readable(gone)?.0.into_iter();
+    let kept = gone.filter(|pick| taken.contains(pick));
+    for pick in kept.take(missing as usize) {
+        tx.prepare_cached(
+            "UPDATE daily_pick SET deleted_at = NULL, updated_at = ?2 WHERE id = ?1",
+        )?
+        .execute(params![Id(pick), Time(now)])?;
+    }
     Ok(())
 }
 
@@ -550,8 +563,8 @@ impl Story {
 }
 
 /// Up to `most` stories of the last days that could be picked, under the same conditions as in `candidates`. They
-/// are found by their place in the lists. That is before the date that counts here when only a loaded page or the
-/// date of a change says that a story is older, and such a story is left out.
+/// are found by their place in the lists. A story is left out when that is too old and the date that counts here
+/// is not: when only a loaded page, or the date of a change, says that it is older.
 fn recent(
     conn: &Connection,
     now: Timestamp,

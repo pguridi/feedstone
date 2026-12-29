@@ -439,12 +439,12 @@ pub fn episode(link: &str, seconds: u32) -> Option<Audio> {
 }
 
 impl TestStore {
-    /// Follows a feed of the catalogue, by its ID there. None of its articles is old.
     pub fn choose_topic(&self, feed: Uuid, topic: &'static str) {
         let topic = FeedTopic::Chosen(topic);
         self.store.set_feed_topic(feed, topic).unwrap();
     }
 
+    /// Follows a feed of the catalogue, by its ID there. None of its articles is old.
     pub fn follow_known(&self, id: &str) -> Uuid {
         let known = catalogue_feed(id);
         let feed = self.store.add_feed(&known.url, &known.title, None).unwrap();

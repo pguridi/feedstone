@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use feedstone_core::blocks::plain_text;
-use feedstone_core::catalogue::{CatalogueFeed, Rhythm, TextLength, at_address, feeds, leading_to};
+use feedstone_core::catalogue::{CatalogueFeed, Rhythm, TextLength, at_address, feeds, known_at};
 use feedstone_core::extract::choose::{Mode, extract};
 use feedstone_core::fetch::{FetchError, Fetcher, Request, Response};
 use feedstone_core::sources::{ParsedFeed, ParsedItem, Sources, declared, discover};
@@ -371,7 +371,7 @@ async fn named_by(fetcher: &Fetcher, site: Url) -> Result<Vec<Url>, Problem> {
 /// The feed that a site names first, when the catalogue does not have it.
 fn unknown_feed(named: &Named) -> Option<&Url> {
     let first = named.as_ref()?.first()?;
-    let known = at_address(first).or_else(|| leading_to(first));
+    let known = known_at(first);
     known.is_none().then_some(first)
 }
 

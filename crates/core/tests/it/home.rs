@@ -873,26 +873,23 @@ fn a_day_that_is_empty_after_filling_is_not_closed() {
 }
 
 #[test]
-fn a_pick_that_was_taken_back_or_is_of_a_later_day_is_no_turn() {
-    for (day, change) in [
-        (TODAY, Some("UPDATE daily_pick SET deleted_at = updated_at")),
-        (LATER, None),
+fn only_a_pick_that_stands_and_is_of_no_later_day_is_a_turn() {
+    let take_back = "UPDATE daily_pick SET deleted_at = updated_at";
+    for (picked_on, change, day, is_turn) in [
+        (TODAY, Some(take_back), TODAY, false),
+        (LATER, None, TODAY, false),
+        (TODAY, None, TOMORROW, true),
     ] {
         let t = TestStore::new();
         t.store.set_topics(&["space"]).unwrap();
         let [never, picked] = ["nasa", "esa"].map(|id| t.follow_known(id));
-        t.pick_once(picked, day);
+        t.pick_once(picked, picked_on);
         if let Some(change) = change {
             t.change(change);
         }
-        assert_eq!(t.last_place(TODAY, [never, picked]), picked, "{day}");
+        let expected = if is_turn { never } else { picked };
+        assert_eq!(t.last_place(day, [never, picked]), expected, "{picked_on}");
     }
-    // One that counts is a turn.
-    let t = TestStore::new();
-    t.store.set_topics(&["space"]).unwrap();
-    let [never, picked] = ["nasa", "esa"].map(|id| t.follow_known(id));
-    t.pick_once(picked, TODAY);
-    assert_eq!(t.last_place(TOMORROW, [never, picked]), never);
 }
 
 #[test]

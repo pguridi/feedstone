@@ -54,8 +54,9 @@ pub(super) struct OfFeed {
 
 impl OfFeed {
     /// From the columns `url`, `topic`, `topic_at` and `new_owner_at`. What the user chose counts when it is
-    /// from after the last new owner, and what the catalogue says when there was none. A feed is known by its
-    /// address alone, or another one that the catalogue has for it, because it writes its name and its site itself.
+    /// from after the last new owner, and what the catalogue says when there was none. A feed is known
+    /// only by an address that the catalogue has for it, the main one or another, because it writes its name and its
+    /// site itself.
     pub fn from_row(row: &Row) -> rusqlite::Result<OfFeed> {
         let has_new_owner = row.get_ref("new_owner_at")? != ValueRef::Null;
         let choice = or_missing(row, "topic")?.unwrap_or_default();
@@ -67,9 +68,7 @@ impl OfFeed {
         };
         let known = || {
             let url = or_missing(row, "url")?.map(|Link(url)| url);
-            let known = url.and_then(|url| {
-                catalogue::at_address(&url).or_else(|| catalogue::leading_to(&url))
-            });
+            let known = url.and_then(|url| catalogue::known_at(&url));
             Ok::<_, rusqlite::Error>(known.map(|feed| feed.topics.iter().map(String::as_str)))
         };
         let (topics, choice, is_lost) = match choice {
@@ -227,6 +226,17 @@ pub(super) fn give_topic(
          WHERE feed_id = ?1",
         params![Id(feed), topic, now, chosen_at],
     )
+}
+
+/// The address has a new owner now. What was chosen while the clock was ahead ends too.
+pub(super) fn end_topic(conn: &Connection, feed: Uuid, now: &Time) -> rusqlite::Result<()> {
+    conn.prepare_cached(
+        "UPDATE subscription SET
+             topic_at = ?2, updated_at = ?2, device_id = (SELECT id FROM device)
+         WHERE feed_id = ?1 AND topic_at > ?2",
+    )?
+    .execute(params![Id(feed), now])?;
+    Ok(())
 }
 
 /// The topics that the user chose, in the order of the list. One that this version does not know is left out.
