@@ -514,11 +514,21 @@ After the review of Tasks 5 and 6:
 
 ### Task 7: The whole app
 
-- [ ] A test in the desktop crate with a local server: a feed gives a text, then a corrected one, then a cut one. Not saved: the corrected one is shown, and a line tells of the cut one. Saved after the first: the first is shown, and the newest waits.
-- [ ] Design: sections 6, 7, 8 and 11. `docs/glossary.md`: "Version", "Newer text that waits". `docs/roadmap.md`: tick it.
+- [x] A test in the desktop crate with a local server: a feed gives a text, then a corrected one, then a cut one. Not saved: the corrected one is shown, and a line tells of the cut one. Saved after the first: the first is shown, and the newest waits.
+- [x] Design: sections 6, 7, 8 and 11. `docs/glossary.md`: "Version", "Newer text that waits". `docs/roadmap.md`: tick it.
 - [ ] `docs/security.md`, once the owner has approved the text: see below.
 - [ ] After a week of the owner's use, count versions for each article and their size, without texts or names, and correct the limits if they are far off.
 - [ ] **Five minutes for the owner:** open an article of a news site that says "Text updated". See what changed, go through the changes with the keyboard. Open the first version, follow a link, go back. Save an article, wait for an update, look at the line, choose "Show the newest". Do one of these in the dark theme and in a small window.
+
+What the test of the whole found, on 2026-12-29. No fault in the app was found, so only the test and the documents are new.
+
+- **Weeks in a trial:** 24 made-up articles on a local server, two refreshes a day for up to 17 days, and libraries that dev.687 and dev.714 made and this version went on with. Texts changed once, all the time, back and forth, or were cut; feeds gave the short and the whole text in turn; stories were merged, and feeds removed and brought back. After each refresh, every text that was read or saved was still in the history, and no text of another site was.
+- **"Text updated" comes at each refresh** when a feed goes back and forth between two titles or texts, also for one that the user has read, and when a sentence has only a new time, such as "Last updated at 14:10.". Both follow from the rules above.
+- **A feed that gives the whole text and an excerpt in turn** says each second time that the newest version has much less text.
+- **Real feeds:** 40 of the catalogue, asked three times within 75 minutes, at night. After 14 minutes 0 of 734 entries that came again had changed, and an hour later 1 of 827, without a new version. So there was no real comparison to look at. None of the 1,353 texts had a short line that says "updated" with a time.
+- **100,000 articles** of about 6.5 KB, each with one earlier version: 2.0 GB instead of 1.6 GB, of which the versions are 210 MB. Home takes 10 ms, the list of a feed 4 ms, to open an article 0.05 ms, the list of versions 0.06 ms, a comparison 0.3 ms. A refresh of 200 entries takes 16 ms without changes and 0.28 s when all changed. To change all 100,000 took 6.5 minutes. A look into it found nearly all of the time in the index of the search.
+- **The limits hold:** after 400 changes of one article 32 versions were left, the 30 with the first and the newest. After 60 changes of a text of about 1 MB, 22 versions with 3.1 MB were left. The slowest change took 76 ms.
+- **Looks:** 396 pictures in WebKit, with both layouts, three sizes down to 640 by 480 with the largest letters, three languages, light and dark. Nothing went over the edge. In a narrow pane a long word of a title can break before its last letter, and on the background "night" in a light app the menu of versions is white.
 
 ## What an attacker could try
 
