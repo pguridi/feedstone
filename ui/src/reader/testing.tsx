@@ -35,7 +35,7 @@ const info = (id: string | null, seenAt: string, changes: Partial<VersionInfo> =
 /** An article that was updated twice, after the user read its first text. */
 export const updated: ArticleHistory = { count: 3, updatedAt: third, compareWith: "v1", waiting: null };
 export const updatedVersions = [
-  info(null, third, { isNewest: true }), info("v2", second), info("v1", first, { isFirst: true, isRead: true }),
+  info(null, third, { isNewest: true, isRead: true }), info("v2", second), info("v1", first, { isFirst: true, isRead: true }),
 ];
 
 /** One whose shown text is not the newest. */

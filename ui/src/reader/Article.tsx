@@ -103,7 +103,7 @@ export const Header = memo(function Header({ article, titleId, changed }: { arti
             <OwnWords as="bdi">{t("reader.readingTime", { minutes: Math.ceil(wordCount / WORDS_PER_MINUTE) })}</OwnWords>
           )}
         </Facts>
-        <VersionLine history={article.history} />
+        {!article.history.waiting && <VersionLine history={article.history} />}
         <Sources sources={sources} site={site} />
         {tags.length > 0 && (
           <ul className="mt-2 flex flex-wrap gap-1.5 text-xs">
@@ -112,6 +112,7 @@ export const Header = memo(function Header({ article, titleId, changed }: { arti
             ))}
           </ul>
         )}
+        {article.history.waiting && <VersionLine history={article.history} />}
       </div>
       {pageError && (
         <OwnWords className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 font-sans text-[13px] leading-normal text-muted-foreground">

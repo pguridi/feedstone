@@ -66,7 +66,8 @@ const PartView = memo(function PartView({ part: { lines, change }, count, isCurr
   const { t } = useTranslation();
   const { kind } = lines[0]!;
   const text = <LinesView kind={kind} lines={lines} />;
-  if (change === null) return <div className={lookOf(kind)}>{text}</div>;
+  const isCode = kind === "code" || undefined;
+  if (change === null) return <div data-code={isCode} className={lookOf(kind)}>{text}</div>;
   return (
     <div
       role="group"
@@ -74,6 +75,7 @@ const PartView = memo(function PartView({ part: { lines, change }, count, isCurr
       aria-current={isCurrent || undefined}
       tabIndex={-1}
       data-change={change}
+      data-code={isCode}
       className={cn(
         "relative outline-none",
         isCurrent && "before:absolute before:inset-y-0 before:-start-6 before:w-0.5 before:rounded-full before:bg-primary",
@@ -81,7 +83,7 @@ const PartView = memo(function PartView({ part: { lines, change }, count, isCurr
       )}
     >
       {/* As high as the first line. */}
-      <span aria-hidden data-sign={signOf(lines)} className="absolute -start-5 top-0 flex h-[1lh] w-4 items-center justify-center text-muted-foreground after:font-sans after:text-[15px] after:font-semibold after:content-[attr(data-sign)]" />
+      <span aria-hidden data-sign={signOf(lines)} className="absolute -start-5 top-0 in-data-code:top-[0.45em] flex h-[1lh] w-4 items-center justify-center text-muted-foreground after:font-sans after:text-[15px] after:font-semibold after:content-[attr(data-sign)]" />
       {text}
       <Others lines={lines} />
     </div>
@@ -104,6 +106,8 @@ function lookOf(kind: LineKind) {
     case "title": return "text-[1.75em] leading-[1.18] font-semibold not-first:mt-[0.3em]";
     case "caption": return "text-[0.8em] leading-normal text-muted-foreground";
     case "cell": return "text-[0.82em] leading-normal";
+    // Rows of one block of code stay close, also when only some changed.
+    case "code": return "[[data-code]+&]:mt-[0.3em]";
     default: return "";
   }
 }
@@ -137,16 +141,18 @@ function Pieces({ pieces }: { pieces: Piece[] }) {
   return pieces.map(({ how, text }, i) => {
     if (how === "same") return text;
     const words = text.trimStart() || text;
-    return [text.slice(0, text.length - words.length), <Changed key={i} how={how} words={words} />];
+    const space = text.slice(0, text.length - words.length);
+    const before = pieces[i - 1];
+    return [space, <Changed key={i} how={how} words={words} hasGap={!space && !!before && before.how !== "same"} />];
   });
 }
 
 /** Many screen readers do not tell these elements, so hidden words do. */
-function Changed({ how, words }: { how: "removed" | "added"; words: string }) {
+function Changed({ how, words, hasGap }: { how: "removed" | "added"; words: string; hasGap: boolean }) {
   const { t } = useTranslation();
   const Tag = how === "removed" ? "del" : "ins";
   return (
-    <Tag className={pieceLooks[how]}>
+    <Tag data-gap={hasGap || undefined} className={pieceLooks[how]}>
       <Hidden>{`${t(`versions.${how}`)}: `}</Hidden>{words}<Hidden>{` ${t("versions.end")}. `}</Hidden>
     </Tag>
   );

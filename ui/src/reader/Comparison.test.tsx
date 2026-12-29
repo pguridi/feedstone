@@ -31,6 +31,13 @@ test("removed and added words are named for those who do not see them", async ()
   expect(group.querySelector("del")!.nextSibling!.textContent).toBe(" ");
 });
 
+test("only words without a space between them get a gap", async () => {
+  const shown = await compareLines(line("paragraph", ["-Old", "+New", "= words", "- end", "+ stop"]));
+  const [first, last] = shown.querySelectorAll("ins");
+  expect(first).toHaveAttribute("data-gap");
+  expect(last).not.toHaveAttribute("data-gap");
+});
+
 test("at the side stands what happened to the line", async () => {
   const shown = await compareLines(
     line("paragraph", ["-gone"]), line("paragraph", ["+come"]), line("paragraph", ["=a", "- b"]), line("paragraph", ["=c"], "script"),

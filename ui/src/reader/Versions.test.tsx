@@ -70,7 +70,7 @@ test.each([
   expect(await button(count)).toBeVisible();
 });
 
-test("the menu has the newest first, with what is known about each", async () => {
+test("the menu has the newest first, with what is known about each, but not that one reads the shown one", async () => {
   showReader(shown, fakes());
   await click("3 versions");
   const menu = await screen.findByRole("menu", { name: "Versions of this article" });
@@ -159,6 +159,12 @@ test.each([
   // From what is shown to what waits.
   expect(await screen.findByText("What changed from December 27, 9:12 AM to December 28, 2:10 PM")).toBeVisible();
   expect(api.compareVersions).toHaveBeenCalledWith("a1", null, "v3");
+});
+
+test("the line about a version that waits stands last, below the tags", async () => {
+  showReader({ ...shown, tags: ["Harbour"], history: waiting("saved") }, fakes());
+  const line = await screen.findByText(/^There is a newer version/);
+  expect(screen.getByText("Harbour").compareDocumentPosition(line)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
 });
 
 test("while one waits, the way back from a version is to the article, not to the newest", async () => {

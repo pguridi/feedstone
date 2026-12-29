@@ -174,7 +174,7 @@ export function Reader({ articleId, actions, onBack }: Props) {
       // With `dark`, its shared components use their dark variants too. The scroll padding keeps a
       // focused link clear of the toolbar and of its address. `keepPlace` replaces overflow-anchor,
       // which WebKit may lack.
-      className={cn(reading?.background === "night" && "dark", "group/reader relative flex h-full min-w-0 flex-col scroll-pt-14 scroll-pb-12 overflow-y-auto bg-background [overflow-anchor:none] text-foreground outline-none")}
+      className={cn(reading?.background === "night" && "dark", view ? "scroll-pt-36" : "scroll-pt-14", "group/reader relative flex h-full min-w-0 flex-col scroll-pb-12 overflow-y-auto bg-background [overflow-anchor:none] text-foreground outline-none")}
     >
       {/* Its line shows that the article has the focus: a frame around everything would be loud. */}
       <div ref={toolbar} className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center gap-1 border-b border-transparent bg-background px-3 py-2 group-focus-visible/reader:border-ring/60">

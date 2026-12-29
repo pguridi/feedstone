@@ -39,9 +39,11 @@ export function VersionLine({ history: { count, updatedAt, compareWith, waiting 
       {waiting ? (
         <span>{t(waiting.why === "short" ? "versions.newer_is_short" : "versions.newer_than_saved", { date: momentOf(waiting.seenAt) })}</span>
       ) : updatedAt && <span>{t("versions.updated", { date: momentOf(updatedAt) })}</span>}
-      {compareWith && <TextButton onClick={() => versions.compare(compareWith)}>{t("versions.see")}</TextButton>}
-      {waiting && <TextButton onClick={versions.showNewest}>{t("versions.show_newest")}</TextButton>}
-      <VersionMenu count={count} />
+      <span className="flex flex-wrap gap-x-3 gap-y-0.5">
+        {compareWith && <TextButton onClick={() => versions.compare(compareWith)}>{t("versions.see")}</TextButton>}
+        {waiting && <TextButton onClick={versions.showNewest}>{t("versions.show_newest")}</TextButton>}
+        <VersionMenu count={count} />
+      </span>
     </OwnWords>
   );
 }
@@ -65,8 +67,8 @@ function VersionMenu({ count }: { count: number }) {
     chosen.current = undefined;
   };
   const hasBoth = new Set(all?.map(({ source }) => source)).size > 1;
-  const notesOn = ({ isNewest, isFirst, isRead, isSaved, source }: VersionInfo) => [
-    isNewest && t("versions.newest"), isFirst && t("versions.first"), isRead && t("versions.read"), isSaved && t("versions.saved"),
+  const notesOn = ({ id, isNewest, isFirst, isRead, isSaved, source }: VersionInfo) => [
+    isNewest && t("versions.newest"), isFirst && t("versions.first"), isRead && id !== null && t("versions.read"), isSaved && t("versions.saved"),
     hasBoth && t(source === "page" ? "versions.from_page" : "versions.from_feed"),
   ].filter(Boolean).join(". ");
 
