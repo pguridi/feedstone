@@ -1,10 +1,11 @@
 import { act, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
-import type { Api, ArticleView } from "@/api";
+import type { Api, ArticleView, Comparison } from "@/api";
+import { later } from "@/home/testing";
 import i18n from "@/i18n";
 import { tracksOf } from "@/player/tracks";
-import { article, line, lines, link, p, showReader, text, updated, updatedVersions, waiting, waitingVersions } from "./testing";
+import { article, block, image, line, lines, link, p, showReader, text, updated, updatedVersions, waiting, waitingVersions } from "./testing";
 
 beforeAll(() => {
   // For the menu.
@@ -146,9 +147,9 @@ test("the version that is shown opens nothing", async () => {
 test("links and pictures of an old version are asked for with that version", async () => {
   const [url, src] = ["https://one.example/", "https://i.example/1"];
   const openLink = vi.fn(async () => {});
-  const image = { id: 900, kind: { Image: { src, alt: "A pier", caption: [] } } };
-  const openVersion = async () => old({ links: [url], images: [src], blocks: [p(text("The old text"), link(url, "go")), image] });
-  showReader({ ...shown, images: [src], blocks: [image] }, fakes({ openLink, openVersion }));
+  const picture = image(src, "A pier");
+  const openVersion = async () => old({ links: [url], images: [src], blocks: [p(text("The old text"), link(url, "go")), picture] });
+  showReader({ ...shown, images: [src], blocks: [picture] }, fakes({ openLink, openVersion }));
   const now = (await screen.findByRole("img")).getAttribute("src");
   await chooseFirst();
   await userEvent.click(await screen.findByRole("link", { name: "go" }));
@@ -364,11 +365,11 @@ test("what was opened last is what the article is compared with from then on", a
 });
 
 test("a comparison that a newer one replaced is no error", async () => {
-  let replace: (reason: string) => void = () => {};
+  const first = later<Comparison>();
   const compareVersions = vi.fn()
-    .mockImplementationOnce(() => new Promise((_, reject) => { replace = reject; }))
+    .mockImplementationOnce(() => first.promise)
     .mockImplementationOnce(async () => {
-      replace("unknown");
+      first.reject("unknown");
       return lines(line("paragraph", ["=The", "+ second", "= answer"]));
     });
   showReader(shown, fakes({ compareVersions }));
@@ -381,8 +382,8 @@ test("a comparison that a newer one replaced is no error", async () => {
 
 test("a comparison has no links and asks for no pictures", async () => {
   const src = "https://i.example/1";
-  const image = { id: 900, kind: { Image: { src, alt: "A pier", caption: [] } } };
-  showReader({ ...shown, images: [src], links: ["https://one.example/"], blocks: [p(link("https://one.example/", "go")), image] }, fakes());
+  const picture = image(src, "A pier");
+  showReader({ ...shown, images: [src], links: ["https://one.example/"], blocks: [p(link("https://one.example/", "go")), picture] }, fakes());
   await click("See what changed");
   await screen.findByText(/^What changed from/);
   expect(screen.queryByRole("link")).toBeNull();
@@ -397,7 +398,7 @@ test("a page that failed beside a saved text says so, together with the text tha
 });
 
 test("an old version has no sound to play, only the blocks that say there was some", () => {
-  const audio = { id: 901, kind: { Audio: {} } };
+  const audio = block({ Audio: {} });
   expect(tracksOf(article({ blocks: [audio], media: ["0000000a"] })).size).toBe(1);
   expect(tracksOf(old({ blocks: [audio], media: [], episode: null })).size).toBe(0);
 });

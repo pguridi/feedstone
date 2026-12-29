@@ -101,7 +101,7 @@ test("an article that is no longer saved shows its newest text, unless that was 
 });
 
 test("the version that was opened last is what an article is compared with", async () => {
-  const api = createSampleApi(versionedArticles);
+  const api = newApi();
   for (const version of ["four-1", "four-2", "four-1"]) {
     await api.openVersion("versions-four", version);
     expect((await api.openArticle("versions-four", false)).history.compareWith).toBe(version);

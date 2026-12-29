@@ -103,7 +103,7 @@ export function Reader({ articleId, actions, onBack }: Props) {
   const error = result?.error;
   const openFailed = failedIn === articleId;
   const shownId = article && articleId;
-  const { view, failed: versionFailed, actions: versions, step } = useVersions(articleId, result?.article, surface, edge, renew);
+  const { view, failed: versionFailed, actions: versions, step } = useVersions(articleId, result?.article, surface, edge, () => renew.current());
   const viewId = `${titleId}-view`;
   const versionId = `${titleId}-version`;
 

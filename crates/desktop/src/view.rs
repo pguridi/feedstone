@@ -130,8 +130,8 @@ pub fn original(article: &Article) -> Option<&Url> {
 fn missing(article: &Article) -> Missing {
     if article.is_excerpt {
         Missing::Article
-    } else if article.feed_is_excerpt || article.text_source == ContentSource::Page {
-        // Also for a saved text of a page whose feed has a whole text by now.
+    } else if article.text_source == ContentSource::Page {
+        // Its text is from an earlier load, whatever the feed gives by now.
         Missing::Update
     } else if article.feed_lacks_pictures {
         Missing::Pictures
@@ -802,7 +802,10 @@ mod tests {
         ] {
             let article = |page_unused| Article {
                 is_excerpt: shown,
-                text_source: ContentSource::Feed,
+                text_source: match feed && !shown {
+                    true => ContentSource::Page,
+                    false => ContentSource::Feed,
+                },
                 feed_is_excerpt: feed,
                 feed_lacks_pictures: lacks_pictures,
                 page_unused,
