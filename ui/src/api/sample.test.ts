@@ -411,6 +411,8 @@ test("the catalogue has 40 varied feeds in 6 topics", async () => {
   expect(feeds.some(({ title }) => title.length >= 300)).toBe(true);
   expect(feeds.some(({ title }) => /^\p{Script=Arabic}/u.test(title))).toBe(true);
   expect(feeds.some(({ title }) => /^\p{Extended_Pictographic}/u.test(title))).toBe(true);
+  expect(feeds.some(({ icon }) => icon === null)).toBe(true);
+  for (const { icon } of feeds) if (icon) expect(icon).toMatch(/^[0-9a-f]{8}$/);
   // No address, only the host.
   expect(JSON.stringify(feeds)).not.toContain("://");
 });

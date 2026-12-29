@@ -1,3 +1,4 @@
+import { sampleShipped } from "./sample-pictures";
 import type { CatalogueFeed, CatalogueTopic, LookEntry, ReadingLanguage, Rhythm, Suggestion, Texts } from "./types";
 
 const topic = (id: string, parent: string | null, en: string, es: string, pt: string): CatalogueTopic =>
@@ -32,15 +33,18 @@ const feed = (
   id: string, title: string, topics: string[], language: ReadingLanguage, rhythm: Rhythm, changes: Partial<CatalogueFeed> = {},
 ): CatalogueFeed => ({
   id, title, host: `${id.replaceAll("_", "-")}.example`, description: about[topics[0]!]!, topics, language, country: null,
-  kind: "blog", rhythm, text: "whole", firstRun: false, followed: null, ...changes,
+  kind: "blog", rhythm, text: "whole", firstRun: false, followed: null, icon: null, ...changes,
 });
 
 const isPodcast = { kind: "podcast" } as const;
 const isNewspaper = { kind: "newspaper", text: "excerpts" } as const;
 const isFirst = { firstRun: true } as const;
 
+/** Those that show their letter, one of them without any. */
+const letters = ["beaker", "small_samples", "null_pointers"];
+
 /** In the order of their topics. `followed` is worked out by the sample API. */
-export const sampleCatalogue: CatalogueFeed[] = [
+export const sampleCatalogue = [
   feed("compiler_weekly", "Compiler Weekly", ["programming"], "en", "weekly", { kind: "newsletter", ...isFirst }),
   feed("lowlevel", "Lowlevel Notes", ["programming"], "en", "monthly"),
   feed("null_pointers", "Null Pointers", ["programming"], "en", "rarely"),
@@ -81,7 +85,7 @@ export const sampleCatalogue: CatalogueFeed[] = [
   feed("olla_lenta", "Olla Lenta", ["food"], "es", "weekly", isFirst),
   feed("sobremesa", "Sobremesa", ["food"], "es", "monthly", isPodcast),
   feed("panela_velha", "Panela Velha", ["food"], "pt", "weekly", isFirst),
-];
+].map((feed, i): CatalogueFeed => ({ ...feed, icon: letters.includes(feed.id) ? null : sampleShipped(i) }));
 
 /** The feeds of the catalogue that the sample API follows from the start. */
 export const followedAtFirst: Record<string, string> = { query_plan: "query", lowlevel: "lowlevel", cafe_bytes: "cafe" };

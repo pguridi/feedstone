@@ -134,6 +134,15 @@ pub(crate) enum Outcome {
     Failed,
 }
 
+/// Feeds whose icon is still to be looked for.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct IconsLeft {
+    /// Nobody was asked for it in the last 24 hours.
+    pub unasked: Vec<Uuid>,
+    /// Somebody was asked, but nothing came of it that counts, mostly because nobody answered.
+    pub unanswered: Vec<Uuid>,
+}
+
 /// What a request is for, which decides whose limits count, with the host that is asked. An icon counts only for its
 /// feed.
 #[derive(Clone, Copy, Debug)]
@@ -282,6 +291,25 @@ impl Store {
             jobs.extend(icon_job(&conn, feed, &allowed)?);
         }
         Ok(jobs)
+    }
+
+    /// The followed feeds whose icon is still to be looked for. For whoever wants all of them, like the tool that
+    /// loads those of the catalogue: a run ends early when many hosts are silent.
+    pub fn icons_left(&self, now: Timestamp) -> Result<IconsLeft, StoreError> {
+        let jobs = self.icon_jobs(now)?;
+        let conn = self.conn();
+        // A request for an icon has no host.
+        let mut asked = conn.prepare_cached(
+            "SELECT 1 FROM picture_request WHERE feed_id = ?1 AND named IS NULL AND asked_at > ?2",
+        )?;
+        let mut left = IconsLeft::default();
+        for IconJob { feed, .. } in jobs {
+            match asked.exists(params![Id(feed), Time(now - DAY)])? {
+                true => left.unanswered.push(feed),
+                false => left.unasked.push(feed),
+            }
+        }
+        Ok(left)
     }
 
     /// The icon that a feed has now.

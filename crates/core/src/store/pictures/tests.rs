@@ -1341,6 +1341,32 @@ fn a_followed_feed_that_takes_a_place_gets_its_icon_anew() {
     assert!(!t.is_due(new));
 }
 
+#[test]
+fn it_is_known_who_was_not_asked_for_an_icon() {
+    let t = TestStore::new();
+    let names = ["silent", "waits", "done", "left", "long-ago"];
+    let [silent, waits, done, left, long_ago] =
+        names.map(|name| t.follow(&format!("https://{name}.example/feed"), None));
+    t.follow("http://192.168.1.4/feed", None);
+    t.start_request(long_ago, Purpose::Icon, MB, now() - days(2))
+        .unwrap();
+    for feed in [silent, done] {
+        t.start_request(feed, Purpose::Icon, MB, now()).unwrap();
+    }
+    // A thumbnail says nothing about the icon.
+    t.start_request(waits, Purpose::Background("waits.example"), MB, now())
+        .unwrap();
+    let jobs = t.icon_jobs(now()).unwrap();
+    let job = jobs.iter().find(|job| job.feed == done).unwrap();
+    t.save_icon(job, &Outcome::Nothing, now()).unwrap();
+    t.remove_feed(left).unwrap();
+    let expected = IconsLeft {
+        unasked: vec![waits, long_ago],
+        unanswered: vec![silent],
+    };
+    assert_eq!(t.icons_left(now()).unwrap(), expected);
+}
+
 // The limits of a day
 
 const MB: u64 = 1_000_000;

@@ -1,0 +1,13 @@
+the_art_newspaper empty: a plain red square
+hrw_en empty: a plain blue square
+buala empty: a grey pattern
+masdearte empty: a plain green spot
+marcus_on_ai wrong: the logo of Substack
+brazilian_space wrong: the logo of Blogger
+deus_me_livro wrong: the logo of WordPress
+mindshift wrong: the logo of WordPress
+leituras_do_pedro illegible: a drawing in pale grey
+un_libro_al_dia illegible: a photo of a crowd in 16 pixels
+retraction_watch illegible: two lines of thin grey text
+javier_garzas illegible: two lines of tiny text
+sempre_update wrong: the logo of Joomla

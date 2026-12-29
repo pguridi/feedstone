@@ -67,6 +67,8 @@ uuid = "1"
 # Lets the window have a proxy of its own.
 [target.'cfg(target_os = "macos")'.dependencies]
 tauri = { version = "=2.13.1", features = ["macos-proxy"] }
+# The Keychain. `reqwest` brings it anyway, for the certificates of the system.
+security-framework = "3.7"
 # These look inside a downloaded update. The updater brings them anyway.
 flate2 = "1"
 plist = "1"

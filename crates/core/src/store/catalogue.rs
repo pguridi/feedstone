@@ -17,7 +17,11 @@ use crate::settings::ReadingLanguage;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mark {
     /// The user follows it, as the feed with this ID. Also when it stopped, which its own row says.
-    Followed(Uuid),
+    Followed {
+        feed: Uuid,
+        /// Whether its address seems to have got another owner since the user followed it.
+        has_new_owner: bool,
+    },
     /// It was removed after it had stopped here, and the project has not checked the catalogue since.
     Hidden,
     /// The user follows no feed of the catalogue from this site, but this other one. Only the first
@@ -29,7 +33,7 @@ impl Mark {
     /// The feed that the user follows there.
     pub fn feed(self) -> Option<Uuid> {
         match self {
-            Mark::Followed(feed) | Mark::SameSite(feed) => Some(feed),
+            Mark::Followed { feed, .. } | Mark::SameSite(feed) => Some(feed),
             Mark::Hidden => None,
         }
     }
@@ -86,7 +90,7 @@ impl Store {
         };
         // Of equal ones, the first.
         Ok(others.into_iter().min_by_key(|feed| {
-            let is_followed = matches!(marks.by_id.get(&*feed.id), Some(Mark::Followed(_)));
+            let is_followed = matches!(marks.by_id.get(&*feed.id), Some(Mark::Followed { .. }));
             (Some(feed.language) != language, is_followed)
         }))
     }
@@ -157,9 +161,13 @@ fn marks(known: &[KnownFeed]) -> Marks {
     let mut own = HashMap::new();
     let mut others = vec![];
     for row in known {
+        let followed = Mark::Followed {
+            feed: row.id,
+            has_new_owner: row.has_new_owner,
+        };
         if let Some(feed) = at_address(&row.url) {
             if row.is_followed {
-                by_id.insert(feed.id.as_str(), Mark::Followed(row.id));
+                by_id.insert(feed.id.as_str(), followed);
             }
             // When a removed one stopped before the last check, the project saw it work since.
             if row.is_followed || row.stopped_at.is_none_or(|at| at > checked()) {
@@ -171,7 +179,7 @@ fn marks(known: &[KnownFeed]) -> Marks {
             match leading_to(&row.url) {
                 // Once this address stopped, or may belong to somebody else, it is no longer that feed.
                 Some(feed) if row.stopped_at.is_none() && !row.has_new_owner => {
-                    by_id.insert(&feed.id, Mark::Followed(row.id));
+                    by_id.insert(&feed.id, followed);
                 }
                 _ => others.push((row.id, row.site.as_ref().unwrap_or(&row.url))),
             }
