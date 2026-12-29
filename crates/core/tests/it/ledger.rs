@@ -9,9 +9,9 @@ use feedstone_core::ai::format::{Model, Thinking};
 use feedstone_core::ai::prices::Prices;
 use feedstone_core::fetch::Reach;
 use feedstone_core::store::ai::{
-    AiConnection, ChoiceState, ConnectionState, Found, JobKind, Key, MOST, ModelChoice, Moment,
-    NoRoom, Outcome, PaidBy, Pause, PauseWhy, Payer, Provider, Request, Reservation, Reserved,
-    Results, Sum,
+    AiConnection, AiPermission, AiSession, ChoiceState, ConnectionState, Found, JobKind, Key, MOST,
+    ModelChoice, Moment, NoRoom, Outcome, PaidBy, Pause, PauseWhy, Payer, Provider, Request,
+    Reservation, Reserved, Results, Sum,
 };
 use feedstone_core::store::{Store, StoreError};
 use jiff::civil::Date;
@@ -19,7 +19,7 @@ use jiff::{SignedDuration, Timestamp, ToSpan};
 use rusqlite::{Transaction, params};
 use uuid::Uuid;
 
-use crate::common::{TestStore, is_not_allowed, is_not_found, url};
+use crate::common::{Dice, TestStore, is_not_allowed, is_not_found, url};
 
 const DOLLAR: u64 = 1_000_000_000;
 const KEY: Key = Key([7; 32]);
@@ -34,15 +34,16 @@ const NOTHING: Use = Use {
 /// Results in a table of the same database, as those of a feature are.
 struct Table;
 
-const RESULTS: &str = "CREATE TABLE result (key BLOB, paid INTEGER, unknown INTEGER, answer TEXT)";
+const RESULTS: &str =
+    "CREATE TABLE result (key BLOB, paid INTEGER, unknown INTEGER, answer TEXT, final INTEGER)";
 
 impl Results for Table {
     fn find(&self, tx: &Transaction, key: &Key) -> rusqlite::Result<Found> {
-        let sql =
-            "SELECT count(paid), ifnull(sum(unknown), 0), max(answer) FROM result WHERE key = ?1";
+        let sql = "SELECT count(paid), ifnull(sum(unknown), 0), max(answer), max(final) FROM result WHERE key = ?1";
         tx.query_row(sql, [key.0], |row| {
             Ok(match row.get(2)? {
                 Some(answer) => Found::Known(answer),
+                None if row.get::<_, Option<bool>>(3)?.is_some() => Found::Final,
                 None => Found::Open {
                     paid: row.get(0)?,
                     unknown: row.get(1)?,
@@ -53,7 +54,7 @@ impl Results for Table {
     }
 
     fn begin(&self, tx: &Transaction, key: &Key, _: Timestamp) -> rusqlite::Result<()> {
-        tx.execute("INSERT INTO result VALUES (?1, 1, 1, NULL)", [key.0])?;
+        tx.execute("INSERT INTO result VALUES (?1, 1, 1, NULL, NULL)", [key.0])?;
         Ok(())
     }
 
@@ -77,6 +78,11 @@ impl Results for Table {
         };
         Ok(())
     }
+
+    fn end(&self, tx: &Transaction, key: &Key) -> rusqlite::Result<()> {
+        let sql = "INSERT INTO result VALUES (?1, NULL, NULL, NULL, 1)";
+        tx.execute(sql, [key.0]).map(drop)
+    }
 }
 
 /// Keeps nothing.
@@ -90,6 +96,9 @@ impl Results for Nowhere {
         Ok(())
     }
     fn finish(&self, _: &Transaction, _: &Key, _: Option<&Outcome>) -> rusqlite::Result<()> {
+        Ok(())
+    }
+    fn end(&self, _: &Transaction, _: &Key) -> rusqlite::Result<()> {
         Ok(())
     }
 }
@@ -149,6 +158,7 @@ fn request(connection: Uuid, most: Use) -> Request<'static> {
         model: "a-model",
         payer: None,
         most,
+        has_prices: false,
         above_limit: false,
     }
 }
@@ -170,6 +180,7 @@ impl TestStore {
         self.store
             .connect_ai(provider, &address, paid_by, reach)
             .unwrap()
+            .connection
     }
 
     fn openai(&self) -> Uuid {
@@ -191,6 +202,10 @@ impl TestStore {
         self.store
             .settle_ai(reservation, used.as_ref(), &Nowhere, &KEY, &fits, at)
             .unwrap();
+    }
+
+    fn session(&self, id: Uuid) -> AiSession {
+        self.connection(id, Timestamp::now()).session()
     }
 
     fn connection(&self, id: Uuid, now: Timestamp) -> AiConnection {
@@ -243,12 +258,12 @@ impl TestStore {
         let feed = self.new_feed(name);
         self.store.set_feed_private(feed, true).unwrap();
         self.store.set_ai_allowed(feed, true).unwrap();
-        assert!(self.store.is_ai_allowed(feed).unwrap());
+        assert!(self.allowed(feed));
         feed
     }
 
     fn allowed(&self, feed: Uuid) -> bool {
-        self.store.is_ai_allowed(feed).unwrap()
+        self.store.ai_permission(feed).unwrap() == AiPermission::Given
     }
 }
 
@@ -313,7 +328,7 @@ fn what_was_used_takes_the_place_of_what_was_reserved() {
     t.settle(one, Some(dollars(6 * DOLLAR)), now);
     assert_eq!(t.cost(now), 15 * DOLLAR);
     let one = reserve(&t.store, &most, now).unwrap();
-    t.store.give_back_ai(one, &Nowhere, &KEY).unwrap();
+    t.store.give_back_ai(one, &Nowhere, &KEY, false).unwrap();
     assert_eq!(t.cost(now), 15 * DOLLAR);
 }
 
@@ -354,12 +369,10 @@ fn each_way_of_paying_has_its_limit() {
     assert_eq!(t.cost(now), 0);
 }
 
+/// More than a few times what was reserved cannot have been paid, and must not fill the month.
 #[test]
-fn numbers_beyond_all_bounds_count_as_the_most_there_is() {
-    let t = TestStore::new();
+fn an_absurd_answer_counts_a_few_times_what_was_reserved() {
     let now = at("2026-12-29T12:00:00Z");
-    let ai = t.openai();
-    let one = reserve(&t.store, &request(ai, dollars(1)), now).unwrap();
     let huge = Use {
         input: u64::MAX,
         cached: u64::MAX,
@@ -367,12 +380,36 @@ fn numbers_beyond_all_bounds_count_as_the_most_there_is() {
         output: u64::MAX,
         cost: Some(u64::MAX),
     };
-    t.settle(one, Some(huge), now);
-    assert_eq!(t.cost(now), MOST);
+    let cent = DOLLAR / 100;
+    for (reserved, told, counted) in [
+        (DOLLAR, Some(DOLLAR / 2), DOLLAR / 2),
+        // It can really be more than we expected.
+        (DOLLAR, Some(4 * DOLLAR), 4 * DOLLAR),
+        (DOLLAR, Some(u64::MAX), 5 * DOLLAR),
+        (DOLLAR, None, DOLLAR),
+        (0, Some(cent / 2), cent / 2),
+        (0, Some(u64::MAX), cent),
+    ] {
+        let t = TestStore::new();
+        let ai = t.openai();
+        let one = reserve(&t.store, &request(ai, dollars(reserved)), now).unwrap();
+        t.settle(one, Some(Use { cost: told, ..huge }), now);
+        let tokens = 5 * size(&dollars(0));
+        assert_eq!(
+            t.used(now).0,
+            Sum {
+                tokens,
+                cost: counted
+            },
+            "{told:?}"
+        );
+    }
+    // What is asked for is not cut.
+    let t = TestStore::new();
+    let ai = t.openai();
     t.store.set_ai_month_limit(MOST).unwrap();
-    let why = |most| why_not(&t.store, &request(ai, most), now);
-    assert_eq!(why(dollars(1)), Some(NoRoom::Dollars));
-    assert_eq!(why(huge), Some(NoRoom::Dollars));
+    let why = why_not(&t.store, &request(ai, huge), now);
+    assert_eq!(why, Some(NoRoom::Dollars));
     let too_high = [
         t.store.set_ai_month_limit(MOST + 1),
         t.store.set_ai_token_limit(ai, Some(MOST + 1)),
@@ -380,6 +417,30 @@ fn numbers_beyond_all_bounds_count_as_the_most_there_is() {
     for result in too_high {
         is_not_allowed(result);
     }
+}
+
+/// A limit in tokens does not help: it would pass a limit of no dollars at all.
+#[test]
+fn a_price_without_a_cost_is_refused() {
+    let t = TestStore::new();
+    let ai = t.openai();
+    let plan = t.plan();
+    let now = at("2026-12-29T12:00:00Z");
+    t.store.set_ai_token_limit(ai, Some(MOST)).unwrap();
+    t.store.set_ai_month_limit(0).unwrap();
+    let ask = |ai, has_prices, above_limit| {
+        let most = Request {
+            has_prices,
+            above_limit,
+            ..request(ai, tokens(1))
+        };
+        why_not(&t.store, &most, now)
+    };
+    assert_eq!(ask(ai, true, false), Some(NoRoom::NoCost));
+    assert_eq!(ask(ai, true, true), Some(NoRoom::NoCost));
+    assert_eq!(ask(ai, false, false), None);
+    // Nobody pays for a plan by the token.
+    assert_eq!(ask(plan, true, false), None);
 }
 
 /// In Auckland it is January already, and in Los Angeles still December.
@@ -451,7 +512,7 @@ fn a_crash_at_each_step_counts_as_paid() {
         paid += 1;
         t.breaking(write, table, || {
             let result = if is_given_back {
-                t.store.give_back_ai(one, &Table, &KEY)
+                t.store.give_back_ai(one, &Table, &KEY, false)
             } else {
                 t.store
                     .settle_ai(one, Some(&used), &Table, &KEY, &fits, now)
@@ -554,45 +615,250 @@ fn a_pause_from_a_wrong_clock_ends() {
     };
     // Longer than a day is a day.
     t.store
-        .set_ai_pause(ai, pause(Timestamp::MAX), now)
+        .set_ai_pause(t.session(ai), pause(Timestamp::MAX), now)
         .unwrap();
     assert_eq!(t.connection(ai, now).pause, pause(now + hours(24)));
     assert_eq!(t.connection(ai, now + hours(24)).pause, None);
     assert_eq!(t.connection(ai, now - hours(1)).pause, None);
-    t.store.set_ai_pause(ai, pause(now), now).unwrap();
+    t.store
+        .set_ai_pause(t.session(ai), pause(now), now)
+        .unwrap();
     let after = t.connection(ai, now);
     assert_eq!((after.pause, after.failures), (None, 2));
-    t.store.set_ai_pause(ai, None, now).unwrap();
+    t.store.set_ai_pause(t.session(ai), None, now).unwrap();
     assert_eq!(t.connection(ai, now).failures, 0);
 }
 
 #[test]
-fn old_use_goes_only_after_an_answer_that_proves_the_clock() {
+fn old_use_goes_only_after_an_answer_and_its_sum_stays() {
     let t = TestStore::new();
     let (ai, home) = (
         t.openai(),
         t.own("http://localhost:1/v1", Reach::ThisComputer),
     );
-    let rows = || t.number("SELECT count(*) FROM ai_usage");
-    let small = |id| request(id, dollars(1));
-    let ask = |id, time| reserve(&t.store, &small(id), at(time)).unwrap();
+    let rows = |table: &str| t.number(&format!("SELECT count(*) FROM {table}"));
+    let ask = |id, time| reserve(&t.store, &request(id, dollars(1)), at(time)).unwrap();
     ask(ai, "2026-10-31T12:00:00Z");
+    ask(ai, "2026-10-31T13:00:00Z");
     ask(home, "2026-10-31T12:00:00Z");
     ask(ai, "2026-11-01T12:00:00Z");
     let later = "2026-12-29T12:00:00Z";
     drop(t.reopened());
-    let last = ask(home, later);
-    assert_eq!(rows(), 4);
-    // The clock could be wrong, so what has a limit stays.
-    t.settle(last, None, at(later));
-    assert_eq!(rows(), 3);
     let last = ask(ai, later);
+    assert_eq!((rows("ai_usage"), rows("ai_day")), (5, 0));
+    let october = at("2026-10-31T23:00:00Z");
     t.settle(last, None, at(later));
-    assert_eq!(rows(), 3);
-    assert_eq!(
-        t.number("SELECT count(*) FROM ai_usage WHERE day < '2026-11-01'"),
-        0
-    );
+    assert_eq!((rows("ai_usage"), rows("ai_day")), (2, 2));
+    // The two later ones count too, because their time has not come there.
+    let used = t.used(october);
+    assert_eq!((used.0.cost, used.1.cost), (4, 4));
+    assert_eq!(used.0.tokens, 5 * size(&dollars(0)));
+    assert_eq!(t.cost(at(later)), 1);
+}
+
+/// Each jump makes the use of the real month old. It counts again when the clock is right.
+#[test]
+fn a_clock_that_is_ahead_spends_the_month_only_once_more() {
+    let t = TestStore::new();
+    let (ai, plan) = (t.openai(), t.plan());
+    let (december, february) = (at("2026-12-10T12:00:00Z"), at("2027-02-07T12:00:00Z"));
+    // How many of each fit.
+    let spend = |at| {
+        let all = [request(ai, dollars(DOLLAR)), request(plan, tokens(100_000))];
+        all.map(|most| {
+            let sent = std::iter::from_fn(|| reserve(&t.store, &most, at).ok());
+            sent.count()
+        })
+    };
+    // Its answer makes everything old, and it leaves the later month empty.
+    let answer = |at| {
+        let one = reserve(&t.store, &request(ai, dollars(0)), at).unwrap();
+        t.settle(one, None, at);
+    };
+    assert_eq!(spend(december), [5, 5]);
+    for _ in 0..8 {
+        answer(february);
+        assert_eq!(spend(december), [0, 0]);
+    }
+    // The limit of the wrong month can be spent early. It is missing there.
+    assert_eq!(spend(february), [5, 5]);
+    for _ in 0..8 {
+        assert_eq!(spend(december), [0, 0]);
+        assert_eq!(spend(february), [0, 0]);
+    }
+}
+
+#[test]
+fn a_damaged_sum_counts_as_the_most_there_is() {
+    for damage in [
+        "cost = -1",
+        "cost = 9223372036854775807",
+        "day = 'junk', cost = 5000000000",
+    ] {
+        let t = TestStore::new();
+        let ai = t.openai();
+        let small = request(ai, dollars(1));
+        reserve(&t.store, &small, at("2026-10-31T12:00:00Z")).unwrap();
+        let now = at("2026-12-29T12:00:00Z");
+        let one = reserve(&t.store, &small, now).unwrap();
+        t.settle(one, None, now);
+        t.store.set_ai_month_limit(5 * DOLLAR).unwrap();
+        t.damage(&format!("UPDATE ai_day SET {damage}"));
+        let why = why_not(&t.store, &small, at("2026-10-31T12:00:00Z"));
+        assert_eq!(why, Some(NoRoom::Dollars), "{damage}");
+    }
+}
+
+/// Or a late answer would change the row of another request.
+#[test]
+fn the_number_of_a_request_is_never_used_again() {
+    let t = TestStore::new();
+    let ai = t.openai();
+    let old = at("2026-10-01T12:00:00Z");
+    let now = at("2026-12-29T12:00:00Z");
+    let ask = |at| reserve(&t.store, &request(ai, dollars(DOLLAR)), at).unwrap();
+    let (first, late) = (ask(old), ask(old));
+    t.settle(first, None, now);
+    assert_eq!(t.number("SELECT count(*) FROM ai_usage"), 0);
+    let _others = [ask(now), ask(now)];
+    t.settle(late, Some(dollars(0)), now);
+    assert_eq!(t.cost(now), 2 * DOLLAR);
+}
+
+/// The money and the end are one step, or the question would be sent and refused again.
+#[test]
+fn what_is_given_back_can_be_final() {
+    let t = TestStore::new();
+    let ai = t.openai();
+    let now = at("2026-12-29T12:00:00Z");
+    t.sql().execute_batch(RESULTS).unwrap();
+    let ask = || {
+        let most = request(ai, dollars(DOLLAR));
+        match t.store.reserve_ai(&most, &Table, &KEY, now).unwrap() {
+            Reserved::Yes(one) => one,
+            Reserved::No(why) => panic!("{why:?}"),
+        }
+    };
+    let found = |key: &Key| t.store.find_ai_result(&Table, key).unwrap();
+    let open = |paid, unknown| Found::Open {
+        paid,
+        unknown,
+        last: None,
+    };
+    let give_back = |one, is_final| t.store.give_back_ai(one, &Table, &KEY, is_final);
+    assert_eq!(found(&KEY), open(0, 0));
+    let one = ask();
+    assert_eq!(found(&KEY), open(1, 1));
+    give_back(one, false).unwrap();
+    assert_eq!((found(&KEY), t.cost(now)), (open(0, 0), 0));
+    let one = ask();
+    t.breaking("INSERT", "result", || {
+        assert!(give_back(one, true).is_err());
+    });
+    // Neither of the two happened.
+    assert_eq!((found(&KEY), t.cost(now)), (open(1, 1), DOLLAR));
+    give_back(ask(), true).unwrap();
+    assert_eq!((found(&KEY), t.cost(now)), (Found::Final, DOLLAR));
+    // Without a request.
+    let other = Key([8; 32]);
+    t.store.end_ai_question(&Table, &other).unwrap();
+    assert_eq!((found(&other), t.cost(now)), (Found::Final, DOLLAR));
+}
+
+#[test]
+fn late_news_changes_nothing() {
+    let t = TestStore::new();
+    let s = &t.store;
+    let ai = t.openai();
+    let now = Timestamp::now();
+    let auto = ModelChoice::Auto;
+    let named = ModelChoice::Named("a".into());
+    s.choose_ai(JobKind::Labels, ai, &auto).unwrap();
+    let news = |session| {
+        let pause = Some(Pause {
+            until: now + SignedDuration::from_hours(1),
+            why: PauseWhy::Down,
+        });
+        let paused = ChoiceState::Paused;
+        [
+            s.set_ai_state(session, ConnectionState::KeyRefused)
+                .unwrap(),
+            s.set_ai_models(session, &[listed("a", 1)], now).unwrap(),
+            s.set_ai_pause(session, pause, now).unwrap(),
+            s.set_ai_choice_state(JobKind::Labels, session, &auto, paused)
+                .unwrap(),
+        ]
+    };
+    let state = || {
+        let choice = s.ai_choice(JobKind::Labels).unwrap().unwrap();
+        (t.connection(ai, now), s.ai_models(ai).unwrap(), choice)
+    };
+    let old = t.session(ai);
+    s.disconnect_ai(ai).unwrap();
+    let before = state();
+    assert_eq!(before.0.state, ConnectionState::Disconnected);
+    assert_eq!(news(old), [false; 4]);
+    assert!(state() == before);
+    // Only connecting ends it.
+    let connected = ConnectionState::Connected;
+    assert!(!s.set_ai_state(old, connected).unwrap());
+    is_not_allowed(s.set_ai_state(old, ConnectionState::Disconnected));
+    assert_eq!(t.openai(), ai);
+    let before = state();
+    assert_eq!(before.0.state, connected);
+    assert_eq!(news(old), [false; 4]);
+    assert!(state() == before);
+    // With a new key, also without disconnecting first.
+    let old = t.session(ai);
+    assert_eq!(t.openai(), ai);
+    assert_eq!(news(old), [false; 4]);
+    let session = t.session(ai);
+    s.choose_ai(JobKind::Labels, ai, &named).unwrap();
+    let result = s.set_ai_choice_state(JobKind::Labels, session, &auto, ChoiceState::ModelGone);
+    assert!(!result.unwrap());
+    s.choose_ai(JobKind::Labels, ai, &auto).unwrap();
+    assert_eq!(news(session), [true; 4]);
+    // Money needs no session.
+    assert!(s.set_ai_state(session, connected).unwrap());
+    let at = at("2026-12-29T12:00:00Z");
+    let one = reserve(s, &request(ai, dollars(DOLLAR)), at).unwrap();
+    s.disconnect_ai(ai).unwrap();
+    t.settle(one, Some(dollars(1)), at);
+    assert_eq!(t.cost(at), 1);
+}
+
+/// Another account could pay after that.
+#[test]
+fn after_disconnecting_nothing_works_by_itself() {
+    let t = TestStore::new();
+    let s = &t.store;
+    let (key, plan) = (t.openai(), t.plan());
+    let turn_on = || {
+        for (job, ai) in [(JobKind::Labels, key), (JobKind::Test, plan)] {
+            s.choose_ai(job, ai, &ModelChoice::Auto).unwrap();
+            s.set_ai_automatic(job, true).unwrap();
+        }
+        s.set_ai_plan_in_background(true).unwrap();
+    };
+    let is_on = || {
+        let job = |job| s.ai_choice(job).unwrap().unwrap().automatic;
+        let plan = s.ai_budget().unwrap().plan_in_background;
+        [job(JobKind::Labels), job(JobKind::Test), plan]
+    };
+    turn_on();
+    s.disconnect_ai(key).unwrap();
+    assert_eq!(is_on(), [false, true, true]);
+    t.openai();
+    assert_eq!(is_on(), [false, true, true]);
+    s.disconnect_ai(plan).unwrap();
+    assert_eq!(is_on(), [false; 3]);
+    turn_on();
+    // Another key or account in its place.
+    t.plan();
+    assert_eq!(is_on(), [true, false, false]);
+    t.openai();
+    assert_eq!(is_on(), [false; 3]);
+    is_not_found(s.disconnect_ai(Uuid::now_v7()));
 }
 
 #[test]
@@ -615,7 +881,7 @@ fn a_feed_has_a_share_of_each_day() {
     assert!(ask(other, JobKind::Labels, now).is_ok());
     assert!(ask(loud, JobKind::Test, now).is_ok());
     // What used nothing takes nothing from the share.
-    t.store.give_back_ai(one, &Nowhere, &KEY).unwrap();
+    t.store.give_back_ai(one, &Nowhere, &KEY, false).unwrap();
     assert!(ask(loud, JobKind::Labels, now).is_ok());
     assert_eq!(ask(loud, JobKind::Labels, now).err(), Some(NoRoom::Feed));
     assert!(ask(loud, JobKind::Labels, "2026-12-30T00:00:00Z").is_ok());
@@ -775,7 +1041,7 @@ fn a_damaged_model_is_left_out() {
         "json_remove(about, '$.prices.output')",
     ];
     for change in changes {
-        t.store.set_ai_models(ai, &list, now).unwrap();
+        t.store.set_ai_models(t.session(ai), &list, now).unwrap();
         assert_eq!(t.store.ai_models(ai).unwrap(), list);
         t.damage(&format!(
             "UPDATE ai_model SET about = {change} WHERE model = 'a'"
@@ -825,11 +1091,13 @@ fn a_chosen_model_that_left_the_list_is_still_known() {
     };
     for id in [ai, other] {
         let first = [listed("a", 1), listed("b", 1)];
-        t.store.set_ai_models(id, &first, now).unwrap();
+        t.store.set_ai_models(t.session(id), &first, now).unwrap();
     }
     choose("a");
     for id in [ai, other] {
-        t.store.set_ai_models(id, &[listed("c", 2)], now).unwrap();
+        t.store
+            .set_ai_models(t.session(id), &[listed("c", 2)], now)
+            .unwrap();
         assert_eq!(t.store.ai_models(id).unwrap(), [listed("c", 2)]);
         assert_eq!(known(id, "b"), None);
     }
@@ -838,17 +1106,18 @@ fn a_chosen_model_that_left_the_list_is_still_known() {
     assert_eq!(known(other, "a"), None);
     // It comes back with another price, and is named twice.
     let back = [listed("a", 3), listed("a", 4)];
-    t.store.set_ai_models(ai, &back, now).unwrap();
+    t.store.set_ai_models(t.session(ai), &back, now).unwrap();
     assert_eq!(t.store.ai_models(ai).unwrap(), [listed("a", 3)]);
     // It is forgotten with another choice, or with the connection.
-    t.store.set_ai_models(ai, &[listed("c", 5)], now).unwrap();
+    t.store
+        .set_ai_models(t.session(ai), &[listed("c", 5)], now)
+        .unwrap();
     assert_eq!(known(ai, "a"), Some(3));
     choose("c");
     assert_eq!(known(ai, "a"), None);
-    t.store.set_ai_models(ai, &[], now).unwrap();
+    t.store.set_ai_models(t.session(ai), &[], now).unwrap();
     assert_eq!(known(ai, "c"), Some(5));
-    let gone = ConnectionState::Disconnected;
-    t.store.set_ai_state(ai, gone).unwrap();
+    t.store.disconnect_ai(ai).unwrap();
     assert_eq!(known(ai, "c"), None);
     assert_eq!(t.connection(ai, now).models_at, None);
 }
@@ -867,8 +1136,13 @@ fn a_job_has_a_model_or_auto() {
     assert_eq!((first.connection, &first.model), (ai, &ModelChoice::Auto));
     assert_eq!((first.automatic, first.state), (false, ChoiceState::Ready));
     s.set_ai_automatic(JobKind::Labels, true).unwrap();
-    s.set_ai_choice_state(JobKind::Labels, ChoiceState::ModelGone)
-        .unwrap();
+    let gone = ChoiceState::ModelGone;
+    let session = t.session(ai);
+    let auto = ModelChoice::Auto;
+    assert!(
+        s.set_ai_choice_state(JobKind::Labels, session, &auto, gone)
+            .unwrap()
+    );
     assert_eq!(choice().unwrap().state, ChoiceState::ModelGone);
     // Some providers have a model with this name, and it is not ours.
     for name in ["auto", "Auto", "null", "openrouter/auto", &"ñ".repeat(200)] {
@@ -904,17 +1178,20 @@ fn connecting_again_gives_no_new_limit() {
     let most = request(ai, tokens(10));
     assert_eq!(why_not(&t.store, &most, now), None);
     let models = [listed("a", 1)];
-    t.store.set_ai_models(ai, &models, now.now).unwrap();
+    t.store
+        .set_ai_models(t.session(ai), &models, now.now)
+        .unwrap();
     for state in [
         ConnectionState::KeyRefused,
         ConnectionState::KeyLocked,
         ConnectionState::NotAllowed,
-        ConnectionState::Disconnected,
     ] {
-        t.store.set_ai_state(ai, state).unwrap();
+        t.store.set_ai_state(t.session(ai), state).unwrap();
         assert_eq!(t.connection(ai, now.now).state, state);
         assert_eq!(why_not(&t.store, &most, now), Some(NoRoom::NotConnected));
     }
+    t.store.disconnect_ai(ai).unwrap();
+    assert_eq!(why_not(&t.store, &most, now), Some(NoRoom::NotConnected));
     assert!(t.store.ai_models(ai).unwrap().is_empty());
     for spelling in [address, "https://AI.example:443/v1/"] {
         assert_eq!(t.own(spelling, Reach::Public), ai);
@@ -968,23 +1245,29 @@ fn a_list_of_models_is_replaced_whole() {
         let one = |name: &&str| listed(name, 1);
         names.iter().map(one).collect()
     };
-    let set = |models: &[Model]| t.store.set_ai_models(ai, models, now);
+    let session = t.session(ai);
+    let set = |models: &[Model]| t.store.set_ai_models(session, models, now);
     set(&list(&["z", "a"])).unwrap();
     set(&list(&["y", "b", "y"])).unwrap();
     assert_eq!(t.store.ai_models(ai).unwrap(), list(&["y", "b"]));
     assert_eq!(t.connection(ai, now).models_at, Some(now));
     let many: Vec<_> = (0..1001).map(|n| n.to_string()).collect();
     let many: Vec<_> = many.iter().map(String::as_str).collect();
-    for bad in [list(&many), list(&["a\nb"])] {
+    let mut long_name = list(&["a"]);
+    long_name[0].name = "ñ".repeat(201);
+    let mut two_lines = list(&["a"]);
+    two_lines[0].name = "a\nb".into();
+    for bad in [list(&many), list(&["a\nb"]), long_name, two_lines] {
         is_not_allowed(set(&bad));
     }
     assert_eq!(t.store.ai_models(ai).unwrap(), list(&["y", "b"]));
     set(&list(&many[..1000])).unwrap();
     assert_eq!(t.store.ai_models(ai).unwrap().len(), 1000);
-    for models in [vec![], list(&["a"])] {
-        let unknown = t.store.set_ai_models(Uuid::now_v7(), &models, now);
-        is_not_found(unknown);
-    }
+    let unknown = AiSession {
+        connection: Uuid::now_v7(),
+        ..session
+    };
+    assert!(!t.store.set_ai_models(unknown, &[], now).unwrap());
 }
 
 #[test]
@@ -1000,6 +1283,31 @@ fn only_a_private_feed_or_one_at_home_is_asked_about() {
     t.store.set_ai_allowed(home, false).unwrap();
     assert!(!t.allowed(home));
     is_not_found(t.store.set_ai_allowed(Uuid::now_v7(), true));
+}
+
+#[test]
+fn a_feed_that_could_be_private_needs_the_user() {
+    let t = TestStore::new();
+    let ask = |feed| t.store.ai_permission(feed).unwrap();
+    let public = t.new_feed("public");
+    assert_eq!(ask(public), AiPermission::NotNeeded);
+    let link = url("https://a.example/3e2f1c8a-7f0b-4f3e-9d53-0b8f6d1f2a11");
+    let feed = t.store.add_feed(&link, "A", None).unwrap();
+    // Elsewhere in the app it is shown as before.
+    assert!(!t.info(feed).private);
+    assert_eq!(ask(feed), AiPermission::Missing);
+    t.store.set_ai_allowed(feed, true).unwrap();
+    assert_eq!(ask(feed), AiPermission::Given);
+    t.store.set_feed_private(feed, true).unwrap();
+    assert_eq!(ask(feed), AiPermission::Missing);
+    // The user knows better than its address.
+    t.store.set_feed_private(feed, false).unwrap();
+    assert_eq!(ask(feed), AiPermission::NotNeeded);
+    t.store.remove_feed(public).unwrap();
+    assert_eq!(ask(public), AiPermission::Missing);
+    assert_eq!(ask(Uuid::now_v7()), AiPermission::Missing);
+    t.damage("UPDATE feed SET url = 'junk' WHERE url LIKE '%3e2f1c8a%'");
+    assert_eq!(ask(feed), AiPermission::Missing);
 }
 
 #[test]
@@ -1078,22 +1386,6 @@ fn number(name: &str, usual: u64) -> u64 {
     std::env::var(name).map_or(usual, |number| number.parse().unwrap())
 }
 
-/// Numbers that look random and are the same each time.
-struct Dice(u64);
-
-impl Dice {
-    fn below(&mut self, end: u64) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 >> 16) % end
-    }
-
-    fn one_in(&mut self, n: u64) -> bool {
-        self.below(n) == 0
-    }
-}
-
 /// One request, as the rules see it.
 #[derive(Clone, Debug)]
 struct Sent {
@@ -1106,6 +1398,8 @@ struct Sent {
     used: Use,
     /// Whether the sending clock was right.
     was_right: bool,
+    /// Only its sum is left, which nothing changes any more.
+    is_deleted: bool,
 }
 
 /// The rules of the ledger in a few lines, with a list in the place of tables.
@@ -1121,7 +1415,6 @@ struct Rules {
 const KEY_AI: usize = 0;
 const PLAN: usize = 1;
 const WEB: usize = 2;
-const HOME: usize = 3;
 
 fn month_of(day: Date) -> Date {
     day.first_of_month()
@@ -1133,7 +1426,7 @@ fn size(spent: &Use) -> u64 {
 
 impl Rules {
     fn correct(&mut self, at: Moment) {
-        for one in self.sent.values_mut() {
+        for one in self.sent.values_mut().filter(|one| !one.is_deleted) {
             if one.now <= at.now {
                 one.day = one.own_day;
             }
@@ -1219,10 +1512,11 @@ impl Rules {
         }
     }
 
-    fn forget_old(&mut self, at: Moment, is_public: bool) {
+    fn forget_old(&mut self, at: Moment) {
         let oldest = month_of(at.today).checked_sub(1.month()).unwrap();
-        self.sent
-            .retain(|_, one| one.day >= oldest || (!is_public && one.ai != HOME));
+        for one in self.sent.values_mut().filter(|one| one.day < oldest) {
+            (one.is_deleted, one.feed) = (true, None);
+        }
     }
 }
 
@@ -1251,7 +1545,7 @@ fn any_order_of_steps_keeps_to_the_rules() {
         let mut months: HashMap<Date, u64> = HashMap::new();
         let mut right: Timestamp = "2026-11-20T00:00:00Z".parse().unwrap();
         let (mut wrong_by, mut zone) = (SignedDuration::ZERO, 0);
-        let mut open: Vec<(u64, usize, Reservation)> = vec![];
+        let mut open: Vec<(u64, Reservation)> = vec![];
         let mut next = 0;
         for step in 0..500 {
             right += SignedDuration::from_mins(dice.below(600) as i64);
@@ -1288,29 +1582,30 @@ fn any_order_of_steps_keeps_to_the_rules() {
                         true => ConnectionState::Connected,
                         false => ConnectionState::KeyRefused,
                     };
-                    t.store.set_ai_state(ais[ai], state).unwrap();
+                    t.store.set_ai_state(t.session(ais[ai]), state).unwrap();
                     rules.connected[ai] = is_connected;
                 }
                 7..11 if !open.is_empty() => {
-                    let (id, ai, reservation) =
+                    let (id, reservation) =
                         open.swap_remove(dice.below(open.len() as u64) as usize);
                     if dice.one_in(3) {
-                        t.store.give_back_ai(reservation, &Nowhere, &KEY).unwrap();
-                        if let Some(one) = rules.sent.remove(&id)
+                        t.store
+                            .give_back_ai(reservation, &Nowhere, &KEY, false)
+                            .unwrap();
+                        let is_left = |one: &Sent| !one.is_deleted;
+                        if rules.sent.get(&id).is_some_and(is_left)
+                            && let Some(one) = rules.sent.remove(&id)
                             && one.was_right
                             && let Some(cost) = one.used.cost
                         {
                             *months.get_mut(&month_of(one.own_day)).unwrap() -= cost;
                         }
-                    } else if ai != HOME && wrong_by > SignedDuration::from_hours(24 * 28) {
-                        // As if the certificate were out of date for this clock, so no answer comes. The plan says what
-                        // is left when it is not.
                     } else {
                         // Never more than was reserved, but sometimes without a word about the use.
                         let used = rules
                             .sent
                             .get_mut(&id)
-                            .filter(|_| !dice.one_in(4))
+                            .filter(|one| !one.is_deleted && !dice.one_in(4))
                             .map(|one| {
                                 let before = one.used;
                                 one.used.input = dice.below(before.input + 1);
@@ -1331,7 +1626,7 @@ fn any_order_of_steps_keeps_to_the_rules() {
                             });
                         t.settle(reservation, used, at);
                         rules.correct(at);
-                        rules.forget_old(at, ai != HOME);
+                        rules.forget_old(at);
                     }
                 }
                 _ => {
@@ -1370,9 +1665,10 @@ fn any_order_of_steps_keeps_to_the_rules() {
                                 feed: payer.map(|payer| payer.feed),
                                 used: most,
                                 was_right,
+                                is_deleted: false,
                             };
                             rules.sent.insert(next, one);
-                            open.push((next, ai, reservation));
+                            open.push((next, reservation));
                             next += 1;
                         }
                     }

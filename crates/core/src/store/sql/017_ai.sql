@@ -12,6 +12,8 @@ CREATE TABLE ai_connection (
     -- 'public', 'home' or 'this_computer'.
     reach        TEXT NOT NULL,
     state        TEXT NOT NULL,
+    -- Counts how often it was connected, so that late news of an earlier key or account changes nothing.
+    session      INTEGER NOT NULL DEFAULT 1,
     -- Until when automatic work waits, and why. One of more than a day was set by a wrong clock.
     paused_until TEXT,
     paused_why   TEXT,
@@ -63,14 +65,13 @@ CREATE TABLE ai_usage (
     model         TEXT NOT NULL CHECK (length(model) BETWEEN 1 AND 200),
     -- The feed that pays with its share of a day. Null for none, and after two days.
     feed_id       BLOB REFERENCES feed (id) ON DELETE SET NULL,
-    -- Tokens. input has cached and written in it. Until is_settled, all are the most that was expected.
+    -- Tokens. input has cached and written in it. Until an answer tells, all are the most that was expected.
     input         INTEGER NOT NULL CHECK (input BETWEEN 0 AND 10000000000000),
     cached        INTEGER NOT NULL CHECK (cached BETWEEN 0 AND 10000000000000),
     written       INTEGER NOT NULL CHECK (written BETWEEN 0 AND 10000000000000),
     output        INTEGER NOT NULL CHECK (output BETWEEN 0 AND 10000000000000),
     -- Null when nobody knows the price, or when it does not count towards the limit in dollars.
-    cost          INTEGER CHECK (cost BETWEEN 0 AND 10000000000000),
-    is_settled    INTEGER NOT NULL DEFAULT 0 CHECK (is_settled IN (0, 1))
+    cost          INTEGER CHECK (cost BETWEEN 0 AND 10000000000000)
 ) STRICT;
 
 -- Has all that the limits need, so that no row is read.
@@ -78,6 +79,16 @@ CREATE INDEX ai_usage_by_day ON ai_usage (day, connection_id, job, input, output
 CREATE INDEX ai_usage_moved ON ai_usage (time) WHERE day <> own_day;
 CREATE INDEX ai_usage_with_feed ON ai_usage (time) WHERE feed_id IS NOT NULL;
 CREATE INDEX ai_usage_by_feed ON ai_usage (feed_id, job, day) WHERE feed_id IS NOT NULL;
+
+-- What the rows of ai_usage that were deleted had used, for each day in which it counts. Both limits count it, because
+-- a clock that is ahead makes rows old that are not. At most 365 rows in a year for each connection, and they stay.
+CREATE TABLE ai_day (
+    day           TEXT NOT NULL CHECK (day GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+    connection_id BLOB NOT NULL REFERENCES ai_connection (id),
+    tokens        INTEGER NOT NULL CHECK (tokens BETWEEN 0 AND 10000000000000),
+    cost          INTEGER NOT NULL CHECK (cost BETWEEN 0 AND 10000000000000),
+    PRIMARY KEY (day, connection_id)
+) STRICT, WITHOUT ROWID;
 
 -- One row. Without it, nothing may cost money.
 CREATE TABLE ai_budget (
@@ -89,5 +100,5 @@ CREATE TABLE ai_budget (
 ) STRICT;
 INSERT INTO ai_budget (only_row, month_limit) VALUES (1, 5000000000);
 
--- Whether the articles of a private feed, or of one at home, may go to an AI outside this computer.
+-- Whether the articles of a feed that is private, could be, or is at home, may go to an AI outside this computer.
 ALTER TABLE subscription ADD COLUMN ai_allowed INTEGER NOT NULL DEFAULT 0 CHECK (ai_allowed IN (0, 1));

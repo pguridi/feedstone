@@ -1,5 +1,7 @@
 //! The ledger of the AI: connections, who does which job, and what was used. In doubt the dearer number counts.
 
+use std::collections::HashSet;
+
 use jiff::civil::Date;
 use jiff::{SignedDuration, Timestamp, ToSpan};
 use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef};
@@ -8,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 use uuid::Uuid;
 
-use super::feeds::{allowed_hosts, change_one, is_at_home, is_private};
+use super::feeds::{allowed_hosts, change_one, is_at_home};
 use super::home::Day;
 use super::{
     Id, Json, Link, Store, StoreError, Time, collect_readable, not_found, or_missing, readable,
@@ -18,23 +20,50 @@ use crate::ai::format::{Model, Thinking};
 use crate::ai::prices::Prices;
 use crate::extract::metadata::plain;
 use crate::fetch::Reach;
+use crate::sources::may_be_private;
 
 /// The most tokens or billionths of a dollar that one row or one limit can hold: 10,000 dollars. Few enough that
 /// sums fit, and a row with this much fills every limit. The tables have the same number.
 pub const MOST: u64 = 10_000_000_000_000;
 
-/// The tokens and the cost of a row, with `MOST` as `?3`. A number that cannot be right counts as the most there is,
-/// and a cost that is null stays so.
+/// What a day looks like in the tables.
+macro_rules! day_pattern {
+    () => {
+        "'[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'"
+    };
+}
+
+/// A number of a row, with `MOST` as `?3`. One that cannot be right counts as the most there is, and null stays null.
+macro_rules! bounded {
+    ($column:literal) => {
+        concat!("iif(", $column, " NOT BETWEEN 0 AND ?3, ?3, ", $column, ")")
+    };
+}
+
+/// The tokens of a request, by the same rule.
 macro_rules! tokens {
     () => {
         "iif(input BETWEEN 0 AND ?3 AND output BETWEEN 0 AND ?3, input + output, ?3)"
     };
 }
-macro_rules! cost {
+
+/// The sums of deleted rows that count from `?1` to `?2`. One whose day is damaged counts always.
+macro_rules! deleted {
     () => {
-        "iif(cost NOT BETWEEN 0 AND ?3, ?3, cost)"
+        concat!(
+            "ai_day WHERE (day BETWEEN ?1 AND ?2 OR day NOT GLOB ",
+            day_pattern!(),
+            ")"
+        )
     };
 }
+
+/// An answer counts for at most so many times what was reserved. More cannot have been paid: the highest prices are
+/// reserved already, and the dearest step that a provider has for long texts or fast answers is 5 times the usual one.
+/// Without this, one absurd number would fill the month.
+const MOST_TIMES: i64 = 5;
+/// But at least one cent, for a model that is said to cost nothing.
+const ONE_CENT: i64 = 10_000_000;
 
 /// What the ChatGPT plan may use in a day until the user changes it.
 const PLAN_TOKENS: u64 = 500_000;
@@ -94,10 +123,30 @@ pub struct Pause {
     pub why: PauseWhy,
 }
 
+/// A connection as it was when something began. Each connecting makes a new one, so late news of an earlier key or
+/// account does not fit any more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AiSession {
+    pub connection: Uuid,
+    pub number: i64,
+}
+
+/// Whether the articles of a feed may go to an AI outside this computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AiPermission {
+    /// It is public.
+    NotNeeded,
+    Given,
+    /// Also for a feed that is not followed, or cannot be read.
+    Missing,
+}
+
 /// A connection. Its address can name a server at home: never log it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct AiConnection {
     pub id: Uuid,
+    /// Which connecting it is. See `AiSession`.
+    pub number: i64,
     pub provider: Provider,
     pub address: Url,
     pub paid_by: PaidBy,
@@ -223,6 +272,8 @@ pub struct Request<'a> {
     pub model: &'a str,
     pub payer: Option<Payer>,
     pub most: Use,
+    /// Whether prices of the model are known. Then `most` must have a cost.
+    pub has_prices: bool,
     /// The user agreed to this one request, also above the limit.
     pub above_limit: bool,
 }
@@ -232,7 +283,6 @@ pub struct Request<'a> {
 pub struct Reservation {
     row: i64,
     counts_dollars: bool,
-    is_public: bool,
 }
 
 #[derive(Debug)]
@@ -248,6 +298,8 @@ pub enum NoRoom {
     NotConnected,
     /// The user has to set a limit in tokens first.
     NeedsLimit,
+    /// It has prices, but nobody can compute what it costs: they are absurd, or it is too long.
+    NoCost,
     /// The limit in dollars, until the next month.
     Dollars,
     /// The limit in tokens, until the next day for a plan, otherwise until the next month.
@@ -274,7 +326,7 @@ pub struct Sum {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JobUse {
     pub connection: Uuid,
-    /// `None` for one that cannot be read.
+    /// `None` for one that cannot be read, and for what a clock that was ahead has made old.
     pub job: Option<JobKind>,
     pub month: Sum,
     pub today: Sum,
@@ -300,7 +352,7 @@ pub enum Found {
     },
 }
 
-/// What came of a request that counts.
+/// What came of a request that counts. The question can be asked again only after `DoesNotFit`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Fits(String),
@@ -322,9 +374,18 @@ pub trait Results: Send + Sync {
         key: &Key,
         outcome: Option<&Outcome>,
     ) -> rusqlite::Result<()>;
+    /// There will be no answer, whether anything was paid or not. One that is known stays.
+    fn end(&self, tx: &Transaction, key: &Key) -> rusqlite::Result<()>;
 }
 
 impl AiConnection {
+    pub fn session(&self) -> AiSession {
+        AiSession {
+            connection: self.id,
+            number: self.number,
+        }
+    }
+
     /// Whether its cost counts towards the limit in dollars.
     fn counts_dollars(&self) -> bool {
         self.provider != Provider::Own && self.paid_by == PaidBy::Key
@@ -342,7 +403,8 @@ impl AiConnection {
 
 /// Each of these is one transaction.
 impl Store {
-    /// Connects an AI, or connects it again. It keeps its limit and its use then. `NotAllowed` for an address that
+    /// Connects an AI, or connects it again. It keeps its limit and its use then, but nothing works by itself any more
+    /// until the user says so again: another account could pay now. `NotAllowed` for an address that
     /// could hold a secret, and for a way of paying that the provider does not have.
     pub fn connect_ai(
         &self,
@@ -350,7 +412,7 @@ impl Store {
         address: &Url,
         paid_by: PaidBy,
         reach: Reach,
-    ) -> Result<Uuid, StoreError> {
+    ) -> Result<AiSession, StoreError> {
         let has_secret = !address.username().is_empty()
             || address.password().is_some()
             || address.query().is_some()
@@ -366,13 +428,15 @@ impl Store {
         let limit = (paid_by == PaidBy::Plan).then_some(PLAN_TOKENS as i64);
         // With and without its last slash it is the same, and must not get two limits.
         let address = address.as_str().trim_end_matches('/');
-        let Id(id) = self.conn().query_row(
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let session = tx.query_row(
             "INSERT INTO ai_connection (id, provider, address, paid_by, reach, state, token_limit)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT (provider, address, paid_by) DO UPDATE SET
-                 reach = excluded.reach, state = excluded.state,
+                 reach = excluded.reach, state = excluded.state, session = session + 1,
                  paused_until = NULL, paused_why = NULL, failures = 0
-             RETURNING id",
+             RETURNING id, session",
             params![
                 Id(Uuid::now_v7()),
                 provider,
@@ -382,9 +446,16 @@ impl Store {
                 ConnectionState::Connected,
                 limit
             ],
-            |row| row.get(0),
+            |row| {
+                Ok(AiSession {
+                    connection: row.get::<_, Id>(0)?.0,
+                    number: row.get(1)?,
+                })
+            },
         )?;
-        Ok(id)
+        ask_before_automatic(&tx, session.connection)?;
+        tx.commit()?;
+        Ok(session)
     }
 
     /// All that there ever were, the oldest first. One that is damaged is left out, so it is never asked.
@@ -395,37 +466,80 @@ impl Store {
         Ok(collect_readable(all)?.0)
     }
 
-    /// One that is disconnected also forgets its models.
-    pub fn set_ai_state(&self, id: Uuid, state: ConnectionState) -> Result<(), StoreError> {
+    /// Only `connect_ai` ends this. The models are forgotten, and nothing works by itself any more.
+    pub fn disconnect_ai(&self, id: Uuid) -> Result<(), StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         change_one(
             &tx,
-            "UPDATE ai_connection SET state = ?2 WHERE id = ?1",
-            params![Id(id), state],
+            "UPDATE ai_connection SET state = ?2, models_at = NULL WHERE id = ?1",
+            params![Id(id), ConnectionState::Disconnected],
         )?;
-        if state == ConnectionState::Disconnected {
-            forget_models(&tx, id)?;
-        }
+        tx.execute("DELETE FROM ai_model WHERE connection_id = ?1", [Id(id)])?;
+        ask_before_automatic(&tx, id)?;
         tx.commit()?;
         Ok(())
     }
 
-    /// Lets a connection wait, for a day at most. `None` ends the wait, and the next one is short again.
+    /// News about a connection. Tells whether it still fits: not after disconnecting or connecting again.
+    /// `NotAllowed` for `Disconnected`, which is `disconnect_ai`.
+    pub fn set_ai_state(
+        &self,
+        session: AiSession,
+        state: ConnectionState,
+    ) -> Result<bool, StoreError> {
+        if state == ConnectionState::Disconnected {
+            return Err(StoreError::NotAllowed);
+        }
+        self.if_current(session, |tx| {
+            tx.execute(
+                "UPDATE ai_connection SET state = ?2 WHERE id = ?1",
+                params![Id(session.connection), state],
+            )?;
+            Ok(true)
+        })
+    }
+
+    /// Lets a connection wait, for a day at most. `None` ends the wait, and the next one is short again. Tells
+    /// whether the news still fits, as `set_ai_state`.
     pub fn set_ai_pause(
         &self,
-        id: Uuid,
+        session: AiSession,
         pause: Option<Pause>,
         now: Timestamp,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         let until = pause.map(|pause| Time(pause.until.min(moved(now, MAX_PAUSE))));
-        change_one(
-            &self.conn(),
-            "UPDATE ai_connection SET
-                 paused_until = ?2, paused_why = ?3, failures = iif(?2 IS NULL, 0, failures + 1)
-             WHERE id = ?1",
-            params![Id(id), until, pause.map(|pause| pause.why)],
-        )
+        self.if_current(session, |tx| {
+            tx.execute(
+                "UPDATE ai_connection SET
+                     paused_until = ?2, paused_why = ?3, failures = iif(?2 IS NULL, 0, failures + 1)
+                 WHERE id = ?1",
+                params![Id(session.connection), until, pause.map(|pause| pause.why)],
+            )?;
+            Ok(true)
+        })
+    }
+
+    /// Does this in one transaction if the session is still that of its connection. `act` tells whether the rest fits.
+    fn if_current(
+        &self,
+        session: AiSession,
+        act: impl FnOnce(&Transaction) -> rusqlite::Result<bool>,
+    ) -> Result<bool, StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = tx
+            .prepare_cached("SELECT * FROM ai_connection WHERE id = ?1")?
+            .query_row([Id(session.connection)], |row| {
+                connection(row, Timestamp::MIN)
+            })
+            .optional();
+        let is_current = readable(now)?.flatten().is_some_and(|now| {
+            now.number == session.number && now.state != ConnectionState::Disconnected
+        });
+        let fits = is_current && act(&tx)?;
+        tx.commit()?;
+        Ok(fits)
     }
 
     pub fn set_ai_token_limit(&self, id: Uuid, limit: Option<u64>) -> Result<(), StoreError> {
@@ -437,47 +551,42 @@ impl Store {
         )
     }
 
-    /// Replaces the list of models. One that left it stays known while a job has it as its choice. `NotAllowed` when
-    /// it is too long or has a name that is no plain text.
+    /// Replaces the list of models. One that left it stays known while a job has it as its choice. Tells
+    /// whether the news still fits, as `set_ai_state`. `NotAllowed` when it is too long or has a name that is no plain
+    /// text, also one that is only shown.
     pub fn set_ai_models(
         &self,
-        id: Uuid,
+        session: AiSession,
         models: &[Model],
         now: Timestamp,
-    ) -> Result<(), StoreError> {
-        if models.len() > MAX_MODELS || !models.iter().all(|one| is_name(&one.id)) {
+    ) -> Result<bool, StoreError> {
+        let is_good = |one: &Model| is_name(&one.id) && is_name(&one.name);
+        if models.len() > MAX_MODELS || !models.iter().all(is_good) {
             return Err(StoreError::NotAllowed);
         }
-        let mut conn = self.conn();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        change_one(
-            &tx,
-            "UPDATE ai_connection SET models_at = ?2 WHERE id = ?1",
-            params![Id(id), Time(now)],
-        )?;
-        tx.execute(
-            "UPDATE ai_model SET position = NULL WHERE connection_id = ?1",
-            [Id(id)],
-        )?;
-        let mut insert = tx.prepare_cached(
-            // The provider can name one twice. Then the first counts.
-            "INSERT INTO ai_model (connection_id, model, position, about) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (connection_id, model) DO UPDATE SET
-                 position = excluded.position, about = excluded.about
-             WHERE position IS NULL",
-        )?;
-        for (position, one) in models.iter().enumerate() {
-            insert.execute(params![
-                Id(id),
-                one.id,
-                position as i64,
-                Json(About::of(one))
-            ])?;
-        }
-        drop(insert);
-        forget_unused_models(&tx)?;
-        tx.commit()?;
-        Ok(())
+        let id = Id(session.connection);
+        self.if_current(session, |tx| {
+            tx.execute(
+                "UPDATE ai_connection SET models_at = ?2 WHERE id = ?1",
+                params![id, Time(now)],
+            )?;
+            tx.execute(
+                "UPDATE ai_model SET position = NULL WHERE connection_id = ?1",
+                [id],
+            )?;
+            let mut insert = tx.prepare_cached(
+                // The provider can name one twice. Then the first counts.
+                "INSERT INTO ai_model (connection_id, model, position, about) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (connection_id, model) DO UPDATE SET
+                     position = excluded.position, about = excluded.about
+                 WHERE position IS NULL",
+            )?;
+            for (position, one) in models.iter().enumerate() {
+                insert.execute(params![id, one.id, position as i64, Json(About::of(one))])?;
+            }
+            forget_unused_models(tx)?;
+            Ok(true)
+        })
     }
 
     /// The last list, in the order of the provider.
@@ -562,12 +671,27 @@ impl Store {
         )
     }
 
-    pub fn set_ai_choice_state(&self, job: JobKind, state: ChoiceState) -> Result<(), StoreError> {
-        change_one(
-            &self.conn(),
-            "UPDATE ai_choice SET state = ?2 WHERE job = ?1",
-            params![job, state],
-        )
+    /// News about who does a job. Tells whether it still fits: not when the user chose another connection or model, or
+    /// connected again.
+    pub fn set_ai_choice_state(
+        &self,
+        job: JobKind,
+        session: AiSession,
+        model: &ModelChoice,
+        state: ChoiceState,
+    ) -> Result<bool, StoreError> {
+        let model = match model {
+            ModelChoice::Auto => None,
+            ModelChoice::Named(name) => Some(name),
+        };
+        self.if_current(session, |tx| {
+            let changed = tx.execute(
+                "UPDATE ai_choice SET state = ?4
+                 WHERE job = ?1 AND connection_id = ?2 AND model IS ?3",
+                params![job, Id(session.connection), model, state],
+            )?;
+            Ok(changed > 0)
+        })
     }
 
     /// A damaged one allows nothing.
@@ -594,17 +718,25 @@ impl Store {
         Ok(())
     }
 
-    /// Whether the user lets the articles of a private feed, or of one at home, go to an AI outside this computer.
-    /// Any other feed needs no permission, and for it this says `false`.
-    pub fn is_ai_allowed(&self, feed: Uuid) -> Result<bool, StoreError> {
+    /// Whether the articles of a feed may go to an AI outside this computer. A feed that is private, at home, or only
+    /// could be private needs the permission of the user. One that the user marked as not private does not.
+    pub fn ai_permission(&self, feed: Uuid) -> Result<AiPermission, StoreError> {
         let conn = self.conn();
-        let allowed = conn
-            .prepare_cached(
-                "SELECT ai_allowed = 1 FROM subscription WHERE feed_id = ?1 AND deleted_at IS NULL",
-            )?
-            .query_row([Id(feed)], |row| row.get(0))
+        let hosts = allowed_hosts(&conn)?;
+        let permission = conn
+            .prepare_cached(ASKED_FEED)?
+            .query_row([Id(feed)], |row| {
+                Ok(
+                    match (row.get("allowed")?, needs_permission(row, &hosts)?) {
+                        (_, false) => AiPermission::NotNeeded,
+                        (true, true) => AiPermission::Given,
+                        (false, true) => AiPermission::Missing,
+                    },
+                )
+            })
             .optional();
-        Ok(readable(allowed)?.flatten().unwrap_or(false))
+        let permission = readable(permission)?.flatten();
+        Ok(permission.unwrap_or(AiPermission::Missing))
     }
 
     /// `NotAllowed` for a feed that does not need it: it could become private later, and would then be allowed
@@ -615,15 +747,7 @@ impl Store {
         if allowed {
             let hosts = allowed_hosts(&tx)?;
             let needs_it = tx
-                .query_row(
-                    "SELECT url, private FROM feed JOIN subscription ON feed_id = feed.id
-                     WHERE feed.id = ?1 AND deleted_at IS NULL",
-                    [Id(feed)],
-                    |row| {
-                        let Link(url) = row.get("url")?;
-                        Ok(is_private(row, &url)? || is_at_home(&url, &hosts))
-                    },
-                )
+                .query_row(ASKED_FEED, [Id(feed)], |row| needs_permission(row, &hosts))
                 .optional()?;
             if !needs_it.ok_or(StoreError::NotFound)? {
                 return Err(StoreError::NotAllowed);
@@ -634,6 +758,23 @@ impl Store {
             "UPDATE subscription SET ai_allowed = ?2 WHERE feed_id = ?1 AND deleted_at IS NULL",
             params![Id(feed), allowed],
         )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// What is known about a question, before anything is reserved for it.
+    pub fn find_ai_result(&self, results: &dyn Results, key: &Key) -> Result<Found, StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        Ok(results.find(&tx, key)?)
+    }
+
+    /// There will be no answer to a question: it was never sent, such as one that is too long for the model, or it
+    /// turned out later.
+    pub fn end_ai_question(&self, results: &dyn Results, key: &Key) -> Result<(), StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        results.end(&tx, key)?;
         tx.commit()?;
         Ok(())
     }
@@ -683,7 +824,6 @@ impl Store {
                 Reserved::Yes(Reservation {
                     row,
                     counts_dollars,
-                    is_public: connection.reach == Reach::Public,
                 })
             }
         };
@@ -693,7 +833,7 @@ impl Store {
     }
 
     /// An answer came. What it used takes the place of what was reserved, which stays as far as the provider does not
-    /// tell. It counts for the day on which it was sent.
+    /// tell. It counts for the day on which it was sent, and for `MOST_TIMES` what was reserved at most.
     pub fn settle_ai(
         &self,
         reservation: Reservation,
@@ -709,8 +849,9 @@ impl Store {
             let cost = used.cost.filter(|_| reservation.counts_dollars);
             tx.prepare_cached(
                 "UPDATE ai_usage SET
-                     input = ?2, cached = ?3, written = ?4, output = ?5, cost = ifnull(?6, cost),
-                     is_settled = 1
+                     input = min(?2, ?7 * input), cached = min(?3, ?7 * input),
+                     written = min(?4, ?7 * input), output = min(?5, ?7 * output),
+                     cost = iif(cost IS NULL, ?6, min(ifnull(?6, cost), max(?7 * cost, ?8)))
                  WHERE id = ?1",
             )?
             .execute(params![
@@ -720,29 +861,35 @@ impl Store {
                 amount(used.written),
                 amount(used.output),
                 cost.map(amount),
+                MOST_TIMES,
+                ONE_CENT,
             ])?;
         }
         results.finish(&tx, key, Some(outcome))?;
         // First, or use from now that was moved to a day long ago would go too.
         correct_days(&tx, at)?;
-        forget_old(&tx, at.today, reservation.is_public)?;
+        forget_old(&tx, at.today)?;
         tx.commit()?;
         Ok(())
     }
 
     /// The request surely used nothing, so it does not count. When nobody knows that, the reservation is dropped
-    /// instead.
+    /// instead. `is_final` when there will be no answer, because the provider refuses this question.
     pub fn give_back_ai(
         &self,
         reservation: Reservation,
         results: &dyn Results,
         key: &Key,
+        is_final: bool,
     ) -> Result<(), StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.prepare_cached("DELETE FROM ai_usage WHERE id = ?1")?
             .execute([reservation.row])?;
         results.finish(&tx, key, None)?;
+        if is_final {
+            results.end(&tx, key)?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -757,21 +904,28 @@ impl Store {
             // Each day alone, in the order of the index, so that hardly anything is sorted.
             let mut found = tx.prepare_cached(concat!(
                 "SELECT connection_id, job, sum(tokens), sum(cost),
-                     sum(iif(day = ?2, tokens, 0)), sum(iif(day = ?2, cost, 0))
+                     sum(iif(day = ?4, tokens, 0)), sum(iif(day = ?4, cost, 0))
                  FROM (
                      SELECT connection_id, job, day,
                          sum(",
                 tokens!(),
                 ") AS tokens, ifnull(sum(",
-                cost!(),
+                bounded!("cost"),
                 "), 0) AS cost
                      FROM ai_usage WHERE day BETWEEN ?1 AND ?2
                      GROUP BY day, connection_id, job
-                 )
+                     UNION ALL
+                     SELECT connection_id, NULL, day, ",
+                bounded!("tokens"),
+                ", ",
+                bounded!("cost"),
+                " FROM ",
+                deleted!(),
+                ")
                  GROUP BY connection_id, job",
             ))?;
-            let month = Day(today.first_of_month());
-            let found = found.query_map(params![month, Day(today), MOST as i64], |row| {
+            let (first, last) = month_of(today);
+            let found = found.query_map(params![first, last, MOST as i64, Day(today)], |row| {
                 Ok(JobUse {
                     connection: row.get::<_, Id>(0)?.0,
                     job: or_missing(row, 1)?,
@@ -808,6 +962,9 @@ fn room(
         return Ok(Err(NoRoom::NotConnected));
     };
     let most = request.most;
+    if connection.counts_dollars() && request.has_prices && most.cost.is_none() {
+        return Ok(Err(NoRoom::NoCost));
+    }
     if connection.token_limit.is_none() && connection.needs_tokens(most.cost) {
         return Ok(Err(NoRoom::NeedsLimit));
     }
@@ -826,36 +983,43 @@ fn room(
     if request.above_limit {
         return Ok(Ok(connection));
     }
-    let month = today.first_of_month();
+    let (first, last) = month_of(today);
     if connection.counts_dollars()
         && let Some(most) = most.cost
     {
         let used = tx
             .prepare_cached(concat!(
                 "SELECT ifnull(sum(",
-                cost!(),
-                "), 0) FROM ai_usage WHERE day BETWEEN ?1 AND ?2",
+                bounded!("cost"),
+                "), 0) + (SELECT ifnull(sum(",
+                bounded!("cost"),
+                "), 0) FROM ",
+                deleted!(),
+                ") FROM ai_usage WHERE day BETWEEN ?1 AND ?2",
             ))?
-            .query_row(params![Day(month), Day(today), MOST as i64], |row| {
-                sum(row, 0)
-            })?;
+            .query_row(params![first, last, MOST as i64], |row| sum(row, 0))?;
         if used.saturating_add(most) > budget(tx)?.month_limit {
             return Ok(Err(NoRoom::Dollars));
         }
     }
     if let Some(limit) = connection.token_limit {
-        let since = match connection.paid_by {
-            PaidBy::Plan => today,
-            PaidBy::Key | PaidBy::Nothing => month,
+        let (first, last) = match connection.paid_by {
+            PaidBy::Plan => (Day(today), Day(today)),
+            PaidBy::Key | PaidBy::Nothing => (first, last),
         };
         let used = tx
             .prepare_cached(concat!(
                 "SELECT ifnull(sum(",
                 tokens!(),
-                "), 0) FROM ai_usage WHERE day BETWEEN ?1 AND ?2 AND connection_id = ?4",
+                "), 0) + (SELECT ifnull(sum(",
+                bounded!("tokens"),
+                "), 0) FROM ",
+                deleted!(),
+                " AND connection_id = ?4)
+                 FROM ai_usage WHERE day BETWEEN ?1 AND ?2 AND connection_id = ?4",
             ))?
             .query_row(
-                params![Day(since), Day(today), MOST as i64, Id(connection.id)],
+                params![first, last, MOST as i64, Id(connection.id)],
                 |row| sum(row, 0),
             )?;
         let most = most.input.saturating_add(most.output);
@@ -870,20 +1034,29 @@ fn room(
 /// while the clock was right counts as before, also after the clock was behind. A row from later than today, because
 /// the clock was ahead then or is behind now, counts today, and ages from there.
 fn correct_days(tx: &Transaction, at: Moment) -> rusqlite::Result<()> {
-    tx.prepare_cached(
+    tx.prepare_cached(concat!(
         "UPDATE ai_usage SET day = min(own_day, ?2)
          WHERE day <> own_day AND time <= ?1 AND day <> min(own_day, ?2)
-             AND own_day GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'",
-    )?
+             AND own_day GLOB ",
+        day_pattern!(),
+    ))?
     .execute(params![Time(at.now), Day(at.today)])?;
     // One that is no day at all also counts today.
-    tx.prepare_cached(
+    tx.prepare_cached(concat!(
         "UPDATE ai_usage SET day = ?1
          WHERE day > ?1
-             OR (day < ?2 AND day NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]')",
-    )?
+             OR (day < ?2 AND day NOT GLOB ",
+        day_pattern!(),
+        ")",
+    ))?
     .execute(params![Day(at.today), Day(oldest_kept(at.today))])?;
     Ok(())
+}
+
+/// The first and the last day. A sum of deleted rows can be of a later day than today, when the clock was right and is
+/// behind now. It is of this month, so it counts.
+fn month_of(today: Date) -> (Day, Day) {
+    (Day(today.first_of_month()), Day(today.last_of_month()))
 }
 
 /// The first day of the month before.
@@ -891,17 +1064,26 @@ fn oldest_kept(today: Date) -> Date {
     today.first_of_month().saturating_sub(1.month())
 }
 
-/// Deletes use that no limit needs any more. Only after an answer, because a clock that is far ahead gets none: the
-/// certificate of the provider would be out of date. An answer from an own server without `https` proves nothing about the
-/// clock, so then only the use of such servers goes, which has no limit.
-fn forget_old(tx: &Transaction, today: Date, is_public: bool) -> rusqlite::Result<()> {
-    tx.prepare_cached(
-        "DELETE FROM ai_usage
-         WHERE day < ?1 AND (
-             ?2 OR connection_id IN (SELECT id FROM ai_connection WHERE reach <> 'public')
-         )",
-    )?
-    .execute(params![Day(oldest_kept(today)), is_public])?;
+/// Deletes the use of months ago, and keeps only its sum for each day. The clock can be ahead, and then those days count
+/// again when it is right. It comes after an answer, so not at the start of the app.
+fn forget_old(tx: &Transaction, today: Date) -> rusqlite::Result<()> {
+    let last = oldest_kept(today).yesterday().unwrap_or(Date::ZERO);
+    let (first, last) = (Day(Date::ZERO), Day(last));
+    tx.prepare_cached(concat!(
+        "INSERT INTO ai_day (day, connection_id, tokens, cost)
+         SELECT day, connection_id, min(?3, sum(",
+        tokens!(),
+        ")), min(?3, ifnull(sum(",
+        bounded!("cost"),
+        "), 0))
+         FROM ai_usage WHERE day BETWEEN ?1 AND ?2 GROUP BY day, connection_id
+         ON CONFLICT (day, connection_id) DO UPDATE SET
+             tokens = min(?3, iif(tokens < 0, ?3, tokens + excluded.tokens)),
+             cost = min(?3, iif(cost < 0, ?3, cost + excluded.cost))",
+    ))?
+    .execute(params![first, last, MOST as i64])?;
+    tx.prepare_cached("DELETE FROM ai_usage WHERE day BETWEEN ?1 AND ?2")?
+        .execute([first, last])?;
     Ok(())
 }
 
@@ -928,16 +1110,29 @@ pub(super) fn move_share(tx: &Transaction, feed: Uuid, other: Uuid) -> rusqlite:
     Ok(())
 }
 
-fn forget_models(tx: &Transaction, connection: Uuid) -> rusqlite::Result<()> {
+/// Automatic work, and that of the ChatGPT plan, was allowed for the account that was connected then.
+fn ask_before_automatic(tx: &Transaction, connection: Uuid) -> rusqlite::Result<()> {
     tx.execute(
-        "DELETE FROM ai_model WHERE connection_id = ?1",
+        "UPDATE ai_choice SET automatic = 0 WHERE connection_id = ?1",
         [Id(connection)],
     )?;
     tx.execute(
-        "UPDATE ai_connection SET models_at = NULL WHERE id = ?1",
-        [Id(connection)],
+        "UPDATE ai_budget SET plan_in_background = 0
+         WHERE EXISTS (SELECT 1 FROM ai_connection WHERE id = ?1 AND paid_by = ?2)",
+        params![Id(connection), PaidBy::Plan],
     )?;
     Ok(())
+}
+
+/// For `needs_permission`, and whether it was given.
+const ASKED_FEED: &str = "SELECT url, private, ai_allowed = 1 AS allowed
+    FROM feed JOIN subscription ON feed_id = feed.id WHERE feed.id = ?1 AND deleted_at IS NULL";
+
+/// What the user said about the feed decides. Until then its address does, and in doubt it is private.
+fn needs_permission(row: &Row, hosts: &HashSet<String>) -> rusqlite::Result<bool> {
+    let Link(url) = row.get("url")?;
+    let is_private = or_missing(row, "private")?.unwrap_or_else(|| may_be_private(&url));
+    Ok(is_private || is_at_home(&url, hosts))
 }
 
 /// Those that left their list and are nobody's choice any more.
@@ -960,6 +1155,7 @@ fn connection(row: &Row, now: Timestamp) -> rusqlite::Result<AiConnection> {
     let limit: Option<i64> = row.get("token_limit")?;
     Ok(AiConnection {
         id: row.get::<_, Id>("id")?.0,
+        number: row.get("session")?,
         provider: row.get("provider")?,
         address: row.get::<_, Link>("address")?.0,
         paid_by: row.get("paid_by")?,
@@ -1077,6 +1273,9 @@ mod tests {
         fn finish(&self, _: &Transaction, _: &Key, _: Option<&Outcome>) -> rusqlite::Result<()> {
             Ok(())
         }
+        fn end(&self, _: &Transaction, _: &Key) -> rusqlite::Result<()> {
+            Ok(())
+        }
     }
 
     /// The limits are about a tenth above what it took when they were set. See the same test of `home`.
@@ -1087,7 +1286,8 @@ mod tests {
         let address = "https://api.openai.com/v1".parse().unwrap();
         let ai = store
             .connect_ai(Provider::OpenAi, &address, PaidBy::Key, Reach::Public)
-            .unwrap();
+            .unwrap()
+            .connection;
         let feed = store
             .add_feed(&"https://a.example/".parse().unwrap(), "A", None)
             .unwrap();
@@ -1097,11 +1297,11 @@ mod tests {
                 .execute(
                     "WITH RECURSIVE n (n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM n WHERE n < 49999)
                      INSERT INTO ai_usage (day, time, own_day, connection_id, job, model,
-                         input, cached, written, output, cost, is_settled, feed_id)
+                         input, cached, written, output, cost, feed_id)
                      SELECT printf('%s-%02d', ?2, 1 + n % 28),
                          printf('%s-%02dT00:00:00.000000000Z', ?2, 1 + n % 28),
                          printf('%s-%02d', ?2, 1 + n % 28), ?1, 'labels', 'a-model',
-                         4000, 3000, 0, 100, 10000, 1, iif(?2 = '2026-12' AND n % 28 = 27, ?3, NULL)
+                         4000, 3000, 0, 100, 10000, iif(?2 = '2026-12' AND n % 28 = 27, ?3, NULL)
                      FROM n",
                     params![Id(ai), month, Id(feed)],
                 )
@@ -1109,6 +1309,11 @@ mod tests {
         };
         fill("2026-11");
         fill("2026-12");
+        // Five years of sums.
+        let days = "WITH RECURSIVE n (n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM n WHERE n < 1824)
+            INSERT INTO ai_day (day, connection_id, tokens, cost)
+            SELECT date('2020-01-01', n || ' days'), ?1, 1, 1 FROM n";
+        store.conn().execute(days, [Id(ai)]).unwrap();
         store
             .conn()
             .progress_handler(
@@ -1144,6 +1349,7 @@ mod tests {
                 written: 0,
                 output: 0,
             },
+            has_prices: true,
             above_limit: false,
         };
         let key = Key([0; 32]);
@@ -1161,8 +1367,13 @@ mod tests {
                 .settle_ai(one, None, &Nowhere, &key, &Outcome::Cut, at)
                 .unwrap();
         });
+        store.set_ai_token_limit(ai, Some(MOST)).unwrap();
+        measure("reserve with two limits", 1_250_000, &mut || {
+            let result = store.reserve_ai(&request, &Nowhere, &key, at);
+            assert!(matches!(result.unwrap(), Reserved::Yes(_)));
+        });
         measure("use", 1_400_000, &mut || {
-            assert_eq!(store.ai_use(at).unwrap()[0].month.cost, 500_000_001);
+            assert_eq!(store.ai_use(at).unwrap()[0].month.cost, 500_000_002);
         });
     }
 }

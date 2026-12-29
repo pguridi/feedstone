@@ -26,6 +26,22 @@ pub use folder::TestFolder;
 
 pub const STORY: &str = "https://news.example/story";
 
+/// Numbers that look random and are the same each time.
+pub struct Dice(pub u64);
+
+impl Dice {
+    pub fn below(&mut self, end: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 16) % end
+    }
+
+    pub fn one_in(&mut self, n: u64) -> bool {
+        self.below(n) == 0
+    }
+}
+
 /// A server that answers so to every request.
 pub async fn serving(answer: impl Respond + 'static) -> MockServer {
     let server = MockServer::start().await;
@@ -250,6 +266,7 @@ pub fn days_ago(days: i64) -> Timestamp {
 macro_rules! take_back_ai {
     () => {
         "
+    DROP TABLE ai_day;
     DROP TABLE ai_usage;
     DROP TABLE ai_choice;
     DROP TABLE ai_model;

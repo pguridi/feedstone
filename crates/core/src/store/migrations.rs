@@ -148,6 +148,7 @@ mod tests {
     use super::super::{FeedTopic, Id, Store};
     use super::*;
     use crate::home::Reason;
+    use crate::store::ai::AiPermission;
     use crate::test_folder::TestFolder;
 
     const ADDS_COLUMN: &str = "ALTER TABLE feed ADD COLUMN extra TEXT NOT NULL DEFAULT 'new';";
@@ -608,10 +609,10 @@ mod tests {
             .flat_map(|begun| sql.match_indices(begun))
             .map(|(start, begun)| [&sql[..start], begun].concat())
             .collect();
-        assert_eq!(ends.len(), 11);
+        assert_eq!(ends.len(), 12);
         changes_nothing_at(&old, place, ends);
         let store = Store::open(&old.path).unwrap();
-        assert!(!store.is_ai_allowed(old.feed).unwrap());
+        assert_ne!(store.ai_permission(old.feed).unwrap(), AiPermission::Given);
         assert!(
             store
                 .ai_connections(jiff::Timestamp::now())

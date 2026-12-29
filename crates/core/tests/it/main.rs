@@ -24,6 +24,7 @@ mod metadata;
 mod opml;
 mod pages;
 mod pipeline;
+mod private;
 mod proxy;
 mod refresh;
 mod replace;
