@@ -27,6 +27,12 @@ export type DeckOptions = {
 /** In milliseconds: how often the second is kept while it plays. */
 const SAVE_EVERY = 10_000;
 
+/** In seconds: the element is where a jump goes when it is not further away than this. */
+const NEAR = 2;
+
+/** In milliseconds: how long it may be elsewhere after a jump before that is taken as the place. */
+const PATIENCE = 3_000;
+
 /**
  * One `<audio>` or `<video>` with what it plays. Rust reads for one source at a time, so a deck can be
  * replaced by another one: it then keeps its file and its second, and loads anew when it is wanted again.
@@ -43,8 +49,13 @@ export function createDeck(element: HTMLMediaElement, { api, onChange, onStart, 
   let stage: "empty" | "asked" | "opening" | "ready" | "replaced" = "empty";
   /** The newest wish. An answer to an older one starts nothing. */
   let wish = 0;
-  /** Where it is, or where it will start. */
+  /** Where it is, or where it will be after a jump. */
   let second = 0;
+  /**
+   * The jump to `second`, until the element is there. A player can lose one without a word, for example
+   * while nothing is seekable, and then says 0: see also https://bugs.webkit.org/show_bug.cgi?id=201216.
+   */
+  let jump: { isRepeated: boolean; elsewhereSince: number | null } | null = null;
   let length: number | null = null;
   let savedAt = 0;
   /** Whether a file that changed is loaded again without asking: once for each press of Play. */
@@ -63,14 +74,42 @@ export function createDeck(element: HTMLMediaElement, { api, onChange, onStart, 
     onSave?.(second, length);
   }
 
+  function goTo(to: number, isRepeated = false) {
+    second = to;
+    jump = { isRepeated, elsewhereSince: null };
+    element.currentTime = to;
+  }
+  const isNear = () => Math.abs(element.currentTime - second) <= NEAR;
+  function canReach(to: number) {
+    const { seekable } = element;
+    for (let i = 0; i < seekable.length; i++) {
+      if (seekable.start(i) - NEAR <= to && to <= seekable.end(i) + NEAR) return true;
+    }
+    return false;
+  }
+  /** Whether the element says where the user is. Asks once more for a jump that ended elsewhere. */
+  function hasArrived() {
+    if (!jump) return true;
+    if (element.seeking) return false;
+    if (!isNear()) {
+      if (!jump.isRepeated && canReach(second)) {
+        goTo(second, true);
+        return false;
+      }
+      jump.elsewhereSince ??= Date.now();
+      if (Math.abs(Date.now() - jump.elsewhereSince) < PATIENCE) return false;
+    }
+    jump = null;
+    return true;
+  }
+
   function sound() {
     // Then nothing would tell that it plays.
     if (!element.paused) return set({ isOn: true });
     const mine = wish;
     // After the end it begins again.
     if (stage === "ready" && length !== null && second >= length) {
-      second = 0;
-      element.currentTime = 0;
+      goTo(0);
       tell();
     }
     set({ isOn: true, isWaiting: true, failure: null });
@@ -134,15 +173,21 @@ export function createDeck(element: HTMLMediaElement, { api, onChange, onStart, 
       savedAt = Date.now();
       // The file can be shorter now.
       if (second >= length - 1) second = 0;
-      if (second > 0) element.currentTime = second;
+      jump = null;
+      if (second > 0) goTo(second);
       tell();
     },
     timeupdate() {
-      if (stage !== "ready") return;
+      if (stage !== "ready" || !hasArrived()) return;
       second = element.currentTime;
       tell();
       // The clock can also be set back.
       if (!element.paused && Math.abs(Date.now() - savedAt) >= SAVE_EVERY) save();
+    },
+    seeking() {
+      // The controls of a video have jumped, and that counts more than ours. When the player cannot reach
+      // the place of ours, it is ours that goes elsewhere.
+      if (jump && element.seeking && !isNear() && canReach(second)) jump = null;
     },
     // The controls of a video, the system and headphones can also do these two.
     play() {
@@ -200,7 +245,7 @@ export function createDeck(element: HTMLMediaElement, { api, onChange, onStart, 
     seek(to: number) {
       if (!media) return;
       second = Math.max(0, length !== null && Number.isFinite(length) ? Math.min(to, length) : to);
-      if (stage === "ready") element.currentTime = second;
+      if (stage === "ready") goTo(second);
       tell();
       save();
     },
