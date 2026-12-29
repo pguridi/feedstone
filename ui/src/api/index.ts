@@ -2,7 +2,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { sampleApi } from "./sample";
 import { tauriApi } from "./tauri";
 import type {
-  ArticleView, Catalogue, DoneAll, ErrorCode, ExportReport, FeedInfo, Home, ImportReport, Interval, ListId, ListPage, LookEntry, Page,
+  ArticleView, CardPictures, Catalogue, DoneAll, ErrorCode, ExportReport, FeedInfo, Home, ImportReport, Interval, ListId, ListPage, LookEntry, Page,
   Podcast, Replaced, Replacement, SearchPage, Settings, TreeNode, Unread, UpdateInfo,
 } from "./types";
 
@@ -121,8 +121,24 @@ export interface Api {
    * anew. Any other number is refused, so the UI never makes one itself.
    */
   nextMediaLoad(): Promise<number>;
+  /**
+   * What cards show now, for `onPicturesChanged`. Left out is what is no card any more. Put an answer only
+   * into a card with the same `site`: with another one the list is loaded again anyway, and the icon of one
+   * site must never stand beside the name of another.
+   */
+  pictures(articleIds: string[]): Promise<CardPictures[]>;
   /** Each of these returns a function that stops listening. */
   onArticlesChanged(callback: () => void): () => void;
+  /**
+   * Icons or thumbnails arrived, or the user turned thumbnails off or on. However many arrive, it comes at
+   * most every 10 seconds, and for a hidden window once, when it is shown.
+   *
+   * Load no list for it: that would move articles, and Home would pick new ones for Priority. Ask
+   * `pictures` for the cards that are there. Cards that were asked for before this and come after it may
+   * lack the new ones, so ask for these too. `feeds()` and `openArticle(id, false)` have the new icons,
+   * and loading them moves nothing.
+   */
+  onPicturesChanged(callback: () => void): () => void;
   /** An update became ready, or is no longer offered. */
   onUpdateChanged(callback: () => void): () => void;
   /** The user chose "Check for updates" in the menu of the system. */

@@ -102,7 +102,7 @@ mod tests {
             Arc::new(Fetcher::new(HashSet::new())),
             Arc::new(|_| Ok(())),
             Arc::new(Nobody),
-            Box::new(move || {
+            Box::new(move |_| {
                 count.fetch_add(1, Ordering::SeqCst);
             }),
             std::time::Duration::ZERO,
