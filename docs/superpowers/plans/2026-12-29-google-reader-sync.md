@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: superpowers:subagent-driven-development (recommended) or superpowers:executing-plans.
 
-**Status:** waits for the owner's approval, after two reviews. Nothing is built. Sections 1, 3, 4, 5 and 7 are enough for a decision.
+**Status:** approved by the owner on 2026-12-29, with "yes" to all eight questions in section 7. That includes the text for `docs/security.md` in section 5, which goes in with Task 8. The plan for topics takes migration 016, so this one starts at 017.
 
 **Goal and architecture:** the same feeds, read and saved articles in feedstone and on a server with FreshRSS or Miniflux. feedstone goes on fetching every feed itself. The two sides meet by the rule in section 4.
 
