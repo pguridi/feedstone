@@ -37,7 +37,7 @@ The user can turn that setting on, so the plan must go on expecting it. The ID s
 
 Neither makes a second feed or changes the name or folder of the first. So only the list of feeds tells whether a feed is there. A failed try left its new folder behind, empty, on both.
 
-**5. Does our TLS library accept a certificate that the user trusts in macOS? By its documentation yes; not tried.** `reqwest` 0.13 uses `rustls-platform-verifier` 0.7.1 here, which asks `Security.framework` and names "keychain certificates" and "full (dis)trust decisions" for macOS. To try it, a certificate must be trusted in the Keychain, and macOS asks for that in a dialog. This is left for a person.
+**5. Does our TLS library accept a certificate that the user trusts in macOS? By its documentation yes; not tried.** `reqwest` 0.13 uses `rustls-platform-verifier` 0.7.1 here, which asks `Security.framework` and names "keychain certificates" and "full (dis)trust decisions" for macOS. To try it, a certificate must be trusted in the Keychain, and macOS asks for that in a dialog. This is left for a person: the steps are at the end.
 
 ## Differences that matter
 
@@ -125,3 +125,52 @@ A server answers only after it has loaded the new feed. Both compress their answ
 ## Not tried
 
 A certificate that the user trusts, a token after days, FreshRSS with another database or behind a login of the web server, and when FreshRSS cleans up.
+
+## By hand: a certificate that you trust in the Keychain
+
+For the owner. It answers the fifth point above. On 2026-12-29 steps 1 to 3 were tried: a certificate that nobody trusts is refused. **Steps 4 to 6 were not tried**, because macOS asks for your password there. **Do step 6 right after step 5, whatever came out.** Until then this Mac trusts the certificate for `localhost`.
+
+1. In the folder of the project, build the small program: `cargo build -p feedstone-core --example certificate`.
+2. Make a private folder and in it a certificate for this Mac only. It ends after 2 days and cannot sign others. Use the `openssl` of macOS by its full path:
+
+   ```sh
+   mkdir -m 700 ~/feedstone-trial && cd ~/feedstone-trial || exit
+   /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 2 -keyout key.pem -out cert.pem \
+     -subj "/CN=feedstone trial" -addext "subjectAltName=DNS:localhost" \
+     -addext "extendedKeyUsage=serverAuth" -addext "basicConstraints=critical,CA:FALSE"
+   /usr/bin/openssl x509 -in cert.pem -noout -text | grep CA:
+   ```
+
+   If the window closes at the first line, the folder is there from an earlier try: do steps 6 and 7 for that one first, then begin again. Without `|| exit` the key would land in whatever folder the window is in.
+
+   The last line must print `CA:FALSE`, and nothing with `CA:TRUE`. Save this beside it as `serve.py`, and leave `/usr/bin/python3 serve.py` running in that folder:
+
+   ```python
+   import http.server, ssl
+   server = http.server.HTTPServer(("127.0.0.1", 8443), http.server.BaseHTTPRequestHandler)
+   tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+   tls.load_cert_chain("cert.pem", "key.pem")
+   server.socket = tls.wrap_socket(server.socket, server_side=True)
+   server.serve_forever()
+   ```
+
+3. In a second window, in the folder of the project: `target/debug/examples/certificate https://localhost:8443`. It must say `NOT REACHED`, and the first window must show no request.
+4. Trust the certificate, and confirm the dialog: `security add-trusted-cert -r trustRoot -p ssl -k ~/Library/Keychains/login.keychain-db ~/feedstone-trial/cert.pem`.
+5. Do step 3 again and note what it says. `ACCEPTED`, with a `POST` in the first window, means that a certificate of your own works. `NOT REACHED` means that it does not, and then the text for Settings has to say so.
+6. Take the trust away and confirm the dialog, then remove the certificate:
+
+   ```sh
+   security remove-trusted-cert ~/feedstone-trial/cert.pem
+   security delete-certificate -c "feedstone trial" ~/Library/Keychains/login.keychain-db
+   ```
+
+   Three things show that it is gone: step 3 says `NOT REACHED` again, `security dump-trust-settings` does not name `feedstone trial`, and `security find-certificate -c "feedstone trial"` finds nothing.
+
+   If `delete-certificate` refuses because two certificates have that name, or `cert.pem` of an earlier try is gone, list them and delete each by its SHA-1 hash, together with its trust (`-t`). Then do the three checks:
+
+   ```sh
+   security find-certificate -a -Z -c "feedstone trial" ~/Library/Keychains/login.keychain-db | grep SHA-1
+   security delete-certificate -t -Z <the hash> ~/Library/Keychains/login.keychain-db
+   ```
+
+7. End the server with Ctrl-C, and delete the folder with the key: `rm -r ~/feedstone-trial`.

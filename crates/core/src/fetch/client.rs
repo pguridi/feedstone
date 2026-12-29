@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::error::Error;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -26,7 +26,7 @@ use super::{
 
 const USER_AGENT: &str = "feedstone/0.1";
 /// For the whole fetch: every redirect, a wait before the body, and reading it.
-const TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REDIRECTS: usize = 5;
 /// Nearly all pages name their picture in the first 20 KB, and one of 13 at 285 KB.
 const MAX_HEAD: usize = 512 * 1024;
@@ -94,7 +94,10 @@ impl Clients {
     fn new(client: impl Fn() -> ClientBuilder) -> Clients {
         let build = |client: ClientBuilder| client.build().expect("TLS is available");
         Clients {
-            public: build(client().dns_resolver(PublicOnly)),
+            public: build(client().dns_resolver(Only {
+                is_allowed: is_public,
+                names: SystemNames,
+            })),
             unrestricted: build(client()),
         }
     }
@@ -308,16 +311,10 @@ impl Fetcher {
             }
             let response = answer.map_err(fetch_error)?;
             let status = response.status().as_u16();
-            if !matches!(status, 301 | 302 | 303 | 307 | 308) {
+            if !is_redirect(status) {
                 return Ok((url, response));
             }
-            // Accents may arrive unescaped, which `HeaderValue::to_str` would refuse.
-            url = response
-                .headers()
-                .get(LOCATION)
-                .and_then(|location| std::str::from_utf8(location.as_bytes()).ok())
-                .and_then(|location| url.join(location).ok())
-                .ok_or(FetchError::Status(status))?;
+            url = redirect_target(&url, &response).ok_or(FetchError::Status(status))?;
         }
         Err(FetchError::TooManyRedirects)
     }
@@ -339,7 +336,7 @@ impl Fetcher {
             return Err(FetchError::BadScheme);
         }
         match url.host() {
-            // What a name leads to is checked by PublicOnly.
+            // What a name leads to is checked by `Only`.
             Some(host) if !is_private_ip(&host) => Ok(&clients.public),
             _ => Err(FetchError::BlockedAddress),
         }
@@ -372,8 +369,21 @@ impl Fetcher {
     }
 }
 
-/// The settings both clients share.
-fn client() -> ClientBuilder {
+/// Whether an answer with this status only says where to ask instead.
+pub(super) fn is_redirect(status: u16) -> bool {
+    matches!(status, 301 | 302 | 303 | 307 | 308)
+}
+
+/// Where a redirect leads from `url`.
+pub(super) fn redirect_target(url: &Url, response: &reqwest::Response) -> Option<Url> {
+    let location = response.headers().get(LOCATION)?;
+    // Accents may arrive unescaped, which `HeaderValue::to_str` would refuse.
+    url.join(std::str::from_utf8(location.as_bytes()).ok()?)
+        .ok()
+}
+
+/// The settings all clients share.
+pub(super) fn client() -> ClientBuilder {
     Client::builder()
         .user_agent(USER_AGENT)
         // Redirects are followed in `follow`, which checks each one.
@@ -390,31 +400,55 @@ fn is_dead(error: &reqwest::Error) -> bool {
     error.is_timeout() && !error.is_connect()
 }
 
-/// Resolves names to public addresses only. The client connects to exactly what this returns, so
+/// Lets names lead only to allowed addresses. The client connects to exactly what this returns, so
 /// a second DNS answer cannot replace the checked one.
-struct PublicOnly;
+pub(super) struct Only<Names> {
+    pub is_allowed: fn(IpAddr) -> bool,
+    pub names: Names,
+}
 
-impl Resolve for PublicOnly {
+impl<Names: Resolve> Resolve for Only<Names> {
     fn resolve(&self, name: Name) -> Resolving {
+        let is_allowed = self.is_allowed;
+        let found = self.names.resolve(name);
         Box::pin(async move {
-            let addresses = tokio::net::lookup_host((name.as_str(), 0)).await?;
-            Ok(Box::new(only_public(addresses)?.into_iter()) as Addrs)
+            let addresses = only(is_allowed, found.await?)?;
+            Ok(Box::new(addresses.into_iter()) as Addrs)
         })
     }
 }
 
-/// Drops the addresses that are not public, and refuses an answer that has no others.
-fn only_public(addresses: impl Iterator<Item = SocketAddr>) -> Result<Vec<SocketAddr>, FetchError> {
-    let (public, blocked): (Vec<_>, Vec<_>) =
-        addresses.partition(|address| is_public(address.ip()));
-    if public.is_empty() && !blocked.is_empty() {
-        return Err(FetchError::BlockedAddress);
+/// Asks the system where a name leads.
+pub(super) struct SystemNames;
+
+impl Resolve for SystemNames {
+    fn resolve(&self, name: Name) -> Resolving {
+        Box::pin(async move {
+            let addresses = tokio::net::lookup_host((name.as_str(), 0)).await?;
+            Ok(Box::new(addresses.collect::<Vec<_>>().into_iter()) as Addrs)
+        })
     }
-    Ok(public)
 }
 
-/// Turns a client error into ours, finding the refusal of `PublicOnly` inside it.
-fn fetch_error(error: reqwest::Error) -> FetchError {
+fn only_public(addresses: impl Iterator<Item = SocketAddr>) -> Result<Vec<SocketAddr>, FetchError> {
+    only(is_public, addresses)
+}
+
+/// Drops the addresses that are not allowed, and refuses an answer that has no others.
+fn only(
+    is_allowed: fn(IpAddr) -> bool,
+    addresses: impl Iterator<Item = SocketAddr>,
+) -> Result<Vec<SocketAddr>, FetchError> {
+    let (allowed, blocked): (Vec<_>, Vec<_>) =
+        addresses.partition(|address| is_allowed(address.ip()));
+    if allowed.is_empty() && !blocked.is_empty() {
+        return Err(FetchError::BlockedAddress);
+    }
+    Ok(allowed)
+}
+
+/// Turns a client error into ours, finding the refusal of `Only` inside it.
+pub(super) fn fetch_error(error: reqwest::Error) -> FetchError {
     let mut cause: Option<&(dyn Error + 'static)> = Some(&error);
     while let Some(current) = cause {
         if let Some(ours) = current.downcast_ref::<FetchError>() {
@@ -453,7 +487,7 @@ fn head_end(body: &[u8], from: usize) -> Option<usize> {
     Some(from + start + length)
 }
 
-async fn read(
+pub(super) async fn read(
     mut final_url: Url,
     mut response: reqwest::Response,
     req: &Request,
