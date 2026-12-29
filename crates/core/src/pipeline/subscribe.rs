@@ -14,7 +14,7 @@ use super::{Asker, Pace, PipelineError, blocking, fetcher_for, successful};
 use crate::fetch::{FetchError, Fetcher, Response};
 use crate::sources::discover::{Found, find_feeds};
 use crate::sources::{FeedSource, ParsedFeed, Resolution, Source, Sources, is_closed_page};
-use crate::store::{FetchState, Store, StoreError, own_title};
+use crate::store::{Store, StoreError, own_title};
 
 /// How many of the feeds that a page names are tried.
 pub(super) const MAX_CANDIDATES: usize = 5;
@@ -140,14 +140,8 @@ impl<'a> Subscriber<'a> {
                 // To follow it again is how the user says that a stopped feed works. It is asked as a new
                 // one, whatever a refresh does, and after a pause that its server asked for.
                 if is_paused {
-                    let fresh = |state: FetchState| {
-                        state.stopped_at?;
-                        Some(FetchState {
-                            paused_until: state.paused_until,
-                            ..FetchState::default()
-                        })
-                    };
-                    s.change_fetch(feed, fresh)
+                    // What it names is not known before the answer.
+                    s.follow_again(feed, None)
                         .map_err(|error| failed(error.into()))?;
                 }
                 if is_paused || held.is_err() && state.stopped_at.is_none() {
@@ -181,6 +175,8 @@ impl<'a> Subscriber<'a> {
         let s = self.asker.store;
         let answered = &response.final_url;
         if let Some(feed) = present {
+            // Before its articles may go to another feed, which has not stopped.
+            s.follow_again(feed, parsed.site.as_ref())?;
             s.settle_address(feed, answered)?;
         }
         // The other spelling may be a feed that is there, or was.

@@ -746,3 +746,52 @@ fn the_new_owner_goes_with_the_last_of_several_undos() {
         }
     }
 }
+
+/// The replacement forgets the old site together with the old owner.
+#[test]
+fn undo_gives_back_the_site_from_before_the_new_owner() {
+    let old = url("https://old.example/");
+    for was_there in [false, true] {
+        for stops_again in [false, true] {
+            for first in [0, 1] {
+                let of = format!("{was_there} {stops_again} {first}");
+                let t = TestStore::new();
+                let a = t.dead();
+                let b = t.new_feed("other");
+                t.stop(b, days_ago(1));
+                let new = t.store.add_feed(&new_link(), "New", Some(&old)).unwrap();
+                t.stop(new, days_ago(1));
+                if !was_there {
+                    t.store.remove_feed(new).unwrap();
+                }
+                let one = t.replace(a).unwrap();
+                let named = url("https://new.example/");
+                assert_eq!(t.info(new).site.as_ref(), Some(&named), "{of}");
+                if stops_again {
+                    t.stop(new, days_ago(0));
+                }
+                let mut done = vec![one, t.replace(b).unwrap()];
+                t.store.undo_one_of(&mut done, first).unwrap();
+                assert_eq!(t.info(new).site.as_ref(), Some(&named), "{of}");
+                t.store.undo_one_of(&mut done, 0).unwrap();
+                assert_eq!(t.site(new).as_deref(), Some(old.as_str()), "{of}");
+            }
+        }
+    }
+}
+
+/// The user added the same link again meanwhile, and it names another site now.
+#[test]
+fn undo_leaves_a_site_that_came_later() {
+    let site = |name: &str| url(&format!("https://{name}.example/"));
+    let t = TestStore::new();
+    let (dead, link) = (t.dead(), new_link());
+    let new = t.store.add_feed(&link, "New", Some(&site("old"))).unwrap();
+    t.stop(new, days_ago(1));
+    let replaced = t.replace(dead).unwrap();
+    let later = site("later");
+    t.store.add_feed(&link, "New", Some(&later)).unwrap();
+    t.store.undo_replacement(&replaced).unwrap();
+    assert_eq!(t.site(new).as_deref(), Some(later.as_str()));
+    assert_eq!(t.owner(new), None);
+}

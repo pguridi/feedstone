@@ -13,7 +13,7 @@ use super::feeds::{
     FetchState, add_feed, allow_host, fetch_state, forget_host, is_private, places, remove_places,
     restore_feed, set_fetch_state, set_private, start_subscription, title_of, unfollow,
 };
-use super::stopped::{new_owner, take_back_new_owner};
+use super::stopped::{OwnerAndSite, owner_and_site, take_back_new_owner};
 use super::{Id, Link, Store, StoreError, Time, or_missing, search};
 
 /// A feed that took the place of a stopped one, for `undo_replacement`.
@@ -49,9 +49,8 @@ struct MadePrivate {
 /// `stopped::has_new_owner`. All times are as they are stored.
 #[derive(Clone, Debug)]
 struct NotedOwner {
-    /// The one that was noted before.
-    before: Option<String>,
-    at: Option<String>,
+    before: OwnerAndSite,
+    after: OwnerAndSite,
     /// As in `Came`, also for a feed that the user followed already.
     added_at: Option<String>,
 }
@@ -111,14 +110,15 @@ impl Store {
             Some(new) if there.is_none() => removed(&tx, new)?,
             _ => None,
         };
-        let owner_before = known.map(|new| new_owner(&tx, new)).transpose()?.flatten();
+        let owner_before = known.map(|new| owner_and_site(&tx, new)).transpose()?;
+        let owner_before = owner_before.unwrap_or_default();
         let new = match there {
             Some(new) if fetch_state(&tx, new)?.waits_for_user() => {
                 return Err(StoreError::NotFound);
             }
             Some(new) => {
                 // It has answered, so it does not stand still any more.
-                start_subscription(&tx, new)?;
+                start_subscription(&tx, new, site)?;
                 new
             }
             None => {
@@ -135,11 +135,11 @@ impl Store {
         }
         unfollow(&tx, old, &now)?;
         let (added_at, at) = times(&tx, new)?;
-        let owner = new_owner(&tx, new)?;
+        let owner = owner_and_site(&tx, new)?;
         tx.commit()?;
-        let noted_owner = (owner != owner_before).then(|| NotedOwner {
+        let noted_owner = (owner.since != owner_before.since).then(|| NotedOwner {
             before: owner_before,
-            at: owner,
+            after: owner,
             added_at: added_at.clone(),
         });
         Ok(Replaced {
@@ -179,7 +179,7 @@ impl Store {
         }
         // Last, because it changes the state that was given back.
         if let Some(noted) = noted {
-            take_back_new_owner(&tx, new, noted.at.as_deref(), noted.before.as_deref())?;
+            take_back_new_owner(&tx, new, &noted.after, &noted.before)?;
         }
         restore_feed(&tx, replaced.old)?;
         tx.commit()?;
@@ -209,7 +209,9 @@ impl Store {
             heir.made_private = heir.made_private.take().or(undone.made_private);
             heir.came = heir.came.take().or(undone.came);
             match (&mut heir.noted_owner, undone.noted_owner) {
-                (Some(later), Some(one)) if later.before == one.at => later.before = one.before,
+                (Some(later), Some(one)) if later.before.since == one.after.since => {
+                    later.before = one.before
+                }
                 (Some(_), _) => {}
                 (none, one) => *none = one,
             }

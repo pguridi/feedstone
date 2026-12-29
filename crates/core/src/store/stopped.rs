@@ -9,6 +9,7 @@ use super::address::is_followed;
 use super::articles::title_key;
 use super::feeds::{
     Failing, FetchState, address, allowed_hosts, fetch_state, is_at_home, set_fetch_state,
+    shown_site,
 };
 use super::pictures::forget_icon;
 use super::{Id, Store, StoreError, Time, normalize_link};
@@ -153,11 +154,12 @@ impl Store {
         Ok(false)
     }
 
-    /// Notes that the user follows a feed that seems to be another one than before: see `has_new_owner`.
-    pub(crate) fn note_new_owner(&self, feed: Uuid) -> Result<(), StoreError> {
+    /// Notes that the user follows a feed that seems to be another one than before: see `has_new_owner`. `site`
+    /// is the one that it names now.
+    pub(crate) fn note_new_owner(&self, feed: Uuid, site: Option<&Url>) -> Result<(), StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        note_new_owner(&tx, feed)?;
+        note_new_owner(&tx, feed, site)?;
         tx.commit()?;
         Ok(())
     }
@@ -169,12 +171,19 @@ impl Store {
     }
 }
 
-/// `Store::note_new_owner` for code that has a transaction already.
-pub(super) fn note_new_owner(tx: &Transaction, feed: Uuid) -> rusqlite::Result<()> {
+/// `Store::note_new_owner` for code that has a transaction already. The old site goes also when there is no
+/// other, because it is that of the old owner, and so is its icon.
+pub(super) fn note_new_owner(
+    tx: &Transaction,
+    feed: Uuid,
+    site: Option<&Url>,
+) -> rusqlite::Result<()> {
     forget_icon(tx, feed)?;
     let now = Time(Timestamp::now());
-    tx.prepare_cached("UPDATE feed SET new_owner_at = ?2 WHERE id = ?1")?
-        .execute(params![Id(feed), now])?;
+    let own = address(tx, feed)?;
+    let site = site.zip(own).and_then(|(site, own)| shown_site(site, &own));
+    tx.prepare_cached("UPDATE feed SET new_owner_at = ?2, site = ?3 WHERE id = ?1")?
+        .execute(params![Id(feed), now, site.as_ref().map(Url::as_str)])?;
     tx.prepare_cached(
         "INSERT OR IGNORE INTO feed_owner (feed_id, since) SELECT id, ?2 FROM feed WHERE id = ?1",
     )?
@@ -182,30 +191,49 @@ pub(super) fn note_new_owner(tx: &Transaction, feed: Uuid) -> rusqlite::Result<(
     Ok(())
 }
 
-/// When the address of a feed may have got another owner, as it is stored.
-pub(super) fn new_owner(conn: &Connection, feed: Uuid) -> rusqlite::Result<Option<String>> {
-    conn.prepare_cached("SELECT new_owner_at FROM feed WHERE id = ?1")?
-        .query_row([Id(feed)], |row| row.get(0))
+/// Both as they are stored.
+#[derive(Clone, Debug, Default)]
+pub(super) struct OwnerAndSite {
+    /// When the address of the feed may have got another owner.
+    pub since: Option<String>,
+    pub site: Option<String>,
 }
 
-/// Puts back what was noted `before`, unless another one was noted since `at`. Articles from before count as the
-/// feed's own again, and the icon that came meanwhile may be of somebody else, so it goes. The feed is read whole
-/// next time, because it names its picture.
+pub(super) fn owner_and_site(conn: &Connection, feed: Uuid) -> rusqlite::Result<OwnerAndSite> {
+    conn.prepare_cached("SELECT new_owner_at, site FROM feed WHERE id = ?1")?
+        .query_row([Id(feed)], |row| {
+            let (since, site) = (row.get(0)?, row.get(1)?);
+            Ok(OwnerAndSite { since, site })
+        })
+}
+
+/// Puts back the owner and the site from `before`, unless another owner was noted since `after`. A site that came
+/// since then stays. Articles from before count as the feed's own again, and the icon that came meanwhile may be of
+/// somebody else, so it goes. The feed is read whole next time, because it names its picture.
 pub(super) fn take_back_new_owner(
     tx: &Transaction,
     feed: Uuid,
-    at: Option<&str>,
-    before: Option<&str>,
+    after: &OwnerAndSite,
+    before: &OwnerAndSite,
 ) -> rusqlite::Result<()> {
     let changed = tx
-        .prepare_cached("UPDATE feed SET new_owner_at = ?3 WHERE id = ?1 AND new_owner_at IS ?2")?
-        .execute(params![Id(feed), at, before])?;
+        .prepare_cached(
+            "UPDATE feed SET new_owner_at = ?3, site = iif(site IS ?5, ?4, site)
+             WHERE id = ?1 AND new_owner_at IS ?2",
+        )?
+        .execute(params![
+            Id(feed),
+            after.since,
+            before.since,
+            before.site,
+            after.site
+        ])?;
     if changed > 0 {
         forget_icon(tx, feed)?;
         tx.prepare_cached(
             "DELETE FROM feed_owner WHERE feed_id = ?1 AND since > ifnull(?3, '') AND since <= ?2",
         )?
-        .execute(params![Id(feed), at, before])?;
+        .execute(params![Id(feed), after.since, before.since])?;
         tx.prepare_cached(
             "UPDATE fetch_state SET etag = NULL, last_modified = NULL WHERE feed_id = ?1",
         )?

@@ -15,7 +15,9 @@ use feedstone_core::images::Images;
 use feedstone_core::pipeline::{Pace, PipelineError, Refresher, Which, load_full};
 use feedstone_core::settings::{Interval, Settings};
 use feedstone_core::sources::{FeedSource, ParsedFeed, Resolution, Source, SourceError, Sources};
-use feedstone_core::store::{FeedError, FetchState, ListId, NewItem, Saved, Store, StoreError};
+use feedstone_core::store::{
+    FeedError, FetchState, ListId, NewFeed, NewItem, Outline, Saved, Store, StoreError,
+};
 use jiff::civil::{Date, date};
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::{OptionalExtension, params};
@@ -2496,6 +2498,8 @@ async fn a_new_podcast_gets_its_cover_at_once() {
             })
             .await;
         let feed = world.follow_working(&site);
+        let known = url("https://pier.example/");
+        world.store.add_feed(&site, "Pier", Some(&known)).unwrap();
         let sql = "INSERT INTO feed_icon (feed_id, file, next_at)
             VALUES (?1, zeroblob(32), '2090-01-01T00:00:00.000000000Z')";
         world.t.sql().execute(sql, [feed.as_bytes()]).unwrap();
@@ -4020,6 +4024,68 @@ async fn another_feed_at_the_address_is_not_saved() {
     }
 }
 
+/// The site and its icon were those of the owner before.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_feed_that_the_user_accepts_loses_the_old_site() {
+    let old = url("https://old.example/");
+    let secret = "https://casino.example/?token=abcdefghijklmnopqrstuvwxyz0123456789";
+    for (titles, named, expected) in [
+        // It is known, so its owner is the same.
+        (&["Old"][..], "", Some("https://old.example/")),
+        (&["Casino"], "", None),
+        (
+            &["Casino"],
+            "https://casino.example/",
+            Some("https://casino.example/"),
+        ),
+        (&["Casino"], secret, None),
+    ] {
+        let mut world = World::new();
+        let feed = world
+            .public("sold.example", move |_| {
+                ok(&rss(titles).replace("https://pier.example/", named))
+            })
+            .await;
+        let link = world.store.feed(feed).unwrap().unwrap().url;
+        world.store.add_feed(&link, "Sold", Some(&old)).unwrap();
+        world.t.created(item(feed, "Old"));
+        world.stop(feed, -1);
+        world.refresher_of_all().retry(feed, true).await.unwrap();
+        // As it is stored, because `FeedInfo` would hide a secret.
+        let site = world.t.site(feed);
+        assert_eq!(site.as_deref(), expected, "{titles:?} {named}");
+    }
+}
+
+/// The file knows no site, and the old one may be of another owner. The feed itself names one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_feed_that_is_imported_takes_the_site_that_it_names() {
+    for is_removed in [false, true] {
+        let mut world = World::new();
+        let feed = world
+            .public("a.example", |_| ok(&rss(&["Old", "New"])))
+            .await;
+        let link = world.store.feed(feed).unwrap().unwrap().url;
+        let old = url("https://old.example/");
+        world.store.add_feed(&link, "Sold", Some(&old)).unwrap();
+        world.stop(feed, MONTH);
+        if is_removed {
+            world.store.remove_feed(feed).unwrap();
+        }
+        let line = Outline::Feed(NewFeed {
+            url: link,
+            name: None,
+            site: None,
+        });
+        world.store.add_outlines(&[line]).unwrap();
+        assert_eq!(world.t.site(feed), None);
+        run(&world.refresher_of_all(), Which::Due).await;
+        let site = world.t.site(feed);
+        assert_eq!(site.as_deref(), Some("https://pier.example/"));
+        assert_eq!(world.t.info(feed).own_title, "Sold", "the name stays");
+    }
+}
+
 /// A feed of the blog with one entry. ID, link and title are always the same.
 fn harbour(text: &str, date: &str) -> ResponseTemplate {
     ok(&format!(
@@ -4096,6 +4162,92 @@ async fn a_new_owner_never_replaces_a_saved_text() {
         assert_eq!(kept.len(), 1);
         assert_eq!(plain_text(&kept[0].blocks), other);
     }
+}
+
+/// The user follows a stopped feed again while its server wants a pause, or follows an address that leads to it.
+/// Nobody asks them then whether it is the same feed, so its new words are not a correction by the old author.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_owner_that_comes_by_a_side_door_corrects_no_saved_text() {
+    let honest = "The council voted, and the lamp in the harbour stays where it is.";
+    let lie = "The casino is open, and the lamp in the harbour was sold to it.";
+    for in_pause in [true, false] {
+        let mut world = World::new();
+        let is_sold = Arc::new(AtomicBool::new(false));
+        let sold = is_sold.clone();
+        let first = world
+            .server(move |path| match (path, sold.load(Ordering::SeqCst)) {
+                ("/feed", _) => redirect("/feed/"),
+                (_, false) => harbour(honest, JANUARY_1),
+                (_, true) => harbour(lie, JANUARY_5),
+            })
+            .await;
+        let link = first.join("/feed/").unwrap();
+        let old = url("https://old.example/");
+        let blog = world.follow_working(&link);
+        world.store.add_feed(&link, "Blog", Some(&old)).unwrap();
+        run(&world.refresher(vec![]), Which::Due).await;
+        let id = world.store.latest(9).unwrap()[0].id;
+        world.store.set_saved(id, true).unwrap();
+
+        is_sold.store(true, Ordering::SeqCst);
+        world.stop(blog, MONTH);
+        // It is another one, because this one has just asked.
+        let refresher = world.refresher(vec![]);
+        if in_pause {
+            let pause = Some(Timestamp::now() + minutes(60));
+            change(&world.t, blog, |state| state.paused_until = pause);
+            assert_eq!(refresher.subscribe(&link, None).await.unwrap(), blog);
+            assert!(world.t.owner(blog).is_some(), "noted at once");
+            assert_eq!(world.t.site(blog), None);
+            let over = Some(Timestamp::now() - minutes(1));
+            change(&world.t, blog, |state| state.paused_until = over);
+        } else {
+            world.follow(&first);
+        }
+        run(&refresher, Which::Due).await;
+        assert_eq!(followed(&world.t), [blog]);
+        assert!(!world.is_stopped(blog));
+        assert!(world.t.owner(blog).is_some(), "{in_pause}");
+        assert_eq!(world.t.site(blog), None, "it names none");
+        let article = world.store.article(id).unwrap().unwrap();
+        assert_eq!(plain_text(&article.blocks), honest);
+        assert_eq!(article.history.waiting, None, "{in_pause}");
+        let kept = world.store.kept_versions(id).unwrap();
+        let kept: Vec<_> = kept.iter().map(|one| plain_text(&one.blocks)).collect();
+        assert_eq!(kept, [lie], "it is not lost");
+    }
+}
+
+/// The link that the user follows again leads to another feed of theirs by now, which gets the old articles.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_feed_that_is_pasted_and_leads_to_another_one_takes_its_new_owner_there() {
+    let honest = "The council voted, and the lamp in the harbour stays where it is.";
+    let lie = "The casino is open, and the lamp in the harbour was sold to it.";
+    let mut world = World::new();
+    let is_sold = Arc::new(AtomicBool::new(false));
+    let sold = is_sold.clone();
+    let link = world
+        .server(move |path| match (path, sold.load(Ordering::SeqCst)) {
+            (_, false) => harbour(honest, JANUARY_1),
+            ("/feed", _) => redirect("/feed/"),
+            _ => harbour(lie, JANUARY_5),
+        })
+        .await;
+    let blog = world.follow_working(&link);
+    run(&world.refresher(vec![]), Which::Due).await;
+    let id = world.store.latest(9).unwrap()[0].id;
+    world.store.set_saved(id, true).unwrap();
+
+    is_sold.store(true, Ordering::SeqCst);
+    world.stop(blog, MONTH);
+    let other = world.follow_working(&link.join("/feed/").unwrap());
+    let refresher = world.refresher(vec![]);
+    assert_eq!(refresher.subscribe(&link, None).await.unwrap(), other);
+    assert_eq!(followed(&world.t), [other]);
+    assert!(world.t.owner(other).is_some());
+    let article = world.store.article(id).unwrap().unwrap();
+    assert_eq!(plain_text(&article.blocks), honest);
+    assert_eq!(article.history.waiting, None);
 }
 
 /// The same old story, with the same ID, link and title, but without dates and with other words. Once from another feed,
