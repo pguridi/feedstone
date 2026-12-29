@@ -156,6 +156,18 @@ pub fn topics() -> &'static [Topic] {
     &PARSED_TOPICS
 }
 
+/// The topic with this ID.
+pub fn topic(id: &str) -> Option<&'static Topic> {
+    static BY_ID: LazyLock<HashMap<&str, &Topic>> =
+        LazyLock::new(|| topics().iter().map(|topic| (&*topic.id, topic)).collect());
+    BY_ID.get(id).copied()
+}
+
+/// The topic of the first level that this one stands under. `None` for one of that level.
+pub(crate) fn above(id: &str) -> Option<&'static str> {
+    topic(id)?.parent.as_deref()
+}
+
 /// The start of the day on which the project last asked all feeds. Whatever is still in the
 /// catalogue then worked, or had not failed for long.
 pub fn checked() -> Timestamp {

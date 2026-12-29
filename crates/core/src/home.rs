@@ -5,6 +5,7 @@ use std::str::FromStr;
 
 use jiff::civil::Date;
 use jiff::{Timestamp, ToSpan};
+use serde::Serialize;
 use uuid::Uuid;
 
 use crate::store::ArticleSummary;
@@ -42,9 +43,12 @@ pub struct Page {
 pub struct Moment(pub(crate) i64);
 
 /// Why an article is in Priority. A pick stays when its reason is gone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Reason {
     ImportantFeed,
+    /// The chosen topic, by its ID. It is always one of our list, never words of an article.
+    Topic(&'static str),
 }
 
 /// The last article of a page. The next page starts after it, even when that article has left the

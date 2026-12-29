@@ -1,9 +1,26 @@
-//! The merge of two long feeds.
+//! The merge of two addresses of one feed.
 
 use std::time::Duration;
 
 use crate::common::{TestStore, url};
 use cpu_time::ThreadTime;
+use feedstone_core::store::FeedTopic;
+use uuid::Uuid;
+
+impl TestStore {
+    /// The one that goes, and the one that stays.
+    fn addresses(&self) -> [Uuid; 2] {
+        ["http", "https"].map(|scheme| {
+            let link = url(&format!("{scheme}://a.example/feed"));
+            self.store.add_feed(&link, "A", None).unwrap()
+        })
+    }
+
+    fn merge(&self, [old, new]: [Uuid; 2]) {
+        let answered = url("https://a.example/feed");
+        assert_eq!(self.store.settle_address(old, &answered).unwrap(), new);
+    }
+}
 
 /// The store is locked meanwhile, so the time must not grow with the square of the entries.
 #[test]
@@ -56,5 +73,59 @@ fn a_merge_of_long_feeds_does_not_take_long() {
         println!("{case}: {took:?}");
         // The processor works for a small part of this. With the square of the entries it was far more.
         assert!(took < Duration::from_secs(5), "{case}: {took:?}");
+    }
+}
+
+#[test]
+fn a_topic_by_hand_survives_a_merge_of_addresses() {
+    let of = |topics: [Option<&'static str>; 2], owner: Option<usize>| {
+        let t = TestStore::new();
+        let feeds = t.addresses();
+        if let Some(owner) = owner {
+            t.get_new_owner(feeds[owner]);
+        }
+        for (feed, topic) in feeds.into_iter().zip(topics) {
+            if let Some(topic) = topic {
+                t.choose_topic(feed, topic);
+            }
+        }
+        t.merge(feeds);
+        t.info(feeds[1]).topics
+    };
+    for owner in [None, Some(0), Some(1)] {
+        assert_eq!(of([Some("rust"), None], owner), ["rust"], "{owner:?}");
+        assert_eq!(of([None, Some("space")], owner), ["space"], "{owner:?}");
+        // One that has its own keeps it.
+        assert_eq!(
+            of([Some("rust"), Some("space")], owner),
+            ["space"],
+            "{owner:?}"
+        );
+    }
+    assert!(of([None, None], None).is_empty());
+}
+
+/// The owner may be noted for either address, and counts for both afterwards.
+#[test]
+fn a_merge_does_not_bring_back_a_topic_that_ended_with_the_owner() {
+    for ended in [0, 1] {
+        let t = TestStore::new();
+        let feeds = t.addresses();
+        t.choose_topic(feeds[ended], "space");
+        t.get_new_owner(feeds[ended]);
+        t.merge(feeds);
+        let info = t.info(feeds[1]);
+        assert!(info.topics.is_empty(), "{ended}");
+        assert_eq!(info.topic_choice, FeedTopic::Automatic);
+    }
+    // One that still counts goes before one that ended, whoever has it.
+    for ended in [0, 1] {
+        let t = TestStore::new();
+        let feeds = t.addresses();
+        t.choose_topic(feeds[ended], "space");
+        t.get_new_owner(feeds[ended]);
+        t.choose_topic(feeds[1 - ended], "rust");
+        t.merge(feeds);
+        assert_eq!(t.info(feeds[1]).topics, ["rust"], "{ended}");
     }
 }

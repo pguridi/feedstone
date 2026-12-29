@@ -14,6 +14,7 @@ use super::feeds::{
     restore_feed, set_fetch_state, set_private, start_subscription, title_of, unfollow,
 };
 use super::pictures::forget_icon;
+use super::topics::{give_topic, topic_by_hand};
 use super::{Id, Link, Store, StoreError, Time, or_missing, search};
 
 /// A feed that took the place of a stopped one, for `undo_replacement`.
@@ -47,8 +48,9 @@ struct MadePrivate {
 /// What a removed feed had, for the Undo of its removal.
 #[derive(Clone)]
 struct Removed {
-    /// Important, full page, name, interval, since when it was followed, and private, as they are stored.
-    choices: [Value; 6],
+    /// Important, full page, name, interval, since when it was followed, private, and the topic with its time, as
+    /// they are stored.
+    choices: [Value; 8],
     /// `None` when it has to be followed again.
     deleted_at: Option<String>,
     title: String,
@@ -209,7 +211,7 @@ fn removed(tx: &Transaction, feed: Uuid) -> Result<Option<Removed>, StoreError> 
     let state = fetch_state(tx, feed)?;
     let places = places(tx, feed)?;
     let sql = "SELECT important, full_page, name, check_interval, added_at, private,
-                      deleted_at, title, site, new_owner_at, host, port
+                      topic, topic_at, deleted_at, title, site, new_owner_at, host, port
                FROM feed JOIN subscription ON subscription.feed_id = feed.id
                LEFT JOIN allowed_host ON allowed_host.feed_id = feed.id
                WHERE feed.id = ?1";
@@ -223,6 +225,8 @@ fn removed(tx: &Transaction, feed: Uuid) -> Result<Option<Removed>, StoreError> 
                 row.get(3)?,
                 row.get(4)?,
                 row.get(5)?,
+                row.get(6)?,
+                row.get(7)?,
             ],
             deleted_at: row.get("deleted_at")?,
             title: row.get("title")?,
@@ -239,12 +243,21 @@ fn removed(tx: &Transaction, feed: Uuid) -> Result<Option<Removed>, StoreError> 
 /// Gives a feed what it had when it was removed. One that the user made private since then stays private.
 fn give_back(tx: &Transaction, feed: Uuid, was: &Removed, now: &Time) -> Result<(), StoreError> {
     let before = title_of(tx, feed)?;
-    let [important, full_page, name, interval, added_at, private] = &was.choices;
+    let [
+        important,
+        full_page,
+        name,
+        interval,
+        added_at,
+        private,
+        topic,
+        topic_at,
+    ] = &was.choices;
     tx.execute(
         "UPDATE subscription SET
              important = ?2, full_page = ?3, name = ?4, check_interval = ?5, added_at = ?6,
-             private = iif(private = 1, 1, ?7), deleted_at = ?8,
-             updated_at = ?9, device_id = (SELECT id FROM device)
+             private = iif(private = 1, 1, ?7), topic = ?8, topic_at = ?9, deleted_at = ?10,
+             updated_at = ?11, device_id = (SELECT id FROM device)
          WHERE feed_id = ?1",
         params![
             Id(feed),
@@ -254,6 +267,8 @@ fn give_back(tx: &Transaction, feed: Uuid, was: &Removed, now: &Time) -> Result<
             interval,
             added_at,
             private,
+            topic,
+            topic_at,
             was.deleted_at,
             now
         ],
@@ -302,7 +317,8 @@ fn privacy(tx: &Transaction, feed: Uuid) -> rusqlite::Result<(Option<bool>, bool
     })
 }
 
-/// Gives a feed that was just added the choices and the places of another. They stay with that one too.
+/// Gives a feed that was just added the choices and the places of another. They stay with that one too. A topic
+/// goes along only while it counts, and from now on.
 fn pass_on(tx: &Transaction, old: Uuid, new: Uuid) -> Result<(), StoreError> {
     let before = title_of(tx, new)?;
     tx.execute(
@@ -313,6 +329,9 @@ fn pass_on(tx: &Transaction, old: Uuid, new: Uuid) -> Result<(), StoreError> {
          WHERE new.feed_id = ?2",
         params![Id(old), Id(new)],
     )?;
+    if let Some(topic) = topic_by_hand(tx, old)? {
+        give_topic(tx, new, topic, &Time(Timestamp::now()))?;
+    }
     for place in places(tx, old)? {
         tx.execute(
             "INSERT INTO folder_feed (id, folder_id, feed_id, position, updated_at, device_id)

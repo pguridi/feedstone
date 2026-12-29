@@ -1,10 +1,13 @@
 //! A feed that takes the place of one that stopped, and Undo.
 
+use std::collections::HashMap;
 use std::thread;
 
 use crate::common::{TestStore, days_ago, is_not_found, item, url};
 use feedstone_core::settings::Interval;
-use feedstone_core::store::{FeedError, FeedInfo, NewFeed, Node, Outline, Replaced, StoreError};
+use feedstone_core::store::{
+    FeedError, FeedInfo, FeedTopic, NewFeed, Node, Outline, Replaced, StoreError,
+};
 use url::Url;
 use uuid::Uuid;
 
@@ -12,12 +15,26 @@ fn new_link() -> Url {
     url("https://new.example/feed")
 }
 
+/// The topic by hand of each feed, and when it was chosen.
+type Stored = HashMap<Uuid, (Option<String>, Option<String>)>;
+
 /// What the user sees of their feeds.
 type Seen = (Vec<FeedInfo>, Vec<Node>);
 
 impl TestStore {
     fn seen(&self) -> Seen {
         (self.store.feed_infos().unwrap(), self.store.tree().unwrap())
+    }
+
+    fn topics_as_stored(&self) -> Stored {
+        let sql = self.sql();
+        let mut rows = sql
+            .prepare("SELECT feed_id, topic, topic_at FROM subscription")
+            .unwrap();
+        let rows = rows.query_map([], |row| {
+            Ok((Uuid::from_bytes(row.get(0)?), (row.get(1)?, row.get(2)?)))
+        });
+        rows.unwrap().map(Result::unwrap).collect()
     }
 
     /// A stopped feed in two folders between others, with a choice of each kind.
@@ -624,6 +641,83 @@ fn an_undo_of_one_of_several_that_fails_can_be_repeated() {
     t.store.undo_one_of(&mut done, 0).unwrap();
     t.store.undo_one_of(&mut done, 0).unwrap();
     assert_eq!(t.seen(), before);
+}
+
+// A topic by hand
+
+#[test]
+fn a_topic_by_hand_goes_to_the_replacement_and_back() {
+    for topic in [FeedTopic::Chosen("space"), FeedTopic::None] {
+        for before in [
+            None,
+            Some(FeedTopic::Chosen("rust")),
+            Some(FeedTopic::Automatic),
+        ] {
+            let of = format!("{topic:?} {before:?}");
+            let t = TestStore::new();
+            let dead = t.dead();
+            t.store.set_feed_topic(dead, topic).unwrap();
+            // The new one had a topic of its own when it was removed.
+            if let Some(before) = before {
+                let new = t.new_feed("new");
+                t.store.set_feed_topic(new, before).unwrap();
+                t.store.remove_feed(new).unwrap();
+            }
+            let (seen, stored) = (t.seen(), t.topics_as_stored());
+            let replaced = t.replace(dead).unwrap();
+            assert_eq!(t.info(replaced.new).topic_choice, topic, "{of}");
+            let at = |rows: &Stored, feed: Uuid| rows[&feed].1.clone().unwrap();
+            assert!(
+                at(&t.topics_as_stored(), replaced.new) > at(&stored, dead),
+                "{of}"
+            );
+            t.store.undo_replacement(&replaced).unwrap();
+            assert_eq!(t.seen(), seen, "{of}");
+            let mut after = t.topics_as_stored();
+            if before.is_none() {
+                after.remove(&replaced.new);
+            }
+            assert_eq!(after, stored, "{of}");
+        }
+    }
+}
+
+/// The user follows it already, so it keeps its choices.
+#[test]
+fn a_followed_feed_keeps_its_own_topic() {
+    let t = TestStore::new();
+    let dead = t.dead();
+    let new = t.new_feed("new");
+    for (feed, topic) in [(dead, "space"), (new, "rust")] {
+        t.choose_topic(feed, topic);
+    }
+    let stored = t.topics_as_stored();
+    assert_eq!(t.replace(dead).unwrap().new, new);
+    assert_eq!(t.info(new).topics, ["rust"]);
+    assert_eq!(t.topics_as_stored(), stored);
+}
+
+#[test]
+fn a_replacement_gets_no_topic_that_ended_with_the_owner() {
+    let t = TestStore::new();
+    let dead = t.dead();
+    t.choose_topic(dead, "space");
+    t.get_new_owner(dead);
+    t.stop(dead, days_ago(1));
+    let new = t.replace(dead).unwrap().new;
+    assert!(t.info(new).topics.is_empty());
+    assert_eq!(t.topics_as_stored()[&new], (None, None));
+}
+
+/// Its address may have another owner, but the user chose the topic for what they follow now.
+#[test]
+fn a_replacement_that_had_stopped_gets_the_topic_too() {
+    let t = TestStore::new();
+    let (dead, new) = t.two_stopped(false);
+    t.choose_topic(dead, "space");
+    assert_eq!(t.replace(dead).unwrap().new, new);
+    assert!(t.owner(new).is_some());
+    assert_eq!(t.info(new).topics, ["space"]);
 }
 
 // A followed feed that has stopped

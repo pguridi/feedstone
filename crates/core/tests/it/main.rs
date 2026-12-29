@@ -32,4 +32,5 @@ mod stopped;
 mod store;
 mod suggest;
 mod timing;
+mod topics;
 mod versions;
