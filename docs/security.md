@@ -48,7 +48,7 @@ The living threat model. A change to a defence here needs the owner's approval. 
 - Another program of the same user can keep feedstone from starting, by holding its lock, and can write a file that starts something at login under our name. It could also delete the data or start programs without us.
 - The search for movies that name other files does not find every broken one. macOS followed none of those that are known to pass.
 - A compromised UI could see a key while it is being typed, or leak what is on screen by adding a feed with a crafted URL.
-- With thumbnails, a script in the UI can choose which articles are asked for, and when. With a feed of its own it could send out small amounts of data that way: which of its articles are asked for is the message, within the limits above. This is close to risks that are accepted already, but it is a new way.
+- With thumbnails, a script in the UI can choose which articles are asked for, and when. With a feed of its own it could send out small amounts of data that way: which of its articles are asked for is the message, within the limits under "Privacy". This is close to risks that are accepted already, but it is a new way.
 
 ## Rules for later features
 
