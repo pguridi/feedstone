@@ -1391,6 +1391,20 @@ impl World {
         id
     }
 
+    /// One of these two.
+    fn follow_as(&self, feed: &Url, worked: bool) -> Uuid {
+        match worked {
+            true => self.follow_working(feed),
+            false => self.follow(feed),
+        }
+    }
+
+    /// The address of a feed on a host with this public name, for which the server on a port answers.
+    fn named(&mut self, host: &str, port: u16, path: &str) -> Url {
+        self.names.insert(host.into(), port);
+        url(&format!("https://{host}/{path}"))
+    }
+
     fn make_due(&self, feed: Uuid) {
         change(&self.t, feed, |state| {
             state.next_at = Some(Timestamp::now() - minutes(1));
@@ -2609,14 +2623,10 @@ async fn a_feed_that_was_removed_is_not_asked() {
         world.limit = Some(Duration::from_mins(10));
         let host = world.feed(rss(&["Quick"]), 0).await;
         let held = world.held_feeds(6, "Held").await;
-        let follow = |world: &World, feed: &Url| match works {
-            true => world.follow_working(feed),
-            false => world.follow(feed),
-        };
         held.iter().for_each(|held| {
-            follow(&world, &held.feed);
+            world.follow_as(&held.feed, works);
         });
-        let quick = (0..20).map(|n| follow(&world, &host.join(&format!("/{n}")).unwrap()));
+        let quick = (0..20).map(|n| world.follow_as(&host.join(&format!("/{n}")).unwrap(), works));
         let quick: Vec<_> = quick.collect();
         let refresh = spawn(&world.refresher(vec![]), Which::Due);
         until(|| world.waiting.now() == 6).await;
@@ -3715,8 +3725,8 @@ impl World {
         answer: impl Fn(&str) -> ResponseTemplate + Send + Sync + 'static,
     ) -> Uuid {
         let port = self.server(answer).await.port().unwrap();
-        self.names.insert(host.into(), port);
-        self.follow_working(&url(&format!("https://{host}/feed")))
+        let feed = self.named(host, port, "feed");
+        self.follow_working(&feed)
     }
 
     /// One that always works.
@@ -4941,9 +4951,8 @@ async fn forty_days(all: usize, dead: usize, step: SignedDuration) -> [(usize, u
             true => (ports[n % 3], "dead"),
             false => (ports[3 + n % 4], "feed"),
         };
-        let host = format!("h{n}.example");
-        world.names.insert(host.clone(), port);
-        feeds.push(world.follow_working(&url(&format!("https://{host}/{path}"))));
+        let feed = world.named(&format!("h{n}.example"), port, path);
+        feeds.push(world.follow_working(&feed));
     }
     let first = world.live(1, step).await[0];
     world.live(18, day).await;
@@ -4990,16 +4999,14 @@ fn impatient() -> World {
 async fn silent_sites_hold_up_no_others() {
     for worked in [true, false] {
         let mut world = impatient();
-        let follow = |world: &World, feed: &Url| match worked {
-            true => world.follow_working(feed),
-            false => world.follow(feed),
-        };
         let silent = world.held_feeds(20, "Late").await;
-        let ids = silent.iter().map(|held| follow(&world, &held.feed));
+        let ids = silent
+            .iter()
+            .map(|held| world.follow_as(&held.feed, worked));
         let ids: Vec<_> = ids.collect();
         for _ in 0..20 {
             let feed = world.feed(rss(&["Good"]), 0).await;
-            follow(&world, &feed);
+            world.follow_as(&feed, worked);
         }
         let refresh = spawn(&world.refresher(vec![]), Which::Due);
         until(|| world.titles().len() == 20).await;
@@ -5128,13 +5135,9 @@ async fn hold_up(silent: usize, slow: usize, worked: bool) -> String {
             _ if place < silent + slow => (&late, place - silent),
             _ => (&good, 0),
         };
-        let host = format!("h{n}.example");
-        world.names.insert(host.clone(), server.port().unwrap());
-        let feed = url(&format!("https://{host}/{path}"));
-        match worked {
-            true => world.follow_working(&feed),
-            false => world.follow(&feed),
-        };
+        let port = server.port().unwrap();
+        let feed = world.named(&format!("h{n}.example"), port, &path.to_string());
+        world.follow_as(&feed, worked);
     }
     let start = Instant::now();
     let since = || (start.elapsed() * FASTER).as_secs_f32();

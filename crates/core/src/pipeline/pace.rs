@@ -1,7 +1,6 @@
 //! Whose turn it is to ask a host or a source.
 
 use std::collections::HashMap;
-use std::future::pending;
 use std::ops::Deref;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -27,8 +26,8 @@ const LARGE: usize = 5_000_000;
 /// How long a feed of a refresh keeps its place while its server says nothing. Then it goes on waiting
 /// without one: most sites begin to answer within a second.
 const PATIENCE: Duration = Duration::from_secs(3);
-/// How many wait like that at a time. Each holds only a connection, because its answer is loaded in a
-/// place again.
+/// How many wait like that at a time. Each holds only a connection, and at most the 2 MB that HTTP/2
+/// receives ahead, because its answer is loaded in a place again.
 pub(super) const SILENT: usize = 24;
 
 /// Keeps requests from being too many for one host, or too close for one source. The app makes one,
@@ -248,7 +247,7 @@ impl Turn<'_> {
         let begun = tokio::select! {
             biased;
             begun = &mut begun => begun,
-            () = self.lend_place() => begun.await,
+            () = self.lend_place(), if self.place.is_some() => begun.await,
         };
         let answer = match begun {
             Ok(begun) => {
@@ -269,9 +268,6 @@ impl Turn<'_> {
 
     /// Gives the place in the refresh away after a while, as soon as not too many others did.
     async fn lend_place(&mut self) {
-        if self.place.is_none() {
-            return pending().await;
-        }
         sleep(self.pace.patience).await;
         self.move_to(Place::Silent).await;
     }

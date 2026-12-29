@@ -91,9 +91,10 @@ impl Run {
 
 /// Keeps all feeds up to date. An app has one.
 ///
-/// A refresh asks a few feeds at a time, and the next one as soon as one ends or its server says nothing
-/// for some seconds: one that never answers takes 30 seconds, and there can be hundreds. When somebody else needs its turn, it starts no more
-/// feeds, and lets go of the turn once those that are asked have ended.
+/// A refresh asks a few feeds at a time, and the next one as soon as one ends or its server says
+/// nothing for some seconds: one that never answers takes 30 seconds, and there can be hundreds. When
+/// somebody else needs its turn, it starts no more feeds, and lets go of the turn once those that are
+/// asked have ended.
 pub struct Refresher {
     pub(super) store: Arc<Store>,
     pub(super) fetcher: Arc<Fetcher>,
