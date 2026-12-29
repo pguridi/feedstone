@@ -107,16 +107,12 @@ export function useVersions(
     }
   };
 
-  /** Whether there is a change after the current one, or before it. */
-  const canStep = (by: 1 | -1) => view?.kind === "comparison" && view.at + by >= 0 && view.at + by < (view.changes?.count ?? 0);
-
   /** Goes to the change after the current one, or before it. */
   const step = (by: 1 | -1) => {
-    if (view?.kind !== "comparison" || !canStep(by)) return;
+    if (view?.kind !== "comparison") return;
     const at = view.at + by;
     const scroller = surface.current!;
     const change = scroller.querySelector<HTMLElement>(`[data-change="${at}"]`);
-    // As when the comparison cannot be drawn.
     if (!change) return;
     flushSync(() => setView({ ...view, at }));
     change.focus({ preventScroll: true });
@@ -152,7 +148,8 @@ export function useVersions(
     step,
   });
 
-  const [canGoOn, canGoBack] = [canStep(1), canStep(-1)];
+  const canGoOn = view?.kind === "comparison" && view.at + 1 < (view.changes?.count ?? 0);
+  const canGoBack = view?.kind === "comparison" && view.at > 0;
   const isOpen = view !== null;
   useEffect(() => {
     if (!isOpen) return;
@@ -169,7 +166,7 @@ export function useVersions(
   // Before it is painted, so that no key comes in between.
   useLayoutEffect(() => {
     if (!isOpen) return;
-    onOtherText?.({ canStep: (by) => (by === 1 ? canGoOn : canGoBack), step: actions.step });
+    onOtherText?.({ canGoOn, canGoBack, step: actions.step });
     return () => onOtherText?.(null);
   }, [isOpen, canGoOn, canGoBack, actions, onOtherText]);
 

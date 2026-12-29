@@ -9,7 +9,9 @@ import type { OtherText, Selection } from "../home/useSelection";
  */
 export type ReaderSlot = ComponentType<{
   articleId: string;
+  /** Buttons for the toolbar, between Back and the reading settings. */
   actions?: ReactNode;
+  /** Shows Back. Left out where the list stays visible. */
   onBack?: () => void;
   /** Hears of another text in the place of the article, and gets null when that is gone. */
   onOtherText?: (other: OtherText | null) => void;

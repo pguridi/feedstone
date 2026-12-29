@@ -175,8 +175,6 @@
     "end": "end",
     "at": "{{at}} of {{count}}",
     "change": "Change {{at}} of {{count}}",
-    "next": "Next change",
-    "previous": "Previous change",
     "same_one": "{{count, number}} paragraph without changes",
     "same_other": "{{count, number}} paragraphs without changes",
     "same_words": "The words are the same.",

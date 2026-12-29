@@ -2,7 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { expect, test, vi } from "vitest";
 import { createSampleApi } from "../api/sample";
 import { versionedArticles } from "../api/sample-versions";
-import { later, opened, openMenu, openReader, setUpBrowser, showMain } from "./testing";
+import { later, offered, opened, openMenu, openReader, setUpBrowser, showMain } from "./testing";
 
 setUpBrowser();
 
@@ -28,11 +28,6 @@ async function openArticle(name: RegExp, changes: Parameters<typeof showMain>[0]
   return { user, press, openOld, compare, calls: () => [setSaved, setDone, openOriginal].map(({ mock }) => mock.calls.length) };
 }
 
-const offered = async (names: RegExp[]) => {
-  const all = [];
-  for (const name of names) all.push((await screen.findByRole("option", { name })).getAttribute("aria-disabled") !== "true");
-  return all;
-};
 const onArticle = [/^Save or remove/, /^Mark as done/, /^Open original/];
 
 test.each(["one_list", "three_panes"])("nothing happens to an article while another text is on the screen: %s", async (layout) => {
@@ -43,10 +38,7 @@ test.each(["one_list", "three_panes"])("nothing happens to an article while anot
     expect(calls()).toEqual([0, 0, 0]);
     expect(opened()).not.toBeNull();
     for (const name of ["Save", "Done", "Open original"]) expect(screen.queryByRole("button", { name })).toBeNull();
-    await user.keyboard(openMenu);
-    expect(await offered(onArticle)).toEqual([false, false, false]);
-    await user.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(await offered(user, ...onArticle)).toEqual([false, false, false]);
     await press(leave);
   }
   expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
@@ -89,14 +81,14 @@ test("N goes to the next change and Shift with N back, also from the menu, and b
   const { user, compare, press } = await openArticle(/^Harbour light stays open/);
   const change = (n: number) => screen.getByRole("group", { name: `Change ${n} of 5` });
   await user.keyboard("n");
-  await user.keyboard(openMenu);
-  expect(await offered([/^Next change/, /^Previous change/])).toEqual([false, false]);
-  await user.keyboard("{Escape}");
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(await offered(user, /^Next change/, /^Previous change/)).toEqual([false, false]);
   await compare();
   await user.keyboard("n");
   expect(change(2)).toHaveFocus();
   await user.keyboard("nn");
+  expect(change(4)).toHaveFocus();
+  // Holding it would ask for more steps than a long comparison can take.
+  fireEvent.keyDown(document.activeElement!, { key: "n", repeat: true });
   expect(change(4)).toHaveFocus();
   fireEvent.keyDown(document.activeElement!, { key: "N", shiftKey: true });
   expect(change(3)).toHaveFocus();
@@ -104,10 +96,7 @@ test("N goes to the next change and Shift with N back, also from the menu, and b
   await waitFor(() => expect(change(4)).toHaveFocus());
   await user.keyboard("nnn");
   expect(change(5)).toHaveFocus();
-  await user.keyboard(openMenu);
-  expect(await offered([/^Next change/, /^Previous change/])).toEqual([false, true]);
-  await user.keyboard("{Escape}");
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(await offered(user, /^Next change/, /^Previous change/)).toEqual([false, true]);
   expect(screen.getByRole("button", { name: "Previous change" })).toHaveAttribute("title", "Previous change (Shift+N)");
   await press(/^Close comparison$/);
   await user.keyboard("n");

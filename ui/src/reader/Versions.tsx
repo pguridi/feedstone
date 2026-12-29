@@ -165,10 +165,10 @@ function Steps({ at, count, onStep }: { at: number; count: number; onStep: (by: 
   return (
     <>
       <span className="me-1 text-muted-foreground tabular-nums">{t("versions.at", { at: at + 1, count })}</span>
-      <Button variant="ghost" size="icon-sm" aria-label={t("versions.previous")} title={hint(t("versions.previous"), CHANGE_KEYS.previous)} disabled={at === 0} onClick={() => onStep(-1)}>
+      <Button variant="ghost" size="icon-sm" aria-label={t("commands.names.previous_change")} title={hint(t("commands.names.previous_change"), CHANGE_KEYS.previous)} disabled={at === 0} onClick={() => onStep(-1)}>
         <ArrowUpIcon aria-hidden />
       </Button>
-      <Button variant="ghost" size="icon-sm" aria-label={t("versions.next")} title={hint(t("versions.next"), CHANGE_KEYS.next)} disabled={at === count - 1} onClick={() => onStep(1)}>
+      <Button variant="ghost" size="icon-sm" aria-label={t("commands.names.next_change")} title={hint(t("commands.names.next_change"), CHANGE_KEYS.next)} disabled={at === count - 1} onClick={() => onStep(1)}>
         <ArrowDownIcon aria-hidden />
       </Button>
     </>

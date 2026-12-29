@@ -210,8 +210,8 @@ Variant A. Nothing is there for an article with one version.
 | `versions.added` | Added | Agregado | Adicionado |
 | `versions.end` | end | fin | fim |
 | `versions.change` | Change {{at}} of {{count}} | Cambio {{at}} de {{count}} | Mudança {{at}} de {{count}} |
-| `versions.next` | Next change | Cambio siguiente | Próxima mudança |
-| `versions.previous` | Previous change | Cambio anterior | Mudança anterior |
+| `commands.names.next_change` | Next change | Cambio siguiente | Próxima mudança |
+| `commands.names.previous_change` | Previous change | Cambio anterior | Mudança anterior |
 | `versions.same_one` / `_other` | {{count, number}} paragraph / paragraphs without changes | párrafo / párrafos sin cambios | parágrafo / parágrafos sem mudanças |
 | `versions.close` | Close comparison | Cerrar la comparación | Fechar a comparação |
 | `versions.newer_than_saved` | There is a newer version, from {{date}}. You see the one you saved. | Hay una versión más nueva, del {{date}}. Ves la que guardaste. | Há uma versão mais nova, de {{date}}. Você vê a que salvou. |

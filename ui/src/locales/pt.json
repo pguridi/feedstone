@@ -178,8 +178,6 @@
     "end": "fim",
     "at": "{{at}} de {{count}}",
     "change": "Mudança {{at}} de {{count}}",
-    "next": "Próxima mudança",
-    "previous": "Mudança anterior",
     "same_one": "{{count, number}} parágrafo sem mudanças",
     "same_many": "{{count, number}} de parágrafos sem mudanças",
     "same_other": "{{count, number}} parágrafos sem mudanças",

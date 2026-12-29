@@ -60,12 +60,11 @@ export function useHomeCommands(
   const openList = typeof view === "object" ? view : null;
   /** Going back from it leads to Home. */
   const isBelowHome = openList !== null || screen === "discover";
-  const target = hasList ? selection.current : null;
-  /** What the user sees and can act on. */
-  const seen = selection.otherText ? null : target;
+  /** The current article, also while the reader shows another text in its place. */
+  const highlighted = hasList ? selection.current : null;
+  /** What a command may act on: nothing happens to an article that the user does not see. */
+  const target = selection.otherText ? null : highlighted;
   const isOpen = selection.openId !== null;
-
-  const canStep = (by: 1 | -1) => selection.otherText?.canStep(by) ?? false;
 
   async function markDone(card: Card) {
     const { id, title } = card;
@@ -139,7 +138,7 @@ export function useHomeCommands(
   const commands = makeCommands({
     next: { enabled: hasList && selection.canMove(1), run: () => selection.move(1) },
     previous: { enabled: hasList && selection.canMove(-1), run: () => selection.move(-1) },
-    open: { enabled: target !== null, run: () => target && selection.open(target.id) },
+    open: { enabled: highlighted !== null, run: () => highlighted && selection.open(highlighted.id) },
     back: {
       enabled: isOpen || isBelowHome || view === "search",
       run: () => {
@@ -148,23 +147,23 @@ export function useHomeCommands(
         else selection.close("field");
       },
     },
-    done: { enabled: seen !== null, run: () => seen && void markDone(seen) },
+    done: { enabled: target !== null, run: () => target && void markDone(target) },
     done_all: {
       enabled: openList !== null && !marking.includes(keyOf(openList)) && (selection.current !== null || articles.hasNext),
       run: () => openList && void markAllDone(openList),
     },
     undo: { enabled: canUndo, run: undoLast },
     save: {
-      enabled: seen !== null,
-      pressed: seen?.saved ?? false,
-      run: () => seen && orSay(articles.setSaved(seen, !seen.saved)),
+      enabled: target !== null,
+      pressed: target?.saved ?? false,
+      run: () => target && orSay(articles.setSaved(target, !target.saved)),
     },
     original: {
-      enabled: seen !== null,
-      run: () => seen && openOriginal(seen.id),
+      enabled: target !== null,
+      run: () => target && openOriginal(target.id),
     },
-    next_change: { enabled: canStep(1), run: () => selection.otherText?.step(1) },
-    previous_change: { enabled: canStep(-1), run: () => selection.otherText?.step(-1) },
+    next_change: { enabled: selection.otherText?.canGoOn ?? false, run: () => selection.otherText?.step(1) },
+    previous_change: { enabled: selection.otherText?.canGoBack ?? false, run: () => selection.otherText?.step(-1) },
     show_more: {
       enabled: screen === "home" && articles.canShowMore,
       run: () => articles.showMore().catch(() => fail(t("home.more_failed"))),

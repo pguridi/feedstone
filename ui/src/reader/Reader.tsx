@@ -1,12 +1,12 @@
 import { cn } from "cn";
 import { ArrowLeftIcon } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ComponentProps, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { ArticleView, ErrorCode } from "@/api";
 import { useApi } from "@/api/context";
 import { Button } from "@/components/ui/button";
-import type { OtherText } from "@/home/useSelection";
+import type { ReaderSlot } from "@/layouts/types";
 import { useSettings } from "@/settings/context";
 import { surfaceStyle } from "./appearance";
 import { Article } from "./Article";
@@ -18,16 +18,6 @@ import { ReadingSettings } from "./ReadingSettings";
 import { reasonKey } from "./reasons";
 import { useVersions } from "./useVersions";
 import { VersionBar } from "./Versions";
-
-type Props = {
-  articleId: string;
-  /** Buttons for the toolbar, between Back and the reading settings. */
-  actions?: ReactNode;
-  /** Shows Back. Left out where the list stays visible. */
-  onBack?: () => void;
-  /** Hears of another text in the place of the article, and gets null when that is gone. */
-  onOtherText?: (other: OtherText | null) => void;
-};
 
 type Result = { id: string; article?: ArticleView; error?: ErrorCode };
 
@@ -41,7 +31,7 @@ function isSame(a: Result, b: Result) {
 }
 
 /** One article with its toolbar. It fills its parent and scrolls by itself. */
-export function Reader({ articleId, actions, onBack, onOtherText }: Props) {
+export function Reader({ articleId, actions, onBack, onOtherText }: ComponentProps<ReaderSlot>) {
   const { t } = useTranslation();
   const api = useApi();
   const { reading, readingFailed, change } = useSettings();

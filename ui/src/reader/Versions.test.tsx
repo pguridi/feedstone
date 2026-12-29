@@ -462,7 +462,7 @@ test("a list that comes after the menu was closed does not open it again", async
   let history = shown.history;
   const slow = later<typeof updatedVersions>();
   const changes = articleChanges();
-  const articleVersions = vi.fn(async () => updatedVersions).mockImplementationOnce(async () => updatedVersions).mockImplementationOnce(() => slow.promise);
+  const articleVersions = vi.fn(() => slow.promise).mockResolvedValueOnce(updatedVersions);
   showReader({}, fakes({ openArticle: async () => article({ ...shown, history }), articleVersions, onArticlesChanged: changes.listen }));
   await click("3 versions");
   await screen.findByRole("menu");

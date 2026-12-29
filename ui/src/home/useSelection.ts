@@ -10,8 +10,10 @@ export const LIST = "data-article-list";
 
 /** What the reader shows in the place of the open article: an old version of it, or what changed. */
 export type OtherText = {
-  /** Whether there is a change after the current one, or before it. */
-  canStep(by: 1 | -1): boolean;
+  /** Whether there is a change after the current one. */
+  canGoOn: boolean;
+  /** The same for one before it. */
+  canGoBack: boolean;
   step(by: 1 | -1): void;
 };
 
