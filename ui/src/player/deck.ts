@@ -116,6 +116,7 @@ export function createDeck(element: HTMLMediaElement, { api, onChange, onStart, 
     const mine = wish;
     // After the end it begins again.
     if (stage === "ready" && length !== null && second >= length) {
+      stoppedAt = null;
       goTo(0);
       tell();
     }
@@ -180,6 +181,7 @@ export function createDeck(element: HTMLMediaElement, { api, onChange, onStart, 
       savedAt = Date.now();
       // The file can be shorter now.
       if (second >= length - 1) second = 0;
+      if (stoppedAt !== null && stoppedAt >= length - 1) stoppedAt = null;
       jump = null;
       if (second > 0) {
         // A live stream has no such place. After another load, an older one can still hold.

@@ -331,3 +331,53 @@ describe("jumps of the user", () => {
     expect(saved.at(-1)).toBe(0);
   });
 });
+
+describe("where the user stopped, when the player does not get there,", () => {
+  test("is kept by a save while the first jump is under way", async () => {
+    media.jumps.go = "lost";
+    const { deck, saved } = await goOn();
+    deck.keep();
+    await plays(0, 20);
+    deck.close();
+    expect(saved).toEqual([754]);
+  });
+
+  test("is the newest place after another load, not that of the first one", async () => {
+    const { deck, saved } = await goOn();
+    await plays(754, 100);
+    deck.giveWay();
+    media.jumps.go = "lost";
+    deck.play();
+    await flush();
+    await media.arrives();
+    await plays(760, 20);
+    deck.close();
+    expect(saved.at(-1)).toBe(854);
+  });
+
+  test("goes when Play begins again after the end", async () => {
+    media.jumps.go = "lost";
+    const { deck, saved } = await goOn("audio", 780);
+    deck.pause();
+    media.jumps.go = "at once";
+    deck.skip(30);
+    deck.play();
+    await plays(0, 300);
+    deck.close();
+    expect(saved.at(-1)).toBe(300);
+  });
+
+  test("goes when the file is shorter than that after another load", async () => {
+    media.jumps.go = "lost";
+    const { deck, saved } = await goOn();
+    await plays(0, 20);
+    deck.giveWay();
+    media.jumps.go = "at once";
+    deck.play();
+    await flush();
+    await media.arrives(600);
+    await plays(20, 100);
+    deck.close();
+    expect(saved.at(-1)).toBe(120);
+  });
+});
