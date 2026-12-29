@@ -1334,6 +1334,7 @@ fn changed_settings() -> Settings {
         closed_folders: vec!["b".into(), "a".into()],
         keep_running: false,
         playback_speed: 1.5,
+        list_pictures: false,
     }
 }
 
@@ -1359,6 +1360,7 @@ fn settings_have_the_form_of_the_contract() {
         "closed_folders": ["b", "a"],
         "keep_running": false,
         "playback_speed": 1.5,
+        "list_pictures": false,
     });
     assert_eq!(json, expected);
 }
@@ -1470,6 +1472,33 @@ fn speed_stays_in_its_limits() {
     for name in ["playback_speed", "keep_running"] {
         sent.as_object_mut().unwrap().remove(name).unwrap();
     }
+    let read: Settings = serde_json::from_value(sent).unwrap();
+    assert_eq!(read, Settings::default());
+}
+
+/// Also from before there was the choice, damaged, and from a UI that does not send it.
+#[test]
+fn lists_have_pictures_unless_the_user_wants_none() {
+    let t = TestStore::new();
+    t.store.save_settings(&Settings::default()).unwrap();
+    for (stored, expected) in [
+        (r#"{"theme": "dark"}"#, true),
+        (r#"{"theme": "dark", "list_pictures": 0}"#, true),
+        (r#"{"theme": "dark", "list_pictures": false}"#, false),
+    ] {
+        let sql = "UPDATE setting SET value = ?1";
+        assert_eq!(t.sql().execute(sql, [stored]).unwrap(), 1);
+        let settings = t.store.settings().unwrap();
+        assert_eq!(
+            (settings.theme, settings.list_pictures),
+            (Theme::Dark, expected)
+        );
+    }
+    let mut sent = serde_json::to_value(Settings::default()).unwrap();
+    sent.as_object_mut()
+        .unwrap()
+        .remove("list_pictures")
+        .unwrap();
     let read: Settings = serde_json::from_value(sent).unwrap();
     assert_eq!(read, Settings::default());
 }

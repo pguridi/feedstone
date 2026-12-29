@@ -5,8 +5,9 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::Connection;
 use uuid::Uuid;
 
+use super::address::followed;
 use super::forest::Forest;
-use super::{Id, Store, StoreError, collect_readable, readable};
+use super::{Id, Store, StoreError, readable};
 
 /// Articles that are neither read nor done, and were news when they arrived.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -40,10 +41,7 @@ impl Store {
                 folders_of.entry(feed).or_default().push(folder);
             }
         }
-        let mut statement =
-            tx.prepare_cached("SELECT feed_id FROM subscription WHERE deleted_at IS NULL")?;
-        let feeds = statement.query_map([], |row| Ok((row.get::<_, Id>(0)?.0, 0)))?;
-        unread.feeds = collect_readable(feeds)?.0.into_iter().collect();
+        unread.feeds = followed(&tx)?.into_iter().map(|feed| (feed, 0)).collect();
 
         // A feed can stand in thousands of folders, so these are not gone through for each story.
         let mut stories: HashMap<_, u32> = HashMap::new();

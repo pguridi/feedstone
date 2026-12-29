@@ -18,8 +18,8 @@ export type Track = Media & {
   card: Card;
 };
 
-const cardOf = ({ id, title, opening, site, authors, published, tags, saved, done }: ArticleView): Card => ({
-  id, title: title || opening, site, author: authors[0] ?? null, date: published ?? "", tags, read: true, saved, done, reason: null, feeds: [],
+const cardOf = ({ id, title, opening, site, authors, published, tags, saved, done, icon }: ArticleView): Card => ({
+  id, title: title || opening, site, author: authors[0] ?? null, date: published ?? "", tags, read: true, saved, done, reason: null, feeds: [], icon, thumbnail: null,
 });
 
 const trackOf = (article: ArticleView, media: Pick<Media, "item" | "hash">, seconds: number | null = null): Track => {

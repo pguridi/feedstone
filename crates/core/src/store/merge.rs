@@ -746,7 +746,7 @@ fn page(conn: &Connection, article: Uuid) -> rusqlite::Result<Option<String>> {
 }
 
 /// Puts up to `limit` articles in their groups that an older version of the app saved, or that changed
-/// just before a crash. True while more are left.
+/// just before a crash, and works out whose pictures may stand beside them. True while more are left.
 pub(super) fn backlog(conn: &mut Connection, limit: u32) -> Result<bool, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     // A damaged ID has only its row to name it.
@@ -775,9 +775,51 @@ pub(super) fn backlog(conn: &mut Connection, limit: u32) -> Result<bool, StoreEr
         // Each could be a long story, and the caller waits for the store.
         search::mark(&tx, &place(&tx, feed, &articles)?)?;
     }
-    let is_left = !waiting(1)?.is_empty();
+    let is_left = !waiting(1)?.is_empty() || place_pictures(&tx, limit)?;
     tx.commit()?;
     Ok(is_left)
+}
+
+/// Works out whose pictures may stand beside up to `limit` articles from before migration 014. True while more
+/// are left.
+fn place_pictures(tx: &Transaction, limit: u32) -> Result<bool, StoreError> {
+    let waiting = |limit: u32| -> rusqlite::Result<Vec<(i64, Option<Id>)>> {
+        tx.prepare_cached("SELECT rowid, id FROM article WHERE pictures_of IS NULL LIMIT ?1")?
+            .query_map([limit], |row| Ok((row.get(0)?, readable(row.get(1))?)))?
+            .collect()
+    };
+    let waiting_now = waiting(limit)?;
+    let mut articles = BTreeSet::new();
+    for (_, article) in &waiting_now {
+        if let Some(Id(article)) = article
+            && feed_of(tx, *article)?.is_some()
+        {
+            articles.insert(*article);
+        }
+    }
+    // What search reads. Hardly any changes, and indexing all of them again would take minutes.
+    let mut before = vec![];
+    for &article in &articles {
+        for one in BTreeSet::from([article, lead(tx, article)?]) {
+            before.push((one, search::names_on_card(tx, one)?));
+        }
+    }
+    update_lists(tx, &articles)?;
+    let mut changed = BTreeSet::new();
+    for (article, names) in before {
+        if search::names_on_card(tx, article)? != names {
+            changed.insert(article);
+        }
+    }
+    for (row, _) in waiting_now {
+        // A damaged one gets no pictures, or this would never end.
+        tx.prepare_cached(
+            "UPDATE article SET pictures_of = '' WHERE rowid = ?1 AND pictures_of IS NULL",
+        )?
+        .execute([row])?;
+    }
+    search::mark(tx, &changed)?;
+    Ok(!waiting(1)?.is_empty())
 }
 
 /// Puts articles of one feed in their groups. Called once after a whole document is saved, with each

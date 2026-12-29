@@ -27,7 +27,7 @@ afterEach(async () => {
 
 const words = "I took that ferry as a child.";
 const comment = (changes: Partial<Comment> = {}): Comment => ({
-  feed: "Daring Fireball", host: "daringfireball.net", language: "en", blocks: [p(text(words))], ...changes,
+  feed: "Daring Fireball", host: "daringfireball.net", language: "en", blocks: [p(text(words))], icon: null, ...changes,
 });
 const box = () => screen.findByRole("region", { name: /Daring Fireball/ });
 

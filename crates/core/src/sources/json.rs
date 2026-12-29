@@ -24,6 +24,8 @@ struct JsonFeed {
     version: JsonText,
     title: JsonText,
     home_page_url: JsonText,
+    icon: JsonText,
+    favicon: JsonText,
     language: JsonText,
     #[serde(skip_serializing)]
     author: FirstOf<JsonAuthor>,

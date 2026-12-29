@@ -8,6 +8,7 @@ use feedstone_core::{
     extract::metadata::{ArticleDate, Sourced},
     fetch::is_web,
     home,
+    pictures::file_name,
     pipeline::{is_paused, may_ask_site},
     store::{self, Article, ArticleSummary, FetchState},
 };
@@ -176,6 +177,7 @@ impl ArticleView {
             sources: article.sources.into_iter().map(source).collect(),
             blocks: article.blocks,
             comment: article.comment.map(comment),
+            icon: article.icon.map(file_name),
             links,
             images,
             episode,
@@ -203,6 +205,7 @@ fn comment(comment: store::Comment) -> Comment {
         host: comment.host,
         language: comment.language,
         blocks: comment.blocks,
+        icon: comment.icon.map(file_name),
     }
 }
 
@@ -222,6 +225,8 @@ impl From<ArticleSummary> for Card {
                 home::Reason::ImportantFeed => Reason::ImportantFeed,
             }),
             feeds: article.feeds.iter().map(Uuid::to_string).collect(),
+            icon: article.icon.map(file_name),
+            thumbnail: article.thumbnail.map(file_name),
         }
     }
 }
@@ -311,6 +316,7 @@ impl From<store::FeedInfo> for FeedInfo {
                 .map(|until| until.to_string()),
             last_error: info.last_error.map(ErrorCode::from),
             stopped,
+            icon: info.icon.map(file_name),
         }
     }
 }
@@ -392,6 +398,7 @@ mod tests {
             paused_until: None,
             last_error: Some(FeedError::Network),
             stopped: None,
+            icon: None,
         }
     }
 
@@ -630,6 +637,7 @@ mod tests {
             no_pages: false,
             full_page: false,
             comment: None,
+            icon: Some([0x0a; 32]),
         }
     }
 
@@ -685,6 +693,7 @@ mod tests {
             // Never its address.
             "episode": { "hash": "d68f8312", "seconds": 3723, "position": 754 },
             "media": [],
+            "icon": "0a".repeat(32),
         });
         assert_eq!(shown, expected);
     }
@@ -705,6 +714,7 @@ mod tests {
                     link("javascript:alert(1)"),
                 ],
             )],
+            icon: Some([0xff; 32]),
         });
         let view = ArticleView::new(article, 0, None);
         assert_eq!(
@@ -718,6 +728,7 @@ mod tests {
             ("A blog", Some("blog.example"))
         );
         assert_eq!(comment.language.as_deref(), Some("es"));
+        assert_eq!(comment.icon, Some("ff".repeat(32)));
         assert_eq!(comment.blocks.len(), 1);
     }
 
@@ -780,6 +791,7 @@ mod tests {
                 at: now,
                 since: now - SignedDuration::from_hours(24 * 40),
             }),
+            icon: Some([0x1b; 32]),
             ..feed("https://u:secret@a.example/secret?token=secret")
         };
         let later = now + SignedDuration::from_hours(1);
@@ -805,6 +817,7 @@ mod tests {
                 "canLook": true,
                 "replacement": null,
             },
+            "icon": "1b".repeat(32),
         });
         assert_eq!(shown, expected);
         // A pause that is over is none.

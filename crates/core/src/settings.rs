@@ -45,6 +45,9 @@ pub struct Settings {
     /// How fast episodes play.
     #[serde(default = "usual_speed")]
     pub playback_speed: f64,
+    /// Whether lists show a small picture beside an article. Without, none is loaded for them.
+    #[serde(default = "shows_pictures")]
+    pub list_pictures: bool,
 }
 
 impl Default for Settings {
@@ -60,6 +63,7 @@ impl Default for Settings {
             closed_folders: vec![],
             keep_running: keeps_running(),
             playback_speed: usual_speed(),
+            list_pictures: shows_pictures(),
         }
     }
 }
@@ -70,6 +74,10 @@ fn keeps_running() -> bool {
 
 fn usual_speed() -> f64 {
     1.0
+}
+
+fn shows_pictures() -> bool {
+    true
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -269,6 +277,7 @@ impl Settings {
                 .collect(),
             keep_running: field(&stored, "keep_running", keeps_running()),
             playback_speed: field(&stored, "playback_speed", usual_speed()),
+            list_pictures: field(&stored, "list_pictures", shows_pictures()),
         };
         settings.within_limits()
     }
