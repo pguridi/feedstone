@@ -463,6 +463,40 @@ fn every_owner_is_remembered_when_two_feeds_become_one() {
     assert_eq!(article.history.count, 0);
 }
 
+/// A library from before migration 015 knows only the last owner, and that it may not be the only one.
+#[test]
+fn what_is_not_known_about_owners_is_remembered_when_two_feeds_become_one() {
+    let t = TestStore::new();
+    let (old, new) = both(&t);
+    let save = |text: &str| {
+        let item = NewItem {
+            text: text.into(),
+            blocks: paragraph(text.into()),
+            ..item(old, "one")
+        };
+        t.store.save_item(item).unwrap()
+    };
+    let get_new_owner = || {
+        change(&t, old, |state| state.stopped_at = Some(Timestamp::now()));
+        add(&t, "http://a.example/feed");
+    };
+    let Saved::Created(id) = save("One lamp.") else {
+        panic!("not created");
+    };
+    t.store.set_saved(id, true).unwrap();
+    get_new_owner();
+    save("A lie.");
+    get_new_owner();
+    t.sql().execute_batch(common::BACK_TO_VERSION_14).unwrap();
+    let t = t.copy();
+    settle(&t, old, "https://a.example/feed");
+    assert_eq!(followed(&t), [new]);
+    t.store.set_saved(id, false).unwrap();
+    let article = t.store.article(id).unwrap().unwrap();
+    assert_eq!(plain_text(&article.blocks), "One lamp.");
+    assert_eq!(article.history.count, 0);
+}
+
 /// The other article was only read, so nobody saved this text.
 #[test]
 fn a_text_that_stands_for_one_that_was_not_saved_has_no_mark() {

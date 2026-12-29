@@ -1497,6 +1497,67 @@ fn a_saved_excerpt_gets_the_page_behind_a_short_link() {
     assert_eq!(t.text(id), long("A boat."));
 }
 
+/// Sites write the title of an entry in their own way. A login has more in it than the name of the site.
+#[test]
+fn a_short_link_leads_to_a_page_with_nearly_the_title_of_the_entry() {
+    let cases = [
+        (
+            "It\u{2019}s 5 o\u{2019}clock: the \u{201c}vote\u{201d}",
+            true,
+            true,
+        ),
+        ("It's 5 o'clock: the \"vote\" | The Newspaper", true, true),
+        ("The Newspaper - It's 5 o'clock: the \"vote\"", true, true),
+        (
+            "It's 5 o'clock: the \"vote\" | Another Newspaper",
+            true,
+            false,
+        ),
+        ("Log in | It's 5 o'clock: the \"vote\"", true, false),
+        ("Log in to read the vote | The Newspaper", true, false),
+        ("The Newspaper", true, false),
+        // More than words of its own is at stake.
+        ("It's 5 o'clock: the \"vote\" | The Newspaper", false, false),
+    ];
+    for (title, is_excerpt, comes) in cases {
+        let t = TestStore::new();
+        let item = NewItem {
+            link: Some(url("https://short.example/1")),
+            is_excerpt,
+            ..entry(t.feed("talk"), &long("The words of the blog."))
+        };
+        let id = t.created(titled(
+            "It's 5 o'clock: the \"vote\"",
+            from("talk.example", item),
+        ));
+        t.store.set_saved(id, true).unwrap();
+        let mut page = common::page(t.article(id).feed_version);
+        page.final_url = url(STORY);
+        page.metadata.title = sourced(title.into(), Origin::Meta);
+        page.metadata.site_name = sourced("The Newspaper".into(), Origin::Meta);
+        page.blocks = paragraph(long("The end."));
+        page.text = long("The end.");
+        let came = t.store.save_page(id, page).unwrap();
+        assert_eq!(came, comes, "{title} {is_excerpt}");
+    }
+}
+
+/// An entry without letters in its title is like no page.
+#[test]
+fn a_title_of_signs_is_that_of_no_page() {
+    let t = TestStore::new();
+    let item = NewItem {
+        link: Some(url("https://short.example/1")),
+        ..titled(
+            "???",
+            from("talk.example", excerpt(t.feed("talk"), "What happened.")),
+        )
+    };
+    let id = t.created(item);
+    t.store.set_saved(id, true).unwrap();
+    assert!(!t.loads_titled(id, STORY, "!!!", LOGIN));
+}
+
 /// While two feeds have the story, a page from elsewhere is hidden. It stays so when one of them leaves.
 #[test]
 fn a_hidden_page_does_not_come_to_the_front_of_a_saved_story() {
