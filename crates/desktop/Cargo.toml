@@ -67,6 +67,9 @@ uuid = "1"
 # Lets the window have a proxy of its own.
 [target.'cfg(target_os = "macos")'.dependencies]
 tauri = { version = "=2.13.1", features = ["macos-proxy"] }
+# The Keychain. `keychain` is the one that needs no signature of Apple.
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
+keyring-core = "1"
 # These look inside a downloaded update. The updater brings them anyway.
 flate2 = "1"
 plist = "1"

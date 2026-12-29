@@ -13,6 +13,7 @@ pub mod opml;
 pub mod pictures;
 pub mod pipeline;
 pub mod search;
+pub mod secrets;
 pub mod settings;
 pub mod sources;
 pub mod store;

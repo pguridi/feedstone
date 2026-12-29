@@ -21,6 +21,7 @@ mod package;
 mod podcasts;
 mod refresh;
 mod replace;
+mod secrets;
 #[cfg(test)]
 #[path = "../tests/common/folder.rs"]
 mod test_folder;
@@ -42,6 +43,7 @@ pub use lock::take as take_lock;
 pub use login::LaunchAgent;
 pub use login::Login;
 pub use menu::with_menu;
+pub use secrets::secrets_of;
 pub use tray::{chosen as icon_chosen, icon_is_there, menu as icon_menu};
 pub use updates::{Restart, UpdateOptions};
 pub use window::{hide, is_shown, show};
