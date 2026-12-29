@@ -54,10 +54,9 @@ pub(super) fn used(body: &Value, prices: Option<&Prices>, format: Format) -> Opt
     // With a key of the user at the provider behind it, this is only the fee of OpenRouter.
     let is_whole = body.pointer("/usage/is_byok") != Some(&Value::Bool(true));
     let cost = cost.filter(|cost| *cost > 0 && is_whole);
-    let prices = match cost {
-        Some(_) => None,
-        None => prices.map(|prices| format.highest(prices)),
-    };
+    // Our prices count only when it does not say what it cost.
+    let prices = prices.filter(|_| cost.is_none());
+    let prices = prices.map(|prices| format.highest(prices));
     let written_at = "/usage/prompt_tokens_details/cache_write_tokens";
     let used = Use {
         input: tokens(body, "/usage/prompt_tokens")?,

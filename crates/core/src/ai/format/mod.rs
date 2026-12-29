@@ -312,11 +312,10 @@ fn maybe_tokens(value: &Value, path: &str) -> Option<u64> {
 
 /// What was written to the cache. Where that costs more than reading it plainly, an answer has to say it.
 fn written(value: &Value, path: &str, prices: Option<&Prices>) -> Option<u64> {
-    let is_missing = value.pointer(path).is_none_or(Value::is_null);
-    if is_missing && prices.is_some_and(|prices| prices.written > prices.input) {
-        return None;
+    match prices {
+        Some(prices) if prices.written > prices.input => tokens(value, path),
+        _ => maybe_tokens(value, path),
     }
-    maybe_tokens(value, path)
 }
 
 /// A length from a list, in tokens.
