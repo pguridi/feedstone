@@ -1,5 +1,5 @@
 import type {
-  Api, ArticleSource, CatalogueFeed, ArticleView, Card, ErrorCode, FeedInfo, Interval, ListId, Podcast, Reason, Replacement, Settings, SyncStatus, UpdateInfo,
+  Api, ArticleSource, CatalogueFeed, ArticleView, Card, ErrorCode, FeedInfo, Interval, ListId, Podcast, Reason, Replacement, Settings, SyncError, SyncStatus, UpdateInfo,
 } from ".";
 import { sampleCompare } from "./sample-compare";
 import { type SampleArticle, sampleArticles, sampleFeed, sampleFeeds, walk } from "./sample-articles";
@@ -25,7 +25,7 @@ const podcasts: Podcast[] = [
 /** What the site of `paper_boats` names once it is asked. */
 const found: Replacement = { title: "Paper Boats, New Harbour", host: "new.paper-boats.example", link: "https://new.paper-boats.example/feed" };
 
-const fail = (code: ErrorCode) => Promise.reject(code);
+const fail = (code: SyncError) => Promise.reject(code);
 const clamp = (value: number, [min, max]: readonly [number, number]) => Math.min(max, Math.max(min, value));
 
 function webUrl(link: string): URL | null {
@@ -631,10 +631,32 @@ export function createSampleApi(
     connectServer: async (address, name) => {
       const url = webUrl(address);
       if (!url) return fail("invalid_link");
-      syncServer = { kind: "freshrss", address: url.href, name, waits: null };
+      syncServer = { kind: "freshrss", address: url.href, name, waits: null, needsChoice: true };
       return { type: "connected" };
     },
     disconnectServer: async () => void (syncServer = null),
+    // This server has the same feeds.
+    compareServer: async () => {
+      if (!syncServer) return fail("not_connected");
+      const here = feeds.filter(({ id }) => !removed.has(id)).length;
+      return { connection: "sample", here, there: here, shared: here, new: 0, toSend: [], unanswered: [], leftOut: 0 };
+    },
+    chooseFirstSync: async () => {
+      if (!syncServer?.needsChoice) return fail("not_connected");
+      syncServer = { ...syncServer, needsChoice: false };
+      return { added: 0, waiting: 0 };
+    },
+    serverFeeds: async () =>
+      syncServer && {
+        connection: "sample",
+        gone: [],
+        waiting: [],
+        knownPrivate: [],
+        notTaken: [],
+        maybeSame: [],
+      },
+    answerGoneFeeds: async () => 0,
+    answerNewFeeds: async () => 0,
     launchAtLogin: async () => opensAtLogin,
     setLaunchAtLogin: async (on) => (opensAtLogin = on),
     closeMedia: async () => {},

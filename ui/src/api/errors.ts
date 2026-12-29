@@ -49,6 +49,8 @@ const syncProblems: Record<Exclude<SyncError, ErrorCode>, true> = {
   moved: true,
   no_access: true,
   no_secret_store: true,
+  not_connected: true,
+  waits: true,
 };
 
 /** The same for the commands of the sync, which have these besides the usual ones. */

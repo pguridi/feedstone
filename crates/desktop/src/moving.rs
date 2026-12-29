@@ -93,10 +93,15 @@ impl Backend {
     /// Follows all of these at once, and fetches the new ones in the background.
     pub fn add_all(self: &Arc<Self>, outlines: &[Outline]) -> Result<Added, ErrorCode> {
         let added = self.change(|store| store.add_outlines(outlines))?;
-        let this = self.clone();
-        // The new ones are due. Each that fails says so in the list of feeds.
-        spawn(async move { this.refresh(Which::Due).await });
+        self.fetch_new();
         Ok(added)
+    }
+
+    /// Fetches in the background what was followed just now, because that is due. Each that fails says so in the
+    /// list of feeds.
+    pub fn fetch_new(self: &Arc<Self>) {
+        let this = self.clone();
+        spawn(async move { this.refresh(Which::Due).await });
     }
 }
 

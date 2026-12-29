@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::common::{TestStore, days_ago, url};
+use crate::common::{TestStore, all, days_ago, url};
 use feedstone_core::fetch::{FetchError, Fetcher};
 use feedstone_core::pipeline::{Look, Pace, PipelineError, Refresher, Which, is_due};
 use feedstone_core::sources::Sources;
@@ -82,23 +82,8 @@ impl Site {
         self.server.received_requests().await.unwrap().len()
     }
 
-    /// Every row of every table.
     fn all(&self) -> Vec<(String, Vec<Vec<Value>>)> {
-        let sql = self.t.sql();
-        let names = "SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name";
-        let mut names = sql.prepare(names).unwrap();
-        let names = names.query_map([], |row| row.get(0)).unwrap();
-        let names: Vec<String> = names.map(Result::unwrap).collect();
-        let rows = |name: &String| {
-            let mut all = sql.prepare(&format!("SELECT * FROM \"{name}\"")).unwrap();
-            let count = all.column_count();
-            let rows = all.query_map([], |row| (0..count).map(|n| row.get(n)).collect());
-            rows.unwrap().map(Result::unwrap).collect()
-        };
-        names
-            .iter()
-            .map(|name| (name.clone(), rows(name)))
-            .collect()
+        all(&self.t.sql())
     }
 }
 

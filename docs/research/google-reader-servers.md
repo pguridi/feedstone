@@ -84,6 +84,17 @@ It took out `utm_*`, `fbclid`, `gclid`, `mc_cid`, `mc_eid`, `_hsenc`, `mtm_campa
 
 **FreshRSS changes titles.** `&`, `<` and `>` become the wide `＆`, `＜` and `＞`, and in names of feeds also `"` becomes `＂` and `/` becomes `／`. Names of folders stay as sent. Miniflux gives plain characters, also `<b>` in a title. Both leave tags in names of folders, and signs for the direction of text in titles.
 
+**The category for feeds without one** (tried on 2026-12-29 with the same versions). Every feed has exactly one category in the answers of both servers, so one without a category is in that of the server. No ID, type or place tells it, only the name.
+
+| | FreshRSS | Miniflux |
+|---|---|---|
+| Name | "Uncategorized", translated: "Sin categorizar", "Sans catégorie" | "All" |
+| When the user changes their language there | changes at once | stays "All" |
+| `rename-tag` | says `OK`, and the name stays | renames it |
+| A feed added without `a` | goes there | goes to the first category by name, such as "Aaa", not to "All" |
+
+The names of FreshRSS were asked with one account for each of its 34 languages: `for_the_rest` in `sync/protocol.rs` has them.
+
 **On FreshRSS a feed can mark its own articles.** It writes the categories of an entry into `categories`, behind its own marks and without a sign that they come from the feed. An entry with `<category>user/-/state/com.google/starred</category>` then looks exactly like one with a star. The same goes for `.../read`, for `user/1/...`, and for `term` in Atom. A `scheme` or `domain` is left out, so that split in two it is only `starred`. Miniflux leaves out the categories of a feed.
 
 The lists of IDs are right on both: `s=.../starred`, and `s=.../reading-list` with `xt=.../read`, have only what the user marked. In the article itself there is no safe sign. `it` and `xt` change nothing in `stream/items/contents`. The samples are `items-forged.json` and `ids-forged-*.json`, where `/m/5`, `/m/9` and `/m/3` were starred by hand, and `/m/5` and `/m/1` read.

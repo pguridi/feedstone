@@ -25,6 +25,9 @@ pub struct Server {
     /// What the last login showed, when it is not `kind`. Nothing is asked until the user chooses, because
     /// the known IDs are those of the old program.
     pub new_kind: Option<Kind>,
+    /// Whether the user has yet to choose what the first sync does, or has to choose anew. Until then no feed
+    /// and no mark goes in either direction: see `Store::choose_first_sync`.
+    pub needs_choice: bool,
 }
 
 impl Server {
@@ -185,8 +188,10 @@ impl Store {
 }
 
 /// A damaged one counts as none: then the user connects again.
-fn server(conn: &Connection) -> rusqlite::Result<Option<Server>> {
-    let sql = "SELECT id, kind, address, name, is_home, stopped, new_kind FROM server";
+pub(super) fn server(conn: &Connection) -> rusqlite::Result<Option<Server>> {
+    let sql = "SELECT id, kind, address, name, is_home, stopped, new_kind,
+             choice IS NULL OR new_kind IS NOT NULL OR was_restored AS needs_choice
+         FROM server";
     let found = conn.query_row(sql, [], read).optional();
     Ok(readable(found)?.flatten())
 }
@@ -200,6 +205,7 @@ fn read(row: &Row) -> rusqlite::Result<Server> {
         is_home: row.get("is_home")?,
         stopped: row.get("stopped")?,
         new_kind: row.get("new_kind")?,
+        needs_choice: row.get("needs_choice")?,
     })
 }
 

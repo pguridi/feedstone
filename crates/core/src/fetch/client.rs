@@ -1077,6 +1077,19 @@ mod tests {
         assert_eq!(counts, [1, 1]);
     }
 
+    /// Whatever goes wrong elsewhere, a server that was confirmed with `https` gets no login without it.
+    #[tokio::test]
+    async fn a_client_for_https_asks_nothing_without_it() {
+        let server = a_server().await;
+        let address = Url::parse("https://reader.example/").unwrap();
+        for reach in [Reach::Home, Reach::Public, Reach::ThisComputer] {
+            let client = client_with_login(&address, reach, SystemNames).unwrap();
+            let asked = client.build().unwrap().post(server.uri()).body("{}");
+            assert!(asked.send().await.is_err(), "{reach:?}");
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
     /// Only a broken connection is a reason to ask for a feed again, and not a slow server.
     #[tokio::test]
     async fn a_silent_server_is_asked_once_for_a_feed() {

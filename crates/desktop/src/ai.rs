@@ -157,7 +157,11 @@ impl Backend {
         let ai = self.ai.clone();
         let kept = self.secrets.run(move |secrets| ai.keep(secrets, tried));
         match kept.await {
-            Ok(()) => Ok(Some(Connecting::Connected)),
+            Ok(()) => {
+                // The user let us use the store again.
+                self.touching_secrets.end();
+                Ok(Some(Connecting::Connected))
+            }
             Err(ConnectError::Superseded) => Ok(None),
             Err(error) => Err(error.into()),
         }
