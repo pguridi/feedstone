@@ -1398,7 +1398,7 @@ mod tests {
     }
 
     #[test]
-    fn follows_the_real_parser() {
+    fn heavy_follows_the_real_parser() {
         let mut random = Random(0x5eed);
         for n in 0..PAGES {
             let page = random.page();
@@ -1414,7 +1414,7 @@ mod tests {
     }
 
     #[test]
-    fn never_counts_too_few() {
+    fn heavy_never_counts_too_few() {
         // In frames the model counts more than there are. With a doctype, a table closes an open
         // paragraph, so the parser may re-create formatting once more for each paragraph.
         let mut random = Random(0xfeed);
@@ -1466,7 +1466,7 @@ mod tests {
     }
 
     #[test]
-    fn knows_every_name_that_the_real_parser_knows() {
+    fn heavy_knows_every_name_that_the_real_parser_knows() {
         // For another version, take `tag_names.txt` from the `local_names.txt` of its `web_atoms`,
         // in lower case.
         let lock = include_str!("../../../../Cargo.lock").replace('\r', "");

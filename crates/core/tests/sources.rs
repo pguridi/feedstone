@@ -1381,7 +1381,7 @@ fn an_item_with_two_lists_of_files_stays() {
 }
 
 #[test]
-fn thousands_of_files_do_not_make_a_feed_slow() {
+fn heavy_thousands_of_files_do_not_make_a_feed_slow() {
     let file = r#"<enclosure url="https://a.example/a.png" type="image/png"/>"#.repeat(200);
     let last = format!(r#"<enclosure url="{EPISODE}" type="audio/mpeg"/>"#);
     let items = format!("<item>{file}{last}</item>").repeat(500);
@@ -1783,7 +1783,7 @@ fn keys_have_a_limit_and_stay_different() {
 }
 
 #[test]
-fn a_whole_feed_keeps_only_so_much() {
+fn heavy_a_whole_feed_keeps_only_so_much() {
     let path = "q".repeat(470);
     let images = "<img src=x>".repeat(140);
     let item = |n| {

@@ -26,9 +26,11 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-rust
+      # A pull request leaves out some tests on some systems: see .config/nextest.toml.
       - uses: ./.github/actions/nextest
         with:
           package: feedstone-core
+          profile: ${{ github.event_name == 'pull_request' && 'pull-request' || 'ci' }}
           name: core-${{ matrix.os }}
 
   checks:
