@@ -329,6 +329,54 @@ fn an_icon_that_is_not_square_stands_in_the_middle_of_a_transparent_square() {
     assert_eq!(icon_of(&png(&red(16, 4_000))).dimensions(), (64, 64));
 }
 
+/// The tile of an icon is white in both themes.
+#[test]
+fn a_white_drawing_without_a_ground_gets_a_dark_one() {
+    let on_the_left = |drawing, ground| move |x, _| if x < 32 { drawing } else { ground };
+    for white in [[255; 4], [240, 240, 240, 255]] {
+        for picture in [
+            draw(64, 64, on_the_left(white, CLEAR)),
+            // What is clear has a colour too.
+            draw(64, 64, on_the_left(white, [0, 0, 0, 20])),
+            draw(128, 128, |x, _| if x < 64 { white } else { CLEAR }),
+        ] {
+            let icon = icon_of(&png(&picture));
+            assert_color(&icon, (10, 10), white);
+            assert_eq!(icon.get_pixel(50, 10)[3], 255);
+            assert!(icon.get_pixel(50, 10)[0] < 80);
+        }
+    }
+    // Also above and below a wide one.
+    let wide = draw(64, 20, on_the_left([255; 4], CLEAR));
+    assert!(icon_of(&png(&wide)).get_pixel(10, 2)[0] < 80);
+}
+
+#[test]
+fn a_drawing_that_can_be_seen_on_white_keeps_its_clear_ground() {
+    let yellow = [255, 255, 0, 255];
+    for color in [RED, yellow, [0, 0, 0, 255], [200, 200, 200, 255]] {
+        // White with a little of that colour.
+        let picture = draw(64, 64, |x, y| match (x, y) {
+            (0..32, 0..4) => color,
+            (0..32, _) => [255; 4],
+            _ => CLEAR,
+        });
+        assert_color(&icon_of(&png(&picture)), (50, 50), CLEAR);
+    }
+}
+
+/// Then the next one is tried, or there is a letter.
+#[test]
+fn an_icon_that_shows_nothing_is_refused() {
+    for color in [CLEAR, [255; 4], [250, 250, 250, 255], [255, 255, 255, 10]] {
+        assert!(
+            icon(&png(&draw(64, 64, |_, _| color))).is_none(),
+            "{color:?}"
+        );
+    }
+    assert!(icon(&png(&draw(64, 20, |_, _| [255; 4]))).is_none(), "wide");
+}
+
 #[test]
 fn each_limit_of_a_thumbnail_holds_on_both_sides() {
     let accepted = |width, height| thumbnail(&png(&red(width, height))).is_some();
@@ -773,7 +821,8 @@ fn damaged_pictures_never_panic() {
                     if let Some(picture) = decode(&bytes, fits) {
                         read += 1;
                         assert!(make_thumbnail(picture.clone()).is_some());
-                        assert!(make_icon(picture).is_some());
+                        // One that lost its colours shows nothing, and gives none.
+                        let _ = make_icon(picture);
                     }
                 }
                 // Damage that nothing gets past would show nothing.

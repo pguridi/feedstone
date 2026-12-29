@@ -24,6 +24,10 @@ const ICON: u32 = 64;
 const MIN_THUMBNAIL_SIDE: u32 = 96;
 const MIN_ICON_SIDE: u32 = 16;
 const JPEG_QUALITY: u8 = 80;
+/// Whatever has this or more of each color cannot be seen on the white tile that the UI gives an icon.
+const NEARLY_WHITE: u8 = 225;
+/// The ground for a white drawing. It can be told from the dark theme too.
+const DARK: [u8; 3] = [63, 63, 70];
 
 const MAX_BYTES: usize = 1_000_000;
 const MAX_PIXELS: u64 = 12_000_000;
@@ -58,7 +62,8 @@ pub(crate) fn thumbnail(bytes: &[u8]) -> Option<Small> {
     alone(|| make_thumbnail(decode(bytes, fits)?))
 }
 
-/// A copy of a site's icon, always square. `None` when it is not accepted. It blocks.
+/// A copy of a site's icon, always square, that can be seen on white. `None` when it is not accepted, or shows
+/// nothing. It blocks.
 pub(crate) fn icon(bytes: &[u8]) -> Option<Small> {
     let fits: Fits = |(width, height)| width.min(height) >= MIN_ICON_SIDE;
     alone(|| make_icon(decode(bytes, fits)?))
@@ -120,14 +125,38 @@ fn make_icon(picture: DynamicImage) -> Option<Small> {
     } else {
         picture.into_rgba8()
     };
+    let needs_ground = needs_ground(&picture)?;
     let mut square = RgbaImage::new(side, side);
     let (x, y) = ((side - picture.width()) / 2, (side - picture.height()) / 2);
     imageops::replace(&mut square, &picture, x.into(), y.into());
+    if needs_ground {
+        for Rgba([red, green, blue, alpha]) in square.pixels_mut() {
+            for (color, ground) in [red, green, blue].into_iter().zip(DARK) {
+                *color = over(*color, *alpha, ground);
+            }
+            *alpha = 255;
+        }
+    }
     let mut bytes = Vec::new();
     let encoder =
         PngEncoder::new_with_quality(&mut bytes, CompressionType::Best, FilterType::Adaptive);
     square.write_with_encoder(encoder).ok()?;
     Some(small(bytes))
+}
+
+/// Whether an icon is a white drawing on a clear ground. `None` when it shows nothing on any ground.
+fn needs_ground(icon: &RgbaImage) -> Option<bool> {
+    // Fewer than one in 100 are only the edge of something.
+    let has = |is: fn(&Rgba<u8>) -> bool| {
+        let count = icon.pixels().filter(|pixel| is(pixel)).count();
+        count * 100 >= icon.pixels().len()
+    };
+    let can_be_seen = has(|Rgba([colors @ .., alpha])| {
+        let mut colors = colors.iter();
+        colors.any(|color| over(*color, *alpha, 255) < NEARLY_WHITE)
+    });
+    let is_drawing = || has(|pixel| pixel[3] >= 128) && has(|pixel| pixel[3] < 128);
+    (can_be_seen || is_drawing()).then_some(!can_be_seen)
 }
 
 fn small(bytes: Vec<u8>) -> Small {
