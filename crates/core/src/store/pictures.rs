@@ -378,7 +378,7 @@ impl Store {
                 let saved = saved.remove(&feed).unwrap_or_default();
                 let is_older = |article: &Uuid| !newest.contains(article);
                 let saved: Vec<_> = saved.into_iter().filter(is_older).collect();
-                let mut finder = Finder::new(&tx, &rules, &newest, false);
+                let mut finder = Finder::new(&tx, &rules, Some(&newest));
                 jobs.append(&mut finder.jobs(&look_at(&tx, &newest)?, usize::MAX)?);
                 jobs.append(&mut finder.jobs(&look_at(&tx, &saved)?, SAVED)?);
             }
@@ -413,7 +413,10 @@ impl Store {
                 if let Entry::Vacant(entry) = newest.entry(feed) {
                     entry.insert(newest_of(&tx, feed)?);
                 }
-                is_left_out |= newest[&feed].contains(&article) || is_saved(&tx, article)?;
+                is_left_out = newest[&feed].contains(&article) || is_saved(&tx, article)?;
+                if is_left_out {
+                    break;
+                }
             }
             if is_left_out {
                 continue;
@@ -429,7 +432,7 @@ impl Store {
         let mut jobs = vec![];
         for (feed, articles) in feeds {
             if let Some(rules) = Rules::of(&tx, feed, &allowed, since, now)? {
-                let mut finder = Finder::new(&tx, &rules, &newest[&feed], true);
+                let mut finder = Finder::new(&tx, &rules, None);
                 jobs.append(&mut finder.jobs(&look_at(&tx, &articles)?, usize::MAX)?);
             }
         }
@@ -788,7 +791,7 @@ fn saved(conn: &Connection) -> rusqlite::Result<Vec<Uuid>> {
     Ok(collect_readable(saved)?.0)
 }
 
-/// Whether an article is one of them.
+/// Whether an article is one of them. By the same rule, or a site would learn what the background is to hide.
 fn is_saved(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
     conn.prepare_cached(
         "SELECT EXISTS (
@@ -1229,26 +1232,21 @@ fn look_at(conn: &Connection, articles: &[Uuid]) -> rusqlite::Result<Vec<Candida
 struct Finder<'a> {
     tx: &'a Transaction<'a>,
     rules: &'a Rules<'a>,
-    /// The newest of the feed.
-    newest: &'a [Uuid],
-    in_view: bool,
+    /// The newest of the feed, for the background. `None` for what is in view, which is never one of them.
+    newest: Option<&'a [Uuid]>,
     /// What they name. An unchanged article only matters for the logos of the others, so it is read later.
     named: Option<(Named, HashSet<Url>)>,
-    /// What several of all its articles name. Worked out for the first one in view.
-    shared: Option<HashSet<Url>>,
     /// How many pages may still be asked. Worked out for the first one, because that takes time.
     pages_left: Option<usize>,
 }
 
 impl<'a> Finder<'a> {
-    fn new(tx: &'a Transaction, rules: &'a Rules, newest: &'a [Uuid], in_view: bool) -> Self {
+    fn new(tx: &'a Transaction, rules: &'a Rules, newest: Option<&'a [Uuid]>) -> Self {
         Finder {
             tx,
             rules,
             newest,
-            in_view,
             named: None,
-            shared: None,
             pages_left: None,
         }
     }
@@ -1352,27 +1350,26 @@ impl<'a> Finder<'a> {
         }
         let (_, logos) = match &mut self.named {
             Some(named) => named,
-            None => (self.named).insert(named_by_feed(tx, self.newest, rules.allowed)?),
+            None => (self.named).insert(match self.newest {
+                Some(newest) => named_by_feed(tx, newest, rules.allowed)?,
+                None => {
+                    let shared = shared_by_feed(tx, rules.feed, rules.allowed)?;
+                    (Named::new(), shared)
+                }
+            }),
         };
         pictures.retain(|address| !logos.contains(address));
-        if self.in_view && !pictures.is_empty() {
-            let shared = match &mut self.shared {
-                Some(shared) => shared,
-                None => (self.shared).insert(shared_by_feed(tx, rules.feed, rules.allowed)?),
-            };
-            pictures.retain(|address| !shared.contains(address));
-        }
         Ok(pictures)
     }
 
     /// How many pages may be asked now: no more than could end it, because all jobs of one look are done. After a
     /// refresh always one, which shows whether they are of use now.
     fn pages_left(&mut self) -> rusqlite::Result<&mut usize> {
-        let left = match self.pages_left {
-            Some(left) => left,
-            None if self.in_view => USELESS - useless_pages(self.tx, self.rules.feed, None)?,
-            None => {
-                let useless = useless_pages(self.tx, self.rules.feed, Some(self.newest))?;
+        let left = match (self.pages_left, self.newest) {
+            (Some(left), _) => left,
+            (None, None) => USELESS - useless_pages(self.tx, self.rules.feed, None)?,
+            (None, Some(newest)) => {
+                let useless = useless_pages(self.tx, self.rules.feed, Some(newest))?;
                 (USELESS - useless).max(1)
             }
         };

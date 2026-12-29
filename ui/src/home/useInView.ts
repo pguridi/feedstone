@@ -14,15 +14,16 @@ export function useInView(cards: Card[], look: (ids: string[]) => void) {
   const onRest = useStable(() => look(cards.filter(({ thumbnail }) => !thumbnail).map(({ id }) => id)));
   const shown = cards.map(({ id }) => id).join(" ");
   useEffect(() => {
-    let timer = setTimeout(onRest, REST);
-    const again = () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const rest = () => {
       clearTimeout(timer);
       timer = setTimeout(onRest, REST);
     };
-    window.addEventListener("online", again);
+    rest();
+    window.addEventListener("online", rest);
     return () => {
       clearTimeout(timer);
-      window.removeEventListener("online", again);
+      window.removeEventListener("online", rest);
     };
   }, [shown, onRest]);
   useEffect(() => () => look([]), [look]);

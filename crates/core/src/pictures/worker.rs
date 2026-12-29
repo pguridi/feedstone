@@ -28,7 +28,7 @@ use crate::extract::metadata::same_site;
 use crate::fetch::{FetchError, Fetcher, Request, Response};
 use crate::images::format::inspect;
 use crate::images::{Image, ImageError, remove_unknown, write};
-use crate::pipeline::{Host, Pace, blocking, is_paused};
+use crate::pipeline::{Host, Pace, blocking, has_come, is_paused};
 use crate::store::pictures::{From, Full, IconJob, Outcome, Purpose, ThumbnailJob};
 use crate::store::{ContentSource, FetchState, Store, StoreError};
 
@@ -54,7 +54,7 @@ pub const MOST_IN_VIEW: usize = 50;
 /// The most requests for one article: its page and the picture there, or three pictures.
 const FOR_ARTICLE: usize = 3;
 /// How long what is in view asks nothing of a host that had a problem and named no time.
-const LEFT_ALONE: SignedDuration = SignedDuration::from_mins(15);
+const LEFT_ALONE: Duration = Duration::from_mins(15);
 /// How long what failed is left alone while its card is in view.
 const VIEW_WAIT: SignedDuration = SignedDuration::from_hours(1);
 
@@ -276,7 +276,7 @@ struct Taken {
 }
 
 /// What the background leaves to the pictures in view that wait to start.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum ViewWaits {
     /// They wait for these hosts, for example because one is slow. Others are free.
     For(HashSet<Host>),
@@ -297,11 +297,14 @@ impl Places {
 
     /// Lets the background wait, or go on.
     fn view_waits(&self, waits: ViewWaits) {
-        let mut taken = self.taken();
+        let before = std::mem::replace(&mut self.taken().view_waits, waits.clone());
+        let frees = match (&before, &waits) {
+            (ViewWaits::ForAny, ViewWaits::For(_)) => true,
+            (ViewWaits::For(before), ViewWaits::For(now)) => !before.is_subset(now),
+            (_, ViewWaits::ForAny) => false,
+        };
         // Only then, because it wakes the caller too.
-        if taken.view_waits != waits {
-            taken.view_waits = waits;
-            drop(taken);
+        if frees {
             self.changed.notify_waiters();
         }
     }
@@ -606,7 +609,7 @@ impl<'a> Run<'a> {
         self.lane.calls().is_called = false;
         if !self.lane.in_view {
             let icons = blocking(|| tools.store.icon_jobs(tools.now()))?;
-            self.do_all(icons.into_iter().map(Job::Icon), teller)
+            self.do_all(icons.into_iter().map(Job::Icon).collect(), teller)
                 .await?;
             if self.room.asked().is_over {
                 return Ok(false);
@@ -628,21 +631,20 @@ impl<'a> Run<'a> {
         Ok(!asked.is_over && (is_called || is_back || asked.pages > before))
     }
 
-    fn thumbnails(&self) -> Result<impl Iterator<Item = Job> + use<>, StoreError> {
-        let Tools { store, .. } = &*self.pictures.tools;
-        let now = self.pictures.tools.now();
+    fn thumbnails(&self) -> Result<Vec<Job>, StoreError> {
+        let tools = &self.pictures.tools;
         let jobs = if self.lane.in_view {
             let view = self.pictures.view().clone();
-            store.jobs_in_view(&view, self.since(), now)?
+            tools.store.jobs_in_view(&view, self.since(), tools.now())?
         } else {
-            store.thumbnail_jobs(self.began, now)?
+            tools.store.thumbnail_jobs(self.began, tools.now())?
         };
-        Ok(jobs.into_iter().map(Job::Thumbnail))
+        Ok(jobs.into_iter().map(Job::Thumbnail).collect())
     }
 
     /// Those that this run has not tried, in the order in which they start.
-    fn in_order(&self, jobs: impl Iterator<Item = Job>) -> VecDeque<(Option<Host>, Job)> {
-        let mut jobs: Vec<_> = jobs
+    fn in_order(&self, jobs: Vec<Job>) -> VecDeque<(Option<Host>, Job)> {
+        let mut jobs: Vec<_> = (jobs.into_iter())
             .filter(|job| !self.tried.contains(&job.key()))
             .map(|job| (job.first_host(), job))
             .collect();
@@ -663,7 +665,7 @@ impl<'a> Run<'a> {
 
     async fn do_all(
         &mut self,
-        jobs: impl Iterator<Item = Job>,
+        jobs: Vec<Job>,
         teller: &mut Teller<'_, impl Fn()>,
     ) -> Result<(), StoreError> {
         let mut waiting = self.in_order(jobs);
@@ -715,7 +717,6 @@ impl<'a> Run<'a> {
                     article,
                 } = next;
                 let asker = Asker {
-                    tools: self.pictures.tools.clone(),
                     room: self.room.clone(),
                     feed: job.feed(),
                     is_icon,
@@ -1017,17 +1018,15 @@ impl Tools {
     fn leave_alone(&self, url: &Url) {
         let now = self.now();
         let mut hosts = self.left_alone();
-        hosts.retain(|_, until| *until > now);
+        hosts.retain(|_, until| !has_come(Some(*until), now, LEFT_ALONE));
         if !self.pace.is_paused(url, None) {
             hosts.insert(Host::of(url), now + LEFT_ALONE);
         }
     }
 
     fn is_left_alone(&self, host: &Host) -> bool {
-        let now = self.now();
-        let hosts = self.left_alone();
-        // The clock may have been ahead.
-        (hosts.get(host)).is_some_and(|&until| until > now && until <= now + LEFT_ALONE)
+        let until = self.left_alone().get(host).copied();
+        !has_come(until, self.now(), LEFT_ALONE)
     }
 }
 
@@ -1140,9 +1139,13 @@ impl Room {
             || asked.full_feeds.contains(&feed)
             || !is_icon && (asked.is_day_full || asked.full_hosts.contains(host))
             || self.paused.contains(host)
-            || self.tools.pace.is_host_paused(host, None)
-            || self.in_view && self.tools.is_left_alone(host)
+            || self.is_held(host)
             || (asked.hosts.get(host)).is_some_and(|host| host.is_closed_for(feed))
+    }
+
+    /// Whether a host wants a pause, or is left alone for a while.
+    fn is_held(&self, host: &Host) -> bool {
+        self.tools.pace.is_host_paused(host, None) || self.in_view && self.tools.is_left_alone(host)
     }
 
     fn place(self: &Arc<Self>, host: &Host, feed: Uuid, is_icon: bool) -> Result<Place, Closed> {
@@ -1247,7 +1250,6 @@ type Make = fn(&[u8]) -> Option<Small>;
 
 /// Does one job.
 struct Asker {
-    tools: Arc<Tools>,
     room: Arc<Room>,
     feed: Uuid,
     is_icon: bool,
@@ -1290,11 +1292,11 @@ impl Asker {
     }
 
     async fn try_forget_blank(&self) -> Result<bool, StoreError> {
-        let store = &self.tools.store;
+        let store = &self.room.tools.store;
         let Some(old) = blocking(|| store.icon_file(self.feed))? else {
             return Ok(false);
         };
-        let path = self.tools.path(old);
+        let path = self.room.tools.path(old);
         // Without the file nothing can be said. `clean` finds out why it is away.
         let is_blank =
             off_thread(move || fs::read(path).is_ok_and(|bytes| small::is_blank(&bytes)));
@@ -1345,7 +1347,7 @@ impl Asker {
     /// The picture that a page names in its head. An error when nobody may use it.
     async fn picture_of_page(&mut self, article: Uuid, page: &Url) -> Result<Option<Url>, Miss> {
         let page = self.head(page).await?;
-        let store = &self.tools.store;
+        let store = &self.room.tools.store;
         let is_own = blocking(|| store.is_own_page(article, &page.final_url));
         let is_own = is_own.map_err(|error| self.fail(error))?;
         if !is_own || !page.is_html() {
@@ -1374,12 +1376,12 @@ impl Asker {
     }
 
     async fn picture(&mut self, address: &Url, make: Make) -> Result<FileKey, Miss> {
-        let fetcher = self.tools.fetcher.clone();
+        let fetcher = self.room.tools.fetcher.clone();
         let answer = self.ask(address, false, MAX_PICTURE, |request| async move {
             fetcher.get_bytes(request).await
         });
         let bytes = answer.await?.body;
-        let tools = self.tools.clone();
+        let tools = self.room.tools.clone();
         let made = off_thread(move || {
             let Some(small) = make(&bytes) else {
                 return Ok(None);
@@ -1399,7 +1401,7 @@ impl Asker {
     }
 
     async fn head(&mut self, page: &Url) -> Result<Response, Miss> {
-        let fetcher = self.tools.fetcher.clone();
+        let fetcher = self.room.tools.fetcher.clone();
         let answer = self.ask(page, true, MAX_HEAD, |request| async move {
             fetcher.get_head(request).await
         });
@@ -1422,13 +1424,13 @@ impl Asker {
                 place.ok_or(Miss::PutOff)?
             }
         };
-        let Tools { store, pace, .. } = &*self.tools;
+        let Tools { store, pace, .. } = &*self.room.tools;
         let _turn = match is_page {
             true => Some(pace.turn_in_background(url).await),
             false => None,
         };
         // It may have said so while this waited.
-        if pace.is_paused(url, None) || self.room.in_view && self.tools.is_left_alone(&host) {
+        if self.room.is_held(&host) {
             return Err(Miss::PutOff);
         }
         let counted = blocking(|| self.start(url, max_bytes as u64));
@@ -1459,8 +1461,8 @@ impl Asker {
                 pace.heard(url, &answer, began);
                 pace.heard_from_outside();
                 if matches!(answer.status, 429 | 500..) {
-                    self.tools.leave_alone(url);
-                    self.tools.leave_alone(&answer.final_url);
+                    self.room.tools.leave_alone(url);
+                    self.room.tools.leave_alone(&answer.final_url);
                 }
                 match answer.status {
                     200..=299 => (Ok(answer), Heard::Answer),
@@ -1495,7 +1497,7 @@ impl Asker {
     /// Writes the request down, or notes what is full. The user may have turned off the pictures or left the feed
     /// since the job began.
     fn start(&self, url: &Url, most: u64) -> Result<Option<i64>, StoreError> {
-        let (store, now) = (&self.tools.store, self.tools.now());
+        let (store, now) = (&self.room.tools.store, self.room.tools.now());
         let is_off = !self.is_icon && !store.settings()?.list_pictures;
         if is_off || !store.follows(self.feed)? {
             return Ok(None);

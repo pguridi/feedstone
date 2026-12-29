@@ -530,7 +530,6 @@ impl App {
     /// Does one job, for the icon of a feed.
     fn asker(&self, room: &Arc<Room>, feed: Uuid) -> Asker {
         Asker {
-            tools: self.pictures.tools.clone(),
             room: room.clone(),
             feed,
             is_icon: true,
