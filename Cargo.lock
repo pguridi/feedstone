@@ -1139,6 +1139,7 @@ dependencies = [
  "open",
  "plist",
  "rusqlite",
+ "security-framework",
  "semver",
  "serde",
  "serde_json",

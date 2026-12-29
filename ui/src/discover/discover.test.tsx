@@ -1,10 +1,11 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { expect, test, vi } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import type { Api, Catalogue, CatalogueFeed, LookEntry, ReadingLanguage } from "../api";
 import { ApiContext } from "../api/context";
 import { createSampleApi } from "../api/sample";
 import { sampleCatalogue, sampleTopics } from "../api/sample-catalogue";
+import { smallAddress } from "../api/small";
 import { App } from "../App";
 import { goHome, later, openMenu, setUpBrowser, setWide, showMain, title } from "../home/testing";
 import i18n from "../i18n";
@@ -38,7 +39,7 @@ async function showAll(...args: Parameters<typeof show>) {
   return shown;
 }
 
-const like = (id: string, changes: Partial<CatalogueFeed> = {}): CatalogueFeed => ({ ...sampleCatalogue[0]!, id, title: id, host: `${id}.example`, ...changes });
+const like = (id: string, changes: Partial<CatalogueFeed> = {}): CatalogueFeed => ({ ...sampleCatalogue[0]!, id, title: id, host: `${id}.example`, icon: null, ...changes });
 const withFeeds = (feeds: CatalogueFeed[], suggestions: Catalogue["suggestions"] = []) => ({ catalogue: async () => ({ topics: sampleTopics, feeds, suggestions }) });
 
 test("opens from the sidebar and from the menu, and Escape goes to Home", async () => {
@@ -69,24 +70,26 @@ test("the catalogue is asked for when the screen opens, and no site for anything
   await user.click(screen.getByRole("button", { name: "Spanish" }));
   await user.hover(row("Lab Letters"));
   expect(lookAtCatalogue).not.toHaveBeenCalled();
-  // No icon either: a picture would come from somewhere.
-  expect(screen.getByRole("main").querySelector("img, picture, [style*='url']")).toBeNull();
+  // The icons ship with the app, and are asked by name.
+  for (const { src } of screen.getByRole("main").querySelectorAll("img")) expect(src).toMatch(/^data:/);
+  expect(screen.getByRole("main").querySelector("picture, [style*='url']")).toBeNull();
   await user.click(inRow("Lab Letters", "Latest articles"));
   expect(lookAtCatalogue.mock.calls).toEqual([["lab_letters"]]);
 });
 
-test("going through long lists, also with followed feeds, asks no site and loads no picture", async () => {
+test("going through long lists, also with followed feeds, asks no site, and pictures only from the app", async () => {
   const base = createSampleApi();
   const asked: string[] = [];
   const watched = Object.fromEntries(Object.entries(base).map(([name, ask]) => [name, (...args: unknown[]) => {
     asked.push(name);
     return (ask as (...args: unknown[]) => unknown)(...args);
   }])) as unknown as Api;
-  const feeds = Array.from({ length: 120 }, (_, i) => like(`feed-${i}`, { followed: i % 3 ? null : `followed-${i}` }));
+  const feeds = Array.from({ length: 120 }, (_, i) => like(`feed-${i}`, { followed: i % 3 ? null : `followed-${i}`, icon: `0a1b2${i.toString(16).padStart(3, "0")}` }));
+  vi.stubGlobal("isTauri", true);
+  onTestFinished(() => void vi.stubGlobal("isTauri", false));
   const { user } = showMain({ ...watched, ...withFeeds(feeds) }, "one_list", base);
   await screen.findAllByRole("listitem");
   const fetched = vi.spyOn(globalThis, "fetch");
-  const pictures = vi.spyOn(HTMLImageElement.prototype, "src", "set");
   asked.length = 0;
   await user.click(goDiscover());
   await waitFor(() => expect(feedRows()).toHaveLength(50));
@@ -100,8 +103,9 @@ test("going through long lists, also with followed feeds, asks no site and loads
   // It only listens for changes of the feeds.
   expect(asked.filter((name) => name !== "onArticlesChanged")).toEqual([]);
   expect(fetched).not.toHaveBeenCalled();
-  expect(pictures).not.toHaveBeenCalled();
-  expect(screen.getByRole("main").querySelector("img, picture, image, iframe, [style*='url']")).toBeNull();
+  const icons = [...screen.getByRole("main").querySelectorAll("img")].map((icon) => icon.getAttribute("src"));
+  expect(icons).toEqual(feeds.map(({ icon }) => `feedstone-image://localhost/small/${icon}`));
+  expect(screen.getByRole("main").querySelector("picture, image, iframe, [style*='url']")).toBeNull();
 });
 
 test("suggestions come first, with their reason", async () => {
@@ -609,11 +613,46 @@ test.each(["es", "pt"] as const)("the texts of the catalogue are in the language
   expect(list()).not.toHaveTextContent(description.en);
 });
 
-test("a feed has only its letter here, also one that is followed and has an icon", async () => {
-  const { user } = await show();
-  expect(screen.getByRole("tree", { name: "Folders and feeds" }).querySelector("img")).toBeInTheDocument();
-  await user.click(topic("All"));
-  expect(main().getAllByRole("button", { name: /^Stop following/ }).length).toBeGreaterThan(0);
-  for (const one of feedRows()) expect(one.querySelector("[data-letter]")).toBeInTheDocument();
-  expect(screen.getByRole("main").querySelector("img")).toBeNull();
+test("a followed feed has the icon that was loaded for it, also one that arrives while the screen is open", async () => {
+  const base = createSampleApi();
+  let icon: string | null = null;
+  const arrived: (() => void)[] = [];
+  const src = () => row("Query Plan").querySelector("img")!.getAttribute("src");
+  await showAll({
+    feeds: async () => (await base.feeds()).map((feed) => (feed.id === "query" ? { ...feed, icon } : feed)),
+    onPicturesChanged: (callback) => {
+      arrived.push(callback);
+      return () => {};
+    },
+  }, base);
+  // Until then, the one that ships.
+  expect(src()).toBe(smallAddress(sampleCatalogue.find(({ id }) => id === "query_plan")!.icon!));
+  icon = "f".repeat(63) + "1";
+  act(() => arrived.forEach((tell) => tell()));
+  await waitFor(() => expect(src()).toBe(smallAddress(icon!)));
+});
+
+test("a feed has its icon, and its letter without one or when it is missing, in a place of the same size", async () => {
+  await show(withFeeds([like("With", { icon: "aaaaaaa1" }), like("Without"), like("Lost", { icon: "aaaaaaa2" })]));
+  const place = (name: string) => row(name).querySelector("[data-icon]")!;
+  fireEvent.error(row("Lost").querySelector("img")!);
+  expect(place("With").tagName).toBe("IMG");
+  expect(place("With")).toHaveAttribute("alt", "");
+  expect(place("Without")).toHaveAttribute("data-letter", "W");
+  expect(place("Lost")).toHaveAttribute("data-letter", "L");
+  // So nothing moves when the picture arrives.
+  for (const name of ["With", "Without", "Lost"]) expect(place(name)).toHaveClass("size-5", "shrink-0");
+});
+
+test("a loaded icon whose file is gone gives way to the one that ships, and then to the letter", async () => {
+  const base = createSampleApi();
+  const loaded = "e".repeat(64);
+  await showAll({ feeds: async () => (await base.feeds()).map((feed) => (feed.id === "query" ? { ...feed, icon: loaded } : feed)) }, base);
+  const icon = () => row("Query Plan").querySelector<HTMLElement>("[data-icon]")!;
+  await waitFor(() => expect(icon()).toHaveAttribute("src", smallAddress(loaded)));
+  fireEvent.error(icon());
+  expect(icon()).toHaveAttribute("src", smallAddress(sampleCatalogue.find(({ id }) => id === "query_plan")!.icon!));
+  expect(row("Query Plan").querySelectorAll("[data-icon]")).toHaveLength(1);
+  fireEvent.error(icon());
+  expect(icon()).toHaveAttribute("data-letter", "Q");
 });

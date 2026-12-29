@@ -13,6 +13,8 @@ use url::Url;
 use crate::extract::metadata::{owner_key, page_key};
 use crate::settings::ReadingLanguage;
 
+pub mod icons;
+
 /// The file with the feeds, one on each line, so that a line can be removed alone.
 pub const FEEDS: &str = include_str!("starter/catalogue.json");
 /// The file with the topics, in the order in which they are shown.
@@ -156,6 +158,18 @@ pub fn topics() -> &'static [Topic] {
     &PARSED_TOPICS
 }
 
+/// The topic with this ID.
+pub fn topic(id: &str) -> Option<&'static Topic> {
+    static BY_ID: LazyLock<HashMap<&str, &Topic>> =
+        LazyLock::new(|| topics().iter().map(|topic| (&*topic.id, topic)).collect());
+    BY_ID.get(id).copied()
+}
+
+/// The topic of the first level that this one stands under. `None` for one of that level.
+pub(crate) fn above(id: &str) -> Option<&'static str> {
+    topic(id)?.parent.as_deref()
+}
+
 /// The start of the day on which the project last asked all feeds. Whatever is still in the
 /// catalogue then worked, or had not failed for long.
 pub fn checked() -> Timestamp {
@@ -193,6 +207,11 @@ pub fn leading_to(url: &Url) -> Option<&'static CatalogueFeed> {
             .collect()
     });
     BY_OTHER.get(&page_key(url)).copied()
+}
+
+/// The feed that has this address, or that its site leads this one to.
+pub fn known_at(url: &Url) -> Option<&'static CatalogueFeed> {
+    at_address(url).or_else(|| leading_to(url))
 }
 
 /// The feeds of the site that a link is on, in their order.

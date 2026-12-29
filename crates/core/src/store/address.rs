@@ -9,7 +9,9 @@ use uuid::Uuid;
 
 use super::articles::update_lists;
 use super::feeds::{address, places, remove_places, unfollow};
+use super::home::move_turns;
 use super::position::between;
+use super::topics::{give_topic, topic_by_hand};
 use super::{Id, Store, StoreError, Time, collect_readable, merge, or_missing, search};
 use crate::fetch::is_web;
 
@@ -130,9 +132,14 @@ fn swap_addresses(tx: &Transaction, feed: Uuid, other: Uuid) -> rusqlite::Result
 
 /// Gives `other` what `feed` has, and unsubscribes from `feed`. What was chosen for `other` stays.
 /// What never was comes from `feed`, and one of the two is enough for "important", "private" and
-/// "full page".
+/// "full page". A topic counts from now, because the user chose it for what both are.
 fn merge_feeds(tx: &Transaction, feed: Uuid, other: Uuid) -> Result<(), StoreError> {
     let now = Time(Timestamp::now());
+    // Asked first, because a new owner of one is one of both afterwards.
+    let topic = match topic_by_hand(tx, other)? {
+        None => topic_by_hand(tx, feed)?,
+        own => own,
+    };
     tx.execute(
         "UPDATE feed AS new SET
              new_owner_at = coalesce(max(new.new_owner_at, old.new_owner_at), new.new_owner_at,
@@ -162,6 +169,10 @@ fn merge_feeds(tx: &Transaction, feed: Uuid, other: Uuid) -> Result<(), StoreErr
          WHERE new.feed_id = ?2",
         params![Id(feed), Id(other), now],
     )?;
+    if let Some(topic) = topic {
+        give_topic(tx, other, topic, &now)?;
+    }
+    move_turns(tx, feed, other, &now)?;
     // It is on the same host, so without the permission it could not be reached at all.
     tx.execute(
         "INSERT OR IGNORE INTO allowed_host (feed_id, host, port)

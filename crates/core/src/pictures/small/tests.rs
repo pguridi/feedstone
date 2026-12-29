@@ -919,7 +919,7 @@ fn damaged_pictures_never_panic() {
                         read += 1;
                         assert!(make_thumbnail(picture.clone()).is_some());
                         // One that lost its colours shows nothing, and gives none.
-                        let _ = make_icon(picture);
+                        let _ = make_icon(picture, ICON);
                     }
                 }
                 // Damage that nothing gets past would show nothing.
@@ -963,4 +963,21 @@ fn a_copy_of_noise_is_small() {
         .write_with_encoder(PngEncoder::new(&mut bytes))
         .unwrap();
     assert!(thumbnail(&bytes).unwrap().bytes.len() < 40_000);
+}
+
+#[test]
+fn a_smaller_icon_is_made_like_any_other() {
+    let photo = |picture: &RgbaImage| photos(picture, 1)[0].clone();
+    for (from, side) in [(64, 40), (40, 40), (16, 16)] {
+        let made = smaller_icon(&photo(&halves(from, from)), 40).unwrap();
+        let read = image::load_from_memory_with_format(&made, ImageFormat::Png).unwrap();
+        assert_eq!((read.width(), read.height()), (side, side), "{from}");
+        // Nothing but pixels gets into it, and making it again changes nothing.
+        assert!(!made.windows(PLACE.len()).any(|part| part == PLACE));
+        assert_eq!(smaller_icon(&made, 40).unwrap(), made, "{from}");
+    }
+    // What the app refuses stays refused.
+    assert_eq!(smaller_icon(&png(&red(15, 15)), 40), None);
+    assert_eq!(smaller_icon(&png(&draw(64, 64, |_, _| CLEAR)), 40), None);
+    assert_eq!(smaller_icon(b"<svg onload='alert(1)'/>", 40), None);
 }
