@@ -13,6 +13,7 @@ use feedstone_core::{
     fetch::{Fetcher, is_web},
     images::{Image, Images},
     media::{Item, Key, Media},
+    pictures::{FileKey, Pictures},
     pipeline::{Pace, Refresher, load_full, needs_page},
     sources::Sources,
     store::{Article, ContentSource, ListId, RemovedFolder, Store, StoreError},
@@ -116,7 +117,7 @@ impl Connection {
         let app = app.clone();
         let opened = Arc::new(Backend::new(
             store,
-            folder.join("images"),
+            &folder,
             self.fetcher.clone(),
             self.browser.clone(),
             Arc::new(OverWindow {
@@ -190,6 +191,8 @@ pub struct Backend {
     /// Shared by everything that asks for feeds or pages.
     pace: Arc<Pace>,
     images: Images,
+    /// The icons of feeds and the thumbnails of articles.
+    pictures: Arc<Pictures>,
     browser: Browser,
     pub(crate) dialogs: Patient,
     /// Held while a dialog is open.
@@ -209,7 +212,7 @@ pub struct Backend {
 impl Backend {
     pub fn new(
         store: Arc<Store>,
-        images: PathBuf,
+        folder: &Path,
         fetcher: Arc<Fetcher>,
         browser: Browser,
         dialogs: Arc<dyn Dialogs>,
@@ -218,9 +221,16 @@ impl Backend {
     ) -> Self {
         let pace = Arc::new(Pace::new());
         let sources = Arc::new(Sources::built_in());
+        let pictures = Pictures::new(
+            folder.join("pictures"),
+            store.clone(),
+            fetcher.clone(),
+            pace.clone(),
+        );
         Backend {
+            pictures: Arc::new(pictures),
             refresher: Refresher::new(store.clone(), fetcher.clone(), sources, pace.clone()),
-            images: Images::new(images, store.clone(), fetcher.clone()),
+            images: Images::new(folder.join("images"), store.clone(), fetcher.clone()),
             store,
             fetcher,
             pace,
@@ -251,6 +261,21 @@ impl Backend {
     pub(crate) fn wrote(self: &Arc<Self>) {
         self.changed();
         self.catch_up();
+    }
+
+    /// Like `wrote`, when feeds or a page came that may have pictures.
+    pub(crate) fn brought(self: &Arc<Self>) {
+        self.wrote();
+        self.fetch_pictures();
+    }
+
+    /// Fetches the icons and thumbnails that are missing, in a task of its own. The UI hears of them now and
+    /// then. While it runs, another call only makes it go on. After an error the next call tries again.
+    pub(crate) fn fetch_pictures(self: &Arc<Self>) {
+        let this = self.clone();
+        spawn(async move {
+            let _ = this.pictures.work(|| this.pictures_changed()).await;
+        });
     }
 
     pub fn feeds(&self) -> Result<Vec<FeedInfo>, ErrorCode> {
@@ -298,7 +323,7 @@ impl Backend {
         let feed = parse_id(id)?;
         let answer = self.refresher.retry(feed, accept).await;
         // Also after a failure: the reason that is shown may be another one now.
-        self.wrote();
+        self.brought();
         answer?;
         self.feed(feed)
     }
@@ -309,7 +334,7 @@ impl Backend {
         allowed: Option<(String, u16)>,
     ) -> Result<FeedInfo, ErrorCode> {
         let feed = self.refresher.subscribe(link, allowed).await?;
-        self.wrote();
+        self.brought();
         self.feed(feed)
     }
 
@@ -383,10 +408,15 @@ impl Backend {
         // On its own, so that a panic does not leave it loading for good.
         let loaded = spawn(async move { this.fetch_page(id).await }).await;
         match loaded.unwrap_or(Err(PageError::Error(ErrorCode::Unknown))) {
-            Ok(()) => lock(&self.pages).remove(&id),
-            Err(error) => lock(&self.pages).insert(id, Some(error)),
-        };
-        self.wrote();
+            Ok(()) => {
+                lock(&self.pages).remove(&id);
+                self.brought();
+            }
+            Err(error) => {
+                lock(&self.pages).insert(id, Some(error));
+                self.wrote();
+            }
+        }
     }
 
     async fn fetch_page(&self, id: Uuid) -> Result<(), PageError> {
@@ -436,9 +466,12 @@ impl Backend {
         Ok(())
     }
 
-    /// Deletes old images, except those of saved articles. It takes a while.
+    /// Deletes old images and small copies, except those of saved articles. It takes a while.
     pub fn clean(&self, now: Timestamp) -> Result<(), ErrorCode> {
-        self.images.clean(now).map_err(|_| ErrorCode::Storage)
+        // Each also when the other fails.
+        let cleaned = [self.images.clean(now), self.pictures.clean(now)];
+        let cleaned = cleaned.into_iter().collect::<Result<(), _>>();
+        cleaned.map_err(|_| ErrorCode::Storage)
     }
 
     /// Opens the link at a position in `ArticleView::links`, but only if it still is `url`: the
@@ -494,6 +527,13 @@ impl Backend {
         });
         let src = src.await.ok()??;
         self.images.get(article, &src).await.ok()
+    }
+
+    /// An icon or a thumbnail. It asks nobody, and not the store either: a list shows many at once, also while
+    /// a refresh writes.
+    pub async fn small_copy(&self, file: FileKey) -> Option<Image> {
+        let pictures = self.pictures.clone();
+        spawn_blocking(move || pictures.read(file)).await.ok()?
     }
 
     /// Where a file of sound or video is, if its address still has this hash, and the private host that

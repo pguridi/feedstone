@@ -194,7 +194,7 @@ impl Backend {
         let replaced = self.refresher.replace(old, &link).await?;
         let (new, was_there) = (replaced.new, replaced.was_there());
         lock(&self.replacing.done).push(replaced);
-        self.wrote();
+        self.brought();
         Ok(api::Replaced {
             feed: self.feed(new)?,
             was_there,

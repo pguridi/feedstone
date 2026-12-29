@@ -419,6 +419,7 @@ impl Pace {
 
 #[cfg(test)]
 mod tests {
+    use std::pin::pin;
     use std::task::{Context, Poll, Waker};
 
     use super::*;
@@ -467,20 +468,20 @@ mod tests {
         let pace = Pace::new();
         let mut seen = Context::from_waker(Waker::noop());
         let url: Url = "https://a.example/a".parse().unwrap();
-        let mut first = Box::pin(pace.turn_in_background(&url));
+        let mut first = pin!(pace.turn_in_background(&url));
         let Poll::Ready(first) = first.as_mut().poll(&mut seen) else {
             panic!("nobody asks this host");
         };
-        let mut quiet = Box::pin(pace.turn_in_background(&url));
+        let mut quiet = pin!(pace.turn_in_background(&url));
         assert!(
             quiet.as_mut().poll(&mut seen).is_pending(),
             "one is left free"
         );
-        let mut page = Box::pin(pace.turn(&url, None));
+        let mut page = pin!(pace.turn(&url, None));
         let Poll::Ready(page) = page.as_mut().poll(&mut seen) else {
             panic!("the user need not wait");
         };
-        let mut feed = Box::pin(pace.turn_in_refresh(&url, &FeedSource));
+        let mut feed = pin!(pace.turn_in_refresh(&url, &FeedSource));
         assert!(feed.as_mut().poll(&mut seen).is_pending());
         drop((first, page));
         assert!(
@@ -499,12 +500,10 @@ mod tests {
         let mut seen = Context::from_waker(Waker::noop());
         let full: Vec<_> = (0..6)
             .map(|n| pace.line_up(&feed(n), &FeedSource, 0))
-            .map(
-                |place| match std::pin::pin!(pace.start(place)).poll(&mut seen) {
-                    Poll::Ready(turn) => turn,
-                    Poll::Pending => panic!("there is room"),
-                },
-            )
+            .map(|place| match pin!(pace.start(place)).poll(&mut seen) {
+                Poll::Ready(turn) => turn,
+                Poll::Pending => panic!("there is room"),
+            })
             .collect();
         let patient = pace.line_up(&feed(6), &FeedSource, 250);
         let later = (7..300).map(|n| pace.line_up(&feed(n), &FeedSource, 0));

@@ -9,17 +9,18 @@ use std::{
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
+        mpsc::{self, Receiver},
     },
     thread,
     time::{Duration, Instant},
 };
 
 use feedstone_core::{fetch::Fetcher, store::Store};
-use feedstone_desktop::{Dialogs, Options, Question, UpdateOptions};
+use feedstone_desktop::{Dialogs, Options, Question, UpdateOptions, icon_is_there, on_event};
 use jiff::{Timestamp, fmt::rfc2822, tz::TimeZone};
 use serde_json::{Value, json};
 use tauri::{
-    App, Context, Listener, WebviewWindow, WebviewWindowBuilder,
+    App, AppHandle, Context, Listener, Manager, WebviewWindow, WebviewWindowBuilder,
     ipc::{CallbackFn, InvokeBody},
     test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder, mock_context, noop_assets},
     webview::InvokeRequest,
@@ -178,7 +179,7 @@ impl Setup {
         Self::with(folder, fetcher, new_server(), || Ok(())).settled()
     }
 
-    fn with(
+    pub fn with(
         folder: Folder,
         fetcher: Fetcher,
         server: MockServer,
@@ -313,10 +314,20 @@ pub fn wait<T>(future: impl Future<Output = T>) -> T {
 }
 
 /// Waits for something that happens in the background.
+/// Changes these settings, through the commands.
+pub fn save(window: &WebviewWindow<MockRuntime>, changes: Value) {
+    let mut settings = call(window, "settings", json!({})).unwrap();
+    for (name, value) in changes.as_object().unwrap() {
+        settings[name] = value.clone();
+    }
+    let args = json!({ "settings": settings });
+    call(window, "save_settings", args).unwrap();
+}
+
 pub fn until(what: &str, mut done: impl FnMut() -> bool) {
     let start = Instant::now();
     while !done() {
-        assert!(start.elapsed() < Duration::from_secs(20), "never: {what}");
+        assert!(start.elapsed() < LONG, "never: {what}");
         thread::sleep(Duration::from_millis(20));
     }
 }
@@ -403,5 +414,84 @@ fn request_from(url: &str, command: &str, args: Value) -> InvokeRequest {
         body: InvokeBody::Json(args),
         headers: Default::default(),
         invoke_key: INVOKE_KEY.to_string(),
+    }
+}
+
+// An app that runs
+
+/// Far more than anything here needs.
+pub const LONG: Duration = Duration::from_secs(20);
+
+fn build(options: Options) -> App<MockRuntime> {
+    feedstone_desktop::build_as(mock_builder(), options, context_without_icon()).unwrap()
+}
+
+/// An app that runs, on a thread that stands for the main one. It does one thing a second.
+pub struct Running {
+    pub app: AppHandle<MockRuntime>,
+    pub window: WebviewWindow<MockRuntime>,
+    pub ended: Receiver<()>,
+}
+
+/// Runs an app on a thread of its own. The receiver hears when it has ended.
+pub fn run(
+    options: Options,
+    run: impl FnOnce(App<MockRuntime>) + Send + 'static,
+) -> (AppHandle<MockRuntime>, Receiver<()>) {
+    let (send, started) = mpsc::channel();
+    let (end, ended) = mpsc::channel();
+    thread::spawn(move || {
+        let app = build(options);
+        send.send(app.handle().clone()).unwrap();
+        run(app);
+        let _ = end.send(());
+    });
+    (started.recv_timeout(LONG).unwrap(), ended)
+}
+
+pub fn window_opens(app: &AppHandle<MockRuntime>) {
+    until("the window opens", || {
+        app.get_webview_window("main").is_some()
+    });
+}
+
+impl Running {
+    /// As if it had its icon in the menu bar.
+    pub fn start(options: Options) -> Running {
+        let running = Running::start_without_icon(options);
+        icon_is_there(&running.app);
+        running
+    }
+
+    pub fn start_without_icon(options: Options) -> Running {
+        let (app, ended) = run(options, |app| app.run(on_event));
+        window_opens(&app);
+        let window = app.get_webview_window("main").unwrap();
+        Running { app, window, ended }
+    }
+
+    /// Closes the window, and waits until the app has dealt with that.
+    pub fn close(&self) {
+        self.window.close().unwrap();
+        self.wait();
+    }
+
+    pub fn wait(&self) {
+        let (send, done) = mpsc::channel();
+        let look = move || {
+            let _ = send.send(());
+        };
+        // An error is that the app has ended.
+        let _ = self.app.run_on_main_thread(look);
+        let _ = done.recv_timeout(LONG);
+    }
+
+    /// What a script in the UI can do too.
+    pub fn turn_off_keep_running(&self) {
+        save(&self.window, json!({ "keep_running": false }));
+    }
+
+    pub fn call(&self, command: &str, args: Value) -> Result<Value, Value> {
+        call(&self.window, command, args)
     }
 }

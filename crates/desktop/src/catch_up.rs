@@ -66,6 +66,8 @@ impl Backend {
         drop(state);
         if is_over {
             self.changed();
+            // Only now it is known whose pictures the articles of an older version may show.
+            self.fetch_pictures();
         }
         true
     }
@@ -98,7 +100,7 @@ mod tests {
         let count = told.clone();
         let backend = Arc::new(Backend::new(
             Arc::new(Store::open(&folder.join("test.db")).unwrap()),
-            folder.join("images"),
+            &folder,
             Arc::new(Fetcher::new(HashSet::new())),
             Arc::new(|_| Ok(())),
             Arc::new(Nobody),
