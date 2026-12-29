@@ -170,7 +170,7 @@ pub struct AiConnection {
 }
 
 /// What a feature wants from the AI.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum JobKind {
     /// The test of a connection.
     Test,
@@ -284,6 +284,11 @@ impl TextForAi {
     /// Whether only the hosts of the addresses in it may stay.
     pub fn is_private(&self) -> bool {
         self.is_private
+    }
+
+    /// Where the text came from. It never goes to an AI.
+    pub(crate) fn feed(&self) -> Uuid {
+        self.feed
     }
 }
 
@@ -443,7 +448,7 @@ impl AiConnection {
     }
 
     /// Whether its cost counts towards the limit in dollars.
-    fn counts_dollars(&self) -> bool {
+    pub(crate) fn counts_dollars(&self) -> bool {
         self.provider != Provider::Own && self.paid_by == PaidBy::Key
     }
 

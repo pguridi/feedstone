@@ -15,6 +15,7 @@ use super::prices::Prices;
 use super::schema::{Schema, strict};
 use super::{Rules, Use};
 use crate::extract::metadata::plain;
+use crate::store::ai::Provider;
 
 /// More tokens than any request can use, and few enough that sums and the database hold them.
 const MOST_TOKENS: u64 = 1_000_000_000;
@@ -161,6 +162,17 @@ pub enum Fault {
 #[error("a list of models that cannot be read")]
 pub struct Unreadable;
 
+impl From<Provider> for Format {
+    fn from(provider: Provider) -> Format {
+        match provider {
+            Provider::OpenAi => Format::OpenAi,
+            Provider::Anthropic => Format::Anthropic,
+            Provider::OpenRouter => Format::OpenRouter,
+            Provider::Own => Format::Own,
+        }
+    }
+}
+
 impl Format {
     /// Where requests go, below the address of the provider.
     pub fn path(self) -> &'static str {
@@ -197,6 +209,15 @@ impl Format {
             Format::Anthropic => messages::highest(prices),
             Format::OpenRouter => chat::highest(prices),
         }
+    }
+
+    /// Whether a request with this many tokens is too long for the model, when its list says how long one can be.
+    pub fn is_too_long(self, model: &Model, input: u64, answer: u64) -> bool {
+        let counted = match self {
+            Format::OpenRouter => input.saturating_add(answer),
+            Format::OpenAi | Format::Anthropic | Format::Own => input,
+        };
+        model.longest_input.is_some_and(|most| counted > most)
     }
 
     /// The body of a request, as JSON.
@@ -245,7 +266,8 @@ impl Format {
     }
 
     /// Reads an answer with any other status. What the provider names decides first, then the status.
-    pub fn error(self, status: u16, body: &[u8]) -> Fault {
+    /// `should_retry` is its header `x-should-retry`.
+    pub fn error(self, status: u16, body: &[u8], should_retry: Option<bool>) -> Fault {
         let body = strict(body).unwrap_or_default();
         let named = match self {
             Format::OpenAi => responses::fault(status, &body),
@@ -254,6 +276,8 @@ impl Format {
             Format::Own => None,
         };
         named.unwrap_or(match status {
+            // OpenRouter says so that the request alone is above a limit of tokens for each minute.
+            429 if self == Format::OpenRouter && should_retry == Some(false) => Fault::TooLarge,
             401 => Fault::KeyRefused,
             402 => Fault::NoMoney { until: None },
             404 => Fault::ModelGone,

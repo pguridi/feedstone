@@ -174,7 +174,8 @@ fn a_refusal_by_a_rule_of_openai_inside_a_success() {
 
 #[test]
 fn a_refused_key_is_never_a_refusal_of_the_text() {
-    let error = |status| Format::OpenAi.error(status, br#"{"error":{"code":"cyber_policy"}}"#);
+    let error =
+        |status| Format::OpenAi.error(status, br#"{"error":{"code":"cyber_policy"}}"#, None);
     assert_eq!(error(401), Fault::KeyRefused);
     for status in [400, 403, 429] {
         assert_eq!(error(status), Fault::RefusedByPolicy);
@@ -527,7 +528,7 @@ fn nothing_at_any_place_panics() {
                 let body = body.to_string();
                 let _ = format.models(body.as_bytes());
                 for status in [200, 400, 402, 403, 429, 500] {
-                    let _ = format.error(status, body.as_bytes());
+                    let _ = format.error(status, body.as_bytes(), None);
                 }
             }
         }
@@ -594,7 +595,7 @@ fn check_errors(is_mine: impl Fn(Fault) -> bool) {
                 let status = error["status"].as_u64().unwrap() as u16;
                 let body = error["body"].to_string();
                 assert_eq!(
-                    format.error(status, body.as_bytes()),
+                    format.error(status, body.as_bytes(), None),
                     expected,
                     "{format:?} {name}"
                 );
@@ -611,7 +612,7 @@ fn each_sign_of_no_money_is_known() {
     // The page of OpenAI: without a known code, the type can still say it.
     let body = br#"{"error":{"type":"insufficient_quota","code":"new"}}"#;
     assert_eq!(
-        Format::OpenAi.error(429, body),
+        Format::OpenAi.error(429, body, None),
         Fault::NoMoney { until: None }
     );
 }
@@ -619,6 +620,28 @@ fn each_sign_of_no_money_is_known() {
 #[test]
 fn an_in_flight_402_is_a_short_wait() {
     check_errors(|fault| fault == Fault::Busy);
+}
+
+#[test]
+fn a_429_that_never_ends_is_about_this_request() {
+    let openrouter =
+        |body: &str, should_retry| Format::OpenRouter.error(429, body.as_bytes(), should_retry);
+    let guardrail = r#"{"error":{"metadata":{"limit_source":"openrouter_guardrail_rate_limit"}}}"#;
+    for body in ["", guardrail] {
+        assert_eq!(openrouter(body, Some(false)), Fault::TooLarge);
+        assert_eq!(openrouter(body, Some(true)), Fault::Busy);
+        assert_eq!(openrouter(body, None), Fault::Busy);
+    }
+    // What it names comes first.
+    let no_money = r#"{"error":{"metadata":{"limit_source":"openrouter_credits"}}}"#;
+    let fault = openrouter(no_money, Some(false));
+    assert_eq!(fault, Fault::NoMoney { until: None });
+    // With the others it means something else, or nothing.
+    for format in [Format::OpenAi, Format::Anthropic, Format::Own] {
+        assert_eq!(format.error(429, b"", Some(false)), Fault::Busy);
+    }
+    let other = Format::OpenRouter.error(500, b"", Some(false));
+    assert_eq!(other, Fault::Unknown);
 }
 
 #[test]
@@ -650,7 +673,7 @@ fn an_error_without_a_readable_body_goes_by_its_status() {
                 (302, Fault::Unknown),
             ] {
                 assert_eq!(
-                    format.error(status, body.as_bytes()),
+                    format.error(status, body.as_bytes(), None),
                     expected,
                     "{format:?} {status} {body:.40}"
                 );
@@ -663,7 +686,7 @@ fn an_error_without_a_readable_body_goes_by_its_status() {
 fn only_a_field_that_we_can_leave_out_is_worth_a_second_try() {
     let error = |status, code: &str, param: Value| {
         let body = json!({"error": {"code": code, "param": param}}).to_string();
-        Format::OpenAi.error(status, body.as_bytes())
+        Format::OpenAi.error(status, body.as_bytes(), None)
     };
     for code in ["unsupported_parameter", "unsupported_value"] {
         for param in [
@@ -688,9 +711,9 @@ fn only_a_field_that_we_can_leave_out_is_worth_a_second_try() {
 #[test]
 fn an_error_with_a_field_twice_goes_by_its_status() {
     let body = br#"{"error":{"code":"slow_down","code":"credit_balance_exhausted"}}"#;
-    assert_eq!(Format::OpenAi.error(429, body), Fault::Busy);
+    assert_eq!(Format::OpenAi.error(429, body, None), Fault::Busy);
     let body = br#"{"error":{"$serde_json::private::RawValue":"{\"code\":\"credit_balance_exhausted\"}"}}"#;
-    assert_eq!(Format::OpenAi.error(429, body), Fault::Busy);
+    assert_eq!(Format::OpenAi.error(429, body, None), Fault::Busy);
 }
 
 fn models(format: Format, name: &str) -> Vec<Model> {

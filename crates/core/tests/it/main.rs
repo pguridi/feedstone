@@ -10,6 +10,7 @@ mod convert;
 mod extraction;
 mod fetch;
 mod folders;
+mod gate;
 mod home;
 mod images;
 mod key;

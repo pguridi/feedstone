@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use reqwest::dns::Resolve;
-use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue};
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use reqwest::{Client, RequestBuilder};
 use tokio::time::{Instant, timeout_at};
 use url::Url;
@@ -11,6 +11,7 @@ use url::Url;
 use super::address::below_with_query;
 use super::client::{SystemNames, asked_wait, client_with_login, fetch_error, read, start_of_body};
 use super::{AddressError, FetchError, Reach};
+use crate::ai::gate::Question;
 use crate::secrets::Secret;
 
 /// How long the connection may take. Shorter than the time for an answer, so that a server that is off
@@ -41,6 +42,8 @@ pub enum KeyAnswer {
         body: Vec<u8>,
         /// How long the server asks us to wait. It chooses that, so it can be very long.
         retry_after: Option<Duration>,
+        /// What the header `x-should-retry` says. `None` when it is missing or says something else.
+        should_retry: Option<bool>,
     },
 }
 
@@ -106,9 +109,30 @@ impl KeyFetcher {
         })
     }
 
-    /// Sends the body as JSON, or asks with `GET` when there is none. The path can have a query of plain
-    /// names and values.
+    /// Sends a question. Only the gate can make one, so nothing else can send words to an AI.
     pub async fn ask(
+        &self,
+        question: &Question<'_>,
+        limits: Limits,
+    ) -> Result<KeyAnswer, KeyError> {
+        let body = Some(question.body().to_owned());
+        self.send(question.path(), question.headers(), body, limits)
+            .await
+    }
+
+    /// Asks with `GET` for something that costs nothing, such as the models. The path can have a query of plain
+    /// names and values. It is a word of the app, so nothing of an article can stand in it.
+    pub async fn list(
+        &self,
+        path: &'static str,
+        headers: &[(&'static str, &'static str)],
+        limits: Limits,
+    ) -> Result<KeyAnswer, KeyError> {
+        self.send(path, headers, None, limits).await
+    }
+
+    /// Private, because it sends any text.
+    async fn send(
         &self,
         path: &str,
         headers: &[(&'static str, &'static str)],
@@ -140,12 +164,14 @@ impl KeyFetcher {
             }
             status @ 400..=599 => {
                 let retry_after = asked_wait(response.headers());
+                let should_retry = should_retry(response.headers());
                 // Its time is its own, so that a slow body does not cost the status.
                 let time = limits.timeout / 10;
                 Ok(KeyAnswer::Error {
                     status,
                     body: start_of_body(&mut response, MAX_ERROR, time, None).await,
                     retry_after,
+                    should_retry,
                 })
             }
             301 | 302 | 307 | 308 => Err(KeyError::Moved),
@@ -178,6 +204,14 @@ impl KeyFetcher {
     }
 }
 
+fn should_retry(headers: &HeaderMap) -> Option<bool> {
+    match headers.get("x-should-retry")?.as_bytes() {
+        b"true" => Some(true),
+        b"false" => Some(false),
+        _ => None,
+    }
+}
+
 fn bearer(key: Secret) -> Result<HeaderValue, SetupError> {
     let header = HeaderValue::from_str(&format!("Bearer {}", key.reveal()));
     let mut header = header.map_err(|_| SetupError::BadKey)?;
@@ -207,7 +241,7 @@ mod tests {
 
     async fn ask(fetcher: &KeyFetcher) -> Result<KeyAnswer, KeyError> {
         let body = Some("{}".to_owned());
-        fetcher.ask("/chat", &[], body, LIMITS).await
+        fetcher.send("/chat", &[], body, LIMITS).await
     }
 
     /// Leads each name first to this computer, and then to the other address.
@@ -264,6 +298,30 @@ mod tests {
         );
         let error = ask(&fetcher.unwrap()).await.err();
         assert_eq!(error, Some(KeyError::NotSent(FetchError::Timeout)));
+    }
+
+    #[tokio::test]
+    async fn a_question_is_sent_as_json_and_a_list_has_no_body() {
+        let server = MockServer::start().await;
+        let answer = ResponseTemplate::new(200);
+        Mock::given(any()).respond_with(answer).mount(&server).await;
+        let address = format!("{}/api/v1", server.uri()).parse().unwrap();
+        let key = Secret::new("made-up");
+        let fetcher = KeyFetcher::new(address, Reach::ThisComputer, key).unwrap();
+        assert!(ask(&fetcher).await.is_ok());
+        assert!(fetcher.list("/models", &[], LIMITS).await.is_ok());
+        let received = server.received_requests().await.unwrap();
+        let sent = |n: usize| {
+            let one = &received[n];
+            let kind = one.headers.get("content-type").map(|kind| kind.as_bytes());
+            (one.method.as_str(), one.url.path(), kind, &one.body[..])
+        };
+        let json = Some(&b"application/json"[..]);
+        assert_eq!(sent(0), ("POST", "/api/v1/chat", json, &b"{}"[..]));
+        assert_eq!(sent(1), ("GET", "/api/v1/models", None, &b""[..]));
+        for one in &received {
+            assert_eq!(one.headers["authorization"], "Bearer made-up");
+        }
     }
 
     /// No library logs a header today, but one that prints a request would.
@@ -341,7 +399,7 @@ mod tests {
                         ..LIMITS
                     };
                     let sent = Some(body.clone());
-                    match fetcher.ask("/chat", &[], sent, limits).await {
+                    match fetcher.send("/chat", &[], sent, limits).await {
                         // Only who asked gets it, to look for known codes.
                         Ok(KeyAnswer::Success(found) | KeyAnswer::Error { body: found, .. }) => {
                             assert_eq!(found, body.as_bytes());
