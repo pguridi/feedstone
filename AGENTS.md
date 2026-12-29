@@ -42,7 +42,7 @@ These hold for every change. If a task seems to need an exception, stop and ask 
 Many workspaces share this computer, so whatever is heavy waits for its turn behind `scripts/queue.sh`: whole suites, clippy and builds. The wait can be long, so run it in the background. `--small` is a lane of its own for a single test file.
 
 - `scripts/queue.sh cargo nextest run -p feedstone-core`: every test of core.
-- `scripts/queue.sh --small cargo nextest run -p feedstone-core --test it pipeline::`: one file, here `tests/it/pipeline.rs`. For the tests inside a module of the crate: `--lib pictures::`. The same for `feedstone-desktop`.
+- `scripts/queue.sh --small cargo nextest run -p feedstone-core --test it pipeline::`: one file, here `tests/it/pipeline.rs`. A name is found inside longer ones too: `sources::` also runs `link_sources`. For the tests inside a module of the crate: `--lib pictures::`. The same for `feedstone-desktop`.
 - `scripts/queue.sh cargo nextest run -p feedstone-desktop`: every test of the app, some with a real window. Add `UPDATE_TYPES=1` in front after changing a type that the UI uses.
 - In `ui/`: `pnpm install` once, then `../scripts/queue.sh pnpm test`, `pnpm lint` and `pnpm typecheck`. One file needs no queue: `pnpm test src/feeds/FeedsScreen.test.tsx`.
 - `cargo fmt --check`, `scripts/queue.sh cargo clippy --all-targets -- -D warnings` and `scripts/check-rules.sh`: the other checks CI runs.

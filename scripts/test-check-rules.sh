@@ -298,6 +298,10 @@ rejects "a file of tests that never runs" crates/core/tests/it/store.rs <<'EOT'
 #[test]
 fn never_runs() {}
 EOT
+rejects "a folder of tests that never runs" crates/core/tests/it/store/mod.rs <<'EOT'
+#[test]
+fn never_runs() {}
+EOT
 root="$(clean_tree)"
 mkdir -p "$root/crates/core/tests/it"
 echo 'mod store;' > "$root/crates/core/tests/it/main.rs"
