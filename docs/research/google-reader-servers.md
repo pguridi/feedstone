@@ -81,7 +81,7 @@ Header and `T` together work for every call on both.
 
 It took out `utm_*`, `fbclid`, `gclid`, `mc_cid`, `mc_eid`, `_hsenc`, `mtm_campaign`, `mtm_source`, `srsltid` and `vero_id`. Our `without_tracking` does not know the last four. It kept `igshid`, `gad_source`, `pk_campaign`, `ref`, `ref_src`, `source`, `at_medium` and `cmp`. FreshRSS changes only the encoding of single characters, and `%7E` to `~`.
 
-**FreshRSS changes titles.** `&`, `<` and `>` become the wide `＆`, `＜` and `＞`, and in names of feeds `"` becomes `＂`. Names of folders stay as sent. Miniflux gives plain characters, also `<b>` in a title. Both leave tags in names of folders, and signs for the direction of text in titles.
+**FreshRSS changes titles.** `&`, `<` and `>` become the wide `＆`, `＜` and `＞`, and in names of feeds also `"` becomes `＂` and `/` becomes `／`. Names of folders stay as sent. Miniflux gives plain characters, also `<b>` in a title. Both leave tags in names of folders, and signs for the direction of text in titles.
 
 **Miniflux answers 401 when a form has more than 10,000 values** (9,998 IDs, `T` and `output`). That looks like a refused login. Our groups of 100 and 250 are far below.
 

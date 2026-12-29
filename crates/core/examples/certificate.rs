@@ -6,7 +6,8 @@
 
 use std::error::Error;
 
-use feedstone_core::fetch::{FetchError, Login, ServerError, ServerFetcher, ServerRequest};
+use feedstone_core::fetch::{Account, FetchError, ServerError, ServerFetcher};
+use feedstone_core::sync::protocol::feeds;
 use url::Url;
 
 #[tokio::main]
@@ -16,13 +17,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
     if address.scheme() != "https" {
         return Err("only https has a certificate".into());
     }
-    let login = Login {
+    let account = Account {
         name: "nobody".to_owned(),
         password: "nothing".to_owned(),
     };
-    let server = ServerFetcher::new(address, true, login)?;
-    let request = ServerRequest::get("/reader/api/0/tag/list", vec![], 1_000);
-    match server.ask(request).await {
+    let server = ServerFetcher::new(address, true, account)?;
+    match server.ask(&feeds()).await {
         Err(ServerError::Fetch(FetchError::Network)) => {
             println!("NOT REACHED: no server, or its certificate was not accepted");
         }

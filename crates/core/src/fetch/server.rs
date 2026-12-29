@@ -8,76 +8,29 @@ use std::time::Duration;
 use jiff::{SignedDuration, Timestamp};
 use reqwest::dns::Resolve;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue};
-use reqwest::{Client, RequestBuilder, Response, retry};
+use reqwest::{Client, Response, retry};
 use tokio::sync::Mutex;
 use tokio::time::timeout;
 use url::Url;
-use url::form_urlencoded::Serializer;
 
 use super::address::{is_local, written_ip};
 use super::client::{
     Only, SystemNames, TIMEOUT, client, fetch_error, is_redirect, read, redirect_target,
 };
 use super::{FetchError, Request, decode, is_public, is_web};
+use crate::sync::protocol::{self, BadAnswer, Token, authorization, read_login, read_token};
 
-const LOGIN: &str = "/accounts/ClientLogin";
-const TOKEN: &str = "/reader/api/0/token";
-/// The most bytes of an answer to a login, and of any other whatever its request allows. All limits count
-/// after unpacking.
-const MAX_LOGIN: usize = 16 * 1024;
-const MAX_ANSWER: usize = 30_000_000;
-/// The most bytes of all answers in 24 hours. After a start of the app it begins anew.
+/// The most bytes of all answers in 24 hours, after unpacking. After a start of the app it begins anew.
 const MAX_DAY: u64 = 200_000_000;
-/// The longest token. Those of FreshRSS and Miniflux have less than 100 characters.
-const MAX_TOKEN: usize = 1_000;
 /// Shorter than the pause between two syncs, so that each asks again where a name leads to, and none
 /// waits for a connection that died in sleep.
 const IDLE: Duration = Duration::from_secs(5);
 
 /// The name and password for a sync server. It has no `Debug`, because it is a secret.
 #[derive(Clone)]
-pub struct Login {
+pub struct Account {
     pub name: String,
     pub password: String,
-}
-
-/// A question to a sync server, without its address and login. It has no `Debug`, because it says what
-/// the user reads.
-#[derive(Clone)]
-pub struct ServerRequest {
-    path: &'static str,
-    values: Vec<(&'static str, String)>,
-    is_post: bool,
-    max_bytes: usize,
-}
-
-impl ServerRequest {
-    /// `path` is what follows the address of the server, such as `/reader/api/0/tag/list`. It is fixed in
-    /// the code: what comes from outside, such as an ID, is a value. `max_bytes` counts after unpacking.
-    pub fn get(
-        path: &'static str,
-        values: Vec<(&'static str, String)>,
-        max_bytes: usize,
-    ) -> ServerRequest {
-        ServerRequest {
-            path,
-            values,
-            is_post: false,
-            max_bytes: max_bytes.min(MAX_ANSWER),
-        }
-    }
-
-    /// The values go into a form, together with the token `T`, which the fetcher adds.
-    pub fn post(
-        path: &'static str,
-        values: Vec<(&'static str, String)>,
-        max_bytes: usize,
-    ) -> ServerRequest {
-        ServerRequest {
-            is_post: true,
-            ..ServerRequest::get(path, values, max_bytes)
-        }
-    }
 }
 
 /// Why a sync server gave no answer. Neither these nor their messages contain the password or a token.
@@ -116,11 +69,17 @@ pub enum ServerError {
     Fetch(#[from] FetchError),
 }
 
+impl From<BadAnswer> for ServerError {
+    fn from(_: BadAnswer) -> ServerError {
+        ServerError::Unreadable
+    }
+}
+
 /// Asks one sync server, and only below the address that the user confirmed. It follows no redirect. It
 /// has no `Debug`, because it holds the login.
 pub struct ServerFetcher {
     address: Url,
-    login: Login,
+    account: Account,
     client: Client,
     timeout: Duration,
     max_day: u64,
@@ -129,7 +88,7 @@ pub struct ServerFetcher {
 }
 
 struct State {
-    tokens: Option<Tokens>,
+    tokens: Option<Arc<Tokens>>,
     attempt: Attempt,
     /// When the 24 hours began that `read` counts.
     since: Timestamp,
@@ -144,12 +103,15 @@ enum Attempt {
     Failed(ServerError),
 }
 
-#[derive(Clone)]
+/// What a login gives. Without one it is empty.
+#[derive(Default)]
 struct Tokens {
-    /// For the header of each request.
-    auth: String,
-    /// For the value `T` of each form.
-    form: String,
+    /// The whole header `Authorization`.
+    header: Option<String>,
+    /// What a change needs besides.
+    token: Option<Token>,
+    /// The secret part of both as text, to find it where a server repeats it.
+    secrets: Vec<String>,
 }
 
 impl ServerFetcher {
@@ -159,14 +121,18 @@ impl ServerFetcher {
     /// # Panics
     ///
     /// If the system cannot set up TLS.
-    pub fn new(address: Url, is_home: bool, login: Login) -> Result<ServerFetcher, ServerError> {
-        ServerFetcher::with_names(address, is_home, login, SystemNames)
+    pub fn new(
+        address: Url,
+        is_home: bool,
+        account: Account,
+    ) -> Result<ServerFetcher, ServerError> {
+        ServerFetcher::with_names(address, is_home, account, SystemNames)
     }
 
     fn with_names(
         address: Url,
         is_home: bool,
-        login: Login,
+        account: Account,
         names: impl Resolve + 'static,
     ) -> Result<ServerFetcher, ServerError> {
         let has_login = !address.username().is_empty() || address.password().is_some();
@@ -196,7 +162,7 @@ impl ServerFetcher {
         Ok(ServerFetcher {
             client: client.build().expect("TLS is available"),
             address,
-            login,
+            account,
             timeout: TIMEOUT,
             max_day: MAX_DAY,
             state: Mutex::new(State {
@@ -219,49 +185,25 @@ impl ServerFetcher {
 
     /// Asks, after a login if there is no token yet, or if the server does not take it any more. Gives
     /// the body, and only of a success.
-    pub async fn ask(&self, request: ServerRequest) -> Result<String, ServerError> {
-        let url = self.below(request.path)?;
+    pub async fn ask(&self, request: &protocol::Request) -> Result<String, ServerError> {
+        // Before a login that would be for nothing.
+        self.below(request.path)?;
         let mut state = self.state.lock().await;
         let tokens = match &state.tokens {
             Some(tokens) => tokens.clone(),
             None => self.log_in(&mut state).await?,
         };
-        let answer = self.ask_with(&tokens, &request, &url, &mut state).await;
+        let answer = self.send(request, &tokens, &mut state).await;
         let is_old = matches!(answer, Err(ServerError::Status { status: 401, .. }));
         if !is_old || !matches!(state.attempt, Attempt::Left) {
             return answer;
         }
         let tokens = self.log_in(&mut state).await?;
-        self.ask_with(&tokens, &request, &url, &mut state).await
-    }
-
-    async fn ask_with(
-        &self,
-        tokens: &Tokens,
-        request: &ServerRequest,
-        url: &Url,
-        state: &mut State,
-    ) -> Result<String, ServerError> {
-        let values = request.values.iter();
-        let values = values.map(|(name, value)| (*name, value.as_str()));
-        let built = if request.is_post {
-            let values = values.chain([("T", tokens.form.as_str())]);
-            with_form(self.client.post(url.clone()), values)
-        } else {
-            let mut url = url.clone();
-            if !request.values.is_empty() {
-                url.query_pairs_mut().extend_pairs(values);
-            }
-            self.client.get(url)
-        };
-        let built = signed(built, &tokens.auth);
-        let secrets = [&*tokens.auth, &*tokens.form];
-        self.send(built, request.path, request.max_bytes, &secrets, state)
-            .await
+        self.send(request, &tokens, &mut state).await
     }
 
     /// Uses the one try of this sync, or says how it went.
-    async fn log_in(&self, state: &mut State) -> Result<Tokens, ServerError> {
+    async fn log_in(&self, state: &mut State) -> Result<Arc<Tokens>, ServerError> {
         if let Attempt::Failed(error) = &state.attempt {
             return Err(error.clone());
         }
@@ -270,6 +212,7 @@ impl ServerFetcher {
         state.tokens = None;
         match self.get_tokens(state).await {
             Ok(tokens) => {
+                let tokens = Arc::new(tokens);
                 state.attempt = Attempt::Used;
                 state.tokens = Some(tokens.clone());
                 Ok(tokens)
@@ -282,51 +225,65 @@ impl ServerFetcher {
     }
 
     async fn get_tokens(&self, state: &mut State) -> Result<Tokens, ServerError> {
-        let values = [
-            ("Email", self.login.name.as_str()),
-            ("Passwd", self.login.password.as_str()),
-        ];
-        let login = with_form(self.client.post(self.below(LOGIN)?), values);
-        let answer = self.send(login, LOGIN, MAX_LOGIN, &[], state).await;
+        let mut tokens = Tokens::default();
+        let login = protocol::login(&self.account.name, &self.account.password);
+        let answer = self.send(&login, &tokens, state).await;
         let answer = answer.map_err(|error| match error {
             ServerError::Status {
                 status: 401 | 403, ..
             } => ServerError::Refused,
             other => other,
         })?;
-        let auth = answer.lines().find_map(|line| line.strip_prefix("Auth="));
-        let auth = auth.and_then(token).ok_or(ServerError::Unreadable)?;
+        let header = authorization(&read_login(&answer)?);
+        tokens.secrets.push(secret_part(&header));
+        tokens.header = Some(header);
 
-        let ask = signed(self.client.get(self.below(TOKEN)?), &auth);
-        let form = self.send(ask, TOKEN, MAX_LOGIN, &[&auth], state).await?;
-        let form = token(&form).ok_or(ServerError::Unreadable)?;
-        Ok(Tokens { auth, form })
+        let answer = self.send(&protocol::token(), &tokens, state).await?;
+        tokens.token = Some(read_token(&answer)?);
+        tokens.secrets.push(secret_part(&answer));
+        Ok(tokens)
     }
 
-    /// Every request goes through here. `secrets` are those that the server was sent besides the password.
+    /// Every request goes through here.
     async fn send(
         &self,
-        request: RequestBuilder,
-        path: &str,
-        max_bytes: usize,
-        secrets: &[&str],
+        request: &protocol::Request,
+        tokens: &Tokens,
         state: &mut State,
     ) -> Result<String, ServerError> {
+        let mut url = self.below(request.path)?;
+        url.set_query(request.query().as_deref());
+        let mut built = match request.body(tokens.token.as_ref()) {
+            Some(form) => self
+                .client
+                .post(url)
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(form),
+            None => self.client.get(url),
+        };
+        if let Some(header) = &tokens.header {
+            let header = HeaderValue::from_bytes(header.as_bytes());
+            let mut header = header.map_err(|_| ServerError::Unreadable)?;
+            // Then no log of a library shows it.
+            header.set_sensitive(true);
+            built = built.header(AUTHORIZATION, header);
+        }
+
         let room = state.room(self.max_day);
         if room == 0 {
             return Err(ServerError::DayLimit);
         }
         let limits = Request {
             url: self.address.clone(),
-            max_bytes: max_bytes.min(room),
+            max_bytes: request.max_bytes.min(room),
             etag: None,
             last_modified: None,
             read: Some(state.read.clone()),
         };
         let answer = async {
-            let response = request.send().await.map_err(fetch_error)?;
+            let response = built.send().await.map_err(fetch_error)?;
             if is_redirect(response.status().as_u16()) {
-                let place = self.new_place(path, &response, secrets);
+                let place = self.new_place(request.path, &response, &tokens.secrets);
                 return Err(ServerError::Moved(place));
             }
             let answer = read(self.address.clone(), response, &limits, false).await?;
@@ -340,7 +297,7 @@ impl ServerFetcher {
         };
         let answer = timeout(self.timeout, answer).await;
         match answer.unwrap_or(Err(FetchError::Timeout.into())) {
-            Err(ServerError::Fetch(FetchError::TooLarge)) if room < max_bytes => {
+            Err(ServerError::Fetch(FetchError::TooLarge)) if room < request.max_bytes => {
                 Err(ServerError::DayLimit)
             }
             answer => answer,
@@ -364,7 +321,7 @@ impl ServerFetcher {
 
     /// Where a redirect says that the server is now. `None` if that is nothing new, or if it might
     /// contain a secret: a server can write there what it was sent.
-    fn new_place(&self, path: &str, response: &Response, secrets: &[&str]) -> Option<Url> {
+    fn new_place(&self, path: &str, response: &Response, secrets: &[String]) -> Option<Url> {
         let mut place = redirect_target(response.url(), response)?;
         if !is_web(&place) {
             return None;
@@ -380,7 +337,7 @@ impl ServerFetcher {
         // Other signs can be written in several ways, so they are left out and not compared.
         let is_fit = |c: u8| is_plain(c) || matches!(c, b'/' | b'.');
         let text = place.as_str().to_lowercase();
-        let mut secrets = secrets.iter().copied().chain([&*self.login.password]);
+        let mut secrets = secrets.iter().chain([&self.account.password]);
         let is_secret = secrets.any(|secret| text.contains(&secret.to_lowercase()));
         let whole = |url: &Url| url.as_str().trim_end_matches('/').to_owned();
         let is_new = whole(&place) != whole(&self.address);
@@ -408,31 +365,11 @@ fn is_plain(c: u8) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')
 }
 
-/// Without the space around it, and only if it is one line that fits into a header. It can begin with the
-/// name of the user, so it can have any letters. A page or an error is none.
-fn token(text: &str) -> Option<String> {
-    let text = text.trim();
-    let is_other = text.starts_with(['<', '[', '{']) || text.contains(char::is_control);
-    let is_fit = !is_other && (1..=MAX_TOKEN).contains(&text.len());
-    is_fit.then(|| text.to_owned())
-}
-
-fn signed(request: RequestBuilder, auth: &str) -> RequestBuilder {
-    let value = HeaderValue::from_bytes(format!("GoogleLogin auth={auth}").as_bytes());
-    let mut value = value.expect("`token` lets no control character through");
-    // Then no log of a library shows it.
-    value.set_sensitive(true);
-    request.header(AUTHORIZATION, value)
-}
-
-fn with_form<'a>(
-    request: RequestBuilder,
-    values: impl IntoIterator<Item = (&'a str, &'a str)>,
-) -> RequestBuilder {
-    let form = Serializer::new(String::new()).extend_pairs(values).finish();
-    request
-        .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(form)
+/// The end of a token, which begins with the name of the user: `alice/1234`.
+fn secret_part(token: &str) -> String {
+    let token = token.trim();
+    let end = token.rsplit(['/', '=']).next();
+    end.unwrap_or(token).to_owned()
 }
 
 #[cfg(test)]
@@ -450,15 +387,17 @@ mod tests {
 
     const BODY: usize = 1_000;
 
-    fn login() -> Login {
-        Login {
+    fn account() -> Account {
+        Account {
             name: "alice".to_owned(),
             password: "secret".to_owned(),
         }
     }
 
-    fn ids() -> ServerRequest {
-        ServerRequest::get("/ids", vec![], 5_000)
+    fn ids() -> protocol::Request {
+        let mut request = protocol::feeds();
+        request.path = "/ids";
+        request
     }
 
     /// Ends each connection, so that the next request looks up the name again.
@@ -503,11 +442,11 @@ mod tests {
             let address = format!("http://nas.local:{}/", server.address().port());
             let names = InTurn(turns, AtomicUsize::new(0));
             let address = address.parse().unwrap();
-            let fetcher = ServerFetcher::with_names(address, true, login(), names).unwrap();
+            let fetcher = ServerFetcher::with_names(address, true, account(), names).unwrap();
             // The login, the token and the question each look the name up.
-            let first = fetcher.ask(ids()).await;
+            let first = fetcher.ask(&ids()).await;
             assert_eq!(first.is_ok(), is_public_from == 3);
-            assert_eq!(fetcher.ask(ids()).await, blocked);
+            assert_eq!(fetcher.ask(&ids()).await, blocked);
             let received = server.received_requests().await.unwrap();
             assert_eq!(received.len(), requests);
         }
@@ -519,8 +458,8 @@ mod tests {
         let address = format!("http://nas.local:{}/", server.address().port());
         let names = InTurn(vec![vec!["203.0.113.7", "127.0.0.1"]], AtomicUsize::new(0));
         let address = address.parse().unwrap();
-        let fetcher = ServerFetcher::with_names(address, true, login(), names).unwrap();
-        assert!(fetcher.ask(ids()).await.is_ok());
+        let fetcher = ServerFetcher::with_names(address, true, account(), names).unwrap();
+        assert!(fetcher.ask(&ids()).await.is_ok());
     }
 
     #[tokio::test]
@@ -530,12 +469,12 @@ mod tests {
         // With the login, which has 7 bytes, two answers fit and half a third.
         let fetcher = ServerFetcher {
             max_day: 7 + BODY as u64 * 5 / 2,
-            ..ServerFetcher::new(address, true, login()).unwrap()
+            ..ServerFetcher::new(address, true, account()).unwrap()
         };
         for _ in 0..2 {
-            assert_eq!(fetcher.ask(ids()).await.map(|body| body.len()), Ok(BODY));
+            assert_eq!(fetcher.ask(&ids()).await.map(|body| body.len()), Ok(BODY));
         }
-        assert_eq!(fetcher.ask(ids()).await, Err(ServerError::DayLimit));
+        assert_eq!(fetcher.ask(&ids()).await, Err(ServerError::DayLimit));
 
         fetcher
             .state
@@ -544,7 +483,7 @@ mod tests {
             .read
             .fetch_add(BODY as u64, Ordering::Relaxed);
         let before = server.received_requests().await.unwrap().len();
-        assert_eq!(fetcher.ask(ids()).await, Err(ServerError::DayLimit));
+        assert_eq!(fetcher.ask(&ids()).await, Err(ServerError::DayLimit));
         let after = server.received_requests().await.unwrap().len();
         assert_eq!(before, after);
 
@@ -553,7 +492,7 @@ mod tests {
             state.read.store(u64::MAX, Ordering::Relaxed);
             state.since = Timestamp::now() + SignedDuration::from_hours(hours);
             drop(state);
-            assert!(fetcher.ask(ids()).await.is_ok(), "{hours}");
+            assert!(fetcher.ask(&ids()).await.is_ok(), "{hours}");
         }
     }
 
@@ -579,10 +518,10 @@ mod tests {
         for address in [silent.uri(), drip] {
             let fetcher = ServerFetcher {
                 timeout: Duration::from_millis(500),
-                ..ServerFetcher::new(address.parse().unwrap(), true, login()).unwrap()
+                ..ServerFetcher::new(address.parse().unwrap(), true, account()).unwrap()
             };
             let timeout = ServerError::Fetch(FetchError::Timeout);
-            assert_eq!(fetcher.ask(ids()).await, Err(timeout), "{address}");
+            assert_eq!(fetcher.ask(&ids()).await, Err(timeout), "{address}");
         }
     }
 }
