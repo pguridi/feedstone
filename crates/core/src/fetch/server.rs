@@ -15,7 +15,7 @@ use url::Url;
 
 use super::address::{is_local, written_ip};
 use super::client::{
-    Only, SystemNames, TIMEOUT, client, fetch_error, is_redirect, read, read_body, redirect_target,
+    Only, SystemNames, TIMEOUT, client, fetch_error, is_redirect, read, redirect_target,
 };
 use super::{FetchError, Request, decode, is_public, is_web};
 use crate::sync::protocol::{
@@ -294,24 +294,17 @@ impl ServerFetcher {
             }
             let status = response.status();
             let is_login = request.needs == Needs::Nothing;
-            let is_denied = matches!(status.as_u16(), 401 | 403);
+            if is_login && matches!(status.as_u16(), 401 | 403) {
+                return Err(ServerError::Refused);
+            }
             // `read` skips the body of a failure, but it can say that the login was refused. It gets a
             // tenth of the time, so that a slow one does not cost the status.
-            let words = match is_login && !is_denied && !status.is_success() {
-                true => {
-                    let few = Request {
-                        max_bytes: limits.max_bytes.min(MAX_WORDS),
-                        ..limits.clone()
-                    };
-                    let words = read_body(&mut response, &few, false);
-                    let words = timeout(self.timeout / 10, words).await;
-                    words.ok().and_then(Result::ok).unwrap_or_default()
-                }
+            let words = match is_login && !status.is_success() {
+                true => start_of_body(&mut response, self.timeout / 10, &state.read).await,
                 false => Vec::new(),
             };
             let answer = read(self.address.clone(), response, &limits, false).await?;
-            let says_no = refuses(&answer.body) || refuses(&words);
-            if is_login && (is_denied || says_no) {
+            if is_login && (refuses(&words) || refuses(&answer.body)) {
                 return Err(ServerError::Refused);
             }
             if !status.is_success() {
@@ -381,6 +374,22 @@ impl State {
 /// A character that means nothing in an address, however it is written.
 fn is_plain(c: u8) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')
+}
+
+/// What arrives of a body in this time, up to [`MAX_WORDS`]. An error only ends it.
+async fn start_of_body(response: &mut Response, time: Duration, read: &AtomicU64) -> Vec<u8> {
+    let mut start = Vec::new();
+    let fill = async {
+        while start.len() < MAX_WORDS
+            && let Ok(Some(chunk)) = response.chunk().await
+        {
+            read.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+            let room = MAX_WORDS - start.len();
+            start.extend_from_slice(&chunk[..chunk.len().min(room)]);
+        }
+    };
+    let _ = timeout(time, fill).await;
+    start
 }
 
 /// Whether an answer to a login says that the name or password is wrong. FreshRSS and Miniflux say it with
@@ -648,34 +657,44 @@ mod tests {
         }
     }
 
-    /// Its words get little time and few bytes, so that the time to wait is not lost.
+    /// A server that sends this start and then some bytes again and again, with a pause in milliseconds.
+    async fn endless(start: &'static str, pause: u64, bytes: usize) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = stream.read(&mut [0; 4096]).await;
+            let mut is_open = stream.write_all(start.as_bytes()).await.is_ok();
+            while is_open {
+                tokio::time::sleep(Duration::from_millis(pause)).await;
+                is_open = stream.write_all(&vec![b'a'; bytes]).await.is_ok();
+            }
+        });
+        address
+    }
+
+    /// Its words get little time and few bytes, so that the time to wait is not lost. A refusal among
+    /// them counts, or the same password would be tried in every sync.
     #[tokio::test]
-    async fn a_failed_login_with_an_endless_body_keeps_its_status() {
+    async fn a_failed_login_with_an_endless_body_says_why() {
+        let busy = "HTTP/1.1 503 Busy\r\nretry-after: 120\r\n\r\n";
+        let refused = "HTTP/1.1 503 Busy\r\n\r\nError=BadAuthentication\n";
         let failed = ServerError::Status {
             status: 503,
             retry_after: Some(Duration::from_secs(120)),
         };
-        // The first sends a little now and then, the second all that is taken.
-        for (pause, sent) in [(20, 1), (0, 10_000)] {
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let address = format!("http://{}", listener.local_addr().unwrap());
-            tokio::spawn(async move {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                let _ = stream.read(&mut [0; 4096]).await;
-                let start = b"HTTP/1.1 503 Busy\r\nretry-after: 120\r\n\r\n";
-                let mut is_open = stream.write_all(start).await.is_ok();
-                while is_open {
-                    tokio::time::sleep(Duration::from_millis(pause)).await;
-                    is_open = stream.write_all(&vec![b'a'; sent]).await.is_ok();
-                }
-            });
-            let fetcher = ServerFetcher {
-                timeout: Duration::from_secs(5),
-                ..ServerFetcher::new(address.parse().unwrap(), true, account()).unwrap()
-            };
-            assert_eq!(fetcher.ask(&ids()).await, Err(failed.clone()), "{sent}");
-            let read = fetcher.state.lock().await.read.load(Ordering::Relaxed);
-            assert!(read < 100_000, "{read}");
+        for (start, error) in [(busy, failed), (refused, ServerError::Refused)] {
+            for (pause, bytes) in [(20, 1), (0, 10_000)] {
+                let address = endless(start, pause, bytes).await;
+                let fetcher = ServerFetcher {
+                    timeout: Duration::from_secs(5),
+                    ..ServerFetcher::new(address.parse().unwrap(), true, account()).unwrap()
+                };
+                let answer = fetcher.ask(&ids()).await;
+                assert_eq!(answer, Err(error.clone()), "{bytes}");
+                let read = fetcher.state.lock().await.read.load(Ordering::Relaxed);
+                assert!((1..100_000).contains(&read), "{read}");
+            }
         }
     }
 
@@ -686,18 +705,7 @@ mod tests {
         let never = ResponseTemplate::new(200).set_delay(Duration::from_secs(3_600));
         Mock::given(any()).respond_with(never).mount(&silent).await;
 
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let drip = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let _ = stream.read(&mut [0; 4096]).await;
-            let start = b"HTTP/1.1 200 OK\r\n\r\n";
-            let mut is_open = stream.write_all(start).await.is_ok();
-            while is_open {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-                is_open = stream.write_all(b"a").await.is_ok();
-            }
-        });
+        let drip = endless("HTTP/1.1 200 OK\r\n\r\n", 20, 1).await;
         for address in [silent.uri(), drip] {
             let fetcher = ServerFetcher {
                 timeout: Duration::from_millis(500),
