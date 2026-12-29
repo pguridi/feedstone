@@ -144,6 +144,7 @@ mod tests {
 
     use super::super::{Id, Store};
     use super::*;
+    use crate::test_folder::TestFolder;
 
     const ADDS_COLUMN: &str = "ALTER TABLE feed ADD COLUMN extra TEXT NOT NULL DEFAULT 'new';";
     const FAILS_LATE: &str = "ALTER TABLE feed ADD COLUMN extra TEXT; DELETE FROM subscription; \
@@ -151,15 +152,14 @@ mod tests {
 
     /// A version 1 database with one feed, in its own folder.
     struct Old {
-        folder: PathBuf,
+        folder: TestFolder,
         path: PathBuf,
         feed: Uuid,
     }
 
     impl Old {
         fn new() -> Self {
-            let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
-            fs::create_dir(&folder).unwrap();
+            let folder = TestFolder::new();
             let path = folder.join("test.db");
             let feed = add_feed(&Store::open_with(&path, &MIGRATIONS[..1]).unwrap());
             Old { folder, path, feed }
@@ -170,17 +170,11 @@ mod tests {
         }
 
         fn backups(&self) -> Vec<PathBuf> {
-            let entries = fs::read_dir(&self.folder).unwrap();
+            let entries = fs::read_dir(&*self.folder).unwrap();
             let paths = entries.map(|entry| entry.unwrap().path());
             paths
                 .filter(|path| path.to_str().unwrap().ends_with(".backup"))
                 .collect()
-        }
-    }
-
-    impl Drop for Old {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.folder);
         }
     }
 
@@ -633,7 +627,7 @@ mod tests {
     fn the_backup_just_made_and_the_highest_other_one_are_kept() {
         let old = Old::new();
         let names = |old: &Old| {
-            let mut names: Vec<_> = fs::read_dir(&old.folder)
+            let mut names: Vec<_> = fs::read_dir(&*old.folder)
                 .unwrap()
                 .map(|entry| entry.unwrap().file_name().into_string().unwrap())
                 .filter(|name| name.contains("backup"))
@@ -700,7 +694,7 @@ mod tests {
             fs::write(backup_path(&old.path, version), "a backup").unwrap();
         }
         let set_mode = |mode| {
-            fs::set_permissions(&old.folder, fs::Permissions::from_mode(mode)).unwrap();
+            fs::set_permissions(&*old.folder, fs::Permissions::from_mode(mode)).unwrap();
         };
         for mode in [0o500, 0o300] {
             set_mode(mode);

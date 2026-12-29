@@ -148,7 +148,7 @@ mod tests {
 
     #[test]
     fn a_host_rests_for_five_minutes_and_a_longer_pause_stays() {
-        let (refresher, folder) = refresher([].into());
+        let (_folder, refresher) = refresher([].into());
         let link: Url = "https://busy.example/feed".parse().unwrap();
         let busy = FetchError::Status(429);
         let minutes = || {
@@ -163,8 +163,6 @@ mod tests {
         refresher.pace.pause(&link, Duration::from_secs(60 * 60));
         refresher.rest(&link, &busy);
         assert_eq!(minutes(), 59);
-        drop(refresher);
-        let _ = std::fs::remove_dir_all(folder);
     }
 
     /// Two of them at once could take all the memory.
@@ -178,7 +176,7 @@ mod tests {
         let feed = ResponseTemplate::new(200).set_body_raw(feed, "application/rss+xml");
         Mock::given(any()).respond_with(feed).mount(&server).await;
         let place = ("127.0.0.1".to_owned(), server.address().port());
-        let (refresher, folder) = refresher([place].into());
+        let (_folder, refresher) = refresher([place].into());
         let pace = refresher.pace.clone();
         let link: Url = server.uri().parse().unwrap();
 
@@ -200,6 +198,5 @@ mod tests {
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
         drop(reads);
         assert_eq!(look.await.unwrap().title, "Pier");
-        let _ = std::fs::remove_dir_all(&folder);
     }
 }

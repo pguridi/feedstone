@@ -4,7 +4,7 @@ set -u
 
 here="$(cd "$(dirname "$0")" && pwd)"
 check="$here/check-rules.sh"
-tmp="$(mktemp -d)"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/feedstone.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 failures=0
 
@@ -195,7 +195,7 @@ EOT
 rejects "rusqlite in an example" crates/core/examples/read.rs <<'EOT'
 fn main() { let _ = rusqlite::Connection::open("x"); }
 EOT
-accepts "rusqlite and SQL in a test" crates/core/tests/store.rs <<'EOT'
+accepts "rusqlite and SQL in a test" crates/core/tests/common/mod.rs <<'EOT'
 fn count(c: &rusqlite::Connection) { c.execute("SELECT 1", []); }
 EOT
 accepts "rusqlite in store" crates/core/src/store/x.rs <<'EOT'
@@ -293,6 +293,37 @@ EOT
 accepts "another lint rule turned off" ui/src/x.tsx <<'EOT'
 // eslint-disable-next-line react-hooks/incompatible-library -- nothing is memoised here
 EOT
+
+rejects "a file of tests that never runs" crates/core/tests/it/store.rs <<'EOT'
+#[test]
+fn never_runs() {}
+EOT
+rejects "a folder of tests that never runs" crates/core/tests/it/store/mod.rs <<'EOT'
+#[test]
+fn never_runs() {}
+EOT
+# Tests clean up after themselves.
+rejects "a temporary folder made by a test" crates/core/tests/common/x.rs <<'EOT'
+let folder = std::env::temp_dir().join("feedstone");
+EOT
+rejects "a temporary folder made by a test inside a crate" crates/desktop/src/x.rs <<'EOT'
+let folder = env::temp_dir();
+EOT
+rejects "a temporary folder made by a test of a script" scripts/x.test.mjs <<'EOT'
+const folder = mkdtempSync(join(tmpdir(), "feedstone-"));
+EOT
+rejects "a temporary folder made without the helper" crates/desktop/tests/it/x.rs <<'EOT'
+let folder = tempfile::tempdir().unwrap();
+EOT
+accepts "the helper of the tests" crates/core/tests/it/common/folder.rs <<'EOT'
+let folder = tempfile::tempdir().unwrap();
+EOT
+
+root="$(clean_tree)"
+mkdir -p "$root/crates/core/tests/it"
+echo 'mod store;' > "$root/crates/core/tests/it/main.rs"
+touch "$root/crates/core/tests/it/store.rs"
+expect 0 "a file of tests that main.rs names" "$root"
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures failed"

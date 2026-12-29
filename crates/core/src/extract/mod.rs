@@ -10,6 +10,7 @@ mod nesting;
 pub(crate) mod own_words;
 mod paywall;
 mod scan;
+mod stream;
 pub mod tags;
 pub(crate) mod words;
 
@@ -54,6 +55,15 @@ pub fn parse_page(html: &str) -> Result<Document, ExtractError> {
         deleted.rename("span");
     }
     Ok(doc)
+}
+
+/// Parses the page of an article. Parts that it sends late stand in their places, see `stream`.
+pub(crate) fn parse_article(html: &str) -> Result<Document, ExtractError> {
+    let page = parse_page(html)?;
+    if html.contains(stream::CALL) {
+        stream::put_parts_in_place(&page)?;
+    }
+    Ok(page)
 }
 
 /// What the relative links of a page start from. `url` is the page's address.

@@ -15,7 +15,7 @@ use super::edges::drop_heading_lines;
 use super::metadata::{page_metadata, same_page, value};
 use super::paywall::is_cut;
 use super::words::{MIN_SENTENCE, count_words};
-use super::{Document, ExtractError, NodeId, parse_page};
+use super::{Document, ExtractError, NodeId, parse_article, parse_page};
 use crate::blocks::{Block, BlockKind, Inline, count_images, has_media, number, plain_text};
 
 /// Shorter articles may be a notice from a check for bots.
@@ -115,7 +115,7 @@ pub enum Mode {
 
 /// Finds the article in a page.
 pub fn extract(html: &str, url: &Url, mode: Mode) -> Result<Extracted, ExtractError> {
-    let page = parse_page(html)?;
+    let page = parse_article(html)?;
     let about = page_metadata(&page, url, "");
     let mut authors = value(&about.authors).cloned().unwrap_or_default();
     authors.truncate(MAX_AUTHORS);

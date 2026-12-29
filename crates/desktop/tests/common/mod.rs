@@ -27,25 +27,10 @@ use tauri::{
     webview::InvokeRequest,
 };
 use url::Url;
-use uuid::Uuid;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
-/// A new folder that is deleted at the end. No test may use the folder of the real app.
-pub struct Folder(pub PathBuf);
-
-impl Folder {
-    pub fn new() -> Folder {
-        let folder = env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
-        fs::create_dir(&folder).unwrap();
-        Folder(folder)
-    }
-}
-
-impl Drop for Folder {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+mod folder;
+pub use folder::Folder;
 
 /// Runs a test on the main thread, and only when it is asked for: `cargo nextest` first asks each program
 /// for its tests.
@@ -245,8 +230,8 @@ impl Setup {
     }
 
     /// Closes the app and keeps its data.
-    pub fn close(mut self) -> Folder {
-        mem::replace(&mut self.folder, Folder::new())
+    pub fn close(self) -> Folder {
+        self.folder
     }
 
     pub fn call(&self, command: &str, args: Value) -> Result<Value, Value> {

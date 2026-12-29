@@ -100,4 +100,24 @@ if [ -d ui/src ]; then
     "$(grep -rnE "no-literal-text|letters-in-rem|eslint-disable(-next-line|-line)?$s*(\*/|--|\$)" ui/src)"
 fi
 
+# 6. Every file of tests belongs to the program. Without its `mod` line in main.rs it would never run.
+report "A file of tests that main.rs does not name:" "$(
+  for file in crates/*/tests/it/*.rs crates/*/tests/it/*/mod.rs; do
+    module="${file#crates/*/tests/it/}"
+    module="${module%.rs}"
+    module="${module%/mod}"
+    [ -e "$file" ] && [ "$module" != main ] || continue
+    grep -qx "mod $module;" "${file%%/it/*}/it/main.rs" || echo "$file"
+  done
+)"
+
+# 7. A folder of a test goes with it, also when it fails. The helpers see to that: `folder.rs` beside the
+# tests of each crate, `scripts/test-folder.mjs`. Tests inside the crates count too.
+report "A temporary folder that nobody may remove; use the helper of the tests:" "$(
+  find crates -name '*.rs' ! -path '*/target/*' ! -path 'crates/*/examples/*' ! -path 'crates/*/tests/*/folder.rs' \
+    -exec grep -nE '(^|[^[:alnum:]_])(temp_dir\(|tempfile::)' /dev/null {} +
+  find scripts -name '*.mjs' ! -name test-folder.mjs ! -path '*/node_modules/*' \
+    -exec grep -nE 'mkdtemp|tmpdir\(' /dev/null {} + 2>/dev/null
+)"
+
 exit "$violations"
