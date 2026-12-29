@@ -309,14 +309,17 @@ impl Fetcher {
 }
 
 /// Leads every name to one server, whatever the scheme or the port, for tests of what only happens at
-/// public addresses. An address that is an IP is refused as ever.
+/// public addresses. An address that is an IP is refused as ever, and so is `private.example`.
 #[cfg(test)]
 impl Fetcher {
     pub(crate) fn leading_to(server: SocketAddr, timeout: Duration) -> Fetcher {
         struct To(SocketAddr);
         impl Resolve for To {
-            fn resolve(&self, _: Name) -> Resolving {
+            fn resolve(&self, name: Name) -> Resolving {
                 let server = self.0;
+                if name.as_str() == "private.example" {
+                    return Box::pin(async { Err(FetchError::BlockedAddress.into()) });
+                }
                 Box::pin(async move { Ok(Box::new(std::iter::once(server)) as Addrs) })
             }
         }

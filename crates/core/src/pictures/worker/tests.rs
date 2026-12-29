@@ -124,6 +124,10 @@ struct Served {
     /// By host and path.
     replies: HashMap<String, Reply>,
     is_offline: bool,
+    /// How many requests came while it was offline.
+    lost: usize,
+    /// How long each answer takes.
+    delay: Duration,
     /// The addresses that were asked, in this order, without those that nobody could reach.
     asked: Vec<String>,
     /// What was sent, in lower case.
@@ -175,6 +179,7 @@ impl Web {
         let (reply, waits) = {
             let mut state = self.state();
             if state.is_offline {
+                state.lost += 1;
                 return None;
             }
             state.asked.push(address.clone());
@@ -206,6 +211,8 @@ impl Web {
             };
             let _ = tokio::time::timeout(Duration::from_secs(10), enough).await;
         }
+        let delay = self.state().delay;
+        tokio::time::sleep(delay).await;
         *self.state().running.get_mut(&host).unwrap() -= 1;
         send(&mut stream, reply).await.ok()
     }
@@ -375,6 +382,13 @@ impl App {
             Saved::Created(id) | Saved::Updated(id) | Saved::Unchanged(id) => id,
             Saved::LeftOut => panic!("left out"),
         }
+    }
+
+    /// An article with a picture at this address, which gives this.
+    fn pictured(&self, feed: Uuid, link: &str, picture: &str, reply: Reply) -> Uuid {
+        self.web.put(picture, reply);
+        let picture = format!("http://{picture}");
+        self.article(feed, &format!("http://{link}"), Some(&picture))
     }
 
     /// Does one job, for the icon of a feed.
@@ -728,10 +742,9 @@ async fn a_second_call_ends_at_once() {
     assert!(work.await.is_ok());
     assert_eq!(*second.lock().unwrap(), Some(true));
     // The next one works again, also after one that was given up.
-    drop(app.pictures.work(|| ()));
-    let given_up = tokio::time::timeout(Duration::ZERO, app.pictures.work(|| ()));
-    let _ = given_up.await;
     app.follow("late.example");
+    let given_up = tokio::time::timeout(Duration::ZERO, app.pictures.work(|| ()));
+    assert!(given_up.await.is_err());
     app.work().await;
     assert!(app.web.count("late.example") > 0);
 }
@@ -758,6 +771,8 @@ async fn four_requests_at_a_time_and_one_while_feeds_are_refreshed() {
         app.follow(&format!("site{n}.example"));
     }
     app.web.state().wait_for = 4;
+    // Whoever may ask as well does so meanwhile.
+    app.web.state().delay = Duration::from_millis(100);
     app.work().await;
     assert_eq!(app.web.state().most, 4);
 
@@ -765,6 +780,7 @@ async fn four_requests_at_a_time_and_one_while_feeds_are_refreshed() {
     for n in 0..4 {
         app.follow(&format!("site{n}.example"));
     }
+    app.web.state().delay = Duration::from_millis(100);
     let other = url("http://other.example/feed");
     let _turn = app.pace.turn_in_refresh(&other, &FeedSource).await;
     app.work().await;
@@ -1152,6 +1168,312 @@ async fn a_disk_that_fills_up_ends_the_run_and_counts_nothing() {
     assert!(room.asked().is_over);
 }
 
+// A few bad ones keep nobody else from theirs
+
+/// The oldest feeds stand first.
+#[tokio::test]
+async fn dead_sites_keep_no_new_feed_from_its_icon() {
+    for count in [6, 20, 40] {
+        let app = App::new().await;
+        for n in 0..count {
+            let host = format!("dead{n}.example");
+            app.follow(&host);
+            app.web
+                .put(&format!("{host}/"), Reply::body("").how(How::HangUp));
+        }
+        let feed = app.follow("new.example");
+        app.web.put("new.example/favicon.ico", logo(1));
+        app.work().await;
+        assert!(app.icon(feed).is_some(), "{count}");
+    }
+}
+
+#[tokio::test]
+async fn dead_sites_keep_no_article_from_its_picture() {
+    let app = App::new().await;
+    let feed = app.follow_with_icon("news.example").await;
+    for n in 0..20 {
+        let host = format!("dead{n}.example");
+        app.follow(&host);
+        app.web
+            .put(&format!("{host}/"), Reply::body("").how(How::HangUp));
+    }
+    let article = app.pictured(feed, "news.example/1", "news.example/1.png", photo(1));
+    app.work().await;
+    assert!(app.thumbnail(article).is_some());
+}
+
+/// Dead ones stand on both sides of it, and nothing else is there to do.
+#[tokio::test]
+async fn a_feed_between_dead_ones_gets_its_turn_in_a_later_run() {
+    let app = App::new().await;
+    let dead = |name: &str| {
+        for n in 0..10 {
+            let host = format!("{name}{n}.example");
+            app.follow(&host);
+            app.web
+                .put(&format!("{host}/"), Reply::body("").how(How::HangUp));
+        }
+    };
+    dead("old");
+    let feed = app.follow("news.example");
+    app.web.put("news.example/favicon.ico", logo(1));
+    dead("young");
+    for _ in 0..3 {
+        app.work().await;
+    }
+    assert!(app.icon(feed).is_some());
+}
+
+/// Each time others, which never answer. It may date its articles as it likes.
+#[tokio::test]
+async fn a_feed_with_silent_picture_servers_holds_nobody_back() {
+    let app = App::new().await;
+    let evil = app.follow_with_icon("evil.example").await;
+    let good = app.follow_with_icon("good.example").await;
+    let silent = |start: usize| {
+        for n in start..start + 8 {
+            let picture = format!("silent{n}.example/a.png");
+            let reply = Reply::body("").how(How::HangUp);
+            app.pictured(evil, &format!("evil.example/{n}"), &picture, reply);
+        }
+    };
+    silent(0);
+    let article = app.pictured(good, "good.example/1", "good.example/1.png", photo(1));
+    silent(8);
+    app.work().await;
+    assert!(app.thumbnail(article).is_some());
+}
+
+#[tokio::test]
+async fn one_bad_answer_of_a_shared_host_costs_the_others_nothing() {
+    for bad in [Reply::status(502), Reply::body("").how(How::HangUp)] {
+        let app = App::new().await;
+        let good = app.follow_with_icon("good.example").await;
+        let evil = app.follow_with_icon("evil.example").await;
+        let articles: Vec<_> = (0..10)
+            .map(|n| {
+                let picture = format!("cdn.example/{n}.png");
+                app.pictured(good, &format!("good.example/{n}"), &picture, photo(n))
+            })
+            .collect();
+        for n in 0..3 {
+            let picture = format!("cdn.example/bad{n}.png");
+            app.pictured(evil, &format!("evil.example/{n}"), &picture, bad.clone());
+        }
+        app.work().await;
+        let missing = articles.iter().filter(|one| app.thumbnail(**one).is_none());
+        assert_eq!(missing.count(), 0);
+        assert_eq!(app.web.count("cdn.example/bad"), 1, "once for each feed");
+    }
+}
+
+#[tokio::test]
+async fn a_broken_shared_host_is_asked_by_three_feeds_and_one_with_429_by_one() {
+    for (status, expected) in [(502, 3), (429, 1)] {
+        let app = App::new().await;
+        for n in 0..6 {
+            let feed = app.follow_with_icon(&format!("site{n}.example")).await;
+            let link = format!("site{n}.example/1");
+            app.pictured(
+                feed,
+                &link,
+                &format!("cdn.example/{n}.png"),
+                Reply::status(status),
+            );
+        }
+        app.web.asked();
+        app.work().await;
+        assert_eq!(app.web.asked().len(), expected, "{status}");
+    }
+}
+
+/// Before a guest logs in, a hotel may lead all names to itself.
+#[tokio::test]
+async fn a_name_that_leads_home_counts_as_silent() {
+    let app = App::new().await;
+    let feed = app.follow_with_icon("news.example").await;
+    app.pictured(feed, "news.example/1", "private.example/1.png", photo(1));
+    app.work().await;
+    assert!(app.web.asked().is_empty());
+    let jobs = app.store.thumbnail_jobs(app.now(), app.now()).unwrap();
+    assert_eq!(jobs.len(), 1, "it is still to be done");
+}
+
+#[tokio::test]
+async fn offline_only_a_few_are_tried() {
+    let app = App::new().await;
+    for n in 0..30 {
+        app.follow(&format!("site{n}.example"));
+    }
+    app.web.state().is_offline = true;
+    app.work().await;
+    let lost = app.web.state().lost;
+    // The client may ask each a second time.
+    assert!((3..=2 * (AT_ONCE + PROBES)).contains(&lost), "{lost}");
+}
+
+/// The network went a moment ago, and the runs follow each other quickly.
+#[tokio::test]
+async fn a_doubt_needs_an_answer_of_somebody_since_then() {
+    let app = App::new().await;
+    let feed = app.follow("news.example");
+    app.pace.heard_from_outside();
+    app.web.state().is_offline = true;
+    for _ in 0..3 {
+        app.work().await;
+        assert!(app.is_due(feed, SignedDuration::ZERO));
+    }
+}
+
+// What a run does with what it learns
+
+#[tokio::test]
+async fn a_new_feed_does_not_wait_for_all_thumbnails() {
+    let app = App::new().await;
+    let feed = app.follow_with_icon("news.example").await;
+    for n in 0..15 {
+        let link = format!("news.example/{n}");
+        app.pictured(feed, &link, &format!("news.example/{n}.png"), photo(n));
+    }
+    app.web.put("late.example/favicon.ico", logo(1));
+    app.web.state().delay = Duration::from_millis(50);
+    let late = Mutex::new(None);
+    let work = app.pictures.work(|| {
+        late.lock().unwrap().get_or_insert_with(|| {
+            call(&app.pictures);
+            app.follow("late.example")
+        });
+    });
+    assert!(work.await.is_ok());
+    let asked = app.web.asked();
+    let place = asked.iter().position(|one| one == "late.example/").unwrap();
+    assert!(place < 10, "{asked:?}");
+    assert_eq!(asked.len(), 18, "the thumbnails come too");
+}
+
+#[tokio::test]
+async fn a_feed_that_was_left_meanwhile_is_not_asked() {
+    let app = App::new().await;
+    let feeds: Vec<_> = (0..12)
+        .map(|n| {
+            app.web
+                .put(&format!("site{n}.example/favicon.ico"), logo(n));
+            app.follow(&format!("site{n}.example"))
+        })
+        .collect();
+    app.web.state().delay = Duration::from_millis(50);
+    let work = app.pictures.work(|| drop(app.store.remove_feed(feeds[11])));
+    assert!(work.await.is_ok());
+    assert_eq!(app.web.count("site10.example"), 3);
+    assert_eq!(app.web.count("site11.example"), 0);
+}
+
+#[tokio::test]
+async fn icons_do_not_wait_for_a_day_that_is_full_of_thumbnails() {
+    let app = App::new().await;
+    let room = Run::new(&app.pictures).unwrap().room;
+    let host = Host::of(&url("http://news.example/"));
+    room.asked().is_day_full = true;
+    room.asked().full_hosts.insert(host.clone());
+    let feed = Uuid::now_v7();
+    assert!(room.place(&host, feed, true).is_ok());
+    assert!(room.place(&host, feed, false).is_err());
+}
+
+#[tokio::test]
+async fn who_answered_after_a_redirect_counts_too() {
+    let app = App::new().await;
+    let feed = app.follow_with_icon("news.example").await;
+    for n in 0..999_u128 {
+        let one = Uuid::from_u128(n % 17);
+        let request = app
+            .store
+            .start_request(one, Some("cdn.example"), 0, app.now());
+        assert!(request.unwrap().is_some());
+    }
+    let to = Reply::to("http://cdn.example/1.png");
+    app.pictured(feed, "news.example/1", "news.example/1.png", to);
+    app.web.put("cdn.example/1.png", photo(1));
+    let full = || {
+        app.store
+            .what_is_full(feed, Some("cdn.example"), 0)
+            .unwrap()
+    };
+    assert!(full().is_none());
+    app.work().await;
+    assert_eq!(full(), Some(Full::Host));
+}
+
+#[tokio::test]
+async fn after_429_the_next_run_asks_again() {
+    let app = App::new().await;
+    let feed = app.follow_with_icon("news.example").await;
+    let busy = Reply::status(429);
+    let article = app.pictured(feed, "news.example/1", "news.example/1.png", busy);
+    app.work().await;
+    assert!(app.thumbnail(article).is_none());
+    app.web.put("news.example/1.png", photo(1));
+    app.work().await;
+    assert!(app.thumbnail(article).is_some());
+}
+
+#[tokio::test]
+async fn a_page_that_is_no_html_names_no_picture() {
+    let app = App::new().await;
+    let feed = app.follow_with_icon("news.example").await;
+    app.article(feed, "http://news.example/1", None);
+    let page = Reply::body("<head><meta property=og:image content=/p.png></head>");
+    app.web.put(
+        "news.example/1",
+        page.header("content-type", "application/json"),
+    );
+    app.web.put("news.example/p.png", photo(1));
+    app.work().await;
+    assert_eq!(app.web.asked(), ["news.example/1"]);
+}
+
+#[tokio::test]
+async fn an_error_of_the_database_ends_the_run_with_it() {
+    let app = App::new().await;
+    app.follow("news.example");
+    app.web.put("news.example/favicon.ico", logo(1));
+    let mut run = Run::new(&app.pictures).unwrap();
+    let room = run.room.clone();
+    let mut teller = Teller {
+        pictures: &app.pictures,
+        news: || (),
+        is_news: true,
+    };
+    // While the first request waits for its answer.
+    app.web.state().delay = Duration::from_millis(100);
+    room.asked().error = Some(StoreError::NotFound);
+    let result = run.look(&mut teller).await;
+    assert!(matches!(result, Err(StoreError::NotFound)));
+}
+
+/// The old one must not stand there for 30 days.
+#[tokio::test]
+async fn a_picture_that_the_feed_names_meanwhile_becomes_the_icon() {
+    let app = App::new().await;
+    let feed = app.follow("ana.substack.com");
+    let [old, new] = ["old", "new"].map(|name| url(&format!("http://cdn.example/{name}.png")));
+    app.store.set_offered_picture(feed, Some(&old)).unwrap();
+    app.web.put("cdn.example/old.png", logo(1));
+    app.web.put("cdn.example/new.png", logo(2));
+    app.web.state().delay = Duration::from_millis(200);
+    let change = async {
+        while app.web.count("cdn.example/old.png") == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        app.store.set_offered_picture(feed, Some(&new)).unwrap();
+        // As the app does after a refresh.
+        call(&app.pictures);
+    };
+    tokio::join!(app.work(), change);
+    assert_eq!(app.icon(feed), Some(icon_file(2)));
+}
+
 // Telling, reading and cleaning
 
 #[tokio::test]
@@ -1251,6 +1573,52 @@ async fn pictures_whose_files_are_gone_are_loaded_again() {
     app.pictures.clean(app.now()).unwrap();
     app.work().await;
     assert_eq!(app.files().len(), 3);
+}
+
+/// The disk with the pictures is away.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_that_leads_nowhere_makes_nobody_forget() {
+    let app = App::new().await;
+    let feed = app.follow_with_icon("news.example").await;
+    let folder = &app.pictures.tools.folder;
+    fs::rename(folder, folder.with_extension("away")).unwrap();
+    std::os::unix::fs::symlink(folder.with_extension("nowhere"), folder).unwrap();
+    assert!(app.pictures.clean(app.now()).is_err());
+    assert!(app.icon(feed).is_some());
+}
+
+/// As after a power cut.
+#[tokio::test]
+async fn an_empty_file_counts_as_gone() {
+    let app = App::new().await;
+    let feed = app.follow_with_icon("news.example").await;
+    let icon = app.icon(feed).unwrap();
+    fs::write(app.pictures.tools.path(icon), "").unwrap();
+    app.pictures.clean(app.now()).unwrap();
+    app.work().await;
+    assert!(app.pictures.read(icon).is_some());
+}
+
+#[tokio::test]
+async fn pictures_stay_for_30_days_and_those_of_the_newest_longer() {
+    let app = App::new().await;
+    let feed = app.follow_with_icon("news.example").await;
+    let save = |numbers: std::ops::Range<u32>| {
+        for n in numbers {
+            let link = format!("news.example/{n}");
+            app.pictured(feed, &link, &format!("news.example/{n}.png"), photo(n));
+        }
+    };
+    save(0..1);
+    app.work().await;
+    save(1..21);
+    app.work().await;
+    assert_eq!(app.files().len(), 22);
+    app.pictures.clean(app.now() + DAY * 29).unwrap();
+    assert_eq!(app.files().len(), 22);
+    app.pictures.clean(app.now() + DAY * 31).unwrap();
+    assert_eq!(app.files().len(), 21);
 }
 
 /// What came of the first job is not kept then.

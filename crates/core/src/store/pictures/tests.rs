@@ -447,6 +447,35 @@ fn only_the_20_newest_of_followed_feeds() {
     assert!(t.wanted().is_empty());
 }
 
+/// Its file was lost, or it is from before there were pictures.
+#[test]
+fn a_saved_article_without_its_picture_is_asked_however_old() {
+    let t = TestStore::new();
+    let feed = t.news();
+    let name = |number| {
+        let address = format!("https://news.example/{number}.png");
+        t.save(naming(entry(feed, number), &address))
+    };
+    let old = [1, 2, 3].map(name);
+    for number in 4..=23 {
+        name(number);
+    }
+    let wanted = || {
+        let jobs = t.thumbnails();
+        jobs.iter().map(|job| job.article).collect::<Vec<_>>()
+    };
+    assert_eq!(wanted().len(), 20);
+    t.set_saved(old[1], true).unwrap();
+    assert_eq!(wanted().len(), 21);
+    assert_eq!(wanted()[20], old[1], "after the new ones");
+    let job = t.thumbnails().pop().unwrap();
+    t.save_thumbnail(&job, &made("https://news.example/2.png", 7), now())
+        .unwrap();
+    assert_eq!(wanted().len(), 20);
+    t.forget_files(&HashSet::from([[7; 32]])).unwrap();
+    assert_eq!(wanted().len(), 21);
+}
+
 #[test]
 fn without_pictures_in_lists_none_is_asked_for() {
     let t = TestStore::new();

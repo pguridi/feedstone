@@ -47,12 +47,16 @@ const KEPT_FOR: SignedDuration = SignedDuration::from_hours(30 * 24);
 /// The least time between two calls of `news`.
 const TELL: Duration = Duration::from_secs(10);
 
-/// When so many hosts in a row are silent, no other is asked until one answers.
+/// When so many hosts are silent, only `PROBES` others are asked until one answers.
 const SILENT: usize = 3;
+/// How many others are asked then, one after the other, to find out whether there is a network.
+const PROBES: usize = 2;
 /// How long before a request an answer of somebody else may be to say that there was a network.
 const WITNESS: SignedDuration = SignedDuration::from_secs(60);
 /// No request takes so long, so the computer slept.
 const SLEPT: SignedDuration = SignedDuration::from_secs(90);
+/// After so many failures in a row, each for another feed, a host is not asked for others either.
+const BROKEN: usize = 3;
 
 /// The icons of feeds and the pictures of articles. An app has one.
 pub struct Pictures {
@@ -77,8 +81,9 @@ struct Calls {
     /// Whether there may be more to do since the jobs were listed.
     is_called: bool,
     last_news: Option<Instant>,
-    /// Hosts that were silent in the last run, when nobody could say whose fault it was.
-    doubted: HashSet<Host>,
+    /// Hosts that did not answer when they were asked last. They are asked after the others. With the last
+    /// answer of anybody before that, if there was a network then.
+    silent: HashMap<Host, Option<Timestamp>>,
 }
 
 impl Pictures {
@@ -380,7 +385,7 @@ impl<'a> Run<'a> {
     }
 
     /// Lists the jobs and does them. Whether there may be more now: a feed has only a few pages in the list
-    /// at a time, and somebody may have called.
+    /// at a time, somebody may have called, and icons may have waited for a sign of a network.
     async fn look(&mut self, teller: &mut Teller<'_, impl Fn()>) -> Result<bool, StoreError> {
         let tools = self.pictures.tools.clone();
         let before = self.room.asked().pages;
@@ -392,12 +397,15 @@ impl<'a> Run<'a> {
         if self.room.asked().is_over {
             return Ok(false);
         }
+        let was_silent = self.is_silent(true);
         let thumbnails = blocking(|| tools.store.thumbnail_jobs(self.began, tools.now()))?;
         let thumbnails = thumbnails.into_iter().map(Job::Thumbnail);
         self.do_all(thumbnails, teller).await?;
         let is_called = self.pictures.calls().is_called;
+        // Somebody answered since then, so the other icons have their turn.
+        let is_back = was_silent && !self.is_silent(true);
         let asked = self.room.asked();
-        Ok(!asked.is_over && (is_called || asked.pages > before))
+        Ok(!asked.is_over && (is_called || is_back || asked.pages > before))
     }
 
     async fn do_all(
@@ -409,8 +417,15 @@ impl<'a> Run<'a> {
             .filter(|job| !self.tried.contains(&job.key()))
             .map(|job| (job.first_host(), job))
             .collect();
-        if waiting.is_empty() {
+        let Some((_, first)) = waiting.front() else {
             return Ok(());
+        };
+        let is_icon = matches!(first, Job::Icon(_));
+        {
+            let calls = self.pictures.calls();
+            let is_silent = |host: &Host| calls.silent.contains_key(host);
+            let jobs = waiting.make_contiguous();
+            jobs.sort_by_key(|(host, _)| host.as_ref().is_some_and(is_silent));
         }
         if !self.can_write {
             self.can_write = blocking(|| self.pictures.tools.can_write());
@@ -420,8 +435,19 @@ impl<'a> Run<'a> {
             }
         }
         let mut running = JoinSet::new();
+        let mut probes = PROBES;
         loop {
-            while running.len() < self.most()
+            let most = if !self.is_silent(is_icon) {
+                probes = PROBES;
+                self.most()
+            } else if running.is_empty() && probes > 0 {
+                probes -= 1;
+                self.bring_probe(&mut waiting);
+                1
+            } else {
+                0
+            };
+            while running.len() < most
                 && let Some((job, place)) = blocking(|| self.next(&mut waiting))?
             {
                 let asker = Asker {
@@ -439,8 +465,8 @@ impl<'a> Run<'a> {
                 });
             }
             if running.is_empty() {
-                // Nobody is left who could show that there is a network.
-                if self.is_silent() {
+                // Nobody showed that there is a network. After the icons, the thumbnails still may.
+                if !is_icon && self.is_silent(is_icon) {
                     self.room.stop();
                 }
                 return Ok(());
@@ -462,19 +488,34 @@ impl<'a> Run<'a> {
 
     /// How many jobs may run now.
     fn most(&self) -> usize {
-        if self.is_silent() {
-            0
-        } else if self.pictures.tools.pace.is_refreshing() {
+        if self.pictures.tools.pace.is_refreshing() {
             IN_REFRESH
         } else {
             AT_ONCE
         }
     }
 
-    /// Whether so many hosts are silent that this computer may be offline.
-    fn is_silent(&self) -> bool {
-        let hosts = self.unreached.iter().map(|(_, unreached)| &unreached.host);
+    /// Whether so many hosts are silent that this computer may be offline. Icons and thumbnails each find that
+    /// out, so that dead sites do not end the thumbnails.
+    fn is_silent(&self, is_icon: bool) -> bool {
+        let unreached = self.unreached.iter();
+        let unreached = unreached.filter(|(job, _)| matches!(job, Job::Icon(_)) == is_icon);
+        let hosts = unreached.map(|(_, unreached)| &unreached.host);
         hosts.collect::<HashSet<_>>().len() >= SILENT
+    }
+
+    /// Moves a job to the front that may show that there is a network: the last one whose host and feed are not
+    /// known to be silent. From the other end, because the silent ones stood at the front.
+    fn bring_probe(&self, waiting: &mut VecDeque<(Option<Host>, Job)>) {
+        let feeds: HashSet<_> = self.unreached.iter().map(|(job, _)| job.feed()).collect();
+        let calls = self.pictures.calls();
+        let is_silent = |host: &Host| calls.silent.contains_key(host);
+        let last = waiting.iter().rposition(|(host, job)| {
+            !host.as_ref().is_some_and(is_silent) && !feeds.contains(&job.feed())
+        });
+        if let Some(job) = last.and_then(|last| waiting.remove(last)) {
+            waiting.push_front(job);
+        }
     }
 
     /// The first job whose host is free, with its place there. Leaves out those that cannot be done in
@@ -546,23 +587,33 @@ impl<'a> Run<'a> {
     }
 
     /// Counts the failures of hosts that did not answer while others did. At the end of the run, one that
-    /// nobody can explain counts when the last run had the same: a dead site may be all that is due.
+    /// nobody can explain counts when the same host was in doubt before, and somebody answered since then: a
+    /// dead site may be all that is due.
     fn settle(&mut self, is_end: bool) -> Result<(), StoreError> {
         let last_answer = self.pictures.tools.pace.last_answer();
+        if is_end {
+            let asked = self.room.asked();
+            let has_answered =
+                |host: &Host| asked.hosts.get(host).is_some_and(|host| host.has_answered);
+            let mut calls = self.pictures.calls();
+            calls.silent.retain(|host, _| !has_answered(host));
+        }
         for (job, unreached) in std::mem::take(&mut self.unreached) {
             let fault = unreached.fault(last_answer);
             if fault != Fault::Host && !is_end {
                 self.unreached.push((job, unreached));
                 continue;
             }
-            if fault == Fault::Ours {
-                continue;
-            }
-            let was_doubted = self.pictures.calls().doubted.remove(&unreached.host);
+            let answer = last_answer.filter(|_| fault != Fault::Ours);
+            let was_doubted = {
+                let mut calls = self.pictures.calls();
+                let doubt = calls.silent.entry(unreached.host).or_default();
+                let before = *doubt;
+                *doubt = before.or(answer);
+                before.is_some() && before < answer
+            };
             if fault == Fault::Host || was_doubted {
                 self.save(&job, &Outcome::Failed)?;
-            } else {
-                self.pictures.calls().doubted.insert(unreached.host);
             }
         }
         Ok(())
@@ -602,9 +653,20 @@ struct Asked {
 #[derive(Default)]
 struct HostState {
     running: usize,
-    /// Until then one request must do, so that a broken server gets no more.
+    /// Whether it did the last time. Until then one request must do, so that a broken server gets no more.
     has_answered: bool,
-    is_broken: bool,
+    /// The feeds for which it failed. One of them may name what is broken, and others not.
+    failed_for: HashSet<Uuid>,
+    /// How often since it answered.
+    failures: usize,
+    /// Whether it said that it gets too many requests.
+    is_closed: bool,
+}
+
+impl HostState {
+    fn is_closed_for(&self, feed: Uuid) -> bool {
+        self.is_closed || self.failures >= BROKEN || self.failed_for.contains(&feed)
+    }
 }
 
 /// Why a host cannot be asked.
@@ -652,7 +714,7 @@ impl Room {
             || is_full
             || self.paused.contains(host)
             || self.pace.is_host_paused(host, None)
-            || asked.hosts.get(host).is_some_and(|host| host.is_broken)
+            || (asked.hosts.get(host)).is_some_and(|host| host.is_closed_for(feed))
         {
             return Err(Closed::ForRun);
         }
@@ -681,11 +743,23 @@ impl Room {
         }
     }
 
-    fn heard(&self, host: &Host, is_broken: bool) {
+    /// Notes how a request for a feed ended.
+    fn heard(&self, host: &Host, feed: Uuid, is_broken: bool) {
         let mut asked = self.asked();
         let state = asked.hosts.entry(host.clone()).or_default();
-        state.is_broken |= is_broken;
-        state.has_answered |= !is_broken;
+        state.has_answered = !is_broken;
+        if is_broken {
+            state.failed_for.insert(feed);
+            state.failures += 1;
+        } else {
+            state.failures = 0;
+        }
+    }
+
+    /// Leaves a host alone for this run.
+    fn close(&self, host: &Host) {
+        let mut asked = self.asked();
+        asked.hosts.entry(host.clone()).or_default().is_closed = true;
     }
 }
 
@@ -905,11 +979,15 @@ impl Asker {
                 pace.heard_from_outside();
                 match answer.status {
                     200..=299 => Ok(answer),
-                    429 | 500.. => Err(Miss::Failed),
+                    429 => {
+                        self.room.close(&host);
+                        Err(Miss::Failed)
+                    }
+                    500.. => Err(Miss::Failed),
                     _ => Err(Miss::Nothing),
                 }
             }
-            Err(FetchError::Network | FetchError::Timeout) => Err(Miss::Unreached(Unreached {
+            Err(error) if is_silence(error, url) => Err(Miss::Unreached(Unreached {
                 host: host.clone(),
                 start,
                 end: Timestamp::now(),
@@ -917,7 +995,7 @@ impl Asker {
             Err(_) => Err(Miss::Nothing),
         };
         let is_broken = matches!(answer, Err(Miss::Failed | Miss::Unreached(_)));
-        self.room.heard(&host, is_broken);
+        self.room.heard(&host, self.feed, is_broken);
         drop(place);
         answer
     }
@@ -955,17 +1033,34 @@ async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static
     spawn_blocking(work).await.ok()
 }
 
-/// The names of the files in a folder. None when there is no folder.
-fn names(folder: &Path) -> io::Result<HashSet<String>> {
-    match fs::read_dir(folder) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(HashSet::new()),
-        files => files?
-            .filter_map(|file| {
-                file.map(|file| file.file_name().into_string().ok())
-                    .transpose()
-            })
-            .collect(),
+/// Whether nobody was there. A name that leads home may be the login page of a network, before a guest is let
+/// out.
+fn is_silence(error: FetchError, url: &Url) -> bool {
+    match error {
+        FetchError::Network | FetchError::Timeout => true,
+        FetchError::BlockedAddress => url.domain().is_some(),
+        _ => false,
     }
+}
+
+/// The names of the files in a folder, without empty ones, which are left after a power cut. None when there is
+/// no folder. An error when it is a link that leads nowhere, because its disk may only be away.
+fn names(folder: &Path) -> io::Result<HashSet<String>> {
+    let files = match fs::read_dir(folder) {
+        Err(error)
+            if error.kind() == io::ErrorKind::NotFound && fs::symlink_metadata(folder).is_err() =>
+        {
+            return Ok(HashSet::new());
+        }
+        files => files?,
+    };
+    let mut names = HashSet::new();
+    for file in files {
+        let file = file?;
+        let is_empty = file.metadata().is_ok_and(|data| data.len() == 0);
+        names.extend(file.file_name().into_string().ok().filter(|_| !is_empty));
+    }
+    Ok(names)
 }
 
 fn kept_thumbnail(bytes: &[u8]) -> Option<Small> {

@@ -226,8 +226,8 @@ impl Store {
         Ok(())
     }
 
-    /// The pictures to look for, those of the newest articles first. Without what failed since `run_began`, so
-    /// that one run asks a broken server once. Notes the articles that name none, so that their text is
+    /// The pictures to look for, of the 20 newest articles of each feed and of all saved ones, the newest first.
+    /// Without what failed since `run_began`, so that one run asks a broken server once. Notes the articles that name none, so that their text is
     /// not read again each time.
     pub(crate) fn thumbnail_jobs(
         &self,
@@ -241,6 +241,12 @@ impl Store {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let allowed = allowed_hosts(&tx)?;
         let mut newest = newest_by_feed(&tx)?;
+        for (feed, article) in saved_without_file(&tx)? {
+            let newest = newest.entry(feed).or_default();
+            if !newest.contains(&article) {
+                newest.push(article);
+            }
+        }
         let mut jobs = vec![];
         for feed in followed(&tx)? {
             if let Some(rules) = Rules::of(&tx, feed, &allowed, run_began, now)?
@@ -504,6 +510,21 @@ fn saved(conn: &Connection) -> rusqlite::Result<Vec<Uuid>> {
          WHERE saved_at IS NOT NULL AND deleted_at IS NULL",
     )?;
     let saved = saved.query_map([], |row| Ok(row.get::<_, Id>(0)?.0))?;
+    Ok(collect_readable(saved)?.0)
+}
+
+/// The saved articles that have no picture, each with its feed.
+fn saved_without_file(conn: &Connection) -> rusqlite::Result<Vec<(Uuid, Uuid)>> {
+    let mut saved = conn.prepare_cached(
+        "SELECT feed_id, item.article_id FROM item_state JOIN item USING (article_id)
+         WHERE saved_at IS NOT NULL AND item_state.deleted_at IS NULL AND NOT EXISTS (
+             SELECT 1 FROM thumbnail
+             WHERE thumbnail.article_id = item_state.article_id AND file IS NOT NULL
+         )",
+    )?;
+    let saved = saved.query_map([], |row| {
+        Ok((row.get::<_, Id>(0)?.0, row.get::<_, Id>(1)?.0))
+    })?;
     Ok(collect_readable(saved)?.0)
 }
 
