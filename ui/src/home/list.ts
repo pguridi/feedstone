@@ -25,7 +25,7 @@ export type ListData = Pick<
   /** Why the feed of this list fails, when `empty` is `feed_failing`. */
   failure: ErrorCode | null;
   /** What Priority says when it has no articles. */
-  priorityNote: "no_important_feeds" | "caught_up";
+  priorityNote: "no_important_feeds" | "no_picks_now" | "caught_up";
   /** Whether the user wants pictures beside the articles. */
   hasPictures: boolean;
   /** What `CheckProgress` counts to above this list. Null for all but Home. */
@@ -69,6 +69,8 @@ export function useListData(
   { feeds, failed: haveFeedsFailed }: Pick<Feeds, "feeds" | "failed">,
   inFolders: FeedsInFolders | null,
   checkTotal: number,
+  /** Whether the user chose any. */
+  hasTopics: boolean,
 ): Omit<ListData, "hasPictures"> {
   const {
     view, key, priority, rest, canShowMore, hasNext, more, loadMore, reload, isSearching, isUndecided, isIndexing,
@@ -105,7 +107,8 @@ export function useListData(
     name,
     empty: isEmpty ? whyEmpty(view, feeds, inFolders, query, failure) : null,
     failure,
-    priorityNote: feeds && !feeds.some(({ important }) => important) ? "no_important_feeds" : "caught_up",
+    // With topics nobody knows whether there were picks today. On the first day all articles can be old.
+    priorityNote: hasTopics ? "no_picks_now" : feeds && !feeds.some(({ important }) => important) ? "no_important_feeds" : "caught_up",
     checkTotal: view === "home" ? checkTotal : null,
     search: view === "search"
       ? {

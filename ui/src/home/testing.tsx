@@ -214,3 +214,9 @@ export const feed = (changes: Partial<FeedInfo> = {}): FeedInfo =>
 /** The rows of the tree in the sidebar whose name starts like this. A feed can stand in several folders. */
 export const treeRows = (name: string) =>
   within(screen.getByRole("navigation")).findAllByRole("treeitem", { name: (own) => own.startsWith(name) });
+
+/** Goes on with Tab until this has the focus. */
+export async function tabTo(user: UserEvent, target: () => HTMLElement) {
+  for (let i = 0; i < 100 && document.activeElement !== target(); i++) await user.tab();
+  expect(target()).toHaveFocus();
+}

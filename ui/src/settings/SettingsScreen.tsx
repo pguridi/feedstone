@@ -5,6 +5,7 @@ import { ScreenBody } from "@/components/ScreenBody";
 import type { Settings } from "../api";
 import { languageIds } from "../i18n";
 import { layouts } from "../layouts";
+import { TopicSettings, type TopicSettingsProps } from "../topics/TopicSettings";
 import { UpdateSettings } from "../updates/UpdateSettings";
 import { BackgroundSettings } from "./BackgroundSettings";
 import { Choices } from "./Choices";
@@ -17,7 +18,7 @@ const themes = ["auto", "light", "dark"] as const;
 const layoutIds = Object.keys(layouts) as Settings["layout"][];
 
 /** The settings of the app. Those for reading are changed beside the article. */
-export function SettingsScreen() {
+export function SettingsScreen({ topics }: { topics: TopicSettingsProps }) {
   const { t } = useTranslation();
   const { settings, change, reload } = useSettings();
   return (
@@ -70,6 +71,7 @@ export function SettingsScreen() {
       ) : (
         <LoadFailed text={t("settings.load_failed")} onRetry={reload} />
       )}
+      <TopicSettings {...topics} />
       <BackgroundSettings />
       <UpdateSettings />
     </ScreenBody>

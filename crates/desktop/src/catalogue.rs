@@ -25,15 +25,22 @@ fn week_of(now: Timestamp) -> i64 {
     now.as_second().div_euclid(7 * 24 * 60 * 60)
 }
 
-impl Backend {
-    pub fn catalogue(&self) -> Result<Catalogue, ErrorCode> {
-        let marks = self.store.catalogue_marks()?;
-        let reading = reading(self.store.settings()?);
+impl CatalogueTopic {
+    /// The whole list, in its order.
+    pub fn all() -> Vec<CatalogueTopic> {
         let topics = topics().iter().map(|topic| CatalogueTopic {
             id: &topic.id,
             parent: topic.parent.as_deref(),
             name: &topic.name,
         });
+        topics.collect()
+    }
+}
+
+impl Backend {
+    pub fn catalogue(&self) -> Result<Catalogue, ErrorCode> {
+        let marks = self.store.catalogue_marks()?;
+        let reading = reading(self.store.settings()?);
         let shown = feeds()
             .iter()
             .map(|feed| (feed, marks.get(&*feed.id)))
@@ -56,7 +63,7 @@ impl Backend {
             },
         });
         Ok(Catalogue {
-            topics: topics.collect(),
+            topics: CatalogueTopic::all(),
             feeds: feeds.collect(),
             suggestions: suggestions(&marks, &reading),
         })

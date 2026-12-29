@@ -2,8 +2,8 @@ import { isTauri } from "@tauri-apps/api/core";
 import { sampleApi } from "./sample";
 import { tauriApi } from "./tauri";
 import type {
-  ArticleView, CardPictures, Catalogue, Comparison, DoneAll, ErrorCode, ExportReport, FeedInfo, Home, ImportReport, Interval, ListId, ListPage,
-  LookEntry, Page, Podcast, Replaced, Replacement, SearchPage, Settings, TreeNode, Unread, UpdateInfo, VersionInfo,
+  ArticleView, CardPictures, Catalogue, Comparison, DoneAll, ErrorCode, ExportReport, FeedInfo, FeedTopic, Home, ImportReport, Interval, ListId, ListPage,
+  LookEntry, Page, Podcast, Replaced, Replacement, SearchPage, Settings, Topics, TreeNode, Unread, UpdateInfo, VersionInfo,
 } from "./types";
 
 export type * from "./types";
@@ -54,6 +54,12 @@ export interface Api {
   setFeedFullPage(id: string, fullPage: boolean): Promise<void>;
   /** `null` is as the app does. */
   setFeedInterval(id: string, interval: Interval | null): Promise<void>;
+  /** `not_allowed` for a topic that is not of the list. */
+  setFeedTopic(id: string, topic: FeedTopic): Promise<void>;
+  /** The list of topics, with what the user chose from it. */
+  topics(): Promise<Topics>;
+  /** Chooses these and no others. `not_allowed` when one is not of the list. */
+  setTopics(ids: string[]): Promise<void>;
   /** `null` is the feed's own title. */
   renameFeed(id: string, name: string | null): Promise<void>;
   /** Asks in a dialog of the system. `null` when the user refuses, and `too_soon` right after that. */

@@ -1,20 +1,21 @@
 //! The commands of the contract. They check what the UI sends, and answer with data or a code.
 
 use feedstone_core::{
+    catalogue,
     changes::Comparison,
     home::Cursor,
     search::Query,
     settings::{Interval, Settings},
-    store::Store,
+    store::{self, Store},
 };
 use jiff::Timestamp;
 use tauri::{AppHandle, Runtime, State};
 
 use crate::{
     api::{
-        ArticleView, CardPictures, Catalogue, DoneAll, ErrorCode, ExportReport, FeedInfo, Home,
-        ImportReport, ListId, ListPage, LookEntry, Page, Podcast, Replaced, Replacement,
-        SearchPage, TreeNode, Unread, UpdateError, UpdateInfo, VersionInfo,
+        ArticleView, CardPictures, Catalogue, DoneAll, ErrorCode, ExportReport, FeedInfo,
+        FeedTopic, Home, ImportReport, ListId, ListPage, LookEntry, Page, Podcast, Replaced,
+        Replacement, SearchPage, Topics, TreeNode, Unread, UpdateError, UpdateInfo, VersionInfo,
     },
     backend::{Connection, backend, local_day, parse_id, parse_list, parse_optional_id},
     changes::{self, News},
@@ -341,6 +342,35 @@ pub fn set_feed_interval<R: Runtime>(
     interval: Option<Interval>,
 ) -> Answer<()> {
     backend(&app)?.change_feed(&id, |store, id| store.set_feed_interval(id, interval))
+}
+
+#[tauri::command(async)]
+pub fn topics<R: Runtime>(app: AppHandle<R>) -> Answer<Topics> {
+    Ok(backend(&app)?.store.topics()?.into())
+}
+
+/// Chooses these topics and no others.
+#[tauri::command(async)]
+pub fn set_topics<R: Runtime>(app: AppHandle<R>, ids: Vec<String>) -> Answer<()> {
+    let ids = ids.iter().map(|id| known_topic(id));
+    let ids = ids.collect::<Answer<Vec<_>>>()?;
+    backend(&app)?.change(|store| store.set_topics(&ids))
+}
+
+#[tauri::command(async)]
+pub fn set_feed_topic<R: Runtime>(app: AppHandle<R>, id: String, topic: FeedTopic) -> Answer<()> {
+    let topic = match &topic {
+        FeedTopic::Automatic => store::FeedTopic::Automatic,
+        FeedTopic::None => store::FeedTopic::None,
+        FeedTopic::Topic { id } => store::FeedTopic::Chosen(known_topic(id)?),
+    };
+    backend(&app)?.change_feed(&id, |store, id| store.set_feed_topic(id, topic))
+}
+
+/// The ID as our list has it, and never what the UI sent.
+fn known_topic(id: &str) -> Answer<&'static str> {
+    let topic = catalogue::topic(id).ok_or(ErrorCode::NotAllowed)?;
+    Ok(&topic.id)
 }
 
 #[tauri::command(async)]

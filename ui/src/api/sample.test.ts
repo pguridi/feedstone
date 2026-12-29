@@ -525,7 +525,11 @@ test("a feed that is followed again starts anew, and only a private one stays pr
   await api.setFeedImportant(other.id, true);
   // Still followed: only what stopped it is over.
   await api.addFeed(other.site!);
-  expect(await find(other.id)).toEqual({ ...other, important: true, stopped: null, lastError: null });
+  expect(await find(other.id)).toEqual({
+    ...other, important: true, stopped: null, lastError: null,
+    // Its address may have a new owner.
+    topics: [], topicChoice: { type: "automatic" }, lostTopics: true,
+  });
 
   const [suggestion] = (await api.catalogue()).suggestions;
   const catalogueId = suggestion!.id;
@@ -665,4 +669,32 @@ test("turning the pictures off and on tells of pictures, and not of articles", a
   await api.saveSettings({ ...settings, list_pictures: false });
   expect(pictures).toHaveBeenCalledTimes(2);
   expect(articles).not.toHaveBeenCalled();
+});
+
+test("topics are chosen from the list only, and count what is below them", async () => {
+  const api = createSampleApi();
+  await expect(api.setTopics(["space", "nonsense"])).rejects.toBe("not_allowed");
+  await expect(api.setTopics(Array(10).fill("space"))).rejects.toBe("not_allowed");
+  await expect(api.setFeedTopic("desk", { type: "topic", id: "nonsense" })).rejects.toBe("not_allowed");
+  await expect(api.setFeedTopic("nobody", { type: "none" })).rejects.toBe("not_found");
+  await api.setTopics(["food", "programming"]);
+  const { chosen, suggested, feeds, without } = await api.topics();
+  expect(chosen).toEqual(["programming", "food"]);
+  expect(suggested).toEqual([]);
+  expect(feeds).toEqual({ programming: 3, databases: 1, food: 2 });
+  expect(without).toHaveLength(7);
+});
+
+test("new topics fill only the free places, and those that go change nothing", async () => {
+  const api = createSampleApi();
+  for (const { id } of await api.feeds()) await api.setFeedImportant(id, false);
+  const picks = async () => (await api.home(null)).priority.map(({ id }) => id);
+  const before = await picks();
+  await api.setTopics(["programming"]);
+  expect(await picks()).toEqual(before);
+  const more = (await api.morePriority()).priority.filter(({ id }) => !before.includes(id));
+  expect(more).toHaveLength(7);
+  for (const { reason } of more) expect(reason).toEqual({ code: "topic", topic: "programming" });
+  await api.setTopics([]);
+  expect(await picks()).toHaveLength(17);
 });

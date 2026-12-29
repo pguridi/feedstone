@@ -13,7 +13,7 @@ import { FolderMenu, PlaceItems } from "./FolderMenu";
 import { folderTitle, isUnmade, MAX_LEVEL, type Row, type Step } from "./nodes";
 
 /** What the menu of a row asks for in a dialog. A new folder is made inside of `id`. */
-export type Question = { is: "rename" | "create" | "move"; id: string };
+export type Question = { is: "rename" | "create" | "move" | "topic"; id: string };
 
 /** What the tree can do. It stays the same between renders, or every row would render each time. */
 export type TreeActions = {
@@ -64,7 +64,7 @@ function RowButton({ name, isQuiet = true, onClick, children }: {
 
 /** One folder or feed. With `details` it is taller, and has more buttons. */
 export const TreeRow = memo(function TreeRow({
-  row, index, top, measure, unread, isCurrent, isHolder, isStop, isMenuOpen, hasFolders, details, actions,
+  row, index, top, measure, unread, isCurrent, isHolder, isStop, isMenuOpen, hasFolders, canCreate, details, actions,
 }: {
   row: Row;
   index: number;
@@ -80,6 +80,8 @@ export const TreeRow = memo(function TreeRow({
   isMenuOpen: boolean;
   /** Whether there is another place to move to. */
   hasFolders: boolean;
+  /** Whether a new folder would show. */
+  canCreate: boolean;
   details?: (feed: FeedInfo) => ReactNode;
   actions: TreeActions;
 }) {
@@ -207,7 +209,7 @@ export const TreeRow = memo(function TreeRow({
           isOpen={row.isOpen}
           onSetAllOpen={actions.setAllOpen}
           onDoneAll={() => actions.doneAll({ type: "folder", id })}
-          onCreate={level < MAX_LEVEL ? () => actions.ask({ is: "create", id }) : undefined}
+          onCreate={canCreate && level < MAX_LEVEL ? () => actions.ask({ is: "create", id }) : undefined}
           onRemove={() => actions.removeFolder(id, row.name)}
         />
       ) : (
@@ -226,6 +228,7 @@ export const TreeRow = memo(function TreeRow({
             feed={row.feed}
             onDoneAll={actions.doneAll}
             onChange={(change) => actions.changeFeed(row.feed.id, change)}
+            onTopic={() => actions.ask({ is: "topic", id })}
             onRemove={() => actions.removeFeed(row.feed, row.places)}
             folderItems={
               <PlaceItems inset {...place} onRemovePlace={row.places > 1 ? () => actions.removePlace(id) : undefined} />

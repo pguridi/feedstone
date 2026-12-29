@@ -8,6 +8,7 @@ import { SCROLLER } from "@/components/scroller";
 import type { FeedInfo, ListId, TreeNode } from "../api";
 import { nameOf, shorten, shortName } from "../feeds/name";
 import { RenameFeed } from "../feeds/RenameFeed";
+import { TopicOf } from "../feeds/TopicOf";
 import type { Feeds } from "../feeds/useFeeds";
 import { keyOf } from "../home/useArticles";
 import type { OfferUndo } from "../home/useUndo";
@@ -16,7 +17,7 @@ import { useStableAll } from "../hooks/useStable";
 import { pressedShortcut } from "../keyboard/shortcuts";
 import { MoveTo } from "./MoveTo";
 import { NewFolder } from "./NewFolder";
-import { findNode, folderTitle, hiding, isUnmade, layOut, placeOf, type Row, type Step, stepTo, targetsFor, withFeeds } from "./nodes";
+import { findNode, folderTitle, hiding, isUnmade, layOut, placeOf, type Row, type Step, stepTo, targetsFor, withFeeds, withOnly } from "./nodes";
 import { type Question, type TreeActions, TreeRow } from "./TreeRow";
 import type { Folders } from "./useTree";
 
@@ -54,10 +55,12 @@ function useOffset(tree: { current: HTMLElement | null }) {
  * The folders and feeds. It is one stop for Tab, and the arrows move inside it. Only the rows that
  * can be seen are drawn. `details` adds a second line to each feed, and more buttons.
  */
-export function Tree({ source, list = null, details, ...label }: {
+export function Tree({ source, list = null, only, details, ...label }: {
   source: TreeSource;
   /** The list that is open. */
   list?: ListId | null;
+  /** Leaves out all other feeds, and the folders without one of these. It must stay the same between renders. */
+  only?: ReadonlySet<string>;
   /** It must stay the same between renders. */
   details?: (feed: FeedInfo) => ReactNode;
   "aria-label"?: string;
@@ -69,9 +72,10 @@ export function Tree({ source, list = null, details, ...label }: {
   const unread = useUnread();
   const tree = useRef<HTMLDivElement>(null);
 
-  const nodes = useMemo(() => withFeeds(stored ?? [], feeds ?? []), [stored, feeds]);
+  const whole = useMemo(() => withFeeds(stored ?? [], feeds ?? []), [stored, feeds]);
+  const nodes = useMemo(() => (only ? withOnly(whole, only) : whole), [whole, only]);
   const rows = useMemo(() => layOut(nodes, feeds ?? [], closed), [nodes, feeds, closed]);
-  const hasFolders = nodes.some(({ type }) => type === "folder");
+  const hasFolders = whole.some(({ type }) => type === "folder");
 
   /**
    * The row that Tab stops at. When a closed folder hides it, the folder is. When it goes away, the
@@ -173,8 +177,8 @@ export function Tree({ source, list = null, details, ...label }: {
   };
   /** To another folder, which may be closed or far away. */
   const moveTo = (id: string, title: string, folder: string | null) => {
-    const from = placeOf(nodes, id);
-    const target = folder === null ? null : findNode(nodes, folder);
+    const from = placeOf(whole, id);
+    const target = folder === null ? null : findNode(whole, folder);
     if (!from || target?.type === "feed") return;
     offer(
       target ? t("folders.moved", { title: shorten(title), folder: shorten(folderTitle(target.name, t)) })
@@ -286,7 +290,7 @@ export function Tree({ source, list = null, details, ...label }: {
               isHolder={holders.has(row.id)}
               isStop={index === current}
               isMenuOpen={menu === row.id}
-              hasFolders={hasFolders}
+              hasFolders={hasFolders} canCreate={!only}
               details={details}
               actions={actions}
             />
@@ -298,7 +302,7 @@ export function Tree({ source, list = null, details, ...label }: {
           key={`${dialog.is} ${dialog.id}`}
           is={dialog.is}
           node={asked}
-          nodes={nodes}
+          nodes={whole}
           source={source}
           onMove={moveTo}
           onClose={() => setDialog(null)}
@@ -309,7 +313,7 @@ export function Tree({ source, list = null, details, ...label }: {
   );
 }
 
-/** What the menu of a row asks for: a name, or a place. */
+/** What the menu of a row asks for: a name, a place, or a topic. */
 function TreeDialog({ is, node, nodes, source, onMove, ...dialog }: {
   is: Question["is"];
   /** What it is about. */
@@ -330,6 +334,7 @@ function TreeDialog({ is, node, nodes, source, onMove, ...dialog }: {
     const title = feed ? nameOf(feed, t) : folderTitle(name, t);
     return <MoveTo title={shorten(title)} targets={targetsFor(nodes, id)} onMove={(folder) => onMove(id, title, folder)} {...dialog} />;
   }
+  if (feed && is === "topic") return <TopicOf feed={feed} onChoose={(topic) => orSay(change(feed.id, { topic }))} {...dialog} />;
   if (feed) return <RenameFeed feed={feed} onRename={(name) => orSay(change(feed.id, { name }))} {...dialog} />;
   return (
     <NameDialog

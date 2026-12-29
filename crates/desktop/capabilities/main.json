@@ -66,6 +66,9 @@
     "allow-replace-feed",
     "allow-undo-replace",
     "allow-pictures",
+    "allow-topics",
+    "allow-set-topics",
+    "allow-set-feed-topic",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

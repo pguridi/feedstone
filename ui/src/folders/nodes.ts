@@ -80,6 +80,15 @@ export function withFeeds(nodes: TreeNode[], feeds: FeedInfo[]): TreeNode[] {
   return [...shown, ...[...missing].map((id): TreeNode => ({ type: "feed", id, feedId: id }))];
 }
 
+/** The tree with only these feeds, and the folders that hold one of them. */
+export function withOnly(nodes: TreeNode[], only: ReadonlySet<string>): TreeNode[] {
+  return nodes.flatMap((node): TreeNode[] => {
+    if (node.type === "feed") return only.has(node.feedId) ? [node] : [];
+    const children = withOnly(node.children, only);
+    return children.length > 0 ? [{ ...node, children }] : [];
+  });
+}
+
 /** The lines that show: what is inside a closed folder does not. */
 export function layOut(nodes: TreeNode[], feeds: FeedInfo[], closed: ReadonlySet<string>): Row[] {
   const known = new Map(feeds.map((feed) => [feed.id, feed]));

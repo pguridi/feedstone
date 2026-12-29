@@ -4,7 +4,6 @@ import { useTranslation } from "react-i18next";
 import { LoadFailed } from "@/components/LoadFailed";
 import { ScreenBody } from "@/components/ScreenBody";
 import { Button } from "@/components/ui/button";
-import type { FeedInfo } from "../api";
 import { NewFolder } from "../folders/NewFolder";
 import { Tree, type TreeSource } from "../folders/Tree";
 import { useUnread } from "../home/useUnread";
@@ -12,14 +11,12 @@ import { FirstRun } from "../starter/FirstRun";
 import type { Starting } from "../starter/useStart";
 import { AddFeed } from "./AddFeed";
 import { CheckProgress } from "./CheckProgress";
-import { FeedDetails } from "./FeedDetails";
+import { details } from "./details";
 import { MoveFeeds } from "./MoveFeeds";
 import { StoppedFeeds } from "./StoppedFeeds";
 import type { AddingFeed } from "./useAddFeed";
 import type { MovingFeeds } from "./useMoveFeeds";
 import type { StoppedWork } from "./useStopped";
-
-const details = (feed: FeedInfo) => <FeedDetails feed={feed} />;
 
 /** Adds feeds, shows how each one does, and changes or removes them. The tree is that of the sidebar. */
 export function FeedsScreen({ tree, adding, moving, starting, stopped, checkTotal }: {

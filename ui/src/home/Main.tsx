@@ -1,4 +1,4 @@
-import { createElement, memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createElement, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { Interval, ListId } from "@/api";
@@ -7,7 +7,7 @@ import { retryMissing } from "@/components/missing";
 import { Toaster } from "@/components/ui/sonner";
 import { CommandMenu } from "../commands/CommandMenu";
 import { DiscoverScreen } from "../discover/DiscoverScreen";
-import { makePlace } from "../discover/place";
+import { makePlace, PAGE } from "../discover/place";
 import { FeedsScreen } from "../feeds/FeedsScreen";
 import { nameOf } from "../feeds/name";
 import { useAddFeed } from "../feeds/useAddFeed";
@@ -15,6 +15,7 @@ import { useCheckTotal } from "../feeds/useCheckTotal";
 import { useFeeds } from "../feeds/useFeeds";
 import { useMoveFeeds } from "../feeds/useMoveFeeds";
 import { useStopped } from "../feeds/useStopped";
+import { WithoutTopic } from "../feeds/WithoutTopic";
 import { findNode, folderTitle } from "../folders/nodes";
 import type { TreeSource } from "../folders/Tree";
 import { useTree } from "../folders/useTree";
@@ -28,6 +29,8 @@ import { useSearch } from "../search/useSearch";
 import { SettingsScreen } from "../settings/SettingsScreen";
 import { StartScreen } from "../starter/StartScreen";
 import { useStart } from "../starter/useStart";
+import { TopicListContext, useNamedTopics } from "../topics/list";
+import { useTopics } from "../topics/useTopics";
 import { useListData } from "./list";
 import { type OpenList, type Screen, viewOf } from "./screens";
 import { Sidebar } from "./Sidebar";
@@ -60,6 +63,13 @@ export const Main = memo(function Main({ layout, hasPictures = true, interval, c
     };
   }, [api]);
   const [screen, setScreen] = useState<Screen | OpenList>("home");
+  /** Whether Feeds shows only those without a topic. */
+  const [isWithoutTopic, setWithoutTopic] = useState(false);
+  /** The only way to another screen. */
+  const goTo = (next: Screen | OpenList) => {
+    setScreen(next);
+    setWithoutTopic(false);
+  };
   const [isMenuOpen, setMenuOpen] = useState(false);
   const view = viewOf(screen);
   // Other screens keep Home ready.
@@ -70,10 +80,13 @@ export const Main = memo(function Main({ layout, hasPictures = true, interval, c
   const { tree, inFolders } = folders;
   const { unread, reload: countAgain } = useUnreadCounts(articles.changes, inFolders);
   const feeds = useFeeds(() => void reload(), interval);
+  const chosenTopics = useTopics(() => void reload());
+  const { topics } = chosenTopics;
+  const topicList = useNamedTopics(topics?.all);
   /** For every change that shows in more than one place. */
   const reload = (options?: { isStale: boolean }) => {
     countAgain();
-    return Promise.all([articles.reload(options), feeds.load(), folders.load()]);
+    return Promise.all([articles.reload(options), feeds.load(), folders.load(), chosenTopics.load()]);
   };
 
   /** The name of an open list as it is now. One that is just gone keeps the last one. */
@@ -86,15 +99,15 @@ export const Main = memo(function Main({ layout, hasPictures = true, interval, c
     return feed ? nameOf(feed, t) : name;
   };
   const checkTotal = useCheckTotal(unread?.unchecked);
-  const listData = useListData({ ...articles, reload }, search, typeof screen === "object" ? nameNow(screen) : null, feeds, inFolders, checkTotal);
+  const listData = useListData({ ...articles, reload }, search, typeof screen === "object" ? nameNow(screen) : null, feeds, inFolders, checkTotal, chosenTopics.chosen.length > 0);
   const list = { ...listData, hasPictures };
   const { player, track } = usePlayer();
   const { commands, offerUndo, fail, orSay, markAllDone, openOriginal } =
-    useHomeCommands(articles, selection, screen, setScreen, reload, track && player);
+    useHomeCommands(articles, selection, screen, goTo, reload, track && player);
   /** The other screens have no reader. They keep Home ready, so it is there. */
   const openPlaying = () => {
     if (!track) return;
-    if (!view) setScreen("home");
+    if (!view) goTo("home");
     selection.openCard(track.card);
   };
   const sidebar = useRef<HTMLElement>(null);
@@ -111,7 +124,7 @@ export const Main = memo(function Main({ layout, hasPictures = true, interval, c
   };
   const adding = useAddFeed(() => void reload());
   /** Opens a screen from a button that goes away with the focus. */
-  const leaveFor = (screen: "home" | "discover") => {
+  const leaveFor = (screen: "home" | "discover" | "feeds") => {
     flushSync(commands[screen].run);
     focusName();
   };
@@ -124,18 +137,28 @@ export const Main = memo(function Main({ layout, hasPictures = true, interval, c
   };
   const moving = useMoveFeeds(onAdded);
   const stopped = useStopped(feeds, { offerUndo, fail }, reload);
-  const starting = useStart(onAdded, () => leaveFor("discover"));
+  const starting = useStart(onAdded, () => leaveFor("discover"), chosenTopics.store);
   const [discover] = useState(makePlace);
+  const showInDiscover = (topic: string) => {
+    discover.keepView({ topic, search: "", count: PAGE });
+    discover.keepTop(0);
+    leaveFor("discover");
+  };
+  const without = useMemo(() => new Set(topics?.without), [topics?.without]);
+  const showWithoutTopic = () => {
+    leaveFor("feeds");
+    setWithoutTopic(true);
+  };
   const openMenu = () => setMenuOpen(true);
   useShortcuts(commands, openMenu);
 
   const openList = (list: ListId, name: string) => {
     selection.close();
-    setScreen({ list, name });
+    goTo({ list, name });
   };
   const source: TreeSource = { folders, feeds, offerUndo, orSay, onDoneAll: markAllDone, onOpen: openList };
   // Nobody loses the article that they are reading: then Home comes when it is closed.
-  if (articles.isGone && selection.openId === null) setScreen("home");
+  if (articles.isGone && selection.openId === null) goTo("home");
 
   // Nobody loses the article that they are reading.
   const needsFeeds = view === "home" && list.empty && feeds.feeds?.length === 0 && selection.openId === null;
@@ -149,49 +172,53 @@ export const Main = memo(function Main({ layout, hasPictures = true, interval, c
 
   return (
     <UnreadContext value={unread}>
-      <PlayerContext value={player}>
-        <div className="flex h-screen overflow-hidden">
-          <Sidebar ref={sidebar} screen={screen} commands={commands} tree={source} onOpenMenu={openMenu} />
-          <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto]">
-            <main className="col-start-1 row-start-1 flex min-h-0 min-w-0">
-              {needsFeeds ? (
-                <StartScreen adding={adding} moving={moving} starting={starting} />
-              ) : view ? (
-                createElement(layoutFor(layout), { list, selection, commands, Reader })
-              ) : screen === "discover" ? (
-                <DiscoverScreen place={discover} startLanguages={starting.languages[0]} tree={source} commands={commands} onStored={() => void reload()} />
-              ) : screen === "feeds" ? (
-                <FeedsScreen
-                  tree={source}
-                  adding={adding}
-                  moving={moving}
-                  starting={starting}
-                  stopped={stopped}
-                  checkTotal={checkTotal}
+      <TopicListContext value={topicList}>
+        <PlayerContext value={player}>
+          <div className="flex h-screen overflow-hidden">
+            <Sidebar ref={sidebar} screen={screen} commands={commands} tree={source} onOpenMenu={openMenu} />
+            <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto]">
+              <main className="col-start-1 row-start-1 flex min-h-0 min-w-0">
+                {needsFeeds ? (
+                  <StartScreen adding={adding} moving={moving} starting={starting} />
+                ) : view ? (
+                  createElement(layoutFor(layout), { list, selection, commands, Reader })
+                ) : screen === "discover" ? (
+                  <DiscoverScreen place={discover} startLanguages={starting.languages[0]} tree={source} commands={commands} onStored={() => void reload()} />
+                ) : screen === "feeds" && isWithoutTopic ? (
+                  <WithoutTopic tree={source} without={without} onShowAll={() => leaveFor("feeds")} />
+                ) : screen === "feeds" ? (
+                  <FeedsScreen
+                    tree={source}
+                    adding={adding}
+                    moving={moving}
+                    starting={starting}
+                    stopped={stopped}
+                    checkTotal={checkTotal}
+                  />
+                ) : (
+                  <SettingsScreen topics={{ choice: chosenTopics, feeds: feeds.feeds, onFind: showInDiscover, onShowWithout: showWithoutTopic }} />
+                )}
+              </main>
+              {track && (
+                <PlayerBar
+                  player={player}
+                  track={track}
+                  commands={commands}
+                  onOpen={openPlaying}
+                  onClose={closePlayer}
+                  onOpenOriginal={() => openOriginal(track.articleId)}
                 />
-              ) : (
-                <SettingsScreen />
               )}
-            </main>
-            {track && (
-              <PlayerBar
-                player={player}
-                track={track}
-                commands={commands}
-                onOpen={openPlaying}
-                onClose={closePlayer}
-                onOpenOriginal={() => openOriginal(track.articleId)}
-              />
-            )}
-            {/* The messages stand over `main`, where `contain` keeps them, so that they do not cover the player.
-                They come after it, because Tab goes back from a message to where it came from. */}
-            <div className="pointer-events-none z-60 col-start-1 row-start-1 contain-layout [&_[data-sonner-toast]]:pointer-events-auto">
-              <Toaster />
+              {/* The messages stand over `main`, where `contain` keeps them, so that they do not cover the player.
+                  They come after it, because Tab goes back from a message to where it came from. */}
+              <div className="pointer-events-none z-60 col-start-1 row-start-1 contain-layout [&_[data-sonner-toast]]:pointer-events-auto">
+                <Toaster />
+              </div>
             </div>
+            <CommandMenu commands={commands} open={isMenuOpen} onOpenChange={setMenuOpen} />
           </div>
-          <CommandMenu commands={commands} open={isMenuOpen} onOpenChange={setMenuOpen} />
-        </div>
-      </PlayerContext>
+        </PlayerContext>
+      </TopicListContext>
     </UnreadContext>
   );
 });

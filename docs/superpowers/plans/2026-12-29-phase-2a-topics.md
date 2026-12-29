@@ -267,11 +267,11 @@ fn topics_of(conn: &Connection, feed: Uuid) -> rusqlite::Result<Vec<&'static str
 
 ### Task 2: Topics in the UI
 
-- [ ] Write a failing test in `desktop` that unknown topics are refused by both commands.
-- [ ] Write failing tests for Settings: choose and remove with the keyboard only; "all of it" for a first level; the number of feeds, and "none yet" with its way to Discover; suggestions; "Show the other 19" opens Feeds with only those; an error keeps the choice on the screen.
-- [ ] Write failing tests for the menu of a feed: "Automatic" names the topic; "None"; the reason after a possible new owner.
-- [ ] Write failing tests for the rest: the first run keeps its topics; the reason and the reader in three languages; the empty Priority offers "Choose topics" beside "Choose feeds"; numbers 1 to 3 of the review focus; the largest letters at 640 by 480.
-- [ ] Implement, with samples in the sample API and `UPDATE_TYPES=1`. Commit: `feat: choose topics`.
+- [x] Write a failing test in `desktop` that unknown topics are refused by both commands.
+- [x] Write failing tests for Settings: choose and remove with the keyboard only; "all of it" for a first level; the number of feeds, and "none yet" with its way to Discover; suggestions; "Show the other 19" opens Feeds with only those; an error keeps the choice on the screen.
+- [x] Write failing tests for the menu of a feed: "Automatic" names the topic; "None"; the reason after a possible new owner.
+- [x] Write failing tests for the rest: the first run keeps its topics; the reason and the reader in three languages; the empty Priority offers "Choose topics" beside "Choose feeds"; numbers 1 to 3 of the review focus; the largest letters at 640 by 480.
+- [x] Implement, with samples in the sample API and `UPDATE_TYPES=1`. Commit: `feat: choose topics`.
 
 ### Task 3: The whole app
 
