@@ -4968,3 +4968,75 @@ async fn requests_of_300_feeds_on_day_1_20_and_40() {
     let asked = forty_days(300, 60, minutes(15)).await;
     println!("to dead feeds and to the others: {asked:?}");
 }
+
+// Silent sites
+
+/// A third of the real times, so that it takes a minute.
+const FASTER: u32 = 3;
+
+/// 100 feeds as after a start, and as after an import. Some never answer, and some do after 5 to 20
+/// seconds. The usual ones take 200 ms. What it prints is in real times.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "measures for a minute"]
+async fn how_long_silent_sites_hold_up_the_others() {
+    let cases = [(0, 0), (6, 0), (20, 0), (0, 10), (20, 10)];
+    let cases = cases.into_iter().flat_map(|case| [(case, true), (case, false)]);
+    // They only wait, so they can do that together.
+    let runs = cases.map(|((silent, slow), worked)| tokio::spawn(hold_up(silent, slow, worked)));
+    for run in runs.collect::<Vec<_>>() {
+        println!("{}", run.await.unwrap());
+    }
+}
+
+async fn hold_up(silent: usize, slow: usize, worked: bool) -> String {
+    let mut world = World::new();
+    world.limit = Some(Duration::from_secs(30) / FASTER);
+    world.pace = Arc::new(Pace::new());
+    // Few servers with many names, because each has a thread.
+    let quiet = world.held("", |_| vec![]).await.feed;
+    let good = world.feed(rss(&["Good"]), 200 / u64::from(FASTER)).await;
+    let late = world.server(move |path| {
+        let place: u32 = path[1..].parse().unwrap();
+        let wait = Duration::from_secs(5) + Duration::from_secs(15) * place / 9;
+        ok(&rss(&["Late"])).set_delay(wait / FASTER)
+    });
+    let late = late.await;
+    for n in 0..100 {
+        // Spread over the list.
+        let place = n * 37 % 100;
+        let (server, path) = match place {
+            _ if place < silent => (&quiet, 0),
+            _ if place < silent + slow => (&late, place - silent),
+            _ => (&good, 0),
+        };
+        let host = format!("h{n}.example");
+        world.names.insert(host.clone(), server.port().unwrap());
+        let feed = url(&format!("https://{host}/{path}"));
+        match worked {
+            true => world.follow_working(&feed),
+            false => world.follow(&feed),
+        };
+    }
+    let start = Instant::now();
+    let since = || (start.elapsed() * FASTER).as_secs_f32();
+    let refresh = spawn(&world.refresher_of_all(), Which::Due);
+    let mut there = [None; 2];
+    let expected = [("Good", 100 - silent - slow), ("Late", slow)];
+    while !refresh.is_finished() {
+        let titles = world.titles();
+        for (there, (title, all)) in there.iter_mut().zip(expected) {
+            if titles.iter().filter(|one| *one == title).count() == all {
+                there.get_or_insert_with(since);
+            }
+        }
+        sleep(Duration::from_millis(30)).await;
+    }
+    assert!(refresh.await.unwrap());
+    assert_eq!(world.titles().len(), 100 - silent, "slow ones come too");
+    let [good, late] = there.map(|at| at.unwrap_or_else(since));
+    let end = since();
+    format!(
+        "{silent} silent, {slow} slow, worked before: {worked}: \
+         good {good:.1} s, slow {late:.1} s, end {end:.1} s"
+    )
+}
