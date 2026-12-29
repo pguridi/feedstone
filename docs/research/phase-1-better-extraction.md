@@ -151,6 +151,7 @@ Measured on 2026-12-29, after the comparison above.
 
 - All 5 pages have their whole article now. 2 of them are good, from none. The other 3 end in a note about the author.
 - Tuning stays at 38 of 50 (76%) and holdout at 17 of 24 (70%).
+- **What is stored keeps its foot.** An article that was opened before this change is not loaded again until its entry in the feed changes. Then the article takes the place of the foot, and the reader says "Text updated", although the site changed nothing. For a saved article the foot stays, and the article waits beside it as a newer text. Nothing loads these pages again by itself: that is for the owner to decide.
 - The 48 new pages of the first part are not kept anywhere, so they were not measured again. How many sites send their articles like this is not known: here it was 1 of 20, and none of the old sets.
 
 **Not built: refusing a text because it looks wrong.** No page here needs it any more, and no sign was safe:

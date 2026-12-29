@@ -10,11 +10,15 @@
 //! - `$RS("part","place")` puts a piece of a part into its place.
 //!
 //! What no script moves stays hidden, and so does what is hidden inside a part.
+//!
+//! The scripts are searched and not run, so a call in a comment or under a condition moves its part too:
+//! only a page made for it has such a call, and that page could show the text anyway.
 
 use std::collections::HashMap;
 
 use dom_smoothie::dom_query::{NodeData, NodeRef};
 
+use super::choose::attribute_is;
 use super::nesting::{MAX_TREE_DEPTH, check_tree};
 use super::{Document, ExtractError, MAX_TAGS, NodeId};
 
@@ -36,8 +40,9 @@ struct Move<'a> {
 }
 
 pub(super) fn put_parts_in_place(page: &Document) -> Result<(), ExtractError> {
-    let scripts = page.select("script:not([src]):not([type])");
-    let scripts: Vec<_> = scripts.nodes().iter().map(NodeRef::text).collect();
+    let scripts = page.select("script:not([src])");
+    let scripts = scripts.nodes().iter().filter(|script| runs(script));
+    let scripts: Vec<_> = scripts.map(NodeRef::text).collect();
     let moves = scripts.iter().flat_map(|script| moves(script));
     let mut moves = moves.take(MAX_PARTS).peekable();
     if moves.peek().is_none() {
@@ -79,6 +84,14 @@ pub(super) fn put_parts_in_place(page: &Document) -> Result<(), ExtractError> {
         part.remove_from_parent();
     }
     check_tree(page)
+}
+
+/// Whether a browser runs a script, by its type. Others are data, or wait for the script of an optimiser.
+fn runs(script: &NodeRef) -> bool {
+    !script.has_attr("type")
+        || ["", "text/javascript", "module"]
+            .iter()
+            .any(|kind| attribute_is(script, "type", kind))
 }
 
 /// The calls in a script, in their order.

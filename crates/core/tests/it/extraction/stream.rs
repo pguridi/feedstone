@@ -30,6 +30,11 @@ fn call(words: &str) -> String {
     format!("<script>$RC=function(a,b){{}};{words}</script>")
 }
 
+/// The words that put the part `S:n` into the place `B:n`.
+fn call_of(n: usize) -> String {
+    format!("$RC(\"B:{n}\",\"S:{n}\");")
+}
+
 fn whole_text() -> String {
     paragraphs(&[FIRST, MIDDLE, LAST])
 }
@@ -47,6 +52,48 @@ fn a_part_that_comes_later_is_the_article() {
         let end = part("S:0", &whole_text()) + &call(name);
         assert_whole(&streamed(&place("B:0"), &end));
     }
+}
+
+#[test]
+fn a_script_counts_with_each_type_that_a_browser_runs() {
+    for kind in ["", "text/javascript", "Text/JavaScript", "module"] {
+        let script = format!("<script type='{kind}'>$RC(\"B:0\",\"S:0\")</script>");
+        assert_whole(&streamed(
+            &place("B:0"),
+            &(part("S:0", &whole_text()) + &script),
+        ));
+    }
+}
+
+/// Another place may stand in the text for the meantime, with marks of its own.
+#[test]
+fn the_text_for_the_meantime_goes_up_to_its_own_end() {
+    let inside = "<!--$?--><template id=\"B:0\"></template><!--$--><p>Loading the title</p>\
+        <!--/$--><p>Loading the text</p><!--/$-->";
+    let end = part("S:0", &whole_text()) + &call("$RC(\"B:0\",\"S:0\")");
+    assert_whole(&streamed(inside, &end));
+}
+
+#[test]
+fn the_first_element_with_an_id_counts() {
+    let other = "<p>These words are in the second part with the same name.</p>";
+    let inside = place("B:0") + "<template id=\"B:0\"></template>";
+    let end = part("S:0", &whole_text()) + &part("S:0", other) + &call("$RC(\"B:0\",\"S:0\")");
+    assert_whole(&streamed(&inside, &end));
+}
+
+/// Text that the page shows is no place, and no part of itself.
+#[test]
+fn a_call_takes_no_text_away() {
+    let hidden = part("S:0", "<p>These words are hidden from everybody.</p>");
+    let no_template = format!("<div id=\"B:0\">{}</div>", whole_text());
+    assert_whole(&streamed(
+        &no_template,
+        &(hidden + &call("$RC(\"B:0\",\"S:0\")")),
+    ));
+    // The part is the box around the text, and its place is deep inside.
+    let inside = whole_text() + "<div><div><template id=\"B:0\"></template></div></div>";
+    assert_whole(&streamed(&inside, &call("$RS(\"text\",\"B:0\")")));
 }
 
 #[test]
@@ -76,6 +123,7 @@ fn only_what_a_script_puts_into_its_place_is_shown() {
         call("$RC(\"B:1\",\"S:0\")"),
         call("$RC(\"B:0\""),
         "<script type='application/json'>$RC(\"B:0\",\"S:0\")</script>".into(),
+        "<script type='1a2b-text/javascript'>$RC(\"B:0\",\"S:0\")</script>".into(),
         "<script src='/a.js'>$RC(\"B:0\",\"S:0\")</script>".into(),
         "<pre><code>$RC(\"B:0\",\"S:0\")</code></pre>".into(),
     ] {
@@ -142,7 +190,6 @@ fn parts_that_make_a_page_too_deep_are_refused() {
         )
     };
     let parts: String = (0..50).map(deep).collect();
-    let call_of = |n: usize| format!("$RC(\"B:{n}\",\"S:{n}\");");
     let up: String = (0..50).map(call_of).collect();
     let down: String = (0..50).rev().map(call_of).collect();
     for calls in [up, down] {
@@ -151,6 +198,38 @@ fn parts_that_make_a_page_too_deep_are_refused() {
             &(parts.clone() + &call(&calls)),
         );
         assert_eq!(page(&html), Err(ExtractError::TooDeep));
+    }
+}
+
+#[test]
+fn only_the_first_thousand_parts_are_moved() {
+    let line = |n| format!("<p>The boat with the number {n} is back in the harbour.</p>");
+    let all = 1..=1_001;
+    let places: String = all.clone().map(|n| place(&format!("B:{n}"))).collect();
+    let parts: String = all
+        .clone()
+        .map(|n| part(&format!("S:{n}"), &line(n)))
+        .collect();
+    let calls: String = all.map(call_of).collect();
+    let html = streamed(&(whole_text() + &places), &(parts + &call(&calls)));
+    let found = page(&html).unwrap().text;
+    assert!(found.contains("number 1000 is"), "{found}");
+    assert!(!found.contains("number 1001 is"), "{found}");
+}
+
+/// The last part goes onto the page, after its lines went through all others.
+#[test]
+fn the_same_nodes_are_not_moved_without_end() {
+    let lines = "<p>This boat is back in the harbour.</p>".repeat(1_000);
+    for (times, is_shown) in [(100, true), (400, false)] {
+        let parts: String = (1..times)
+            .map(|n| part(&format!("S:{n}"), &place(&format!("B:{}", n - 1))))
+            .collect();
+        let calls: String = (0..times).map(call_of).collect();
+        let end = part("S:0", &lines) + &parts + &call(&calls);
+        let inside = whole_text() + &place(&format!("B:{}", times - 1));
+        let found = page(&streamed(&inside, &end)).unwrap().text;
+        assert_eq!(found.contains("This boat"), is_shown, "{times}");
     }
 }
 
