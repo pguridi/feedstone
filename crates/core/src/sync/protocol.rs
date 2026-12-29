@@ -214,6 +214,12 @@ pub fn feeds() -> Request {
     Request::get(path, vec![as_json()], MAX_LIST_ANSWER)
 }
 
+/// All categories, also those without a feed, which the list of feeds does not show.
+pub fn categories() -> Request {
+    let path = "/reader/api/0/tag/list";
+    Request::get(path, vec![as_json()], MAX_LIST_ANSWER)
+}
+
 /// Adds a feed. Whether it is there then, only the list of feeds tells. `None` for an address with a
 /// login, which must not leave this computer.
 pub fn add_feed(feed: &Url, folder: Option<&str>) -> Option<Request> {
@@ -636,6 +642,39 @@ pub fn read_feeds(kind: Kind, body: &str) -> Result<Feeds, BadAnswer> {
         unusable,
         is_whole,
     })
+}
+
+#[derive(Deserialize)]
+struct CategoriesAnswer<'a> {
+    #[serde(borrow)]
+    tags: Limited<'a, MAX_FEEDS>,
+}
+
+#[derive(Deserialize)]
+struct WrittenCategory<'a> {
+    #[serde(borrow)]
+    id: Option<&'a RawValue>,
+    #[serde(borrow)]
+    label: Option<&'a RawValue>,
+}
+
+/// The category to name for a feed that has no folder here, from the answer to `categories`. Only Miniflux needs it:
+/// without one it takes the first by name. `None` also when it has no "All" any more, because naming it would make a new
+/// one, and when the answer cannot be read.
+pub fn category_for_the_rest(kind: Kind, body: &str) -> Option<&'static str> {
+    if kind != Kind::Miniflux {
+        return None;
+    }
+    let answer: CategoriesAnswer = object(body)?;
+    let is_there = |name: &str| {
+        answer.tags.values.iter().any(|written| {
+            let written = object::<WrittenCategory>(written.get());
+            let named = written.and_then(|one| Some((text(one.id)?, text(one.label)?)));
+            named.is_some_and(|(id, label)| id.contains("/label/") && label == name)
+        })
+    };
+    let names = for_the_rest(kind).iter().copied();
+    names.into_iter().find(|name| is_there(name))
 }
 
 /// Whether a category has the name of the one where this server puts feeds without a category. Nothing else in its

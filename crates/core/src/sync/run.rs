@@ -9,7 +9,9 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::connect::{Session, SyncError};
-use super::protocol::{Feeds, add_feed, feeds, read_feeds};
+use super::protocol::{
+    Feeds, Kind, add_feed, categories, category_for_the_rest, feeds, read_feeds,
+};
 use crate::fetch::{FetchError, ServerError};
 use crate::pipeline::blocking;
 use crate::store::{Comparison, FirstChoice, ListTaken, Taken};
@@ -30,6 +32,11 @@ pub struct FeedSync {
     /// Whether some of ours could go right away with another sync.
     pub is_more_to_send: bool,
     pub ended: Result<(), SyncError>,
+}
+
+/// Whether the server wants to be left alone, or takes no token.
+fn ends_sending(status: u16) -> bool {
+    matches!(status, 401 | 429 | 503)
 }
 
 impl Session {
@@ -88,6 +95,7 @@ impl Session {
 
     /// Sends these one after the other. A feed that fails holds up no other.
     async fn send(&self, ours: &[Uuid]) -> Result<(), SyncError> {
+        let for_the_rest = self.category_for_the_rest().await?;
         let end = Instant::now() + SENDING;
         let mut silent = 0;
         for feed in ours.iter().take(MAX_SENT) {
@@ -98,7 +106,7 @@ impl Session {
             let Some(ours) = blocking(|| self.store.note_sending(self.id, *feed))? else {
                 continue;
             };
-            let Some(request) = add_feed(&ours.url, ours.folder.as_deref()) else {
+            let Some(request) = add_feed(&ours.url, ours.folder.as_deref().or(for_the_rest)) else {
                 continue;
             };
             match self.ask(&request).await {
@@ -111,7 +119,7 @@ impl Session {
                 }
                 // It is about this feed, except when the server wants to be left alone or takes no token.
                 Err(SyncError::Server(ServerError::Status { status, .. }))
-                    if !matches!(status, 401 | 429 | 503) =>
+                    if !ends_sending(status) =>
                 {
                     // A clear no. After any other error the server may have the feed.
                     if (400..500).contains(&status) && status != 408 {
@@ -122,6 +130,20 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    /// See the function of that name. A server that does not answer this question gets the feeds without a category.
+    async fn category_for_the_rest(&self) -> Result<Option<&'static str>, SyncError> {
+        if self.kind != Kind::Miniflux {
+            return Ok(None);
+        }
+        match self.ask(&categories()).await {
+            Ok(answer) => Ok(blocking(|| category_for_the_rest(self.kind, &answer))),
+            Err(SyncError::Server(ServerError::Status { status, .. })) if !ends_sending(status) => {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     async fn take(&self) -> Result<Taken, SyncError> {

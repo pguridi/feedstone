@@ -29,6 +29,7 @@ struct Recorded {
     ids_forged_unread: &'static str,
     ids_forged_starred: &'static str,
     subscriptions: &'static str,
+    tags: &'static str,
     unknown_call: &'static str,
     /// What the server says instead of what was asked.
     refusals: [&'static str; 3],
@@ -50,6 +51,7 @@ macro_rules! recorded {
             ids_forged_unread: include_str!(concat!($folder, "/ids-forged-unread.json")),
             ids_forged_starred: include_str!(concat!($folder, "/ids-forged-starred.json")),
             subscriptions: include_str!(concat!($folder, "/subscriptions.json")),
+            tags: include_str!(concat!($folder, "/tags.json")),
             unknown_call: include_str!(concat!($folder, "/unknown-call.txt")),
             refusals: [
                 include_str!(concat!($folder, "/login-refused.txt")),
@@ -359,6 +361,10 @@ fn reads_the_answers_of_both_servers() {
         let gone = read_items(server.items_gone, &newest).unwrap();
         assert!(gone.found.is_empty());
         assert_eq!(gone.gone, newest);
+
+        // As recorded, no feed was in "All" of Miniflux.
+        let rest = category_for_the_rest(server.kind, server.tags);
+        assert_eq!(rest, (server.kind == Kind::Miniflux).then_some("All"));
 
         let feeds = read_feeds(server.kind, server.subscriptions).unwrap();
         assert!(feeds.is_whole && feeds.unusable.is_empty());

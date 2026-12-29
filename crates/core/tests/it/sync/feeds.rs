@@ -22,6 +22,7 @@ use crate::common::{all, serving, url};
 use super::connect::{App, FEEDS, FRESHRSS, LOGIN, MINIFLUX, PASSWORD};
 
 const ADD: &str = "/reader/api/0/subscription/edit";
+const CATEGORIES: &str = "/reader/api/0/tag/list";
 
 #[derive(Clone, Debug)]
 struct There {
@@ -61,6 +62,8 @@ struct State {
     late: Vec<(usize, There)>,
     /// What the list is instead.
     list: Option<ResponseTemplate>,
+    /// The answer to what categories there are. Without one, the server does not know the question.
+    categories: Option<ResponseTemplate>,
     login: Option<String>,
     /// The forms of all changes.
     changes: Vec<HashMap<String, String>>,
@@ -187,6 +190,10 @@ impl Reader {
                     }
                     "/reader/api/0/token" => ResponseTemplate::new(200).set_body_string("token"),
                     FEEDS => state.list(),
+                    CATEGORIES => state
+                        .categories
+                        .clone()
+                        .unwrap_or(ResponseTemplate::new(404)),
                     ADD => {
                         let form = form_urlencoded::parse(&request.body);
                         state.change(form.into_owned().collect())
@@ -2584,4 +2591,85 @@ async fn a_server_cannot_fill_the_disk_with_feeds_that_wait() {
     // The oldest go.
     assert_eq!(left, 5_000);
     assert!(two.notes().waiting.is_empty());
+}
+
+/// The categories of a server, as Miniflux tells them.
+fn categories_of(names: &[&str]) -> ResponseTemplate {
+    let tags = names.iter().map(
+        |name| json!({ "id": format!("user/1/label/{name}"), "label": name, "type": "folder" }),
+    );
+    let star = json!({ "id": "user/1/state/com.google/starred" });
+    let tags: Vec<_> = [star].into_iter().chain(tags).collect();
+    ResponseTemplate::new(200).set_body_json(json!({ "tags": tags }))
+}
+
+/// Without a category, Miniflux takes the first one by name, and another computer would get a folder.
+#[tokio::test]
+async fn a_feed_without_a_folder_goes_into_all_of_miniflux() {
+    let body = |text: &str| ResponseTemplate::new(200).set_body_string(text);
+    for (kind, categories, label) in [
+        // Also when no feed is in it.
+        (
+            Kind::Miniflux,
+            categories_of(&["Aaa", "All"]),
+            Some("user/-/label/All"),
+        ),
+        // Renamed: none is made for this.
+        (Kind::Miniflux, categories_of(&["Aaa", "Zzz"]), None),
+        (
+            Kind::Miniflux,
+            categories_of(&["Aaa", "all", "All 2"]),
+            None,
+        ),
+        // FreshRSS has its own way, and "All" is of the user.
+        (Kind::FreshRss, categories_of(&["Aaa", "All"]), None),
+        // Whoever does not know sends as before.
+        (Kind::Miniflux, ResponseTemplate::new(500), None),
+        (Kind::Miniflux, body("<html>All</html>"), None),
+        (
+            Kind::Miniflux,
+            body(r#"{"tags":[7,{"label":["All"]},{"id":"user/1/label/All"}]}"#),
+            None,
+        ),
+        // A mark with that name is no category.
+        (
+            Kind::Miniflux,
+            body(r#"{"tags":[{"id":"user/1/state/x","label":"All"}]}"#),
+            None,
+        ),
+    ] {
+        let two = Two::of(kind).await;
+        two.reader.state().categories = Some(categories);
+        two.choose(FirstChoice::Both).await;
+        two.follow(A);
+        assert_eq!(two.sync().await.sent, 1);
+        let sent = two.reader.state().changes[0].get("a").cloned();
+        assert_eq!(sent.as_deref(), label);
+        // It comes to another computer without a folder.
+        if label.is_some() {
+            let other = Two {
+                app: App::new(),
+                reader: two.reader,
+            };
+            other.connect().await;
+            other.choose(FirstChoice::Both).await;
+            assert_eq!(tree(other.store()), "a");
+        }
+    }
+}
+
+/// It is asked before a feed counts as sent, and not when there is nothing to send.
+#[tokio::test]
+async fn a_server_that_wants_a_pause_gets_no_feed_after_the_question() {
+    let two = Two::of(Kind::Miniflux).await;
+    two.choose(FirstChoice::Both).await;
+    two.sync().await;
+    assert!(!two.reader.state().paths.contains(&CATEGORIES.to_owned()));
+    two.reader.state().categories = Some(ResponseTemplate::new(429));
+    let a = two.follow(A);
+    assert!(two.try_sync().await.ended.is_err());
+    assert!(two.reader.sent().is_empty());
+    assert!(two.state_of(a).iter().all(|state| state == "sending"));
+    two.reader.state().categories = Some(categories_of(&["All"]));
+    assert_eq!(two.sync().await.sent, 1);
 }
