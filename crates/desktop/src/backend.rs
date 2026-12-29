@@ -26,7 +26,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::{
-    api::{self, ArticleView, ErrorCode, FeedInfo, PageError},
+    api::{self, ArticleView, ErrorCode, FeedInfo, LookEntry, PageError},
     catch_up::CatchUp,
     changes,
     dialogs::{Dialogs, Native, Patient, Question},
@@ -34,7 +34,7 @@ use crate::{
     login::Login,
     podcasts,
     refresh::Clicks,
-    replace::Looks,
+    replace::{Looks, Replacing},
     updates::UpdateOptions,
     view::{Addresses, discussion, original},
     window,
@@ -199,7 +199,8 @@ pub struct Backend {
     removed: Mutex<HashMap<Uuid, RemovedFolder>>,
     changed: Box<dyn Fn() + Send + Sync>,
     pub(crate) clicks: Mutex<Clicks>,
-    pub(crate) looks: Looks,
+    pub(crate) looks: Looks<&'static str, Vec<LookEntry>>,
+    pub(crate) replacing: Replacing,
     /// Why the page of an article could not be loaded, or `None` while it loads. Without the pages
     /// that arrived.
     pages: Mutex<HashMap<Uuid, Option<PageError>>>,
@@ -231,6 +232,7 @@ impl Backend {
             changed,
             clicks: Mutex::new(Clicks::new(refresh_wait)),
             looks: Looks::default(),
+            replacing: Replacing::default(),
             pages: Mutex::default(),
         }
     }
@@ -241,14 +243,22 @@ impl Backend {
     }
 
     /// To be called after what `Store::catch_up` names.
-    fn wrote(self: &Arc<Self>) {
+    pub(crate) fn wrote(self: &Arc<Self>) {
         self.changed();
         self.catch_up();
     }
 
     pub fn feeds(&self) -> Result<Vec<FeedInfo>, ErrorCode> {
         let feeds = self.store.feed_infos()?;
-        Ok(feeds.into_iter().map(FeedInfo::from).collect())
+        let mut others = match feeds.iter().any(|feed| feed.stopped.is_some()) {
+            true => self.store.replacements()?,
+            false => HashMap::new(),
+        };
+        let feeds = feeds.into_iter().map(|feed| {
+            let other = others.remove(&feed.feed.id);
+            FeedInfo::with_other(feed, other)
+        });
+        Ok(feeds.collect())
     }
 
     /// Subscribes to the feed at a link, or to one that the page there names.
@@ -302,10 +312,15 @@ impl Backend {
         podcasts::find(&self.fetcher, &self.pace, text).await
     }
 
-    fn feed(&self, id: Uuid) -> Result<FeedInfo, ErrorCode> {
+    pub(crate) fn feed(&self, id: Uuid) -> Result<FeedInfo, ErrorCode> {
         let mut feeds = self.store.feed_infos()?.into_iter();
         let feed = feeds.find(|info| info.feed.id == id);
-        feed.map(FeedInfo::from).ok_or(ErrorCode::NotFound)
+        let feed = feed.ok_or(ErrorCode::NotFound)?;
+        let other = match feed.stopped {
+            Some(_) => self.store.replacement(id)?,
+            None => None,
+        };
+        Ok(FeedInfo::with_other(feed, other))
     }
 
     /// Answers with what is stored and marks it read. When that is an excerpt, or lacks

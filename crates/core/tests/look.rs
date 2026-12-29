@@ -1,4 +1,4 @@
-//! A look at a feed that nobody follows, against a local server.
+//! A look at a feed that nobody follows, and another feed for one that stopped, against a local server.
 
 mod common;
 
@@ -8,12 +8,14 @@ use std::time::Duration;
 
 use common::{TestStore, url};
 use feedstone_core::fetch::{FetchError, Fetcher};
-use feedstone_core::pipeline::{Look, Pace, PipelineError, Refresher};
+use feedstone_core::pipeline::{Look, Pace, PipelineError, Refresher, Which, is_due};
 use feedstone_core::sources::Sources;
-use feedstone_core::store::FetchState;
+use feedstone_core::store::{FeedError, FetchState, StoreError};
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::types::Value;
+use tokio::task::JoinSet;
 use url::Url;
+use uuid::Uuid;
 use wiremock::matchers::path;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -302,4 +304,390 @@ async fn a_page_of_a_service_that_allows_only_feeds_is_not_asked() {
         .look(&url("https://medium.com/@name/post"))
         .await;
     assert!(matches!(look, Err(PipelineError::PagesNotAllowed)));
+}
+
+/// Such as one that is asked by many clicks on "Try again".
+#[tokio::test]
+async fn a_host_that_says_too_many_rests_for_a_while_without_a_time_too() {
+    let busy = || ResponseTemplate::new(429);
+    for answer in [busy(), busy().insert_header("retry-after", "0")] {
+        let (site, dead) = Site::with_page(page("")).await;
+        site.serve("/feed", answer).await;
+        for _ in 0..20 {
+            let error = site.look().await.err().unwrap();
+            assert!(matches!(
+                error,
+                PipelineError::Fetch(FetchError::Status(429))
+            ));
+        }
+        assert_eq!(site.hits().await, 1);
+        assert!(site.refresher.find_on_site(dead).await.is_err());
+        assert_eq!(site.hits().await, 1);
+    }
+    // The same after a click on Replace.
+    let (site, dead) = Site::with_page(page("")).await;
+    site.serve("/new", busy()).await;
+    for _ in 0..5 {
+        let replaced = site.refresher.replace(dead, &site.url("/new")).await;
+        assert!(replaced.is_err());
+    }
+    assert_eq!(site.hits().await, 1);
+}
+
+// Another feed for one that stopped
+
+/// With a token, which nobody else may see.
+const DEAD: &str = "/old.xml?token=s3cr3t-0123456789abcdef";
+
+fn page(links: &str) -> ResponseTemplate {
+    let page = format!("<html><head><title>Pier</title>{links}</head><body>Hello</body></html>");
+    ResponseTemplate::new(200).set_body_raw(page, "text/html")
+}
+
+fn names(feed: &str) -> String {
+    format!("<link rel=\"alternate\" type=\"application/rss+xml\" href=\"{feed}\">")
+}
+
+/// Sends the reader on to a server that they may not reach.
+fn leads_home() -> ResponseTemplate {
+    ResponseTemplate::new(302).insert_header("location", "http://127.0.0.1:1/feed")
+}
+
+impl Site {
+    /// A site with this page, and a feed of it that stopped.
+    async fn with_page(answer: ResponseTemplate) -> (Site, Uuid) {
+        let site = Site::new().await;
+        site.serve("/", answer).await;
+        let dead = site.dead(&site.url(DEAD));
+        (site, dead)
+    }
+
+    fn dead(&self, link: &Url) -> Uuid {
+        let home = self.url("/");
+        let dead = self.t.store.add_feed(link, "Old", Some(&home)).unwrap();
+        self.t.stop(dead, common::days_ago(1));
+        dead
+    }
+
+    /// The path of the feed that is found.
+    async fn found(&self, dead: Uuid) -> Option<String> {
+        let found = self.refresher.find_on_site(dead).await.unwrap();
+        found.map(|look| look.url.path().to_owned())
+    }
+
+    /// Whether the site names a feed, but none that can be used.
+    async fn names_no_use(&self, dead: Uuid) -> bool {
+        let found = self.refresher.find_on_site(dead).await;
+        matches!(found, Err(PipelineError::Source(_)))
+    }
+
+    async fn asked(&self) -> Vec<String> {
+        let requests = self.server.received_requests().await.unwrap();
+        requests.iter().map(|one| one.url.path().into()).collect()
+    }
+
+    fn followed(&self) -> Vec<Uuid> {
+        let feeds = self.t.store.feeds().unwrap();
+        feeds.into_iter().map(|feed| feed.id).collect()
+    }
+}
+
+#[tokio::test]
+async fn the_first_feed_that_the_site_names_and_that_works_is_found() {
+    let (site, dead) = Site::with_page(page(&(names("/gone") + &names("/new")))).await;
+    site.serve("/new", feed(&item("One", 1))).await;
+    let before = site.all();
+    let look = site.refresher.find_on_site(dead).await.unwrap().unwrap();
+    assert_eq!((&*look.title, look.url.path()), ("Pier", "/new"));
+    assert_eq!(site.asked().await, ["/", "/gone", "/new"]);
+    assert_eq!(site.all(), before, "nothing from it was saved");
+}
+
+#[tokio::test]
+async fn the_dead_feed_itself_is_no_find_and_is_not_asked() {
+    let (site, dead) = Site::with_page(page(&names(DEAD))).await;
+    site.serve("/old.xml", feed(&item("One", 1))).await;
+    assert_eq!(site.found(dead).await, None);
+    assert_eq!(site.asked().await, ["/"]);
+}
+
+/// The UI says that the site names the feed.
+#[tokio::test]
+async fn a_feed_that_the_site_does_not_name_is_not_offered() {
+    let (site, dead) = Site::with_page(page("")).await;
+    site.serve("/feed", feed(&item("One", 1))).await;
+    assert_eq!(site.found(dead).await, None);
+    assert_eq!(site.asked().await, ["/"]);
+}
+
+#[tokio::test]
+async fn a_site_cannot_lead_to_a_private_network() {
+    let links = names("http://127.0.0.1:1/feed") + &names("http://localhost:1/feed") + &names("/r");
+    let (site, dead) = Site::with_page(page(&links)).await;
+    site.serve("/r", leads_home()).await;
+    assert!(site.names_no_use(dead).await);
+
+    let (site, dead) = Site::with_page(leads_home()).await;
+    let found = site.refresher.find_on_site(dead).await;
+    let error = found.err().unwrap();
+    assert!(matches!(
+        error,
+        PipelineError::Fetch(FetchError::BlockedAddress)
+    ));
+}
+
+#[tokio::test]
+async fn a_site_that_names_many_feeds_gets_few_requests() {
+    let links: String = (0..500).map(|n| names(&format!("/feed-{n}"))).collect();
+    let (site, dead) = Site::with_page(page(&(names("file:///etc/passwd") + &links))).await;
+    assert!(site.names_no_use(dead).await);
+    let asked = site.asked().await;
+    assert_eq!(asked.len(), 6);
+    assert!(asked[1..].iter().all(|path| path.starts_with("/feed-")));
+}
+
+#[tokio::test]
+async fn a_feed_on_http_never_replaces_one_on_https() {
+    let (site, _) = Site::with_page(page(&names("/new"))).await;
+    site.serve("/new", feed(&item("One", 1))).await;
+    let safe = site.dead(&url("https://dead.example/feed"));
+    assert!(site.names_no_use(safe).await);
+    assert_eq!(site.asked().await, ["/"]);
+}
+
+#[tokio::test]
+async fn the_site_never_sees_the_address_of_the_dead_feed() {
+    let (site, dead) = Site::with_page(page(&names("/new"))).await;
+    site.serve("/new", feed(&item("One", 1))).await;
+    let link = site
+        .refresher
+        .find_on_site(dead)
+        .await
+        .unwrap()
+        .unwrap()
+        .url;
+    site.refresher.replace(dead, &link).await.unwrap();
+    let requests = site.server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 3);
+    for request in requests {
+        let all = format!("{} {:?}", request.url, request.headers);
+        assert!(!all.contains("s3cr3t") && !all.contains("old.xml"), "{all}");
+        assert!(!request.headers.contains_key("referer"));
+    }
+}
+
+#[tokio::test]
+async fn only_the_site_of_a_stopped_feed_is_asked() {
+    let (site, _) = Site::with_page(page(&names("/new"))).await;
+    let home = site.url("/");
+    let link = url("http://works.example/feed");
+    let works = site.t.store.add_feed(&link, "Works", Some(&home)).unwrap();
+    let alone = site.t.new_feed("alone");
+    site.t.stop(alone, common::days_ago(1));
+    let removed = site.dead(&url("http://removed.example/feed"));
+    site.t.store.remove_feed(removed).unwrap();
+    for feed in [works, alone, removed, Uuid::now_v7()] {
+        let found = site.refresher.find_on_site(feed).await;
+        assert!(matches!(
+            found.err(),
+            Some(PipelineError::Store(StoreError::NotFound))
+        ));
+    }
+    assert_eq!(site.hits().await, 0);
+}
+
+/// "No other feed was found" would be wrong then too.
+#[tokio::test]
+async fn a_feed_that_refuses_is_named_but_of_no_use() {
+    let (site, dead) = Site::with_page(page(&(names(DEAD) + &names("/new")))).await;
+    site.serve("/new", ResponseTemplate::new(403)).await;
+    assert!(site.names_no_use(dead).await);
+    assert_eq!(site.asked().await, ["/", "/new"]);
+}
+
+/// It may belong to somebody else now, and only the user can tell.
+#[tokio::test]
+async fn a_followed_feed_that_waits_for_an_answer_is_not_offered() {
+    let (site, dead) = Site::with_page(page(&names("/new"))).await;
+    site.serve("/new", feed(&item("One", 1))).await;
+    let new = site.dead(&site.url("/new"));
+    assert_eq!(site.found(dead).await.as_deref(), Some("/new"));
+    site.t.stop_with(new, FeedError::OtherFeed);
+    assert!(site.names_no_use(dead).await);
+    // Nor taken, when it was offered before.
+    let replaced = site.refresher.replace(dead, &site.url("/new")).await;
+    assert!(replaced.is_err());
+    assert_eq!(site.asked().await, ["/", "/new", "/"]);
+}
+
+#[tokio::test]
+async fn a_followed_feed_that_stopped_has_to_answer_first() {
+    let (site, dead) = Site::with_page(page("")).await;
+    let link = site.url("/new");
+    let new = site.dead(&link);
+    let before = site.all();
+    assert!(site.refresher.replace(dead, &link).await.is_err());
+    assert_eq!((site.hits().await, site.all()), (1, before));
+    site.serve("/new", feed(&item("One", 1))).await;
+    let replaced = site.refresher.replace(dead, &link).await.unwrap();
+    assert_eq!((replaced.new, replaced.was_there()), (new, true));
+    assert_eq!((site.hits().await, site.followed()), (2, vec![new]));
+    assert_eq!(site.t.info(new).stopped, None);
+}
+
+/// "No other feed was found" would be wrong then.
+#[tokio::test]
+async fn a_feed_that_only_fails_now_is_an_error() {
+    let (site, dead) = Site::with_page(page(&names("/new"))).await;
+    site.serve("/new", ResponseTemplate::new(503)).await;
+    let error = site.refresher.find_on_site(dead).await.err().unwrap();
+    assert!(matches!(
+        error,
+        PipelineError::Fetch(FetchError::Status(503))
+    ));
+}
+
+#[tokio::test]
+async fn a_replacement_comes_with_its_articles() {
+    let (site, dead) = Site::with_page(page("")).await;
+    site.serve("/new", feed(&item("One", 1))).await;
+    let replaced = site.refresher.replace(dead, &site.url("/new")).await;
+    let replaced = replaced.unwrap();
+    assert_eq!(site.followed(), [replaced.new]);
+    let info = site.t.info(replaced.new);
+    assert_eq!((&*info.title, info.last_error), ("Pier", None));
+    let count = "SELECT count(*) FROM item";
+    let count: i64 = site.t.sql().query_row(count, [], |row| row.get(0)).unwrap();
+    assert_eq!(count, 1);
+}
+
+#[tokio::test]
+async fn a_replacement_that_fails_changes_nothing() {
+    let (site, dead) = Site::with_page(page(&names("/new"))).await;
+    site.serve("/r", leads_home()).await;
+    site.serve("/500", ResponseTemplate::new(500)).await;
+    let before = site.all();
+    // The page names a feed, but it is not what the user saw.
+    for link in ["/", "/r", "/404", "/500", DEAD] {
+        let replaced = site.refresher.replace(dead, &site.url(link)).await;
+        assert!(replaced.is_err(), "{link}");
+        assert_eq!(site.all(), before, "{link}");
+    }
+}
+
+/// The place is taken by then, and the next refresh brings the articles.
+#[tokio::test]
+async fn a_replacement_stays_when_its_articles_cannot_be_saved() {
+    let (site, dead) = Site::with_page(page("")).await;
+    site.serve("/new", feed(&item("One", 1))).await;
+    let broken = "CREATE TRIGGER broken BEFORE INSERT ON item
+        BEGIN SELECT RAISE(ABORT, 'broken'); END;";
+    site.t.sql().execute_batch(broken).unwrap();
+    let replaced = site.refresher.replace(dead, &site.url("/new")).await;
+    let new = replaced.unwrap().new;
+    assert_eq!(site.followed(), [new]);
+    let state = site.t.store.fetch_state(new).unwrap();
+    assert!(is_due(&state, Timestamp::now()));
+}
+
+#[tokio::test]
+async fn a_feed_that_is_followed_takes_the_place_without_a_request() {
+    let (site, dead) = Site::with_page(page("")).await;
+    // Another spelling of the same address.
+    let new = site.t.store.add_feed(&site.url("/new"), "New", None);
+    let new = new.unwrap();
+    let replaced = site.refresher.replace(dead, &site.url("/new/")).await;
+    let replaced = replaced.unwrap();
+    assert_eq!((replaced.new, replaced.was_there()), (new, true));
+    assert_eq!((site.followed(), site.hits().await), (vec![new], 0));
+}
+
+#[tokio::test]
+async fn a_host_that_wants_a_pause_is_not_asked_for_a_replacement() {
+    let (site, dead) = Site::with_page(page("")).await;
+    let busy = ResponseTemplate::new(429).insert_header("retry-after", "600");
+    site.serve("/new", busy).await;
+    let before = site.all();
+    for _ in 0..3 {
+        let replaced = site.refresher.replace(dead, &site.url("/new")).await;
+        assert!(replaced.is_err());
+    }
+    assert_eq!((site.hits().await, site.all()), (1, before));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn of_many_clicks_on_replace_one_counts() {
+    let (site, dead) = Site::with_page(page("")).await;
+    let answer = feed(&item("One", 1)).set_delay(Duration::from_millis(50));
+    site.serve("/new", answer).await;
+    let site = Arc::new(site);
+    let mut clicks = JoinSet::new();
+    for _ in 0..8 {
+        let site = site.clone();
+        clicks.spawn(async move { site.refresher.replace(dead, &site.url("/new")).await });
+    }
+    let done: Vec<_> = clicks.join_all().await;
+    let mut done = done.into_iter().filter_map(Result::ok);
+    let replaced = done.next().unwrap();
+    assert!(done.next().is_none());
+    assert_eq!(site.followed(), [replaced.new]);
+    site.t.store.undo_replacement(&replaced).unwrap();
+    assert_eq!(site.followed(), [dead]);
+}
+
+/// Both answer after the click, and the place is taken while the refresh still has them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refresh_of_both_feeds_meanwhile_changes_neither() {
+    for was_there in [false, true] {
+        let (site, dead) = Site::with_page(page("")).await;
+        let wait = Duration::from_millis(100);
+        let answer = feed(&item("One", 1)).set_delay(wait);
+        site.serve("/new", answer).await;
+        let gone = ResponseTemplate::new(410).set_delay(wait * 2);
+        site.serve("/old.xml", gone).await;
+        let due = |state: FetchState| FetchState {
+            next_at: None,
+            ..state
+        };
+        let state = site.t.store.fetch_state(dead).unwrap();
+        site.t.store.set_fetch_state(dead, &due(state)).unwrap();
+        if was_there {
+            let new = site.t.store.add_feed(&site.url("/new"), "New", None);
+            new.unwrap();
+        }
+        let before = site.followed();
+        let day = |_| "2026-12-28".parse().unwrap();
+        let refresh = site.refresher.refresh(Which::Due, day, || {});
+        let link = site.url("/new");
+        let replace = async {
+            tokio::time::sleep(wait / 2).await;
+            site.refresher.replace(dead, &link).await
+        };
+        let (refreshed, replaced) = tokio::join!(refresh, replace);
+        refreshed.unwrap();
+        let replaced = replaced.unwrap();
+        assert_eq!(replaced.was_there(), was_there);
+        assert_eq!(site.followed(), [replaced.new]);
+        assert_eq!(site.t.info(replaced.new).last_error, None);
+        site.t.store.undo_replacement(&replaced).unwrap();
+        assert_eq!(site.followed(), before);
+        assert!(site.t.info(dead).stopped.is_some());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_feed_that_comes_back_meanwhile_keeps_its_place() {
+    let (site, dead) = Site::with_page(page("")).await;
+    let slow = feed(&item("One", 1)).set_delay(Duration::from_millis(300));
+    site.serve("/new", slow).await;
+    site.serve("/old.xml", feed(&item("Two", 2))).await;
+    let link = site.url("/new");
+    let replace = site.refresher.replace(dead, &link);
+    let (replaced, back) = tokio::join!(replace, site.refresher.retry(dead, true));
+    back.unwrap();
+    assert!(matches!(
+        replaced,
+        Err(PipelineError::Store(StoreError::NotFound))
+    ));
+    assert_eq!(site.followed(), [dead]);
 }

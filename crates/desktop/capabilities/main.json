@@ -59,6 +59,7 @@
     "allow-retry-feed",
     "allow-find-replacement",
     "allow-replace-feed",
+    "allow-undo-replace",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

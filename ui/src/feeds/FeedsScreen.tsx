@@ -14,17 +14,20 @@ import { AddFeed } from "./AddFeed";
 import { CheckProgress } from "./CheckProgress";
 import { FeedDetails } from "./FeedDetails";
 import { MoveFeeds } from "./MoveFeeds";
+import { StoppedFeeds } from "./StoppedFeeds";
 import type { AddingFeed } from "./useAddFeed";
 import type { MovingFeeds } from "./useMoveFeeds";
+import type { StoppedWork } from "./useStopped";
 
 const details = (feed: FeedInfo) => <FeedDetails feed={feed} />;
 
 /** Adds feeds, shows how each one does, and changes or removes them. The tree is that of the sidebar. */
-export function FeedsScreen({ tree, adding, moving, starting, checkTotal }: {
+export function FeedsScreen({ tree, adding, moving, starting, stopped, checkTotal }: {
   tree: TreeSource;
   adding: AddingFeed;
   moving: MovingFeeds;
   starting: Starting;
+  stopped: StoppedWork;
   /** The number that `CheckProgress` counts to. */
   checkTotal: number;
 }) {
@@ -32,6 +35,7 @@ export function FeedsScreen({ tree, adding, moving, starting, checkTotal }: {
   const unread = useUnread();
   const field = useRef<HTMLInputElement>(null);
   const newFolder = useRef<HTMLButtonElement>(null);
+  const yours = useRef<HTMLHeadingElement>(null);
   const [isNaming, setNaming] = useState(false);
   const { feeds, failed, load } = tree.feeds;
   const { folders } = tree;
@@ -52,10 +56,11 @@ export function FeedsScreen({ tree, adding, moving, starting, checkTotal }: {
       {isLoading && <p role="status" className="text-muted-foreground">{t("feeds.loading")}</p>}
       {unread && <CheckProgress unchecked={unread.unchecked} total={checkTotal} />}
       {isEmpty && <FirstRun starting={starting} />}
+      {!isLoading && feeds && <StoppedFeeds feeds={feeds} work={stopped} onLeave={() => yours.current?.focus()} />}
       {!isLoading && feeds && !isEmpty && (
         <section aria-labelledby="your-feeds">
           <div className="flex items-center justify-between gap-4">
-            <h2 id="your-feeds" className="text-[15px] font-semibold">{t("feeds.yours")}</h2>
+            <h2 ref={yours} id="your-feeds" tabIndex={-1} className="text-[15px] font-semibold">{t("feeds.yours")}</h2>
             <Button ref={newFolder} size="sm" variant="outline" onClick={() => setNaming(true)}>
               <FolderPlusIcon />
               {t("folders.new")}
