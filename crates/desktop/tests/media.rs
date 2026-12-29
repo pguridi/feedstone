@@ -236,11 +236,17 @@ mod macos {
             let length = page.ask("player.duration").as_f64().unwrap();
             assert!((length - SECONDS as f64).abs() < 0.5, "{length}");
 
-            page.jumps_to(length * 0.9);
+            let mut said = page.jumps_to(length * 0.9);
 
             page.ask("player.play().catch((error) => { player.failure = String(error) }); 0");
-            page.until("it plays", "player.currentTime > 27.5 || player.failure");
-            assert_eq!(page.ask("player.failure ?? null"), json!(null));
+            let plays = page.watch(&mut said, |state| {
+                seconds(state) > 27.5 || !state["failure"].is_null()
+            });
+            assert!(
+                plays && page.ask("player.failure ?? null").is_null(),
+                "it does not play: {}",
+                page.report(&said)
+            );
             page.ask("player.pause(); 0");
             println!("test an_episode_plays_and_seeks ... ok");
         }
@@ -401,7 +407,32 @@ mod macos {
         currentTime: player.currentTime,
         seekable: Array.from(player.seekable, (_, i) => [player.seekable.start(i), player.seekable.end(i)]),
         duration: String(player.duration),
+        failure: player.failure ?? null,
     })";
+
+    fn seconds(state: &Value) -> f64 {
+        state["currentTime"].as_f64().unwrap_or(f64::NAN)
+    }
+
+    /// What the player said at `PLACE` since a jump, and after how much time.
+    struct Said {
+        start: Instant,
+        states: Vec<(Duration, Value)>,
+    }
+
+    impl Said {
+        /// Leaves out what only says that it plays on.
+        fn note(&mut self, state: Value) {
+            let is_new = self.states.last().is_none_or(|(_, last)| {
+                let mut same = last.clone();
+                same["currentTime"] = state["currentTime"].clone();
+                same != state || (seconds(last) - seconds(&state)).abs() >= 0.5
+            });
+            if is_new {
+                self.states.push((self.start.elapsed(), state));
+            }
+        }
+    }
 
     /// Notes the events of a jump: one that the player drops at once has none.
     const WATCH_JUMP: &str = "globalThis.jumpEvents = [];
@@ -459,49 +490,56 @@ mod macos {
 
         /// Waits until the player is at the second that it is told to jump to. It once said 0 without seeking.
         /// So this prints when it is elsewhere for a moment, and fails with all that it said when it stays there.
-        fn jumps_to(&self, second: f64) {
-            let start = Instant::now();
-            let mut said: Vec<(u128, Value)> = vec![];
-            let mut note = |state: Value| {
-                if said.last().is_none_or(|(_, last)| *last != state) {
-                    said.push((start.elapsed().as_millis(), state));
-                }
+        fn jumps_to(&self, second: f64) -> Said {
+            let mut said = Said {
+                start: Instant::now(),
+                states: vec![],
             };
-            note(self.ask(&format!(
+            said.note(self.ask(&format!(
                 "{WATCH_JUMP}
                  globalThis.before = {PLACE};
                  player.currentTime = {second};
                  before"
             )));
             let mut was_elsewhere = false;
-            let has_arrived = loop {
-                let state = self.ask(PLACE);
+            let has_arrived = self.watch(&mut said, |state| {
                 let is_seeking = state["seeking"] == true;
-                let is_ready = state["readyState"].as_u64() >= Some(2);
-                let place = state["currentTime"].as_f64();
-                let is_there = place.is_some_and(|place| (place - second).abs() < 0.5);
-                note(state);
-                if !is_seeking && is_ready && is_there {
-                    break true;
-                }
+                let is_there = (seconds(state) - second).abs() < 0.5;
                 was_elsewhere |= !is_seeking && !is_there;
-                if start.elapsed() > Duration::from_secs(20) {
-                    break false;
-                }
-                thread::sleep(Duration::from_millis(20));
-            };
-            let events = self.ask("jumpEvents");
-            let said: String = said
-                .iter()
-                .map(|(ms, state)| format!("\n  {ms} ms: {state}"))
-                .collect();
-            let report = format!("jump to {second}, events: {events}, the player said:{said}");
-            assert!(has_arrived, "the jump was lost: {report}");
+                !is_seeking && is_there && state["readyState"].as_u64() >= Some(2)
+            });
+            let report = || format!("jump to {second}, {}", self.report(&said));
+            assert!(has_arrived, "the jump was lost: {}", report());
             if was_elsewhere {
                 println!(
-                    "the jump arrived, but the player was elsewhere before without seeking: {report}"
+                    "the jump arrived, but the player was elsewhere before: {}",
+                    report()
                 );
             }
+            said
+        }
+
+        /// Notes what the player says until this is so. Gives false when it never is.
+        fn watch(&self, said: &mut Said, mut is_so: impl FnMut(&Value) -> bool) -> bool {
+            let start = Instant::now();
+            loop {
+                let state = self.ask(PLACE);
+                let is_over = is_so(&state);
+                said.note(state);
+                if is_over || start.elapsed() > Duration::from_secs(20) {
+                    return is_over;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        fn report(&self, said: &Said) -> String {
+            let events = self.ask("jumpEvents");
+            let states = said.states.iter();
+            let states: String = states
+                .map(|(after, state)| format!("\n  {} ms: {state}", after.as_millis()))
+                .collect();
+            format!("events: {events}, the player said:{states}")
         }
 
         /// Tries to play the source that the player just got. In a hidden window events can come some
