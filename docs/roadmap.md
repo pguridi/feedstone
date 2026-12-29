@@ -27,8 +27,9 @@ Work top to bottom. Each phase gets its own plan in `docs/superpowers/plans/`.
 
 **Phase 2: triage**
 
-Its parts, and the plan for the first one (2a, your topics from the catalogue, without a key or a model), wait for the owner's approval: `docs/superpowers/plans/2026-12-29-phase-2a-topics.md`.
+Its parts are in the plan of the first one, approved on 2026-12-29: `docs/superpowers/plans/2026-12-29-phase-2a-topics.md`. Each of the others gets its own plan.
 
+- [ ] 2a, your topics: Priority from the topics that you choose, without a key or a model
 - [ ] Embeddings and labels
 - [ ] Ranking with reasons
 - [ ] Summaries and digest

@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** after two reviews. Waits for the owner's approval, with the six questions below. No code before that. **To decide, read up to "Questions for the owner".** The rest is for whoever builds it.
+**Status:** approved by the owner on 2026-12-29, with "yes" to all six questions below. That includes the row for `docs/security.md`, which goes in with Task 3.
 
 **Goal:** You choose topics, and Priority picks the day's articles from them and says why. No key, no cost, no download, and nothing leaves the computer.
 
