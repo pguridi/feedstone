@@ -1343,13 +1343,10 @@ fn a_followed_feed_that_takes_a_place_gets_its_icon_anew() {
 #[test]
 fn it_is_known_who_was_not_asked_for_an_icon() {
     let t = TestStore::new();
-    let feeds: Vec<_> = ["silent", "waits", "done", "left", "long-ago"]
-        .map(|name| t.follow(&format!("https://{name}.example/feed"), None))
-        .into();
+    let names = ["silent", "waits", "done", "left", "long-ago"];
+    let [silent, waits, done, left, long_ago] =
+        names.map(|name| t.follow(&format!("https://{name}.example/feed"), None));
     t.follow("http://192.168.1.4/feed", None);
-    let [silent, waits, done, left, long_ago] = feeds[..] else {
-        unreachable!()
-    };
     t.start_request(long_ago, None, MB, now() - days(2))
         .unwrap();
     for feed in [silent, done] {

@@ -28,7 +28,6 @@ fn week_of(now: Timestamp) -> i64 {
 impl Backend {
     pub fn catalogue(&self) -> Result<Catalogue, ErrorCode> {
         let marks = self.store.catalogue_marks()?;
-        let with_new_owner = self.store.with_new_owner()?;
         let reading = reading(self.store.settings()?);
         let topics = topics().iter().map(|topic| CatalogueTopic {
             id: &topic.id,
@@ -40,12 +39,13 @@ impl Backend {
             .map(|feed| (feed, marks.get(&*feed.id)))
             .filter(|(_, mark)| !matches!(mark, Some(Mark::Hidden)));
         let feeds = shown.map(|(feed, mark)| {
-            let followed = match mark {
-                Some(Mark::Followed(id)) => Some(id),
-                _ => None,
+            let (followed, has_new_owner) = match mark {
+                Some(Mark::Followed {
+                    feed,
+                    has_new_owner,
+                }) => (Some(feed.to_string()), *has_new_owner),
+                _ => (None, false),
             };
-            // The one that ships is that of the old owner.
-            let is_another = followed.is_some_and(|id| with_new_owner.contains(id));
             CatalogueFeed {
                 id: &feed.id,
                 title: &feed.title,
@@ -58,8 +58,9 @@ impl Backend {
                 rhythm: feed.rhythm,
                 text: feed.text,
                 first_run: feed.first_run,
-                followed: followed.map(ToString::to_string),
-                icon: icons::name_for(&feed.id).filter(|_| !is_another),
+                followed,
+                // The one that ships is that of the old owner.
+                icon: icons::name_for(&feed.id).filter(|_| !has_new_owner),
             }
         });
         Ok(Catalogue {
@@ -77,7 +78,7 @@ impl Backend {
             .iter()
             .filter(|feed| ids.contains(&*feed.id))
             // Its address may be stored in another spelling, which would make it a second feed.
-            .filter(|feed| !matches!(marks.get(&*feed.id), Some(Mark::Followed(_))))
+            .filter(|feed| !matches!(marks.get(&*feed.id), Some(Mark::Followed { .. })))
             .map(|feed| unnamed(&feed.url))
             .collect();
         if new.is_empty() {

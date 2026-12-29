@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::common::{self, TestStore, catalogue_feed, item, paragraph, sourced, url};
+use crate::marks;
 use feedstone_core::blocks::plain_text;
 use feedstone_core::extract::metadata::{ArticleDate, Origin};
 use feedstone_core::fetch::{FetchError, Fetcher, Request, Response};
@@ -14,7 +15,7 @@ use feedstone_core::pipeline::{Pace, PipelineError, Refresher, Which, load_full}
 use feedstone_core::settings::{Interval, Settings};
 use feedstone_core::sources::{FeedSource, ParsedFeed, Resolution, Source, SourceError, Sources};
 use feedstone_core::store::{
-    FeedError, FetchState, ListId, Mark, NewFeed, NewItem, Outline, Saved, Store, StoreError,
+    FeedError, FetchState, ListId, NewFeed, NewItem, Outline, Saved, Store, StoreError,
 };
 use jiff::civil::{Date, date};
 use jiff::{SignedDuration, Timestamp};
@@ -4070,7 +4071,7 @@ async fn another_address_with_a_new_owner_is_not_the_feed_of_the_catalogue() {
         let feed = world
             .public("noemamag.com", move |_| ok(&rss(&[title])))
             .await;
-        assert_eq!(world.t.mark(noema), Some(Mark::Followed(feed)));
+        assert_eq!(world.t.mark(noema), marks::followed(feed));
         world.t.created(item(feed, "Old"));
         world.stop(feed, -1);
         let refresher = world.refresher_of_all();
@@ -4081,7 +4082,7 @@ async fn another_address_with_a_new_owner_is_not_the_feed_of_the_catalogue() {
             refresher.retry(feed, true).await.unwrap();
         }
         assert!(!world.is_stopped(feed));
-        let is_followed = world.t.mark(noema) == Some(Mark::Followed(feed));
+        let is_followed = world.t.mark(noema) == marks::followed(feed);
         assert_eq!(is_followed, is_noema, "{title}, pasted: {is_pasted}");
     }
 }

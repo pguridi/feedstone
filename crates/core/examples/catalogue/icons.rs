@@ -32,10 +32,12 @@ const IDLE: usize = 3;
 type Icons = BTreeMap<&'static str, Vec<u8>>;
 
 /// What was found for the feeds that were asked.
+#[derive(Default)]
 struct Loaded {
     icons: Icons,
-    /// An error when some were not asked. What was found counts all the same.
-    end: Result<(), Failure>,
+    /// As in `IconsLeft`.
+    unasked: Vec<&'static str>,
+    unanswered: Vec<&'static str>,
     /// Those that name another site than the catalogue does, so that somebody looks at their icon.
     elsewhere: BTreeMap<&'static str, String>,
 }
@@ -58,7 +60,7 @@ pub async fn load(folder: &Path, only_missing: bool) -> Result<(), Failure> {
         "{found} of {all} feeds gave an icon. Look at all of them: {}",
         page.display()
     );
-    loaded.end
+    end_of(&loaded.unasked, &loaded.unanswered)
 }
 
 /// Takes out the icons of the feeds that are to show a letter, and of those that left the catalogue. It asks nobody.
@@ -83,20 +85,18 @@ fn write_files(icons: &Icons) -> Result<(), Failure> {
 }
 
 /// Tells which feeds have no answer, and fails when some were not asked.
-fn end_of(left: &IconsLeft, name: impl Fn(&Uuid) -> String) -> Result<(), Failure> {
-    let names = |feeds: &[Uuid]| feeds.iter().map(&name).collect::<Vec<_>>().join(" ");
-    let IconsLeft {
-        unasked,
-        unanswered,
-    } = left;
+fn end_of(unasked: &[&str], unanswered: &[&str]) -> Result<(), Failure> {
     if !unanswered.is_empty() {
-        let names = names(unanswered);
-        println!("{} feeds gave no answer: {names}", unanswered.len());
+        println!(
+            "{} feeds gave no answer: {}",
+            unanswered.len(),
+            unanswered.join(" ")
+        );
     }
     if unasked.is_empty() {
         return Ok(());
     }
-    let (count, names) = (unasked.len(), names(unasked));
+    let (count, names) = (unasked.len(), unasked.join(" "));
     Err(format!("It stopped early: {count} feeds were not asked. Run it again with the same folder. They are {names}").into())
 }
 
@@ -148,10 +148,11 @@ async fn ask(folder: &Path, asked: &[&'static CatalogueFeed]) -> Result<Loaded, 
     );
     let left = left.await?;
 
+    let ids = |left: Vec<Uuid>| left.iter().map(|feed| &*followed[feed].id).collect();
     let mut loaded = Loaded {
-        icons: Icons::new(),
-        end: end_of(&left, |feed| followed[feed].id.clone()),
-        elsewhere: BTreeMap::new(),
+        unasked: ids(left.unasked),
+        unanswered: ids(left.unanswered),
+        ..Loaded::default()
     };
     for info in store.feed_infos()? {
         let Some(feed) = followed.get(&info.feed.id) else {
@@ -317,19 +318,14 @@ mod tests {
     async fn without_a_network_it_gives_up_and_says_so() {
         let (runs, left) = run(&[(6, 0)]).await;
         assert_eq!((runs, left.unasked.len()), (IDLE, 14));
-        let end = end_of(&left, |feed| feed.as_u128().to_string());
-        let error = end.unwrap_err().to_string();
-        assert!(error.contains("14 feeds were not asked"), "{error}");
-        assert!(error.contains(" 19"), "it names them: {error}");
     }
 
     #[test]
-    fn a_site_that_gives_no_answer_is_no_error() {
-        let left = IconsLeft {
-            unasked: vec![],
-            unanswered: vec![Uuid::from_u128(7)],
-        };
-        assert!(end_of(&left, |feed| feed.as_u128().to_string()).is_ok());
+    fn it_ends_with_an_error_only_when_some_were_not_asked() {
+        assert!(end_of(&[], &["lwn"]).is_ok());
+        let error = end_of(&["nasa", "esa"], &["lwn"]).unwrap_err().to_string();
+        assert!(error.contains("2 feeds were not asked"), "{error}");
+        assert!(error.contains("nasa esa"), "{error}");
     }
 
     #[test]
