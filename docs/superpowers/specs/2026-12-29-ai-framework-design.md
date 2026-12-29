@@ -79,7 +79,7 @@ A connection is a provider, an address, the way it is paid (key, ChatGPT plan, o
 - **Connecting asks a native question** with the whole address and what will be sent there. Changing an address erases the key.
 - **After connecting, a test** sends one fixed sentence and a small schema, never an article. It passes the gate like any request and shows whether the model keeps to the schema.
 - **Models** come from the provider's own list, as plain text with limits on number and length. One is suggested where we know the provider; otherwise the user picks. Asking for the list costs nothing and does not pass the gate.
-- **Each job has one connection and one model.** Nothing switches by itself: another connection means that somebody else reads the articles and somebody else is paid. When one fails, its jobs wait, and Settings says why. The user changes it, for an automatic job after a native question.
+- **Each job has one connection and one model, or "Auto", which picks a model inside that connection.** Nothing switches by itself: another connection means that somebody else reads the articles and somebody else is paid. When one fails, its jobs wait, and Settings says why. The user changes it, for an automatic job after a native question.
 - **Disconnecting** stops the work, waits for a renewal that is under way, takes the token into memory, deletes the Keychain entry, and then asks OpenAI to end the session. It says so when that did not work. For OpenRouter it says that the key can be deleted on their site.
 
 ### Signing in
