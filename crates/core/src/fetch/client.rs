@@ -487,45 +487,56 @@ fn head_end(body: &[u8], from: usize) -> Option<usize> {
     Some(from + start + length)
 }
 
+/// Reads the body whatever the status, up to the limit.
+pub(super) async fn read_body(
+    response: &mut reqwest::Response,
+    req: &Request,
+    only_head: bool,
+) -> Result<Vec<u8>, FetchError> {
+    let max_bytes = req.max_bytes;
+    let mut body = Vec::new();
+    // The client removes this header when it decompresses, so what is left was not decoded.
+    if is_compressed(response.headers()) {
+        return Err(FetchError::Network);
+    }
+    // Saves a download when the server admits the size. The count below is the real limit.
+    let is_too_large = |length| length > max_bytes as u64;
+    if !only_head && response.content_length().is_some_and(is_too_large) {
+        return Err(FetchError::TooLarge);
+    }
+    // Chunks arrive decompressed, so a small file that expands is stopped too.
+    while let Some(chunk) = response.chunk().await.map_err(fetch_error)? {
+        if let Some(read) = &req.read {
+            read.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+        }
+        let room = max_bytes - body.len();
+        if !only_head && chunk.len() > room {
+            return Err(FetchError::TooLarge);
+        }
+        // The mark may have begun in the chunk before.
+        let from = body.len().saturating_sub(HEAD_END.len());
+        body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+        if only_head {
+            let end = head_end(&body, from);
+            body.truncate(end.unwrap_or(max_bytes));
+            if end.is_some() || body.len() == max_bytes {
+                break;
+            }
+        }
+    }
+    Ok(body)
+}
+
 pub(super) async fn read(
     mut final_url: Url,
     mut response: reqwest::Response,
     req: &Request,
     only_head: bool,
 ) -> Result<Response<Vec<u8>>, FetchError> {
-    let max_bytes = req.max_bytes;
-    let mut body = Vec::new();
-    if response.status().is_success() {
-        // The client removes this header when it decompresses, so what is left was not decoded.
-        if is_compressed(response.headers()) {
-            return Err(FetchError::Network);
-        }
-        // Saves a download when the server admits the size. The count below is the real limit.
-        let is_too_large = |length| length > max_bytes as u64;
-        if !only_head && response.content_length().is_some_and(is_too_large) {
-            return Err(FetchError::TooLarge);
-        }
-        // Chunks arrive decompressed, so a small file that expands is stopped too.
-        while let Some(chunk) = response.chunk().await.map_err(fetch_error)? {
-            if let Some(read) = &req.read {
-                read.fetch_add(chunk.len() as u64, Ordering::Relaxed);
-            }
-            let room = max_bytes - body.len();
-            if !only_head && chunk.len() > room {
-                return Err(FetchError::TooLarge);
-            }
-            // The mark may have begun in the chunk before.
-            let from = body.len().saturating_sub(HEAD_END.len());
-            body.extend_from_slice(&chunk[..chunk.len().min(room)]);
-            if only_head {
-                let end = head_end(&body, from);
-                body.truncate(end.unwrap_or(max_bytes));
-                if end.is_some() || body.len() == max_bytes {
-                    break;
-                }
-            }
-        }
-    }
+    let body = match response.status().is_success() {
+        true => read_body(&mut response, req, only_head).await?,
+        false => Vec::new(),
+    };
     // Neither call can fail for an http or https link.
     let _ = final_url.set_username("");
     let _ = final_url.set_password(None);

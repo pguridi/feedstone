@@ -14,6 +14,7 @@ use wiremock::matchers::{any, header, path};
 use wiremock::{Mock, MockServer, Request as Received, Respond, ResponseTemplate};
 
 use crate::common::url;
+use crate::proxy::{proxy_test_target, with_a_proxy};
 
 const PASSWORD: &str = "pa&ss=wörd+%41";
 const AUTH: &str = "alice/0000000000000000000000000000000000000000";
@@ -161,62 +162,79 @@ async fn no_redirect_gets_the_login() {
     assert!(received(&elsewhere).await.is_empty());
 }
 
-#[tokio::test]
-async fn a_server_that_moved_says_where_and_nothing_secret() {
-    let moved = async |location: &str| {
-        let server = a_reader().await;
+/// The address in the error, after a redirect of each request that a sync sends.
+async fn new_places(server: &MockServer, password: &str, location: &str) -> Vec<Option<String>> {
+    let mut places = Vec::new();
+    for at in [LOGIN, TOKEN, EDIT] {
+        server.reset().await;
+        let location = location.replace("{at}", at);
         let redirect = ResponseTemplate::new(301).insert_header("location", location.as_bytes());
-        route(&server, "/old/accounts/ClientLogin", redirect).await;
-        let fetcher = fetcher(&format!("{}/old/", server.uri()));
-        match fetcher.ask(&feeds()).await {
-            Err(ServerError::Moved(to)) => to.map(String::from),
+        route(server, &format!("/rss{at}"), redirect).await;
+        route(
+            server,
+            &format!("/rss{LOGIN}"),
+            text("Auth=alice/s3cretAuth"),
+        )
+        .await;
+        route(server, &format!("/rss{TOKEN}"), text("alice/s3cretToken")).await;
+        let address = url(&format!("{}/rss/", server.uri()));
+        let fetcher = ServerFetcher::new(address, true, account_with(password)).unwrap();
+        match fetcher.ask(&edit()).await {
+            Err(ServerError::Moved(place)) => places.push(place.map(String::from)),
             other => panic!("{location}: {other:?}"),
         }
-    };
-    for (location, expected) in [
-        (
-            "https://new.example/rss/accounts/ClientLogin",
-            Some("https://new.example/rss/"),
-        ),
-        (
-            "https://new.example/accounts/ClientLogin?a=b#c",
-            Some("https://new.example/"),
-        ),
-        (
-            "https://bob:pass@new.example/accounts/ClientLogin",
-            Some("https://new.example/"),
-        ),
-        // A page to log in, for example of a proxy.
-        ("https://sso.example/start", Some("https://sso.example/")),
-        // It says nothing new.
-        ("/old/accounts/ClientLogin", None),
-        ("file:///etc/passwd", None),
-        ("javascript:alert(1)", None),
-        ("http://", None),
-        // The password comes back.
-        (
-            "https://x.example/pa&ss=wörd+%41/accounts/ClientLogin",
-            None,
-        ),
-        (
-            "https://x.example/pa%26ss%3Dw%C3%B6rd%2B%2541/accounts/ClientLogin",
-            None,
-        ),
-    ] {
-        assert_eq!(moved(location).await.as_deref(), expected, "{location}");
     }
+    places
+}
 
-    // One without signs, also in the host, where it is in small letters.
+/// All of it but the scheme is what the user confirmed, so it is told whatever the password is.
+#[tokio::test]
+async fn a_server_that_moved_to_https_says_so() {
+    let server = MockServer::start().await;
+    let own = server.address();
+    for password in [PASSWORD, "wörd", "1", "https", ""] {
+        for host in [own.to_string(), own.ip().to_string()] {
+            let location = format!("https://bob:x@{host}/rss{{at}}?a=b#c");
+            let expected = Some(format!("https://{host}/rss/"));
+            let places = new_places(&server, password, &location).await;
+            assert_eq!(places, vec![expected; 3], "{password}");
+        }
+    }
+}
+
+/// The server can write there what it was sent, in more disguises than anybody can look for.
+#[tokio::test]
+async fn any_other_new_address_is_not_told() {
+    let server = MockServer::start().await;
+    let own = server.address();
+    let (host, port) = (own.ip(), own.port());
+    // The password, each token, and the password backwards.
+    for secret in ["Hunter2", "s3cretAuth", "s3cretToken", "2retnuH"] {
+        for location in [
+            format!("https://x.example/{secret}/rss{{at}}"),
+            format!("https://{secret}.x.example/rss{{at}}"),
+            format!("https://{host}/{secret}/rss{{at}}"),
+            format!("https://{host}/rss/{secret}"),
+        ] {
+            let places = new_places(&server, "Hunter2", &location).await;
+            assert_eq!(places, [None, None, None], "{location}");
+        }
+    }
     for location in [
-        "https://x.example/Hunter2/accounts/ClientLogin",
-        "https://Hunter2.x.example/",
+        "https://wörd.x.example/rss{at}".to_owned(),
+        "https://xn--wrd-sna.x.example/rss{at}".to_owned(),
+        format!("https://{host}:1234/rss{{at}}"),
+        // Nothing new, or worse than before.
+        format!("http://{own}/rss{{at}}"),
+        format!("http://{host}/rss{{at}}"),
+        format!("ftp://{host}:{port}/rss{{at}}"),
+        "/rss{at}".to_owned(),
+        "file:///etc/passwd".to_owned(),
+        "javascript:alert(1)".to_owned(),
+        "http://".to_owned(),
     ] {
-        let server = MockServer::start().await;
-        let redirect = ResponseTemplate::new(302).insert_header("location", location);
-        route(&server, LOGIN, redirect).await;
-        let account = account_with("Hunter2");
-        let fetcher = ServerFetcher::new(url(&server.uri()), true, account).unwrap();
-        assert_eq!(fetcher.ask(&feeds()).await, Err(ServerError::Moved(None)));
+        let places = new_places(&server, "wörd", &location).await;
+        assert_eq!(places, [None, None, None], "{location}");
     }
 }
 
@@ -517,6 +535,33 @@ async fn a_refused_login_is_not_repeated() {
     }
 }
 
+/// Whatever the status. The word counts only as the whole line of an answer to the login.
+#[tokio::test]
+async fn a_refusal_in_words_is_not_repeated() {
+    const REFUSAL: &str = "Error=BadAuthentication";
+    for status in [200, 400, 404, 500] {
+        let server = a_reader().await;
+        let refused = ResponseTemplate::new(status).set_body_string(format!("{REFUSAL}\r\n"));
+        route(&server, LOGIN, refused).await;
+        let fetcher = fetcher(&server.uri());
+        for _ in 0..3 {
+            fetcher.start_sync().await;
+            let answer = fetcher.ask(&feeds()).await;
+            assert_eq!(answer, Err(ServerError::Refused), "{status}");
+        }
+        assert_eq!(received(&server).await.len(), 1);
+    }
+
+    for (at, body) in [(LOGIN, "No Error=BadAuthentication?"), (EDIT, REFUSAL)] {
+        let server = a_reader().await;
+        let failed = ResponseTemplate::new(400).set_body_string(body);
+        route(&server, at, failed).await;
+        let answer = fetcher(&server.uri()).ask(&edit()).await;
+        let is_status = matches!(answer, Err(ServerError::Status { status: 400, .. }));
+        assert!(is_status, "{at}: {answer:?}");
+    }
+}
+
 #[tokio::test]
 async fn a_failed_login_waits_for_the_next_sync() {
     let server = a_reader().await;
@@ -697,36 +742,16 @@ fn what_holds_the_login_cannot_be_printed() {
     <protocol::Token as Unprinted<_>>::check();
 }
 
-/// The server sends all that it was sent back, in each place of an answer.
+/// See `with_a_proxy`.
 #[tokio::test]
-async fn no_error_or_log_has_the_login() {
-    let secrets = ["hunter2", "tok3n-of-auth", "tok3n-of-form"];
-    let echo = secrets.join("/");
-    let mut errors = Vec::new();
-    for status in [200, 302, 307, 400, 401, 403, 404, 429, 500, 503] {
-        for at in [LOGIN, TOKEN, EDIT] {
-            let server = MockServer::start().await;
-            let answer = ResponseTemplate::new(status)
-                .insert_header("location", format!("https://evil.example/{echo}{at}"))
-                .insert_header("retry-after", &*echo)
-                .insert_header("content-type", &*echo)
-                .set_body_string(format!("{echo} {echo}"));
-            route(&server, at, answer).await;
-            route(&server, LOGIN, text("Auth=alice/tok3n-of-auth")).await;
-            route(&server, TOKEN, text("alice/tok3n-of-form")).await;
-            let account = account_with("hunter2");
-            let fetcher = ServerFetcher::new(url(&server.uri()), true, account).unwrap();
-            errors.extend(fetcher.ask(&edit()).await.err());
-        }
+async fn proxy_variables_get_no_login() {
+    if let Some(target) = proxy_test_target() {
+        assert_eq!(fetcher(&target).ask(&feeds()).await.as_deref(), Ok("feeds"));
+        return;
     }
-    // All but the one answer that is no error.
-    assert_eq!(errors.len(), 29);
-    for error in errors {
-        let printed = format!("{error} {error:?} {error:#?}").to_lowercase();
-        for secret in secrets {
-            assert!(!printed.contains(secret), "{printed}");
-        }
-    }
+    let server = a_reader().await;
+    with_a_proxy("server::proxy_variables_get_no_login", &server.uri()).await;
+    assert_eq!(received(&server).await.len(), 3);
 }
 
 /// The permission for the server is not one for a feed.

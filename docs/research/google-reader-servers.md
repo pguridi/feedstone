@@ -108,18 +108,20 @@ A certificate that the user trusts, a token after days, FreshRSS with another da
 
 ## By hand: a certificate that you trust in the Keychain
 
-For the owner. It answers the fifth point above. On 2026-12-29 steps 1 to 3 were tried: a certificate that nobody trusts is refused. **Steps 4 to 6 were not tried**, because macOS asks for your password there.
+For the owner. It answers the fifth point above. On 2026-12-29 steps 1 to 3 were tried: a certificate that nobody trusts is refused. **Steps 4 to 6 were not tried**, because macOS asks for your password there. **Do step 6 right after step 5, whatever came out.** Until then this Mac trusts the certificate for `localhost`.
 
 1. In the folder of the project, build the small program: `cargo build -p feedstone-core --example certificate`.
-2. In a new, empty folder, make a certificate for this Mac only, which ends after 30 days:
+2. Make a private folder and in it a certificate for this Mac only. It ends after 2 days and cannot sign others. Use the `openssl` of macOS by its full path:
 
    ```sh
-   openssl req -x509 -newkey rsa:2048 -nodes -days 30 -keyout key.pem -out cert.pem \
+   mkdir -m 700 ~/feedstone-trial && cd ~/feedstone-trial
+   /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 2 -keyout key.pem -out cert.pem \
      -subj "/CN=feedstone trial" -addext "subjectAltName=DNS:localhost" \
-     -addext "extendedKeyUsage=serverAuth"
+     -addext "extendedKeyUsage=serverAuth" -addext "basicConstraints=critical,CA:FALSE"
+   /usr/bin/openssl x509 -in cert.pem -noout -text | grep CA:
    ```
 
-   Save this beside it as `serve.py`, and leave `/usr/bin/python3 serve.py` running in that folder:
+   The last line must print `CA:FALSE`, and nothing with `CA:TRUE`. Save this beside it as `serve.py`, and leave `/usr/bin/python3 serve.py` running in that folder:
 
    ```python
    import http.server, ssl
@@ -131,6 +133,14 @@ For the owner. It answers the fifth point above. On 2026-12-29 steps 1 to 3 were
    ```
 
 3. In a second window, in the folder of the project: `target/debug/examples/certificate https://localhost:8443`. It must say `NOT REACHED`, and the first window must show no request.
-4. In the folder with the certificate, trust it, and confirm the dialog: `security add-trusted-cert -r trustRoot -p ssl -k ~/Library/Keychains/login.keychain-db cert.pem`.
-5. Do step 3 again. `ACCEPTED`, with a `POST` in the first window, means that a certificate of your own works. `NOT REACHED` means that it does not, and then the text for Settings has to say so.
-6. Take it back, whatever came out: `security remove-trusted-cert cert.pem`, then `security delete-certificate -c "feedstone trial" ~/Library/Keychains/login.keychain-db`. Step 3 must say `NOT REACHED` again. End the server with Ctrl-C and delete the folder, because `key.pem` is in it.
+4. Trust the certificate, and confirm the dialog: `security add-trusted-cert -r trustRoot -p ssl -k ~/Library/Keychains/login.keychain-db ~/feedstone-trial/cert.pem`.
+5. Do step 3 again and note what it says. `ACCEPTED`, with a `POST` in the first window, means that a certificate of your own works. `NOT REACHED` means that it does not, and then the text for Settings has to say so.
+6. Take the trust away and confirm the dialog, then remove the certificate:
+
+   ```sh
+   security remove-trusted-cert ~/feedstone-trial/cert.pem
+   security delete-certificate -c "feedstone trial" ~/Library/Keychains/login.keychain-db
+   ```
+
+   Three things show that it is gone: step 3 says `NOT REACHED` again, `security dump-trust-settings` does not name `feedstone trial`, and `security find-certificate -c "feedstone trial"` finds nothing.
+7. End the server with Ctrl-C, and delete the folder with the key: `rm -r ~/feedstone-trial`.

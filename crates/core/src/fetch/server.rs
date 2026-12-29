@@ -8,19 +8,20 @@ use std::time::Duration;
 use jiff::{SignedDuration, Timestamp};
 use reqwest::dns::Resolve;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue};
-use reqwest::{Client, Response, retry};
+use reqwest::{Client, RequestBuilder, Response, retry};
 use tokio::sync::Mutex;
 use tokio::time::timeout;
 use url::Url;
 
 use super::address::{is_local, written_ip};
 use super::client::{
-    Only, SystemNames, TIMEOUT, client, fetch_error, is_redirect, read, redirect_target,
+    Only, SystemNames, TIMEOUT, client, fetch_error, is_redirect, read, read_body, redirect_target,
 };
 use super::{FetchError, Request, decode, is_public, is_web};
-use crate::sync::protocol::{self, BadAnswer, Token, authorization, read_login, read_token};
+use crate::sync::protocol::{self, BadAnswer, Needs, Token, authorization, read_login, read_token};
 
 /// The most bytes of all answers in 24 hours, after unpacking. After a start of the app it begins anew.
+/// What unpacks to nothing is not counted, because the client does not tell: only the time ends it.
 const MAX_DAY: u64 = 200_000_000;
 /// Shorter than the pause between two syncs, so that each asks again where a name leads to, and none
 /// waits for a connection that died in sleep.
@@ -48,8 +49,8 @@ pub enum ServerError {
     /// The name or password is wrong. This fetcher asks nothing any more.
     #[error("the login was refused")]
     Refused,
-    /// A redirect, which is not followed. With the new address of the server, or only its site when the
-    /// rest is not known. The server chose it, so the user must confirm it like any other.
+    /// A redirect, which is not followed. With the address when the same server is now at `https`. Any
+    /// other is not told, because the server can write there what it was sent, in any disguise.
     #[error("the server moved")]
     Moved(Option<Url>),
     /// Any other status that is no success. 401 means that a token was not taken that had just been given.
@@ -110,8 +111,6 @@ struct Tokens {
     header: Option<String>,
     /// What a change needs besides.
     token: Option<Token>,
-    /// The secret part of both as text, to find it where a server repeats it.
-    secrets: Vec<String>,
 }
 
 impl ServerFetcher {
@@ -174,8 +173,8 @@ impl ServerFetcher {
         })
     }
 
-    /// Allows one more login, unless the last one was refused. Without this call there is none, so that
-    /// a mistake cannot lock the account.
+    /// Allows one more login, unless one was refused. A new fetcher has one already. Who forgets this call
+    /// gets no other, so that a mistake cannot lock the account. Two syncs at once would have one each.
     pub async fn start_sync(&self) {
         let attempt = &mut self.state.lock().await.attempt;
         if !matches!(attempt, Attempt::Failed(ServerError::Refused)) {
@@ -227,30 +226,20 @@ impl ServerFetcher {
     async fn get_tokens(&self, state: &mut State) -> Result<Tokens, ServerError> {
         let mut tokens = Tokens::default();
         let login = protocol::login(&self.account.name, &self.account.password);
-        let answer = self.send(&login, &tokens, state).await;
-        let answer = answer.map_err(|error| match error {
-            ServerError::Status {
-                status: 401 | 403, ..
-            } => ServerError::Refused,
-            other => other,
-        })?;
+        let answer = self.send(&login, &tokens, state).await?;
         let header = authorization(&read_login(&answer)?);
-        tokens.secrets.push(secret_part(&header));
         tokens.header = Some(header);
 
         let answer = self.send(&protocol::token(), &tokens, state).await?;
         tokens.token = Some(read_token(&answer)?);
-        tokens.secrets.push(secret_part(&answer));
         Ok(tokens)
     }
 
-    /// Every request goes through here.
-    async fn send(
+    fn request(
         &self,
         request: &protocol::Request,
         tokens: &Tokens,
-        state: &mut State,
-    ) -> Result<String, ServerError> {
+    ) -> Result<RequestBuilder, ServerError> {
         let mut url = self.below(request.path)?;
         url.set_query(request.query().as_deref());
         let mut built = match request.body(tokens.token.as_ref()) {
@@ -268,7 +257,17 @@ impl ServerFetcher {
             header.set_sensitive(true);
             built = built.header(AUTHORIZATION, header);
         }
+        Ok(built)
+    }
 
+    /// Every request goes through here.
+    async fn send(
+        &self,
+        request: &protocol::Request,
+        tokens: &Tokens,
+        state: &mut State,
+    ) -> Result<String, ServerError> {
+        let built = self.request(request, tokens)?;
         let room = state.room(self.max_day);
         if room == 0 {
             return Err(ServerError::DayLimit);
@@ -281,13 +280,25 @@ impl ServerFetcher {
             read: Some(state.read.clone()),
         };
         let answer = async {
-            let response = built.send().await.map_err(fetch_error)?;
+            let mut response = built.send().await.map_err(fetch_error)?;
             if is_redirect(response.status().as_u16()) {
-                let place = self.new_place(request.path, &response, &tokens.secrets);
+                let place = self.new_place(request.path, &response);
                 return Err(ServerError::Moved(place));
             }
+            let status = response.status();
+            let is_login = request.needs == Needs::Nothing;
+            let is_denied = matches!(status.as_u16(), 401 | 403);
+            // `read` skips the body of a failure, but it can say that the login was refused.
+            let words = match is_login && !is_denied && !status.is_success() {
+                true => read_body(&mut response, &limits, false).await,
+                false => Ok(Vec::new()),
+            };
             let answer = read(self.address.clone(), response, &limits, false).await?;
-            if !(200..300).contains(&answer.status) {
+            let says_no = refuses(&answer.body) || words.is_ok_and(|words| refuses(&words));
+            if is_login && (is_denied || says_no) {
+                return Err(ServerError::Refused);
+            }
+            if !status.is_success() {
                 return Err(ServerError::Status {
                     status: answer.status,
                     retry_after: answer.retry_after,
@@ -319,29 +330,20 @@ impl ServerFetcher {
         Ok(url)
     }
 
-    /// Where a redirect says that the server is now. `None` if that is nothing new, or if it might
-    /// contain a secret: a server can write there what it was sent.
-    fn new_place(&self, path: &str, response: &Response, secrets: &[String]) -> Option<Url> {
-        let mut place = redirect_target(response.url(), response)?;
-        if !is_web(&place) {
-            return None;
-        }
-        let base = place.path().strip_suffix(path).unwrap_or_default();
-        let base = format!("{base}/");
-        place.set_path(&base);
-        place.set_query(None);
-        place.set_fragment(None);
-        place.set_username("").ok()?;
-        place.set_password(None).ok()?;
-
-        // Other signs can be written in several ways, so they are left out and not compared.
-        let is_fit = |c: u8| is_plain(c) || matches!(c, b'/' | b'.');
-        let text = place.as_str().to_lowercase();
-        let mut secrets = secrets.iter().chain([&self.account.password]);
-        let is_secret = secrets.any(|secret| text.contains(&secret.to_lowercase()));
-        let whole = |url: &Url| url.as_str().trim_end_matches('/').to_owned();
-        let is_new = whole(&place) != whole(&self.address);
-        (base.bytes().all(is_fit) && !is_secret && is_new).then_some(place)
+    /// Where the same server is now at `https`, if a redirect says so. Nothing in it is chosen by the
+    /// server, so it cannot hold a secret.
+    fn new_place(&self, path: &str, response: &Response) -> Option<Url> {
+        let place = redirect_target(response.url(), response)?;
+        let is_same_port = place.port().is_none() || place.port() == self.address.port();
+        let is_upgrade = self.address.scheme() == "http"
+            && place.scheme() == "https"
+            && place.host() == self.address.host()
+            && is_same_port
+            && place.path() == self.below(path).ok()?.path();
+        let mut new = self.address.clone();
+        new.set_scheme("https").ok()?;
+        new.set_port(place.port()).ok()?;
+        is_upgrade.then_some(new)
     }
 }
 
@@ -365,11 +367,11 @@ fn is_plain(c: u8) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')
 }
 
-/// The end of a token, which begins with the name of the user: `alice/1234`.
-fn secret_part(token: &str) -> String {
-    let token = token.trim();
-    let end = token.rsplit(['/', '=']).next();
-    end.unwrap_or(token).to_owned()
+/// Whether an answer to a login says that the name or password is wrong. FreshRSS and Miniflux say it with
+/// the status, others with this line.
+fn refuses(body: &[u8]) -> bool {
+    let mut lines = body.split(|byte| *byte == b'\n').map(<[u8]>::trim_ascii);
+    lines.any(|line| line == b"Error=BadAuthentication")
 }
 
 #[cfg(test)]
@@ -384,6 +386,7 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
+    use crate::sync::protocol::{ItemId, Mark, set_mark};
 
     const BODY: usize = 1_000;
 
@@ -400,6 +403,11 @@ mod tests {
         request
     }
 
+    async fn route(server: &MockServer, at: &str, answer: ResponseTemplate) {
+        let mock = Mock::given(path(at)).respond_with(answer);
+        mock.mount(server).await;
+    }
+
     /// Ends each connection, so that the next request looks up the name again.
     async fn a_reader() -> MockServer {
         let server = MockServer::start().await;
@@ -410,10 +418,7 @@ mod tests {
         ] {
             let answer = ResponseTemplate::new(200).set_body_string(body);
             let answer = answer.insert_header("connection", "close");
-            Mock::given(path(at))
-                .respond_with(answer)
-                .mount(&server)
-                .await;
+            route(&server, at, answer).await;
         }
         server
     }
@@ -493,6 +498,119 @@ mod tests {
             state.since = Timestamp::now() + SignedDuration::from_hours(hours);
             drop(state);
             assert!(fetcher.ask(&ids()).await.is_ok(), "{hours}");
+        }
+    }
+
+    /// Keeps all that the libraries log, at the most detailed level. The server of the tests does not count:
+    /// it logs what it was sent.
+    struct Log(std::sync::Mutex<String>);
+
+    static LOG: Log = Log(std::sync::Mutex::new(String::new()));
+
+    impl log::Log for Log {
+        fn enabled(&self, about: &log::Metadata) -> bool {
+            !about.target().starts_with("wiremock")
+        }
+
+        fn log(&self, record: &log::Record) {
+            if self.enabled(record.metadata()) {
+                let line = format!("{} {}\n", record.target(), record.args());
+                self.0.lock().unwrap().push_str(&line.to_lowercase());
+            }
+        }
+
+        fn flush(&self) {}
+    }
+
+    /// The server sends all that it was sent back, in each place of an answer.
+    #[tokio::test]
+    async fn no_error_or_log_has_the_login() {
+        const PATHS: [&str; 3] = ["/accounts/ClientLogin", "/reader/api/0/token", "/ids"];
+        log::set_logger(&LOG).unwrap();
+        log::set_max_level(log::LevelFilter::Trace);
+        let secrets = ["hunter2", "tok3n-of-auth", "tok3n-of-form"];
+        let echo = secrets.join("/");
+        let mut errors = Vec::new();
+        for status in [200, 302, 307, 400, 401, 403, 404, 429, 500, 503] {
+            for at in PATHS {
+                // Its library logs the most.
+                for is_http2 in [false, true] {
+                    let server = MockServer::start().await;
+                    let answer = ResponseTemplate::new(status)
+                        .insert_header("location", format!("https://evil.example/{echo}{at}"))
+                        .insert_header("retry-after", &*echo)
+                        .insert_header("content-type", &*echo)
+                        .set_body_string(format!("{echo} {echo}"));
+                    let login = ResponseTemplate::new(200);
+                    let login = login.set_body_string("Auth=alice/tok3n-of-auth");
+                    let token = ResponseTemplate::new(200);
+                    let token = token.set_body_string("alice/tok3n-of-form");
+                    for (at, answer) in [(at, answer), (PATHS[0], login), (PATHS[1], token)] {
+                        route(&server, at, answer).await;
+                    }
+                    let account = Account {
+                        name: "alice".to_owned(),
+                        password: "hunter2".to_owned(),
+                    };
+                    let address = server.uri().parse().unwrap();
+                    let mut fetcher = ServerFetcher::new(address, true, account).unwrap();
+                    if is_http2 {
+                        fetcher.client = client().http2_prior_knowledge().build().unwrap();
+                    }
+                    let (_, mut request) = set_mark(&[ItemId(1)], Mark::Read, true).next().unwrap();
+                    request.path = "/ids";
+                    errors.extend(fetcher.ask(&request).await.err());
+                }
+            }
+        }
+        // All but the answers that are no error.
+        assert_eq!(errors.len(), 58);
+        for error in errors {
+            let printed = format!("{error} {error:?} {error:#?}").to_lowercase();
+            for secret in secrets {
+                assert!(!printed.contains(secret), "{printed}");
+            }
+        }
+        log::set_max_level(log::LevelFilter::Off);
+        // The client of HTTP/2 was heard, and what it sent.
+        let log = LOG.0.lock().unwrap().clone();
+        for heard in ["starting new connection", "h2::client", "frame=headers"] {
+            assert!(log.contains(heard), "{heard}");
+        }
+        for secret in secrets {
+            let line = log.lines().find(|line| line.contains(secret));
+            assert_eq!(line, None);
+        }
+    }
+
+    /// No library logs a header today, but one that prints a request would.
+    #[test]
+    fn a_request_that_is_printed_shows_no_login() {
+        let address = "https://reader.example/".parse().unwrap();
+        let fetcher = ServerFetcher::new(address, false, account()).unwrap();
+        let tokens = Tokens {
+            header: Some("GoogleLogin auth=alice/tok3n".to_owned()),
+            token: None,
+        };
+        let request = fetcher.request(&ids(), &tokens).unwrap();
+        let printed = format!("{request:?}");
+        assert!(printed.contains("authorization"), "{printed}");
+        assert!(!printed.contains("tok3n"), "{printed}");
+    }
+
+    /// Those of the system would stand in the same list as those of the variables. No test can set them.
+    #[test]
+    fn no_client_has_a_proxy() {
+        let proxies = |client: &Client| format!("{client:?}").contains("proxies");
+        assert!(proxies(&Client::new()));
+        for (address, is_home) in [
+            ("http://nas.local/", true),
+            ("https://nas.local/", true),
+            ("https://reader.example/", false),
+        ] {
+            let address = address.parse().unwrap();
+            let fetcher = ServerFetcher::new(address, is_home, account()).unwrap();
+            assert!(!proxies(&fetcher.client));
         }
     }
 

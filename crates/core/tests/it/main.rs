@@ -21,6 +21,7 @@ mod metadata;
 mod opml;
 mod pages;
 mod pipeline;
+mod proxy;
 mod refresh;
 mod replace;
 mod replacement;
