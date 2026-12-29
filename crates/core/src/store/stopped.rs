@@ -207,26 +207,33 @@ pub(super) fn owner_and_site(conn: &Connection, feed: Uuid) -> rusqlite::Result<
         })
 }
 
-/// Puts back the owner and the site from `before`, unless another owner was noted since `at`. Articles from
-/// before count as the feed's own again, and the icon that came meanwhile may be of somebody else, so it goes. The
-/// feed is read whole next time, because it names its picture.
+/// Puts back the owner and the site from `before`, unless another owner was noted since `after`. A site that came
+/// since then stays. Articles from before count as the feed's own again, and the icon that came meanwhile may be of
+/// somebody else, so it goes. The feed is read whole next time, because it names its picture.
 pub(super) fn take_back_new_owner(
     tx: &Transaction,
     feed: Uuid,
-    at: Option<&str>,
+    after: &OwnerAndSite,
     before: &OwnerAndSite,
 ) -> rusqlite::Result<()> {
     let changed = tx
         .prepare_cached(
-            "UPDATE feed SET new_owner_at = ?3, site = ?4 WHERE id = ?1 AND new_owner_at IS ?2",
+            "UPDATE feed SET new_owner_at = ?3, site = iif(site IS ?5, ?4, site)
+             WHERE id = ?1 AND new_owner_at IS ?2",
         )?
-        .execute(params![Id(feed), at, before.since, before.site])?;
+        .execute(params![
+            Id(feed),
+            after.since,
+            before.since,
+            before.site,
+            after.site
+        ])?;
     if changed > 0 {
         forget_icon(tx, feed)?;
         tx.prepare_cached(
             "DELETE FROM feed_owner WHERE feed_id = ?1 AND since > ifnull(?3, '') AND since <= ?2",
         )?
-        .execute(params![Id(feed), at, before.since])?;
+        .execute(params![Id(feed), after.since, before.since])?;
         tx.prepare_cached(
             "UPDATE fetch_state SET etag = NULL, last_modified = NULL WHERE feed_id = ?1",
         )?

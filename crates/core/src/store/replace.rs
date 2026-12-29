@@ -49,9 +49,8 @@ struct MadePrivate {
 /// `stopped::has_new_owner`. All times are as they are stored.
 #[derive(Clone, Debug)]
 struct NotedOwner {
-    /// The one that was noted before.
     before: OwnerAndSite,
-    at: Option<String>,
+    after: OwnerAndSite,
     /// As in `Came`, also for a feed that the user followed already.
     added_at: Option<String>,
 }
@@ -136,11 +135,11 @@ impl Store {
         }
         unfollow(&tx, old, &now)?;
         let (added_at, at) = times(&tx, new)?;
-        let owner = owner_and_site(&tx, new)?.since;
+        let owner = owner_and_site(&tx, new)?;
         tx.commit()?;
-        let noted_owner = (owner != owner_before.since).then(|| NotedOwner {
+        let noted_owner = (owner.since != owner_before.since).then(|| NotedOwner {
             before: owner_before,
-            at: owner,
+            after: owner,
             added_at: added_at.clone(),
         });
         Ok(Replaced {
@@ -180,7 +179,7 @@ impl Store {
         }
         // Last, because it changes the state that was given back.
         if let Some(noted) = noted {
-            take_back_new_owner(&tx, new, noted.at.as_deref(), &noted.before)?;
+            take_back_new_owner(&tx, new, &noted.after, &noted.before)?;
         }
         restore_feed(&tx, replaced.old)?;
         tx.commit()?;
@@ -210,7 +209,7 @@ impl Store {
             heir.made_private = heir.made_private.take().or(undone.made_private);
             heir.came = heir.came.take().or(undone.came);
             match (&mut heir.noted_owner, undone.noted_owner) {
-                (Some(later), Some(one)) if later.before.since == one.at => {
+                (Some(later), Some(one)) if later.before.since == one.after.since => {
                     later.before = one.before
                 }
                 (Some(_), _) => {}
