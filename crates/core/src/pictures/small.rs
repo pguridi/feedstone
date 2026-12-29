@@ -24,6 +24,14 @@ const ICON: u32 = 64;
 const MIN_THUMBNAIL_SIDE: u32 = 96;
 const MIN_ICON_SIDE: u32 = 16;
 const JPEG_QUALITY: u8 = 80;
+/// Whatever has this or more of each color cannot be seen on the white tile that the UI gives an icon.
+const NEARLY_WHITE: u8 = 225;
+/// Below this it is hard to see there. That is no reason to refuse it.
+const PALE: u8 = 240;
+/// One pixel in so many may be a thin line.
+const THIN: usize = 500;
+/// The ground for a white drawing. It can be told from the dark theme too.
+const DARK: Rgba<u8> = Rgba([63, 63, 70, 255]);
 
 const MAX_BYTES: usize = 1_000_000;
 const MAX_PIXELS: u64 = 12_000_000;
@@ -58,7 +66,8 @@ pub(crate) fn thumbnail(bytes: &[u8]) -> Option<Small> {
     alone(|| make_thumbnail(decode(bytes, fits)?))
 }
 
-/// A copy of a site's icon, always square. `None` when it is not accepted. It blocks.
+/// A copy of a site's icon, always square, that can be seen on white. `None` when it is not accepted, or shows
+/// nothing. It blocks.
 pub(crate) fn icon(bytes: &[u8]) -> Option<Small> {
     let fits: Fits = |(width, height)| width.min(height) >= MIN_ICON_SIDE;
     alone(|| make_icon(decode(bytes, fits)?))
@@ -120,14 +129,58 @@ fn make_icon(picture: DynamicImage) -> Option<Small> {
     } else {
         picture.into_rgba8()
     };
-    let mut square = RgbaImage::new(side, side);
     let (x, y) = ((side - picture.width()) / 2, (side - picture.height()) / 2);
-    imageops::replace(&mut square, &picture, x.into(), y.into());
+    let square = if needs_ground(&picture)? {
+        let mut square = RgbaImage::from_pixel(side, side, DARK);
+        imageops::overlay(&mut square, &picture, x.into(), y.into());
+        square
+    } else {
+        let mut square = RgbaImage::new(side, side);
+        imageops::replace(&mut square, &picture, x.into(), y.into());
+        square
+    };
     let mut bytes = Vec::new();
     let encoder =
         PngEncoder::new_with_quality(&mut bytes, CompressionType::Best, FilterType::Adaptive);
     square.write_with_encoder(encoder).ok()?;
     Some(small(bytes))
+}
+
+/// Whether an icon needs the dark ground to be seen. `None` when it shows nothing on any ground. In doubt it is
+/// kept as it is.
+fn needs_ground(icon: &RgbaImage) -> Option<bool> {
+    // One in so many pixels.
+    let has = |one_in: usize, is: fn(&Rgba<u8>) -> bool| {
+        let count = icon.pixels().filter(|pixel| is(pixel)).count();
+        count * one_in >= icon.pixels().len()
+    };
+    if has(100, |pixel| darkest(pixel, 255) < NEARLY_WHITE) {
+        return Some(false);
+    }
+    // Fewer than that may be a thin line, or only the edge of something. What stands on a white tile of its own
+    // is no edge.
+    let has_line = has(THIN, |pixel| darkest(pixel, 255) < NEARLY_WHITE);
+    let has_own_ground = has(THIN, |pixel| {
+        pixel[3] == 255 && darkest(pixel, 255) < NEARLY_WHITE
+    }) && has(2, |pixel| {
+        pixel[3] == 255 && darkest(pixel, 255) >= NEARLY_WHITE
+    });
+    let shows_on_dark = has(100, |pixel| darkest(pixel, DARK[0]) >= DARK[0] + 40)
+        && has(100, |pixel| darkest(pixel, DARK[0]) < DARK[0] + 40);
+    if shows_on_dark && !has_own_ground {
+        return Some(true);
+    }
+    let is_pale = has(100, |pixel| darkest(pixel, 255) < PALE);
+    (has_line || is_pale).then_some(false)
+}
+
+/// The darkest of the three colors of a pixel on this grey.
+fn darkest(Rgba([colors @ .., alpha]): &Rgba<u8>, ground: u8) -> u8 {
+    colors
+        .map(|color| over(color, *alpha, ground))
+        .into_iter()
+        .min()
+        .unwrap_or(ground)
 }
 
 fn small(bytes: Vec<u8>) -> Small {

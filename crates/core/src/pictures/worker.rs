@@ -733,9 +733,11 @@ struct HostState {
     running: usize,
     /// Whether it did the last time. Until then one request must do, so that a broken server gets no more.
     has_answered: bool,
-    /// The feeds for which it failed. One of them may name what is broken, and others not.
+    /// The feeds for which it is closed since it failed. One of them may name what is broken, and others not.
     failed_for: HashSet<Uuid>,
-    /// For how many feeds since it answered.
+    /// The feeds that count in `failures`. For some of them it may still be asked.
+    counted: HashSet<Uuid>,
+    /// For how many feeds it failed since it answered.
     failures: usize,
     /// Whether it said that it gets too many requests.
     is_closed: bool,
@@ -745,6 +747,15 @@ impl HostState {
     fn is_closed_for(&self, feed: Uuid) -> bool {
         self.is_closed || self.failures >= BROKEN || self.failed_for.contains(&feed)
     }
+}
+
+/// What a request says about its host.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Heard {
+    Answer,
+    /// This file is broken. The same feed may ask for another one.
+    BrokenFile,
+    Broken,
 }
 
 /// Why a host cannot be asked.
@@ -825,15 +836,18 @@ impl Room {
     }
 
     /// Notes how a request for a feed ended.
-    fn heard(&self, host: &Host, feed: Uuid, is_broken: bool) {
+    fn heard(&self, host: &Host, feed: Uuid, heard: Heard) {
         let mut asked = self.asked();
         let state = asked.hosts.entry(host.clone()).or_default();
-        state.has_answered = !is_broken;
-        if is_broken {
-            // Two requests of one feed may fail at a time.
-            state.failures += usize::from(state.failed_for.insert(feed));
-        } else {
+        state.has_answered = heard == Heard::Answer;
+        if heard == Heard::Answer {
             state.failures = 0;
+            return;
+        }
+        // A feed counts once, also when several of its requests fail.
+        state.failures += usize::from(state.counted.insert(feed));
+        if heard == Heard::Broken {
+            state.failed_for.insert(feed);
         }
     }
 
@@ -916,7 +930,33 @@ impl Asker {
                 self.first(pictures.iter(), kept_thumbnail).await
             }
         };
-        made.map_or_else(|| self.misses.end(), Found::Is)
+        if let Some(made) = made {
+            return Found::Is(made);
+        }
+        if self.is_icon
+            && let Err(miss) = self.forget_refused().await
+        {
+            self.misses.add(miss);
+        }
+        self.misses.end()
+    }
+
+    /// The feed loses an icon that would be refused today. One that is good stays, whatever its site answers.
+    async fn forget_refused(&self) -> Result<(), Miss> {
+        let store = &self.tools.store;
+        let old = blocking(|| store.icon_file(self.feed)).map_err(|error| self.fail(error))?;
+        let Some(old) = old else {
+            return Ok(());
+        };
+        let path = self.tools.path(old);
+        // Without the file nothing can be said. `clean` finds out why it is away.
+        let is_refused =
+            off_thread(move || fs::read(path).is_ok_and(|bytes| small::icon(&bytes).is_none()));
+        if is_refused.await.unwrap_or(false) {
+            let refused = HashSet::from([old]);
+            blocking(|| store.forget_files(&refused)).map_err(|error| self.fail(error))?;
+        }
+        Ok(())
     }
 
     async fn icon(&mut self, job: &IconJob) -> Option<Outcome> {
@@ -1054,7 +1094,12 @@ impl Asker {
         let answered = answered.and_then(|answer| answer.final_url.host_str());
         blocking(|| store.end_request(counted, answered, read.load(Ordering::Relaxed)))
             .map_err(|error| self.fail(error))?;
-        let leads_home = matches!(answer, Err(FetchError::BlockedAddress));
+        // An icon has a few more candidates, maybe at the same host. A site that answers with 500 may only have lost
+        // this file. One that has too much to do says 503.
+        let is_only_file =
+            self.is_icon && !is_page && answer.as_ref().is_ok_and(|answer| answer.status == 500);
+        // Only a redirect may lead home, and says nothing about the host.
+        let leads_home = self.is_icon && matches!(answer, Err(FetchError::BlockedAddress));
         let answer = match answer {
             Ok(answer) => {
                 pace.heard(url, &answer, began);
@@ -1077,10 +1122,13 @@ impl Asker {
             })),
             Err(_) => Err(Miss::Nothing),
         };
-        let is_broken = matches!(answer, Err(Miss::Failed | Miss::Unreached(_)));
-        // Only a redirect may lead home, and an icon has a few more candidates, maybe at the same host.
-        if !(leads_home && self.is_icon) {
-            self.room.heard(&host, self.feed, is_broken);
+        let heard = match answer {
+            Err(Miss::Failed) if is_only_file => Heard::BrokenFile,
+            Err(Miss::Failed | Miss::Unreached(_)) => Heard::Broken,
+            _ => Heard::Answer,
+        };
+        if !leads_home {
+            self.room.heard(&host, self.feed, heard);
         }
         drop(place);
         answer

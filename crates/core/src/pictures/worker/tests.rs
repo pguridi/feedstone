@@ -45,6 +45,15 @@ fn logo(number: u32) -> Reply {
     Reply::body(drawing(64, 64, number))
 }
 
+/// All white.
+fn blank() -> Vec<u8> {
+    let picture = RgbImage::from_pixel(64, 64, Rgb([255; 3]));
+    let mut bytes = vec![];
+    let to = &mut Cursor::new(&mut bytes);
+    picture.write_to(to, image::ImageFormat::Png).unwrap();
+    bytes
+}
+
 fn icon_file(number: u32) -> FileKey {
     small::icon(&drawing(64, 64, number)).unwrap().file
 }
@@ -391,6 +400,26 @@ impl App {
         assert!(self.icon(feed).is_some());
         self.web.asked();
         feed
+    }
+
+    /// The feed names this picture as its own.
+    fn offer(&self, feed: Uuid, picture: &str) {
+        let picture = url(&format!("http://{picture}"));
+        self.store
+            .set_offered_picture(feed, Some(&picture))
+            .unwrap();
+    }
+
+    /// The feed has this file as its icon, as an older version stored it.
+    fn had_icon(&self, feed: Uuid, bytes: &[u8]) {
+        let file = hash_of(bytes);
+        fs::create_dir_all(&self.pictures.tools.folder).unwrap();
+        write(&self.pictures.tools.path(file), bytes).unwrap();
+        let jobs = self.store.icon_jobs(self.now()).unwrap();
+        let job = jobs.iter().find(|job| job.feed == feed).unwrap();
+        let address = url("http://old.example/icon.png");
+        let made = Outcome::Made { address, file };
+        self.store.save_icon(job, &made, self.now()).unwrap();
     }
 
     /// An entry on the site of the feed. Later ones are newer.
@@ -1443,8 +1472,13 @@ async fn a_host_that_fails_has_one_place_until_it_answers() {
     let room = Run::new(&app.pictures).unwrap().room;
     let host = Host::of(&url("http://cdn.example/"));
     let [bad, good] = [(); 2].map(|()| Uuid::now_v7());
-    for (is_broken, expected) in [(false, 2), (true, 1), (false, 2)] {
-        room.heard(&host, bad, is_broken);
+    for (heard, expected) in [
+        (Heard::Answer, 2),
+        (Heard::Broken, 1),
+        (Heard::Answer, 2),
+        (Heard::BrokenFile, 1),
+    ] {
+        room.heard(&host, bad, heard);
         let places: Vec<_> = (0..3)
             .map_while(|_| room.place(&host, good, false).ok())
             .collect();
@@ -1547,22 +1581,115 @@ async fn the_extra_tries_are_first_for_those_who_did_not_fail_before() {
     assert!(app.thumbnail(article).is_some());
 }
 
+/// A site with two icons, of which the first gives this. Gives the feed too.
+async fn two_icons(first: Reply) -> (App, Uuid) {
+    let app = App::new().await;
+    let feed = app.follow("news.example");
+    let links = "<link rel=icon href=/a.png sizes=64x64><link rel=icon href=/b.png sizes=32x32>";
+    app.web.put("news.example/", Reply::page(links));
+    app.web.put("news.example/a.png", first);
+    app.web.put("news.example/b.png", logo(1));
+    app.work().await;
+    (app, feed)
+}
+
 /// The site itself is there, and only this link is broken.
 #[tokio::test]
 async fn an_icon_that_leads_home_does_not_keep_the_next_one_away() {
     for home in ["http://private.example/", "http://192.168.1.1/"] {
-        let app = App::new().await;
-        let feed = app.follow("news.example");
-        let links =
-            "<link rel=icon href=/a.png sizes=64x64><link rel=icon href=/b.png sizes=32x32>";
-        app.web.put("news.example/", Reply::page(links));
-        app.web.put("news.example/a.png", Reply::to(home));
-        app.web.put("news.example/b.png", logo(1));
-        app.work().await;
+        let (app, feed) = two_icons(Reply::to(home)).await;
         assert_eq!(
             app.web.asked()[1..],
             ["news.example/a.png", "news.example/b.png"]
         );
+        assert_eq!(app.icon(feed), Some(icon_file(1)));
+    }
+}
+
+/// The site answers, and only this file is broken. Other failures may mean that it has too much to do.
+#[tokio::test]
+async fn a_broken_icon_does_not_keep_the_next_one_away() {
+    for status in [500, 502, 503, 504, 429] {
+        let (app, feed) = two_icons(Reply::status(status)).await;
+        let icon = (status == 500).then(|| icon_file(1));
+        assert_eq!(app.icon(feed), icon, "{status}");
+    }
+}
+
+#[tokio::test]
+async fn a_home_page_that_breaks_closes_its_host_for_the_feed() {
+    let app = App::new().await;
+    let feed = app.follow("news.example");
+    app.web.put("news.example/", Reply::status(500));
+    app.offer(feed, "news.example/cover.png");
+    app.work().await;
+    assert_eq!(app.web.asked(), ["news.example/"]);
+}
+
+/// As podcasts do.
+#[tokio::test]
+async fn a_shared_host_whose_icons_are_broken_is_asked_by_three_of_forty_feeds() {
+    let app = App::new().await;
+    for n in 0..40 {
+        let feed = app.follow(&format!("site{n}.example"));
+        let picture = format!("cdn.example/{n}.png");
+        app.web.put(&picture, Reply::status(500));
+        app.offer(feed, &picture);
+    }
+    app.work().await;
+    assert_eq!(app.web.count("cdn.example/"), 3);
+}
+
+/// Stored before such an icon was refused.
+#[tokio::test]
+async fn an_old_icon_that_shows_nothing_goes_when_there_is_no_other() {
+    for status in [404, 500] {
+        let app = App::new().await;
+        let feed = app.follow("news.example");
+        app.had_icon(feed, &blank());
+        app.web.put("news.example/", Reply::status(status));
+        app.wait(DAY * 30);
+        app.work().await;
+        assert_eq!(app.icon(feed), None, "{status}");
+        // It waits as after any other failure.
+        assert!(!app.is_due(feed, DAY / 2));
+        assert!(app.is_due(feed, DAY));
+    }
+}
+
+/// The feed named the logo of Medium, which does not count any more, and nobody else may be asked.
+#[tokio::test]
+async fn an_old_icon_goes_when_the_feed_names_none_and_no_page_may_be_asked() {
+    let app = App::new().await;
+    let feed = app.follow("medium.com");
+    app.offer(feed, "cdn.example/logo.png");
+    app.web.put("cdn.example/logo.png", logo(1));
+    app.work().await;
+    assert_eq!(app.icon(feed), Some(icon_file(1)));
+    app.store.set_offered_picture(feed, None).unwrap();
+    app.wait(DAY * 30);
+    app.work().await;
+    assert_eq!(app.icon(feed), None);
+}
+
+/// The picture of the feed is only away.
+#[tokio::test]
+async fn a_picture_that_cannot_be_had_keeps_the_old_icon() {
+    let gone = [
+        Reply::status(404),
+        Reply::status(500),
+        Reply::page("Please log in"),
+        Reply::body("").how(How::HangUp),
+    ];
+    for reply in gone {
+        let app = App::new().await;
+        let feed = app.follow("medium.com");
+        app.offer(feed, "cdn.example/logo.png");
+        app.web.put("cdn.example/logo.png", logo(1));
+        app.work().await;
+        app.web.put("cdn.example/logo.png", reply);
+        app.wait(DAY * 30);
+        app.work().await;
         assert_eq!(app.icon(feed), Some(icon_file(1)));
     }
 }

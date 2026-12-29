@@ -16,8 +16,8 @@ const MAX_LINKED: usize = 2;
 const USUAL: [&str; 2] = ["/apple-touch-icon.png", "/favicon.ico"];
 
 /// What to try on a site, the best first, at most 4: the icons that the page links, then the usual
-/// addresses. The best is the smallest of those that are large enough, or else the largest. `url` is
-/// the page's address.
+/// addresses. The best is the smallest of those that are large enough, or else the largest. Of two with the
+/// same size it is the one that browsers show. `url` is the page's address.
 pub(crate) fn icon_links(html: &str, url: &Url) -> Vec<Url> {
     let mut icons = Vec::new();
     if let Ok(doc) = parse_page(html) {
@@ -26,11 +26,11 @@ pub(crate) fn icon_links(html: &str, url: &Url) -> Vec<Url> {
         let mut linked: Vec<_> = links
             .nodes()
             .iter()
-            .filter_map(|link| Some((side(link)?, link)))
+            .filter_map(|link| Some((size(link)?, link)))
             .collect();
-        linked.sort_by_key(|(side, _)| match *side {
-            large @ LARGE.. => (false, large),
-            small => (true, u32::MAX - small),
+        linked.sort_by_key(|((side, is_touch), _)| match *side {
+            large @ LARGE.. => (false, large, *is_touch),
+            small => (true, u32::MAX - small, *is_touch),
         });
         let addresses = linked
             .iter()
@@ -52,9 +52,9 @@ pub(crate) fn icon_links(html: &str, url: &Url) -> Vec<Url> {
     icons
 }
 
-/// The shorter side that a link to an icon declares, 0 if it does not say. `None` for other links, and
-/// for SVG, which is never read.
-fn side(link: &NodeRef) -> Option<u32> {
+/// The shorter side that a link to an icon declares, 0 if it does not say, and whether it is for telephones.
+/// `None` for other links, and for SVG, which is never read.
+fn size(link: &NodeRef) -> Option<(u32, bool)> {
     let rel = link.attr_or("rel", "").to_ascii_lowercase();
     let has = |name: &str| rel.split_ascii_whitespace().any(|word| word == name);
     let is_touch = has("apple-touch-icon") || has("apple-touch-icon-precomposed");
@@ -70,7 +70,8 @@ fn side(link: &NodeRef) -> Option<u32> {
             Some(width.parse::<u32>().ok()?.min(height.parse().ok()?))
         })
         .max();
-    Some(declared.unwrap_or(if is_touch { TOUCH } else { 0 }))
+    let side = declared.unwrap_or(if is_touch { TOUCH } else { 0 });
+    Some((side, is_touch))
 }
 
 /// The picture that a page names for links to it. The page may end after its head.
@@ -152,6 +153,18 @@ mod tests {
         let head = "<link rel=apple-touch-icon sizes=57x57 href=/57.png>
             <link rel=icon sizes=192x192 href=/192.png>";
         assert_eq!(linked(head)[0], "https://a.example/192.png");
+    }
+
+    /// Some sites keep the example of a program for telephones, which nobody sees in a browser.
+    #[test]
+    fn of_two_with_the_same_size_the_one_for_browsers_comes_first() {
+        let head = "<link rel=apple-touch-icon sizes=192x192 href=/touch.png>
+            <link rel=icon sizes=192x192 href=/browser.png>";
+        let expected = [
+            "https://a.example/browser.png",
+            "https://a.example/touch.png",
+        ];
+        assert_eq!(linked(head), expected);
     }
 
     #[test]
