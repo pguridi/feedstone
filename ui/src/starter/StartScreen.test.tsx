@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
 import type { Api, Card, FeedInfo } from "../api";
@@ -109,6 +109,17 @@ test("the first feed takes no focus from who went elsewhere", async () => {
   await user.click(goSaved());
   added.resolve(await createSampleApi([]).addFeed("https://new.example"));
   await announce(api);
+  expect(goSaved()).toHaveFocus();
+});
+
+test("the first feed takes no focus from an element that has it", async () => {
+  const base = await withoutFeeds();
+  const asked = later<void>();
+  const { user } = await showStart({ ...base, home: async () => home(), addFeed: (link) => asked.promise.then(() => base.addFeed(link)) });
+  await user.type(field(), "new.example{Enter}");
+  act(() => goSaved().focus());
+  await act(async () => asked.resolve());
+  await waitFor(() => expect(topics()).toBeNull());
   expect(goSaved()).toHaveFocus();
 });
 

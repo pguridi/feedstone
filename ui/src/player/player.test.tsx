@@ -364,6 +364,30 @@ describe("the position", () => {
     expect(noted(api).at(-1)).toEqual(["one", 0]);
   });
 
+  test("is told in order: a save waits for the note before it, and a note for the save", async () => {
+    const answers: ReturnType<typeof later<void>>[] = [];
+    const told: string[] = [];
+    const slowly = (name: string) => (_id: string, second: number) => {
+      told.push(`${name} ${second}`);
+      answers.push(later<void>());
+      return answers.at(-1)!.promise;
+    };
+    const { user } = await show({ notePosition: slowly("note"), savePosition: slowly("save") });
+    await listen(user);
+    await media.goesTo(1);
+    await user.click(inBar("Pause"));
+    await user.click(inBar("Play"));
+    await media.goesTo(2);
+    await media.goesTo(3);
+    expect(told).toEqual(["note 1"]);
+    // One that fails keeps nobody waiting.
+    await act(async () => answers[0]!.reject("storage"));
+    expect(told).toEqual(["note 1", "save 1"]);
+    await act(async () => answers[1]!.resolve());
+    // Of the notes that waited only the newest counts.
+    expect(told).toEqual(["note 1", "save 1", "note 3"]);
+  });
+
   test("is not noted where the player did not get back to the place where the user stopped", async () => {
     const base = createSampleApi([one]);
     await base.savePosition("one", 754);

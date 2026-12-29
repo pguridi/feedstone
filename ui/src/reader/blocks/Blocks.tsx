@@ -160,5 +160,5 @@ export function OpenOriginal() {
   const { t } = useTranslation();
   const { hasOriginal, openOriginal } = useArticle();
   if (!hasOriginal) return null;
-  return <Button variant="outline" size="sm" onClick={openOriginal}>{t("reader.openOriginal")}</Button>;
+  return <Button variant="outline" size="sm" wraps onClick={openOriginal}>{t("reader.openOriginal")}</Button>;
 }

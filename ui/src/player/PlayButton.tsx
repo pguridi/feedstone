@@ -21,6 +21,7 @@ export function PlayButton({ player, track, position = 0 }: { player: Player; tr
     <Button
       variant="outline"
       size="sm"
+      wraps
       aria-label={sound ? t("player.which", { label, sound }) : undefined}
       onClick={() => (isPlaying ? player.pause() : player.play(track, from))}
     >

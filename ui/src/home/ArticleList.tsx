@@ -76,7 +76,7 @@ export function ArticleList(props: Pick<LayoutProps, "list" | "selection" | "com
       )}
       {list.status === "failed" && (
         <Message isAlert text={t(search ? "search.failed" : "home.error")}>
-          <Button size="sm" onClick={() => void list.retry()}>{t("home.try_again")}</Button>
+          <Button size="sm" wraps onClick={() => void list.retry()}>{t("home.try_again")}</Button>
         </Message>
       )}
       {list.empty && <EmptyList list={list} reason={list.empty} commands={commands} />}
@@ -105,7 +105,7 @@ function EmptyList({ list, reason, commands }: {
     const text = reason === "folder_failing" ? "home.folder_failing" : `feeds.failing_errors.${toErrorCode(list.failure)}` as const;
     return (
       <Message title={list.name} text={t(text)}>
-        <Button size="sm" onClick={commands.feeds.run}>{t("home.see_feeds")}</Button>
+        <Button size="sm" wraps onClick={commands.feeds.run}>{t("home.see_feeds")}</Button>
       </Message>
     );
   }
@@ -116,10 +116,10 @@ function EmptyList({ list, reason, commands }: {
   return (
     <Message title={t(`home.empty.${reason}.title`)} text={t(`home.empty.${reason}.text`, { key: shortcutLabel(commands.save.keys[0]!) })}>
       {reason === "feeds_failing" && (
-        <Button size="sm" onClick={commands.feeds.run}>{t("home.see_feeds")}</Button>
+        <Button size="sm" wraps onClick={commands.feeds.run}>{t("home.see_feeds")}</Button>
       )}
       {(reason === "offline" || reason === "feeds_failing" || reason === "no_articles") && (
-        <Button size="sm" variant="outline" disabled={!commands.refresh.enabled} onClick={commands.refresh.run}>
+        <Button size="sm" wraps variant="outline" disabled={!commands.refresh.enabled} onClick={commands.refresh.run}>
           {t("commands.names.refresh")}
         </Button>
       )}
@@ -253,14 +253,14 @@ function Rows({ list, selection, commands, compact = false }: Parameters<typeof 
                       <div className="flex flex-col items-start gap-2 px-3 py-2 text-muted-foreground">
                         <p className="max-w-[60ch] text-pretty">{t(`home.${list.priorityNote}`)}</p>
                         {list.priorityNote === "no_important_feeds" && (
-                          <Button size="sm" variant="outline" className="text-foreground" onClick={commands.feeds.run}>
+                          <Button size="sm" wraps variant="outline" className="text-foreground" onClick={commands.feeds.run}>
                             {t("home.choose_feeds")}
                           </Button>
                         )}
                       </div>
                     )}
                     {kind === "show_more" && (
-                      <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={commands.show_more.run}>
+                      <Button size="sm" wraps variant="ghost" className="text-muted-foreground" onClick={commands.show_more.run}>
                         {t("home.show_more")}
                       </Button>
                     )}

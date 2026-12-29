@@ -12,7 +12,7 @@ use std::{
         mpsc::{self, Receiver},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use common::{
@@ -142,6 +142,22 @@ fn a_place_that_was_saved_counts_more_than_an_older_note() {
     store.set_position(article, 9).unwrap();
     on_event(&running.app, RunEvent::Exit);
     assert_eq!(store.position(article).unwrap(), 9);
+}
+
+/// Another program can keep the database for long. Nobody waits for that at the end.
+#[test]
+fn the_app_ends_soon_also_when_the_place_cannot_be_written() {
+    let (setup, running, article) = listening();
+    running.hears("note_position", article, 758.0);
+    let other = rusqlite::Connection::open(setup.folder.0.join("feedstone.db")).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let start = Instant::now();
+    on_event(&running.app, RunEvent::Exit);
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "it waits for about 1"
+    );
+    other.execute_batch("COMMIT").unwrap();
 }
 
 /// Home picks its articles when it is loaded, and the UI loads it when it hears of a change.

@@ -37,7 +37,7 @@ export function ReadingSettings({ reading, onChange, failed }: Props) {
           collisionPadding={12}
           aria-label={t("reader.settings.title")}
           style={surface.style}
-          className={cn(surface.className, "z-50 grid max-h-(--radix-popover-content-available-height) w-72 gap-4 overflow-y-auto rounded-xl border bg-popover p-4 text-[13px] text-popover-foreground shadow-lg outline-none data-[state=open]:animate-in data-[state=open]:fade-in-0")}
+          className={cn(surface.className, "z-50 grid max-h-(--radix-popover-content-available-height) w-72 max-w-(--radix-popover-content-available-width) gap-4 overflow-y-auto rounded-xl border bg-popover p-4 text-[0.8125rem] text-popover-foreground shadow-lg outline-none data-[state=open]:animate-in data-[state=open]:fade-in-0")}
         >
           {sliders.map(({ key, unit, ...range }) => {
             const value = number.format(reading[key]);

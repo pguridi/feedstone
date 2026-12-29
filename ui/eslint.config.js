@@ -17,7 +17,7 @@ export default defineConfig(
   },
   {
     // An article has a size of its own.
-    files: ["src/reader/**"],
+    files: ["src/reader/{Article,Comment,Comparison}.tsx"],
     rules: { "feedstone/letters-in-rem": "off" },
   },
 );

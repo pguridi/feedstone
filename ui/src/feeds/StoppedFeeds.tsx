@@ -35,8 +35,8 @@ function Action({ isOff = false, isBusy = false, onPress, className = "", childr
 } & Omit<ComponentProps<typeof Button>, "onClick">) {
   return (
     <Button
-      size="sm" variant="outline" aria-disabled={isOff}
-      className={`h-auto min-h-7 max-w-full py-0.5 text-[0.8125rem] whitespace-normal shadow-none aria-disabled:opacity-50 ${className}`}
+      wraps size="sm" variant="outline" aria-disabled={isOff}
+      className={`min-h-7 py-0.5 text-[0.8125rem] shadow-none aria-disabled:opacity-50 ${className}`}
       onKeyDown={ignoreHeldKey} onClick={(event) => event.detail < 2 && !isOff && onPress()} {...props}
     >
       {isBusy && <Loader2Icon aria-hidden className="size-3.5 animate-spin" />}

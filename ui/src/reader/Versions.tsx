@@ -105,7 +105,7 @@ function VersionMenu({ history }: { history: ArticleHistory }) {
           {all?.map((version) => {
             const notes = notesOn(version);
             return (
-              <DropdownMenuRadioItem key={version.id} value={version.id ?? ""} onSelect={() => (chosen.current = version)} className="text-[13px]">
+              <DropdownMenuRadioItem key={version.id} value={version.id ?? ""} onSelect={() => (chosen.current = version)} className="text-[0.8125rem]">
                 <span>
                   <span className="block">{momentOf(version.seenAt)}</span>
                   {notes && <span className="block text-xs text-muted-foreground">{notes}</span>}
@@ -136,24 +136,24 @@ export function VersionBar({ view, waits, titleId, onCompare, onStep, onClose }:
   const changes = isOld ? null : view.changes;
   const back = !isOld ? "versions.close" : waits ? "versions.back_to_shown" : "versions.back";
   return (
-    <div className="-mx-3 mt-1 -mb-2 flex w-[calc(100%+1.5rem)] flex-wrap items-center gap-x-3 gap-y-1 border-y bg-muted py-1.5 ps-5 pe-3 text-[13px]">
+    <div className="-mx-3 mt-1 -mb-2 flex w-[calc(100%+1.5rem)] flex-wrap items-center gap-x-3 gap-y-1 border-y bg-muted py-1.5 ps-5 pe-3 text-[0.8125rem]">
       <p id={titleId}>
         {isOld
           ? t("versions.old", { date: momentOf(view.seenAt) })
           : t("versions.comparing", { from: momentOf(view.from), to: momentOf(view.to) })}
       </p>
       {changes?.hasChangedWords && (
-        <p aria-hidden className="flex gap-2">
+        <p aria-hidden className="flex flex-wrap gap-x-2">
           <del className={pieceLooks.removed}>{t("versions.removed")}</del>
           <ins className={pieceLooks.added}>{t("versions.added")}</ins>
         </p>
       )}
       <div className="ms-auto flex flex-wrap items-center gap-1">
         {isOld && !waits && (
-          <Button variant="ghost" size="sm" className="font-normal" onClick={() => onCompare(view.article.version!)}>{t("versions.compare")}</Button>
+          <Button variant="ghost" size="sm" wraps className="font-normal" onClick={() => onCompare(view.article.version!)}>{t("versions.compare")}</Button>
         )}
         {!isOld && !!changes?.count && <Steps at={view.at} count={changes.count} onStep={onStep} />}
-        <Button variant="outline" size="sm" className="font-normal" onClick={onClose}>{t(back)}</Button>
+        <Button variant="outline" size="sm" wraps className="font-normal" onClick={onClose}>{t(back)}</Button>
       </div>
     </div>
   );

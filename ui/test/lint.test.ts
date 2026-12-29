@@ -95,17 +95,26 @@ test.each([
   ["the height of a line", '<p className="leading-[18px]" />'],
   ["a style", '<p style={{ fontSize: "13px" }} />'],
   ["a number in a style", "<p style={{ fontSize: 13 }} />"],
+  ["the height of a line beside a size", '<p className="text-sm/[18px]" />'],
+  ["all of a font in a class", '<p className="[font:13px_sans-serif]" />'],
+  ["all of a font in a style", '<p style={{ font: "13px serif" }} />'],
+  ["one of two sizes", '<p style={{ fontSize: open ? 13 : "1rem" }} />'],
+  ["a size instead of none", "<p style={{ fontSize: open && 13 }} />"],
+  ["a template", "<p style={{ fontSize: `${names.length}px` }} />"],
 ])("letters with a fixed size fail the lint: %s", async (_name, jsx) => {
   expect(await lintJsx(jsx)).toEqual([LETTERS]);
 });
 
 test("letters that grow, and other sizes, pass", async () => {
   expect(await lintJsx('<p className="text-[0.8125rem] text-[1.2em] text-sm leading-[1.5] w-[340px] max-[1000px]:text-xs" />')).toEqual([]);
-  expect(await lintJsx('<p style={{ fontSize: "1em", width: 13 }} />')).toEqual([]);
+  expect(await lintJsx('<p style={{ fontSize: "1em", width: 13, lineHeight: 1.5 }} />')).toEqual([]);
+  expect(await lintJsx('<p className="text-sm/[1.5]" style={{ fontSize: `${names.length}rem`, font: "1rem serif" }} />')).toEqual([]);
 });
 
-test("the reader has a size of its own", async () => {
-  expect(await lint('export const look = "text-[13px]";\n', "src/reader/x.ts")).toEqual([]);
+test("an article has a size of its own, but not the controls of the reader", async () => {
+  const look = 'export const look = "text-[13px]";\n';
+  expect(await lint(look, "src/reader/Article.tsx")).toEqual([]);
+  for (const file of ["Versions", "ReadingSettings", "Reader"]) expect(await lint(look, `src/reader/${file}.tsx`)).toEqual([LETTERS]);
 });
 
 test("no style sheet gives letters a fixed size", () => {

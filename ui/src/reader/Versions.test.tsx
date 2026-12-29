@@ -498,11 +498,19 @@ test("a focused link stays clear of the toolbar, however many rows it has", asyn
     constructor(notify: () => void) { measure = notify; }
     observe() {} unobserve() {} disconnect() {}
   });
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(480);
   showReader(shown, fakes());
   await screen.findByRole("article");
+  const toolbar = surface().firstElementChild as HTMLElement;
   for (const height of [49, 159]) {
     vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(height);
     measure();
     expect(parseInt(surface().style.scrollPaddingTop)).toBeGreaterThan(height);
+    expect(toolbar.style.position).toBe("");
   }
+  // It would take more than a third of the pane, so it scrolls away with the text, and covers no link.
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(161);
+  measure();
+  expect(toolbar.style.position).toBe("relative");
+  expect(parseInt(surface().style.scrollPaddingTop)).toBeLessThan(49);
 });

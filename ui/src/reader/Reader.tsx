@@ -49,8 +49,10 @@ export function Reader({ articleId, actions, onBack, onOtherText }: ComponentPro
   const [failedIn, setFailedIn] = useState<string>();
   const surface = useRef<HTMLElement>(null);
   const toolbar = useRef<HTMLDivElement>(null);
-  /** Where the toolbar ends and the text begins. */
-  const edge = useCallback(() => toolbar.current!.getBoundingClientRect().bottom, []);
+  /** Where the toolbar ends and the text begins. A tall one can be out of view. */
+  const edge = useCallback(
+    () => Math.max(surface.current!.getBoundingClientRect().top, toolbar.current!.getBoundingClientRect().bottom), [],
+  );
   const titleId = useId();
 
   useEffect(() => {
@@ -102,12 +104,17 @@ export function Reader({ articleId, actions, onBack, onOtherText }: ComponentPro
   const versionId = `${titleId}-version`;
 
   // A focused link stays clear of the toolbar, which has more rows in a narrow window and with a version open.
+  // One that would take more than a third of the pane scrolls away with the text.
   useLayoutEffect(() => {
     const [scroller, bar] = [surface.current!, toolbar.current!];
     const observer = new ResizeObserver(() => {
-      scroller.style.scrollPaddingTop = `${bar.offsetHeight + 8}px`;
+      const height = bar.offsetHeight;
+      const isTall = height > scroller.clientHeight / 3;
+      bar.style.position = isTall ? "relative" : "";
+      scroller.style.scrollPaddingTop = `${(isTall ? 0 : height) + 8}px`;
     });
     observer.observe(bar);
+    observer.observe(scroller);
     return () => observer.disconnect();
   }, []);
 
@@ -186,7 +193,7 @@ export function Reader({ articleId, actions, onBack, onOtherText }: ComponentPro
         className={cn(colours.className, "group/reader relative flex h-full min-w-0 flex-col scroll-pb-12 overflow-y-auto bg-background [overflow-anchor:none] text-foreground outline-none")}
       >
         {/* Its line shows that the article has the focus: a frame around everything would be loud. */}
-        <div ref={toolbar} className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center gap-1 border-b border-transparent bg-background px-3 py-2 group-focus-visible/reader:border-ring/60">
+        <div ref={toolbar} className="@container sticky top-0 z-10 flex shrink-0 flex-wrap items-center gap-1 border-b border-transparent bg-background px-3 py-2 group-focus-visible/reader:border-ring/60">
           {onBack && (
             <Button variant="ghost" size="sm" onClick={onBack}>
               <ArrowLeftIcon aria-hidden className="rtl:rotate-180" />
@@ -244,9 +251,9 @@ function Failure({ code, onRetry, onOpenOriginal }: { code: ErrorCode; onRetry: 
     <div className="m-auto grid max-w-sm justify-items-center gap-4 p-8 text-center">
       <p role="alert">{t(reasonKey(code))}</p>
       <div className="flex flex-wrap justify-center gap-2">
-        <Button variant="outline" size="sm" onClick={onRetry}>{t("reader.retry")}</Button>
+        <Button variant="outline" size="sm" wraps onClick={onRetry}>{t("reader.retry")}</Button>
         {onOpenOriginal && (
-          <Button variant="outline" size="sm" onClick={onOpenOriginal}>{t("reader.openOriginal")}</Button>
+          <Button variant="outline" size="sm" wraps onClick={onOpenOriginal}>{t("reader.openOriginal")}</Button>
         )}
       </div>
     </div>

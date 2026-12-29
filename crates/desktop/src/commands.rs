@@ -449,8 +449,11 @@ pub fn save_position<R: Runtime>(
     article_id: String,
     seconds: f64,
 ) -> Answer<()> {
-    let place = (parse_id(&article_id)?, seconds as u32);
-    Ok(noted.save(&backend(&app)?.store, place)?)
+    let (article, seconds) = (parse_id(&article_id)?, seconds as u32);
+    let backend = backend(&app)?;
+    Ok(noted.save((article, seconds), || {
+        backend.store.set_position(article, seconds)
+    })?)
 }
 
 /// The same, but written only when the app ends. The player tells it each second.
