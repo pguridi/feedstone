@@ -116,6 +116,8 @@ pub enum Came {
     /// It was longer than allowed.
     Cut,
     Refused,
+    /// The same as [`Fault::RefusedByPolicy`].
+    RefusedByPolicy,
     /// An error, or nothing that can be read. The work may have been done and paid.
     Unknown,
 }
@@ -127,6 +129,9 @@ pub enum Fault {
     Cut,
     /// The AI, or a filter around it, refused this text.
     Refused,
+    /// The provider refused this text by a rule of its own. Mostly the text is the reason, but the same code
+    /// can mean that the account may no longer ask: then every text gets it.
+    RefusedByPolicy,
     /// The work may have been done and paid.
     Unknown,
     KeyRefused,
@@ -142,8 +147,11 @@ pub enum Fault {
     /// The model does not know a field that it could do without, and did nothing. Once more with
     /// [`Model::bare`].
     FieldRefused,
-    /// This one request is too long or too dear. Others are not.
+    /// This one request is too long. Others are not.
     TooLarge,
+    /// This request could cost more than the account may have open at once. A smaller one can pass, but with
+    /// nearly no money left every one gets this, so it says nothing final about the text.
+    TooDear,
     /// Something else about this one request.
     Other,
 }
@@ -300,6 +308,15 @@ fn maybe_tokens(value: &Value, path: &str) -> Option<u64> {
         None | Some(Value::Null) => Some(0),
         Some(_) => tokens(value, path),
     }
+}
+
+/// What was written to the cache. Where that costs more than reading it plainly, an answer has to say it.
+fn written(value: &Value, path: &str, prices: Option<&Prices>) -> Option<u64> {
+    let is_missing = value.pointer(path).is_none_or(Value::is_null);
+    if is_missing && prices.is_some_and(|prices| prices.written > prices.input) {
+        return None;
+    }
+    maybe_tokens(value, path)
 }
 
 /// A length from a list, in tokens.

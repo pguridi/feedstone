@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use super::{
     Ask, Came, Fault, Model, Thinking, checked, complete, has, length, listed, maybe_tokens,
-    quoted, rules_of, text_at, tokens,
+    quoted, rules_of, text_at, tokens, written,
 };
 use crate::ai::Use;
 use crate::ai::prices::{self, Prices};
@@ -36,8 +36,8 @@ pub(super) fn used(body: &Value, prices: Option<&Prices>) -> Option<Use> {
     let is_usual = ["service_tier", "speed"]
         .iter()
         .all(|field| !has(&body["usage"], field) || body["usage"][field] == "standard");
-    let for_an_hour = maybe_tokens(body, "/usage/cache_creation/ephemeral_1h_input_tokens");
-    if prices.is_some() && !(is_usual && for_an_hour == Some(0)) {
+    let for_an_hour = maybe_tokens(body, "/usage/cache_creation/ephemeral_1h_input_tokens")?;
+    if prices.is_some() && !(is_usual && for_an_hour == 0) {
         return None;
     }
     let is_global = text_at(body, "/usage/inference_geo") == Some("global");
@@ -46,7 +46,11 @@ pub(super) fn used(body: &Value, prices: Option<&Prices>) -> Option<Use> {
         false => highest(prices),
     });
     let cached = maybe_tokens(body, "/usage/cache_read_input_tokens")?;
-    let written = maybe_tokens(body, "/usage/cache_creation_input_tokens")?;
+    let written = written(body, "/usage/cache_creation_input_tokens", prices.as_ref())?;
+    let for_minutes = maybe_tokens(body, "/usage/cache_creation/ephemeral_5m_input_tokens")?;
+    if has(&body["usage"], "cache_creation") && for_minutes + for_an_hour != written {
+        return None;
+    }
     let used = Use {
         // Here it is only what the cache has nothing to do with.
         input: tokens(body, "/usage/input_tokens")? + cached + written,

@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use super::{
     Ask, Came, Fault, Format, Model, Thinking, checked, complete, has, length, listed,
-    maybe_tokens, named_schema, quoted, rules_of, text_at, tokens,
+    maybe_tokens, named_schema, quoted, rules_of, text_at, tokens, written,
 };
 use crate::ai::Use;
 use crate::ai::prices::{MOST_INPUT, Prices, billionths, dollars};
@@ -53,16 +53,21 @@ pub(super) fn used(body: &Value, prices: Option<&Prices>, format: Format) -> Opt
     };
     // With a key of the user at the provider behind it, this is only the fee of OpenRouter.
     let is_whole = body.pointer("/usage/is_byok") != Some(&Value::Bool(true));
+    let cost = cost.filter(|cost| *cost > 0 && is_whole);
+    let prices = match cost {
+        Some(_) => None,
+        None => prices.map(|prices| format.highest(prices)),
+    };
+    let written_at = "/usage/prompt_tokens_details/cache_write_tokens";
     let used = Use {
         input: tokens(body, "/usage/prompt_tokens")?,
         cached: maybe_tokens(body, "/usage/prompt_tokens_details/cached_tokens")?,
-        written: maybe_tokens(body, "/usage/prompt_tokens_details/cache_write_tokens")?,
+        written: written(body, written_at, prices.as_ref())?,
         output: tokens(body, "/usage/completion_tokens")?,
-        cost: cost.filter(|cost| *cost > 0 && is_whole),
+        cost,
     };
     let thinking = maybe_tokens(body, "/usage/completion_tokens_details/reasoning_tokens")?;
     let total = maybe_tokens(body, "/usage/total_tokens")?;
-    let prices = prices.map(|prices| format.highest(prices));
     checked(used, thinking, total, prices.as_ref())
 }
 
@@ -112,7 +117,10 @@ pub(super) fn model(entry: &Value) -> Option<Model> {
     let prices = highest_prices(&entry["pricing"]);
     let parameters = entry["supported_parameters"].as_array()?;
     let takes = |name: &&str| parameters.iter().any(|one| one == name);
-    if !takes(&"structured_outputs") {
+    // Some take only batches. A list that does not say it is no reason.
+    let ways = entry["endpoints"].as_array();
+    let can_chat = ways.is_none_or(|ways| ways.iter().any(|way| way == "/api/v1/chat/completions"));
+    if !can_chat || !takes(&"structured_outputs") {
         return None;
     }
     // More providers know the older name. With neither, an answer would have no limit.
@@ -195,9 +203,8 @@ fn highest_prices(pricing: &Value) -> Option<Prices> {
 /// Only for OpenRouter: an own server has no codes that we know.
 pub(super) fn fault(status: u16, body: &Value) -> Option<Fault> {
     let until = text_at(body, "/error/metadata/resets_at").and_then(|time| time.parse().ok());
-    // It costs more than the account may have open at once, even alone.
     if text_at(body, "/error/metadata/reason") == Some("weight_exceeds_budget") {
-        return Some(Fault::TooLarge);
+        return Some(Fault::TooDear);
     }
     match text_at(body, "/error/metadata/limit_source") {
         Some("openrouter_in_flight_budget") => Some(Fault::Busy),

@@ -264,6 +264,10 @@
     {
      "id": "openrouter/auto",
      "name": "Auto",
+     "endpoints": [
+      "/api/v1/chat/completions",
+      "/api/v1/responses"
+     ],
      "pricing": {
       "prompt": "-1",
       "completion": "-1"
@@ -293,6 +297,21 @@
      },
      "supported_parameters": [
       "structured_outputs"
+     ]
+    },
+    {
+     "id": "openai/gpt-6-luna:batch",
+     "name": "Batch",
+     "pricing": {
+      "prompt": "0.00000005",
+      "completion": "0.00000025"
+     },
+     "supported_parameters": [
+      "max_tokens",
+      "structured_outputs"
+     ],
+     "endpoints": [
+      "/api/v1/batches"
      ]
     },
     {

@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use super::{
     Ask, Came, Fault, Model, Thinking, checked, complete, has, listed, maybe_tokens, named_schema,
-    quoted, rules_of, text_at, tokens,
+    quoted, rules_of, text_at, tokens, written,
 };
 use crate::ai::Use;
 use crate::ai::prices::{self, Prices};
@@ -78,7 +78,11 @@ pub(super) fn used(body: &Value, prices: Option<&Prices>) -> Option<Use> {
     let used = Use {
         input: tokens(body, "/usage/input_tokens")?,
         cached: maybe_tokens(body, "/usage/input_tokens_details/cached_tokens")?,
-        written: maybe_tokens(body, "/usage/input_tokens_details/cache_write_tokens")?,
+        written: written(
+            body,
+            "/usage/input_tokens_details/cache_write_tokens",
+            prices,
+        )?,
         output: tokens(body, "/usage/output_tokens")?,
         cost: None,
     };
@@ -87,15 +91,16 @@ pub(super) fn used(body: &Value, prices: Option<&Prices>) -> Option<Use> {
     checked(used, thinking, total, prices)
 }
 
-/// Whether OpenAI refused the text itself, by one of its rules. The connection has nothing to do with it.
+/// Whether OpenAI refused by one of its rules.
 fn is_policy(code: &str) -> bool {
     code.ends_with("_policy") || code.ends_with("_policy_violation")
 }
 
 pub(super) fn came(body: &Value) -> Came {
-    if text_at(body, "/error/code").is_some_and(|code| is_policy(code) || code == "invalid_prompt")
-    {
-        return Came::Refused;
+    match text_at(body, "/error/code") {
+        Some("invalid_prompt") => return Came::Refused,
+        Some(code) if is_policy(code) => return Came::RefusedByPolicy,
+        _ => {}
     }
     let status = text_at(body, "/status");
     if has(body, "error") || !matches!(status, Some("completed" | "incomplete")) {
@@ -139,14 +144,14 @@ pub(super) fn fault(status: u16, body: &Value) -> Option<Fault> {
     let is_extra =
         field.is_none_or(|field| field.contains("reasoning") || field.contains("prompt_cache"));
     match (status, text_at(body, "/error/code").unwrap_or_default()) {
-        (400..=499, code) if is_policy(code) => Some(Fault::Refused),
+        // The project forbids the usual tier, so every request would end like this.
+        (400, _) if field == Some("service_tier") => Some(Fault::NotAllowed),
+        (400 | 402..=499, code) if is_policy(code) => Some(Fault::RefusedByPolicy),
         (400, "unsupported_parameter" | "unsupported_value") => Some(match is_extra {
             true => Fault::FieldRefused,
             false => Fault::Other,
         }),
         (400, "context_length_exceeded") => Some(Fault::TooLarge),
-        // The project forbids the usual tier, so every request would end like this.
-        (400, _) if field == Some("service_tier") => Some(Fault::NotAllowed),
         (
             429,
             "credit_balance_exhausted"

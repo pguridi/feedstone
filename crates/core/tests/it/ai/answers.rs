@@ -160,16 +160,97 @@ fn numbers_that_contradict_each_other_are_unknown() {
 /// The text was the reason, so a day later it would happen again.
 #[test]
 fn a_refusal_by_a_rule_of_openai_inside_a_success() {
-    for code in [
-        "misalignment_policy_violation",
-        "bio_policy",
-        "cyber_policy",
-        "invalid_prompt",
+    for (code, expected) in [
+        ("misalignment_policy_violation", Came::RefusedByPolicy),
+        ("bio_policy", Came::RefusedByPolicy),
+        ("cyber_policy", Came::RefusedByPolicy),
+        ("invalid_prompt", Came::Refused),
     ] {
         let mut body = body_of(Format::OpenAi, "failed");
         body["error"]["code"] = json!(code);
-        assert_eq!(read(Format::OpenAi, &body).came, Came::Refused, "{code}");
+        assert_eq!(read(Format::OpenAi, &body).came, expected, "{code}");
     }
+}
+
+#[test]
+fn a_refused_key_is_never_a_refusal_of_the_text() {
+    let error = |status| Format::OpenAi.error(status, br#"{"error":{"code":"cyber_policy"}}"#);
+    assert_eq!(error(401), Fault::KeyRefused);
+    for status in [400, 403, 429] {
+        assert_eq!(error(status), Fault::RefusedByPolicy);
+    }
+}
+
+/// Writing costs more, so without the number the cost could be too low.
+#[test]
+fn a_use_that_leaves_out_what_was_written_is_unknown() {
+    for (format, details, field) in [
+        (
+            Format::OpenAi,
+            "/usage/input_tokens_details",
+            "cache_write_tokens",
+        ),
+        (Format::Anthropic, "/usage", "cache_creation_input_tokens"),
+        (
+            Format::OpenRouter,
+            "/usage/prompt_tokens_details",
+            "cache_write_tokens",
+        ),
+    ] {
+        let mut body = body_of(format, "complete");
+        let details = body.pointer_mut(details).unwrap().as_object_mut().unwrap();
+        details.remove(field);
+        details.remove("cache_creation");
+        if format == Format::OpenRouter {
+            // It says itself what it cost.
+            assert_eq!(read(format, &body).used.unwrap().cost, Some(172_500));
+            body["usage"].as_object_mut().unwrap().remove("cost");
+        }
+        assert_eq!(read(format, &body).used, None, "{format:?}");
+        // Without a price only the tokens count, and those are all there.
+        let used = format.answer(body.to_string().as_bytes(), None).used;
+        assert!(used.is_some(), "{format:?}");
+    }
+    let mut body = body_of(Format::OpenAi, "complete");
+    body["usage"]["input_tokens_details"] = Value::Null;
+    assert_eq!(read(Format::OpenAi, &body).used, None);
+}
+
+#[test]
+fn the_parts_of_what_was_written_must_fit_the_sum() {
+    for (parts, sum) in [
+        (json!({"ephemeral_5m_input_tokens": 500}), Value::Null),
+        (json!({"ephemeral_5m_input_tokens": 500}), json!(0)),
+        (json!({"ephemeral_5m_input_tokens": 400}), json!(500)),
+        (json!({"ephemeral_5m_input_tokens": -1}), json!(500)),
+    ] {
+        let mut body = body_of(Format::Anthropic, "complete");
+        body["usage"]["cache_creation"] = parts;
+        body["usage"]["cache_creation_input_tokens"] = sum;
+        let used = Format::Anthropic
+            .answer(body.to_string().as_bytes(), None)
+            .used;
+        assert_eq!(used, None, "{body}");
+    }
+    let mut body = body_of(Format::Anthropic, "complete");
+    body["usage"]["cache_creation"] = Value::Null;
+    assert_eq!(read(Format::Anthropic, &body).used, Some(USE));
+}
+
+/// 89 of 401 models of the list of 2026-12-29 take only batches, for half the price.
+#[test]
+fn a_model_that_cannot_chat_is_not_offered() {
+    let mut body = body_of(Format::OpenRouter, "models");
+    let count = |body: &Value| {
+        let list = Format::OpenRouter.models(body.to_string().as_bytes());
+        list.unwrap().len()
+    };
+    let before = count(&body);
+    body["data"][0]["endpoints"] = json!([]);
+    assert_eq!(count(&body), before - 1);
+    // A list that says nothing about it is no reason.
+    body["data"][0]["endpoints"] = Value::Null;
+    assert_eq!(count(&body), before);
 }
 
 #[test]
@@ -301,12 +382,10 @@ fn a_cache_that_cannot_be_right_is_unknown() {
             *body.pointer_mut(cached).unwrap() = json!(3_501);
             assert_eq!(read(format, &body).used, None, "more than all of the input");
         }
-        // Without a word about the cache, everything has the full price.
+        // Without a word about what came from the cache, it has the full price.
         let mut body = body_of(format, "complete");
         *body.pointer_mut(cached).unwrap() = Value::Null;
-        *body.pointer_mut(written).unwrap() = Value::Null;
-        let used = read(format, &body).used.unwrap();
-        assert_eq!((used.cached, used.written), (0, 0));
+        assert_eq!(read(format, &body).used.unwrap().cached, 0);
     }
 }
 
@@ -495,16 +574,12 @@ fn meaning(name: &str) -> Fault {
         | "subscription_sharing_invalid_user"
         | "chatpass_v2_scope_not_authorized"
         | "chatpass_v2_invalid_authorization_context" => Fault::NotAllowed,
-        "refusal"
-        | "content_policy_violation"
-        | "misalignment_policy_violation"
-        | "cyber_policy" => Fault::Refused,
+        "refusal" | "content_policy_violation" => Fault::Refused,
+        "misalignment_policy_violation" | "cyber_policy" => Fault::RefusedByPolicy,
         "max_tokens_exceeded" => Fault::Cut,
         "unsupported_parameter" => Fault::FieldRefused,
-        "context_length_exceeded"
-        | "payload_too_large"
-        | "request_too_large"
-        | "weight_exceeds_budget" => Fault::TooLarge,
+        "context_length_exceeded" | "payload_too_large" | "request_too_large" => Fault::TooLarge,
+        "weight_exceeds_budget" => Fault::TooDear,
         "invalid_prompt" | "too complex" | "flagged" | "region" => Fault::Other,
         _ => panic!("no meaning for {name}"),
     }
@@ -599,9 +674,11 @@ fn only_a_field_that_we_can_leave_out_is_worth_a_second_try() {
         ] {
             assert_eq!(error(400, code, param), Fault::FieldRefused);
         }
-        for param in ["text.format", "max_output_tokens", "input", "service_tier"] {
+        for param in ["text.format", "max_output_tokens", "input"] {
             assert_eq!(error(400, code, json!(param)), Fault::Other);
         }
+        // The project forbids it, whatever the code is, so every request would end like this.
+        assert_eq!(error(400, code, json!("service_tier")), Fault::NotAllowed);
         // Something may have been done.
         assert_eq!(error(500, code, json!("reasoning")), Fault::Unknown);
     }
