@@ -46,6 +46,9 @@ test("inside Tauri each method calls its own command, and no permission is left 
     setFeedPrivate: () => api.setFeedPrivate("f", true),
     setFeedFullPage: () => api.setFeedFullPage("f", false),
     setFeedInterval: () => api.setFeedInterval("f", "h3"),
+    setFeedTopic: () => api.setFeedTopic("f", { type: "topic", id: "t" }),
+    topics: () => api.topics(),
+    setTopics: () => api.setTopics(["t"]),
     renameFeed: () => api.renameFeed("f", null),
     allowPrivateFeed: () => api.allowPrivateFeed("http://nas.example/"),
     unread: () => api.unread(),
@@ -87,11 +90,14 @@ test("inside Tauri each method calls its own command, and no permission is left 
     nextMediaLoad: () => api.nextMediaLoad(),
     pictures: () => api.pictures(["1", "2"]),
     picturesInView: () => api.picturesInView(["1", "2"]),
+    syncStatus: () => api.syncStatus(),
+    connectServer: () => api.connectServer("https://rss.example/", "ana", "made up"),
+    disconnectServer: () => api.disconnectServer(),
   };
   for (const call of Object.values(methods)) await call();
 
   expect(calls).toEqual([
-    ["home", { cursor: null }],
+    ["home", { cursor: null, isBehind: false }],
     ["saved", { cursor: "c" }],
     ["more_priority", {}],
     ["open_article", { id: "1", asked: true }],
@@ -111,6 +117,9 @@ test("inside Tauri each method calls its own command, and no permission is left 
     ["set_feed_private", { id: "f", isPrivate: true }],
     ["set_feed_full_page", { id: "f", fullPage: false }],
     ["set_feed_interval", { id: "f", interval: "h3" }],
+    ["set_feed_topic", { id: "f", topic: { type: "topic", id: "t" } }],
+    ["topics", {}],
+    ["set_topics", { ids: ["t"] }],
     ["rename_feed", { id: "f", name: null }],
     ["allow_private_feed", { link: "http://nas.example/" }],
     ["unread", {}],
@@ -152,6 +161,9 @@ test("inside Tauri each method calls its own command, and no permission is left 
     ["next_media_load", {}],
     ["pictures", { articleIds: ["1", "2"] }],
     ["pictures_in_view", { articleIds: ["1", "2"] }],
+    ["sync_status", {}],
+    ["connect_server", { address: "https://rss.example/", name: "ana", password: "made up" }],
+    ["disconnect_server", {}],
   ]);
   const used = calls.map(([command]) => `allow-${command.replaceAll("_", "-")}`);
   const events = ["core:event:allow-listen", "core:event:allow-unlisten"];
@@ -185,6 +197,18 @@ test("an update that fails rejects with its own code", async () => {
   await expect(getApi().restartToUpdate()).rejects.toBe("not_installed");
   insideTauri(() => Promise.reject("a sentence from Tauri"));
   await expect(getApi().checkForUpdates()).rejects.toBe("unavailable");
+});
+
+test("a command of the sync rejects with a code of its own or a usual one", async () => {
+  for (const [reason, code] of [
+    ["wrong_login", "wrong_login"],
+    ["not_allowed", "not_allowed"],
+    ["invalid args `password` for command `connect_server`", "unknown"],
+    ["constructor", "unknown"],
+  ]) {
+    insideTauri(() => Promise.reject(reason));
+    await expect(getApi().connectServer("https://rss.example/", "ana", "made up")).rejects.toBe(code);
+  }
 });
 
 test.each([

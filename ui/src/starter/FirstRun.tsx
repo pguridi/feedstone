@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Choice } from "@/components/Choice";
 import { LoadFailed } from "@/components/LoadFailed";
 import { Button } from "@/components/ui/button";
 import type { Catalogue, CatalogueTopic, ReadingLanguage } from "../api";
@@ -29,32 +30,6 @@ function offerOf({ topics, feeds }: Catalogue): Offer {
 
 const toggled = <T,>(all: T[], one: T) => (all.includes(one) ? all.filter((other) => other !== one) : [...all, one]);
 
-function Choice({ name, text, checked, disabled, onChange }: {
-  name: string;
-  text?: string;
-  checked: boolean;
-  disabled?: boolean;
-  onChange: () => void;
-}) {
-  const id = useId();
-  return (
-    <label className="flex items-baseline gap-2.5 rounded-[7px] px-3 py-2 hover:bg-foreground/4 has-focus-visible:outline-2 has-focus-visible:-outline-offset-2 has-focus-visible:outline-ring has-disabled:text-muted-foreground has-disabled:hover:bg-transparent">
-      <input
-        type="checkbox"
-        checked={checked}
-        disabled={disabled}
-        aria-labelledby={id}
-        aria-describedby={text && `${id}-text`}
-        onChange={onChange}
-        // Not behind the bar with Start when it gets the focus.
-        className="size-3.5 shrink-0 translate-y-0.5 scroll-mt-4 scroll-mb-24 accent-primary outline-none"
-      />
-      <span id={id} className="font-medium">{name}</span>
-      {text && <span id={`${id}-text`} className="ms-auto max-w-1/2 shrink-0 text-end text-xs text-muted-foreground">{text}</span>}
-    </label>
-  );
-}
-
 /** Offers topics to somebody without feeds, and follows the feeds of the catalogue for those that they choose. */
 export function FirstRun({ starting }: { starting: Starting }) {
   const { t, i18n } = useTranslation();
@@ -82,7 +57,8 @@ export function FirstRun({ starting }: { starting: Starting }) {
   async function start() {
     // In the order of the screen, not in that of the clicks.
     const reading = languageIds.filter((language) => languages.includes(language));
-    if (await starting.start(wanted.map(({ id }) => id))) change({ reading });
+    const topics = new Set(wanted.map(({ topic }) => topic));
+    if (await starting.start(wanted.map(({ id }) => id), [...topics])) change({ reading });
   }
 
   return (

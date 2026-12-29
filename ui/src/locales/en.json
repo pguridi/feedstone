@@ -40,6 +40,11 @@
     "export_private_feeds": "The file will have the addresses of {{count}} private feeds, which can hold a password or a key. Whoever has the file can read them.",
     "export": "Include",
     "do_not_export": "Don’t include",
+    "connect_server": "Connect to this server?",
+    "connect_server_text": "{{address}}\n\nfeedstone will send your name and password there. From then on, whoever runs this server can learn which feeds you follow and the folder of each, what you read and save, and when. Private feeds and feeds at home are not sent. Connect only if you trust whoever runs it.",
+    "connect_server_http": "Warning: this address is not encrypted. Others in your network can read your password. In another network, a stranger’s device with the same address or name gets it without asking you. Addresses that begin with 100.64 to 100.127, such as those of Tailscale, count as home: while Tailscale is off, a stranger in your provider’s network can have that address and get your password.",
+    "connect": "Connect",
+    "do_not_connect": "Don’t connect",
     "cancel": "Cancel"
   },
   "common": {
@@ -72,8 +77,10 @@
     "read": "Read",
     "saved": "Saved",
     "caught_up": "You’re caught up on what matters. The rest is there if you want it.",
-    "no_important_feeds": "Your picks for the day appear here. Mark a feed as important, and its new articles come first.",
+    "no_important_feeds": "Your picks for the day appear here. Mark a feed as important or choose topics, and their new articles come first.",
+    "no_picks_now": "There are no picks here right now. New picks come with new articles from your topics and important feeds.",
     "choose_feeds": "Choose feeds",
+    "choose_topics": "Choose topics",
     "loading": "Loading your articles",
     "loading_more": "Loading more articles",
     "error": "Your articles could not be loaded. Try again, or quit feedstone and open it again.",
@@ -149,6 +156,7 @@
       "discover": "Go to Discover",
       "feeds": "Go to Feeds",
       "settings": "Go to Settings",
+      "topics": "Choose topics",
       "check_updates": "Check for updates"
     },
     "unsave": "Remove from saved"
@@ -273,7 +281,8 @@
         "sans": "San Francisco",
         "mono": "Mono"
       }
-    }
+    },
+    "topic": "Topic:"
   },
   "player": {
     "title": "Player",
@@ -360,7 +369,26 @@
       "as_app_now": "As in the app ({{every}})",
       "automatic_now": "Automatic, now {{every}}",
       "important": "Important feed",
+      "topic": "Topic…",
+      "topic_now": "Topic: {{topic}}…",
+      "lost_topic": "Its address may have a new owner, so its old topic no longer counts. Choose one again.",
       "remove": "Remove feed"
+    },
+    "topic": {
+      "title": "Topic of {{title}}",
+      "placeholder": "Find a topic",
+      "empty": "No matching topics",
+      "automatic": "Automatic",
+      "automatic_now": "Automatic ({{topics}})",
+      "automatic_none": "Automatic (none)",
+      "none": "None",
+      "current": "Current choice"
+    },
+    "without": {
+      "title": "Feeds without a topic",
+      "text": "Give a feed a topic in its menu, and its articles can get into Priority.",
+      "none": "All your feeds have a topic now.",
+      "show_all": "Show all feeds"
     },
     "rename": {
       "title": "Rename feed",
@@ -644,6 +672,30 @@
       "h3": "Every 3 hours",
       "h12": "Every 12 hours",
       "h24": "Every 24 hours"
+    },
+    "topics": {
+      "title": "Your topics",
+      "text": "Articles on your topics take turns with your important feeds in Priority. The next picks and “Show more” follow your choice. A topic belongs to a feed, so all its articles count. The numbers are feeds that you follow.",
+      "loading": "Loading the topics",
+      "load_failed": "The topics could not be loaded. Try again, or quit feedstone and open it again.",
+      "suggested": "From your feeds",
+      "all": "all of it",
+      "chosen_below_one": "{{count, number}} chosen",
+      "chosen_below_other": "{{count, number}} chosen",
+      "none": "no feeds yet",
+      "below": "Topics in {{topic}}",
+      "find": "Find feeds on {{topic}}",
+      "not_stored": "Your topics could not be saved. Your choice is still here: try again.",
+      "only_known": "Your feed has a topic.",
+      "only_without": "Your feed has no topic yet.",
+      "only_none": "You chose “None” as the topic of your feed.",
+      "show_only": "Show it",
+      "known_one": "{{count, number}} of your {{total, number}} feeds has a topic.",
+      "known_other": "{{count, number}} of your {{total, number}} feeds have a topic.",
+      "chose_none": "For {{count, number}} you chose “{{none}}”.",
+      "show_remaining": "Show the other one",
+      "show_others_one": "Show the other {{count, number}}",
+      "show_others_other": "Show the other {{count, number}}"
     },
     "background": {
       "title": "In the background",

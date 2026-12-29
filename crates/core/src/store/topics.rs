@@ -10,7 +10,6 @@ use uuid::Uuid;
 
 use super::address::is_followed;
 use super::feeds::change_one;
-use super::home::reopen_last_day;
 use super::{Id, Link, Store, StoreError, Time, collect_readable, or_missing};
 use crate::catalogue;
 use crate::rank::stands_for;
@@ -39,7 +38,7 @@ pub struct Topics {
     pub suggested: Vec<&'static str>,
     /// How many followed feeds each topic has, with those of the topics below it. None is left out.
     pub feeds: HashMap<&'static str, u32>,
-    /// The followed feeds without a topic.
+    /// The followed feeds without a topic, except those that the user wants to have none.
     pub without: Vec<Uuid>,
 }
 
@@ -96,6 +95,7 @@ pub(super) struct Followed {
     pub id: Uuid,
     pub is_important: bool,
     pub topics: Vec<&'static str>,
+    pub choice: FeedTopic,
 }
 
 pub(super) fn followed(conn: &Connection) -> rusqlite::Result<Vec<Followed>> {
@@ -106,10 +106,12 @@ pub(super) fn followed(conn: &Connection) -> rusqlite::Result<Vec<Followed>> {
          ORDER BY feed.id",
     )?;
     let feeds = statement.query_map([], |row| {
+        let OfFeed { topics, choice, .. } = OfFeed::from_row(row)?;
         Ok(Followed {
             id: row.get::<_, Id>("id")?.0,
             is_important: row.get("important")?,
-            topics: OfFeed::from_row(row)?.topics,
+            topics,
+            choice,
         })
     })?;
     Ok(collect_readable(feeds)?.0)
@@ -122,8 +124,11 @@ impl Store {
         let mut own = HashMap::new();
         let mut feeds = HashMap::new();
         let mut without = vec![];
-        for Followed { id, topics, .. } in followed(&conn)? {
-            if topics.is_empty() {
+        for feed in followed(&conn)? {
+            let Followed {
+                id, topics, choice, ..
+            } = feed;
+            if topics.is_empty() && choice != FeedTopic::None {
                 without.push(id);
             }
             for topic in &topics {
@@ -153,7 +158,7 @@ impl Store {
     }
 
     /// Chooses these topics and no others. `NotAllowed` when one is not of the list, or when there are more than
-    /// the list has. A new one also gets the free places of a day that was closed.
+    /// the list has. A new one also gets the free places of a day that was closed, when the user sees Home again.
     pub fn set_topics(&self, ids: &[&'static str]) -> Result<(), StoreError> {
         let is_known = |id: &&str| catalogue::topic(id).is_some();
         if ids.len() > catalogue::topics().len() || !ids.iter().all(is_known) {
@@ -171,9 +176,7 @@ impl Store {
             )?
             .execute(params![id, now])?;
         }
-        let mut is_new = false;
         for id in ids.iter().filter(|id| !before.contains(id)) {
-            is_new = true;
             tx.prepare_cached(
                 "INSERT INTO interest (id, kind, value, updated_at, device_id)
                  VALUES (?1, 'topic', ?2, ?3, (SELECT id FROM device))
@@ -184,9 +187,7 @@ impl Store {
             )?
             .execute(params![Id(Uuid::now_v7()), id, now])?;
         }
-        if is_new {
-            reopen_last_day(&tx, &now)?;
-        }
+        self.choice().get_or_insert_default();
         tx.commit()?;
         Ok(())
     }
@@ -202,6 +203,7 @@ impl Store {
         if !is_followed(&conn, feed)? {
             return Err(StoreError::NotFound);
         }
+        self.choice().get_or_insert_default();
         give_topic(&conn, feed, topic, &Time(Timestamp::now()))
     }
 }

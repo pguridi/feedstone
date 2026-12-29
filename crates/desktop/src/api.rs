@@ -1,6 +1,6 @@
 //! The types the UI and Rust share. `ui/src/api/types.ts` is generated from them.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use feedstone_core::{
     blocks::Block,
@@ -99,6 +99,10 @@ pub struct CardPictures {
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum Reason {
     ImportantFeed,
+    /// The ID of the topic that the user chose.
+    Topic {
+        topic: &'static str,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -119,6 +123,8 @@ pub struct ArticleView {
     pub updated: Option<String>,
     pub language: Option<String>,
     pub tags: Vec<String>,
+    /// The topics of its feed: IDs of the list in `Topics`.
+    pub topics: Vec<&'static str>,
     pub word_count: u32,
     pub saved: bool,
     pub done: bool,
@@ -317,6 +323,41 @@ pub struct FeedInfo {
     pub stopped: Option<Stopped>,
     /// As in `Card`.
     pub icon: Option<String>,
+    /// The topics that count for it now: IDs of the list in `Topics`.
+    pub topics: Vec<&'static str>,
+    /// The choice of the user.
+    pub topic_choice: FeedTopic,
+    /// Whether it has none only because its address may have another owner now.
+    pub lost_topics: bool,
+}
+
+/// Where the topics of a feed come from.
+#[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum FeedTopic {
+    /// As the catalogue says.
+    Automatic,
+    None,
+    Topic {
+        id: String,
+    },
+}
+
+/// The list of topics, and what it means for the user.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct Topics {
+    /// The whole list, in its order. The names of topics everywhere come from here.
+    pub all: Vec<CatalogueTopic>,
+    /// All that follow have IDs of the list, and `without` those of feeds.
+    pub chosen: Vec<&'static str>,
+    /// Topics of the user's feeds that no chosen one includes.
+    pub suggested: Vec<&'static str>,
+    /// How many of the user's feeds each topic has, with those of the topics below it. None is left out.
+    pub feeds: BTreeMap<&'static str, u32>,
+    /// The user's feeds without a topic.
+    pub without: Vec<String>,
 }
 
 /// What the user is told of a feed that stopped, and what they can do.
@@ -535,6 +576,110 @@ pub enum ErrorCode {
     Unknown,
 }
 
+/// The sync server, and what is left of one before.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SyncStatus {
+    /// `null` when none is connected.
+    #[cfg_attr(test, ts(inline))]
+    pub server: Option<SyncServer>,
+    /// The password of a server that was disconnected may still be stored. It is deleted at the next start.
+    pub password_left: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct SyncServer {
+    #[cfg_attr(test, ts(inline))]
+    pub kind: ServerKind,
+    pub address: String,
+    /// Who logs in there.
+    pub name: String,
+    /// Why nothing is synced until the user acts. `null` when nothing is wrong.
+    #[cfg_attr(test, ts(inline))]
+    pub waits: Option<Waits>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ServerKind {
+    Freshrss,
+    Miniflux,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum Waits {
+    /// The password has to be entered again.
+    NoPassword,
+    /// The user or the system did not let the app read the password.
+    NoAccess,
+    /// The server did not take the name or password.
+    Refused,
+    /// Another program answers at the address now.
+    OtherKind,
+}
+
+/// How a try to connect ended, when nothing failed.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Connecting {
+    Connected,
+    /// Nothing is connected, but the server may be here.
+    Suggestion {
+        address: String,
+    },
+}
+
+/// Why a command of the sync failed: an error like any other, or one that only a sync server has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(untagged)]
+pub enum SyncError {
+    Error(ErrorCode),
+    Problem(#[cfg_attr(test, ts(inline))] SyncProblem),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SyncProblem {
+    /// `http` is only for a server at home, and none was found there.
+    NeedsHttps,
+    /// The name or password is wrong.
+    WrongLogin,
+    /// What answers is neither FreshRSS nor Miniflux.
+    UnknownServer,
+    /// The server sends us elsewhere, and does not say where in a way that can be trusted.
+    Moved,
+    /// The user or the system did not let the app store or delete the password.
+    NoAccess,
+    /// This system has no working store for passwords.
+    NoSecretStore,
+}
+
+impl From<SyncProblem> for SyncError {
+    fn from(problem: SyncProblem) -> Self {
+        SyncError::Problem(problem)
+    }
+}
+
+impl From<ErrorCode> for SyncError {
+    fn from(code: ErrorCode) -> Self {
+        SyncError::Error(code)
+    }
+}
+
+impl From<StoreError> for SyncError {
+    fn from(error: StoreError) -> Self {
+        SyncError::Error(error.into())
+    }
+}
+
 /// This app, and the update that waits for a restart.
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(TS))]
@@ -711,6 +856,8 @@ mod tests {
             Stopped::decl(&config),
             Replacement::decl(&config),
             Replaced::decl(&config),
+            FeedTopic::decl(&config),
+            Topics::decl(&config),
             Catalogue::decl(&config),
             CatalogueTopic::decl(&config),
             CatalogueFeed::decl(&config),
@@ -730,6 +877,9 @@ mod tests {
             Interval::decl(&config),
             ReadingLanguage::decl(&config),
             ErrorCode::decl(&config),
+            SyncStatus::decl(&config),
+            Connecting::decl(&config),
+            SyncError::decl(&config),
             UpdateInfo::decl(&config),
             UpdateError::decl(&config),
             PageError::decl(&config),

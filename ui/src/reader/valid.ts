@@ -112,6 +112,7 @@ export function validArticle(article: ArticleView): ArticleView {
     updated: date(article.updated),
     language: optional(article.language),
     tags: strings(article.tags),
+    topics: strings(article.topics),
     wordCount: Number.isFinite(article.wordCount) ? article.wordCount : 0,
     pageError: optional(article.pageError) as PageError | null,
     blocks: blocks(article.blocks),

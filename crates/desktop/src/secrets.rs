@@ -40,6 +40,12 @@ impl SecretStore {
         SecretStore(secrets)
     }
 
+    /// Forgets everything at the end.
+    #[cfg(test)]
+    pub fn in_memory() -> SecretStore {
+        SecretStore::with(Arc::new(feedstone_core::secrets::InMemory::default()))
+    }
+
     /// Does `work` on a thread where it may wait, because macOS may ask the user and the question can stay
     /// open for as long as they like. Meanwhile only what needs the secrets waits, and the app goes on.
     ///
@@ -427,13 +433,13 @@ mod none {
 mod tests {
     use std::{collections::HashSet, sync::mpsc, time::Duration};
 
-    use feedstone_core::secrets::{InMemory, Secret, SecretId, SecretKind};
+    use feedstone_core::secrets::{Secret, SecretId, SecretKind};
     use tauri::async_runtime::block_on;
 
     use super::*;
 
     fn store() -> SecretStore {
-        SecretStore::with(Arc::new(InMemory::default()))
+        SecretStore::in_memory()
     }
 
     fn id() -> SecretId {

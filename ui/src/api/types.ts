@@ -49,7 +49,7 @@ export type CardPictures = { id: string,
  */
 site: string, icon: string | null, thumbnail: string | null, };
 
-export type Reason = { "code": "important_feed" };
+export type Reason = { "code": "important_feed" } | { "code": "topic", topic: string, };
 
 export type ArticleView = { id: string, 
 /**
@@ -67,7 +67,11 @@ published: string | null,
 /**
  * Like `published`.
  */
-updated: string | null, language: string | null, tags: Array<string>, wordCount: number, saved: boolean, done: boolean, isExcerpt: boolean, 
+updated: string | null, language: string | null, tags: Array<string>, 
+/**
+ * The topics of its feed: IDs of the list in `Topics`.
+ */
+topics: Array<string>, wordCount: number, saved: boolean, done: boolean, isExcerpt: boolean, 
 /**
  * Why the page of the article could not be loaded. `null` while it loads and after it did.
  */
@@ -244,7 +248,19 @@ stopped: Stopped | null,
 /**
  * As in `Card`.
  */
-icon: string | null, };
+icon: string | null, 
+/**
+ * The topics that count for it now: IDs of the list in `Topics`.
+ */
+topics: Array<string>, 
+/**
+ * The choice of the user.
+ */
+topicChoice: FeedTopic, 
+/**
+ * Whether it has none only because its address may have another owner now.
+ */
+lostTopics: boolean, };
 
 export type Stopped = { 
 /**
@@ -271,6 +287,30 @@ export type Replaced = { feed: FeedInfo,
  * Whether the user followed it already. It then keeps its own folders and settings.
  */
 wasThere: boolean, };
+
+export type FeedTopic = { "type": "automatic" } | { "type": "none" } | { "type": "topic", id: string, };
+
+export type Topics = { 
+/**
+ * The whole list, in its order. The names of topics everywhere come from here.
+ */
+all: Array<CatalogueTopic>, 
+/**
+ * All that follow have IDs of the list, and `without` those of feeds.
+ */
+chosen: Array<string>, 
+/**
+ * Topics of the user's feeds that no chosen one includes.
+ */
+suggested: Array<string>, 
+/**
+ * How many of the user's feeds each topic has, with those of the topics below it. None is left out.
+ */
+feeds: { [key in string]: number }, 
+/**
+ * The user's feeds without a topic.
+ */
+without: Array<string>, };
 
 export type Catalogue = { 
 /**
@@ -406,6 +446,28 @@ export type Interval = "automatic" | "m15" | "m30" | "h1" | "h3" | "h12" | "h24"
 export type ReadingLanguage = "en" | "es" | "pt";
 
 export type ErrorCode = "not_a_feed" | "invalid_link" | "blocked_address" | "not_found" | "gone" | "other_feed" | "network" | "timeout" | "too_large" | "refused" | "server" | "storage" | "too_new" | "not_opml" | "not_allowed" | "too_soon" | "no_ranges" | "not_media" | "changed" | "unknown";
+
+export type SyncStatus = { 
+/**
+ * `null` when none is connected.
+ */
+server: { kind: "freshrss" | "miniflux", address: string, 
+/**
+ * Who logs in there.
+ */
+name: string, 
+/**
+ * Why nothing is synced until the user acts. `null` when nothing is wrong.
+ */
+waits: "no_password" | "no_access" | "refused" | "other_kind" | null, } | null, 
+/**
+ * The password of a server that was disconnected may still be stored. It is deleted at the next start.
+ */
+passwordLeft: boolean, };
+
+export type Connecting = { "type": "connected" } | { "type": "suggestion", address: string, };
+
+export type SyncError = ErrorCode | "needs_https" | "wrong_login" | "unknown_server" | "moved" | "no_access" | "no_secret_store";
 
 export type UpdateInfo = { version: string, channel: "stable" | "dev" | "local", 
 /**

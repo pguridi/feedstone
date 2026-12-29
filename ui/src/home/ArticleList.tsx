@@ -259,9 +259,10 @@ function Rows({ list, selection, commands, compact = false }: Parameters<typeof 
                       <div className="flex flex-col items-start gap-2 px-3 py-2 text-muted-foreground">
                         <p className="max-w-[60ch] text-pretty">{t(`home.${list.priorityNote}`)}</p>
                         {list.priorityNote === "no_important_feeds" && (
-                          <Button size="sm" wraps variant="outline" className="text-foreground" onClick={commands.feeds.run}>
-                            {t("home.choose_feeds")}
-                          </Button>
+                          <div className="flex flex-wrap gap-2 text-foreground">
+                            <Button size="sm" wraps variant="outline" onClick={commands.feeds.run}>{t("home.choose_feeds")}</Button>
+                            <Button size="sm" wraps variant="outline" onClick={commands.topics.run}>{t("home.choose_topics")}</Button>
+                          </div>
                         )}
                       </div>
                     )}

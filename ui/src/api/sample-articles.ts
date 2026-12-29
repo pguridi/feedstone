@@ -36,7 +36,7 @@ export type SampleArticle = {
 export const sampleFeed = (id: string, title: string, changes: Partial<FeedInfo> = {}): FeedInfo => ({
   id, title, ownTitle: title, named: false, site: `https://${id}.example/`, important: false, private: false, atHome: false, host: null,
   fullPage: false, canLoadPages: true, interval: null, checkedEvery: 30, pausedUntil: null, lastError: null,
-  stopped: null, icon: null,
+  stopped: null, icon: null, topics: [], topicChoice: { type: "automatic" }, lostTopics: false,
   ...changes,
 });
 
@@ -61,7 +61,7 @@ const feeds: FeedInfo[] = [
     stopped: { since: "2026-10-19T08:00:00Z", canLook: true, replacement: null },
   }),
   sampleFeed("molino", "El Molino", {
-    host: "molino.example", lastError: "other_feed",
+    host: "molino.example", lastError: "other_feed", topicChoice: { type: "topic", id: "food" },
     stopped: { since: "2026-09-30T08:00:00Z", canLook: true, replacement: null },
   }),
 ];

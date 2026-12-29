@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use feedstone_core::fetch::{Account, FetchError, Fetcher, Request, ServerError, ServerFetcher};
-use feedstone_core::sync::protocol::{self, ItemId, Mark, add_feed, feeds, items, set_mark};
+use feedstone_core::sync::protocol::{self, ItemId, Kind, Mark, add_feed, feeds, items, set_mark};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use tokio::io::AsyncReadExt;
@@ -173,7 +173,7 @@ async fn new_places(server: &MockServer, password: &str, location: &str) -> Vec<
         route(
             server,
             &format!("/rss{LOGIN}"),
-            text("Auth=alice/s3cretAuth"),
+            text("LSID=null\nAuth=alice/s3cretAuth"),
         )
         .await;
         route(server, &format!("/rss{TOKEN}"), text("alice/s3cretToken")).await;
@@ -297,7 +297,7 @@ async fn every_request_begins_with_the_whole_address() {
         route(
             &server,
             &format!("{base}{LOGIN}"),
-            text(&format!("Auth={AUTH}")),
+            text(&format!("LSID=null\nAuth={AUTH}")),
         )
         .await;
         route(&server, &format!("{base}{TOKEN}"), text("token")).await;
@@ -472,7 +472,7 @@ async fn a_reader_with_a_new_token() -> MockServer {
     route(
         &server,
         LOGIN,
-        InTurn::new([text("Auth=old"), text("Auth=new")]),
+        InTurn::new([text("LSID=null\nAuth=old"), text("LSID=null\nAuth=new")]),
     )
     .await;
     route(&server, TOKEN, text("token")).await;
@@ -573,7 +573,7 @@ async fn a_failed_login_waits_for_the_next_sync() {
     let server = a_reader().await;
     let failing = InTurn::new([
         ResponseTemplate::new(503).insert_header("retry-after", "120"),
-        text(&format!("Auth={AUTH}")),
+        text(&format!("LSID=null\nAuth={AUTH}")),
     ]);
     route(&server, LOGIN, failing).await;
     let fetcher = fetcher(&server.uri());
@@ -593,7 +593,7 @@ async fn a_failed_login_waits_for_the_next_sync() {
 #[tokio::test]
 async fn a_login_that_was_broken_off_counts_as_a_try() {
     let server = a_reader().await;
-    let slow = text("Auth=a").set_delay(Duration::from_secs(60));
+    let slow = text("LSID=null\nAuth=a").set_delay(Duration::from_secs(60));
     route(&server, LOGIN, slow).await;
     let fetcher = fetcher(&server.uri());
     let request = feeds();
@@ -606,18 +606,18 @@ async fn a_login_that_was_broken_off_counts_as_a_try() {
 
 #[tokio::test]
 async fn a_strange_answer_to_the_login_gives_no_token() {
-    let long = format!("Auth={}", "a".repeat(5_000));
+    let long = format!("LSID=null\nAuth={}", "a".repeat(5_000));
     for (login, token) in [
         ("<html>Welcome</html>", "token"),
         ("", "token"),
-        ("SID=a\nLSID=b", "token"),
-        ("Auth=", "token"),
-        ("Auth=a\rX-More: b", "token"),
+        ("SID=a\nLSID=null", "token"),
+        ("LSID=null\nAuth=", "token"),
+        ("LSID=null\nAuth=a\rX-More: b", "token"),
         (long.as_str(), "token"),
-        ("Auth=a", ""),
-        ("Auth=a", "<html>Not found</html>"),
-        ("Auth=a", "a\nb"),
-        ("Auth=a", &long),
+        ("LSID=null\nAuth=a", ""),
+        ("LSID=null\nAuth=a", "<html>Not found</html>"),
+        ("LSID=null\nAuth=a", "a\nb"),
+        ("LSID=null\nAuth=a", &long),
     ] {
         let server = a_reader().await;
         route(&server, LOGIN, text(login)).await;
@@ -628,12 +628,73 @@ async fn a_strange_answer_to_the_login_gives_no_token() {
     }
 }
 
+/// It may be a server that we never tried, so it gets the login and nothing more.
+#[tokio::test]
+async fn an_unknown_kind_is_not_connected() {
+    let server = a_reader().await;
+    route(&server, LOGIN, text("SID=a\nLSID=b\nAuth=a")).await;
+    let fetcher = fetcher(&server.uri());
+    assert_eq!(fetcher.log_in().await, Err(ServerError::Unreadable));
+    assert_eq!(fetcher.ask(&feeds()).await, Err(ServerError::Unreadable));
+    let received = received(&server).await;
+    let paths: Vec<_> = received.iter().map(|sent| sent.url.path()).collect();
+    assert_eq!(paths, [LOGIN]);
+}
+
+#[tokio::test]
+async fn a_login_is_used_for_what_follows() {
+    for (login, kind) in [
+        (include_str!("sync/freshrss/login.txt"), Kind::FreshRss),
+        (include_str!("sync/miniflux/login.txt"), Kind::Miniflux),
+    ] {
+        let server = a_reader().await;
+        route(&server, LOGIN, text(login)).await;
+        let fetcher = fetcher(&server.uri());
+        for _ in 0..2 {
+            assert_eq!(fetcher.log_in().await, Ok(kind));
+        }
+        assert_eq!(fetcher.ask(&feeds()).await.as_deref(), Ok("feeds"));
+        assert_eq!(count(&server, LOGIN).await, 1);
+    }
+}
+
+/// Its IDs would mean other articles. So it gets no request of the other one, also in the middle of a sync.
+#[tokio::test]
+async fn a_server_of_another_kind_is_asked_nothing() {
+    let other = Err(ServerError::OtherKind(Kind::FreshRss));
+    let server = a_reader().await;
+    let fetcher = fetcher(&server.uri()).of_kind(Kind::Miniflux);
+    for _ in 0..2 {
+        assert_eq!(fetcher.ask(&edit()).await, other);
+    }
+    assert_eq!(received(&server).await.len(), 1);
+
+    // It was another one at its first login.
+    let server = a_reader_with_a_new_token().await;
+    let logins = InTurn::new([
+        text("SID=old\nLSID=old\nAuth=old"),
+        text("LSID=null\nAuth=new"),
+    ]);
+    let mock = Mock::given(path(LOGIN)).respond_with(logins);
+    mock.with_priority(1).mount(&server).await;
+    let fetcher = crate::server::fetcher(&server.uri());
+    assert_eq!(fetcher.ask(&feeds()).await.as_deref(), Ok("feeds"));
+    fetcher.start_sync().await;
+    assert_eq!(fetcher.ask(&edit()).await, other);
+    assert_eq!(count(&server, EDIT).await, 1);
+}
+
 /// The one of Miniflux begins with the name.
 #[tokio::test]
 async fn a_token_can_have_any_letters() {
     let server = a_reader().await;
     let known = "José Pérez/000";
-    route(&server, LOGIN, text(&format!("SID=x\nAuth={known}\n"))).await;
+    route(
+        &server,
+        LOGIN,
+        text(&format!("SID=x\nLSID=null\nAuth={known}\n")),
+    )
+    .await;
     route(&server, TOKEN, text(known)).await;
     let answer = fetcher(&server.uri()).ask(&edit()).await;
     assert_eq!(answer.as_deref(), Ok("OK"));

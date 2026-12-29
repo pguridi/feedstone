@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { Card, ListId } from "../api";
 import { useApi } from "../api/context";
 import { type Commands, makeCommands } from "../commands/commands";
 import { BACK, FORWARD } from "../player/mediaSession";
 import type { Player } from "../player/player";
+import { TOPICS_TITLE } from "../topics/TopicSettings";
 import { useUpdates } from "../updates/useUpdates";
 import { articleName } from "./name";
 import { type OpenList, type Screen, viewOf } from "./screens";
@@ -178,6 +180,12 @@ export function useHomeCommands(
     discover: go("discover"),
     feeds: go("feeds"),
     settings,
+    topics: {
+      run: () => {
+        flushSync(settings.run);
+        document.getElementById(TOPICS_TITLE)!.focus();
+      },
+    },
     check_updates: {
       enabled: updates.info !== undefined && updates.info.channel !== "local",
       run: () => {

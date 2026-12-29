@@ -276,10 +276,13 @@ macro_rules! take_back_ai {
     };
 }
 
-/// The new columns of tables that existed before.
+/// Takes back migrations 16 and 17: their tables, and the new columns of tables that existed before.
 macro_rules! take_back_16 {
     () => {
         "
+    DROP TABLE server;
+    DROP TABLE server_feed;
+    DROP TABLE server_password;
     DROP TABLE interest;
     DROP INDEX daily_pick_by_feed;
     ALTER TABLE subscription DROP COLUMN topic;
@@ -290,7 +293,7 @@ macro_rules! take_back_16 {
     };
 }
 
-/// Takes back migrations 15, 16 and that of the AI.
+/// Takes back migrations 15 to 17, and that of the AI.
 macro_rules! take_back_15 {
     () => {
         concat!(take_back_ai!(), take_back_16!(), "DROP TABLE feed_owner;")

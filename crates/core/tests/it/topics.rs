@@ -68,7 +68,9 @@ fn a_feed_can_have_no_topic_by_hand() {
     assert!(t.topics_of(feed).is_empty() && t.reasons().is_empty());
     assert_eq!(t.info(feed).topic_choice, FeedTopic::None);
     assert!(!t.info(feed).lost_topics);
-    assert_eq!(t.topics().without, [feed]);
+    // Nobody has to be asked for one.
+    let other = t.feed("other");
+    assert_eq!(t.topics().without, [other]);
 }
 
 #[test]

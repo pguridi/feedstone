@@ -12,7 +12,7 @@ use tokio::sync::Mutex;
 use tokio::time::timeout;
 use url::Url;
 
-use super::address::below;
+use super::address::{below, is_upgrade};
 #[cfg(test)]
 use super::client::client;
 use super::client::{
@@ -21,7 +21,7 @@ use super::client::{
 };
 use super::{AddressError, FetchError, Reach, decode};
 use crate::sync::protocol::{
-    self, BadAnswer, Needs, NoToken, Token, authorization, read_login, read_token,
+    self, BadAnswer, Kind, Needs, NoToken, Token, authorization, read_login, read_token,
 };
 
 /// The most bytes of all answers in 24 hours, after unpacking. After a start of the app it begins anew.
@@ -63,9 +63,13 @@ pub enum ServerError {
         /// The server chooses it, so it can be very long.
         retry_after: Option<Duration>,
     },
-    /// The answer to the login has no token.
+    /// The answer to the login has no token, or is none of a kind that we know.
     #[error("not an answer of a sync server")]
     Unreadable,
+    /// Another program answers at this address now, so the IDs of the one before mean nothing. It got the
+    /// login and no request.
+    #[error("another kind of server")]
+    OtherKind(Kind),
     /// A change without its token is not sent.
     #[error(transparent)]
     NoToken(#[from] NoToken),
@@ -105,6 +109,8 @@ pub struct ServerFetcher {
 }
 
 struct State {
+    /// `None` before the first login, if nobody said it.
+    kind: Option<Kind>,
     tokens: Option<Arc<Tokens>>,
     attempt: Attempt,
     /// When the 24 hours began that `read` counts.
@@ -162,12 +168,27 @@ impl ServerFetcher {
             timeout: TIMEOUT,
             max_day: MAX_DAY,
             state: Mutex::new(State {
+                kind: None,
                 tokens: None,
                 attempt: Attempt::Left,
                 since: Timestamp::now(),
                 read: Arc::default(),
             }),
         })
+    }
+
+    /// Asks only a server of this kind. Without it, of the kind that the first login shows.
+    pub fn of_kind(mut self, kind: Kind) -> ServerFetcher {
+        self.state.get_mut().kind = Some(kind);
+        self
+    }
+
+    /// Logs in, if there was no login yet, and says which server it is. `ask` then uses this login.
+    pub async fn log_in(&self) -> Result<Kind, ServerError> {
+        let mut state = self.state.lock().await;
+        self.tokens(&mut state).await?;
+        // Each login that gives tokens notes it.
+        state.kind.ok_or(ServerError::Unreadable)
     }
 
     /// Allows one more login, unless one was refused. A new fetcher has one already. Who forgets this call
@@ -185,21 +206,26 @@ impl ServerFetcher {
         // Before a login that would be for nothing.
         self.below(request.path)?;
         let mut state = self.state.lock().await;
-        let tokens = match &state.tokens {
-            Some(tokens) => tokens.clone(),
-            None => self.log_in(&mut state).await?,
-        };
+        let tokens = self.tokens(&mut state).await?;
         let answer = self.send(request, &tokens, &mut state).await;
         let is_old = matches!(answer, Err(ServerError::Status { status: 401, .. }));
         if !is_old || !matches!(state.attempt, Attempt::Left) {
             return answer;
         }
-        let tokens = self.log_in(&mut state).await?;
+        let tokens = self.try_login(&mut state).await?;
         self.send(request, &tokens, &mut state).await
     }
 
+    /// Those of the last login, or of a new one.
+    async fn tokens(&self, state: &mut State) -> Result<Arc<Tokens>, ServerError> {
+        match &state.tokens {
+            Some(tokens) => Ok(tokens.clone()),
+            None => self.try_login(state).await,
+        }
+    }
+
     /// Uses the one try of this sync, or says how it went.
-    async fn log_in(&self, state: &mut State) -> Result<Arc<Tokens>, ServerError> {
+    async fn try_login(&self, state: &mut State) -> Result<Arc<Tokens>, ServerError> {
         if let Attempt::Failed(error) = &state.attempt {
             return Err(error.clone());
         }
@@ -224,8 +250,11 @@ impl ServerFetcher {
         let mut tokens = Tokens::default();
         let login = protocol::login(&self.account.name, &self.account.password);
         let answer = self.send(&login, &tokens, state).await?;
-        let header = authorization(&read_login(&answer)?);
-        tokens.header = Some(header);
+        let (login, kind) = read_login(&answer)?;
+        if *state.kind.get_or_insert(kind) != kind {
+            return Err(ServerError::OtherKind(kind));
+        }
+        tokens.header = Some(authorization(&login));
 
         let answer = self.send(&protocol::token(), &tokens, state).await?;
         tokens.token = Some(read_token(&answer)?);
@@ -326,16 +355,11 @@ impl ServerFetcher {
     /// server, so it cannot hold a secret.
     fn new_place(&self, path: &str, response: &Response) -> Option<Url> {
         let place = redirect_target(response.url(), response)?;
-        let is_same_port = place.port().is_none() || place.port() == self.address.port();
-        let is_upgrade = self.address.scheme() == "http"
-            && place.scheme() == "https"
-            && place.host() == self.address.host()
-            && is_same_port
-            && place.path() == self.below(path).ok()?.path();
+        let has_moved = is_upgrade(&self.below(path).ok()?, &place);
         let mut new = self.address.clone();
         new.set_scheme("https").ok()?;
         new.set_port(place.port()).ok()?;
-        is_upgrade.then_some(new)
+        has_moved.then_some(new)
     }
 }
 
@@ -399,7 +423,7 @@ mod tests {
     async fn a_reader() -> MockServer {
         let server = MockServer::start().await;
         for (at, body) in [
-            ("/accounts/ClientLogin", "Auth=a".to_owned()),
+            ("/accounts/ClientLogin", "LSID=null\nAuth=a".to_owned()),
             ("/reader/api/0/token", "t".to_owned()),
             ("/ids", "a".repeat(BODY)),
         ] {
@@ -458,9 +482,9 @@ mod tests {
     async fn after_the_limit_of_a_day_nothing_is_asked_until_the_next() {
         let server = a_reader().await;
         let address: Url = server.uri().parse().unwrap();
-        // With the login, which has 7 bytes, two answers fit and half a third.
+        // With the login, which has 17 bytes, two answers fit and half a third.
         let fetcher = ServerFetcher {
-            max_day: 7 + BODY as u64 * 5 / 2,
+            max_day: 17 + BODY as u64 * 5 / 2,
             ..ServerFetcher::new(address, true, account()).unwrap()
         };
         for _ in 0..2 {
@@ -529,7 +553,7 @@ mod tests {
                         .insert_header("content-type", &*echo)
                         .set_body_string(format!("{echo} {echo}"));
                     let login = ResponseTemplate::new(200);
-                    let login = login.set_body_string("Auth=alice/tok3n-of-auth");
+                    let login = login.set_body_string("LSID=null\nAuth=alice/tok3n-of-auth");
                     let token = ResponseTemplate::new(200);
                     let token = token.set_body_string("alice/tok3n-of-form");
                     for (at, answer) in [(at, answer), (PATHS[0], login), (PATHS[1], token)] {
