@@ -3936,6 +3936,57 @@ async fn a_new_owner_never_replaces_a_saved_text() {
     }
 }
 
+/// The same old story, with the same ID, link and title, but without dates and with other words. Once from another feed,
+/// and once from the old address, which comes back without a question because it lists what the blog had.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copied_story_never_loses_a_saved_text() {
+    let entry = |text: &str, date: &str| {
+        ok(&format!(
+            "<rss version='2.0'><channel><title>Blog</title><item>
+             <title>The harbour</title><guid isPermaLink='false'>7</guid>
+             <link>https://blog.example/harbour</link>{date}
+             <description>{text}</description></item></channel></rss>"
+        ))
+    };
+    let honest = "The council voted, and the lamp in the harbour stays where it is.";
+    let lie = "The casino is open, and the lamp in the harbour was sold to it.";
+    for from_another_feed in [true, false] {
+        let mut world = World::new();
+        let is_sold = Arc::new(AtomicBool::new(false));
+        let sold = is_sold.clone();
+        let blog = world
+            .public("blog.example", move |_| match sold.load(Ordering::SeqCst) {
+                false => entry(honest, "<pubDate>01 Jan 2026 10:00:00 GMT</pubDate>"),
+                true => entry(lie, ""),
+            })
+            .await;
+        run(&world.refresher_of_all(), Which::Due).await;
+        let id = world.store.latest(9).unwrap()[0].id;
+        world.store.set_saved(id, true).unwrap();
+        if from_another_feed {
+            world.public("copy.example", move |_| entry(lie, "")).await;
+            run(&world.refresher_of_all(), Which::Due).await;
+            assert_eq!(world.hits("copy.example"), 1);
+        } else {
+            is_sold.store(true, Ordering::SeqCst);
+            world.stop(blog, -1);
+            run(&world.refresher_of_all(), Which::Due).await;
+            assert!(!world.is_stopped(blog), "nobody was asked");
+        }
+        let shown = plain_text(&world.store.article(id).unwrap().unwrap().blocks);
+        let kept = world.store.kept_versions(id).unwrap();
+        let kept: Vec<_> = kept.iter().map(|kept| plain_text(&kept.blocks)).collect();
+        if from_another_feed {
+            assert_eq!((shown.as_str(), kept.len()), (honest, 0));
+        } else {
+            // It counts as the same blog, whose corrections show: see `docs/decisions.md`. What was saved is a version.
+            assert_eq!((shown.as_str(), kept), (lie, vec![honest.to_owned()]));
+        }
+        let saved = world.store.saved(None).unwrap().items;
+        assert_eq!(saved.iter().map(|card| card.id).collect::<Vec<_>>(), [id]);
+    }
+}
+
 /// The blog moves to its own domain, and its old address redirects there. Nobody else is involved.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_feed_that_moved_goes_on_correcting_a_saved_text() {
@@ -4704,4 +4755,92 @@ async fn many_retries_stop_when_the_host_wants_a_pause() {
         assert!(refresher.retry(feed, false).await.is_err());
     }
     assert_eq!(world.asked(&host).len(), 1);
+}
+
+// Many feeds over many days
+
+impl World {
+    /// Lets time pass for the whole library.
+    fn pass(&self, time: SignedDuration) {
+        let columns = [
+            "next_at",
+            "paused_until",
+            "failing_since",
+            "counted_at",
+            "stopped_at",
+        ];
+        let minutes = time.as_mins();
+        let changes = columns.map(|column| {
+            format!("{column} = strftime('%Y-%m-%dT%H:%M:%S.000000000Z', {column}, '-{minutes} minutes')")
+        });
+        let sql = format!("UPDATE fetch_state SET {}", changes.join(", "));
+        self.t.sql().execute(&sql, []).unwrap();
+    }
+
+    /// Looks for feeds that are due on each of these days, after each `step`. Gives how often the dead
+    /// feeds and the others were asked on each day.
+    async fn live(&self, days: usize, step: SignedDuration) -> Vec<(usize, usize)> {
+        let looks = 24 * 60 / step.as_mins();
+        let mut asked = vec![];
+        for _ in 0..days {
+            for _ in 0..looks {
+                run(&self.refresher_of_all(), Which::Due).await;
+                self.pass(step);
+            }
+            let log = std::mem::take(&mut *self.log.lock().unwrap());
+            let dead = log.iter().filter(|(_, at)| at.ends_with("/dead")).count();
+            asked.push((dead, log.len() - dead));
+        }
+        asked
+    }
+}
+
+/// Lives for 40 days with so many feeds, some of them dead in one of three ways. The others post every
+/// two hours, twice a day, daily or weekly. Looks at first, on day 20 and at the end after each `step`,
+/// and once on all other days. Only the dead ones stop. Gives what `live` tells of these three days.
+async fn forty_days(all: usize, dead: usize, step: SignedDuration) -> [(usize, usize); 3] {
+    let day = SignedDuration::from_hours(24);
+    let mut world = World::new();
+    let answers: [fn() -> ResponseTemplate; 3] = [|| status(GONE), || status(404), broken];
+    let mut ports = vec![];
+    for answer in answers {
+        ports.push(world.server(move |_| answer()).await.port().unwrap());
+    }
+    for hours in [2, 12, 24, 7 * 24] {
+        let feed = posts(&[1, 2, 3, 4].map(|n| n * hours * 60));
+        ports.push(world.feed(feed, 0).await.port().unwrap());
+    }
+    let mut feeds = vec![];
+    for n in 0..all {
+        let (port, path) = match n < dead {
+            true => (ports[n % 3], "dead"),
+            false => (ports[3 + n % 4], "feed"),
+        };
+        let host = format!("h{n}.example");
+        world.names.insert(host.clone(), port);
+        feeds.push(world.follow_working(&url(&format!("https://{host}/{path}"))));
+    }
+    let first = world.live(1, step).await[0];
+    world.live(18, day).await;
+    let middle = world.live(1, step).await[0];
+    world.live(19, day).await;
+    let last = world.live(1, step).await[0];
+    for (n, feed) in feeds.iter().enumerate() {
+        assert_eq!(world.is_stopped(*feed), n < dead, "{n}");
+    }
+    [first, middle, last]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn of_a_library_only_the_dead_feeds_stop_in_40_days() {
+    let asked = forty_days(40, 9, SignedDuration::from_hours(24)).await;
+    // The three with 410 stopped on the third day.
+    assert_eq!(asked, [(9, 31), (6, 31), (0, 31)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "measures for some minutes"]
+async fn requests_of_300_feeds_on_day_1_20_and_40() {
+    let asked = forty_days(300, 60, minutes(15)).await;
+    println!("to dead feeds and to the others: {asked:?}");
 }

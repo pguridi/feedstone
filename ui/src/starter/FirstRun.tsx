@@ -50,7 +50,7 @@ function Choice({ name, text, checked, disabled, onChange }: {
         className="size-3.5 shrink-0 translate-y-0.5 scroll-mt-4 scroll-mb-24 accent-primary outline-none"
       />
       <span id={id} className="font-medium">{name}</span>
-      {text && <span id={`${id}-text`} className="ms-auto text-end text-xs text-muted-foreground">{text}</span>}
+      {text && <span id={`${id}-text`} className="ms-auto max-w-1/2 shrink-0 text-end text-xs text-muted-foreground">{text}</span>}
     </label>
   );
 }

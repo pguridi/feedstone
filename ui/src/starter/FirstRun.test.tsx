@@ -38,6 +38,14 @@ test("without feeds there are topics, a field for an address, and the import", a
   expect(screen.getByRole("button", { name: en.feeds.move.import })).toBeVisible();
 });
 
+test("beside a long name, the number of feeds stays in one line", async () => {
+  await showFirstRun();
+  const number = (await box("Programming")).closest("label")!.lastElementChild!;
+  expect(number).toHaveTextContent("2 feeds");
+  // jsdom has no layout. A sentence in its place can still break.
+  expect(number).toHaveClass("shrink-0", "max-w-1/2");
+});
+
 test("with feeds, there are no topics", async () => {
   await showFeeds();
   await screen.findByText("Query Plan");
