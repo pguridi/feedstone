@@ -157,7 +157,7 @@ function Rows({ list, selection, commands, compact = false }: Parameters<typeof 
   });
   const items = virtual.getVirtualItems();
   // All headings are as high as the first one.
-  const measured = virtual.measurementsCache[0]?.size ?? HEADING;
+  const measured = virtual.measurementsCache[0]!.size;
   if (measured !== heading) setHeading(measured);
   const lastDrawn = items.at(-1)?.index ?? 0;
 

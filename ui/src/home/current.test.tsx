@@ -177,8 +177,7 @@ describe.each(["one_list", "three_panes"])("in %s", (layout) => {
     await scrollTo(1500);
     expect(placeOf(selectedRow()!)).toBeGreaterThanOrEqual(88);
     // Going up, a row stops below the heading that sticks.
-    press("j", 5);
-    press("k", 15);
+    press("k", 10);
     expect(scroller().scrollTop).toBeGreaterThan(0);
     expect(placeOf(selectedRow()!)).toBeGreaterThanOrEqual(88);
   });
