@@ -1,7 +1,5 @@
 //! Icons and thumbnails through the life of the app: nobody opens a feed or clicks anything for them.
 
-mod web;
-
 /// For a database of the version before.
 #[allow(dead_code)]
 #[path = "../../../core/tests/it/common/mod.rs"]
@@ -23,6 +21,7 @@ use std::{
 use crate::common::{
     Answers, Folder, Killed, Running, Setup, call, item, new_server, options, rss, save, until,
 };
+use crate::web::{self, Web};
 use feedstone_core::{
     extract::metadata::Origin,
     store::{FetchState, Saved, Store},
@@ -32,7 +31,6 @@ use jiff::{SignedDuration, Timestamp};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use tauri::{AppHandle, Listener, WebviewWindow, test::MockRuntime};
-use web::Web;
 
 /// How many times the UI was told of new pictures.
 fn told(app: &AppHandle<MockRuntime>) -> Arc<AtomicUsize> {
