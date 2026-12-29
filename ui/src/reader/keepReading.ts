@@ -28,13 +28,27 @@ function anchorsBelow(edge: number, article: Element): Anchor[] {
 }
 
 /**
+ * Remembers what is being read in `scroller`, where the toolbar ends at `edge`. The answer scrolls by as
+ * much as that has moved since then.
+ */
+export function holdPlace(scroller: HTMLElement, edge: number): () => void {
+  const article = scroller.querySelector("article");
+  // At the top people see the beginning, also a new one.
+  const anchors = article && scroller.scrollTop > 0 ? anchorsBelow(edge, article) : [];
+  return () => {
+    const anchor = anchors.find(({ element, text }) => element.isConnected && (text === undefined || text === element.textContent));
+    if (!anchor) return;
+    const moved = topOf(anchor.element) - anchor.top;
+    if (moved !== 0) scroller.scrollTop += moved;
+  };
+}
+
+/**
  * Makes a change to the article in `scroller` without disturbing the reader: the text at `edge`,
  * where the toolbar ends, stays there, and the focus and the selected text stay too.
  */
 export function keepReading(scroller: HTMLElement, edge: number, change: () => void) {
-  const article = scroller.querySelector("article");
-  // At the top people see the beginning, also a new one.
-  const anchors = article && scroller.scrollTop > 0 ? anchorsBelow(edge, article) : [];
+  const goBack = holdPlace(scroller, edge);
   const focused = scroller.contains(document.activeElement) && document.activeElement;
   const selection = document.getSelection();
   const selected = selection && !selection.isCollapsed && scroller.contains(selection.anchorNode) && {
@@ -44,11 +58,7 @@ export function keepReading(scroller: HTMLElement, edge: number, change: () => v
 
   change();
 
-  const anchor = anchors.find(({ element, text }) => element.isConnected && (text === undefined || text === element.textContent));
-  if (anchor) {
-    const moved = topOf(anchor.element) - anchor.top;
-    if (moved !== 0) scroller.scrollTop += moved;
-  }
+  goBack();
   if (focused && !focused.isConnected) scroller.focus({ preventScroll: true });
   if (selected && selection.toString() !== selected.text) restore(selection, selected);
 }

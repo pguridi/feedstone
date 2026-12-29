@@ -81,7 +81,7 @@ function List({ ordered, items, depth }: { ordered: boolean; items: Block[][]; d
   );
 }
 
-const headingSizes: Record<number, string> = { 2: "text-[1.35em]", 3: "text-[1.15em]" };
+export const headingSizes: Record<number, string> = { 2: "text-[1.35em]", 3: "text-[1.15em]" };
 
 function Heading({ block, text }: { block: Block; text: Inline[] }) {
   const level = useArticle().headings.get(block)!;
@@ -95,7 +95,7 @@ function Heading({ block, text }: { block: Block; text: Inline[] }) {
 }
 
 /** Wide content that scrolls by itself, also with the keyboard. */
-function Scrolling({ as: Tag, name, className, ...props }: ComponentProps<"div"> & { as: "div" | "pre"; name: "code" | "table" }) {
+export function Scrolling({ as: Tag, name, className, ...props }: ComponentProps<"div"> & { as: "div" | "pre"; name: "code" | "table" }) {
   const { t } = useTranslation();
   return (
     <Tag

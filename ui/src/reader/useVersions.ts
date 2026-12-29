@@ -1,0 +1,142 @@
+import { type RefObject, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+import type { ArticleView, Comparison, VersionInfo } from "@/api";
+import { useApi } from "@/api/context";
+import { useStableAll } from "@/hooks/useStable";
+import { belongsToFocus } from "@/keyboard/shortcuts";
+import { type Changes, changesIn } from "./changes";
+import { holdPlace } from "./keepReading";
+
+/** What stands in the place of the article. */
+export type VersionView =
+  | { kind: "old"; seenAt: string; article: ArticleView }
+  | {
+      kind: "comparison";
+      from: string;
+      to: string;
+      /** As it was when the comparison was opened. */
+      article: ArticleView;
+      changes: Changes | null;
+      /** The change that the user is at, from 0. */
+      at: number;
+    };
+
+/** What an article can do with its versions. */
+export type VersionActions = {
+  /** Undefined when they could not be loaded. */
+  list(): Promise<VersionInfo[] | undefined>;
+  open(version: VersionInfo): void;
+  /** Compares a version with the shown text. The older one comes first. */
+  compare(id: string): void;
+  showNewest(): void;
+};
+
+function readComparison(comparison: Comparison): Changes | null {
+  return comparison.type === "lines" ? changesIn(comparison) : null;
+}
+
+/** An old version or a comparison over the article in `surface`, and the way back to the same place. */
+export function useVersions(articleId: string, article: ArticleView | undefined, surface: RefObject<HTMLElement | null>, edge: () => number) {
+  const api = useApi();
+  const [view, setView] = useState<VersionView | null>(null);
+  const [failed, setFailed] = useState(false);
+  /** The number of the last thing that was asked for. Answers to earlier ones come too late. */
+  const asked = useRef(0);
+  /** Goes back to where the user was in the article. */
+  const goBack = useRef<() => void>(undefined);
+
+  useEffect(() => () => {
+    asked.current++;
+    goBack.current = undefined;
+    setView(null);
+    setFailed(false);
+  }, [articleId]);
+
+  /** Whether the focus is on the article, or nowhere. A list or a field beside it keeps the focus. */
+  const hasFocus = () => surface.current!.contains(document.activeElement) || document.activeElement!.contains(surface.current);
+
+  const show = (next: VersionView) => {
+    const scroller = surface.current!;
+    const focused = hasFocus() ? document.activeElement : null;
+    if (!goBack.current) {
+      const place = scroller.scrollTop;
+      const follow = holdPlace(scroller, edge());
+      goBack.current = () => {
+        scroller.scrollTop = place;
+        follow();
+        if (focused instanceof HTMLElement && focused.isConnected) focused.focus({ preventScroll: true });
+      };
+    }
+    flushSync(() => setView(next));
+    scroller.scrollTop = 0;
+    if (focused) scroller.focus({ preventScroll: true });
+  };
+
+  const close = () => {
+    asked.current++;
+    const takesFocus = hasFocus();
+    flushSync(() => setView(null));
+    if (takesFocus) surface.current!.focus({ preventScroll: true });
+    goBack.current?.();
+    goBack.current = undefined;
+  };
+
+  /** Does something with an answer, unless the user went on to something else. */
+  const ask = async <T,>(question: Promise<T>, use?: (answer: T) => void): Promise<T | undefined> => {
+    const number = ++asked.current;
+    setFailed(false);
+    try {
+      const answer = await question;
+      if (number !== asked.current) return undefined;
+      use?.(answer);
+      return answer;
+    } catch {
+      if (number === asked.current) setFailed(true);
+      return undefined;
+    }
+  };
+
+  const actions = useStableAll<VersionActions>({
+    list: () => ask(api.articleVersions(articleId)),
+    open: ({ id, seenAt }) => {
+      if (id !== null) void ask(api.openVersion(articleId, id), (article) => show({ kind: "old", seenAt, article }));
+    },
+    compare: (id) => {
+      const [from, to] = article!.history.waiting?.id === id ? [null, id] : [id, null];
+      void ask(Promise.all([api.articleVersions(articleId), api.compareVersions(articleId, from, to)]), ([versions, comparison]) => {
+        const timeOf = (id: string | null) => versions.find((version) => version.id === id)?.seenAt ?? "";
+        show({ kind: "comparison", from: timeOf(from), to: timeOf(to), article: article!, changes: readComparison(comparison), at: 0 });
+      });
+    },
+    showNewest: () => void ask(api.showNewest(articleId)),
+  });
+
+  /** Goes to the change after the current one, or before it. */
+  const step = (by: 1 | -1) => {
+    if (view?.kind !== "comparison") return;
+    const at = view.at + by;
+    const scroller = surface.current!;
+    const change = scroller.querySelector<HTMLElement>(`[data-change="${at}"]`);
+    if (!change) return;
+    flushSync(() => setView({ ...view, at }));
+    change.focus({ preventScroll: true });
+    // With what stands above it still in sight.
+    scroller.scrollTop += change.getBoundingClientRect().top - edge() - scroller.clientHeight / 5;
+  };
+
+  const isOpen = view !== null;
+  const stable = useStableAll({ close });
+  useEffect(() => {
+    if (!isOpen) return;
+    // On the document, before the keys of the app on the window, which would close the article.
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || belongsToFocus(event.target, "escape")) return;
+      event.preventDefault();
+      stable.close();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [isOpen, stable]);
+
+  return { view, failed, actions, close, step };
+}

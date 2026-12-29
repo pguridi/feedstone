@@ -12,8 +12,11 @@ import { Article } from "./Article";
 import type { ArticleActions, ShowIn } from "./blocks/context";
 import { Boundary } from "./Boundary";
 import { keepReading } from "./keepReading";
+import { Comparison } from "./Comparison";
 import { ReadingSettings } from "./ReadingSettings";
 import { reasonKey } from "./reasons";
+import { useVersions } from "./useVersions";
+import { VersionBar } from "./Versions";
 
 type Props = {
   articleId: string;
@@ -97,6 +100,9 @@ export function Reader({ articleId, actions, onBack }: Props) {
   const error = result?.error;
   const openFailed = failedIn === articleId;
   const shownId = article && articleId;
+  const { view, failed: versionFailed, actions: versions, close, step } = useVersions(articleId, result?.article, surface, edge);
+  const viewId = `${titleId}-view`;
+  const versionId = `${titleId}-version`;
 
   // Before it is painted, or a scroll made right after could be undone.
   useLayoutEffect(() => {
@@ -127,7 +133,7 @@ export function Reader({ articleId, actions, onBack }: Props) {
       opening.catch(() => setFailedIn(articleId));
     };
     return {
-      openLink: (link, url) => report(api.openLink(articleId, link, url)),
+      openLink: (link, url, version) => report(api.openLink(articleId, link, url, version)),
       openOriginal: () => report(api.openOriginal(articleId)),
       openDiscussion: (source, url) => report(api.openDiscussion(articleId, source, url)),
       point: (by, show, still) => {
@@ -149,8 +155,9 @@ export function Reader({ articleId, actions, onBack }: Props) {
         flushSync(resize);
         scroller.scrollTop = place + box.getBoundingClientRect().height - before.height;
       },
+      versions,
     };
-  }, [api, articleId, edge]);
+  }, [api, articleId, edge, versions]);
 
   const retry = () => {
     answered.current = undefined;
@@ -162,7 +169,7 @@ export function Reader({ articleId, actions, onBack }: Props) {
     <section
       ref={surface}
       tabIndex={0}
-      aria-labelledby={article && titleId}
+      aria-labelledby={article && (view ? `${viewId} ${versionId}` : titleId)}
       style={reading && surfaceStyle(reading)}
       // With `dark`, its shared components use their dark variants too. The scroll padding keeps a
       // focused link clear of the toolbar and of its address. `keepPlace` replaces overflow-anchor,
@@ -170,7 +177,7 @@ export function Reader({ articleId, actions, onBack }: Props) {
       className={cn(reading?.background === "night" && "dark", "group/reader relative flex h-full min-w-0 flex-col scroll-pt-14 scroll-pb-12 overflow-y-auto bg-background [overflow-anchor:none] text-foreground outline-none")}
     >
       {/* Its line shows that the article has the focus: a frame around everything would be loud. */}
-      <div ref={toolbar} className="sticky top-0 z-10 flex shrink-0 items-center gap-1 border-b border-transparent bg-background px-3 py-2 group-focus-visible/reader:border-ring/60">
+      <div ref={toolbar} className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center gap-1 border-b border-transparent bg-background px-3 py-2 group-focus-visible/reader:border-ring/60">
         {onBack && (
           <Button variant="ghost" size="sm" onClick={onBack}>
             <ArrowLeftIcon aria-hidden className="rtl:rotate-180" />
@@ -178,21 +185,35 @@ export function Reader({ articleId, actions, onBack }: Props) {
           </Button>
         )}
         <div className="ms-auto flex items-center gap-1">
-          {actions}
+          {view?.kind !== "old" && actions}
           {reading && <ReadingSettings reading={reading} onChange={(reader) => change({ reader })} failed={readingFailed} />}
         </div>
+        {view && <VersionBar view={view} waits={!!result?.article?.history.waiting} titleId={viewId} onCompare={versions.compare} onStep={step} onClose={close} />}
       </div>
       {article && (
         <>
-          <Boundary
-            content={article}
-            fallback={<Failure code="storage" onRetry={retry} onOpenOriginal={article.url ? articleActions.openOriginal : undefined} />}
-          >
-            <Article article={article} titleId={titleId} reading={reading} actions={articleActions} />
-          </Boundary>
+          {/* It stays below a version, with all that was opened and loaded in it. */}
+          <div hidden={view !== null} className="contents">
+            <Boundary
+              content={article}
+              fallback={<Failure code="storage" onRetry={retry} onOpenOriginal={article.url ? articleActions.openOriginal : undefined} />}
+            >
+              <Article article={article} titleId={titleId} reading={reading} actions={articleActions} />
+            </Boundary>
+          </div>
+          {view && (
+            <Boundary content={view.article} fallback={<p role="alert" className="m-auto p-8">{t("versions.failed")}</p>}>
+              {view.kind === "old" ? (
+                <Article key={view.article.version} article={view.article} titleId={versionId} reading={reading} actions={articleActions} />
+              ) : (
+                <Comparison view={view} reading={reading} actions={articleActions} />
+              )}
+            </Boundary>
+          )}
           <div className="pointer-events-none sticky bottom-0 z-10 h-0">
             <div ref={corner} className="absolute start-2 bottom-2 flex max-w-[90%] flex-col items-start gap-1 text-xs *:rounded-md *:border *:bg-background *:px-2 *:py-1 *:shadow-sm">
               {openFailed && <p role="alert" className="order-first">{t("reader.openFailed")}</p>}
+              {versionFailed && <p role="alert" className="order-first">{t("versions.failed")}</p>}
             </div>
           </div>
         </>

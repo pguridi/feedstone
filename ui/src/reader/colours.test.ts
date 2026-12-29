@@ -6,7 +6,7 @@ const css = readFileSync("src/index.css", "utf8").replaceAll("\r", "");
 
 /** The colours of a rule in index.css. */
 const coloursOf = (selector: string) =>
-  Object.fromEntries(css.split(`\n${selector} {`)[1]!.split("}")[0]!.matchAll(/(--[\w-]+): (#\w+);/g).map(([, name, value]) => [name!, value!]));
+  Object.fromEntries([...css.split(`\n${selector} {`)[1]!.split("}")[0]!.matchAll(/(--[\w-]+): (#\w+);/g)].map(([, name, value]) => [name!, value!]));
 
 function luminance(hex: string) {
   const full = hex.length === 4 ? hex.replace(/\w/g, "$&$&") : hex;
