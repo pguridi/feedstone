@@ -39,22 +39,48 @@ pub enum Question {
     AllowAddress { host: String, port: u16 },
     /// To write the addresses of so many private feeds into a file.
     ExportPrivate { count: u32 },
+    /// To send the password to a sync server, and from then on what is read there. `address` is the whole
+    /// one, as the user typed it.
+    ConnectServer { address: String, is_encrypted: bool },
 }
 
 /// How long no question is asked after a refusal.
 const REST: Duration = Duration::from_secs(5);
 
-/// Asks nothing right after a refusal. Otherwise a broken window could ask until the user gives in.
+/// Lets nothing ask the user right after a refusal. Otherwise a broken window could ask until they give in.
+#[derive(Default)]
+pub struct Rest(Mutex<Option<Instant>>);
+
+impl Rest {
+    /// Does what asks the user, or gives `TooSoon` without it. Only one runs at a time, so of many at once
+    /// the first refusal counts for all.
+    pub fn ask<T>(
+        &self,
+        ask: impl FnOnce() -> T,
+        is_refused: impl FnOnce(&T) -> bool,
+    ) -> Result<T, ErrorCode> {
+        let mut refused = lock(&self.0);
+        if refused.is_some_and(|at| at.elapsed() < REST) {
+            return Err(ErrorCode::TooSoon);
+        }
+        let answer = ask();
+        // From the answer on, because the user may take long.
+        *refused = is_refused(&answer).then(Instant::now);
+        Ok(answer)
+    }
+}
+
+/// The dialogs, with a rest after each refusal.
 pub struct Patient {
     dialogs: Arc<dyn Dialogs>,
-    refused: Mutex<Option<Instant>>,
+    rest: Rest,
 }
 
 impl Patient {
     pub fn new(dialogs: Arc<dyn Dialogs>) -> Self {
         Patient {
             dialogs,
-            refused: Mutex::default(),
+            rest: Rest::default(),
         }
     }
 
@@ -68,14 +94,8 @@ impl Patient {
 
     /// Whether the user agrees, or `TooSoon` when they were not asked.
     pub fn confirm(&self, question: Question) -> Result<bool, ErrorCode> {
-        let mut refused = lock(&self.refused);
-        if refused.is_some_and(|at| at.elapsed() < REST) {
-            return Err(ErrorCode::TooSoon);
-        }
-        let agrees = self.dialogs.confirm(question);
-        // From the answer on, because the user may take long.
-        *refused = (!agrees).then(Instant::now);
-        Ok(agrees)
+        self.rest
+            .ask(|| self.dialogs.confirm(question), |agrees| !agrees)
     }
 }
 
@@ -98,6 +118,11 @@ struct Texts {
     export_private_feeds: String,
     export: String,
     do_not_export: String,
+    connect_server: String,
+    connect_server_text: String,
+    connect_server_http: String,
+    connect: String,
+    do_not_connect: String,
     cancel: String,
 }
 
@@ -134,6 +159,20 @@ impl Texts {
                 };
                 let text = text.replace("{{count}}", &count.to_string());
                 (self.export_private, text, self.export, self.do_not_export)
+            }
+            Question::ConnectServer {
+                address,
+                is_encrypted,
+            } => {
+                let text = match is_encrypted {
+                    true => self.connect_server_text,
+                    false => format!(
+                        "{}\n\n{}",
+                        self.connect_server_text, self.connect_server_http
+                    ),
+                };
+                let text = text.replace("{{address}}", address);
+                (self.connect_server, text, self.connect, self.do_not_connect)
             }
         };
         Shown {
@@ -260,7 +299,22 @@ mod tests {
             let [one, many] = [1, 1234].map(|count| shown(&Question::ExportPrivate { count }).text);
             assert!(one.contains('1') && many.contains("1234"), "{one} {many}");
             assert_ne!(one.replace('1', "1234"), many);
-            for text in [text, one, many] {
+            let [safe, open] = [true, false].map(|is_encrypted| {
+                let address = "http://nas.local:8080/api/greader.php".to_owned();
+                let shown = shown(&Question::ConnectServer {
+                    address,
+                    is_encrypted,
+                });
+                assert!(shown.text.contains("http://nas.local:8080/api/greader.php"));
+                shown.text
+            });
+            // Without encryption it says so, and that Tailscale counts as home.
+            assert!(
+                open.starts_with(&safe) && open.contains("Tailscale"),
+                "{open}"
+            );
+            assert!(!safe.contains("Tailscale"), "{safe}");
+            for text in [text, one, many, safe, open] {
                 assert!(!text.contains("{{"), "{text}");
             }
         }
@@ -274,6 +328,10 @@ mod tests {
         let questions = [
             Question::AllowAddress { host, port: 80 },
             Question::ExportPrivate { count: 2 },
+            Question::ConnectServer {
+                address: "https://rss.example/".into(),
+                is_encrypted: true,
+            },
         ];
         for (code, question) in ["en", "es", "pt"]
             .iter()
@@ -330,12 +388,12 @@ mod tests {
         assert_eq!(ask(1), (Ok(false), 1));
         person.agrees.store(true, Ordering::SeqCst);
         // A refusal that is never over while this runs, however slow the computer is.
-        *lock(&dialogs.refused) = Some(Instant::now() + REST);
+        *lock(&dialogs.rest.0) = Some(Instant::now() + REST);
         let too_soon = (Err(ErrorCode::TooSoon), 1);
         assert_eq!([ask(1), ask(2)], [too_soon; 2]);
         // Files are no questions.
         assert!(dialogs.pick_opml().is_some() && dialogs.save_opml().is_some());
-        *lock(&dialogs.refused) = Instant::now().checked_sub(REST);
+        *lock(&dialogs.rest.0) = Instant::now().checked_sub(REST);
         assert_eq!(ask(1), (Ok(true), 2));
         // After a yes the next one is asked at once.
         assert_eq!(ask(1), (Ok(true), 3));

@@ -169,3 +169,13 @@ fn is_public_v6(ip: Ipv6Addr) -> bool {
         [first, ..] => (0x2000..=0x3fff).contains(&first),
     }
 }
+
+/// Whether this is the same place with `https` instead of `http`. The port may be the same one, or that of
+/// `https`.
+pub(crate) fn is_upgrade(old: &Url, new: &Url) -> bool {
+    old.scheme() == "http"
+        && new.scheme() == "https"
+        && old.host() == new.host()
+        && (new.port().is_none() || new.port() == old.port())
+        && old.path() == new.path()
+}

@@ -21,6 +21,7 @@ mod search;
 mod settings;
 mod states;
 mod stopped;
+mod sync;
 mod topics;
 mod versions;
 
@@ -57,6 +58,7 @@ pub use pictures::{CardPictures, IconsLeft};
 pub use replace::Replaced;
 pub(crate) use stopped::MONTH;
 pub use stopped::{Sign, Traits};
+pub use sync::{NewServer, Server, Stop, Waits};
 pub use topics::{FeedTopic, Topics};
 pub use versions::{ComparedText, History, KeptVersion, VersionInfo, Waiting, Why};
 

@@ -90,6 +90,9 @@ test("inside Tauri each method calls its own command, and no permission is left 
     nextMediaLoad: () => api.nextMediaLoad(),
     pictures: () => api.pictures(["1", "2"]),
     picturesInView: () => api.picturesInView(["1", "2"]),
+    syncStatus: () => api.syncStatus(),
+    connectServer: () => api.connectServer("https://rss.example/", "ana", "made up"),
+    disconnectServer: () => api.disconnectServer(),
   };
   for (const call of Object.values(methods)) await call();
 
@@ -158,6 +161,9 @@ test("inside Tauri each method calls its own command, and no permission is left 
     ["next_media_load", {}],
     ["pictures", { articleIds: ["1", "2"] }],
     ["pictures_in_view", { articleIds: ["1", "2"] }],
+    ["sync_status", {}],
+    ["connect_server", { address: "https://rss.example/", name: "ana", password: "made up" }],
+    ["disconnect_server", {}],
   ]);
   const used = calls.map(([command]) => `allow-${command.replaceAll("_", "-")}`);
   const events = ["core:event:allow-listen", "core:event:allow-unlisten"];
@@ -191,6 +197,18 @@ test("an update that fails rejects with its own code", async () => {
   await expect(getApi().restartToUpdate()).rejects.toBe("not_installed");
   insideTauri(() => Promise.reject("a sentence from Tauri"));
   await expect(getApi().checkForUpdates()).rejects.toBe("unavailable");
+});
+
+test("a command of the sync rejects with a code of its own or a usual one", async () => {
+  for (const [reason, code] of [
+    ["wrong_login", "wrong_login"],
+    ["not_allowed", "not_allowed"],
+    ["invalid args `password` for command `connect_server`", "unknown"],
+    ["constructor", "unknown"],
+  ]) {
+    insideTauri(() => Promise.reject(reason));
+    await expect(getApi().connectServer("https://rss.example/", "ana", "made up")).rejects.toBe(code);
+  }
 });
 
 test.each([

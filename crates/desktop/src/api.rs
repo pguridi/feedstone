@@ -576,6 +576,110 @@ pub enum ErrorCode {
     Unknown,
 }
 
+/// The sync server, and what is left of one before.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SyncStatus {
+    /// `null` when none is connected.
+    #[cfg_attr(test, ts(inline))]
+    pub server: Option<SyncServer>,
+    /// The password of a server that was disconnected may still be stored. It is deleted at the next start.
+    pub password_left: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct SyncServer {
+    #[cfg_attr(test, ts(inline))]
+    pub kind: ServerKind,
+    pub address: String,
+    /// Who logs in there.
+    pub name: String,
+    /// Why nothing is synced until the user acts. `null` when nothing is wrong.
+    #[cfg_attr(test, ts(inline))]
+    pub waits: Option<Waits>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ServerKind {
+    Freshrss,
+    Miniflux,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum Waits {
+    /// The password has to be entered again.
+    NoPassword,
+    /// The user or the system did not let the app read the password.
+    NoAccess,
+    /// The server did not take the name or password.
+    Refused,
+    /// Another program answers at the address now.
+    OtherKind,
+}
+
+/// How a try to connect ended, when nothing failed.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Connecting {
+    Connected,
+    /// Nothing is connected, but the server may be here.
+    Suggestion {
+        address: String,
+    },
+}
+
+/// Why a command of the sync failed: an error like any other, or one that only a sync server has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(untagged)]
+pub enum SyncError {
+    Error(ErrorCode),
+    Problem(#[cfg_attr(test, ts(inline))] SyncProblem),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SyncProblem {
+    /// `http` is only for a server at home, and none was found there.
+    NeedsHttps,
+    /// The name or password is wrong.
+    WrongLogin,
+    /// What answers is neither FreshRSS nor Miniflux.
+    UnknownServer,
+    /// The server sends us elsewhere, and does not say where in a way that can be trusted.
+    Moved,
+    /// The user or the system did not let the app store or delete the password.
+    NoAccess,
+    /// This system has no working store for passwords.
+    NoSecretStore,
+}
+
+impl From<SyncProblem> for SyncError {
+    fn from(problem: SyncProblem) -> Self {
+        SyncError::Problem(problem)
+    }
+}
+
+impl From<ErrorCode> for SyncError {
+    fn from(code: ErrorCode) -> Self {
+        SyncError::Error(code)
+    }
+}
+
+impl From<StoreError> for SyncError {
+    fn from(error: StoreError) -> Self {
+        SyncError::Error(error.into())
+    }
+}
+
 /// This app, and the update that waits for a restart.
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(TS))]
@@ -773,6 +877,9 @@ mod tests {
             Interval::decl(&config),
             ReadingLanguage::decl(&config),
             ErrorCode::decl(&config),
+            SyncStatus::decl(&config),
+            Connecting::decl(&config),
+            SyncError::decl(&config),
             UpdateInfo::decl(&config),
             UpdateError::decl(&config),
             PageError::decl(&config),

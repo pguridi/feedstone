@@ -2,8 +2,8 @@ import { isTauri } from "@tauri-apps/api/core";
 import { sampleApi } from "./sample";
 import { tauriApi } from "./tauri";
 import type {
-  ArticleView, CardPictures, Catalogue, Comparison, DoneAll, ErrorCode, ExportReport, FeedInfo, FeedTopic, Home, ImportReport, Interval, ListId, ListPage,
-  LookEntry, Page, Podcast, Replaced, Replacement, SearchPage, Settings, Topics, TreeNode, Unread, UpdateInfo, VersionInfo,
+  ArticleView, CardPictures, Catalogue, Comparison, Connecting, DoneAll, ErrorCode, ExportReport, FeedInfo, FeedTopic, Home, ImportReport, Interval, ListId, ListPage,
+  LookEntry, Page, Podcast, Replaced, Replacement, SearchPage, Settings, SyncStatus, Topics, TreeNode, Unread, UpdateInfo, VersionInfo,
 } from "./types";
 
 export type * from "./types";
@@ -163,6 +163,15 @@ export interface Api {
    * flies by. Rust takes 50 cards of one call, and has a limit for each minute and each day.
    */
   picturesInView(articleIds: string[]): Promise<CardPictures[]>;
+  /** The commands of the sync reject with a `SyncError`. The stable app refuses them with `not_allowed`. */
+  syncStatus(): Promise<SyncStatus>;
+  /**
+   * Asks in a dialog of the system before the password goes anywhere. `null` when the user refuses, or
+   * connects or disconnects again meanwhile.
+   */
+  connectServer(address: string, name: string, password: string): Promise<Connecting | null>;
+  /** The server is forgotten also when this rejects: then its password may be left. */
+  disconnectServer(): Promise<void>;
   /** Each of these returns a function that stops listening. */
   onArticlesChanged(callback: () => void): () => void;
   /**

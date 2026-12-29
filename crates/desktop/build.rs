@@ -64,6 +64,9 @@ const COMMANDS: &[&str] = &[
     "set_topics",
     "set_feed_topic",
     "pictures_in_view",
+    "sync_status",
+    "connect_server",
+    "disconnect_server",
 ];
 
 fn main() {

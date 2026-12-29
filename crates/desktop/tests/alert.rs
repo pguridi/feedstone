@@ -38,12 +38,19 @@ mod macos {
                 Question::ExportPrivate { count: 2 },
                 ["Include", "Incluir", "Incluir"],
             ),
+            (
+                Question::ConnectServer {
+                    address: "http://nas.local/".to_owned(),
+                    is_encrypted: false,
+                },
+                ["Connect", "Conectar", "Conectar"],
+            ),
         ];
         let cancel = ["Cancel", "Cancelar", "Cancelar"];
         for (question, yes) in questions {
             for (n, language) in ["en", "es", "pt"].into_iter().enumerate() {
                 // Return, Enter of the number pad, Escape, space, and the letters of the buttons.
-                for key in ["\r", "\u{3}", "\u{1b}", " ", "a", "i", "p", "y", "s"] {
+                for key in ["\r", "\u{3}", "\u{1b}", " ", "a", "c", "i", "p", "y", "s"] {
                     let case = format!("{question:?} in {language}, key {key:?}");
                     let alert = alert_of(&question, language, main);
                     // As right before it is shown, which could give the buttons other keys.
