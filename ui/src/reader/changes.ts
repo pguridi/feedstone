@@ -1,4 +1,5 @@
 import type { Comparison, Line } from "@/api";
+import { levelsBelow } from "./blocks/headings";
 
 /** Lines that are shown together: one, or rows of code or cells in a row that all changed or all stayed. */
 export type Part = {
@@ -37,28 +38,25 @@ function partsOf(lines: Line[]): Part[] {
 
 /** Folds what did not change, except for one part beside each change. */
 function fold(parts: Part[]): Changes["body"] {
-  const body: Changes["body"] = [];
-  let start = 0;
-  while (start < parts.length) {
-    if (parts[start]!.change !== null) {
-      body.push(parts[start++]!);
-      continue;
-    }
-    let end = start;
-    while (end < parts.length && parts[end]!.change === null) end++;
-    const from = start === 0 ? start : start + 1;
-    const to = end === parts.length ? end : end - 1;
-    if (to - from < FOLDED) body.push(...parts.slice(start, end));
-    else body.push(...parts.slice(start, from), parts.slice(from, to), ...parts.slice(to, end));
-    start = end;
-  }
-  return body;
+  const isChange = (part?: Part) => part !== undefined && part.change !== null;
+  const body: (Part | Part[])[] = [];
+  parts.forEach((part, i) => {
+    const last = body.at(-1);
+    if (isChange(parts[i - 1]) || isChange(part) || isChange(parts[i + 1])) body.push(part);
+    else if (Array.isArray(last)) last.push(part);
+    else body.push([part]);
+  });
+  return body.flatMap((part): Changes["body"] => (Array.isArray(part) && part.length < FOLDED ? part : [part]));
 }
 
 export function changesIn({ lines, hasChangedWords }: Extract<Comparison, { type: "lines" }>): Changes {
   // The title stands above the facts of the article, wherever the comparison has the old one.
   const isTitle = ({ kind }: Line) => kind === "title";
-  const parts = partsOf([...lines.filter(isTitle), ...lines.filter((line) => !isTitle(line))]);
+  const levelOf = levelsBelow();
+  const body = lines.filter((line) => !isTitle(line)).map((line): Line => (
+    typeof line.kind === "object" ? { ...line, kind: { heading: levelOf(line.kind.heading) } } : line
+  ));
+  const parts = partsOf([...lines.filter(isTitle), ...body]);
   const titles = parts.filter(({ lines }) => isTitle(lines[0]!));
   return {
     title: titles,

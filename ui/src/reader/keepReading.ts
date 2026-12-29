@@ -32,7 +32,8 @@ function anchorsBelow(edge: number, article: Element): Anchor[] {
  * much as that has moved since then.
  */
 export function holdPlace(scroller: HTMLElement, edge: number): () => void {
-  const article = scroller.querySelector("article");
+  // The last one, because an open version stands after the hidden article.
+  const article = [...scroller.querySelectorAll("article")].at(-1);
   // At the top people see the beginning, also a new one.
   const anchors = article && scroller.scrollTop > 0 ? anchorsBelow(edge, article) : [];
   return () => {

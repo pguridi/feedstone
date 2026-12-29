@@ -26,6 +26,14 @@ export function pressedShortcut(event: Pick<KeyboardEvent, "key" | "altKey" | "c
   return (mod ? "mod+" : "") + (event.shiftKey && !isSign(event.key) ? "shift+" : "") + event.key.toLowerCase();
 }
 
+/** The shortcut that a key press means for the app. Null when something else has used it or needs it. */
+export function shortcutFor(event: KeyboardEvent): Shortcut | null {
+  // A panel or menu that closes with Escape has already handled it.
+  if (event.defaultPrevented || event.isComposing) return null;
+  const shortcut = pressedShortcut(event);
+  return shortcut && !belongsToFocus(event.target, shortcut) ? shortcut : null;
+}
+
 /** Whether a key pressed here belongs to what has the focus, such as a field, a menu or a button. */
 export function belongsToFocus(target: EventTarget | null, shortcut: Shortcut): boolean {
   if (!(target instanceof Element)) return false;

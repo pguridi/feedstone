@@ -31,10 +31,30 @@ const fakes = (api: Partial<Api> = {}) => ({
 
 const shown = { history: updated, blocks: [p(text("The new text"))] };
 
-/** Opens the first version from the menu. */
-async function openFirst() {
+/** Stands for Rust, which announces that something changed. */
+function articleChanges() {
+  let tell = () => {};
+  const listen: Api["onArticlesChanged"] = (callback) => {
+    tell = callback;
+    return () => {};
+  };
+  /** Also waits until the reader has asked again. */
+  const arrive = () => act(async () => {
+    tell();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+  return { listen, tell: () => tell(), arrive };
+}
+
+/** Chooses the first version in the menu. */
+async function chooseFirst() {
   await click("3 versions");
   await userEvent.click(await screen.findByRole("menuitemradio", { name: /9:12/ }));
+}
+
+/** The same, and waits until it is shown. */
+async function openFirst() {
+  await chooseFirst();
   await screen.findByText("The old text");
 }
 
@@ -129,8 +149,7 @@ test("links and pictures of an old version are asked for with that version", asy
   const openVersion = async () => old({ links: [url], images: [src], blocks: [p(text("The old text"), link(url, "go")), image] });
   showReader({ ...shown, images: [src], blocks: [image] }, fakes({ openLink, openVersion }));
   const now = (await screen.findByRole("img")).getAttribute("src");
-  await click("3 versions");
-  await userEvent.click(await screen.findByRole("menuitemradio", { name: /9:12/ }));
+  await chooseFirst();
   await userEvent.click(await screen.findByRole("link", { name: "go" }));
   expect(openLink).toHaveBeenCalledWith("a1", 0, url, "v1");
   expect(screen.getByRole("img").getAttribute("src")).not.toBe(now);
@@ -180,17 +199,14 @@ test("while one waits, the way back from a version is to the article, not to the
 
 test("Show the newest asks once, and the article then shows it", async () => {
   let history = waiting("saved");
-  let changed = () => {};
+  const changes = articleChanges();
   const showNewest = vi.fn(async () => {
     history = updated;
-    changed();
+    changes.tell();
   });
   showReader({}, fakes({
     openArticle: async () => article({ history }),
-    onArticlesChanged: (callback) => {
-      changed = callback;
-      return () => {};
-    },
+    onArticlesChanged: changes.listen,
     showNewest,
   }));
   await click("Show the newest");
@@ -206,10 +222,7 @@ test.each(["articleVersions", "openVersion", "compareVersions", "showNewest"] as
   if (name === "articleVersions") await click("3 versions");
   else if (name === "compareVersions") await click("See what changed");
   else if (name === "showNewest") await click("Show the newest");
-  else {
-    await click("3 versions");
-    await userEvent.click(await screen.findByRole("menuitemradio", { name: /9:12/ }));
-  }
+  else await chooseFirst();
   expect(await screen.findByRole("alert")).toHaveTextContent("The version could not be loaded. Try again.");
   expect(screen.getByText("The new text")).toBeVisible();
 });
@@ -222,8 +235,7 @@ test("a version that cannot be drawn says so, and the way back works", async () 
     return view;
   };
   showReader(shown, fakes({ openVersion }));
-  await click("3 versions");
-  await userEvent.click(await screen.findByRole("menuitemradio", { name: /9:12/ }));
+  await chooseFirst();
   expect(await screen.findByRole("alert")).toHaveTextContent("could not be loaded");
   await click("Back to the newest");
   expect(screen.getByText("The new text")).toBeVisible();
@@ -263,13 +275,10 @@ test("the place in the text is kept, also when text arrived above it", async () 
   });
   const paragraphs = Array.from({ length: 6 }, (_, i) => p(text(`paragraph ${i}`)));
   let blocks = paragraphs;
-  let changed = () => {};
+  const changes = articleChanges();
   showReader({}, fakes({
     openArticle: async () => article({ ...shown, blocks }),
-    onArticlesChanged: (callback) => {
-      changed = callback;
-      return () => {};
-    },
+    onArticlesChanged: changes.listen,
   }));
   const see = await button("See what changed");
   for (const [arrives, place] of [[0, 250], [3, 550]] as const) {
@@ -278,10 +287,7 @@ test("the place in the text is kept, also when text arrived above it", async () 
     await screen.findByText(/^What changed from/);
     expect(surface().scrollTop).toBe(0);
     blocks = [...Array.from({ length: arrives }, (_, i) => p(text(`above ${i}`))), ...paragraphs];
-    await act(async () => {
-      changed();
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
+    await changes.arrive();
     expect(surface().scrollTop).toBe(0);
     await click("Close comparison");
     expect(surface().scrollTop).toBe(place);
@@ -290,23 +296,17 @@ test("the place in the text is kept, also when text arrived above it", async () 
 
 test("an article that changes does not move an open comparison, and its line comes after closing", async () => {
   let history = { ...updated, count: 3 };
-  let changed = () => {};
+  const changes = articleChanges();
   showReader({}, fakes({
     openArticle: async () => article({ history, blocks: [p(text(`Text ${history.count}`))] }),
-    onArticlesChanged: (callback) => {
-      changed = callback;
-      return () => {};
-    },
+    onArticlesChanged: changes.listen,
   }));
   await click("See what changed");
   await screen.findByText(/^What changed from/);
-  const shownNow = () => screen.getByRole("article").innerHTML;
+  const shownNow = () => screen.getByRole("article").textContent;
   const before = shownNow();
   history = { ...updated, count: 4 };
-  await act(async () => {
-    changed();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  });
+  await changes.arrive();
   expect(shownNow()).toBe(before);
   await click("Close comparison");
   expect(screen.getByText("Text 4")).toBeVisible();
@@ -318,8 +318,7 @@ test("another article closes the version, and a late answer opens nothing", asyn
   const openVersion = vi.fn(() => new Promise<ArticleView>((resolve) => (answer = resolve)));
   const { update } = showReader({}, fakes({ openVersion, openArticle: async (id) => article({ ...shown, id, title: `Title ${id}` }) }));
   await screen.findByRole("heading", { name: "Title a1" });
-  await click("3 versions");
-  await userEvent.click(await screen.findByRole("menuitemradio", { name: /9:12/ }));
+  await chooseFirst();
   update({ articleId: "a2" });
   await screen.findByRole("heading", { name: "Title a2" });
   await act(async () => answer!(old()));
@@ -340,4 +339,7 @@ test("a field that has the focus keeps it, and its Escape", async () => {
   expect(screen.getByText("The old text")).toBeVisible();
   expect(field).toHaveFocus();
   field.remove();
+  // Another shortcut.
+  fireEvent.keyDown(document.body, { key: "Escape", shiftKey: true });
+  expect(screen.getByText("The old text")).toBeVisible();
 });

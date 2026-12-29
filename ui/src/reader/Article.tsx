@@ -13,6 +13,7 @@ import { type ArticleActions, ArticleContext, describeArticle, useArticle, useDi
 import { OpenLink } from "./blocks/Inlines";
 import { Comment } from "./Comment";
 import { keepIds } from "./keepIds";
+import { titleLook } from "./looks";
 import { OwnWords } from "./OwnWords";
 import { pageReasonKey } from "./reasons";
 import { validArticle } from "./valid";
@@ -73,13 +74,13 @@ const Body = memo(function Body({ article }: { article: ArticleView }) {
 export const Header = memo(function Header({ article, titleId, changed }: { article: ArticleView; titleId?: string; changed?: ReactNode }) {
   const { t, i18n } = useTranslation();
   const { title, opening, authors, site, published, updated, wordCount, isExcerpt, pageError, missing, sources, tags } = article;
-  const titleDirection = useDirection({ Text: title || opening });
   const day = new Intl.DateTimeFormat(i18n.language, { dateStyle: "long" });
   const publishedDay = published && day.format(new Date(published));
   const updatedDay = updated && day.format(new Date(updated));
+  const titleDirection = useDirection({ Text: title || opening });
   return (
     <header className="mb-[2em]">
-      {changed ?? <h1 id={titleId} dir={titleDirection} className={title ? "text-[1.75em] leading-[1.18] font-semibold text-balance" : "sr-only"}>
+      {changed ?? <h1 id={titleId} dir={titleDirection} className={title ? cn(titleLook, "text-balance") : "sr-only"}>
         {articleName(title || opening, t)}
       </h1>}
       <Episode article={article} />

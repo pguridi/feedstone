@@ -159,3 +159,15 @@ test("a comparison has no sound, no failed page and no line about versions", asy
   expect(shown).toHaveTextContent("Ines Holt");
   expect(shown).not.toHaveTextContent(/full article|excerpt|Text updated|versions/);
 });
+
+test("one bad value of the article costs no more than itself", async () => {
+  const shown = await compare(lines(changed("one")), { published: "not a date", authors: ["Ines Holt"] });
+  expect(shown).toHaveTextContent("Ines Holt");
+  expect(change("Change 1 of 1")).toBeVisible();
+});
+
+test("headings have the levels that they have in the article, whatever the page did", async () => {
+  const shown = await compareLines(line({ heading: 4 }, ["+Part"]), line({ heading: 6 }, ["+Below"]), line({ heading: 1 }, ["+Top"]));
+  const level = (name: string) => within(shown).getByRole("heading", { name: new RegExp(name) }).tagName;
+  expect(["Part", "Below", "Top"].map(level)).toEqual(["H2", "H3", "H2"]);
+});

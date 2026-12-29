@@ -7,17 +7,22 @@ import { Button } from "@/components/ui/button";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { dayOf } from "@/home/time";
+import { cached, dayOf } from "@/home/time";
 import { useArticle } from "./blocks/context";
 import { pieceLooks } from "./looks";
 import { OwnWords } from "./OwnWords";
 import type { VersionView } from "./useVersions";
 
+const times = new Map<string, Intl.DateTimeFormat>();
+
 /** The day and the time of a version. */
 function useMoment() {
   const { i18n: { language } } = useTranslation();
-  const time = new Intl.DateTimeFormat(language, { hour: "numeric", minute: "2-digit" });
-  return (at: string) => (Number.isNaN(Date.parse(at)) ? "" : `${dayOf(at, language)}, ${time.format(new Date(at))}`);
+  const time = cached(times, language, () => new Intl.DateTimeFormat(language, { hour: "numeric", minute: "2-digit" }));
+  return (at: string) => {
+    const day = dayOf(at, language);
+    return day && `${day}, ${time.format(new Date(at))}`;
+  };
 }
 
 const TextButton = (props: ComponentProps<"button">) => (
@@ -116,31 +121,29 @@ export function VersionBar({ view, waits, titleId, onCompare, onStep, onClose }:
 }) {
   const { t } = useTranslation();
   const momentOf = useMoment();
+  const isOld = view.kind === "old";
+  const changes = isOld ? null : view.changes;
+  const back = !isOld ? "versions.close" : waits ? "versions.back_to_shown" : "versions.back";
   return (
     <div className="-mx-3 mt-1 -mb-2 flex w-[calc(100%+1.5rem)] flex-wrap items-center gap-x-3 gap-y-1 border-y bg-muted py-1.5 ps-5 pe-3 text-[13px]">
-      {view.kind === "old" ? (
-        <>
-          <p id={titleId}>{t("versions.old", { date: momentOf(view.seenAt) })}</p>
-          <div className="ms-auto flex flex-wrap items-center gap-1">
-            {!waits && <Button variant="ghost" size="sm" className="font-normal" onClick={() => onCompare(view.article.version!)}>{t("versions.compare")}</Button>}
-            <Button variant="outline" size="sm" className="font-normal" onClick={onClose}>{t(waits ? "versions.back_to_shown" : "versions.back")}</Button>
-          </div>
-        </>
-      ) : (
-        <>
-          <p id={titleId}>{t("versions.comparing", { from: momentOf(view.from), to: momentOf(view.to) })}</p>
-          {view.changes?.hasChangedWords && (
-            <p aria-hidden className="flex gap-2">
-              <del className={pieceLooks.removed}>{t("versions.removed")}</del>
-              <ins className={pieceLooks.added}>{t("versions.added")}</ins>
-            </p>
-          )}
-          <div className="ms-auto flex flex-wrap items-center gap-1">
-            {!!view.changes?.count && <Steps at={view.at} count={view.changes.count} onStep={onStep} />}
-            <Button variant="outline" size="sm" className="font-normal" onClick={onClose}>{t("versions.close")}</Button>
-          </div>
-        </>
+      <p id={titleId}>
+        {isOld
+          ? t("versions.old", { date: momentOf(view.seenAt) })
+          : t("versions.comparing", { from: momentOf(view.from), to: momentOf(view.to) })}
+      </p>
+      {changes?.hasChangedWords && (
+        <p aria-hidden className="flex gap-2">
+          <del className={pieceLooks.removed}>{t("versions.removed")}</del>
+          <ins className={pieceLooks.added}>{t("versions.added")}</ins>
+        </p>
       )}
+      <div className="ms-auto flex flex-wrap items-center gap-1">
+        {isOld && !waits && (
+          <Button variant="ghost" size="sm" className="font-normal" onClick={() => onCompare(view.article.version!)}>{t("versions.compare")}</Button>
+        )}
+        {!isOld && !!changes?.count && <Steps at={view.at} count={changes.count} onStep={onStep} />}
+        <Button variant="outline" size="sm" className="font-normal" onClick={onClose}>{t(back)}</Button>
+      </div>
     </div>
   );
 }

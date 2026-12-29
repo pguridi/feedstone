@@ -100,7 +100,7 @@ export function Reader({ articleId, actions, onBack }: Props) {
   const error = result?.error;
   const openFailed = failedIn === articleId;
   const shownId = article && articleId;
-  const { view, failed: versionFailed, actions: versions, close, step } = useVersions(articleId, result?.article, surface, edge);
+  const { view, failed: versionFailed, actions: versions, step } = useVersions(articleId, result?.article, surface, edge);
   const viewId = `${titleId}-view`;
   const versionId = `${titleId}-version`;
 
@@ -169,11 +169,11 @@ export function Reader({ articleId, actions, onBack }: Props) {
     <section
       ref={surface}
       tabIndex={0}
-      aria-labelledby={article && (view ? `${viewId} ${versionId}` : titleId)}
+      aria-labelledby={article && (!view ? titleId : view.kind === "old" ? `${viewId} ${versionId}` : viewId)}
       style={reading && surfaceStyle(reading)}
       // With `dark`, its shared components use their dark variants too. The scroll padding keeps a
       // focused link clear of the toolbar and of its address. `keepPlace` replaces overflow-anchor,
-      // which WebKit may lack.
+      // which WebKit may lack. The bar of a version has up to two rows.
       className={cn(reading?.background === "night" && "dark", view ? "scroll-pt-36" : "scroll-pt-14", "group/reader relative flex h-full min-w-0 flex-col scroll-pb-12 overflow-y-auto bg-background [overflow-anchor:none] text-foreground outline-none")}
     >
       {/* Its line shows that the article has the focus: a frame around everything would be loud. */}
@@ -188,7 +188,7 @@ export function Reader({ articleId, actions, onBack }: Props) {
           {view?.kind !== "old" && actions}
           {reading && <ReadingSettings reading={reading} onChange={(reader) => change({ reader })} failed={readingFailed} />}
         </div>
-        {view && <VersionBar view={view} waits={!!result?.article?.history.waiting} titleId={viewId} onCompare={versions.compare} onStep={step} onClose={close} />}
+        {view && <VersionBar view={view} waits={!!result?.article?.history.waiting} titleId={viewId} onCompare={versions.compare} onStep={step} onClose={versions.close} />}
       </div>
       {article && (
         <>

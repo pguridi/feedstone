@@ -1,9 +1,9 @@
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import type { ArticleView, Comparison, VersionInfo } from "@/api";
+import type { ArticleView, VersionInfo } from "@/api";
 import { useApi } from "@/api/context";
 import { useStableAll } from "@/hooks/useStable";
-import { belongsToFocus } from "@/keyboard/shortcuts";
+import { shortcutFor } from "@/keyboard/shortcuts";
 import { type Changes, changesIn } from "./changes";
 import { holdPlace } from "./keepReading";
 
@@ -31,10 +31,6 @@ export type VersionActions = {
   showNewest(): void;
 };
 
-function readComparison(comparison: Comparison): Changes | null {
-  return comparison.type === "lines" ? changesIn(comparison) : null;
-}
-
 const scrollTo = (scroller: HTMLElement, top: number) => {
   scroller.scrollTop = top;
 };
@@ -42,8 +38,11 @@ const scrollTo = (scroller: HTMLElement, top: number) => {
 /** An old version or a comparison over the article in `surface`, and the way back to the same place. */
 export function useVersions(articleId: string, article: ArticleView | undefined, surface: RefObject<HTMLElement | null>, edge: () => number) {
   const api = useApi();
-  const [view, setView] = useState<VersionView | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [shown, setShown] = useState<{ articleId: string; view: VersionView }>();
+  const view = shown?.articleId === articleId ? shown.view : null;
+  const setView = (view: VersionView | null) => setShown(view ? { articleId, view } : undefined);
+  /** The article with a version that could not be loaded. */
+  const [failedIn, setFailedIn] = useState<string>();
   /** The number of the last thing that was asked for. Answers to earlier ones come too late. */
   const asked = useRef(0);
   /** Goes back to where the user was in the article. */
@@ -52,8 +51,8 @@ export function useVersions(articleId: string, article: ArticleView | undefined,
   useEffect(() => () => {
     asked.current++;
     goBack.current = undefined;
-    setView(null);
-    setFailed(false);
+    setShown(undefined);
+    setFailedIn(undefined);
   }, [articleId]);
 
   /** Whether the focus is on the article, or nowhere. A list or a field beside it keeps the focus. */
@@ -85,34 +84,37 @@ export function useVersions(articleId: string, article: ArticleView | undefined,
     goBack.current = undefined;
   };
 
-  /** Does something with an answer, unless the user went on to something else. */
-  const ask = async <T,>(question: Promise<T>, then?: (answer: T) => void): Promise<T | undefined> => {
+  /** The answer, or undefined when it failed or when the user went on to something else. */
+  const ask = async <T,>(question: Promise<T>): Promise<T | undefined> => {
     const number = ++asked.current;
-    setFailed(false);
+    setFailedIn(undefined);
     try {
       const answer = await question;
-      if (number !== asked.current) return undefined;
-      then?.(answer);
-      return answer;
+      return number === asked.current ? answer : undefined;
     } catch {
-      if (number === asked.current) setFailed(true);
+      if (number === asked.current) setFailedIn(articleId);
       return undefined;
     }
   };
 
-  const actions = useStableAll<VersionActions>({
+  const actions = useStableAll<VersionActions & { close(): void }>({
     list: () => ask(api.articleVersions(articleId)),
-    open: ({ id, seenAt }) => {
-      if (id !== null) void ask(api.openVersion(articleId, id), (article) => show({ kind: "old", seenAt, article }));
+    open: async ({ id, seenAt }) => {
+      if (id === null) return;
+      const article = await ask(api.openVersion(articleId, id));
+      if (article) show({ kind: "old", seenAt, article });
     },
-    compare: (id) => {
+    compare: async (id) => {
       const [from, to] = article!.history.waiting?.id === id ? [null, id] : [id, null];
-      void ask(Promise.all([api.articleVersions(articleId), api.compareVersions(articleId, from, to)]), ([versions, comparison]) => {
-        const timeOf = (id: string | null) => versions.find((version) => version.id === id)?.seenAt ?? "";
-        show({ kind: "comparison", from: timeOf(from), to: timeOf(to), article: article!, changes: readComparison(comparison), at: 0 });
-      });
+      const answers = await ask(Promise.all([api.articleVersions(articleId), api.compareVersions(articleId, from, to)]));
+      if (!answers) return;
+      const [versions, comparison] = answers;
+      const timeOf = (id: string | null) => versions.find((version) => version.id === id)?.seenAt ?? "";
+      const changes = comparison.type === "lines" ? changesIn(comparison) : null;
+      show({ kind: "comparison", from: timeOf(from), to: timeOf(to), article: article!, changes, at: 0 });
     },
     showNewest: () => void ask(api.showNewest(articleId)),
+    close,
   });
 
   /** Goes to the change after the current one, or before it. */
@@ -129,18 +131,17 @@ export function useVersions(articleId: string, article: ArticleView | undefined,
   };
 
   const isOpen = view !== null;
-  const stable = useStableAll({ close });
   useEffect(() => {
     if (!isOpen) return;
     // On the document, before the keys of the app on the window, which would close the article.
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || belongsToFocus(event.target, "escape")) return;
+      if (shortcutFor(event) !== "escape") return;
       event.preventDefault();
-      stable.close();
+      actions.close();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [isOpen, stable]);
+  }, [isOpen, actions]);
 
-  return { view, failed, actions, close, step };
+  return { view, failed: failedIn === articleId, actions, step };
 }

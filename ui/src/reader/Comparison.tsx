@@ -4,38 +4,50 @@ import { useTranslation } from "react-i18next";
 import type { Line, LineKind, OtherChange, Piece } from "@/api";
 import type { Reading } from "./appearance";
 import { Header, Sheet } from "./Article";
-import { headingSizes, Scrolling, spaced } from "./blocks/Blocks";
+import { codeLook, headingLook, Scrolling, spaced } from "./blocks/Blocks";
 import { type ArticleActions, useDirection } from "./blocks/context";
-import type { Part } from "./changes";
-import { pieceLooks } from "./looks";
+import type { Changes, Part } from "./changes";
+import { pieceLooks, titleLook } from "./looks";
 import { OwnWords } from "./OwnWords";
 import type { VersionView } from "./useVersions";
+import { validArticle } from "./valid";
 
 type Props = { view: Extract<VersionView, { kind: "comparison" }>; reading: Reading; actions: ArticleActions };
 
 /** What changed between two versions, as one text with the words of both. */
 export function Comparison({ view: { article: shown, changes, at }, reading, actions }: Props) {
   const { t } = useTranslation();
-  // Only what says whose text this is. The rest belongs to the article.
+  // Only what says whose text this is. The rest belongs to the article, or is not drawn here.
   const article = useMemo(() => ({
-    ...shown, comment: null, episode: null, pageError: null, missing: null,
+    ...validArticle(shown), comment: null, episode: null, pageError: null, missing: null, blocks: [], links: [], images: [],
     history: { ...shown.history, count: 0 },
   }), [shown]);
-  const show = (part: Part, i: number) => <PartView key={i} part={part} count={changes!.count} isCurrent={part.change === at} />;
-  const isTitleChanged = changes?.title.some(({ change }) => change !== null);
+  // Kept while the text size changes, and while one goes through the changes below it.
+  const inTitle = changes?.title.some(({ change }) => change === at) ? at : null;
+  const title = useMemo(() => {
+    if (!changes?.title.some(({ change }) => change !== null)) return undefined;
+    return changes.title.map((part, i) => <PartView key={i} part={part} count={changes.count} isCurrent={part.change === inTitle} />);
+  }, [changes, inTitle]);
   return (
     <Sheet article={article} reading={reading} actions={actions}>
-      <Header article={article} changed={isTitleChanged ? changes!.title.map(show) : undefined} />
+      <Header article={article} changed={title} />
       {changes === null && <Note>{t("versions.too_different")}</Note>}
       {changes?.hasChangedWords === false && <Note>{t("versions.same_words")}</Note>}
-      {!!changes?.count && (
-        <div className={spaced}>
-          {changes.body.map((part, i) => (Array.isArray(part) ? <Fold key={i} parts={part} /> : show(part, i)))}
-        </div>
-      )}
+      {!!changes?.count && <Lines changes={changes} at={at} />}
     </Sheet>
   );
 }
+
+/** Apart, so that a new text size does not go through every line again. */
+const Lines = memo(function Lines({ changes: { body, count }, at }: { changes: Changes; at: number }) {
+  return (
+    <div className={spaced}>
+      {body.map((part, i) => (
+        Array.isArray(part) ? <Fold key={i} parts={part} /> : <PartView key={i} part={part} count={count} isCurrent={part.change === at} />
+      ))}
+    </div>
+  );
+});
 
 const Note = ({ children }: { children: ReactNode }) => (
   <OwnWords className="mb-[2em] font-sans text-sm text-muted-foreground"><p>{children}</p></OwnWords>
@@ -65,7 +77,7 @@ const Fold = memo(function Fold({ parts }: { parts: Part[] }) {
 const PartView = memo(function PartView({ part: { lines, change }, count, isCurrent }: { part: Part; count: number; isCurrent: boolean }) {
   const { t } = useTranslation();
   const { kind } = lines[0]!;
-  const text = <LinesView kind={kind} lines={lines} />;
+  const text = useMemo(() => <LinesView kind={kind} lines={lines} />, [kind, lines]);
   const isCode = kind === "code" || undefined;
   if (change === null) return <div data-code={isCode} className={lookOf(kind)}>{text}</div>;
   return (
@@ -97,13 +109,13 @@ function signOf(lines: Line[]) {
   return hows.has("removed") ? "−" : "+";
 }
 
-const levelOf = (kind: LineKind) => (typeof kind === "object" ? Math.min(Math.max(kind.heading, 2), 6) : null);
+const levelOf = (kind: LineKind) => (typeof kind === "object" ? kind.heading : null);
 
 function lookOf(kind: LineKind) {
   const level = levelOf(kind);
-  if (level !== null) return cn("leading-tight font-semibold not-first:mt-[1.6em]", headingSizes[level]);
+  if (level !== null) return headingLook(level);
   switch (kind) {
-    case "title": return "text-[1.75em] leading-[1.18] font-semibold not-first:mt-[0.3em]";
+    case "title": return cn(titleLook, "not-first:mt-[0.3em]");
     case "caption": return "text-[0.8em] leading-normal text-muted-foreground";
     case "cell": return "text-[0.82em] leading-normal";
     // Rows of one block of code stay close, also when only some changed.
@@ -112,22 +124,29 @@ function lookOf(kind: LineKind) {
   }
 }
 
+/** The hidden words around a change. Asked for once, because a comparison can have thousands of changes. */
+type Said = { removed: string; added: string; end: string; lang: string; dir: "ltr" | "rtl" };
+
 function LinesView({ kind, lines }: { kind: LineKind; lines: Line[] }) {
+  const { t, i18n } = useTranslation();
+  const said: Said = {
+    removed: `${t("versions.removed")}: `, added: `${t("versions.added")}: `, end: ` ${t("versions.end")}. `, lang: i18n.language, dir: i18n.dir(),
+  };
   if (kind === "code") {
     return (
       // Relative, or the hidden words of a long row would make the whole article scroll sideways.
-      <Scrolling as="pre" name="code" dir="ltr" className="relative rounded-lg bg-muted p-[1.1em] font-mono text-[0.8em] leading-[1.55]">
-        <code>{lines.map(({ pieces }, i) => <span key={i} className="block min-h-[1lh]"><Pieces pieces={pieces} /></span>)}</code>
+      <Scrolling as="pre" name="code" dir="ltr" className={cn("relative", codeLook)}>
+        <code>{lines.map(({ pieces }, i) => <span key={i} className="block min-h-[1lh]"><Pieces pieces={pieces} said={said} /></span>)}</code>
       </Scrolling>
     );
   }
-  return lines.map((line, i) => <LineView key={i} line={line} />);
+  return lines.map((line, i) => <LineView key={i} line={line} said={said} />);
 }
 
-function LineView({ line: { kind, pieces } }: { line: Line }) {
+function LineView({ line: { kind, pieces }, said }: { line: Line; said: Said }) {
   const dir = useDirection({ Text: pieces.map(({ text }) => text).join("") });
   const level = kind === "title" ? 1 : levelOf(kind);
-  const text = <Pieces pieces={pieces} />;
+  const text = <Pieces pieces={pieces} said={said} />;
   if (level !== null) {
     const Tag = `h${level}` as "h1";
     return <Tag dir={dir}>{text}</Tag>;
@@ -137,28 +156,26 @@ function LineView({ line: { kind, pieces } }: { line: Line }) {
 }
 
 /** The space before a piece stays outside its line and colour. */
-function Pieces({ pieces }: { pieces: Piece[] }) {
+function Pieces({ pieces, said }: { pieces: Piece[]; said: Said }) {
   return pieces.map(({ how, text }, i) => {
     if (how === "same") return text;
     const words = text.trimStart() || text;
     const space = text.slice(0, text.length - words.length);
     const before = pieces[i - 1];
-    return [space, <Changed key={i} how={how} words={words} hasGap={!space && !!before && before.how !== "same"} />];
+    return [space, <Changed key={i} how={how} words={words} said={said} hasGap={!space && !!before && before.how !== "same"} />];
   });
 }
 
 /** Many screen readers do not tell these elements, so hidden words do. */
-function Changed({ how, words, hasGap }: { how: "removed" | "added"; words: string; hasGap: boolean }) {
-  const { t } = useTranslation();
+function Changed({ how, words, said, hasGap }: { how: "removed" | "added"; words: string; said: Said; hasGap: boolean }) {
   const Tag = how === "removed" ? "del" : "ins";
+  const hidden = { lang: said.lang, dir: said.dir, className: "sr-only select-none" };
   return (
     <Tag data-gap={hasGap || undefined} className={pieceLooks[how]}>
-      <Hidden>{`${t(`versions.${how}`)}: `}</Hidden>{words}<Hidden>{` ${t("versions.end")}. `}</Hidden>
+      <bdi {...hidden}>{said[how]}</bdi>{words}<bdi {...hidden}>{said.end}</bdi>
     </Tag>
   );
 }
-
-const Hidden = ({ children }: { children: string }) => <OwnWords as="bdi" className="sr-only select-none">{children}</OwnWords>;
 
 const others = { link_site: "versions.link_site", script: "versions.script", indent: "versions.indent" } as const satisfies Record<OtherChange, string>;
 
