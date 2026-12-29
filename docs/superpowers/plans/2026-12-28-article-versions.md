@@ -162,9 +162,9 @@ The answer has words and kinds of lines, never HTML, links or pictures. At most 
 Found while building Task 3:
 - **A third and a tenth are counted in characters,** or "the" would say as much as "harbour". The tenth is of the shorter text, so a text that was cut or continued is still compared.
 - **About 2.5 MB of changed text** is the most that is compared by words. Above that its lines are whole. To read both texts costs no steps.
-- **What nobody sees but `is_new_version` counts is written as text,** such as `ad<U+200B>min`: control characters, and in code every invisible sign. Otherwise the reader would say "Text updated" and show no change.
-- **A line whose words are the same can still mislead.** It says when its link leads to another site, when something became superscript or subscript or no longer is, and when a row of code begins further left or right. Such a change alone makes no new version. In a line whose words changed too, it is not said.
-- Pictures, the inside spaces of code, and a link that was only added or removed are not told.
+- **What nobody sees but `is_new_version` counts is written as text,** such as `ad<U+200B>min`: control characters, and in code every invisible sign. Otherwise the reader would say "Text updated" and show no change. Each becomes eight characters, so a text with more than 10,000 of them is `TooDifferent`.
+- **A line whose words are the same can still mislead.** It says when its link leads to another site or mail address, when something became superscript or subscript or no longer is, and when a row of code begins further left or right. Such a change alone makes no new version. In a line whose words changed too, only the link is said, or any small change of words could hide it. All words of the old link or of the new one have to be among those that stayed. That is looked up before nearby changes are joined to a phrase, because a short link between two changes, such as "here", is then shown as removed and added. What stays untold: a link whose own words changed ("the site of the bank" to "the page of the bank"), because it can be another link, and a link in a line that has too little in common and is shown as a whole other line.
+- Pictures, the inside spaces of code, a link that was only added or removed, and another page of the same site are not told. So another owner on a shared host such as github.com is not told either.
 
 ## In the reader
 
@@ -306,7 +306,7 @@ pub enum Comparison {
     TooDifferent,
 }
 pub struct Line { pub kind: LineKind, pub pieces: Vec<Piece>, pub other: Option<OtherChange> }
-pub enum OtherChange { Indent, Script, LinkSite } // only in a line whose words are the same
+pub enum OtherChange { Indent, Script, LinkSite } // the last one counts; LinkSite also beside changed words
 pub enum LineKind { Title, Heading(u8), Paragraph, Item, Quote, Code, Cell, Caption }
 pub struct Piece { pub how: How, pub text: String }
 pub enum How { Same, Removed, Added }
@@ -443,7 +443,7 @@ What the comparison gives:
 - `Same` has the words of the **new** text. Kinds of quotes and dashes, and spaces, are no change. Capitals and marks are one.
 - A piece has the space **before** it: `cost`, removed ` 5`, added ` 7`. The first piece of a line has none.
 - When a paragraph was split or joined, the lines are those of the new text, also for the removed words.
-- `has_changed_words: false`: write "The words are the same." instead of an empty comparison. `other` of a line needs one short phrase for each kind, in the three languages.
+- `has_changed_words: false`: write "The words are the same." instead of an empty comparison. `other` of a line needs one short phrase for each kind, in the three languages. `LinkSite` also comes with changed words, and is also said for a mail address. `Script` needs a mild phrase: it also comes when "1st" gets a raised "st".
 - `TooDifferent` also comes for more than 20,000 lines, which can have much in common. Its text should be true for both.
 - A line break inside a paragraph is a space. Each row of code is a line, with four spaces for a tab.
 
