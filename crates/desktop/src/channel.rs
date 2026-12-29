@@ -32,4 +32,10 @@ impl Channel {
     pub fn has_updates(self) -> bool {
         self != Channel::Local && cfg!(target_os = "macos")
     }
+
+    /// Whether the app can use a sync server. The stable one can once Apple signs the apps: until then
+    /// macOS could ask for the password again after each update.
+    pub fn has_sync(self) -> bool {
+        self != Channel::Stable
+    }
 }

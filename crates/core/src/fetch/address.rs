@@ -2,7 +2,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use url::Host;
+use url::{Host, Url};
 
 /// Whether an address belongs to the public internet, and not to this computer, the home network
 /// or a range with a special purpose.
@@ -73,4 +73,14 @@ fn is_public_v6(ip: Ipv6Addr) -> bool {
         [0x2001, 0..=0x1ff | 0xdb8, ..] | [0x2002, ..] | [0x3fff, 0..=0xfff, ..] => false,
         [first, ..] => (0x2000..=0x3fff).contains(&first),
     }
+}
+
+/// Whether this is the same place with `https` instead of `http`. The port may be the same one, or that of
+/// `https`.
+pub(crate) fn is_upgrade(old: &Url, new: &Url) -> bool {
+    old.scheme() == "http"
+        && new.scheme() == "https"
+        && old.host() == new.host()
+        && (new.port().is_none() || new.port() == old.port())
+        && old.path() == new.path()
 }

@@ -1,4 +1,4 @@
-import type { ErrorCode, UpdateError } from "./types";
+import type { ErrorCode, SyncError, UpdateError } from "./types";
 
 const codes: Record<ErrorCode, true> = {
   not_a_feed: true,
@@ -41,3 +41,16 @@ const updateErrors: Record<UpdateError, true> = {
 /** The same for the commands about updates, which have codes of their own. */
 export const toUpdateError = (error: unknown): UpdateError =>
   typeof error === "string" && Object.hasOwn(updateErrors, error) ? (error as UpdateError) : "unavailable";
+
+const syncProblems: Record<Exclude<SyncError, ErrorCode>, true> = {
+  needs_https: true,
+  wrong_login: true,
+  unknown_server: true,
+  moved: true,
+  no_access: true,
+  no_secret_store: true,
+};
+
+/** The same for the commands of the sync, which have these besides the usual ones. */
+export const toSyncError = (error: unknown): SyncError =>
+  typeof error === "string" && Object.hasOwn(syncProblems, error) ? (error as SyncError) : toErrorCode(error);

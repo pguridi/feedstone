@@ -40,6 +40,11 @@
     "export_private_feeds": "El archivo tendrá las direcciones de {{count}} fuentes privadas, que pueden contener una contraseña o una clave. Quien tenga el archivo podrá leerlas.",
     "export": "Incluir",
     "do_not_export": "No incluir",
+    "connect_server": "¿Conectar con este servidor?",
+    "connect_server_text": "{{address}}\n\nfeedstone enviará allí tu nombre y tu contraseña. Desde entonces, quien administre este servidor podrá saber qué fuentes sigues y la carpeta de cada una, qué lees y guardas, y cuándo. Las fuentes privadas y las de tu propia red no se envían. Conecta solo si confías en esa persona.",
+    "connect_server_http": "Atención: esta dirección no está cifrada. Otras personas en tu red pueden leer tu contraseña. En otra red, el dispositivo de un desconocido con la misma dirección o el mismo nombre la recibe sin que se te pregunte. Las direcciones que empiezan con 100.64 a 100.127, como las de Tailscale, cuentan como de tu red: mientras Tailscale está apagado, un desconocido en la red de tu proveedor puede tener esa dirección y recibir tu contraseña.",
+    "connect": "Conectar",
+    "do_not_connect": "No conectar",
     "cancel": "Cancelar"
   },
   "common": {

@@ -60,6 +60,9 @@ const COMMANDS: &[&str] = &[
     "replace_feed",
     "undo_replace",
     "pictures",
+    "sync_status",
+    "connect_server",
+    "disconnect_server",
 ];
 
 fn main() {

@@ -21,5 +21,6 @@ mod pictures;
 mod replace;
 mod search;
 mod sources;
+mod sync;
 mod updates;
 mod versions;

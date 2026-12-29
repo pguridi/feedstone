@@ -1,5 +1,5 @@
 import type {
-  Api, ArticleSource, CatalogueFeed, ArticleView, Card, ErrorCode, FeedInfo, Interval, ListId, Podcast, Replacement, Settings, UpdateInfo,
+  Api, ArticleSource, CatalogueFeed, ArticleView, Card, ErrorCode, FeedInfo, Interval, ListId, Podcast, Replacement, Settings, SyncStatus, UpdateInfo,
 } from ".";
 import { sampleCompare } from "./sample-compare";
 import { type SampleArticle, sampleArticles, sampleFeed, sampleFeeds, walk } from "./sample-articles";
@@ -115,6 +115,7 @@ export function createSampleApi(
     list_pictures: true,
   };
   let opensAtLogin = false;
+  let syncServer: SyncStatus["server"] = null;
   let lastLoad = 0;
   /** How many versions were opened. */
   let opened = 0;
@@ -547,6 +548,15 @@ export function createSampleApi(
     notePosition: async () => {},
     mediaProblem: async () => null,
     setPlaying: async () => {},
+    // The dialog is always accepted, and FreshRSS answers at every address.
+    syncStatus: async () => ({ server: syncServer, passwordLeft: false }),
+    connectServer: async (address, name) => {
+      const url = webUrl(address);
+      if (!url) return fail("invalid_link");
+      syncServer = { kind: "freshrss", address: url.href, name, waits: null };
+      return { type: "connected" };
+    },
+    disconnectServer: async () => void (syncServer = null),
     launchAtLogin: async () => opensAtLogin,
     setLaunchAtLogin: async (on) => (opensAtLogin = on),
     closeMedia: async () => {},

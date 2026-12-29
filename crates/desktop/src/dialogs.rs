@@ -39,6 +39,9 @@ pub enum Question {
     AllowAddress { host: String, port: u16 },
     /// To write the addresses of so many private feeds into a file.
     ExportPrivate { count: u32 },
+    /// To send the password to a sync server, and from then on what is read there. `address` is the whole
+    /// one, as the user typed it.
+    ConnectServer { address: String, is_encrypted: bool },
 }
 
 /// How long no question is asked after a refusal.
@@ -98,6 +101,11 @@ struct Texts {
     export_private_feeds: String,
     export: String,
     do_not_export: String,
+    connect_server: String,
+    connect_server_text: String,
+    connect_server_http: String,
+    connect: String,
+    do_not_connect: String,
     cancel: String,
 }
 
@@ -134,6 +142,20 @@ impl Texts {
                 };
                 let text = text.replace("{{count}}", &count.to_string());
                 (self.export_private, text, self.export, self.do_not_export)
+            }
+            Question::ConnectServer {
+                address,
+                is_encrypted,
+            } => {
+                let text = match is_encrypted {
+                    true => self.connect_server_text,
+                    false => format!(
+                        "{}\n\n{}",
+                        self.connect_server_text, self.connect_server_http
+                    ),
+                };
+                let text = text.replace("{{address}}", address);
+                (self.connect_server, text, self.connect, self.do_not_connect)
             }
         };
         Shown {
@@ -260,7 +282,22 @@ mod tests {
             let [one, many] = [1, 1234].map(|count| shown(&Question::ExportPrivate { count }).text);
             assert!(one.contains('1') && many.contains("1234"), "{one} {many}");
             assert_ne!(one.replace('1', "1234"), many);
-            for text in [text, one, many] {
+            let [safe, open] = [true, false].map(|is_encrypted| {
+                let address = "http://nas.local:8080/api/greader.php".to_owned();
+                let shown = shown(&Question::ConnectServer {
+                    address,
+                    is_encrypted,
+                });
+                assert!(shown.text.contains("http://nas.local:8080/api/greader.php"));
+                shown.text
+            });
+            // Without encryption it says so, and that Tailscale counts as home.
+            assert!(
+                open.starts_with(&safe) && open.contains("Tailscale"),
+                "{open}"
+            );
+            assert!(!safe.contains("Tailscale"), "{safe}");
+            for text in [text, one, many, safe, open] {
                 assert!(!text.contains("{{"), "{text}");
             }
         }
@@ -274,6 +311,10 @@ mod tests {
         let questions = [
             Question::AllowAddress { host, port: 80 },
             Question::ExportPrivate { count: 2 },
+            Question::ConnectServer {
+                address: "https://rss.example/".into(),
+                is_encrypted: true,
+            },
         ];
         for (code, question) in ["en", "es", "pt"]
             .iter()

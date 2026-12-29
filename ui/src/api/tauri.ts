@@ -1,18 +1,18 @@
 import { type InvokeArgs, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Api } from ".";
-import { toErrorCode, toUpdateError } from "./errors";
+import { toErrorCode, toSyncError, toUpdateError } from "./errors";
 
 /** Rust answers with a code. Tauri itself answers with a sentence, for example to a refused call. */
-const call = <T>(command: string, args?: InvokeArgs): Promise<T> =>
-  invoke<T>(command, args).catch((error: unknown) => {
-    throw toErrorCode(error);
-  });
+const caller = (toCode: (error: unknown) => string) =>
+  <T>(command: string, args?: InvokeArgs): Promise<T> =>
+    invoke<T>(command, args).catch((error: unknown) => {
+      throw toCode(error);
+    });
 
-const callUpdates = <T>(command: string): Promise<T> =>
-  invoke<T>(command).catch((error: unknown) => {
-    throw toUpdateError(error);
-  });
+const call = caller(toErrorCode);
+const callUpdates = caller(toUpdateError);
+const callSync = caller(toSyncError);
 
 function hear(event: string, callback: () => void) {
   const listening = listen(event, callback);
@@ -81,6 +81,9 @@ export const tauriApi: Api = {
   closeMedia: (load) => call("close_media", { load }),
   nextMediaLoad: () => call("next_media_load"),
   pictures: (articleIds) => call("pictures", { articleIds }),
+  syncStatus: () => callSync("sync_status"),
+  connectServer: (address, name, password) => callSync("connect_server", { address, name, password }),
+  disconnectServer: () => callSync("disconnect_server"),
   onArticlesChanged: (callback) => hear("articles-changed", callback),
   onPicturesChanged: (callback) => hear("pictures-changed", callback),
   onUpdateChanged: (callback) => hear("update-changed", callback),

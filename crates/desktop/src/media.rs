@@ -220,7 +220,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        Options, UpdateOptions, backend::Backend, dialogs::Nobody, images::hash_of,
+        Options, SecretStore, UpdateOptions, backend::Backend, dialogs::Nobody, images::hash_of,
         test_folder::Folder,
     };
 
@@ -239,6 +239,7 @@ mod tests {
             fetcher,
             browser: Arc::new(|_| Ok(())),
             dialogs: Some(Arc::new(Nobody)),
+            secrets: SecretStore::in_memory(),
             updates: UpdateOptions::new(Fetcher::new(HashSet::new())),
             login: None,
             is_hidden: false,

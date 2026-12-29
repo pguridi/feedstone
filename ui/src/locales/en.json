@@ -40,6 +40,11 @@
     "export_private_feeds": "The file will have the addresses of {{count}} private feeds, which can hold a password or a key. Whoever has the file can read them.",
     "export": "Include",
     "do_not_export": "Don’t include",
+    "connect_server": "Connect to this server?",
+    "connect_server_text": "{{address}}\n\nfeedstone will send your name and password there. From then on, whoever runs this server can learn which feeds you follow and the folder of each, what you read and save, and when. Private feeds and feeds at home are not sent. Connect only if you trust whoever runs it.",
+    "connect_server_http": "Warning: this address is not encrypted. Others in your network can read your password. In another network, a stranger’s device with the same address or name gets it without asking you. Addresses that begin with 100.64 to 100.127, such as those of Tailscale, count as home: while Tailscale is off, a stranger in your provider’s network can have that address and get your password.",
+    "connect": "Connect",
+    "do_not_connect": "Don’t connect",
     "cancel": "Cancel"
   },
   "common": {

@@ -1,5 +1,7 @@
 //! The commands of the contract. They check what the UI sends, and answer with data or a code.
 
+use std::sync::Arc;
+
 use feedstone_core::{
     changes::Comparison,
     home::Cursor,
@@ -12,15 +14,19 @@ use tauri::{AppHandle, Runtime, State};
 
 use crate::{
     api::{
-        ArticleView, CardPictures, Catalogue, DoneAll, ErrorCode, ExportReport, FeedInfo, Home,
-        ImportReport, ListId, ListPage, LookEntry, Page, Podcast, Replaced, Replacement,
-        SearchPage, TreeNode, Unread, UpdateError, UpdateInfo, VersionInfo,
+        ArticleView, CardPictures, Catalogue, Connecting, DoneAll, ErrorCode, ExportReport,
+        FeedInfo, Home, ImportReport, ListId, ListPage, LookEntry, Page, Podcast, Replaced,
+        Replacement, SearchPage, SyncError, SyncStatus, TreeNode, Unread, UpdateError, UpdateInfo,
+        VersionInfo,
     },
-    backend::{Connection, backend, local_day, parse_id, parse_list, parse_optional_id},
+    backend::{Backend, Connection, backend, local_day, parse_id, parse_list, parse_optional_id},
     changes::{self, News},
+    channel::Channel,
     listening::Noted,
     login::AtLogin,
-    media, tray,
+    media,
+    sync::Password,
+    tray,
     updates::Updates,
     window,
 };
@@ -408,6 +414,36 @@ pub fn articles_in<R: Runtime>(
 ) -> Answer<ListPage> {
     let (list, cursor) = (parse_list(&list)?, parse_cursor(cursor)?);
     Ok(backend(&app)?.store.articles_in(list, cursor)?.into())
+}
+
+/// The backend for a command of the sync. The app of a channel without it refuses each of them, whatever its
+/// UI shows.
+fn with_sync<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<Backend>, SyncError> {
+    if !Channel::of(app.config()).has_sync() {
+        return Err(ErrorCode::NotAllowed.into());
+    }
+    Ok(backend(app)?)
+}
+
+#[tauri::command(async)]
+pub fn sync_status<R: Runtime>(app: AppHandle<R>) -> Result<SyncStatus, SyncError> {
+    with_sync(&app)?.sync_status()
+}
+
+#[tauri::command]
+pub async fn connect_server<R: Runtime>(
+    app: AppHandle<R>,
+    address: String,
+    name: String,
+    password: Password,
+) -> Result<Option<Connecting>, SyncError> {
+    let backend = with_sync(&app)?;
+    backend.connect_server(&address, &name, password).await
+}
+
+#[tauri::command]
+pub async fn disconnect_server<R: Runtime>(app: AppHandle<R>) -> Result<(), SyncError> {
+    with_sync(&app)?.disconnect_server().await
 }
 
 /// What these cards show now, without loading a list again. An ID that names none is left out.

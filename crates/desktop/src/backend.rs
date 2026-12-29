@@ -17,6 +17,7 @@ use feedstone_core::{
     pipeline::{Pace, Refresher, load_full, needs_page},
     sources::Sources,
     store::{Article, ContentSource, ListId, RemovedFolder, Store, StoreError},
+    sync::connect::Connections,
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use tauri::{
@@ -36,6 +37,7 @@ use crate::{
     podcasts,
     refresh::Clicks,
     replace::{Looks, Replacing},
+    secrets::SecretStore,
     updates::UpdateOptions,
     versions::Comparing,
     view::{Addresses, discussion, original},
@@ -54,6 +56,9 @@ pub struct Options {
     pub browser: Browser,
     /// `None` is those of the system. A test must have its own: nobody may be there to close them.
     pub dialogs: Option<Arc<dyn Dialogs>>,
+    /// Where passwords are kept. A test must have its own: that of the system belongs to whoever uses this
+    /// computer.
+    pub secrets: SecretStore,
     pub updates: UpdateOptions,
     /// How the app opens at login. `None` where it cannot: only the real app has the one of the system.
     pub login: Option<Arc<dyn Login>>,
@@ -71,6 +76,7 @@ pub struct Connection {
     fetcher: Arc<Fetcher>,
     browser: Browser,
     dialogs: Option<Arc<dyn Dialogs>>,
+    secrets: SecretStore,
     refresh_wait: Duration,
     /// It needs no store, so what plays goes on whatever happens to that.
     pub media: Arc<Media>,
@@ -83,6 +89,7 @@ impl Connection {
         fetcher: Fetcher,
         browser: Browser,
         dialogs: Option<Arc<dyn Dialogs>>,
+        secrets: SecretStore,
         refresh_wait: Duration,
     ) -> Self {
         let fetcher = Arc::new(fetcher);
@@ -92,6 +99,7 @@ impl Connection {
             fetcher,
             browser,
             dialogs,
+            secrets,
             refresh_wait,
             backend: Mutex::new(None),
         }
@@ -120,11 +128,14 @@ impl Connection {
             store,
             &folder,
             self.fetcher.clone(),
-            self.browser.clone(),
-            Arc::new(OverWindow {
-                app: app.clone(),
-                dialogs,
-            }),
+            System {
+                browser: self.browser.clone(),
+                dialogs: Arc::new(OverWindow {
+                    app: app.clone(),
+                    dialogs,
+                }),
+                secrets: self.secrets.clone(),
+            },
             Box::new(move |news| changes::tell(&app, news)),
             self.refresh_wait,
         ));
@@ -196,6 +207,8 @@ pub struct Backend {
     pictures: Arc<Pictures>,
     browser: Browser,
     pub(crate) dialogs: Patient,
+    pub(crate) secrets: SecretStore,
+    pub(crate) sync: Arc<Connections>,
     /// Held while a dialog is open.
     pub(crate) asking: tokio::sync::Mutex<()>,
     pub(crate) catch_up: Mutex<CatchUp>,
@@ -211,13 +224,31 @@ pub struct Backend {
     pages: Mutex<HashMap<Uuid, Option<PageError>>>,
 }
 
+/// What the app does through the system, or through a test instead of it.
+pub struct System {
+    pub browser: Browser,
+    pub dialogs: Arc<dyn Dialogs>,
+    pub secrets: SecretStore,
+}
+
+#[cfg(test)]
+impl System {
+    /// Opens nothing, refuses everything and forgets its secrets.
+    pub fn nobody() -> System {
+        System {
+            browser: Arc::new(|_| Ok(())),
+            dialogs: Arc::new(crate::dialogs::Nobody),
+            secrets: SecretStore::in_memory(),
+        }
+    }
+}
+
 impl Backend {
     pub fn new(
         store: Arc<Store>,
         folder: &Path,
         fetcher: Arc<Fetcher>,
-        browser: Browser,
-        dialogs: Arc<dyn Dialogs>,
+        system: System,
         news: Box<dyn Fn(News) + Send + Sync>,
         refresh_wait: Duration,
     ) -> Self {
@@ -233,11 +264,13 @@ impl Backend {
             pictures: Arc::new(pictures),
             refresher: Refresher::new(store.clone(), fetcher.clone(), sources, pace.clone()),
             images: Images::new(folder.join("images"), store.clone(), fetcher.clone()),
+            sync: Arc::new(Connections::new(store.clone())),
             store,
             fetcher,
             pace,
-            browser,
-            dialogs: Patient::new(dialogs),
+            browser: system.browser,
+            dialogs: Patient::new(system.dialogs),
+            secrets: system.secrets,
             asking: Default::default(),
             catch_up: Mutex::default(),
             removed: Mutex::default(),
@@ -669,6 +702,7 @@ mod tests {
                 fetcher: Fetcher::new(HashSet::new()),
                 browser: Arc::new(|_| Ok(())),
                 dialogs: Some(Arc::new(Nobody)),
+                secrets: SecretStore::in_memory(),
                 updates: UpdateOptions::new(Fetcher::new(HashSet::new())),
                 login: None,
                 is_hidden: false,

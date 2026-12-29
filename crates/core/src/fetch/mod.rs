@@ -10,8 +10,8 @@ mod address;
 mod client;
 mod server;
 
-pub(crate) use address::is_private_ip;
 pub use address::is_public;
+pub(crate) use address::{is_private_ip, is_upgrade};
 pub use client::Fetcher;
 pub(crate) use client::decode;
 pub use server::{Account, ServerError, ServerFetcher};
