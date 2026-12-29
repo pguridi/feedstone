@@ -1,6 +1,7 @@
 //! On which days a failure counts, with a clock that the test sets.
 
 use crate::common::{TestStore, days_ago, item, sourced, url};
+use crate::timing::within;
 use feedstone_core::extract::metadata::{ArticleDate, Origin};
 use feedstone_core::fetch::FetchError;
 use feedstone_core::pipeline::{PipelineError, Sign, is_due, sign_of};
@@ -430,10 +431,10 @@ fn a_feed_with_many_alike_entries_takes_little_time() {
         title: Some(title),
         published: Some(days_ago(1)),
     });
-    let start = std::time::Instant::now();
-    assert!(!t.store.knows_any(feed, &new.collect::<Vec<_>>()).unwrap());
-    // Much more than it takes, because the computer may be busy.
-    assert!(start.elapsed() < std::time::Duration::from_secs(60));
+    let new: Vec<_> = new.collect();
+    // Much more than it takes.
+    let limit = std::time::Duration::from_secs(60);
+    assert!(!within(limit, || t.store.knows_any(feed, &new).unwrap()));
 }
 
 /// While it is stopped, neither the day nor what was counted moves on.

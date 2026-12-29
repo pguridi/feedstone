@@ -1,8 +1,10 @@
 //! Metadata and publisher tags, read from friendly and hostile pages.
 
 use std::fmt::Write as _;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use crate::timing::within;
+use cpu_time::ThreadTime;
 use dom_smoothie::dom_query::Document;
 use feedstone_core::extract::metadata::{
     ArticleDate, Metadata, Origin, Sourced, merge, page_metadata, sort_date,
@@ -79,12 +81,9 @@ fn tags_of(html: &str) -> Vec<PublisherTag> {
 }
 
 /// Runs work that a hostile page must not make slow. Parsing the page is not part of it.
+#[track_caller]
 fn quickly<T>(work: impl FnOnce() -> T) -> T {
-    let start = Instant::now();
-    let result = work();
-    let taken = start.elapsed();
-    assert!(taken < Duration::from_secs(5), "{taken:?}");
-    result
+    within(Duration::from_secs(5), work)
 }
 
 // Authors
@@ -768,13 +767,26 @@ fn a_huge_comma_list_of_tags_is_read_quickly() {
     assert_eq!(displays(&quickly(|| page_tags(&doc, &url(PAGE)))), ["a"]);
 }
 
+/// Processor time, and compared with the same names that are not deep, so that neither other programs
+/// nor a slow computer change the result.
 #[test]
 fn many_names_deep_in_a_page_are_skipped_quickly() {
     for element in ["<b itemprop=name></b>", "<title></title>"] {
-        let html = "<div>".repeat(500) + &element.repeat(2_500_000 / element.len());
-        let doc = Document::from(html);
-        let found = quickly(|| page_metadata(&doc, &url(PAGE), ""));
-        assert_eq!((found.authors, found.title), (None, None), "{element}");
+        let time = |depth: usize| {
+            let html = "<div>".repeat(depth) + &element.repeat(1_250_000 / element.len());
+            let doc = Document::from(html);
+            let start = ThreadTime::now();
+            let found = page_metadata(&doc, &url(PAGE), "");
+            let took = start.elapsed();
+            assert_eq!((found.authors, found.title), (None, None), "{element}");
+            took
+        };
+        let (deep, flat) = (time(500), time(1));
+        // The rest is for a clock that moves in steps, as on Windows.
+        assert!(
+            deep < flat * 4 + Duration::from_millis(200),
+            "{element}: {deep:?}, not deep {flat:?}"
+        );
     }
 }
 

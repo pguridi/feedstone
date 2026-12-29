@@ -2,9 +2,10 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::common::{self, TestStore, item, paragraph, url};
+use crate::timing::within;
 use feedstone_core::blocks::{Block, BlockKind, Inline, plain_text};
 use feedstone_core::extract::metadata::Origin;
 use feedstone_core::fetch::{FetchError, Fetcher, Response};
@@ -838,10 +839,8 @@ fn a_hostile_page_of_many_short_lines_is_compared_quickly() {
         // The marks after a number count, so they are kept.
         (format!("1{}b", ".".repeat(10 * many)), "1\n".repeat(many)),
     ] {
-        let start = Instant::now();
-        assert!(!is_page_shown(&feed, &[], &page));
-        let took = start.elapsed();
-        assert!(took < Duration::from_secs(10), "{took:?}");
+        let is_shown = || is_page_shown(&feed, &[], &page);
+        assert!(!within(Duration::from_secs(10), is_shown));
     }
 }
 

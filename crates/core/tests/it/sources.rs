@@ -1,7 +1,8 @@
 //! The source contract and the feed source, with friendly and hostile feeds.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use crate::timing::within;
 use cpu_time::ThreadTime;
 use feedstone_core::blocks::{Block, BlockKind, Inline, plain_text};
 use feedstone_core::extract::metadata::{ArticleDate, Origin, Sourced};
@@ -95,14 +96,10 @@ fn paragraph(id: u32, text: &str) -> Block {
     Block { id, kind }
 }
 
-/// Runs work that a hostile feed must not make slow. The limit is one of processor time, because other
-/// programs may keep the computer busy.
+/// Runs work that a hostile feed must not make slow.
+#[track_caller]
 fn quickly<T>(work: impl FnOnce() -> T) -> T {
-    let start = ThreadTime::now();
-    let result = work();
-    let taken = start.elapsed();
-    assert!(taken < Duration::from_secs(5), "{taken:?}");
-    result
+    within(Duration::from_secs(5), work)
 }
 
 // The contract
@@ -498,8 +495,8 @@ fn a_last_line_that_says_more_stays() {
     assert_eq!(plain_text(&item.blocks), "Two boats");
 }
 
-/// Compares times, because the computer may be slow. If each link looked at the whole tag, both
-/// together would take many times as long as each alone.
+/// Compares processor times, because the computer may be slow or busy. If each link looked at the whole
+/// tag, both together would take many times as long as each alone.
 #[test]
 fn many_links_in_a_last_line_do_not_multiply_a_long_tag() {
     let link = "<a href='/tag/sea'>sea</a> ";
@@ -513,7 +510,7 @@ fn many_links_in_a_last_line_do_not_multiply_a_long_tag() {
             description(&format!("<p>They sailed.</p>{end}"))
         ));
         let times = (0..3).map(|_| {
-            let start = Instant::now();
+            let start = ThreadTime::now();
             assert_eq!(only(&feed).blocks.len(), 1);
             start.elapsed()
         });
@@ -524,7 +521,11 @@ fn many_links_in_a_last_line_do_not_multiply_a_long_tag() {
     for (one, many) in [(line(1), line(MANY)), (lines(1), lines(MANY))] {
         let apart = time(LONG, &one) + time(1, &many);
         let together = time(LONG, &many);
-        assert!(together < apart * 10, "{together:?}, apart {apart:?}");
+        // The rest is for a clock that moves in steps, as on Windows.
+        assert!(
+            together < apart * 10 + Duration::from_millis(200),
+            "{together:?}, apart {apart:?}"
+        );
     }
 }
 

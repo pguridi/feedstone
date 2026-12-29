@@ -173,6 +173,10 @@ fn hashes(words: &[String]) -> Vec<u64> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use cpu_time::ThreadTime;
+
     use super::*;
 
     const PAGE: &str = "The lighthouse returns\n\
@@ -378,10 +382,24 @@ mod tests {
         assert!(says("子供のころ、あの船に何度も乗ったのを思い出した。"));
     }
 
-    /// Whoever writes the feed or the page must not make opening it slow.
+    /// Whoever writes the feed or the page must not make opening it slow. Processor time, and compared
+    /// with that of the same texts in 16 pieces, so that neither other programs nor a slow computer
+    /// change the result. With the square of the length, the whole would take 16 times as long.
     #[test]
     fn huge_texts_take_little_time() {
-        let start = std::time::Instant::now();
+        const PIECES: usize = 16;
+        let time = |feed: &str, page: &str, times: usize| {
+            let feed = blocks(paragraphs(feed));
+            let start = ThreadTime::now();
+            for _ in 0..times {
+                Page::new(page).is_commented_by(&feed);
+            }
+            start.elapsed()
+        };
+        let piece = |text: &str| {
+            let length = text.chars().count().div_ceil(PIECES);
+            text.chars().take(length).collect::<String>()
+        };
         let words = |word: &str| format!("{word} ").repeat(100_000 / (word.len() + 1));
         for (feed, page) in [
             (words("a"), words("a")),
@@ -392,13 +410,14 @@ mod tests {
             ("http://".repeat(12_000), "www.".repeat(12_000)),
             ("\u{301}".repeat(25_000), "a".into()),
         ] {
-            let blocks = blocks(paragraphs(&feed));
-            Page::new(&page).is_commented_by(&blocks);
+            let whole = time(&feed, &page, 1);
+            let pieces = time(&piece(&feed), &piece(&page), PIECES);
+            // The rest is for a clock that moves in steps, as on Windows.
+            assert!(
+                whole < pieces * 4 + Duration::from_millis(200),
+                "{whole:?}, in pieces {pieces:?}: {}",
+                piece(&feed).chars().take(20).collect::<String>()
+            );
         }
-        assert!(
-            start.elapsed() < std::time::Duration::from_secs(10),
-            "{:?}",
-            start.elapsed()
-        );
     }
 }
