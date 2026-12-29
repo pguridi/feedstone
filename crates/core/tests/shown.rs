@@ -1186,7 +1186,7 @@ fn a_history_has_the_texts_of_one_buyer() {
     assert_eq!(t.history(id), ["*The words of a third."]);
 }
 
-/// The replacement noted a buyer that there was not. The one from before still counts.
+/// The replacement notes one more buyer, also after its Undo. The one from before still counts.
 #[test]
 fn a_replacement_that_is_undone_forgets_no_earlier_buyer() {
     for undoes in [false, true] {
@@ -1210,9 +1210,10 @@ fn a_replacement_that_is_undone_forgets_no_earlier_buyer() {
     }
 }
 
-/// What came while the replacement stood is of the feed itself again.
+/// Nobody was asked whether the feed is still the same, so what came while the replacement stood stays out of the
+/// history.
 #[test]
-fn a_buyer_that_an_undo_takes_back_is_none() {
+fn a_buyer_stays_when_the_replacement_is_undone() {
     let t = TestStore::new();
     let (feed, dead) = (t.feed("news"), t.feed("dead"));
     let id = t.created(entry(feed, "One lamp."));
@@ -1222,9 +1223,13 @@ fn a_buyer_that_an_undo_takes_back_is_none() {
     let address = t.store.feed(feed).unwrap().unwrap().url;
     let replaced = t.store.replace_feed(dead, &address, "News", None).unwrap();
     t.save(entry(feed, "Two lamps."));
-    assert_eq!(t.waiting(id), None);
-    t.store.undo_replacement(&replaced).unwrap();
-    assert_eq!(t.waiting(id), Some(("Two lamps.".into(), Why::Saved)));
+    for undoes in [false, true] {
+        if undoes {
+            t.store.undo_replacement(&replaced).unwrap();
+        }
+        assert_eq!(t.waiting(id), None, "{undoes}");
+        assert_eq!(t.history(id), ["*One lamp."], "{undoes}");
+    }
 }
 
 /// Such a library knows only the last buyer. There may have been others before, so nothing from then is said to
