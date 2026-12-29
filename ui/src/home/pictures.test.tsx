@@ -17,7 +17,7 @@ const thumbnail = (row: Element) => row.querySelector<HTMLImageElement>("img[dat
 const icon = (row: Element) => row.querySelector("[data-icon]");
 const thumbnails = () => rows().filter(thumbnail);
 /** What decides where things stand in a row: its columns and its height, without colours. */
-const shape = (row: Element) => row.querySelector("button")!.className;
+const shape = (row: Element) => [row.querySelector("button")!.className, row.querySelector("button")!.style.minHeight];
 const places = () => rows().map((row) => (row as HTMLElement).style.top);
 
 /** Home with these cards. What stands beside them changes when `arrive` says so, as when Rust fetched it. */
@@ -80,7 +80,7 @@ describe.each(["one_list", "three_panes"])("in %s", (layout) => {
     const before = shape(row!);
     fireEvent.error(thumbnail(row!)!);
     expect(thumbnail(row!)).toBeNull();
-    expect(shape(row!)).toBe(before);
+    expect(shape(row!)).toEqual(before);
   });
 
   test("the keys work as before", async () => {

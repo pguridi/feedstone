@@ -76,7 +76,8 @@ export const Main = memo(function Main({ layout, hasPictures = true, interval, c
     return feed ? nameOf(feed, t) : name;
   };
   const checkTotal = useCheckTotal(unread?.unchecked);
-  const list = useListData({ ...articles, reload }, search, typeof screen === "object" ? nameNow(screen) : null, feeds, inFolders, checkTotal, hasPictures);
+  const listData = useListData({ ...articles, reload }, search, typeof screen === "object" ? nameNow(screen) : null, feeds, inFolders, checkTotal);
+  const list = { ...listData, hasPictures };
   const { player, track } = usePlayer();
   const { commands, offerUndo, fail, orSay, markAllDone, openOriginal } =
     useHomeCommands(articles, selection, screen, setScreen, reload, track && player);

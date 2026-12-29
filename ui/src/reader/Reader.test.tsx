@@ -333,17 +333,17 @@ test("after loading again, the address and the image are those of the new versio
   expect(screen.getByText("good.example")).toBeVisible();
 });
 
-/** An article on the screen that Rust announces changes of. */
-async function live(shown: Partial<ArticleView>) {
+/** An article on the screen that Rust announces changes of, or with `event` new pictures. */
+async function live(shown: Partial<ArticleView>, event: "onArticlesChanged" | "onPicturesChanged" = "onArticlesChanged") {
   let changed = () => {};
   const stop = vi.fn();
   const slow = slowArticles();
   const openArticle = vi.fn(slow.openArticle);
-  const onArticlesChanged = (callback: () => void) => {
+  const listen = (callback: () => void) => {
     changed = callback;
     return stop;
   };
-  const view = showReader({}, { openArticle, onArticlesChanged });
+  const view = showReader({}, { openArticle, [event]: listen });
   await slow.answer("a1", shown);
   return { ...view, ...slow, openArticle, stop, changed: () => act(() => changed()) };
 }
@@ -366,20 +366,14 @@ test("changes ask for the article once at a time, and once more after the last",
 });
 
 test("a new icon of its site is shown, without asking for the page again", async () => {
-  let arrived = () => {};
-  const onPicturesChanged = (callback: () => void) => {
-    arrived = callback;
-    return () => {};
-  };
-  const slow = slowArticles();
-  const openArticle = vi.fn(slow.openArticle);
-  showReader({}, { openArticle, onPicturesChanged });
-  await slow.answer("a1", { icon: null });
+  const { openArticle, changed, answer, unmount, stop } = await live({ icon: null }, "onPicturesChanged");
   expect(document.querySelector("img[data-icon]")).toBeNull();
-  act(() => arrived());
-  await slow.answer("a1", { icon: "a".repeat(64) });
+  await changed();
+  await answer("a1", { icon: "a".repeat(64) });
   expect(document.querySelector("img[data-icon]")).toBeInTheDocument();
   expect(openArticle.mock.calls).toEqual([["a1", true], ["a1", false]]);
+  unmount();
+  expect(stop).toHaveBeenCalledOnce();
 });
 
 test("only the user asks for a page again, not a change", async () => {

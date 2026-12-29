@@ -64,15 +64,21 @@ function append(lists: Loaded, page: Loaded): Loaded {
   return { ...lists, rest: [...lists.rest, ...page.rest.filter(({ id }) => !known.has(id))], next: page.next, indexing: page.indexing };
 }
 
-/** Puts new icons and thumbnails into the cards that are there. The card of another site by now keeps its own. */
+/**
+ * Puts new icons and thumbnails into the cards that are there. The card of another site by now keeps its own.
+ * What does not change stays the same object, so that nothing renders for it.
+ */
 function withPictures(lists: Loaded, pictures: CardPictures[]): Loaded {
   const known = new Map(pictures.map((shown) => [shown.id, shown]));
-  const show = (cards: Card[]) =>
-    cards.map((card) => {
+  const show = (cards: Card[]) => {
+    const next = cards.map((card) => {
       const { site, icon, thumbnail } = known.get(card.id) ?? card;
       return site !== card.site || (icon === card.icon && thumbnail === card.thumbnail) ? card : { ...card, icon, thumbnail };
     });
-  return { ...lists, priority: show(lists.priority), rest: show(lists.rest) };
+    return next.some((card, index) => card !== cards[index]) ? next : cards;
+  };
+  const [priority, rest] = [show(lists.priority), show(lists.rest)];
+  return priority === lists.priority && rest === lists.rest ? lists : { ...lists, priority, rest };
 }
 
 /** How many articles to load again. After an end without any, those that a later page may have now. */
@@ -209,7 +215,8 @@ export function useArticles(view: View, query: string) {
         if (!isNewest) return;
         setStates((all) => {
           const { lists: old } = all[slot];
-          return old ? { ...all, [slot]: { ...all[slot], lists: withPictures(old, pictures) } } : all;
+          const lists = old && withPictures(old, pictures);
+          return lists === old ? all : { ...all, [slot]: { ...all[slot], lists } };
         });
       },
       // The next news asks again.

@@ -69,8 +69,7 @@ export function useListData(
   { feeds, failed: haveFeedsFailed }: Pick<Feeds, "feeds" | "failed">,
   inFolders: FeedsInFolders | null,
   checkTotal: number,
-  hasPictures: boolean,
-): ListData {
+): Omit<ListData, "hasPictures"> {
   const {
     view, key, priority, rest, canShowMore, hasNext, more, loadMore, reload, isSearching, isUndecided, isIndexing,
   } = articles;
@@ -103,7 +102,6 @@ export function useListData(
   return {
     view, key, status, canShowMore, hasNext, more, loadMore, retry,
     sections,
-    hasPictures,
     name,
     empty: isEmpty ? whyEmpty(view, feeds, inFolders, query, failure) : null,
     failure,

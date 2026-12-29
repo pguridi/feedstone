@@ -8,11 +8,13 @@ import type { Card } from "../api";
 import { articleName } from "./name";
 import { timeAgo } from "./time";
 
+const minHeight = { wide: 64, compact: 76 };
+
 /**
  * About how high a row is, in pixels. Only a title in Priority can make it higher. All others have the
  * same height, with a picture or without.
  */
-export const rowHeight = (isPick: boolean, isCompact: boolean) => (!isCompact ? 64 : isPick ? 94 : 76);
+export const rowHeight = (isPick: boolean, isCompact: boolean) => (!isCompact ? minHeight.wide : isPick ? 94 : minHeight.compact);
 
 /**
  * One article in a list. With `hasPictures`, each row keeps the room for one, so that a picture that
@@ -28,7 +30,7 @@ export const ArticleRow = memo(function ArticleRow({ card, isPick, isCompact, ha
   onOpen: (id: string) => void;
 }) {
   const { t, i18n } = useTranslation();
-  const time = <bdi className="shrink-0 text-xs whitespace-nowrap text-muted-foreground">{timeAgo(card.date, now, i18n.language)}</bdi>;
+  const time = <bdi className="text-xs whitespace-nowrap text-muted-foreground">{timeAgo(card.date, now, i18n.language)}</bdi>;
   const reason = card.reason && <span className={cn("shrink-0 text-primary", !isCompact && "ms-[3px]")}>{t(`home.reasons.${card.reason.code}`)}</span>;
   return (
     <button
@@ -37,11 +39,12 @@ export const ArticleRow = memo(function ArticleRow({ card, isPick, isCompact, ha
       // The list is one stop for Tab. J, K and the arrows move inside it.
       tabIndex={isSelected ? 0 : -1}
       onClick={() => onOpen(card.id)}
+      style={{ minHeight: isCompact ? minHeight.compact : minHeight.wide }}
       className={cn(
         "grid w-full cursor-default gap-x-3.5 rounded-[7px] px-3 py-2 text-start",
         // The colour of the selection already shows most of the focus.
         "focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-primary",
-        isCompact ? "min-h-[76px] items-start" : "min-h-[64px] items-center",
+        isCompact ? "items-start" : "items-center",
         isCompact
           ? hasPictures && "grid-cols-[minmax(0,1fr)_72px]"
           : hasPictures ? "grid-cols-[minmax(0,1fr)_72px_minmax(4.25rem,auto)]" : "grid-cols-[minmax(0,1fr)_minmax(4.25rem,auto)]",

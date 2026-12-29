@@ -74,9 +74,7 @@ const Header = memo(function Header({ article, titleId }: { article: ArticleView
       </h1>
       <Episode article={article} />
       <div className="mt-4 space-y-1 font-sans text-[13px] leading-normal text-muted-foreground">
-        <Facts>
-          {authors.length > 0 && <span className="text-foreground"><Names names={authors} /></span>}
-        </Facts>
+        {authors.length > 0 && <div className="text-foreground"><Names names={authors} /></div>}
         {site && (
           <bdi className="flex w-fit max-w-full gap-1.5">
             {/* As high as the first line of a long name. */}
