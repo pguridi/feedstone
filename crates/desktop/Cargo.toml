@@ -14,7 +14,12 @@ unsafe_code = "deny"
 name = "feedstone"
 path = "src/main.rs"
 
-# macOS makes menus only on the main thread, and the usual test runner uses others.
+# There are no examples in its documentation that could be tested.
+[lib]
+doctest = false
+
+# macOS makes menus only on the main thread, and the usual test runner uses others. These run with
+# `libtest-mimic`, which can stay on it.
 [[test]]
 name = "menu"
 harness = false
@@ -77,6 +82,7 @@ base64 = "0.23.1"
 feedstone-core = { path = "../core", features = ["test-web", "ts"] }
 # Draws the icons and pictures of the tests.
 image = { version = "0.25", default-features = false, features = ["png"] }
+libtest-mimic = "0.8"
 minisign = "0.11"
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 sha2 = "0.11"

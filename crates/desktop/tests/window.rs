@@ -8,6 +8,11 @@ fn main() {}
 
 #[cfg(target_os = "macos")]
 fn main() {
+    common::run_on_main_thread("the_window_is_locked_and_goes_on_when_it_is_closed", window);
+}
+
+#[cfg(target_os = "macos")]
+fn window() {
     use std::{process, thread};
 
     use wiremock::MockServer;
