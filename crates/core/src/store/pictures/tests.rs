@@ -522,6 +522,20 @@ fn old_saved_articles_do_not_change_what_a_logo_is() {
 }
 
 #[test]
+fn of_the_saved_articles_of_a_feed_20_are_in_the_list_at_a_time() {
+    let t = TestStore::new();
+    let feed = t.news();
+    for number in 1..=50 {
+        let picture = format!("https://news.example/{number}.png");
+        let article = t.save(naming(entry(feed, number), &picture));
+        if number <= 30 {
+            t.set_saved(article, true).unwrap();
+        }
+    }
+    assert_eq!(t.thumbnails().len(), 40);
+}
+
+#[test]
 fn without_pictures_in_lists_none_is_asked_for() {
     let t = TestStore::new();
     t.save(entry(t.news(), 1));
