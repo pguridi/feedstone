@@ -3,6 +3,8 @@
 use std::collections::HashSet;
 use std::net::TcpListener;
 use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use feedstone_core::fetch::{FetchError, Fetcher, Request, Response, is_public};
@@ -28,6 +30,7 @@ fn request(url: &str) -> Request {
         max_bytes: 10_000,
         etag: None,
         last_modified: None,
+        read: None,
     }
 }
 
@@ -887,4 +890,58 @@ async fn a_head_is_never_fetched_from_the_network_at_home() {
         assert_eq!(answer.err(), Some(FetchError::BlockedAddress), "{location}");
     }
     assert!(other.received_requests().await.unwrap().is_empty());
+}
+
+/// Fetches with at most 100 bytes, and gives the error and how many bytes were counted.
+async fn counted(fetcher: &Fetcher, url: &Url) -> (Option<FetchError>, u64) {
+    let read = Arc::new(AtomicU64::new(0));
+    let request = Request {
+        max_bytes: 100,
+        read: Some(read.clone()),
+        ..request(url.as_str())
+    };
+    let error = fetcher.get_bytes(request).await.err();
+    (error, read.load(Ordering::SeqCst))
+}
+
+#[tokio::test]
+async fn what_was_read_is_counted_also_after_a_failure() {
+    let (fetcher, url) = silent_after(&[b"0123456789"], Some(10)).await;
+    assert_eq!(counted(&fetcher, &url).await, (None, 10));
+    // It says that it is large, and nothing of it is read.
+    let (fetcher, url) = silent_after(&[b"0123456789"], Some(101)).await;
+    let announced = (Some(FetchError::TooLarge), 0);
+    assert_eq!(counted(&fetcher, &url).await, announced);
+    // It sends more than it may, without a word.
+    let (fetcher, url) = silent_after(&[&[b'a'; 60], &[b'b'; 60]], None).await;
+    let (error, read) = counted(&fetcher, &url).await;
+    assert_eq!((error, read), (Some(FetchError::TooLarge), 120));
+}
+
+#[tokio::test]
+async fn what_was_read_is_counted_when_the_time_is_up() {
+    let (fetcher, url) = silent_after(&[b"0123456789"], Some(50)).await;
+    let read = Arc::new(AtomicU64::new(0));
+    let request = Request {
+        read: Some(read.clone()),
+        ..request(url.as_str())
+    };
+    let asking = tokio::spawn(async move { fetcher.get_bytes(request).await.is_ok() });
+    while read.load(Ordering::SeqCst) < 10 && !asking.is_finished() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    asking.abort();
+    assert_eq!(read.load(Ordering::SeqCst), 10);
+}
+
+#[tokio::test]
+async fn what_is_unpacked_counts_and_not_what_was_sent() {
+    let bomb = ResponseTemplate::new(200)
+        .insert_header("content-encoding", "gzip")
+        .set_body_bytes(BOMB);
+    let server = serving(bomb).await;
+    let url = server.uri().parse().unwrap();
+    let (error, read) = counted(&allowing_server(&server), &url).await;
+    assert_eq!(error, Some(FetchError::TooLarge));
+    assert!(read > BOMB.len() as u64, "{read}");
 }

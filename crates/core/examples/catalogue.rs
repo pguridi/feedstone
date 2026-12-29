@@ -642,6 +642,7 @@ fn page_request(url: Url) -> Request {
         max_bytes: MAX_PAGE_BYTES,
         etag: None,
         last_modified: None,
+        read: None,
     }
 }
 

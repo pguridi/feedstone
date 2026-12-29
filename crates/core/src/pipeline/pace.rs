@@ -45,6 +45,8 @@ struct State {
     places: usize,
     /// The hosts that asked for a pause, also those whose pause has ended since the last one came.
     pauses: HashMap<Host, Pause>,
+    /// When anybody outside the home network last answered.
+    last_answer: Option<Timestamp>,
     /// In the order in which they came.
     waiting: Vec<(u64, Wanted)>,
     /// The number of the next one that waits.
@@ -53,10 +55,10 @@ struct State {
 
 /// A name with its port, as two servers may share a name.
 #[derive(Clone, PartialEq, Eq, Hash)]
-pub(super) struct Host(String, Option<u16>);
+pub(crate) struct Host(String, Option<u16>);
 
 impl Host {
-    pub(super) fn of(url: &Url) -> Host {
+    pub(crate) fn of(url: &Url) -> Host {
         let name = url.host_str().unwrap_or_default();
         Host(name.to_owned(), url.port_or_known_default())
     }
@@ -92,6 +94,8 @@ struct Wanted {
     is_page: bool,
     /// Whether it needs one of the places of the refresh.
     in_refresh: bool,
+    /// Whether nobody waits for it. It leaves one of the places of the host free, and goes last.
+    in_background: bool,
     /// How many that come later may go first.
     later: u64,
 }
@@ -106,6 +110,7 @@ impl Wanted {
                 .filter(|(_, gap)| !gap.is_zero()),
             is_page: source.is_none(),
             in_refresh: false,
+            in_background: false,
             later: 0,
         }
     }
@@ -121,8 +126,9 @@ impl Wanted {
 
 impl State {
     fn can_start(&self, wanted: &Wanted, now: Instant) -> bool {
+        let for_host = if wanted.in_background { 1 } else { FOR_HOST };
         (!wanted.in_refresh || self.places < FOR_REFRESH)
-            && self.hosts.get(&wanted.host).is_none_or(|n| *n < FOR_HOST)
+            && self.hosts.get(&wanted.host).is_none_or(|n| *n < for_host)
             && match wanted.source.and_then(|(id, _)| self.sources.get(id)) {
                 None => true,
                 Some(Asked::Now) => false,
@@ -135,7 +141,9 @@ impl State {
     fn first(&self, now: Instant) -> Option<u64> {
         let ready = self.waiting.iter();
         let ready = ready.filter(|(_, wanted)| self.can_start(wanted, now));
-        let first = ready.min_by_key(|(number, wanted)| (!wanted.is_page, number + wanted.later));
+        let first = ready.min_by_key(|(number, wanted)| {
+            (wanted.in_background, !wanted.is_page, number + wanted.later)
+        });
         first.map(|(number, _)| *number)
     }
 
@@ -187,6 +195,9 @@ impl Turn<'_> {
         let answer = f.get(request).await;
         if let Ok(answer) = &answer {
             self.pace.heard(&asked, answer, start);
+            if !f.reaches_home() {
+                self.pace.heard_from_outside();
+            }
         }
         self.answered();
         answer
@@ -258,7 +269,7 @@ impl<P: Deref<Target = Pace>> Drop for InQueue<P> {
 
 impl Pace {
     /// Notes whether a host wants a pause, from its answer to a request that began at `start`.
-    fn heard(&self, asked: &Url, answer: &Response, start: std::time::Instant) {
+    pub(crate) fn heard<B>(&self, asked: &Url, answer: &Response<B>, start: std::time::Instant) {
         let answered = &answer.final_url;
         // A site may send each request from one of its names to another.
         let asked = Some(asked).filter(|asked| same_site(asked, answered));
@@ -269,6 +280,20 @@ impl Pace {
                 self.resume(url, start);
             }
         }
+    }
+
+    /// Notes that there is a network.
+    pub(crate) fn heard_from_outside(&self) {
+        self.state().last_answer = Some(Timestamp::now());
+    }
+
+    pub(crate) fn last_answer(&self) -> Option<Timestamp> {
+        self.state().last_answer
+    }
+
+    /// Whether a refresh asks or reads feeds now.
+    pub(crate) fn is_refreshing(&self) -> bool {
+        self.state().places > 0
     }
 
     /// Keeps automatic requests from a host for this long, but no longer than a day.
@@ -294,9 +319,13 @@ impl Pace {
 
     /// Whether a host wants a pause now. For a request of the user only what it said since then
     /// counts: a click may ask once more.
-    pub(super) fn is_paused(&self, url: &Url, clicked: Option<std::time::Instant>) -> bool {
+    pub(crate) fn is_paused(&self, url: &Url, clicked: Option<std::time::Instant>) -> bool {
+        self.is_host_paused(&Host::of(url), clicked)
+    }
+
+    pub(crate) fn is_host_paused(&self, host: &Host, clicked: Option<std::time::Instant>) -> bool {
         let state = self.state();
-        state.pauses.get(&Host::of(url)).is_some_and(|pause| {
+        state.pauses.get(host).is_some_and(|pause| {
             pause.holds(Timestamp::now()) && clicked.is_none_or(|clicked| pause.asked >= clicked)
         })
     }
@@ -321,9 +350,18 @@ impl Pace {
             .await
     }
 
+    /// Waits for the turn of a page that nobody waits for.
+    pub(crate) async fn turn_in_background<'a>(&'a self, url: &Url) -> Turn<'a> {
+        let wanted = Wanted {
+            in_background: true,
+            ..Wanted::new(url, None)
+        };
+        self.start(InQueue::enter(self, wanted)).await
+    }
+
     /// Also waits for one of the 6 places of a refresh. Whoever waits for a host or a source holds
     /// none of them.
-    pub(super) async fn turn_in_refresh<'a>(&'a self, url: &Url, source: &dyn Source) -> Turn<'a> {
+    pub(crate) async fn turn_in_refresh<'a>(&'a self, url: &Url, source: &dyn Source) -> Turn<'a> {
         let wanted = Wanted::in_refresh(url, source, 0);
         self.start(InQueue::enter(self, wanted)).await
     }
@@ -381,6 +419,7 @@ impl Pace {
 
 #[cfg(test)]
 mod tests {
+    use std::pin::pin;
     use std::task::{Context, Poll, Waker};
 
     use super::*;
@@ -423,6 +462,36 @@ mod tests {
         assert!(last.is_ready());
     }
 
+    /// The user may open an article of a site whose pages are searched for pictures.
+    #[test]
+    fn what_nobody_waits_for_leaves_room_and_goes_last() {
+        let pace = Pace::new();
+        let mut seen = Context::from_waker(Waker::noop());
+        let url: Url = "https://a.example/a".parse().unwrap();
+        let mut first = pin!(pace.turn_in_background(&url));
+        let Poll::Ready(first) = first.as_mut().poll(&mut seen) else {
+            panic!("nobody asks this host");
+        };
+        let mut quiet = pin!(pace.turn_in_background(&url));
+        assert!(
+            quiet.as_mut().poll(&mut seen).is_pending(),
+            "one is left free"
+        );
+        let mut page = pin!(pace.turn(&url, None));
+        let Poll::Ready(page) = page.as_mut().poll(&mut seen) else {
+            panic!("the user need not wait");
+        };
+        let mut feed = pin!(pace.turn_in_refresh(&url, &FeedSource));
+        assert!(feed.as_mut().poll(&mut seen).is_pending());
+        drop((first, page));
+        assert!(
+            quiet.as_mut().poll(&mut seen).is_pending(),
+            "a feed goes first"
+        );
+        assert!(!pace.is_refreshing());
+        assert!(feed.as_mut().poll(&mut seen).is_ready());
+    }
+
     /// Whatever the order in which the tasks begin.
     #[test]
     fn whoever_lets_later_ones_go_first_is_not_last() {
@@ -431,12 +500,10 @@ mod tests {
         let mut seen = Context::from_waker(Waker::noop());
         let full: Vec<_> = (0..6)
             .map(|n| pace.line_up(&feed(n), &FeedSource, 0))
-            .map(
-                |place| match std::pin::pin!(pace.start(place)).poll(&mut seen) {
-                    Poll::Ready(turn) => turn,
-                    Poll::Pending => panic!("there is room"),
-                },
-            )
+            .map(|place| match pin!(pace.start(place)).poll(&mut seen) {
+                Poll::Ready(turn) => turn,
+                Poll::Pending => panic!("there is room"),
+            })
             .collect();
         let patient = pace.line_up(&feed(6), &FeedSource, 250);
         let later = (7..300).map(|n| pace.line_up(&feed(n), &FeedSource, 0));

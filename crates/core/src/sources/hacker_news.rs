@@ -72,6 +72,7 @@ impl Source for HackerNews {
             max_bytes: MAX_ANSWER,
             etag: None,
             last_modified: None,
+            read: None,
         };
         Url::parse(&url).ok().map(request).into_iter().collect()
     }

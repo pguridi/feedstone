@@ -130,6 +130,7 @@ impl Images {
             max_bytes: MAX_BYTES,
             etag: None,
             last_modified: None,
+            read: None,
         };
         let response = self.fetcher.get_bytes(request).await?;
         if response.status != 200 {
@@ -148,34 +149,8 @@ impl Images {
     /// Deletes the images fetched more than 30 days before `now`, except those of saved
     /// articles. Meant for once a day. It blocks.
     pub fn clean(&self, now: Timestamp) -> Result<(), ImageError> {
-        let known: HashSet<String> = self
-            .store
-            .expire_images(now - KEPT_FOR)?
-            .into_iter()
-            .map(file_name)
-            .collect();
-        let files = match fs::read_dir(&self.folder) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            files => files?,
-        };
-        for file in files {
-            let file = file?;
-            let name = file.file_name();
-            let Some(name) = name.to_str().filter(|name| is_ours(name)) else {
-                continue;
-            };
-            if known.contains(name) {
-                continue;
-            }
-            // Someone else may have deleted it since.
-            let Ok(changed) = file.metadata().and_then(|data| data.modified()) else {
-                continue;
-            };
-            if Timestamp::try_from(changed).is_ok_and(|at| at < now - LOST_AFTER) {
-                fs::remove_file(file.path())?;
-            }
-        }
-        Ok(())
+        let known = self.store.expire_images(now - KEPT_FOR)?;
+        Ok(remove_unknown(&self.folder, known, now)?)
     }
 
     fn path(&self, key: ImageKey) -> PathBuf {
@@ -196,12 +171,43 @@ async fn blocking<T: Send + 'static>(
         .unwrap_or(Err(ImageError::Storage))
 }
 
+/// Deletes our files in a folder that are not among these, unless somebody may be about to need them.
+pub(crate) fn remove_unknown(
+    folder: &Path,
+    known: impl IntoIterator<Item = [u8; 32]>,
+    now: Timestamp,
+) -> io::Result<()> {
+    let known: HashSet<String> = known.into_iter().map(file_name).collect();
+    let files = match fs::read_dir(folder) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        files => files?,
+    };
+    for file in files {
+        let file = file?;
+        let name = file.file_name();
+        let Some(name) = name.to_str().filter(|name| is_ours(name)) else {
+            continue;
+        };
+        if known.contains(name) {
+            continue;
+        }
+        // Someone else may have deleted it since.
+        let Ok(changed) = file.metadata().and_then(|data| data.modified()) else {
+            continue;
+        };
+        if Timestamp::try_from(changed).is_ok_and(|at| at < now - LOST_AFTER) {
+            fs::remove_file(file.path())?;
+        }
+    }
+    Ok(())
+}
+
 fn is_ours(name: &str) -> bool {
     name.ends_with(".tmp") || (name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// Writes a file so that its final name never holds half an image.
-fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let half = path.with_file_name(format!("{}.tmp", Uuid::now_v7()));
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
