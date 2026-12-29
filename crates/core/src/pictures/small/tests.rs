@@ -381,7 +381,7 @@ fn a_thin_drawing_keeps_the_ground_it_can_be_seen_on() {
     assert_color(&on_white, (2, 2), [255; 4]);
     // A white tile whose corners are clear.
     let on_tile = icon_of(&png(&line(|x, y| {
-        let is_corner = (x < 8 || x >= 56) && (y < 8 || y >= 56);
+        let is_corner = !(8..56).contains(&x) && !(8..56).contains(&y);
         if is_corner { CLEAR } else { [255; 4] }
     })));
     assert_color(&on_tile, (2, 2), CLEAR);
