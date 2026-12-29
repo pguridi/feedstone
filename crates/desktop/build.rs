@@ -60,6 +60,7 @@ const COMMANDS: &[&str] = &[
     "replace_feed",
     "undo_replace",
     "pictures",
+    "pictures_in_view",
     "sync_status",
     "connect_server",
     "disconnect_server",

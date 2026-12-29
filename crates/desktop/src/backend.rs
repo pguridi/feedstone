@@ -16,7 +16,7 @@ use feedstone_core::{
     pictures::{FileKey, Pictures},
     pipeline::{Pace, Refresher, load_full, needs_page},
     sources::Sources,
-    store::{Article, ContentSource, ListId, RemovedFolder, Store, StoreError},
+    store::{Article, CardPictures, ContentSource, ListId, RemovedFolder, Store, StoreError},
     sync::connect::Connections,
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
@@ -312,6 +312,20 @@ impl Backend {
         spawn(async move {
             let _ = this.pictures.work(|| this.pictures_changed()).await;
         });
+    }
+
+    /// What these cards show now. The user looks at them, so the thumbnails that they lack are fetched before all
+    /// else, and the UI hears of each soon. What was in view before is forgotten.
+    pub fn see(self: &Arc<Self>, cards: &[Uuid]) -> Result<Vec<CardPictures>, ErrorCode> {
+        // Before the answer is read, so that nothing can arrive between the two unheard.
+        if self.pictures.see(cards) {
+            let this = self.clone();
+            spawn(async move {
+                let news = || (this.news)(News::InView);
+                let _ = this.pictures.work_in_view(news).await;
+            });
+        }
+        Ok(self.store.card_pictures(cards)?)
     }
 
     pub fn feeds(&self) -> Result<Vec<FeedInfo>, ErrorCode> {

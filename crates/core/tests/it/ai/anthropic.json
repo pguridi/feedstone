@@ -1,0 +1,509 @@
+{
+ "about": "Made from the documents of the provider on 2026-12-29, not recorded. Each entry names its page. Task 9 replaces them.",
+ "complete": {
+  "page": "https://platform.claude.com/docs/en/api/messages/create",
+  "status": 200,
+  "body": {
+   "id": "msg_made_up",
+   "type": "message",
+   "role": "assistant",
+   "model": "claude-haiku-5-5",
+   "content": [
+    {
+     "type": "text",
+     "text": "{\"topics\":[\"economy\",\"law\"],\"words\":\"bank, court\"}",
+     "citations": null
+    }
+   ],
+   "stop_details": null,
+   "stop_reason": "end_turn",
+   "stop_sequence": null,
+   "usage": {
+    "cache_creation": {
+     "ephemeral_1h_input_tokens": 0,
+     "ephemeral_5m_input_tokens": 500
+    },
+    "cache_creation_input_tokens": 500,
+    "cache_read_input_tokens": 3000,
+    "inference_geo": "global",
+    "input_tokens": 500,
+    "output_tokens": 60,
+    "output_tokens_details": {
+     "thinking_tokens": 0
+    },
+    "service_tier": "standard",
+    "speed": "standard"
+   }
+  }
+ },
+ "cut": {
+  "page": "https://platform.claude.com/docs/en/api/messages/create",
+  "status": 200,
+  "body": {
+   "id": "msg_made_up",
+   "type": "message",
+   "role": "assistant",
+   "model": "claude-haiku-5-5",
+   "content": [
+    {
+     "type": "text",
+     "text": "{\"topics\":[\"economy\",\"law\"],\"words\":\"bank, court\"}",
+     "citations": null
+    }
+   ],
+   "stop_details": null,
+   "stop_reason": "max_tokens",
+   "stop_sequence": null,
+   "usage": {
+    "cache_creation": {
+     "ephemeral_1h_input_tokens": 0,
+     "ephemeral_5m_input_tokens": 500
+    },
+    "cache_creation_input_tokens": 500,
+    "cache_read_input_tokens": 3000,
+    "inference_geo": "global",
+    "input_tokens": 500,
+    "output_tokens": 60,
+    "output_tokens_details": {
+     "thinking_tokens": 0
+    },
+    "service_tier": "standard",
+    "speed": "standard"
+   }
+  }
+ },
+ "window": {
+  "page": "https://platform.claude.com/docs/en/api/messages/create",
+  "status": 200,
+  "body": {
+   "id": "msg_made_up",
+   "type": "message",
+   "role": "assistant",
+   "model": "claude-haiku-5-5",
+   "content": [
+    {
+     "type": "text",
+     "text": "{\"topics\":[\"economy\",\"law\"],\"words\":\"bank, court\"}",
+     "citations": null
+    }
+   ],
+   "stop_details": null,
+   "stop_reason": "model_context_window_exceeded",
+   "stop_sequence": null,
+   "usage": {
+    "cache_creation": {
+     "ephemeral_1h_input_tokens": 0,
+     "ephemeral_5m_input_tokens": 500
+    },
+    "cache_creation_input_tokens": 500,
+    "cache_read_input_tokens": 3000,
+    "inference_geo": "global",
+    "input_tokens": 500,
+    "output_tokens": 60,
+    "output_tokens_details": {
+     "thinking_tokens": 0
+    },
+    "service_tier": "standard",
+    "speed": "standard"
+   }
+  }
+ },
+ "refused": {
+  "page": "https://platform.claude.com/docs/en/api/messages/create",
+  "status": 200,
+  "body": {
+   "id": "msg_made_up",
+   "type": "message",
+   "role": "assistant",
+   "model": "claude-haiku-5-5",
+   "content": [],
+   "stop_details": {
+    "type": "refusal",
+    "category": null,
+    "explanation": null
+   },
+   "stop_reason": "refusal",
+   "stop_sequence": null,
+   "usage": {
+    "cache_creation": {
+     "ephemeral_1h_input_tokens": 0,
+     "ephemeral_5m_input_tokens": 500
+    },
+    "cache_creation_input_tokens": 500,
+    "cache_read_input_tokens": 3000,
+    "inference_geo": "global",
+    "input_tokens": 500,
+    "output_tokens": 60,
+    "output_tokens_details": {
+     "thinking_tokens": 0
+    },
+    "service_tier": "standard",
+    "speed": "standard"
+   }
+  }
+ },
+ "schema_failed": {
+  "page": "https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons",
+  "status": 200,
+  "body": {
+   "id": "msg_made_up",
+   "type": "message",
+   "role": "assistant",
+   "model": "claude-haiku-5-5",
+   "content": [
+    {
+     "type": "text",
+     "text": "{\"topics\":[\"economy\",\"law\"],\"words\":\"bank, court\"}",
+     "citations": null
+    }
+   ],
+   "stop_details": null,
+   "stop_reason": "schema_enforcement_failed",
+   "stop_sequence": null,
+   "usage": {
+    "cache_creation": {
+     "ephemeral_1h_input_tokens": 0,
+     "ephemeral_5m_input_tokens": 500
+    },
+    "cache_creation_input_tokens": 500,
+    "cache_read_input_tokens": 3000,
+    "inference_geo": "global",
+    "input_tokens": 500,
+    "output_tokens": 60,
+    "output_tokens_details": {
+     "thinking_tokens": 0
+    },
+    "service_tier": "standard",
+    "speed": "standard"
+   }
+  }
+ },
+ "failed": {
+  "page": "https://platform.claude.com/docs/en/api/errors",
+  "status": 200,
+  "body": {
+   "type": "error",
+   "error": {
+    "type": "overloaded_error",
+    "message": "made up"
+   },
+   "request_id": "req_made_up"
+  }
+ },
+ "models": {
+  "page": "https://platform.claude.com/docs/en/api/models/list",
+  "status": 200,
+  "body": {
+   "data": [
+    {
+     "type": "model",
+     "id": "claude-sonnet-5-6",
+     "display_name": "Claude Sonnet 5.6",
+     "lifecycle": "active",
+     "max_input_tokens": 1000000,
+     "max_tokens": 128000,
+     "capabilities": {
+      "effort": {
+       "supported": true,
+       "low": {
+        "supported": true
+       }
+      },
+      "structured_outputs": {
+       "supported": true
+      },
+      "thinking": {
+       "supported": true,
+       "types": {
+        "adaptive": {
+         "supported": true
+        },
+        "disabled": {
+         "supported": false
+        }
+       }
+      }
+     }
+    },
+    {
+     "type": "model",
+     "id": "claude-haiku-5-5",
+     "display_name": "Claude Haiku 5.5",
+     "lifecycle": "active",
+     "max_input_tokens": 1000000,
+     "max_tokens": 128000,
+     "capabilities": {
+      "effort": {
+       "supported": true,
+       "low": {
+        "supported": true
+       }
+      },
+      "structured_outputs": {
+       "supported": true
+      },
+      "thinking": {
+       "supported": true,
+       "types": {
+        "adaptive": {
+         "supported": true
+        },
+        "disabled": {
+         "supported": true
+        }
+       }
+      }
+     }
+    },
+    {
+     "type": "model",
+     "id": "claude-retired",
+     "display_name": "Retired",
+     "lifecycle": "retired",
+     "max_input_tokens": 1000000,
+     "max_tokens": 128000,
+     "capabilities": {
+      "effort": {
+       "supported": true,
+       "low": {
+        "supported": true
+       }
+      },
+      "structured_outputs": {
+       "supported": true
+      },
+      "thinking": {
+       "supported": true,
+       "types": {
+        "disabled": {
+         "supported": true
+        }
+       }
+      }
+     }
+    },
+    {
+     "type": "model",
+     "id": "claude-without-schema",
+     "display_name": "Without a schema",
+     "lifecycle": "active",
+     "max_input_tokens": 1000000,
+     "max_tokens": 128000,
+     "capabilities": {
+      "effort": {
+       "supported": true,
+       "low": {
+        "supported": true
+       }
+      },
+      "structured_outputs": {
+       "supported": false
+      },
+      "thinking": {
+       "supported": true,
+       "types": {
+        "disabled": {
+         "supported": true
+        }
+       }
+      }
+     }
+    },
+    {
+     "type": "model",
+     "id": "claude-made-up",
+     "display_name": "Made up",
+     "capabilities": null
+    }
+   ],
+   "first_id": "a",
+   "last_id": "b",
+   "has_more": false
+  }
+ },
+ "errors": {
+  "billing_error": {
+   "page": "https://platform.claude.com/docs/en/api/errors",
+   "status": 402,
+   "body": {
+    "type": "error",
+    "error": {
+     "type": "billing_error",
+     "message": "made up"
+    },
+    "request_id": "req_made_up"
+   }
+  },
+  "enforced_spend_limit_reached": {
+   "page": "https://platform.claude.com/docs/en/api/rate-limits",
+   "status": 429,
+   "body": {
+    "type": "error",
+    "error": {
+     "type": "rate_limit_error",
+     "message": "You have reached your API usage limits: made up",
+     "details": {
+      "error_code": "enforced_spend_limit_reached"
+     }
+    },
+    "request_id": "req_made_up"
+   }
+  },
+  "contract_spend_limit_reached": {
+   "page": "https://platform.claude.com/docs/en/api/messages/create",
+   "status": 429,
+   "body": {
+    "type": "error",
+    "error": {
+     "type": "rate_limit_error",
+     "message": "made up",
+     "details": {
+      "error_code": "contract_spend_limit_reached"
+     }
+    },
+    "request_id": "req_made_up"
+   }
+  },
+  "own limit": {
+   "page": "https://platform.claude.com/docs/en/api/rate-limits",
+   "status": 400,
+   "body": {
+    "type": "error",
+    "error": {
+     "type": "invalid_request_error",
+     "message": "You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC."
+    },
+    "request_id": "req_made_up"
+   }
+  },
+  "limit of a workspace": {
+   "page": "https://platform.claude.com/docs/en/api/rate-limits",
+   "status": 400,
+   "body": {
+    "type": "error",
+    "error": {
+     "type": "invalid_request_error",
+     "message": "You have reached your specified workspace API usage limits. You will regain access on 2027-01-01 at 00:00 UTC."
+    },
+    "request_id": "req_made_up"
+   }
+  },
+  "ramp_limit_exceeded": {
+   "page": "https://platform.claude.com/docs/en/api/messages/create",
+   "status": 429,
+   "body": {
+    "type": "error",
+    "error": {
+     "type": "rate_limit_error",
+     "message": "made up",
+     "details": {
+      "error_code": "ramp_limit_exceeded"
+     }
+    },
+    "request_id": "req_made_up"
+   }
+  },
+  "schema_compilation_rate_limit_exceeded": {
+   "page": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules",
+   "status": 429,
+   "body": {
+    "type": "error",
+    "error": {
+     "type": "rate_limit_error",
+     "message": "made up",
+     "details": {
+      "error_code": "schema_compilation_rate_limit_exceeded"
+     }
+    },
+    "request_id": "req_made_up"
+   }
+  },
+  "too complex": {
+   "page": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules",
+   "status": 400,
+   "body": {
+    "type": "error",
+    "error": {
+     "type": "invalid_request_error",
+     "message": "Schema is too complex for compilation."
+    },
+    "request_id": "req_made_up"
+   }
+  },
+  "authentication_error": {
+   "page": "https://platform.claude.com/docs/en/api/errors",
+   "status": 401,
+   "body": {
+    "type": "error",
+    "error": {
+     "type": "authentication_error",
+     "message": "made up"
+    },
+    "request_id": "req_made_up"
+   }
+  },
+  "permission_error": {
+   "page": "https://platform.claude.com/docs/en/api/errors",
+   "status": 403,
+   "body": {
+    "type": "error",
+    "error": {
+     "type": "permission_error",
+     "message": "made up"
+    },
+    "request_id": "req_made_up"
+   }
+  },
+  "organization_on_hold": {
+   "page": "https://platform.claude.com/docs/en/api/messages/create",
+   "status": 400,
+   "body": {
+    "type": "error",
+    "error": {
+     "type": "invalid_request_error",
+     "message": "made up",
+     "details": {
+      "error_code": "organization_on_hold"
+     }
+    },
+    "request_id": "req_made_up"
+   }
+  },
+  "not_found_error": {
+   "page": "https://platform.claude.com/docs/en/api/errors",
+   "status": 404,
+   "body": {
+    "type": "error",
+    "error": {
+     "type": "not_found_error",
+     "message": "made up"
+    },
+    "request_id": "req_made_up"
+   }
+  },
+  "request_too_large": {
+   "page": "https://platform.claude.com/docs/en/api/errors",
+   "status": 413,
+   "body": {
+    "type": "error",
+    "error": {
+     "type": "request_too_large",
+     "message": "made up"
+    },
+    "request_id": "req_made_up"
+   }
+  },
+  "overloaded_error": {
+   "page": "https://platform.claude.com/docs/en/api/errors",
+   "status": 529,
+   "body": {
+    "type": "error",
+    "error": {
+     "type": "overloaded_error",
+     "message": "made up"
+    },
+    "request_id": "req_made_up"
+   }
+  }
+ }
+}

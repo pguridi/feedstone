@@ -1,6 +1,7 @@
 //! All tests of core that use it from outside, in one program: each program links everything again.
 
 mod address;
+mod ai;
 mod catalogue;
 mod comments;
 mod common;
@@ -11,6 +12,7 @@ mod fetch;
 mod folders;
 mod home;
 mod images;
+mod key;
 mod link_sources;
 mod lists;
 mod look;

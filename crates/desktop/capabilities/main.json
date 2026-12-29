@@ -66,6 +66,7 @@
     "allow-replace-feed",
     "allow-undo-replace",
     "allow-pictures",
+    "allow-pictures-in-view",
     "allow-sync-status",
     "allow-connect-server",
     "allow-disconnect-server",

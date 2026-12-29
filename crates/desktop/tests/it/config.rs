@@ -11,7 +11,7 @@ const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsa
     media-src feedstone-media:; font-src 'self'; connect-src ipc: http://ipc.localhost";
 
 /// The commands of the contract, as in `Api` in `ui/src/api/index.ts`.
-pub const COMMANDS: [&str; 63] = [
+pub const COMMANDS: [&str; 64] = [
     "home",
     "saved",
     "more_priority",
@@ -72,6 +72,7 @@ pub const COMMANDS: [&str; 63] = [
     "replace_feed",
     "undo_replace",
     "pictures",
+    "pictures_in_view",
     "sync_status",
     "connect_server",
     "disconnect_server",

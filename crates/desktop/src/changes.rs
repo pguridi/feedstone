@@ -13,15 +13,18 @@ pub enum News {
     Articles,
     /// Only icons or thumbnails. The UI puts them into what it shows, and nothing moves.
     Pictures,
+    /// Only thumbnails of cards in view, or of some that were a moment before.
+    InView,
 }
 
 impl News {
-    const ALL: [News; 2] = [News::Articles, News::Pictures];
+    const ALL: [News; 3] = [News::Articles, News::Pictures, News::InView];
 
     fn event(self) -> &'static str {
         match self {
             News::Articles => "articles-changed",
             News::Pictures => "pictures-changed",
+            News::InView => "in-view-changed",
         }
     }
 }

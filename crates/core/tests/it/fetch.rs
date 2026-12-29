@@ -9,9 +9,10 @@ use std::time::Duration;
 use feedstone_core::fetch::{FetchError, Fetcher, Request, Response, is_public};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use url::Url;
-use wiremock::matchers::{any, header, path};
+use wiremock::matchers::{header, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+use crate::common::serving;
 use crate::proxy::{proxy_test_target, with_a_proxy};
 
 /// 100,000 zero bytes, compressed with gzip.
@@ -40,15 +41,6 @@ fn allowing(host: &str, port: u16) -> Fetcher {
 
 fn allowing_server(server: &MockServer) -> Fetcher {
     allowing("127.0.0.1", server.address().port())
-}
-
-async fn serving(response: ResponseTemplate) -> MockServer {
-    let server = MockServer::start().await;
-    Mock::given(any())
-        .respond_with(response)
-        .mount(&server)
-        .await;
-    server
 }
 
 async fn route(server: &MockServer, at: &str, response: ResponseTemplate) {
