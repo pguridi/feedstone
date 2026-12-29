@@ -89,8 +89,8 @@ impl Fetcher {
         }
     }
 
-    /// Refuses http, also after a redirect, and sets another time limit for the whole fetch. The
-    /// allowed private hosts may still use http.
+    /// Refuses http, also after a redirect, and sets another time limit for the whole fetch. With
+    /// none at all it asks nobody. The allowed private hosts may still use http.
     pub fn https_only(self, timeout: Duration) -> Fetcher {
         Fetcher {
             timeout,
@@ -262,6 +262,10 @@ impl Fetcher {
         let mut may_repeat = true;
         for _ in 0..=max_redirects {
             let client = self.client_for(clients, &url)?;
+            // A limit is only looked at after the connection was begun.
+            if self.timeout.is_zero() {
+                return Err(FetchError::Timeout);
+            }
             let ask = || add(&url, client.get(url.clone())).send();
             let mut answer = ask().await;
             if may_repeat && answer.as_ref().is_err_and(is_dead) {
@@ -815,7 +819,7 @@ mod tests {
         let ask_twice = async |client| {
             let server = a_server().await;
             let line = Line::to(&server).await;
-            let fetcher = line.fetcher(Duration::from_secs(9), client);
+            let fetcher = line.fetcher(Duration::from_secs(3), client);
             for _ in 0..2 {
                 let request = PartRequest {
                     url: line.url.clone(),

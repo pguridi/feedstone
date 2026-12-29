@@ -1295,13 +1295,17 @@ impl World {
     }
 
     fn refresher(&self, sources: Vec<Test>) -> Arc<Refresher> {
+        Arc::new(self.new_refresher(sources))
+    }
+
+    fn new_refresher(&self, sources: Vec<Test>) -> Refresher {
         let sources = sources.into_iter().map(|source| Box::new(source) as _);
-        Arc::new(Refresher::new(
+        Refresher::new(
             self.store.clone(),
             self.fetcher(),
             Arc::new(Sources::new(sources.collect())),
             self.pace.clone(),
-        ))
+        )
     }
 
     /// Subscribes without asking the feed.
@@ -1698,7 +1702,8 @@ async fn new_articles_are_told_before_a_slow_feed_ends() {
     let slow = world.held_feed("New").await;
     world.follow_working(&slow.feed);
     let told = Mutex::new(Vec::new());
-    let refresher = world.refresher(vec![]);
+    let pause = Duration::from_millis(500);
+    let refresher = world.new_refresher(vec![]).telling_every(pause);
     let start = Instant::now();
     let news = || {
         let saved = world.titles().len();
@@ -1716,7 +1721,7 @@ async fn new_articles_are_told_before_a_slow_feed_ends() {
     let told = told.into_inner().unwrap();
     let mut before = (Duration::ZERO, 0);
     for (at, saved) in &told {
-        assert!(*at - before.0 >= Duration::from_secs(3), "{told:?}");
+        assert!(*at - before.0 >= pause, "{told:?}");
         assert!(*saved > before.1 && *saved < 3, "{told:?}");
         before = (*at, *saved);
     }
@@ -2336,7 +2341,7 @@ const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x14\0\0\0\x0a\x08\x06\0
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_has_its_whole_time_after_its_turn() {
     let mut world = World::new();
-    let limit = Duration::from_secs(3);
+    let limit = Duration::from_secs(1);
     world.limit = Some(limit);
     let host = world.server(|_| ok(&rss(&["One"]))).await;
     let feeds = [0, 1].map(|n| world.follow_working(&host.join(&format!("/{n}")).unwrap()));
@@ -2678,7 +2683,9 @@ async fn a_new_feed_that_fails_is_told_before_a_slow_one_ends() {
     let dead = follow_dead(&mut world, 1).await;
     let missing = world.server(|_| status(404)).await;
     world.follow(&missing);
-    let refresher = world.refresher(vec![]);
+    let refresher = world
+        .new_refresher(vec![])
+        .telling_every(Duration::from_millis(500));
     let told = AtomicUsize::new(0);
     let news = || {
         told.fetch_add(1, Ordering::SeqCst);
@@ -3287,7 +3294,8 @@ async fn a_feed_that_worked_before_being_offline_still_goes_first() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failure_is_taken_back_by_the_refresh_that_asked_last() {
     let mut world = World::new();
-    world.limit = Some(Duration::from_secs(2));
+    // It passes four times: six feeds are asked at a time.
+    world.limit = Some(Duration::from_secs(1));
     let mut feeds = vec![];
     for _ in 0..13 {
         let silent = world.held("", |_| vec![]).await;

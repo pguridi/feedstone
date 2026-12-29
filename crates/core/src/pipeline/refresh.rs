@@ -36,7 +36,7 @@ const FAILURE_WAIT: Duration = Duration::from_secs(30 * 60);
 /// Before trying again when no feed could be reached.
 const OFFLINE_WAIT: Duration = Duration::from_secs(5 * 60);
 
-/// The least time between two calls of `news` during a refresh.
+/// The usual least time between two calls of `news` during a refresh.
 const TELL: Duration = Duration::from_secs(3);
 
 /// How many feeds stand in line or are asked that worked the last time, and how many of the others.
@@ -107,6 +107,7 @@ pub struct Refresher {
     /// Told when there may be new feeds, for the refresh that runs.
     pub(super) added: Notify,
     pub(super) was_offline: AtomicBool,
+    tell: Duration,
 }
 
 /// What was asked since the app started.
@@ -306,7 +307,7 @@ impl Asking {
                 () = sleep_until(teller.next.into()), if teller.is_news => {
                     (teller.news)();
                     teller.is_news = false;
-                    teller.next = Instant::now() + TELL;
+                    teller.next = Instant::now() + teller.tell;
                 }
             }
         };
@@ -367,6 +368,8 @@ struct Teller<F> {
     is_news: bool,
     /// When it may tell again.
     next: Instant,
+    /// The least time between two calls of `news`.
+    tell: Duration,
 }
 
 impl Refresher {
@@ -385,7 +388,13 @@ impl Refresher {
             requested: watch::Sender::default(),
             added: Notify::new(),
             was_offline: AtomicBool::new(false),
+            tell: TELL,
         }
+    }
+
+    /// Sets the least time between two calls of `news` during a refresh, which is `TELL` otherwise.
+    pub fn telling_every(self, tell: Duration) -> Refresher {
+        Refresher { tell, ..self }
     }
 
     /// Whether the last refresh found this computer offline.
@@ -396,9 +405,9 @@ impl Refresher {
     /// Refreshes feeds, and closes the day as soon as those that worked the last time had their first
     /// turn. Without a network the day stays open: nothing new could come. It ends when each had one. One that works is asked again when it is due again before the
     /// others are through. A feed that fails keeps its error for the list of feeds. `day` gives the
-    /// local day of the moment when the refresh begins. `news` is called at most every 3 seconds while
-    /// articles arrive or new feeds are checked, and not at the end: the caller tells the UI once more
-    /// then, unless the answer is false, because no feed was asked.
+    /// local day of the moment when the refresh begins. `news` is called now and then
+    /// (see `telling_every`) while articles arrive or new feeds are checked, and not at the end: the
+    /// caller tells the UI once more then, unless the answer is false, because no feed was asked.
     pub async fn refresh(
         &self,
         which: Which,
@@ -414,7 +423,8 @@ impl Refresher {
         let mut teller = Teller {
             news,
             is_news: false,
-            next: asked + TELL,
+            next: asked + self.tell,
+            tell: self.tell,
         };
         let mut closed = None;
         // Until one feed is reached, this computer may be offline.

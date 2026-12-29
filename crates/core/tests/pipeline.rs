@@ -811,8 +811,10 @@ async fn an_entry_edited_while_its_page_loads_makes_the_page_outdated() {
     assert!(site.text(article).contains("spiral"));
     assert!(site.article(article).page_outdated);
 
+    site.reset().await;
+    site.serve("/post", html(page("spiral"))).await;
     site.load(article).await.unwrap();
-    assert_eq!(site.hits("/post").await, 2);
+    assert_eq!(site.hits("/post").await, 1);
     assert!(!site.article(article).page_outdated);
 }
 

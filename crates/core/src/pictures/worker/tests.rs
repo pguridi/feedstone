@@ -988,7 +988,7 @@ async fn a_picture_that_breaks_off_counts_with_what_was_read() {
 
 #[tokio::test]
 async fn a_picture_that_is_too_slow_counts_with_what_was_read() {
-    let app = App::patient(Duration::from_secs(4)).await;
+    let app = App::patient(Duration::from_secs(1)).await;
     let feed = app.follow("news.example");
     let slow = Reply::body(vec![7; 5_000]).how(How::Announce(9_000));
     app.web.put("news.example/favicon.ico", slow);
