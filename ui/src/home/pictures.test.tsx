@@ -74,6 +74,13 @@ describe.each(["one_list", "three_panes"])("in %s", (layout) => {
     expect(second!.querySelector("[data-icon]")).toBeInTheDocument();
   });
 
+  test("every text of a row grows with the letters that the user chose", async () => {
+    changing({ priority: [card("a", { reason: { code: "important_feed" } })], rest: [card("b", { tags: ["Boats"] })] }, layout);
+    await screen.findAllByRole("listitem");
+    const classes = rows().flatMap((row) => [...row.querySelectorAll("*")].map((one) => one.getAttribute("class") ?? ""));
+    expect(classes.filter((name) => /text-\[[\d.]+px\]/.test(name))).toEqual([]);
+  });
+
   test("a picture that fails goes, and its row stays as it is", async () => {
     changing({ rest: [card("a", { thumbnail: file("b") })] }, layout);
     const [row] = await screen.findAllByRole("listitem");
