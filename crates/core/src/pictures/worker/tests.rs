@@ -1663,6 +1663,54 @@ async fn a_shared_host_whose_icons_are_broken_is_asked_by_three_of_forty_feeds()
     assert_eq!(app.web.count("cdn.example/"), 3);
 }
 
+/// The login page of a hotel, or a site that is for sale. Each has an icon of its own.
+#[tokio::test]
+async fn a_page_on_another_host_does_not_replace_a_good_icon() {
+    for (to, is_kept) in [
+        ("http://hotel.example/login", true),
+        ("http://login.news.example/", true),
+        ("http://www.news.example/", false),
+        ("http://news.example/en/", false),
+    ] {
+        let app = App::new().await;
+        let feed = app.follow_with_icon("news.example").await;
+        let page = to.trim_start_matches("http://");
+        app.web.put("news.example/", Reply::to(to));
+        let head = "<link rel=icon href=http://cdn.example/new.png>";
+        app.web.put(page, Reply::page(head));
+        app.web.put("cdn.example/new.png", logo(2));
+        // Else the feed's own picture would come in its place.
+        app.offer(feed, "cdn.example/feed.png");
+        app.web.put("cdn.example/feed.png", logo(3));
+        app.wait(DAY * 30);
+        app.work().await;
+        assert_eq!(app.web.count("cdn.example/"), usize::from(!is_kept), "{to}");
+        let expected = if is_kept { 1 } else { 2 };
+        assert_eq!(app.icon(feed), Some(icon_file(expected)), "{to}");
+        // It is not a month until the site is asked again.
+        assert_eq!(app.is_due(feed, DAY), is_kept, "{to}");
+    }
+}
+
+/// Many sites live elsewhere than their feed says.
+#[tokio::test]
+async fn a_page_on_another_host_gives_the_first_icon_and_replaces_a_blank_one() {
+    for had_blank in [false, true] {
+        let app = App::new().await;
+        let feed = app.follow("news.example");
+        if had_blank {
+            app.had_icon(feed, &filled(64, 64, [255; 3]));
+            app.wait(DAY * 30);
+        }
+        app.web
+            .put("news.example/", Reply::to("http://moved.example/"));
+        app.web.put("moved.example/", Reply::page(""));
+        app.web.put("moved.example/favicon.ico", logo(1));
+        app.work().await;
+        assert_eq!(app.icon(feed), Some(icon_file(1)), "{had_blank}");
+    }
+}
+
 /// Stored before such an icon was refused.
 #[tokio::test]
 async fn an_old_icon_that_shows_nothing_goes_when_there_is_no_other() {

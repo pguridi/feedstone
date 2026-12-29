@@ -23,6 +23,7 @@ use uuid::Uuid;
 use super::find::{icon_links, picture_in_head};
 use super::small::{self, Small};
 use super::{FileKey, file_name};
+use crate::extract::metadata::same_site;
 use crate::fetch::{FetchError, Fetcher, Request, Response};
 use crate::images::format::inspect;
 use crate::images::{Image, ImageError, remove_unknown, write};
@@ -930,22 +931,23 @@ impl Asker {
         made.map_or_else(|| self.misses.end(), Found::Is)
     }
 
-    /// The feed loses an icon that shows nothing, from before such a one was refused. One that is good stays,
-    /// whatever its site answers.
-    async fn forget_blank(&self) -> Result<(), Miss> {
+    /// Whether the feed has a good icon, which stays whatever its site answers. It loses one that shows nothing, from
+    /// before such a one was refused.
+    async fn keeps_icon(&self) -> Result<bool, Miss> {
         let store = &self.tools.store;
         let old = blocking(|| store.icon_file(self.feed));
         let Some(old) = old.map_err(|error| self.fail(error))? else {
-            return Ok(());
+            return Ok(false);
         };
         let path = self.tools.path(old);
         // Without the file nothing can be said. `clean` finds out why it is away.
         let is_blank =
             off_thread(move || fs::read(path).is_ok_and(|bytes| small::is_blank(&bytes)));
-        if is_blank.await.unwrap_or(false) {
+        let is_blank = is_blank.await.unwrap_or(false);
+        if is_blank {
             blocking(|| store.forget_icon(self.feed, old)).map_err(|error| self.fail(error))?;
         }
-        Ok(())
+        Ok(!is_blank)
     }
 
     async fn icon(&mut self, job: &IconJob) -> Option<Outcome> {
@@ -956,7 +958,23 @@ impl Asker {
             return Some(made);
         }
         if !job.no_pages {
-            let links = match self.head(&job.site).await {
+            let page = self.head(&job.site).await;
+            // It may be a login page, or the site is for sale. Many feeds name an old address of their site, so it
+            // does for a first icon.
+            if page
+                .as_ref()
+                .is_ok_and(|page| !same_site(&page.final_url, &job.site))
+            {
+                match self.keeps_icon().await {
+                    Ok(false) => {}
+                    Ok(true) => return None,
+                    Err(miss) => {
+                        self.misses.add(miss);
+                        return None;
+                    }
+                }
+            }
+            let links = match page {
                 Ok(page) => off_thread(move || icon_links(&page.body, &page.final_url)).await,
                 Err(Miss::Nothing) => Some(icon_links("", &job.site)),
                 Err(miss) => {
@@ -973,7 +991,7 @@ impl Asker {
         }
         let made = self.first(offered, square_icon).await;
         if made.is_none()
-            && let Err(miss) = self.forget_blank().await
+            && let Err(miss) = self.keeps_icon().await
         {
             self.misses.add(miss);
         }
