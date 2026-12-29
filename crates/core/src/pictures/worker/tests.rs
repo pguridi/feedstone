@@ -1567,6 +1567,23 @@ async fn an_icon_that_leads_home_does_not_keep_the_next_one_away() {
     }
 }
 
+/// The site answers, and only this file is broken. Other failures may mean that it has too much to do.
+#[tokio::test]
+async fn a_broken_icon_does_not_keep_the_next_one_away() {
+    for (status, is_next_asked) in [(500, true), (503, false), (429, false)] {
+        let app = App::new().await;
+        let feed = app.follow("news.example");
+        let links =
+            "<link rel=icon href=/a.png sizes=64x64><link rel=icon href=/b.png sizes=32x32>";
+        app.web.put("news.example/", Reply::page(links));
+        app.web.put("news.example/a.png", Reply::status(status));
+        app.web.put("news.example/b.png", logo(1));
+        app.work().await;
+        let icon = is_next_asked.then(|| icon_file(1));
+        assert_eq!(app.icon(feed), icon, "{status}");
+    }
+}
+
 /// Before a guest logs in, a hotel may lead all names to itself.
 #[tokio::test]
 async fn a_name_that_leads_home_counts_as_silent() {

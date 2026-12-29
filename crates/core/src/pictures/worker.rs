@@ -1054,7 +1054,12 @@ impl Asker {
         let answered = answered.and_then(|answer| answer.final_url.host_str());
         blocking(|| store.end_request(counted, answered, read.load(Ordering::Relaxed)))
             .map_err(|error| self.fail(error))?;
-        let leads_home = matches!(answer, Err(FetchError::BlockedAddress));
+        // Only a redirect may lead home. A site that answers with 500 may only have lost this file, and one that
+        // has too much to do says 503.
+        let is_only_this = match &answer {
+            Ok(answer) => answer.status == 500 && !is_page,
+            Err(error) => *error == FetchError::BlockedAddress,
+        };
         let answer = match answer {
             Ok(answer) => {
                 pace.heard(url, &answer, began);
@@ -1078,8 +1083,8 @@ impl Asker {
             Err(_) => Err(Miss::Nothing),
         };
         let is_broken = matches!(answer, Err(Miss::Failed | Miss::Unreached(_)));
-        // Only a redirect may lead home, and an icon has a few more candidates, maybe at the same host.
-        if !(leads_home && self.is_icon) {
+        // An icon has a few more candidates, maybe at the same host.
+        if !(is_only_this && self.is_icon) {
             self.room.heard(&host, self.feed, is_broken);
         }
         drop(place);
