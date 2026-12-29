@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** waits for the owner's approval, with the six questions below. No code before that. **To decide, read up to "Questions for the owner".** The rest is for whoever builds it.
+**Status:** after two reviews. Waits for the owner's approval, with the six questions below. No code before that. **To decide, read up to "Questions for the owner".** The rest is for whoever builds it.
 
 **Goal:** You choose topics, and Priority picks the day's articles from them and says why. No key, no cost, no download, and nothing leaves the computer.
 
@@ -77,13 +77,13 @@ It has 588 feeds, and yours may be others. Without a topic, a feed needs to be i
 
 One rule, without points or weights:
 
-> Important feeds and your topics take turns, and so do the topics among each other. A feed gets its second place only after the others had their first. The last 24 hours go first, and then the feed that posts least.
+> Important feeds and your topics take turns. A feed gets its second place only after the others on its side had their first, and among those the topics take turns. The last 24 hours go first, and then the feed that was picked longest ago.
 
-In full: while both have candidates, the next place goes to the side with fewer places, and important feeds go first when equal. On the side of the topics, it goes to the chosen topic with the fewest places. Within that: the feed with the fewest places, then articles of the last 24 hours, then the feed with the fewest candidates, then the newest, then the ID. When one side has nothing left, the other goes on.
+In full: while both have candidates, the next place goes to the side with fewer places, and important feeds go first when equal. On either side, it goes to the feed with the fewest places today; among equal ones to the chosen topic with the fewest places; then articles of the last 24 hours; then the feed whose last pick is longest ago, or that never had one; then the feed with the fewest candidates, the newest article, and the ID. When one side has nothing left, the other goes on.
 
 - **Candidates** are not done, not old, never picked before, from the last 3 days, and have a chosen topic or an important feed. When these run out, older ones of important feeds follow, as today.
 - **An article stands for one topic:** the first of its feed's topics that you chose, or whose first level you chose.
-- **A story in several feeds** has the topics of the feed whose article is shown, or of the oldest other one if that has none. So whoever joins a story cannot take its topics away.
+- **A story in several feeds** stands for a chosen topic of the feed whose article is shown, or else of the oldest other followed feed that has one. It takes the turn of the feed that gave the topic, and on the important side that of the oldest important feed.
 - **Its date** is the earlier of "published" and "first seen" of the oldest article of the story.
 - **What the day already has** counts for the turns. "Show more" counts from zero.
 
@@ -93,35 +93,37 @@ A throwaway script with real feeds of the catalogue (their topics and how often 
 
 | Feeds and choices | Important: points → turns | Different feeds | From feeds that post many times a day |
 |---|---|---|---|
-| 230, 4 topics, 4 important | 5.1 → 4.5 | 6.3 → 7.9 | 81% → 29% |
-| 230, 4 topics and News, none important | 0 → 0 | 8.8 → 10 | 93% → 2% |
+| 230, 4 topics, 4 important | 5.1 → 4.5 | 6.3 → 7.9 | 81% → 34% |
+| 230, 4 topics and News, none important | 0 → 0 | 8.8 → 10 | 93% → 18% |
 | 230, all topics, 7 important | 8.7 → 4.8 | 5.2 → 9.4 | 70% → 23% |
-| 230, 1 topic, 30 important outside it | **10 → 5.0** | 7.3 → 10 | 96% → 1% |
-| 230, 4 topics, 4 important, one feed posts 80 a day | 5.4 → 4.8 | 6.1 → 7.7 | 83% → 33% |
+| 230, 1 topic, 30 important outside it | **10 → 5.0** | 7.3 → 10 | 96% → 25% |
+| 230, 4 topics, 4 important, one feed posts 80 a day | 5.4 → 4.8 | 6.1 → 7.7 | 83% → 37% |
 | 30, 2 topics, 2 important | 3.6 → 3.6 | 3.9 → 4.3 | 61% → 56% |
-| 30, 2 topics, 15 important | 9.8 → 7.2 | 5.4 → 8.0 | 68% → 35% |
-| 30, all topics, none important | 0 → 0 | 6.7 → 10 | 95% → 32% |
+| 30, 2 topics, 15 important | 9.8 → 7.3 | 5.4 → 8.1 | 68% → 42% |
+| 30, all topics, none important | 0 → 0 | 6.7 → 10 | 95% → 45% |
 | 3, a newspaper, a blog and a podcast, all chosen | 0 → 0 | 1.5 → 1.4 | 95% → 95% |
 | 3, the newspaper important, the blog chosen | 8.5 → 8.4 | 1.8 → 1.8 | 85% → 84% |
 
 - With points, important feeds took all ten places in the fourth row. With turns each side has half, as long as it has articles.
-- The feed with 80 posts a day got 1.1 places with points and none with turns.
+- The feed with 80 posts a day got 1.1 places with points. With turns it got none in these mornings, because others still waited for their first.
 - With 3 feeds no rule helps: the newspaper fills what the others leave. Nothing else is there.
-- Without "posts least", 54 to 84% came from the loudest feeds in the rows with 30 and 230 feeds. That is why it is in.
-- **The price:** with News chosen, the news of the last hour rarely gets in. Whoever wants it marks that newspaper as important.
+- **Everybody gets a turn, but it can take long.** In longer runs (4 of 90 mornings) of the second row, each of the 30 feeds that post many times a day had been picked by morning 30, and then again about every 13 mornings. With 30 feeds and all topics it was every 3. With 230 feeds and all topics it takes months. When the feed that posts least went first, as in the second draft, 25 of those 30 were still waiting on morning 50.
+- **The price:** with News chosen, a big newspaper gets in only when it is its turn. Whoever wants it more often marks it as important.
 
 ### When the ten are chosen
 
-Today the set fills up at the first open and is closed when the first refresh ends. With topics there are always ten candidates from the days before, so the morning's news would find no place. Chosen after the refresh, 51 to 68% of the new picks came in since the evening, in the rows with 30 and 230 feeds.
+Today the set fills up at the first open and is closed when the first refresh ends. With topics and many feeds there are always ten candidates from the days before, so the morning's news would find no place. Chosen after the refresh, 52 to 66% of the new picks came in since the evening, in the rows with 30 and 230 feeds.
 
-So the set may change **once**, when the first refresh of the day ends. What is left from earlier days stays, and so does what you opened, saved or finished. If you pressed "Show more" before, nothing changes. If the refresh ended before you opened Home, the first open already chooses from everything, and nothing changes later. Offline, the set stays as it is.
+So the set may change **once a day**, when the first refresh after you open Home ends. What is left from earlier days stays, and so does what you opened, saved or finished. If you pressed "Show more" before, nothing changes.
+
+One exception: if a refresh ended in the 5 minutes before you first open Home, that open chooses from everything, and nothing changes later. If the last one is older, as after sleep, the next one may change the set once. Without a network the set stays, and the change comes when the network does, perhaps at noon.
 
 ## Where the design and today's code differ
 
 | The design says | Today | This plan |
 |---|---|---|
 | Without a key, topics come from similarity to their descriptions | The catalogue came later, with topics that somebody chose for each feed | The catalogue first. The model only if it measures well |
-| Picks are never taken back | `close_day` only adds | They may change once in the morning (question 2) |
+| Picks are never taken back | `close_day` only adds | They may change once a day (question 2) |
 | Topics of the first run | Their feeds are followed, the topics are forgotten | They are kept |
 | The reason says why an article was picked | It is worked out when shown, from what is important now | It is stored with the pick |
 | Keywords can be important, and there are thumbs | Neither is built | 2c |
@@ -135,8 +137,8 @@ Our code decides, from two things that a feed cannot write: the catalogue, and w
 |---|---|---|
 | A feed writes words or tags of your topics into its articles | The text and the tags are not read for this | `no_text_or_tag_of_an_article_gives_it_a_topic` |
 | A feed calls itself like one of the catalogue | It is known by its address, never by its name or site | `a_feed_with_a_known_name_has_no_topics` |
-| A feed posts all day, makes new IDs, or writes dates in the future | Feeds take turns, loud ones go last, and the earlier date counts | `a_thousand_new_articles_get_no_more_than_their_turn`, `a_date_in_the_future_gains_nothing` |
-| A feed joins the story of a newspaper | The feed that is shown gives the topics | `a_second_feed_does_not_take_the_topics_of_a_feed_on_another_host` |
+| A feed posts all day, makes new IDs, or writes dates in the future | Feeds take turns, posting more gives no more turns while others have articles, and the earlier date counts | `a_thousand_new_articles_get_no_more_than_their_turn`, `a_date_in_the_future_gains_nothing` |
+| A feed joins the story of a newspaper, or had it first | The story keeps a chosen topic of any followed feed that has it. A feed that gives a story its topic uses up its own turn | `a_second_feed_does_not_take_the_topics_of_a_feed_on_another_host`, `an_older_link_list_does_not_hide_the_topic_of_a_newspaper`, `a_story_takes_the_turn_of_the_feed_that_gave_the_topic` |
 | The address of a feed got another owner | Its topics from the catalogue end, and so does a topic that you gave it before that | `a_new_owner_does_not_inherit_topics` |
 | Words of an article in the reason | A reason is a code and an ID from our list. An unknown ID in the database shows no reason | `a_reason_holds_only_topics_of_the_list` |
 | A script in the UI sends odd topics | Unknown IDs, or more than 129, are refused | `unknown_topics_are_refused` |
@@ -149,16 +151,16 @@ One row, only with the owner's approval (question 6):
 
 | Threat | Defence |
 |---|---|
-| A feed talks its way into Priority | Our code chooses. A feed has topics only from the catalogue, by its address, or from the user, and loses them when the address may have another owner. Text and tags of articles give none. Feeds take turns, and those that post most go last. A reason holds a topic's ID, never words of an article |
+| A feed talks its way into Priority | Our code chooses. A feed has topics only from the catalogue, by its address, or from the user, and loses them when the address may have another owner. Text and tags of articles give none. Feeds take turns, and posting more gives no more turns while others have articles. A reason holds a topic's ID, never words of an article |
 
 ## Questions for the owner
 
 "Yes" accepts the recommendation.
 
 1. **Topics of the catalogue first, and the local model as a part of its own that has to measure well?** *Recommended: yes.* Price: until then all articles of a feed count the same, and feeds outside the catalogue need a topic by hand.
-2. **May the ten change once, when the first refresh of the day ends?** What you opened, saved or finished stays. *Recommended: yes.* Price: for a moment in the morning you see picks that may go again. Without it, Priority shows mostly yesterday.
+2. **May the ten change once a day, when the first refresh after you open Home ends?** What you opened, saved or finished stays. *Recommended: yes.* Price: until that refresh has ended you see picks that may go again. That is a moment in the morning, or longer without a network. Without it, Priority shows mostly yesterday.
 3. **Do important feeds and topics take turns, half and half?** *Recommended: yes.* Price: once you choose topics, important feeds get about 5 of the 10 places on a full day, and today they can get all. The others come with "Show more", which takes turns too.
-4. **Does the feed that posts least go first?** *Recommended: yes.* Price: the newest headlines of big newspapers rarely get in, unless that newspaper is important.
+4. **Among equal ones, does the feed that was picked longest ago go first?** *Recommended: yes.* Price: a newspaper with 50 articles a day gets a turn every few days with 30 feeds, about every two weeks with 230 feeds and five topics, and more rarely with more topics, unless it is important.
 5. **Can you give a feed its topic by hand?** *Recommended: yes.* Price: some clicks for each such feed, and one more line in its menu.
 6. **Is the row for `docs/security.md` above approved?** *Recommended: yes.* Price: every later change of the choice has to keep to it.
 
@@ -174,7 +176,7 @@ One row, only with the owner's approval (question 6):
 1. Topics are chosen in the afternoon, when the day is closed: free places fill at once. If there are none, "Show more" follows the topics, and the screen says that the next picks do.
 2. On the first day all articles of new feeds count as old, so Priority is empty: the note says that picks come with new articles.
 3. The set changes while somebody reads or moves through the list: the open article stays, and the selection does not jump to the top.
-4. The app runs through midnight, or the clock is wrong: each day changes at most once.
+4. The app runs through midnight, or the clock is wrong: the set of a day changes at most once.
 5. All topics are removed again: old picks keep their reason, and the choice is that of today.
 
 Each has a test in its task.
@@ -187,7 +189,7 @@ Each has a test in its task.
 
 | Task | Owns |
 |---|---|
-| 1 | core: new `rank.rs`, `store/topics.rs`, `store/sql/016_topics.sql`; `home.rs`, `store/{home,feeds,articles,migrations}.rs`, `tests/it/{topics,home}.rs` |
+| 1 | core: new `rank.rs`, `store/topics.rs`, `store/sql/016_topics.sql`; `home.rs`, `store/{home,feeds,articles,replace,address,migrations}.rs`, `tests/it/{topics,home,replace,address}.rs` |
 | 2 | `desktop/src/{api,commands,lib}.rs`; `ui/src/{api,topics,settings,starter,home,feeds,reader,locales}/` |
 | 3 | `docs/` |
 
@@ -205,16 +207,21 @@ ALTER TABLE subscription ADD COLUMN topic TEXT;
 ALTER TABLE subscription ADD COLUMN topic_at TEXT;
 -- JSON of Reason. Null for picks from before: their reason is worked out as today.
 ALTER TABLE daily_pick ADD COLUMN reason TEXT;
--- 0: a refresh ended before the set was started. Then only free places are filled.
+-- Whose turn it was. Null for picks from before.
+ALTER TABLE daily_pick ADD COLUMN feed_id BLOB REFERENCES feed (id);
+-- 0: a refresh ended at updated_at, before the set was started. Only 1 counts as closed.
 ALTER TABLE closed_day ADD COLUMN is_full INTEGER NOT NULL DEFAULT 1;
 ```
 
 ```rust
 // rank.rs: without store and clock
-pub struct Candidate { pub id: Uuid, pub feed: Uuid, pub topics: Vec<&'static str>, pub important: bool, pub date: Timestamp }
+pub struct Turn { pub feed: Uuid, pub last_pick: Option<Date> }
+pub struct Candidate { pub id: Uuid, pub important: Option<Turn>, pub topic: Option<(&'static str, Turn)>, pub date: Timestamp }
 pub struct Taken { pub feed: Uuid, pub reason: Reason }
-pub fn choose(candidates: &[Candidate], chosen: &HashSet<&'static str>, taken: &[Taken],
-    now: Timestamp, count: usize) -> Vec<(Uuid, Reason)>;
+pub fn choose(candidates: &[Candidate], taken: &[Taken], now: Timestamp, count: usize) -> Vec<Pick>;
+pub struct Pick { pub article: Uuid, pub feed: Uuid, pub reason: Reason }
+/// The chosen topic that a feed with these topics stands for.
+pub fn stands_for(topics: &[&'static str], chosen: &HashSet<&'static str>) -> Option<&'static str>;
 
 // home.rs
 pub enum Reason { ImportantFeed, Topic(&'static str) }      // the chosen topic
@@ -231,17 +238,24 @@ fn topics_of(conn: &Connection, feed: Uuid) -> rusqlite::Result<Vec<&'static str
 
 - `topics_of` gives the topic by hand if `topic_at` is after `new_owner_at`, or else those of `catalogue::at_address` if `new_owner_at` is null.
 - `suggested` has the topics of at least two followed feeds that are not chosen, the most frequent first, at most 6.
-- `close_day` with chosen topics: with an empty set it only stores the day with `is_full = 0`, and the first open then fills it. With such a day, or more than 10 picks, it fills free places and closes. Otherwise it takes back the picks with `first_day` today whose article is not read, saved or done, chooses again, and closes. All in one transaction.
-- `add` and `move_picks` take the reason along. A pick that is made again gets the new one.
+- `last_pick` is the newest `first_day`, up to today, of the picks with that `feed_id`. Picks that were taken back do not count.
+- `close_day` with chosen topics, all in one transaction:
+  - A day that is closed with `is_full = 1` stays as it is.
+  - With an empty set, it stores the day with `is_full = 0` and the time, again after each refresh. The first open takes that row back when it is older than 5 minutes, or from the future.
+  - With a set and `is_full = 0`, or with more than 10 picks, it fills free places and closes.
+  - Otherwise it takes back the picks with `first_day` today whose article is not read, saved or done, chooses again, and closes.
+- A topic by hand goes along when a feed is replaced or two addresses are merged, with the time of now, but only if it still counts by the rule of `topics_of`. A feed that has its own keeps it. Undo gives back what was there, with its old time.
+- `add` and `move_picks` take the reason and `feed_id` along. A pick that is made again gets the new ones.
 - Commands: `topics()`, `set_topics(ids)`, `set_feed_topic(id, topic)`. `FeedInfo` gets `topics`, `topicChoice` and `lostTopics`; `ArticleView` gets `topics`.
 
 ---
 
 ### Task 1: Topics and the choice, in core
 
-- [ ] Write failing tests for `choose` in `rank.rs`, one for each part of the rule: `both_sides_take_turns`, `topics_take_turns`, `a_feed_gets_its_second_place_last`, `the_last_day_goes_before_quiet_feeds`, `one_side_alone_fills_all_places`, `one_feed_alone_fills_all_places`, `a_first_level_topic_includes_those_below` and not the other way round, `what_the_day_has_counts`, `the_order_of_the_input_does_not_matter`. And one with 230 feeds, 1 topic and 30 important feeds: 5 and 5.
-- [ ] Write failing tests in `tests/it/topics.rs`: by hand before the catalogue; "none"; a feed that is removed and followed again has no topic by hand; a removed interest keeps its row; suggestions; the story of two feeds, where the shown one has a topic and where only the other has. And the hostile tests of the table on names, tags, stories, owners and reasons.
-- [ ] Write failing tests in `tests/it/home.rs`: `the_refresh_changes_the_set_once`; `what_was_opened_saved_or_finished_stays`; `picks_of_earlier_days_stay`; `show_more_before_the_refresh_keeps_the_set`; `a_refresh_before_the_first_open_changes_nothing_later`; `offline_the_set_stays`; `an_article_that_was_taken_back_can_be_picked_again`; `the_reason_moves_to_the_next_day` and `the_reason_moves_with_a_merged_story`; `show_more_counts_from_zero`; topics chosen after closing fill free places; numbers 4 and 5 of the review focus.
+- [ ] Write failing tests for `choose` in `rank.rs`, one for each part of the rule: `both_sides_take_turns`, `topics_take_turns`, `a_feed_gets_its_second_place_last`, `the_last_day_goes_before_the_longest_wait`, `the_feed_picked_longest_ago_goes_first`, `a_feed_that_was_never_picked_goes_before_it`, `a_loud_feed_alone_in_its_topic_waits_for_the_others`, `every_feed_gets_a_turn`, `one_side_alone_fills_all_places`, `one_feed_alone_fills_all_places`, `a_first_level_topic_includes_those_below` and not the other way round, `what_the_day_has_counts`, `the_order_of_the_input_does_not_matter`. And one with 230 feeds, 1 topic and 30 important feeds: 5 and 5.
+- [ ] Write failing tests in `tests/it/topics.rs`: by hand before the catalogue; "none"; a feed that is removed and followed again has no topic by hand; a removed interest keeps its row; suggestions; the story of two feeds, where the shown one has a chosen topic, where only the other has, and where the shown one has a topic that was not chosen; on the important side, the turn of the oldest important feed. And the hostile tests of the table on names, tags, stories, owners and reasons.
+- [ ] Write failing tests in `tests/it/home.rs`: `the_refresh_changes_the_set_once`; `what_was_opened_saved_or_finished_stays`; `picks_of_earlier_days_stay`; `show_more_before_the_refresh_keeps_the_set`; `a_refresh_before_the_first_open_changes_nothing_later`; `offline_the_set_stays`; `an_article_that_was_taken_back_can_be_picked_again`; `the_reason_moves_to_the_next_day` and `the_reason_moves_with_a_merged_story`; `show_more_counts_from_zero`; topics chosen after closing fill free places; `a_night_asleep_after_midnight_still_gets_the_morning`; `a_second_refresh_changes_nothing`; numbers 4 and 5 of the review focus.
+- [ ] Write failing tests in `tests/it/replace.rs` and `address.rs`: `a_topic_by_hand_goes_to_the_replacement_and_back`, `a_topic_by_hand_survives_a_merge_of_addresses`, `a_merge_does_not_bring_back_a_topic_that_ended_with_the_owner`.
 - [ ] Add "topics chosen" to `home_reads_little_of_100_000_articles`, with all feeds in a topic. Its limit is at most twice that of "all feeds important".
 - [ ] Implement, with the hash of the migration in `a_released_migration_never_changes`. Candidates are read in one query from the articles of the last 3 days. Commit: `feat: choose Priority by topics`.
 
@@ -255,7 +269,7 @@ fn topics_of(conn: &Connection, feed: Uuid) -> rusqlite::Result<Vec<&'static str
 
 ### Task 3: The whole app
 
-- [ ] With the packaged local build and a library of 230 feeds: seven mornings with a changed clock, one of them offline and one opened before the refresh. Write down what was picked and missed.
+- [ ] With the packaged local build and a library of 230 feeds: seven mornings with a changed clock, one of them offline, one opened before the refresh, and one after a night asleep since 00:30. Write down what was picked and missed.
 - [ ] Run all suites and `scripts/check-rules.sh`.
 - [ ] Update the design (sections 6, 8, 9 and 11), the glossary (your topics, topic by hand), `docs/taxonomy.md`, the decisions and the roadmap. Put the approved row into `docs/security.md`.
 
