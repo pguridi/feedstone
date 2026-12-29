@@ -12,11 +12,13 @@ pub mod media;
 pub mod opml;
 pub mod pictures;
 pub mod pipeline;
+mod rank;
 pub mod search;
 pub mod settings;
 pub mod sources;
 pub mod store;
 pub mod suggest;
+pub mod sync;
 #[cfg(test)]
 #[path = "../tests/it/common/folder.rs"]
 mod test_folder;

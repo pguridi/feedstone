@@ -16,6 +16,7 @@ use uuid::Uuid;
 use super::address::is_followed;
 use super::pictures::look_again;
 use super::stopped::note_new_owner;
+use super::topics::{FeedTopic, OfFeed};
 use super::{
     Id, Link, Store, StoreError, Time, collect_readable, is_spelling_of, not_found, or_missing,
     readable, search,
@@ -90,6 +91,12 @@ pub struct FeedInfo {
     pub stopped: Option<Stopped>,
     /// `None` for a letter: it has none, or not yet.
     pub icon: Option<FileKey>,
+    /// From the user or the catalogue: see `OfFeed`.
+    pub topics: Vec<&'static str>,
+    /// Only what still counts.
+    pub topic_choice: FeedTopic,
+    /// Whether it would have topics, had its address not possibly got another owner.
+    pub lost_topics: bool,
 }
 
 impl FeedInfo {
@@ -384,7 +391,8 @@ impl Store {
         let allowed = allowed_hosts(&conn)?;
         let mut statement = conn.prepare_cached(
             "SELECT feed.id, url, title, site, no_pages, important, private, full_page, name,
-                 check_interval, interval_s, paused_until, last_error, stopped_at, failing_since, file
+                 check_interval, interval_s, paused_until, last_error, stopped_at, failing_since, file,
+                 topic, topic_at, new_owner_at
              FROM feed
              JOIN subscription ON subscription.feed_id = feed.id
              LEFT JOIN fetch_state ON fetch_state.feed_id = feed.id
@@ -397,6 +405,7 @@ impl Store {
             let name: Option<String> = or_missing(row, "name")?;
             let own_title = own_title(&feed.title, &feed.url);
             let interval = or_missing(row, "check_interval")?;
+            let of_feed = OfFeed::from_row(row)?;
             Ok(FeedInfo {
                 named: name.is_some(),
                 title: name.unwrap_or_else(|| own_title.clone()),
@@ -414,6 +423,9 @@ impl Store {
                 last_error: row.get("last_error")?,
                 stopped: stopped(row)?,
                 icon: or_missing(row, "file")?,
+                topics: of_feed.topics,
+                topic_choice: of_feed.choice,
+                lost_topics: of_feed.is_lost,
                 feed,
             })
         })?;
@@ -581,7 +593,9 @@ pub(super) fn start_subscription(
                  private = nullif(private, 0),
                  full_page = 0,
                  name = NULL,
-                 check_interval = NULL
+                 check_interval = NULL,
+                 topic = NULL,
+                 topic_at = NULL
              WHERE deleted_at IS NOT NULL",
         )?
         .execute(params![Id(Uuid::now_v7()), Id(feed), now])?;

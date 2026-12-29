@@ -12,6 +12,7 @@ use super::feeds::{
     shown_site,
 };
 use super::pictures::forget_icon;
+use super::topics::end_topic;
 use super::{Id, Store, StoreError, Time, normalize_link};
 use crate::extract::metadata::{is_home, without_login};
 
@@ -188,6 +189,7 @@ pub(super) fn note_new_owner(
         "INSERT OR IGNORE INTO feed_owner (feed_id, since) SELECT id, ?2 FROM feed WHERE id = ?1",
     )?
     .execute(params![Id(feed), now])?;
+    end_topic(tx, feed, &now)?;
     Ok(())
 }
 

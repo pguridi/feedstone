@@ -18,6 +18,7 @@ use uuid::Uuid;
 use super::feeds::{fetch_state, own_title, public_site, title_of};
 use super::merge::{self, BeforePage, Shown, Use};
 use super::pictures::icon_beside;
+use super::topics::topics_of_story;
 use super::versions::{History, Outcome, Standing, Texts};
 use super::{
     Id, Json, Link, Store, StoreError, Time, collect_readable, is_spelling_of, not_found,
@@ -192,6 +193,8 @@ pub struct Article {
     pub done: bool,
     /// The feeds that have it.
     pub sources: Vec<ArticleSource>,
+    /// Those of the feed whose article is shown, or else of the first other one that has any.
+    pub topics: Vec<&'static str>,
     /// The episode of the entry that is shown, and never that of another one. Nothing of another site
     /// stands beside it.
     pub audio: Option<Audio>,
@@ -933,6 +936,7 @@ struct Stored {
     newest: Newest,
     /// That of the feed whose article is shown.
     icon: Option<FileKey>,
+    topics: Vec<&'static str>,
     no_pages: bool,
     saved: bool,
     done: bool,
@@ -1014,12 +1018,14 @@ fn stored_as(
     )?;
     let items = members.iter().map(|member| newest_item(conn, *member));
     let items = items.collect::<rusqlite::Result<Vec<_>>>()?;
+    let others = items.iter().map(|item| item.source.feed_id);
     let mut no_pages = false;
     for (member, item) in members.iter().zip(&items) {
         no_pages |= item.no_pages && merge::may_forbid_pages(conn, *member, members)?;
     }
     let place = members.iter().position(|member| *member == id);
     let newest = items[place.unwrap_or_default()].clone();
+    let topics = topics_of_story(conn, newest.source.feed_id, others)?;
     // Unlike that of a group, the page of an entry with sound is only shown when it is of the same site. A
     // saved group that shows the sound keeps it.
     if !no_pages
@@ -1046,6 +1052,7 @@ fn stored_as(
         items,
         newest,
         icon: icon_beside(conn, id)?,
+        topics,
         no_pages,
         saved,
         done,
@@ -1156,6 +1163,7 @@ impl Stored {
             items,
             newest,
             icon,
+            topics,
             no_pages,
             saved,
             done,
@@ -1236,6 +1244,7 @@ impl Stored {
             saved,
             done,
             sources: items.into_iter().map(|item| item.source).collect(),
+            topics,
             audio,
             page_unused,
             no_pages,
@@ -1269,7 +1278,7 @@ pub(super) enum List {
 
 /// Reads up to `most` articles from a query over `article_card`, and counts the damaged ones it
 /// passes on the way. The query has no limit of its own, or damaged articles would shorten a list.
-/// Only `Priority` gives a reason.
+/// Only `Priority` gives a reason, from a column `reason` beside those of the view.
 pub(super) fn cards(
     conn: &Connection,
     sql: &str,
@@ -1318,8 +1327,11 @@ fn card(
         read: row.get("read")?,
         saved: row.get("saved")?,
         done: row.get("done")?,
-        // The feed may have lost its importance since it was picked.
-        reason: (list == List::Priority && row.get("important")?).then_some(Reason::ImportantFeed),
+        reason: match list {
+            // A damaged one, or one of a newer version, is none.
+            List::Priority => or_missing(row, "reason")?,
+            List::Other => None,
+        },
         tags: shown_tags(conn, &shown, site_wide)?,
         feeds: feeds_of(conn, id)?,
         // Not needed to show the article, so a damaged one counts as none.
