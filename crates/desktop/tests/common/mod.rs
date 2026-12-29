@@ -17,6 +17,7 @@ use std::{
 use feedstone_core::{fetch::Fetcher, store::Store};
 use feedstone_desktop::{Dialogs, Options, Question, UpdateOptions};
 use jiff::{Timestamp, fmt::rfc2822, tz::TimeZone};
+use libtest_mimic::{Arguments, Trial};
 use serde_json::{Value, json};
 use tauri::{
     App, Context, Listener, WebviewWindow, WebviewWindowBuilder,
@@ -43,6 +44,19 @@ impl Drop for Folder {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+/// Runs a test on the main thread, and only when it is asked for: `cargo nextest` first asks each program
+/// for its tests.
+pub fn run_on_main_thread(name: &str, test: fn()) {
+    let test = Trial::test(name, move || {
+        test();
+        Ok(())
+    });
+    let mut arguments = Arguments::from_args();
+    // One at a time runs on the main thread.
+    arguments.test_threads = Some(1);
+    libtest_mimic::run(&arguments, vec![test]).exit();
 }
 
 /// A process that ends with the test, also when the test fails.

@@ -9,6 +9,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+# There are no examples in its documentation that could be tested.
+[lib]
+doctest = false
+
 [features]
 # Lets a test write the types of the blocks for the UI. Not used in the app.
 ts = ["dep:ts-rs"]

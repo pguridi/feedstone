@@ -8,6 +8,11 @@ fn main() {}
 
 #[cfg(target_os = "macos")]
 fn main() {
+    common::run_on_main_thread("the_player_plays_what_it_may", player);
+}
+
+#[cfg(target_os = "macos")]
+fn player() {
     use std::{process, thread};
 
     let setup = macos::Setup::new();
