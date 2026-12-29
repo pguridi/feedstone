@@ -1,4 +1,5 @@
-// Holds what keeps the workflows safe: who may write, who sees a key, and what waits for what. It reads the files by their indentation, so it also fails when one is written in another way.
+// Holds what keeps the workflows safe: who may write, who sees a key, what waits for what, and what may
+// be cached. It reads the files by their indentation, so it also fails when one is written in another way.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -138,6 +139,24 @@ test("every action is pinned by its commit", () => {
     for (const [, tool] of read(path).matchAll(/install-action@.*\n\s+with:\n((?: {8}.*\n)+)/g)) {
       assert.match(tool, /^ +tool: [\w-]+@\d+\.\d+\.\d+\n +fallback: none\n$/, path);
     }
+  }
+});
+
+test("nothing from a cache gets into what is published", () => {
+  // The jobs that build, sign and publish. The only word about it turns one off.
+  assert.doesNotMatch(withActions(text).replace(/^ *package-manager-cache: false\n/gm, ""), /cache|setup-rust/i);
+  // The other jobs of the run give them nothing: no outputs, and only reports as files.
+  assert.equal(clean(parts(ci, 0).on), "pull_request: workflow_call:");
+  assert.doesNotMatch(ci, /outputs:|build-app|tauri/);
+  const uploads = steps(withActions(ci), "actions/upload-artifact");
+  for (const upload of uploads) assert.match(upload, /^ +name: junit-/);
+});
+
+test("only develop saves a cache, and never programs", () => {
+  const caches = steps(withActions(ci), "Swatinem/rust-cache");
+  assert.equal(withActions(ci).match(/cache@/g).length, caches.length);
+  for (const cache of caches) {
+    assert.equal(clean(cache), "save-if: ${{ github.ref == 'refs/heads/develop' }} cache-bin: false");
   }
 });
 
