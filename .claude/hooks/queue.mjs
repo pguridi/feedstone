@@ -18,7 +18,7 @@ if (calls.some((call) => !/\s(?:--help|-h|--version|-V|(?:--)?list|replay|show-c
   console.error(
     "Other workspaces use this computer too, so heavy work waits for its turn. Put scripts/queue.sh in front:\n" +
       "  scripts/queue.sh cargo nextest run -p feedstone-core          for a suite, clippy or a build\n" +
-      "  scripts/queue.sh --small cargo nextest run -p feedstone-core --test pipeline    for one test file\n" +
+      "  scripts/queue.sh --small cargo nextest run -p feedstone-core --test it pipeline::    for one test file\n" +
       "It can wait long, so run it in the background. See AGENTS.md.",
   );
   process.exitCode = 2;

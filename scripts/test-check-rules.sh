@@ -195,7 +195,7 @@ EOT
 rejects "rusqlite in an example" crates/core/examples/read.rs <<'EOT'
 fn main() { let _ = rusqlite::Connection::open("x"); }
 EOT
-accepts "rusqlite and SQL in a test" crates/core/tests/store.rs <<'EOT'
+accepts "rusqlite and SQL in a test" crates/core/tests/common/mod.rs <<'EOT'
 fn count(c: &rusqlite::Connection) { c.execute("SELECT 1", []); }
 EOT
 accepts "rusqlite in store" crates/core/src/store/x.rs <<'EOT'
@@ -293,6 +293,20 @@ EOT
 accepts "another lint rule turned off" ui/src/x.tsx <<'EOT'
 // eslint-disable-next-line react-hooks/incompatible-library -- nothing is memoised here
 EOT
+
+rejects "a file of tests that never runs" crates/core/tests/it/store.rs <<'EOT'
+#[test]
+fn never_runs() {}
+EOT
+rejects "a folder of tests that never runs" crates/core/tests/it/store/mod.rs <<'EOT'
+#[test]
+fn never_runs() {}
+EOT
+root="$(clean_tree)"
+mkdir -p "$root/crates/core/tests/it"
+echo 'mod store;' > "$root/crates/core/tests/it/main.rs"
+touch "$root/crates/core/tests/it/store.rs"
+expect 0 "a file of tests that main.rs names" "$root"
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures failed"

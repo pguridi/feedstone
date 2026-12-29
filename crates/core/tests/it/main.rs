@@ -1,0 +1,34 @@
+//! All tests of core that use it from outside, in one program: each program links everything again.
+
+mod address;
+mod catalogue;
+mod comments;
+mod common;
+mod contract;
+mod convert;
+mod extraction;
+mod fetch;
+mod folders;
+mod home;
+mod images;
+mod link_sources;
+mod lists;
+mod look;
+mod marks;
+mod media;
+mod merge;
+mod metadata;
+mod opml;
+mod pages;
+mod pipeline;
+mod refresh;
+mod replace;
+mod replacement;
+mod search;
+mod shown;
+mod sources;
+mod special_sources;
+mod stopped;
+mod store;
+mod suggest;
+mod versions;

@@ -34,7 +34,7 @@ Only take a list under a licence that fits AGPL-3.0-or-later, and add it here. D
 
 ## Checking it
 
-`crates/core/tests/catalogue.rs` holds the form of the file and never uses the network. Whether the feeds still answer is checked by hand:
+`crates/core/tests/it/catalogue.rs` holds the form of the file and never uses the network. Whether the feeds still answer is checked by hand:
 
 ```sh
 cargo run -p feedstone-core --example catalogue -- check --report report.md

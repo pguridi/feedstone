@@ -100,4 +100,15 @@ if [ -d ui/src ]; then
     "$(grep -rnE "no-literal-text|letters-in-rem|eslint-disable(-next-line|-line)?$s*(\*/|--|\$)" ui/src)"
 fi
 
+# 6. Every file of tests belongs to the program. Without its `mod` line in main.rs it would never run.
+report "A file of tests that main.rs does not name:" "$(
+  for file in crates/*/tests/it/*.rs crates/*/tests/it/*/mod.rs; do
+    module="${file#crates/*/tests/it/}"
+    module="${module%.rs}"
+    module="${module%/mod}"
+    [ -e "$file" ] && [ "$module" != main ] || continue
+    grep -qx "mod $module;" "${file%%/it/*}/it/main.rs" || echo "$file"
+  done
+)"
+
 exit "$violations"
