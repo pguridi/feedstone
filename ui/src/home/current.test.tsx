@@ -4,7 +4,7 @@ import { createSampleApi } from "../api/sample";
 import { type LayoutProps, layouts } from "../layouts";
 import { ArticleList } from "./ArticleList";
 import {
-  announce, card, goHome, goSaved, home, later, manyArticles, manyCards, opened, openReader, pagedHome, press, ready, resize, rows, scrollTo, scroller, selectedRow,
+  announce, card, goHome, goSaved, home, later, manyArticles, manyCards, opened, openReader, pagedHome, pass, press, ready, resize, rows, scrollTo, scroller, selectedRow,
   setUpBrowser, showMain,
 } from "./testing";
 
@@ -158,9 +158,9 @@ describe.each(["one_list", "three_panes"])("in %s", (layout) => {
   });
 
   test("a scroll that the list does not hear of, right after J, still moves the highlight", async () => {
-    const { user } = showMain({}, layout, createSampleApi(manyArticles(80)));
+    showMain({}, layout, createSampleApi(manyArticles(80)));
     await screen.findAllByRole("listitem");
-    await user.keyboard("j");
+    press("j", 1);
     scroller().scrollTop = 120;
     await waitFor(() => expect(placeOf(selectedRow()!)).toBeGreaterThanOrEqual(44));
     expect(scroller().scrollTop).toBe(120);
@@ -236,17 +236,22 @@ describe.each(["one_list", "three_panes"])("in %s", (layout) => {
   });
 
   test("Escape right after J does not open the next article", async () => {
+    vi.useFakeTimers();
     const base = createSampleApi();
     const openArticle = vi.fn(base.openArticle);
-    const { api, user } = showMain({ openArticle }, layout, base);
-    const cards = await ready(api);
-    await user.keyboard("{Enter}");
-    await screen.findByRole("article");
-    await user.keyboard("j{Escape}");
-    await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
+    showMain({ openArticle }, layout, base);
+    await pass(0);
+    const { priority } = await base.home(null);
+    fireEvent.click(selectedRow()!);
+    await pass(0);
+    expect(opened()).toBeInTheDocument();
+    press("j", 1);
+    await pass(100);
+    press("Escape", 1);
+    await pass(1_000);
     expect(opened()).toBeNull();
-    expect(openArticle.mock.calls.flat()).not.toContain(cards[1]!.id);
-    expect(selectedRow()).toHaveTextContent(cards[1]!.title);
+    expect(openArticle).toHaveBeenCalledExactlyOnceWith(priority[0]!.id, true);
+    expect(selectedRow()).toHaveTextContent(priority[1]!.title);
   });
 
   test("Escape closes the reading settings first, and then the article", async () => {
