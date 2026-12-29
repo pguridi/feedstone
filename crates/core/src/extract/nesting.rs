@@ -9,11 +9,16 @@
 //! The rules are those of <https://html.spec.whatwg.org/multipage/parsing.html>, without
 //! scripting. The tests compare the result with the real parser.
 
-use super::ExtractError;
+use dom_smoothie::dom_query::NodeRef;
+
+use super::convert::walk;
 use super::scan::{Scanner, Tag, Token, is_text_only};
+use super::{Document, ExtractError};
 
 /// Open elements.
 const MAX_DEPTH: usize = 512;
+/// The same in a finished tree, with `<html>` and `<body>`, which do not count, and a text inside.
+pub(super) const MAX_TREE_DEPTH: usize = MAX_DEPTH + 2;
 /// Elements that are not in the page but that the parser adds, larger ones counting for more.
 const MAX_RECREATED: usize = 200_000;
 /// Steps in the parser's slowest searches: it compares all attributes of a tag with each other, and
@@ -30,6 +35,20 @@ pub(super) fn check(html: &str) -> Checked<usize> {
     let mut model = Model::default();
     model.read(Scanner::new(html, &lower))?;
     Ok(model.attributes)
+}
+
+/// Checks a tree again after something was moved in it.
+pub(super) fn check_tree(page: &Document) -> Checked {
+    let mut too_deep = false;
+    let enter = |too_deep: &mut bool, _: NodeRef, depth: usize| {
+        *too_deep |= depth > MAX_TREE_DEPTH;
+        (!*too_deep).then_some(())
+    };
+    walk(page.root(), &mut too_deep, enter, |_, ()| ());
+    if too_deep {
+        return Err(ExtractError::TooDeep);
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

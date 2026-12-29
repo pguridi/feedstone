@@ -8,7 +8,7 @@ use super::{Pace, PipelineError, blocking, off_thread, successful};
 use crate::extract::choose::{Extracted, Mode, extract};
 use crate::extract::metadata::{Metadata, page_metadata, same_site};
 use crate::extract::tags::{PublisherTag, page_tags};
-use crate::extract::{ExtractError, parse_page};
+use crate::extract::{ExtractError, parse_article};
 use crate::fetch::{FetchError, Fetcher, Request, Response};
 use crate::sources::allows_only_feeds;
 use crate::store::{Article, ContentSource, NewPage, Store, StoreError};
@@ -109,7 +109,7 @@ pub async fn load_full(
 fn read_page(page: &Response) -> Result<(Metadata, Vec<PublisherTag>, Extracted), ExtractError> {
     let url = &page.final_url;
     let found = extract(&page.body, url, Mode::Both)?;
-    let doc = parse_page(&page.body)?;
+    let doc = parse_article(&page.body)?;
     Ok((
         page_metadata(&doc, url, &found.text),
         page_tags(&doc, url),
