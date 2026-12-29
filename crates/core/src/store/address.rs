@@ -1,5 +1,6 @@
 //! Two addresses of one feed.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use jiff::Timestamp;
@@ -11,6 +12,7 @@ use super::articles::update_lists;
 use super::feeds::{address, places, remove_places, unfollow};
 use super::home::move_turns;
 use super::position::between;
+use super::server_feeds::merge_rows;
 use super::topics::{give_topic, topic_by_hand};
 use super::{Id, Store, StoreError, Time, collect_readable, merge, or_missing, search};
 use crate::fetch::is_web;
@@ -99,6 +101,52 @@ pub(crate) fn is_spelling_of(link: &Url, feed: &Url) -> bool {
     same_server && same_path(link, feed) && link.query() == feed.query()
 }
 
+/// The same for all spellings of an address, as `is_spelling_of` compares them, for a search among many. Only paths
+/// that end in several slashes differ: there, `is_spelling_of` calls each the same as the next one. And here, a sign that
+/// needs no code is the same with one, because FreshRSS writes `%7E` as `~`.
+pub(super) fn spelling_key(url: &Url) -> String {
+    let scheme = match url.port() {
+        None if is_web(url) => "",
+        _ => url.scheme(),
+    };
+    let path = url.path().strip_suffix('/').unwrap_or(url.path());
+    let (host, port) = (url.host_str(), url.port());
+    let query = url.query().map(with_plain_codes);
+    format!(
+        "{scheme} {host:?} {port:?} {} {query:?}",
+        with_plain_codes(path)
+    )
+}
+
+/// Without the codes of letters, digits and `-._~`, which mean the same as these signs. Any other stays a code, with
+/// large letters. Titles and links of articles are compared in another way: see `comparable_link` in `sync`.
+pub(super) fn with_plain_codes(text: &str) -> Cow<'_, str> {
+    let mut parts = text.split('%');
+    let first = parts.next().unwrap_or_default();
+    if first.len() == text.len() {
+        return Cow::Borrowed(text);
+    }
+    let mut plain = first.to_owned();
+    for part in parts {
+        let code = part
+            .get(..2)
+            .filter(|code| code.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        let sign = code
+            .and_then(|code| u8::from_str_radix(code, 16).ok())
+            .map(char::from);
+        let (code, rest) = part.split_at(code.map_or(0, str::len));
+        match sign.filter(|sign| sign.is_ascii_alphanumeric() || "-._~".contains(*sign)) {
+            Some(sign) => plain.push(sign),
+            None => {
+                plain.push('%');
+                plain += &code.to_ascii_uppercase();
+            }
+        }
+        plain += rest;
+    }
+    Cow::Owned(plain)
+}
+
 pub(super) fn is_followed(conn: &Connection, feed: Uuid) -> rusqlite::Result<bool> {
     let sql = "SELECT 1 FROM subscription WHERE feed_id = ?1 AND deleted_at IS NULL";
     conn.prepare_cached(sql)?.exists([Id(feed)])
@@ -181,6 +229,7 @@ fn merge_feeds(tx: &Transaction, feed: Uuid, other: Uuid) -> Result<(), StoreErr
     )?;
     move_places(tx, feed, other, &now)?;
     move_articles(tx, feed, other)?;
+    merge_rows(tx, feed, other)?;
     unfollow(tx, feed, &now)?;
     search::renamed(tx, other)?;
     Ok(())
@@ -387,4 +436,50 @@ fn move_places(tx: &Transaction, feed: Uuid, other: Uuid, now: &Time) -> rusqlit
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_signs_that_need_no_code_lose_it() {
+        for (text, plain) in [
+            ("/%7Eana/%66%65ed", "/~ana/feed"),
+            ("/a%2fb%2Fc", "/a%2Fb%2Fc"),
+            // Not decoded twice.
+            ("/%2541", "/%2541"),
+            // Broken codes stay as they are.
+            ("%", "%"),
+            ("/%4", "/%4"),
+            ("/%+1%zz%%41", "/%+1%zz%A"),
+            ("/%é%c3%a9é", "/%é%C3%A9é"),
+        ] {
+            assert_eq!(with_plain_codes(text), plain);
+        }
+    }
+
+    #[test]
+    fn the_key_and_the_comparison_agree() {
+        let urls = [
+            "https://a.example/feed",
+            "http://a.example/feed",
+            "https://a.example/feed/",
+            "https://a.example:443/feed#part",
+            "https://ana:pw@a.example/feed",
+            "https://a.example:8443/feed",
+            "http://a.example:8443/feed",
+            "https://a.example/feed?",
+            "https://a.example/feed?a=b",
+            "https://a.example/",
+            "https://b.example/feed",
+        ];
+        let urls = urls.map(|url| url.parse::<Url>().unwrap());
+        for a in &urls {
+            for b in &urls {
+                let is_same = spelling_key(a) == spelling_key(b);
+                assert_eq!(is_same, is_spelling_of(a, b), "{a} {b}");
+            }
+        }
+    }
 }

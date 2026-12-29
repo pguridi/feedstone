@@ -706,7 +706,11 @@ test("a sync server is connected until the user disconnects it", async () => {
   await expect(api.connectServer("nonsense", "ana", "made up")).rejects.toBe("invalid_link");
   expect(await api.syncStatus()).toEqual({ server: null, passwordLeft: false });
   expect(await api.connectServer("https://rss.example", "ana", "made up")).toEqual({ type: "connected" });
-  expect((await api.syncStatus()).server).toMatchObject({ address: "https://rss.example/", name: "ana" });
+  expect((await api.syncStatus()).server).toMatchObject({ address: "https://rss.example/", name: "ana", needsChoice: true });
+  const { connection, new: seen } = await api.compareServer();
+  await api.chooseFirstSync(connection, "both", seen);
+  expect((await api.syncStatus()).server!.needsChoice).toBe(false);
+  await expect(api.chooseFirstSync(connection, "both", seen)).rejects.toBe("not_connected");
   await api.disconnectServer();
   expect((await api.syncStatus()).server).toBeNull();
 });

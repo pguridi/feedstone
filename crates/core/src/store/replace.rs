@@ -15,6 +15,7 @@ use super::feeds::{
 };
 use super::home::{give_turns_back, move_turns};
 use super::pictures::forget_icon;
+use super::server_feeds::{Decision, decision, give_decision_back};
 use super::topics::{give_topic, topic_by_hand};
 use super::{Id, Link, Store, StoreError, Time, or_missing, search};
 
@@ -63,6 +64,8 @@ struct Removed {
     places: Vec<Id>,
     allowed_host: Option<(String, u16)>,
     state: FetchState,
+    /// What was decided about it for the sync server.
+    decision: Option<Decision>,
 }
 
 /// Its addresses can hold a secret.
@@ -236,6 +239,7 @@ fn times(tx: &Transaction, feed: Uuid) -> rusqlite::Result<(Option<String>, Opti
 fn removed(tx: &Transaction, feed: Uuid) -> Result<Option<Removed>, StoreError> {
     let state = fetch_state(tx, feed)?;
     let places = places(tx, feed)?;
+    let decision = decision(tx, feed)?;
     let sql = "SELECT important, full_page, name, check_interval, added_at, private,
                       topic, topic_at, deleted_at, title, site, new_owner_at, host, port
                FROM feed JOIN subscription ON subscription.feed_id = feed.id
@@ -261,6 +265,7 @@ fn removed(tx: &Transaction, feed: Uuid) -> Result<Option<Removed>, StoreError> 
             places,
             allowed_host: host.zip(row.get("port")?),
             state,
+            decision,
         })
     });
     Ok(removed.optional()?)
@@ -330,6 +335,7 @@ fn give_back(tx: &Transaction, feed: Uuid, was: &Removed, now: &Time) -> Result<
         (state.etag, state.last_modified) = (None, None);
     }
     set_fetch_state(tx, feed, &state)?;
+    give_decision_back(tx, feed, was.decision.as_ref())?;
     if before != title_of(tx, feed)? {
         search::renamed(tx, feed)?;
     }

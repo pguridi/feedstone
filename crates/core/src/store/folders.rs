@@ -3,10 +3,11 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 
-use rusqlite::{OptionalExtension, Row, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use url::Url;
 use uuid::Uuid;
 
+use super::address::with_plain_codes;
 use super::feeds::{
     allowed_hosts, chosen_name, fill_site, is_at_home, is_private, private_page, shown_site,
     start_subscription, title_of,
@@ -90,17 +91,11 @@ impl Store {
     /// Adds folders and feeds in one transaction. Nothing is fetched. What is there keeps its place
     /// and its name, and a folder with the same name in the same place is used again.
     pub fn add_outlines(&self, outlines: &[Outline]) -> Result<Added, StoreError> {
-        self.change_folders(|tx, forest| {
-            let mut import = Import {
-                tx,
-                removed: forest.unfollowed(),
-                forest,
-                known: HashMap::new(),
-                added: Added::default(),
-            };
-            import.add(outlines, None)?;
-            Ok(import.added)
-        })
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let added = add_outlines(&tx, outlines)?;
+        tx.commit()?;
+        Ok(added)
     }
 
     /// All folders and feeds, and how many private feeds were left out: see `PrivateAddresses`. The
@@ -110,45 +105,8 @@ impl Store {
     /// `opml::MAX_FILE`.
     pub fn export(&self, include_private: bool) -> Result<(Vec<Outline>, u32), StoreError> {
         let conn = self.conn();
-        let mut statement = conn.prepare_cached(
-            "SELECT feed.id, url, title, site, name, private,
-                 deleted_at IS NULL AS is_followed
-             FROM feed
-             JOIN subscription ON subscription.feed_id = feed.id",
-        )?;
-        let mut private = PrivateAddresses {
-            hosts: allowed_hosts(&conn)?,
-            ..PrivateAddresses::default()
-        };
-        let feeds = statement.query_map([], |row| {
-            let Link(url) = row.get("url")?;
-            private.add(row, &url)?;
-            if !row.get::<_, bool>("is_followed")? {
-                return Ok(None);
-            }
-            let is_out = !include_private && is_private(row, &url)?;
-            // Not the host of a feed without a title, which would be its name for ever.
-            let names: [Option<String>; 2] = [or_missing(row, "name")?, or_missing(row, "title")?];
-            let site: Option<Link> = or_missing(row, "site")?;
-            Ok(Some((row.get::<_, Id>("id")?.0, url, names, site, is_out)))
-        })?;
-        let mut feeds: Vec<_> = collect_readable(feeds)?.0.into_iter().flatten().collect();
+        let (feeds, private, left_out) = exported(&conn, include_private)?;
         let is_hidden = |url: &Url, is_link| !include_private && private.has(url, is_link);
-
-        let all = feeds.len();
-        feeds.retain(|(_, url, _, _, is_out)| !is_out && !is_hidden(url, true));
-        let left_out = all - feeds.len();
-        let feeds = feeds.into_iter().map(|(id, url, names, site, _)| {
-            let mut names = names.iter().flatten();
-            let site = site.and_then(|Link(site)| shown_site(&site, &url));
-            let feed = NewFeed {
-                name: names.find_map(|name| shown_name(name, Some(&url), is_hidden)),
-                site: site.filter(|site| !is_hidden(site, true)),
-                url,
-            };
-            (id, feed)
-        });
-        let feeds: HashMap<_, _> = feeds.collect();
         let tree = Forest::load(&conn)?.shown(None);
         Ok((to_outlines(tree, &feeds, &is_hidden), left_out as u32))
     }
@@ -342,6 +300,102 @@ impl Store {
     }
 }
 
+/// The feeds of an export, what else must not be in it, and how many feeds were left out.
+fn exported(
+    conn: &Connection,
+    include_private: bool,
+) -> rusqlite::Result<(HashMap<Uuid, NewFeed>, PrivateAddresses, usize)> {
+    let mut statement = conn.prepare_cached(
+        "SELECT feed.id, url, title, site, name, private,
+             deleted_at IS NULL AS is_followed
+         FROM feed
+         JOIN subscription ON subscription.feed_id = feed.id",
+    )?;
+    let mut private = PrivateAddresses {
+        hosts: allowed_hosts(conn)?,
+        ..PrivateAddresses::default()
+    };
+    let feeds = statement.query_map([], |row| {
+        let Link(url) = row.get("url")?;
+        private.add(row, &url)?;
+        if !row.get::<_, bool>("is_followed")? {
+            return Ok(None);
+        }
+        let is_out = !include_private && is_private(row, &url)?;
+        // Not the host of a feed without a title, which would be its name for ever.
+        let names: [Option<String>; 2] = [or_missing(row, "name")?, or_missing(row, "title")?];
+        let site: Option<Link> = or_missing(row, "site")?;
+        Ok(Some((row.get::<_, Id>("id")?.0, url, names, site, is_out)))
+    })?;
+    let mut feeds: Vec<_> = collect_readable(feeds)?.0.into_iter().flatten().collect();
+    let is_hidden = |url: &Url, is_link| !include_private && private.has(url, is_link);
+
+    let all = feeds.len();
+    feeds.retain(|(_, url, _, _, is_out)| !is_out && !is_hidden(url, true));
+    let left_out = all - feeds.len();
+    let feeds = feeds.into_iter().map(|(id, url, names, site, _)| {
+        let mut names = names.iter().flatten();
+        let site = site.and_then(|Link(site)| shown_site(&site, &url));
+        let feed = NewFeed {
+            name: names.find_map(|name| shown_name(name, Some(&url), is_hidden)),
+            site: site.filter(|site| !is_hidden(site, true)),
+            url,
+        };
+        (id, feed)
+    });
+    let feeds: HashMap<_, _> = feeds.collect();
+    Ok((feeds, private, left_out))
+}
+
+/// The feeds that an export without the private ones has, and what else it would not say.
+pub(super) fn shareable(
+    conn: &Connection,
+) -> rusqlite::Result<(Vec<(Uuid, Url)>, PrivateAddresses)> {
+    let (feeds, private, _) = exported(conn, false)?;
+    let feeds = feeds.into_iter().map(|(id, feed)| (id, feed.url));
+    Ok((feeds.collect(), private))
+}
+
+/// The name of the first folder in which a feed stands, unless an export would not say it.
+pub(super) fn first_folder(
+    conn: &Connection,
+    feed: Uuid,
+    private: &PrivateAddresses,
+) -> Result<Option<String>, StoreError> {
+    fn find(nodes: &[Node], feed: Uuid) -> Option<&str> {
+        nodes.iter().find_map(|node| match node {
+            Node::Folder { name, children, .. } => {
+                let is_it =
+                    |node: &Node| matches!(node, Node::Feed { feed_id, .. } if *feed_id == feed);
+                match children.iter().any(is_it) {
+                    true => Some(&**name),
+                    false => find(children, feed),
+                }
+            }
+            Node::Feed { .. } => None,
+        })
+    }
+    let nodes = Forest::load(conn)?.shown(None);
+    let name = find(&nodes, feed);
+    Ok(name.and_then(|name| shown_name(name, None, |url, is_link| private.has(url, is_link))))
+}
+
+/// `Store::add_outlines` in a transaction.
+pub(super) fn add_outlines(tx: &Transaction, outlines: &[Outline]) -> Result<Added, StoreError> {
+    let mut forest = Forest::load(tx)?;
+    let mut import = Import {
+        tx,
+        removed: forest.unfollowed(),
+        forest: &mut forest,
+        known: HashMap::new(),
+        added: Added::default(),
+    };
+    import.add(outlines, None)?;
+    let added = import.added;
+    forest.save(tx)?;
+    Ok(added)
+}
+
 /// Never empty, though a folder from a file can be.
 fn folder_name(name: &str) -> Result<String, StoreError> {
     let name = chosen_name(name);
@@ -423,19 +477,26 @@ fn where_it_went(
 /// The addresses that an export must not have: those of private feeds in any spelling, also when the
 /// feed was removed, those with a secret, and those on this computer or the home network.
 #[derive(Default)]
-struct PrivateAddresses {
-    /// What keeps out a feed, whoever has it: see `private_page`.
+pub(super) struct PrivateAddresses {
+    /// What keeps out a feed, whoever has it: see `private_page`, and `plain_page` for how it is written.
     pages: HashSet<String>,
-    /// The `page_key` of every feed. A name that is one of them is an address, also without a scheme.
+    /// The `plain_page` of every feed. A name that is one of them is an address, also without a scheme.
     feeds: HashSet<String>,
     /// Those that the user allowed for a feed, because they are on the home network.
     hosts: HashSet<String>,
 }
 
+/// The `page_key`, equal also when only one of two addresses has a code such as `%7E` for a sign.
+fn plain_page(url: &Url) -> String {
+    with_plain_codes(&page_key(url)).into_owned()
+}
+
 impl PrivateAddresses {
     fn add(&mut self, row: &Row, url: &Url) -> rusqlite::Result<()> {
-        self.pages.extend(private_page(row, url)?);
-        self.feeds.insert(page_key(url));
+        let page = private_page(row, url)?;
+        self.pages
+            .extend(page.map(|page| with_plain_codes(&page).into_owned()));
+        self.feeds.insert(plain_page(url));
         Ok(())
     }
 
@@ -443,7 +504,7 @@ impl PrivateAddresses {
     /// So is "me@home", unless a feed is there. A whole link with a secret is not decided here: it can be
     /// the address of a feed that the user made public, and `shown_name` hides it as a name.
     fn has(&self, url: &Url, is_link: bool) -> bool {
-        let page = page_key(url);
+        let page = plain_page(url);
         self.pages.contains(&page)
             || match is_link {
                 true => is_at_home(url, &self.hosts),

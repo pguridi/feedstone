@@ -67,6 +67,11 @@ const COMMANDS: &[&str] = &[
     "sync_status",
     "connect_server",
     "disconnect_server",
+    "compare_server",
+    "choose_first_sync",
+    "server_feeds",
+    "answer_gone_feeds",
+    "answer_new_feeds",
 ];
 
 fn main() {

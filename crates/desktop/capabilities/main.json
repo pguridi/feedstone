@@ -73,6 +73,11 @@
     "allow-sync-status",
     "allow-connect-server",
     "allow-disconnect-server",
+    "allow-compare-server",
+    "allow-choose-first-sync",
+    "allow-server-feeds",
+    "allow-answer-gone-feeds",
+    "allow-answer-new-feeds",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

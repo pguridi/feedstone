@@ -2,8 +2,8 @@ import { isTauri } from "@tauri-apps/api/core";
 import { sampleApi } from "./sample";
 import { tauriApi } from "./tauri";
 import type {
-  ArticleView, CardPictures, Catalogue, Comparison, Connecting, DoneAll, ErrorCode, ExportReport, FeedInfo, FeedTopic, Home, ImportReport, Interval, ListId, ListPage,
-  LookEntry, Page, Podcast, Replaced, Replacement, SearchPage, Settings, SyncStatus, Topics, TreeNode, Unread, UpdateInfo, VersionInfo,
+  ArticleView, CardPictures, Catalogue, Comparison, Connecting, DoneAll, ErrorCode, ExportReport, FeedInfo, FeedTopic, FirstChoice, FirstSync, Home, ImportReport, Interval, ListId, ListPage,
+  LookEntry, Page, Podcast, Replaced, Replacement, SearchPage, ServerFeeds, Settings, SyncStatus, TakenFeeds, Topics, TreeNode, Unread, UpdateInfo, VersionInfo,
 } from "./types";
 
 export type * from "./types";
@@ -172,6 +172,27 @@ export interface Api {
   connectServer(address: string, name: string, password: string): Promise<Connecting | null>;
   /** The server is forgotten also when this rejects: then its password may be left. */
   disconnectServer(): Promise<void>;
+  /**
+   * What both sides have, for the choice that `needsChoice` asks for. It asks the server, which can take half a
+   * minute, and changes nothing. Rejects with `waits` when the user has to do something else first.
+   */
+  compareServer(): Promise<FirstSync>;
+  /**
+   * With "both", our feeds go to the server with the next sync; with "take", they stay only here. Those of the
+   * server come at once with either. Pass on `connection` and `new` of `compareServer`: if there are more by now,
+   * and more than 100, all of them wait. After an error nothing was chosen. `not_connected` also means that the
+   * choice was made already.
+   */
+  chooseFirstSync(connection: string, choice: FirstChoice, seen: number): Promise<TakenFeeds>;
+  /** What to tell and ask about the feeds of the server, from the last sync. `null` without a server. */
+  serverFeeds(): Promise<ServerFeeds | null>;
+  /**
+   * For feeds of `gone`: removes them here too, which `restoreFeed` undoes, or keeps them only here. Resolves to how
+   * many. One that is back on the server, or was answered already, is left as it is.
+   */
+  answerGoneFeeds(connection: string, ids: string[], remove: boolean): Promise<number>;
+  /** For feeds of `waiting`: they come with the next sync, or stay only there. Resolves to how many. */
+  answerNewFeeds(connection: string, ids: string[], letIn: boolean): Promise<number>;
   /** Each of these returns a function that stops listening. */
   onArticlesChanged(callback: () => void): () => void;
   /**

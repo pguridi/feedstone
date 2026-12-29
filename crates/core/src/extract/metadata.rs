@@ -687,8 +687,8 @@ pub(crate) fn page_key(url: &Url) -> String {
     format!("{}{path}?{}", site_key(&url), query.join("&"))
 }
 
-/// How the `page_key` of each page of this site begins.
-fn site_key(url: &Url) -> String {
+/// How the `page_key` of each page of this site begins. Equal for two links of the same site: see `same_site`.
+pub(crate) fn site_key(url: &Url) -> String {
     let (host, port) = site(url);
     format!("{host}:{port:?}")
 }

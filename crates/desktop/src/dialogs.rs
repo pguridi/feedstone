@@ -68,6 +68,11 @@ impl Rest {
         *refused = is_refused(&answer).then(Instant::now);
         Ok(answer)
     }
+
+    /// Ends the pause, because the user did what shows that nothing is refused any more.
+    pub fn end(&self) {
+        *lock(&self.0) = None;
+    }
 }
 
 /// The dialogs, with a rest after each refusal.

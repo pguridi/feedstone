@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use super::address::is_followed;
 use super::pictures::look_again;
+use super::server_feeds::forget_decision;
 use super::stopped::note_new_owner;
 use super::topics::{FeedTopic, OfFeed};
 use super::{
@@ -602,6 +603,7 @@ pub(super) fn start_subscription(
     if starts > 0 {
         look_again(tx, feed)?;
         forget_host(tx, feed)?;
+        forget_decision(tx, feed)?;
         remove_places(tx, feed, &now)?;
     }
     // First, because the state says whether it has stopped.
