@@ -11,6 +11,7 @@ use feedstone_core::home::{Home, Reason};
 use feedstone_core::store::{FeedTopic, NewItem, Topics};
 use jiff::civil::{Date, date};
 use jiff::{SignedDuration, Timestamp};
+use url::Url;
 use uuid::Uuid;
 
 const TODAY: Date = date(2026, 12, 29);
@@ -529,6 +530,55 @@ fn a_damaged_owner_counts_as_a_new_one() {
     t.change("UPDATE feed SET new_owner_at = '2026-01-01T00:00:00.000000000Z'");
     t.change("UPDATE subscription SET topic = 'space', topic_at = NULL");
     assert!(t.topics_of(feed).is_empty());
+}
+
+/// The clock was ahead when the owner was noted, and is right again.
+#[test]
+fn a_topic_that_is_given_after_a_new_owner_of_the_future_counts() {
+    for by_hand in [FeedTopic::Chosen("space"), FeedTopic::None] {
+        let t = TestStore::new();
+        let feed = t.feed("a");
+        t.change("UPDATE feed SET new_owner_at = '2031-01-01T00:00:00.000000000Z'");
+        t.store.set_feed_topic(feed, by_hand).unwrap();
+        assert_eq!(t.info(feed).topic_choice, by_hand);
+        // It ends with the next owner, as any other.
+        t.get_new_owner(feed);
+        assert_eq!(t.info(feed).topic_choice, FeedTopic::Automatic);
+    }
+}
+
+/// The site itself leads there, as somebody of the project checked.
+#[test]
+fn a_feed_at_another_address_of_the_catalogue_has_its_topics() {
+    let t = TestStore::new();
+    let known = catalogue_feed("esa");
+    let follow = |link: &Url| {
+        let feed = t.store.add_feed(link, "A", None).unwrap();
+        t.never_added(feed);
+        feed
+    };
+    let feed = follow(&known.also[0]);
+    assert_eq!(t.topics_of(feed), ["space"]);
+    assert_eq!(t.info(feed).topic_choice, FeedTopic::Automatic);
+    t.store.set_topics(&["space"]).unwrap();
+    let id = t.post(feed, "one", 1);
+    assert_eq!(t.reasons()[&id], Some(Reason::Topic("space")));
+    t.get_new_owner(feed);
+    let info = t.info(feed);
+    assert!(info.topics.is_empty() && info.lost_topics);
+    // Only that address counts, whatever the feed says it is.
+    for link in [
+        "https://www.esa.int/rss/other",
+        "https://evil.example/rss",
+        "https://www.esa.int.evil.example/rss",
+    ] {
+        let evil = t
+            .store
+            .add_feed(&url(link), &known.title, Some(&known.site));
+        let evil = evil.unwrap();
+        t.never_added(evil);
+        assert!(t.topics_of(evil).is_empty(), "{link}");
+    }
 }
 
 #[test]

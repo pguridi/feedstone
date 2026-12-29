@@ -8,6 +8,7 @@ use feedstone_core::settings::Interval;
 use feedstone_core::store::{
     FeedError, FeedInfo, FeedTopic, NewFeed, Node, Outline, Replaced, StoreError,
 };
+use jiff::civil::{Date, date};
 use url::Url;
 use uuid::Uuid;
 
@@ -718,6 +719,68 @@ fn a_replacement_that_had_stopped_gets_the_topic_too() {
     assert_eq!(t.replace(dead).unwrap().new, new);
     assert!(t.owner(new).is_some());
     assert_eq!(t.info(new).topics, ["space"]);
+}
+
+// Turns
+
+const FIRST: Date = date(2026, 12, 27);
+const SECOND: Date = date(2026, 12, 28);
+
+/// Whether the user follows the new one already, or not.
+#[test]
+fn turns_go_on_with_the_replacement_and_back() {
+    for is_there in [false, true] {
+        let t = TestStore::new();
+        t.store.set_topics(&["space"]).unwrap();
+        let dead = t.dead();
+        t.store.set_feed_important(dead, false).unwrap();
+        t.choose_topic(dead, "space");
+        if is_there {
+            let new = t.new_feed("new");
+            t.choose_topic(new, "space");
+        }
+        t.pick_once(dead, FIRST);
+        let picks = t.picks_of(FIRST);
+        let replaced = t.replace(dead).unwrap();
+        let after = t.copy();
+        let never = after.follow_known("nasa");
+        let place = after.last_place(SECOND, [never, replaced.new]);
+        assert_eq!(place, never, "{is_there}");
+        // Also twice.
+        for _ in 0..2 {
+            t.store.undo_replacement(&replaced).unwrap();
+            assert_eq!(t.picks_of(FIRST), picks, "{is_there}");
+        }
+    }
+}
+
+/// One feed takes the place of another, and then a third one its place. Or one takes the place of two.
+#[test]
+fn turns_find_their_way_back_in_any_order() {
+    for is_chain in [true, false] {
+        for first in [0, 1] {
+            let t = TestStore::new();
+            t.store.set_topics(&["space"]).unwrap();
+            let feeds = [t.new_feed("one"), t.new_feed("two")];
+            for feed in feeds {
+                t.choose_topic(feed, "space");
+                t.pick_once(feed, FIRST);
+            }
+            let picks = t.picks_of(FIRST);
+            let replace = |old: Uuid, link: &str| {
+                t.stop(old, days_ago(1));
+                t.store.replace_feed(old, &url(link), "New", None).unwrap()
+            };
+            let (own, new) = ("https://two.example/feed", "https://new.example/feed");
+            let one = replace(feeds[0], if is_chain { own } else { new });
+            let mut done = vec![one, replace(feeds[1], new)];
+            let turns = t.picks_of(FIRST);
+            assert!(turns.values().all(|(feed, _)| *feed == Some(done[1].new)));
+            t.store.undo_one_of(&mut done, first).unwrap();
+            t.store.undo_one_of(&mut done, 0).unwrap();
+            assert_eq!(t.picks_of(FIRST), picks, "{is_chain} {first}");
+        }
+    }
 }
 
 // A followed feed that has stopped

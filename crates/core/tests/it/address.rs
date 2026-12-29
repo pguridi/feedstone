@@ -5,6 +5,7 @@ use std::time::Duration;
 use crate::common::{TestStore, url};
 use cpu_time::ThreadTime;
 use feedstone_core::store::FeedTopic;
+use jiff::civil::date;
 use uuid::Uuid;
 
 impl TestStore {
@@ -128,4 +129,27 @@ fn a_merge_does_not_bring_back_a_topic_that_ended_with_the_owner() {
         t.merge(feeds);
         assert_eq!(t.info(feeds[1]).topics, ["rust"], "{ended}");
     }
+}
+
+/// The new owner of the other address is from after it, but the user chose it for this one.
+#[test]
+fn a_topic_that_counts_before_a_merge_counts_after_it() {
+    let t = TestStore::new();
+    let feeds = t.addresses();
+    t.choose_topic(feeds[1], "space");
+    t.get_new_owner(feeds[0]);
+    t.merge(feeds);
+    assert_eq!(t.info(feeds[1]).topics, ["space"]);
+}
+
+#[test]
+fn turns_go_on_after_a_merge_of_addresses() {
+    let t = TestStore::new();
+    t.store.set_topics(&["space"]).unwrap();
+    let feeds = t.addresses();
+    t.choose_topic(feeds[0], "space");
+    t.pick_once(feeds[0], date(2026, 12, 27));
+    t.merge(feeds);
+    let never = t.follow_known("nasa");
+    assert_eq!(t.last_place(date(2026, 12, 28), [never, feeds[1]]), never);
 }

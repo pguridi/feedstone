@@ -463,6 +463,31 @@ impl TestStore {
         posts.collect()
     }
 
+    /// Picks an article of this feed on this day, which is done afterwards.
+    pub fn pick_once(&self, feed: Uuid, day: Date) {
+        let id = self.post(feed, &format!("{feed}-once"), 1);
+        self.store.home(Timestamp::now(), day, None).unwrap();
+        assert!(self.picks_of(day).contains_key(&id));
+        self.store.set_done(id, true).unwrap();
+    }
+
+    /// Which of two feeds with the same topic gets the only free place of a day. As far as their turns are equal
+    /// it is the second one, because its article is newer.
+    pub fn last_place(&self, day: Date, feeds: [Uuid; 2]) -> Uuid {
+        self.posts(self.follow_known("universe_today"), 1, 0..10);
+        self.store.home(Timestamp::now(), day, None).unwrap();
+        // One that is already full makes room by hand.
+        let one = "UPDATE daily_pick SET deleted_at = updated_at WHERE id = (
+            SELECT id FROM daily_pick WHERE day = ?1 AND deleted_at IS NULL LIMIT 1)";
+        assert_eq!(self.sql().execute(one, [day.to_string()]).unwrap(), 1);
+        let both = feeds.map(|feed| self.post(feed, &format!("{feed}-last"), 1));
+        self.store.home(Timestamp::now(), day, None).unwrap();
+        let picks = self.picks_of(day);
+        let place = both.iter().position(|id| picks.contains_key(id));
+        assert_eq!(picks.len(), 10);
+        feeds[place.unwrap()]
+    }
+
     /// The live picks of a day: the article, the feed whose turn it was, and the reason, as they are stored.
     pub fn picks_of(&self, day: Date) -> HashMap<Uuid, (Option<Uuid>, Option<String>)> {
         let sql = self.sql();

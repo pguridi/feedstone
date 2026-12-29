@@ -79,7 +79,7 @@ One rule, without points or weights:
 
 > Important feeds and your topics take turns. A feed gets its second place only after the others on its side had their first, and among those the topics take turns. The last 24 hours go first, and then the feed that was picked longest ago.
 
-In full: while both have candidates, the next place goes to the side with fewer places, and important feeds go first when equal. On either side, it goes to the feed with the fewest places today; among equal ones to the chosen topic with the fewest places; then articles of the last 24 hours; then the feed whose last pick is longest ago, or that never had one; then the feed with the fewest candidates, the newest article, and the ID. When one side has nothing left, the other goes on.
+In full: while both have candidates, the next place goes to the side with fewer places, and important feeds go first when equal. On either side, it goes to the feed with the fewest places today; among equal ones to the chosen topic with the fewest places; then articles of the last 24 hours; then the feed whose last pick is longest ago, or that never had one; then the feed with the fewest candidates at the start of the choice, the newest article, and the ID. When one side has nothing left, the other goes on.
 
 - **Candidates** are not done, not old, never picked before, from the last 3 days, and have a chosen topic or an important feed. When these run out, older ones of important feeds follow, as today.
 - **An article stands for one topic:** the first of its feed's topics that you chose, or whose first level you chose.
@@ -136,7 +136,7 @@ Our code decides, from two things that a feed cannot write: the catalogue, and w
 | Attack | What holds | Hostile test |
 |---|---|---|
 | A feed writes words or tags of your topics into its articles | The text and the tags are not read for this | `no_text_or_tag_of_an_article_gives_it_a_topic` |
-| A feed calls itself like one of the catalogue | It is known by its address, never by its name or site | `a_feed_with_a_known_name_has_no_topics` |
+| A feed calls itself like one of the catalogue | It is known by its address, or another one that the catalogue has for it, never by its name or site | `a_feed_with_a_known_name_has_no_topics` |
 | A feed posts all day, makes new IDs, or writes dates in the future | Feeds take turns, posting more gives no more turns while others have articles, and the earlier date counts | `a_thousand_new_articles_get_no_more_than_their_turn`, `a_date_in_the_future_gains_nothing` |
 | A feed joins the story of a newspaper, or had it first | The story keeps a chosen topic of any followed feed that has it. A feed that gives a story its topic uses up its own turn | `a_second_feed_does_not_take_the_topics_of_a_feed_on_another_host`, `an_older_link_list_does_not_hide_the_topic_of_a_newspaper`, `a_story_takes_the_turn_of_the_feed_that_gave_the_topic` |
 | The address of a feed got another owner | Its topics from the catalogue end, and so does a topic that you gave it before that | `a_new_owner_does_not_inherit_topics` |
@@ -236,14 +236,18 @@ fn set_feed_topic(&self, feed: Uuid, topic: FeedTopic) -> Result<(), StoreError>
 fn topics_of(conn: &Connection, feed: Uuid) -> rusqlite::Result<Vec<&'static str>>;
 ```
 
-- `topics_of` gives the topic by hand if `topic_at` is after `new_owner_at`, or else those of `catalogue::at_address` if `new_owner_at` is null.
+- `topics_of` gives the topic by hand if `topic_at` is after `new_owner_at`, or else those of the catalogue if `new_owner_at` is null: by the address of the feed there, or one of its others (`also`).
+- When the clock was ahead as a new owner was noted, `topic_at` is just after it. The next owner ends such a topic too.
 - `suggested` has the topics of at least two followed feeds that are not chosen, the most frequent first, at most 6.
 - `last_pick` is the newest `first_day`, up to today, of the picks with that `feed_id`. Picks that were taken back do not count.
 - `close_day` with chosen topics, all in one transaction:
   - A day that is closed with `is_full = 1` stays as it is.
   - With an empty set, it stores the day with `is_full = 0` and the time, again after each refresh. The first open takes that row back when it is older than 5 minutes, or from the future.
   - With a set and `is_full = 0`, or with more than 10 picks, it fills free places and closes.
-  - Otherwise it takes back the picks with `first_day` today whose article is not read, saved or done, chooses again, and closes.
+  - Otherwise it takes back the picks with `first_day` today whose article is not read, saved or done, chooses again, and closes. Places that are still free go back to the newest of those picks, also when they passed the 3 days.
+  - A day that is empty after filling is stored with `is_full = 0`.
+- A new topic opens the last closed day, but none that was closed in the future.
+- When a feed is replaced or two addresses are merged, `feed_id` of its picks becomes the feed that stays. Undo gives them back.
 - A topic by hand goes along when a feed is replaced or two addresses are merged, with the time of now, but only if it still counts by the rule of `topics_of`. A feed that has its own keeps it. Undo gives back what was there, with its old time.
 - `add` and `move_picks` take the reason and `feed_id` along. A pick that is made again gets the new ones.
 - Commands: `topics()`, `set_topics(ids)`, `set_feed_topic(id, topic)`. `FeedInfo` gets `topics`, `topicChoice` and `lostTopics`; `ArticleView` gets `topics`.
@@ -258,6 +262,8 @@ fn topics_of(conn: &Connection, feed: Uuid) -> rusqlite::Result<Vec<&'static str
 - [x] Write failing tests in `tests/it/replace.rs` and `address.rs`: `a_topic_by_hand_goes_to_the_replacement_and_back`, `a_topic_by_hand_survives_a_merge_of_addresses`, `a_merge_does_not_bring_back_a_topic_that_ended_with_the_owner`.
 - [x] Add "topics chosen" to `home_reads_little_of_100_000_articles`, with all feeds in a topic. Its limit is at most twice that of "all feeds important".
 - [x] Implement, with the hash of the migration in `a_released_migration_never_changes`. Candidates are read in one query from the articles of the last 3 days. Commit: `feat: choose Priority by topics`.
+
+**Open:** the date of a story is that of its oldest article. So a feed that had a story first with an old date keeps it out of the topic side, also when a newspaper with a chosen topic tells it today.
 
 ### Task 2: Topics in the UI
 

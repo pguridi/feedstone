@@ -13,6 +13,7 @@ use super::feeds::{
     FetchState, add_feed, allow_host, fetch_state, forget_host, is_private, places, remove_places,
     restore_feed, set_fetch_state, set_private, start_subscription, title_of, unfollow,
 };
+use super::home::{give_turns_back, move_turns};
 use super::pictures::forget_icon;
 use super::topics::{give_topic, topic_by_hand};
 use super::{Id, Link, Store, StoreError, Time, or_missing, search};
@@ -25,6 +26,8 @@ pub struct Replaced {
     /// `None` when the user followed the new one already.
     came: Option<Came>,
     made_private: Option<MadePrivate>,
+    /// The picks of the old one, which count as turns of the new one since then.
+    turns: Vec<Uuid>,
 }
 
 /// That the replacement brought the new feed.
@@ -124,6 +127,7 @@ impl Store {
         if makes_private {
             set_private(&tx, new, Some(true), &now)?;
         }
+        let turns = move_turns(&tx, old, new, &now)?;
         unfollow(&tx, old, &now)?;
         let (added_at, at) = times(&tx, new)?;
         tx.commit()?;
@@ -132,6 +136,7 @@ impl Store {
             new,
             came: there.is_none().then_some(Came { added_at, removed }),
             made_private: makes_private.then_some(MadePrivate { before, at }),
+            turns,
         })
     }
 
@@ -158,7 +163,7 @@ impl Store {
         {
             give_back(&tx, new, removed, &now)?;
         }
-        restore_feed(&tx, replaced.old)?;
+        come_back(&tx, replaced, &now)?;
         tx.commit()?;
         Ok(())
     }
@@ -168,11 +173,18 @@ impl Store {
     pub fn undo_one_of(&self, done: &mut Vec<Replaced>, at: usize) -> Result<(), StoreError> {
         let one = &done[at];
         match done[at + 1..].iter().any(|later| later.new == one.new) {
-            true => self.restore_feed(one.old)?,
+            true => {
+                let mut conn = self.conn();
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                come_back(&tx, one, &Time(Timestamp::now()))?;
+                tx.commit()?;
+            }
             false => self.undo_replacement(one)?,
         }
         let undone = done.remove(at);
         for later in &mut done[at..] {
+            // They are back where they came from, and not where the later one found them.
+            later.turns.retain(|turn| !undone.turns.contains(turn));
             // It took another place, and now it is followed for itself.
             if later.new == undone.old
                 && let Some(came) = &mut later.came
@@ -188,6 +200,13 @@ impl Store {
         }
         Ok(())
     }
+}
+
+/// The old feed is followed again, and has its turns.
+fn come_back(tx: &Transaction, replaced: &Replaced, now: &Time) -> Result<(), StoreError> {
+    restore_feed(tx, replaced.old)?;
+    give_turns_back(tx, &replaced.turns, replaced.old, now)?;
+    Ok(())
 }
 
 impl Replaced {

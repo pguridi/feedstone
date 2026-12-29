@@ -460,6 +460,7 @@ const LATER: Date = date(2026, 12, 29);
 
 /// The text of a pick's reason, as it is stored.
 const SPACE: &str = r#"{"topic":"space"}"#;
+const IMPORTANT: &str = r#""important_feed""#;
 
 impl TestStore {
     /// Two feeds about space, which is chosen. The first one has articles from yesterday.
@@ -826,6 +827,128 @@ fn picks_from_before_the_topics_count_as_turns() {
     let set = t.open(TODAY);
     let counts = [&mine, &more, &space].map(|of| count(&set, of));
     assert_eq!(counts, [3, 2, 5]);
+}
+
+/// Home was opened offline, and the picks pass the limit of three days before the refresh ends.
+#[test]
+fn an_old_pick_stays_where_nothing_new_comes() {
+    let t = TestStore::new();
+    t.store.set_topics(&["space"]).unwrap();
+    let feed = t.follow_known("esa");
+    let old = t.posts(feed, 74, 0..12);
+    t.change("UPDATE article SET first_seen = sort_date");
+    let set = t.open_after(TODAY, -4 * 60);
+    assert_eq!(count(&set, &old), 10);
+    let picks = t.picks_of(TODAY);
+    for new in [0, 3] {
+        let t = t.copy();
+        let new = t.posts(feed, 1, 100..100 + new);
+        let after = t.close(TODAY);
+        assert_eq!((after.len(), count(&after, &new)), (10, new.len()));
+        // As they were, and closed for later refreshes.
+        let stored = t.picks_of(TODAY);
+        for id in after.difference(&new.iter().copied().collect()) {
+            assert_eq!(stored[id], picks[id]);
+        }
+        t.posts(feed, 1, 200..210);
+        assert_eq!(t.close(TODAY), after);
+    }
+}
+
+/// Its only feed was removed before the refresh ended.
+#[test]
+fn a_day_that_is_empty_after_filling_is_not_closed() {
+    let t = TestStore::new();
+    t.store.set_topics(&["space"]).unwrap();
+    let feed = t.follow_known("nasa");
+    t.posts(feed, 1, 0..3);
+    assert_eq!(t.open(TODAY).len(), 3);
+    t.store.remove_feed(feed).unwrap();
+    assert!(t.close(TODAY).is_empty());
+    let other = t.follow_known("esa");
+    t.posts(other, 1, 0..3);
+    assert_eq!(t.open(TODAY).len(), 3);
+    t.posts(other, 1, 3..6);
+    assert_eq!(t.open(TODAY).len(), 6);
+}
+
+#[test]
+fn a_pick_that_was_taken_back_or_is_of_a_later_day_is_no_turn() {
+    for (day, change) in [
+        (TODAY, Some("UPDATE daily_pick SET deleted_at = updated_at")),
+        (LATER, None),
+    ] {
+        let t = TestStore::new();
+        t.store.set_topics(&["space"]).unwrap();
+        let [never, picked] = ["nasa", "esa"].map(|id| t.follow_known(id));
+        t.pick_once(picked, day);
+        if let Some(change) = change {
+            t.change(change);
+        }
+        assert_eq!(t.last_place(TODAY, [never, picked]), picked, "{day}");
+    }
+    // One that counts is a turn.
+    let t = TestStore::new();
+    t.store.set_topics(&["space"]).unwrap();
+    let [never, picked] = ["nasa", "esa"].map(|id| t.follow_known(id));
+    t.pick_once(picked, TODAY);
+    assert_eq!(t.last_place(TOMORROW, [never, picked]), never);
+}
+
+#[test]
+fn a_pick_that_is_made_again_gets_the_new_reason() {
+    let t = TestStore::new();
+    t.store.set_topics(&["space"]).unwrap();
+    let feed = t.follow_known("nasa");
+    let id = t.post(feed, "one", 1);
+    t.open(TODAY);
+    assert_eq!(t.picks_of(TODAY)[&id], (Some(feed), Some(SPACE.into())));
+    t.store.set_feed_important(feed, true).unwrap();
+    t.store.set_topics(&["rust"]).unwrap();
+    t.close(TODAY);
+    let important = (Some(feed), Some(IMPORTANT.into()));
+    assert_eq!(t.picks_of(TODAY)[&id], important);
+}
+
+#[test]
+fn an_older_pick_of_an_important_feed_has_its_reason_and_turn() {
+    let t = TestStore::new();
+    t.store.set_topics(&["space"]).unwrap();
+    let feed = t.important_feed("a");
+    let id = t.post(feed, "old", 100);
+    t.open(TODAY);
+    let important = (Some(feed), Some(IMPORTANT.into()));
+    assert_eq!(t.picks_of(TODAY), HashMap::from([(id, important)]));
+}
+
+#[test]
+fn fewer_topics_do_not_open_a_closed_day() {
+    let t = TestStore::new();
+    t.store.set_topics(&["rust", "space"]).unwrap();
+    let feed = t.follow_known("nasa");
+    t.posts(feed, 1, 0..3);
+    t.open(TODAY);
+    let set = t.close(TODAY);
+    t.posts(feed, 1, 3..6);
+    t.store.set_topics(&["space"]).unwrap();
+    assert_eq!((set.len(), t.open(TODAY)), (3, set));
+}
+
+#[test]
+fn new_topics_open_today_and_not_a_day_of_a_clock_that_was_ahead() {
+    let t = TestStore::new();
+    t.store.set_topics(&["rust"]).unwrap();
+    let mine = t.posts(t.important_feed("a"), 1, 0..3);
+    for day in [LATER, TODAY] {
+        t.open(day);
+        t.close(day);
+    }
+    t.change("UPDATE closed_day SET updated_at = '2031-01-01T00:00:00.000000000Z' WHERE day = '2026-12-29'");
+    let space = t.posts(t.follow_known("esa"), 1, 0..3);
+    t.store.set_topics(&["rust", "space"]).unwrap();
+    let set = t.open(TODAY);
+    assert_eq!((count(&set, &mine), count(&set, &space)), (3, 3));
+    assert_eq!(count(&t.open(LATER), &space), 0);
 }
 
 // Reading states.

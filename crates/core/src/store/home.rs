@@ -66,7 +66,7 @@ impl Store {
     /// comes.
     ///
     /// With chosen topics, the set also changes then, once: what the user has not opened, saved or finished of the
-    /// picks of this day goes, and all is chosen again. Not when the set was started just after another refresh,
+    /// picks of this day goes, and all is chosen again. What nothing new replaces comes back. Not when the set was started just after another refresh,
     /// nor after "show more".
     pub fn close_day(&self, local_day: Date) -> Result<(), StoreError> {
         let now = Timestamp::now();
@@ -88,9 +88,14 @@ impl Store {
         }
         if has_topics && is_full.is_none() && size <= PICKS {
             take_back(&tx, now, local_day)?;
+            fill_places(&tx, now, local_day)?;
+            keep_old_picks(&tx, now, local_day)?;
+        } else {
+            fill_places(&tx, now, local_day)?;
         }
-        fill_places(&tx, now, local_day)?;
-        note_refresh(&tx, now, local_day, true)?;
+        // It can be empty by now, when the feeds of all its picks were removed.
+        let is_full = set_size(&tx, local_day)? > 0;
+        note_refresh(&tx, now, local_day, is_full)?;
         tx.commit()?;
         Ok(())
     }
@@ -248,13 +253,14 @@ fn forget_early_refresh(tx: &Transaction, now: Timestamp, day: Date) -> rusqlite
 }
 
 /// Lets the day that was closed last take picks into its free places, until the next refresh ends. Nothing is taken
-/// back for that.
+/// back for that. One that was closed in the future is of a clock that was ahead.
 pub(super) fn reopen_last_day(tx: &Transaction, now: &Time) -> rusqlite::Result<()> {
     tx.prepare_cached(
         "UPDATE closed_day SET
              is_full = 0, updated_at = ?1, device_id = (SELECT id FROM device)
          WHERE is_full AND id = (
-             SELECT id FROM closed_day WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT 1
+             SELECT id FROM closed_day WHERE deleted_at IS NULL AND updated_at <= ?1
+             ORDER BY updated_at DESC LIMIT 1
          )",
     )?
     .execute([now])?;
@@ -273,6 +279,61 @@ fn take_back(tx: &Transaction, now: Timestamp, day: Date) -> rusqlite::Result<()
          )",
     )?
     .execute(params![Day(day), Time(now)])?;
+    Ok(())
+}
+
+/// Gives the places that are still free after `take_back` at this moment to the newest of what it took. Those can
+/// be too old to be picked again.
+fn keep_old_picks(tx: &Transaction, now: Timestamp, day: Date) -> rusqlite::Result<()> {
+    let missing = PICKS.saturating_sub(set_size(tx, day)?);
+    tx.prepare_cached(
+        "UPDATE daily_pick SET deleted_at = NULL
+         WHERE id IN (
+             SELECT pick.id
+             FROM daily_pick AS pick JOIN article_card ON article_card.id = article_id
+             WHERE day = ?1 AND deleted_at = ?2 AND on_home
+             ORDER BY sort_date DESC, article_id DESC
+             LIMIT ?3
+         )",
+    )?
+    .execute(params![Day(day), Time(now), missing])?;
+    Ok(())
+}
+
+/// Lets the turns of a feed count for the one that takes its place. Returns the picks, for `give_turns_back`.
+pub(super) fn move_turns(
+    tx: &Transaction,
+    from: Uuid,
+    to: Uuid,
+    now: &Time,
+) -> rusqlite::Result<Vec<Uuid>> {
+    tx.prepare_cached(
+        "UPDATE daily_pick SET
+             feed_id = ?2, updated_at = ?3, device_id = (SELECT id FROM device)
+         WHERE feed_id = ?1 AND deleted_at IS NULL
+         RETURNING id",
+    )?
+    .query_map(params![Id(from), Id(to), now], |row| {
+        Ok(row.get::<_, Id>(0)?.0)
+    })?
+    .collect()
+}
+
+/// Gives a feed the turns that `move_turns` took from it.
+pub(super) fn give_turns_back(
+    tx: &Transaction,
+    picks: &[Uuid],
+    feed: Uuid,
+    now: &Time,
+) -> rusqlite::Result<()> {
+    let mut give = tx.prepare_cached(
+        "UPDATE daily_pick SET
+             feed_id = ?2, updated_at = ?3, device_id = (SELECT id FROM device)
+         WHERE id = ?1",
+    )?;
+    for pick in picks {
+        give.execute(params![Id(*pick), Id(feed), now])?;
+    }
     Ok(())
 }
 
@@ -488,8 +549,9 @@ impl Story {
     }
 }
 
-/// Up to `most` stories of the last days that could be picked, under the same conditions as in `candidates`. The
-/// place in the lists is never before the date that counts here, so none is missed.
+/// Up to `most` stories of the last days that could be picked, under the same conditions as in `candidates`. They
+/// are found by their place in the lists. That is before the date that counts here when only a loaded page or the
+/// date of a change says that a story is older, and such a story is left out.
 fn recent(
     conn: &Connection,
     now: Timestamp,

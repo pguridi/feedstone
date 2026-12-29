@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use super::articles::update_lists;
 use super::feeds::{address, places, remove_places, unfollow};
+use super::home::move_turns;
 use super::position::between;
 use super::topics::{give_topic, topic_by_hand};
 use super::{Id, Store, StoreError, Time, collect_readable, merge, or_missing, search};
@@ -171,6 +172,7 @@ fn merge_feeds(tx: &Transaction, feed: Uuid, other: Uuid) -> Result<(), StoreErr
     if let Some(topic) = topic {
         give_topic(tx, other, topic, &now)?;
     }
+    move_turns(tx, feed, other, &now)?;
     // It is on the same host, so without the permission it could not be reached at all.
     tx.execute(
         "INSERT OR IGNORE INTO allowed_host (feed_id, host, port)

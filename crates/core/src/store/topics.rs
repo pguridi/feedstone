@@ -3,7 +3,7 @@
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use uuid::Uuid;
@@ -55,7 +55,7 @@ pub(super) struct OfFeed {
 impl OfFeed {
     /// From the columns `url`, `topic`, `topic_at` and `new_owner_at`. What the user chose counts when it is
     /// from after the last new owner, and what the catalogue says when there was none. A feed is known by its
-    /// address alone, because it writes its name and its site itself.
+    /// address alone, or another one that the catalogue has for it, because it writes its name and its site itself.
     pub fn from_row(row: &Row) -> rusqlite::Result<OfFeed> {
         let has_new_owner = row.get_ref("new_owner_at")? != ValueRef::Null;
         let choice = or_missing(row, "topic")?.unwrap_or_default();
@@ -67,7 +67,9 @@ impl OfFeed {
         };
         let known = || {
             let url = or_missing(row, "url")?.map(|Link(url)| url);
-            let known = url.and_then(|url| catalogue::at_address(&url));
+            let known = url.and_then(|url| {
+                catalogue::at_address(&url).or_else(|| catalogue::leading_to(&url))
+            });
             Ok::<_, rusqlite::Error>(known.map(|feed| feed.topics.iter().map(String::as_str)))
         };
         let (topics, choice, is_lost) = match choice {
@@ -212,12 +214,18 @@ pub(super) fn give_topic(
     topic: FeedTopic,
     now: &Time,
 ) -> Result<(), StoreError> {
+    let owner = conn
+        .prepare_cached("SELECT new_owner_at FROM feed WHERE id = ?1")?
+        .query_row([Id(feed)], |row| or_missing::<Time>(row, 0))?;
+    // An owner from the future was noted by a clock that was ahead. This one is chosen after it.
+    let after = owner.and_then(|Time(owner)| owner.checked_add(SignedDuration::from_nanos(1)).ok());
+    let chosen_at = Time(after.map_or(now.0, |after| now.0.max(after)));
     change_subscription(
         conn,
         "UPDATE subscription SET
-             topic = ?2, topic_at = ?3, updated_at = ?3, device_id = (SELECT id FROM device)
+             topic = ?2, topic_at = ?4, updated_at = ?3, device_id = (SELECT id FROM device)
          WHERE feed_id = ?1",
-        params![Id(feed), topic, now],
+        params![Id(feed), topic, now, chosen_at],
     )
 }
 
