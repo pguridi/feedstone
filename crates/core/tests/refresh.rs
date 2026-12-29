@@ -1256,7 +1256,8 @@ impl World {
         World {
             store: Arc::new(t.reopened()),
             t,
-            pace: Arc::new(Pace::new()),
+            // Whoever holds its answer keeps its place, however slow the computer is.
+            pace: Arc::new(Pace::new().patient_for(NEVER)),
             servers: vec![],
             ports: HashSet::new(),
             names: HashMap::new(),
@@ -4971,6 +4972,122 @@ async fn requests_of_300_feeds_on_day_1_20_and_40() {
 
 // Silent sites
 
+/// How many feeds may wait for a silent server without a place.
+const SILENT: usize = 24;
+
+/// Where a feed whose server says nothing lets go of its place almost at once.
+fn impatient() -> World {
+    World {
+        // No request ends by itself.
+        limit: Some(Duration::from_mins(10)),
+        pace: Arc::new(Pace::new().patient_for(Duration::from_millis(50))),
+        ..World::new()
+    }
+}
+
+/// Whether they worked the last time or are new.
+#[tokio::test(flavor = "multi_thread")]
+async fn silent_sites_hold_up_no_others() {
+    for worked in [true, false] {
+        let mut world = impatient();
+        let follow = |world: &World, feed: &Url| match worked {
+            true => world.follow_working(feed),
+            false => world.follow(feed),
+        };
+        let silent = world.held_feeds(20, "Late").await;
+        let ids = silent.iter().map(|held| follow(&world, &held.feed));
+        let ids: Vec<_> = ids.collect();
+        for _ in 0..20 {
+            let feed = world.feed(rss(&["Good"]), 0).await;
+            follow(&world, &feed);
+        }
+        let refresh = spawn(&world.refresher(vec![]), Which::Due);
+        until(|| world.titles().len() == 20).await;
+        until(|| world.waiting.now() == 20).await;
+        // Late answers count like any other, and nobody is asked twice.
+        silent.iter().for_each(Held::open);
+        assert!(refresh.await.unwrap());
+        assert_eq!((world.titles().len(), world.times().len()), (40, 40));
+        assert!(ids.iter().all(|id| world.state(*id).last_error.is_none()));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_so_many_wait_for_silent_sites() {
+    let mut world = impatient();
+    let dead = follow_dead(&mut world, SILENT + 10).await;
+    let refresh = spawn(&world.refresher(vec![]), Which::Due);
+    // The last six keep their places.
+    until(|| world.waiting.now() == SILENT + 6).await;
+    sleep(Duration::from_millis(300)).await;
+    assert_eq!(world.times().len(), SILENT + 6);
+    let first = dead.iter().find(|held| held.waiting.now() == 1);
+    first.expect("one is asked").open();
+    until(|| world.times().len() == SILENT + 7).await;
+    dead.iter().for_each(Held::open);
+    assert!(refresh.await.unwrap());
+    assert_eq!(world.waiting.most(), SILENT + 6);
+    assert_eq!(world.times().len(), SILENT + 10);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_host_is_still_asked_twice_at_a_time() {
+    let mut world = impatient();
+    let host = world.held_feed("Late").await;
+    for n in 0..8 {
+        world.follow(&host.feed.join(&format!("/{n}")).unwrap());
+    }
+    let refresh = spawn(&world.refresher(vec![]), Which::Due);
+    until(|| host.waiting.now() == 2).await;
+    sleep(Duration::from_millis(300)).await;
+    host.open();
+    assert!(refresh.await.unwrap());
+    assert_eq!((host.waiting.most(), world.times().len()), (2, 8));
+}
+
+/// Silent sites that all answer at the same moment could otherwise fill the memory.
+#[tokio::test(flavor = "multi_thread")]
+async fn late_answers_are_read_six_at_a_time() {
+    let mut world = impatient();
+    let silent = world.held_feeds(14, "Late").await;
+    let mut feeds = vec![];
+    for held in &silent {
+        world.follow_working(&held.feed);
+        feeds.push(held.feed.clone());
+    }
+    let reading = Arc::new(Semaphore::new(0));
+    let source = Test {
+        reading: Some(reading.clone()),
+        ..Test::of(&feeds)
+    };
+    let [small, _] = source.read.clone();
+    let refresh = spawn(&world.refresher(vec![source]), Which::Due);
+    until(|| world.waiting.now() == 14).await;
+    silent.iter().for_each(Held::open);
+    until(|| small.now() == 6).await;
+    sleep(Duration::from_millis(200)).await;
+    reading.close();
+    assert!(refresh.await.unwrap());
+    assert_eq!((small.most(), world.titles().len()), (6, 14));
+}
+
+/// The time limit of a request stays, and its failure counts as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_site_that_stays_silent_fails_as_before() {
+    let mut world = impatient();
+    world.limit = Some(Duration::from_millis(500));
+    let good = world.feed(rss(&["Good"]), 0).await;
+    world.follow_working(&good);
+    let dead = world.held("", |_| vec![]).await;
+    let dead_id = world.follow(&dead.feed);
+    assert!(run_due(&world).await);
+    let state = world.state(dead_id);
+    let expected = (1, Some(FeedError::Timeout), 30);
+    let wait = due_in(&world.t, dead_id);
+    assert_eq!((state.failures, state.last_error, wait), expected);
+    assert_eq!(world.asked(&dead.feed).len(), 1);
+}
+
 /// A third of the real times, so that it takes a minute.
 const FASTER: u32 = 3;
 
@@ -4980,7 +5097,9 @@ const FASTER: u32 = 3;
 #[ignore = "measures for a minute"]
 async fn how_long_silent_sites_hold_up_the_others() {
     let cases = [(0, 0), (6, 0), (20, 0), (0, 10), (20, 10)];
-    let cases = cases.into_iter().flat_map(|case| [(case, true), (case, false)]);
+    let cases = cases
+        .into_iter()
+        .flat_map(|case| [(case, true), (case, false)]);
     // They only wait, so they can do that together.
     let runs = cases.map(|((silent, slow), worked)| tokio::spawn(hold_up(silent, slow, worked)));
     for run in runs.collect::<Vec<_>>() {

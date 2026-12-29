@@ -55,6 +55,28 @@ pub struct Fetcher {
     https_only: bool,
 }
 
+/// An answer that has begun.
+pub(crate) struct Begun {
+    url: Url,
+    response: reqwest::Response,
+    req: Request,
+    /// What is left of the time limit. A wait before the body is loaded does not count.
+    left: Duration,
+}
+
+impl Begun {
+    /// Loads the rest, as text.
+    pub(crate) async fn read(self) -> Result<Response, FetchError> {
+        Ok(as_text(self.load(false).await?))
+    }
+
+    async fn load(self, only_head: bool) -> Result<Response<Vec<u8>>, FetchError> {
+        let body = read(self.url, self.response, &self.req, only_head);
+        let loaded = tokio::time::timeout(self.left, body).await;
+        loaded.unwrap_or(Err(FetchError::Timeout))
+    }
+}
+
 struct Clients {
     /// Connects only to public addresses.
     public: Client,
@@ -126,6 +148,12 @@ impl Fetcher {
     }
 
     async fn load(&self, req: Request, only_head: bool) -> Result<Response<Vec<u8>>, FetchError> {
+        self.begin(req).await?.load(only_head).await
+    }
+
+    /// Like `get`, but only until the answer begins. Its body is not loaded before `Begun::read`.
+    pub(crate) async fn begin(&self, req: Request) -> Result<Begun, FetchError> {
+        let start = Instant::now();
         let add = |url: &Url, mut request: RequestBuilder| {
             // They describe the copy of the site that was asked. Another site must not learn
             // them, and could wrongly answer that nothing changed.
@@ -139,15 +167,15 @@ impl Fetcher {
             }
             request
         };
-        let fetch = async {
-            let (url, response) = self
-                .follow(&self.texts, &req.url, MAX_REDIRECTS, add)
-                .await?;
-            read(url, response, &req, only_head).await
-        };
-        tokio::time::timeout(self.timeout, fetch)
-            .await
-            .unwrap_or(Err(FetchError::Timeout))
+        let asked = self.follow(&self.texts, &req.url, MAX_REDIRECTS, add);
+        let answer = tokio::time::timeout(self.timeout, asked).await;
+        let (url, response) = answer.unwrap_or(Err(FetchError::Timeout))?;
+        Ok(Begun {
+            url,
+            response,
+            left: self.timeout.saturating_sub(start.elapsed()),
+            req,
+        })
     }
 
     /// Fetches a part of a file under the same rules, except that it follows more redirects. A status

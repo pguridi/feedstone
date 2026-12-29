@@ -14,7 +14,7 @@ use tokio::time::sleep_until;
 use url::Url;
 use uuid::Uuid;
 
-use super::pace::Host;
+use super::pace::{Host, SILENT};
 use super::stopped::{Sign, forget_try, next_try, reason, sign_of};
 use super::subscribe::Subscriber;
 use super::{
@@ -40,8 +40,8 @@ const OFFLINE_WAIT: Duration = Duration::from_secs(5 * 60);
 const TELL: Duration = Duration::from_secs(3);
 
 /// How many feeds stand in line or are asked that worked the last time, and how many of the others.
-/// More than there are places, because some wait for their host.
-const UNDER_WAY: (usize, usize) = (50, 12);
+/// More than there are places, because some wait for their host or for a silent server.
+const UNDER_WAY: (usize, usize) = (50, 12 + SILENT);
 /// How many of them may be on one host.
 const FROM_HOST: usize = 4;
 /// How many that come later go before a feed that may never answer. With those that stand in line
@@ -91,8 +91,8 @@ impl Run {
 
 /// Keeps all feeds up to date. An app has one.
 ///
-/// A refresh asks a few feeds at a time, and the next one as soon as one ends: one that never answers
-/// takes 30 seconds, and there can be hundreds. When somebody else needs its turn, it starts no more
+/// A refresh asks a few feeds at a time, and the next one as soon as one ends or its server says nothing
+/// for some seconds: one that never answers takes 30 seconds, and there can be hundreds. When somebody else needs its turn, it starts no more
 /// feeds, and lets go of the turn once those that are asked have ended.
 pub struct Refresher {
     pub(super) store: Arc<Store>,
@@ -1540,7 +1540,7 @@ mod tests {
 
     /// No task begins, because the test never waits, so nothing is asked.
     #[tokio::test]
-    async fn a_line_is_50_feeds_that_work_and_12_others_and_4_of_a_host() {
+    async fn a_line_is_50_feeds_that_work_and_36_others_and_4_of_a_host() {
         let (refresher, folder) = refresher([].into());
         let feeds = |kind, count: usize, on_host: usize| {
             let feed = move |n| Next {
@@ -1565,11 +1565,11 @@ mod tests {
         assert_eq!(UNDER_WAY.0 as u64 + LATER, 250);
         // How many work, how many of those are on a host, and how many of each kind then stand in line.
         for (working, on_host, expected) in
-            [(40, 1, (40, 12)), (90, 1, (50, 12)), (90, 45, (8, 12))]
+            [(40, 1, (40, 36)), (90, 1, (50, 36)), (90, 45, (8, 36))]
         {
             let mut left = Left {
                 working: feeds(Kind::First, working, on_host),
-                unsure: feeds(Kind::Unsure, 20, 1),
+                unsure: feeds(Kind::Unsure, 60, 1),
                 next_due: None,
                 has_offline: false,
             };
