@@ -304,7 +304,12 @@ firstRun: boolean,
 /**
  * The ID of the feed when the user follows it.
  */
-followed: string | null, };
+followed: string | null, 
+/**
+ * The name of the icon that ships with the app. A followed feed may have another one in `FeedInfo`. `null`
+ * also when the address of a followed feed has a new owner.
+ */
+icon: string | null, };
 
 export type Texts = { en: string, es: string, pt: string, };
 

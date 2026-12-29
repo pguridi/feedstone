@@ -13,19 +13,27 @@ const sizes = {
 /**
  * The icon of a feed or a site, or else the first letter of its `name` in a colour of its own. It
  * stands beside that name, so it is decoration. Its place has its `size`, in pixels, from the start.
+ * `spare` is another icon, for when there is no `file` or it is gone.
  */
-export function SiteIcon({ file, name, size }: { file: string | null; name: string; size: keyof typeof sizes }) {
+export function SiteIcon({ file, spare = null, name, size }: {
+  file: string | null;
+  spare?: string | null;
+  name: string;
+  size: keyof typeof sizes;
+}) {
   const className = cn("shrink-0", sizes[size]);
+  const picture = {
+    "data-icon": true,
+    "aria-hidden": true,
+    // White in both themes, so that a dark drawing can be seen. Rust relies on it: `small.rs` gives a white
+    // drawing a dark ground. One of 16 pixels does not grow, or it would blur.
+    className: cn(className, "bg-white object-scale-down ring-1 ring-foreground/12"),
+  };
   return (
-    <SmallPicture
-      file={file}
-      data-icon
-      aria-hidden
-      // White in both themes, so that a dark drawing can be seen. Rust relies on it: `small.rs` gives a white
-      // drawing a dark ground. One of 16 pixels does not grow, or it would blur.
-      className={cn(className, "bg-white object-scale-down ring-1 ring-foreground/12")}
-    >
-      <Letter name={name} className={className} />
+    <SmallPicture {...picture} file={file}>
+      <SmallPicture {...picture} file={spare}>
+        <Letter name={name} className={className} />
+      </SmallPicture>
     </SmallPicture>
   );
 }

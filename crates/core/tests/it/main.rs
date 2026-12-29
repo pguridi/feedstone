@@ -27,6 +27,7 @@ mod refresh;
 mod replace;
 mod replacement;
 mod search;
+mod secrets;
 mod server;
 mod shown;
 mod sources;
