@@ -98,7 +98,7 @@ The buttons and words follow OpenAI's rules: "Continue with ChatGPT", "Using Cha
 A job names the articles that it is about, its largest input and answer, and the feed that pays for it. **The gate loads the text itself.** In this order; the first "no" ends it before anything is sent:
 
 1. **Allowed?** Automatic work needs the switch for that job. On the ChatGPT plan it also needs "Use my ChatGPT plan in the background".
-2. **May this text leave?** Never from a private feed or one at home, whoever asks, unless the AI is on this computer. That means a loopback address, checked at the connection. **[call]**
+2. **May this text leave?** An article of a private feed or one at home goes only to an AI on this computer, which means a loopback address, checked at the connection. The user can allow more for a single feed, see below.
 3. **Known already?** The feature gives two functions: one looks up a result, one stores it. Text, model, instructions, schema, language and settings make its key. One request at a time for each key, so two equal jobs pay once. "Did not fit" is stored too, so a restart does not pay again.
 4. **Room?** The ledger reserves the most that this request can cost, see section 7.
 5. **Ask,** at most 2 at a time for each connection, with limits on time and bytes. **[call]** After waiting for a free place, steps 1 and 2 run again. The HTTP client repeats nothing by itself.
@@ -106,6 +106,13 @@ A job names the articles that it is about, its largest input and answer, and the
 7. **Check** the answer against the schema in our code, also when the provider promises to keep to it. What does not fit is thrown away and asked once more, **from step 1, with a reservation of its own**. **[call]**
 
 The result and the settlement are stored in one transaction. After a crash in between, the reservation stays counted, and this one article may be paid twice.
+
+**Private feeds are the user's choice.** The owner decided that they can be sent, and that this is off at the start. Each private feed and each feed at home has a switch in its own settings, "Allow AI services for this feed". **[call]** for one feed at a time: a private feed that is added later is never included unnoticed.
+- Turning it on asks a native question, which names the feed and the services that are in use now.
+- When a job moves to another connection, its native question names the private feeds that go along.
+- A story that several feeds have counts as private when the text that would be sent comes from a private feed that is not allowed.
+- What is sent is the visible text alone, never the address of a feed or an article, because that can hold the user's token. This holds for every feed.
+- Turning it off stops what waits. What was sent cannot be taken back, and the switch says so.
 
 **The text is always data.** Instructions are fixed words of the app. The article stands apart from them, as a JSON string in the message of the user. There are no tools, and a feature has no way to add one. It gets a checked Rust value, never raw text or an address.
 
@@ -151,6 +158,7 @@ Reading never waits for AI. Rust returns codes; the UI has the words, in three l
 
 - In the Keychain: the secret of each connection, locked to provider, address and way of paying.
 - In the database, in one migration with the next free number: `ai_connection` (provider, address, way of paying, state, pause), `ai_choice` (job, connection, model, automatic or not, failures), and `ai_usage` (time, connection, job, model, tokens, cost, reserved or settled). `ai_usage` has no article and no text.
+- For a private feed, whether AI services are allowed. It is a fact about the user and stands with the subscription.
 - Results belong to the features and record model, version of the instructions and time, as the v1 design says.
 - None of this is synced, and no export contains it.
 
@@ -162,11 +170,11 @@ Reading never waits for AI. Rust returns codes; the UI has the words, in three l
 
 > | Key theft | *(replaces the row)* System credential store only (Keychain on macOS). The UI can set or delete a key, never read it. **Each key is locked to its provider address:** one fetcher knows it, asks only there and follows no redirect. A sign-in has two fixed addresses, one for each of its tokens. Changing an address erases the key and needs a native confirmation. Tokens of a sign-in never reach the UI. All are redacted from logs and errors |
 > | Somebody else answers our sign-in | It runs in the system browser, with PKCE, a random `state` and, for OpenAI, a checked ID token. The listener is only on this computer, takes one matching answer and closes after 10 minutes |
-> | AI spends more than agreed | Every request, also a repeated one, passes one gate in Rust. The most it is expected to cost is reserved before it is sent. A native confirmation is needed to connect, to turn on automatic work, to change its connection or model, to raise a limit, and for each request above it |
+> | AI spends more than agreed | Every request, also a repeated one, passes one gate in Rust. The most it is expected to cost is reserved before it is sent. A native confirmation is needed to connect, to turn on automatic work, to change its connection or model, to allow it for a private feed, to raise a limit, and for each request above it |
 
 For "Data leaking through AI", one more sentence:
 
-> Articles of private feeds and of feeds at home are never sent, except to an AI at a loopback address of this computer.
+> Articles of private feeds and of feeds at home go only to an AI at a loopback address of this computer, unless the user allows AI services for that feed in a native dialog. The address of a feed or article is never sent.
 
 For "Requests to the home network", instead of "User-configured AI endpoints are separate and exempt":
 
@@ -183,7 +191,7 @@ For "Requests to the home network", instead of "User-configured AI endpoints are
 ## 11. Testing
 
 - Formats: recorded answers of each provider, also cut, huge, with a wrong type, with two answers, and with an error inside a stream that began well. No live calls in CI.
-- Gate: one test for each step of section 6 that shows that nothing was sent. A crash after sending keeps the reservation. Two requests at once do not pass a limit. A repeat without room is not sent. A feed made private while its article waits is not sent. A server that reports no use is counted.
+- Gate: one test for each step of section 6 that shows that nothing was sent. A crash after sending keeps the reservation. Two requests at once do not pass a limit. A repeat without room is not sent. A feed made private while its article waits is not sent. A private feed is sent only with its switch on, and never its address or a link. A private feed that is added later, and one whose switch was turned off while its article waited, are not sent. A server that reports no use is counted.
 - Key: it never appears in an error, a log at the most detailed level, `Debug`, or a request to another address. Redirects of every kind. Each token of OpenAI only at its own address.
 - Sign-in, against a server on this computer: a wrong or missing `state`, a second answer, a foreign path, another client ID, another person, a denied permission, a wrong signature, two renewals at once, disconnecting during one, a Keychain that refuses to store.
 - Hostile article: words that give orders, close the JSON string or imitate our instructions stay inside the string.
