@@ -2,7 +2,7 @@
 
 Work top to bottom. Each phase gets its own plan in `docs/superpowers/plans/`.
 
-**Now:** the v1 design is approved. Phase 0 is done; see `docs/research/`. Phase 1 is split into four parts, each with its own plan. All four are built: 1a, the core pipeline, 1b, the app, 1c, all sources, and 1d, daily use. `docs/research/phase-1d-first-use.md` says how the first use of 1d went and what is left, such as the steps for the owner at a real Mac. Discover is built too: `docs/superpowers/plans/2026-12-28-discover.md`, whose Task 8 has the numbers of the test of the whole. Icons and thumbnails are built, and Task 8 of their plan is left, the test of the whole: `docs/superpowers/plans/2026-12-28-images.md`.
+**Now:** the v1 design is approved. Phase 0 is done; see `docs/research/`. Phase 1 is split into four parts, each with its own plan. All four are built: 1a, the core pipeline, 1b, the app, 1c, all sources, and 1d, daily use. `docs/research/phase-1d-first-use.md` says how the first use of 1d went and what is left, such as the steps for the owner at a real Mac. Discover is built too: `docs/superpowers/plans/2026-12-28-discover.md`, whose Task 8 has the numbers of the test of the whole. Icons and thumbnails are built, and Task 8 of their plan is left, the test of the whole: `docs/superpowers/plans/2026-12-28-images.md`. Earlier versions of an article are built.
 
 ## v1
 
@@ -23,7 +23,7 @@ Work top to bottom. Each phase gets its own plan in `docs/superpowers/plans/`.
 - [x] The catalogue: checked feeds by topic, as data and a tool. See `docs/catalogue.md`
 - [x] Discover: a catalogue of feeds by topic, with suggestions, and followed feeds that die are noticed
 - [ ] Icons and thumbnails: each feed with the icon of its site, and articles in lists with their picture
-- [ ] Earlier versions of an article: kept when a site changes its text, then shown, compared and switched. Plan, approved: `docs/superpowers/plans/2026-12-28-article-versions.md`
+- [x] Earlier versions of an article: kept when a site changes its text, then shown, compared and switched. Plan: `docs/superpowers/plans/2026-12-28-article-versions.md`, whose Task 7 has the numbers of the test of the whole and what is left
 
 **Phase 2: triage**
 - [ ] Embeddings and labels

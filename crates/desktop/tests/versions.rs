@@ -56,7 +56,10 @@ fn entry(feed: Uuid, site: &str, text: &str, link: &str) -> NewItem {
 
 impl Setup {
     fn new() -> Self {
-        let app = common::Setup::open_offline(Folder::new());
+        Self::of(common::Setup::open_offline(Folder::new()))
+    }
+
+    fn of(app: common::Setup) -> Self {
         let store = app.store();
         Setup { app, store }
     }
@@ -404,26 +407,29 @@ const CUT: &str = "The council counted two lamps in the harbour.";
 
 /// The feed of the local site, with the whole text of its one story.
 fn whole_story(site: &common::Setup, text: &str) -> String {
-    let link = site.url("/story");
-    let item = format!(
-        "<item><guid>{link}</guid><title>The lamps</title><link>{link}</link><content:encoded \
-         xmlns:content=\"http://purl.org/rss/1.0/modules/content/\"><![CDATA[<p>{text}</p>]]></content:encoded></item>"
-    );
+    let item = common::item("The lamps", &site.url("/story"), text)
+        .replace(
+            "<description>",
+            "<content:encoded xmlns:content=\"http://purl.org/rss/1.0/modules/content/\">",
+        )
+        .replace("</description>", "</content:encoded>");
     common::rss("Harbour news", &item)
 }
 
-/// A feed gives a text, then a corrected one, then one that lost more than half. `then` gets the article
-/// after the first text. Afterwards the reader has the story and its list of versions.
-fn after_all_texts(then: impl FnOnce(&common::Setup, &str)) -> (common::Setup, String) {
-    let setup = common::Setup::new();
-    let feed = setup.add("/feed", &whole_story(&setup, FIRST));
-    let list = json!({ "list": { "type": "feed", "id": feed }, "cursor": null });
-    let id = setup.call("articles_in", list).unwrap()["items"][0]["id"].clone();
-    let id = id.as_str().unwrap().to_owned();
-    then(&setup, &id);
+/// A feed gives a text, then a corrected one, then one that lost more than half. The user may save
+/// the article after the first one.
+fn after_all_texts(is_saved: bool) -> (Setup, Uuid) {
+    let setup = Setup::of(common::Setup::new());
+    let app = &setup.app;
+    app.add("/feed", &whole_story(app, FIRST));
+    let id = app.article("The lamps").parse().unwrap();
+    if is_saved {
+        let args = json!({ "id": id, "saved": true });
+        app.call("set_saved", args).unwrap();
+    }
     for text in [CORRECTED, CUT] {
-        setup.serve("/feed", common::xml(&whole_story(&setup, text)));
-        setup.call("refresh", json!({})).unwrap();
+        app.serve("/feed", common::xml(&whole_story(app, text)));
+        app.call("refresh", json!({})).unwrap();
     }
     (setup, id)
 }
@@ -437,28 +443,20 @@ fn shown(view: &Value) -> (String, &Value) {
 
 #[test]
 fn a_corrected_text_is_shown_and_a_line_tells_of_a_cut_one() {
-    let (setup, id) = after_all_texts(|_, _| {});
-    let args = json!({ "id": id, "asked": true });
-    let view = setup.call("open_article", args.clone()).unwrap();
+    let (setup, id) = after_all_texts(false);
+    let view = setup.open(id);
     assert_eq!(shown(&view), (CORRECTED.into(), &json!("short")));
     assert_eq!(view["history"]["count"], 3);
-    setup.call("show_newest", json!({ "id": id })).unwrap();
-    let view = setup.call("open_article", args).unwrap();
-    assert_eq!(shown(&view), (CUT.into(), &json!(null)));
-    assert_eq!(setup.hits("/story"), 0, "the feed has the whole text");
+    setup.app.call("show_newest", json!({ "id": id })).unwrap();
+    assert_eq!(shown(&setup.open(id)), (CUT.into(), &json!(null)));
+    assert_eq!(setup.app.hits("/story"), 0, "the feed has the whole text");
 }
 
 #[test]
 fn a_saved_text_stays_and_a_line_tells_of_the_newest() {
-    let (setup, id) = after_all_texts(|setup, id| {
-        let args = json!({ "id": id, "saved": true });
-        setup.call("set_saved", args).unwrap();
-    });
-    let args = json!({ "id": id, "asked": true });
-    let view = setup.call("open_article", args).unwrap();
+    let (setup, id) = after_all_texts(true);
+    let view = setup.open(id);
     assert_eq!(shown(&view), (FIRST.into(), &json!("saved")));
-    let waiting = &view["history"]["waiting"]["id"];
-    let args = json!({ "id": id, "version": waiting });
-    let newest = setup.call("open_version", args).unwrap();
-    assert_eq!(shown(&newest).0, CUT);
+    let waiting = view["history"]["waiting"]["id"].as_str().unwrap();
+    assert_eq!(shown(&setup.open_version(id, waiting).unwrap()).0, CUT);
 }
