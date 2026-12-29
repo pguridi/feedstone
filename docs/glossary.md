@@ -24,6 +24,8 @@ Use these words in code, docs and the interface.
 | Interval | How often a feed is checked: automatic, or a fixed time chosen for the app or for one feed |
 | Old article | One that was older than 7 days, or had no date, when its feed was first read. It counts as read and is no news. The newest one of a new feed is never old |
 | Topic | A label from the fixed list that ships with the app. It has two levels: see `docs/taxonomy.md` |
+| Your topics | The topics that the user chose. Priority follows them. In the code and the database: `interest` |
+| Topic by hand | The one topic that the user gave a feed, or "None". It goes before those of the catalogue. Without it the topic is "Automatic" |
 | Catalogue | The feeds that ship with the app, by topic, for the first run, browsing and suggestions: see `docs/catalogue.md` |
 | Discover | The screen that shows the catalogue. The code in `sources/discover.rs` is something else: it finds the feeds that a page names |
 | Look | The latest titles of a feed that is not followed. Its site is asked, and nothing is stored |
@@ -34,6 +36,8 @@ Use these words in code, docs and the interface.
 | Site-wide tag | A publisher tag on most of a feed's items. Stored, but not shown or used |
 | Label | A topic or tag on an article |
 | Priority | The daily set of up to 10 picks |
+| Turn | A place in Priority that a feed used up. Important feeds and topics take turns: see section 9 of the design |
+| Reason | Why an article is in Priority: its feed is important, or the chosen topic that it stands for |
 | Everything else | All other new articles, newest first |
 | Done | Finished with; leaves both lists. Different from read, which only means opened |
 | Digest | The daily briefing at the top of Home |

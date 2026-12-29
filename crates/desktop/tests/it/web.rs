@@ -1,4 +1,4 @@
-//! A web for the pictures of the app, which come only from public addresses. Every name leads to a server on
+//! A web of public addresses, for tests of what only happens there, such as pictures. Every name leads to a server on
 //! this computer, which knows the sites by their names.
 
 use std::{

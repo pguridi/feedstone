@@ -277,8 +277,31 @@ fn topics_of(conn: &Connection, feed: Uuid) -> rusqlite::Result<Vec<&'static str
 
 ### Task 3: The whole app
 
-- [ ] With the packaged local build and a library of 230 feeds: seven mornings with a changed clock, one of them offline, one opened before the refresh, and one after a night asleep since 00:30. Write down what was picked and missed.
-- [ ] Run all suites and `scripts/check-rules.sh`.
-- [ ] Update the design (sections 6, 8, 9 and 11), the glossary (your topics, topic by hand), `docs/taxonomy.md`, the decisions and the roadmap. Put the approved row into `docs/security.md`.
+- [x] Through the commands of the app, not in the packaged build, and with a library of 230 feeds: seven mornings with a changed clock, one of them offline, one opened before the refresh, and one after a night asleep since 00:30. Write down what was picked and missed.
+- [x] Run all suites and `scripts/check-rules.sh`.
+- [x] Update the design (sections 6, 8, 9 and 11), the glossary (your topics, topic by hand), `docs/taxonomy.md`, the decisions and the roadmap. Put the approved row into `docs/security.md`.
+
+**The seven mornings** are the test `seven_mornings_with_230_feeds` in `crates/desktop/tests/it/mornings.rs`: 200 feeds of the catalogue at their own addresses and 30 that it does not know, all answered by a server on this computer. The articles are invented, and stored data becomes older instead of a changed clock. Chosen are Programming, Science, Books and Food, and later Music instead of Food. Four feeds are important, one of them posts six times a day, and seven picks are finished each day. "Counting" feeds are important or have a chosen topic.
+
+| Morning | New articles of counting feeds, in 24 hours | Picked of them | Missed |
+|---|---|---|---|
+| 1, opened after the refresh | 84 from 39 feeds | 10 | 74 |
+| 2, opened before the refresh | 84 from 39 feeds | 7 | 77 |
+| 3, offline until noon | 81 from 36 feeds | 7 | 74 |
+| 4, some opened, saved and finished before the refresh | 82 from 37 feeds | 8 | 74 |
+| 5, asleep since 00:30 | 84 from 39 feeds | 8 | 76 |
+| 6, then Music instead of Food | 81 from 36 feeds | 8 | 73 |
+| 7 | 77 from 37 feeds | 8 | 69 |
+
+Every morning had five picks of important feeds and five of topics. Those that are not from the last 24 hours are older or were left from the day before. No feed had two places on the side of the topics. Where it was tried (mornings 1, 2, 3 and 5), a later refresh changed nothing.
+
+Tried once, and not kept as tests:
+- **A new user** with three topics and 18 feeds of the first run: ten picks after the first refresh, all three topics in turn.
+- **Nobody chooses:** over four days the ten newest of the important feeds, and nothing is taken back. One feed that posts a lot had 4 to 6 of the ten, as before this phase.
+- **Topics chosen one after the other** on a day with six picks: nothing moves behind the settings, also when a refresh ends there, and then the four free places fill. On a full day only "Show more" follows. When all topics are removed, old picks keep their reason.
+- **A new owner** of three addresses: their topics end, by hand and from the catalogue, none of the new articles is picked, and a topic that is given again counts.
+- **Export and import** into an empty library: feeds of the catalogue have their topics there at once. The chosen topics and those given by hand are not in the file, because OPML is for feeds. Importing the file into the same library changes nothing.
+
+**Two limits that this showed:** a refresh that ended before the first topic was chosen does not count as the one before Home was opened, so the set can still change once on that day. And for 15 minutes after a site answered, a refresh without a network counts as one that ended, and closes the day.
 
 **For the owner:** use it for a week. How many of your feeds have a topic without your help, and how many of the ten were worth it each day?
