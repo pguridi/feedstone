@@ -100,7 +100,8 @@ jobs:
         with:
           components: clippy
       - run: cargo clippy -p feedstone-desktop --all-targets --locked -- -D warnings
-      - run: cargo build -p feedstone-desktop --locked
+      # The tests build the app too, but with more features of its dependencies than it has.
+      - run: cargo check -p feedstone-desktop --locked
       - uses: ./.github/actions/nextest
         with:
           package: feedstone-desktop
