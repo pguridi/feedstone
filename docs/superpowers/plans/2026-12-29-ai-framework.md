@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: superpowers:subagent-driven-development (recommended) or superpowers:executing-plans.
 
-**Status:** reviewed once, waits for the owner. Two questions in section 7.
+**Status:** reviewed twice, waits for the owner. Two questions in section 7.
 
 **Goal and architecture:** a feature asks an AI through one gate in Rust. The gate knows what may leave, what it costs at most, and whether it was asked before. Steps 2 to 7 of section 12 of the design.
 
@@ -159,7 +159,7 @@ The tests of section 11 of the design hold too and are not repeated here.
 
 ## 6. Tasks
 
-Each is reviewed alone, and merged alone except 4 and 5, which are merged with 6. Nothing is visible before Task 8. Tests use only servers on this computer. Those of section 5 belong to the task that builds the defence.
+Each is reviewed alone, and merged alone except 4 to 6: each of these has a pull request onto the branch of the one before, only the last goes to `develop`, and `develop` is merged into the branch of Task 4 often. Nothing is visible before Task 8. Tests use only servers on this computer. Those of section 5 belong to the task that builds the defence.
 
 **Order:** 1 to 4 side by side; 5 needs 2, 3 and 4; 6 needs 1 and 5; then 7, 8 and 9.
 
@@ -174,13 +174,13 @@ Each is reviewed alone, and merged alone except 4 and 5, which are merged with 6
 
 - [ ] **Task 3: The fetcher with a key.** `core/src/fetch/key.rs`; the rule for addresses moves from `server.rs` to `address.rs`. `KeyFetcher::new(address, reach, secret)` with `Reach { Public, Home, ThisComputer }`, and `ask(path, headers, body, limits)`. `ThisComputer` is loopback only, also with `https`. The body of an error is read up to 64 KB. `retry-after` and `x-ratelimit-reset` are read. The tests of `server.rs` stay unchanged. Tests: `several_requests_run_at_once`, `the_body_of_an_error_is_read_and_limited`, `http_is_refused_for_a_public_address`, `this_computer_is_only_loopback`.
 
-- [ ] **Task 4: The ledger.** `core/src/store/ai.rs` and `sql/019_ai.sql`: `ai_connection` (provider, address, way of paying, reach, state, pause, limit in tokens), `ai_choice` (job, connection, model, automatic, pause), `ai_usage` (day, time, connection, job, model, feed, tokens as `input`, `cached`, `written` and `output`, cost, reserved or settled), `ai_budget` (one row: dollars, 5 at first; whether the ChatGPT plan may work in the background). `subscription.ai_allowed`, 0 at first.
+- [ ] **Task 4: The ledger.** `core/src/store/ai.rs` and `sql/019_ai.sql`: `ai_connection` (provider, address, way of paying, reach, state, pause, limit in tokens), `ai_choice` (job, connection, model, automatic, state), `ai_usage` (day, time, connection, job, model, feed, tokens as `input`, `cached`, `written` and `output`, cost, reserved or settled), `ai_budget` (one row: dollars, 5 at first; whether the ChatGPT plan may work in the background). `subscription.ai_allowed`, 0 at first.
   - **One row for each provider, address and way of paying.** It stays after disconnecting, as "disconnected", with its use and limit.
   - The day is that of the user and comes from `desktop`, as for Home. `reserve` looks at the limit and writes in one transaction, together with `Results::begin`.
-  - **A clock that was ahead:** `reserve` moves later rows to today, as `start_request` does for pictures. They count once more and then age. A pause of more than a day is ignored, as in `pipeline::has_come`. The price: a clock that was behind for a while can make it forget what was used, so a limit can be spent twice.
-  - Use is kept for this month and the one before, its feed for two days. Both are tidied at the start of the app too.
+  - **A wrong clock:** `reserve` first gives each row whose `time` is not in the future the day of its `time` again. Then it moves rows with a later day to today, and changes only `day`. So use from a clock that was ahead counts once more and then ages, and after one that was behind everything counts as before. What is left: use from while the clock was behind counts only for that wrong time. A pause of more than a day is ignored, as in `pipeline::has_come`.
+  - Use is kept for this month and the one before. Older rows go only when an answer has come, never at the start of the app, where the clock may be wrong. The feed in a row goes after two days, also at the start.
   - `ai_allowed` goes back to 0 when a feed is made private, removed or replaced. When two addresses are merged it stays only if both had it.
-  - Tests: `a_month_begins_where_the_user_is`, `a_reservation_survives_a_restart`, `a_clock_that_was_ahead_costs_one_period`, `a_pause_from_a_wrong_clock_ends`, `the_feed_is_forgotten_at_the_start_too`, `followed_again_is_not_allowed`, `a_replacement_is_not_allowed`, `a_merge_keeps_the_stricter_one`, `nothing_of_the_ai_is_exported`.
+  - Tests: `a_month_begins_where_the_user_is`, `a_reservation_survives_a_restart`, `a_clock_that_was_ahead_costs_one_period`, `a_clock_that_was_behind_forgets_nothing`, `a_pause_from_a_wrong_clock_ends`, `the_feed_is_forgotten_at_the_start_too`, `followed_again_is_not_allowed`, `a_replacement_is_not_allowed`, `a_merge_keeps_the_stricter_one`, `nothing_of_the_ai_is_exported`.
 
 - [ ] **Task 5: The gate.** `core/src/ai/{gate,job}.rs`: the seven steps of section 6 of the design, in that order, against a made-up provider. A job that waited for an equal one looks the result up again.
   - **Most cost:** one token for each byte of the whole request, and 1,000 on top because providers add words of their own, at 1.25 times the input price; then the answer. At OpenRouter the highest of all prices that can apply, with the fee for a request. A request has at most 90,000 bytes, which keeps it below the higher price of section 2, and an answer at most 4,000 tokens.
@@ -192,15 +192,16 @@ Each is reviewed alone, and merged alone except 4 and 5, which are merged with 6
     |---|---|---|
     | Complete, but does not fit, also `schema_enforcement_failed` | counts | Asked once more, then final |
     | Cut or refused by the AI, also `max_tokens_exceeded` | counts | Final at once: it would happen again |
-    | 5xx, `failed` or `error` inside an answer, time ran out, the app ended | the reservation stays | Unknown: see below |
+    | 5xx, 408, `failed` or `error` inside an answer, time ran out, the app ended | the reservation stays | Unknown: see below |
     | No connection, 401, 429, no money, model gone | given back | Not counted, asked again later |
+    | Known refusal of the account or region: 403 for a country at OpenAI, `permission_error` at Anthropic, `subscription_sharing_user_not_eligible`, `subscription_sharing_invalid_user`, `chatpass_v2_scope_not_authorized`, `chatpass_v2_invalid_authorization_context` | given back | Not counted. The connection waits for the user |
     | Any other 4xx | given back | Final, and nothing else stops |
 
-  - **Unknown:** when `max_paid` is reached and one of the tries was unknown, the article is asked once more after a day, and then no more. **The largest price of that** is 3 requests instead of 2, each of the largest size: with `gpt-6-luna` or Haiku 5.5 4.1 cents for an article instead of 2.7. With a model for 2 and 10 dollars that always thinks it is 1.56 dollars instead of 1.04. The limit of the month holds in any case.
-  - What is final counts, in memory, for the 20 in a row that pause the job until "Try again".
-  - **Waits of a connection:** 1 minute after a failure, then twice as long, at most a day; the ChatGPT plan begins with an hour. "No money" waits until the time that the provider names, at most a day, then one request tries. "Try again" ends each wait at once. A refused key, also `permission_error` at Anthropic, waits for the user.
+  - **Unknown:** when `max_paid` is reached and one of the tries was unknown, the article is asked once more after a day, and then no more. A `last` in the future counts as passed. **The largest price of that** is 3 requests instead of 2, each of the largest size: with `gpt-6-luna` or Haiku 5.5 4.1 cents for an article instead of 2.7. With a model for 2 and 10 dollars that always thinks it is about 1.55 dollars instead of 1.04. The limit of the month holds in any case.
+  - What is final counts, in memory, for the 20 in a row that pause the job until "Try again". The pause is the `state` of `ai_choice`.
+  - **Waits of a connection:** 1 minute after a failure, then twice as long, at most a day; the ChatGPT plan begins with an hour. "No money" waits until the time that the provider names, at most a day, then one request tries. "Try again" ends each wait at once. A refused key waits for the user.
   - **`Permit`** is good for one request and at most the amount that was shown. Such a request is not repeated by itself.
-  - Tests: one for each row above, `two_equal_jobs_pay_once`, `after_waiting_for_a_place_it_is_checked_again`, `an_unknown_one_is_asked_once_more_after_a_day`, `money_comes_back_with_the_month`, `twenty_in_a_row_from_five_feeds_pause_the_job`, `a_permit_works_once`.
+  - Tests: one for each row above, `not_eligible_costs_no_article`, `a_408_keeps_its_reservation`, `a_last_try_in_the_future_has_passed`, `two_equal_jobs_pay_once`, `after_waiting_for_a_place_it_is_checked_again`, `an_unknown_one_is_asked_once_more_after_a_day`, `money_comes_back_with_the_month`, `twenty_in_a_row_from_five_feeds_pause_the_job`, `a_permit_works_once`.
 
 - [ ] **Task 6: Connections with a key.** `core/src/ai/connect.rs`, `desktop/src/ai.rs`. Commands: `aiStatus`, `connectAi`, `disconnectAi`, `aiModels`, `testAi`, `retryAi`, `chooseAiModel`, `setAiAutomatic`, `setAiLimit`, `setFeedAi`. The key goes in and never comes out, and an address with a login is refused. After a 404 for the list below an own address, the same with `/v1` is suggested. An own address on the internet, and a model of a known provider without a price, need a limit in tokens first.
   - **These ask:** connecting; automatic work; another connection or model for an automatic job, with the names of the private feeds that go along; a private feed; a higher limit; a request above it. It names at most 5 feeds, then "and 12 others".
@@ -232,7 +233,7 @@ Each is reviewed alone, and merged alone except 4 and 5, which are merged with 6
 | Reserves the full input price | 1.25 times that, because writing to the cache costs so much | A little less fits under the limit at the same time |
 | Sends the rules to ChatGPT in `instructions` | At the beginning of the conversation, or the newest models never cache them | Nothing |
 | "Too many requests" means wait | It can also mean that your money there is used up. Settings says so, and the app tries once a day | New money can be noticed a day late, unless you press "Try again" |
-| An answer that does not fit is asked for once more | Not when it was cut or refused: that would happen again. After an outage once more, a day later | Some articles stay without a result. After outages one can be paid three times |
+| An answer that does not fit is asked for once more | Not when it was cut or refused: that would happen again. After an outage once more, a day later | Some articles stay without a result. After outages one can be paid three times: at most about 4 cents with the cheap models, about 1.55 dollars with a model for 2 and 10 dollars that always thinks. The monthly limit holds |
 | Use has no feed | The feed stands there for two days, or nobody could count its daily share | For two days the database knows which feed paid for a request |
 | Three tables, with the failures in a row | A fourth one for the limit of all keys together. Failures are counted in memory | After a restart the 20 failures are counted anew |
 | Does not say what stays after disconnecting | Provider, address, limit and use stay, or connecting again would give a new limit | The address of a server that you no longer use stays on your Mac |
@@ -241,4 +242,4 @@ Each is reviewed alone, and merged alone except 4 and 5, which are merged with 6
 
 **2. Shall web addresses in a text be shortened before it is sent?** A token can stand in it. *Recommended: yes.* In private feeds and feeds at home only the host stays. In all others the path stays too, without login, query and fragment. The price: in a private text the AI sees `github.com` and not which project, and in a public one not which video. **A code that stands alone in a text is not found.** `docs/security.md` gets this:
 
-> Web addresses in a text are shortened before it is sent. For private feeds and feeds at home only the host stays; for all others the path stays too, without login, query and fragment. A secret in the name of a host, or a code that stands alone in the text, is not found and is sent.
+> Web addresses in a text are shortened before it is sent. For private feeds and feeds at home only the host stays; for all others the path stays too, without login, query and fragment. A secret in the name of a host, or a code that stands alone in the text, is not found and is sent. So is a secret in the path of an address, when the feed is not marked private.
