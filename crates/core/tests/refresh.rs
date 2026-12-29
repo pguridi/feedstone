@@ -1302,6 +1302,21 @@ impl World {
         free: &'static str,
         answer: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static,
     ) -> Held {
+        self.held_for(free, answer, Duration::ZERO).await
+    }
+
+    /// The same for all paths, but after its answer the server says nothing more and does not hang up.
+    async fn stalling(&mut self, answer: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static) -> Held {
+        self.held_for("", answer, NEVER).await
+    }
+
+    /// Hangs up so long after its answer.
+    async fn held_for(
+        &mut self,
+        free: &'static str,
+        answer: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static,
+        stays: Duration,
+    ) -> Held {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         self.ports.insert(("127.0.0.1".into(), port));
@@ -1335,6 +1350,7 @@ impl World {
                         waiting.iter().for_each(|waiting| waiting.end());
                     }
                     let _ = stream.write_all(&answer(&path)).await;
+                    sleep(stays).await;
                 });
             }
         });
@@ -5052,6 +5068,55 @@ async fn a_silent_host_is_still_asked_twice_at_a_time() {
     assert_eq!((host.waiting.most(), world.times().len()), (2, 8));
 }
 
+/// Those that wait for their host must not fill the line.
+#[tokio::test(flavor = "multi_thread")]
+async fn silent_hosts_with_many_feeds_hold_up_no_others() {
+    for worked in [true, false] {
+        let mut world = impatient();
+        let hosts = world.held_feeds(SILENT / 2, "Late").await;
+        for n in 0..5 {
+            for host in &hosts {
+                let feed = host.feed.join(&format!("/{n}")).unwrap();
+                world.follow_as(&feed, worked);
+            }
+        }
+        let good = world.feed(rss(&["Good"]), 0).await;
+        world.follow_as(&good, worked);
+        let refresh = spawn(&world.refresher(vec![]), Which::Due);
+        until(|| world.titles() == ["Good"]).await;
+        assert!(hosts.iter().all(|host| host.waiting.most() <= 2));
+        hosts.iter().for_each(Held::open);
+        assert!(refresh.await.unwrap());
+        assert_eq!(world.titles().len(), 5 * hosts.len() + 1);
+    }
+}
+
+/// They begin to answer once each gave its place away, and never end. Read six at a time, each with its
+/// own time, they would take five times as long.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_waits_for_hostile_sites_no_longer_than_for_one() {
+    let mut world = impatient();
+    let limit = Duration::from_secs(2);
+    world.limit = Some(limit);
+    let begin = |_: &str| b"HTTP/1.1 200 OK\r\ncontent-length: 1000\r\n\r\n<rss>".to_vec();
+    let mut hostile = vec![];
+    for _ in 0..SILENT + 6 {
+        let site = world.stalling(begin).await;
+        world.follow(&site.feed);
+        hostile.push(site);
+    }
+    let refresher = world.refresher(vec![]);
+    let start = Instant::now();
+    let refresh = spawn(&refresher, Which::Due);
+    until(|| world.waiting.now() == SILENT + 6 || start.elapsed() > limit / 2).await;
+    hostile.iter().for_each(Held::open);
+    let turn = timeout(NEVER, refresher.wait()).await.expect("it ends");
+    let took = start.elapsed();
+    drop(turn);
+    refresh.await.unwrap();
+    assert!(took < limit * 3, "{took:?}");
+}
+
 /// Silent sites that all answer at the same moment could otherwise fill the memory.
 #[tokio::test(flavor = "multi_thread")]
 async fn late_answers_are_read_six_at_a_time() {
@@ -5082,7 +5147,7 @@ async fn late_answers_are_read_six_at_a_time() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_site_that_stays_silent_fails_as_before() {
     let mut world = impatient();
-    world.limit = Some(Duration::from_millis(500));
+    world.limit = Some(Duration::from_secs(2));
     let good = world.feed(rss(&["Good"]), 0).await;
     world.follow_working(&good);
     let dead = world.held("", |_| vec![]).await;

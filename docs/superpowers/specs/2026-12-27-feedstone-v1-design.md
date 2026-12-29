@@ -126,7 +126,8 @@ Outside plugins are not loaded in v1. **[call]** The plan for them:
 
 - Podcast search by name uses Apple's public search. **[call]**
 - All feeds together may add 2 GB in 24 hours, and then 250 KB each. At most 2 requests for feeds and pages at a time go to one host; images are not counted. **[call]**
-- One feed may add at most 50 MB in 24 hours, counting all that is stored of its entries. What is above that comes in later, and nothing is deleted. **[call]**
+- One feed may add at most 50 MB in 24 hours, counting all that is stored of its entries. What is above that comes in later, and no article is deleted. Earlier versions of its articles count too, compressed. Those that nobody read or saved go before a new text is left out. First, read and saved ones have 50 MB more. **[call]**
+- feedstone notices a changed article only in what it fetches anyway: the feed at each refresh, and a page when the user opens an article whose entry has changed. A page that a site corrects without touching its feed goes unnoticed.
 - Six feeds are checked at a time, and the next one starts as soon as one ends. A site that says nothing for 3 seconds gives its place to the next feed, and goes on waiting without one, up to 30 seconds in all. At most 24 wait like that, and each needs a place again before its answer is loaded. Feeds that worked the last time go first. A file with many dead sites still takes minutes, while the app stays usable. **[call]**
 - A feed may have 30 MB after unpacking, and its first 500 entries are read. Those above 5 MB are read one at a time, because a hostile one takes many times its size in memory. **[call]**
 - Respect ETag, Last-Modified and Retry-After. arXiv: one request per 3 seconds. **[call]**
@@ -182,7 +183,13 @@ If extraction fails or a page is paywalled, show the excerpt and a link. A page 
 - Dates are stored in UTC, each with a mark that says whether it is exact, meaning that the source gave a time and an offset. An exact date replaces one from a better place that is not exact only when they are less than 24 hours apart, so they can mean the same moment, and a date in visible markup never replaces one from JSON-LD or `meta` tags. A date without a time is stored as midnight UTC and shown as a plain date.
 - All of it is outside content: plain text with length limits.
 
-**Retention:** blocks and text forever. Compressed original pages for 30 days, permanently for saved items, so they can be extracted again. Images for 30 days, permanently for saved items.
+**Versions:** when a site changes an article, the text from before stays. A version is the text of one article from one source of one site, stored whole, and never mixed with the title of another one.
+- A new version needs other words in the title or the text. Marks, addresses, authors, lines of links and counters such as "93 points" say nothing; the plan of versions has the whole rule. Then the new text takes the place of the old one without a trace, and a saved article is not touched. A number in a title, a heading, a list or a sentence counts, so "Last updated at 14:10." makes a version each time. **[call]**
+- The new text is shown and the old one becomes a version, except where the newer one waits: beside a saved text, or when it has lost more than half (see above).
+- The history of an article has only texts of its own site and of one owner of the feed. The text of the feed and that of the page are both in it when they are of one site. An excerpt is left out when there is a whole text, unless it is the one that waits.
+- Two versions are compared in core, by lines and then by words, within a fixed number of steps, so that every computer gives the same answer. The answer has words and kinds of lines, never HTML, links or pictures. Texts with less than a tenth in common are not compared.
+
+**Retention:** blocks and text forever. Of the versions of an article, those that always stay are the first one, each that the user read or saved, and the newest. Of the others, up to 30 or 3 MB compressed stay for each source, and those that stood for the shortest time go first. They live as long as their article, also when the site took a text back. Compressed original pages for 30 days, permanently for saved items, so they can be extracted again. Images for 30 days, permanently for saved items.
 
 **Pictures for lists.** Rust makes a small copy of the icon of each feed and of one picture for each article, and the UI gets nothing else for a list. The plan `docs/superpowers/plans/2026-12-28-images.md` has the rules.
 - They are fetched after a refresh and never because of what is on the screen, so sites do not learn what the user looks at. All followed feeds get their icon by themselves, also imported ones, and while the window is closed.
@@ -200,10 +207,11 @@ The central rule: **facts about an article and facts about the user live in sepa
 
 | Group | Tables (indicative) |
 |---|---|
-| About articles | `feed`, `article`, `article_content`, `label`, `summary`, `embedding` |
-| About the user | `subscription`, `folder`, `folder_feed`, `item_state`, `listening`, `feedback`, `interest`, `setting` |
+| About articles | `feed`, `article`, `article_content`, `article_version`, `label`, `summary`, `embedding` |
+| About the user | `subscription`, `folder`, `folder_feed`, `item_state`, `article_content_state`, `article_version_state`, `listening`, `feedback`, `interest`, `setting` |
 | Local only | `raw_page`, `image_cache`, `feed_icon`, `thumbnail`, `picture_request`, `job`, `ai_usage` |
 
+- `article_content` holds the one text that is shown of each source, and `article_version` every other one, whole and compressed. So lists, search and merging read only the shown text, and a word that was removed no longer finds the article. Whether the user read or saved a text is stored for that text, apart from it. **[call]**
 - `label`, `summary` and `embedding` record the model, prompt version and time. Summaries are keyed by language. Translations will use the same pattern and stay private, because a full translation is a copy of someone's work.
 - Icons and thumbnails are files named after the SHA-256 of what is in them. `article.pictures_of` says whose pictures may stand beside title and site, and is written together with those, so that no picture of one site stands under the name of another. Thumbnails stay for 30 days, and always for saved articles and the 20 newest of each feed. `picture_request` counts requests and bytes for the limits of a day. It has only hosts, because an address may hold a token.
 - **Merging:** items that link to the same page are shown as one article, listing every source. Hacker News items merge into the page they link to.
@@ -289,6 +297,9 @@ Layouts are separate views over the same data, selection and commands, registere
 **Reader:** a clean reader mode with text size, line width, spacing, font (serif, alternative serif, sans, mono; on macOS: New York, Charter, San Francisco, SF Mono or Menlo) and background (auto, white, sepia, night). Settings apply to every article.
 - A comment stands in a frame of its own before the title. Its label is in the app's words: "From", the name of the feed, and the host that answered. On hosts that many people share, the part of the address with the owner follows, such as `medium.com/@ana`. Both are shown also when the address looks private, and never anything else of it. For a feed that the user marked as private, or one at home, the label says "a private feed" instead. A name can take two lines, and the host is never cut. Screen readers hear the frame as a region with that name, and where it ends. Its headings start below the label.
 - A comment higher than about 13 lines shows about ten, or less in a small window, with a button for the rest, so that the title below stays in sight. A link in the hidden or faded part opens it when it gets the focus, and so does opening a part that was folded. What changes the height of the frame does not move the text that is read below it. Videos and audio in a comment have no button, because the original page is that of the other site. **[call]**
+- **Versions** have one line under the date, and only in an article with more than one text: "Text updated 28 December, 14:10", "See what changed" and "3 versions". When a newer text waits, the line stands apart, gives the reason, and offers "Show the newest". An update brings no article back to Home, leaves "read" and "done" as they are, and puts no mark in the lists.
+- "See what changed" compares the shown text with the one that the user read or saved last, or else with the one before it, or with the one that waits. Removed words are struck out, added ones underlined, and signs at the side say the same without colour. Three or more paragraphs without changes are folded.
+- "3 versions" opens a list, the newest first. An old version stands in the place of the article, with a bar that says when it is from and leads back. Its links open and its pictures load. It has no sound, and no "Save", "Open original" or "Done", because these belong to the article. Esc goes back to the same place in the text.
 
 **Media:** an audio player with speed control and remembered position. YouTube plays inline (section 13), which is paused: videos open the original page. No downloads or transcripts.
 - Audio streams through Rust with seeking, temporary buffering and its own limits, so the UI never contacts the network. Direct video files play the same way. Video from other sites opens in the browser. **[call]**

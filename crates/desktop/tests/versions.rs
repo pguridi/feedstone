@@ -1,4 +1,5 @@
-//! The versions of an article, through the commands. Nothing reaches the network or the real browser.
+//! The versions of an article, through the commands. Nothing reaches the network or the real browser: the
+//! only site is a local one.
 
 mod common;
 
@@ -55,7 +56,10 @@ fn entry(feed: Uuid, site: &str, text: &str, link: &str) -> NewItem {
 
 impl Setup {
     fn new() -> Self {
-        let app = common::Setup::open_offline(Folder::new());
+        Self::of(common::Setup::open_offline(Folder::new()))
+    }
+
+    fn of(app: common::Setup) -> Self {
         let store = app.store();
         Setup { app, store }
     }
@@ -393,4 +397,66 @@ fn a_page_that_fails_beside_its_saved_text_does_not_call_that_the_text_of_the_fe
     let view = setup.app.call("open_article", args).unwrap();
     assert!(view["blocks"].to_string().contains(lines[1]));
     assert_eq!(view["missing"], "update", "{}", view["pageError"]);
+}
+
+const FIRST: &str = "The council counted one lamp in the harbour on Monday. It says that the lamp stays lit all \
+                     night, that ships can see it from far away, and that nobody has to pay for the oil.";
+const CORRECTED: &str = "The council counted two lamps in the harbour on Monday. It says that both stay lit all \
+                         night, that ships can see them from far away, and that nobody has to pay for the oil.";
+const CUT: &str = "The council counted two lamps in the harbour.";
+
+/// The feed of the local site, with the whole text of its one story.
+fn whole_story(site: &common::Setup, text: &str) -> String {
+    let item = common::item("The lamps", &site.url("/story"), text)
+        .replace(
+            "<description>",
+            "<content:encoded xmlns:content=\"http://purl.org/rss/1.0/modules/content/\">",
+        )
+        .replace("</description>", "</content:encoded>");
+    common::rss("Harbour news", &item)
+}
+
+/// A feed gives a text, then a corrected one, then one that lost more than half. The user may save
+/// the article after the first one.
+fn after_all_texts(is_saved: bool) -> (Setup, Uuid) {
+    let setup = Setup::of(common::Setup::new());
+    let app = &setup.app;
+    app.add("/feed", &whole_story(app, FIRST));
+    let id = app.article("The lamps").parse().unwrap();
+    if is_saved {
+        let args = json!({ "id": id, "saved": true });
+        app.call("set_saved", args).unwrap();
+    }
+    for text in [CORRECTED, CUT] {
+        app.serve("/feed", common::xml(&whole_story(app, text)));
+        app.call("refresh", json!({})).unwrap();
+    }
+    (setup, id)
+}
+
+/// The words of a view, and why a newer text waits beside them.
+fn shown(view: &Value) -> (String, &Value) {
+    let text = view["blocks"][0]["kind"]["Paragraph"]["text"][0]["Text"].as_str();
+    let text = text.unwrap_or_else(|| panic!("{view}"));
+    (text.to_owned(), &view["history"]["waiting"]["why"])
+}
+
+#[test]
+fn a_corrected_text_is_shown_and_a_line_tells_of_a_cut_one() {
+    let (setup, id) = after_all_texts(false);
+    let view = setup.open(id);
+    assert_eq!(shown(&view), (CORRECTED.into(), &json!("short")));
+    assert_eq!(view["history"]["count"], 3);
+    setup.app.call("show_newest", json!({ "id": id })).unwrap();
+    assert_eq!(shown(&setup.open(id)), (CUT.into(), &json!(null)));
+    assert_eq!(setup.app.hits("/story"), 0, "the feed has the whole text");
+}
+
+#[test]
+fn a_saved_text_stays_and_a_line_tells_of_the_newest() {
+    let (setup, id) = after_all_texts(true);
+    let view = setup.open(id);
+    assert_eq!(shown(&view), (FIRST.into(), &json!("saved")));
+    let waiting = view["history"]["waiting"]["id"].as_str().unwrap();
+    assert_eq!(shown(&setup.open_version(id, waiting).unwrap()).0, CUT);
 }

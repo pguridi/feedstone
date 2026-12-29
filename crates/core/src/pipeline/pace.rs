@@ -677,6 +677,58 @@ mod tests {
         assert!(!pace.is_refreshing());
     }
 
+    /// A restart for an update and a click wait until all that are asked have ended.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_wait_for_a_place_is_part_of_the_time_limit() {
+        let server = wiremock::MockServer::start().await;
+        let answer = wiremock::ResponseTemplate::new(200).set_delay(Duration::from_millis(100));
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(answer)
+            .mount(&server)
+            .await;
+        let link: Url = server.uri().parse().unwrap();
+        let place = ("127.0.0.1".to_owned(), server.address().port());
+        let fetcher = Fetcher::new([place].into()).https_only(Duration::from_secs(1));
+        let pace = Pace::new().patient_for(Duration::ZERO);
+        let mut late = pace.turn_in_refresh(&link, &FeedSource).await;
+        let mut asking = Box::pin(late.ask(&fetcher, FeedSource.plan(&link)));
+        let others = async {
+            let mut others = vec![];
+            for n in 0..6 {
+                let other = format!("https://{n}.example/").parse().unwrap();
+                others.push(pace.turn_in_refresh(&other, &FeedSource).await);
+            }
+            others
+        };
+        let _others = tokio::select! {
+            _ = &mut asking => panic!("it has a place for its answer"),
+            others = others => others,
+        };
+        // They keep all places for good.
+        let ended = tokio::time::timeout(Duration::from_secs(60), asking).await;
+        assert_eq!(ended.expect("it ends").err(), Some(FetchError::Timeout));
+    }
+
+    /// Fewer icons are fetched during a refresh.
+    #[tokio::test]
+    async fn a_refresh_goes_on_while_feeds_have_no_place() {
+        let pace = Pace::new();
+        let link = "https://a.example/".parse().unwrap();
+        let mut turn = pace.turn_in_refresh(&link, &FeedSource).await;
+        for place in [Place::Silent, Place::Back] {
+            turn.move_to(place).await;
+            assert_eq!(pace.state().places, 0);
+            assert!(pace.is_refreshing());
+        }
+        drop(turn);
+        assert!(!pace.is_refreshing());
+    }
+
+    #[test]
+    fn a_silent_server_keeps_a_place_for_3_seconds_if_nothing_else_is_said() {
+        assert_eq!(Pace::new().patience, Duration::from_secs(3));
+    }
+
     /// A link without `www.` leads to one with it. The next request goes to the first again.
     #[test]
     fn a_pause_holds_for_the_host_that_was_asked_when_it_is_the_same_site() {

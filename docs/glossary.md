@@ -12,6 +12,8 @@ Use these words in code, docs and the interface.
 | Episode | An article with sound, from a podcast |
 | Position | How far an episode was heard |
 | Article | What the user sees. Several items linking to the same page merge into one article |
+| Version | One text of an article from one source of one site, as it was from a certain moment on. Stored whole. A changed counter or date makes none |
+| Newer text that waits | A version that came after the shown text and did not take its place, because the article is saved or because it has less than half of the text. The reader says so |
 | Block | One typed piece of an article, such as a paragraph or image |
 | Icon | The small picture that stands for a feed, mostly that of its site. Without one there is a letter. The one in the menu bar is that of the app |
 | Thumbnail | The small copy of an article's picture in a list. The interface calls them "Pictures in lists" |
