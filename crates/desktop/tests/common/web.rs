@@ -53,7 +53,7 @@ impl Web {
     }
 
     pub fn fetcher(&self) -> Fetcher {
-        Fetcher::leading_to(self.address, Duration::from_secs(30))
+        fetcher_to(self.address)
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -150,6 +150,11 @@ impl Web {
         );
         stream.write_all(&[head.as_bytes(), &body].concat()).ok()
     }
+}
+
+/// Leads every name to the server at this address.
+pub fn fetcher_to(server: SocketAddr) -> Fetcher {
+    Fetcher::leading_to(server, Duration::from_secs(30))
 }
 
 /// Another one for each number.

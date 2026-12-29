@@ -208,7 +208,7 @@ impl Backend {
         let old = parse_id(id)?;
         let mut done = lock(&self.replacing.done);
         match done.iter().rposition(|one| one.old == old) {
-            Some(at) => self.change(|store| store.undo_one_of(&mut done, at)),
+            Some(at) => self.give_back(|store| store.undo_one_of(&mut done, at)),
             None => self.feed(old).map(drop),
         }
     }

@@ -1880,3 +1880,18 @@ fn card_pictures_are_those_of_the_list() {
     );
     assert_eq!(store.card_pictures(&[]).unwrap(), []);
 }
+
+/// A list is drawn while a refresh writes.
+#[test]
+fn card_pictures_wait_for_nobody_who_writes() {
+    let store = TestStore::new();
+    let (send, answer) = std::sync::mpsc::channel();
+    let busy = store.hold();
+    std::thread::scope(|scope| {
+        let store = &store;
+        scope.spawn(move || send.send(store.card_pictures(&[Uuid::now_v7()]).is_ok()));
+        let answer = answer.recv_timeout(std::time::Duration::from_secs(20));
+        drop(busy);
+        assert_eq!(answer, Ok(true));
+    });
+}

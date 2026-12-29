@@ -137,10 +137,9 @@ impl Pictures {
             is_news: false,
         };
         loop {
-            let mut run = Run::new(self)?;
-            while run.look(&mut teller).await? {}
-            blocking(|| run.settle(true))?;
-            // A call starts the next run at once, and the news waits for its time there.
+            let result = self.run(&mut teller).await;
+            // Also after an error, because the pictures are there. A call starts the next run at once, and the
+            // news waits for its time there.
             while teller.is_news && !self.calls().is_called {
                 tokio::select! {
                     () = sleep_until(teller.next().into()) => teller.tell(),
@@ -149,9 +148,15 @@ impl Pictures {
             }
             match running.end() {
                 Some(again) => running = again,
-                None => return Ok(()),
+                None => return result,
             }
         }
+    }
+
+    async fn run(&self, teller: &mut Teller<'_, impl Fn()>) -> Result<(), StoreError> {
+        let mut run = Run::new(self)?;
+        while run.look(teller).await? {}
+        blocking(|| run.settle(true))
     }
 
     /// A small copy. `None` when it is not there, or is not what we wrote. It blocks.

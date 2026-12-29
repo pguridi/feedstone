@@ -440,6 +440,21 @@ impl Backend {
         Ok(answer)
     }
 
+    /// Like `change`, for what may bring feeds back, which may have no icon yet.
+    pub fn give_back(
+        self: &Arc<Self>,
+        change: impl FnOnce(&Store) -> Result<(), StoreError>,
+    ) -> Result<(), ErrorCode> {
+        self.change(change)?;
+        self.fetch_pictures();
+        Ok(())
+    }
+
+    pub fn restore_feed(self: &Arc<Self>, id: &str) -> Result<(), ErrorCode> {
+        let id = parse_id(id)?;
+        self.give_back(|store| store.restore_feed(id))
+    }
+
     pub fn change_feed(
         self: &Arc<Self>,
         id: &str,
@@ -461,7 +476,7 @@ impl Backend {
         let id = parse_id(id)?;
         let mut all = lock(&self.removed);
         let removed = all.get(&id).ok_or(ErrorCode::NotFound)?;
-        self.change(|store| store.restore_folder(removed))?;
+        self.give_back(|store| store.restore_folder(removed))?;
         all.remove(&id);
         Ok(())
     }

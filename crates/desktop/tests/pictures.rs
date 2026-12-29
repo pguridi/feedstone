@@ -27,7 +27,6 @@ use common::{
 };
 use feedstone_core::{
     extract::metadata::Origin,
-    fetch::Fetcher,
     store::{FetchState, Store},
 };
 use feedstone_desktop::{Options, hide, is_shown, show};
@@ -76,6 +75,14 @@ fn library(folder: &Folder, web: &Web, sites: std::ops::Range<u32>) {
     }
 }
 
+/// Follows a site that is due and does not answer, so that the first refresh does not end.
+fn hold_the_first_refresh(folder: &Folder, web: &Web) {
+    let link = format!("http://{}/feed", web.site(900));
+    let link = link.parse().unwrap();
+    store(folder).add_feed(&link, "Slow", None).unwrap();
+    web.hold(Some("site900.example/feed"));
+}
+
 fn app_on(folder: &Folder, web: &Web) -> Options {
     Options {
         fetcher: web.fetcher(),
@@ -86,6 +93,45 @@ fn app_on(folder: &Folder, web: &Web) -> Options {
 /// An app that only does what commands ask for. It refreshes nothing by itself.
 fn without_refreshes(web: &Web) -> Setup {
     Setup::with(Folder::new(), web.fetcher(), new_server(), || Ok(()))
+}
+
+/// An app with these sites that has done all there is to do, so that only a command can bring something.
+fn quiet(web: &Web, sites: std::ops::Range<u32>) -> Setup {
+    let folder = Folder::new();
+    let count = sites.len();
+    library(&folder, web, sites);
+    let app = Setup::with(folder, web.fetcher(), new_server(), || Ok(()));
+    wait_for_icons(&app.window, count);
+    wait_for_thumbnails(&app.window, count);
+    app
+}
+
+/// As if no feed had got an icon yet.
+fn forget_icons(app: &Setup) {
+    let database = Connection::open(app.folder.0.join("feedstone.db")).unwrap();
+    database.execute("DELETE FROM feed_icon", []).unwrap();
+}
+
+/// Lets the feed of site 0 stop, and gives its ID and the address of the one that its site names now.
+fn stopped(app: &Setup, web: &Web) -> (String, String) {
+    let link = format!("http://{}/feed", web.site(1));
+    let names = format!("<link rel=alternate type=application/rss+xml href={link}>");
+    web.serve("site0.example/", "text/html", names);
+    let store = app.store();
+    let id = store.feeds().unwrap()[0].id;
+    let stopped = FetchState {
+        stopped_at: Some(Timestamp::now()),
+        ..FetchState::default()
+    };
+    store.set_fetch_state(id, &stopped).unwrap();
+    (id.to_string(), link)
+}
+
+fn replace(app: &Setup, id: &str, link: &str) {
+    let found = app.call("find_replacement", json!({ "id": id })).unwrap();
+    assert_eq!(found["link"], link);
+    app.call("replace_feed", json!({ "id": id, "link": link }))
+        .unwrap();
 }
 
 /// The files that feeds or cards name.
@@ -197,30 +243,108 @@ fn an_imported_list_gets_its_icons() {
 
 #[test]
 fn a_feed_in_the_place_of_another_gets_its_own_icon() {
-    let folder = Folder::new();
     let web = Web::new();
-    library(&folder, &web, 0..1);
-    let new = web.site(1);
-    let link = format!("http://{new}/feed");
-    let names = format!("<link rel=alternate type=application/rss+xml href={link}>");
-    web.serve("site0.example/", "text/html", names);
-    let store = store(&folder);
-    let old = store.feeds().unwrap()[0].id;
-    let stopped = FetchState {
-        stopped_at: Some(Timestamp::now()),
-        next_at: Some(Timestamp::now() + SignedDuration::from_hours(10)),
-        ..FetchState::default()
-    };
-    store.set_fetch_state(old, &stopped).unwrap();
+    let app = quiet(&web, 0..1);
+    let (id, link) = stopped(&app, &web);
+    let before = icons(&app.window);
+    replace(&app, &id, &link);
+    until("the new icon is there", || {
+        let icons = icons(&app.window);
+        icons.len() == 1 && icons != before
+    });
+    assert_eq!(web.hits("site1.example/icon.png"), 1);
+}
 
-    let app = Running::start(app_on(&folder, &web));
-    let id = old.to_string();
-    let found = app.call("find_replacement", json!({ "id": id })).unwrap();
-    assert_eq!(found["link"], link);
-    app.call("replace_feed", json!({ "id": id, "link": link }))
+#[test]
+fn a_feed_that_comes_back_after_a_replacement_gets_its_icon() {
+    let web = Web::new();
+    let app = quiet(&web, 0..1);
+    let (id, link) = stopped(&app, &web);
+    replace(&app, &id, &link);
+    until("the new icon is there", || {
+        web.hits("site1.example/icon.png") == 1 && icons(&app.window).len() == 1
+    });
+    web.home(0);
+    forget_icons(&app);
+    app.call("undo_replace", json!({ "id": id })).unwrap();
+    wait_for_icons(&app.window, 1);
+}
+
+#[test]
+fn a_feed_that_is_given_back_gets_its_icon() {
+    let web = Web::new();
+    let app = quiet(&web, 0..1);
+    let id = json!({ "id": app.store().feeds().unwrap()[0].id.to_string() });
+    app.call("remove_feed", id.clone()).unwrap();
+    forget_icons(&app);
+    app.call("restore_feed", id).unwrap();
+    wait_for_icons(&app.window, 1);
+}
+
+#[test]
+fn the_feeds_of_a_folder_that_is_given_back_get_their_icons() {
+    let web = Web::new();
+    let app = quiet(&web, 0..2);
+    let folder = app.store().create_folder(None, "Sea").unwrap();
+    for feed in app.store().feeds().unwrap() {
+        let place = feed.id;
+        app.store().move_node(place, Some(folder), None).unwrap();
+    }
+    let id = json!({ "id": folder.to_string() });
+    app.call("remove_folder", id.clone()).unwrap();
+    forget_icons(&app);
+    app.call("restore_folder", id).unwrap();
+    wait_for_icons(&app.window, 2);
+}
+
+#[test]
+fn a_feed_that_is_tried_again_gets_its_icon() {
+    let web = Web::new();
+    let app = quiet(&web, 0..1);
+    forget_icons(&app);
+    let id = app.store().feeds().unwrap()[0].id.to_string();
+    app.call("retry_feed", json!({ "id": id, "accept": false }))
         .unwrap();
     wait_for_icons(&app.window, 1);
-    assert_eq!(web.hits("site1.example/icon.png"), 1);
+}
+
+/// Neither for a site that is slow, nor for the catch-up, which takes minutes in a large library and may fail.
+#[test]
+fn icons_come_at_the_start_whatever_else_goes_on() {
+    let folder = Folder::new();
+    let web = Web::new();
+    library(&folder, &web, 0..3);
+    hold_the_first_refresh(&folder, &web);
+    let database = Connection::open(folder.0.join("feedstone.db")).unwrap();
+    database
+        .execute_batch("ALTER TABLE search_row RENAME TO gone")
+        .unwrap();
+    let app = Running::start(app_on(&folder, &web));
+    until("the icons are there", || icons(&app.window).len() >= 3);
+    web.hold(None);
+}
+
+/// Before that it is not known whose pictures they may show.
+#[test]
+fn pictures_of_old_articles_come_when_the_catch_up_is_over() {
+    let folder = Folder::new();
+    let web = Web::new();
+    // More than one step.
+    library(&folder, &web, 0..60);
+    hold_the_first_refresh(&folder, &web);
+    let database = Connection::open(folder.0.join("feedstone.db")).unwrap();
+    // No icon is due, so the run of the start ends at once.
+    database
+        .execute_batch(
+            "UPDATE article SET pictures_of = NULL;
+             INSERT INTO feed_icon (feed_id, next_at)
+                 SELECT id, strftime('%Y-%m-%dT%H:%M:%S.000000000Z', 'now', '+10 hours') FROM feed;",
+        )
+        .unwrap();
+    let app = Running::start(app_on(&folder, &web));
+    until("the pictures are there", || web.hits("/photo.png") >= 60);
+    assert_eq!(icons(&app.window).len(), 0);
+    web.hold(None);
 }
 
 /// The refresh after sleep often finds no network yet.
@@ -346,7 +470,7 @@ fn runs_until_it_is_killed() {
     };
     let server: SocketAddr = server.parse().unwrap();
     let _app = Running::start(Options {
-        fetcher: Fetcher::leading_to(server, Duration::from_secs(30)),
+        fetcher: web::fetcher_to(server),
         ..options(folder.as_ref())
     });
     // It ends by itself when the other test does not kill it.

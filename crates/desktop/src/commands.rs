@@ -108,7 +108,7 @@ pub fn remove_feed<R: Runtime>(app: AppHandle<R>, id: String) -> Answer<()> {
 
 #[tauri::command(async)]
 pub fn restore_feed<R: Runtime>(app: AppHandle<R>, id: String) -> Answer<()> {
-    backend(&app)?.change_feed(&id, Store::restore_feed)
+    backend(&app)?.restore_feed(&id)
 }
 
 #[tauri::command(async)]
