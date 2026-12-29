@@ -37,9 +37,6 @@ const MAX_PART_REDIRECTS: usize = 10;
 /// has to say so.
 const PING_AFTER: Duration = Duration::from_secs(10);
 const PING_LIMIT: Duration = Duration::from_secs(5);
-/// Of a connection that gets a login. Shorter than the pause between two syncs, so that each asks again
-/// where a name leads to, and none waits for a connection that died in sleep.
-const IDLE: Duration = Duration::from_secs(5);
 /// The longest wait that is reported, about 136 years.
 const FOREVER: Duration = Duration::from_secs(u32::MAX as u64);
 /// How much of a page is searched for its encoding.
@@ -410,7 +407,9 @@ pub(super) fn client_with_login(
     let is_allowed = reach.check(address)?;
     let client = client()
         .retry(retry::never())
-        .pool_idle_timeout(IDLE)
+        // Each question gets its own connection. A kept one can have died in sleep, which no limit of time
+        // notices: the clock for it stands still meanwhile. It also asks again where the name leads to.
+        .pool_max_idle_per_host(0)
         .https_only(address.scheme() == "https");
     Ok(match is_allowed {
         Some(is_allowed) => client.dns_resolver(Only { is_allowed, names }),
@@ -989,6 +988,93 @@ mod tests {
             assert_eq!(line.connections.load(Ordering::SeqCst), expected);
             line.sleep();
         }
+    }
+
+    /// The clock of a client stands still while a Mac sleeps, so no limit of time helps.
+    #[tokio::test]
+    async fn after_sleep_a_login_goes_over_a_new_connection() {
+        let ask_twice = async |change: fn(ClientBuilder) -> ClientBuilder| {
+            let server = a_server().await;
+            let line = Line::to(&server).await;
+            let client = client_with_login(&line.url, Reach::ThisComputer, SystemNames);
+            let client = change(client.unwrap()).build().unwrap();
+            for _ in 0..2 {
+                let asked = client.post(line.url.clone()).body("{}").send();
+                let answer = timeout(Duration::from_secs(3), asked).await;
+                assert!(answer.is_ok_and(|answer| answer.is_ok()));
+                line.sleep();
+            }
+        };
+        tokio::join!(
+            ask_twice(|client| client),
+            ask_twice(ClientBuilder::http2_prior_knowledge)
+        );
+    }
+
+    /// How a server of HTTP/2 can say that it did not work on a request.
+    #[derive(Clone, Copy, Debug)]
+    enum TurnsAway {
+        /// It ends the stream with REFUSED_STREAM.
+        Request,
+        /// It ends the connection with GOAWAY, and says that it began no stream.
+        Connection,
+    }
+
+    /// Speaks just enough HTTP/2 to turn away each request, and counts them.
+    async fn turn_away(
+        how: TurnsAway,
+        mut stream: TcpStream,
+        requests: Arc<AtomicUsize>,
+    ) -> std::io::Result<()> {
+        const HEADERS: u8 = 1;
+        // The greeting of the client. The answer is an empty SETTINGS.
+        stream.read_exact(&mut [0; 24]).await?;
+        stream.write_all(&[0, 0, 0, 4, 0, 0, 0, 0, 0]).await?;
+        loop {
+            let mut head = [0; 9];
+            stream.read_exact(&mut head).await?;
+            let [a, b, c, kind, _, id @ ..] = head;
+            let mut rest = vec![0; u32::from_be_bytes([0, a, b, c]) as usize];
+            stream.read_exact(&mut rest).await?;
+            if kind != HEADERS {
+                continue;
+            }
+            requests.fetch_add(1, Ordering::SeqCst);
+            let answer = match how {
+                TurnsAway::Request => [&[0, 0, 4, 3, 0], &id[..], &[0, 0, 0, 7]].concat(),
+                TurnsAway::Connection => [&[0, 0, 8, 7, 0][..], &[0; 12]].concat(),
+            };
+            stream.write_all(&answer).await?;
+        }
+    }
+
+    async fn turning_away(how: TurnsAway) -> (Url, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let requests = Arc::new(AtomicUsize::new(0));
+        let count = requests.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(turn_away(how, stream, count.clone()));
+            }
+        });
+        (url.parse().unwrap(), requests)
+    }
+
+    /// Without being told not to, the client would ask again by itself, unseen by who counts the money.
+    #[tokio::test]
+    async fn a_question_with_a_login_goes_out_once() {
+        let mut counts = Vec::new();
+        for how in [TurnsAway::Request, TurnsAway::Connection] {
+            let (url, requests) = turning_away(how).await;
+            let client = client_with_login(&url, Reach::ThisComputer, SystemNames).unwrap();
+            let client = client.http2_prior_knowledge().build().unwrap();
+            let asked = client.post(url).body("{}").send();
+            let answer = timeout(Duration::from_secs(5), asked).await;
+            assert!(answer.unwrap().is_err(), "{how:?}");
+            counts.push(requests.load(Ordering::SeqCst));
+        }
+        assert_eq!(counts, [1, 1]);
     }
 
     /// Only a broken connection is a reason to ask for a feed again, and not a slow server.

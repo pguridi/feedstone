@@ -5,8 +5,9 @@ use std::io::Write;
 use std::time::Duration;
 
 use feedstone_core::fetch::{
-    AddressError, FetchError, KeyAnswer, KeyError, KeyFetcher, Limits, Reach, Secret, SetupError,
+    AddressError, FetchError, KeyAnswer, KeyError, KeyFetcher, Limits, Reach, SetupError,
 };
+use feedstone_core::secrets::Secret;
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use jiff::Timestamp;
@@ -46,6 +47,28 @@ async fn error(address: &str, limits: Limits) -> Option<KeyError> {
     ask(&fetcher(address), limits).await.err()
 }
 
+/// The body of a success.
+fn success(answer: Result<KeyAnswer, KeyError>) -> Vec<u8> {
+    match answer {
+        Ok(KeyAnswer::Success(body)) => body,
+        Ok(KeyAnswer::Error { status, .. }) => panic!("status {status}"),
+        Err(error) => panic!("{error:?}"),
+    }
+}
+
+/// The status, the body and the wait of an error.
+fn refusal(answer: Result<KeyAnswer, KeyError>) -> (u16, Vec<u8>, Option<Duration>) {
+    match answer {
+        Ok(KeyAnswer::Error {
+            status,
+            body,
+            retry_after,
+        }) => (status, body, retry_after),
+        Ok(KeyAnswer::Success(_)) => panic!("a success"),
+        Err(error) => panic!("{error:?}"),
+    }
+}
+
 async fn received(server: &MockServer) -> Vec<Received> {
     server.received_requests().await.unwrap()
 }
@@ -58,8 +81,7 @@ async fn the_key_goes_below_the_confirmed_address() {
         let headers = [("anthropic-version", "2026-10-21")];
         let body = Some(r#"{"a":1}"#.to_owned());
         let answer = fetcher.ask("/chat/completions", &headers, body, LIMITS);
-        let answer = answer.await.ok().unwrap();
-        assert_eq!((answer.status, &answer.body[..]), (200, &b"yes"[..]));
+        assert_eq!(success(answer.await), b"yes");
         let list = fetcher.ask("/models?limit=1000&a=b_c", &[], None, LIMITS);
         assert!(list.await.is_ok());
 
@@ -103,11 +125,16 @@ fn a_key_that_fits_in_no_header_is_refused() {
 async fn no_redirect_gets_the_key() {
     let elsewhere = serving(ResponseTemplate::new(200)).await;
     for status in [301, 302, 303, 307, 308] {
+        let expected = match status {
+            // It can say where the result is, so the work may have been done.
+            303 => KeyError::Unknown(FetchError::Status(303)),
+            _ => KeyError::Moved,
+        };
         for to in [elsewhere.uri(), "/caught".to_owned()] {
             let redirect = ResponseTemplate::new(status).insert_header("location", &*to);
             let server = serving(redirect).await;
             let error = error(&server.uri(), LIMITS).await;
-            assert_eq!(error, Some(KeyError::Moved), "{status} {to}");
+            assert_eq!(error, Some(expected), "{status} {to}");
             assert_eq!(received(&server).await.len(), 1, "{status} {to}");
         }
     }
@@ -296,7 +323,7 @@ async fn several_requests_run_at_once() {
         })
         .collect();
     for asked in asked {
-        assert_eq!(asked.await.unwrap().ok().unwrap().body, b"yes");
+        assert_eq!(success(asked.await.unwrap()), b"yes");
     }
     server.await.unwrap();
 }
@@ -321,7 +348,9 @@ async fn a_bomb_stops_at_the_limit() {
             .set_body_bytes(packed(length));
         let server = serving(bomb).await;
         let answer = ask(&fetcher(&server.uri()), LIMITS).await;
-        let found = answer.map(|answer| answer.body.len());
+        let found = answer.map(|answer| match answer {
+            KeyAnswer::Success(body) | KeyAnswer::Error { body, .. } => body.len(),
+        });
         assert_eq!(found, expected, "{status} {length}");
     }
 }
@@ -333,9 +362,8 @@ async fn the_body_of_an_error_is_read_and_limited() {
     for (status, length) in statuses.into_iter().chain(lengths) {
         let failed = ResponseTemplate::new(status).set_body_bytes(vec![b'a'; length]);
         let server = serving(failed).await;
-        let answer = ask(&fetcher(&server.uri()), LIMITS).await.ok().unwrap();
-        assert_eq!(answer.status, status);
-        assert_eq!(answer.body.len(), length.min(MAX_ERROR));
+        let (found, body, _) = refusal(ask(&fetcher(&server.uri()), LIMITS).await);
+        assert_eq!((found, body.len()), (status, length.min(MAX_ERROR)));
         assert_eq!(received(&server).await.len(), 1, "it was repeated");
     }
 }
@@ -352,11 +380,37 @@ async fn an_error_without_an_end_keeps_its_status() {
             ..LIMITS
         };
         let address = sending(start, more).await;
-        let answer = ask(&fetcher(&address), limits).await.ok().unwrap();
-        assert_eq!(answer.status, 429);
-        assert_eq!(answer.retry_after, Some(Duration::from_secs(7)));
-        assert!(answer.body.starts_with(b"abc"));
-        assert!(answer.body.len() <= MAX_ERROR);
+        let (status, body, wait) = refusal(ask(&fetcher(&address), limits).await);
+        assert_eq!((status, wait), (429, Some(Duration::from_secs(7))));
+        assert!(body.starts_with(b"abc"));
+        assert!(body.len() <= MAX_ERROR);
+    }
+}
+
+/// Every other status leaves open whether the work was done, so it counts as paid.
+#[tokio::test]
+async fn only_the_200s_are_a_success_and_only_the_400s_and_500s_an_error() {
+    let answer = async |status: u16| {
+        // These two have no body.
+        let body = if matches!(status, 101 | 304) {
+            ""
+        } else {
+            "abc"
+        };
+        let start = format!("HTTP/1.1 {status} X\r\n\r\n{body}").leak();
+        let address = sending(start.as_bytes(), b"").await;
+        ask(&fetcher(&address), LIMITS).await
+    };
+    for status in [101, 300, 304, 305, 399, 600, 999] {
+        let expected = KeyError::Unknown(FetchError::Status(status));
+        assert_eq!(answer(status).await.err(), Some(expected), "{status}");
+    }
+    for status in [200, 299] {
+        assert_eq!(success(answer(status).await), b"abc");
+    }
+    for status in [400, 599] {
+        let expected = (status, b"abc".to_vec(), None);
+        assert_eq!(refusal(answer(status).await), expected);
     }
 }
 
@@ -427,14 +481,14 @@ async fn without_a_connection_nothing_was_sent() {
 }
 
 /// What a server asks us to wait, in seconds, rounded up.
-async fn wait(status: u16, headers: &[(&str, &str)]) -> Option<u64> {
-    let mut answer = ResponseTemplate::new(status);
+async fn wait(headers: &[(&str, &str)]) -> Option<u64> {
+    let mut answer = ResponseTemplate::new(429);
     for (name, value) in headers {
         answer = answer.append_header(*name, *value);
     }
     let server = serving(answer).await;
-    let answer = ask(&fetcher(&server.uri()), LIMITS).await.ok().unwrap();
-    let wait = answer.retry_after?;
+    let (_, _, wait) = refusal(ask(&fetcher(&server.uri()), LIMITS).await);
+    let wait = wait?;
     Some(wait.as_millis().div_ceil(1_000) as u64)
 }
 
@@ -456,7 +510,7 @@ async fn an_impossible_retry_after_is_no_harm() {
         ("soon", None),
         ("Tue, 99 Dec 2020 99:00:00 GMT", None),
     ] {
-        let found = wait(429, &[("retry-after", value)]).await;
+        let found = wait(&[("retry-after", value)]).await;
         assert_eq!(found, expected, "{value}");
     }
 }
@@ -479,7 +533,7 @@ async fn a_reset_can_be_in_seconds_and_in_milliseconds() {
         ("1m30s".to_owned(), None),
         (String::new(), None),
     ] {
-        let found = wait(429, &[("x-ratelimit-reset", &value)]).await;
+        let found = wait(&[("x-ratelimit-reset", &value)]).await;
         // The test needs some time itself.
         let is_near = match (found, about) {
             (Some(found), Some(about)) => (about.saturating_sub(60)..=about).contains(&found),
@@ -490,15 +544,14 @@ async fn a_reset_can_be_in_seconds_and_in_milliseconds() {
 }
 
 #[tokio::test]
-async fn retry_after_comes_first_and_a_success_asks_for_no_wait() {
+async fn retry_after_comes_first() {
     let reset = (Timestamp::now().as_millisecond() + 600_000).to_string();
     let reset = ("x-ratelimit-reset", &*reset);
     let both = [reset, ("retry-after", "7")];
-    assert_eq!(wait(429, &both).await, Some(7));
+    assert_eq!(wait(&both).await, Some(7));
     // One that says nothing hides nothing.
-    let found = wait(429, &[reset, ("retry-after", "soon")]).await;
+    let found = wait(&[reset, ("retry-after", "soon")]).await;
     assert!(found.is_some_and(|wait| wait > 500));
-    assert_eq!(wait(200, &both).await, None);
 }
 
 /// Fails to compile when one of these types gets a `Debug` or `Display`: then two traits fit.

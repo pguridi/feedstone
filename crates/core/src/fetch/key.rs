@@ -9,26 +9,9 @@ use tokio::time::{Instant, timeout_at};
 use url::Url;
 
 use super::address::below_with_query;
-use super::client::{
-    SystemNames, asked_wait, client_with_login, fetch_error, is_redirect, read, start_of_body,
-};
+use super::client::{SystemNames, asked_wait, client_with_login, fetch_error, read, start_of_body};
 use super::{AddressError, FetchError, Reach};
-
-// Until `core/secrets.rs` is merged. Then this becomes `pub use crate::secrets::Secret;`.
-/// A key. It has no `Debug`.
-pub struct Secret(String);
-
-impl Secret {
-    /// `None` when it is empty.
-    pub fn new(text: impl Into<String>) -> Option<Secret> {
-        let text = text.into();
-        (!text.is_empty()).then_some(Secret(text))
-    }
-
-    pub fn reveal(&self) -> &str {
-        &self.0
-    }
-}
+use crate::secrets::Secret;
 
 /// How long the connection may take. Shorter than the time for an answer, so that a server that is off
 /// is known as one that got nothing.
@@ -40,20 +23,25 @@ const MAX_ERROR: usize = 64 * 1024;
 /// What an answer may need.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// The most bytes of a success, after unpacking.
+    /// The most bytes of a success. Only unpacked bytes are limited: a body that unpacks to nothing ends
+    /// with the time.
     pub max_bytes: usize,
     /// From the start to the end of a success. The body of an error gets a tenth more.
     pub timeout: Duration,
 }
 
 /// What a server answered. It has no `Debug`, because the server can repeat what it was sent.
-pub struct KeyAnswer {
-    /// Never that of a redirect.
-    pub status: u16,
-    /// Of an error only the first 64 KB, or what came of it.
-    pub body: Vec<u8>,
-    /// How long the server asks us to wait after an error. The server chooses it, so it can be very long.
-    pub retry_after: Option<Duration>,
+pub enum KeyAnswer {
+    /// The whole body, with a status of 200 to 299.
+    Success(Vec<u8>),
+    /// With a status of 400 to 599. After 408 and those from 500 on, the work may have been done.
+    Error {
+        status: u16,
+        /// Only the first 64 KB, or what came of it.
+        body: Vec<u8>,
+        /// How long the server asks us to wait. It chooses that, so it can be very long.
+        retry_after: Option<Duration>,
+    },
 }
 
 /// Why there is no fetcher. Neither these nor their messages contain the key.
@@ -78,7 +66,8 @@ pub enum KeyError {
     /// The server only named another address, which is not asked. So it did no work.
     #[error("the server moved")]
     Moved,
-    /// It was sent, or perhaps, and no whole answer came. The work may have been done and paid.
+    /// It was sent, or perhaps, and no whole answer came, or one whose status is neither a success nor an
+    /// error. The work may have been done and paid.
     #[error("sent, and the answer is not known: {0}")]
     Unknown(FetchError),
 }
@@ -119,9 +108,6 @@ impl KeyFetcher {
 
     /// Sends the body as JSON, or asks with `GET` when there is none. The path can have a query of plain
     /// names and values.
-    ///
-    /// An answer with the status of an error is a refusal. But a few, such as 408 and 5xx, can come after
-    /// the work was done.
     pub async fn ask(
         &self,
         path: &str,
@@ -143,30 +129,29 @@ impl KeyFetcher {
             }
             Ok(Ok(response)) => response,
         };
-        let status = response.status();
-        if is_redirect(status.as_u16()) {
-            return Err(KeyError::Moved);
+        match response.status().as_u16() {
+            200..=299 => {
+                let address = self.address.clone();
+                let answer = read(address, response, limits.max_bytes, None, false);
+                let answer = timeout_at(deadline, answer).await;
+                let answer = answer.unwrap_or(Err(FetchError::Timeout));
+                let answer = answer.map_err(KeyError::Unknown)?;
+                Ok(KeyAnswer::Success(answer.body))
+            }
+            status @ 400..=599 => {
+                let retry_after = asked_wait(response.headers());
+                // Its time is its own, so that a slow body does not cost the status.
+                let time = limits.timeout / 10;
+                Ok(KeyAnswer::Error {
+                    status,
+                    body: start_of_body(&mut response, MAX_ERROR, time, None).await,
+                    retry_after,
+                })
+            }
+            301 | 302 | 307 | 308 => Err(KeyError::Moved),
+            // Also 303, which can say where the result is, so the work may have been done.
+            status => Err(KeyError::Unknown(FetchError::Status(status))),
         }
-        if !status.is_success() {
-            let retry_after = asked_wait(response.headers());
-            // Its time is its own, so that a slow body does not cost the status.
-            let time = limits.timeout / 10;
-            return Ok(KeyAnswer {
-                status: status.as_u16(),
-                body: start_of_body(&mut response, MAX_ERROR, time, None).await,
-                retry_after,
-            });
-        }
-        let address = self.address.clone();
-        let answer = read(address, response, limits.max_bytes, None, false);
-        let answer = timeout_at(deadline, answer).await;
-        let answer = answer.unwrap_or(Err(FetchError::Timeout));
-        let answer = answer.map_err(KeyError::Unknown)?;
-        Ok(KeyAnswer {
-            status: answer.status,
-            body: answer.body,
-            retry_after: None,
-        })
     }
 
     fn request(
@@ -358,8 +343,8 @@ mod tests {
                     let sent = Some(body.clone());
                     match fetcher.ask("/chat", &[], sent, limits).await {
                         // Only who asked gets it, to look for known codes.
-                        Ok(answer) => {
-                            assert_eq!(answer.body, body.as_bytes());
+                        Ok(KeyAnswer::Success(found) | KeyAnswer::Error { body: found, .. }) => {
+                            assert_eq!(found, body.as_bytes());
                             bodies += 1;
                         }
                         Err(error) => errors.push(Box::new(error)),

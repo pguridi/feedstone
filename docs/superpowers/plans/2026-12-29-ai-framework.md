@@ -185,7 +185,8 @@ Each is reviewed alone, and merged alone except 4 to 6: each of these has a pull
 
 - [x] **Task 3: The fetcher with a key.** `core/src/fetch/key.rs`; the rule for addresses moves from `server.rs` to `address.rs`. `KeyFetcher::new(address, reach, secret)` with `Reach { Public, Home, ThisComputer }`, and `ask(path, headers, body, limits)`. `ThisComputer` is loopback only, also with `https`. The body of an error is read up to 64 KB. `retry-after` and `x-ratelimit-reset` are read. The tests of `server.rs` stay unchanged. Tests: `several_requests_run_at_once`, `the_body_of_an_error_is_read_and_limited`, `http_is_refused_for_a_public_address`, `this_computer_is_only_loopback`.
   - The secret is an `Option`, because an own server can do without. The limits, bytes and time, belong to each request: a list of models can be larger than an answer. A path can have a query of plain names, for those lists.
-  - **For the ledger:** `NotSent` and `OutsideAddress` mean surely not sent. An answer with the status of an error, and `Moved`, mean sent and refused; the format decides which statuses, such as 408 and 5xx, are still unknown. `Unknown` counts as paid. A connection has 15 seconds, so that a server that is off counts as not sent.
+  - **For the ledger:** `NotSent` and `OutsideAddress` mean surely not sent. `KeyAnswer::Error`, only 4xx and 5xx, and `Moved` mean sent and refused; the format decides which statuses, such as 408 and 5xx, are still unknown. `KeyAnswer::Success` is only 2xx. `Unknown` counts as paid: no whole answer, a 303, which can name the result of finished work, and every other status. A connection has 15 seconds, so that a server that is off counts as not sent.
+  - Each question has a connection of its own, for the sync too: a kept one can have died in sleep, and the clock of the client does not notice.
 
 - [ ] **Task 4: The ledger.** `core/src/store/ai.rs` and `sql/019_ai.sql`: `ai_connection` (provider, address, way of paying, reach, state, pause, limit in tokens), `ai_choice` (job, connection, model, automatic, state), `ai_usage` (day, time, connection, job, model, feed, tokens as `input`, `cached`, `written` and `output`, cost, reserved or settled), `ai_budget` (one row: dollars, 5 at first; whether the ChatGPT plan may work in the background). `subscription.ai_allowed`, 0 at first.
   - **One row for each provider, address and way of paying.** It stays after disconnecting, as "disconnected", with its use and limit.
@@ -205,8 +206,8 @@ Each is reviewed alone, and merged alone except 4 to 6: each of these has a pull
     |---|---|---|
     | Complete, but does not fit, also `schema_enforcement_failed` | counts | Asked once more, then final |
     | Cut or refused by the AI, also `max_tokens_exceeded` | counts | Final at once: it would happen again |
-    | 5xx, 408, `failed` or `error` inside an answer, time ran out, the app ended | the reservation stays | Unknown: see below |
-    | No connection, 401, 429, no money, model gone | given back | Not counted, asked again later |
+    | 5xx, 408, `failed` or `error` inside an answer, 303, a status that is neither success nor error, a success that is too large or cut, time ran out, the app ended | the reservation stays | Unknown: see below |
+    | No connection, a redirect other than 303, 401, 429, no money, model gone | given back | Not counted, asked again later |
     | Known refusal of the account or region: 403 for a country at OpenAI, `permission_error` at Anthropic, `subscription_sharing_user_not_eligible`, `subscription_sharing_invalid_user`, `chatpass_v2_scope_not_authorized`, `chatpass_v2_invalid_authorization_context` | given back | Not counted. The connection waits for the user |
     | Any other 4xx | given back | Final, and nothing else stops |
 
