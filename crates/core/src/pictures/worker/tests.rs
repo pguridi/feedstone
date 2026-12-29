@@ -302,6 +302,7 @@ impl App {
         let pictures = Pictures {
             tools: Arc::new(tools),
             calls: Mutex::default(),
+            called: Notify::new(),
         };
         App {
             pictures,
@@ -1160,6 +1161,23 @@ async fn a_network_that_comes_back_in_the_middle_costs_no_site_its_icon() {
     );
 }
 
+/// It was asked before there was a network, and somebody else answers before it is given up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_site_that_was_asked_offline_is_not_at_fault() {
+    let app = App::patient(Duration::from_secs(1)).await;
+    let feed = app.follow("early.example");
+    let silent = Reply::body("").how(How::Announce(10));
+    app.web.put("early.example/", silent);
+    let back = async {
+        while app.web.count("early") < 1 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        app.pace.heard_from_outside();
+    };
+    tokio::join!(app.work(), back);
+    assert!(app.is_due(feed, SignedDuration::ZERO));
+}
+
 /// As when the refresh after sleep finds the network while the run from before still waits for somebody.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_after_the_network_came_back_asks_the_silent_ones_again() {
@@ -1203,11 +1221,11 @@ fn whose_fault_a_silence_is() {
         (Some(39), Some(39), Fault::Ours),
         (Some(40), Some(40), Fault::Unclear),
         (Some(99), Some(99), Fault::Unclear),
-        // Somebody answered meanwhile, or both before and afterwards.
-        (Some(100), Some(100), Fault::Host),
-        (Some(120), Some(500), Fault::Host),
-        (Some(40), Some(131), Fault::Host),
-        // Only afterwards.
+        // Somebody answered before, and again meanwhile or afterwards.
+        (Some(40), Some(100), Fault::Host),
+        (Some(99), Some(500), Fault::Host),
+        // Not before: the network may have come back in between.
+        (None, Some(120), Fault::Ours),
         (None, Some(131), Fault::Ours),
         (Some(39), Some(131), Fault::Ours),
     ] {
@@ -1215,7 +1233,7 @@ fn whose_fault_a_silence_is() {
         assert_eq!(fault, expected, "{known:?} {last_answer:?}");
     }
     // The computer slept meanwhile, or its clock was set back.
-    let known = Some(at(120));
+    let known = Some(at(99));
     let after_sleep = silent(100, 3_700, known).fault(Some(at(3_701)));
     assert_eq!(after_sleep, Fault::Ours);
     assert_eq!(silent(100, 50, known).fault(known), Fault::Ours);
@@ -1728,6 +1746,43 @@ async fn news_come_at_most_so_often_and_never_too_late() {
     // Without anything new, nobody is told.
     let quiet = app.pictures.work(|| panic!("no news"));
     assert!(quiet.await.is_ok());
+}
+
+#[tokio::test]
+async fn a_call_does_not_wait_until_news_may_be_told() {
+    let mut app = App::new().await;
+    // The test ends before that.
+    let tell = Duration::from_secs(600);
+    Arc::get_mut(&mut app.pictures.tools).unwrap().tell = tell;
+    app.pictures.calls().last_news = Some(Instant::now());
+    for n in 0..2 {
+        let host = format!("site{n}.example");
+        app.web.put(&format!("{host}/favicon.ico"), logo(n));
+    }
+    let icons = async |count: usize| {
+        let start = Instant::now();
+        loop {
+            let infos = app.store.feed_infos().unwrap();
+            if infos.iter().filter(|info| info.icon.is_some()).count() == count {
+                return;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20), "{count} icons");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    app.follow("site0.example");
+    let calls = async {
+        icons(1).await;
+        // Until the run has ended, and waits to tell of it.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        app.follow("site1.example");
+        app.work().await;
+        icons(2).await;
+    };
+    tokio::select! {
+        _ = app.pictures.work(|| ()) => panic!("there is news to tell"),
+        () = calls => {}
+    }
 }
 
 #[tokio::test]
