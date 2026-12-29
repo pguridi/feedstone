@@ -13,13 +13,15 @@ export function visibleAddress(url: string): string | null {
 
 /**
  * Where Rust serves the image at a position of an article. The hash of its own address, FNV-1a as in
- * `crates/desktop/src/images.rs`, tells it apart from one that was at this position before.
+ * `crates/desktop/src/images.rs`, tells it apart from one that was at this position before. `version` is
+ * that of the view, for a picture of an old version.
  */
-export function imageAddress(articleId: string, position: number, url: string): string {
+export function imageAddress(articleId: string, position: number, url: string, version: string | null = null): string {
   let hash = 0x811c9dc5;
   for (const byte of new TextEncoder().encode(url)) hash = Math.imul(hash ^ byte, 0x01000193);
   const digits = (hash >>> 0).toString(16).padStart(8, "0");
-  return `feedstone-image://localhost/${encodeURIComponent(articleId)}/${position}/${digits}`;
+  const text = [articleId, ...(version === null ? [] : [version])].map(encodeURIComponent).join("/");
+  return `feedstone-image://localhost/${text}/${position}/${digits}`;
 }
 
 /** Where Rust serves a file for a player. `load` is a number from `nextMediaLoad`, for this source alone. */

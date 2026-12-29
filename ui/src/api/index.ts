@@ -2,8 +2,8 @@ import { isTauri } from "@tauri-apps/api/core";
 import { sampleApi } from "./sample";
 import { tauriApi } from "./tauri";
 import type {
-  ArticleView, Catalogue, DoneAll, ErrorCode, ExportReport, FeedInfo, Home, ImportReport, Interval, ListId, ListPage, LookEntry, Page,
-  Podcast, Replaced, Replacement, SearchPage, Settings, TreeNode, Unread, UpdateInfo,
+  ArticleView, Catalogue, Comparison, DoneAll, ErrorCode, ExportReport, FeedInfo, Home, ImportReport, Interval, ListId, ListPage, LookEntry, Page,
+  Podcast, Replaced, Replacement, SearchPage, Settings, TreeNode, Unread, UpdateInfo, VersionInfo,
 } from "./types";
 
 export type * from "./types";
@@ -20,11 +20,29 @@ export interface Api {
    * user opened it. After a change it is false, and then a page that failed is not loaded again.
    */
   openArticle(id: string, asked: boolean): Promise<ArticleView>;
+  /** The history of what it shows, the newest first. Empty when there is only one text. */
+  articleVersions(id: string): Promise<VersionInfo[]>;
+  /**
+   * An earlier text, or one that waits, and marks that text as read. `not_found` for any that is not in
+   * `articleVersions` with an ID. Sources, `saved`, `done` and `url` are those of the article now. It has
+   * no sound, comment or history.
+   */
+  openVersion(id: string, version: string): Promise<ArticleView>;
+  /**
+   * What changed from one text to another. `null` is the shown one. Only the last call counts: one that
+   * still runs then rejects with `unknown`.
+   */
+  compareVersions(id: string, from: string | null, to: string | null): Promise<Comparison>;
+  /** The text that waits takes the place of the shown one. Does nothing when none waits. */
+  showNewest(id: string): Promise<void>;
   setDone(id: string, done: boolean): Promise<void>;
   setSaved(id: string, saved: boolean): Promise<void>;
   openOriginal(id: string): Promise<void>;
-  /** `link` is a position in `ArticleView.links`, and `url` the address there. Both must match. */
-  openLink(articleId: string, link: number, url: string): Promise<void>;
+  /**
+   * `link` is a position in `ArticleView.links`, and `url` the address there. Both must match. `version` is
+   * that of the view.
+   */
+  openLink(articleId: string, link: number, url: string, version?: string | null): Promise<void>;
   feeds(): Promise<FeedInfo[]>;
   addFeed(link: string): Promise<FeedInfo>;
   /** Saved articles stay. */

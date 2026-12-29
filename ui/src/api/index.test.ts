@@ -30,6 +30,10 @@ test("inside Tauri each method calls its own command, and no permission is left 
     saved: () => api.saved("c"),
     morePriority: () => api.morePriority(),
     openArticle: () => api.openArticle("1", true),
+    articleVersions: () => api.articleVersions("1"),
+    openVersion: () => api.openVersion("1", "v"),
+    compareVersions: () => api.compareVersions("1", "v", null),
+    showNewest: () => api.showNewest("1"),
     setDone: () => api.setDone("1", true),
     setSaved: () => api.setSaved("1", false),
     openOriginal: () => api.openOriginal("1"),
@@ -88,10 +92,14 @@ test("inside Tauri each method calls its own command, and no permission is left 
     ["saved", { cursor: "c" }],
     ["more_priority", {}],
     ["open_article", { id: "1", asked: true }],
+    ["article_versions", { id: "1" }],
+    ["open_version", { id: "1", version: "v" }],
+    ["compare_versions", { id: "1", from: "v", to: null }],
+    ["show_newest", { id: "1" }],
     ["set_done", { id: "1", done: true }],
     ["set_saved", { id: "1", saved: false }],
     ["open_original", { id: "1" }],
-    ["open_link", { articleId: "1", link: 2, url: "https://a.example/" }],
+    ["open_link", { articleId: "1", link: 2, url: "https://a.example/", version: null }],
     ["feeds", {}],
     ["add_feed", { link: "https://example.com" }],
     ["remove_feed", { id: "f" }],
@@ -142,6 +150,13 @@ test("inside Tauri each method calls its own command, and no permission is left 
   const used = calls.map(([command]) => `allow-${command.replaceAll("_", "-")}`);
   const events = ["core:event:allow-listen", "core:event:allow-unlisten"];
   expect([...used, ...events].sort()).toEqual([...capability.permissions].sort());
+});
+
+test("a link of an old version is opened by its version", async () => {
+  const calls: unknown[] = [];
+  insideTauri((command, args) => void calls.push([command, args]));
+  await getApi().openLink("1", 2, "https://a.example/", "v");
+  expect(calls).toEqual([["open_link", { articleId: "1", link: 2, url: "https://a.example/", version: "v" }]]);
 });
 
 test("a refused call rejects with the code from Rust", async () => {

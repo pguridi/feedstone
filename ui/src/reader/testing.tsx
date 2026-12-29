@@ -19,7 +19,8 @@ export const image = (src: string, alt = "") => block({ Image: { src, alt, capti
 export const article = (changes: Partial<ArticleView> = {}): ArticleView => ({
   id: "a1", title: "The title", opening: "", authors: [], site: "The site", url: "https://site.example/a1",
   published: null, updated: null, language: "en", tags: [], wordCount: 0, saved: false, done: false,
-  isExcerpt: false, pageError: null, missing: null, sources: [], blocks: [], comment: null, icon: null, links: [], images: [], episode: null, media: [], ...changes,
+  isExcerpt: false, pageError: null, missing: null, sources: [], blocks: [], comment: null, icon: null, links: [], images: [], episode: null, media: [],
+  version: null, history: { count: 0, updatedAt: null, compareWith: null, waiting: null }, ...changes,
 });
 
 /** Settings as in the app, loaded from the API of the test. */

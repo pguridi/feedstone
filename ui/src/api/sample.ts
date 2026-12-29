@@ -1,9 +1,11 @@
 import type {
   Api, ArticleSource, CatalogueFeed, ArticleView, Card, ErrorCode, FeedInfo, Interval, ListId, Podcast, Replacement, Settings, UpdateInfo,
 } from ".";
+import { sampleCompare } from "./sample-compare";
 import { type SampleArticle, sampleArticles, sampleFeed, sampleFeeds, walk } from "./sample-articles";
 import { followedAtFirst, sampleCatalogue, sampleLook, sampleSuggestions, sampleTopics, silentSite } from "./sample-catalogue";
 import { createSampleFolders } from "./sample-folders";
+import { type SampleText, historyOf, isCut, singleText, versionedArticles, versionsOf } from "./sample-versions";
 import { isErrorCode } from "./errors";
 import { readerLimits, speedLimits } from "./types";
 
@@ -88,7 +90,9 @@ export function createSampleApi(
   const feeds = sampleFeeds.map((feed) => ({ ...feed }));
   const removed = new Set<string>();
   const items = articles
-    .map((article) => ({ ...article, read: false, saved: false, done: false, position: 0 }))
+    .map((article) => ({
+      ...article, versions: structuredClone(article.versions ?? singleText(article)), read: false, saved: article.saved ?? false, done: false, position: 0,
+    }))
     .sort((a, b) => b.date.localeCompare(a.date));
   type Item = (typeof items)[number];
   const folders = createSampleFolders();
@@ -180,6 +184,57 @@ export function createSampleApi(
     Object.assign(found, values);
   }
 
+  function find(id: string): Item {
+    const item = items.find((entry) => entry.id === id);
+    if (!item) throw "not_found" satisfies ErrorCode;
+    return item;
+  }
+
+  /** A text of an article. `null` is the shown one, which has no ID of its own for others. */
+  function textOf({ versions: { texts, shown } }: Item, version: string | null): SampleText {
+    const text = version === shown ? undefined : texts.find(({ id }) => id === (version ?? shown));
+    if (!text) throw "not_found" satisfies ErrorCode;
+    return text;
+  }
+
+  /** The article with one of its texts, as the reader gets it. */
+  function view(item: Item, version: string | null): ArticleView {
+    const { id, authors, language, tags, saved, done } = item;
+    const { title, blocks } = textOf(item, version);
+    const { media, ...addresses } = describe({ ...item, blocks, comment: version === null ? item.comment : undefined });
+    const own = version === null ? item : undefined;
+    return structuredClone({
+      id, title, authors, language, tags, blocks, saved, done,
+      opening: "",
+      site: feedOf(item).title,
+      url: `${feedOf(item).site}${id}`,
+      published: item.date,
+      updated: own?.updated ?? null,
+      isExcerpt: own?.isExcerpt ?? false,
+      pageError: own?.without?.pageError ?? null,
+      missing: own?.without?.missing ?? null,
+      sources: sourcesOf(item),
+      comment: own?.comment ?? null,
+      icon: feedOf(item).icon,
+      episode: own?.episode ? { hash: sampleHash(0), seconds: own.episode.seconds, position: item.position } : null,
+      ...addresses,
+      // An old version has no sound.
+      media: own ? media : [],
+      version,
+      history: own ? historyOf(item.versions, item.saved) : { count: 0, updatedAt: null, compareWith: null, waiting: null },
+    });
+  }
+
+  function showNewest(item: Item) {
+    const waiting = historyOf(item.versions).waiting;
+    if (!waiting) return;
+    const newest = textOf(item, waiting.id);
+    newest.isSaved ||= item.saved;
+    item.versions.shown = newest.id;
+    Object.assign(item, { title: newest.title, blocks: newest.blocks });
+    announce();
+  }
+
   async function changeFeed(id: string, values: Partial<FeedInfo>) {
     if (removed.has(id)) return fail("not_found");
     await change(feeds, id, values);
@@ -255,33 +310,35 @@ export function createSampleApi(
       return home(null);
     },
     openArticle: async (id): Promise<ArticleView> => {
-      const item = items.find((entry) => entry.id === id);
-      if (!item) return fail("not_found");
+      const item = find(id);
       item.read = true;
-      const { title, authors, language, tags, blocks, saved, done } = item;
-      return {
-        id, title, authors, language, tags, blocks, saved, done,
-        opening: "",
-        site: feedOf(item).title,
-        url: `${feedOf(item).site}${id}`,
-        published: item.date,
-        updated: item.updated ?? null,
-        isExcerpt: item.isExcerpt ?? false,
-        pageError: item.without?.pageError ?? null,
-        missing: item.without?.missing ?? null,
-        sources: sourcesOf(item),
-        comment: item.comment ?? null,
-        icon: feedOf(item).icon,
-        episode: item.episode ? { hash: sampleHash(0), seconds: item.episode.seconds, position: item.position } : null,
-        ...describe(item),
-      };
+      textOf(item, null).isRead = true;
+      return view(item, null);
     },
+    articleVersions: async (id) => versionsOf(find(id).versions),
+    openVersion: async (id, version) => {
+      const item = find(id);
+      textOf(item, version).isRead = true;
+      return view(item, version);
+    },
+    compareVersions: async (id, from, to) => {
+      const item = find(id);
+      return sampleCompare(textOf(item, from), textOf(item, to));
+    },
+    showNewest: async (id) => showNewest(find(id)),
     setDone: (id, done) => change(items, id, { done }),
-    setSaved: (id, saved) => change(items, id, { saved }),
+    setSaved: async (id, saved) => {
+      const item = find(id);
+      item.saved = saved;
+      const shown = textOf(item, null);
+      const waiting = historyOf(item.versions).waiting;
+      if (saved) shown.isSaved = true;
+      // Nothing holds back the newer one any more, unless it was cut.
+      else if (waiting && !isCut(shown, textOf(item, waiting.id))) showNewest(item);
+    },
     openOriginal: (id) => change(items, id, {}),
-    openLink: async (articleId, link, url) => {
-      const item = items.find((entry) => entry.id === articleId);
-      if (!item || describe(item).links[link] !== url) return fail("not_found");
+    openLink: async (articleId, link, url, version = null) => {
+      if (view(find(articleId), version).links[link] !== url) return fail("not_found");
     },
     feeds: async () => present().map(info),
     addFeed: async (link) => {
@@ -484,4 +541,4 @@ export function createSampleApi(
   };
 }
 
-export const sampleApi = createSampleApi();
+export const sampleApi = createSampleApi([...sampleArticles, ...versionedArticles]);

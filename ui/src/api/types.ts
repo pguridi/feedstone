@@ -98,7 +98,68 @@ episode: Episode | null,
  * The hashes of the addresses of the blocks `Audio` and `Video` with a file, in their order and
  * also inside other blocks, those of the comment last. The UI plays one by its position here.
  */
-media: Array<string>, };
+media: Array<string>, 
+/**
+ * Which earlier or waiting version this is, for `openLink` and the address of a picture. `null` for
+ * what the article shows.
+ */
+version: string | null, history: ArticleHistory, };
+
+export type ArticleHistory = { 
+/**
+ * How many there are, with the shown one. 0 when that is the only one, and in an old version.
+ */
+count: number, 
+/**
+ * When the shown text took the place of an earlier one.
+ */
+updatedAt: string | null, 
+/**
+ * The version that "See what changed" compares with the shown text: the one that waits, or else an
+ * earlier one.
+ */
+compareWith: string | null, waiting: Waiting | null, };
+
+export type Waiting = { 
+/**
+ * That of the version.
+ */
+id: string, seenAt: string, why: "saved" | "short", };
+
+export type VersionInfo = { 
+/**
+ * `null` for the one that is shown.
+ */
+id: string | null, 
+/**
+ * When it came, or came back.
+ */
+seenAt: string, source: "feed" | "page", isNewest: boolean, 
+/**
+ * The first of its source that is kept.
+ */
+isFirst: boolean, isRead: boolean, isSaved: boolean, };
+
+export type Comparison = { "type": "lines", lines: Array<Line>, 
+/**
+ * Whether any piece was removed or added. Otherwise at most lines were split or joined, or
+ * have an `OtherChange`.
+ */
+hasChangedWords: boolean, } | { "type": "too_different" };
+
+export type Line = { kind: LineKind, pieces: Array<Piece>, 
+/**
+ * What else changed in the line.
+ */
+other: OtherChange | null, };
+
+export type LineKind = "title" | { "heading": number } | "paragraph" | "item" | "quote" | "code" | "cell" | "caption";
+
+export type OtherChange = "indent" | "script" | "link_site";
+
+export type Piece = { how: How, text: string, };
+
+export type How = "same" | "removed" | "added";
 
 export type Comment = { 
 /**

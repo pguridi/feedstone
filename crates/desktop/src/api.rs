@@ -133,6 +133,73 @@ pub struct ArticleView {
     /// The hashes of the addresses of the blocks `Audio` and `Video` with a file, in their order and
     /// also inside other blocks, those of the comment last. The UI plays one by its position here.
     pub media: Vec<String>,
+    /// Which earlier or waiting version this is, for `openLink` and the address of a picture. `null` for
+    /// what the article shows.
+    pub version: Option<String>,
+    pub history: ArticleHistory,
+}
+
+/// What the reader tells about the versions of an article.
+#[derive(Debug, Default, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ArticleHistory {
+    /// How many there are, with the shown one. 0 when that is the only one, and in an old version.
+    pub count: u32,
+    /// When the shown text took the place of an earlier one.
+    pub updated_at: Option<String>,
+    /// The version that "See what changed" compares with the shown text: the one that waits, or else an
+    /// earlier one.
+    pub compare_with: Option<String>,
+    pub waiting: Option<Waiting>,
+}
+
+/// A newer text that did not take the place of the shown one.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub struct Waiting {
+    /// That of the version.
+    pub id: String,
+    pub seen_at: String,
+    #[cfg_attr(test, ts(inline))]
+    pub why: Why,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum Why {
+    /// The user saved the shown one.
+    Saved,
+    /// It has less than half of the text.
+    Short,
+}
+
+/// One text in the history of an article.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub struct VersionInfo {
+    /// `null` for the one that is shown.
+    pub id: Option<String>,
+    /// When it came, or came back.
+    pub seen_at: String,
+    #[cfg_attr(test, ts(inline))]
+    pub source: TextSource,
+    pub is_newest: bool,
+    /// The first of its source that is kept.
+    pub is_first: bool,
+    pub is_read: bool,
+    pub is_saved: bool,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum TextSource {
+    Feed,
+    Page,
 }
 
 /// The blocks without the addresses of sounds, which can be that of the episode. The UI plays them by
@@ -594,6 +661,7 @@ mod tests {
 
     use feedstone_core::{
         blocks::{BlockKind, Cell, Inline, VideoRef},
+        changes::{Comparison, How, Line, LineKind, OtherChange, Piece},
         settings::{SIZE, SPACING, SPEED, Settings, WIDTH},
         sources::SourceError,
     };
@@ -611,6 +679,15 @@ mod tests {
             Card::decl(&config),
             Reason::decl(&config),
             ArticleView::decl(&config),
+            ArticleHistory::decl(&config),
+            Waiting::decl(&config),
+            VersionInfo::decl(&config),
+            Comparison::decl(&config),
+            Line::decl(&config),
+            LineKind::decl(&config),
+            OtherChange::decl(&config),
+            Piece::decl(&config),
+            How::decl(&config),
             Comment::decl(&config),
             Episode::decl(&config),
             Missing::decl(&config),

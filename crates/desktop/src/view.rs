@@ -10,15 +10,16 @@ use feedstone_core::{
     home,
     pictures::file_name,
     pipeline::{is_paused, may_ask_site},
-    store::{self, Article, ArticleSummary, FetchState},
+    store::{self, Article, ArticleSummary, ContentSource, FetchState},
 };
 use jiff::{Timestamp, tz::TimeZone};
 use url::Url;
 use uuid::Uuid;
 
 use crate::api::{
-    ArticleSource, ArticleView, Card, Comment, Episode, ErrorCode, FeedInfo, Home, Instead,
-    ListPage, Missing, Page, PageError, Reason, Replacement, Stopped, TreeNode, Unread,
+    ArticleHistory, ArticleSource, ArticleView, Card, Comment, Episode, ErrorCode, FeedInfo, Home,
+    Instead, ListPage, Missing, Page, PageError, Reason, Replacement, Stopped, TextSource,
+    TreeNode, Unread, VersionInfo, Waiting, Why,
 };
 use crate::images::hash_of;
 
@@ -182,6 +183,43 @@ impl ArticleView {
             images,
             episode,
             media,
+            version: None,
+            history: article.history.into(),
+        }
+    }
+}
+
+impl From<store::History> for ArticleHistory {
+    fn from(history: store::History) -> Self {
+        ArticleHistory {
+            count: u32::try_from(history.count).unwrap_or(u32::MAX),
+            updated_at: history.updated_at.map(|at| at.to_string()),
+            compare_with: history.compare_with.map(|id| id.to_string()),
+            waiting: history.waiting.map(|waiting| Waiting {
+                id: waiting.id.to_string(),
+                seen_at: waiting.seen_at.to_string(),
+                why: match waiting.why {
+                    store::Why::Saved => Why::Saved,
+                    store::Why::Short => Why::Short,
+                },
+            }),
+        }
+    }
+}
+
+impl From<store::VersionInfo> for VersionInfo {
+    fn from(info: store::VersionInfo) -> Self {
+        VersionInfo {
+            id: info.id.map(|id| id.to_string()),
+            seen_at: info.seen_at.to_string(),
+            source: match info.source {
+                ContentSource::Feed => TextSource::Feed,
+                ContentSource::Page => TextSource::Page,
+            },
+            is_newest: info.is_newest,
+            is_first: info.is_first,
+            is_read: info.is_read,
+            is_saved: info.is_saved,
         }
     }
 }
@@ -368,7 +406,7 @@ mod tests {
     use feedstone_core::extract::tags::clean_tags;
     use feedstone_core::settings::Interval;
     use feedstone_core::sources::Audio;
-    use feedstone_core::store::{ContentSource, Feed, FeedError, FeedVersion, History};
+    use feedstone_core::store::{Feed, FeedError, FeedVersion, History};
     use jiff::SignedDuration;
 
     use super::*;
