@@ -1,27 +1,23 @@
 import { cn } from "cn";
 import { ArrowLeftIcon } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ComponentProps, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { ArticleView, ErrorCode } from "@/api";
 import { useApi } from "@/api/context";
 import { Button } from "@/components/ui/button";
+import type { ReaderSlot } from "@/layouts/types";
 import { useSettings } from "@/settings/context";
 import { surfaceStyle } from "./appearance";
 import { Article } from "./Article";
 import type { ArticleActions, ShowIn } from "./blocks/context";
 import { Boundary } from "./Boundary";
 import { keepReading } from "./keepReading";
+import { Comparison } from "./Comparison";
 import { ReadingSettings } from "./ReadingSettings";
 import { reasonKey } from "./reasons";
-
-type Props = {
-  articleId: string;
-  /** Buttons for the toolbar, between Back and the reading settings. */
-  actions?: ReactNode;
-  /** Shows Back. Left out where the list stays visible. */
-  onBack?: () => void;
-};
+import { useVersions } from "./useVersions";
+import { VersionBar } from "./Versions";
 
 type Result = { id: string; article?: ArticleView; error?: ErrorCode };
 
@@ -35,7 +31,7 @@ function isSame(a: Result, b: Result) {
 }
 
 /** One article with its toolbar. It fills its parent and scrolls by itself. */
-export function Reader({ articleId, actions, onBack }: Props) {
+export function Reader({ articleId, actions, onBack, onOtherText }: ComponentProps<ReaderSlot>) {
   const { t } = useTranslation();
   const api = useApi();
   const { reading, readingFailed, change } = useSettings();
@@ -43,6 +39,8 @@ export function Reader({ articleId, actions, onBack }: Props) {
   /** The same as `latest`, to compare an answer with before anything is touched. */
   const answered = useRef<Result>(undefined);
   const [attempt, setAttempt] = useState(0);
+  /** Asks for the article again, as after a change. */
+  const renew = useRef(() => {});
   /** The link with the focus, and the one that shows its address in the corner. */
   const pointed = useRef<{ focus?: ShowIn | null; shown?: ShowIn | null }>({});
   const corner = useRef<HTMLDivElement>(null);
@@ -81,6 +79,7 @@ export function Reader({ articleId, actions, onBack }: Props) {
       }
       loading = false;
     };
+    renew.current = () => void load(false);
     void load(true);
     // As when the full page arrives after its excerpt.
     const stops = [api.onArticlesChanged, api.onPicturesChanged].map((listen) => listen(() => void load(false)));
@@ -97,6 +96,19 @@ export function Reader({ articleId, actions, onBack }: Props) {
   const error = result?.error;
   const openFailed = failedIn === articleId;
   const shownId = article && articleId;
+  const { view, failed: versionFailed, actions: versions } = useVersions(articleId, result?.article, surface, edge, () => renew.current(), onOtherText);
+  const viewId = `${titleId}-view`;
+  const versionId = `${titleId}-version`;
+
+  // A focused link stays clear of the toolbar, which has more rows in a narrow window and with a version open.
+  useLayoutEffect(() => {
+    const [scroller, bar] = [surface.current!, toolbar.current!];
+    const observer = new ResizeObserver(() => {
+      scroller.style.scrollPaddingTop = `${bar.offsetHeight + 8}px`;
+    });
+    observer.observe(bar);
+    return () => observer.disconnect();
+  }, []);
 
   // Before it is painted, or a scroll made right after could be undone.
   useLayoutEffect(() => {
@@ -127,7 +139,7 @@ export function Reader({ articleId, actions, onBack }: Props) {
       opening.catch(() => setFailedIn(articleId));
     };
     return {
-      openLink: (link, url) => report(api.openLink(articleId, link, url)),
+      openLink: (link, url, version) => report(api.openLink(articleId, link, url, version)),
       openOriginal: () => report(api.openOriginal(articleId)),
       openDiscussion: (source, url) => report(api.openDiscussion(articleId, source, url)),
       point: (by, show, still) => {
@@ -149,8 +161,9 @@ export function Reader({ articleId, actions, onBack }: Props) {
         flushSync(resize);
         scroller.scrollTop = place + box.getBoundingClientRect().height - before.height;
       },
+      versions,
     };
-  }, [api, articleId, edge]);
+  }, [api, articleId, edge, versions]);
 
   const retry = () => {
     answered.current = undefined;
@@ -162,37 +175,51 @@ export function Reader({ articleId, actions, onBack }: Props) {
     <section
       ref={surface}
       tabIndex={0}
-      aria-labelledby={article && titleId}
+      aria-labelledby={article && (!view ? titleId : view.kind === "old" ? `${viewId} ${versionId}` : viewId)}
       style={reading && surfaceStyle(reading)}
       // With `dark`, its shared components use their dark variants too. The scroll padding keeps a
-      // focused link clear of the toolbar and of its address. `keepPlace` replaces overflow-anchor,
-      // which WebKit may lack.
-      className={cn(reading?.background === "night" && "dark", "group/reader relative flex h-full min-w-0 flex-col scroll-pt-14 scroll-pb-12 overflow-y-auto bg-background [overflow-anchor:none] text-foreground outline-none")}
+      // focused link clear of its address, as the one above does of the toolbar. `keepPlace` replaces
+      // overflow-anchor, which WebKit may lack.
+      className={cn(reading?.background === "night" && "dark", "group/reader relative flex h-full min-w-0 flex-col scroll-pb-12 overflow-y-auto bg-background [overflow-anchor:none] text-foreground outline-none")}
     >
       {/* Its line shows that the article has the focus: a frame around everything would be loud. */}
-      <div ref={toolbar} className="sticky top-0 z-10 flex shrink-0 items-center gap-1 border-b border-transparent bg-background px-3 py-2 group-focus-visible/reader:border-ring/60">
+      <div ref={toolbar} className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center gap-1 border-b border-transparent bg-background px-3 py-2 group-focus-visible/reader:border-ring/60">
         {onBack && (
           <Button variant="ghost" size="sm" onClick={onBack}>
             <ArrowLeftIcon aria-hidden className="rtl:rotate-180" />
             {t("reader.back")}
           </Button>
         )}
-        <div className="ms-auto flex items-center gap-1">
-          {actions}
+        <div className="ms-auto flex flex-wrap items-center justify-end gap-1">
+          {!view && actions}
           {reading && <ReadingSettings reading={reading} onChange={(reader) => change({ reader })} failed={readingFailed} />}
         </div>
+        {view && <VersionBar view={view} waits={!!result?.article?.history.waiting} titleId={viewId} onCompare={versions.compare} onStep={versions.step} onClose={versions.close} />}
       </div>
       {article && (
         <>
-          <Boundary
-            content={article}
-            fallback={<Failure code="storage" onRetry={retry} onOpenOriginal={article.url ? articleActions.openOriginal : undefined} />}
-          >
-            <Article article={article} titleId={titleId} reading={reading} actions={articleActions} />
-          </Boundary>
+          {/* It stays below a version, with all that was opened and loaded in it. */}
+          <div hidden={view !== null} className="contents">
+            <Boundary
+              content={article}
+              fallback={<Failure code="storage" onRetry={retry} onOpenOriginal={article.url ? articleActions.openOriginal : undefined} />}
+            >
+              <Article article={article} titleId={titleId} reading={reading} actions={articleActions} />
+            </Boundary>
+          </div>
+          {view && (
+            <Boundary content={view.article} fallback={<p role="alert" className="m-auto p-8">{t("versions.failed")}</p>}>
+              {view.kind === "old" ? (
+                <Article key={view.article.version} article={view.article} titleId={versionId} reading={reading} actions={articleActions} />
+              ) : (
+                <Comparison view={view} reading={reading} actions={articleActions} />
+              )}
+            </Boundary>
+          )}
           <div className="pointer-events-none sticky bottom-0 z-10 h-0">
             <div ref={corner} className="absolute start-2 bottom-2 flex max-w-[90%] flex-col items-start gap-1 text-xs *:rounded-md *:border *:bg-background *:px-2 *:py-1 *:shadow-sm">
               {openFailed && <p role="alert" className="order-first">{t("reader.openFailed")}</p>}
+              {versionFailed && <p role="alert" className="order-first">{t("versions.failed")}</p>}
             </div>
           </div>
         </>

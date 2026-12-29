@@ -163,7 +163,7 @@ Found while building Task 3:
 - **A third and a tenth are counted in characters,** or "the" would say as much as "harbour". The tenth is of the shorter text, so a text that was cut or continued is still compared.
 - **About 2.5 MB of changed text** is the most that is compared by words. Above that its lines are whole. To read both texts costs no steps.
 - **What nobody sees but `is_new_version` counts is written as text,** such as `ad<U+200B>min`: control characters, and in code every invisible sign. Otherwise the reader would say "Text updated" and show no change. Each becomes eight characters, so a text with more than 10,000 of them is `TooDifferent`.
-- **A line whose words are the same can still mislead.** It says when its link leads to another site or mail address, when something became superscript or subscript or no longer is, and when a row of code begins further left or right. Such a change alone makes no new version. In a line whose words changed too, only the link is said, or any small change of words could hide it. All words of the old link or of the new one have to be among those that stayed. If words of both changed, it can be another link, and one sees that.
+- **A line whose words are the same can still mislead.** It says when its link leads to another site or mail address, when something became superscript or subscript or no longer is, and when a row of code begins further left or right. Such a change alone makes no new version. In a line whose words changed too, only the link is said, or any small change of words could hide it. All words of the old link or of the new one have to be among those that stayed. That is looked up before nearby changes are joined to a phrase, because a short link between two changes, such as "here", is then shown as removed and added. What stays untold: a link whose own words changed ("the site of the bank" to "the page of the bank"), because it can be another link, and a link in a line that has too little in common and is shown as a whole other line.
 - Pictures, the inside spaces of code, a link that was only added or removed, and another page of the same site are not told. So another owner on a shared host such as github.com is not told either.
 
 ## In the reader
@@ -210,8 +210,8 @@ Variant A. Nothing is there for an article with one version.
 | `versions.added` | Added | Agregado | Adicionado |
 | `versions.end` | end | fin | fim |
 | `versions.change` | Change {{at}} of {{count}} | Cambio {{at}} de {{count}} | Mudança {{at}} de {{count}} |
-| `versions.next` | Next change | Cambio siguiente | Próxima mudança |
-| `versions.previous` | Previous change | Cambio anterior | Mudança anterior |
+| `commands.names.next_change` | Next change | Cambio siguiente | Próxima mudança |
+| `commands.names.previous_change` | Previous change | Cambio anterior | Mudança anterior |
 | `versions.same_one` / `_other` | {{count, number}} paragraph / paragraphs without changes | párrafo / párrafos sin cambios | parágrafo / parágrafos sem mudanças |
 | `versions.close` | Close comparison | Cerrar la comparación | Fechar a comparação |
 | `versions.newer_than_saved` | There is a newer version, from {{date}}. You see the one you saved. | Hay una versión más nueva, del {{date}}. Ves la que guardaste. | Há uma versão mais nova, de {{date}}. Você vê a que salvou. |
@@ -314,17 +314,17 @@ pub enum How { Same, Removed, Added }
 // store/versions.rs
 pub struct VersionInfo {
     pub id: Option<Uuid>,           // None: the one that is shown
-    pub seen_at: DateTime<Utc>,
+    pub seen_at: Timestamp,
     pub source: ContentSource,
     pub is_newest: bool, pub is_first: bool, pub is_read: bool, pub is_saved: bool,
 }
 pub struct History {                // in Article
     pub count: usize,
-    pub updated_at: Option<DateTime<Utc>>,
+    pub updated_at: Option<Timestamp>,
     pub compare_with: Option<Uuid>, // what "See what changed" takes
     pub waiting: Option<Waiting>,
 }
-pub struct Waiting { pub id: Uuid, pub seen_at: DateTime<Utc>, pub why: Why }
+pub struct Waiting { pub id: Uuid, pub seen_at: Timestamp, pub why: Why }
 pub enum Why { Saved, Short }
 
 impl Store {
@@ -336,7 +336,7 @@ impl Store {
 
 ```ts
 articleVersions(article: string): VersionInfo[]
-openVersion(article: string, version: string): Article
+openVersion(article: string, version: string): ArticleView
 compareVersions(article: string, from: string | null, to: string | null): Comparison // null: the shown one
 showNewest(article: string): void
 // openLink and the address of a picture get an optional version.
@@ -414,28 +414,69 @@ All of today's rules for what is shown stay. Texts that they refuse today are ke
 
 Waits for the answers to questions 1 and 2.
 
-- [ ] Before changing anything, run all tests with "saved" in their name in `tests/merge.rs`, and list in the pull request which of them the answers change.
-- [ ] Failing tests: `a_saved_text_never_changes`, `a_newer_text_waits_beside_a_saved_one`, `an_excerpt_that_was_saved_becomes_whole`, `a_text_of_less_than_half_waits`, `show_newest_swaps_both`, `a_story_no_longer_saved_shows_its_newest_text`, `a_short_text_waits_also_after_saving_ends`, `the_changed_page_of_a_saved_article_is_loaded_and_waits`, `the_search_finds_the_shown_text`, `the_pictures_of_a_saved_text_stay`.
-- [ ] Failing tests for one site: `another_site_is_never_in_the_history`, for a merge, a split, a new link, a redirect to another host, and two blogs on a known shared host.
-- [ ] One function `place(shown, incoming, is_saved) -> Takes | Waits | Drops` with the table of "Takes the place, or waits".
-- [ ] Remove what "Goes" lists, one commit each, with the tests green after each. If one of them turns out to be needed, it stays, and this plan says why.
-- [ ] `History` in `Article`, in the same read as today, with one query on an index.
-- [ ] `simplify`, tests, commit: `feat: a newer text waits beside a saved one`
+- [x] Before changing anything, run all tests with "saved" in their name in `tests/merge.rs`, and list in the pull request which of them the answers change.
+- [x] Failing tests: `a_saved_text_never_changes`, `a_newer_text_waits_beside_a_saved_one`, `an_excerpt_that_was_saved_becomes_whole`, `a_text_of_less_than_half_waits`, `show_newest_swaps_both`, `a_story_no_longer_saved_shows_its_newest_text`, `a_short_text_waits_also_after_saving_ends`, `the_changed_page_of_a_saved_article_is_loaded_and_waits`, `the_search_finds_the_shown_text`, `the_pictures_of_a_saved_text_stay`.
+- [x] Failing tests for one site: `another_site_is_never_in_the_history`, for a merge, a split, a new link, a redirect to another host, and two blogs on a known shared host.
+- [x] One function `place(shown, incoming, is_saved) -> Takes | Waits | Drops` with the table of "Takes the place, or waits".
+- [x] Remove what "Goes" lists. It went in one commit and not in one each: `place` takes the place of all of them, and none could go before it. If one of them turns out to be needed, it stays, and this plan says why.
+- [x] `History` in `Article`, in the same read as today, with one query on an index.
+- [x] `simplify`, tests, commit: `feat: a newer text waits beside a saved one`
+
+What was found while building it:
+
+- **All that "Goes" lists is gone.** The columns `is_covered` and `text_of` are still read, because older versions of the app wrote them. Nothing writes them any more.
+- **The two texts of a saved article stay as they were, so only `item` knows the newest entry.** `Article::feed_version` is that of the newest entry, and `page_outdated` compares the page with it. So a changed page is loaded once and waits. The page of another link is not asked for, except on the site of the feed: it is another page, and no newer text.
+- `place` also needs to know whether both texts are of one story, one host and one owner (`Standing`). Otherwise the length says nothing.
+- A short text keeps its own title and waits. The shown one keeps its title and tags too. Before, the two were mixed.
+- When the site gives the shown text again, nothing waits any more, though the others came later. The time of the shown text is then that moment (`came_back`).
+- When a saved story shows another article, because only an excerpt or the words of another site were saved, that text is marked as saved too.
+- After "saved" is taken away, `catch_up` goes through the texts that waited, in their order, with the rules for an article that is not saved.
+- The picture in the list goes with a text that is replaced by `show_newest` or `catch_up`, unless both name the same pictures.
+- A text that was shown again keeps its row in `article_version`, and the history leaves it out by its hash.
+- **Cost**, with 100,000 articles: a list, and a refresh in which nothing changed, take as long as before. An entry that changed takes about 0.02 ms more, of 0.7 ms. Opening an article with 20 versions takes 0.1 ms more.
+
+After the review of Task 4:
+
+- **An address can be sold more than once.** `feed.new_owner_at` has only the last time, so the texts of the first buyer looked like those of the family after the second one. Migration 015 keeps each time in `feed_owner`, and `had_one_owner` asks it. In a library from before, only the last time is known (`may_hide_others`), so no two texts from before it count as of one owner. `new_owner_at` stays, for the view `entry_icon`.
+- **The first page is checked as well** (`is_misplaced`). Before, any host could give it. `save_page` tells whether it took the page, and `load_full` answers `OtherPage` if not, or the app would load it again and again.
+- **A page that is hidden when the story is saved can come to the front later**, when another feed leaves the story. A misplaced one is put away as a version when the story is saved. The random histories found this.
+- `compare_with` is the text that the user read or saved last.
+
+For Tasks 5 and 6:
+
+- The contracts are as above, with `Timestamp` for the times. `Article` also has `text_source`, which says whether the shown text is that of the feed or of the page: `content_source` does not. `History` is empty (`count` 0) when there is only one text.
+- `version` gives an `Article` with the text, title, authors, date, tags and link of that version, and `saved`, `done` and the feeds of now. It has no sound, no comment and no history. It is `NotFound` for a damaged one, for one of another article, site or owner, and for the shown one, whose `id` in the list is `None`.
+- `show_newest` does nothing when nothing waits, so a second click is harmless.
+- `version` does not mark anything as read. **Task 5 needs a function in `store` for that**: `article_version_state` has the column.
+- `is_newest` is the text that waits, or else the shown one. The page has the last word when it is shown, so a newer text of the feed is told only until that page was loaded again.
+- `updated_at` is only about texts of the same source as the shown one, and is `None` for a saved text beside which newer ones wait, when it is the first.
+- Known limit: when a whole text of the feed and its page are both stored, the history has the versions of both, but the text of the other source that is stored now is not in the list.
 
 ### Task 5: Commands
 
-**Files:** `crates/desktop/src/{backend,commands}.rs`, the generated types.
+**Files:** `crates/desktop/src/{backend,commands,images,versions,view}.rs`, `store/versions.rs`, the generated types, `ui/src/api`.
 
-- [ ] Failing tests: `a_version_of_another_article_is_not_found`, `a_version_of_another_site_is_not_found`, `links_of_an_old_version_open`, `pictures_of_an_old_version_load_only_when_it_is_open`, `a_link_that_is_in_no_version_is_refused`, `comparing_does_not_hold_the_store`.
-- [ ] The list and `History` read the rows without `content`. `Store::kept_versions` unpacks every text at once, up to 200 MB each, so it is only for tests.
-- [ ] The four commands. `compareVersions` reads under the lock and compares on a blocking thread. A second call stops waiting for the first one.
-- [ ] The types of `changes.rs` have no `Serialize` and no `ts` yet.
-- [ ] `openVersion` marks the version as read. It does not mark the article.
-- [ ] `UPDATE_TYPES=1`, `simplify`, tests, commit: `feat: commands for the versions of an article`
+- [x] Failing tests: `a_version_of_another_article_is_not_found`, `a_version_of_another_site_is_not_found`, `links_of_an_old_version_open`, `pictures_of_an_old_version_load_only_when_it_is_open`, `a_link_that_is_in_no_version_is_refused`, `comparing_does_not_hold_the_store`.
+- [x] The list and `History` read the rows without `content`. `Store::kept_versions` unpacks every text at once, up to 200 MB each, so it is only for tests.
+- [x] The four commands. `compareVersions` reads under the lock and compares on a blocking thread. A second call stops waiting for the first one.
+- [x] The types of `changes.rs` have `Serialize` and `ts`.
+- [x] `openVersion` marks the version as read. It does not mark the article.
+- [x] `UPDATE_TYPES=1`, `simplify`, tests, commit: `feat: commands for the versions of an article`
+
+What was found while building it, also for Task 6:
+
+- `ArticleView` has `history`, and `version`: the ID of an old version, or `null` for what the article shows. Pass it to `openLink` and `imageAddress`, or a link is refused and a picture stays empty.
+- **`url` of an old version is that of the article now,** and so is what "Open original" opens. Some feeds give the address of the episode as that of the page, with a token. Once it changed, nobody can tell that the old link was one.
+- An old version has no sound: `episode` is `null` and `media` is empty, also when its text has blocks with sound.
+- **Two texts are compared as their sources gave them** (`Store::texts_to_compare`). The reader can show a page under the title of its feed, and an earlier text of that page then seemed to have another title.
+- One comparison runs at a time, and only the last call waits. An earlier one answers `unknown` at once, so the reader must not show that as an error. One that runs goes on to its end, because nothing can stop it, and the next one begins then.
+- To open a version makes it the last one that was read, so "See what changed" compares with it from then on.
+- Nothing asks for a picture of an old version but the reader that shows it. It is then kept like any other: 30 days, or as long as the article is saved.
+- `versionedArticles` in `ui/src/api/sample-versions.ts` has an article for each case. They are in the browser, but not in `createSampleApi()` without arguments, because one of them is saved.
 
 ### Task 6: The reader
 
-**Files:** create `ui/src/reader/{Versions,Comparison}.tsx` with tests; change `Reader.tsx`, `Article.tsx`, the three translation files, the colours of the themes.
+**Files:** create `ui/src/reader/{Versions,Comparison}.tsx`, `useVersions.ts`, `changes.ts` and `looks.ts` with tests; change `Reader.tsx`, `Article.tsx`, the three translation files, the colours of the themes.
 
 Follow the mockup, variant A.
 
@@ -447,13 +488,29 @@ What the comparison gives:
 - `TooDifferent` also comes for more than 20,000 lines, which can have much in common. Its text should be true for both.
 - A line break inside a paragraph is a space. Each row of code is a line, with four spaces for a tab.
 
-- [ ] Failing tests: `nothing for one version`, `the line, the menu and its notes`, `an old version has a bar and no Save`, `a waiting version has a line with its reason`, `Show the newest`, `next and previous move the focus and stop at the ends`, `unchanged paragraphs fold and unfold`, `Escape closes one thing at a time`, `too little in common`, `the same words`, `what else changed in a line`, `the place in the text is kept`.
-- [ ] For screen readers: the names of the groups, the hidden words, and that `<del>` and `<ins>` have text on both sides.
-- [ ] `a text with tags in a comparison is shown as text`.
-- [ ] An article that changes while a comparison is open does not move it. The line appears after closing.
-- [ ] Contrast of at least 4.5 to 1 for removed, added and quiet text in each theme, as a test on the colours.
-- [ ] Look at 640 by 480 in Spanish, and with the largest letters.
-- [ ] `simplify`, tests, commit: `feat: see what changed in an article`
+- [x] Failing tests: `nothing for one version`, `the line, the menu and its notes`, `an old version has a bar and no Save`, `a waiting version has a line with its reason`, `Show the newest`, `next and previous move the focus and stop at the ends`, `unchanged paragraphs fold and unfold`, `Escape closes one thing at a time`, `too little in common`, `the same words`, `what else changed in a line`, `the place in the text is kept`.
+- [x] For screen readers: the names of the groups, the hidden words, and that `<del>` and `<ins>` have text on both sides.
+- [x] `a text with tags in a comparison is shown as text`.
+- [x] An article that changes while a comparison is open does not move it. The line appears after closing.
+- [x] Contrast of at least 4.5 to 1 for removed, added and quiet text in each theme, as a test on the colours.
+- [x] Look at 640 by 480 in Spanish, and with the largest letters.
+- [x] `simplify`, tests, commit: `feat: see what changed in an article`
+
+What differs from the mockup and the texts above, and what was found:
+
+- While a newer version waits, "2 versions" stands in its line too. Otherwise nobody could read the one that waits, or an earlier one.
+- The menu has no "See what changed", because it stands right beside it. "You read this one" is not said of the shown version.
+- New texts: `at`, `same_words`, `link_site`, `script`, `indent` and `failed`. `too_different` is also true for a text that is too long.
+- Rows of code that changed one after the other are one change.
+- **After an old version was opened, the reader asks for the article again.** Rust announces nothing then, and "See what changed" would go on comparing with the version from before.
+- **A saved text of a page is never called "the text from the feed"** when its page fails later: Rust answers `Missing::Update` for it.
+
+After the review of Tasks 5 and 6:
+
+- **Nothing happens to an article while an old version or a comparison is in its place.** S, E and O do nothing, the menu of commands shows them as not possible, and the toolbar has no Save, Open original and Done, also not in a comparison. The reader tells `useSelection` (`otherText`), and the commands ask there. What does not change the article goes on: J and K go to another one, Enter gives the focus to the reader, Z takes back what was done before, and "Mark all as done" is about the list.
+- **N goes to the next change, Shift+N to the previous one.** Both are commands, so that the menu shows them.
+- The scroll padding is measured, because the bar can have three rows. The buttons of the toolbar take a second row where there is no room.
+- An open menu loads its list again when the article changes. When the line is gone or stands elsewhere, the focus goes to the reader.
 
 ### Task 7: The whole app
 
@@ -484,7 +541,14 @@ Proposed to the coordinator as a separate text, not approved yet: one row for th
 
 ## Known, and left as it is
 
+- **One paragraph of 5 MB takes more than 14 seconds to show,** in a comparison, an old version and a normal article alike. 800,000 characters take about 2 seconds.
 - **A wrong clock can mix up the old and the new owner**, because `new_owner_at` is a time. With a clock that was ahead, a saved text is not corrected until that date has passed, or a new owner is not noticed. The saved text then stays as a version.
+- **If the saved text was stored while the clock was ahead**, newer texts do not wait and nobody is told until that date has passed. After unsaving, the old text stays until the site changes the entry again. Nothing is lost.
+- **A saved article that already shows a login page, from before the first page was checked, goes on showing it** until it is no longer saved and its page is loaded again.
+- **A right page on another host with another title than its entry** does not complete a saved excerpt, such as a live page of the BBC whose link to `bbc.co.uk` ends on `bbc.com`, or one that `news.example` sends to `m.news.example`. Way out: take the article out of "saved", open it, save it again.
+- **A login on another host with just the title of the entry is taken for a saved excerpt.** The real page that comes later is stored, but nothing says that it waits. It is shown after unsaving and loading again.
+- **A login on the story's own host is taken for a saved excerpt** when it gets past the check for redirects. The real page then waits, and the reader says so.
+- **Eight breaks that no test notices**, found by the review: the exception for pages of a new owner in `save_page`, and "a damaged page is not shown" there; in `is_misplaced`, `same_page`, the link of the article when the entry has none, the site of the feed's text, and `Use::Excerpt`; putting a page away under `Use::Excerpt`; several times of an owner in one Undo.
 - **`stood` is too short when the clock was set back** while a text was shown. It can then go before others. Only for texts that nobody read or saved.
 - **An address that is added again has a new owner only if its feed had stopped.** One that was removed while it worked, or that became another spelling of a feed that is followed, counts as the same blog, and its texts take the place of saved ones.
 

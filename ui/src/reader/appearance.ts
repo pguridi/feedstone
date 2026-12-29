@@ -19,7 +19,8 @@ export const fonts: Record<Reading["font"], string> = {
 type Token =
   | "background" | "foreground" | "muted" | "muted-foreground" | "border" | "input" | "ring"
   | "primary" | "primary-foreground" | "secondary" | "secondary-foreground"
-  | "accent" | "accent-foreground" | "destructive";
+  | "accent" | "accent-foreground" | "destructive"
+  | "removed" | "removed-soft" | "added" | "added-soft";
 
 /** Theme colours to replace inside the reader. "auto" keeps the ones of the app. */
 export const palettes: Record<Exclude<Reading["background"], "auto">, Record<`--${Token}`, string>> = {
@@ -28,18 +29,21 @@ export const palettes: Record<Exclude<Reading["background"], "auto">, Record<`--
     "--border": "#e2e7eb", "--input": "#e2e7eb", "--ring": "#2f4bc7",
     "--primary": "#2f4bc7", "--primary-foreground": "#fff", "--secondary": "#f3f5f7", "--secondary-foreground": "#1c232b",
     "--accent": "#e8ecfb", "--accent-foreground": "#1c232b", "--destructive": "#b3261e",
+    "--removed": "#8f1d14", "--removed-soft": "#fbe9e7", "--added": "#0b5d34", "--added-soft": "#e0f3e8",
   },
   sepia: {
     "--background": "#f0e6d2", "--foreground": "#43382a", "--muted": "#e7dbc3", "--muted-foreground": "#695943",
     "--border": "#d9cbaf", "--input": "#d9cbaf", "--ring": "#2f4bc7",
     "--primary": "#2f4bc7", "--primary-foreground": "#fff", "--secondary": "#e7dbc3", "--secondary-foreground": "#43382a",
     "--accent": "#dfd0b2", "--accent-foreground": "#43382a", "--destructive": "#b3261e",
+    "--removed": "#861a10", "--removed-soft": "#eccfbd", "--added": "#1a4e2d", "--added-soft": "#d3dfbb",
   },
   night: {
     "--background": "#14181d", "--foreground": "#cfd6dd", "--muted": "#1e242b", "--muted-foreground": "#95a1ad",
     "--border": "#2b323b", "--input": "#2b323b", "--ring": "#93a6ff",
     "--primary": "#93a6ff", "--primary-foreground": "#141a33", "--secondary": "#2b323b", "--secondary-foreground": "#cfd6dd",
     "--accent": "#28335a", "--accent-foreground": "#e4e9ee", "--destructive": "#ff8a80",
+    "--removed": "#ffb4ab", "--removed-soft": "#42211f", "--added": "#93e0b3", "--added-soft": "#153325",
   },
 };
 

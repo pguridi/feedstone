@@ -78,9 +78,9 @@ impl Store {
         if state == before && !is_damaged {
             return Ok(());
         }
-        // What is shown beside or without a sound depends on whether the story is saved.
+        // What is shown depends on whether the story is saved.
         let shown = match before.saved_at.is_some() && state.saved_at.is_none() {
-            true => merge::before_not_saved(&tx, id)?,
+            true => Some(merge::before_not_saved(&tx, id)?),
             false => None,
         };
         tx.prepare_cached(

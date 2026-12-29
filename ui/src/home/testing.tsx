@@ -1,7 +1,7 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { toast } from "sonner";
-import { afterEach, beforeAll, vi } from "vitest";
+import { afterEach, beforeAll, expect, vi } from "vitest";
 import type { Api, Card, FeedInfo, Home } from "../api";
 import { ApiContext } from "../api/context";
 import { createSampleApi } from "../api/sample";
@@ -110,6 +110,16 @@ export const goSearch = () => screen.getByRole("button", { name: "Search" });
 
 /** The keys that open the menu of commands. jsdom is not a Mac. */
 export const openMenu = "{Control>}k{/Control}";
+
+/** Whether the menu of commands offers each of these now. It is closed again after. */
+export async function offered(user: UserEvent, ...names: (string | RegExp)[]) {
+  await user.keyboard(openMenu);
+  const all: boolean[] = [];
+  for (const name of names) all.push((await screen.findByRole("option", { name })).getAttribute("aria-disabled") !== "true");
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  return all;
+}
 
 /** The open article, or null. */
 export const opened = () => screen.queryByRole("article");

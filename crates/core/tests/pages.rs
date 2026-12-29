@@ -153,6 +153,7 @@ fn a_page_stays_when_only_the_count_of_words_changed() {
         assert!(!article.page_outdated && !article.is_excerpt && !needs_page(&article));
     }
     // The feed changed its text too.
+    t.store.set_saved(id, false).unwrap();
     t.store
         .save_item(entry("Text of one, corrected", 150, false))
         .unwrap();

@@ -98,7 +98,7 @@ test("its links and pictures use the numbers of the article", async () => {
   expect(more).toHaveAccessibleDescription("blog.example");
   expect(more).not.toHaveAttribute("href");
   await userEvent.click(more);
-  expect(openLink).toHaveBeenCalledExactlyOnceWith("a1", 1, own);
+  expect(openLink).toHaveBeenCalledExactlyOnceWith("a1", 1, own, null);
   expect(screen.getByRole("img", { name: "A boat" })).toHaveAttribute("src", "feedstone-image://localhost/a1/1/3c954e1c");
 });
 

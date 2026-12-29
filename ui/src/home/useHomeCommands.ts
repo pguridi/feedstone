@@ -60,7 +60,10 @@ export function useHomeCommands(
   const openList = typeof view === "object" ? view : null;
   /** Going back from it leads to Home. */
   const isBelowHome = openList !== null || screen === "discover";
-  const target = hasList ? selection.current : null;
+  /** The current article, also while the reader shows another text in its place. */
+  const highlighted = hasList ? selection.current : null;
+  /** What a command may act on: nothing happens to an article that the user does not see. */
+  const target = selection.otherText ? null : highlighted;
   const isOpen = selection.openId !== null;
 
   async function markDone(card: Card) {
@@ -135,7 +138,7 @@ export function useHomeCommands(
   const commands = makeCommands({
     next: { enabled: hasList && selection.canMove(1), run: () => selection.move(1) },
     previous: { enabled: hasList && selection.canMove(-1), run: () => selection.move(-1) },
-    open: { enabled: target !== null, run: () => target && selection.open(target.id) },
+    open: { enabled: highlighted !== null, run: () => highlighted && selection.open(highlighted.id) },
     back: {
       enabled: isOpen || isBelowHome || view === "search",
       run: () => {
@@ -159,6 +162,8 @@ export function useHomeCommands(
       enabled: target !== null,
       run: () => target && openOriginal(target.id),
     },
+    next_change: { enabled: selection.otherText?.canGoOn ?? false, run: () => selection.otherText?.step(1) },
+    previous_change: { enabled: selection.otherText?.canGoBack ?? false, run: () => selection.otherText?.step(-1) },
     show_more: {
       enabled: screen === "home" && articles.canShowMore,
       run: () => articles.showMore().catch(() => fail(t("home.more_failed"))),

@@ -48,11 +48,11 @@ const isVisible = (text: Inline[]): boolean =>
   });
 
 function Link({ url, text }: { url: string; text: Inline[] }) {
-  const { links, openLink } = useArticle();
+  const { links, version, openLink } = useArticle();
   const link = links.get(url);
   const address = visibleAddress(url);
   if (link === undefined || address === null || !isVisible(text)) return <Inlines text={text} plain />;
-  return <OpenLink address={address} onOpen={() => openLink(link, url)}><Inlines text={text} plain /></OpenLink>;
+  return <OpenLink address={address} onOpen={() => openLink(link, url, version)}><Inlines text={text} plain /></OpenLink>;
 }
 
 /**

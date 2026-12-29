@@ -100,8 +100,10 @@ pub async fn load_full(
         blocks: found.blocks,
         text: found.text,
     };
-    blocking(|| s.save_page(article, page))?;
-    Ok(())
+    match blocking(|| s.save_page(article, page))? {
+        true => Ok(()),
+        false => Err(PipelineError::OtherPage),
+    }
 }
 
 fn read_page(page: &Response) -> Result<(Metadata, Vec<PublisherTag>, Extracted), ExtractError> {

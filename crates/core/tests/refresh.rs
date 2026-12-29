@@ -407,8 +407,11 @@ fn the_text_that_stands_for_a_saved_one_is_never_dropped() {
     settle(&t, old, "https://a.example/feed");
     assert!(t.store.article(id).unwrap().unwrap().saved);
     t.store.save_item(version(new, "Two lamps.")).unwrap();
+    let article = t.store.article(id).unwrap().unwrap();
+    assert_eq!(plain_text(&article.blocks), "One lamp.");
+    t.store.set_saved(id, false).unwrap();
     let kept = t.store.kept_versions(id).unwrap();
-    assert_eq!(kept.len(), 1);
+    assert_eq!(plain_text(&kept[0].blocks), "One lamp.");
     assert!(kept[0].is_saved);
 }
 
@@ -425,6 +428,73 @@ fn a_new_owner_is_remembered_when_two_feeds_become_one() {
     assert!(at.is_some() && t.owner(new).is_none());
     settle(&t, old, "https://a.example/feed");
     assert_eq!(t.owner(new), at);
+}
+
+/// Also each earlier one, so that the text of a buyer does not become one of the feed's own.
+#[test]
+fn every_owner_is_remembered_when_two_feeds_become_one() {
+    let t = TestStore::new();
+    let (old, new) = both(&t);
+    let save = |feed: Uuid, text: &str| {
+        t.store
+            .save_item(NewItem {
+                text: text.into(),
+                blocks: paragraph(text.into()),
+                ..item(feed, "one")
+            })
+            .unwrap()
+    };
+    let get_new_owner = || {
+        change(&t, old, |state| state.stopped_at = Some(Timestamp::now()));
+        add(&t, "http://a.example/feed");
+    };
+    let Saved::Created(id) = save(old, "One lamp.") else {
+        panic!("not created");
+    };
+    t.store.set_saved(id, true).unwrap();
+    get_new_owner();
+    save(old, "A lie.");
+    get_new_owner();
+    settle(&t, old, "https://a.example/feed");
+    assert_eq!(followed(&t), [new]);
+    t.store.set_saved(id, false).unwrap();
+    let article = t.store.article(id).unwrap().unwrap();
+    assert_eq!(plain_text(&article.blocks), "One lamp.");
+    assert_eq!(article.history.count, 0);
+}
+
+/// A library from before migration 015 knows only the last owner, and that it may not be the only one.
+#[test]
+fn what_is_not_known_about_owners_is_remembered_when_two_feeds_become_one() {
+    let t = TestStore::new();
+    let (old, new) = both(&t);
+    let save = |text: &str| {
+        let item = NewItem {
+            text: text.into(),
+            blocks: paragraph(text.into()),
+            ..item(old, "one")
+        };
+        t.store.save_item(item).unwrap()
+    };
+    let get_new_owner = || {
+        change(&t, old, |state| state.stopped_at = Some(Timestamp::now()));
+        add(&t, "http://a.example/feed");
+    };
+    let Saved::Created(id) = save("One lamp.") else {
+        panic!("not created");
+    };
+    t.store.set_saved(id, true).unwrap();
+    get_new_owner();
+    save("A lie.");
+    get_new_owner();
+    t.sql().execute_batch(common::BACK_TO_VERSION_14).unwrap();
+    let t = t.copy();
+    settle(&t, old, "https://a.example/feed");
+    assert_eq!(followed(&t), [new]);
+    t.store.set_saved(id, false).unwrap();
+    let article = t.store.article(id).unwrap().unwrap();
+    assert_eq!(plain_text(&article.blocks), "One lamp.");
+    assert_eq!(article.history.count, 0);
 }
 
 /// The other article was only read, so nobody saved this text.
@@ -4024,8 +4094,8 @@ async fn a_copied_story_never_loses_a_saved_text() {
             world.stop(blog, -1);
             run(&world.refresher_of_all(), Which::Due).await;
             assert!(!world.is_stopped(blog), "nobody was asked");
-            // It counts as the same blog, whose corrections show: see `docs/decisions.md`. What was saved is a version.
-            (lie, vec![honest.to_owned()])
+            // It counts as the same blog: see `docs/decisions.md`. Its new text only waits.
+            (honest, vec![lie.to_owned()])
         };
         let shown = plain_text(&world.store.article(id).unwrap().unwrap().blocks);
         let kept = world.store.kept_versions(id).unwrap();
@@ -4038,7 +4108,7 @@ async fn a_copied_story_never_loses_a_saved_text() {
 
 /// The blog moves to its own domain, and its old address redirects there. Nobody else is involved.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_feed_that_moved_goes_on_correcting_a_saved_text() {
+async fn a_feed_that_moved_goes_on_correcting_a_text() {
     let mut world = World::new();
     let has_moved = Arc::new(AtomicBool::new(false));
     let moved = has_moved.clone();
@@ -4064,6 +4134,11 @@ async fn a_feed_that_moved_goes_on_correcting_a_saved_text() {
     }
     assert_eq!(world.state(blog).last_error, None);
     assert_eq!(world.hits("blog.example"), 4);
+    // The correction waits beside the saved text.
+    let article = world.store.article(id).unwrap().unwrap();
+    assert_eq!(plain_text(&article.blocks), first);
+    assert!(article.history.waiting.is_some());
+    world.store.set_saved(id, false).unwrap();
     let article = world.store.article(id).unwrap().unwrap();
     assert_eq!(plain_text(&article.blocks), fixed);
 }
