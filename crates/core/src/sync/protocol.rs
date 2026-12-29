@@ -548,7 +548,8 @@ pub struct ServerFeed {
     pub url: Url,
     /// Plain text, as from an OPML file. `None` if it shows nothing or must not be seen.
     pub name: Option<String>,
-    /// The name of its first folder, as plain text.
+    /// The name of its first folder, as plain text. `None` also when the server only has it where it puts feeds without
+    /// one: see `for_the_rest`.
     pub folder: Option<String>,
 }
 
@@ -622,11 +623,68 @@ pub fn read_feeds(kind: Kind, body: &str) -> Result<Feeds, BadAnswer> {
             None => unusable.push(id),
         }
     }
+    // A server has one such category, so with two such names nobody can tell which one the user made.
+    let folders = feeds.iter().filter_map(|feed| feed.folder.clone());
+    let rest: HashSet<_> = folders.filter(|name| is_for_the_rest(kind, name)).collect();
+    if rest.len() == 1 {
+        for feed in &mut feeds {
+            feed.folder.take_if(|name| rest.contains(name));
+        }
+    }
     Ok(Feeds {
         feeds,
         unusable,
         is_whole,
     })
+}
+
+/// Whether a category has the name of the one where this server puts feeds without a category. Nothing else in its
+/// answers tells it. The name must be the same to the letter, and "All" on FreshRSS is one of the user.
+fn is_for_the_rest(kind: Kind, name: &str) -> bool {
+    for_the_rest(kind)
+        .iter()
+        .any(|rest| clean_name(rest) == name)
+}
+
+/// The names of that category. Miniflux has one name for all languages, which the user can change. FreshRSS always
+/// gives the name in the language of the user there: these are the answers of version 1.31.1.
+fn for_the_rest(kind: Kind) -> &'static [&'static str] {
+    match kind {
+        Kind::Miniflux => &["All"],
+        Kind::FreshRss => &[
+            "Uncategorized",
+            "غير مصنف",
+            "Kateqoriyasız",
+            "Без катэгорыі",
+            "Nezařazeno",
+            "Unkategorisiert",
+            "Μη κατηγοριοποιημένα",
+            "Sin categorizar",
+            "دسته\u{200c}بندی\u{200c}نشده",
+            "Luokittelematon",
+            "Sans catégorie",
+            "ללא קטגוריה",
+            "बिना श्रेणी",
+            "Kategória nélküli",
+            "Tidak ada kategori",
+            "Senza categoria",
+            "未分類",
+            "분류 없음",
+            "Be kategorijos",
+            "Neklasificēts",
+            "Niet ingedeeld",
+            "Pas triat",
+            "Brak kategorii",
+            "Sem categoria",
+            "Fără categorie",
+            "Без категории",
+            "Bez kategórie",
+            "Okategoriserade",
+            "Kategorisiz",
+            "Без категорії",
+            "未分类",
+        ],
+    }
 }
 
 /// `None` without a usable address.

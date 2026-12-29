@@ -22,8 +22,8 @@ use uuid::Uuid;
 
 use crate::{
     api::{
-        Connecting, ErrorCode, FirstChoice, FirstSync, ServerFeeds, ServerKind, SyncError,
-        SyncProblem, SyncServer, SyncStatus, TakenFeeds, WaitingFeed, Waits,
+        Connecting, ErrorCode, FirstChoice, FirstSync, MaybeSame, ServerFeeds, ServerKind,
+        SyncError, SyncProblem, SyncServer, SyncStatus, TakenFeeds, WaitingFeed, Waits,
     },
     backend::Backend,
     dialogs::Question,
@@ -151,8 +151,8 @@ impl Backend {
             return Err(SyncProblem::NotConnected.into());
         }
         let choice = match choice {
-            FirstChoice::Both => store::Choice::Both,
-            FirstChoice::Take => store::Choice::Take,
+            FirstChoice::Both => store::FirstChoice::Both,
+            FirstChoice::Take => store::FirstChoice::Take,
         };
         let taken = session.choose(choice, seen as usize).await?;
         if taken.added > 0 {
@@ -178,12 +178,17 @@ impl Backend {
                 id: feed.id,
                 host: feed.host,
             });
+            let maybe_same = feeds.maybe_same.iter().map(|same| MaybeSame {
+                feed: same.feed.to_string(),
+                others: strings(&same.others),
+            });
             ServerFeeds {
                 connection: feeds.connection.to_string(),
                 gone: strings(&feeds.gone),
                 waiting: waiting.collect(),
                 known_private: strings(&feeds.known_private),
                 not_taken: strings(&feeds.not_taken),
+                maybe_same: maybe_same.collect(),
             }
         }))
     }

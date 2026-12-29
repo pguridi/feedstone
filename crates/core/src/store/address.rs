@@ -1,5 +1,6 @@
 //! Two addresses of one feed.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use jiff::Timestamp;
@@ -101,7 +102,8 @@ pub(crate) fn is_spelling_of(link: &Url, feed: &Url) -> bool {
 }
 
 /// The same for all spellings of an address, as `is_spelling_of` compares them, for a search among many. Only paths
-/// that end in several slashes differ: there, `is_spelling_of` calls each the same as the next one.
+/// that end in several slashes differ: there, `is_spelling_of` calls each the same as the next one. And here, a sign that
+/// needs no code is the same with one, because FreshRSS writes `%7E` as `~`.
 pub(super) fn spelling_key(url: &Url) -> String {
     let scheme = match url.port() {
         None if is_web(url) => "",
@@ -109,7 +111,40 @@ pub(super) fn spelling_key(url: &Url) -> String {
     };
     let path = url.path().strip_suffix('/').unwrap_or(url.path());
     let (host, port) = (url.host_str(), url.port());
-    format!("{scheme} {host:?} {port:?} {path} {:?}", url.query())
+    let query = url.query().map(with_plain_codes);
+    format!(
+        "{scheme} {host:?} {port:?} {} {query:?}",
+        with_plain_codes(path)
+    )
+}
+
+/// Without the codes of letters, digits and `-._~`, which mean the same as these signs. Any other stays a code, with
+/// large letters. Titles and links of articles are compared in another way: see `comparable_link` in `sync`.
+pub(super) fn with_plain_codes(text: &str) -> Cow<'_, str> {
+    let mut parts = text.split('%');
+    let first = parts.next().unwrap_or_default();
+    if first.len() == text.len() {
+        return Cow::Borrowed(text);
+    }
+    let mut plain = first.to_owned();
+    for part in parts {
+        let code = part
+            .get(..2)
+            .filter(|code| code.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        let sign = code
+            .and_then(|code| u8::from_str_radix(code, 16).ok())
+            .map(char::from);
+        let (code, rest) = part.split_at(code.map_or(0, str::len));
+        match sign.filter(|sign| sign.is_ascii_alphanumeric() || "-._~".contains(*sign)) {
+            Some(sign) => plain.push(sign),
+            None => {
+                plain.push('%');
+                plain += &code.to_ascii_uppercase();
+            }
+        }
+        plain += rest;
+    }
+    Cow::Owned(plain)
 }
 
 pub(super) fn is_followed(conn: &Connection, feed: Uuid) -> rusqlite::Result<bool> {
@@ -406,6 +441,23 @@ fn move_places(tx: &Transaction, feed: Uuid, other: Uuid, now: &Time) -> rusqlit
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_signs_that_need_no_code_lose_it() {
+        for (text, plain) in [
+            ("/%7Eana/%66%65ed", "/~ana/feed"),
+            ("/a%2fb%2Fc", "/a%2Fb%2Fc"),
+            // Not decoded twice.
+            ("/%2541", "/%2541"),
+            // Broken codes stay as they are.
+            ("%", "%"),
+            ("/%4", "/%4"),
+            ("/%+1%zz%%41", "/%+1%zz%A"),
+            ("/%é%c3%a9é", "/%é%C3%A9é"),
+        ] {
+            assert_eq!(with_plain_codes(text), plain);
+        }
+    }
 
     #[test]
     fn the_key_and_the_comparison_agree() {

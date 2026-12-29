@@ -448,7 +448,7 @@ fn the_user_compares_chooses_and_answers() {
 
     let notes = app.call("server_feeds", json!({})).unwrap();
     assert_eq!(notes["connection"], connection);
-    for none in ["gone", "knownPrivate", "notTaken"] {
+    for none in ["gone", "knownPrivate", "notTaken", "maybeSame"] {
         assert_eq!(notes[none], json!([]));
     }
     let waiting = notes["waiting"].as_array().unwrap();

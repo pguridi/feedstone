@@ -57,7 +57,9 @@ pub use folders::{Added, NewFeed, Node, Outline, RemovedFolder};
 pub use lists::ListId;
 pub use pictures::{CardPictures, IconsLeft};
 pub use replace::Replaced;
-pub use server_feeds::{Choice, Comparison, ServerFeeds, Taken, ToSend, WaitingFeed};
+pub use server_feeds::{
+    Comparison, FirstChoice, ListTaken, MaybeSame, ServerFeeds, Taken, ToSend, WaitingFeed,
+};
 pub(crate) use stopped::MONTH;
 pub use stopped::{Sign, Traits};
 pub use sync::{NewServer, Server, Stop, Waits};

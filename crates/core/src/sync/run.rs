@@ -12,7 +12,7 @@ use super::connect::{Session, SyncError};
 use super::protocol::{Feeds, add_feed, feeds, read_feeds};
 use crate::fetch::{FetchError, ServerError};
 use crate::pipeline::blocking;
-use crate::store::{Choice, Comparison, Taken};
+use crate::store::{Comparison, FirstChoice, ListTaken, Taken};
 
 /// After this time a sync sends no other feed. The server loads each before it answers, and the rest of the sync
 /// waits.
@@ -43,7 +43,7 @@ impl Session {
 
     /// Does what the user chose after looking at `compare_feeds`, and takes in the feeds of the server. `seen` is its
     /// `new`. Ours go there with the next `sync_feeds`. After an error nothing is chosen.
-    pub async fn choose(&self, choice: Choice, seen: usize) -> Result<Taken, SyncError> {
+    pub async fn choose(&self, choice: FirstChoice, seen: usize) -> Result<Taken, SyncError> {
         self.start_sync().await;
         let feeds = self.list().await?;
         let taken = blocking(|| {
@@ -111,7 +111,13 @@ impl Session {
                 }
                 // It is about this feed, except when the server wants to be left alone or takes no token.
                 Err(SyncError::Server(ServerError::Status { status, .. }))
-                    if !matches!(status, 401 | 429 | 503) => {}
+                    if !matches!(status, 401 | 429 | 503) =>
+                {
+                    // A clear no. After any other error the server may have the feed.
+                    if (400..500).contains(&status) && status != 408 {
+                        blocking(|| self.store.note_refused(self.id, *feed))?;
+                    }
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -121,7 +127,11 @@ impl Session {
     async fn take(&self) -> Result<Taken, SyncError> {
         let feeds = self.list().await?;
         let taken = blocking(|| self.store.take_server_feeds(self.id, self.kind, &feeds))?;
-        taken.ok_or(SyncError::NotConnected)
+        match taken {
+            ListTaken::Taken(taken) => Ok(taken),
+            ListTaken::Outdated => Err(SyncError::NotConnected),
+            ListTaken::MustChoose => Err(SyncError::NotChosen),
+        }
     }
 
     async fn list(&self) -> Result<Feeds, SyncError> {

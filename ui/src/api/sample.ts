@@ -647,7 +647,14 @@ export function createSampleApi(
       return { added: 0, waiting: 0 };
     },
     serverFeeds: async () =>
-      syncServer && { connection: "sample", gone: [], waiting: [], knownPrivate: [], notTaken: [] },
+      syncServer && {
+        connection: "sample",
+        gone: [],
+        waiting: [],
+        knownPrivate: [],
+        notTaken: [],
+        maybeSame: [],
+      },
     answerGoneFeeds: async () => 0,
     answerNewFeeds: async () => 0,
     launchAtLogin: async () => opensAtLogin,

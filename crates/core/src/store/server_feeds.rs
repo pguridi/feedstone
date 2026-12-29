@@ -21,7 +21,7 @@ use super::feeds::unfollow;
 use super::folders::{PrivateAddresses, add_outlines, first_folder, shareable};
 use super::sync::server;
 use super::{Id, Link, NewFeed, Outline, Store, StoreError, Time, collect_readable, or_missing};
-use crate::extract::metadata::{host_of, without_login};
+use crate::extract::metadata::{host_of, owner_key, site_key, without_login};
 use crate::hash::fnv1a;
 use crate::opml::shown_name;
 use crate::pipeline::has_come;
@@ -35,12 +35,19 @@ const FIRST_WAIT: Duration = Duration::from_secs(60 * 60);
 const MAX_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 /// After so many times, which is more than a week, a feed stays only here.
 const MAX_FAILURES: u32 = 14;
-/// How long after it was sent a feed can be found by its title: see `Ours::sent_as`.
-const JUST_SENT: SignedDuration = SignedDuration::from_hours(1);
+/// How long after it was sent a feed can be found by its title: see `Taking::by_title`. The computer may sleep
+/// meanwhile.
+const JUST_SENT: SignedDuration = SignedDuration::from_hours(24);
+/// When more than half of the feeds and at least so many are missing at once, or all of several, no user did that.
+const MANY_MISSING: usize = 10;
+/// How many feeds are kept that waited and are not in the list now, so that a server cannot fill the disk.
+const MAX_KEPT: usize = 5_000;
+/// How many feeds are named that may be the same as one of ours.
+const MAX_MAYBE_SAME: usize = 3;
 
 /// What the first sync does with what only this side has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Choice {
+pub enum FirstChoice {
     /// It goes to the server.
     Both,
     /// It stays only here.
@@ -66,7 +73,7 @@ pub struct Comparison {
     pub shared: usize,
     /// How many would come from the server with either choice.
     pub new: usize,
-    /// Those that `Choice::Both` would send.
+    /// Those that `FirstChoice::Both` would send.
     pub to_send: Vec<Uuid>,
     /// Those that it would send later, once they answer.
     pub unanswered: Vec<Uuid>,
@@ -97,11 +104,32 @@ pub struct ServerFeeds {
     /// Those that the user follows and that were removed there. They stay until the user answers.
     pub gone: Vec<Uuid>,
     pub waiting: Vec<WaitingFeed>,
-    /// Those that are private or at home and that the server has or may have, because they were not so before. They
-    /// can only be removed there.
+    /// Those that are private or at home here, and that the server has or may have: they came from there, or were not
+    /// private when they were sent. They can only be removed there.
     pub known_private: Vec<Uuid>,
     /// Those that the server did not take, however often they were sent. They stay only here.
     pub not_taken: Vec<Uuid>,
+    /// Those that the server seems to lack, though it has one with the same title at the same site, which the user
+    /// follows too. Nobody can tell whether the two are one, so both are here until the user removes one.
+    pub maybe_same: Vec<MaybeSame>,
+}
+
+/// What became of a list of the server.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ListTaken {
+    Taken(Taken),
+    /// It is not of the connection or program that the user chose. Nothing was taken.
+    Outdated,
+    /// The server lost most of its feeds at once, so the user has to choose again, as for one that was restored.
+    /// Nothing else was noted.
+    MustChoose,
+}
+
+/// A feed that the server seems to lack, and some of those that it has and that may be the same.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MaybeSame {
+    pub feed: Uuid,
+    pub others: Vec<Uuid>,
 }
 
 /// The column `state`. A row with an ID there is one that the server had in its last list.
@@ -155,6 +183,7 @@ struct Row {
     there_url: Option<Url>,
     feed: Option<Uuid>,
     state: State,
+    seen_at: Option<Timestamp>,
     taken_at: Option<Timestamp>,
     sent_at: Option<Timestamp>,
     failures: u32,
@@ -169,13 +198,20 @@ impl Row {
         self.state == State::There && self.feed.is_none()
     }
 
-    /// Whether the user, once they do not follow it any more, removed something that the server has or may have.
+    /// Whether the user, once they do not follow it any more, removed something that the server has or may have. Mostly
+    /// `Own::is_removed` says the same. This holds also for an earlier choice, and when the clock was changed.
     fn was_there(&self) -> bool {
         match self.state {
             State::There | State::Left => true,
             State::Sending => self.sent_at.is_some(),
             State::Stays | State::Gone => false,
         }
+    }
+
+    /// Whether the server had it at this address.
+    fn is_at(&self, url: &Url) -> bool {
+        let is_same = |own: &Url| own == url || spelling_key(own) == spelling_key(url);
+        self.there_url.as_ref().is_some_and(is_same)
     }
 
     fn is_gone_of(&self, feeds: &HashSet<Uuid>) -> bool {
@@ -191,7 +227,7 @@ impl Row {
 
 fn rows(conn: &Connection) -> rusqlite::Result<Vec<Row>> {
     let mut statement = conn.prepare_cached(
-        "SELECT id, there_id, there_url, feed_id, state, taken_at, sent_at, failures, next_at
+        "SELECT id, there_id, there_url, feed_id, state, seen_at, taken_at, sent_at, failures, next_at
          FROM server_feed ORDER BY id",
     )?;
     let rows = statement.query_map([], |row| {
@@ -203,6 +239,7 @@ fn rows(conn: &Connection) -> rusqlite::Result<Vec<Row>> {
             there_url: or_missing(row, "there_url")?.map(|Link(url)| url),
             feed: row.get::<_, Option<Id>>("feed_id")?.map(|Id(id)| id),
             state: row.get("state")?,
+            seen_at: time("seen_at")?,
             taken_at: time("taken_at")?,
             sent_at: time("sent_at")?,
             failures: or_missing(row, "failures")?.unwrap_or_default(),
@@ -213,42 +250,53 @@ fn rows(conn: &Connection) -> rusqlite::Result<Vec<Row>> {
     Ok(collect_readable(rows)?.0)
 }
 
-/// Every feed that is stored, and which of them are followed.
+/// One of the feeds that are stored.
+struct Own {
+    url: Url,
+    is_followed: bool,
+    /// Whether the user removed it since they chose what the first sync does. Then it stays away, whatever the
+    /// server says later: nobody can tell a feed that is added again from one that was only missing.
+    is_removed: bool,
+}
+
+/// Every feed that is stored.
 struct Ours {
-    feeds: HashMap<Uuid, (Url, bool)>,
+    feeds: HashMap<Uuid, Own>,
     by_spelling: HashMap<String, Vec<Uuid>>,
 }
 
 impl Ours {
     fn load(conn: &Connection) -> rusqlite::Result<Ours> {
         let mut statement = conn.prepare_cached(
-            "SELECT feed.id, url, subscription.id IS NOT NULL AND deleted_at IS NULL AS is_followed
+            "SELECT feed.id, url, subscription.id IS NOT NULL AND deleted_at IS NULL,
+                 coalesce(deleted_at > (SELECT chosen_at FROM server), 0)
              FROM feed LEFT JOIN subscription ON feed_id = feed.id
              ORDER BY feed.id",
         )?;
         let all = statement.query_map([], |row| {
-            Ok((
-                row.get::<_, Id>(0)?.0,
-                row.get::<_, Link>(1)?.0,
-                row.get(2)?,
-            ))
+            let own = Own {
+                url: row.get::<_, Link>(1)?.0,
+                is_followed: row.get(2)?,
+                is_removed: row.get(3)?,
+            };
+            Ok((row.get::<_, Id>(0)?.0, own))
         })?;
         let mut ours = Ours {
             feeds: HashMap::new(),
             by_spelling: HashMap::new(),
         };
-        for (id, url, is_followed) in collect_readable(all)?.0 {
+        for (id, own) in collect_readable(all)?.0 {
             ours.by_spelling
-                .entry(spelling_key(&url))
+                .entry(spelling_key(&own.url))
                 .or_default()
                 .push(id);
-            ours.feeds.insert(id, (url, is_followed));
+            ours.feeds.insert(id, own);
         }
         Ok(ours)
     }
 
     fn is_followed(&self, feed: Uuid) -> bool {
-        self.feeds.get(&feed).is_some_and(|(_, followed)| *followed)
+        self.feeds.get(&feed).is_some_and(|own| own.is_followed)
     }
 
     /// The one with this address, or with another spelling of it. One that is followed comes first. One that is
@@ -257,14 +305,76 @@ impl Ours {
         let alike = self.by_spelling.get(&spelling_key(url));
         let login = |url: &Url| (url.username().to_owned(), url.password().map(str::to_owned));
         let fits = |feed: &Uuid| {
-            let (own, is_followed) = &self.feeds[feed];
-            *is_followed || login(own) == login(url)
+            let own = &self.feeds[feed];
+            own.is_followed || login(&own.url) == login(url)
         };
         let alike = alike.into_iter().flatten().copied().filter(fits);
         alike.min_by_key(|feed| {
-            let (own, is_followed) = &self.feeds[feed];
-            (!is_followed, own != url)
+            let own = &self.feeds[feed];
+            (!own.is_followed, own.url != *url)
         })
+    }
+
+    /// The names and the places of each feed that has a name.
+    fn looks(&self, conn: &Connection) -> rusqlite::Result<HashMap<Uuid, Look>> {
+        let mut statement = conn.prepare_cached(
+            "SELECT feed.id, feed.title, subscription.name, moved_to FROM feed
+             LEFT JOIN subscription ON subscription.feed_id = feed.id
+             LEFT JOIN fetch_state ON fetch_state.feed_id = feed.id",
+        )?;
+        let all = statement.query_map([], |row| {
+            let titles: [Option<String>; 2] = [or_missing(row, 1)?, or_missing(row, 2)?];
+            Ok((row.get::<_, Id>(0)?.0, titles, or_missing(row, 3)?))
+        })?;
+        let looks = collect_readable(all)?.0.into_iter();
+        let looks = looks.filter_map(|(id, titles, moved_to): (_, _, Option<Link>)| {
+            let url = &self.feeds.get(&id)?.url;
+            let titles = titles.iter().flatten();
+            let titles = titles.filter_map(|title| shown_name(title, Some(url), |_, _| false));
+            let mut titles: Vec<_> = titles.collect();
+            titles.dedup();
+            let moved_to = moved_to.map(|Link(url)| url);
+            let urls = [url.clone()].into_iter().chain(moved_to).collect();
+            (!titles.is_empty()).then_some((id, Look { titles, urls }))
+        });
+        Ok(looks.collect())
+    }
+}
+
+/// By what a feed is known when its address changed. It is weak: a site can have several with one title.
+struct Look {
+    /// Its own, and the one that it has here. Of a feed that came from the server that is the name there, and until
+    /// it is fetched the only one.
+    titles: Vec<String>,
+    /// Its own address, and where it leads, as our own fetch found.
+    urls: Vec<Url>,
+}
+
+/// Where a feed belongs: its site, and on a host that many people share, its owner there. `None` when nobody knows the
+/// owner.
+fn place(url: &Url) -> Option<String> {
+    // Not in the list of `owner_key`, because for articles it is a source of its own.
+    if host_of(url).trim_start_matches("www.") == "github.com" {
+        let owner = url
+            .path_segments()?
+            .next()
+            .filter(|name| !name.is_empty())?;
+        return Some(format!("{}/{}", site_key(url), owner.to_ascii_lowercase()));
+    }
+    owner_key(url)
+}
+
+impl Look {
+    /// Each title with each place. `place` is `place`, or less strict.
+    fn keys(&self, place: impl Fn(&Url) -> Option<String>) -> HashSet<(&str, String)> {
+        let places: Vec<_> = self.urls.iter().filter_map(place).collect();
+        let titles = self.titles.iter();
+        let keys = titles.flat_map(|title| places.iter().map(|place| (&**title, place.clone())));
+        keys.collect()
+    }
+
+    fn has_title(&self, name: Option<&str>) -> bool {
+        name.is_some_and(|name| self.titles.iter().any(|title| title == name))
     }
 }
 
@@ -273,6 +383,8 @@ struct Arrival<'a> {
     theirs: Vec<&'a ServerFeed>,
     /// The address under which it is followed here.
     url: Url,
+    /// Since when it waits for the user. Then only a yes of its own lets it in.
+    waits_since: Option<Timestamp>,
     /// When the user said yes to it.
     allowed_at: Option<Timestamp>,
 }
@@ -282,7 +394,7 @@ struct Arrival<'a> {
 enum Room {
     /// As many as the user saw before they chose.
     Seen(usize),
-    /// `MAX_NEW` in the time since the user last let some in, or in `WINDOW`.
+    /// `MAX_NEW` in the time since the user last answered, or in `WINDOW`.
     Since(Option<Timestamp>),
 }
 
@@ -295,6 +407,11 @@ struct Taking<'a> {
     rows: Vec<Row>,
     /// Which of `rows` are those of a feed.
     by_feed: HashMap<Uuid, Vec<usize>>,
+    /// Those of ours that the server had in its last list, and that are still followed.
+    were_there: HashSet<Uuid>,
+    /// The IDs that meant a feed which the user removed, refused or was not asked about, and now have another address.
+    /// It can be that feed or another one, so only the user can let it in.
+    unclear: HashSet<&'a FeedId>,
     /// In the order of the list, by the spelling of their addresses.
     arrivals: Vec<Arrival<'a>>,
     arriving: HashMap<String, usize>,
@@ -313,19 +430,26 @@ impl<'a> Taking<'a> {
                 by_feed.entry(feed).or_default().push(at);
             }
         }
+        let ours = Ours::load(tx)?;
+        let were_there = rows.iter().filter(|row| row.state == State::There);
+        let were_there = were_there.filter_map(|row| row.feed);
+        let were_there = were_there.filter(|feed| ours.is_followed(*feed)).collect();
         Ok(Taking {
             tx,
             now,
             feeds,
-            ours: Ours::load(tx)?,
+            ours,
             rows,
             by_feed,
+            were_there,
+            unclear: HashSet::new(),
             arrivals: vec![],
             arriving: HashMap::new(),
         })
     }
 
-    fn run(mut self, room: Room) -> Result<Taken, StoreError> {
+    /// `None` when so much is missing that the server was emptied or restored. Then nothing of this may be kept.
+    fn run(mut self, room: Room) -> Result<Option<Taken>, StoreError> {
         let open = self.known()?;
         // By the address that is noted, also for one whose ID there is another one now.
         let mut noted: HashMap<String, Vec<usize>> = HashMap::new();
@@ -346,9 +470,9 @@ impl<'a> Taking<'a> {
                 left.push(their);
             }
         }
-        let sent_as = self.sent_as(&left)?;
+        let by_title = self.by_title(&left, matches!(room, Room::Seen(_)))?;
         for (at, their) in left.into_iter().enumerate() {
-            match sent_as.get(&at) {
+            match by_title.get(&at) {
                 Some(row) => {
                     let feed = self.rows[*row].feed;
                     let is_followed = feed.is_some_and(|feed| self.ours.is_followed(feed));
@@ -362,13 +486,16 @@ impl<'a> Taking<'a> {
                 None => self.arrives(their, None),
             }
         }
+        if matches!(room, Room::Since(_)) && self.has_lost_most() {
+            return Ok(None);
+        }
         self.end_missing()?;
         self.end_sending()?;
-        self.let_in(room)
+        self.let_in(room).map(Some)
     }
 
     /// Finds those whose ID and address are known, and gives the others. An ID with another address is another
-    /// feed.
+    /// feed, except for those in `renamed`.
     fn known(&mut self) -> Result<Vec<&'a ServerFeed>, StoreError> {
         let by_id = self.rows.iter().enumerate();
         let by_id = by_id.filter_map(|(at, row)| Some((row.there_id.clone()?, at)));
@@ -379,6 +506,7 @@ impl<'a> Taking<'a> {
                 self.rows[*at].is_listed = true;
             }
         }
+        let renamed = self.renamed(&by_id)?;
         let mut open = vec![];
         for their in &self.feeds.feeds {
             let Some(at) = by_id.get(&their.id).copied() else {
@@ -386,11 +514,14 @@ impl<'a> Taking<'a> {
                 continue;
             };
             let row = &self.rows[at];
-            let is_same = |url: &Url| spelling_key(url) == spelling_key(&their.url);
-            if !row.there_url.as_ref().is_some_and(is_same) {
+            if !row.is_at(&their.url) && !renamed.contains(&at) {
                 let sql = "UPDATE server_feed SET there_id = NULL WHERE id = ?1";
                 self.tx.prepare_cached(sql)?.execute([row.id])?;
-                self.rows[at].there_id = None;
+                let row = &mut self.rows[at];
+                row.there_id = None;
+                if !row.feed.is_some_and(|feed| self.ours.is_followed(feed)) {
+                    self.unclear.insert(&their.id);
+                }
                 open.push(their);
                 continue;
             }
@@ -400,6 +531,89 @@ impl<'a> Taking<'a> {
             }
         }
         Ok(open)
+    }
+
+    /// The rows whose feed has another address there now. FreshRSS writes the new one when a feed answers from it for
+    /// good, and keeps the ID.
+    ///
+    /// A server that was restored gives old IDs to other feeds, which can be of the same site and have the same title.
+    /// So the feed must fit, and nothing in the list may look like a restored server: no ID that means a feed that
+    /// does not fit, and no known address with another ID. Last, a later ID must stand for the same feed as before,
+    /// because a backup from before this feed lacks all later ones too. So the newest feed there is never renamed.
+    fn renamed(&self, by_id: &HashMap<FeedId, usize>) -> rusqlite::Result<HashSet<usize>> {
+        let known = self.feeds.feeds.iter();
+        let known = known.filter_map(|their| Some((their, *by_id.get(&their.id)?)));
+        let (same, changed): (Vec<_>, Vec<_>) =
+            known.partition(|(their, at)| self.rows[*at].is_at(&their.url));
+        if changed.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let newest = same.iter().filter_map(|(their, _)| number(&their.id)).max();
+        let key = |url: &Option<Url>| url.as_ref().map(spelling_key);
+        let noted: HashSet<_> = self
+            .rows
+            .iter()
+            .filter_map(|row| key(&row.there_url))
+            .collect();
+        let listed = self.their_spellings();
+        let looks = self.ours.looks(self.tx)?;
+        let fits = |their: &ServerFeed, at: usize| {
+            let row = &self.rows[at];
+            let is_new = !noted.contains(&spelling_key(&their.url));
+            let is_ours = self
+                .ours
+                .at(&their.url)
+                .is_none_or(|feed| row.feed == Some(feed));
+            let is_left = key(&row.there_url).is_some_and(|old| !listed.contains(&old));
+            let new = place(&their.url);
+            let is_there = |url: &Url| new.is_some() && place(url) == new;
+            let was_there = row.there_url.as_ref().is_some_and(is_there);
+            // Of a feed that never came here no title is known.
+            let looks_the_same = match row.feed {
+                None => was_there,
+                Some(feed) => looks.get(&feed).is_some_and(|look| {
+                    look.has_title(their.name.as_deref())
+                        && (was_there || look.urls.iter().any(is_there))
+                }),
+            };
+            is_new && is_ours && is_left && looks_the_same
+        };
+        if !changed.iter().all(|(their, at)| fits(their, *at)) {
+            return Ok(HashSet::new());
+        }
+        let is_older = |id: &FeedId| number(id).is_some_and(|number| Some(number) < newest);
+        let renamed = changed.iter().filter(|(their, _)| is_older(&their.id));
+        Ok(renamed.map(|(_, at)| *at).collect())
+    }
+
+    /// Whether the server lost what no user removes at once. Half of a list says nothing.
+    fn has_lost_most(&self) -> bool {
+        if !self.feeds.is_whole {
+            return false;
+        }
+        let listed = self.listed();
+        let known = self.were_there.len();
+        let missing = self.were_there.difference(&listed).count();
+        (missing > 1 && missing == known) || (missing >= MANY_MISSING && missing * 2 > known)
+    }
+
+    /// Only a whole list does, and never an empty one: that is how a server looks that is broken or was installed
+    /// anew. With more than one feed missing, `has_lost_most` comes first.
+    fn tells_what_is_missing(&self) -> bool {
+        let is_empty = self.feeds.feeds.is_empty() && self.feeds.unusable.is_empty();
+        self.feeds.is_whole && !is_empty
+    }
+
+    /// The addresses in the list, by `spelling_key`.
+    fn their_spellings(&self) -> HashSet<String> {
+        let feeds = self.feeds.feeds.iter();
+        feeds.map(|their| spelling_key(&their.url)).collect()
+    }
+
+    /// Those of ours that the list has.
+    fn listed(&self) -> HashSet<Uuid> {
+        let listed = self.rows.iter().filter(|row| row.is_listed);
+        listed.filter_map(|row| row.feed).collect()
     }
 
     /// Ours for one of theirs: the one in its row, unless the user follows only another spelling of it.
@@ -427,7 +641,9 @@ impl<'a> Taking<'a> {
             return Ok(true);
         }
         let is_left = of_feed.any(|at| self.rows[at].was_there())
-            || own.is_some_and(|at| self.rows[at].state == State::Left);
+            || own.is_some_and(|at| self.rows[at].state == State::Left)
+            || feed
+                .is_some_and(|feed| self.ours.feeds.get(&feed).is_some_and(|own| own.is_removed));
         if is_left {
             self.bind(their, own, feed, State::Left)?;
             return Ok(true);
@@ -518,6 +734,7 @@ impl<'a> Taking<'a> {
             there_url: Some(their.url.clone()),
             feed,
             state,
+            seen_at: Some(self.now),
             taken_at,
             sent_at: None,
             failures: 0,
@@ -529,10 +746,15 @@ impl<'a> Taking<'a> {
 
     /// `row` is that of one that waits already.
     fn arrives(&mut self, their: &'a ServerFeed, row: Option<usize>) {
-        let mut allowed_at = None;
+        let (mut waits_since, mut allowed_at) = (None, None);
         if let Some(at) = row {
-            self.rows[at].is_listed = true;
-            allowed_at = self.rows[at].taken_at;
+            let row = &mut self.rows[at];
+            row.is_listed = true;
+            waits_since = row.seen_at.or(Some(self.now));
+            allowed_at = row.taken_at;
+        }
+        if self.unclear.contains(&their.id) {
+            waits_since = waits_since.or(Some(self.now));
         }
         let next = self.arrivals.len();
         let at = *self
@@ -544,156 +766,176 @@ impl<'a> Taking<'a> {
             let own = self
                 .ours
                 .at(&their.url)
-                .map(|feed| &self.ours.feeds[&feed].0);
+                .map(|feed| &self.ours.feeds[&feed].url);
             self.arrivals.push(Arrival {
                 theirs: vec![],
                 url: own.unwrap_or(&their.url).clone(),
+                waits_since: None,
                 allowed_at: None,
             });
         }
         let arrival = &mut self.arrivals[at];
         arrival.theirs.push(their);
+        arrival.waits_since = arrival.waits_since.or(waits_since);
         arrival.allowed_at = arrival.allowed_at.or(allowed_at);
     }
 
-    /// Which of these new ones is one of ours that was just sent, by its place in `new`, with the row of ours. A
-    /// server follows a redirect and then calls the feed by its new address, and without this both would be here.
-    /// It must have the title of ours, and be at the same host or where ours leads. If that is so for several, on
-    /// either side, none is meant. One that was removed here since then counts too, or it would come back.
-    fn sent_as(&self, new: &[&ServerFeed]) -> rusqlite::Result<HashMap<usize, usize>> {
-        let is_just_sent = |row: &&Row| {
+    /// Which of these new ones is one of ours, by its place in `new`, with the row of ours. A server follows a redirect
+    /// and then calls the feed by its new address, and without this both would be here. That counts for what was just
+    /// sent, also when it was removed here since then, or it would come back. When the user chooses, it counts for all
+    /// of ours, because both sides can have had a feed for years, each by another address.
+    ///
+    /// Such a match is weak, so on a host that many people share the owner must be the same too, and exactly one of ours and one of theirs may fit, also among those whose place is known.
+    /// Otherwise the user has both: see `ServerFeeds::maybe_same`.
+    fn by_title(
+        &self,
+        new: &[&'a ServerFeed],
+        is_choosing: bool,
+    ) -> rusqlite::Result<HashMap<usize, usize>> {
+        if new.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let listed = self.listed();
+        let is_meant = |row: &Row, feed: Uuid| {
             // Without the end of a wait, this is the first list since then, however late.
             let is_recent =
                 |at| row.next_at.is_none() || self.now.duration_since(at).abs() < JUST_SENT;
-            row.state == State::Sending && !row.is_listed && row.sent_at.is_some_and(is_recent)
+            let is_sent = row.state == State::Sending && row.sent_at.is_some_and(is_recent);
+            let is_chosen = is_choosing && self.ours.is_followed(feed);
+            !listed.contains(&feed) && (is_sent || is_chosen)
         };
-        let mut found: Vec<(usize, usize)> = vec![];
-        for (at, row) in self.rows.iter().enumerate() {
-            let feed = Some(row).filter(is_just_sent).and_then(|row| row.feed);
-            let Some((feed, (own, _))) =
-                feed.and_then(|feed| Some((feed, self.ours.feeds.get(&feed)?)))
-            else {
+        let rows = self.rows.iter().enumerate();
+        let rows =
+            rows.filter_map(|(at, row)| Some((at, row.feed.filter(|feed| is_meant(row, *feed))?)));
+        let rows: HashMap<Uuid, usize> = rows.map(|(at, feed)| (feed, at)).collect();
+        if rows.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let looks = self.ours.looks(self.tx)?;
+        let followed = looks.keys().copied();
+        let followed =
+            followed.filter(|feed| self.ours.is_followed(*feed) || rows.contains_key(feed));
+        let ours = by_look(&looks, followed, place);
+        let key = |their: &'a ServerFeed| Some((their.name.as_deref()?, place(&their.url)?));
+        let mut theirs: HashMap<_, usize> = HashMap::new();
+        for key in self.feeds.feeds.iter().filter_map(key) {
+            *theirs.entry(key).or_default() += 1;
+        }
+        let mut found = HashMap::new();
+        for (at, their) in new.iter().enumerate() {
+            let fits = key(their).and_then(|key| ours.get(&key));
+            let Some([feed]) = fits.map(Vec::as_slice) else {
                 continue;
             };
-            let sql = "SELECT title, moved_to FROM feed LEFT JOIN fetch_state ON feed_id = id
-                WHERE id = ?1";
-            let mut statement = self.tx.prepare_cached(sql)?;
-            let (title, moved_to): (Option<String>, Option<Link>) = statement
-                .query_row([Id(feed)], |row| {
-                    Ok((or_missing(row, 0)?, or_missing(row, 1)?))
-                })?;
-            let title = title.and_then(|title| shown_name(&title, Some(own), |_, _| false));
-            let hosts = [
-                Some(host_of(own)),
-                moved_to.as_ref().map(|Link(url)| host_of(url)),
-            ];
-            let is_same = |their: &ServerFeed| {
-                title.is_some() && their.name == title && hosts.contains(&Some(host_of(&their.url)))
-            };
-            let same = new.iter().enumerate().filter(|(_, their)| is_same(their));
-            found.extend(same.map(|(their, _)| (their, at)));
+            // Also at the other site of ours.
+            let fitting = looks[feed].keys(place).into_iter();
+            let fitting = fitting.filter_map(|key| theirs.get(&key));
+            if let Some(row) = rows.get(feed)
+                && fitting.sum::<usize>() == 1
+            {
+                found.insert(at, *row);
+            }
         }
-        let (mut of_their, mut of_row) = (HashMap::new(), HashMap::new());
-        for (their, row) in &found {
-            *of_their.entry(*their).or_insert(0) += 1;
-            *of_row.entry(*row).or_insert(0) += 1;
-        }
-        found.retain(|(their, row)| of_their[their] == 1 && of_row[row] == 1);
-        Ok(found.into_iter().collect())
+        Ok(found)
     }
 
-    /// What was there and is not in the list. Only when the list is whole, and never when it is empty: that is
-    /// how a server looks that is broken or was installed anew.
+    /// What was there and is not in the list.
     fn end_missing(&mut self) -> rusqlite::Result<()> {
-        let is_empty = self.feeds.feeds.is_empty() && self.feeds.unusable.is_empty();
-        if !self.feeds.is_whole || is_empty {
+        if !self.tells_what_is_missing() {
             return Ok(());
         }
-        let listed = self.rows.iter().filter(|row| row.is_listed);
-        let listed: HashSet<_> = listed.filter_map(|row| row.feed).collect();
+        let listed = self.listed();
+        let choice: Option<String> = self
+            .tx
+            .query_row("SELECT choice FROM server", [], |row| row.get(0))?;
+        let mut doubles: HashMap<Uuid, Vec<i64>> = HashMap::new();
         for row in &self.rows {
             if row.is_listed {
                 continue;
             }
             // The same feed is there under another address or ID, so nothing else that is noted of it holds.
-            if row.feed.is_some_and(|feed| listed.contains(&feed)) {
-                self.end_double(row)?;
+            if let Some(feed) = row.feed.filter(|feed| listed.contains(feed)) {
+                doubles.entry(feed).or_default().push(row.id);
                 continue;
             }
             if !matches!(row.state, State::There | State::Left) {
                 continue;
             }
             let is_followed = row.feed.is_some_and(|feed| self.ours.is_followed(feed));
-            if row.is_waiting() {
-                let sql = "DELETE FROM server_feed WHERE id = ?1";
-                self.tx.prepare_cached(sql)?.execute([row.id])?;
-                continue;
-            }
-            let state = if is_followed {
-                State::Gone
-            } else {
-                State::Left
+            let state = match is_followed {
+                // If it comes back, it goes on waiting, or has the yes that it got.
+                false if row.is_waiting() => State::There,
+                false => State::Left,
+                // It was removed before a choice and never was there, and an Undo brought it back.
+                true if row.state == State::Left && row.there_url.is_none() => {
+                    match choice.as_deref() {
+                        Some("take") => State::Stays,
+                        _ => State::Sending,
+                    }
+                }
+                true => State::Gone,
             };
             if row.there_id.is_some() || row.state != state {
-                let sql = "UPDATE server_feed SET there_id = NULL, state = ?2 WHERE id = ?1";
-                self.tx
-                    .prepare_cached(sql)?
-                    .execute(params![row.id, state])?;
+                // One that is sent now for the first time brings what was read in it before.
+                let sql = "UPDATE server_feed SET there_id = NULL, state = ?2,
+                    brings_marks = max(brings_marks, ?3) WHERE id = ?1";
+                self.tx.prepare_cached(sql)?.execute(params![
+                    row.id,
+                    state,
+                    state == State::Sending
+                ])?;
             }
+        }
+        for (feed, rows) in doubles {
+            self.end_doubles(feed, &rows)?;
+        }
+        let sql = "DELETE FROM server_feed WHERE id IN (
+            SELECT id FROM server_feed WHERE there_id IS NULL AND feed_id IS NULL AND state = 'there'
+            ORDER BY id DESC LIMIT -1 OFFSET ?1
+        )";
+        self.tx.prepare_cached(sql)?.execute([MAX_KEPT as i64])?;
+        Ok(())
+    }
+
+    /// Deletes these rows of a feed, and gives the others what must not be lost with them: what was read here before,
+    /// and that the feed counts as new.
+    fn end_doubles(&self, feed: Uuid, rows: &[i64]) -> rusqlite::Result<()> {
+        self.tx
+            .prepare_cached(
+                "UPDATE server_feed SET (brings_marks, taken_at) =
+                     (SELECT max(brings_marks), max(taken_at) FROM server_feed WHERE feed_id = ?1)
+                 WHERE feed_id = ?1",
+            )?
+            .execute([Id(feed)])?;
+        let mut delete = self
+            .tx
+            .prepare_cached("DELETE FROM server_feed WHERE id = ?1")?;
+        for row in rows {
+            delete.execute([row])?;
         }
         Ok(())
     }
 
-    /// Deletes a row, and gives the others of its feed what must not be lost with it: what was read here before,
-    /// and that the feed counts as new.
-    fn end_double(&self, row: &Row) -> rusqlite::Result<()> {
-        self.tx
-            .prepare_cached(
-                "UPDATE server_feed SET
-                     brings_marks = max(brings_marks, (SELECT brings_marks FROM server_feed WHERE id = ?1)),
-                     taken_at = ifnull(taken_at, ?3)
-                 WHERE feed_id = ?2 AND id <> ?1",
-            )?
-            .execute(params![row.id, row.feed.map(Id), row.taken_at.map(Time)])?;
-        let sql = "DELETE FROM server_feed WHERE id = ?1";
-        self.tx.prepare_cached(sql)?.execute([row.id])?;
-        Ok(())
-    }
-
-    /// What was sent since the last list and is not in this one.
+    /// What was sent and is not in this list. Only what was sent since the last one counts as a failure.
     fn end_sending(&self) -> rusqlite::Result<()> {
-        let theirs: HashSet<_> = self
-            .feeds
-            .feeds
-            .iter()
-            .map(|their| spelling_key(&their.url))
-            .collect();
-        for row in &self.rows {
-            let is_open = row.sent_at.is_some() && row.next_at.is_none();
-            if row.is_listed || row.state != State::Sending || !is_open {
-                continue;
-            }
+        let is_open =
+            |row: &&Row| !row.is_listed && row.state == State::Sending && row.sent_at.is_some();
+        let mut open = self.rows.iter().filter(is_open).peekable();
+        if open.peek().is_none() {
+            return Ok(());
+        }
+        let theirs = self.their_spellings();
+        for row in open {
             // What is there belongs to another one of ours, so this one would be sent for ever.
             let own = row.feed.and_then(|feed| self.ours.feeds.get(&feed));
-            let is_double = own.is_some_and(|(url, _)| theirs.contains(&spelling_key(url)));
-            let failures = if is_double { 0 } else { row.failures + 1 };
-            let is_over = is_double || failures >= MAX_FAILURES;
-            let state = if is_over {
-                State::Stays
-            } else {
-                State::Sending
-            };
-            let wait = FIRST_WAIT.saturating_mul(1 << failures.saturating_sub(1).min(10));
-            self.tx
-                .prepare_cached(
-                    "UPDATE server_feed SET state = ?2, failures = ?3, next_at = ?4 WHERE id = ?1",
-                )?
-                .execute(params![
-                    row.id,
-                    state,
-                    failures,
-                    Time(self.now + wait.min(MAX_WAIT))
-                ])?;
+            if own.is_some_and(|own| theirs.contains(&spelling_key(&own.url))) {
+                let sql = "UPDATE server_feed SET state = ?2, failures = 0 WHERE id = ?1";
+                self.tx
+                    .prepare_cached(sql)?
+                    .execute(params![row.id, State::Stays])?;
+            } else if row.next_at.is_none() {
+                postpone(self.tx, row, self.now)?;
+            }
         }
         Ok(())
     }
@@ -701,28 +943,34 @@ impl<'a> Taking<'a> {
     /// Follows the new ones like those of an imported file, or lets them wait.
     fn let_in(mut self, room: Room) -> Result<Taken, StoreError> {
         let arrivals = std::mem::take(&mut self.arrivals);
-        let (allowed, new): (Vec<_>, Vec<_>) = arrivals
+        let (allowed, open): (Vec<_>, Vec<_>) = arrivals
             .into_iter()
             .partition(|one| one.allowed_at.is_some());
+        let (mut wait, new): (Vec<_>, Vec<_>) =
+            open.into_iter().partition(|one| one.waits_since.is_some());
         let fits = match room {
             Room::Seen(seen) => new.len() <= seen.max(MAX_NEW),
-            Room::Since(allowed_at) => {
+            Room::Since(answered_at) => {
                 // The clock may have been ahead when one of these was noted.
-                let allowed_at = allowed_at.filter(|at| *at <= self.now);
-                let begin = allowed_at.unwrap_or_default().max(self.now - WINDOW);
+                let answered_at = answered_at.filter(|at| *at <= self.now);
+                let begin = answered_at.unwrap_or_default().max(self.now - WINDOW);
                 let is_new = |at: Timestamp| at > begin && at <= self.now;
                 let came = self
                     .rows
                     .iter()
                     .filter(|row| row.taken_at.is_some_and(is_new));
                 let came: HashSet<_> = came.filter_map(|row| row.feed).collect();
-                new.len() + came.len() <= MAX_NEW
+                let waiting = wait
+                    .iter()
+                    .filter(|one| one.waits_since.is_some_and(is_new));
+                new.len() + came.len() + waiting.count() <= MAX_NEW
             }
         };
-        let (come, wait) = match fits {
-            true => (allowed.into_iter().chain(new).collect(), vec![]),
-            false => (allowed, new),
-        };
+        let mut come = allowed;
+        match fits {
+            true => come.extend(new),
+            false => wait.extend(new),
+        }
         self.follow(&come)?;
         let known = self.rows.iter().filter(|row| row.is_waiting());
         let known: HashSet<_> = known.filter_map(|row| row.there_id.clone()).collect();
@@ -782,6 +1030,26 @@ impl<'a> Taking<'a> {
     }
 }
 
+/// Servers count their feeds.
+fn number(id: &FeedId) -> Option<u64> {
+    id.as_str().strip_prefix("feed/")?.parse().ok()
+}
+
+/// The server did not take a feed, so it waits longer each time, and stays here in the end.
+fn postpone(conn: &Connection, row: &Row, now: Timestamp) -> rusqlite::Result<usize> {
+    let failures = row.failures + 1;
+    let state = if failures >= MAX_FAILURES {
+        State::Stays
+    } else {
+        State::Sending
+    };
+    let wait = FIRST_WAIT.saturating_mul(1 << (failures - 1).min(10));
+    let sql = "UPDATE server_feed SET state = ?2, failures = ?3, next_at = ?4 WHERE id = ?1";
+    let next_at = Time(now + wait.min(MAX_WAIT));
+    conn.prepare_cached(sql)?
+        .execute(params![row.id, state, failures, next_at])
+}
+
 /// Which feeds may go to the server, and which are only not ready.
 struct Sendable {
     /// Whatever an export would have too: neither private nor at home, and without a login.
@@ -825,10 +1093,10 @@ impl Sendable {
     /// Those that go now, and those that go once they answer.
     fn to_send(&self, rows: &[Row]) -> (Vec<Uuid>, Vec<Uuid>) {
         let now = Timestamp::now();
-        let is_due = |row: &Row| match row.sent_at {
-            // Without the end of a wait, no list was seen since then.
-            Some(_) => row.next_at.is_some() && has_come(row.next_at, now, MAX_WAIT),
-            None => true,
+        let is_due = |row: &Row| match row.next_at {
+            Some(_) => has_come(row.next_at, now, MAX_WAIT),
+            // Once it is sent, it is not sent again before a list was seen.
+            None => row.sent_at.is_none(),
         };
         let is_closed = |row: &&Row| row.state != State::Sending || !is_due(row);
         let closed: HashSet<_> = rows
@@ -863,24 +1131,31 @@ impl Store {
         connection: Uuid,
         kind: Kind,
         feeds: &Feeds,
-    ) -> Result<Option<Taken>, StoreError> {
+    ) -> Result<ListTaken, StoreError> {
         let mut conn = self.conn();
         let Some(tx) = begin(&mut conn, connection)? else {
-            return Ok(None);
+            return Ok(ListTaken::Outdated);
         };
         // The user can have chosen for another program since it was asked.
         if server(&tx)?.is_none_or(|server| server.kind != kind) {
-            return Ok(None);
+            return Ok(ListTaken::Outdated);
         }
         let allowed_at = tx.query_row("SELECT feeds_allowed_at FROM server", [], |row| {
             super::feeds::time(row, "feeds_allowed_at")
         })?;
         let taken = Taking::new(&tx, Timestamp::now(), feeds)?.run(Room::Since(allowed_at))?;
-        tx.commit()?;
-        Ok(Some(taken))
+        if let Some(taken) = taken {
+            tx.commit()?;
+            return Ok(ListTaken::Taken(taken));
+        }
+        // In a transaction of its own, because nothing of this list may stay.
+        drop(tx);
+        let sql = "UPDATE server SET was_restored = 1 WHERE id = ?1";
+        conn.execute(sql, [Id(connection)])?;
+        Ok(ListTaken::MustChoose)
     }
 
-    /// What the user sees before they choose. It is what `Choice::Both` would do, and nothing of it is kept.
+    /// What the user sees before they choose. It is what `FirstChoice::Both` would do, and nothing of it is kept.
     pub fn compare_server_feeds(
         &self,
         connection: Uuid,
@@ -891,7 +1166,8 @@ impl Store {
         // It ends without a commit.
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let here = followed(&tx)?;
-        let Some(taken) = choose(&tx, connection, kind, Choice::Both, usize::MAX, feeds)? else {
+        let Some(taken) = choose(&tx, connection, kind, FirstChoice::Both, usize::MAX, feeds)?
+        else {
             return Ok(None);
         };
         let rows = rows(&tx)?;
@@ -919,7 +1195,7 @@ impl Store {
         &self,
         connection: Uuid,
         kind: Kind,
-        choice: Choice,
+        choice: FirstChoice,
         seen: usize,
         feeds: &Feeds,
     ) -> Result<Option<Taken>, StoreError> {
@@ -968,6 +1244,24 @@ impl Store {
         Ok(url.map(|url| ToSend { url, folder }))
     }
 
+    /// Notes that the server said no to a feed that was sent, so it does not count as sent. It is tried again later, but
+    /// no other feed of that name is taken for it: see `Taking::by_title`.
+    pub fn note_refused(&self, connection: Uuid, feed: Uuid) -> Result<(), StoreError> {
+        let mut conn = self.conn();
+        let Some(tx) = begin(&mut conn, connection)? else {
+            return Ok(());
+        };
+        let now = Timestamp::now();
+        for row in rows(&tx)?.iter().filter(|row| row.feed == Some(feed)) {
+            if row.state == State::Sending && row.sent_at.is_some() && row.next_at.is_none() {
+                postpone(&tx, row, now)?;
+                let sql = "UPDATE server_feed SET sent_at = NULL WHERE id = ?1";
+                tx.execute(sql, [row.id])?;
+            }
+        }
+        Ok(tx.commit()?)
+    }
+
     /// How many of these the server has.
     pub fn count_sent(&self, connection: Uuid, feeds: &[Uuid]) -> Result<usize, StoreError> {
         let mut conn = self.conn();
@@ -985,7 +1279,8 @@ impl Store {
         let Some(server) = server(&conn)? else {
             return Ok(None);
         };
-        let followed: HashSet<_> = followed(&conn)?.into_iter().collect();
+        let ours = Ours::load(&conn)?;
+        let (mut there, mut lacking) = (HashSet::new(), vec![]);
         let sendable = Sendable::load(&conn)?;
         let mut found = ServerFeeds {
             connection: server.id,
@@ -993,25 +1288,34 @@ impl Store {
             waiting: vec![],
             known_private: vec![],
             not_taken: vec![],
+            maybe_same: vec![],
         };
         for row in rows(&conn)? {
-            if row.is_waiting() && row.taken_at.is_none() {
+            if row.is_waiting() && row.taken_at.is_none() && row.there_id.is_some() {
                 let host = row.there_url.as_ref().map_or("", host_of).to_owned();
                 let id = row.waiting_id();
                 found.waiting.push(WaitingFeed { id, host });
             }
-            let Some(feed) = row.feed.filter(|feed| followed.contains(feed)) else {
+            let Some(feed) = row.feed.filter(|feed| ours.is_followed(*feed)) else {
                 continue;
             };
             let may_be_known = row.there_id.is_some() || row.sent_at.is_some();
             if row.state != State::Gone && may_be_known && !sendable.feeds.contains_key(&feed) {
                 found.known_private.push(feed);
             }
+            if row.there_id.is_some() {
+                there.insert(feed);
+            } else if row.state != State::Sending || row.sent_at.is_some() || row.failures > 0 {
+                lacking.push(feed);
+            }
             match row.state {
                 State::Gone => found.gone.push(feed),
                 State::Stays if row.failures >= MAX_FAILURES => found.not_taken.push(feed),
                 _ => {}
             }
+        }
+        if !there.is_empty() && !lacking.is_empty() {
+            found.maybe_same = maybe_same(&ours.looks(&conn)?, &there, &lacking);
         }
         for feeds in [
             &mut found.gone,
@@ -1059,7 +1363,7 @@ impl Store {
     }
 
     /// Lets in those of these that still wait, by `WaitingFeed::id`. They come with the next list, which has their
-    /// names and folders. The count of new feeds begins again.
+    /// names and folders. Those that got no answer go on waiting, and the count of new feeds begins again.
     pub fn let_feeds_in(
         &self,
         connection: Uuid,
@@ -1071,25 +1375,26 @@ impl Store {
             connection,
             |row| row.is_waiting() && row.taken_at.is_none() && ids.contains(&row.waiting_id()),
             |tx, row| {
-                let sql = "UPDATE server SET feeds_allowed_at = ?1";
-                tx.prepare_cached(sql)?.execute([&now])?;
+                note_answer(tx, &now)?;
                 let sql = "UPDATE server_feed SET taken_at = ?2 WHERE id = ?1";
                 tx.prepare_cached(sql)?.execute(params![row.id, now])
             },
         )
     }
 
-    /// Those of these that still wait stay only there, and are not asked about again.
+    /// Those of these that still wait stay only there, and are not asked about again. The count begins again too.
     pub fn leave_feeds_there(
         &self,
         connection: Uuid,
         ids: &[String],
     ) -> Result<Option<usize>, StoreError> {
         let ids: HashSet<_> = ids.iter().collect();
+        let now = Time(Timestamp::now());
         self.answer(
             connection,
             |row| row.is_waiting() && ids.contains(&row.waiting_id()),
             |tx, row| {
+                note_answer(tx, &now)?;
                 let sql = "UPDATE server_feed SET state = ?2, taken_at = NULL WHERE id = ?1";
                 tx.prepare_cached(sql)?
                     .execute(params![row.id, State::Left])
@@ -1117,14 +1422,67 @@ impl Store {
     }
 }
 
+/// The user answered about new feeds.
+fn note_answer(tx: &Transaction, now: &Time) -> rusqlite::Result<usize> {
+    let sql = "UPDATE server SET feeds_allowed_at = ?1";
+    tx.prepare_cached(sql)?.execute([now])
+}
+
+/// These feeds by title and place: see `Look::keys`.
+fn by_look(
+    looks: &HashMap<Uuid, Look>,
+    feeds: impl Iterator<Item = Uuid>,
+    place: impl Fn(&Url) -> Option<String>,
+) -> HashMap<(&str, String), Vec<Uuid>> {
+    let mut found: HashMap<_, Vec<_>> = HashMap::new();
+    for feed in feeds {
+        for key in looks
+            .get(&feed)
+            .into_iter()
+            .flat_map(|look| look.keys(&place))
+        {
+            found.entry(key).or_default().push(feed);
+        }
+    }
+    found
+}
+
+/// For each feed that the server lacks, those there with the same title at the same site, whoever is the owner.
+fn maybe_same(
+    looks: &HashMap<Uuid, Look>,
+    there: &HashSet<Uuid>,
+    lacking: &[Uuid],
+) -> Vec<MaybeSame> {
+    let site = |url: &Url| Some(site_key(url));
+    let mut by_site = by_look(looks, there.iter().copied(), site);
+    for feeds in by_site.values_mut() {
+        feeds.sort_unstable();
+        // One more, because the feed itself can be among them.
+        feeds.truncate(MAX_MAYBE_SAME + 1);
+    }
+    let same = lacking.iter().filter_map(|feed| {
+        let keys = looks.get(feed)?.keys(site).into_iter();
+        let others = keys.filter_map(|key| by_site.get(&key)).flatten();
+        let mut others: Vec<_> = others.filter(|other| *other != feed).copied().collect();
+        others.sort_unstable();
+        others.dedup();
+        others.truncate(MAX_MAYBE_SAME);
+        (!others.is_empty()).then_some(MaybeSame {
+            feed: *feed,
+            others,
+        })
+    });
+    same.collect()
+}
+
 /// `Store::choose_first_sync` in a transaction. What was known of the feeds there is forgotten, because it was that
-/// of another program, or from before a backup. Only the address stays under which a server had one of ours: see
-/// `Taking::sent_as`.
+/// of another program, or from before a backup. What the user removed or refused since the choice before stays so,
+/// and so does the address under which a server had one of ours.
 fn choose(
     tx: &Transaction,
     connection: Uuid,
     kind: Kind,
-    choice: Choice,
+    choice: FirstChoice,
     seen: usize,
     feeds: &Feeds,
 ) -> Result<Option<Taken>, StoreError> {
@@ -1138,9 +1496,11 @@ fn choose(
     // One moment, so that what comes with the choice does not count as new after it.
     let now = Timestamp::now();
     let (name, state) = match choice {
-        Choice::Both => ("both", State::Sending),
-        Choice::Take => ("take", State::Stays),
+        FirstChoice::Both => ("both", State::Sending),
+        FirstChoice::Take => ("take", State::Stays),
     };
+    let chosen_at: Option<String> =
+        tx.query_row("SELECT chosen_at FROM server", [], |row| row.get(0))?;
     tx.execute(
         "UPDATE server SET kind = ?1, new_kind = NULL, was_restored = 0, choice = ?2, chosen_at = ?3,
              feeds_allowed_at = ?3, print_form = ?4",
@@ -1151,17 +1511,26 @@ fn choose(
     // Those that the server has already are found in its list, whatever stands here. Those that are removed at the
     // moment stay here too, if an Undo brings them back.
     tx.execute(
-        "INSERT INTO server_feed (feed_id, state, brings_marks, there_url)
-         SELECT feed_id, ?1, ?2, (
+        "WITH removed AS (
+             SELECT feed_id FROM subscription WHERE deleted_at > ?3
+             UNION
+             SELECT feed_id FROM server_feed JOIN subscription USING (feed_id)
+             WHERE state = 'left' AND deleted_at IS NOT NULL
+         )
+         INSERT INTO server_feed (feed_id, state, brings_marks, there_url)
+         SELECT feed_id, iif(feed_id IN removed, 'left', ?1), ?2 AND deleted_at IS NULL, (
              SELECT there_url FROM server_feed AS old JOIN feed ON feed.id = old.feed_id
              WHERE old.feed_id = subscription.feed_id AND there_url IS NOT NULL
              ORDER BY there_url = url LIMIT 1
          )
-         FROM subscription WHERE deleted_at IS NULL OR NOT ?2 ORDER BY feed_id",
-        params![state, choice == Choice::Both],
+         FROM subscription WHERE deleted_at IS NULL OR feed_id IN removed OR NOT ?2 ORDER BY feed_id",
+        params![state, choice == FirstChoice::Both, chosen_at],
     )?;
-    tx.execute("DELETE FROM server_feed WHERE id <= ?1", [before])?;
-    Ok(Some(Taking::new(tx, now, feeds)?.run(Room::Seen(seen))?))
+    // What the user refused has no feed of ours.
+    let sql = "DELETE FROM server_feed WHERE id <= ?1 AND NOT (state = 'left' AND feed_id IS NULL)";
+    tx.execute(sql, [before])?;
+    tx.execute("UPDATE server_feed SET there_id = NULL", [])?;
+    Taking::new(tx, now, feeds)?.run(Room::Seen(seen))
 }
 
 /// To be called when a removed feed is followed anew: what was decided about it ends with all else that was chosen

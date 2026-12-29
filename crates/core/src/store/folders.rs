@@ -7,6 +7,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehav
 use url::Url;
 use uuid::Uuid;
 
+use super::address::with_plain_codes;
 use super::feeds::{
     allowed_hosts, chosen_name, fill_site, is_at_home, is_private, private_page, shown_site,
     start_subscription, title_of,
@@ -477,18 +478,25 @@ fn where_it_went(
 /// feed was removed, those with a secret, and those on this computer or the home network.
 #[derive(Default)]
 pub(super) struct PrivateAddresses {
-    /// What keeps out a feed, whoever has it: see `private_page`.
+    /// What keeps out a feed, whoever has it: see `private_page`, and `plain_page` for how it is written.
     pages: HashSet<String>,
-    /// The `page_key` of every feed. A name that is one of them is an address, also without a scheme.
+    /// The `plain_page` of every feed. A name that is one of them is an address, also without a scheme.
     feeds: HashSet<String>,
     /// Those that the user allowed for a feed, because they are on the home network.
     hosts: HashSet<String>,
 }
 
+/// The `page_key`, equal also when only one of two addresses has a code such as `%7E` for a sign.
+fn plain_page(url: &Url) -> String {
+    with_plain_codes(&page_key(url)).into_owned()
+}
+
 impl PrivateAddresses {
     fn add(&mut self, row: &Row, url: &Url) -> rusqlite::Result<()> {
-        self.pages.extend(private_page(row, url)?);
-        self.feeds.insert(page_key(url));
+        let page = private_page(row, url)?;
+        self.pages
+            .extend(page.map(|page| with_plain_codes(&page).into_owned()));
+        self.feeds.insert(plain_page(url));
         Ok(())
     }
 
@@ -496,7 +504,7 @@ impl PrivateAddresses {
     /// So is "me@home", unless a feed is there. A whole link with a secret is not decided here: it can be
     /// the address of a feed that the user made public, and `shown_name` hides it as a name.
     fn has(&self, url: &Url, is_link: bool) -> bool {
-        let page = page_key(url);
+        let page = plain_page(url);
         self.pages.contains(&page)
             || match is_link {
                 true => is_at_home(url, &self.hosts),

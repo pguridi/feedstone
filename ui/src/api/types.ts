@@ -532,14 +532,27 @@ waiting: Array<{ id: string,
  */
 host: string, }>, 
 /**
- * Those of ours that became private, or are at home, after the server knew them. They can only be removed
- * there.
+ * Those that are private or at home here, and that the server has or may have: they came from there, or were not
+ * private when they were sent. They can only be removed there.
  */
 knownPrivate: Array<string>, 
 /**
  * Those of ours that the server did not take, however often they were sent. They stay only here.
  */
-notTaken: Array<string>, };
+notTaken: Array<string>, 
+/**
+ * Those of ours that the server seems to lack, though it has one with the same title at the same site. Nobody
+ * can tell whether they are one feed, so both are here until the user removes one.
+ */
+maybeSame: Array<{ 
+/**
+ * The ID of the one that the server seems to lack.
+ */
+feed: string, 
+/**
+ * The IDs of up to 3 that the server has.
+ */
+others: Array<string>, }>, };
 
 export type SyncError = ErrorCode | "needs_https" | "wrong_login" | "unknown_server" | "moved" | "no_access" | "no_secret_store" | "not_connected" | "waits";
 

@@ -660,11 +660,24 @@ pub struct ServerFeeds {
     /// Feeds that are only on the server, because more than 100 new ones came in 7 days.
     #[cfg_attr(test, ts(inline))]
     pub waiting: Vec<WaitingFeed>,
-    /// Those of ours that became private, or are at home, after the server knew them. They can only be removed
-    /// there.
+    /// Those that are private or at home here, and that the server has or may have: they came from there, or were not
+    /// private when they were sent. They can only be removed there.
     pub known_private: Vec<String>,
     /// Those of ours that the server did not take, however often they were sent. They stay only here.
     pub not_taken: Vec<String>,
+    /// Those of ours that the server seems to lack, though it has one with the same title at the same site. Nobody
+    /// can tell whether they are one feed, so both are here until the user removes one.
+    #[cfg_attr(test, ts(inline))]
+    pub maybe_same: Vec<MaybeSame>,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct MaybeSame {
+    /// The ID of the one that the server seems to lack.
+    pub feed: String,
+    /// The IDs of up to 3 that the server has.
+    pub others: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
