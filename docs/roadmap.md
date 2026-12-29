@@ -49,6 +49,7 @@ Its parts are in the plan of the first one, approved on 2026-12-29: `docs/superp
 2. Sites without feeds
 3. Questions across the library, including chat with articles
 4. Sync with FreshRSS, Miniflux and other servers through the Google Reader API: feeds, folders, read and saved. Asked for by the owner. Needs a security design first, because it keeps a login. Our own server can offer the same API to other readers, see 5
+   - Plan, approved on 2026-12-29: `docs/superpowers/plans/2026-12-29-google-reader-sync.md`
 5. Server, self-hosted or cloud: cross-device sync and 24x7 fetching. Logging in uploads existing local data
 6. Community: Mastodon sharing and a list directory first, then shared labels, then evaluating BitTorrent
 

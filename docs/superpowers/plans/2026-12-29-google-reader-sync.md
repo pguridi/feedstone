@@ -1,0 +1,189 @@
+# Sync through the Google Reader API: Design and Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: superpowers:subagent-driven-development (recommended) or superpowers:executing-plans.
+
+**Status:** approved by the owner on 2026-12-29, with "yes" to all eight questions in section 7. That includes the text for `docs/security.md` in section 5, which goes in with Task 8. The plan for topics takes migration 016, so this one starts at 017.
+
+**Goal and architecture:** the same feeds, read and saved articles in feedstone and on a server with FreshRSS or Miniflux. feedstone goes on fetching every feed itself. The two sides meet by the rule in section 4.
+
+**Tech Stack:** as today. New in `desktop`: `keyring-core` and `apple-native-keyring-store` (both MIT or Apache-2.0).
+
+**Spec:** the v1 design, sections 5, 6, 8 and 15, and `docs/security.md`.
+
+## 1. What you get
+
+You connect your server once. From then on, what you read or save on the phone is read or saved here, and the other way round. A feed added on one side appears on the other. Without a server nothing changes.
+
+**First version:** one server, and no feed or folder is ever removed there. **Later:** The Old Reader and BazQux, after a test with an account; moves and new names of folders; removing feeds on the server. **Not planned:** Inoreader, articles that only the server has, sync of "done", positions and settings.
+
+## 2. Facts
+
+From public documentation on 2026-12-29, without an account. "?" means that it does not say.
+
+| | FreshRSS [1] | Miniflux [2] |
+|---|---|---|
+| Login | name and a separate API password | name and password only for this API |
+| Token | lasts ? | goes with a change only as `T`, not in the header |
+| ID of an article | ? | decimal in lists, long form with contents |
+| Most IDs at once | 10,000 in an example | 10,000 |
+| Deletes old articles | by its settings | after 60 days if read, 180 if not, never starred ones |
+| Unknown calls | ? | `[]` with status 200 |
+
+- **Others:** The Old Reader [3] and BazQux [4] have the same calls, but use the password of the account. Inoreader [5] needs a paid plan and an app key that must stay secret, while our repository is public.
+- **Lists of IDs have no links,** so each article must be loaded once to know which of ours it is.
+- **A missing article may be read or deleted.** The advice for FreshRSS takes it as read; we do not.
+
+Sources: [1] [API](https://freshrss.github.io/FreshRSS/en/developers/06_GoogleReader_API.html), [setup](https://freshrss.github.io/FreshRSS/en/users/06_Mobile_access.html), [archiving](https://freshrss.github.io/FreshRSS/en/users/05_Configuration.html), [advice on sync](https://github.com/FreshRSS/FreshRSS/issues/2566#issuecomment-541317776). [2] [API](https://github.com/miniflux/v2/blob/main/internal/googlereader/README.md), [settings](https://github.com/miniflux/v2/blob/main/docs/configuration.md). [3] [API](https://github.com/theoldreader/api). [4] [API](https://github.com/bazqux/bazqux-api). [5] [App key](https://www.inoreader.com/developers/app-auth).
+
+**Not verified.** Task 1 tries all of these:
+
+1. Whether FreshRSS gives single articles by ID (`stream/items/contents`). Its page does not mention it.
+2. Whether that answer says on both servers if an article is read and starred. Section 4 depends on it.
+3. Whether a server marks an article as unread when its text changes.
+4. How long a token of FreshRSS lasts, and what both do when a feed is added twice.
+5. Whether our TLS library accepts a certificate that the user trusts in macOS.
+
+## 3. Three ways to build it
+
+| | A. We fetch, only the state is synced | B. The server fetches, we read it |
+|---|---|---|
+| Work | medium | large |
+| Stories, comments | as now | break: they need to know which site answered |
+| Versions, saved texts | as now | the server may have rewritten or skipped a text |
+| Icons, dead feeds, Discover | as now | depend on the server |
+| Articles from while the Mac was off | lost if they left the feed, as now | there |
+| Requests to sites | ours and the server's | only the server's |
+| A hostile server | changes marks, names feeds | writes what you read |
+
+**C** is A plus the articles that only the server has. It brings the problems of B for those.
+
+**Recommendation: A.** Our defences depend on who answered, and only A keeps the server out of the articles. Settings says how many stars of the server were not found here or not looked at.
+
+A star from the server saves the text that is shown here. A feed that stopped here stays on the server, and one that replaces it is added there.
+
+## 4. How the two sides meet
+
+**One rule for "read" and "saved":**
+
+1. **Only what you do here is sent.** While a server is connected, opening, done, save and their Undo write into a list of changes, for each article of the story whose feed the server has. Merges, splits, versions and the server never write there. Undo of something that was not sent yet only takes it out of the list, and what was there before is back.
+2. **A change stays in the list until its answer is noted.** A newer one for the same mark takes its place, and an answer to the older one does not remove it. A group that fails is split. An article whose change does not succeed holds up no other, is tried once a day, and leaves the list after 90 days. Settings says how many did.
+3. **The server's change is taken only for an article without a change in the list.** We note what the server said last, and only a difference from that is a change.
+
+Each sync first looks at the articles in the list and sends what is not so yet, then asks for news. An article seen for the first time gives only what is set there, read or a star.
+
+**Lists of IDs only say where to look:** the newest 10,000 articles, the unread and the starred ones. What counts is the server's answer for the article itself, with its link and marks. So a missing article or a list that was cut changes nothing. An article that the server does not have any more is noted as gone, and not asked for again unless a list names it.
+
+**Which article is meant:** one of the same feed with the same link after `without_tracking`, and the same title if several have it. In doubt, none. We keep only hashes. A known article ID with another link counts as a new article. The first sync looks at the newest 2,000, and bit by bit at up to 10,000 stars.
+
+- Read or done here is read there. Read there is read here, but stays on Home.
+- Unread there takes back "read" here, never "done".
+- A story with several articles on the server loses "saved" or "read" only when none of them has it any more.
+
+**The hard cases, played through:**
+
+| Case | What happens |
+|---|---|
+| A story joins or splits, also through a hostile feed | You did nothing, so nothing is sent. The two sides may differ until you act |
+| You take a star away, the answer is lost in a crash, you save again | "Saved" takes the place of the older change and is sent |
+| Done here, then unread there because of an edit | It stays done, and nothing is sent |
+| The server does not have the article yet | The change waits, as in rule 2 |
+| Two computers with feedstone | What one sends, the other takes and never sends on. Done on one is only read on the other |
+| Both change the same article | The last to reach the server wins, also a computer that was offline for a week. A star lost that way is listed with Undo |
+
+**A server that was restored or installed anew** has older marks, and may give IDs again. So each sync first asks for the newest known article of up to 10 feeds, only those that we first saw there in the last 30 days. If most are gone or are others, the sync stops and shows the screen of the first connection, with a third choice: "Nothing was restored, go on". What the server said is forgotten only after another choice. Your list of changes is sent with any choice. A known feed ID with another address counts as another feed.
+
+**Feeds**
+
+| What happens | What we do |
+|---|---|
+| Added here | Added there with the name of its first folder, after it answered from a public address. Not if it is private or at home |
+| Added there | Added here, into the folder of that name at the top level |
+| Removed here | Stays there and on other computers, and does not come back here |
+| Removed there | Stays here, in a list "No longer on the server" with "Remove here too" and "Keep", for one or all |
+| Marked as private later | The app says that the server knows it already, and that it can only be removed there |
+
+**What the server can take away.** It never deletes a feed, an article or a text here. It can take away up to 20 stars, counted over the last 7 days; your answer starts the count again. More of them wait for you. Settings lists each for 30 days, with Undo. Meanwhile its pictures may expire, and if its feed was removed here it is in no other list. More than 200 new stars or 100 new feeds wait too. "Read" has no limit, because such an article stays on Home.
+
+**First connection.** Nothing changes before you choose. The screen counts the feeds on each side, and lists those that would be sent.
+
+- **"Bring both together"** (suggested): all feeds in that list are sent, and what is read and saved in the feeds that the server then has goes into the list of changes.
+- **"Only take from the server":** feeds and marks that are only here now stay here, except what waits in the list of changes. Later changes go both ways.
+
+**Disconnecting** deletes the password and all notes, also changes that were not sent. After connecting again, "Bring both together" brings back what was taken away on only one side.
+
+**Rhythm.** Every 15 minutes, a minute after your last change, after sleep, and with "Sync now". Failures wait longer each time. Any wait, also one that the server asks for, is a day at most, and Settings says until when. After a refused login nothing is asked until you act.
+
+## 5. Security
+
+**The password** lives only in the Keychain, locked to scheme, host, port, path and name. Password and token are never in the database, logs or errors, and an address that contains a login is refused. The UI can set and delete the password, never read it. The token stays in memory.
+
+**What exists and what is new.** `Fetcher` checks public addresses at the connection itself. But for an allowed private host it connects to any address. It only knows GET, and has no place for the token. New to build:
+
+- A fetcher that alone knows the login. It asks only below the address that the user confirmed, and **follows no redirect**. The app says where the server moved.
+- For `http`, a check that lets only private addresses through: for a name at the connection, for a written IP before it. On the internet only `https` is allowed. With `https`, a server confirmed at home may answer from anywhere, because its certificate proves who it is.
+- A native question with the whole address, what the server will learn, and the warning for `http`. The old password goes only after "Yes".
+
+No switch ignores a bad certificate. The permission for a private address is never for a feed or picture.
+
+| Threat | Defence | Hostile test cases |
+|---|---|---|
+| A script in the UI connects its own server, to get the reading history | The native question, with "No" as the default | `connecting_needs_the_question`, `another_path_asks_again`, `a_refused_question_keeps_the_password` |
+| A script in the UI destroys what is on the server | No request that removes a feed or folder exists. It can change marks: accepted | `no_request_removes_anything` |
+| The login leaks | Requests have no `Debug`, errors are codes | `no_error_or_log_has_the_login`, `the_database_and_its_backups_have_no_password_or_token` |
+| A redirect takes it elsewhere | None is followed, also not to the same host | `no_redirect_gets_the_login`: 301, 302, 303, 307, 308, for login, GET and POST |
+| In another network, a stranger's device has the same address or answers for a name such as `nas.local` | `https` stops it. With `http` it gets the login without a click: accepted | `http_is_refused_for_a_public_address`, `a_home_name_that_becomes_public_gets_nothing` |
+| Huge or endless answers | After unpacking: 5 MB for a list, 30 MB for 100 articles, one at a time, 200 MB a day. 30 seconds, 10 pages, 5,000 feeds, 50,000 IDs | `a_bomb_stops_at_the_limit`, `a_page_that_repeats_ends` |
+| Strange IDs, or one that is used again | At most 64 letters, digits and few signs, sent back only as a value in a form. The link is compared each time | `ids_with_signs_or_sql_are_left_out`, `an_id_that_is_used_again_marks_nothing_else` |
+| HTML and false texts | Article texts and icons are skipped while reading. Names are plain text, cleaned as in OPML | `no_text_of_the_server_is_stored`, `a_name_with_tags_or_direction_marks_is_plain` |
+| Feeds inside the network, so that we knock there | Blocked as in an OPML file, without a question | `a_feed_at_home_from_the_server_is_not_asked`, `the_server_is_no_way_in_for_a_feed` |
+| A broken, restored or hostile server takes everything away, at once or slowly | Section 4. `[]`, an error page or a cut list changes nothing | `an_empty_server_removes_nothing`, `a_restored_server_takes_no_star`, `a_slow_loss_of_stars_waits_too` |
+| Logging in too often locks the account | One try for each sync, none after a refusal | `a_refused_login_is_not_repeated` |
+
+**The server learns** the feeds that you send and their first folder, what you read and save and when, your IP address, and that you use feedstone. Nothing else, and "done" looks like "read".
+
+**Proposed for `docs/security.md`,** only with the owner's approval. Threats and defences:
+
+> | The login of a sync server leaks | Only in the system credential store, locked to the whole address and name. The UI can set or delete it, never read it. Only one fetcher knows it: it asks only below the address that the user confirmed in a native dialog and follows no redirect. `https`, except for a private address after a warning |
+> | A sync server is hostile or taken over | It can only change "read" and "saved" and name feeds. Its texts, HTML and icons are never stored or shown. It removes no feed, article or text. More than 20 lost stars, 200 new ones or 100 new feeds in 7 days wait for the user. Answers have limits, and one that is not complete changes nothing |
+> | A sync server names addresses in the home network | They count like those of an imported file: blocked until the user allows each one |
+
+Accepted risks:
+
+> - A sync server learns which feeds are sent to it, and what is read and saved, and when. That can include a private address that does not look private.
+> - With a sync server over `http` at home, others on that network can read the login. In another network, a stranger's device with the same address or name gets it without a click. The dialog says so.
+> - A sync server can mark articles as read or unread, add up to 200 stars and take away up to 20 in 7 days, without a question.
+> - A script that already runs in the UI can change marks, also take away every star, and add feeds on the sync server, but remove no feed.
+
+Privacy:
+
+> Reading history leaves this computer only when the user connects a sync server, and goes only there.
+
+## 6. Tasks
+
+Each can be merged alone. **Nothing is visible before Task 7,** because every push to `develop` reaches the installed dev apps. Tests come first and use only local servers; the hostile cases of section 5 belong to the task that builds the defence.
+
+**Migrations:** two, 016 and 017, or from 017 on if 016 is taken by then. No local branch has it on 2026-12-29. All tables are local only.
+
+**Files:** `crates/core/src/sync/{mod,protocol,run}.rs`, `fetch/server.rs`, `store/sync.rs`; `crates/desktop/src/{secrets,sync}.rs`; `ui/src/settings/Sync.tsx` and the three translation files.
+
+- [ ] **Task 1: Try the two servers.** In containers here, with made-up accounts and local feeds. The source of FreshRSS stays closed. Answer all points of "Not verified", record the servers' answers for the tests, write `docs/research/google-reader-servers.md` and correct this plan. **If a server does not tell the marks of a single article, stop: section 4 needs another way for it.**
+- [ ] **Task 2: Requests and answers.** `protocol.rs`, which like a source touches no network: `Kind { FreshRss, Miniflux }`, `ItemId`, and a function for each request and each answer. A change carries the token in the header and as `T`, for at most 250 articles. Tests: `reads_the_answers_of_both_servers`, `both_forms_of_an_id_are_one` (`-355401917359550817` is `fb115bd6d34a8e9f`), `an_empty_list_in_place_of_an_object_is_an_error`.
+- [ ] **Task 3: The fetcher with a login,** as in "What exists and what is new": `ServerFetcher::new(address, is_home)` and `ask(ServerRequest)`. Test: `an_old_token_is_renewed_once`.
+- [ ] **Task 4: Connect and disconnect, without a screen.** The trait `Secrets { set, get, delete }` in core, its Keychain version in `desktop`, `Question::ConnectServer { address, is_encrypted }`, the commands `connectServer`, `disconnectServer` and `syncStatus`. Migration `server`: the tables `server` (kind, address, name, last success, failures, pause) and `server_feed` (its ID there, our feed, its state). Tests use `Secrets` in memory, never a real Keychain: `disconnecting_deletes_the_password_and_the_notes`, `without_a_password_nothing_is_asked`.
+- [ ] **Task 5: Feeds.** The first connection, and adding in both directions. Tests: each row of the table "Feeds", `the_first_screen_changes_nothing`, `only_taking_keeps_our_feeds_here`, `a_feed_that_never_answered_is_not_sent`, `more_than_100_new_feeds_wait`.
+- [ ] **Task 6: Read and saved.** Migration `server_item`: the tables `server_item` (ID there, our item or null, two hashes, what the server said last) and `server_change` (our item, mark, wanted, number, time). The list is written in the same transaction as the mark, in `mark_read`, `set_done`, `set_saved`, `done_all` and `undo_done_all`; what comes from the server has functions of its own. Tests: each row of "The hard cases", such as `a_story_that_splits_takes_no_star_from_the_server`, `saved_again_after_a_lost_answer_stays_saved`, `two_computers_come_to_rest`; `a_click_during_a_sync_is_kept` (look at the list again in the transaction that takes the server's mark), `one_bad_article_holds_up_no_other`, `an_undo_before_the_sync_sends_nothing`, `the_last_star_of_a_story_counts`, `undo_of_a_lost_star_reaches_the_server`.
+- [ ] **Task 7: Settings and rhythm.** All that section 4 shows, with "No longer on the server" on the Feeds screen. **The stable app hides all of it until Apple signs it** (`Channel::Stable`). Tests in both layouts and three languages: `stable_has_no_sync`, `the_password_field_is_emptied`, `a_pause_is_a_day_at_most`, `a_sync_and_a_refresh_do_not_block_each_other`.
+- [ ] **Task 8: The whole.** Two weeks of made-up days with each server, two copies of the app and a failing network: at the end the last change that reached the server is on all sides, and each lost star has its Undo. Measure the first sync with 300 feeds, and correct the limits, which are estimates until then. Update the design, glossary ("Sync server"), decisions, roadmap, and `docs/security.md` with the approved text.
+
+## 7. Questions for the owner
+
+"Yes" accepts the recommendation with its price.
+
+1. **Shall feedstone go on fetching the feeds itself, and share only feeds, read and saved with the server?** *Recommended: yes.* The server then never writes what you read. The price: an article that has left its feed is not shown here, also with a star there, and sites are asked by both.
+2. **Shall the first version be small: one server, FreshRSS or Miniflux, and no feed or folder is ever removed there?** *Recommended: yes.* A feed that was removed there stays here until you confirm. The price: you remove, move and rename feeds on both sides by hand.
+3. **Shall an article that you read elsewhere stay on Home, marked as read, until it is done?** *Recommended: yes.* The price: what you finished on the phone or on another Mac waits here for "done".
+4. **May the server take away up to 20 stars in 7 days without asking?** *Recommended: yes*, with Undo for 30 days. Otherwise each star taken away on the phone needs an answer here. The price: its pictures may be gone by then.
+5. **Shall "Bring both together" send all feeds that are not private or at home, and what you have read and saved in them, after showing you the list of feeds?** *Recommended: yes.* The price: whoever runs the server knows all that from then on, also an address with a secret that neither we nor you noticed.
+6. **Shall `http` be allowed for a server at home, after a warning?** *Recommended: yes*, because many have no certificate. The price: others in your network can read the login, and in another network a stranger's device can get it without a click.
+7. **Do you approve the text for `docs/security.md` in section 5?** *Recommended: yes.* The price: a login in the Keychain, and a script that already runs in the UI could change all marks on the server.
+8. **Shall the stable app hide the sync until Apple signs the apps?** *Recommended: yes.* The price: until then only the dev app has it, and macOS may ask there for the Keychain after each update.
