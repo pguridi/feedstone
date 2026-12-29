@@ -27,7 +27,7 @@ const JPEG_QUALITY: u8 = 80;
 /// Whatever has this or more of each color cannot be seen on the white tile that the UI gives an icon.
 const NEARLY_WHITE: u8 = 225;
 /// The ground for a white drawing. It can be told from the dark theme too.
-const DARK: [u8; 3] = [63, 63, 70];
+const DARK: Rgba<u8> = Rgba([63, 63, 70, 255]);
 
 const MAX_BYTES: usize = 1_000_000;
 const MAX_PIXELS: u64 = 12_000_000;
@@ -125,18 +125,16 @@ fn make_icon(picture: DynamicImage) -> Option<Small> {
     } else {
         picture.into_rgba8()
     };
-    let needs_ground = needs_ground(&picture)?;
-    let mut square = RgbaImage::new(side, side);
     let (x, y) = ((side - picture.width()) / 2, (side - picture.height()) / 2);
-    imageops::replace(&mut square, &picture, x.into(), y.into());
-    if needs_ground {
-        for Rgba([red, green, blue, alpha]) in square.pixels_mut() {
-            for (color, ground) in [red, green, blue].into_iter().zip(DARK) {
-                *color = over(*color, *alpha, ground);
-            }
-            *alpha = 255;
-        }
-    }
+    let square = if needs_ground(&picture)? {
+        let mut square = RgbaImage::from_pixel(side, side, DARK);
+        imageops::overlay(&mut square, &picture, x.into(), y.into());
+        square
+    } else {
+        let mut square = RgbaImage::new(side, side);
+        imageops::replace(&mut square, &picture, x.into(), y.into());
+        square
+    };
     let mut bytes = Vec::new();
     let encoder =
         PngEncoder::new_with_quality(&mut bytes, CompressionType::Best, FilterType::Adaptive);
@@ -155,8 +153,11 @@ fn needs_ground(icon: &RgbaImage) -> Option<bool> {
         let mut colors = colors.iter();
         colors.any(|color| over(*color, *alpha, 255) < NEARLY_WHITE)
     });
-    let is_drawing = || has(|pixel| pixel[3] >= 128) && has(|pixel| pixel[3] < 128);
-    (can_be_seen || is_drawing()).then_some(!can_be_seen)
+    if can_be_seen {
+        return Some(false);
+    }
+    let is_drawing = has(|pixel| pixel[3] >= 128) && has(|pixel| pixel[3] < 128);
+    is_drawing.then_some(true)
 }
 
 fn small(bytes: Vec<u8>) -> Small {
