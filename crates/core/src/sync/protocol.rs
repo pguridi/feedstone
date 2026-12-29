@@ -467,15 +467,16 @@ impl IdList {
 /// categories of an entry beside its own marks, so a feed can write there that its articles are read or
 /// saved. The lists come from what the server itself noted.
 pub struct Lists {
-    /// In the order in which they are asked for. The newest come first, so that each article that they
-    /// name was there when the server was asked for the unread ones.
+    /// In the order in which they are asked for. The unread come last, so that each article that one of
+    /// the lists names was already there when the server was asked for them. If one came later, and its
+    /// feed wrote "read" on it, it would count as read.
     lists: [IdList; 3],
 }
 
 impl Default for Lists {
     fn default() -> Lists {
         Lists {
-            lists: [List::Newest, List::Unread, List::Saved].map(IdList::new),
+            lists: [List::Newest, List::Saved, List::Unread].map(IdList::new),
         }
     }
 }
@@ -499,9 +500,10 @@ impl Lists {
     }
 
     /// Whether an article that seems to have a mark has it. `None` when the lists do not tell. One
-    /// that was set after they were loaded is not there yet.
+    /// that was set after they were loaded is not there yet. Only for articles that these lists name, or
+    /// that were known before.
     fn confirm(&self, id: ItemId, mark: Mark) -> Option<bool> {
-        let [_, unread, saved] = &self.lists;
+        let [_, saved, unread] = &self.lists;
         let (list, is_set_there) = match mark {
             Mark::Read => (unread, false),
             Mark::Saved => (saved, true),
@@ -766,6 +768,7 @@ pub fn pairs<T: Copy>(theirs: &[(ItemId, Print)], ours: &[(T, Print)]) -> Vec<(I
     }
     let mut found = vec![];
     let mut times_found = vec![0_u32; ours.len()];
+    let mut crowded = HashSet::new();
     for (id, their) in theirs {
         let Some(link) = their.link else {
             continue;
@@ -777,6 +780,7 @@ pub fn pairs<T: Copy>(theirs: &[(ItemId, Print)], ours: &[(T, Print)]) -> Vec<(I
         let near: Vec<_> = near.flatten().copied().take(MAX_TWINS + 1).collect();
         // A feed can give one link and one title to all its articles.
         if near.len() > MAX_TWINS {
+            crowded.extend([(link, their.title), (link, None)]);
             continue;
         }
         let same = near.into_iter();
@@ -789,6 +793,10 @@ pub fn pairs<T: Copy>(theirs: &[(ItemId, Print)], ours: &[(T, Print)]) -> Vec<(I
         if let [at] = same[..] {
             found.push((*id, at));
         }
+    }
+    // Those that were skipped may mean any of these.
+    for at in crowded.iter().filter_map(|key| groups.get(key)).flatten() {
+        times_found[*at] += 1;
     }
     found.retain(|(_, at)| times_found[*at] == 1);
     found.into_iter().map(|(id, at)| (id, ours[at].0)).collect()

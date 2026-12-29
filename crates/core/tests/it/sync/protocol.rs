@@ -68,9 +68,9 @@ fn token_of(text: &str) -> Token {
 }
 
 /// The lists of a server that names these as newest, unread and saved.
-fn lists_of(bodies: [&str; 3]) -> Lists {
+fn lists_of([newest, unread, saved]: [&str; 3]) -> Lists {
     let mut lists = Lists::default();
-    for body in bodies {
+    for body in [newest, saved, unread] {
         assert!(lists.request().is_some());
         lists.add(body).unwrap();
     }
@@ -1064,6 +1064,22 @@ fn many_articles_with_one_link_and_title_end() {
     }
 }
 
+/// The one that is skipped because too many fit it leaves a doubt for all that fit it.
+#[test]
+fn an_article_with_too_many_twins_leaves_a_doubt() {
+    let link = url("https://a.example/");
+    let dated = |title| Print::new(Some(&link), title, Some(0));
+    let theirs = [dated(Some("T")), dated(Some("U"))];
+    for twins in [99, 100, 101] {
+        let mut ours = vec![dated(Some("T")); twins];
+        ours.push(dated(None));
+        assert_eq!(found(&theirs, &ours), [], "{twins}");
+    }
+    // Without the first, the second is the only one.
+    let ours = [dated(Some("T")), dated(None)];
+    assert_eq!(found(&theirs[1..], &ours), [(0, 1)]);
+}
+
 /// What both servers and our own reader make of the same two feeds.
 #[test]
 fn our_articles_are_found_on_both_servers() {
@@ -1228,29 +1244,29 @@ fn a_mark_that_the_lists_do_not_confirm_is_not_told() {
         stuck.add(&one).unwrap();
     }
     stuck.add(&page([2], Some("a"))).unwrap();
-    assert_eq!(read(&stuck, &marked), (Some(false), None));
+    assert_eq!(read(&stuck, &marked), (None, Some(true)));
     stuck.add(&page([2], Some("a"))).unwrap();
     assert!(stuck.request().is_none());
-    assert_eq!(read(&stuck, &marked), (Some(false), None));
+    assert_eq!(read(&stuck, &marked), (None, Some(true)));
 }
 
 #[test]
-fn the_newest_are_asked_for_before_the_unread() {
+fn the_unread_are_asked_for_last() {
     let mut lists = Lists::default();
     let mut asked = vec![];
     for body in [
         page([3, 2], Some("a")),
         page([1], None),
-        page([1, 9], None),
         page([2], None),
+        page([1, 9], None),
     ] {
         asked.push(lists.request().unwrap().query().unwrap());
         lists.add(&body).unwrap();
     }
     assert!(asked[1].ends_with("&c=a"));
     let is_unread: Vec<_> = asked.iter().map(|query| query.contains("&xt=")).collect();
-    assert_eq!(is_unread, [false, false, true, false]);
-    assert!(asked[3].contains("starred"));
+    assert_eq!(is_unread, [false, false, false, true]);
+    assert!(asked[2].contains("starred"));
     assert!(lists.request().is_none());
     assert_eq!(lists.ids(List::Newest), [3, 2, 1].map(ItemId));
     assert_eq!(lists.ids(List::Unread), [1, 9].map(ItemId));

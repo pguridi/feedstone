@@ -47,6 +47,7 @@ Neither makes a second feed or changes the name or folder of the first. So only 
 | Name and password | name, and the API password | a name and password of its own, set under Integrations |
 | Checks for a change | the header, then `T`; an empty or missing `T` passes, a wrong one does not | only `T`; the header is ignored |
 | Checks for `stream/items/contents` | only the header | only `T` |
+| Answer to the login | `LSID=null` | `LSID` is the same as `SID` |
 | Refused | 401, `Google-Bad-Token: true` | 401, `X-Reader-Google-Bad-Token: true` |
 | Unknown call | 400 | 200 with `[]` |
 | Unknown stream | 200 **with all articles** | 400 |
