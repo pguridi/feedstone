@@ -1093,7 +1093,7 @@ impl Asker<'_> {
                 return Ok(());
             }
             match is_accepted {
-                true => Ok(self.store.note_new_owner(feed)?),
+                true => Ok(self.store.note_new_owner(feed, parsed.site.as_ref())?),
                 false => Err(PipelineError::OtherFeed),
             }
         })

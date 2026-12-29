@@ -3993,6 +3993,42 @@ async fn another_feed_at_the_address_is_not_saved() {
     }
 }
 
+/// The site and its icon were those of the owner before.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_feed_that_the_user_accepts_loses_the_old_site() {
+    let old = url("https://old.example/");
+    let secret = "https://casino.example/?token=abcdefghijklmnopqrstuvwxyz0123456789";
+    for (titles, named, expected) in [
+        // It is known, so its owner is the same.
+        (&["Old"][..], "", Some("https://old.example/")),
+        (&["Casino"], "", None),
+        (
+            &["Casino"],
+            "https://casino.example/",
+            Some("https://casino.example/"),
+        ),
+        (&["Casino"], secret, None),
+    ] {
+        let mut world = World::new();
+        let feed = world
+            .public("sold.example", move |_| {
+                ok(&rss(titles).replace("https://pier.example/", named))
+            })
+            .await;
+        let link = world.store.feed(feed).unwrap().unwrap().url;
+        world.store.add_feed(&link, "Sold", Some(&old)).unwrap();
+        world.t.created(item(feed, "Old"));
+        world.stop(feed, -1);
+        world.refresher_of_all().retry(feed, true).await.unwrap();
+        let site = world.t.info(feed).site;
+        assert_eq!(
+            site.as_ref().map(Url::as_str),
+            expected,
+            "{titles:?} {named}"
+        );
+    }
+}
+
 /// A feed of the blog with one entry. ID, link and title are always the same.
 fn harbour(text: &str, date: &str) -> ResponseTemplate {
     ok(&format!(

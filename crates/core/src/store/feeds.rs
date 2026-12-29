@@ -186,7 +186,7 @@ pub struct Failing {
 
 impl Store {
     /// Subscribes to a feed. One with the same address is kept, with the new title and site, or
-    /// with the site that is known when there is no new one. One that was removed starts anew, but private if it was: only `restore_feed` keeps its places and
+    /// with the site that is known when there is no new one and the feed had not stopped. One that was removed starts anew, but private if it was: only `restore_feed` keeps its places and
     /// all that was chosen for it.
     pub fn add_feed(&self, url: &Url, title: &str, site: Option<&Url>) -> Result<Uuid, StoreError> {
         let mut conn = self.conn();
@@ -502,7 +502,7 @@ pub(super) fn add_feed(
         ],
         |row| row.get(0),
     )?;
-    start_subscription(tx, feed.0)?;
+    start_subscription(tx, feed.0, site.as_ref())?;
     // Otherwise all its articles would be indexed again for nothing.
     if before.is_some() && before != Some(title_of(tx, feed.0)?) {
         search::renamed(tx, feed.0)?;
@@ -513,9 +513,14 @@ pub(super) fn add_feed(
 /// Subscribes to a stored feed. One that was removed starts anew, without its places and what was
 /// chosen for it. Only a private one stays private, or an export would show it to others without a
 /// word. One that is present stays as it is, and the answer is false. A stopped one counts as new for
-/// its server either way: following it again is how the user says that it works. All that is lost or
+/// its server either way: following it again is how the user says that it works. Then `site`, from `shown_site`, takes
+/// the place of the one that is known, also when it is none. All that is lost or
 /// noted here has to be in `Removed` or `NotedOwner`, for the Undo of a replacement.
-pub(super) fn start_subscription(tx: &Transaction, feed: Uuid) -> rusqlite::Result<bool> {
+pub(super) fn start_subscription(
+    tx: &Transaction,
+    feed: Uuid,
+    site: Option<&Url>,
+) -> rusqlite::Result<bool> {
     let now = Time(Timestamp::now());
     let starts = tx
         .prepare_cached(
@@ -540,7 +545,7 @@ pub(super) fn start_subscription(tx: &Transaction, feed: Uuid) -> rusqlite::Resu
         remove_places(tx, feed, &now)?;
     }
     if has_stopped(tx, feed)? {
-        note_new_owner(tx, feed)?;
+        note_new_owner(tx, feed, site)?;
     }
     // So that it is asked at once, as a new one. Also without the ETag of before, because its address
     // may have another owner by now.
