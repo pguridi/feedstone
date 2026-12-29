@@ -2,7 +2,6 @@
 
 use std::collections::HashSet;
 use std::net::TcpListener;
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -13,7 +12,7 @@ use url::Url;
 use wiremock::matchers::{any, header, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-const PROXY_TEST_TARGET: &str = "FEEDSTONE_PROXY_TEST_TARGET";
+use crate::proxy::{proxy_test_target, with_a_proxy};
 
 /// 100,000 zero bytes, compressed with gzip.
 const BOMB: &[u8] = b"\
@@ -598,46 +597,18 @@ async fn requests_say_nothing_about_the_user() {
     }
 }
 
-/// A proxy would connect for us and skip the address checks. The variables are read from the
-/// environment, so this test runs itself again in a child process that has them set.
+/// See `with_a_proxy`.
 #[tokio::test]
 async fn proxy_variables_are_ignored() {
-    if let Ok(target) = std::env::var(PROXY_TEST_TARGET) {
+    if let Some(target) = proxy_test_target() {
         let port = Url::parse(&target).unwrap().port().unwrap();
         assert_eq!(error_for(&allowing("127.0.0.1", port), &target).await, None);
         let blocked = error_for(&Fetcher::new(HashSet::new()), "http://localhost/").await;
         assert_eq!(blocked, Some(FetchError::BlockedAddress));
         return;
     }
-
     let server = serving(ResponseTemplate::new(200)).await;
-    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
-    proxy.set_nonblocking(true).unwrap();
-    let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
-    let mut child = Command::new(std::env::current_exe().unwrap());
-    child
-        .args(["--exact", "fetch::proxy_variables_are_ignored"])
-        .env_remove("no_proxy")
-        .env_remove("NO_PROXY")
-        .env(PROXY_TEST_TARGET, server.uri())
-        .env("http_proxy", &proxy_url)
-        .env("all_proxy", &proxy_url);
-    let output = tokio::task::spawn_blocking(move || child.output())
-        .await
-        .unwrap()
-        .unwrap();
-
-    let connection = proxy.accept().map_err(|error| error.kind());
-    assert_eq!(
-        connection.err(),
-        Some(std::io::ErrorKind::WouldBlock),
-        "the proxy was contacted"
-    );
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
-    );
+    with_a_proxy("fetch::proxy_variables_are_ignored", &server.uri()).await;
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }
 

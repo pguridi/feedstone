@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom"><id>urn:w</id><title>words</title><link href="http://site.example/words"/><updated>2026-12-20T10:00:00Z</updated>
+<entry><id>urn:w1</id><link href="http://site.example/w/1"/><title type="html">It&amp;#8217;s &lt;em&gt;new&lt;/em&gt; &amp;amp; old</title><published>2026-12-01T10:00:00Z</published><updated>2026-12-01T12:00:00Z</updated><content>Text</content></entry>
+<entry><id>urn:w2</id><link href="http://site.example/w/2"/><title type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml">A <b>bold</b> word</div></title><published>2026-12-02T10:00:00+02:00</published><updated>2026-12-03T10:00:00Z</updated><content>Text</content></entry>
+<entry><id>urn:w3</id><link href="http://site.example/w/3"/><title>1 &lt; 2 &amp; "3"</title><updated>2026-12-03T10:00:00Z</updated><content>Text</content></entry>
+<entry><id>urn:w4</id><link href="http://site.example/w/4"/><title type="html">Use &amp;lt;div&amp;gt; well</title><updated>2026-12-04T10:00:00Z</updated><content>Text</content></entry>
+</feed>

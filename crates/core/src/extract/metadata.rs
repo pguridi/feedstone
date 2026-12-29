@@ -408,7 +408,7 @@ pub(crate) fn is_hidden(c: char) -> bool {
 
 /// Replaces HTML entities once, because many sites escape text before putting it in JSON-LD. The
 /// result is plain text: without `<` the parser cannot find a tag in it.
-fn decode(text: &str) -> Cow<'_, str> {
+pub(crate) fn decode(text: &str) -> Cow<'_, str> {
     if !text.contains('&') {
         return text.into();
     }
