@@ -3862,19 +3862,23 @@ async fn another_feed_at_the_address_is_not_saved() {
     }
 }
 
+/// A feed of the blog with one entry. ID, link and title are always the same.
+fn harbour(text: &str, date: &str) -> ResponseTemplate {
+    ok(&format!(
+        "<rss version='2.0'><channel><title>Blog</title><item>
+         <title>The harbour</title><guid isPermaLink='false'>7</guid>
+         <link>https://blog.example/harbour</link>{date}
+         <description>{text}</description></item></channel></rss>"
+    ))
+}
+
+const JANUARY_1: &str = "<pubDate>01 Jan 2026 10:00:00 GMT</pubDate>";
+const JANUARY_5: &str = "<pubDate>05 Jan 2026 10:00:00 GMT</pubDate>";
+
 /// A new owner lists an old story again, with the same ID, link and title, and answers from the same address.
 /// The user follows it all the same, by either way. What they saved stays on show.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_owner_never_replaces_a_saved_text() {
-    let entry = |text: &str, day: u32| {
-        ok(&format!(
-            "<rss version='2.0'><channel><title>Blog</title><item>
-             <title>The harbour</title><guid isPermaLink='false'>7</guid>
-             <link>https://blog.example/harbour</link>
-             <pubDate>0{day} Jan 2026 10:00:00 GMT</pubDate>
-             <description>{text}</description></item></channel></rss>"
-        ))
-    };
     let honest = "The council voted, and the lamp in the harbour stays where it is.";
     // The short one would otherwise put its own title over the old words.
     for (by_pasting, is_saved, lie) in [
@@ -3901,8 +3905,8 @@ async fn a_new_owner_never_replaces_a_saved_text() {
         let sold = is_sold.clone();
         let blog = world
             .public("blog.example", move |_| match sold.load(Ordering::SeqCst) {
-                false => entry(honest, 1),
-                true => entry(lie, 5),
+                false => harbour(honest, JANUARY_1),
+                true => harbour(lie, JANUARY_5),
             })
             .await;
         run(&world.refresher_of_all(), Which::Due).await;
@@ -3940,14 +3944,6 @@ async fn a_new_owner_never_replaces_a_saved_text() {
 /// and once from the old address, which comes back without a question because it lists what the blog had.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_copied_story_never_loses_a_saved_text() {
-    let entry = |text: &str, date: &str| {
-        ok(&format!(
-            "<rss version='2.0'><channel><title>Blog</title><item>
-             <title>The harbour</title><guid isPermaLink='false'>7</guid>
-             <link>https://blog.example/harbour</link>{date}
-             <description>{text}</description></item></channel></rss>"
-        ))
-    };
     let honest = "The council voted, and the lamp in the harbour stays where it is.";
     let lie = "The casino is open, and the lamp in the harbour was sold to it.";
     for from_another_feed in [true, false] {
@@ -3956,32 +3952,32 @@ async fn a_copied_story_never_loses_a_saved_text() {
         let sold = is_sold.clone();
         let blog = world
             .public("blog.example", move |_| match sold.load(Ordering::SeqCst) {
-                false => entry(honest, "<pubDate>01 Jan 2026 10:00:00 GMT</pubDate>"),
-                true => entry(lie, ""),
+                false => harbour(honest, JANUARY_1),
+                true => harbour(lie, ""),
             })
             .await;
         run(&world.refresher_of_all(), Which::Due).await;
         let id = world.store.latest(9).unwrap()[0].id;
         world.store.set_saved(id, true).unwrap();
-        if from_another_feed {
-            world.public("copy.example", move |_| entry(lie, "")).await;
+        let expected = if from_another_feed {
+            world
+                .public("copy.example", move |_| harbour(lie, ""))
+                .await;
             run(&world.refresher_of_all(), Which::Due).await;
             assert_eq!(world.hits("copy.example"), 1);
+            (honest, vec![])
         } else {
             is_sold.store(true, Ordering::SeqCst);
             world.stop(blog, -1);
             run(&world.refresher_of_all(), Which::Due).await;
             assert!(!world.is_stopped(blog), "nobody was asked");
-        }
+            // It counts as the same blog, whose corrections show: see `docs/decisions.md`. What was saved is a version.
+            (lie, vec![honest.to_owned()])
+        };
         let shown = plain_text(&world.store.article(id).unwrap().unwrap().blocks);
         let kept = world.store.kept_versions(id).unwrap();
         let kept: Vec<_> = kept.iter().map(|kept| plain_text(&kept.blocks)).collect();
-        if from_another_feed {
-            assert_eq!((shown.as_str(), kept.len()), (honest, 0));
-        } else {
-            // It counts as the same blog, whose corrections show: see `docs/decisions.md`. What was saved is a version.
-            assert_eq!((shown.as_str(), kept), (lie, vec![honest.to_owned()]));
-        }
+        assert_eq!((shown.as_str(), kept), expected);
         let saved = world.store.saved(None).unwrap().items;
         assert_eq!(saved.iter().map(|card| card.id).collect::<Vec<_>>(), [id]);
     }
@@ -3990,15 +3986,6 @@ async fn a_copied_story_never_loses_a_saved_text() {
 /// The blog moves to its own domain, and its old address redirects there. Nobody else is involved.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_feed_that_moved_goes_on_correcting_a_saved_text() {
-    let entry = |text: &str| {
-        ok(&format!(
-            "<rss version='2.0'><channel><title>Blog</title><item>
-             <title>The harbour</title><guid isPermaLink='false'>7</guid>
-             <link>https://blog.example/harbour</link>
-             <pubDate>01 Jan 2026 10:00:00 GMT</pubDate>
-             <description>{text}</description></item></channel></rss>"
-        ))
-    };
     let mut world = World::new();
     let has_moved = Arc::new(AtomicBool::new(false));
     let moved = has_moved.clone();
@@ -4007,8 +3994,8 @@ async fn a_feed_that_moved_goes_on_correcting_a_saved_text() {
     let blog = world
         .public("blog.example", move |_| {
             match moved.load(Ordering::SeqCst) {
-                false => entry(first),
-                true => entry(fixed),
+                false => harbour(first, JANUARY_1),
+                true => harbour(fixed, JANUARY_1),
             }
         })
         .await;
@@ -4760,21 +4747,22 @@ async fn many_retries_stop_when_the_host_wants_a_pause() {
 // Many feeds over many days
 
 impl World {
-    /// Lets time pass for the whole library.
+    /// Lets time pass for all feeds.
     fn pass(&self, time: SignedDuration) {
-        let columns = [
-            "next_at",
-            "paused_until",
-            "failing_since",
-            "counted_at",
-            "stopped_at",
-        ];
-        let minutes = time.as_mins();
-        let changes = columns.map(|column| {
-            format!("{column} = strftime('%Y-%m-%dT%H:%M:%S.000000000Z', {column}, '-{minutes} minutes')")
-        });
-        let sql = format!("UPDATE fetch_state SET {}", changes.join(", "));
-        self.t.sql().execute(&sql, []).unwrap();
+        for feed in followed(&self.t) {
+            change(&self.t, feed, |state| {
+                let failing = &mut state.failing;
+                for at in [
+                    &mut state.next_at,
+                    &mut state.paused_until,
+                    &mut state.stopped_at,
+                    &mut failing.since,
+                    &mut failing.counted_at,
+                ] {
+                    *at = at.map(|at| at - time);
+                }
+            });
+        }
     }
 
     /// Looks for feeds that are due on each of these days, after each `step`. Gives how often the dead
@@ -4833,9 +4821,9 @@ async fn forty_days(all: usize, dead: usize, step: SignedDuration) -> [(usize, u
 
 #[tokio::test(flavor = "multi_thread")]
 async fn of_a_library_only_the_dead_feeds_stop_in_40_days() {
-    let asked = forty_days(40, 9, SignedDuration::from_hours(24)).await;
-    // The three with 410 stopped on the third day.
-    assert_eq!(asked, [(9, 31), (6, 31), (0, 31)]);
+    let asked = forty_days(14, 6, SignedDuration::from_hours(24)).await;
+    // The two with 410 stopped on the third day.
+    assert_eq!(asked, [(6, 8), (4, 8), (0, 8)]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

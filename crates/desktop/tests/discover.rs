@@ -4,7 +4,6 @@
 mod common;
 
 use std::{
-    collections::HashSet,
     env, fs,
     ops::RangeInclusive,
     path::Path,
@@ -17,6 +16,7 @@ use common::{Folder, Killed, Setup, html, item, rss, titles, until, xml};
 use feedstone_core::{
     catalogue,
     pipeline::Sign,
+    settings::ReadingLanguage,
     store::{FeedError, FetchState},
 };
 use feedstone_desktop::{hide, show};
@@ -55,6 +55,13 @@ fn feed(setup: &Setup, id: &str) -> Option<Value> {
     feeds(setup).into_iter().find(|feed| feed["id"] == id)
 }
 
+/// The ID of the place of a feed at the top level.
+fn place_of(setup: &Setup, feed: &str) -> Value {
+    let tree = call(setup, "folders", json!({}));
+    let mut nodes = tree.as_array().unwrap().iter();
+    nodes.find(|node| node["feedId"] == feed).unwrap()["id"].clone()
+}
+
 fn seen(setup: &Setup) -> Value {
     json!([feeds(setup), call(setup, "folders", json!({}))])
 }
@@ -78,9 +85,10 @@ fn fail(setup: &Setup, id: &str, days: RangeInclusive<i64>) {
     }
 }
 
-fn export(setup: &Setup, file: &Path) -> String {
+fn export(setup: &Setup, file: &Path, include_private: bool) -> String {
     setup.dialogs.choose(file);
-    call(setup, "export_feeds", json!({ "includePrivate": false }));
+    let include = json!({ "includePrivate": include_private });
+    call(setup, "export_feeds", include);
     fs::read_to_string(file).unwrap()
 }
 
@@ -117,9 +125,7 @@ fn from_the_first_start_to_a_replaced_feed() {
     let topics = ["news", "science", "technology"];
     let first: Vec<_> = catalogue::feeds()
         .iter()
-        .filter(|feed| {
-            feed.first_run && ["en", "es"].contains(&&*json!(feed.language).as_str().unwrap())
-        })
+        .filter(|feed| feed.first_run && feed.language != ReadingLanguage::Pt)
         .filter(|feed| {
             let topic = catalogue::topics()
                 .iter()
@@ -132,12 +138,9 @@ fn from_the_first_start_to_a_replaced_feed() {
     assert!((12..=21).contains(&first.len()), "{first:?}");
     let added = call(&setup, "follow_catalogue", json!({ "ids": first }));
     assert_eq!(added, json!(first.len()));
-    let shown = discover(&setup);
-    let now: HashSet<_> = shown
-        .iter()
-        .filter(|feed| !feed["followed"].is_null())
-        .collect();
-    assert_eq!(now.len(), first.len());
+    let shown = discover(&setup).into_iter();
+    let now = shown.filter(|feed| !feed["followed"].is_null()).count();
+    assert_eq!(now, first.len());
     let suggestions = suggested(&setup);
     assert_eq!(suggestions.len(), 6);
     assert!(
@@ -173,7 +176,7 @@ fn from_the_first_start_to_a_replaced_feed() {
         "create_folder",
         json!({ "parent": null, "name": "Essays" }),
     );
-    let node = feeds_node(&setup, &old);
+    let node = place_of(&setup, &old);
     call(
         &setup,
         "move_node",
@@ -216,7 +219,7 @@ fn from_the_first_start_to_a_replaced_feed() {
 
     // The list goes to another computer, where the feed starts fresh.
     let file = setup.folder.0.join("feeds.opml");
-    let written = export(&setup, &file);
+    let written = export(&setup, &file, false);
     assert_eq!(written.matches("xmlUrl").count(), feeds(&setup).len());
     let other = Setup::offline();
     let report = import(&other, &file);
@@ -235,12 +238,6 @@ fn from_the_first_start_to_a_replaced_feed() {
     );
 }
 
-fn feeds_node(setup: &Setup, feed: &str) -> Value {
-    let tree = call(setup, "folders", json!({}));
-    let mut nodes = tree.as_array().unwrap().iter();
-    nodes.find(|node| node["feedId"] == feed).unwrap()["id"].clone()
-}
-
 /// A feed on the server of the test that worked, has a saved article, and stopped.
 fn with_a_dead_blog(setup: &Setup) -> String {
     let site = setup.url("/");
@@ -250,7 +247,7 @@ fn with_a_dead_blog(setup: &Setup) -> String {
     };
     let id = setup.add("/blog", &blog(&item("Harbour", "", "What the blog said")));
     let saved = json!({ "id": setup.article("Harbour"), "saved": true });
-    call(&setup, "set_saved", saved);
+    call(setup, "set_saved", saved);
     let state = FetchState {
         last_error: Some(FeedError::Gone),
         failures: 12,
@@ -284,9 +281,9 @@ fn saved_texts(setup: &Setup) -> Vec<Value> {
     cards.map(open).collect()
 }
 
-/// The app is closed after the search and after the replacement, and the window meanwhile.
+/// The app is closed between the search for another address and "Replace".
 #[test]
-fn from_a_dead_address_to_another_one_and_back() {
+fn a_restart_forgets_what_the_site_named_and_nothing_else() {
     let setup = Setup::new();
     let old = with_a_dead_blog(&setup);
     let texts = saved_texts(&setup);
@@ -338,10 +335,9 @@ fn a_crash_leaves_the_old_feed_or_the_new_one() {
     for wait in [0, 3, 7, 12, 20, 33] {
         let folder = Folder::new();
         let child = Command::new(env::current_exe().unwrap())
-            .args(["--exact", "replaces_until_it_is_killed"])
+            .args(["--exact", "replaces_until_it_is_killed", "--nocapture"])
             .env(FOLDER, &folder.0)
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
             .spawn()
             .unwrap();
         let mut child = Killed(child);
@@ -352,7 +348,7 @@ fn a_crash_leaves_the_old_feed_or_the_new_one() {
         sleep(Duration::from_millis(wait));
         drop(child);
 
-        let setup = Setup::open(folder, || Ok(())).restart_offline();
+        let setup = Setup::open_offline(folder);
         let feeds = feeds(&setup);
         assert_eq!(feeds.len(), 1, "{feeds:?}");
         let (feed, is_old) = (&feeds[0], feeds[0]["ownTitle"] == "Blog");
@@ -387,13 +383,8 @@ fn a_replacement_ends_while_the_window_is_closed() {
     // The list has the new address and not the old one.
     let file = setup.folder.0.join("feeds.opml");
     setup.dialogs.agree(true);
-    let ours = |include: bool| {
-        setup.dialogs.choose(&file);
-        call(&setup, "export_feeds", json!({ "includePrivate": include }));
-        fs::read_to_string(&file).unwrap()
-    };
     let new = replaced["feed"]["id"].clone();
-    let written = ours(true);
+    let written = export(&setup, &file, true);
     assert!(
         written.contains("/new\"") && !written.contains("/blog\""),
         "{written}"
@@ -403,7 +394,7 @@ fn a_replacement_ends_while_the_window_is_closed() {
     assert_eq!(seen(&setup), before);
     assert_eq!(feed(&setup, new.as_str().unwrap()), None);
     assert_eq!(setup.titles(), ["Harbour"]);
-    let written = ours(true);
+    let written = export(&setup, &file, true);
     assert!(
         written.contains("/blog\"") && !written.contains("/new\""),
         "{written}"
@@ -450,8 +441,7 @@ fn follow_it_anyway_and_take_the_list_along() {
     // A feed on this computer is at home, so it goes into the file only with the private ones.
     let file = setup.folder.0.join("feeds.opml");
     setup.dialogs.agree(true);
-    setup.dialogs.choose(&file);
-    call(&setup, "export_feeds", json!({ "includePrivate": true }));
+    export(&setup, &file, true);
     let report = import(&setup, &file);
     assert_eq!(
         (&report["added"], &report["present"]),

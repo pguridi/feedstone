@@ -72,6 +72,8 @@ export function setUpBrowser() {
       Object.defineProperty(HTMLElement.prototype, name, { configurable: true, get });
     }
     Element.prototype.scrollIntoView = () => {};
+    // For the select.
+    Object.assign(Element.prototype, { hasPointerCapture: () => false, releasePointerCapture: () => {} });
     Element.prototype.scrollTo = function (this: Element, options?: ScrollToOptions | number) {
       if (typeof options !== "object") return;
       this.scrollTop = options.top ?? 0;

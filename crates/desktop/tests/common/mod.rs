@@ -173,7 +173,7 @@ impl Setup {
         Self::open_offline(Folder::new())
     }
 
-    fn open_offline(folder: Folder) -> Setup {
+    pub fn open_offline(folder: Folder) -> Setup {
         let fetcher = Fetcher::new(HashSet::new()).https_only(Duration::ZERO);
         Self::with(folder, fetcher, new_server(), || Ok(())).settled()
     }

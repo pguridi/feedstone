@@ -1,6 +1,6 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeAll, expect, test, vi } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { Api } from "../api";
 import { ApiContext } from "../api/context";
 import { createSampleApi } from "../api/sample";
@@ -8,7 +8,6 @@ import { App } from "../App";
 import { goFeeds, goHome, setUpBrowser, title, withoutFeeds } from "../home/testing";
 
 setUpBrowser();
-beforeAll(() => void Object.assign(Element.prototype, { hasPointerCapture: () => false, releasePointerCapture: () => {} }));
 
 /** The whole app, as the browser shows it. */
 function open(api: Api) {
@@ -48,7 +47,7 @@ test("from the first start through Discover to a list of feeds", async () => {
   await user.click(await press("Portuguese"));
   for (const [text, found] of [["science", "Lab Letters"], ["ciencia", "Bancada"], ["ciência", "Bancada"], ["laboratório", "Lab Letters"], ["laboratorio", "Cartas del Laboratorio"]] as const) {
     await user.clear(field);
-    await user.type(field, text);
+    await user.paste(text);
     await waitFor(() => expect(names(), text).toContain(found));
   }
   expect(look).not.toHaveBeenCalled();
