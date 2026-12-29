@@ -41,11 +41,35 @@ pub enum SecretKind {
 /// Which secret. It has no `Debug`, because it can name a server at home and who logs in there.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct SecretId {
-    pub kind: SecretKind,
-    /// All that locks the secret, such as the whole address and the name: with another place there is no
-    /// secret. Two places must never give the same text, so put between the parts what the first cannot
-    /// contain, such as a space after an address. The system shows it, so it holds nothing secret.
-    pub place: String,
+    kind: SecretKind,
+    place: String,
+}
+
+impl SecretId {
+    /// The most bytes of a place.
+    pub const MAX_PLACE: usize = 2000;
+
+    /// `place` is all that locks the secret, such as the whole address and the name: with another place
+    /// there is no secret. Two places must never give the same text, so put between the parts what the
+    /// first cannot contain, such as a space after an address. The system shows it, so it holds nothing
+    /// secret.
+    ///
+    /// `None` when it is empty, longer than [`SecretId::MAX_PLACE`] or has a control character: the
+    /// Keychain ends a name at a NUL in some calls and not in others.
+    pub fn new(kind: SecretKind, place: impl Into<String>) -> Option<SecretId> {
+        let place = place.into();
+        let is_clear = !place.chars().any(char::is_control);
+        (is_clear && (1..=SecretId::MAX_PLACE).contains(&place.len()))
+            .then_some(SecretId { kind, place })
+    }
+
+    pub fn kind(&self) -> SecretKind {
+        self.kind
+    }
+
+    pub fn place(&self) -> &str {
+        &self.place
+    }
 }
 
 /// Why the store of the system did not do it. It says nothing of what the system said.
@@ -61,9 +85,11 @@ pub enum SecretError {
 }
 
 /// The store of the system for secrets. Every call can wait for minutes, because the system may ask the
-/// user: never call it on the main thread or in an async task.
+/// user. So the app reaches it only through `SecretStore` in `desktop`, and what uses it here is no async
+/// function.
 pub trait Secrets: Send + Sync {
-    /// Takes the place of the one before, if there is one. After an error that one is still there.
+    /// Takes the place of the one before, if there is one. After an error that one can be gone, so the
+    /// user has to enter it again: the Keychain asks nothing only when the old one is deleted first.
     fn set(&self, id: &SecretId, secret: &Secret) -> Result<(), SecretError>;
     /// `None` when there is none, and also when what is there cannot be ours: then the user enters it
     /// again, and `set` replaces it.
@@ -83,7 +109,8 @@ struct State {
 }
 
 impl InMemory {
-    /// From now on every call gives this error and changes nothing, until `None`.
+    /// From now on every call gives this error, until `None`. As in the worst case of the Keychain, a
+    /// `set` that fails still loses the old secret.
     pub fn fail(&self, error: Option<SecretError>) {
         self.lock().error = error;
     }
@@ -100,6 +127,7 @@ impl InMemory {
 
 impl Secrets for InMemory {
     fn set(&self, id: &SecretId, secret: &Secret) -> Result<(), SecretError> {
+        self.lock().secrets.remove(id);
         let text = secret.reveal().to_owned();
         self.working()?.secrets.insert(id.clone(), text);
         Ok(())

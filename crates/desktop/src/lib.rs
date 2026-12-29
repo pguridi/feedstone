@@ -43,7 +43,7 @@ pub use lock::take as take_lock;
 pub use login::LaunchAgent;
 pub use login::Login;
 pub use menu::with_menu;
-pub use secrets::secrets_of;
+pub use secrets::SecretStore;
 pub use tray::{chosen as icon_chosen, icon_is_there, menu as icon_menu};
 pub use updates::{Restart, UpdateOptions};
 pub use window::{hide, is_shown, show};

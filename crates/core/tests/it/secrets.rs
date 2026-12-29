@@ -8,10 +8,7 @@ use feedstone_core::secrets::{InMemory, Secret, SecretError, SecretId, SecretKin
 const KEY: &str = "sk-made-up-1234";
 
 fn id(kind: SecretKind, place: &str) -> SecretId {
-    SecretId {
-        kind,
-        place: place.into(),
-    }
+    SecretId::new(kind, place).unwrap()
 }
 
 fn server() -> SecretId {
@@ -78,18 +75,50 @@ fn an_empty_or_huge_text_is_no_secret() {
     assert!(Secret::new("ñ".repeat(Secret::MAX_BYTES / 2 + 1)).is_none());
 }
 
+/// Bytes that end a name early, or that nobody sees, would make one place look like another.
 #[test]
-fn a_failure_changes_nothing() {
+fn a_place_without_clear_words_is_refused() {
+    let longest = "a".repeat(SecretId::MAX_PLACE);
+    for place in [
+        "https://a.example/ ana",
+        "https://ñ.example/ José 🔑",
+        &longest,
+    ] {
+        let id = SecretId::new(SecretKind::Ai, place).unwrap();
+        assert!(id.kind() == SecretKind::Ai && id.place() == place);
+    }
+    let too_long = "a".repeat(SecretId::MAX_PLACE + 1);
+    for place in ["", "a\0b", "a\nb", "a\u{7f}", "a\u{85}b", &too_long] {
+        assert!(SecretId::new(SecretKind::Ai, place).is_none(), "{place:?}");
+    }
+}
+
+#[test]
+fn a_failed_read_or_delete_changes_nothing() {
     let secrets = InMemory::default();
     secrets.set(&server(), &secret(KEY)).unwrap();
     for error in [SecretError::Denied, SecretError::Unavailable] {
         secrets.fail(Some(error));
-        assert_eq!(secrets.set(&server(), &secret("other")), Err(error));
         assert_eq!(secrets.delete(&server()), Err(error));
         assert_eq!(secrets.get(&server()).err(), Some(error));
     }
     secrets.fail(None);
     assert_eq!(read(&secrets, &server()).as_deref(), Some(KEY));
+}
+
+/// The Keychain can lose the old one, so what is tested with this has to bear it.
+#[test]
+fn a_failed_replacement_loses_the_old_secret() {
+    let secrets = InMemory::default();
+    let other = id(SecretKind::Ai, "https://a.example/");
+    secrets.set(&server(), &secret(KEY)).unwrap();
+    secrets.set(&other, &secret("stays")).unwrap();
+    secrets.fail(Some(SecretError::Denied));
+    let refused = secrets.set(&server(), &secret("new"));
+    assert_eq!(refused, Err(SecretError::Denied));
+    secrets.fail(None);
+    assert_eq!(read(&secrets, &server()), None);
+    assert_eq!(read(&secrets, &other).as_deref(), Some("stays"));
 }
 
 #[test]

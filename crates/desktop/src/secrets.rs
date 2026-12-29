@@ -1,21 +1,83 @@
 //! The store of the system for passwords and keys: the Keychain on macOS. Other systems have none yet.
 
-use std::sync::Arc;
+use std::{
+    sync::{Arc, Mutex},
+    thread,
+};
 
-use feedstone_core::secrets::Secrets;
-use tauri::Config;
+use feedstone_core::secrets::{SecretError, Secrets};
+use tauri::{
+    Config,
+    async_runtime::{spawn, spawn_blocking},
+};
+use tokio::sync::oneshot;
 
-/// Where this app keeps its secrets. Each channel has its own, as with the data folder.
-pub fn secrets_of(config: &Config) -> Arc<dyn Secrets> {
-    let service = service(config);
-    #[cfg(target_os = "macos")]
-    let secrets = macos::Keychain::new(service);
-    #[cfg(not(target_os = "macos"))]
-    let secrets = {
-        let _ = service;
-        none::NoStore
-    };
-    Arc::new(secrets)
+use crate::backend::lock;
+
+/// Ends with the call that was begun last. One for the whole program, so that nobody has to share a store.
+static LAST: Mutex<Option<oneshot::Receiver<()>>> = Mutex::new(None);
+
+/// The only way to the secrets of this app.
+#[derive(Clone)]
+pub struct SecretStore(Arc<dyn Secrets>);
+
+impl SecretStore {
+    /// Each channel has its own, as with the data folder.
+    pub fn of(config: &Config) -> SecretStore {
+        let service = service(config);
+        #[cfg(target_os = "macos")]
+        let secrets = macos::Keychain::new(service);
+        #[cfg(not(target_os = "macos"))]
+        let secrets = {
+            let _ = service;
+            none::NoStore
+        };
+        SecretStore(Arc::new(secrets))
+    }
+
+    /// For tests, with secrets in memory.
+    pub fn with(secrets: Arc<dyn Secrets>) -> SecretStore {
+        SecretStore(secrets)
+    }
+
+    /// Does `work` on a thread where it may wait, because macOS may ask the user and the question can stay
+    /// open for as long as they like. Meanwhile only what needs the secrets waits, and the app goes on.
+    ///
+    /// **The order is that of the calls of `run`,** one after the other, also when nobody waits for the
+    /// answer any more. So a `delete` also removes what an earlier call has still to store. Whoever stores
+    /// something after waiting for something else, such as renewed tokens, looks inside the same `work`
+    /// whether the connection still exists, and disconnecting notes that before it calls `run`.
+    ///
+    /// # Panics
+    ///
+    /// When the answer is awaited on the main thread, where a question would stop the windows.
+    pub fn run<T, W>(&self, work: W) -> impl Future<Output = Result<T, SecretError>> + use<T, W>
+    where
+        T: Send + 'static,
+        W: FnOnce(&dyn Secrets) -> Result<T, SecretError> + Send + 'static,
+    {
+        let secrets = Arc::clone(&self.0);
+        let (done, ended) = oneshot::channel();
+        let before = lock(&LAST).replace(ended);
+        let running = spawn(async move {
+            if let Some(before) = before {
+                // An error is an end too: that call panicked.
+                let _ = before.await;
+            }
+            let answer = spawn_blocking(move || work(&*secrets)).await;
+            let _ = done.send(());
+            answer
+        });
+        async move {
+            let is_main = thread::current().name() == Some("main");
+            assert!(!is_main, "waiting for secrets on the main thread");
+            // Only a panic in `work` gives no answer.
+            running
+                .await
+                .and_then(|answer| answer)
+                .unwrap_or(Err(SecretError::Unavailable))
+        }
+    }
 }
 
 /// The name that the Keychain and its questions show.
@@ -25,185 +87,301 @@ fn service(config: &Config) -> &str {
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use std::{error::Error as StdError, sync::Mutex};
-
-    use apple_native_keyring_store::keychain::{Cred, MacKeychainDomain, decode_error};
     use feedstone_core::secrets::{Secret, SecretError, SecretId, SecretKind, Secrets};
-    use keyring_core::{Error, api::CredentialApi};
+    use security_framework::{
+        base::Error,
+        item::{ItemClass, ItemSearchOptions},
+        os::macos::keychain::{SecKeychain, SecPreferencesDomain},
+    };
 
-    use crate::backend::lock;
+    // `errSecItemNotFound` and `errSecInvalidItemRef`.
+    const NOT_FOUND: i32 = -25300;
+    /// Somebody changed it past the Keychain.
+    const INVALID_ITEM: i32 = -25304;
 
-    /// Held during a call. Storing looks for the entry first, so two at once would both add it, and one
-    /// would fail. It also keeps two questions of macOS from opening at once.
-    static TURN: Mutex<()> = Mutex::new(());
+    /// The three questions to macOS, so that a test can answer them. An error is the number of macOS.
+    pub trait Items: Send + Sync {
+        fn find(&self, service: &str, account: &str) -> Result<Vec<u8>, i32>;
+        fn add(&self, service: &str, account: &str, secret: &[u8]) -> Result<(), i32>;
+        fn delete(&self, service: &str, account: &str) -> Result<(), i32>;
+    }
 
-    /// The login Keychain of the user.
-    pub struct Keychain {
+    /// The default Keychain of the user, which mostly is "login".
+    pub struct OfUser;
+
+    impl OfUser {
+        fn open() -> Result<SecKeychain, i32> {
+            SecKeychain::default_for_domain(SecPreferencesDomain::User).map_err(Error::code)
+        }
+    }
+
+    impl Items for OfUser {
+        fn find(&self, service: &str, account: &str) -> Result<Vec<u8>, i32> {
+            let found = OfUser::open()?.find_generic_password(service, account);
+            let (secret, _) = found.map_err(Error::code)?;
+            Ok(secret.to_owned())
+        }
+
+        fn add(&self, service: &str, account: &str, secret: &[u8]) -> Result<(), i32> {
+            let added = OfUser::open()?.add_generic_password(service, account, secret);
+            added.map_err(Error::code)
+        }
+
+        fn delete(&self, service: &str, account: &str) -> Result<(), i32> {
+            let deleted = ItemSearchOptions::new()
+                .keychains(&[OfUser::open()?])
+                .class(ItemClass::generic_password())
+                .service(service)
+                .account(account)
+                .delete();
+            deleted.map_err(Error::code)
+        }
+    }
+
+    pub struct Keychain<I = OfUser> {
         service: String,
+        items: I,
     }
 
     impl Keychain {
         pub fn new(service: &str) -> Keychain {
             Keychain {
                 service: service.to_owned(),
-            }
-        }
-
-        /// Not through `keyring_core::Entry`, which writes the account into the log.
-        fn entry(&self, id: &SecretId) -> Cred {
-            Cred {
-                domain: MacKeychainDomain::User,
-                service: self.service.clone(),
-                account: account(id),
+                items: OfUser,
             }
         }
     }
 
-    impl Secrets for Keychain {
+    impl<I: Items> Secrets for Keychain<I> {
         fn set(&self, id: &SecretId, secret: &Secret) -> Result<(), SecretError> {
-            let _turn = lock(&TURN);
-            let entry = self.entry(id);
-            entry.set_secret(secret.reveal().as_bytes()).map_err(why)
+            // Reading or changing the old entry would ask after an update, and it would go on trusting
+            // the old app instead of this one.
+            self.delete(id)?;
+            let secret = secret.reveal().as_bytes();
+            self.items
+                .add(&self.service, &account(id), secret)
+                .map_err(why)
         }
 
         fn get(&self, id: &SecretId) -> Result<Option<Secret>, SecretError> {
-            let _turn = lock(&TURN);
-            found(self.entry(id).get_secret())
+            match self.items.find(&self.service, &account(id)) {
+                // What is no text, empty or too long was written by another program, or is damaged.
+                Ok(bytes) => Ok(String::from_utf8(bytes).ok().and_then(Secret::new)),
+                Err(NOT_FOUND | INVALID_ITEM) => Ok(None),
+                Err(number) => Err(why(number)),
+            }
         }
 
         fn delete(&self, id: &SecretId) -> Result<(), SecretError> {
-            let _turn = lock(&TURN);
-            deleted(self.entry(id).delete_credential())
+            match self.items.delete(&self.service, &account(id)) {
+                Ok(()) | Err(NOT_FOUND) => Ok(()),
+                Err(number) => Err(why(number)),
+            }
         }
     }
 
-    /// Published apps find their secrets by this, so it never changes. It is never empty, which would
-    /// mean every account.
+    /// Published apps find their secrets by this, so it never changes.
     fn account(id: &SecretId) -> String {
-        let kind = match id.kind {
+        let kind = match id.kind() {
             SecretKind::SyncServer => "sync",
             SecretKind::Ai => "ai",
             SecretKind::AiSignIn => "ai-sign-in",
         };
-        format!("{kind}:{}", id.place)
+        format!("{kind}:{}", id.place())
     }
 
-    /// What is no text, empty or too long was written by another program, or is damaged.
-    fn found(answer: Result<Vec<u8>, Error>) -> Result<Option<Secret>, SecretError> {
-        match answer {
-            Ok(bytes) => Ok(String::from_utf8(bytes).ok().and_then(Secret::new)),
-            Err(Error::NoEntry) => Ok(None),
-            Err(error) => Err(why(error)),
-        }
-    }
-
-    fn deleted(answer: Result<(), Error>) -> Result<(), SecretError> {
-        match answer {
-            Ok(()) | Err(Error::NoEntry) => Ok(()),
-            Err(error) => Err(why(error)),
-        }
-    }
-
-    /// The library does not tell a "no" of the user from a Keychain that is broken, so the number of
-    /// macOS decides. Nothing else of the error goes on: it can hold the bytes of the secret.
-    fn why(error: Error) -> SecretError {
-        let cause = error
-            .source()
-            .and_then(|cause| made_from(decode_error, cause));
-        match cause.map(|cause| cause.code()) {
-            Some(
-                -61 // errSecWrPerm
-                | -128 // errSecUserCanceled
-                | -25243 // errSecNoAccessForItem
-                | -25244 // errSecInvalidOwnerEdit
-                | -25293 // errSecAuthFailed
-                // errSecDuplicateItem: while storing, the entry is there and may not be read.
-                | -25299
-                | -25308 // errSecInteractionNotAllowed
-                | -25315, // errSecInteractionRequired
-            ) => SecretError::Denied,
+    /// The names are those of `SecBase.h`.
+    fn why(number: i32) -> SecretError {
+        match number {
+            -61 // errSecWrPerm
+            | -128 // errSecUserCanceled
+            | -25243 // errSecNoAccessForItem
+            | -25244 // errSecInvalidOwnerEdit, also when the user renamed the app
+            | -25293 // errSecAuthFailed
+            | -25299 // errSecDuplicateItem: another program was faster
+            | -25308 // errSecInteractionNotAllowed
+            | -25315 // errSecInteractionRequired
+            | -25320 // errSecInDarkWake
+            => SecretError::Denied,
             _ => SecretError::Unavailable,
         }
     }
 
-    /// The error that `_convert` takes, if `cause` is one. So its type, of the crate
-    /// `security-framework`, needs no name here, and that crate is no dependency of ours.
-    fn made_from<'a, E: StdError + 'static>(
-        _convert: fn(E) -> Error,
-        cause: &'a (dyn StdError + 'static),
-    ) -> Option<&'a E> {
-        cause.downcast_ref()
-    }
-
     #[cfg(test)]
     mod tests {
+        use std::{collections::HashMap, sync::Mutex};
+
         use super::*;
 
-        /// An error as the Keychain gives it.
-        fn macos(number: i32) -> Error {
-            decode_error(number.into())
+        const SERVICE: &str = "dev.feedstone.test";
+
+        /// Keeps entries as the Keychain does: adding does not replace.
+        #[derive(Default)]
+        struct Made {
+            entries: Mutex<HashMap<(String, String), Vec<u8>>>,
+            /// The number that a call gives instead of doing its work.
+            find: Option<i32>,
+            add: Option<i32>,
+            delete: Option<i32>,
         }
 
-        #[test]
-        fn each_kind_and_place_has_its_own_account() {
-            let kinds = [
-                (SecretKind::SyncServer, "sync:"),
-                (SecretKind::Ai, "ai:"),
-                (SecretKind::AiSignIn, "ai-sign-in:"),
-            ];
-            for (kind, prefix) in kinds {
-                for place in ["", "https://a.example/ ana"] {
-                    let place = place.to_owned();
-                    let expected = format!("{prefix}{place}");
-                    assert_eq!(account(&SecretId { kind, place }), expected);
+        fn key(service: &str, account: &str) -> (String, String) {
+            (service.to_owned(), account.to_owned())
+        }
+
+        impl Items for Made {
+            fn find(&self, service: &str, account: &str) -> Result<Vec<u8>, i32> {
+                self.find.map_or(Ok(()), Err)?;
+                let entries = self.entries.lock().unwrap();
+                entries
+                    .get(&key(service, account))
+                    .cloned()
+                    .ok_or(NOT_FOUND)
+            }
+
+            fn add(&self, service: &str, account: &str, secret: &[u8]) -> Result<(), i32> {
+                self.add.map_or(Ok(()), Err)?;
+                let mut entries = self.entries.lock().unwrap();
+                if entries.contains_key(&key(service, account)) {
+                    return Err(-25299);
                 }
+                entries.insert(key(service, account), secret.to_owned());
+                Ok(())
+            }
+
+            fn delete(&self, service: &str, account: &str) -> Result<(), i32> {
+                self.delete.map_or(Ok(()), Err)?;
+                let mut entries = self.entries.lock().unwrap();
+                entries
+                    .remove(&key(service, account))
+                    .map(drop)
+                    .ok_or(NOT_FOUND)
+            }
+        }
+
+        fn keychain(items: Made) -> Keychain<Made> {
+            Keychain {
+                service: SERVICE.into(),
+                items,
+            }
+        }
+
+        fn id() -> SecretId {
+            SecretId::new(SecretKind::Ai, "https://a.example/ key").unwrap()
+        }
+
+        /// A Keychain with this in the entry of `id`.
+        fn holding(bytes: &[u8]) -> Made {
+            let made = Made::default();
+            let place = key(SERVICE, "ai:https://a.example/ key");
+            made.entries.lock().unwrap().insert(place, bytes.to_owned());
+            made
+        }
+
+        fn secret(text: &str) -> Secret {
+            Secret::new(text).unwrap()
+        }
+
+        fn read(keychain: &Keychain<Made>) -> Option<String> {
+            let secret = keychain.get(&id()).unwrap();
+            secret.map(|secret| secret.reveal().to_owned())
+        }
+
+        #[test]
+        fn each_kind_has_its_own_account_under_our_service() {
+            let keychain = keychain(Made::default());
+            for kind in [SecretKind::SyncServer, SecretKind::Ai, SecretKind::AiSignIn] {
+                let id = SecretId::new(kind, "https://a.example/").unwrap();
+                keychain.set(&id, &secret("made up")).unwrap();
+            }
+            let entries = keychain.items.entries.lock().unwrap();
+            let mut names: Vec<_> = entries.keys().cloned().collect();
+            names.sort();
+            let expected = ["ai-sign-in:", "ai:", "sync:"]
+                .map(|kind| key(SERVICE, &format!("{kind}https://a.example/")));
+            assert_eq!(names, expected);
+        }
+
+        /// Reading the old one would ask the user after an update, and changing it would keep its old list
+        /// of trusted apps.
+        #[test]
+        fn replacing_makes_a_new_entry_without_reading() {
+            let keychain = keychain(Made {
+                find: Some(-128),
+                ..holding(b"old")
+            });
+            assert_eq!(keychain.set(&id(), &secret("new")), Ok(()));
+            let entries = keychain.items.entries.lock().unwrap();
+            assert_eq!(entries.values().collect::<Vec<_>>(), [b"new"]);
+        }
+
+        #[test]
+        fn an_old_entry_that_may_not_go_stays() {
+            let mut keychain = keychain(Made {
+                delete: Some(-25244),
+                ..holding(b"old")
+            });
+            assert_eq!(
+                keychain.set(&id(), &secret("new")),
+                Err(SecretError::Denied)
+            );
+            assert_eq!(keychain.delete(&id()), Err(SecretError::Denied));
+            assert_eq!(read(&keychain).as_deref(), Some("old"));
+            keychain.items.delete = None;
+            keychain.items.add = Some(-25291);
+            let failed = keychain.set(&id(), &secret("new"));
+            assert_eq!(failed, Err(SecretError::Unavailable));
+            assert_eq!(read(&keychain), None);
+        }
+
+        #[test]
+        fn deleting_deletes_also_when_there_is_none() {
+            let keychain = keychain(holding(b"old"));
+            for _ in 0..2 {
+                assert_eq!(keychain.delete(&id()), Ok(()));
+                assert!(keychain.items.entries.lock().unwrap().is_empty());
             }
         }
 
         #[test]
-        fn an_entry_that_cannot_be_ours_is_none() {
+        fn an_entry_that_cannot_be_ours_is_none_and_can_be_replaced() {
             let huge = vec![b'a'; Secret::MAX_BYTES + 1];
-            for bytes in [vec![], vec![0xff, 0xfe], b"sk-\xc3".to_vec(), huge] {
-                assert!(matches!(found(Ok(bytes)), Ok(None)));
+            for bytes in [&b""[..], b"\xff\xfe", b"sk-\xc3", &huge] {
+                let keychain = keychain(holding(bytes));
+                assert_eq!(read(&keychain), None);
+                keychain.set(&id(), &secret("contraseña")).unwrap();
+                assert_eq!(read(&keychain).as_deref(), Some("contraseña"));
             }
-            let ours = found(Ok("contraseña".into())).ok().flatten().unwrap();
-            assert_eq!(ours.reveal(), "contraseña");
-        }
-
-        #[test]
-        fn a_missing_entry_is_no_error() {
-            assert!(matches!(found(Err(macos(-25300))), Ok(None)));
-            assert_eq!(deleted(Err(macos(-25300))), Ok(()));
-            assert_eq!(deleted(Ok(())), Ok(()));
+            for number in [NOT_FOUND, INVALID_ITEM] {
+                let find = Some(number);
+                assert_eq!(
+                    read(&keychain(Made {
+                        find,
+                        ..holding(b"old")
+                    })),
+                    None
+                );
+            }
         }
 
         #[test]
         fn a_refusal_is_not_a_broken_keychain() {
-            let refused = [-61, -128, -25243, -25244, -25293, -25299, -25308, -25315];
+            let refused = [
+                -61, -128, -25243, -25244, -25293, -25299, -25308, -25315, -25320,
+            ];
             for number in refused {
-                assert_eq!(why(macos(number)), SecretError::Denied, "{number}");
+                assert_eq!(why(number), SecretError::Denied, "{number}");
             }
-            assert_eq!(found(Err(macos(-128))).err(), Some(SecretError::Denied));
-            assert_eq!(deleted(Err(macos(-128))), Err(SecretError::Denied));
             // No Keychain, a read-only or damaged one, and what nobody thought of.
             for number in [-25291, -25292, -25294, -25295, -25307, -1] {
-                assert_eq!(why(macos(number)), SecretError::Unavailable, "{number}");
+                assert_eq!(why(number), SecretError::Unavailable, "{number}");
             }
-        }
-
-        /// Two errors of the library carry the bytes that it read.
-        #[test]
-        fn no_error_has_the_secret() {
-            let bytes = || b"sk-made-up".to_vec();
-            for error in [
-                Error::BadEncoding(bytes()),
-                Error::BadDataFormat(bytes(), "sk-made-up".into()),
-                Error::PlatformFailure("sk-made-up".into()),
-            ] {
-                let error = found(Err(error)).err().unwrap();
-                assert_eq!(error, SecretError::Unavailable);
-                assert_eq!(error.to_string(), "no working store for secrets");
-            }
+            let find = Some(-128);
+            let keychain = keychain(Made {
+                find,
+                ..holding(b"old")
+            });
+            assert_eq!(keychain.get(&id()).err(), Some(SecretError::Denied));
         }
     }
 }
@@ -236,10 +414,7 @@ mod none {
 
         #[test]
         fn a_system_without_a_store_says_so() {
-            let id = SecretId {
-                kind: SecretKind::Ai,
-                place: "https://a.example/".into(),
-            };
+            let id = SecretId::new(SecretKind::Ai, "https://a.example/").unwrap();
             let secret = Secret::new("made up").unwrap();
             assert_eq!(NoStore.set(&id, &secret), Err(SecretError::Unavailable));
             assert_eq!(NoStore.get(&id).err(), Some(SecretError::Unavailable));
@@ -250,9 +425,24 @@ mod none {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
+    use std::{collections::HashSet, time::Duration};
+
+    use feedstone_core::secrets::{InMemory, Secret, SecretId, SecretKind};
+    use tauri::async_runtime::block_on;
 
     use super::*;
+
+    fn store() -> SecretStore {
+        SecretStore::with(Arc::new(InMemory::default()))
+    }
+
+    fn id() -> SecretId {
+        SecretId::new(SecretKind::SyncServer, "https://rss.example/ ana").unwrap()
+    }
+
+    fn set(secrets: &dyn Secrets) -> Result<(), SecretError> {
+        secrets.set(&id(), &Secret::new("made up").unwrap())
+    }
 
     #[test]
     fn each_channel_has_its_own_service() {
@@ -276,5 +466,43 @@ mod tests {
                 .iter()
                 .all(|name| name.starts_with("dev.feedstone.app"))
         );
+    }
+
+    /// The user disconnects while macOS still asks whether the password may be stored, and whoever wanted
+    /// to store it has given up.
+    #[test]
+    fn a_late_set_brings_nothing_back_after_a_delete() {
+        let store = store();
+        let question = Duration::from_millis(100);
+        drop(store.run(move |secrets| {
+            thread::sleep(question);
+            set(secrets)
+        }));
+        let deleted = store.run(|secrets| secrets.delete(&id()));
+        assert_eq!(block_on(deleted), Ok(()));
+        // By now a `set` that did not hold up the `delete` has stored it.
+        thread::sleep(2 * question);
+        let left = block_on(store.run(|secrets| secrets.get(&id())));
+        assert!(matches!(left, Ok(None)));
+    }
+
+    #[test]
+    fn a_panic_is_an_error_and_lets_the_next_one_through() {
+        let store = store();
+        let broken = store.run(|_| -> Result<(), _> { panic!("made up") });
+        let next = store.run(set);
+        assert_eq!(block_on(broken), Err(SecretError::Unavailable));
+        assert_eq!(block_on(next), Ok(()));
+    }
+
+    #[test]
+    fn the_main_thread_may_not_wait() {
+        let waits = |name: &str| {
+            let thread = thread::Builder::new().name(name.into());
+            let waiting = thread.spawn(|| block_on(store().run(set)));
+            waiting.unwrap().join()
+        };
+        assert!(waits("main").is_err());
+        assert_eq!(waits("other").unwrap(), Ok(()));
     }
 }
