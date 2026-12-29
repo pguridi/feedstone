@@ -8,11 +8,13 @@ use url::Url;
 
 mod address;
 mod client;
+mod server;
 
 pub(crate) use address::is_private_ip;
 pub use address::is_public;
 pub use client::Fetcher;
 pub(crate) use client::decode;
+pub use server::{Login, ServerError, ServerFetcher, ServerRequest};
 
 /// Whether a link leads to a web page or file, the only kind that is fetched.
 pub fn is_web(url: &Url) -> bool {
