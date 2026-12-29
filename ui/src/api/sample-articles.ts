@@ -1,5 +1,6 @@
 import { sampleFile } from "./sample-pictures";
 import type { Block, BlockKind, Cell, Comment, FeedInfo, Inline, Missing, PageError } from "./types";
+import type { Versions } from "./sample-versions";
 
 // Invented articles that try to break the layout. All addresses are reserved for examples.
 
@@ -25,6 +26,10 @@ export type SampleArticle = {
   without?: { pageError: PageError; missing: Missing };
   /** Its small picture in lists. */
   thumbnail: string | null;
+  /** Whether it is saved from the start. */
+  saved?: boolean;
+  /** All its texts, when it has several. Those of the shown one are also `title` and `blocks`. */
+  versions?: Versions;
   blocks: Block[];
 };
 
@@ -71,18 +76,18 @@ const inline = (text: Text): Inline[] =>
   (Array.isArray(text) ? text : [text]).map((part) => (typeof part === "string" ? { Text: part } : part));
 const strong = (text: string): Inline => ({ Strong: inline(text) });
 const em = (text: string): Inline => ({ Emphasis: inline(text) });
-const code = (text: string): Inline => ({ Code: text });
-const link = (url: string, text: Text): Inline => ({ Link: { url, text: inline(text) } });
+export const code = (text: string): Inline => ({ Code: text });
+export const link = (url: string, text: Text): Inline => ({ Link: { url, text: inline(text) } });
 
 // `number` gives the real ID.
 const block = (kind: BlockKind): Block => ({ id: 0, kind });
-const p = (...text: (string | Inline)[]) => block({ Paragraph: { text: inline(text) } });
-const h = (level: number, text: Text) => block({ Heading: { level, text: inline(text) } });
+export const p = (...text: (string | Inline)[]) => block({ Paragraph: { text: inline(text) } });
+export const h = (level: number, text: Text) => block({ Heading: { level, text: inline(text) } });
 const list = (ordered: boolean, ...items: (string | Block[])[]) =>
   block({ List: { ordered, items: items.map((item) => (typeof item === "string" ? [p(item)] : item)) } });
 const quote = (...blocks: Block[]) => block({ Quote: { blocks } });
-const pre = (language: string | null, text: string) => block({ Code: { language, text } });
-const image = (src: string, alt: string, caption: Text = []) =>
+export const pre = (language: string | null, text: string) => block({ Code: { language, text } });
+export const image = (src: string, alt: string, caption: Text = []) =>
   block({ Image: { src, alt, caption: inline(caption) } });
 const table = (header: string[], ...rows: Text[][]) => {
   const cells = (row: Text[], isHeader: boolean): Cell[] =>
@@ -98,7 +103,7 @@ export function walk(value: unknown, visit: (object: Record<string, unknown>) =>
 }
 
 /** Gives each block its position, counting nested blocks in reading order. */
-function number(blocks: Block[]): Block[] {
+export function number(blocks: Block[]): Block[] {
   let next = 0;
   walk(blocks, (object) => {
     if ("kind" in object) object.id = next++;
@@ -107,7 +112,7 @@ function number(blocks: Block[]): Block[] {
 }
 
 const START = Date.UTC(2026, 11, 27, 9, 30);
-const hoursAgo = (hours: number) => new Date(START - hours * 3_600_000).toISOString();
+export const hoursAgo = (hours: number) => new Date(START - hours * 3_600_000).toISOString();
 
 type Seed = Pick<SampleArticle, "feed" | "title" | "tags" | "blocks"> &
   Partial<Pick<SampleArticle, "authors" | "isExcerpt" | "also" | "comment" | "without" | "episode">> & { updatedHoursAgo?: number };

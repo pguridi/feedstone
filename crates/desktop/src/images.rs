@@ -1,7 +1,8 @@
-//! Serves the images of articles as `feedstone-image://localhost/<article id>/<number>/<hash>`. The
-//! number is a position in `ArticleView::images`, and the hash is that of the address there. The
-//! article may have changed since the UI got it, and WebKit shows the old image again for an
-//! address that it already knows.
+//! Serves the images of articles as `feedstone-image://localhost/<article id>/<number>/<hash>`, and
+//! those of an old version as `feedstone-image://localhost/<article id>/<version id>/<number>/<hash>`.
+//! The number is a position in `ArticleView::images`, and the hash is that of the address there. The
+//! article may have changed since the UI got it, and WebKit shows the old image again for an address
+//! that it already knows.
 //!
 //! Icons and thumbnails are `feedstone-image://localhost/small/<file>`, with the name of the file: it is
 //! made from what is in it, so another picture has another address.
@@ -46,9 +47,15 @@ async fn respond(
     request: &Request<Vec<u8>>,
 ) -> Response<Vec<u8>> {
     let image = match (backend, requested(window, request)) {
-        (Some(backend), Some(Asked::OfArticle(article, number, hash))) => {
-            backend.image(article, number, hash).await
-        }
+        (
+            Some(backend),
+            Some(Asked::OfArticle {
+                article,
+                version,
+                number,
+                hash,
+            }),
+        ) => backend.image(article, version, number, hash).await,
         (Some(backend), Some(Asked::Small(file))) => backend.small_copy(file).await,
         _ => None,
     };
@@ -68,8 +75,12 @@ async fn respond(
 
 /// What a request asks for.
 enum Asked {
-    /// By article, number and hash.
-    OfArticle(Uuid, usize, u32),
+    OfArticle {
+        article: Uuid,
+        version: Option<Uuid>,
+        number: usize,
+        hash: u32,
+    },
     Small(FileKey),
 }
 
@@ -85,12 +96,27 @@ fn requested(window: &str, request: &Request<Vec<u8>>) -> Option<Asked> {
         let only = format!("feedstone-image://localhost/small/{name}");
         return (uri.to_string() == only).then_some(Asked::Small(file));
     }
-    let mut parts = path.split('/');
-    let article: Uuid = parts.next()?.parse().ok()?;
-    let number: usize = parts.next()?.parse().ok()?;
-    let hash = u32::from_str_radix(parts.next()?, 16).ok()?;
-    let only = format!("feedstone-image://localhost/{article}/{number}/{hash:08x}");
-    (uri.to_string() == only).then_some(Asked::OfArticle(article, number, hash))
+    let parts: Vec<_> = path.splitn(5, '/').collect();
+    let (article, version, number, hash) = match parts[..] {
+        [article, number, hash] => (article, None, number, hash),
+        [article, version, number, hash] => (article, Some(version), number, hash),
+        _ => return None,
+    };
+    let article: Uuid = article.parse().ok()?;
+    let version: Option<Uuid> = version.map(str::parse).transpose().ok()?;
+    let number: usize = number.parse().ok()?;
+    let hash = u32::from_str_radix(hash, 16).ok()?;
+    let text = match version {
+        Some(version) => format!("{article}/{version}"),
+        None => article.to_string(),
+    };
+    let only = format!("feedstone-image://localhost/{text}/{number}/{hash:08x}");
+    (uri.to_string() == only).then_some(Asked::OfArticle {
+        article,
+        version,
+        number,
+        hash,
+    })
 }
 
 /// FNV-1a, as in `ui/src/reader/blocks/address.ts`. It only tells images of one article apart, so
@@ -102,11 +128,11 @@ pub fn hash_of(address: &str) -> u32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::{collections::HashSet, fs, path::PathBuf, time::Duration};
 
     use feedstone_core::{
-        blocks::{Block, BlockKind},
+        blocks::{Block, BlockKind, Inline},
         extract::metadata::Metadata,
         fetch::Fetcher,
         pictures::file_name,
@@ -124,9 +150,28 @@ mod tests {
         format!("feedstone-image://localhost/{path}")
     }
 
+    /// The one article of these tests.
+    pub(crate) fn new_item(feed_id: Uuid, blocks: Vec<Block>) -> NewItem {
+        NewItem {
+            is_excerpt: false,
+            lacks_pictures: false,
+            discussion: None,
+            points: None,
+            audio: None,
+            origin: None,
+            feed_id,
+            item_key: "a".into(),
+            link: None,
+            metadata: Metadata::default(),
+            tags: vec![],
+            blocks,
+            text: String::new(),
+        }
+    }
+
     struct Setup {
         folder: PathBuf,
-        backend: Backend,
+        backend: Arc<Backend>,
         server: MockServer,
         article: Uuid,
     }
@@ -141,7 +186,11 @@ mod tests {
         /// An article whose first image is good, and whose second one is a page.
         async fn new() -> Self {
             let server = MockServer::start().await;
-            for (at, body) in [("/good", PNG), ("/page", b"<script>alert(1)</script>")] {
+            for (at, body) in [
+                ("/good", PNG),
+                ("/new", PNG),
+                ("/page", b"<script>alert(1)</script>"),
+            ] {
                 let response = ResponseTemplate::new(200).set_body_raw(body, "image/png");
                 Mock::given(path(at))
                     .respond_with(response)
@@ -160,28 +209,15 @@ mod tests {
                     caption: vec![],
                 },
             };
-            let item = NewItem {
-                is_excerpt: false,
-                lacks_pictures: false,
-                discussion: None,
-                points: None,
-                audio: None,
-                origin: None,
-                feed_id: store.add_feed(&feed, "A", None).unwrap(),
-                item_key: "a".into(),
-                link: None,
-                metadata: Metadata::default(),
-                tags: vec![],
-                blocks: vec![image("/good"), image("/page")],
-                text: String::new(),
-            };
+            let feed = store.add_feed(&feed, "A", None).unwrap();
+            let item = new_item(feed, vec![image("/good"), image("/page")]);
             let Saved::Created(article) = store.save_item(item).unwrap() else {
                 panic!("expected a new article");
             };
             let allowed = HashSet::from([("127.0.0.1".to_owned(), server.address().port())]);
             let fetcher = Arc::new(Fetcher::new(allowed));
             Setup {
-                backend: Backend::new(
+                backend: Arc::new(Backend::new(
                     store,
                     &folder,
                     fetcher,
@@ -189,11 +225,36 @@ mod tests {
                     Arc::new(crate::dialogs::Nobody),
                     Box::new(|_| {}),
                     std::time::Duration::ZERO,
-                ),
+                )),
                 folder,
                 server,
                 article,
             }
+        }
+
+        /// The site changes the text, which has another image then. Gives the ID of the old one.
+        fn change(&self) -> Uuid {
+            let store = &self.backend.store;
+            let kind = |kind| Block { id: 0, kind };
+            let image = kind(BlockKind::Image {
+                src: format!("{}/new", self.server.uri()).parse().unwrap(),
+                alt: String::new(),
+                caption: vec![],
+            });
+            let words = kind(BlockKind::Paragraph {
+                text: vec![Inline::Text("Other words.".into())],
+            });
+            let feed = store.feeds().unwrap().remove(0).id;
+            store.save_item(new_item(feed, vec![words, image])).unwrap();
+            let history = store.article(self.article).unwrap().unwrap().history;
+            history.compare_with.unwrap()
+        }
+
+        /// The address of the image at a position in an old version.
+        fn image_of(&self, version: impl std::fmt::Display, number: usize, name: &str) -> String {
+            let image = self.image(number, name);
+            let id = self.article.to_string();
+            image.replace(&id, &format!("{id}/{version}"))
         }
 
         /// The address of the image at a position, as the UI builds it.
@@ -274,6 +335,64 @@ mod tests {
         assert_eq!(response.headers()["content-type"], "image/png");
         assert_eq!(response.body(), PNG);
         assert_harmless(&response);
+    }
+
+    #[tokio::test]
+    async fn pictures_of_an_old_version_load_only_when_it_is_open() {
+        let setup = Setup::new().await;
+        let version = setup.change();
+        let (article, id) = (setup.article.to_string(), version.to_string());
+        // Nothing asks for them but the UI, once it shows them.
+        setup.backend.open_article(&article, true).await.unwrap();
+        assert_eq!(setup.backend.article_versions(&article).unwrap().len(), 2);
+        let compared = setup.backend.compare_versions(&article, [Some(&id), None]);
+        compared.await.unwrap();
+        let view = setup.backend.open_version(&article, &id).unwrap();
+        assert_eq!(view.images.len(), 2);
+        assert_eq!(setup.requests().await, 0);
+
+        let old = setup.image_of(version, 0, "/good");
+        let response = setup.answer("main", Method::GET, &old).await;
+        assert_eq!(
+            (response.status(), &response.body()[..]),
+            (StatusCode::OK, PNG)
+        );
+        assert_harmless(&response);
+        assert_eq!(setup.requests().await, 1);
+    }
+
+    #[tokio::test]
+    async fn an_old_version_gives_only_its_own_pictures() {
+        let setup = Setup::new().await;
+        let version = setup.change();
+        let id = setup.article;
+        let good = setup.image_of(version, 0, "/good");
+        let hash = good.rsplit('/').next().unwrap();
+        for uri in [
+            // That of the shown text, and those of the version without its name.
+            setup.image_of(version, 0, "/new"),
+            setup.image(0, "/good"),
+            setup.image_of(version, 1, "/good"),
+            setup.image_of(Uuid::now_v7(), 0, "/good"),
+            setup.image_of(id, 0, "/good"),
+            setup.image_of("", 0, "/good"),
+            setup.image_of("..", 0, "/good"),
+            setup.image_of(version.simple(), 0, "/good"),
+            setup.image_of(version.to_string().to_uppercase(), 0, "/good"),
+            setup.image_of(format!("{version}/{version}"), 0, "/good"),
+            at(&format!("{version}/{version}/0/{hash}")),
+            at(&format!("{version}/{id}/0/{hash}")),
+            at(&format!("{version}/0/{hash}")),
+            at(&format!("{id}/{version}/0/{hash}/")),
+            at(&format!("{id}/{version}/00/{hash}")),
+            at(&format!("{id}/{version}/0")),
+        ] {
+            let response = setup.answer("main", Method::GET, &uri).await;
+            assert_empty_404(&response, &uri);
+        }
+        let response = setup.answer("other", Method::GET, &good).await;
+        assert_empty_404(&response, "another window");
+        assert_eq!(setup.requests().await, 0);
     }
 
     #[tokio::test]

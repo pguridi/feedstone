@@ -1079,13 +1079,14 @@ fn a_feed_that_switches_to_excerpts_keeps_the_full_text() {
     let feed = t.feed("a");
     let monday = "2026-12-21T08:00:00Z";
     let id = t.created(published(long(feed, 100), monday));
+    let first = t.article(id);
     let excerpt = |words| {
         let mut excerpt = published(long(feed, words), monday);
         excerpt.metadata.title = sourced(format!("Edited to {words}"), Origin::Feed);
         excerpt.tags = tags(&["new"]);
         excerpt
     };
-    // The second is compared with the text that was kept, not with the first.
+    // The second is compared with the text that is shown, not with the first.
     for words in [49, 25, 0] {
         assert_eq!(
             t.store.save_item(excerpt(words)).unwrap(),
@@ -1098,8 +1099,13 @@ fn a_feed_that_switches_to_excerpts_keeps_the_full_text() {
         let article = t.article(id);
         assert_eq!(article.blocks, long(feed, 100).blocks);
         assert_eq!(article.metadata.word_count, 100);
-        assert_eq!(article.metadata.title, excerpt(words).metadata.title);
-        assert_eq!(article.tags, tags(&["new"]));
+        // Each text stays with its own title: the short one waits.
+        assert_eq!(article.metadata.title, first.metadata.title);
+        assert_eq!(article.tags, first.tags);
+        let waiting = t.store.version(id, article.history.waiting.unwrap().id);
+        let waiting = waiting.unwrap();
+        assert_eq!(waiting.metadata.title, excerpt(words).metadata.title);
+        assert_eq!(waiting.tags, tags(&["new"]));
     }
     // Half of the words is an edit.
     t.store.save_item(excerpt(50)).unwrap();
@@ -1211,8 +1217,15 @@ fn a_new_spelling_of_a_link_keeps_the_page() {
             let article = t.article(id);
             assert_eq!(article.blocks, long_page(), "{link}");
             assert_eq!(article.link, Some(url(link)));
-            assert!(!article.page_outdated && article.saved, "{link}");
+            assert!(article.saved, "{link}");
             assert_eq!(article.tags, tags(&["page tag"]));
+            // The page may have changed with the entry, so it is loaded once more. It says the same. Another
+            // query may be that of another post, whose page is no newer text of this one.
+            assert_eq!(article.page_outdated, !link.contains('?'), "{link}");
+            save_long_page(&t, id, article.feed_version);
+            let article = t.article(id);
+            assert_eq!(article.blocks, long_page(), "{link}");
+            assert!(!article.page_outdated && article.history == Default::default());
         }
     }
 }
@@ -1775,7 +1788,7 @@ fn unknown_ids_are_not_found() {
     let state = FetchState::default();
     for result in [
         t.store.mark_read(id),
-        t.store.save_page(id, common::page(version)),
+        t.store.save_page(id, common::page(version)).map(drop),
         t.store.save_item(item(id, "a")).map(|_| ()),
         t.store.fetch_state(id).map(|_| ()),
         t.store.set_fetch_state(id, &state),

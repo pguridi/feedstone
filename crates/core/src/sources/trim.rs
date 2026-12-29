@@ -633,7 +633,7 @@ mod tests {
     }
 
     #[test]
-    fn repairs_do_not_multiply_the_text() {
+    fn heavy_repairs_do_not_multiply_the_text() {
         for part in ["&", "&#5", "&a"] {
             let text = part.repeat(3_000_000 / part.len());
             let xml = format!("<rss><channel><title>{text}</title></channel></rss>");

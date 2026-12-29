@@ -723,6 +723,19 @@ async fn a_fetcher_for_https_has_its_own_time_limit() {
     assert_eq!(error, Some(FetchError::Timeout));
 }
 
+/// The tests of the app use this as an app without a network.
+#[tokio::test]
+async fn without_any_time_nobody_is_asked() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let fetcher = allowing("127.0.0.1", port).https_only(Duration::ZERO);
+    let error = error_for(&fetcher, &format!("http://127.0.0.1:{port}/")).await;
+    assert_eq!(error, Some(FetchError::Timeout));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(listener.accept().is_err(), "it connected");
+}
+
 #[tokio::test]
 async fn a_private_address_gives_the_host_and_port_that_would_be_asked() {
     let fetcher = Fetcher::new(HashSet::new());

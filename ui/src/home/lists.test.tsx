@@ -7,7 +7,7 @@ import i18n from "../i18n";
 import en from "../locales/en.json";
 import type { Sidebar } from "./Sidebar";
 import {
-  announce, card, feed, goHome, goSaved, home, later, manyArticles, manyCards, opened, openMenu, openReader, pass, press, ready, rows, selectedRow, setUpBrowser, showMain, title, treeRows,
+  announce, card, feed, goHome, goSaved, home, later, manyArticles, manyCards, offered, opened, openMenu, openReader, pass, press, ready, rows, selectedRow, setUpBrowser, showMain, title, treeRows,
 } from "./testing";
 import { useUnread } from "./useUnread";
 
@@ -271,14 +271,7 @@ test("while a list loads for the first time, Mark all as done waits for it", asy
 test("Mark all as done is only possible in a list with articles, and has no key", async () => {
   const { api, user } = showMain({ articlesIn: async (list) => ({ items: list.id === "code" ? [card("a")] : [], next: null, moment: null }) });
   await ready(api);
-  const isOffered = async () => {
-    await user.keyboard(openMenu);
-    const option = await screen.findByRole("option", { name: "Mark all as done" });
-    const offered = option.getAttribute("aria-disabled") !== "true";
-    await user.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    return offered;
-  };
+  const isOffered = async () => (await offered(user, "Mark all as done"))[0];
   expect(await isOffered()).toBe(false);
   await openList("Programming");
   await screen.findByText("Title a");

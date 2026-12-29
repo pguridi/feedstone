@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react";
 import type { ArticleView, Block, Inline } from "@/api";
+import type { VersionActions } from "../useVersions";
 import { tracksOf } from "@/player/tracks";
 import { articleDirection, textDirection } from "../direction";
 import { headingLevels } from "./headings";
@@ -8,9 +9,10 @@ const positions = (addresses: string[]) => new Map(addresses.map((address, i) =>
 
 /** What the blocks need to know about their article. Looking up an address must not scan the list. */
 export const describeArticle = (article: ArticleView) => {
-  const { id, url, title, language, blocks, links, images } = article;
+  const { id, version, url, title, language, blocks, links, images } = article;
   return {
     id,
+    version,
     direction: articleDirection(language, title),
     hasOriginal: url !== null,
     links: positions(links),
@@ -27,8 +29,8 @@ export type Pointer = "mouse" | "focus";
 export type ShowIn = (corner: HTMLElement | null) => void;
 
 export type ArticleActions = {
-  /** `url` is the address that the link shows. */
-  openLink(link: number, url: string): void;
+  /** `url` is the address that the link shows, and `version` that of the article. */
+  openLink(link: number, url: string, version: string | null): void;
   openOriginal(): void;
   /** Like `openLink`, by the position of its source. */
   openDiscussion(source: number, url: string): void;
@@ -42,6 +44,8 @@ export type ArticleActions = {
    * stands around the element when that may hide a part of it: only the box moves what is below.
    */
   keepPlace(element: Element, resize: () => void, box?: Element): void;
+  /** Never changes. */
+  versions: VersionActions;
 };
 
 type ArticleContextValue = ReturnType<typeof describeArticle> & ArticleActions;

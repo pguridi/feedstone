@@ -213,10 +213,21 @@ pub fn days_ago(days: i64) -> Timestamp {
     Timestamp::now() - SignedDuration::from_hours(24 * days)
 }
 
-/// Takes back migration 14. The view is only there to be dropped again.
-macro_rules! take_back_14 {
+macro_rules! take_back_15 {
     () => {
-        "
+        "DROP TABLE feed_owner;"
+    };
+}
+
+#[allow(dead_code, reason = "not every test uses it")]
+pub const BACK_TO_VERSION_14: &str = concat!(take_back_15!(), "PRAGMA user_version = 14;");
+
+/// Takes back migrations 14 and 15. The view is only there to be dropped again.
+macro_rules! take_back_14_and_later {
+    () => {
+        concat!(
+            take_back_15!(),
+            "
     DROP VIEW article_card;
     DROP VIEW entry_icon;
     DROP TRIGGER icon_of_another_site;
@@ -227,17 +238,19 @@ macro_rules! take_back_14 {
     ALTER TABLE article DROP COLUMN pictures_of;
     ALTER TABLE fetch_state DROP COLUMN no_page_pictures_until;
     CREATE VIEW article_card AS SELECT id FROM article;"
+        )
     };
 }
 
 #[allow(dead_code, reason = "not every test uses it")]
-pub const BACK_TO_VERSION_13: &str = concat!(take_back_14!(), "PRAGMA user_version = 13;");
+pub const BACK_TO_VERSION_13: &str =
+    concat!(take_back_14_and_later!(), "PRAGMA user_version = 13;");
 
 /// Takes back migrations 13 and later.
 macro_rules! take_back_13_and_later {
     () => {
         concat!(
-            take_back_14!(),
+            take_back_14_and_later!(),
             "
     DROP TABLE article_content_state;
     DROP TABLE article_version_state;

@@ -44,7 +44,7 @@ function BlockView({ block, depth, listed }: { block: Block; depth: number; list
   }
   if ("Code" in kind) {
     return (
-      <Scrolling as="pre" name="code" dir="ltr" className="rounded-lg bg-muted p-[1.1em] font-mono text-[0.8em] leading-[1.55]">
+      <Scrolling as="pre" name="code" dir="ltr" className={codeLook}>
         <code>{kind.Code.text}</code>
       </Scrolling>
     );
@@ -82,6 +82,8 @@ function List({ ordered, items, depth }: { ordered: boolean; items: Block[][]; d
 }
 
 const headingSizes: Record<number, string> = { 2: "text-[1.35em]", 3: "text-[1.15em]" };
+export const headingLook = (level: number) => cn("leading-tight font-semibold not-first:mt-[1.6em]", headingSizes[level]);
+export const codeLook = "rounded-lg bg-muted p-[1.1em] font-mono text-[0.8em] leading-[1.55]";
 
 function Heading({ block, text }: { block: Block; text: Inline[] }) {
   const level = useArticle().headings.get(block)!;
@@ -89,13 +91,13 @@ function Heading({ block, text }: { block: Block; text: Inline[] }) {
     <Texts
       as={`h${level}` as "h2"}
       text={text}
-      className={cn("leading-tight font-semibold text-balance not-first:mt-[1.6em]", headingSizes[level])}
+      className={cn("text-balance", headingLook(level))}
     />
   );
 }
 
 /** Wide content that scrolls by itself, also with the keyboard. */
-function Scrolling({ as: Tag, name, className, ...props }: ComponentProps<"div"> & { as: "div" | "pre"; name: "code" | "table" }) {
+export function Scrolling({ as: Tag, name, className, ...props }: ComponentProps<"div"> & { as: "div" | "pre"; name: "code" | "table" }) {
   const { t } = useTranslation();
   return (
     <Tag

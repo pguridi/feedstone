@@ -17,9 +17,12 @@ use tauri::{
 };
 
 fn main() {
-    if !cfg!(target_os = "macos") {
-        return;
+    if cfg!(target_os = "macos") {
+        common::run_on_main_thread("the_menus_follow_the_language", menus);
     }
+}
+
+fn menus() {
     let folder = Folder::new();
     let start = |identifier: &str| {
         let builder = feedstone_desktop::with_menu(mock_builder());

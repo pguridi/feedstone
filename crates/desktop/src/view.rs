@@ -10,15 +10,16 @@ use feedstone_core::{
     home,
     pictures::file_name,
     pipeline::{is_paused, may_ask_site},
-    store::{self, Article, ArticleSummary, FetchState},
+    store::{self, Article, ArticleSummary, ContentSource, FetchState},
 };
 use jiff::{Timestamp, tz::TimeZone};
 use url::Url;
 use uuid::Uuid;
 
 use crate::api::{
-    ArticleSource, ArticleView, Card, CardPictures, Comment, Episode, ErrorCode, FeedInfo, Home,
-    Instead, ListPage, Missing, Page, PageError, Reason, Replacement, Stopped, TreeNode, Unread,
+    ArticleHistory, ArticleSource, ArticleView, Card, CardPictures, Comment, Episode, ErrorCode,
+    FeedInfo, Home, Instead, ListPage, Missing, Page, PageError, Reason, Replacement, Stopped,
+    TextSource, TreeNode, Unread, VersionInfo, Waiting, Why,
 };
 use crate::images::hash_of;
 
@@ -129,7 +130,8 @@ pub fn original(article: &Article) -> Option<&Url> {
 fn missing(article: &Article) -> Missing {
     if article.is_excerpt {
         Missing::Article
-    } else if article.feed_is_excerpt {
+    } else if article.text_source == ContentSource::Page {
+        // Its text is from an earlier load, whatever the feed gives by now.
         Missing::Update
     } else if article.feed_lacks_pictures {
         Missing::Pictures
@@ -182,6 +184,56 @@ impl ArticleView {
             images,
             episode,
             media,
+            version: None,
+            history: article.history.into(),
+        }
+    }
+
+    /// An earlier text, or one that waits, of an article that shows another one. Sound belongs to the entry
+    /// of now, so the files of the old blocks cannot be played.
+    pub fn of_version(version: Article, id: Uuid, shown: &Article) -> Self {
+        ArticleView {
+            version: Some(id.to_string()),
+            // What `open_original` opens. The link of the old entry can be the address of its episode, and
+            // nobody knows that one any more.
+            url: original(shown).map(Url::to_string),
+            media: vec![],
+            ..ArticleView::new(version, 0, None)
+        }
+    }
+}
+
+impl From<store::History> for ArticleHistory {
+    fn from(history: store::History) -> Self {
+        ArticleHistory {
+            count: u32::try_from(history.count).unwrap_or(u32::MAX),
+            updated_at: history.updated_at.map(|at| at.to_string()),
+            compare_with: history.compare_with.map(|id| id.to_string()),
+            waiting: history.waiting.map(|waiting| Waiting {
+                id: waiting.id.to_string(),
+                seen_at: waiting.seen_at.to_string(),
+                why: match waiting.why {
+                    store::Why::Saved => Why::Saved,
+                    store::Why::Short => Why::Short,
+                },
+            }),
+        }
+    }
+}
+
+impl From<store::VersionInfo> for VersionInfo {
+    fn from(info: store::VersionInfo) -> Self {
+        VersionInfo {
+            id: info.id.map(|id| id.to_string()),
+            seen_at: info.seen_at.to_string(),
+            source: match info.source {
+                ContentSource::Feed => TextSource::Feed,
+                ContentSource::Page => TextSource::Page,
+            },
+            is_newest: info.is_newest,
+            is_first: info.is_first,
+            is_read: info.is_read,
+            is_saved: info.is_saved,
         }
     }
 }
@@ -379,7 +431,7 @@ mod tests {
     use feedstone_core::extract::tags::clean_tags;
     use feedstone_core::settings::Interval;
     use feedstone_core::sources::Audio;
-    use feedstone_core::store::{ContentSource, Feed, FeedError, FeedVersion};
+    use feedstone_core::store::{Feed, FeedError, FeedVersion, History};
     use jiff::SignedDuration;
 
     use super::*;
@@ -649,6 +701,8 @@ mod tests {
             full_page: false,
             comment: None,
             icon: Some([0x0a; 32]),
+            text_source: ContentSource::Page,
+            history: History::default(),
         }
     }
 
@@ -689,7 +743,7 @@ mod tests {
             "done": false,
             "isExcerpt": false,
             "pageError": "timeout",
-            "missing": "page",
+            "missing": "update",
             "sources": [
                 { "title": "The feed", "discussion": "https://talk.example/1", "points": 7 },
             ],
@@ -704,6 +758,8 @@ mod tests {
             // Never its address.
             "episode": { "hash": "d68f8312", "seconds": 3723, "position": 754 },
             "media": [],
+            "version": null,
+            "history": { "count": 0, "updatedAt": null, "compareWith": null, "waiting": null },
             "icon": "0a".repeat(32),
         });
         assert_eq!(shown, expected);
@@ -757,6 +813,10 @@ mod tests {
         ] {
             let article = |page_unused| Article {
                 is_excerpt: shown,
+                text_source: match feed && !shown {
+                    true => ContentSource::Page,
+                    false => ContentSource::Feed,
+                },
                 feed_is_excerpt: feed,
                 feed_lacks_pictures: lacks_pictures,
                 page_unused,
@@ -771,6 +831,13 @@ mod tests {
             let unusable = Some(PageError::Instead(Instead::Unusable));
             assert_eq!(of(article(true), None), (unusable, Some(expected)));
             assert_eq!(of(article(true), failed), (failed, Some(expected)));
+            // A saved text of the page, whatever its feed gives by now.
+            let saved = Article {
+                text_source: ContentSource::Page,
+                ..article(false)
+            };
+            let expected = if shown { expected } else { Missing::Update };
+            assert_eq!(of(saved, failed), (failed, Some(expected)));
         }
     }
 

@@ -1,5 +1,5 @@
-// Holds what keeps release.yml safe: who may write, who sees a key, and what waits for what. It
-// reads the file by its indentation, so it also fails when the file is written in another way.
+// Holds what keeps the workflows safe: who may write, who sees a key, what waits for what, and what may
+// be cached. It reads the files by their indentation, so it also fails when one is written in another way.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -10,7 +10,12 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
-const text = read(".github/workflows/release.yml").replace(/^\s*#.*\n/gm, "");
+const plain = (path) => read(path).replace(/^\s*#.*\n/gm, "");
+const text = plain(".github/workflows/release.yml");
+const ci = plain(".github/workflows/ci.yml");
+const list = (path) => readdirSync(new URL(`../${path}`, import.meta.url)).map((name) => `${path}${name}`);
+const workflows = list(".github/workflows/");
+const actions = list(".github/actions/").map((folder) => `${folder}/action.yml`);
 
 /** Splits a part of the file into its keys at this depth. */
 function parts(source, depth) {
@@ -25,6 +30,17 @@ function parts(source, depth) {
 }
 const file = parts(text, 0);
 const jobs = Object.fromEntries(Object.entries(parts(file.jobs, 2)).map(([name, job]) => [name, parts(job, 4)]));
+/** A workflow with the actions of this repo that it uses, and those that they use. */
+const withActions = (source) => {
+  const used = new Set([...source.matchAll(/uses: \.\/(\.github\/actions\/\S+)/g)].map(([, action]) => action));
+  return [source, ...[...used].map((action) => withActions(plain(`${action}/action.yml`)))].join("\n");
+};
+/** What each step that uses this action gives it. There has to be one. */
+const steps = (source, action) => {
+  const found = source.split(`uses: ${action}`).slice(1).map((step) => step.match(/^.*\n +with:\n((?: {8,}\S.*\n)+)/)?.[1]);
+  assert.ok(found.length > 0 && found.every(Boolean), action);
+  return found;
+};
 const clean = (part) => part?.replace(/\s+/g, " ").trim();
 
 test("the jobs wait for each other, and nothing skips a failure", () => {
@@ -114,11 +130,58 @@ test("a refusal of plan ends the run", () => {
 });
 
 test("every action is pinned by its commit", () => {
-  const workflows = readdirSync(new URL("../.github/workflows/", import.meta.url));
-  for (const path of [...workflows.map((name) => `.github/workflows/${name}`), ".github/actions/setup-ui/action.yml"]) {
+  for (const path of [...workflows, ...actions]) {
     for (const [, action] of read(path).matchAll(/uses: (\S+)/g)) {
       if (!action.startsWith("./")) assert.match(action, /@[0-9a-f]{40}$/, path);
     }
+    // The action that installs tools has the checksum of each version that it knows, and must not look
+    // for others elsewhere.
+    for (const [, tool] of read(path).matchAll(/install-action@.*\n\s+with:\n((?: {8}.*\n)+)/g)) {
+      assert.match(tool, /^ +tool: [\w-]+@\d+\.\d+\.\d+\n +fallback: none\n$/, path);
+    }
+  }
+});
+
+test("nothing from a cache gets into what is published", () => {
+  // The jobs that build, sign and publish. setup-node has a cache unless it is turned off, and nothing
+  // else may name one.
+  for (const setup of steps(withActions(text), "actions/setup-node")) assert.match(setup, /^ +package-manager-cache: false$/m);
+  assert.doesNotMatch(withActions(text).replace(/^ *package-manager-cache: false\n/gm, ""), /cache|setup-rust/i);
+  // The other jobs of the run give them nothing: no outputs, and only reports as files.
+  assert.equal(clean(parts(ci, 0).on), "pull_request: workflow_call:");
+  assert.doesNotMatch(ci, /outputs:|build-app|tauri/);
+  const uploads = steps(withActions(ci), "actions/upload-artifact");
+  for (const upload of uploads) assert.match(upload, /^ +name: junit-/);
+});
+
+test("only develop saves a cache, and never programs", () => {
+  const caches = steps(withActions(ci), "Swatinem/rust-cache");
+  assert.equal(withActions(ci).match(/cache@/g).length, caches.length);
+  for (const cache of caches) {
+    assert.equal(clean(cache), "save-if: ${{ github.ref == 'refs/heads/develop' }} cache-bin: false");
+  }
+});
+
+test("both crates are tested, and after a merge with all tests on all systems", () => {
+  assert.match(parts(parts(ci, 0).jobs, 2).test, /^ {8}os: \[macos-latest, ubuntu-latest, windows-latest\]$/m);
+  assert.deepEqual(steps(ci, "./.github/actions/nextest").map(clean), [
+    "package: feedstone-core profile: ${{ github.event_name == 'pull_request' && 'pull-request' || 'ci' }} name: core-${{ matrix.os }}",
+    "package: feedstone-desktop name: desktop",
+  ]);
+  // Only the profile of pull requests leaves out tests.
+  assert.match(read(".github/actions/nextest/action.yml"), /^ {4}default: ci$/m);
+  const profiles = plain(".config/nextest.toml").split(/^(?=\[)/m).filter((part) => part.includes("default-filter"));
+  assert.equal(profiles.length, 1);
+  assert.match(profiles[0], /^\[\[profile\.pull-request\.overrides\]\]\n/);
+});
+
+test("the checks of a pull request can only read", () => {
+  assert.equal(clean(parts(ci, 0).permissions), "contents: read");
+  assert.equal(ci.match(/permissions:/g).length, 1);
+  assert.doesNotMatch(withActions(ci), /secrets|\bwrite\b|pull_request_target/);
+  // Without this the reports would need the permission to write checks.
+  for (const report of steps(withActions(ci), "mikepenz/action-junit-report")) {
+    assert.match(report, /^ +annotate_only: true$/m);
   }
 });
 

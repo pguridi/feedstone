@@ -14,9 +14,11 @@ import { type ArticleActions, ArticleContext, describeArticle, useArticle, useDi
 import { OpenLink } from "./blocks/Inlines";
 import { Comment } from "./Comment";
 import { keepIds } from "./keepIds";
+import { titleLook } from "./looks";
 import { OwnWords } from "./OwnWords";
 import { pageReasonKey } from "./reasons";
 import { validArticle } from "./valid";
+import { VersionLine } from "./Versions";
 
 const WORDS_PER_MINUTE = 220;
 
@@ -30,6 +32,23 @@ export function Article({ article: received, titleId, reading, actions }: Props)
     const comment = next.comment && { ...next.comment, blocks: keepIds(article.comment?.blocks ?? [], next.comment.blocks) };
     setShown({ from: received, article: { ...next, comment, blocks: keepIds(article.blocks, next.blocks) } });
   }
+  return (
+    <Sheet article={article} reading={reading} actions={actions}>
+      {article.comment && <Comment key={article.id} comment={article.comment} />}
+      <Header article={article} titleId={titleId} />
+      <Body article={article} />
+      {article.isExcerpt && !article.pageError && (
+        <OwnWords className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t pt-5 font-sans text-sm">
+          <p className="text-muted-foreground">{t("reader.excerpt")}</p>
+          <OpenOriginal />
+        </OwnWords>
+      )}
+    </Sheet>
+  );
+}
+
+/** The element for the text of an article, and what its parts need to know. */
+export function Sheet({ article, reading, actions, children }: Omit<Props, "titleId"> & { children: ReactNode }) {
   const context = useMemo(() => ({ ...describeArticle(article), ...actions }), [article, actions]);
   return (
     <ArticleContext value={context}>
@@ -40,15 +59,7 @@ export function Article({ article: received, titleId, reading, actions }: Props)
           style={textStyle(reading)}
           className="mx-auto wrap-anywhere"
         >
-          {article.comment && <Comment key={article.id} comment={article.comment} />}
-          <Header article={article} titleId={titleId} />
-          <Body article={article} />
-          {article.isExcerpt && !article.pageError && (
-            <OwnWords className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t pt-5 font-sans text-sm">
-              <p className="text-muted-foreground">{t("reader.excerpt")}</p>
-              <OpenOriginal />
-            </OwnWords>
-          )}
+          {children}
         </article>
       </div>
     </ArticleContext>
@@ -60,18 +71,19 @@ const Body = memo(function Body({ article }: { article: ArticleView }) {
   return <div className={spaced}><Blocks blocks={article.blocks} /></div>;
 });
 
-/** Memoised for the same reason. */
-const Header = memo(function Header({ article, titleId }: { article: ArticleView; titleId: string }) {
+/** Memoised for the same reason. `changed` takes the place of the title. */
+export const Header = memo(function Header({ article, titleId, changed }: { article: ArticleView; titleId?: string; changed?: ReactNode }) {
   const { t, i18n } = useTranslation();
   const { title, opening, authors, site, published, updated, wordCount, isExcerpt, pageError, missing, sources, tags, icon } = article;
   const day = new Intl.DateTimeFormat(i18n.language, { dateStyle: "long" });
   const publishedDay = published && day.format(new Date(published));
   const updatedDay = updated && day.format(new Date(updated));
+  const titleDirection = useDirection({ Text: title || opening });
   return (
     <header className="mb-[2em]">
-      <h1 id={titleId} dir={useDirection({ Text: title || opening })} className={title ? "text-[1.75em] leading-[1.18] font-semibold text-balance" : "sr-only"}>
+      {changed ?? <h1 id={titleId} dir={titleDirection} className={title ? cn(titleLook, "text-balance") : "sr-only"}>
         {articleName(title || opening, t)}
-      </h1>
+      </h1>}
       <Episode article={article} />
       <div className="mt-4 space-y-1 font-sans text-[13px] leading-normal text-muted-foreground">
         {authors.length > 0 && <div className="text-foreground"><Names names={authors} /></div>}
@@ -97,6 +109,7 @@ const Header = memo(function Header({ article, titleId }: { article: ArticleView
             <OwnWords as="bdi">{t("reader.readingTime", { minutes: Math.ceil(wordCount / WORDS_PER_MINUTE) })}</OwnWords>
           )}
         </Facts>
+        {!article.history.waiting && <VersionLine history={article.history} />}
         <Sources sources={sources} site={site} />
         {tags.length > 0 && (
           <ul className="mt-2 flex flex-wrap gap-1.5 text-xs">
@@ -105,6 +118,7 @@ const Header = memo(function Header({ article, titleId }: { article: ArticleView
             ))}
           </ul>
         )}
+        {article.history.waiting && <VersionLine history={article.history} />}
       </div>
       {pageError && (
         <OwnWords className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 font-sans text-[13px] leading-normal text-muted-foreground">

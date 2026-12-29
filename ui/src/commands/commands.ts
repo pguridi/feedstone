@@ -27,6 +27,9 @@ export type Commands = Record<CommandId, Command>;
 
 type Fixed = Pick<Command, "icon" | "keys" | "repeats" | "onArticle">;
 
+/** Also for the buttons in the reader. */
+export const CHANGE_KEYS = { next: "n", previous: "shift+n" } as const satisfies Record<string, Shortcut>;
+
 /** Every action, in the order of the menu. A new one needs a name in `commands.names`. */
 const fixed: Record<CommandId, Fixed> = {
   next: { icon: ArrowDownIcon, keys: ["j"], repeats: true },
@@ -38,6 +41,8 @@ const fixed: Record<CommandId, Fixed> = {
   undo: { icon: Undo2Icon, keys: ["z", "mod+z"] },
   save: { icon: BookmarkIcon, keys: ["s"], onArticle: true },
   original: { icon: ExternalLinkIcon, keys: ["o"], onArticle: true },
+  next_change: { icon: ArrowDownIcon, keys: [CHANGE_KEYS.next], onArticle: true },
+  previous_change: { icon: ArrowUpIcon, keys: [CHANGE_KEYS.previous], onArticle: true },
   show_more: { icon: ListPlusIcon, keys: [] },
   refresh: { icon: RefreshCwIcon, keys: ["r"] },
   play_pause: { icon: PlayIcon, keys: ["p"] },

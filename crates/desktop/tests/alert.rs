@@ -2,13 +2,15 @@
 //! thread: see `Cargo.toml`.
 #![allow(unsafe_code)]
 
+mod common;
+
 #[cfg(not(target_os = "macos"))]
 fn main() {}
 
 #[cfg(target_os = "macos")]
 fn main() {
-    macos::only_the_button_that_says_yes_is_a_yes();
-    println!("test only_the_button_that_says_yes_is_a_yes ... ok");
+    let test = macos::only_the_button_that_says_yes_is_a_yes;
+    common::run_on_main_thread("only_the_button_that_says_yes_is_a_yes", test);
 }
 
 #[cfg(target_os = "macos")]

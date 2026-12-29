@@ -25,6 +25,7 @@ mod tray;
 #[cfg(feature = "update-trial")]
 mod trial;
 mod updates;
+mod versions;
 mod view;
 mod window;
 
@@ -128,6 +129,10 @@ pub fn build_as<R: Runtime>(
             commands::saved,
             commands::more_priority,
             commands::open_article,
+            commands::article_versions,
+            commands::open_version,
+            commands::compare_versions,
+            commands::show_newest,
             commands::set_done,
             commands::set_saved,
             commands::open_original,
