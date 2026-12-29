@@ -1,8 +1,10 @@
 //! The gate to an AI, tried against a made-up provider on this computer that counts what is really paid.
 
 use std::collections::{HashMap, HashSet};
+use std::future::{Future, poll_fn};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::task::Poll;
 use std::time::Duration;
 
 use feedstone_core::ai::format::{Format, Model, Thinking};
@@ -1309,6 +1311,46 @@ async fn a_permit_is_only_for_what_the_user_starts() {
 }
 
 /// The permit does not open any other door.
+/// The user agreed to one request that is paid. One that surely cost nothing is no reason to ask them again.
+#[tokio::test]
+async fn a_permit_holds_until_something_can_be_paid() {
+    let all = Amount {
+        tokens: u64::MAX,
+        cost: Some(u64::MAX),
+    };
+    let w = World::new().await;
+    w.store.set_ai_month_limit(0).unwrap();
+    let ask = |name: &str| {
+        let (gate, job) = (w.gate.clone(), by_user(labels(w.story(name))));
+        async move { gate.run::<Labels>(&job, Some(Permit::for_one(all))).await }
+    };
+    let mut is_first = true;
+    w.server.does(move |_| match std::mem::take(&mut is_first) {
+        true => error(400, "unsupported_parameter"),
+        false => good(),
+    });
+    assert_eq!(ask("field").await, law());
+    assert_eq!(w.server.sent(), 2);
+
+    w.server.says(Reply {
+        after: Duration::from_millis(100),
+        ..reply(401, "")
+    });
+    let late = tokio::spawn(ask("key"));
+    w.heard(3).await;
+    w.gate.set_key(w.session, Secret::new("renewed")).unwrap();
+    w.server.says(good());
+    assert_eq!(late.await.unwrap(), law());
+    assert_eq!(w.server.sent(), 4);
+
+    // One that was paid uses it up, whatever it was worth.
+    w.server.says(reply(200, openai("no labels", 100, 10)));
+    assert!(ask("wrong").await.is_err());
+    assert_eq!(w.server.sent(), 5);
+    let job = by_user(labels(w.story("none")));
+    assert!(matches!(w.run(job).await, Err(No::AboveLimit { .. })));
+}
+
 #[tokio::test]
 async fn a_permit_is_only_about_money() {
     let w = World::new().await;
@@ -2042,6 +2084,33 @@ async fn a_flagged_article_stops_only_itself() {
 }
 
 /// Once more, also when the job allows many payments.
+/// A second refusal says nothing about the account, because others got through in between.
+#[tokio::test]
+async fn flagged_articles_that_are_asked_once_more_do_not_pause_the_job() {
+    let w = World::new().await;
+    w.server
+        .does(|asked| match article_in(asked).contains("flagged") {
+            true => error(400, "cyber_policy"),
+            false => good(),
+        });
+    let flagged = [
+        ("one", "flagged-1"),
+        ("two", "flagged-2"),
+        ("one", "flagged-3"),
+    ];
+    let flagged = flagged.map(|(feed, name)| w.article(feed, name));
+    for (n, one) in flagged.into_iter().enumerate() {
+        assert_eq!(w.label(one).await, w.wait(HOUR, Why::Policy));
+        assert_eq!(w.label(w.story(&format!("ok-{n}"))).await, law());
+    }
+    w.clock.pass(HOUR);
+    for one in flagged {
+        assert_eq!(w.label(one).await, w.wait(HOUR, Why::Policy));
+    }
+    assert_eq!(w.choice(), ChoiceState::Ready);
+    assert_eq!(w.label(w.story("later")).await, law());
+}
+
 #[tokio::test]
 async fn a_flagged_article_is_asked_once_more_and_not_until_it_is_paid_up() {
     let w = World::new().await;
@@ -2590,7 +2659,41 @@ async fn who_leaves_the_line_holds_up_nobody() {
     assert_eq!(w.server.state.lock().unwrap().most_at_once, 2);
 }
 
+/// It was called when both places became free, and is dropped before it hears that. Nobody else calls then.
+#[tokio::test]
+async fn whoever_leaves_the_line_calls_the_next_one() {
+    let w = World::new().await;
+    w.server.says(Reply {
+        after: Duration::from_millis(100),
+        ..good()
+    });
+    let first = ["1", "2"].map(|name| w.start(labels(w.story(name))));
+    w.heard(2).await;
+    let job = labels(w.story("leaves"));
+    let mut leaves = Box::pin(w.gate.run::<Labels>(&job, None));
+    let is_ready = poll_fn(|cx| Poll::Ready(leaves.as_mut().poll(cx).is_ready())).await;
+    assert!(!is_ready);
+    let behind = w.start(labels(w.story("behind")));
+    for first in first {
+        assert_eq!(first.await.unwrap(), law());
+    }
+    assert_eq!(w.server.sent(), 2);
+    drop(leaves);
+    let behind = tokio::time::timeout(Duration::from_secs(5), behind).await;
+    assert_eq!(behind.expect("it waits for ever").unwrap(), law());
+}
+
 // ---- The end of a wait
+
+/// Without a key everything waits for the user, and nothing in the ledger changes when it comes.
+#[tokio::test]
+async fn who_sleeps_hears_that_a_key_came() {
+    let w = World::new().await;
+    let mut hears = w.gate.ended_waits();
+    hears.mark_unchanged();
+    w.gate.set_key(w.session, Secret::new("renewed")).unwrap();
+    assert!(hears.has_changed().unwrap());
+}
 
 #[tokio::test]
 async fn who_sleeps_hears_that_a_wait_ended_early() {

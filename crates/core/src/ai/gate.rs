@@ -374,11 +374,11 @@ impl Gate {
     async fn answer(
         &self,
         job: &Job<'_>,
-        mut permit: Option<Permit>,
+        permit: Option<Permit>,
         checked: &(dyn Fn(&str) -> Option<String> + Sync),
     ) -> Result<String, No> {
-        permit = permit.filter(|_| job.start == Start::ByUser);
-        let has_permit = permit.is_some();
+        // It holds in each round, because after one that can have been paid there is no other.
+        let permit = permit.filter(|_| job.start == Start::ByUser);
         let mut unfit = 0;
         loop {
             let first = blocking(|| self.prepare(job))?;
@@ -409,7 +409,7 @@ impl Gate {
                 started: self.memory().now(),
                 checked,
             };
-            let Some(reservation) = blocking(|| self.reserve(job, &ready, permit.take()))? else {
+            let Some(reservation) = blocking(|| self.reserve(job, &ready, permit.as_ref()))? else {
                 continue;
             };
             let question = Question::new(&reservation, ready.format, &ready.body);
@@ -424,7 +424,7 @@ impl Gate {
                         blocking(|| self.end(job, &ready))?;
                     }
                     // The user agreed to one.
-                    if unfit >= job.max_paid || has_permit {
+                    if unfit >= job.max_paid || permit.is_some() {
                         return Err(No::Failed(Why::DoesNotFit));
                     }
                 }
@@ -587,11 +587,11 @@ impl Gate {
         &self,
         job: &Job,
         ready: &Ready,
-        permit: Option<Permit>,
+        permit: Option<&Permit>,
     ) -> Result<Option<Reservation>, No> {
         let connection = &ready.connection;
         let most = ready.amount();
-        if let Some(Permit(shown)) = &permit {
+        if let Some(Permit(shown)) = permit {
             let fits = match (most.cost, shown.cost) {
                 (Some(most), Some(shown)) => most <= shown,
                 (None, None) => true,

@@ -396,7 +396,8 @@ impl Memory {
             event,
             tried,
         });
-        let waiting = || refused.iter().filter(|one| one.waits());
+        // Between two refusals of the same one another got through, so the second tells nothing about the account.
+        let waiting = || refused.iter().filter(|one| one.tried == Tried::Once);
         let feeds: HashSet<_> = waiting().map(|one| one.feed).collect();
         let is_all = waiting().count() >= IN_A_ROW && feeds.len() >= REFUSED_FEEDS;
         if is_all {

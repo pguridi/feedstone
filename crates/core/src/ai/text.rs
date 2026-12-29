@@ -93,6 +93,7 @@ fn decoded_once(text: &str) -> Option<String> {
 /// `None` when there is no address in the word. What follows the host of the first one goes, whatever it is.
 fn only_host(word: &str) -> Option<String> {
     let colon = word.find(':');
+    let mut has_fraction = false;
     let mut start = 0;
     loop {
         let length = word[start..].find(ENDS);
@@ -117,8 +118,16 @@ fn only_host(word: &str) -> Option<String> {
         // At its end, a word with a dot is no address.
         length?;
         let is_local = host.to_ascii_lowercase().ends_with("localhost");
-        if is_local || ((host.contains('.') || has_port(before)) && !is_number(host)) {
+        let has_port = has_port(before);
+        let rest = &word[end + 1..];
+        let is_fraction = !has_port && is_number(host) && begins_with_number(rest);
+        if is_local || ((host.contains('.') || has_port) && !is_fraction) {
             return Some(format!("{}{host}", &word[..start]));
+        }
+        has_fraction |= is_fraction;
+        // Perhaps it was an address.
+        if has_fraction && !rest.is_empty() && word[end..].starts_with(['?', '#']) {
+            return Some(word[..end].to_owned());
         }
         start = end + 1;
     }
@@ -135,15 +144,26 @@ fn before_login(word: &str, colon: usize, part: Range<usize>) -> Option<&str> {
     is_login.then(|| word[..colon].trim_end_matches(is_name))
 }
 
-/// Whether what looks like a host ends with a number, as in "3.5/10". No name of a host does, only an address of four
-/// numbers. Without spaces a whole sentence can stand before it.
+/// Whether what looks like a host ends with a number, as in "3.5/10". Hardly any name of a host does, only an address of
+/// four numbers. Without spaces a whole sentence can stand before both.
 fn is_number(host: &str) -> bool {
     let after = |is_part: fn(char) -> bool| &host[host.trim_end_matches(is_part).len()..];
     let last = after(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     let numbers = after(|c| c.is_ascii_digit() || c == '.');
+    let start = numbers.rmatch_indices('.').nth(3);
+    let last_four = start.map_or(numbers, |(at, _)| &numbers[at + 1..]);
     !last.is_empty()
         && !last.contains(|c: char| c.is_ascii_alphabetic())
-        && numbers.parse::<Ipv4Addr>().is_err()
+        && last_four.parse::<Ipv4Addr>().is_err()
+}
+
+/// Whether a number stands here alone, as the "10" of "3.5/10", or nothing at all. In doubt it is a part of a path.
+fn begins_with_number(text: &str) -> bool {
+    let rest = text.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+    let is_alone = rest.is_empty()
+        || rest == "?"
+        || rest.starts_with(|c: char| !c.is_ascii() || ",;!)]\"'".contains(c));
+    is_alone && (text.is_empty() || rest.len() < text.len())
 }
 
 /// The host at the start of a text, without a login and a port.
@@ -325,6 +345,38 @@ mod tests {
         );
     }
 
+    /// What stands before the address can look like a part of it, and a network at home can have any name.
+    #[test]
+    fn a_home_address_with_something_stuck_to_it_keeps_no_token() {
+        for (address, host) in [
+            ("see...192.168.1.2/x", "see...192.168.1.2"),
+            ("v1.192.168.1.2/x", "v1.192.168.1.2"),
+            ("1.192.168.1.2:80/x", "1.192.168.1.2"),
+            ("用户1.2/x", "用户1.2"),
+            ("nas.2/x", "nas.2"),
+            ("127.1:3000/x", "127.1"),
+            ("2130706433:8080/x", "2130706433"),
+            ("nas.2/10", "nas.2"),
+            ("nas.2", "nas.2"),
+        ] {
+            for secret in ["?token=S", "#token=S"] {
+                check(true, &[(&format!("{address}{secret}"), host)]);
+            }
+        }
+        check(
+            true,
+            &[
+                // Also in the path.
+                ("nas.2/share/S", "nas.2"),
+                ("127.1:3000/9S", "127.1"),
+                ("nas.2/9/S", "nas.2"),
+                ("nas.2/9用户?token=S", "nas.2/9用户"),
+                ("1.192.168.1.2/9S", "1.192.168.1.2"),
+                ("nas.2/1,https://a.example/x?token=S", "nas.2/1,a.example"),
+            ],
+        );
+    }
+
     /// Without spaces a whole sentence is one word.
     #[test]
     fn a_number_is_no_host() {
@@ -335,12 +387,15 @@ mod tests {
                     "这部电影评分3.5/10，非常好看。",
                     "这部电影评分3.5/10，非常好看。",
                 ),
-                (
-                    "比分3:2/上半场，评分3.5-4/10。",
-                    "比分3:2/上半场，评分3.5-4/10。",
-                ),
+                ("上半场，评分3.5-4/10。", "上半场，评分3.5-4/10。"),
                 ("3.5/10，见a.example/x?token=1", "3.5/10，见a.example"),
-                ("3.5/10 2024.12.29/x", "3.5/10 2024.12.29/x"),
+                (
+                    "3.5/10，见https://a.example/x?token=1",
+                    "3.5/10，见a.example",
+                ),
+                ("3.5/10? 2024.12.29/30", "3.5/10? 2024.12.29/30"),
+                // In doubt it is an address.
+                ("比分3:2/上半场 3.5/km", "比分3 3.5"),
                 (
                     "192.168.1.2/x 在192.168.1.2:80/x",
                     "192.168.1.2 在192.168.1.2",
