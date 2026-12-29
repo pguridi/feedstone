@@ -1,4 +1,5 @@
 use super::super::{FetchState, NewItem, NewPage, Replaced, Saved, TestStore};
+use super::Purpose::{Background, Icon, InView};
 use super::*;
 use crate::blocks::BlockKind;
 use crate::extract::metadata::{Metadata, Origin};
@@ -1347,13 +1348,13 @@ fn it_is_known_who_was_not_asked_for_an_icon() {
     let [silent, waits, done, left, long_ago] =
         names.map(|name| t.follow(&format!("https://{name}.example/feed"), None));
     t.follow("http://192.168.1.4/feed", None);
-    t.start_request(long_ago, None, MB, now() - days(2))
+    t.start_request(long_ago, Purpose::Icon, MB, now() - days(2))
         .unwrap();
     for feed in [silent, done] {
-        t.start_request(feed, None, MB, now()).unwrap();
+        t.start_request(feed, Purpose::Icon, MB, now()).unwrap();
     }
     // A thumbnail says nothing about the icon.
-    t.start_request(waits, Some("waits.example"), MB, now())
+    t.start_request(waits, Purpose::Background("waits.example"), MB, now())
         .unwrap();
     let jobs = t.icon_jobs(now()).unwrap();
     let job = jobs.iter().find(|job| job.feed == done).unwrap();
@@ -1379,7 +1380,10 @@ fn feeds(count: u128) -> Vec<Uuid> {
 fn no_two_requests_have_the_same_number() {
     let t = TestStore::new();
     let ids = feeds(2);
-    let ask = |feed, at| t.start_request(feed, Some("a.example"), MB, at).unwrap();
+    let ask = |feed, at| {
+        t.start_request(feed, Background("a.example"), MB, at)
+            .unwrap()
+    };
     let slow = ask(ids[0], now()).unwrap();
     let next = ask(ids[1], now() + days(2)).unwrap();
     assert_ne!(slow, next);
@@ -1391,13 +1395,16 @@ fn no_two_requests_have_the_same_number() {
 fn a_feed_may_ask_60_times_a_day() {
     let t = TestStore::new();
     let (feed, other, start) = (Uuid::from_u128(1), Uuid::from_u128(2), now());
-    let ask = |feed, at| t.start_request(feed, Some("a.example"), 1, at).unwrap();
+    let ask = |feed, at| {
+        t.start_request(feed, Background("a.example"), 1, at)
+            .unwrap()
+    };
     for _ in 0..60 {
         t.end_request(ask(feed, start).unwrap(), None, 0).unwrap();
     }
     assert!(ask(feed, start).is_none());
     assert!(
-        t.start_request(feed, None, 1, start).unwrap().is_none(),
+        t.start_request(feed, Icon, 1, start).unwrap().is_none(),
         "nor for its icon"
     );
     assert!(ask(other, start).is_some());
@@ -1410,7 +1417,7 @@ fn a_feed_may_load_20_mb_a_day() {
     let t = TestStore::new();
     let feed = Uuid::from_u128(1);
     let ask = |most| {
-        t.start_request(feed, Some("a.example"), most, now())
+        t.start_request(feed, Background("a.example"), most, now())
             .unwrap()
     };
     let first = ask(15 * MB).unwrap();
@@ -1427,7 +1434,7 @@ fn all_thumbnails_may_load_200_mb_a_day() {
     let t = TestStore::new();
     let feeds = feeds(12);
     let ask = |feed: Uuid, most| {
-        t.start_request(feed, Some("a.example"), most, now())
+        t.start_request(feed, Background("a.example"), most, now())
             .unwrap()
     };
     for feed in &feeds[..10] {
@@ -1435,7 +1442,7 @@ fn all_thumbnails_may_load_200_mb_a_day() {
     }
     assert!(ask(feeds[10], 1).is_none());
     // Icons do not wait for that, and do not use it up.
-    let icon = t.start_request(feeds[10], None, 20 * MB, now()).unwrap();
+    let icon = t.start_request(feeds[10], Icon, 20 * MB, now()).unwrap();
     assert!(icon.is_some());
     t.change("DELETE FROM picture_request WHERE feed_id = x'00000000000000000000000000000001'");
     assert!(ask(feeds[11], 20 * MB).is_some());
@@ -1445,7 +1452,10 @@ fn all_thumbnails_may_load_200_mb_a_day() {
 fn a_host_is_asked_1000_times_a_day_by_all_feeds_together() {
     let t = TestStore::new();
     let feeds = feeds(20);
-    let ask = |n: usize, host| t.start_request(feeds[n], Some(host), 1, now()).unwrap();
+    let ask = |n: usize, host| {
+        t.start_request(feeds[n], Background(host), 1, now())
+            .unwrap()
+    };
     for n in 0..1_000 {
         assert!(ask(n % 17, "a.example").is_some(), "{n}");
     }
@@ -1462,12 +1472,15 @@ fn the_host_that_answered_counts_too() {
     for n in 0..1_000 {
         let host = format!("{n}.evil.example");
         let request = t
-            .start_request(feeds[n % 20], Some(&host), 1, now())
+            .start_request(feeds[n % 20], Background(&host), 1, now())
             .unwrap();
         t.end_request(request.unwrap(), Some("Victim.example"), 1)
             .unwrap();
     }
-    let ask = |host| t.start_request(feeds[30], Some(host), 1, now()).unwrap();
+    let ask = |host| {
+        t.start_request(feeds[30], Background(host), 1, now())
+            .unwrap()
+    };
     assert!(ask("victim.example").is_none());
     assert!(ask("other.example").is_some());
 }
@@ -1477,11 +1490,11 @@ fn an_icon_counts_for_its_feed_and_not_for_its_host() {
     let t = TestStore::new();
     let feed = Uuid::from_u128(1);
     let request = t
-        .start_request(feed, None, 20 * MB, now())
+        .start_request(feed, Icon, 20 * MB, now())
         .unwrap()
         .unwrap();
     assert!(
-        t.start_request(feed, Some("a.example"), 1, now())
+        t.start_request(feed, Background("a.example"), 1, now())
             .unwrap()
             .is_none()
     );
@@ -1489,7 +1502,7 @@ fn an_icon_counts_for_its_feed_and_not_for_its_host() {
     let named = "SELECT count(*) FROM picture_request WHERE named IS NULL AND answered IS NULL";
     assert_eq!(t.number(named), 1);
     assert!(
-        t.start_request(feed, Some("a.example"), 1, now())
+        t.start_request(feed, Background("a.example"), 1, now())
             .unwrap()
             .is_some()
     );
@@ -1501,7 +1514,7 @@ fn requests_that_start_together_do_not_pass_a_limit() {
     let t = TestStore::new();
     let feed = Uuid::from_u128(1);
     let ask = || {
-        t.start_request(feed, Some("a.example"), 1, now())
+        t.start_request(feed, Background("a.example"), 1, now())
             .unwrap()
             .is_some()
     };
@@ -1528,29 +1541,38 @@ fn requests_that_start_together_do_not_pass_a_limit() {
 fn the_limit_that_is_full_has_a_name() {
     let t = TestStore::new();
     let feeds = feeds(30);
-    let is_full = |feed: Uuid, host| t.what_is_full(feed, host, MB).unwrap();
-    assert_eq!(is_full(feeds[0], Some("a.example")), None);
-    let start = |feed, host, most| t.start_request(feed, Some(host), most, now()).unwrap();
+    let is_full = |feed: Uuid, purpose| t.what_is_full(feed, purpose, MB, now()).unwrap();
+    assert_eq!(is_full(feeds[0], Background("a.example")), None);
+    let start = |feed, host, most| {
+        t.start_request(feed, Background(host), most, now())
+            .unwrap()
+    };
     assert!(start(feeds[0], "a.example", 20 * MB).is_some());
-    assert_eq!(is_full(feeds[0], Some("b.example")), Some(Full::Feed));
-    assert_eq!(is_full(feeds[0], None), Some(Full::Feed));
+    assert_eq!(is_full(feeds[0], Background("b.example")), Some(Full::Feed));
+    assert_eq!(is_full(feeds[0], Icon), Some(Full::Feed));
     for n in 0..999 {
         assert!(start(feeds[1 + n % 17], "a.example", 0).is_some());
     }
-    assert_eq!(is_full(feeds[20], Some("A.example.")), Some(Full::Host));
-    assert_eq!(is_full(feeds[20], Some("b.example")), None);
+    assert_eq!(
+        is_full(feeds[20], Background("A.example.")),
+        Some(Full::Host)
+    );
+    assert_eq!(is_full(feeds[20], Background("b.example")), None);
     for feed in &feeds[18..27] {
         assert!(start(*feed, "b.example", 20 * MB).is_some());
     }
-    assert_eq!(is_full(feeds[29], Some("b.example")), Some(Full::Day));
-    assert_eq!(is_full(feeds[29], None), None, "an icon has room");
+    assert_eq!(is_full(feeds[29], Background("b.example")), Some(Full::Day));
+    assert_eq!(is_full(feeds[29], Icon), None, "an icon has room");
 }
 
 #[test]
 fn an_edited_entry_does_not_reset_the_limits() {
     let t = TestStore::new();
     let feed = t.news();
-    let ask = || t.start_request(feed, Some("a.example"), 1, now()).unwrap();
+    let ask = || {
+        t.start_request(feed, Background("a.example"), 1, now())
+            .unwrap()
+    };
     for number in 0..60 {
         t.save(naming(
             entry(feed, 1),
@@ -1568,7 +1590,7 @@ fn leaving_a_feed_does_not_reset_the_limits() {
     let t = TestStore::new();
     let feed = t.news();
     let ask = || {
-        t.start_request(feed, Some("a.example"), 20 * MB, now())
+        t.start_request(feed, Background("a.example"), 20 * MB, now())
             .unwrap()
     };
     assert!(ask().is_some());
@@ -1585,7 +1607,7 @@ fn a_request_that_never_ended_counts_in_full() {
     let feed = Uuid::from_u128(1);
     let start = now();
     let ask = |at| {
-        t.start_request(feed, Some("a.example"), 20 * MB, at)
+        t.start_request(feed, Background("a.example"), 20 * MB, at)
             .unwrap()
     };
     assert!(ask(start).is_some());
@@ -1600,7 +1622,7 @@ fn a_clock_that_is_set_back_keeps_the_limits_for_a_day() {
     let feed = Uuid::from_u128(1);
     let ahead = now() + days(4_000);
     let ask = |at| {
-        t.start_request(feed, Some("a.example"), 20 * MB, at)
+        t.start_request(feed, Background("a.example"), 20 * MB, at)
             .unwrap()
     };
     assert!(ask(ahead).is_some());
@@ -1949,4 +1971,461 @@ fn card_pictures_wait_for_nobody_who_writes() {
         drop(busy);
         assert_eq!(answer, Ok(true));
     });
+}
+
+// In view
+
+impl TestStore {
+    fn seen(&self, cards: &[Uuid]) -> Vec<ThumbnailJob> {
+        self.seen_at(cards, now())
+    }
+
+    fn seen_at(&self, cards: &[Uuid], at: Timestamp) -> Vec<ThumbnailJob> {
+        self.jobs_in_view(cards, at - HOUR, at).unwrap()
+    }
+
+    fn wanted_in_view(&self, cards: &[Uuid]) -> Vec<String> {
+        shown(&self.seen(cards))
+    }
+
+    /// Brings 20 newer articles, so that those before are no longer among the newest of the feed.
+    fn bury(&self, feed: Uuid) {
+        let first = 1_000 * (1 + self.feeds().unwrap().len() as i64);
+        for number in first..first + 20 {
+            let mut item = entry(feed, number);
+            item.link = Some(url(&format!("https://{feed}.example/{number}")));
+            self.save(item);
+        }
+    }
+
+    /// So many articles, the oldest first, each with a picture of its own.
+    fn save_many(&self, feed: Uuid, count: i64) -> Vec<Uuid> {
+        let save = |n| {
+            self.save(naming(
+                entry(feed, n),
+                &format!("https://a.example/{n}.png"),
+            ))
+        };
+        (1..=count).map(save).collect()
+    }
+}
+
+/// Why older articles had none: after a refresh only the 20 newest are looked at, however often.
+#[test]
+fn an_older_article_gets_its_picture_when_it_is_in_view() {
+    let t = TestStore::new();
+    let all = t.save_many(t.news(), 25);
+    for job in t.thumbnails() {
+        t.save_thumbnail(&job, &made("https://a.example/x.png", 1), now())
+            .unwrap();
+    }
+    assert!(t.wanted().is_empty(), "nothing else would ever come");
+    let without = all.iter().filter(|one| t.card_file(**one).is_none());
+    assert_eq!(without.copied().collect::<Vec<_>>(), all[..5]);
+    // In the order of the cards. The one that has its picture is not asked for.
+    assert_eq!(
+        t.wanted_in_view(&[all[3], all[10], all[0]]),
+        ["https://a.example/4.png", "https://a.example/1.png"]
+    );
+    let job = t.seen(&all[..1]).remove(0);
+    t.save_thumbnail(&job, &made("https://a.example/1.png", 7), now())
+        .unwrap();
+    assert_eq!(t.card_file(all[0]), Some(7));
+    assert!(t.wanted_in_view(&all[..1]).is_empty());
+}
+
+/// From before the pictures existed: whose they are is worked out first, and then they are as any other.
+#[test]
+fn an_old_article_from_before_014_gets_its_picture_after_the_backlog() {
+    let t = TestStore::new();
+    let all = t.save_many(t.news(), 25);
+    t.change("UPDATE article SET pictures_of = NULL");
+    assert!(t.wanted_in_view(&all).is_empty());
+    while t.catch_up(10).unwrap() {}
+    assert_eq!(t.wanted_in_view(&all).len(), 5);
+}
+
+/// The background waits for the next day, and scrolling has room of its own.
+#[test]
+fn a_full_day_of_the_background_leaves_room_for_what_is_in_view() {
+    let t = TestStore::new();
+    let feed = t.news();
+    for feed in feeds(10) {
+        let all = Background("a.example");
+        assert!(
+            t.start_request(feed, all, 20 * MB, now())
+                .unwrap()
+                .is_some()
+        );
+    }
+    let ask = |purpose| t.start_request(feed, purpose, MB, now()).unwrap();
+    assert!(ask(Background("a.example")).is_none());
+    assert!(ask(InView("a.example")).is_some());
+}
+
+#[test]
+fn a_picture_that_went_after_30_days_comes_back_in_view_and_stays_for_30_more() {
+    let t = TestStore::new();
+    let all = t.save_many(t.news(), 21);
+    let load = |at| {
+        let job = t.seen_at(&all[..1], at).remove(0);
+        let made = made("https://a.example/1.png", 7);
+        t.save_thumbnail(&job, &made, at).unwrap();
+    };
+    let clean = |at: Timestamp| t.expire_pictures(at - days(30), 1_000).unwrap().len();
+    let start = now();
+    load(start);
+    assert_eq!(clean(start + days(1)), 1, "not the next day");
+    assert_eq!(clean(start + days(29)), 1);
+    assert_eq!(clean(start + days(31)), 0);
+    load(start + days(31));
+    assert_eq!(clean(start + days(60)), 1);
+}
+
+#[test]
+fn above_the_limit_what_was_loaded_last_stays() {
+    let t = TestStore::new();
+    let feed = t.news();
+    let old = t.pictured(feed, 1, 1, days(20));
+    t.pictured(feed, 2, 2, SignedDuration::ZERO);
+    for number in 3..=22 {
+        t.pictured(feed, number, number as u8, days(25));
+    }
+    assert_eq!(t.left(21), (2..=22).collect::<Vec<_>>());
+    assert_eq!(t.card_file(old), None);
+}
+
+/// Scrolling up and down must not ask a server that is down each time.
+#[test]
+fn what_failed_is_tried_again_after_an_hour_and_the_third_time_is_the_last() {
+    let t = TestStore::new();
+    let all = t.save_many(t.news(), 21);
+    let mut at = now();
+    for _ in 0..3 {
+        let jobs = t.seen_at(&all[..1], at);
+        t.save_thumbnail(&jobs[0], &Outcome::Failed, at).unwrap();
+        let later = |minutes| {
+            let at = at + SignedDuration::from_mins(minutes);
+            t.seen_at(&all[..1], at).len()
+        };
+        assert_eq!(later(0), 0);
+        assert_eq!(later(59), 0);
+        at += SignedDuration::from_mins(61);
+    }
+    assert!(t.seen_at(&all[..1], at + days(20)).is_empty());
+}
+
+#[test]
+fn a_page_without_a_picture_is_asked_once() {
+    let t = TestStore::new();
+    let feed = t.news();
+    let all: Vec<_> = (1..=21).map(|n| t.save(entry(feed, n))).collect();
+    let job = t.seen(&all[..1]).remove(0);
+    assert_eq!(
+        shown(std::slice::from_ref(&job)),
+        ["page https://news.example/1"]
+    );
+    t.save_thumbnail(&job, &Outcome::Nothing, now()).unwrap();
+    assert!(t.wanted_in_view(&all[..1]).is_empty());
+}
+
+/// Those of old articles may lack what the new ones have.
+#[test]
+fn useless_pages_of_old_articles_end_only_the_asking_for_more_of_them() {
+    let t = TestStore::new();
+    let feed = t.news();
+    let all: Vec<_> = (1..=40).map(|n| t.save(entry(feed, n))).collect();
+    let jobs = t.seen(&all[..10]);
+    assert_eq!(jobs.len(), USELESS, "not all of them at once");
+    for job in &jobs {
+        t.save_thumbnail(job, &Outcome::Nothing, now()).unwrap();
+    }
+    assert!(t.wanted_in_view(&all[..20]).is_empty());
+    // They say nothing about the newest.
+    let jobs = t.thumbnails();
+    assert_eq!(jobs.len(), USELESS);
+    // Pages with pictures open the way for the old ones too.
+    for (n, job) in (0..2).zip(&jobs) {
+        let made = made(&format!("https://news.example/{n}.png"), n);
+        t.save_thumbnail(job, &made, now()).unwrap();
+    }
+    assert!(!t.wanted_in_view(&all[..20]).is_empty());
+}
+
+/// The rule for the newest holds here as well.
+#[test]
+fn a_feed_whose_pages_are_useless_is_not_asked_for_those_in_view() {
+    let t = TestStore::new();
+    let feed = t.news();
+    let all: Vec<_> = (1..=30).map(|n| t.save(entry(feed, n))).collect();
+    assert!(!t.wanted_in_view(&all[..10]).is_empty());
+    for job in t.thumbnails() {
+        t.save_thumbnail(&job, &Outcome::Nothing, now()).unwrap();
+    }
+    assert!(t.wanted_in_view(&all[..10]).is_empty());
+}
+
+#[test]
+fn a_logo_of_the_newest_is_none_for_an_old_article_either() {
+    let t = TestStore::new();
+    let feed = t.news();
+    let logo = "https://a.example/logo.png";
+    let first = t.save(naming(entry(feed, 1), logo));
+    for number in 2..=21 {
+        t.save(naming(entry(feed, number), logo));
+    }
+    assert_eq!(t.wanted_in_view(&[first]), ["page https://news.example/1"]);
+}
+
+/// A script in the UI may name anything.
+#[test]
+fn only_articles_in_a_list_of_the_user_are_asked_for() {
+    let t = TestStore::new();
+    let unknown = Uuid::from_u128(1);
+    assert!(t.wanted_in_view(&[unknown]).is_empty());
+    let feed = t.news();
+    let left = t.save(naming(entry(feed, 1), "https://a.example/1.png"));
+    t.bury(feed);
+    assert_eq!(t.wanted_in_view(&[left, unknown, left]).len(), 1);
+    t.remove_feed(feed).unwrap();
+    assert!(t.wanted_in_view(&[left]).is_empty());
+}
+
+#[test]
+fn a_story_in_view_gets_the_picture_of_what_it_shows() {
+    let t = TestStore::new();
+    let feed = t.news();
+    let news = t.save(naming(entry(feed, 1), "https://a.example/news.png"));
+    let talk = t.follow("https://talk.example/feed", None);
+    let mut item = naming(entry(talk, 1), "https://a.example/talk.png");
+    item.link = Some(url("https://news.example/1"));
+    item.origin = Some(url("https://talk.example/"));
+    let other = t.save(item);
+    let lead = t.latest(10).unwrap()[0].id;
+    t.bury(feed);
+    t.bury(talk);
+    let member = if lead == news { other } else { news };
+    assert_eq!(t.wanted_in_view(&[lead]), ["https://a.example/news.png"]);
+    assert!(t.wanted_in_view(&[member]).is_empty(), "it is no card");
+}
+
+#[test]
+fn what_a_thumbnail_may_not_ask_is_not_asked_in_view() {
+    let t = TestStore::new();
+    // At home.
+    let home = t.follow("http://192.168.1.10/feed", Some("https://news.example/"));
+    let mut item = naming(entry(home, 1), "https://a.example/a.png");
+    item.origin = Some(url("http://192.168.1.10/"));
+    let at_home = t.save(item);
+    // A picture at home, and a page on the site of somebody else.
+    let mut item = naming(entry(t.news(), 2), "http://192.168.1.1/admin.png");
+    item.link = Some(url("https://bank.example/account"));
+    let leads_home = t.save(item);
+    let allowed = t.save(naming(entry(t.news(), 4), "https://a.example/b.png"));
+    // Many share this service, which allows only its feeds.
+    let shared = t.follow("https://ana.substack.com/feed", None);
+    let mut item = entry(shared, 3);
+    item.link = Some(url("https://ana.substack.com/p/1"));
+    item.origin = Some(url("https://ana.substack.com/"));
+    let on_service = t.save(item);
+    for feed in [home, t.news(), shared] {
+        t.bury(feed);
+    }
+    assert_eq!(
+        t.wanted_in_view(&[at_home, leads_home, on_service, allowed]),
+        ["https://a.example/b.png"]
+    );
+}
+
+#[test]
+fn without_pictures_in_lists_none_is_asked_for_in_view() {
+    let t = TestStore::new();
+    let all = &t.save_many(t.news(), 21)[..1];
+    assert!(!t.wanted_in_view(all).is_empty());
+    let mut settings = t.settings().unwrap();
+    settings.list_pictures = false;
+    t.save_settings(&settings).unwrap();
+    assert!(t.wanted_in_view(all).is_empty());
+}
+
+#[test]
+fn in_view_a_minute_and_a_day_have_limits() {
+    let t = TestStore::new();
+    let feeds = feeds(6);
+    let start = now();
+    let ask = |n: usize, at: Timestamp| {
+        let host = format!("{}.example", n % 7);
+        let request = t.start_request(feeds[n % 6], InView(&host), 1, at).unwrap();
+        request.inspect(|request| t.end_request(*request, None, 1).unwrap())
+    };
+    let wait = |requests, at| t.wait_in_view(requests, at).unwrap();
+    for n in 0..200 {
+        assert_eq!(wait(1, start), None);
+        assert!(ask(n, start).is_some(), "{n}");
+    }
+    assert_eq!(wait(1, start), Some(MINUTE));
+    assert!(ask(0, start).is_none());
+    let full = t.what_is_full(feeds[0], InView("x.example"), 1, start);
+    assert_eq!(full.unwrap(), Some(Full::Minute));
+    let background = t.start_request(feeds[0], Background("0.example"), 1, start);
+    assert!(background.unwrap().is_some(), "it has its own");
+    assert_eq!(wait(1, start + MINUTE / 2), Some(MINUTE / 2));
+    assert_eq!(wait(200, start + MINUTE), None);
+    for n in 200..3_000 {
+        assert!(ask(n, start + MINUTE * (n / 200) as i32).is_some(), "{n}");
+    }
+    let late = start + HOUR;
+    assert!(ask(0, late).is_none());
+    let full = t.what_is_full(feeds[0], InView("x.example"), 1, late);
+    assert_eq!(full.unwrap(), Some(Full::Day));
+    assert!(ask(0, start + days(1) + HOUR).is_some());
+}
+
+#[test]
+fn in_view_a_feed_a_host_and_all_together_have_limits() {
+    let t = TestStore::new();
+    let feeds = feeds(6);
+    let start = now();
+    let ask = |feed: Uuid, host, most, n: i32| {
+        let request = t.start_request(feed, InView(host), most, start + MINUTE * (n / 200));
+        request.unwrap()
+    };
+    for n in 0..600 {
+        assert!(ask(feeds[0], "a.example", 0, n).is_some());
+    }
+    assert!(ask(feeds[0], "b.example", 0, 600).is_none());
+    for n in 600..1_000 {
+        let host = ["a.example", "A.example."][n as usize % 2];
+        assert!(ask(feeds[1], host, 0, n).is_some());
+    }
+    assert!(ask(feeds[2], "a.example", 0, 1_000).is_none());
+    assert!(ask(feeds[2], "b.example", 100 * MB, 1_000).is_some());
+    assert!(ask(feeds[2], "b.example", 1, 1_000).is_none());
+    for feed in &feeds[3..6] {
+        assert!(ask(*feed, "b.example", 100 * MB, 1_000).is_some());
+    }
+    assert!(ask(feeds[1], "b.example", 1, 1_000).is_none(), "400 MB");
+    // The background of the same feed and host has all of its own.
+    let background = Background("a.example");
+    let request = t.start_request(feeds[0], background, 20 * MB, start + MINUTE * 5);
+    assert!(request.unwrap().is_some());
+}
+
+#[test]
+fn in_view_the_host_that_answered_counts_too() {
+    let t = TestStore::new();
+    let feeds = feeds(3);
+    let start = now();
+    let ask = |n: usize, host: &str| {
+        let at = start + MINUTE * (n / 200) as i32;
+        t.start_request(feeds[n % 3], InView(host), 1, at).unwrap()
+    };
+    for n in 0..1_000 {
+        let request = ask(n, &format!("{n}.evil.example")).unwrap();
+        t.end_request(request, Some("Victim.example"), 1).unwrap();
+    }
+    assert!(ask(1_000, "victim.example").is_none());
+    assert!(ask(1_000, "other.example").is_some());
+}
+
+/// They wait for the background, whatever keeps it: its site would learn that somebody looked.
+#[test]
+fn the_newest_and_saved_articles_are_never_asked_for_because_they_are_in_view() {
+    let t = TestStore::new();
+    let feed = t.news();
+    let all = t.save_many(feed, 30);
+    assert_eq!(t.wanted_in_view(&all).len(), 10);
+    assert!(t.wanted_in_view(&all[10..]).is_empty());
+    for job in t.thumbnails() {
+        t.save_thumbnail(&job, &Outcome::Failed, now()).unwrap();
+    }
+    assert!(t.seen_at(&all[10..], now() + HOUR * 2).is_empty());
+    t.set_saved(all[0], true).unwrap();
+    assert!(t.wanted_in_view(&all[..1]).is_empty());
+    assert!(t.wanted().contains(&"https://a.example/1.png".to_owned()));
+    t.set_saved(all[0], false).unwrap();
+    assert_eq!(t.wanted_in_view(&all[..1]).len(), 1);
+}
+
+#[test]
+fn what_is_old_in_one_feed_and_new_in_another_waits_for_the_background() {
+    let t = TestStore::new();
+    let feed = t.news();
+    let old = t.save(naming(entry(feed, 1), "https://a.example/1.png"));
+    t.bury(feed);
+    let other = t.follow("https://news.example/other", None);
+    assert_eq!(t.wanted_in_view(&[old]).len(), 1);
+    let copy = "INSERT INTO item (feed_id, item_key, article_id, link, fingerprint)
+                SELECT ?1, item_key, article_id, link, fingerprint FROM item WHERE article_id = ?2";
+    let copied = t.conn().execute(copy, params![Id(other), Id(old)]);
+    assert_eq!(copied.unwrap(), 1);
+    assert!(t.wanted_in_view(&[old]).is_empty());
+}
+
+/// The clock was ahead, and somebody set it back.
+#[test]
+fn requests_from_the_future_hold_the_view_back_for_a_minute_at_most() {
+    let t = TestStore::new();
+    let start = now();
+    for _ in 0..200 {
+        let request = t.start_request(Uuid::from_u128(1), InView("a.example"), 0, start + HOUR * 5);
+        assert!(request.unwrap().is_some());
+    }
+    assert_eq!(
+        t.wait_in_view(1, start).unwrap(),
+        Some(MINUTE),
+        "they still count"
+    );
+    assert_eq!(t.wait_in_view(1, start + MINUTE).unwrap(), None);
+}
+
+/// No longer one of the newest, so only the whole feed tells what it is.
+#[test]
+fn an_address_that_many_old_articles_share_is_a_logo_too() {
+    let t = TestStore::new();
+    let feed = t.news();
+    let logo = "https://a.example/old-logo.png";
+    let old: Vec<_> = (1..=40)
+        .map(|n| t.save(naming(entry(feed, n), logo)))
+        .collect();
+    let twice = [41, 42].map(|n| t.save(naming(entry(feed, n), "https://a.example/two.png")));
+    let own = t.save(naming(entry(feed, 43), "https://a.example/43.png"));
+    let in_text = "https://a.example/in-text.png";
+    let texts = [44, 45, 46].map(|number| {
+        let blocks = vec![picture(1, in_text)];
+        t.save(NewItem {
+            blocks,
+            ..entry(feed, number)
+        })
+    });
+    t.bury(feed);
+    let wanted = t.wanted_in_view(&[&old[..], &twice[..], &[own], &texts].concat());
+    assert!(!wanted.contains(&logo.to_owned()));
+    assert!(!wanted.contains(&in_text.to_owned()));
+    assert_eq!(
+        wanted.iter().filter(|one| one.ends_with("two.png")).count(),
+        2
+    );
+    assert!(wanted.contains(&"https://a.example/43.png".to_owned()));
+}
+
+/// While it waits, newer ones may go, or the feed may bring it again.
+#[test]
+fn what_is_saved_or_becomes_one_of_the_newest_is_for_the_background() {
+    let t = TestStore::new();
+    let feed = t.news();
+    let all = t.save_many(feed, 21);
+    let is = |article| t.is_for_background(article).unwrap();
+    assert!(!is(all[0]));
+    assert!(is(all[1]) && is(all[20]));
+    t.set_saved(all[0], true).unwrap();
+    assert!(is(all[0]));
+    t.set_saved(all[0], false).unwrap();
+    assert!(!is(all[0]));
+    let later = "UPDATE article SET sort_date = '2999-01-01T00:00:00.000000000Z' WHERE id = ?1";
+    t.conn().execute(later, [Id(all[0])]).unwrap();
+    assert!(is(all[0]));
+    assert!(!is(all[1]));
+    t.remove_feed(feed).unwrap();
+    assert!(!is(all[0]), "nobody loads it");
 }

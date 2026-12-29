@@ -14,7 +14,7 @@ export type Empty =
 
 /** The articles as a layout shows them. */
 export type ListData = Pick<
-  Articles, "view" | "key" | "status" | "canShowMore" | "hasNext" | "more" | "loadMore"
+  Articles, "view" | "key" | "status" | "canShowMore" | "hasNext" | "more" | "loadMore" | "look"
 > & {
   /** Tries again what failed. */
   retry: () => Promise<unknown>;
@@ -71,7 +71,7 @@ export function useListData(
   checkTotal: number,
 ): Omit<ListData, "hasPictures"> {
   const {
-    view, key, priority, rest, canShowMore, hasNext, more, loadMore, reload, isSearching, isUndecided, isIndexing,
+    view, key, priority, rest, canShowMore, hasNext, more, loadMore, look, reload, isSearching, isUndecided, isIndexing,
   } = articles;
   // The feeds tell why a list is empty, and what to say above it.
   const needsFeeds = view === "home" || typeof view === "object";
@@ -100,7 +100,7 @@ export function useListData(
     if (status === "failed" && text.trim() === query) void retry();
   };
   return {
-    view, key, status, canShowMore, hasNext, more, loadMore, retry,
+    view, key, status, canShowMore, hasNext, more, loadMore, look, retry,
     sections,
     name,
     empty: isEmpty ? whyEmpty(view, feeds, inFolders, query, failure) : null,

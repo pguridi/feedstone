@@ -7,7 +7,7 @@ import { ApiContext } from "../api/context";
 import { createSampleApi } from "../api/sample";
 import { languages } from "../feeds/testing";
 import {
-  card, goHome, goSaved, goSearch, home, later, manyArticles, openReader, press, ready, rows, scroller, scrollTo, selectedRow, setUpBrowser, showMain,
+  card, goHome, goSaved, goSearch, home, later, manyArticles, manyCards, openReader, pass, press, ready, rows, scroller, scrollTo, selectedRow, setUpBrowser, showMain,
 } from "./testing";
 
 setUpBrowser();
@@ -20,21 +20,32 @@ const thumbnails = () => rows().filter(thumbnail);
 const shape = (row: Element) => [row.querySelector("button")!.className, row.querySelector("button")!.style.minHeight];
 const places = () => rows().map((row) => (row as HTMLElement).style.top);
 
-/** Home with these cards. What stands beside them changes when `arrive` says so, as when Rust fetched it. */
-function changing(cards: { priority?: Card[]; rest: Card[] }, layout = "one_list", changes: Partial<Api> = {}) {
+/** What Rust has fetched beside the cards, and who listens for it. */
+function fetching() {
   const now = new Map<string, CardPictures>();
   const told = new Set<() => void>();
-  const loadHome = vi.fn(async () => home({ priority: cards.priority ?? [], rest: cards.rest }));
-  const pictures = vi.fn(async (ids: string[]) => ids.flatMap((id) => now.get(id) ?? []));
-  const onPicturesChanged = (callback: () => void) => {
-    told.add(callback);
-    return () => told.delete(callback);
+  return {
+    pictures: vi.fn(async (ids: string[]) => ids.flatMap((id) => now.get(id) ?? [])),
+    listen: (callback: () => void) => {
+      told.add(callback);
+      return () => told.delete(callback);
+    },
+    fetched: (them: Pick<Card, "id" | "site" | "icon" | "thumbnail">[], shown: Partial<CardPictures>) => {
+      for (const { id, site, icon, thumbnail } of them) now.set(id, { id, site, icon, thumbnail, ...shown });
+    },
+    tell: () => act(async () => told.forEach((tell) => tell())),
   };
-  const { api, user } = showMain({ home: loadHome, pictures, onPicturesChanged, ...changes }, layout);
-  const arrive = (them: Card[], shown: Partial<CardPictures> = { icon: file("a"), thumbnail: file("b") }) => act(async () => {
-    for (const { id, site, icon, thumbnail } of them) now.set(id, { id, site, icon, thumbnail, ...shown });
-    told.forEach((tell) => tell());
-  });
+}
+
+/** Home with these cards. What stands beside them changes when `arrive` says so, as when Rust fetched it. */
+function changing(cards: { priority?: Card[]; rest: Card[] }, layout = "one_list", changes: Partial<Api> = {}) {
+  const { pictures, listen, fetched, tell } = fetching();
+  const loadHome = vi.fn(async () => home({ priority: cards.priority ?? [], rest: cards.rest }));
+  const { api, user } = showMain({ home: loadHome, pictures, onPicturesChanged: listen, ...changes }, layout);
+  const arrive = (them: Card[], shown: Partial<CardPictures> = { icon: file("a"), thumbnail: file("b") }) => {
+    fetched(them, shown);
+    return tell();
+  };
   return { api, user, arrive, pictures, loadHome };
 }
 
@@ -261,6 +272,163 @@ describe("news of pictures", () => {
   });
 });
 
+describe("cards in view", () => {
+  /** A list whose cards get what `now` has, either with the answer or when `arrive` tells of it. */
+  const looking = async (rest: Card[], changes: Partial<Api> = {}, layout = "one_list") => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { pictures, listen, fetched: put, tell } = fetching();
+    const seen = vi.fn((ids: string[]) => pictures.getMockImplementation()!(ids));
+    const { api, user } = showMain({
+      home: async () => home({ rest }), pictures, picturesInView: seen, onInViewChanged: listen, ...changes,
+    }, layout);
+    await screen.findAllByRole("listitem");
+    const fetched = (ids: string[]) => put(ids.map((id) => card(id)), { thumbnail: file("b") });
+    const arrive = (ids: string[]) => {
+      fetched(ids);
+      return tell();
+    };
+    return { api, user, seen, pictures, fetched, arrive };
+  };
+  /** Long enough to count as looking. */
+  const rest = () => pass(300);
+  const last = (seen: { mock: { calls: string[][][] } }) => seen.mock.calls.at(-1)![0]!;
+
+  test.each(["one_list", "three_panes"])("in %s are told once the user rests, without those outside", async (layout) => {
+    const { seen } = await looking(manyCards(500), {}, layout);
+    await rest();
+    expect(seen).toHaveBeenCalledOnce();
+    expect(last(seen)[0]).toBe("0");
+    for (let top = 500; top <= 10_000; top += 500) {
+      await scrollTo(top);
+      await pass(50);
+    }
+    expect(seen).toHaveBeenCalledOnce();
+    await rest();
+    expect(seen).toHaveBeenCalledTimes(2);
+    const ids = last(seen).map(Number);
+    expect(ids.length).toBeGreaterThan(10);
+    expect(ids.length).toBeLessThan(20);
+    expect(ids).toEqual(ids.map((_, i) => ids[0]! + i));
+    expect(rows().length).toBeGreaterThan(ids.length);
+    await pass(5000);
+    expect(seen).toHaveBeenCalledTimes(2);
+  });
+
+  test("that have a picture are not told, and nobody is asked for a full screen", async () => {
+    const cards = manyCards(500);
+    for (const one of cards.slice(0, 200)) one.thumbnail = file("b");
+    const { seen } = await looking(cards);
+    await rest();
+    expect(seen).not.toHaveBeenCalled();
+    await scrollTo(15_000);
+    await rest();
+    expect(last(seen).length).toBeGreaterThan(10);
+    await scrollTo(0);
+    await rest();
+    expect(last(seen)).toEqual([]);
+    expect(seen).toHaveBeenCalledTimes(2);
+  });
+
+  test("get what is there with the answer, and the rest with the news, and nothing moves", async () => {
+    const { seen, pictures, fetched, arrive } = await looking(manyCards(500));
+    await scrollTo(5000);
+    const middle = rows().slice(12, 14).map((row) => /Title (\d+)/.exec(row.textContent!)![1]!);
+    fetched(middle);
+    await rest();
+    expect(thumbnails()).toHaveLength(2);
+    const before = { top: scroller().scrollTop, places: places(), shapes: rows().map(shape) };
+    const ids = last(seen);
+    await arrive(ids);
+    expect(pictures).toHaveBeenCalledExactlyOnceWith(ids);
+    expect(thumbnails()).toHaveLength(ids.length);
+    expect({ top: scroller().scrollTop, places: places(), shapes: rows().map(shape) }).toEqual(before);
+    await rest();
+    expect(seen).toHaveBeenCalledOnce();
+  });
+
+  test("keep a picture when an older answer without it comes later", async () => {
+    const slow = later<CardPictures[]>();
+    const { arrive } = await looking([card("0")], { picturesInView: () => slow.promise });
+    await rest();
+    await arrive(["0"]);
+    expect(thumbnails()).toHaveLength(1);
+    await act(async () => slow.resolve([{ id: "0", site: "A site", icon: null, thumbnail: null }]));
+    expect(thumbnails()).toHaveLength(1);
+  });
+
+  test("get their picture although a list that lacks it was on its way", async () => {
+    const answers = [Promise.resolve(home({ rest: [card("0")] })), later<Home>()] as const;
+    let asked = 0;
+    const { api, arrive } = await looking([], {
+      home: () => (asked++ ? answers[1].promise : answers[0]),
+    });
+    await rest();
+    act(() => void api.refresh());
+    await arrive(["0"]);
+    await act(async () => answers[1].resolve(home({ rest: [card("0")] })));
+    await waitFor(() => expect(thumbnails()).toHaveLength(1));
+  });
+
+  test("are forgotten when another screen comes, and told again after it", async () => {
+    const { user, seen } = await looking(manyCards(500));
+    await rest();
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    expect(last(seen)).toEqual([]);
+    await user.click(goHome());
+    await rest();
+    expect(last(seen)[0]).toBe("0");
+    expect(seen).toHaveBeenCalledTimes(3);
+  });
+
+  test("are told again when the network is back", async () => {
+    const { seen } = await looking(manyCards(500));
+    await rest();
+    const before = last(seen);
+    act(() => void window.dispatchEvent(new Event("online")));
+    await rest();
+    expect(seen).toHaveBeenCalledTimes(2);
+    expect(last(seen)).toEqual(before);
+  });
+
+  test("that cannot be asked for leave the list as it is", async () => {
+    await looking(manyCards(500), { picturesInView: () => Promise.reject("storage") });
+    await rest();
+    expect(rows().length).toBeGreaterThan(10);
+  });
+
+  test("are not told without pictures in lists", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const base = createSampleApi(manyArticles(100));
+    const seen = vi.fn(base.picturesInView);
+    const settings = { ...(await base.settings()), list_pictures: false };
+    render(<ApiContext value={{ ...base, settings: async () => settings, picturesInView: seen }}><App /></ApiContext>);
+    await screen.findAllByRole("listitem");
+    await rest();
+    expect(seen).not.toHaveBeenCalled();
+  });
+
+  test("are told in Saved, a search and the list of a feed too", async () => {
+    vi.useRealTimers();
+    const some = manyCards(3);
+    const { user, seen } = await looking(some, {
+      saved: async () => ({ items: some.slice(0, 1), next: null }),
+      articlesIn: async () => ({ items: some.slice(1), next: null, moment: "m" }),
+      search: async () => ({ items: some.slice(2), next: null, indexing: false }),
+    });
+    await user.click(goSaved());
+    await rest();
+    expect(last(seen)).toEqual(["0"]);
+    await user.click(within(screen.getByRole("tree")).getAllByRole("treeitem", { name: /^Desk Software/ })[0]!);
+    await rest();
+    expect(last(seen)).toEqual(["1", "2"]);
+    await user.click(goSearch());
+    await user.type(screen.getByRole("searchbox"), "rust");
+    await rest();
+    await rest();
+    expect(last(seen)).toEqual(["2"]);
+  });
+});
+
 describe("the switch", () => {
   const show = async (changes: Partial<Api> = {}) => {
     const api: Api = { ...createSampleApi(undefined, { isSilent: true }), ...changes };
@@ -276,7 +444,7 @@ describe("the switch", () => {
     expect(thumbnails().length).toBeGreaterThan(0);
     await user.click(settings());
     expect(box()).toBeChecked();
-    expect(box()).toHaveAccessibleDescription(/Sites do not learn what you look at/);
+    expect(box()).toHaveAccessibleDescription(/newest and the saved articles when it checks.*other articles.*sites can learn/i);
     await user.click(box());
     await user.click(goHome());
     await screen.findAllByRole("listitem");
