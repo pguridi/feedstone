@@ -6,7 +6,7 @@ use std::{
 };
 
 use feedstone_core::{
-    catalogue::{feeds, topics},
+    catalogue::{feeds, icons, topics},
     settings::{ReadingLanguage, Settings},
     store::Mark,
     suggest::suggest,
@@ -45,22 +45,30 @@ impl Backend {
             .iter()
             .map(|feed| (feed, marks.get(&*feed.id)))
             .filter(|(_, mark)| !matches!(mark, Some(Mark::Hidden)));
-        let feeds = shown.map(|(feed, mark)| CatalogueFeed {
-            id: &feed.id,
-            title: &feed.title,
-            host: feed.site.host_str().unwrap_or_default(),
-            description: &feed.description,
-            topics: &feed.topics,
-            language: feed.language,
-            country: feed.country.as_deref(),
-            kind: feed.kind,
-            rhythm: feed.rhythm,
-            text: feed.text,
-            first_run: feed.first_run,
-            followed: match mark {
-                Some(Mark::Followed(id)) => Some(id.to_string()),
-                _ => None,
-            },
+        let feeds = shown.map(|(feed, mark)| {
+            let (followed, has_new_owner) = match mark {
+                Some(Mark::Followed {
+                    feed,
+                    has_new_owner,
+                }) => (Some(feed.to_string()), *has_new_owner),
+                _ => (None, false),
+            };
+            CatalogueFeed {
+                id: &feed.id,
+                title: &feed.title,
+                host: feed.site.host_str().unwrap_or_default(),
+                description: &feed.description,
+                topics: &feed.topics,
+                language: feed.language,
+                country: feed.country.as_deref(),
+                kind: feed.kind,
+                rhythm: feed.rhythm,
+                text: feed.text,
+                first_run: feed.first_run,
+                followed,
+                // The one that ships is that of the old owner.
+                icon: icons::name_for(&feed.id).filter(|_| !has_new_owner),
+            }
         });
         Ok(Catalogue {
             topics: CatalogueTopic::all(),
@@ -77,7 +85,7 @@ impl Backend {
             .iter()
             .filter(|feed| ids.contains(&*feed.id))
             // Its address may be stored in another spelling, which would make it a second feed.
-            .filter(|feed| !matches!(marks.get(&*feed.id), Some(Mark::Followed(_))))
+            .filter(|feed| !matches!(marks.get(&*feed.id), Some(Mark::Followed { .. })))
             .map(|feed| unnamed(&feed.url))
             .collect();
         if new.is_empty() {

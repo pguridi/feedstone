@@ -6,7 +6,7 @@
 
 **Goal and architecture:** a feature asks an AI through one gate in Rust. The gate knows what may leave, what it costs at most, and whether it was asked before. Steps 2 to 7 of section 12 of the design.
 
-**Tech Stack:** as today. `keyring-core` and `apple-native-keyring-store` as approved with the sync. `aws-lc-rs` and `base64` become direct dependencies of core; both are in `Cargo.lock` already.
+**Tech Stack:** as today. `security-framework` for the Keychain, only on macOS; it is in `Cargo.lock` already. `aws-lc-rs` and `base64` become direct dependencies of core; both are in `Cargo.lock` already.
 
 **Spec:** [the design](../specs/2026-12-29-ai-framework-design.md), called "the design" here, and `docs/security.md`.
 
@@ -81,12 +81,16 @@ Only what the test and the labels need.
 // core/secrets.rs. It blocks, because macOS may ask the user.
 pub struct Secret(String);                       // no Debug, no Serialize
 pub enum SecretKind { SyncServer, Ai, AiSignIn }
-pub struct SecretId { pub kind: SecretKind, pub place: String }   // place: all that locks it
+pub struct SecretId { kind: SecretKind, place: String }           // place: all that locks it
+// SecretId::new(kind, place) and Secret::new(text) give None for what cannot be one.
 pub trait Secrets: Send + Sync {
-    fn set(&self, id: &SecretId, secret: &Secret) -> Result<(), SecretError>;
+    fn set(&self, id: &SecretId, secret: &Secret) -> Result<(), SecretError>;   // after an error the old one can be gone
     fn get(&self, id: &SecretId) -> Result<Option<Secret>, SecretError>;
     fn delete(&self, id: &SecretId) -> Result<(), SecretError>;   // also Ok when there is none
 }
+
+// desktop/secrets.rs. The only way in: one call after the other, in the order of `run`.
+impl SecretStore { pub fn run<T, E: From<SecretError>>(&self, work: impl FnOnce(&dyn Secrets) -> Result<T, E>) -> impl Future<…>; }
 
 // core/ai/schema.rs
 pub enum Schema {
@@ -163,7 +167,14 @@ Each is reviewed alone, and merged alone except 4 to 6: each of these has a pull
 
 **Order:** 1 to 4 side by side; 5 needs 2, 3 and 4; 6 needs 1 and 5; then 7, 8 and 9.
 
-- [ ] **Task 1: Secrets.** `core/src/secrets.rs` with the trait and `InMemory`, which can be told to fail, for tests; `desktop/src/secrets.rs` with the Keychain, on other systems an error. The service name is the identifier of the app. `place` for an AI is provider, address and way of paying. Errors: `Denied`, `Unavailable`. No test opens a real Keychain; the owner tries it with an example program. Tests: `a_secret_is_replaced_whole`, `deleting_nothing_is_fine`, `another_place_has_another_secret`, `each_channel_has_its_own_service`.
+- [x] **Task 1: Secrets.** `core/src/secrets.rs` with the trait and `InMemory`, which can be told to fail, for tests; `desktop/src/secrets.rs` with the Keychain, on other systems an error. The service name is the identifier of the app. `place` for an AI is provider, address and way of paying. Errors: `Denied`, `Unavailable`. No test opens a real Keychain; the owner tries it with an example program. Tests: `a_secret_is_replaced_whole`, `deleting_nothing_is_fine`, `another_place_has_another_secret`, `each_channel_has_its_own_service`.
+  - **Built:** a secret has 1 byte to 64 KB, a `place` 1 to 2,000 bytes without control characters. An entry in the Keychain that is no text, empty, longer or damaged counts as none, so the user enters it again.
+  - `Denied` is a "no" of the user or a locked Keychain. `Unavailable` is a Keychain that is broken or missing.
+  - **Replacing deletes first and then adds,** so macOS asks nothing about the old secret, and the new entry belongs to the app of now. The price: when adding fails, the old secret is gone too. `InMemory` does the same when told to fail. So after a failed `set` the connection waits for the user.
+  - **`SecretStore::run` is the only way in.** Calls run one after the other, in the order in which `run` was called, also when nobody waits for the answer any more. A question of macOS that stays open holds up only what needs the Keychain.
+  - **What Tasks 6 and 7, and Task 4 of the sync, must do:** disconnecting first marks the connection as disconnected in the database and then calls `run` with `delete`. Whoever stores a secret after waiting for something else, such as renewed tokens, looks at that mark and calls `set` inside the same `run`. Then nothing comes back after a disconnect. Core uses `&dyn Secrets` only in functions that are not async, which `desktop` calls inside `run`.
+  - **Memory is not wiped.** The page, the HTTP client and macOS hold copies that we cannot reach.
+  - **After each update macOS asks again** when a secret is read, until Apple signs the app, because an ad hoc signature changes with every build. Replacing and deleting should not ask. Both are from the documents and the source of Apple; the example shows them: `cargo run -p feedstone-desktop --example secrets`.
 
 - [ ] **Task 2: Formats and the schema.** `core/src/ai/{mod,schema,prices}.rs` and `ai/format/{mod,responses,messages,chat}.rs`, all without network. Each format has `request`, `answer`, `models` and `error`. Answers come whole.
   - **One schema for all.** Numbers and lengths are never in it, because OpenRouter can pass it on to Anthropic; our check has them. One that breaks a limit of section 2, or has two values that differ only in capitals, is a failing test. `OneOf` is compared without capitals and gives our own spelling.
@@ -172,7 +183,10 @@ Each is reviewed alone, and merged alone except 4 to 6: each of these has a pull
   - Prices of `gpt-6-luna` and `claude-haiku-5-5`, with their date, in billionths of a dollar.
   - Recorded answers in `core/tests/it/ai/`, made from the documents and marked so, until Task 9 has real ones. Tests: `reads_the_answers_of_all_three`, `the_cache_is_counted_once`, `a_topic_with_other_capitals_is_ours`, `an_error_inside_a_success_is_an_error`, `each_sign_of_no_money_is_known`, `an_in_flight_402_is_a_short_wait`, `the_topics_keep_every_written_limit`.
 
-- [ ] **Task 3: The fetcher with a key.** `core/src/fetch/key.rs`; the rule for addresses moves from `server.rs` to `address.rs`. `KeyFetcher::new(address, reach, secret)` with `Reach { Public, Home, ThisComputer }`, and `ask(path, headers, body, limits)`. `ThisComputer` is loopback only, also with `https`. The body of an error is read up to 64 KB. `retry-after` and `x-ratelimit-reset` are read. The tests of `server.rs` stay unchanged. Tests: `several_requests_run_at_once`, `the_body_of_an_error_is_read_and_limited`, `http_is_refused_for_a_public_address`, `this_computer_is_only_loopback`.
+- [x] **Task 3: The fetcher with a key.** `core/src/fetch/key.rs`; the rule for addresses moves from `server.rs` to `address.rs`. `KeyFetcher::new(address, reach, secret)` with `Reach { Public, Home, ThisComputer }`, and `ask(path, headers, body, limits)`. `ThisComputer` is loopback only, also with `https`. The body of an error is read up to 64 KB. `retry-after` and `x-ratelimit-reset` are read. The tests of `server.rs` stay unchanged. Tests: `several_requests_run_at_once`, `the_body_of_an_error_is_read_and_limited`, `http_is_refused_for_a_public_address`, `this_computer_is_only_loopback`.
+  - The secret is an `Option`, because an own server can do without. The limits, bytes and time, belong to each request: a list of models can be larger than an answer. A path can have a query of plain names, for those lists.
+  - **For the ledger:** `NotSent` and `OutsideAddress` mean surely not sent. `KeyAnswer::Error`, only 4xx and 5xx, and `Moved` mean sent and refused; the format decides which statuses, such as 408 and 5xx, are still unknown. `KeyAnswer::Success` is only 2xx. `Unknown` counts as paid: no whole answer, a 303, which can name the result of finished work, and every other status. A connection has 15 seconds, so that a server that is off counts as not sent.
+  - Each question has a connection of its own, for the sync too: a kept one can have died in sleep, and the clock of the client does not notice.
 
 - [ ] **Task 4: The ledger.** `core/src/store/ai.rs` and `sql/019_ai.sql`: `ai_connection` (provider, address, way of paying, reach, state, pause, limit in tokens), `ai_choice` (job, connection, model, automatic, state), `ai_usage` (day, time, connection, job, model, feed, tokens as `input`, `cached`, `written` and `output`, cost, reserved or settled), `ai_budget` (one row: dollars, 5 at first; whether the ChatGPT plan may work in the background). `subscription.ai_allowed`, 0 at first.
   - **One row for each provider, address and way of paying.** It stays after disconnecting, as "disconnected", with its use and limit.
@@ -192,8 +206,8 @@ Each is reviewed alone, and merged alone except 4 to 6: each of these has a pull
     |---|---|---|
     | Complete, but does not fit, also `schema_enforcement_failed` | counts | Asked once more, then final |
     | Cut or refused by the AI, also `max_tokens_exceeded` | counts | Final at once: it would happen again |
-    | 5xx, 408, `failed` or `error` inside an answer, time ran out, the app ended | the reservation stays | Unknown: see below |
-    | No connection, 401, 429, no money, model gone | given back | Not counted, asked again later |
+    | 5xx, 408, `failed` or `error` inside an answer, 303, a status that is neither success nor error, a success that is too large or cut, time ran out, the app ended | the reservation stays | Unknown: see below |
+    | No connection, a redirect other than 303, 401, 429, no money, model gone | given back | Not counted, asked again later |
     | Known refusal of the account or region: 403 for a country at OpenAI, `permission_error` at Anthropic, `subscription_sharing_user_not_eligible`, `subscription_sharing_invalid_user`, `chatpass_v2_scope_not_authorized`, `chatpass_v2_invalid_authorization_context` | given back | Not counted. The connection waits for the user |
     | Any other 4xx | given back | Final, and nothing else stops |
 
