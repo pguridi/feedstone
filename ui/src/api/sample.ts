@@ -305,6 +305,12 @@ export function createSampleApi(
   const listedIn = (inside: Set<string>) => items.filter((item) => isListedIn(item, inside));
   const countUnread = (inside: Set<string>) => listedIn(inside).filter((item) => !item.read).length;
 
+  const picturesOf = async (articleIds: string[]) =>
+    items.filter(({ id }) => articleIds.includes(id)).map((item) => {
+      const { id, site, icon, thumbnail } = card(item);
+      return { id, site, icon, thumbnail };
+    });
+
   return {
     home: async (cursor) => home(cursor),
     saved: async (cursor) => page(cursor, (item) => item.saved),
@@ -525,11 +531,10 @@ export function createSampleApi(
       listeners.add(callback);
       return () => listeners.delete(callback);
     },
-    pictures: async (articleIds) =>
-      items.filter(({ id }) => articleIds.includes(id)).map((item) => {
-        const { id, site, icon, thumbnail } = card(item);
-        return { id, site, icon, thumbnail };
-      }),
+    pictures: picturesOf,
+    // All that there will be is there.
+    picturesInView: picturesOf,
+    onInViewChanged: () => () => {},
     onPicturesChanged: (callback) => {
       pictureListeners.add(callback);
       return () => pictureListeners.delete(callback);

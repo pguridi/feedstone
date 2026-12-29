@@ -87,8 +87,12 @@ impl Web {
         self.serve(&format!("{host}/"), "text/html", head);
         let icon = drawing(64, 64, number);
         self.serve(&format!("{host}/icon.png"), "image/png", icon);
-        let photo = drawing(120, 100, number);
-        self.serve(&format!("{host}/photo.png"), "image/png", photo);
+        self.photo(&format!("{host}/photo.png"), number);
+    }
+
+    /// A picture at this address.
+    pub fn photo(&self, address: &str, number: u32) {
+        self.serve(address, "image/png", drawing(120, 100, number));
     }
 
     pub fn set_offline(&self, is_offline: bool) {

@@ -111,6 +111,8 @@ export function useArticles(view: View, query: string) {
   const stale = useRef(new Set<Slot>());
   /** Whether the search on the screen is asked for, from its first page on. */
   const isSearchLoading = useRef(false);
+  /** The cards on the screen that lacked a thumbnail when the user began to look at them. */
+  const inView = useRef<string[]>([]);
   /** How often Rust told of new pictures. What was asked for before the last time may lack them. */
   const told = useRef(0);
   /** Counts up when the cards on the screen may lack pictures. */
@@ -205,19 +207,26 @@ export function useArticles(view: View, query: string) {
       }),
     [api, askPictures],
   );
+  const putPictures = useCallback(
+    (of: Slot, pictures: CardPictures[]) =>
+      setStates((all) => {
+        const { lists: old } = all[of];
+        const lists = old && withPictures(old, pictures);
+        return lists === old ? all : { ...all, [of]: { ...all[of], lists } };
+      }),
+    [],
+  );
   const showPictures = useStable(() => {
     const shownNow = state.lists;
     const ids = shownNow ? [...shownNow.priority, ...shownNow.rest].map(({ id }) => id) : [];
     if (!ids.length) return;
     let isNewest = true;
+    const toldBefore = told.current;
     api.pictures(ids).then(
       (pictures) => {
         if (!isNewest) return;
-        setStates((all) => {
-          const { lists: old } = all[slot];
-          const lists = old && withPictures(old, pictures);
-          return lists === old ? all : { ...all, [slot]: { ...all[slot], lists } };
-        });
+        putPictures(slot, pictures);
+        if (toldBefore !== told.current) askPictures();
       },
       // The next news asks again.
       () => {},
@@ -227,6 +236,24 @@ export function useArticles(view: View, query: string) {
     };
   });
   useEffect(() => (lacking ? showPictures() : undefined), [lacking, showPictures]);
+
+  /** Only adds: an answer from before may lack what came meanwhile. */
+  const addThumbnails = (answer: Promise<CardPictures[]>) =>
+    answer.then(
+      (pictures) => putPictures(slot, pictures.filter(({ thumbnail }) => thumbnail)),
+      // The next time that the user looks asks again.
+      () => {},
+    );
+  const look = useStable((ids: string[]) => {
+    if (ids.length === 0 && inView.current.length === 0) return;
+    inView.current = ids;
+    void addThumbnails(api.picturesInView(ids));
+  });
+  const onInView = useStable(() => {
+    told.current++;
+    if (inView.current.length > 0) void addThumbnails(api.pictures(inView.current));
+  });
+  useEffect(() => api.onInViewChanged(onInView), [api, onInView]);
 
   const isBlank = view === "search" && !query;
   const hasFailed = !isOwn && !isBlank && state.failed === source.key;
@@ -330,6 +357,8 @@ export function useArticles(view: View, query: string) {
     more,
     momentOfList,
     loadMore,
+    /** The user looks at these cards, which lack a thumbnail, and no longer at those of before. */
+    look,
     /** Never rejects. After `isStale`, no list stays as it is, not even when this fails. */
     reload: ({ isStale = false }: { isStale?: boolean } = {}) => {
       if (isStale) stale.current = new Set(["home", "saved", "search", "list"]);

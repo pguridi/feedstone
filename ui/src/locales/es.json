@@ -652,7 +652,7 @@
     },
     "list_pictures": {
       "title": "Imágenes en las listas",
-      "text": "feedstone las carga cuando revisa tus fuentes y guarda copias pequeñas en esta computadora. Los sitios no se enteran de lo que miras."
+      "text": "feedstone carga las de los artículos más nuevos y las de los guardados cuando revisa tus fuentes, y deja copias pequeñas en esta computadora. Las de otros artículos se cargan cuando llegas a ellos, y entonces sus sitios pueden enterarse."
     },
     "interval": {
       "title": "Cada cuánto revisar",
