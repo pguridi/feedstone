@@ -57,6 +57,8 @@ const WITNESS: SignedDuration = SignedDuration::from_secs(60);
 const SLEPT: SignedDuration = SignedDuration::from_secs(90);
 /// After so many failures in a row, each for another feed, a host is not asked for others either.
 const BROKEN: usize = 3;
+/// How many silent hosts are remembered. A feed can name new ones each day.
+const MOST_SILENT: usize = 1_000;
 
 /// The icons of feeds and the pictures of articles. An app has one.
 pub struct Pictures {
@@ -84,6 +86,14 @@ struct Calls {
     /// Hosts that did not answer when they were asked last. They are asked after the others. With the last
     /// answer of anybody before that, if there was a network then.
     silent: HashMap<Host, Option<Timestamp>>,
+}
+
+impl Calls {
+    /// Whether the host of a job did not answer when it was asked last.
+    fn was_silent(&self, host: &Option<Host>) -> bool {
+        host.as_ref()
+            .is_some_and(|host| self.silent.contains_key(host))
+    }
 }
 
 impl Pictures {
@@ -123,7 +133,7 @@ impl Pictures {
         loop {
             let mut run = Run::new(self)?;
             while run.look(&mut teller).await? {}
-            run.settle(true)?;
+            blocking(|| run.settle(true))?;
             if teller.is_news {
                 sleep_until(teller.next().into()).await;
                 teller.tell();
@@ -269,6 +279,10 @@ enum JobKey {
 }
 
 impl Job {
+    fn is_icon(&self) -> bool {
+        matches!(self, Job::Icon(_))
+    }
+
     fn feed(&self) -> Uuid {
         match self {
             Job::Icon(job) => job.feed,
@@ -413,20 +427,19 @@ impl<'a> Run<'a> {
         jobs: impl Iterator<Item = Job>,
         teller: &mut Teller<'_, impl Fn()>,
     ) -> Result<(), StoreError> {
-        let mut waiting: VecDeque<_> = jobs
+        let mut jobs: Vec<_> = jobs
             .filter(|job| !self.tried.contains(&job.key()))
             .map(|job| (job.first_host(), job))
             .collect();
-        let Some((_, first)) = waiting.front() else {
+        let Some((_, first)) = jobs.first() else {
             return Ok(());
         };
-        let is_icon = matches!(first, Job::Icon(_));
+        let is_icon = first.is_icon();
         {
             let calls = self.pictures.calls();
-            let is_silent = |host: &Host| calls.silent.contains_key(host);
-            let jobs = waiting.make_contiguous();
-            jobs.sort_by_key(|(host, _)| host.as_ref().is_some_and(is_silent));
+            jobs.sort_by_key(|(host, _)| calls.was_silent(host));
         }
+        let mut waiting = VecDeque::from(jobs);
         if !self.can_write {
             self.can_write = blocking(|| self.pictures.tools.can_write());
             if !self.can_write {
@@ -437,7 +450,8 @@ impl<'a> Run<'a> {
         let mut running = JoinSet::new();
         let mut probes = PROBES;
         loop {
-            let most = if !self.is_silent(is_icon) {
+            let is_silent = self.is_silent(is_icon);
+            let most = if !is_silent {
                 probes = PROBES;
                 self.most()
             } else if running.is_empty() && probes > 0 {
@@ -454,7 +468,7 @@ impl<'a> Run<'a> {
                     tools: self.pictures.tools.clone(),
                     room: self.room.clone(),
                     feed: job.feed(),
-                    is_icon: matches!(job, Job::Icon(_)),
+                    is_icon,
                     place,
                     tried: vec![],
                     misses: Misses::default(),
@@ -466,7 +480,7 @@ impl<'a> Run<'a> {
             }
             if running.is_empty() {
                 // Nobody showed that there is a network. After the icons, the thumbnails still may.
-                if !is_icon && self.is_silent(is_icon) {
+                if !is_icon && is_silent {
                     self.room.stop();
                 }
                 return Ok(());
@@ -499,7 +513,7 @@ impl<'a> Run<'a> {
     /// out, so that dead sites do not end the thumbnails.
     fn is_silent(&self, is_icon: bool) -> bool {
         let unreached = self.unreached.iter();
-        let unreached = unreached.filter(|(job, _)| matches!(job, Job::Icon(_)) == is_icon);
+        let unreached = unreached.filter(|(job, _)| job.is_icon() == is_icon);
         let hosts = unreached.map(|(_, unreached)| &unreached.host);
         hosts.collect::<HashSet<_>>().len() >= SILENT
     }
@@ -509,10 +523,9 @@ impl<'a> Run<'a> {
     fn bring_probe(&self, waiting: &mut VecDeque<(Option<Host>, Job)>) {
         let feeds: HashSet<_> = self.unreached.iter().map(|(job, _)| job.feed()).collect();
         let calls = self.pictures.calls();
-        let is_silent = |host: &Host| calls.silent.contains_key(host);
-        let last = waiting.iter().rposition(|(host, job)| {
-            !host.as_ref().is_some_and(is_silent) && !feeds.contains(&job.feed())
-        });
+        let last = waiting
+            .iter()
+            .rposition(|(host, job)| !calls.was_silent(host) && !feeds.contains(&job.feed()));
         if let Some(job) = last.and_then(|last| waiting.remove(last)) {
             waiting.push_front(job);
         }
@@ -534,7 +547,7 @@ impl<'a> Run<'a> {
         }
         let mut at = 0;
         while let Some((host, job)) = waiting.get(at) {
-            let is_icon = matches!(job, Job::Icon(_));
+            let is_icon = job.is_icon();
             let place = match host {
                 None => None,
                 Some(host) => match self.room.place(host, job.feed(), is_icon) {
@@ -597,6 +610,9 @@ impl<'a> Run<'a> {
                 |host: &Host| asked.hosts.get(host).is_some_and(|host| host.has_answered);
             let mut calls = self.pictures.calls();
             calls.silent.retain(|host, _| !has_answered(host));
+            if calls.silent.len() > MOST_SILENT {
+                calls.silent.clear();
+            }
         }
         for (job, unreached) in std::mem::take(&mut self.unreached) {
             let fault = unreached.fault(last_answer);
@@ -657,7 +673,7 @@ struct HostState {
     has_answered: bool,
     /// The feeds for which it failed. One of them may name what is broken, and others not.
     failed_for: HashSet<Uuid>,
-    /// How often since it answered.
+    /// For how many feeds since it answered.
     failures: usize,
     /// Whether it said that it gets too many requests.
     is_closed: bool,
@@ -749,8 +765,8 @@ impl Room {
         let state = asked.hosts.entry(host.clone()).or_default();
         state.has_answered = !is_broken;
         if is_broken {
-            state.failed_for.insert(feed);
-            state.failures += 1;
+            // Two requests of one feed may fail at a time.
+            state.failures += usize::from(state.failed_for.insert(feed));
         } else {
             state.failures = 0;
         }

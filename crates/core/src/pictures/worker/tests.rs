@@ -391,6 +391,16 @@ impl App {
         self.article(feed, &format!("http://{link}"), Some(&picture))
     }
 
+    /// Follows so many sites that never answer.
+    fn follow_dead(&self, name: &str, count: usize) {
+        for n in 0..count {
+            let host = format!("{name}{n}.example");
+            self.follow(&host);
+            let reply = Reply::body("").how(How::HangUp);
+            self.web.put(&format!("{host}/"), reply);
+        }
+    }
+
     /// Does one job, for the icon of a feed.
     fn asker(&self, room: &Arc<Room>, feed: Uuid) -> Asker {
         Asker {
@@ -691,9 +701,8 @@ async fn the_same_file_is_stored_once() {
     let feed = app.follow_with_icon("news.example").await;
     let before = app.files().len();
     let articles = [1, 2].map(|n| {
-        app.web.put(&format!("news.example/{n}.png"), photo(5));
-        let picture = format!("http://news.example/{n}.png");
-        app.article(feed, &format!("http://news.example/{n}"), Some(&picture))
+        let picture = format!("news.example/{n}.png");
+        app.pictured(feed, &format!("news.example/{n}"), &picture, photo(5))
     });
     app.work().await;
     let [one, other] = articles.map(|article| app.thumbnail(article));
@@ -706,9 +715,8 @@ async fn turning_the_setting_off_stops_it_after_the_current_picture() {
     let app = App::new().await;
     let feed = app.follow_with_icon("news.example").await;
     for n in 0..10 {
-        app.web.put(&format!("news.example/{n}.png"), photo(n));
-        let picture = format!("http://news.example/{n}.png");
-        app.article(feed, &format!("http://news.example/{n}"), Some(&picture));
+        let picture = format!("news.example/{n}.png");
+        app.pictured(feed, &format!("news.example/{n}"), &picture, photo(n));
     }
     let off = Settings {
         list_pictures: false,
@@ -754,9 +762,8 @@ async fn two_requests_at_a_time_for_one_host() {
     let app = App::new().await;
     let feed = app.follow_with_icon("news.example").await;
     for n in 0..8 {
-        app.web.put(&format!("cdn.example/{n}.png"), photo(n));
-        let picture = format!("http://cdn.example/{n}.png");
-        app.article(feed, &format!("http://news.example/{n}"), Some(&picture));
+        let picture = format!("cdn.example/{n}.png");
+        app.pictured(feed, &format!("news.example/{n}"), &picture, photo(n));
     }
     app.web.state().wait_for = 2;
     app.work().await;
@@ -824,9 +831,8 @@ async fn a_run_that_meets_a_broken_server_asks_it_once() {
         let app = App::new().await;
         let feed = app.follow_with_icon("news.example").await;
         for n in 0..6 {
-            app.web.put(&format!("cdn.example/{n}.png"), broken.clone());
-            let picture = format!("http://cdn.example/{n}.png");
-            app.article(feed, &format!("http://news.example/{n}"), Some(&picture));
+            let picture = format!("cdn.example/{n}.png");
+            app.pictured(feed, &format!("news.example/{n}"), &picture, broken.clone());
         }
         app.work().await;
         assert_eq!(app.web.asked().len(), 1);
@@ -862,9 +868,8 @@ async fn the_limit_of_a_day_holds_after_a_restart() {
     let app = App::new().await;
     let feed = app.follow_with_icon("news.example").await;
     for n in 0..5 {
-        app.web.put(&format!("news.example/{n}.png"), photo(n));
-        let picture = format!("http://news.example/{n}.png");
-        app.article(feed, &format!("http://news.example/{n}"), Some(&picture));
+        let picture = format!("news.example/{n}.png");
+        app.pictured(feed, &format!("news.example/{n}"), &picture, photo(n));
     }
     // The icon took two, and three are left.
     app.fill(feed, 55);
@@ -1175,12 +1180,7 @@ async fn a_disk_that_fills_up_ends_the_run_and_counts_nothing() {
 async fn dead_sites_keep_no_new_feed_from_its_icon() {
     for count in [6, 20, 40] {
         let app = App::new().await;
-        for n in 0..count {
-            let host = format!("dead{n}.example");
-            app.follow(&host);
-            app.web
-                .put(&format!("{host}/"), Reply::body("").how(How::HangUp));
-        }
+        app.follow_dead("dead", count);
         let feed = app.follow("new.example");
         app.web.put("new.example/favicon.ico", logo(1));
         app.work().await;
@@ -1192,12 +1192,7 @@ async fn dead_sites_keep_no_new_feed_from_its_icon() {
 async fn dead_sites_keep_no_article_from_its_picture() {
     let app = App::new().await;
     let feed = app.follow_with_icon("news.example").await;
-    for n in 0..20 {
-        let host = format!("dead{n}.example");
-        app.follow(&host);
-        app.web
-            .put(&format!("{host}/"), Reply::body("").how(How::HangUp));
-    }
+    app.follow_dead("dead", 20);
     let article = app.pictured(feed, "news.example/1", "news.example/1.png", photo(1));
     app.work().await;
     assert!(app.thumbnail(article).is_some());
@@ -1207,18 +1202,10 @@ async fn dead_sites_keep_no_article_from_its_picture() {
 #[tokio::test]
 async fn a_feed_between_dead_ones_gets_its_turn_in_a_later_run() {
     let app = App::new().await;
-    let dead = |name: &str| {
-        for n in 0..10 {
-            let host = format!("{name}{n}.example");
-            app.follow(&host);
-            app.web
-                .put(&format!("{host}/"), Reply::body("").how(How::HangUp));
-        }
-    };
-    dead("old");
+    app.follow_dead("old", 10);
     let feed = app.follow("news.example");
     app.web.put("news.example/favicon.ico", logo(1));
-    dead("young");
+    app.follow_dead("young", 10);
     for _ in 0..3 {
         app.work().await;
     }
@@ -1546,9 +1533,8 @@ async fn pictures_whose_files_are_gone_are_loaded_again() {
     let app = App::new().await;
     let feed = app.follow_with_icon("news.example").await;
     let articles = [1, 2].map(|n| {
-        app.web.put(&format!("news.example/{n}.png"), photo(n));
-        let picture = format!("http://news.example/{n}.png");
-        app.article(feed, &format!("http://news.example/{n}"), Some(&picture))
+        let picture = format!("news.example/{n}.png");
+        app.pictured(feed, &format!("news.example/{n}"), &picture, photo(n))
     });
     app.work().await;
     let [gone, stays] = articles.map(|article| app.thumbnail(article).unwrap());

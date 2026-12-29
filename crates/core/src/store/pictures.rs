@@ -30,6 +30,8 @@ use crate::sources::{Sources, allows_only_feeds};
 
 /// How many of the newest articles of a feed get a thumbnail, and keep it.
 const NEWEST: usize = 20;
+/// How many saved articles of a feed are in the list at a time, besides its newest ones.
+const SAVED: usize = 20;
 /// The most pictures in the text of a feed that are tried.
 const IN_TEXT: usize = 2;
 /// An address is a logo when at least so many of the newest articles share it, and more than a quarter.
@@ -241,18 +243,14 @@ impl Store {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let allowed = allowed_hosts(&tx)?;
         let mut newest = newest_by_feed(&tx)?;
-        for (feed, article) in saved_without_file(&tx)? {
-            let newest = newest.entry(feed).or_default();
-            if !newest.contains(&article) {
-                newest.push(article);
-            }
-        }
+        let mut saved = saved_without_file(&tx)?;
         let mut jobs = vec![];
         for feed in followed(&tx)? {
             if let Some(rules) = Rules::of(&tx, feed, &allowed, run_began, now)?
                 && let Some(newest) = newest.remove(&feed)
             {
-                jobs.append(&mut jobs_of(&tx, &rules, &newest)?);
+                let saved = saved.remove(&feed).unwrap_or_default();
+                jobs.append(&mut jobs_of(&tx, &rules, &newest, &saved)?);
             }
         }
         tx.commit()?;
@@ -513,19 +511,21 @@ fn saved(conn: &Connection) -> rusqlite::Result<Vec<Uuid>> {
     Ok(collect_readable(saved)?.0)
 }
 
-/// The saved articles that have no picture, each with its feed.
-fn saved_without_file(conn: &Connection) -> rusqlite::Result<Vec<(Uuid, Uuid)>> {
-    let mut saved = conn.prepare_cached(
-        "SELECT feed_id, item.article_id FROM item_state JOIN item USING (article_id)
-         WHERE saved_at IS NOT NULL AND item_state.deleted_at IS NULL AND NOT EXISTS (
-             SELECT 1 FROM thumbnail
-             WHERE thumbnail.article_id = item_state.article_id AND file IS NOT NULL
+/// The saved articles that have no picture, by their feeds.
+fn saved_without_file(conn: &Connection) -> rusqlite::Result<HashMap<Uuid, Vec<Uuid>>> {
+    let mut feeds = conn.prepare_cached(
+        "SELECT DISTINCT feed_id FROM item WHERE article_id = ?1 AND NOT EXISTS (
+             SELECT 1 FROM thumbnail WHERE thumbnail.article_id = ?1 AND file IS NOT NULL
          )",
     )?;
-    let saved = saved.query_map([], |row| {
-        Ok((row.get::<_, Id>(0)?.0, row.get::<_, Id>(1)?.0))
-    })?;
-    Ok(collect_readable(saved)?.0)
+    let mut found = HashMap::<Uuid, Vec<Uuid>>::new();
+    for article in saved(conn)? {
+        let feeds = feeds.query_map([Id(article)], |row| Ok(row.get::<_, Id>(0)?.0))?;
+        for feed in collect_readable(feeds)?.0 {
+            found.entry(feed).or_default().push(article);
+        }
+    }
+    Ok(found)
 }
 
 /// Each thumbnail, the newest first: its article and source, when it was made and whether it has a file.
@@ -917,19 +917,30 @@ fn look_at(conn: &Connection, articles: &[Uuid]) -> rusqlite::Result<Vec<Newest>
     Ok(found)
 }
 
-/// The jobs for the newest articles of one feed, each with the date of its article.
+/// The jobs for the newest articles of one feed and a few of these saved ones, each with the date of its
+/// article. Only the newest say what a logo is.
 fn jobs_of(
     tx: &Transaction,
     rules: &Rules,
     newest: &[Uuid],
+    saved: &[Uuid],
 ) -> rusqlite::Result<Vec<(Timestamp, ThumbnailJob)>> {
-    let newest = look_at(tx, newest)?;
+    let is_older = |article: &&Uuid| !newest.contains(article);
+    let saved: Vec<_> = saved.iter().filter(is_older).copied().collect();
+    let (newest, saved) = (look_at(tx, newest)?, look_at(tx, &saved)?);
     // What an unchanged article names is only needed for the logos of the others, so it is read later.
-    let mut named: Option<HashMap<Uuid, Vec<Url>>> = None;
+    let mut named = None;
     let mut jobs = vec![];
     // How many pages may still be asked. Worked out for the first one, because that takes time.
     let mut pages_left: Option<usize> = None;
-    for one in &newest {
+    let mut of_newest = 0;
+    for (at, one) in newest.iter().chain(&saved).enumerate() {
+        if at <= newest.len() {
+            of_newest = jobs.len();
+        }
+        if jobs.len() - of_newest >= SAVED {
+            break;
+        }
         let Some(pictures_of) = one.pictures_of else {
             continue;
         };
@@ -950,11 +961,18 @@ fn jobs_of(
             let settled = match look.and_then(|look| look.known(one.version, rules)) {
                 Some(settled) => settled,
                 None => {
-                    let named = match &mut named {
+                    let (named, logos) = match &mut named {
                         Some(named) => named,
                         None => named.insert(named_by_feed(tx, &newest, rules.allowed)?),
                     };
-                    let pictures = named.remove(&one.article).unwrap_or_default();
+                    let pictures = match named.remove(&one.article) {
+                        Some(pictures) => pictures,
+                        None => {
+                            let mut pictures = pictures_of_feed(tx, one.article, rules.allowed)?;
+                            pictures.retain(|address| !logos.contains(address));
+                            pictures
+                        }
+                    };
                     let first = job(ContentSource::Feed, one.version, From::Pictures(pictures));
                     let settled = settle(tx, &first, look, rules.now)?;
                     if let Settled::Ask = settled {
@@ -1068,13 +1086,16 @@ fn note(
     Ok(())
 }
 
-/// The pictures that the feed names for its newest articles, without logos. Thumbnails that turn out to be logos
-/// now are forgotten.
+/// The pictures of each article.
+type Named = HashMap<Uuid, Vec<Url>>;
+
+/// The pictures that the feed names for its newest articles, without logos, and the logos. Thumbnails that turn
+/// out to be logos now are forgotten.
 fn named_by_feed(
     tx: &Transaction,
     newest: &[Newest],
     allowed: &HashSet<String>,
-) -> rusqlite::Result<HashMap<Uuid, Vec<Url>>> {
+) -> rusqlite::Result<(Named, HashSet<Url>)> {
     let mut named = HashMap::new();
     for one in newest {
         named.insert(one.article, pictures_of_feed(tx, one.article, allowed)?);
@@ -1091,7 +1112,7 @@ fn named_by_feed(
     for pictures in named.values_mut() {
         pictures.retain(|address| !logos.contains(address));
     }
-    Ok(named)
+    Ok((named, logos))
 }
 
 /// Those that so many of the newest articles name that they are logos. Each article names one once.

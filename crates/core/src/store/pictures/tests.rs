@@ -476,6 +476,51 @@ fn a_saved_article_without_its_picture_is_asked_however_old() {
     assert_eq!(wanted().len(), 21);
 }
 
+/// The user saves a story, and what it shows is the article of another feed.
+#[test]
+fn what_an_old_saved_story_shows_is_asked_for() {
+    let t = TestStore::new();
+    let talk = t.follow("https://talk.example/feed", None);
+    let mut item = entry(talk, 1);
+    item.link = Some(url("https://news.example/1"));
+    item.origin = Some(url("https://talk.example/"));
+    let story = t.save(item);
+    let news = t.news();
+    let shown = t.save(naming(entry(news, 1), "https://news.example/1.png"));
+    for number in 2..=21 {
+        t.save(naming(
+            entry(news, number),
+            &format!("https://news.example/{number}.png"),
+        ));
+    }
+    let is_wanted = || t.thumbnails().iter().any(|job| job.article == shown);
+    assert!(!is_wanted());
+    t.set_saved(story, true).unwrap();
+    assert!(is_wanted());
+}
+
+#[test]
+fn old_saved_articles_do_not_change_what_a_logo_is() {
+    let t = TestStore::new();
+    let feed = t.news();
+    let logo = "https://news.example/logo.png";
+    // Five of the newest name it, which is no more than a quarter. With those before, it would be more.
+    for number in 1..=30 {
+        let article = match number {
+            1..=10 | 26.. => naming(entry(feed, number), logo),
+            _ => entry(feed, number),
+        };
+        let article = t.save(article);
+        if number <= 10 {
+            t.set_saved(article, true).unwrap();
+        }
+    }
+    let jobs = t.thumbnails();
+    let with_logo =
+        |job: &&ThumbnailJob| matches!(&job.from, From::Pictures(all) if all[0].as_str() == logo);
+    assert_eq!(jobs.iter().filter(with_logo).count(), 15);
+}
+
 #[test]
 fn without_pictures_in_lists_none_is_asked_for() {
     let t = TestStore::new();
