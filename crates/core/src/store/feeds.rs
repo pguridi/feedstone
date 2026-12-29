@@ -197,7 +197,7 @@ impl Store {
     }
 
     /// Gives a feed its first title and site, when it was added without a title. Later ones change
-    /// neither. Comes before `save_items`, so that the first articles are indexed with the title.
+    /// neither. When it names no site, the one that came with it stays, as from an import. Comes before `save_items`, so that the first articles are indexed with the title.
     pub fn fill_feed(&self, id: Uuid, title: &str, site: Option<&Url>) -> Result<(), StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -205,7 +205,8 @@ impl Store {
         let site = site.zip(own);
         let site = site.and_then(|(site, own)| shown_site(site, &own));
         let filled = tx.execute(
-            "UPDATE feed SET title = ?2, site = ?3 WHERE id = ?1 AND title = '' AND ?2 <> ''",
+            "UPDATE feed SET title = ?2, site = ifnull(?3, site)
+             WHERE id = ?1 AND title = '' AND ?2 <> ''",
             params![Id(id), title, site.as_ref().map(Url::as_str)],
         )?;
         if filled > 0 {

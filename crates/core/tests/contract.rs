@@ -256,6 +256,23 @@ fn a_feed_takes_its_title_and_site_once() {
     assert!(t.store.feeds().unwrap().is_empty());
 }
 
+/// An import and the catalogue give the site before the feed is read, and its icon comes from there.
+#[test]
+fn a_feed_that_names_no_site_keeps_the_one_that_is_known() {
+    let t = TestStore::new();
+    let site = url("https://site.example/");
+    let link = url("https://feeds.example/a");
+    let feed = t.store.add_feed(&link, "", Some(&site)).unwrap();
+    // Its own address counts as none.
+    for named in [None, Some(&link)] {
+        t.store.fill_feed(feed, "", named).unwrap();
+        assert_eq!(t.info(feed).site, Some(site.clone()));
+    }
+    t.store.fill_feed(feed, "Title", Some(&link)).unwrap();
+    assert_eq!(t.info(feed).own_title, "Title");
+    assert_eq!(t.info(feed).site, Some(site));
+}
+
 fn chosen() -> FeedOptions {
     FeedOptions {
         private: true,
