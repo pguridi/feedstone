@@ -39,16 +39,28 @@ These hold for every change. If a task seems to need an exception, stop and ask 
 
 ## Commands
 
-- `cargo test -p feedstone-core`: every test of core. Add `--test pipeline` for one file.
-- `cargo test -p feedstone-desktop`: every test of the app. Add `UPDATE_TYPES=1` in front after changing a type that the UI uses.
-- In `ui/`: `pnpm install` once, then `pnpm test`, `pnpm lint` and `pnpm typecheck`.
-- `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `scripts/check-rules.sh`: the other checks CI runs.
+Many workspaces share this computer, so whatever is heavy waits for its turn behind `scripts/queue.sh`: whole suites, clippy and builds. The wait can be long, so run it in the background. `--small` is a lane of its own for a single test file.
+
+- `scripts/queue.sh cargo nextest run -p feedstone-core`: every test of core.
+- `scripts/queue.sh --small cargo nextest run -p feedstone-core --test pipeline`: one file. For the tests of a module: `--lib pictures::`.
+- `scripts/queue.sh cargo nextest run -p feedstone-desktop`: every test of the app, some with a real window. Add `UPDATE_TYPES=1` in front after changing a type that the UI uses.
+- In `ui/`: `pnpm install` once, then `../scripts/queue.sh pnpm test`, `pnpm lint` and `pnpm typecheck`. One file needs no queue: `pnpm test src/feeds/FeedsScreen.test.tsx`.
+- `cargo fmt --check`, `scripts/queue.sh cargo clippy --all-targets -- -D warnings` and `scripts/check-rules.sh`: the other checks CI runs.
+- `--profile debugging`, for `cargo build` or `cargo run`: with all that a debugger needs. Otherwise a backtrace has only files and lines.
 - `cargo run -p feedstone-core --example read -- <link>`: subscribes to a real site and prints its newest articles.
 - `cargo run -p feedstone-core --example catalogue -- check`: asks every feed of the catalogue whether it still answers. Never in CI for a pull request.
 - In `ui/`, `pnpm tauri dev`: runs the app as `feedstone Local`, with its data in `~/Library/Application Support/dev.feedstone.app.local`. The installed apps use other folders: leave those alone.
-- In `ui/`, `pnpm tauri build -- --locked`: builds that same local app and its dmg into `target/release/bundle/`.
-- `node --test scripts/release.test.mjs scripts/workflows.test.mjs` and `scripts/test-publish.sh`: the tests of the release scripts and of `release.yml`.
+- In `ui/`, `../scripts/queue.sh pnpm tauri build -- --locked`: builds that same local app and its dmg into `target/release/bundle/`.
+- `node --test scripts/*.test.mjs` and `scripts/test-publish.sh`: the tests of the scripts and of the workflows.
 - `scripts/try-updates.sh <new folder>`: tries real updates on this Mac. It takes some minutes and opens windows.
+
+## Tests and disk space
+
+- While you work, run only the tests that your change touches. Run the whole suites once, before you report.
+- A test that only computes, touches no file, clock, socket or process, and takes 2 seconds or more has a name that begins with `heavy_`. For a pull request, CI runs those only on Linux.
+- A test that waits for a server gets a short time limit through a parameter of the code. No test reaches the internet.
+- When `target/` is above 8 GB and nothing runs in it: `cargo clean -p feedstone-core -p feedstone-desktop`.
+- When the task is done: `cargo clean`. Copies made for a review are deleted with the report.
 
 ## Finishing a change
 
