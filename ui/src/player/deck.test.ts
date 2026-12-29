@@ -19,6 +19,7 @@ const episode = { articleId: "one", item: "episode" as const, hash: "00000000" }
 
 function setUp(kind: "audio" | "video" = "audio") {
   const element = document.createElement(kind);
+  element.controls = kind === "video";
   const saved: number[] = [];
   const shown: number[] = [];
   const deck = createDeck(element, {
@@ -81,19 +82,28 @@ describe.each(["audio", "video"] as const)("in %s, a jump to where the user stop
     expect(media.jumps.asked).toEqual([754]);
     expect(saved.filter((second) => second !== 754)).toEqual([]);
   });
+
+  test("that ends elsewhere after a word on the way is asked once more", async () => {
+    media.jumps.go = "late";
+    const { deck, saved, element } = await goOn(kind);
+    await media.fire(element, "timeupdate");
+    await media.lands(0);
+    deck.keep();
+    expect(media.jumps.asked).toEqual([754, 754]);
+    expect(saved).toEqual([754]);
+  });
 });
 
 describe("a jump that never arrives", () => {
   test("is asked twice, and then what is there is taken", async () => {
     media.jumps.go = "lost";
-    const { deck, saved } = await goOn();
+    const { deck, saved, shown } = await goOn();
     await plays(0, 2);
     deck.keep();
     expect(saved).toEqual([754]);
     await plays(2, 10);
     expect(media.jumps.asked).toEqual([754, 754]);
-    deck.keep();
-    expect(saved.at(-1)).toBe(12);
+    expect(shown.at(-1)).toBe(12);
   });
 
   test("in a live stream that cannot jump is not asked again", async () => {
@@ -153,6 +163,92 @@ describe("a jump that never arrives", () => {
     deck.keep();
     expect(saved).not.toContain(0);
   });
+});
+
+describe("when the player cannot go to where the user stopped", () => {
+  /** It plays from the beginning, and 5 seconds were heard. */
+  async function fails() {
+    media.jumps.go = "lost";
+    const all = await goOn();
+    await plays(0, 5);
+    return all;
+  }
+
+  test("nothing before that place is saved, also on pause, for another deck and on close", async () => {
+    const { deck, saved } = await fails();
+    await plays(5, 20);
+    deck.pause();
+    await flush();
+    deck.giveWay();
+    deck.play();
+    await flush();
+    await media.arrives();
+    await plays(25, 5);
+    deck.close();
+    expect(saved).toEqual([]);
+  });
+
+  test("it is saved again once the sound passes that place", async () => {
+    const { deck, saved } = await fails();
+    await media.goesTo(755);
+    deck.keep();
+    expect(saved).toEqual([755]);
+  });
+
+  test("a jump of the user is saved", async () => {
+    const { deck, saved } = await fails();
+    media.jumps.go = "at once";
+    deck.skip(30);
+    await plays(35, 1);
+    deck.keep();
+    expect(saved).toEqual([35, 36]);
+  });
+
+  test("the end is saved, also when it comes before that place", async () => {
+    const { element, saved } = await fails();
+    await media.goesTo(700);
+    await media.fire(element, "ended");
+    expect(saved).toEqual([700]);
+  });
+
+  test("the next file is saved", async () => {
+    const { deck, saved } = await fails();
+    media.jumps.go = "at once";
+    deck.open({ ...episode, articleId: "two" }, 0);
+    await flush();
+    await media.arrives();
+    await plays(0, 3);
+    deck.keep();
+    expect(saved).toEqual([3]);
+  });
+
+  test("going back or forward from there does not lose it", async () => {
+    media.jumps.go = "lost";
+    const { deck, saved } = await goOn();
+    deck.skip(-15);
+    deck.skip(30);
+    await plays(0, 20);
+    deck.close();
+    expect(saved).toEqual([739, 769]);
+  });
+});
+
+test("when the player moves our jump elsewhere, it is not taken for one of the controls, which sound does not have", async () => {
+  media.jumps.go = "late";
+  const { deck, element, saved } = await goOn();
+  await act(async () => void (element.currentTime = 0));
+  await media.lands();
+  deck.keep();
+  expect(saved).toEqual([754]);
+});
+
+test("at double speed, word of a jump that comes a little late does not start it again", async () => {
+  const { deck, element } = await goOn();
+  element.playbackRate = 2;
+  media.jumps.go = "late";
+  deck.seek(100);
+  await media.lands(103);
+  expect(media.jumps.asked).toEqual([754, 100]);
 });
 
 test("a file that is shorter now starts at 0, and that is its place", async () => {

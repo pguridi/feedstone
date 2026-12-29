@@ -56,6 +56,8 @@ export function createDeck(element: HTMLMediaElement, { api, onChange, onStart, 
    * while nothing is seekable, and then says 0: see also https://bugs.webkit.org/show_bug.cgi?id=201216.
    */
   let jump: { isRepeated: boolean; elsewhereSince: number | null } | null = null;
+  /** Where the user stopped. The player may not get there, so nothing before it is saved until they jump. */
+  let stoppedAt: number | null = null;
   let length: number | null = null;
   let savedAt = 0;
   /** Whether a file that changed is loaded again without asking: once for each press of Play. */
@@ -71,6 +73,9 @@ export function createDeck(element: HTMLMediaElement, { api, onChange, onStart, 
   const tell = () => onTime?.(second, length);
   function save() {
     savedAt = Date.now();
+    if (stoppedAt !== null && second < stoppedAt) return;
+    // While it jumps, this second is only where it should go.
+    if (!jump) stoppedAt = null;
     onSave?.(second, length);
   }
 
@@ -79,7 +84,9 @@ export function createDeck(element: HTMLMediaElement, { api, onChange, onStart, 
     jump = { isRepeated, elsewhereSince: null };
     element.currentTime = to;
   }
-  const isNear = () => Math.abs(element.currentTime - second) <= NEAR;
+  /** At a higher speed it can be further on before it says so. */
+  const isNear = () =>
+    element.currentTime >= second - NEAR && element.currentTime <= second + NEAR * Math.max(1, element.playbackRate);
   function canReach(to: number) {
     const { seekable } = element;
     for (let i = 0; i < seekable.length; i++) {
@@ -174,7 +181,11 @@ export function createDeck(element: HTMLMediaElement, { api, onChange, onStart, 
       // The file can be shorter now.
       if (second >= length - 1) second = 0;
       jump = null;
-      if (second > 0) goTo(second);
+      if (second > 0) {
+        // A live stream has no such place. After another load, an older one can still hold.
+        if (Number.isFinite(length)) stoppedAt ??= second;
+        goTo(second);
+      }
       tell();
     },
     timeupdate() {
@@ -187,7 +198,9 @@ export function createDeck(element: HTMLMediaElement, { api, onChange, onStart, 
     seeking() {
       // The controls of a video have jumped, and that counts more than ours. When the player cannot reach
       // the place of ours, it is ours that goes elsewhere.
-      if (jump && element.seeking && !isNear() && canReach(second)) jump = null;
+      if (!element.controls || !element.seeking || (jump && (isNear() || !canReach(second)))) return;
+      jump = null;
+      stoppedAt = null;
     },
     // The controls of a video, the system and headphones can also do these two.
     play() {
@@ -212,6 +225,7 @@ export function createDeck(element: HTMLMediaElement, { api, onChange, onStart, 
     ended() {
       if (stage !== "ready") return;
       stop();
+      stoppedAt = null;
       save();
     },
     error() {
@@ -227,6 +241,7 @@ export function createDeck(element: HTMLMediaElement, { api, onChange, onStart, 
       media = next;
       second = from;
       length = null;
+      stoppedAt = null;
       mayRepeat = true;
       tell();
       void start(next, false);
@@ -244,12 +259,18 @@ export function createDeck(element: HTMLMediaElement, { api, onChange, onStart, 
     },
     seek(to: number) {
       if (!media) return;
+      stoppedAt = null;
       second = Math.max(0, length !== null && Number.isFinite(length) ? Math.min(to, length) : to);
       if (stage === "ready") goTo(second);
       tell();
       save();
     },
-    skip: (by: number) => deck.seek(second + by),
+    skip(by: number) {
+      const isOnTheWay = jump !== null && stoppedAt !== null;
+      deck.seek(second + by);
+      // It has not been where the user stopped, so this only moves that place.
+      if (isOnTheWay) stoppedAt = second;
+    },
     /** Another deck plays now. */
     giveWay() {
       if (stage === "empty" || stage === "replaced") return;
