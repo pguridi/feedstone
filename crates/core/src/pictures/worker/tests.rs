@@ -1,7 +1,6 @@
 //! Every name leads to a server of these tests, which knows the sites by their names.
 
 use std::io::Cursor;
-use std::path::Path;
 use std::pin::pin;
 use std::task::{Context, Waker};
 
@@ -1217,6 +1216,54 @@ async fn files_that_nobody_names_go_after_24_hours_and_others_stay() {
     let mut expected = [named, "notes.txt".into()];
     expected.sort();
     assert_eq!(left, expected);
+}
+
+/// The user emptied the folder, or moved only the database to another computer.
+#[tokio::test]
+async fn pictures_whose_files_are_gone_are_loaded_again() {
+    let app = App::new().await;
+    let feed = app.follow_with_icon("news.example").await;
+    let articles = [1, 2].map(|n| {
+        app.web.put(&format!("news.example/{n}.png"), photo(n));
+        let picture = format!("http://news.example/{n}.png");
+        app.article(feed, &format!("http://news.example/{n}"), Some(&picture))
+    });
+    app.work().await;
+    let [gone, stays] = articles.map(|article| app.thumbnail(article).unwrap());
+    let icon = app.icon(feed).unwrap();
+    for file in [gone, icon] {
+        fs::remove_file(app.pictures.tools.path(file)).unwrap();
+    }
+    app.web.asked();
+    app.pictures.clean(app.now()).unwrap();
+    assert_eq!(app.icon(feed), None);
+    assert_eq!(app.thumbnail(articles[0]), None);
+    assert_eq!(app.thumbnail(articles[1]), Some(stays));
+    app.work().await;
+    let mut asked = app.web.asked();
+    asked.sort();
+    let expected = ["", "1.png", "apple-touch-icon.png"].map(|path| format!("news.example/{path}"));
+    assert_eq!(asked, expected);
+    assert!(app.pictures.read(gone).is_some() && app.pictures.read(icon).is_some());
+
+    // All of them, with the folder.
+    fs::remove_dir_all(&app.pictures.tools.folder).unwrap();
+    app.pictures.clean(app.now()).unwrap();
+    app.work().await;
+    assert_eq!(app.files().len(), 3);
+}
+
+/// What came of the first job is not kept then.
+#[tokio::test]
+async fn a_feed_that_names_another_picture_is_another_job() {
+    let app = App::new().await;
+    let feed = app.follow("news.example");
+    let key = || Job::Icon(app.store.icon_jobs(app.now()).unwrap().remove(0)).key();
+    let before = key();
+    assert!(before == key());
+    let offered = url("http://news.example/feed.png");
+    app.store.set_offered_picture(feed, Some(&offered)).unwrap();
+    assert!(before != key());
 }
 
 /// The app runs it in a task.

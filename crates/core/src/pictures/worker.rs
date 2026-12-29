@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -139,12 +139,19 @@ impl Pictures {
         Some(Image { mime, bytes })
     }
 
-    /// Forgets what is too old or too much, and deletes the files that nobody names. Meant for once a
-    /// day. It blocks.
+    /// Forgets what is too old or too much, and what has lost its file, so that it is loaded again. Deletes
+    /// the files that nobody names. Meant for once a day. It blocks.
     pub fn clean(&self, now: Timestamp) -> Result<(), ImageError> {
-        let store = &self.tools.store;
+        let Tools { store, folder, .. } = &*self.tools;
         let left = store.expire_pictures(now - KEPT_FOR, MOST_THUMBNAILS)?;
-        Ok(remove_unknown(&self.tools.folder, left, now)?)
+        // Only now, because a file is there before its row.
+        let there = names(folder)?;
+        let is_gone = |file: &&FileKey| !there.contains(&file_name(**file));
+        let gone: HashSet<_> = left.iter().filter(is_gone).copied().collect();
+        if !gone.is_empty() {
+            store.forget_files(&gone)?;
+        }
+        Ok(remove_unknown(folder, left, now)?)
     }
 
     fn calls(&self) -> MutexGuard<'_, Calls> {
@@ -246,7 +253,8 @@ enum Job {
 /// Tells one job from the others of a run.
 #[derive(PartialEq, Eq, Hash)]
 enum JobKey {
-    Icon(Uuid, Url),
+    /// With the picture that the feed names.
+    Icon(Uuid, Url, Option<Url>),
     Thumbnail {
         article: Uuid,
         of_page: bool,
@@ -265,7 +273,7 @@ impl Job {
 
     fn key(&self) -> JobKey {
         match self {
-            Job::Icon(job) => JobKey::Icon(job.feed, job.site.clone()),
+            Job::Icon(job) => JobKey::Icon(job.feed, job.site.clone(), job.offered.clone()),
             Job::Thumbnail(job) => JobKey::Thumbnail {
                 article: job.article,
                 of_page: job.source == ContentSource::Page,
@@ -945,6 +953,19 @@ impl Asker {
 /// Reads outside content on another thread. `None` when that panics.
 async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     spawn_blocking(work).await.ok()
+}
+
+/// The names of the files in a folder. None when there is no folder.
+fn names(folder: &Path) -> io::Result<HashSet<String>> {
+    match fs::read_dir(folder) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(HashSet::new()),
+        files => files?
+            .filter_map(|file| {
+                file.map(|file| file.file_name().into_string().ok())
+                    .transpose()
+            })
+            .collect(),
+    }
 }
 
 fn kept_thumbnail(bytes: &[u8]) -> Option<Small> {

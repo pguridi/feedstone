@@ -423,6 +423,41 @@ impl Store {
         tx.commit()?;
         Ok(left)
     }
+
+    /// Forgets the icons and thumbnails with these files, which are gone, so that they are due again.
+    pub(crate) fn forget_files(&self, gone: &HashSet<FileKey>) -> Result<(), StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // One pass over all rows, because there is no index by file and all files may be gone.
+        let lost = |file: &FileKey| gone.contains(file);
+        let icons = {
+            let mut icons =
+                tx.prepare("SELECT feed_id, file FROM feed_icon WHERE file IS NOT NULL")?;
+            let icons = icons.query_map([], |row| Ok((row.get::<_, Id>(0)?, row.get(1)?)))?;
+            collect_readable(icons)?.0
+        };
+        for (feed, _) in icons.into_iter().filter(|(_, file)| lost(file)) {
+            tx.prepare_cached(
+                "UPDATE feed_icon SET file = NULL, next_at = NULL, failures = 0 WHERE feed_id = ?1",
+            )?
+            .execute([feed])?;
+        }
+        let thumbnails = {
+            let mut thumbnails = tx
+                .prepare("SELECT article_id, source, file FROM thumbnail WHERE file IS NOT NULL")?;
+            let thumbnails = thumbnails.query_map([], |row| {
+                let source: ContentSource = row.get(1)?;
+                Ok((row.get::<_, Id>(0)?, source, row.get(2)?))
+            })?;
+            collect_readable(thumbnails)?.0
+        };
+        for (article, source, _) in thumbnails.into_iter().filter(|(.., file)| lost(file)) {
+            tx.prepare_cached("DELETE FROM thumbnail WHERE article_id = ?1 AND source = ?2")?
+                .execute(params![article, source])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
 }
 
 /// The first limit of a day that leaves no room for a request that may load `most`. For an icon, without a
