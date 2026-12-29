@@ -24,8 +24,9 @@ threads-required = "num-test-threads"
 [profile.ci]
 fail-fast = false
 slow-timeout = { period = "15s", terminate-after = 12 }
-# Ends before the job does, so that there is still a report.
-global-timeout = "20m"
+# Only for a run that hangs. It ends before the job does (timeout-minutes in ci.yml), so that there is
+# still a report. On Windows a run takes about 15 minutes.
+global-timeout = "40m"
 
 [profile.ci.junit]
 path = "junit.xml"

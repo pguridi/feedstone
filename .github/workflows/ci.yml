@@ -20,7 +20,8 @@ jobs:
       matrix:
         os: [macos-latest, ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # Longer than building and the global-timeout of .config/nextest.toml together.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -93,7 +94,8 @@ jobs:
   # Also checks that ui/src/api/types.ts matches the Rust types.
   desktop:
     runs-on: macos-latest
-    timeout-minutes: 30
+    # Longer than building and the global-timeout of .config/nextest.toml together.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
