@@ -110,7 +110,7 @@ fn quickly<T>(work: impl FnOnce() -> T) -> T {
 #[test]
 fn the_feed_source_plans_one_limited_request() {
     let source: &dyn Source = &FeedSource;
-    assert_eq!(CONTRACT_VERSION, 2);
+    assert_eq!(CONTRACT_VERSION, 3);
     assert_eq!(source.id(), "feed");
     for link in ["http://site.example/", FEED] {
         let resolution = source.resolve(&url(link));
@@ -2009,4 +2009,85 @@ fn discover_then_looks_at_links_and_common_addresses() {
         "https://a.example/atom.xml",
     ];
     assert_eq!(found, expected.map(url));
+}
+
+// The picture of the feed itself
+
+#[test]
+fn a_feed_names_its_picture() {
+    let picture = "https://site.example/a.png";
+    let json = |field: &str| {
+        format!(
+            r#"{{"version": "https://jsonfeed.org/version/1.1", "title": "T", {field}, "items": []}}"#
+        )
+    };
+    for body in [
+        rss("<image><url>https://site.example/a.png</url><title>T</title></image>"),
+        // Relative to the address of the feed.
+        rss("<image><url>/a.png</url></image>"),
+        rss(r#"<itunes:image href="https://site.example/a.png"/>"#),
+        atom("<logo>https://site.example/a.png</logo>"),
+        atom("<icon>https://site.example/a.png</icon>"),
+        // The logo is the larger one.
+        atom("<icon>https://site.example/b.ico</icon><logo>https://site.example/a.png</logo>"),
+        json(r#""icon": "https://site.example/a.png""#),
+        json(r#""favicon": "https://site.example/a.png""#),
+        json(r#""favicon": "https://site.example/b.ico", "icon": "https://site.example/a.png""#),
+        // The login of the user is only for the feed.
+        rss("<image><url>https://user:secret@site.example/a.png</url></image>"),
+    ] {
+        assert_eq!(parse(&body).unwrap().picture, Some(url(picture)), "{body}");
+    }
+}
+
+/// A feed can write anything there, and it must not cost its articles.
+#[test]
+fn a_feed_names_only_a_picture_of_the_web() {
+    let long = format!("https://site.example/{}", "a".repeat(100_000));
+    for address in [
+        "file:///etc/passwd",
+        "data:image/png;base64,AAAA",
+        "javascript:alert(1)",
+        "feedstone-image://localhost/a",
+        "http://",
+        "",
+        &long,
+    ] {
+        for body in [
+            rss(&format!(
+                "<image><url>{address}</url></image><item><title>A</title></item>"
+            )),
+            rss(&format!(
+                r#"<itunes:image href="{address}"/><item><title>A</title></item>"#
+            )),
+            atom(&format!(
+                "<logo>{address}</logo><entry><id>1</id><title>A</title></entry>"
+            )),
+            format!(
+                r#"{{"version": "https://jsonfeed.org/version/1", "title": "T", "icon": "{address}",
+                    "items": [{{"id": "1", "title": "A"}}]}}"#
+            ),
+        ] {
+            let feed = parse(&body).unwrap();
+            assert_eq!(feed.picture, None, "{body:.200}");
+            assert_eq!(feed.items.len(), 1, "{body:.200}");
+        }
+    }
+    // One that is broken does not hide the other, and one of the wrong type costs nothing.
+    let both = atom("<logo>data:,</logo><icon>https://site.example/a.png</icon>");
+    let picture = Some(url("https://site.example/a.png"));
+    assert_eq!(parse(&both).unwrap().picture, picture);
+    let odd = r#"{"version": "https://jsonfeed.org/version/1", "title": "T", "icon": [{}],
+        "items": [{"id": "1", "title": "A"}]}"#;
+    let odd = parse(odd).unwrap();
+    assert_eq!((odd.picture, odd.items.len()), (None, 1));
+    assert_eq!(parse(&rss("")).unwrap().picture, None);
+}
+
+/// The picture of an article is not that of its feed.
+#[test]
+fn the_picture_of_an_item_is_not_that_of_the_feed() {
+    let item = r#"<item><title>A</title><itunes:image href="https://site.example/a.png"/>
+        <image><url>https://site.example/a.png</url></image></item>"#;
+    assert_eq!(parse(&rss(item)).unwrap().picture, None);
 }

@@ -177,7 +177,7 @@ export function manyArticles(count: number): SampleArticle[] {
 export function card(id: string, changes: Partial<Card> = {}): Card {
   return {
     id, title: `Title ${id}`, site: "A site", author: null, date: "2026-01-01T00:00:00Z", tags: [],
-    read: false, saved: false, done: false, reason: null, feeds: ["f"], ...changes,
+    read: false, saved: false, done: false, reason: null, feeds: ["f"], icon: null, thumbnail: null, ...changes,
   };
 }
 

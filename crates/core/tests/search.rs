@@ -63,9 +63,11 @@ impl TestStore {
         self.store.save_page(id, loaded).unwrap();
     }
 
-    /// The same, with those that wait for their group first.
+    /// The same, with those that wait for their group first, and then for whose pictures they show.
     fn waiting(&self) -> i64 {
-        self.outdated() + self.count("SELECT count(*) FROM article WHERE page_key IS NULL")
+        self.outdated()
+            + self.count("SELECT count(*) FROM article WHERE page_key IS NULL")
+            + self.count("SELECT count(*) FROM article WHERE pictures_of IS NULL")
     }
 }
 
@@ -103,14 +105,14 @@ fn is_match(query: &str, text: &str) -> bool {
     found
 }
 
-/// One step of at most 10 articles, which may be both the last to be put in groups and the first to be
-/// indexed. How many it gets done depends on the computer. False at the end.
+/// One step of at most 10 articles, which may be the last to be put in groups, the last to wait for their
+/// pictures and the first to be indexed. How many it gets done depends on the computer. False at the end.
 fn catches_up(t: &TestStore, store: &Store) -> bool {
     let before = t.waiting();
     let is_left = store.catch_up(10).unwrap();
     let after = t.waiting();
     assert_eq!(is_left, after > 0);
-    assert!(before == 0 || (after < before && before - after <= 20));
+    assert!(before == 0 || (after < before && before - after <= 30));
     is_left
 }
 

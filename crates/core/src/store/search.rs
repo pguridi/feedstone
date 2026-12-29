@@ -112,7 +112,7 @@ impl Store {
     }
 
     /// Does a part of the work that waits: merges up to `limit` articles that an older version of the
-    /// app left, or indexes some that are new in a group, or whose feed got another name, when all are
+    /// app left, works out whose pictures so many may show, or indexes some that are new in a group, or whose feed got another name, when all are
     /// merged. True while work is left. To be called at the start, after each refresh, after a feed was
     /// added, renamed or moved to another address, and now and then, because a search or a save that
     /// finds the index damaged leaves all of it to this. A step also ends after `MAX_STEP`, with at
@@ -263,12 +263,7 @@ impl Fields {
         members: &[Uuid],
         feeds: Vec<String>,
     ) -> rusqlite::Result<Fields> {
-        let mut names = strings(
-            conn,
-            "SELECT title FROM article WHERE id = ?1
-             UNION ALL SELECT name FROM article_author WHERE article_id = ?1",
-            lead,
-        )?;
+        let mut names = names_on_card(conn, lead)?;
         names.extend(feeds);
         let (mut tags, mut texts) = (vec![], vec![]);
         for &member in members {
@@ -295,6 +290,16 @@ impl Fields {
         let all = all.chain(self.texts.iter().flatten());
         fold_fields(all.map(String::as_str))
     }
+}
+
+/// The names of a story that `update_lists` writes: its title and its authors.
+pub(super) fn names_on_card(conn: &Connection, lead: Uuid) -> rusqlite::Result<Vec<String>> {
+    strings(
+        conn,
+        "SELECT title FROM article WHERE id = ?1
+         UNION ALL SELECT name FROM article_author WHERE article_id = ?1",
+        lead,
+    )
 }
 
 /// The values of a query about one article, without those that are missing or damaged.

@@ -15,6 +15,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::fetch::{FetchError, Fetcher, Request};
+use crate::pictures::file_name;
 use crate::store::{Store, StoreError};
 
 const MAX_BYTES: usize = 10_000_000;
@@ -193,10 +194,6 @@ async fn blocking<T: Send + 'static>(
     tokio::task::spawn_blocking(work)
         .await
         .unwrap_or(Err(ImageError::Storage))
-}
-
-fn file_name(key: ImageKey) -> String {
-    key.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn is_ours(name: &str) -> bool {
