@@ -34,12 +34,3 @@ export const inLanguages = (entries: Entry[], languages: ReadingLanguage[]) =>
   entries.filter(({ feed }) => languages.includes(feed.language));
 
 export const inTopic = (entries: Entry[], topic: string) => entries.filter(({ topics }) => topics.has(topic));
-
-/** The first letter or digit of a name, or null when it has none. */
-export function letterOf(name: string): string | null {
-  const letter = /[\p{L}\p{N}]/u.exec(name.normalize("NFC"))?.[0];
-  if (!letter) return null;
-  const capital = letter.toUpperCase();
-  // "ß" would become two.
-  return [...capital].length === 1 ? capital : letter;
-}

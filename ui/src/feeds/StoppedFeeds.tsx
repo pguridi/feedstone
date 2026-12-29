@@ -3,6 +3,7 @@ import { Loader2Icon } from "lucide-react";
 import { type ComponentProps, memo, useId, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
+import { SiteIcon } from "@/components/SiteIcon";
 import { Button } from "@/components/ui/button";
 import type { ErrorCode, FeedInfo, Replacement } from "../api";
 import { dayOf } from "../home/time";
@@ -98,51 +99,54 @@ const StoppedRow = memo(function StoppedRow({ feed, attempt, actions }: {
       : feed.stopped!.canLook && { text: t("feeds.stopped.look"), work: "look", run: () => actions.look(feed) };
   return (
     <li tabIndex={-1} data-id={feed.id} className="group border-t py-1 outline-none">
-      <div className="-mx-3 rounded-md px-3 py-2 outline-ring group-focus-visible:outline-2">
-        <div className="flex flex-wrap items-baseline gap-x-2.5">
-          <span id={id} data-name dir="auto" title={title} className="line-clamp-2 min-w-0 font-medium break-words">{title}</span>
-          {host && host !== title && <bdi className="min-w-0 text-xs break-all text-muted-foreground">{host}</bdi>}
-        </div>
-        <p className="text-[13px] text-pretty text-muted-foreground">
-          {reasonOf(feed, t, i18n.language)}
-          {replacement && (
-            <>
-              {" "}
-              {t(known ? "feeds.stopped.in_catalogue" : "feeds.stopped.found")}{" "}
-              {/* Two parts, so that no name can hide or turn around whose feed it is. */}
-              <span data-replacement className="font-medium break-words text-foreground">
-                <bdi>{shorten(replacement.title)}</bdi>, <bdi className="break-all">{replacement.host}</bdi>
-              </span>
-            </>
-          )}
-        </p>
-        {replacement && (
-          <p id={`${id}-effect`} className="text-[13px] text-pretty text-muted-foreground">
-            {sentences(t("feeds.stopped.replace_effect"), feed.private && t("feeds.stopped.replace_private"))}
+      <div className="flex items-start gap-3 -mx-3 rounded-md px-3 py-2 outline-ring group-focus-visible:outline-2">
+        <SiteIcon file={feed.icon} name={title} size={32} />
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-baseline gap-x-2.5">
+            <span id={id} data-name dir="auto" title={title} className="line-clamp-2 min-w-0 font-medium break-words">{title}</span>
+            {host && host !== title && <bdi className="min-w-0 text-xs break-all text-muted-foreground">{host}</bdi>}
+          </div>
+          <p className="text-[13px] text-pretty text-muted-foreground">
+            {reasonOf(feed, t, i18n.language)}
+            {replacement && (
+              <>
+                {" "}
+                {t(known ? "feeds.stopped.in_catalogue" : "feeds.stopped.found")}{" "}
+                {/* Two parts, so that no name can hide or turn around whose feed it is. */}
+                <span data-replacement className="font-medium break-words text-foreground">
+                  <bdi>{shorten(replacement.title)}</bdi>, <bdi className="break-all">{replacement.host}</bdi>
+                </span>
+              </>
+            )}
           </p>
-        )}
-        {/* Always there, because screen readers can miss the text of a region that just appeared. */}
-        <p role="status" className="text-[13px] text-pretty">{attempt && newsOf(attempt, t)}</p>
-        <div className="mt-2 flex flex-wrap gap-1.5">
-          {main && (
+          {replacement && (
+            <p id={`${id}-effect`} className="text-[13px] text-pretty text-muted-foreground">
+              {sentences(t("feeds.stopped.replace_effect"), feed.private && t("feeds.stopped.replace_private"))}
+            </p>
+          )}
+          {/* Always there, because screen readers can miss the text of a region that just appeared. */}
+          <p role="status" className="text-[13px] text-pretty">{attempt && newsOf(attempt, t)}</p>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {main && (
+              <Action
+                {...action} aria-describedby={replacement ? `${id} ${id}-effect` : id} variant={replacement ? "default" : "outline"}
+                isBusy={busy === main.work} onPress={main.run}
+              >
+                {main.text}
+              </Action>
+            )}
+            {!isOther && (
+              <Action {...action} isBusy={busy === "retry"} onPress={() => actions.retry(feed, false)}>
+                {t("feeds.stopped.retry")}
+              </Action>
+            )}
             <Action
-              {...action} aria-describedby={replacement ? `${id} ${id}-effect` : id} variant={replacement ? "default" : "outline"}
-              isBusy={busy === main.work} onPress={main.run}
+              aria-describedby={id} variant="ghost" isOff={isLeaving(attempt)} onPress={() => actions.remove(feed)}
+              className="ms-auto -me-3 font-normal text-muted-foreground"
             >
-              {main.text}
+              {t("feeds.stopped.remove")}
             </Action>
-          )}
-          {!isOther && (
-            <Action {...action} isBusy={busy === "retry"} onPress={() => actions.retry(feed, false)}>
-              {t("feeds.stopped.retry")}
-            </Action>
-          )}
-          <Action
-            aria-describedby={id} variant="ghost" isOff={isLeaving(attempt)} onPress={() => actions.remove(feed)}
-            className="ms-auto -me-3 font-normal text-muted-foreground"
-          >
-            {t("feeds.stopped.remove")}
-          </Action>
+          </div>
         </div>
       </div>
     </li>

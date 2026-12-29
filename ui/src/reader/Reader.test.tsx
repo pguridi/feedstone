@@ -547,3 +547,22 @@ test("the article takes the focus for scrolling, unless something else has it", 
   expect(field).toHaveFocus();
   field.remove();
 });
+
+test("the icon of the site stands before its name, and only the name is heard", async () => {
+  showReader({ site: "Harbour Weekly", authors: ["Ines Falk"], icon: "a".repeat(64) });
+  const site = await screen.findByText("Harbour Weekly");
+  const icon = document.querySelector("header [data-icon]")!;
+  expect(icon.compareDocumentPosition(site)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(icon).toHaveAttribute("aria-hidden", "true");
+  expect(icon).toHaveAttribute("alt", "");
+});
+
+test("a page without an icon has the letter of its site, and one without a name has none", async () => {
+  const { unmount } = showReader({ site: "Harbour Weekly" });
+  await screen.findByRole("article");
+  expect(document.querySelector("header [data-icon]")).toHaveAttribute("data-letter", "H");
+  unmount();
+  showReader({ site: "" });
+  await screen.findByRole("article");
+  expect(document.querySelector("[data-icon]")).toBeNull();
+});

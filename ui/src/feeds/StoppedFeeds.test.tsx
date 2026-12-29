@@ -619,3 +619,12 @@ test("the end of a round leaves the Undo of a removed feed where it is", async (
   await user.click(undo);
   await shown(3);
 });
+
+test("each row has the icon of its feed, which is not heard", async () => {
+  await library({ ...stopped("a"), icon: "a".repeat(64) }, stopped("b")).show();
+  const list = await screen.findByRole("list", { name: i18n.t("feeds.stopped.title") });
+  const [first, second] = within(list).getAllByRole("listitem");
+  expect(first!.querySelector("img[data-icon]")).toHaveAttribute("alt", "");
+  expect(second!.querySelector("[data-icon]")).toHaveAttribute("data-letter", "F");
+  expect(second!.querySelector("[data-icon]")).toHaveAttribute("aria-hidden", "true");
+});
