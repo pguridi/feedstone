@@ -780,7 +780,7 @@ pub fn pairs<T: Copy>(theirs: &[(ItemId, Print)], ours: &[(T, Print)]) -> Vec<(I
         let near: Vec<_> = near.flatten().copied().take(MAX_TWINS + 1).collect();
         // A feed can give one link and one title to all its articles.
         if near.len() > MAX_TWINS {
-            crowded.extend([(link, their.title), (link, None)]);
+            crowded.extend([(their.link, their.title), (their.link, None)]);
             continue;
         }
         let same = near.into_iter();
@@ -794,11 +794,11 @@ pub fn pairs<T: Copy>(theirs: &[(ItemId, Print)], ours: &[(T, Print)]) -> Vec<(I
             found.push((*id, at));
         }
     }
-    // Those that were skipped may mean any of these.
-    for at in crowded.iter().filter_map(|key| groups.get(key)).flatten() {
-        times_found[*at] += 1;
-    }
-    found.retain(|(_, at)| times_found[*at] == 1);
+    found.retain(|(_, at)| {
+        let own = &ours[*at].1;
+        // One that was skipped may mean any that fits it.
+        times_found[*at] == 1 && !crowded.contains(&(own.link, own.title))
+    });
     found.into_iter().map(|(id, at)| (id, ours[at].0)).collect()
 }
 
