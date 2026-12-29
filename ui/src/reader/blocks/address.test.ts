@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { mediaAddress, visibleAddress } from "./address";
+import { imageAddress, mediaAddress, visibleAddress } from "./address";
 
 test.each([
   ["https://docs.example/a?b#c", "docs.example"],
@@ -31,4 +31,11 @@ test.each([
 
 test("an ID cannot change the address of a file", () => {
   expect(mediaAddress(7, { articleId: "../a?b#c", item: 2, hash: "0000000a" })).toBe("feedstone-media://localhost/7/..%2Fa%3Fb%23c/2/0000000a");
+});
+
+test("a picture of an old version has the version in its address", () => {
+  // The same as in `images.rs`.
+  const url = "https://images.example/b.png";
+  expect(imageAddress("a1", 1, url)).toBe("feedstone-image://localhost/a1/1/3c954e1c");
+  expect(imageAddress("a1", 1, url, "../v")).toBe("feedstone-image://localhost/a1/..%2Fv/1/3c954e1c");
 });

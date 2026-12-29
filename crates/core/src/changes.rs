@@ -7,6 +7,7 @@ use std::mem::take;
 use std::ops::Range;
 use std::slice::from_ref;
 
+use serde::Serialize;
 use unicode_segmentation::UnicodeSegmentation;
 use url::Url;
 
@@ -53,12 +54,18 @@ pub const MAX_STEPS: u64 = 20_000_000;
 /// The most pieces of a comparison.
 pub const MAX_PIECES: usize = 20_000;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum Comparison {
     Lines {
         lines: Vec<Line>,
         /// Whether any piece was removed or added. Otherwise at most lines were split or joined, or
-        /// have an [`OtherChange`].
+        /// have an `OtherChange`.
         has_changed_words: bool,
     },
     /// One can only read each of the two by itself.
@@ -66,7 +73,8 @@ pub enum Comparison {
 }
 
 /// One line of the two texts. A changed one has the words of both.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Line {
     pub kind: LineKind,
     pub pieces: Vec<Piece>,
@@ -75,7 +83,9 @@ pub struct Line {
 }
 
 /// A change that the words do not show. When there are several, the last one of these counts.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
 pub enum OtherChange {
     /// A row of code begins further left or right. Only when its words are the same.
     Indent,
@@ -90,7 +100,9 @@ pub enum OtherChange {
     LinkSite,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
 pub enum LineKind {
     Title,
     Heading(u8),
@@ -103,13 +115,16 @@ pub enum LineKind {
     Caption,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Piece {
     pub how: How,
     pub text: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
 pub enum How {
     Same,
     Removed,
