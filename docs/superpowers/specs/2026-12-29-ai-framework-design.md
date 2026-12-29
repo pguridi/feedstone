@@ -2,6 +2,8 @@
 
 How feedstone connects to an AI, asks it, and limits what that costs. It has no feature of its own: labels, summaries and the digest get their own plans and use this. It fills in section 10 of the [v1 design](2026-12-27-feedstone-v1-design.md).
 
+**Approved by the owner on 2026-12-29,** with the text for `docs/security.md` in section 10, which goes in together with the code.
+
 **Decided by the owner on 2026-12-29:** our own small client; OpenAI with a ChatGPT sign-in or a key, Anthropic with a key, OpenRouter with a sign-in or a key, and any OpenAI-compatible address; background work may use the ChatGPT plan, behind a switch of its own that is off by default, with a low daily limit. **[call]** marks what the author chose.
 
 ## 1. Why, and what not
